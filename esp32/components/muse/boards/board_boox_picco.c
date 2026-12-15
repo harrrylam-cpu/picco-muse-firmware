@@ -1,0 +1,820 @@
+/*
+ * BOOX Picco (Onyx BOOX Tiles) board driver for Muse Gadget SDK.
+ *
+ * Hardware:
+ *   - SoC: ESP32-S3 (16 MB flash, 8 MB octal PSRAM)
+ *   - Display: 3.97" 800x480 SSD1677/SSD2677 monochrome E-Ink (FreeInk PICCO profile)
+ *   - Touch: Parade TMA525C capacitive touch (I2C0 @ 0x24, SDA=7, SCL=8, RST=10, INT=11)
+ *   - Frontlight: Dual-channel warm/cool I2C LED driver (I2C0 @ 0x38)
+ *   - Charger / Battery: SGM41562 (I2C0 @ 0x03) + ADC1 on GPIO1 (2.0x divider)
+ *   - RTC: PCF8563/BM8563 (I2C0 @ 0x51), synced via NTP when Wi-Fi connects
+ *   - Buttons: Power/wake=GPIO2 (active-low), Up=GPIO21, Down=GPIO9, Aux=GPIO5, Slide=GPIO6
+ *   - Power rails: GPIO4 latch (HIGH, held in deep sleep), GPIO0 peripheral rail (active-low)
+ *   - Storage: 4-bit SDMMC microSD (CLK=41, CMD=42, D0=40, D1=39, D2=44, D3=43, CD=38)
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/rtc_io.h"
+#include "driver/sdmmc_host.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_sleep.h"
+#include "esp_sntp.h"
+#include "esp_timer.h"
+#include "esp_vfs_fat.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "sdmmc_cmd.h"
+
+#include "muse_board.h"
+#include "muse_link.h"
+#include "eink/muse_eink.h"
+#include "picco/picco_hw.h"
+
+#define SCREEN_W 480
+#define SCREEN_H 800
+
+/* Pin definitions (confirmed from FreeInk PICCO profile) */
+#define PICCO_GPIO_PERIPH_EN   GPIO_NUM_0   /* active-low peripheral rail */
+#define PICCO_GPIO_BAT_ADC     GPIO_NUM_1   /* ADC1_CH0, 2.0x divider */
+#define PICCO_GPIO_BTN_POWER   GPIO_NUM_2   /* active-low, RTC ext0 wake */
+#define PICCO_GPIO_PWR_LATCH   GPIO_NUM_4   /* drive HIGH, hold in deep sleep */
+#define PICCO_GPIO_BTN_AUX     GPIO_NUM_5   /* active-low */
+#define PICCO_GPIO_SLIDE_SW    GPIO_NUM_6   /* INPUT_PULLUP, LOW = ON */
+#define PICCO_GPIO_I2C_SDA     GPIO_NUM_7
+#define PICCO_GPIO_I2C_SCL     GPIO_NUM_8
+#define PICCO_GPIO_BTN_DOWN    GPIO_NUM_9   /* active-low */
+#define PICCO_GPIO_TOUCH_RST   GPIO_NUM_10
+#define PICCO_GPIO_TOUCH_INT   GPIO_NUM_11  /* active-low */
+#define PICCO_GPIO_BTN_UP      GPIO_NUM_21  /* active-low */
+
+#define PICCO_GPIO_SD_CD       GPIO_NUM_38
+#define PICCO_GPIO_SD_D1       GPIO_NUM_39
+#define PICCO_GPIO_SD_D0       GPIO_NUM_40
+#define PICCO_GPIO_SD_CLK      GPIO_NUM_41
+#define PICCO_GPIO_SD_CMD      GPIO_NUM_42
+#define PICCO_GPIO_SD_D3       GPIO_NUM_43
+#define PICCO_GPIO_SD_D2       GPIO_NUM_44
+
+#define PICCO_I2C_ADDR_CHARGER 0x03  /* SGM41562 */
+#define PICCO_I2C_ADDR_TOUCH   0x24  /* Parade TMA525C */
+#define PICCO_I2C_ADDR_FL      0x38  /* Dual-channel warm/cool LED driver */
+#define PICCO_I2C_ADDR_RTC     0x51  /* PCF8563 / BM8563 */
+
+static const char *TAG = "picco";
+
+static muse_gpio_button_t s_btn_power, s_btn_up, s_btn_down, s_btn_aux;
+static i2c_master_bus_handle_t s_i2c_bus;
+static i2c_master_dev_handle_t s_dev_touch, s_dev_fl, s_dev_charger, s_dev_rtc;
+static SemaphoreHandle_t s_i2c_lock;
+
+static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t s_adc_cali;
+
+static bool s_touch_ready;
+static bool s_was_pressed;
+static int16_t s_last_x, s_last_y;
+
+static bool s_fl_configured;
+static uint8_t s_fl_brightness = 25;
+static uint8_t s_fl_warm = 50;
+
+static sdmmc_card_t *s_sd_card;
+static SemaphoreHandle_t s_sd_lock;
+static bool s_usbmsc_mode;
+static bool s_sntp_started;
+
+/* ─── Shared I2C helpers ────────────────────────────────────────────────── */
+
+static esp_err_t i2c_add_if_present(uint8_t addr, i2c_master_dev_handle_t *out)
+{
+    if (i2c_master_probe(s_i2c_bus, addr, 50) != ESP_OK) return ESP_ERR_NOT_FOUND;
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = addr,
+        .scl_speed_hz = 400000,
+    };
+    return i2c_master_bus_add_device(s_i2c_bus, &cfg, out);
+}
+
+static esp_err_t i2c_reg_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t val)
+{
+    if (!dev) return ESP_ERR_INVALID_STATE;
+    uint8_t buf[2] = {reg, val};
+    return i2c_master_transmit(dev, buf, sizeof(buf), 50);
+}
+
+static esp_err_t i2c_reg_read(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *out, size_t len)
+{
+    if (!dev) return ESP_ERR_INVALID_STATE;
+    return i2c_master_transmit_receive(dev, &reg, 1, out, len, 50);
+}
+
+static esp_err_t i2c_reg_update(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t mask, uint8_t val)
+{
+    uint8_t cur = 0;
+    esp_err_t err = i2c_reg_read(dev, reg, &cur, 1);
+    if (err != ESP_OK) return err;
+    return i2c_reg_write(dev, reg, (uint8_t)((cur & ~mask) | (val & mask)));
+}
+
+/* ─── Dual-channel warm/cool frontlight (@ 0x38) ────────────────────────── */
+
+static esp_err_t fl_configure_locked(void)
+{
+    if (!s_dev_fl) return ESP_ERR_NOT_FOUND;
+    esp_err_t err = i2c_reg_update(s_dev_fl, 0x00, 0x80, 0x00);  /* leave standby */
+    if (err != ESP_OK) return err;
+    vTaskDelay(pdMS_TO_TICKS(2));
+    bool ok = (i2c_reg_write(s_dev_fl, 0x50, 0x03) == ESP_OK);
+    ok = (i2c_reg_update(s_dev_fl, 0x01, 0x07, 0x00) == ESP_OK) && ok;
+    ok = (i2c_reg_write(s_dev_fl, 0x02, 0x38) == ESP_OK) && ok;
+    s_fl_configured = ok;
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
+{
+    if (!s_dev_fl) return ESP_ERR_NOT_FOUND;
+    if (brightness_pct > 100) brightness_pct = 100;
+    if (warm_pct > 100) warm_pct = 100;
+
+    if (brightness_pct == 0) {
+        i2c_reg_update(s_dev_fl, 0x00, 0x14, 0x00);
+        i2c_reg_update(s_dev_fl, 0x00, 0x0b, 0x00);
+        i2c_reg_update(s_dev_fl, 0x00, 0x80, 0x80);  /* standby */
+        s_fl_configured = false;
+        return ESP_OK;
+    }
+
+    if (!s_fl_configured) {
+        esp_err_t err = fl_configure_locked();
+        if (err != ESP_OK) return err;
+    }
+
+    /* Perceptual brightness curve (x^1.5) split across cool (reg 0x03/0x05)
+     * and warm (reg 0x04/0x06) channels, matching the PiccoDualLed hardware. */
+    float b_norm = (float)brightness_pct / 100.0f;
+    float perc = b_norm * sqrtf(b_norm);
+    float warm_f = (float)warm_pct / 100.0f;
+    float cool_f = 1.0f - warm_f;
+
+    uint8_t cool_pwm = (warm_pct < 100) ? (uint8_t)(1.0f + perc * cool_f * 183.0f) : 0;
+    uint8_t warm_pwm = (warm_pct > 0) ? (uint8_t)(1.0f + perc * warm_f * 183.0f) : 0;
+    uint8_t cool_cur = (cool_pwm > 0) ? (uint8_t)(4 + (uint8_t)(perc * 27.0f)) : 0;
+    uint8_t warm_cur = (warm_pwm > 0) ? (uint8_t)(4 + (uint8_t)(perc * 27.0f)) : 0;
+
+    i2c_reg_write(s_dev_fl, 0x03, cool_pwm);
+    i2c_reg_write(s_dev_fl, 0x04, warm_pwm);
+    i2c_reg_update(s_dev_fl, 0x05, 0x1f, cool_cur);
+    i2c_reg_update(s_dev_fl, 0x06, 0x1f, warm_cur);
+    i2c_reg_update(s_dev_fl, 0x00, 0x14, cool_pwm ? 0x04 : 0x00);
+    i2c_reg_update(s_dev_fl, 0x00, 0x0b, warm_pwm ? 0x02 : 0x00);
+    return ESP_OK;
+}
+
+esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
+{
+    if (brightness_pct > 100) brightness_pct = 100;
+    if (warm_pct > 100) warm_pct = 100;
+    s_fl_brightness = brightness_pct;
+    s_fl_warm = warm_pct;
+
+    nvs_handle_t h;
+    if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "fl_bri", s_fl_brightness);
+        nvs_set_u8(h, "fl_warm", s_fl_warm);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+
+    if (!s_i2c_lock) return ESP_OK;
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    esp_err_t err = fl_apply_locked(s_fl_brightness, s_fl_warm);
+    xSemaphoreGive(s_i2c_lock);
+    return err;
+}
+
+void picco_frontlight_get(uint8_t *brightness_pct, uint8_t *warm_pct)
+{
+    if (brightness_pct) *brightness_pct = s_fl_brightness;
+    if (warm_pct) *warm_pct = s_fl_warm;
+}
+
+/* ─── Parade TMA525C Capacitive Touch (@ 0x24) ──────────────────────────── */
+
+static uint16_t tma_crc16(const uint8_t *p, size_t n)
+{
+    uint16_t crc = 0xFFFF;
+    while (n--) {
+        crc ^= (uint16_t)(*p++) << 8;
+        for (uint8_t b = 0; b < 8; ++b) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static bool tma_wait_int(int timeout_ms)
+{
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) {
+        if (esp_timer_get_time() >= deadline) return false;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return true;
+}
+
+static uint16_t tma_read_report_locked(uint8_t *buf, uint16_t cap)
+{
+    if (!s_dev_touch) return 0;
+    uint8_t hdr[2] = {0};
+    if (i2c_master_receive(s_dev_touch, hdr, 2, 20) != ESP_OK) return 0;
+    uint16_t len = (uint16_t)hdr[0] | ((uint16_t)hdr[1] << 8);
+    if (len < 2) return 0;
+    if (len > cap) {
+        i2c_master_receive(s_dev_touch, buf, cap, 20);
+        return 0;
+    }
+    if (i2c_master_receive(s_dev_touch, buf, len, 20) != ESP_OK) return 0;
+    return len;
+}
+
+static esp_err_t touch_init_locked(void)
+{
+    const gpio_config_t rst_cfg = {
+        .pin_bit_mask = BIT64(PICCO_GPIO_TOUCH_RST),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    const gpio_config_t int_cfg = {
+        .pin_bit_mask = BIT64(PICCO_GPIO_TOUCH_INT),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&rst_cfg);
+    gpio_config(&int_cfg);
+
+    /* Stock reset timing: HIGH 1ms, LOW 10ms, HIGH 50ms */
+    gpio_set_level(PICCO_GPIO_TOUCH_RST, 1);
+    esp_rom_delay_us(1000);
+    gpio_set_level(PICCO_GPIO_TOUCH_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level(PICCO_GPIO_TOUCH_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    ESP_RETURN_ON_ERROR(i2c_add_if_present(PICCO_I2C_ADDR_TOUCH, &s_dev_touch), TAG, "TMA525C probe");
+
+    uint8_t buf[64];
+    for (int i = 0; i < 4 && gpio_get_level(PICCO_GPIO_TOUCH_INT) == 0; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        tma_read_report_locked(buf, sizeof(buf));
+    }
+
+    /* Read HID descriptor (reg 0x0001) to detect bootloader vs app mode */
+    uint8_t mode = 0;
+    const uint8_t desc_cmd[2] = {0x01, 0x00};
+    for (int attempt = 0; attempt < 3 && mode == 0; ++attempt) {
+        if (i2c_master_transmit(s_dev_touch, desc_cmd, sizeof(desc_cmd), 50) != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (tma_wait_int(400) && tma_read_report_locked(buf, sizeof(buf)) >= 3) {
+            mode = buf[2];
+        }
+    }
+
+    ESP_LOGI(TAG, "TMA525C probe ok; reported mode=0x%02x (len/buf: %02x %02x %02x) INT=%d",
+             mode, buf[0], buf[1], buf[2], gpio_get_level(PICCO_GPIO_TOUCH_INT));
+
+    /* PIP mode byte, as the stock driver reads it: 0xFF = bootloader, 0xF7 = application. */
+    if (mode == 0xFF) {
+        uint8_t pkt[] = {0x04, 0x00, 0x0B, 0x00, 0x40, 0x00, 0x01, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x17};
+        uint16_t crc = tma_crc16(&pkt[6], 4);
+        pkt[10] = (uint8_t)(crc & 0xFF);
+        pkt[11] = (uint8_t)(crc >> 8);
+        i2c_master_transmit(s_dev_touch, pkt, sizeof(pkt), 50);
+        if (tma_wait_int(400)) tma_read_report_locked(buf, sizeof(buf));
+        mode = 0xF7;
+    }
+
+    if (mode == 0xF7) {
+        const uint8_t wake_cmd[] = {0x05, 0x00, 0x00, 0x08};
+        i2c_master_transmit(s_dev_touch, wake_cmd, sizeof(wake_cmd), 50);
+        if (tma_wait_int(250)) tma_read_report_locked(buf, sizeof(buf));
+        s_touch_ready = true;
+        ESP_LOGI(TAG, "TMA525C touch ready");
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
+/* Touch, as the stock driver reads it (FreeInk InputManager): every report is a
+ * 2-byte length then the whole report; touch reports have ID 0x01, the record
+ * count in byte 5 bits 0-4 and 10-byte records from byte 7 (rec[1] bits 5-6 =
+ * event, 3 = lift-off; rec[2..3] = X, rec[4..5] = Y). A report whose records are
+ * all lift-offs, or that has none (7 bytes), is the finger leaving: missing that
+ * left every tap "held" until the next touch, so each tap needed two. */
+#define TOUCH_DRAIN_REPORTS 16
+#define TOUCH_STALE_US (3 * 1000000LL)
+static int64_t s_touch_seen_us;
+
+static bool touch_read(int16_t *x, int16_t *y)
+{
+    if (!s_touch_ready || !s_i2c_lock) return false;
+    if (gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) {
+        /* Nothing pending: a resting finger stays pressed, but not forever. */
+        if (s_was_pressed && esp_timer_get_time() - s_touch_seen_us > TOUCH_STALE_US) s_was_pressed = false;
+        if (s_was_pressed) {
+            *x = s_last_x;
+            *y = s_last_y;
+        }
+        return s_was_pressed;
+    }
+
+    uint8_t buf[128];
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    for (int n = 0; n < TOUCH_DRAIN_REPORTS; ++n) {
+        if (n > 0 && gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) break;
+        uint16_t len = tma_read_report_locked(buf, sizeof(buf));
+        if (len < 7 || buf[2] != 0x01) continue;   /* not a touch report */
+        uint8_t count = buf[5] & 0x1F;
+        bool live = false;
+        uint16_t rx = 0, ry = 0;
+        for (uint8_t i = 0; i < count && 7u + (i + 1u) * 10u <= len; ++i) {
+            const uint8_t *rec = &buf[7 + i * 10];
+            if (((rec[1] >> 5) & 0x03) == 3) continue;   /* lift-off record */
+            rx = (uint16_t)rec[2] | ((uint16_t)rec[3] << 8);
+            ry = (uint16_t)rec[4] | ((uint16_t)rec[5] << 8);
+            live = true;
+            break;
+        }
+        if (!live) {
+            s_was_pressed = false;
+            continue;
+        }
+        /* Stock orientation (FreeInk InputManager): x = 480 - X, y = 800 - Y. */
+        int16_t px = (rx <= SCREEN_W) ? (int16_t)(SCREEN_W - rx) : 0;
+        int16_t py = (ry <= SCREEN_H) ? (int16_t)(SCREEN_H - ry) : 0;
+        if (px >= SCREEN_W) px = SCREEN_W - 1;
+        if (py >= SCREEN_H) py = SCREEN_H - 1;
+        if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();
+        s_was_pressed = true;
+        s_last_x = px;
+        s_last_y = py;
+        s_touch_seen_us = esp_timer_get_time();
+    }
+    xSemaphoreGive(s_i2c_lock);
+
+    if (s_was_pressed) {
+        *x = s_last_x;
+        *y = s_last_y;
+    }
+    return s_was_pressed;
+}
+
+/* ─── PCF8563 Hardware RTC (@ 0x51) + NTP Sync ──────────────────────────── */
+
+static uint8_t bcd2bin(uint8_t v) { return (uint8_t)((v & 0x0F) + ((v >> 4) * 10)); }
+static uint8_t bin2bcd(uint8_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
+
+esp_err_t picco_rtc_read(struct tm *out_tm)
+{
+    if (!out_tm || !s_dev_rtc || !s_i2c_lock) return ESP_ERR_INVALID_STATE;
+    uint8_t r[7] = {0};
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    esp_err_t err = i2c_reg_read(s_dev_rtc, 0x02, r, sizeof(r));
+    xSemaphoreGive(s_i2c_lock);
+    if (err != ESP_OK) return err;
+    if (r[0] & 0x80) return ESP_ERR_INVALID_RESPONSE;  /* VL bit set: clock integrity lost */
+
+    memset(out_tm, 0, sizeof(*out_tm));
+    out_tm->tm_sec = bcd2bin(r[0] & 0x7F);
+    out_tm->tm_min = bcd2bin(r[1] & 0x7F);
+    out_tm->tm_hour = bcd2bin(r[2] & 0x3F);
+    out_tm->tm_mday = bcd2bin(r[3] & 0x3F);
+    out_tm->tm_wday = r[4] & 0x07;
+    out_tm->tm_mon = bcd2bin(r[5] & 0x1F) - 1;
+    out_tm->tm_year = bcd2bin(r[6]) + 100;  /* 2000 + yy -> years since 1900 */
+    return ESP_OK;
+}
+
+esp_err_t picco_rtc_write(const struct tm *in_tm)
+{
+    if (!in_tm || !s_dev_rtc || !s_i2c_lock) return ESP_ERR_INVALID_STATE;
+    uint8_t pkt[8] = {
+        0x02,
+        bin2bcd((uint8_t)in_tm->tm_sec),
+        bin2bcd((uint8_t)in_tm->tm_min),
+        bin2bcd((uint8_t)in_tm->tm_hour),
+        bin2bcd((uint8_t)in_tm->tm_mday),
+        (uint8_t)(in_tm->tm_wday & 0x07),
+        bin2bcd((uint8_t)(in_tm->tm_mon + 1)),
+        bin2bcd((uint8_t)((in_tm->tm_year >= 100) ? (in_tm->tm_year - 100) : 0)),
+    };
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    esp_err_t err = i2c_master_transmit(s_dev_rtc, pkt, sizeof(pkt), 50);
+    xSemaphoreGive(s_i2c_lock);
+    return err;
+}
+
+static void sntp_sync_cb(struct timeval *tv)
+{
+    (void)tv;
+    time_t now = time(NULL);
+    struct tm utc = {0};
+    gmtime_r(&now, &utc);
+    if (utc.tm_year >= 125) {
+        picco_rtc_write(&utc);
+        ESP_LOGI(TAG, "NTP synced -> PCF8563 RTC updated (%04d-%02d-%02d %02d:%02d UTC)",
+                 utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min);
+    }
+}
+
+void picco_ntp_sync_now(void)
+{
+    if (!s_sntp_started) {
+        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "pool.ntp.org");
+        esp_sntp_setservername(1, "time.google.com");
+        esp_sntp_set_time_sync_notification_cb(sntp_sync_cb);
+        esp_sntp_init();
+        s_sntp_started = true;
+    } else {
+        esp_sntp_restart();
+    }
+}
+
+/* ─── 4-Bit SDMMC microSD Card (/sdcard) ────────────────────────────────── */
+
+static void ensure_sd_dirs(void)
+{
+    mkdir("/sdcard/news", 0755);
+    mkdir("/sdcard/books", 0755);
+    mkdir("/sdcard/manga", 0755);
+    mkdir("/sdcard/muse", 0755);
+    mkdir("/sdcard/.picco_state", 0755);
+}
+
+static esp_err_t sd_mount_locked(void)
+{
+    if (s_sd_card) return ESP_OK;
+    if (s_usbmsc_mode) return ESP_ERR_INVALID_STATE;
+
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 4;
+    slot.clk = PICCO_GPIO_SD_CLK;
+    slot.cmd = PICCO_GPIO_SD_CMD;
+    slot.d0 = PICCO_GPIO_SD_D0;
+    slot.d1 = PICCO_GPIO_SD_D1;
+    slot.d2 = PICCO_GPIO_SD_D2;
+    slot.d3 = PICCO_GPIO_SD_D3;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    const esp_vfs_fat_sdmmc_mount_config_t cfg = {
+        .format_if_mount_failed = false,
+        .max_files = 8,
+        .allocation_unit_size = 16 * 1024,
+    };
+    esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &cfg, &s_sd_card);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "microSD mounted at /sdcard (%.1f GB)",
+                 (double)s_sd_card->csd.capacity * s_sd_card->csd.sector_size / (1024.0 * 1024.0 * 1024.0));
+        ensure_sd_dirs();
+    } else {
+        s_sd_card = NULL;
+    }
+    return err;
+}
+
+bool picco_sd_mounted(void)
+{
+    return s_sd_card != NULL;
+}
+
+esp_err_t picco_sd_remount(void)
+{
+    if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    esp_err_t err = sd_mount_locked();
+    xSemaphoreGive(s_sd_lock);
+    return err;
+}
+
+esp_err_t picco_sd_unmount(void)
+{
+    if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    if (s_sd_card) {
+        esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
+        s_sd_card = NULL;
+    }
+    xSemaphoreGive(s_sd_lock);
+    return ESP_OK;
+}
+
+bool picco_usbmsc_active(void) { return s_usbmsc_mode; }
+
+esp_err_t picco_usbmsc_set(bool enable)
+{
+    if (enable == s_usbmsc_mode) return ESP_OK;
+    if (enable) {
+        picco_sd_unmount();
+        s_usbmsc_mode = true;
+        ESP_LOGI(TAG, "USB-MSC mode armed: /sdcard unmounted for host access");
+    } else {
+        s_usbmsc_mode = false;
+        picco_sd_remount();
+        ESP_LOGI(TAG, "USB-MSC mode exited: /sdcard remounted");
+    }
+    return ESP_OK;
+}
+
+static void sd_hotplug_task(void *arg)
+{
+    (void)arg;
+    int64_t retry_at = 0;
+    for (;;) {
+        if (!s_usbmsc_mode && s_sd_lock) {
+            xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+            bool inserted = (gpio_get_level(PICCO_GPIO_SD_CD) == 0);
+            if (!inserted && s_sd_card) {
+                esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
+                s_sd_card = NULL;
+                ESP_LOGI(TAG, "microSD removed");
+            } else if (inserted && !s_sd_card && esp_timer_get_time() >= retry_at) {
+                if (sd_mount_locked() != ESP_OK) {
+                    retry_at = esp_timer_get_time() + 5000000;
+                }
+            }
+            xSemaphoreGive(s_sd_lock);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+/* ─── Battery ADC + SGM41562 Charger (@ 0x03) ───────────────────────────── */
+
+static esp_err_t read_power(muse_power_t *out)
+{
+    out->usb = false;
+    out->charging = false;
+    out->charge_done = false;
+    out->battery_pct = -1;
+    out->battery_mv = 0;
+
+    if (s_adc) {
+        int raw = 0, mv = 0;
+        if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
+            if (s_adc_cali && adc_cali_raw_to_voltage(s_adc_cali, raw, &mv) == ESP_OK) {
+                out->battery_mv = (uint16_t)(mv * 2);
+            } else {
+                out->battery_mv = (uint16_t)((raw * 3300 / 4095) * 2);
+            }
+            /* Standard 1S LiPo curve (3300 mV = 0%, 4180 mV = 100%) */
+            int pct = ((int)out->battery_mv - 3300) * 100 / (4180 - 3300);
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            out->battery_pct = pct;
+        }
+    }
+
+    if (s_dev_charger && s_i2c_lock) {
+        uint8_t status = 0;
+        xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+        esp_err_t err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
+        xSemaphoreGive(s_i2c_lock);
+        if (err == ESP_OK) {
+            /* SGM41562 REG08: bit 2 = PG_STAT (USB power good), bits[4:3] = CHRG_STAT */
+            out->usb = (status & (1u << 2)) != 0;
+            uint8_t chg = (status >> 3) & 0x03;
+            out->charging = out->usb && (chg == 1 || chg == 2);
+            out->charge_done = out->usb && (chg == 3);
+        }
+    }
+    return ESP_OK;
+}
+
+/* ─── Buttons, Slide Switch, and Deep Sleep ─────────────────────────────── */
+
+bool picco_slide_switch_on(void)
+{
+    return gpio_get_level(PICCO_GPIO_SLIDE_SW) == 0;
+}
+
+static unsigned poll_buttons(void)
+{
+    unsigned pwr = muse_gpio_button_poll(&s_btn_power);
+    unsigned up = muse_gpio_button_poll(&s_btn_up);
+    unsigned dn = muse_gpio_button_poll(&s_btn_down);
+    unsigned aux = muse_gpio_button_poll(&s_btn_aux);
+
+    if (pwr || up || dn || aux) {
+        ESP_LOGD(TAG, "buttons: pwr=0x%x up=0x%x down=0x%x aux=0x%x", pwr, up, dn, aux);
+    }
+    /* The press that powered the device on (a finger still on the button, or the
+     * emulator holding Power at boot) must not sleep the screen when it's let go. */
+    static bool s_boot_power_swallow;
+    if ((pwr & MUSE_BTN_TALK_PRESS) && esp_timer_get_time() < 3000000) s_boot_power_swallow = true;
+    if (s_boot_power_swallow) {
+        if (pwr & MUSE_BTN_TALK_RELEASE) s_boot_power_swallow = false;
+        pwr = 0;
+    }
+    unsigned mask = 0;
+    if (pwr & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_POWER_PRESS;
+    if (pwr & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_POWER_RELEASE;
+    if (up & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_UP;
+    if (dn & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_DOWN;
+    if (aux & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_AUX_PRESS;
+    if (aux & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_AUX_RELEASE;
+    return mask;
+}
+
+static void wait_buttons(int timeout_ms)
+{
+    muse_gpio_button_t *const lines[] = {&s_btn_power, &s_btn_up, &s_btn_down, &s_btn_aux};
+    muse_gpio_buttons_wait(lines, 4, timeout_ms);
+}
+
+void picco_enter_deep_sleep(void)
+{
+    ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)");
+
+    /* 1. Turn off frontlight & put TMA525C touch into sleep */
+    if (s_i2c_lock) {
+        xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+        fl_apply_locked(0, 0);
+        if (s_dev_touch) {
+            const uint8_t sleep_cmd[] = {0x05, 0x00, 0x01, 0x08};
+            i2c_master_transmit(s_dev_touch, sleep_cmd, sizeof(sleep_cmd), 50);
+            uint8_t buf[16];
+            if (tma_wait_int(200)) tma_read_report_locked(buf, sizeof(buf));
+        }
+        xSemaphoreGive(s_i2c_lock);
+    }
+
+    /* 2. Unmount microSD cleanly before cutting peripheral rail */
+    picco_sd_unmount();
+
+    /* 3. Pull touch pins down in RTC domain to prevent leakage */
+    const gpio_num_t rtc_pd_pins[] = {PICCO_GPIO_TOUCH_RST, PICCO_GPIO_TOUCH_INT, GPIO_NUM_12};
+    for (size_t i = 0; i < sizeof(rtc_pd_pins) / sizeof(rtc_pd_pins[0]); ++i) {
+        rtc_gpio_init(rtc_pd_pins[i]);
+        rtc_gpio_set_direction(rtc_pd_pins[i], RTC_GPIO_MODE_INPUT_ONLY);
+        rtc_gpio_pullup_dis(rtc_pd_pins[i]);
+        rtc_gpio_pulldown_en(rtc_pd_pins[i]);
+    }
+
+    /* 4. Cut active-low peripheral rail (GPIO0 HIGH) and hold power latch (GPIO4 HIGH) */
+    gpio_set_level(PICCO_GPIO_PERIPH_EN, 1);
+    gpio_hold_en(PICCO_GPIO_PWR_LATCH);
+
+    /* 5. Wake on Power button (GPIO2 active-low) */
+    rtc_gpio_pullup_en(PICCO_GPIO_BTN_POWER);
+    rtc_gpio_pulldown_dis(PICCO_GPIO_BTN_POWER);
+    esp_sleep_enable_ext0_wakeup(PICCO_GPIO_BTN_POWER, 0);
+
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_deep_sleep_start();
+}
+
+static esp_err_t power_off(void)
+{
+    picco_enter_deep_sleep();
+    return ESP_OK;
+}
+
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(PICCO_GPIO_BTN_POWER, true);
+}
+
+/* ─── Board Init ────────────────────────────────────────────────────────── */
+
+static esp_err_t init(void)
+{
+    /* 1. Power latch (GPIO4 HIGH, held) & active-low peripheral rail (GPIO0 LOW) */
+    gpio_hold_dis(PICCO_GPIO_PWR_LATCH);
+    const gpio_config_t pwr_out = {
+        .pin_bit_mask = BIT64(PICCO_GPIO_PWR_LATCH) | BIT64(PICCO_GPIO_PERIPH_EN),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&pwr_out), TAG, "power GPIOs");
+    gpio_set_level(PICCO_GPIO_PWR_LATCH, 1);
+    gpio_set_level(PICCO_GPIO_PERIPH_EN, 0);  /* active-low: enable peripheral rail */
+    vTaskDelay(pdMS_TO_TICKS(15));
+
+    /* 2. Buttons, slide switch, and SD card-detect */
+    const gpio_config_t sw_in = {
+        .pin_bit_mask = BIT64(PICCO_GPIO_SLIDE_SW) | BIT64(PICCO_GPIO_SD_CD),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&sw_in), TAG, "switch/CD GPIOs");
+    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_btn_power, PICCO_GPIO_BTN_POWER), TAG, "power btn");
+    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_btn_up, PICCO_GPIO_BTN_UP), TAG, "up btn");
+    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_btn_down, PICCO_GPIO_BTN_DOWN), TAG, "down btn");
+    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_btn_aux, PICCO_GPIO_BTN_AUX), TAG, "aux btn");
+
+    /* 3. Battery ADC (GPIO1 / ADC1_CH0) */
+    adc_oneshot_unit_init_cfg_t adc_cfg = {.unit_id = ADC_UNIT_1};
+    if (adc_oneshot_new_unit(&adc_cfg, &s_adc) == ESP_OK) {
+        adc_oneshot_chan_cfg_t chan_cfg = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
+        adc_oneshot_config_channel(s_adc, ADC_CHANNEL_0, &chan_cfg);
+        adc_cali_curve_fitting_config_t cali_cfg = {
+            .unit_id = ADC_UNIT_1,
+            .chan = ADC_CHANNEL_0,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_adc_cali);
+    }
+
+    /* 4. Shared I2C0 bus (SDA7 / SCL8 @ 400 kHz): Touch, Frontlight, Charger, RTC */
+    s_i2c_lock = xSemaphoreCreateMutex();
+    const i2c_master_bus_config_t i2c_cfg = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = PICCO_GPIO_I2C_SDA,
+        .scl_io_num = PICCO_GPIO_I2C_SCL,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c_bus), TAG, "shared I2C0");
+
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    if (i2c_add_if_present(PICCO_I2C_ADDR_FL, &s_dev_fl) == ESP_OK) {
+        nvs_handle_t h;
+        if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
+            nvs_get_u8(h, "fl_bri", &s_fl_brightness);
+            nvs_get_u8(h, "fl_warm", &s_fl_warm);
+            nvs_close(h);
+        }
+        fl_apply_locked(s_fl_brightness, s_fl_warm);
+    }
+    i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger);
+    i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
+    if (touch_init_locked() != ESP_OK) {
+        ESP_LOGW(TAG, "TMA525C touch unavailable; physical buttons remain active");
+    }
+    xSemaphoreGive(s_i2c_lock);
+
+    /* Restore system wall clock from PCF8563 RTC at boot */
+    struct tm rtc_tm = {0};
+    if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
+        struct timeval tv = {.tv_sec = mktime(&rtc_tm), .tv_usec = 0};
+        settimeofday(&tv, NULL);
+    }
+
+    /* 5. Mount 4-bit SDMMC microSD & start hotplug monitor */
+    s_sd_lock = xSemaphoreCreateMutex();
+    if (gpio_get_level(PICCO_GPIO_SD_CD) == 0) {
+        picco_sd_remount();
+    }
+    xTaskCreate(sd_hotplug_task, "picco_sd", 4096, NULL, 2, NULL);
+
+    return ESP_OK;
+}
+
+static const muse_board_t s_board = {
+    .name = "BOOX Picco",
+    .width = SCREEN_W,
+    .height = SCREEN_H,
+    .epaper = true,
+    .touch = true,
+    .touch_talk = false,
+    .diagonal_in = 3.97f,
+    .talk_button = "Power button",
+    .power_button = "Power",
+    .frame_ms = 250,
+    .init = init,
+    .display_pause = muse_eink_display_pause,
+    .touch_read = touch_read,
+    .poll_buttons = poll_buttons,
+    .wait_buttons = wait_buttons,
+    .read_power = read_power,
+    .charged = MUSE_CHARGED_DONE,
+    .power_off = power_off,
+    .safe_key = safe_key,
+};
+
+const muse_board_t *muse_board_get(void)
+{
+    return &s_board;
+}

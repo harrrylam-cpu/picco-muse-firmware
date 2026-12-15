@@ -1,0 +1,325 @@
+/*
+ * BOOX Picco — OPDS 1.2 Catalog Browser & Direct Downloader.
+ */
+
+#include "picco_opds.h"
+#include "picco_hw.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+
+static const char *TAG = "picco.opds";
+
+static picco_opds_server_t s_servers[PICCO_OPDS_MAX_SERVERS];
+static int s_server_count;
+
+void picco_opds_init(void)
+{
+    s_server_count = 0;
+
+    /* Built-in legitimate public-domain OPDS catalogs */
+    strlcpy(s_servers[s_server_count].name, "Standard Ebooks", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://standardebooks.org/feeds/opds", sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl, "https://standardebooks.org/feeds/opds/all?query={q}",
+            sizeof(s_servers[0].search_tmpl));
+    s_server_count++;
+
+    strlcpy(s_servers[s_server_count].name, "Project Gutenberg", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://m.gutenberg.org/ebooks.opds/", sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl, "https://m.gutenberg.org/ebooks/search.opds/?query={q}",
+            sizeof(s_servers[0].search_tmpl));
+    s_server_count++;
+
+    /* Load additional user-configured OPDS servers (Calibre-Web, Komga, Kavita) from SD */
+    FILE *f = fopen("/sdcard/picco_config.json", "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz > 0 && sz < 16384) {
+        char *buf = (char *)malloc((size_t)sz + 1);
+        if (buf && fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
+            buf[sz] = '\0';
+            cJSON *root = cJSON_Parse(buf);
+            cJSON *arr = root ? cJSON_GetObjectItem(root, "opds_servers") : NULL;
+            if (cJSON_IsArray(arr)) {
+                int n = cJSON_GetArraySize(arr);
+                for (int i = 0; i < n && s_server_count < PICCO_OPDS_MAX_SERVERS; ++i) {
+                    cJSON *it = cJSON_GetArrayItem(arr, i);
+                    cJSON *nm = cJSON_GetObjectItem(it, "name");
+                    cJSON *ur = cJSON_GetObjectItem(it, "url");
+                    if (cJSON_IsString(nm) && cJSON_IsString(ur)) {
+                        strlcpy(s_servers[s_server_count].name, nm->valuestring, sizeof(s_servers[0].name));
+                        strlcpy(s_servers[s_server_count].url, ur->valuestring, sizeof(s_servers[0].url));
+                        snprintf(s_servers[s_server_count].search_tmpl,
+                                 sizeof(s_servers[0].search_tmpl), "%s/search?query={q}", ur->valuestring);
+                        s_server_count++;
+                    }
+                }
+            }
+            if (root) cJSON_Delete(root);
+        }
+        free(buf);
+    }
+    fclose(f);
+}
+
+int picco_opds_server_count(void) { return s_server_count; }
+
+const picco_opds_server_t *picco_opds_get_server(int idx)
+{
+    if (idx < 0 || idx >= s_server_count) return NULL;
+    return &s_servers[idx];
+}
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} opds_buf_t;
+
+static esp_err_t opds_http_ev(esp_http_client_event_t *evt)
+{
+    opds_buf_t *b = (opds_buf_t *)evt->user_data;
+    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) return ESP_OK;
+    if (b->len + evt->data_len + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 16384;
+        while (nc < b->len + evt->data_len + 1) nc *= 2;
+        if (nc > 256 * 1024) return ESP_ERR_NO_MEM;
+        char *nb = (char *)heap_caps_realloc(b->buf, nc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nb) return ESP_ERR_NO_MEM;
+        b->buf = nb;
+        b->cap = nc;
+    }
+    memcpy(b->buf + b->len, evt->data, evt->data_len);
+    b->len += evt->data_len;
+    b->buf[b->len] = '\0';
+    return ESP_OK;
+}
+
+static void extract_tag(const char *start, const char *end, const char *open_tag, const char *close_tag,
+                        char *out, size_t cap)
+{
+    out[0] = '\0';
+    const char *a = strstr(start, open_tag);
+    if (!a || a >= end) return;
+    a = strchr(a, '>');
+    if (!a || a >= end) return;
+    a++;
+    const char *b = strstr(a, close_tag);
+    if (!b || b > end) return;
+    size_t n = (size_t)(b - a);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, a, n);
+    out[n] = '\0';
+}
+
+static void extract_attr(const char *tag_start, const char *tag_end, const char *attr, char *out, size_t cap)
+{
+    out[0] = '\0';
+    const char *p = strstr(tag_start, attr);
+    if (!p || p >= tag_end) return;
+    p += strlen(attr);
+    char q = *p;
+    if (q != '"' && q != '\'') return;
+    p++;
+    const char *e = strchr(p, q);
+    if (!e || e > tag_end) return;
+    size_t n = (size_t)(e - p);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+static void resolve_url(const char *base, const char *href, char *out, size_t cap)
+{
+    if (strncmp(href, "http://", 7) == 0 || strncmp(href, "https://", 8) == 0) {
+        strlcpy(out, href, cap);
+        return;
+    }
+    const char *scheme_end = strstr(base, "://");
+    const char *host_end = scheme_end ? strchr(scheme_end + 3, '/') : NULL;
+    size_t origin_len = host_end ? (size_t)(host_end - base) : strlen(base);
+    if (href[0] == '/') {
+        snprintf(out, cap, "%.*s%s", (int)origin_len, base, href);
+    } else {
+        snprintf(out, cap, "%.*s/%s", (int)origin_len, base, href);
+    }
+}
+
+esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out, int *out_count)
+{
+    if (!url || !out || !out_count) return ESP_ERR_INVALID_ARG;
+    *out_count = 0;
+
+    opds_buf_t body = {0};
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .event_handler = opds_http_ev,
+        .user_data = &body,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) return ESP_ERR_NO_MEM;
+    esp_err_t err = esp_http_client_perform(cli);
+    int code = esp_http_client_get_status_code(cli);
+    esp_http_client_cleanup(cli);
+    if (err != ESP_OK || code != 200 || !body.buf) {
+        free(body.buf);
+        return ESP_FAIL;
+    }
+
+    const char *p = body.buf;
+    int count = 0;
+    while (count < max_out && (p = strstr(p, "<entry")) != NULL) {
+        const char *end = strstr(p, "</entry>");
+        if (!end) break;
+
+        picco_opds_entry_t *e = &out[count];
+        memset(e, 0, sizeof(*e));
+        extract_tag(p, end, "<title", "</title>", e->title, sizeof(e->title));
+        extract_tag(p, end, "<name", "</name>", e->author, sizeof(e->author));
+
+        /* Prefer epub/cbz acquisition link; fall back to subsection link */
+        const char *lp = p;
+        char fallback_href[224] = {0};
+        while ((lp = strstr(lp, "<link")) != NULL && lp < end) {
+            const char *le = strchr(lp, '>');
+            if (!le || le > end) break;
+            char href[224], type[96], rel[96];
+            extract_attr(lp, le, "href=", href, sizeof(href));
+            extract_attr(lp, le, "type=", type, sizeof(type));
+            extract_attr(lp, le, "rel=", rel, sizeof(rel));
+            if (href[0]) {
+                if (strstr(type, "epub") || strstr(type, "cbz") || strstr(rel, "acquisition")) {
+                    resolve_url(url, href, e->href, sizeof(e->href));
+                    e->is_download = true;
+                    break;
+                } else if (!fallback_href[0] && strstr(type, "atom+xml")) {
+                    resolve_url(url, href, fallback_href, sizeof(fallback_href));
+                }
+            }
+            lp = le + 1;
+        }
+        if (!e->href[0] && fallback_href[0]) {
+            strlcpy(e->href, fallback_href, sizeof(e->href));
+            e->is_download = false;
+        }
+        if (e->title[0] && e->href[0]) count++;
+        p = end + 8;
+    }
+
+    free(body.buf);
+    *out_count = count;
+    ESP_LOGI(TAG, "OPDS fetched %d entries from %s", count, url);
+    return ESP_OK;
+}
+
+static void url_encode(const char *src, char *dst, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 4 < cap; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (isalnum(c) || c == '-' || c == '_' || c == '.') {
+            dst[j++] = (char)c;
+        } else if (c == ' ') {
+            dst[j++] = '+';
+        } else {
+            dst[j++] = '%';
+            dst[j++] = hex[c >> 4];
+            dst[j++] = hex[c & 0x0F];
+        }
+    }
+    dst[j] = '\0';
+}
+
+esp_err_t picco_opds_search(int server_idx, const char *query,
+                            picco_opds_entry_t *out, int max_out, int *out_count)
+{
+    const picco_opds_server_t *srv = picco_opds_get_server(server_idx);
+    if (!srv || !query) return ESP_ERR_INVALID_ARG;
+    char enc[128];
+    url_encode(query, enc, sizeof(enc));
+
+    char url[320];
+    const char *ph = strstr(srv->search_tmpl, "{q}");
+    if (ph) {
+        snprintf(url, sizeof(url), "%.*s%s%s", (int)(ph - srv->search_tmpl), srv->search_tmpl, enc, ph + 3);
+    } else {
+        snprintf(url, sizeof(url), "%s?query=%s", srv->url, enc);
+    }
+    return picco_opds_fetch(url, out, max_out, out_count);
+}
+
+esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path, size_t path_cap)
+{
+    if (!entry || !entry->href[0] || !picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
+
+    bool is_cbz = (strstr(entry->href, ".cbz") != NULL);
+    char safe[64];
+    size_t j = 0;
+    for (size_t i = 0; entry->title[i] && j + 1 < sizeof(safe); ++i) {
+        unsigned char c = (unsigned char)entry->title[i];
+        safe[j++] = (isalnum(c) || c == '-' || c == '_') ? (char)c : '_';
+    }
+    safe[j] = '\0';
+    if (!safe[0]) strlcpy(safe, "download", sizeof(safe));
+
+    char path[192];
+    snprintf(path, sizeof(path), "/sdcard/%s/%s.%s",
+             is_cbz ? "manga" : "books", safe, is_cbz ? "cbz" : "epub");
+
+    esp_http_client_config_t cfg = {
+        .url = entry->href,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 30000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) return ESP_ERR_NO_MEM;
+
+    esp_err_t err = esp_http_client_open(cli, 0);
+    if (err != ESP_OK) {
+        esp_http_client_cleanup(cli);
+        return err;
+    }
+    esp_http_client_fetch_headers(cli);
+    int code = esp_http_client_get_status_code(cli);
+    if (code != 200) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return ESP_FAIL;
+    }
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return ESP_FAIL;
+    }
+
+    uint8_t *buf = (uint8_t *)malloc(4096);
+    int r = 0;
+    while (buf && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
+        fwrite(buf, 1, (size_t)r, f);
+    }
+    free(buf);
+    fclose(f);
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+
+    if (saved_path && path_cap) strlcpy(saved_path, path, path_cap);
+    ESP_LOGI(TAG, "Downloaded OPDS item -> %s", path);
+    return ESP_OK;
+}

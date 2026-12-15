@@ -1,0 +1,162 @@
+/*
+ * BOOX Picco — minimal read-only ZIP reader.
+ *
+ * NOTE: uses the ESP32-S3 ROM copy of miniz/tinfl for inflate. Verify the
+ * include path ("miniz.h") against the pinned ESP-IDF version on first build.
+ */
+
+#include "picco_archive.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "miniz.h"
+
+static const char *TAG = "picco.zip";
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
+{
+    if (!z || !path) return ESP_ERR_INVALID_ARG;
+    memset(z, 0, sizeof(*z));
+    z->f = fopen(path, "rb");
+    if (!z->f) return ESP_ERR_NOT_FOUND;
+
+    fseek(z->f, 0, SEEK_END);
+    long fsz = ftell(z->f);
+    if (fsz < 22) goto fail;
+
+    /* Find End Of Central Directory within the last 64 KB + 22 bytes. */
+    long tail = fsz < 65557 ? fsz : 65557;
+    uint8_t *buf = (uint8_t *)malloc((size_t)tail);
+    if (!buf) goto fail;
+    fseek(z->f, fsz - tail, SEEK_SET);
+    if (fread(buf, 1, (size_t)tail, z->f) != (size_t)tail) {
+        free(buf);
+        goto fail;
+    }
+    long eocd = -1;
+    for (long i = tail - 22; i >= 0; --i) {
+        if (buf[i] == 0x50 && buf[i + 1] == 0x4b && buf[i + 2] == 0x05 && buf[i + 3] == 0x06) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd < 0) {
+        free(buf);
+        goto fail;
+    }
+    int total = rd16(buf + eocd + 10);
+    uint32_t cd_size = rd32(buf + eocd + 12);
+    uint32_t cd_off = rd32(buf + eocd + 16);
+    free(buf);
+    if (total <= 0 || cd_size == 0 || cd_size > 4 * 1024 * 1024) goto fail;
+
+    uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    z->ents = (picco_zip_entry_t *)heap_caps_calloc((size_t)total, sizeof(picco_zip_entry_t),
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!cd || !z->ents) {
+        free(cd);
+        goto fail;
+    }
+    fseek(z->f, (long)cd_off, SEEK_SET);
+    if (fread(cd, 1, cd_size, z->f) != cd_size) {
+        free(cd);
+        goto fail;
+    }
+
+    uint32_t pos = 0;
+    int n = 0;
+    while (n < total && pos + 46 <= cd_size && rd32(cd + pos) == 0x02014b50u) {
+        picco_zip_entry_t *e = &z->ents[n];
+        e->method = rd16(cd + pos + 10);
+        e->csize = rd32(cd + pos + 20);
+        e->usize = rd32(cd + pos + 24);
+        uint16_t nlen = rd16(cd + pos + 28), elen = rd16(cd + pos + 30), clen = rd16(cd + pos + 32);
+        e->lh_off = rd32(cd + pos + 42);
+        if (pos + 46u + nlen > cd_size) break;
+        size_t cp = nlen < sizeof(e->name) - 1 ? nlen : sizeof(e->name) - 1;
+        memcpy(e->name, cd + pos + 46, cp);
+        e->name[cp] = '\0';
+        pos += 46u + nlen + elen + clen;
+        n++;
+    }
+    free(cd);
+    z->count = n;
+    ESP_LOGI(TAG, "%s: %d entries", path, n);
+    return n > 0 ? ESP_OK : ESP_FAIL;
+
+fail:
+    picco_zip_close(z);
+    return ESP_FAIL;
+}
+
+void picco_zip_close(picco_zip_t *z)
+{
+    if (!z) return;
+    if (z->f) fclose(z->f);
+    free(z->ents);
+    memset(z, 0, sizeof(*z));
+}
+
+int picco_zip_find(const picco_zip_t *z, const char *name)
+{
+    if (!z || !name) return -1;
+    for (int i = 0; i < z->count; ++i) {
+        if (strcasecmp(z->ents[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
+{
+    if (!z || !z->f || idx < 0 || idx >= z->count) return NULL;
+    const picco_zip_entry_t *e = &z->ents[idx];
+    if (e->usize > PICCO_ZIP_MAX_ENTRY_BYTES || e->csize > PICCO_ZIP_MAX_ENTRY_BYTES) return NULL;
+    if (e->method != 0 && e->method != 8) return NULL;
+
+    uint8_t lh[30];
+    if (fseek(z->f, (long)e->lh_off, SEEK_SET) != 0 || fread(lh, 1, 30, z->f) != 30 ||
+        rd32(lh) != 0x04034b50u) {
+        return NULL;
+    }
+    long data_off = (long)e->lh_off + 30 + rd16(lh + 26) + rd16(lh + 28);
+    if (fseek(z->f, data_off, SEEK_SET) != 0) return NULL;
+
+    uint8_t *comp = (uint8_t *)heap_caps_malloc(e->csize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!comp) return NULL;
+    if (fread(comp, 1, e->csize, z->f) != e->csize) {
+        free(comp);
+        return NULL;
+    }
+
+    if (e->method == 0) {
+        comp[e->csize] = '\0';
+        if (out_len) *out_len = e->csize;
+        return comp;
+    }
+
+    uint8_t *out = (uint8_t *)heap_caps_malloc(e->usize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) {
+        free(comp);
+        return NULL;
+    }
+    size_t got = tinfl_decompress_mem_to_mem(out, e->usize, comp, e->csize, 0);
+    free(comp);
+    if (got == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
+        ESP_LOGW(TAG, "inflate failed: %s", e->name);
+        free(out);
+        return NULL;
+    }
+    out[got] = '\0';
+    if (out_len) *out_len = got;
+    return out;
+}

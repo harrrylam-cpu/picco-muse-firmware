@@ -1,0 +1,75 @@
+name: Picco firmware release
+
+# Push a tag like `picco-v1.2.0` to build the BOOX Picco firmware and publish it
+# as a GitHub Release. The device reads latest.json from the newest release.
+on:
+  push:
+    tags: ["picco-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from the tag
+        id: ver
+        run: |
+          VERSION="${GITHUB_REF_NAME#picco-v}"
+          [ "$GITHUB_REF_TYPE" = "tag" ] || VERSION="0.0.0-dev.${GITHUB_SHA::7}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build (ESP-IDF v6.0.3, esp32s3)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.0.3
+          target: esp32s3
+          path: esp32
+          command: >-
+            idf.py -B build-boox-picco -DIDF_TARGET=esp32s3
+            -DSDKCONFIG=build-boox-picco/sdkconfig
+            "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.boox-picco"
+            -DPROJECT_VER=${{ steps.ver.outputs.version }}
+            build
+
+      - name: Package release files
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          mkdir -p dist
+          cp esp32/build-boox-picco/muse-gadget.bin dist/picco-firmware.bin
+          SHA=$(sha256sum dist/picco-firmware.bin | cut -d' ' -f1)
+          SIZE=$(stat -c %s dist/picco-firmware.bin)
+          echo "$SHA  picco-firmware.bin" > dist/picco-firmware.bin.sha256
+          cat > dist/latest.json <<EOF
+          {
+            "board": "boox-picco",
+            "version": "${VERSION}",
+            "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/picco-firmware.bin",
+            "sha256": "${SHA}",
+            "size": ${SIZE}
+          }
+          EOF
+          cat dist/latest.json
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/picco-firmware.bin
+            dist/picco-firmware.bin.sha256
+            dist/latest.json
+          generate_release_notes: true
+
+      - name: Keep artifacts for manual runs
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: picco-firmware
+          path: dist/

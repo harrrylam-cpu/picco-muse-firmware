@@ -1,0 +1,56 @@
+/*
+ * BOOX Picco — Local News, Books, and Manga Reader Engine (microSD).
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PICCO_LIST_MAX 48
+
+typedef enum {
+    PICCO_LIB_NEWS = 0,
+    PICCO_LIB_BOOKS,
+    PICCO_LIB_MANGA,
+    PICCO_LIB_MUSE,
+} picco_lib_t;
+
+typedef struct {
+    char name[96];
+    char path[192];
+    bool is_dir;
+    size_t size;
+} picco_item_t;
+
+/* List items inside /sdcard/{news,books,manga,muse} (or a specific subdirectory). */
+int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
+
+/* Open a text/markdown/news document into PSRAM, restoring saved byte offset. */
+esp_err_t picco_reader_open_text(const char *file_path);
+void picco_reader_close_text(void);
+bool picco_reader_is_open(void);
+const char *picco_reader_path(void);   /* the open document's original path ("" if none) */
+const char *picco_manga_source(void);  /* the open manga folder or .cbz */
+bool picco_manga_is_cbz(void);
+const char *picco_reader_title(void);
+const char *picco_reader_page_text(size_t *out_offset, size_t *out_total);
+void picco_reader_next_page(size_t chars_shown);
+void picco_reader_prev_page(size_t approx_chars);
+
+/* Manga folder/image page viewer (480x800 8-bit grayscale .bmp or .raw). */
+esp_err_t picco_manga_open_dir(const char *dir_path);
+/* Open a .cbz comic archive (JPEG pages) in the same viewer. */
+esp_err_t picco_manga_open_cbz(const char *cbz_path);
+int picco_manga_page_count(void);
+int picco_manga_current_page(void);
+esp_err_t picco_manga_show_page(int page_idx);
+
+#ifdef __cplusplus
+}
+#endif

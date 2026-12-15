@@ -1,0 +1,53 @@
+# BOOX Picco (Onyx BOOX Tiles): ESP32-S3, 16 MB flash, 8 MB octal PSRAM,
+# 3.97" 800x480 SSD1677/SSD2677 monochrome E-Ink, TMA525C capacitive touch,
+# dual-channel warm/cool I2C frontlight, 4-bit SDMMC microSD, SGM41562 charger,
+# PCF8563 RTC, physical page-turn buttons + slide switch.
+# Load after sdkconfig.muse:
+#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.boox-picco" build
+
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-boox-picco"
+CONFIG_MUSE_DEVICE_MODEL_NAME="BOOX Picco"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+CONFIG_MUSE_BOARD_BOOX_PICCO=y
+CONFIG_MUSE_PICCO_SD=y
+CONFIG_MUSE_PICCO_HUB=y
+CONFIG_HOMEHUB_LED_BACKEND_MUSE=y
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-Picco"
+CONFIG_HOMEHUB_BUTTON_GPIO=2
+CONFIG_HOMEHUB_BUTTON_LABEL="the Power button"
+
+# Flash & Partition Table (preserves vendor bootloader and safeboot recovery)
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+# Retail Picco layout keeps the table at 0x8000 (nvs at 0x9000); IDF 6 defaults to 0x10000.
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="devices/partitions_boox_picco.csv"
+
+# Native USB-C Serial/JTAG console (Picco has direct ESP32-S3 USB-C)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+
+# 8 MB Octal PSRAM (dio_opi)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_QUAD=n
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Power management & Wi-Fi/BLE coexistence (920 mAh battery)
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# HTTPS certificate bundle for Google Apps Script & OPDS catalogs
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+
+# Text-first Muse over Link session (Picco has no mic/speaker)
+CONFIG_MUSE_HATCH=n
+CONFIG_MUSE_LATEST_REPLY=y

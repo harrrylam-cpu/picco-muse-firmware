@@ -1,0 +1,46 @@
+/*
+ * OPDS 1.2 Catalog Browser & Direct Downloader for BOOX Picco.
+ * Supports legitimate open catalogs (Standard Ebooks, Project Gutenberg,
+ * Open Library Public Domain) and self-hosted Calibre-Web / Komga / Kavita servers.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PICCO_OPDS_MAX_SERVERS 6
+#define PICCO_OPDS_MAX_ENTRIES 24
+
+typedef struct {
+    char name[40];
+    char url[192];
+    char search_tmpl[192];  /* URL containing "{q}" */
+} picco_opds_server_t;
+
+typedef struct {
+    char title[80];
+    char author[48];
+    char href[224];
+    bool is_download;       /* true = acquisition link (.epub/.cbz), false = sub-feed */
+} picco_opds_entry_t;
+
+void picco_opds_init(void);
+int picco_opds_server_count(void);
+const picco_opds_server_t *picco_opds_get_server(int idx);
+
+/* Fetch an OPDS feed or search URL synchronously (call from worker task). */
+esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out, int *out_count);
+esp_err_t picco_opds_search(int server_idx, const char *query,
+                            picco_opds_entry_t *out, int max_out, int *out_count);
+
+/* Download an acquisition URL directly to /sdcard/books/ (or /sdcard/manga/ if .cbz). */
+esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path, size_t path_cap);
+
+#ifdef __cplusplus
+}
+#endif

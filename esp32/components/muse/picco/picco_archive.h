@@ -1,0 +1,43 @@
+/*
+ * BOOX Picco — minimal read-only ZIP reader (EPUB / CBZ containers).
+ * Supports "stored" (0) and "deflate" (8) entries; no ZIP64, no encryption.
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stddef.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PICCO_ZIP_MAX_ENTRY_BYTES (8 * 1024 * 1024)
+
+typedef struct {
+    char name[160];
+    uint32_t lh_off;
+    uint32_t csize;
+    uint32_t usize;
+    uint16_t method;
+} picco_zip_entry_t;
+
+typedef struct {
+    FILE *f;
+    picco_zip_entry_t *ents; /* PSRAM */
+    int count;
+} picco_zip_t;
+
+esp_err_t picco_zip_open(picco_zip_t *z, const char *path);
+void picco_zip_close(picco_zip_t *z);
+
+/* Case-insensitive exact name lookup. Returns entry index or -1. */
+int picco_zip_find(const picco_zip_t *z, const char *name);
+
+/* Extract an entry into a NUL-terminated PSRAM buffer. Caller free()s it. */
+uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,310 @@
+/*
+ * BOOX Picco — News, Books, and Manga Reader Engine.
+ */
+
+#include "picco_reader.h"
+#include "picco_hw.h"
+#include "picco_formats.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
+static const char *TAG = "picco.reader";
+
+static char s_doc_path[192];
+static char s_doc_title[96];
+static char *s_doc_buf;
+static size_t s_doc_len;
+static size_t s_doc_offset;
+static size_t s_page_history[64];
+static int s_page_hist_len;
+
+static picco_item_t s_manga_pages[PICCO_LIST_MAX];
+static int s_manga_count;
+static int s_manga_idx;
+static bool s_cbz_mode;
+static char s_manga_src[192];
+
+static int cmp_items_desc(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    if (ia->is_dir != ib->is_dir) return ia->is_dir ? -1 : 1;
+    return strcmp(ib->name, ia->name);
+}
+
+static int cmp_items_asc(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    return strcmp(ia->name, ib->name);
+}
+
+int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
+{
+    if (!dir_path || !out || max_out <= 0 || !picco_sd_mounted()) return 0;
+    DIR *d = opendir(dir_path);
+    if (!d) return 0;
+
+    int count = 0;
+    struct dirent *ent;
+    while (count < max_out && (ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        picco_item_t *it = &out[count];
+        memset(it, 0, sizeof(*it));
+        strlcpy(it->name, ent->d_name, sizeof(it->name));
+        strlcpy(it->path, dir_path, sizeof(it->path));
+        strlcat(it->path, "/", sizeof(it->path));
+        strlcat(it->path, ent->d_name, sizeof(it->path));
+        struct stat st;
+        if (stat(it->path, &st) == 0) {
+            it->is_dir = S_ISDIR(st.st_mode);
+            it->size = (size_t)st.st_size;
+        }
+        count++;
+    }
+    closedir(d);
+
+    /* Sort News newest-first (YYYY-MM-DD prefix), Books/Manga alphabetically */
+    if (strstr(dir_path, "/news")) {
+        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_desc);
+    } else {
+        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_asc);
+    }
+    return count;
+}
+
+static void state_path_for(const char *file_path, char *out, size_t cap)
+{
+    uint32_t h = 2166136261u;
+    for (const char *p = file_path; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    snprintf(out, cap, "/sdcard/.picco_state/%08lx.pos", (unsigned long)h);
+}
+
+static void save_offset(void)
+{
+    if (!s_doc_path[0] || !picco_sd_mounted()) return;
+    char sp[128];
+    state_path_for(s_doc_path, sp, sizeof(sp));
+    FILE *f = fopen(sp, "wb");
+    if (f) {
+        fprintf(f, "%u\n", (unsigned)s_doc_offset);
+        fclose(f);
+    }
+}
+
+static size_t load_offset(const char *file_path)
+{
+    char sp[128];
+    state_path_for(file_path, sp, sizeof(sp));
+    FILE *f = fopen(sp, "rb");
+    if (!f) return 0;
+    unsigned pos = 0;
+    if (fscanf(f, "%u", &pos) != 1) pos = 0;
+    fclose(f);
+    return (size_t)pos;
+}
+
+void picco_reader_close_text(void)
+{
+    save_offset();
+    free(s_doc_buf);
+    s_doc_buf = NULL;
+    s_doc_len = 0;
+    s_doc_offset = 0;
+    s_page_hist_len = 0;
+    s_doc_path[0] = '\0';
+    s_doc_title[0] = '\0';
+}
+
+esp_err_t picco_reader_open_text(const char *file_path)
+{
+    if (!file_path) return ESP_ERR_INVALID_ARG;
+    picco_reader_close_text();
+
+    /* EPUB / PDF are converted once to a UTF-8 text cache on the SD card. */
+    const char *read_path = file_path;
+    char cache_path[96];
+    if (picco_fmt_is_epub(file_path) || picco_fmt_is_pdf(file_path)) {
+        esp_err_t cerr = picco_fmt_to_text_cache(file_path, cache_path, sizeof(cache_path));
+        if (cerr != ESP_OK) return cerr;
+        read_path = cache_path;
+    }
+
+    FILE *f = fopen(read_path, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    /* Cap single-document RAM load to 2 MB in 8 MB PSRAM */
+    size_t to_read = (sz > 2 * 1024 * 1024) ? (2 * 1024 * 1024) : (size_t)sz;
+    s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_doc_buf) {
+        fclose(f);
+        return ESP_ERR_NO_MEM;
+    }
+    s_doc_len = fread(s_doc_buf, 1, to_read, f);
+    s_doc_buf[s_doc_len] = '\0';
+    fclose(f);
+
+    strlcpy(s_doc_path, file_path, sizeof(s_doc_path));
+    const char *slash = strrchr(file_path, '/');
+    strlcpy(s_doc_title, slash ? slash + 1 : file_path, sizeof(s_doc_title));
+
+    s_doc_offset = load_offset(file_path);
+    if (s_doc_offset >= s_doc_len) s_doc_offset = 0;
+    s_page_hist_len = 0;
+    ESP_LOGI(TAG, "Opened %s (%u bytes, offset %u)", s_doc_title, (unsigned)s_doc_len, (unsigned)s_doc_offset);
+    return ESP_OK;
+}
+
+bool picco_reader_is_open(void) { return s_doc_buf != NULL; }
+const char *picco_reader_path(void) { return s_doc_path; }
+const char *picco_manga_source(void) { return s_manga_src; }
+bool picco_manga_is_cbz(void) { return s_cbz_mode; }
+const char *picco_reader_title(void) { return s_doc_title; }
+
+const char *picco_reader_page_text(size_t *out_offset, size_t *out_total)
+{
+    if (out_offset) *out_offset = s_doc_offset;
+    if (out_total) *out_total = s_doc_len;
+    if (!s_doc_buf || s_doc_offset >= s_doc_len) return "";
+    return s_doc_buf + s_doc_offset;
+}
+
+void picco_reader_next_page(size_t chars_shown)
+{
+    if (!s_doc_buf || chars_shown == 0) return;
+    if (s_doc_offset + chars_shown < s_doc_len) {
+        if (s_page_hist_len < 64) s_page_history[s_page_hist_len++] = s_doc_offset;
+        s_doc_offset += chars_shown;
+        while (s_doc_offset < s_doc_len && (s_doc_buf[s_doc_offset] == ' ' || s_doc_buf[s_doc_offset] == '\r')) {
+            s_doc_offset++;
+        }
+        save_offset();
+    }
+}
+
+void picco_reader_prev_page(size_t approx_chars)
+{
+    if (!s_doc_buf || s_doc_offset == 0) return;
+    if (s_page_hist_len > 0) {
+        s_doc_offset = s_page_history[--s_page_hist_len];
+    } else if (s_doc_offset > approx_chars) {
+        s_doc_offset -= approx_chars;
+    } else {
+        s_doc_offset = 0;
+    }
+    save_offset();
+}
+
+/* ─── Manga 4-level Grayscale Viewer (480x800 .raw or 8-bit/24-bit .bmp) ── */
+
+esp_err_t picco_manga_open_cbz(const char *cbz_path)
+{
+    esp_err_t err = picco_cbz_open(cbz_path);
+    if (err != ESP_OK) return err;
+    s_cbz_mode = true;
+    strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
+    s_manga_count = picco_cbz_page_count();
+    s_manga_idx = 0;
+    return ESP_OK;
+}
+
+esp_err_t picco_manga_open_dir(const char *dir_path)
+{
+    if (s_cbz_mode) {
+        picco_cbz_close();
+        s_cbz_mode = false;
+    }
+    strlcpy(s_manga_src, dir_path, sizeof(s_manga_src));
+    s_manga_count = picco_reader_list(dir_path, s_manga_pages, PICCO_LIST_MAX);
+    s_manga_idx = 0;
+    return (s_manga_count > 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+int picco_manga_page_count(void) { return s_manga_count; }
+int picco_manga_current_page(void) { return s_manga_idx; }
+
+esp_err_t picco_manga_show_page(int page_idx)
+{
+    if (page_idx < 0 || page_idx >= s_manga_count) return ESP_ERR_INVALID_ARG;
+    s_manga_idx = page_idx;
+
+    if (s_cbz_mode) {
+        uint8_t *g = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
+        if (!g) return ESP_ERR_NO_MEM;
+        esp_err_t cerr = picco_cbz_render_page(page_idx, g);
+        if (cerr == ESP_OK || cerr == ESP_ERR_NOT_SUPPORTED) cerr = picco_eink_present_gray4(g);
+        free(g);
+        return cerr;
+    }
+
+    FILE *f = fopen(s_manga_pages[page_idx].path, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+
+    uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
+    if (!gray) {
+        fclose(f);
+        return ESP_ERR_NO_MEM;
+    }
+    memset(gray, 0xFF, 480 * 800);
+
+    uint8_t hdr[54] = {0};
+    size_t got = fread(hdr, 1, sizeof(hdr), f);
+    if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
+        /* Uncompressed BMP (8-bit grayscale or 24-bit RGB) */
+        uint32_t data_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) |
+                            ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
+        int32_t w = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) |
+                              ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
+        int32_t h = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) |
+                              ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
+        uint16_t bpp = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
+        bool top_down = (h < 0);
+        int ah = top_down ? -h : h;
+        int stride = ((w * (bpp / 8)) + 3) & ~3;
+        uint8_t *row = (uint8_t *)malloc((size_t)stride);
+        if (row && w > 0 && ah > 0 && (bpp == 8 || bpp == 24)) {
+            fseek(f, (long)data_off, SEEK_SET);
+            for (int y = 0; y < ah; ++y) {
+                if (fread(row, 1, (size_t)stride, f) != (size_t)stride) break;
+                int dy = top_down ? y : (ah - 1 - y);
+                if (dy < 0 || dy >= 800) continue;
+                int cw = (w < 480) ? w : 480;
+                for (int x = 0; x < cw; ++x) {
+                    if (bpp == 8) {
+                        gray[dy * 480 + x] = row[x];
+                    } else {
+                        uint8_t b = row[x * 3], g = row[x * 3 + 1], r = row[x * 3 + 2];
+                        gray[dy * 480 + x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+                    }
+                }
+            }
+        }
+        free(row);
+    } else {
+        /* Raw 480x800 8-bit grayscale image */
+        fseek(f, 0, SEEK_SET);
+        fread(gray, 1, 480 * 800, f);
+    }
+    fclose(f);
+
+    esp_err_t err = picco_eink_present_gray4(gray);
+    free(gray);
+    return err;
+}

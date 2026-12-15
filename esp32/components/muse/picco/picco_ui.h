@@ -1,0 +1,29 @@
+/*
+ * BOOX Picco E-Ink Hub UI (News, Books, Manga, Ask Muse, OPDS Catalog,
+ * Google Drive Sync, Frontlight, USB Drive, and Deep Sleep).
+ */
+#pragma once
+
+#include "eink/muse_eink_priv.h"
+
+namespace muse_eink {
+
+void picco_hub_setup(App &app);
+void picco_hub_screen(Screen &screen);
+bool picco_hub_active(void);
+void picco_hub_set_active(bool active);
+bool picco_hub_typing(void);
+bool picco_hub_keyboard_changed(void);
+bool picco_hub_tick(void);
+void picco_hub_on_button(unsigned btn_mask);
+void picco_hub_on_open_settings(void (*cb)(void));
+
+/* Physical keys for the Hub. picco_hub_key() is safe from any task: it queues
+ * the key and the UI task applies it (Up/Down move the focus, Select opens). */
+enum PiccoKey { PICCO_KEY_UP = 1, PICCO_KEY_DOWN = 2, PICCO_KEY_SELECT = 3, PICCO_KEY_HOME = 4 };
+/* PICCO_KEY_HOME also works from the Muse face: it brings the Hub back. */
+bool picco_hub_key(int key);
+/* UI task: show the Hub (if the Muse face was up) at its Home screen. */
+void picco_hub_go_home(void);
+
+}  // namespace muse_eink

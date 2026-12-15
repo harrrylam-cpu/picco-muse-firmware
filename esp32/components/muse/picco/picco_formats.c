@@ -1,0 +1,712 @@
+/*
+ * BOOX Picco — EPUB / PDF / CBZ format support.
+ *
+ * Written without a compiler available: verify on first ESP-IDF build.
+ * Items to confirm against the pinned IDF: "miniz.h" and "rom/tjpgd.h"
+ * include paths, and that the ROM TJpgDec emits RGB888.
+ */
+
+#include "picco_formats.h"
+#include "picco_archive.h"
+#include "picco_hw.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "miniz.h"
+#include "rom/tjpgd.h"
+
+static const char *TAG = "picco.fmt";
+
+#define CACHE_DIR "/sdcard/.picco_cache"
+#define PAGE_W 480
+#define PAGE_H 800
+
+/* ─── helpers ────────────────────────────────────────────────────────────── */
+
+static bool has_ext(const char *path, const char *ext)
+{
+    size_t pl = path ? strlen(path) : 0, el = strlen(ext);
+    return pl > el && strcasecmp(path + pl - el, ext) == 0;
+}
+
+bool picco_fmt_is_epub(const char *p) { return has_ext(p, ".epub"); }
+bool picco_fmt_is_pdf(const char *p) { return has_ext(p, ".pdf"); }
+bool picco_fmt_is_cbz(const char *p) { return has_ext(p, ".cbz"); }
+
+static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
+{
+    uint32_t h = 2166136261u;
+    for (const char *p = src; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    h ^= (uint32_t)size;
+    snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
+}
+
+static const char *ci_find(const char *hay, const char *needle)
+{
+    size_t nl = strlen(needle);
+    for (; *hay; ++hay) {
+        if (strncasecmp(hay, needle, nl) == 0) return hay;
+    }
+    return NULL;
+}
+
+/* Copy attribute `name` of the tag starting at `tag` (up to `end`) into out. */
+static bool tag_attr(const char *tag, const char *end, const char *name, char *out, size_t cap)
+{
+    size_t nl = strlen(name);
+    for (const char *p = tag; p + nl < end; ++p) {
+        if (strncasecmp(p, name, nl) != 0) continue;
+        if (p == tag || !isspace((unsigned char)p[-1])) continue;
+        const char *q = p + nl;
+        while (q < end && isspace((unsigned char)*q)) q++;
+        if (q >= end || *q != '=') continue;
+        q++;
+        while (q < end && isspace((unsigned char)*q)) q++;
+        if (q >= end || (*q != '"' && *q != '\'')) continue;
+        char quote = *q++;
+        const char *v = q;
+        while (q < end && *q != quote) q++;
+        size_t len = (size_t)(q - v);
+        if (len >= cap) len = cap - 1;
+        memcpy(out, v, len);
+        out[len] = '\0';
+        return true;
+    }
+    return false;
+}
+
+static void put_utf8(FILE *f, uint32_t cp)
+{
+    if (cp < 0x80) {
+        fputc((int)cp, f);
+    } else if (cp < 0x800) {
+        fputc(0xC0 | (cp >> 6), f);
+        fputc(0x80 | (cp & 0x3F), f);
+    } else if (cp < 0x10000) {
+        fputc(0xE0 | (cp >> 12), f);
+        fputc(0x80 | ((cp >> 6) & 0x3F), f);
+        fputc(0x80 | (cp & 0x3F), f);
+    } else {
+        fputc(0xF0 | (cp >> 18), f);
+        fputc(0x80 | ((cp >> 12) & 0x3F), f);
+        fputc(0x80 | ((cp >> 6) & 0x3F), f);
+        fputc(0x80 | (cp & 0x3F), f);
+    }
+}
+
+/* ─── HTML/XHTML -> text ─────────────────────────────────────────────────── */
+
+typedef struct {
+    FILE *out;
+    int newlines; /* consecutive newlines just written */
+    bool space;   /* last char written was whitespace */
+    size_t chars;
+} txt_t;
+
+static void txt_newline(txt_t *t, int want)
+{
+    while (t->newlines < want) {
+        fputc('\n', t->out);
+        t->newlines++;
+    }
+    t->space = true;
+}
+
+static void txt_char(txt_t *t, uint32_t cp)
+{
+    if (cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' || cp == 0xA0) {
+        if (!t->space) {
+            fputc(' ', t->out);
+            t->space = true;
+        }
+        return;
+    }
+    put_utf8(t->out, cp);
+    t->space = false;
+    t->newlines = 0;
+    t->chars++;
+}
+
+static uint32_t decode_entity(const char *p, size_t *consumed)
+{
+    /* p points at '&' */
+    const char *semi = strchr(p, ';');
+    if (!semi || semi - p > 10) {
+        *consumed = 1;
+        return '&';
+    }
+    *consumed = (size_t)(semi - p) + 1;
+    if (p[1] == '#') {
+        uint32_t v = (p[2] == 'x' || p[2] == 'X') ? (uint32_t)strtoul(p + 3, NULL, 16)
+                                                  : (uint32_t)strtoul(p + 2, NULL, 10);
+        return v ? v : '?';
+    }
+    static const struct { const char *n; uint32_t c; } tbl[] = {
+        {"amp", '&'},   {"lt", '<'},     {"gt", '>'},      {"quot", '"'},   {"apos", '\''},
+        {"nbsp", 0xA0}, {"mdash", 0x2014}, {"ndash", 0x2013}, {"hellip", 0x2026},
+        {"lsquo", 0x2018}, {"rsquo", 0x2019}, {"ldquo", 0x201C}, {"rdquo", 0x201D},
+    };
+    for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
+        size_t nl = strlen(tbl[i].n);
+        if ((size_t)(semi - p - 1) == nl && strncmp(p + 1, tbl[i].n, nl) == 0) return tbl[i].c;
+    }
+    return '?';
+}
+
+static bool is_block_tag(const char *name)
+{
+    static const char *blocks[] = {"p", "div", "br", "h1", "h2", "h3", "h4", "h5", "h6",
+                                   "li", "tr", "blockquote", "section", "title"};
+    for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
+        if (strcasecmp(name, blocks[i]) == 0) return true;
+    }
+    return false;
+}
+
+static void html_to_text(const char *html, txt_t *t)
+{
+    const char *p = html;
+    /* Skip anything before <body> if present. */
+    const char *body = ci_find(html, "<body");
+    if (body) p = body;
+
+    while (*p) {
+        if (*p == '<') {
+            const char *end = strchr(p, '>');
+            if (!end) break;
+            const char *n = p + 1;
+            bool closing = (*n == '/');
+            if (closing) n++;
+            char name[16];
+            size_t i = 0;
+            while (n < end && i < sizeof(name) - 1 && (isalnum((unsigned char)*n))) name[i++] = *n++;
+            name[i] = '\0';
+
+            if (!closing && (strcasecmp(name, "script") == 0 || strcasecmp(name, "style") == 0)) {
+                char close_tag[16];
+                snprintf(close_tag, sizeof(close_tag), "</%s", name);
+                const char *c = ci_find(end, close_tag);
+                if (!c) break;
+                const char *ce = strchr(c, '>');
+                p = ce ? ce + 1 : c + strlen(c);
+                continue;
+            }
+            if (p[1] == '!' || p[1] == '?') { /* comment / doctype */
+                if (strncmp(p, "<!--", 4) == 0) {
+                    const char *ce = strstr(p, "-->");
+                    p = ce ? ce + 3 : end + 1;
+                    continue;
+                }
+            }
+            if (is_block_tag(name)) {
+                bool heading = (name[0] == 'h' && isdigit((unsigned char)name[1]));
+                txt_newline(t, (closing && (heading || strcasecmp(name, "p") == 0)) ? 2 : 1);
+            }
+            p = end + 1;
+        } else if (*p == '&') {
+            size_t used;
+            uint32_t cp = decode_entity(p, &used);
+            txt_char(t, cp);
+            p += used;
+        } else {
+            /* Decode one UTF-8 sequence unchanged (keep bytes), collapsing whitespace. */
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x80) {
+                txt_char(t, c);
+                p++;
+            } else {
+                int len = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : 2;
+                for (int k = 0; k < len && *p; ++k) fputc((unsigned char)*p++, t->out);
+                t->space = false;
+                t->newlines = 0;
+                t->chars++;
+            }
+        }
+    }
+}
+
+/* ─── EPUB ───────────────────────────────────────────────────────────────── */
+
+typedef struct {
+    char id[48];
+    char href[160];
+} manifest_t;
+
+#define EPUB_MAX_ITEMS 400
+
+static void path_dir(const char *path, char *out, size_t cap)
+{
+    const char *slash = strrchr(path, '/');
+    size_t n = slash ? (size_t)(slash - path + 1) : 0;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, path, n);
+    out[n] = '\0';
+}
+
+static void join_path(const char *dir, const char *href, char *out, size_t cap)
+{
+    char tmp[400];
+    snprintf(tmp, sizeof(tmp), "%.199s%.159s", dir, href);
+    /* strip fragment, percent-decode %20, collapse "dir/../" */
+    char *hash = strchr(tmp, '#');
+    if (hash) *hash = '\0';
+    size_t o = 0;
+    for (size_t i = 0; tmp[i] && o < cap - 1; ++i) {
+        if (tmp[i] == '%' && isxdigit((unsigned char)tmp[i + 1]) && isxdigit((unsigned char)tmp[i + 2])) {
+            char hx[3] = {tmp[i + 1], tmp[i + 2], 0};
+            out[o++] = (char)strtol(hx, NULL, 16);
+            i += 2;
+        } else {
+            out[o++] = tmp[i];
+        }
+    }
+    out[o] = '\0';
+    char *dd;
+    while ((dd = strstr(out, "/../")) != NULL) {
+        char *start = dd;
+        while (start > out && start[-1] != '/') start--;
+        if (start > out) start--; /* step onto the preceding '/' */
+        char *prev = start;
+        while (prev > out && prev[-1] != '/') prev--;
+        memmove(prev, dd + 4, strlen(dd + 4) + 1);
+    }
+    if (strncmp(out, "../", 3) == 0) memmove(out, out + 3, strlen(out + 3) + 1);
+}
+
+static esp_err_t epub_to_text(const char *src, const char *dst)
+{
+    picco_zip_t z;
+    esp_err_t err = picco_zip_open(&z, src);
+    if (err != ESP_OK) return err;
+
+    err = ESP_FAIL;
+    uint8_t *container = NULL, *opf = NULL;
+    manifest_t *man = NULL;
+    FILE *out = NULL;
+
+    int ci = picco_zip_find(&z, "META-INF/container.xml");
+    if (ci < 0) goto done;
+    container = picco_zip_extract(&z, ci, NULL);
+    if (!container) goto done;
+
+    char opf_path[200] = {0};
+    const char *rf = ci_find((const char *)container, "<rootfile");
+    if (!rf || !tag_attr(rf, strchr(rf, '>') ? strchr(rf, '>') : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
+        goto done;
+
+    int oi = picco_zip_find(&z, opf_path);
+    if (oi < 0) goto done;
+    opf = picco_zip_extract(&z, oi, NULL);
+    if (!opf) goto done;
+
+    char opf_dir[200];
+    path_dir(opf_path, opf_dir, sizeof(opf_dir));
+
+    man = (manifest_t *)heap_caps_calloc(EPUB_MAX_ITEMS, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!man) goto done;
+    int mcount = 0;
+    for (const char *p = ci_find((const char *)opf, "<item "); p && mcount < EPUB_MAX_ITEMS;
+         p = ci_find(p + 5, "<item ")) {
+        const char *end = strchr(p, '>');
+        if (!end) break;
+        if (tag_attr(p, end, "id", man[mcount].id, sizeof(man[mcount].id)) &&
+            tag_attr(p, end, "href", man[mcount].href, sizeof(man[mcount].href))) {
+            mcount++;
+        }
+    }
+
+    mkdir(CACHE_DIR, 0775);
+    out = fopen(dst, "wb");
+    if (!out) goto done;
+    txt_t t = {.out = out, .newlines = 2, .space = true};
+
+    int chapters = 0;
+    for (const char *p = ci_find((const char *)opf, "<itemref "); p; p = ci_find(p + 8, "<itemref ")) {
+        const char *end = strchr(p, '>');
+        if (!end) break;
+        char idref[48];
+        if (!tag_attr(p, end, "idref", idref, sizeof(idref))) continue;
+        for (int m = 0; m < mcount; ++m) {
+            if (strcmp(man[m].id, idref) != 0) continue;
+            char full[256];
+            join_path(opf_dir, man[m].href, full, sizeof(full));
+            int hi = picco_zip_find(&z, full);
+            if (hi < 0) break;
+            uint8_t *html = picco_zip_extract(&z, hi, NULL);
+            if (html) {
+                html_to_text((const char *)html, &t);
+                txt_newline(&t, 2);
+                free(html);
+                chapters++;
+            }
+            break;
+        }
+    }
+    ESP_LOGI(TAG, "EPUB %s: %d chapters, %u chars", src, chapters, (unsigned)t.chars);
+    err = (chapters > 0 && t.chars > 0) ? ESP_OK : ESP_FAIL;
+
+done:
+    if (out) fclose(out);
+    if (err != ESP_OK && out) remove(dst);
+    free(container);
+    free(opf);
+    free(man);
+    picco_zip_close(&z);
+    return err;
+}
+
+/* ─── PDF (best-effort text extraction) ──────────────────────────────────── */
+
+static const char *mem_find(const char *hay, const char *end, const char *needle)
+{
+    size_t nl = strlen(needle);
+    for (; hay + nl <= end; ++hay) {
+        if (*hay == needle[0] && memcmp(hay, needle, nl) == 0) return hay;
+    }
+    return NULL;
+}
+
+static bool is_delim(char c) { return isspace((unsigned char)c) || c == 0 || c == '(' || c == ')' || c == '[' || c == ']' || c == '<' || c == '>'; }
+
+static void pdf_stream_text(const char *s, size_t len, txt_t *t)
+{
+    bool in_bt = false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        if (c == '(' && in_bt) {
+            int depth = 1;
+            for (++i; i < len && depth > 0; ++i) {
+                char d = s[i];
+                if (d == '\\' && i + 1 < len) {
+                    char e = s[++i];
+                    if (e == 'n' || e == 'r') txt_char(t, ' ');
+                    else if (e >= '0' && e <= '7') {
+                        int v = e - '0';
+                        for (int k = 0; k < 2 && i + 1 < len && s[i + 1] >= '0' && s[i + 1] <= '7'; ++k) v = v * 8 + (s[++i] - '0');
+                        if (v >= 32 && v < 127) txt_char(t, (uint32_t)v);
+                    } else txt_char(t, (unsigned char)e);
+                } else if (d == '(') {
+                    depth++;
+                    txt_char(t, '(');
+                } else if (d == ')') {
+                    if (--depth > 0) txt_char(t, ')');
+                } else if ((unsigned char)d >= 32) {
+                    txt_char(t, (unsigned char)d);
+                }
+            }
+            --i;
+        } else if (c == ']' && in_bt) {
+            /* end of TJ array: nothing */
+        } else if (c == '-' && in_bt && i + 1 < len && isdigit((unsigned char)s[i + 1])) {
+            /* TJ kerning adjustment: large negative = word gap */
+            long v = strtol(s + i, NULL, 10);
+            if (v <= -250) txt_char(t, ' ');
+        } else if ((c == 'B' && i + 1 < len && s[i + 1] == 'T' && (i == 0 || is_delim(s[i - 1])) &&
+                    (i + 2 >= len || is_delim(s[i + 2])))) {
+            in_bt = true;
+            i++;
+        } else if (c == 'E' && i + 1 < len && s[i + 1] == 'T' && (i == 0 || is_delim(s[i - 1])) &&
+                   (i + 2 >= len || is_delim(s[i + 2]))) {
+            in_bt = false;
+            txt_newline(t, 1);
+            i++;
+        } else if (in_bt && (c == 'T' && i + 1 < len && (s[i + 1] == '*' || s[i + 1] == 'd' || s[i + 1] == 'D'))) {
+            txt_newline(t, 1);
+            i++;
+        }
+    }
+}
+
+static esp_err_t pdf_to_text(const char *src, const char *dst)
+{
+    FILE *f = fopen(src, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 6 * 1024 * 1024) {
+        fclose(f);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    char *pdf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pdf) {
+        fclose(f);
+        return ESP_ERR_NO_MEM;
+    }
+    size_t got = fread(pdf, 1, (size_t)sz, f);
+    fclose(f);
+    pdf[got] = '\0';
+    const char *end = pdf + got;
+
+    mkdir(CACHE_DIR, 0775);
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        free(pdf);
+        return ESP_FAIL;
+    }
+    txt_t t = {.out = out, .newlines = 2, .space = true};
+
+    size_t cap = 256 * 1024;
+    char *buf = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int streams = 0;
+    for (const char *p = pdf; buf && (p = mem_find(p, end, "stream")) != NULL;) {
+        if (p > pdf + 3 && memcmp(p - 3, "end", 3) == 0) {
+            p += 6;
+            continue;
+        }
+        const char *dict_end = p;
+        const char *dict = dict_end;
+        while (dict > pdf && dict > dict_end - 600 && !(dict[0] == '<' && dict[1] == '<')) dict--;
+        bool flate = mem_find(dict, dict_end, "/FlateDecode") != NULL;
+        bool skip = mem_find(dict, dict_end, "/Image") || mem_find(dict, dict_end, "/Length1") ||
+                    mem_find(dict, dict_end, "/ObjStm") || mem_find(dict, dict_end, "/XRef") ||
+                    mem_find(dict, dict_end, "/FontFile");
+        const char *s = p + 6;
+        if (*s == '\r') s++;
+        if (*s == '\n') s++;
+        const char *e = mem_find(s, end, "endstream");
+        if (!e) break;
+        if (!skip) {
+            size_t clen = (size_t)(e - s);
+            if (flate) {
+                size_t olen = clen * 4 > 64 * 1024 ? clen * 4 : 64 * 1024;
+                for (;;) {
+                    if (olen > cap) {
+                        char *nb = (char *)heap_caps_realloc(buf, olen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                        if (!nb) { olen = 0; break; }
+                        buf = nb;
+                        cap = olen;
+                    }
+                    size_t r = tinfl_decompress_mem_to_mem(buf, cap, s, clen, TINFL_FLAG_PARSE_ZLIB_HEADER);
+                    if (r != TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
+                        pdf_stream_text(buf, r, &t);
+                        streams++;
+                        break;
+                    }
+                    if (cap >= 8 * 1024 * 1024) break;
+                    olen = cap * 2;
+                }
+            } else if (mem_find(s, e, "BT")) {
+                pdf_stream_text(s, clen, &t);
+                streams++;
+            }
+        }
+        p = e + 9;
+    }
+    free(buf);
+    free(pdf);
+    fclose(out);
+    ESP_LOGI(TAG, "PDF %s: %d text streams, %u chars", src, streams, (unsigned)t.chars);
+    if (t.chars < 100) {
+        remove(dst);
+        return ESP_ERR_NOT_SUPPORTED; /* scanned or CID-font PDF */
+    }
+    return ESP_OK;
+}
+
+esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap)
+{
+    if (!src_path || !out_path) return ESP_ERR_INVALID_ARG;
+    struct stat st;
+    if (stat(src_path, &st) != 0) return ESP_ERR_NOT_FOUND;
+    cache_path_for(src_path, (size_t)st.st_size, out_path, cap);
+
+    struct stat cs;
+    if (stat(out_path, &cs) == 0 && cs.st_size > 0) return ESP_OK; /* cache hit */
+
+    if (picco_fmt_is_epub(src_path)) return epub_to_text(src_path, out_path);
+    if (picco_fmt_is_pdf(src_path)) return pdf_to_text(src_path, out_path);
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+/* ─── CBZ ────────────────────────────────────────────────────────────────── */
+
+static picco_zip_t s_cbz;
+static int *s_cbz_pages; /* entry indexes, natural-sorted */
+static int s_cbz_count;
+
+static bool is_image_name(const char *n)
+{
+    if (strstr(n, "__MACOSX")) return false;
+    const char *slash = strrchr(n, '/');
+    if (slash && slash[1] == '.') return false;
+    return has_ext(n, ".jpg") || has_ext(n, ".jpeg") || has_ext(n, ".png") || has_ext(n, ".webp") ||
+           has_ext(n, ".bmp");
+}
+
+static int natural_cmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            char *ea, *eb;
+            unsigned long va = strtoul(a, &ea, 10), vb = strtoul(b, &eb, 10);
+            if (va != vb) return va < vb ? -1 : 1;
+            a = ea;
+            b = eb;
+        } else {
+            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+            if (ca != cb) return ca < cb ? -1 : 1;
+            a++;
+            b++;
+        }
+    }
+    return (*a ? 1 : 0) - (*b ? 1 : 0);
+}
+
+static int cbz_sort_cmp(const void *x, const void *y)
+{
+    return natural_cmp(s_cbz.ents[*(const int *)x].name, s_cbz.ents[*(const int *)y].name);
+}
+
+void picco_cbz_close(void)
+{
+    picco_zip_close(&s_cbz);
+    free(s_cbz_pages);
+    s_cbz_pages = NULL;
+    s_cbz_count = 0;
+}
+
+esp_err_t picco_cbz_open(const char *path)
+{
+    picco_cbz_close();
+    esp_err_t err = picco_zip_open(&s_cbz, path);
+    if (err != ESP_OK) return err;
+    s_cbz_pages = (int *)heap_caps_malloc(sizeof(int) * (size_t)s_cbz.count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_cbz_pages) {
+        picco_cbz_close();
+        return ESP_ERR_NO_MEM;
+    }
+    for (int i = 0; i < s_cbz.count; ++i) {
+        if (is_image_name(s_cbz.ents[i].name)) s_cbz_pages[s_cbz_count++] = i;
+    }
+    if (s_cbz_count == 0) {
+        picco_cbz_close();
+        return ESP_ERR_NOT_FOUND;
+    }
+    qsort(s_cbz_pages, (size_t)s_cbz_count, sizeof(int), cbz_sort_cmp);
+    return ESP_OK;
+}
+
+int picco_cbz_page_count(void) { return s_cbz_count; }
+
+typedef struct {
+    const uint8_t *data;
+    size_t len, pos;
+    uint8_t *gray;
+    int gw, gh;
+} jpg_ctx_t;
+
+static size_t jpg_in(JDEC *jd, uint8_t *buf, size_t n)
+{
+    jpg_ctx_t *c = (jpg_ctx_t *)jd->device;
+    size_t left = c->len - c->pos;
+    if (n > left) n = left;
+    if (buf) memcpy(buf, c->data + c->pos, n);
+    c->pos += n;
+    return n;
+}
+
+static UINT jpg_out(JDEC *jd, void *bitmap, JRECT *rect)
+{
+    jpg_ctx_t *c = (jpg_ctx_t *)jd->device;
+    const uint8_t *px = (const uint8_t *)bitmap; /* RGB888 */
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+        if (y >= c->gh) { px += 3 * (rect->right - rect->left + 1); continue; }
+        for (int x = rect->left; x <= rect->right; ++x, px += 3) {
+            if (x >= c->gw) continue;
+            c->gray[y * c->gw + x] = (uint8_t)((px[0] * 77 + px[1] * 150 + px[2] * 29) >> 8);
+        }
+    }
+    return 1;
+}
+
+/* Fit src (sw x sh gray) into 480x800 keeping aspect; rotate landscape spreads. */
+static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
+{
+    memset(dst, 0xFF, PAGE_W * PAGE_H);
+    bool rot = sw > sh * 12 / 10;
+    int rw = rot ? sh : sw, rh = rot ? sw : sh; /* logical size after rotation */
+    int dw = PAGE_W, dh = rh * PAGE_W / rw;
+    if (dh > PAGE_H) {
+        dh = PAGE_H;
+        dw = rw * PAGE_H / rh;
+    }
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    int ox = (PAGE_W - dw) / 2, oy = (PAGE_H - dh) / 2;
+    for (int y = 0; y < dh; ++y) {
+        int ry0 = y * rh / dh, ry1 = (y + 1) * rh / dh;
+        if (ry1 <= ry0) ry1 = ry0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int rx0 = x * rw / dw, rx1 = (x + 1) * rw / dw;
+            if (rx1 <= rx0) rx1 = rx0 + 1;
+            unsigned sum = 0, n = 0;
+            for (int ry = ry0; ry < ry1 && ry < rh; ++ry) {
+                for (int rx = rx0; rx < rx1 && rx < rw; ++rx) {
+                    int sx = rot ? ry : rx;
+                    int sy = rot ? (sh - 1 - rx) : ry; /* 90 degrees clockwise */
+                    if (rot) { sx = ry; sy = sh - 1 - rx; }
+                    sum += src[sy * sw + sx];
+                    n++;
+                }
+            }
+            dst[(oy + y) * PAGE_W + ox + x] = n ? (uint8_t)(sum / n) : 0xFF;
+        }
+    }
+}
+
+esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
+{
+    if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
+    const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
+    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg"))) {
+        ESP_LOGW(TAG, "unsupported page format (convert to JPEG): %s", e->name);
+        memset(gray, 0xFF, PAGE_W * PAGE_H);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    size_t len = 0;
+    uint8_t *jpg = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
+    if (!jpg) return ESP_ERR_NO_MEM;
+
+    esp_err_t err = ESP_FAIL;
+    const size_t pool_sz = 32 * 1024;
+    void *pool = heap_caps_malloc(pool_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *tmp = NULL;
+    if (!pool) {
+        free(jpg);
+        return ESP_ERR_NO_MEM;
+    }
+    jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
+    JDEC jd;
+    if (jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx) == JDR_OK) {
+        /* Pick the largest decoder downscale (1/1..1/8) that still covers the page. */
+        uint8_t scale = 0;
+        while (scale < 3 && (jd.width >> (scale + 1)) >= PAGE_W && (jd.height >> (scale + 1)) >= PAGE_W) scale++;
+        ctx.gw = jd.width >> scale;
+        ctx.gh = jd.height >> scale;
+        tmp = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (tmp) {
+            ctx.gray = tmp;
+            memset(tmp, 0xFF, (size_t)ctx.gw * ctx.gh);
+            if (jd_decomp(&jd, jpg_out, scale) == JDR_OK) {
+                fit_to_page(tmp, ctx.gw, ctx.gh, gray);
+                err = ESP_OK;
+            }
+        } else {
+            err = ESP_ERR_NO_MEM;
+        }
+    }
+    free(tmp);
+    free(pool);
+    free(jpg);
+    return err;
+}
