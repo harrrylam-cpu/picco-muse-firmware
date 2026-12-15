@@ -32,6 +32,14 @@ void picco_cbz_close(void);
 int picco_cbz_page_count(void);
 /* Decode page idx into a caller-supplied 480*800 8-bit grayscale buffer. */
 esp_err_t picco_cbz_render_page(int idx, uint8_t *gray_480x800);
+/* The first page of the previous (dir < 0) or next chapter, a chapter being a
+ * folder inside the archive; with one folder, 10 pages back or on. */
+int picco_cbz_chapter_page(int page, int dir);
+
+/* A w x h 1-bit cover (FreeInk BW1: rows of (w+7)/8 bytes, MSB first, set bit =
+ * ink) for an EPUB, CBZ, manga folder or JPEG; cached on the card.
+ * ESP_ERR_NOT_FOUND when the item has no JPEG cover. */
+esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w, int h);
 
 #ifdef __cplusplus
 }

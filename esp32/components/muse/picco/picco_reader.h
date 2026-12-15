@@ -38,10 +38,14 @@ bool picco_reader_is_open(void);
 const char *picco_reader_path(void);   /* the open document's original path ("" if none) */
 const char *picco_manga_source(void);  /* the open manga folder or .cbz */
 bool picco_manga_is_cbz(void);
+/* The page a chapter jump lands on (CBZ folders; else 10 pages). */
+int picco_manga_chapter_target(int dir);
 const char *picco_reader_title(void);
 const char *picco_reader_page_text(size_t *out_offset, size_t *out_total);
 void picco_reader_next_page(size_t chars_shown);
 void picco_reader_prev_page(size_t approx_chars);
+/* Long press: the next (dir > 0) or previous chapter, or 10% on without chapters. */
+void picco_reader_chapter(int dir);
 
 /* Manga folder/image page viewer (480x800 8-bit grayscale .bmp or .raw). */
 esp_err_t picco_manga_open_dir(const char *dir_path);

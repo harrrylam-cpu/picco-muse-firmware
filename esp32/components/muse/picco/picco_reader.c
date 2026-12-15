@@ -25,6 +25,9 @@ static size_t s_doc_len;
 static size_t s_doc_offset;
 static size_t s_page_history[64];
 static int s_page_hist_len;
+#define PICCO_MAX_CHAPTERS 1024
+static uint32_t *s_chap;   /* chapter start offsets: form feeds (EPUB/PDF cache), "# " headings, "Chapter ..." lines */
+static int s_chap_n;
 
 static picco_item_t s_manga_pages[PICCO_LIST_MAX];
 static int s_manga_count;
@@ -125,6 +128,62 @@ void picco_reader_close_text(void)
     s_page_hist_len = 0;
     s_doc_path[0] = '\0';
     s_doc_title[0] = '\0';
+    free(s_chap);
+    s_chap = NULL;
+    s_chap_n = 0;
+}
+
+static bool line_starts_chapter(const char *p)
+{
+    if (p[0] == '#' && (p[1] == ' ' || (p[1] == '#' && p[2] == ' '))) return true;
+    return strncmp(p, "Chapter ", 8) == 0 || strncmp(p, "CHAPTER ", 8) == 0;
+}
+
+static void index_chapters(void)
+{
+    s_chap = (uint32_t *)heap_caps_malloc(sizeof(uint32_t) * PICCO_MAX_CHAPTERS, MALLOC_CAP_SPIRAM);
+    if (!s_chap) return;
+    for (size_t i = 0; i < s_doc_len && s_chap_n < PICCO_MAX_CHAPTERS; ++i) {
+        bool mark = false;
+        if (s_doc_buf[i] == '\f') {
+            s_doc_buf[i] = '\n';
+            mark = true;
+        } else if ((i == 0 || s_doc_buf[i - 1] == '\n') && line_starts_chapter(s_doc_buf + i)) {
+            mark = true;
+        }
+        if (mark && (s_chap_n == 0 || i - s_chap[s_chap_n - 1] > 64)) s_chap[s_chap_n++] = (uint32_t)i;
+    }
+}
+
+void picco_reader_chapter(int dir)
+{
+    if (!s_doc_buf) return;
+    size_t target = s_doc_offset;
+    if (s_chap_n > 1) {
+        if (dir > 0) {
+            for (int i = 0; i < s_chap_n; ++i) {
+                if (s_chap[i] > s_doc_offset + 1) { target = s_chap[i]; break; }
+            }
+        } else {
+            int cur = -1;
+            for (int i = 0; i < s_chap_n; ++i) {
+                if (s_chap[i] <= s_doc_offset) cur = i;
+            }
+            /* Well into a chapter: back to its start; at its start: the one before. */
+            if (cur >= 0 && s_doc_offset - s_chap[cur] > 200) target = s_chap[cur];
+            else if (cur > 0) target = s_chap[cur - 1];
+            else target = 0;
+        }
+    } else {
+        size_t step = s_doc_len / 10;
+        if (dir > 0) target = (s_doc_offset + step < s_doc_len) ? s_doc_offset + step : s_doc_offset;
+        else target = s_doc_offset > step ? s_doc_offset - step : 0;
+    }
+    while (target < s_doc_len && (s_doc_buf[target] == '\n' || s_doc_buf[target] == ' ')) target++;
+    if (target >= s_doc_len) return;
+    s_doc_offset = target;
+    s_page_hist_len = 0;
+    save_offset();
 }
 
 esp_err_t picco_reader_open_text(const char *file_path)
@@ -165,6 +224,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
     const char *slash = strrchr(file_path, '/');
     strlcpy(s_doc_title, slash ? slash + 1 : file_path, sizeof(s_doc_title));
 
+    index_chapters();
     s_doc_offset = load_offset(file_path);
     if (s_doc_offset >= s_doc_len) s_doc_offset = 0;
     s_page_hist_len = 0;
@@ -175,6 +235,14 @@ esp_err_t picco_reader_open_text(const char *file_path)
 bool picco_reader_is_open(void) { return s_doc_buf != NULL; }
 const char *picco_reader_path(void) { return s_doc_path; }
 const char *picco_manga_source(void) { return s_manga_src; }
+
+int picco_manga_chapter_target(int dir)
+{
+    if (s_manga_count <= 0) return 0;
+    if (s_cbz_mode) return picco_cbz_chapter_page(s_manga_idx, dir);
+    int t = s_manga_idx + (dir > 0 ? 10 : -10);
+    return t < 0 ? 0 : (t >= s_manga_count ? s_manga_count - 1 : t);
+}
 bool picco_manga_is_cbz(void) { return s_cbz_mode; }
 const char *picco_reader_title(void) { return s_doc_title; }
 

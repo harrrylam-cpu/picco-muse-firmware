@@ -20,7 +20,10 @@ void picco_hub_on_open_settings(void (*cb)(void));
 
 /* Physical keys for the Hub. picco_hub_key() is safe from any task: it queues
  * the key and the UI task applies it (Up/Down move the focus, Select opens). */
-enum PiccoKey { PICCO_KEY_UP = 1, PICCO_KEY_DOWN = 2, PICCO_KEY_SELECT = 3, PICCO_KEY_HOME = 4 };
+enum PiccoKey {
+    PICCO_KEY_UP = 1, PICCO_KEY_DOWN = 2, PICCO_KEY_SELECT = 3, PICCO_KEY_HOME = 4,
+    PICCO_KEY_PREV_CHAPTER = 5, PICCO_KEY_NEXT_CHAPTER = 6,   /* long Up / long Down */
+};
 /* PICCO_KEY_HOME also works from the Muse face: it brings the Hub back. */
 bool picco_hub_key(int key);
 /* UI task: show the Hub (if the Muse face was up) at its Home screen. */

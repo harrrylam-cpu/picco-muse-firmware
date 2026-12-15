@@ -339,6 +339,23 @@ int draw_wrapped(int x, int y, int w, FontId font, const char *text, int max_lin
     return lines;
 }
 
+const char *draw_page(int x, int y, int w, FontId font, const char *text, int max_lines, int line_space,
+                      Color color)
+{
+    for (int lines = 0; *text && lines < max_lines; ++lines) {
+        const char *next;
+        size_t n = fit_line(font, text, w, &next);
+        char buf[160];
+        n = utf8_prefix_bytes(text, n < sizeof(buf) - 1 ? n : sizeof(buf) - 1);
+        if (n == 0 && next == text) break;   /* nothing fits: stop rather than spin */
+        memcpy(buf, text, n);
+        buf[n] = 0;
+        draw_text(x, y + lines * (line_height(font) + line_space), font, buf, color);
+        text = (text + n < next) ? next : text + n;
+    }
+    return text;
+}
+
 static void dot(int cx, int cy, int r, Paint paint)
 {
     s_target->fill(Rect{(int16_t)(cx - r), (int16_t)(cy - r), (int16_t)(2 * r), (int16_t)(2 * r)}, paint, (uint8_t)r);
@@ -1291,8 +1308,10 @@ extern "C" void muse_menu_key(muse_menu_key_t key)
 #if CONFIG_MUSE_PICCO_HUB
     /* The Picco's Up/Down keys drive the Hub (touch is optional there). */
     if (!muse_eink::s_settings && muse_eink::picco_hub_active()) {
-        if (key == MUSE_MENU_UP || key == MUSE_MENU_LEFT) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_UP);
-        else if (key == MUSE_MENU_DOWN || key == MUSE_MENU_RIGHT) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_DOWN);
+        if (key == MUSE_MENU_UP) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_UP);
+        else if (key == MUSE_MENU_DOWN) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_DOWN);
+        else if (key == MUSE_MENU_LEFT) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_PREV_CHAPTER);   /* long Up */
+        else if (key == MUSE_MENU_RIGHT) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_NEXT_CHAPTER);  /* long Down */
         else if (key == MUSE_MENU_SELECT) muse_eink::picco_hub_key(muse_eink::PICCO_KEY_SELECT);
     }
 #endif

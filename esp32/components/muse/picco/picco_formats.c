@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -47,6 +48,7 @@ static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
         h *= 16777619u;
     }
     h ^= (uint32_t)size;
+    h ^= 0x76320000u;   /* cache format v2: chapters start with a form feed */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
 }
 
@@ -343,6 +345,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             if (hi < 0) break;
             uint8_t *html = picco_zip_extract(&z, hi, NULL);
             if (html) {
+                fputc('\f', out);   /* chapter mark: the reader's long-press jumps here */
                 html_to_text((const char *)html, &t);
                 txt_newline(&t, 2);
                 free(html);
@@ -488,6 +491,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                     }
                     size_t r = tinfl_decompress_mem_to_mem(buf, cap, s, clen, TINFL_FLAG_PARSE_ZLIB_HEADER);
                     if (r != TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
+                        fputc('\f', out);   /* one mark per text stream, about a page */
                         pdf_stream_text(buf, r, &t);
                         streams++;
                         break;
@@ -496,6 +500,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                     olen = cap * 2;
                 }
             } else if (mem_find(s, e, "BT")) {
+                fputc('\f', out);
                 pdf_stream_text(s, clen, &t);
                 streams++;
             }
@@ -629,6 +634,38 @@ static UINT jpg_out(JDEC *jd, void *bitmap, JRECT *rect)
     return 1;
 }
 
+/* Decode a JPEG to 8-bit gray, downscaled 1/1..1/8 as far as it still covers min_w x min_h. */
+static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh)
+{
+    if (len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) return NULL;
+    const size_t pool_sz = 32 * 1024;
+    void *pool = heap_caps_malloc(pool_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!pool) return NULL;
+    jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
+    JDEC jd;
+    uint8_t *gray = NULL;
+    if (jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx) == JDR_OK) {
+        uint8_t scale = 0;
+        while (scale < 3 && (jd.width >> (scale + 1)) >= min_w && (jd.height >> (scale + 1)) >= min_h) scale++;
+        ctx.gw = jd.width >> scale;
+        ctx.gh = jd.height >> scale;
+        gray = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (gray) {
+            ctx.gray = gray;
+            memset(gray, 0xFF, (size_t)ctx.gw * ctx.gh);
+            if (jd_decomp(&jd, jpg_out, scale) == JDR_OK) {
+                *ow = ctx.gw;
+                *oh = ctx.gh;
+            } else {
+                free(gray);
+                gray = NULL;
+            }
+        }
+    }
+    free(pool);
+    return gray;
+}
+
 /* Fit src (sw x sh gray) into 480x800 keeping aspect; rotate landscape spreads. */
 static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
 {
@@ -654,7 +691,6 @@ static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
                 for (int rx = rx0; rx < rx1 && rx < rw; ++rx) {
                     int sx = rot ? ry : rx;
                     int sy = rot ? (sh - 1 - rx) : ry; /* 90 degrees clockwise */
-                    if (rot) { sx = ry; sy = sh - 1 - rx; }
                     sum += src[sy * sw + sx];
                     n++;
                 }
@@ -676,37 +712,263 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
     size_t len = 0;
     uint8_t *jpg = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
     if (!jpg) return ESP_ERR_NO_MEM;
+    int w = 0, h = 0;
+    uint8_t *tmp = jpeg_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
+    free(jpg);
+    if (!tmp) return ESP_FAIL;
+    fit_to_page(tmp, w, h, gray);
+    free(tmp);
+    return ESP_OK;
+}
 
-    esp_err_t err = ESP_FAIL;
-    const size_t pool_sz = 32 * 1024;
-    void *pool = heap_caps_malloc(pool_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    uint8_t *tmp = NULL;
-    if (!pool) {
-        free(jpg);
-        return ESP_ERR_NO_MEM;
+/* Chapters inside a .cbz are its folders: ch01/001.jpg, ch02/001.jpg... */
+static size_t dir_prefix_len(const char *name)
+{
+    const char *slash = strrchr(name, '/');
+    return slash ? (size_t)(slash - name) : 0;
+}
+
+static bool same_dir(int a, int b)
+{
+    const char *na = s_cbz.ents[s_cbz_pages[a]].name, *nb = s_cbz.ents[s_cbz_pages[b]].name;
+    size_t la = dir_prefix_len(na), lb = dir_prefix_len(nb);
+    return la == lb && strncmp(na, nb, la) == 0;
+}
+
+int picco_cbz_chapter_page(int page, int dir)
+{
+    if (s_cbz_count <= 0) return 0;
+    if (page < 0) page = 0;
+    if (page >= s_cbz_count) page = s_cbz_count - 1;
+    bool one_dir = same_dir(0, s_cbz_count - 1);
+    if (one_dir) {
+        int t = page + (dir > 0 ? 10 : -10);
+        return t < 0 ? 0 : (t >= s_cbz_count ? s_cbz_count - 1 : t);
     }
-    jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
-    JDEC jd;
-    if (jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx) == JDR_OK) {
-        /* Pick the largest decoder downscale (1/1..1/8) that still covers the page. */
-        uint8_t scale = 0;
-        while (scale < 3 && (jd.width >> (scale + 1)) >= PAGE_W && (jd.height >> (scale + 1)) >= PAGE_W) scale++;
-        ctx.gw = jd.width >> scale;
-        ctx.gh = jd.height >> scale;
-        tmp = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (tmp) {
-            ctx.gray = tmp;
-            memset(tmp, 0xFF, (size_t)ctx.gw * ctx.gh);
-            if (jd_decomp(&jd, jpg_out, scale) == JDR_OK) {
-                fit_to_page(tmp, ctx.gw, ctx.gh, gray);
-                err = ESP_OK;
-            }
-        } else {
-            err = ESP_ERR_NO_MEM;
+    if (dir > 0) {
+        for (int i = page + 1; i < s_cbz_count; ++i) {
+            if (!same_dir(i, page)) return i;
+        }
+        return page;
+    }
+    int start = page;
+    while (start > 0 && same_dir(start - 1, page)) start--;
+    if (page - start > 1 || start == 0) return start;   /* into this chapter: back to its start */
+    int prev = start - 1;
+    while (prev > 0 && same_dir(prev - 1, start - 1)) prev--;
+    return prev;
+}
+
+/* ─── Covers ─────────────────────────────────────────────────────────────── */
+
+static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
+{
+    picco_zip_t z;
+    if (picco_zip_open(&z, path) != ESP_OK) return NULL;
+    uint8_t *container = NULL, *opf = NULL, *img = NULL;
+    int ci = picco_zip_find(&z, "META-INF/container.xml");
+    if (ci < 0 || !(container = picco_zip_extract(&z, ci, NULL))) goto done;
+    char opf_path[200] = {0};
+    const char *rf = ci_find((const char *)container, "<rootfile");
+    const char *rfe = rf ? strchr(rf, '>') : NULL;
+    if (!rf || !rfe || !tag_attr(rf, rfe, "full-path", opf_path, sizeof(opf_path))) goto done;
+    int oi = picco_zip_find(&z, opf_path);
+    if (oi < 0 || !(opf = picco_zip_extract(&z, oi, NULL))) goto done;
+    char opf_dir[200];
+    path_dir(opf_path, opf_dir, sizeof(opf_dir));
+
+    /* EPUB 2: <meta name="cover" content="ID">; EPUB 3: properties="cover-image";
+     * else an image item whose id or href says "cover". */
+    char cover_id[64] = {0}, href[160] = {0};
+    for (const char *m = ci_find((const char *)opf, "<meta "); m; m = ci_find(m + 5, "<meta ")) {
+        const char *me = strchr(m, '>');
+        char name[32];
+        if (me && tag_attr(m, me, "name", name, sizeof(name)) && strcasecmp(name, "cover") == 0 &&
+            tag_attr(m, me, "content", cover_id, sizeof(cover_id)))
+            break;
+    }
+    for (const char *it = ci_find((const char *)opf, "<item "); it && !href[0]; it = ci_find(it + 5, "<item ")) {
+        const char *ie = strchr(it, '>');
+        if (!ie) break;
+        char id[64] = {0}, props[64] = {0}, h[160] = {0}, type[48] = {0};
+        tag_attr(it, ie, "id", id, sizeof(id));
+        tag_attr(it, ie, "properties", props, sizeof(props));
+        tag_attr(it, ie, "href", h, sizeof(h));
+        tag_attr(it, ie, "media-type", type, sizeof(type));
+        if ((cover_id[0] && strcmp(id, cover_id) == 0) || strstr(props, "cover-image"))
+            strlcpy(href, h, sizeof(href));
+    }
+    if (!href[0]) {
+        for (const char *it = ci_find((const char *)opf, "<item "); it && !href[0]; it = ci_find(it + 5, "<item ")) {
+            const char *ie = strchr(it, '>');
+            if (!ie) break;
+            char id[64] = {0}, h[160] = {0}, type[48] = {0};
+            tag_attr(it, ie, "id", id, sizeof(id));
+            tag_attr(it, ie, "href", h, sizeof(h));
+            tag_attr(it, ie, "media-type", type, sizeof(type));
+            if (strncasecmp(type, "image/jp", 8) == 0 && (strcasestr(id, "cover") || strcasestr(h, "cover")))
+                strlcpy(href, h, sizeof(href));
         }
     }
-    free(tmp);
-    free(pool);
+    if (href[0]) {
+        char full[256];
+        join_path(opf_dir, href, full, sizeof(full));
+        int hi = picco_zip_find(&z, full);
+        if (hi >= 0) img = picco_zip_extract(&z, hi, out_len);
+    }
+done:
+    free(container);
+    free(opf);
+    picco_zip_close(&z);
+    return img;
+}
+
+static picco_zip_t *s_sort_zip;
+static int sort_zip_cmp(const void *x, const void *y)
+{
+    return natural_cmp(s_sort_zip->ents[*(const int *)x].name, s_sort_zip->ents[*(const int *)y].name);
+}
+
+static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
+{
+    picco_zip_t z;
+    if (picco_zip_open(&z, path) != ESP_OK) return NULL;
+    int *idx = (int *)heap_caps_malloc(sizeof(int) * (size_t)z.count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *img = NULL;
+    if (idx) {
+        int n = 0;
+        for (int i = 0; i < z.count; ++i) {
+            if (is_image_name(z.ents[i].name)) idx[n++] = i;
+        }
+        s_sort_zip = &z;
+        qsort(idx, (size_t)n, sizeof(int), sort_zip_cmp);
+        if (n > 0 && (has_ext(z.ents[idx[0]].name, ".jpg") || has_ext(z.ents[idx[0]].name, ".jpeg")))
+            img = picco_zip_extract(&z, idx[0], out_len);
+        free(idx);
+    }
+    picco_zip_close(&z);
+    return img;
+}
+
+static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = NULL;
+    if (sz > 0 && (size_t)sz <= max) {
+        b = (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) {
+            free(b);
+            b = NULL;
+        }
+        if (b && out_len) *out_len = (size_t)sz;
+    }
+    fclose(f);
+    return b;
+}
+
+static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len)
+{
+    DIR *d = opendir(dir);
+    if (!d) return NULL;
+    char best[96] = {0};
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg"))) continue;
+        if (!best[0] || natural_cmp(e->d_name, best) < 0) strlcpy(best, e->d_name, sizeof(best));
+    }
+    closedir(d);
+    if (!best[0]) return NULL;
+    char path[300];
+    snprintf(path, sizeof(path), "%.190s/%.96s", dir, best);
+    return file_bytes(path, 4 * 1024 * 1024, out_len);
+}
+
+/* Crop-to-fill (like a book cover tile), then Floyd-Steinberg to 1 bit. */
+static void gray_to_bw1_cover(const uint8_t *src, int sw, int sh, uint8_t *bw1, int w, int h)
+{
+    int16_t *err = (int16_t *)heap_caps_calloc((size_t)w * h, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!err) {
+        memset(bw1, 0, (size_t)((w + 7) / 8) * h);
+        return;
+    }
+    /* source crop with the target's aspect */
+    int cw = sw, ch = sw * h / w;
+    if (ch > sh) {
+        ch = sh;
+        cw = sh * w / h;
+    }
+    int cx = (sw - cw) / 2, cy = (sh - ch) / 2;
+    for (int y = 0; y < h; ++y) {
+        int sy = cy + y * ch / h;
+        for (int x = 0; x < w; ++x) {
+            int sx = cx + x * cw / w;
+            err[y * w + x] = src[sy * sw + sx];
+        }
+    }
+    const int bpr = (w + 7) / 8;
+    memset(bw1, 0, (size_t)bpr * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int v = err[y * w + x];
+            int out = v < 128 ? 0 : 255;
+            if (out == 0) bw1[y * bpr + x / 8] |= (uint8_t)(0x80 >> (x % 8));   /* set bit = ink */
+            int e = v - out;
+            if (x + 1 < w) err[y * w + x + 1] += (int16_t)(e * 7 / 16);
+            if (y + 1 < h) {
+                if (x > 0) err[(y + 1) * w + x - 1] += (int16_t)(e * 3 / 16);
+                err[(y + 1) * w + x] += (int16_t)(e * 5 / 16);
+                if (x + 1 < w) err[(y + 1) * w + x + 1] += (int16_t)(e / 16);
+            }
+        }
+    }
+    free(err);
+}
+
+esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
+{
+    if (!path || !bw1 || w <= 0 || h <= 0) return ESP_ERR_INVALID_ARG;
+    const size_t bytes = (size_t)((w + 7) / 8) * h;
+
+    char cache[80];
+    uint32_t hs = 2166136261u;
+    for (const char *p = path; *p; ++p) {
+        hs ^= (uint8_t)*p;
+        hs *= 16777619u;
+    }
+    hs ^= (uint32_t)(w * 1000 + h);
+    snprintf(cache, sizeof(cache), CACHE_DIR "/%08lx.bw1", (unsigned long)hs);
+    FILE *f = fopen(cache, "rb");
+    if (f) {
+        size_t got = fread(bw1, 1, bytes, f);
+        fclose(f);
+        if (got == bytes) return ESP_OK;
+    }
+
+    size_t len = 0;
+    uint8_t *jpg = NULL;
+    if (is_dir) jpg = dir_first_jpeg(path, &len);
+    else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len);
+    else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len);
+    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);
+    if (!jpg) return ESP_ERR_NOT_FOUND;
+
+    int gw = 0, gh = 0;
+    uint8_t *gray = jpeg_decode_gray(jpg, len, w, h, &gw, &gh);
     free(jpg);
-    return err;
+    if (!gray) return ESP_ERR_NOT_SUPPORTED;
+    gray_to_bw1_cover(gray, gw, gh, bw1, w, h);
+    free(gray);
+
+    mkdir(CACHE_DIR, 0775);
+    f = fopen(cache, "wb");
+    if (f) {
+        fwrite(bw1, 1, bytes, f);
+        fclose(f);
+    }
+    return ESP_OK;
 }

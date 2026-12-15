@@ -639,8 +639,21 @@ static unsigned poll_buttons(void)
     unsigned mask = 0;
     if (pwr & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_POWER_PRESS;
     if (pwr & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_POWER_RELEASE;
-    if (up & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_UP;
-    if (dn & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_DOWN;
+    /* Up/Down act on release: a short press turns a page (UP/DOWN), a hold of
+     * 0.6 s or more jumps a chapter (LEFT/RIGHT, the Hub's chapter keys). */
+    static int64_t s_up_at, s_dn_at;
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t long_us = 600000;
+    if (up & MUSE_BTN_TALK_PRESS) s_up_at = now_us;
+    if (dn & MUSE_BTN_TALK_PRESS) s_dn_at = now_us;
+    if (up & MUSE_BTN_TALK_RELEASE) {
+        mask |= (s_up_at && now_us - s_up_at >= long_us) ? MUSE_BTN_LEFT : MUSE_BTN_UP;
+        s_up_at = 0;
+    }
+    if (dn & MUSE_BTN_TALK_RELEASE) {
+        mask |= (s_dn_at && now_us - s_dn_at >= long_us) ? MUSE_BTN_RIGHT : MUSE_BTN_DOWN;
+        s_dn_at = 0;
+    }
     if (aux & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_AUX_PRESS;
     if (aux & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_AUX_RELEASE;
     return mask;

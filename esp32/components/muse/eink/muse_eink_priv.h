@@ -49,6 +49,10 @@ void draw_text_centered(int cx, int y, FontId font, const char *text, Color colo
 int draw_wrapped(int x, int y, int w, FontId font, const char *text, int max_lines, int line_space,
                  bool center, Color color = Color::Black);
 int wrapped_lines(int w, FontId font, const char *text);
+/* A reader page: up to max_lines wrapped lines, no "...", returning where the
+ * next page starts (exactly what was drawn, so pages never overlap or skip). */
+const char *draw_page(int x, int y, int w, FontId font, const char *text, int max_lines, int line_space,
+                      Color color = Color::Black);
 /* LVGL's LV_SYMBOL_* (lv_symbol_def.h): FontAwesome codepoints, drawn in
  * the Montserrat slots' chain as LVGL's own fonts draw them. */
 #define LV_SYMBOL_WIFI "\xEF\x87\xAB"
