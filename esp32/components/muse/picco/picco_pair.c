@@ -1,0 +1,149 @@
+/*
+ * BOOX Picco — Apps Script pairing client.
+ */
+#include "picco_pair.h"
+#include "picco_sync.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "picco.pair";
+
+static picco_pair_status_t s_st;
+static volatile bool s_busy, s_cancel;
+
+typedef struct { char *buf; size_t len, cap; } body_t;
+
+static esp_err_t on_http(esp_http_client_event_t *ev)
+{
+    body_t *b = (body_t *)ev->user_data;
+    if (ev->event_id == HTTP_EVENT_ON_DATA && b && ev->data_len > 0 && b->len + 1 < b->cap) {
+        size_t n = (size_t)ev->data_len;
+        if (b->len + n >= b->cap) n = b->cap - 1 - b->len;
+        memcpy(b->buf + b->len, ev->data, n);
+        b->len += n;
+        b->buf[b->len] = '\0';
+    }
+    return ESP_OK;
+}
+
+static cJSON *get_json(const char *url)
+{
+    char *buf = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
+    if (!buf) return NULL;
+    buf[0] = '\0';
+    body_t b = {buf, 0, 2048};
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .event_handler = on_http,
+        .user_data = &b,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 20000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    esp_err_t err = c ? esp_http_client_perform(c) : ESP_ERR_NO_MEM;
+    int code = c ? esp_http_client_get_status_code(c) : 0;
+    if (c) esp_http_client_cleanup(c);
+    cJSON *r = (err == ESP_OK && code == 200) ? cJSON_Parse(buf) : NULL;
+    if (!r) ESP_LOGW(TAG, "GET failed: %s, HTTP %d", esp_err_to_name(err), code);
+    free(buf);
+    return r;
+}
+
+static void set_status(const char *m)
+{
+    strlcpy(s_st.status, m, sizeof(s_st.status));
+    s_st.seq++;
+}
+
+static void pair_task(void *arg)
+{
+    char gas[256] = {0}, tok[128] = {0};
+    picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
+    char url[400];
+    s_st.code[0] = s_st.url[0] = '\0';
+    if (!gas[0]) {
+        set_status("Add your Apps Script URL first (see the Picco guide)");
+        goto done;
+    }
+    set_status("Getting a sign-in code...");
+    snprintf(url, sizeof(url), "%s?action=pair_start&device=Picco", gas);
+    cJSON *r = get_json(url);
+    const cJSON *code = r ? cJSON_GetObjectItem(r, "code") : NULL;
+    const cJSON *page = r ? cJSON_GetObjectItem(r, "url") : NULL;
+    if (!cJSON_IsString(code)) {
+        cJSON_Delete(r);
+        set_status("Couldn't reach your Apps Script (Wi-Fi?)");
+        goto done;
+    }
+    strlcpy(s_st.code, code->valuestring, sizeof(s_st.code));
+    if (cJSON_IsString(page)) strlcpy(s_st.url, page->valuestring, sizeof(s_st.url));
+    cJSON_Delete(r);
+    set_status(s_st.url[0] ? "Scan with your phone, sign in, tap Approve"
+                           : "Set PAIR_PAGE_URL in the script, then try again");
+    if (!s_st.url[0]) goto done;
+
+    /* Poll for up to 10 minutes. */
+    for (int i = 0; i < 150 && !s_cancel; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(4000));
+        snprintf(url, sizeof(url), "%s?action=pair_poll&code=%s", gas, s_st.code);
+        cJSON *p = get_json(url);
+        if (!p) continue;
+        const cJSON *ok = cJSON_GetObjectItem(p, "ok"), *st = cJSON_GetObjectItem(p, "status"),
+                    *t = cJSON_GetObjectItem(p, "token");
+        if (!cJSON_IsTrue(ok)) {
+            cJSON_Delete(p);
+            set_status("The code expired. Open sign-in again");
+            goto done;
+        }
+        if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0 && cJSON_IsString(t)) {
+            picco_sync_set_credentials(gas, t->valuestring);
+            s_st.linked = true;
+            cJSON_Delete(p);
+            set_status("Linked. Drive sync and AI are on");
+            goto done;
+        }
+        cJSON_Delete(p);
+    }
+    if (!s_cancel) set_status("Timed out. Open sign-in again");
+done:
+    s_busy = false;
+    s_st.busy = false;
+    s_st.seq++;
+    vTaskDelete(NULL);
+}
+
+esp_err_t picco_pair_start(void)
+{
+    if (s_busy) return ESP_ERR_INVALID_STATE;
+    s_busy = true;
+    s_cancel = false;
+    s_st.busy = true;
+    if (xTaskCreate(pair_task, "picco_pair", 8192, NULL, 3, NULL) != pdPASS) {
+        s_busy = false;
+        s_st.busy = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void picco_pair_cancel(void) { s_cancel = true; }
+
+void picco_pair_get_status(picco_pair_status_t *out)
+{
+    if (!out) return;
+    char gas[256] = {0}, tok[128] = {0};
+    picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
+    s_st.linked = tok[0] != '\0';
+    *out = s_st;
+}

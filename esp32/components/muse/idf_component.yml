@@ -57,6 +57,11 @@ dependencies:
     version: "==1.5.2"
     rules:
       - if: '$CONFIG{MUSE_BMI270_DRIVER} == "y"'
+  # The Picco's Drive sign-in screen draws a QR code.
+  espressif/qrcode:
+    version: ">=0.1.0"
+    rules:
+      - if: "$CONFIG{MUSE_PICCO_HUB} == True"
   espressif/cmake_utilities:
     version: "==0.5.3"
     rules:

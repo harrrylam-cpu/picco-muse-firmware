@@ -27,6 +27,10 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_update.h"
 #include "picco_store.h"
 #include "picco_ai.h"
+#include "picco_pair.h"
+extern "C" {
+#include "qrcode.h"
+}
 #include "cJSON.h"
 #include "picco_icons.h"
 
@@ -86,6 +90,7 @@ enum HubPage {
     HUB_STORE,     /* the Picco Store catalog */
     HUB_APP,       /* a running app */
     HUB_ASSIST,    /* the system assistant (AI through your Apps Script) */
+    HUB_PAIR,      /* Google sign-in with a QR code */
 };
 
 enum KbTarget {
@@ -205,6 +210,12 @@ static int s_assist_focus = 0;
 static size_t s_assist_scroll = 0;   /* into the answer */
 static size_t s_assist_next = 0;     /* where the next answer page starts */
 static uint32_t s_ai_seq_seen = 0;
+
+/* Sign-in QR code: modules of the current pairing URL, 1 byte each (PSRAM). */
+static uint8_t *s_qr;
+static int s_qr_size = 0;
+static char s_qr_text[256];
+static uint32_t s_pair_seq_seen = 0;
 static int s_timer_left_drawn = -1;
 
 /* Reading settings (NVS "picco_cfg"). */
@@ -795,7 +806,9 @@ static void render_connect(Screen &screen)
     char status[4][96];
     snprintf(status[0], sizeof(status[0]), "%s. %s", online ? (ssid[0] ? ssid : "Online") : "Offline",
              muse_status_text());
-    strlcpy(status[1], "Sign-in with a pairing code is coming next", sizeof(status[1]));
+    picco_pair_status_t ps = {};
+    picco_pair_get_status(&ps);
+    strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
     strlcpy(status[2], picco_usbmsc_active() ? "On: the card shows on your computer" : "Off", sizeof(status[2]));
     snprintf(status[3], sizeof(status[3]), "v%.20s  %.60s", esp_app_get_description()->version,
              up.status[0] ? up.status : "Press to check");
@@ -814,6 +827,10 @@ static void activate_connect(int idx)
 {
     switch (idx) {
     case 0: if (s_open_settings_cb) s_open_settings_cb(); break;
+    case 1:
+        picco_pair_start();
+        enter_page(HUB_PAIR);
+        break;
     case 2:
         picco_usbmsc_set(!picco_usbmsc_active());
         toast(picco_usbmsc_active() ? "USB drive on" : "USB drive off");
@@ -1502,6 +1519,62 @@ static void save_ai_app(const char *text)
 
 static void on_assist(const freeink::ui::ActionEvent &, void *) { open_assistant(); }
 
+/* ─── Google sign-in ───────────────────────────────────────────────────── */
+
+static void qr_capture(esp_qrcode_handle_t qrcode)
+{
+    int n = esp_qrcode_get_size(qrcode);
+    if (n <= 0 || n > 120) return;
+    if (!s_qr) s_qr = (uint8_t *)heap_caps_malloc(120 * 120, MALLOC_CAP_SPIRAM);
+    if (!s_qr) return;
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) s_qr[y * n + x] = esp_qrcode_get_module(qrcode, x, y) ? 1 : 0;
+    s_qr_size = n;
+}
+
+static void make_qr(const char *text)
+{
+    if (!text[0] || strcmp(text, s_qr_text) == 0) return;
+    strlcpy(s_qr_text, text, sizeof(s_qr_text));
+    s_qr_size = 0;
+    esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+    cfg.display_func = qr_capture;
+    cfg.max_qrcode_version = 15;
+    cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+    esp_qrcode_generate(&cfg, text);
+}
+
+static void render_pair(Screen &screen)
+{
+    draw_header(screen, "Sign in", true);
+    auto &t = screen.frame().target();
+    picco_pair_status_t st = {};
+    picco_pair_get_status(&st);
+    if (st.url[0] && s_qr_size > 0) {
+        int px = 300 / (s_qr_size + 8);
+        if (px < 2) px = 2;
+        int side = px * (s_qr_size + 8);
+        int ox = (g_w - side) / 2 + 4 * px, oy = 76 + 4 * px;
+        for (int y = 0; y < s_qr_size; ++y)
+            for (int x = 0; x < s_qr_size; ++x)
+                if (s_qr[y * s_qr_size + x]) t.fill(Rect{(int16_t)(ox + x * px), (int16_t)(oy + y * px), (int16_t)px, (int16_t)px}, Paint::solid(Color::Black));
+        int y = 76 + side + 18;
+        char code[24];
+        snprintf(code, sizeof(code), "%c%c%c-%c%c%c", st.code[0], st.code[1], st.code[2], st.code[3], st.code[4], st.code[5]);
+        draw_text_centered(g_w / 2, y, FONT_M28, code);
+        y += 52;
+        draw_text_centered(g_w / 2, y, FONT_M14, "1. Scan with your phone's camera");
+        draw_text_centered(g_w / 2, y + 26, FONT_M14, "2. Sign in with Google");
+        draw_text_centered(g_w / 2, y + 52, FONT_M14, "3. Tap Approve");
+    } else if (st.linked && !st.busy) {
+        draw_pet(screen, g_w / 2 - 60, 180, 12, PET_HAPPY);
+        draw_text_centered(g_w / 2, 340, FONT_M20, "This Picco is linked");
+        draw_wrapped(40, 380, g_w - 80, FONT_M14, "Drive sync and AI use its own key. Press Power to link again.", 3, 4, true, Color::DarkGray);
+    }
+    draw_wrapped(30, g_h - 110, g_w - 60, FONT_M16, st.status[0] ? st.status : "Press Power to get a sign-in code", 3, 4, true,
+                 Color::DarkGray);
+}
+
 static FontId reader_font(void)
 {
     static const FontId SIZES[4] = {FONT_M14, FONT_M16, FONT_M20, FONT_M28};
@@ -2028,7 +2101,9 @@ static void render_keyboard(Screen &screen)
 
 static void go_back(void)
 {
-    if (s_page == HUB_ASSIST) {
+    if (s_page == HUB_PAIR) {
+        enter_page(HUB_CONNECT);
+    } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
@@ -2360,6 +2435,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_STORE:      render_store(screen); break;
     case HUB_APP:        render_app(screen); break;
     case HUB_ASSIST:     render_assist(screen); break;
+    case HUB_PAIR:       render_pair(screen); break;
     case HUB_BOOT:       render_boot(screen); break;
     case HUB_CONNECT:    render_connect(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
@@ -2494,6 +2570,9 @@ static void apply_key(int key)
     case HUB_ASSIST:
         assist_key(key);
         break;
+    case HUB_PAIR:
+        if (key == PICCO_KEY_SELECT) { picco_pair_start(); request_draw(); }
+        break;
     default:
         if (key == PICCO_KEY_SELECT) go_back();
         break;
@@ -2592,6 +2671,15 @@ static bool hub_tick_inner(void)
         return true;
     }
     if (s_active && make_visible_thumbs(3)) return true;
+    if (s_active && s_page == HUB_PAIR) {
+        picco_pair_status_t ps = {};
+        picco_pair_get_status(&ps);
+        if (ps.seq != s_pair_seq_seen) {
+            s_pair_seq_seen = ps.seq;
+            if (ps.url[0]) make_qr(ps.url);
+            return true;
+        }
+    }
     {
         picco_ai_status_t ai = {};
         picco_ai_get_status(&ai);

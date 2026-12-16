@@ -467,6 +467,15 @@ menu "Muse"
         depends on MUSE_BOARD_BOOX_PICCO
         default y
 
+    config PICCO_GAS_URL
+        string "Picco: your Apps Script web app URL (the device API deployment)"
+        depends on MUSE_PICCO_HUB
+        default ""
+        help
+            The Picco calls this for Drive sync, sign-in and AI. It is safe in a
+            public build: every call but pairing needs a key that you approve
+            while signed in to Google. picco_config.json on the card overrides it.
+
     config MUSE_STICKY_SD
         bool "Mount the reTerminal Sticky's microSD card at /sdcard"
         depends on MUSE_BOARD_RETERMINAL_STICKY

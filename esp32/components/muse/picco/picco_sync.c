@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "nvs.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "picco.sync";
 
@@ -44,6 +45,10 @@ void picco_sync_load_config(void)
         nvs_get_str(h, "gas_token", s_gas_token, &len);
         nvs_close(h);
     }
+
+#ifdef CONFIG_PICCO_GAS_URL
+    if (!s_gas_url[0]) strlcpy(s_gas_url, CONFIG_PICCO_GAS_URL, sizeof(s_gas_url));
+#endif
 
     /* 2. Override from /sdcard/picco_config.json if present */
     FILE *f = fopen("/sdcard/picco_config.json", "rb");

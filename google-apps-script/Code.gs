@@ -39,10 +39,11 @@ function getConfiguredToken_() {
 }
 
 function isAuthorized_(e) {
-  const expected = getConfiguredToken_();
-  if (!expected) return false;
   const provided = (e && e.parameter && e.parameter.token) ? String(e.parameter.token) : '';
-  return provided.length > 0 && provided === expected;
+  if (!provided) return false;
+  const expected = getConfiguredToken_();
+  if (expected && provided === expected) return true;
+  return !!deviceTokens_()[provided];   // a key issued when you approved a Picco
 }
 
 function jsonResponse_(obj) {
@@ -90,6 +91,11 @@ function collectFiles_(folder, prefix, out) {
  *   ?action=sync_news&token=...           -> Triggers an immediate RSS fetch, then returns updated manifest
  */
 function doGet(e) {
+  const p = (e && e.parameter) || {};
+  // Pairing needs no secret: the code is short-lived and only you can approve it.
+  if (p.page === 'approve') return approvePage_(p);
+  if (p.action === 'pair_start') return jsonResponse_(pairStart_(p));
+  if (p.action === 'pair_poll') return jsonResponse_(pairPoll_(p));
   if (!isAuthorized_(e)) {
     return jsonResponse_({ ok: false, error: 'unauthorized' });
   }
@@ -344,4 +350,98 @@ function claude_(props, system, user) {
   const body = JSON.parse(res.getContentText());
   if (res.getResponseCode() !== 200) throw new Error((body.error && body.error.message) || 'Claude error');
   return (body.content || []).map(function (x) { return x.text || ''; }).join('');
+}
+
+
+/* ─── Pairing a Picco: scan, sign in with Google, approve ───────────────────
+ * One-time setup:
+ *   1. Run setupOwner() once from the editor (records your Google account).
+ *   2. Deploy a SECOND web app from this same project:
+ *        Execute as: User accessing the web app,  Who has access: Anyone with a Google account.
+ *      Put its URL in Script Properties as PAIR_PAGE_URL.
+ *   The device API stays on the first deployment (Execute as: Me, Anyone).
+ */
+function setupOwner() {
+  const email = Session.getActiveUser().getEmail();
+  PropertiesService.getScriptProperties().setProperty('OWNER_EMAIL', email);
+  Logger.log('Owner set to ' + email);
+}
+
+function deviceTokens_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('DEVICE_TOKENS') || '{}'); }
+  catch (err) { return {}; }
+}
+
+function randomCode_(n) {
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // no 0/O, 1/I/L
+  let out = '';
+  for (let i = 0; i < n; i++) out += abc.charAt(Math.floor(Math.random() * abc.length));
+  return out;
+}
+
+function pairStart_(p) {
+  const code = randomCode_(6);
+  const device = String(p.device || 'Picco').replace(/[^\w\- ]/g, '').slice(0, 40);
+  CacheService.getScriptCache().put('pair_' + code, JSON.stringify({ status: 'pending', device: device }), 600);
+  const page = PropertiesService.getScriptProperties().getProperty('PAIR_PAGE_URL') || '';
+  return { ok: true, code: code, url: page ? page + '?page=approve&code=' + code : '', expires: 600 };
+}
+
+function pairPoll_(p) {
+  const key = 'pair_' + String(p.code || '').toUpperCase();
+  const cache = CacheService.getScriptCache();
+  const v = cache.get(key);
+  if (!v) return { ok: false, error: 'expired' };
+  const o = JSON.parse(v);
+  if (o.status === 'approved') {
+    cache.remove(key);   // the key is handed over once
+    return { ok: true, status: 'approved', token: o.token };
+  }
+  return { ok: true, status: o.status };
+}
+
+function approvePage_(p) {
+  const props = PropertiesService.getScriptProperties();
+  const owner = props.getProperty('OWNER_EMAIL') || '';
+  const me = Session.getActiveUser().getEmail();
+  const code = String(p.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('pair_' + code);
+  let body;
+  if (!owner) {
+    body = '<h2>Almost there</h2><p>Run <b>setupOwner()</b> once in the script editor, then scan again.</p>';
+  } else if (!me || me.toLowerCase() !== owner.toLowerCase()) {
+    body = '<h2>Not your Picco</h2><p>Only the owner of this script can link devices.</p>';
+  } else if (!raw) {
+    body = '<h2>Code expired</h2><p>Open Connect on the Picco to get a new code.</p>';
+  } else {
+    const o = JSON.parse(raw);
+    if (p.confirm === '1' && o.status === 'pending') {
+      const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+      const tokens = deviceTokens_();
+      tokens[token] = { device: o.device, added: new Date().toISOString() };
+      props.setProperty('DEVICE_TOKENS', JSON.stringify(tokens));
+      cache.put('pair_' + code, JSON.stringify({ status: 'approved', device: o.device, token: token }), 600);
+      body = '<h2>Linked</h2><p>' + o.device + ' can now sync your Drive and use AI. You can close this page.</p>';
+    } else if (o.status === 'approved') {
+      body = '<h2>Already linked</h2>';
+    } else {
+      const url = (props.getProperty('PAIR_PAGE_URL') || '') + '?page=approve&code=' + code + '&confirm=1';
+      body = '<h2>Link this Picco?</h2><p>Code <b>' + code + '</b> · ' + o.device + '</p>' +
+             '<p>It will be able to read your /Picco folders in Drive and ask your AI provider.</p>' +
+             '<p><a class="b" href="' + url + '" target="_top">Approve</a></p>';
+    }
+  }
+  return HtmlService.createHtmlOutput(
+      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<style>body{font-family:sans-serif;max-width:420px;margin:40px auto;padding:0 16px}' +
+      '.b{display:inline-block;padding:14px 28px;background:#111;color:#fff;border-radius:10px;text-decoration:none}</style>' +
+      body).setTitle('Picco sign-in');
+}
+
+/* Forget a linked Picco: run with its key, or clear DEVICE_TOKENS in Script Properties. */
+function unlinkDevice(token) {
+  const tokens = deviceTokens_();
+  delete tokens[token];
+  PropertiesService.getScriptProperties().setProperty('DEVICE_TOKENS', JSON.stringify(tokens));
 }
