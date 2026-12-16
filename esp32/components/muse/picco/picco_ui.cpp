@@ -24,6 +24,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_reader.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
+#include "picco_sources.h"
 #include "picco_update.h"
 #include "picco_store.h"
 #include "picco_ai.h"
@@ -99,6 +100,7 @@ enum KbTarget {
     KB_OPDS_SEARCH,
     KB_AI_ASK,
     KB_AI_APP,
+    KB_SOURCE_URL,   /* a feed or catalog link for Sources */
 };
 
 /* Action IDs (200+ so they never collide with Face <100 or Settings 100..199) */
@@ -120,6 +122,11 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_OPDS_ROW_BASE = 260,  /* up to 8 visible OPDS entries */
     ACT_PICCO_SYNC_NOW = 270,
     ACT_PICCO_SYNC_RSS = 271,
+    ACT_PICCO_SYNC_AUTO = 272,
+    ACT_PICCO_SRC_SIGNIN = 274,
+    ACT_PICCO_SRC_PREV = 336,
+    ACT_PICCO_SRC_NEXT = 337,
+    ACT_PICCO_SRC_BASE = 340,       /* SRC_PER_PAGE Sources rows */
     ACT_PICCO_FL_BRI_DEC = 275,
     ACT_PICCO_FL_BRI_INC = 276,
     ACT_PICCO_FL_WARM_DEC = 277,
@@ -237,6 +244,16 @@ static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
 static bool s_muse_busy_drawn = false;
 static size_t s_muse_reply_drawn = 0;
 static int s_set_focus = 0;
+
+/* Sync & Sources page, and auto-sync. */
+static const int SRC_PER_PAGE = 7;
+static int s_sync_focus = 0;        /* -1 Back, 0 Sync now, 1 Auto-sync, 2.. the rows */
+static int s_src_offset = 0;        /* first source row on the page */
+static uint8_t s_autosync = 2;      /* 0 off, 1 hourly, 2 every 3 h, 3 every 6 h */
+static int64_t s_next_auto_us = 15000000;   /* first look ~15 s after start: Wi-Fi joins first */
+static bool s_auto_first = true;    /* the first auto-sync after a boot or wake */
+static uint32_t s_sync_seq_seen = 0;
+static uint32_t s_src_seq_seen = 0;
 static int s_sleep_ticks = 0;
 
 /* Toast: a short message at the bottom of any Hub page. */
@@ -282,6 +299,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
+static void go_back(void);
 static void activate_setting(int row);
 
 static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
@@ -1596,6 +1614,8 @@ static void load_cfg(void)
         size_t len = sizeof(s_cfg);
         PiccoCfg c;
         if (nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof(c)) s_cfg = c;
+        uint8_t a = 2;
+        if (nvs_get_u8(h, "autosync", &a) == ESP_OK && a <= 3) s_autosync = a;
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
@@ -1613,6 +1633,7 @@ static void save_cfg(void)
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg));
+    nvs_set_u8(h, "autosync", s_autosync);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -2029,21 +2050,203 @@ static void render_opds(Screen &screen)
     }
 }
 
+static const char *const AUTOSYNC_LABELS[4] = {
+    "Off: only when you press Sync now",
+    "Every hour, and when the Picco wakes",
+    "Every 3 hours, and when the Picco wakes",
+    "Every 6 hours, and when the Picco wakes",
+};
+static const int AUTOSYNC_MIN[4] = {0, 60, 180, 360};
+
+static void last_sync_text(char *out, size_t cap)
+{
+    uint32_t last = picco_sync_last_time();
+    time_t now = time(nullptr);
+    if (!last) { strlcpy(out, "Not synced yet", cap); return; }
+    if (now < 1700000000 || (uint32_t)now < last) { strlcpy(out, "Synced before this start-up", cap); return; }
+    uint32_t d = (uint32_t)now - last;
+    if (d < 120) strlcpy(out, "Synced just now", cap);
+    else if (d < 3600) snprintf(out, cap, "Synced %u min ago", (unsigned)(d / 60));
+    else if (d < 86400) snprintf(out, cap, "Synced %u h ago", (unsigned)(d / 3600));
+    else snprintf(out, cap, "Synced %u days ago", (unsigned)(d / 86400));
+}
+
+/* One row: a box, a title and a grey line; black when it has the key focus. */
+static void sync_row(Screen &screen, Rect r, bool focus, const char *title, const char *line,
+                     freeink::ui::ActionId act, int check /* -1 none, 0 off, 1 on */)
+{
+    auto &t = screen.frame().target();
+    if (focus) t.fill(r, Paint::solid(Color::Black), 10);
+    else t.stroke(r, Paint::solid(Color::Black), 2, 10);
+    Color fg = focus ? Color::White : Color::Black;
+    int tx = r.x + 14;
+    if (check >= 0) {
+        Rect b{(int16_t)(r.x + 12), (int16_t)(r.y + (r.height - 26) / 2), 26, 26};
+        t.stroke(b, Paint::solid(fg), 2, 4);
+        if (check) t.fill(Rect{(int16_t)(b.x + 6), (int16_t)(b.y + 6), 14, 14}, Paint::solid(fg), 2);
+        tx = r.x + 50;
+    }
+    draw_text(tx, r.y + 8, FONT_M16, title, fg);
+    if (line && line[0]) draw_wrapped(tx, r.y + 34, r.x + r.width - tx - 12, FONT_M14, line, 1, 0, false,
+                                      focus ? Color::White : Color::DarkGray);
+    screen.frame().hit(r, act);
+}
+
+static int sync_item_count(void)
+{
+    /* Sync now, Auto-sync, then each source and "Add" (or one Sign in row). */
+    return 2 + (picco_sync_configured() ? picco_sources_count() + 1 : 1);
+}
+
 static void render_sync(Screen &screen)
 {
-    draw_header(screen, "DRIVE SYNC", true);
-
+    draw_header(screen, "Sync & Sources", true);
     picco_sync_status_t st = {};
     picco_sync_get_status(&st);
+    char last[48];
+    last_sync_text(last, sizeof(last));
+    const char *line = st.running ? st.status : (st.status[0] ? st.status : last);
+    if (!st.running && st.status[0] && st.ok) line = last;   /* a good result reads best as "when" */
+    char now_title[40];
+    snprintf(now_title, sizeof(now_title), "%s", st.running ? "Syncing..." : "Sync now");
+    sync_row(screen, Rect{14, 66, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 0,
+             now_title, line, ACT_PICCO_SYNC_NOW, -1);
+    sync_row(screen, Rect{14, 144, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 1,
+             "Auto-sync", AUTOSYNC_LABELS[s_autosync], ACT_PICCO_SYNC_AUTO, -1);
 
-    draw_button(screen, Rect{24, 92, (int16_t)(g_w - 48), 64}, "Sync Google Drive Now", ACT_PICCO_SYNC_NOW, true);
-    draw_button(screen, Rect{24, 174, (int16_t)(g_w - 48), 64}, "Refresh RSS News + Sync", ACT_PICCO_SYNC_RSS);
+    picco_sources_status_t ss = {};
+    picco_sources_get_status(&ss);
+    draw_text(16, 226, FONT_M14, "NEWS AND CATALOGS", Color::DarkGray);
+    if (ss.msg[0]) {
+        int w = text_width(FONT_M14, ss.msg);
+        draw_text(g_w - 16 - (w < g_w - 220 ? w : g_w - 220), 226, FONT_M14, ss.msg, Color::DarkGray);
+    }
 
-    draw_text(24, 270, FONT_M16, st.status[0] ? st.status : "Ready to sync");
-    draw_wrapped(24, 320, g_w - 48, FONT_M14,
-                 "Configure your Google Apps Script Web App URL & token in /sdcard/picco_config.json. "
-                 "Wi-Fi automatically syncs NTP clock and downloads new News, Books, and Manga.",
-                 6, 6, false, Color::DarkGray);
+    const int top = 252, row_h = 60, gap = 6;
+    if (!picco_sync_configured()) {
+        sync_row(screen, Rect{14, (int16_t)top, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 2,
+                 "Sign in with Google", "Then pick news feeds here, and Drive syncs on its own",
+                 ACT_PICCO_SRC_SIGNIN, -1);
+        draw_wrapped(16, top + 96, g_w - 32, FONT_M14,
+                     "Built in, no sign-in needed: Standard Ebooks and Project Gutenberg, under Catalog on Home. "
+                     "After you sign in, Books and Manga in your Drive's Picco folder arrive by themselves.",
+                     6, 6, false, Color::DarkGray);
+        return;
+    }
+
+    picco_sources_lock();
+    int n = picco_sources_count();
+    if (s_src_offset > n) s_src_offset = 0;
+    for (int i = 0; i < SRC_PER_PAGE; ++i) {
+        int k = s_src_offset + i;
+        if (k > n) break;
+        Rect r{14, (int16_t)(top + i * (row_h + gap)), (int16_t)(g_w - 28), (int16_t)row_h};
+        bool f = s_keys_used && s_sync_focus == 2 + k;
+        auto act = (freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i);
+        if (k == n) {
+            sync_row(screen, r, f, "+ Add a feed or catalog", "Type an RSS, Atom or OPDS link", act, -1);
+            break;
+        }
+        const picco_source_t *src = picco_sources_get(k);
+        char title[64];
+        snprintf(title, sizeof(title), "%s%s", src->name, strcmp(src->kind, "catalog") == 0 ? "  (catalog)" : "");
+        sync_row(screen, r, f, title, src->note[0] ? src->note : src->url, act, src->on ? 1 : 0);
+    }
+    picco_sources_unlock();
+    if (n == 0 && !ss.busy && ss.seq == 0) {
+        draw_text(16, top + row_h + 20, FONT_M14, "Getting suggestions from your script...", Color::DarkGray);
+    }
+
+    if (s_src_offset > 0)
+        draw_button(screen, Rect{14, (int16_t)(g_h - 58), 120, 46}, "Prev", ACT_PICCO_SRC_PREV);
+    if (s_src_offset + SRC_PER_PAGE <= n)
+        draw_button(screen, Rect{(int16_t)(g_w - 134), (int16_t)(g_h - 58), 120, 46}, "More", ACT_PICCO_SRC_NEXT);
+}
+
+static void open_sync_page(void)
+{
+    s_sync_focus = 0;
+    s_src_offset = 0;
+    if (picco_sync_configured()) picco_sources_refresh_start();   /* the latest list from your script */
+    enter_page(HUB_SYNC);
+}
+
+static void activate_sync_item(int item)
+{
+    s_sync_focus = item;
+    if (item == 0) {
+        if (picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+    } else if (item == 1) {
+        s_autosync = (uint8_t)((s_autosync + 1) % 4);
+        save_cfg();
+        s_next_auto_us = esp_timer_get_time() + 5000000;   /* look again soon with the new interval */
+        toast(s_autosync ? "Auto-sync on" : "Auto-sync off");
+    } else if (!picco_sync_configured()) {
+        picco_pair_start();
+        enter_page(HUB_PAIR);
+        return;
+    } else {
+        int k = item - 2;
+        int n = picco_sources_count();
+        if (k == n) {
+            open_keyboard(KB_SOURCE_URL, HUB_SYNC);
+            return;
+        }
+        picco_sources_lock();
+        const picco_source_t *src = picco_sources_get(k);
+        char id[24] = "";
+        bool on = false;
+        if (src) { strlcpy(id, src->id, sizeof(id)); on = src->on; }
+        picco_sources_unlock();
+        if (id[0] && picco_sources_set_start(id, !on) != ESP_OK) toast("One moment: still saving");
+    }
+    request_draw();
+}
+
+static void sync_key(int key)
+{
+    int count = sync_item_count();
+    if (key == PICCO_KEY_UP) { if (s_sync_focus > -1) s_sync_focus--; }
+    else if (key == PICCO_KEY_DOWN) { if (s_sync_focus + 1 < count) s_sync_focus++; }
+    else {
+        if (s_sync_focus < 0) go_back();
+        else activate_sync_item(s_sync_focus);
+        return;
+    }
+    if (s_sync_focus >= 2) s_src_offset = ((s_sync_focus - 2) / SRC_PER_PAGE) * SRC_PER_PAGE;
+    request_draw();
+}
+
+static void on_sync_row(const freeink::ui::ActionEvent &ev, void *)
+{
+    int i = (int)(ev.action - ACT_PICCO_SRC_BASE);
+    activate_sync_item(2 + s_src_offset + i);
+}
+
+/* Auto-sync: on start-up or wake (if it's been 15 minutes), then every interval, on Wi-Fi. */
+static void auto_sync_tick(int64_t now_us)
+{
+    if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
+    s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
+    if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
+    if (!picco_sync_configured() || !picco_sd_mounted() || !wifi_online(nullptr, 0)) return;
+    picco_sync_status_t st = {};
+    picco_sync_get_status(&st);
+    if (st.running) return;
+    int64_t interval_s = (int64_t)AUTOSYNC_MIN[s_autosync] * 60;
+    int64_t due_after_s = s_auto_first ? 15 * 60 : interval_s;
+    time_t now = time(nullptr);
+    uint32_t last = picco_sync_last_time();
+    if (now > 1700000000 && last && (uint32_t)now >= last && (int64_t)((uint32_t)now - last) < due_after_s) {
+        s_auto_first = false;
+        s_next_auto_us = now_us + (interval_s - (int64_t)((uint32_t)now - last)) * 1000000LL;
+        return;
+    }
+    if (picco_sync_start_auto() == ESP_OK) {
+        s_auto_first = false;
+        s_next_auto_us = now_us + interval_s * 1000000LL;
+        if (s_active && s_page == HUB_HOME) request_draw();   /* the sync dot */
+    }
 }
 
 static void render_frontlight(Screen &screen)
@@ -2191,7 +2394,7 @@ static void activate_tile(int idx)
         request_draw();
         break;
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
-    case HI_SYNC: enter_page(HUB_SYNC); break;
+    case HI_SYNC: open_sync_page(); break;
     case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
     case HI_SETTINGS: s_set_focus = 0; enter_page(HUB_SETTINGS); break;
     case HI_SLEEP: begin_sleep(); break;
@@ -2268,7 +2471,20 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
         break;
     case ACT_PICCO_SYNC_NOW:
-        picco_sync_start(false);
+        activate_sync_item(0);
+        break;
+    case ACT_PICCO_SYNC_AUTO:
+        activate_sync_item(1);
+        break;
+    case ACT_PICCO_SRC_SIGNIN:
+        activate_sync_item(2);
+        break;
+    case ACT_PICCO_SRC_PREV:
+        s_src_offset = s_src_offset >= SRC_PER_PAGE ? s_src_offset - SRC_PER_PAGE : 0;
+        request_draw();
+        break;
+    case ACT_PICCO_SRC_NEXT:
+        if (s_src_offset + SRC_PER_PAGE <= picco_sources_count()) s_src_offset += SRC_PER_PAGE;
         request_draw();
         break;
     case ACT_PICCO_SYNC_RSS:
@@ -2316,6 +2532,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             s_assist_scroll = 0;
             picco_ai_start(s_kb_target == KB_AI_APP ? "app" : "ask", s_kb_buf, s_assist_ctx);
             enter_page(HUB_ASSIST);
+        } else if (s_kb_target == KB_SOURCE_URL && s_kb_buf[0]) {
+            picco_sources_add_start(s_kb_buf);
+            enter_page(HUB_SYNC);
         } else if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
             picco_muse_send_text(s_kb_buf);
             enter_page(HUB_MUSE_CHAT);
@@ -2358,6 +2577,8 @@ void picco_hub_setup(App &app)
     if (!s_key_q) s_key_q = xQueueCreate(8, sizeof(uint8_t));
     picco_sync_load_config();
     picco_opds_init();
+    picco_sources_load_cache();
+    picco_sources_apply_catalogs();
     s_last_slide_sw = picco_slide_switch_on();
     import_sd_token();
     load_cfg();
@@ -2400,12 +2621,14 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
+    for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
 
     const freeink::ui::ActionId acts[] = {
         ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH,
-        ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS,
+        ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_SRC_SIGNIN,
+        ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
         ACT_PICCO_FL_BRI_DEC, ACT_PICCO_FL_BRI_INC, ACT_PICCO_FL_WARM_DEC, ACT_PICCO_FL_WARM_INC,
         ACT_PICCO_KB_KEY, ACT_PICCO_KB_SHIFT, ACT_PICCO_KB_MODE,
         ACT_PICCO_KB_DEL, ACT_PICCO_KB_OK, ACT_PICCO_KB_LANG,
@@ -2545,10 +2768,7 @@ static void apply_key(int key)
         request_draw();
         break;
     case HUB_SYNC:
-        if (key == PICCO_KEY_UP) picco_sync_start(false);
-        else if (key == PICCO_KEY_DOWN) picco_sync_start(true);
-        else { go_back(); return; }
-        request_draw();
+        sync_key(key);
         break;
     case HUB_SETTINGS:
         if (key == PICCO_KEY_UP) { if (s_set_focus > 0) s_set_focus--; }
@@ -2727,6 +2947,36 @@ static bool hub_tick_inner(void)
         picco_update_status_t up = {};
         picco_update_get_status(&up);
         if (up.running) return true;
+    }
+    auto_sync_tick(now_us);
+    {
+        picco_sync_status_t st = {};
+        picco_sync_get_status(&st);
+        if (st.seq != s_sync_seq_seen && !st.running) {   /* a sync just finished */
+            s_sync_seq_seen = st.seq;
+            if (st.downloaded > 0) {
+                refresh_counts();
+                bool reading = s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ;
+                if (st.automatic && s_active && !reading) {
+                    char msg[48];
+                    snprintf(msg, sizeof(msg), "%d new from Drive", st.downloaded);
+                    toast(msg);
+                }
+            }
+            if (s_active && (s_page == HUB_HOME || s_page == HUB_SYNC)) return true;
+        }
+    }
+    {
+        picco_sources_status_t ss = {};
+        picco_sources_get_status(&ss);
+        if (ss.seq != s_src_seq_seen) {
+            s_src_seq_seen = ss.seq;
+            if (!ss.busy) {
+                picco_sources_apply_catalogs();   /* catalogs you switched on show under Catalog */
+                if (s_opds_srv >= picco_opds_server_count()) s_opds_srv = 0;
+            }
+            if (s_active && s_page == HUB_SYNC) return true;
+        }
     }
     if (s_active && s_page == HUB_SYNC) {
         static char last[96];

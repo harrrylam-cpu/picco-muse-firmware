@@ -31,6 +31,8 @@ typedef struct {
 
 void picco_opds_init(void);
 int picco_opds_server_count(void);
+/* Add a catalog after the built-in ones (skipped if the URL is already listed or the list is full). */
+bool picco_opds_add_server(const char *name, const char *url, const char *search_tmpl);
 const picco_opds_server_t *picco_opds_get_server(int idx);
 
 /* Fetch an OPDS feed or search URL synchronously (call from worker task). */

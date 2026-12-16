@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -13,10 +14,28 @@ extern "C" {
 
 typedef struct {
     bool running;
+    bool ok;            /* the last finished sync reached the script */
+    bool automatic;     /* started by auto-sync, not by a press */
     int downloaded;
     int total;
+    uint32_t seq;       /* bumps when a sync finishes */
     char status[96];
 } picco_sync_status_t;
+
+/* GAS URL and a key are both set. */
+bool picco_sync_configured(void);
+
+/* Like picco_sync_start(false), but marked as automatic (no screen of its own). */
+esp_err_t picco_sync_start_auto(void);
+
+/* Unix time of the last good sync, 0 if never (or the clock wasn't set then). */
+uint32_t picco_sync_last_time(void);
+
+/* HTTPS GET into a PSRAM buffer (NUL-terminated), NULL on error or non-200. Free with free(). */
+char *picco_http_get(const char *url, int timeout_ms);
+
+/* GET <gas>?action=<action>&token=...<extra>; extra starts with '&' or is NULL. */
+char *picco_gas_get(const char *action, const char *extra, int timeout_ms);
 
 /* Load GAS URL/token & OPDS servers from /sdcard/picco_config.json (falling back to NVS). */
 void picco_sync_load_config(void);

@@ -17,7 +17,8 @@
  *   3. Deploy -> New deployment -> Web app -> Execute as: Me, Who has access: Anyone.
  *   4. Copy the Web App URL and your token into /sdcard/picco_config.json on the Picco
  *      (or enter them in Settings -> Sync on the device).
- *   5. Optional: Add a time-driven trigger for syncRssFeeds() (e.g., every 2 hours).
+ *   5. Run setupOwner() once: it records you as the owner and fetches news every 2 hours.
+ *   6. Pick news feeds on the Picco: Sync & Sources. You can add any RSS/Atom or OPDS link there.
  */
 
 const ROOT_FOLDER_NAME = 'Picco';
@@ -25,13 +26,126 @@ const SUBFOLDERS = ['News', 'Books', 'Manga', '.state'];
 const MAX_NEWS_AGE_DAYS = 7;
 const MAX_ARTICLES_PER_FEED = 8;
 
-// Configure your RSS / Atom news feeds here:
-const RSS_FEEDS = [
-  { name: 'HackerNews', url: 'https://hnrss.org/frontpage?count=10' },
-  { name: 'NPR', url: 'https://feeds.npr.org/1001/rss.xml' },
-  { name: 'BBC_Tech', url: 'https://feeds.bbci.co.uk/news/technology/rss.xml' },
-  { name: 'ArsTechnica', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+// Suggested sources, shown on the Picco under Sync & Sources. `on` = on until you change it.
+// Turn them on or off on the device; add your own RSS, Atom or OPDS links there too.
+const SOURCE_SUGGESTIONS = [
+  { id: 'hn',        kind: 'news', on: true,  name: 'Hacker News',        note: 'Tech and startups, the front page', url: 'https://hnrss.org/frontpage?count=10' },
+  { id: 'npr',       kind: 'news', on: true,  name: 'NPR News',           note: 'US and world headlines',            url: 'https://feeds.npr.org/1001/rss.xml' },
+  { id: 'bbc_tech',  kind: 'news', on: true,  name: 'BBC Technology',     note: 'Tech news from the BBC',            url: 'https://feeds.bbci.co.uk/news/technology/rss.xml' },
+  { id: 'ars',       kind: 'news', on: true,  name: 'Ars Technica',       note: 'Science, tech and policy',          url: 'https://feeds.arstechnica.com/arstechnica/index' },
+  { id: 'bbc_world', kind: 'news', on: false, name: 'BBC World',          note: 'World news from the BBC',           url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+  { id: 'guardian',  kind: 'news', on: false, name: 'The Guardian World', note: 'International reporting',           url: 'https://www.theguardian.com/world/rss' },
+  { id: 'verge',     kind: 'news', on: false, name: 'The Verge',          note: 'Gadgets, apps and culture',         url: 'https://www.theverge.com/rss/index.xml' },
+  { id: 'quanta',    kind: 'news', on: false, name: 'Quanta Magazine',    note: 'Long reads on math and science',    url: 'https://www.quantamagazine.org/feed/' },
+  { id: 'aeon',      kind: 'news', on: false, name: 'Aeon',               note: 'Essays on ideas and culture',       url: 'https://aeon.co/feed.rss' },
+  { id: 'longreads', kind: 'news', on: false, name: 'Longreads',          note: 'The best long-form stories',        url: 'https://longreads.com/feed/' },
+  { id: 'atlas',     kind: 'news', on: false, name: 'Atlas Obscura',      note: 'Curious places and history',        url: 'https://www.atlasobscura.com/feeds/latest' },
+  { id: 'wiki_fa',   kind: 'news', on: false, name: 'Wikipedia: Featured', note: "Today's featured article",         url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=featured&feedformat=atom' },
+  { id: 'wiki_otd',  kind: 'news', on: false, name: 'Wikipedia: On this day', note: 'What happened on this date',    url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom' },
+  { id: 'apod',      kind: 'news', on: false, name: 'NASA Picture of the Day', note: "The day's astronomy explainer", url: 'https://apod.nasa.gov/apod.rss' },
 ];
+const MAX_CUSTOM_SOURCES = 12;
+
+function readJsonProp_(key, fallback) {
+  try {
+    const v = PropertiesService.getScriptProperties().getProperty(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch (err) { return fallback; }
+}
+
+function customSources_() { return readJsonProp_('CUSTOM_SOURCES', []); }
+
+/* The ids that are on: your choice once you've made one, the suggestions' defaults before. */
+function sourcesOn_() {
+  const saved = readJsonProp_('SOURCES_ON', null);
+  if (saved) return saved;
+  return SOURCE_SUGGESTIONS.filter(function (s) { return s.on; }).map(function (s) { return s.id; });
+}
+
+function allSources_() {
+  const on = {};
+  sourcesOn_().forEach(function (id) { on[id] = true; });
+  const list = SOURCE_SUGGESTIONS.map(function (s) {
+    return { id: s.id, kind: s.kind, name: s.name, note: s.note, url: s.url, search: s.search || '', on: !!on[s.id], custom: false };
+  });
+  customSources_().forEach(function (s) {
+    list.push({ id: s.id, kind: s.kind, name: s.name, note: s.note || '', url: s.url, search: s.search || '', on: !!on[s.id], custom: true });
+  });
+  return list;
+}
+
+function sourcesResponse_(msg) {
+  return { ok: true, sources: allSources_(), msg: msg || '' };
+}
+
+function setSource_(p) {
+  const id = String(p.id || '');
+  if (!allSources_().some(function (s) { return s.id === id; })) return { ok: false, error: 'No such source' };
+  const ids = sourcesOn_().filter(function (x) { return x !== id; });
+  if (String(p.on) === '1') ids.push(id);
+  PropertiesService.getScriptProperties().setProperty('SOURCES_ON', JSON.stringify(ids));
+  if (String(p.remove) === '1') {
+    const rest = customSources_().filter(function (s) { return s.id !== id; });
+    PropertiesService.getScriptProperties().setProperty('CUSTOM_SOURCES', JSON.stringify(rest));
+  }
+  return sourcesResponse_(String(p.on) === '1' ? 'On: Sync now fetches it' : 'Off');
+}
+
+/* Read a link once to see what it is: an OPDS catalog, or an RSS / Atom feed. */
+function addSource_(p) {
+  let url = String(p.url || '').trim();
+  if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+  if (!/^https?:\/\/[^\s]+\.[^\s]+/i.test(url)) return { ok: false, error: 'That does not look like a link' };
+  const custom = customSources_();
+  if (custom.length >= MAX_CUSTOM_SOURCES) return { ok: false, error: 'Remove one first (12 at most)' };
+  if (allSources_().some(function (s) { return s.url === url; })) return sourcesResponse_('Already in your list');
+
+  let text = '';
+  try {
+    const resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+    if (resp.getResponseCode() !== 200) return { ok: false, error: 'The link answered ' + resp.getResponseCode() };
+    text = resp.getContentText().slice(0, 200000);
+  } catch (err) {
+    return { ok: false, error: 'Could not open that link' };
+  }
+  let kind = '';
+  if (/opds-spec\.org|profile=opds-catalog/i.test(text)) kind = 'catalog';
+  else if (/<rss[\s>]|<feed[\s>]|<rdf:RDF/i.test(text)) kind = 'news';
+  if (!kind) return { ok: false, error: 'Not a feed or an OPDS catalog' };
+
+  const m = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const host = url.replace(/^https?:\/\//i, '').split('/')[0];
+  const name = (m ? stripHtml_(m[1].replace(/<!\[CDATA\[|\]\]>/g, '')) : '').slice(0, 36) || host;
+  let search = '';
+  const sm = text.match(/<link[^>]+rel=["']search["'][^>]*href=["']([^"']+)["']/i) ||
+             text.match(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["']search["']/i);
+  if (kind === 'catalog' && sm && sm[1].indexOf('{searchTerms}') >= 0) {
+    search = sm[1].replace('{searchTerms}', '{q}');
+    if (search.charAt(0) === '/') search = url.match(/^https?:\/\/[^\/]+/i)[0] + search;
+  }
+  const id = 'c' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, url)).slice(0, 10);
+  custom.push({ id: id, kind: kind, name: name, note: kind === 'catalog' ? 'Your catalog: ' + host : 'Your feed: ' + host, url: url, search: search });
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('CUSTOM_SOURCES', JSON.stringify(custom));
+  const on = sourcesOn_();
+  on.push(id);
+  props.setProperty('SOURCES_ON', JSON.stringify(on));
+  return sourcesResponse_('Added ' + name);
+}
+
+/* The news feeds that are on, for syncRssFeeds(). */
+function enabledFeeds_() {
+  return allSources_().filter(function (s) { return s.on && s.kind === 'news'; });
+}
+
+/* Fetch news every 2 hours, so the Picco's sync only has to download it. */
+function installNewsTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncRssFeeds') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('syncRssFeeds').timeBased().everyHours(2).create();
+  Logger.log('News will be fetched every 2 hours.');
+}
 
 function getConfiguredToken_() {
   const props = PropertiesService.getScriptProperties();
@@ -125,6 +239,10 @@ function doGet(e) {
   if (action === 'ai') {
     return jsonResponse_(aiAnswer_(e.parameter));
   }
+
+  if (action === 'sources') return jsonResponse_(sourcesResponse_(''));
+  if (action === 'source_set') return jsonResponse_(setSource_(e.parameter));
+  if (action === 'source_add') return jsonResponse_(addSource_(e.parameter));
 
   if (action === 'download') {
     const fileId = e.parameter.id;
@@ -228,7 +346,7 @@ function syncRssFeeds() {
 
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 
-  RSS_FEEDS.forEach(function (feed) {
+  enabledFeeds_().forEach(function (feed) {
     try {
       const resp = UrlFetchApp.fetch(feed.url, { muteHttpExceptions: true, followRedirects: true });
       if (resp.getResponseCode() !== 200) return;
@@ -252,7 +370,7 @@ function syncRssFeeds() {
         const body = descEl ? stripHtml_(descEl.getText()) : '';
         const link = linkEl ? (linkEl.getText() || (linkEl.getAttribute('href') ? linkEl.getAttribute('href').getValue() : '')) : '';
 
-        const fname = today + '_' + feed.name + '_' + sanitizeFilename_(title) + '.txt';
+        const fname = today + '_' + sanitizeFilename_(feed.name).slice(0, 20) + '_' + sanitizeFilename_(title) + '.txt';
         if (existing[fname]) return;
 
         const content = title + '\n' +
@@ -365,6 +483,7 @@ function setupOwner() {
   const email = Session.getActiveUser().getEmail();
   PropertiesService.getScriptProperties().setProperty('OWNER_EMAIL', email);
   Logger.log('Owner set to ' + email);
+  installNewsTrigger();
 }
 
 function deviceTokens_() {

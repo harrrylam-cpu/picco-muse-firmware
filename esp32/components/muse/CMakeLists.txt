@@ -215,6 +215,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_reader.c" "picco/picco_muse_text.c"
                              "picco/picco_archive.c" "picco/picco_formats.c"
                              "picco/picco_update.c" "picco/picco_store.c" "picco/picco_ai.c" "picco/picco_pair.c"
+                             "picco/picco_sources.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)

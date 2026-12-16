@@ -4,12 +4,14 @@
 
 #include "picco_sync.h"
 #include "picco_hw.h"
+#include "picco_sources.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -137,7 +139,7 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-static char *http_get_json(const char *url)
+char *picco_http_get(const char *url, int timeout_ms)
 {
     http_buf_t body = {0};
     esp_http_client_config_t cfg = {
@@ -145,7 +147,7 @@ static char *http_get_json(const char *url)
         .event_handler = http_ev_handler,
         .user_data = &body,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 20000,
+        .timeout_ms = timeout_ms > 0 ? timeout_ms : 20000,
         .max_redirection_count = 5,
         .buffer_size = 4096,
         .buffer_size_tx = 2048,
@@ -160,6 +162,62 @@ static char *http_get_json(const char *url)
         return NULL;
     }
     return body.buf;
+}
+
+static char *http_get_json(const char *url)
+{
+    return picco_http_get(url, 20000);
+}
+
+char *picco_gas_get(const char *action, const char *extra, int timeout_ms)
+{
+    if (!s_gas_url[0] || !s_gas_token[0]) return NULL;
+    size_t cap = strlen(s_gas_url) + strlen(s_gas_token) + (extra ? strlen(extra) : 0) + 64;
+    char *url = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!url) return NULL;
+    snprintf(url, cap, "%s?action=%s&token=%s%s", s_gas_url, action, s_gas_token, extra ? extra : "");
+    char *resp = picco_http_get(url, timeout_ms);
+    free(url);
+    return resp;
+}
+
+bool picco_sync_configured(void)
+{
+    return s_gas_url[0] && s_gas_token[0];
+}
+
+uint32_t picco_sync_last_time(void)
+{
+    uint32_t t = 0;
+    nvs_handle_t h;
+    if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, "last_sync", &t);
+        nvs_close(h);
+    }
+    return t;
+}
+
+static void note_sync_time(void)
+{
+    time_t now = time(NULL);
+    if (now < 1700000000) return;   /* the clock isn't set yet */
+    nvs_handle_t h;
+    if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u32(h, "last_sync", (uint32_t)now);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+/* End of a sync task: the status line, the result, then the task goes. */
+static void finish(bool ok, const char *msg)
+{
+    set_status(msg);
+    if (ok) note_sync_time();
+    s_status.ok = ok;
+    s_status.seq++;
+    s_status.running = false;
+    vTaskDelete(NULL);
 }
 
 static void ensure_parent_dirs(const char *full_path)
@@ -243,41 +301,30 @@ static void sync_task(void *arg)
     picco_sync_load_config();
 
     if (!picco_sd_mounted()) {
-        set_status("No microSD card");
-        s_status.running = false;
-        vTaskDelete(NULL);
+        finish(false, "No microSD card");
         return;
     }
     if (!s_gas_url[0] || !s_gas_token[0]) {
-        set_status("Set GAS URL & token in picco_config.json");
-        s_status.running = false;
-        vTaskDelete(NULL);
+        finish(false, "Not linked: sign in with Google first");
         return;
     }
 
     /* Opportunistically sync hardware RTC via NTP while Wi-Fi is active */
     picco_ntp_sync_now();
 
-    set_status(refresh_rss ? "Refreshing RSS & fetching manifest..." : "Fetching Drive manifest...");
-    char url[512];
-    snprintf(url, sizeof(url), "%s?action=%s&token=%s",
-             s_gas_url, refresh_rss ? "sync_news" : "manifest", s_gas_token);
-
-    char *resp = http_get_json(url);
+    set_status(refresh_rss ? "Fetching fresh news..." : "Checking Drive...");
+    /* Fresh news makes the script read every feed first: give it longer. */
+    char *resp = picco_gas_get(refresh_rss ? "sync_news" : "manifest", NULL, refresh_rss ? 90000 : 30000);
     if (!resp) {
-        set_status("Sync failed: network/HTTPS error");
-        s_status.running = false;
-        vTaskDelete(NULL);
+        finish(false, "Sync failed: no connection to the script");
         return;
     }
 
     cJSON *root = cJSON_Parse(resp);
     free(resp);
     if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok"))) {
-        set_status("Sync failed: unauthorized or bad JSON");
         if (root) cJSON_Delete(root);
-        s_status.running = false;
-        vTaskDelete(NULL);
+        finish(false, "Sync failed: the script said no (sign in again?)");
         return;
     }
 
@@ -302,7 +349,7 @@ static void sync_task(void *arg)
         }
 
         char msg[96];
-        snprintf(msg, sizeof(msg), "Downloading (%d/%d)...", i + 1, count);
+        snprintf(msg, sizeof(msg), "Downloading %d of %d...", i + 1, count);
         set_status(msg);
         if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
             s_status.downloaded++;
@@ -310,17 +357,21 @@ static void sync_task(void *arg)
     }
 
     cJSON_Delete(root);
+
+    /* Keep the device's copy of your sources current (catalogs live on the Picco). */
+    picco_sources_refresh_blocking();
+
     char done[96];
-    snprintf(done, sizeof(done), "Synced %d new file(s) (%d total)", s_status.downloaded, s_status.total);
-    set_status(done);
-    s_status.running = false;
-    vTaskDelete(NULL);
+    if (s_status.downloaded) snprintf(done, sizeof(done), "%d new, %d files in all", s_status.downloaded, s_status.total);
+    else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
+    finish(true, done);
 }
 
-esp_err_t picco_sync_start(bool refresh_rss_first)
+static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
 {
     if (s_status.running) return ESP_ERR_INVALID_STATE;
     s_status.running = true;
+    s_status.automatic = automatic;
     s_status.downloaded = 0;
     s_status.total = 0;
     set_status("Starting sync...");
@@ -331,3 +382,6 @@ esp_err_t picco_sync_start(bool refresh_rss_first)
     }
     return ESP_OK;
 }
+
+esp_err_t picco_sync_start(bool refresh_rss_first) { return start_sync(refresh_rss_first, false); }
+esp_err_t picco_sync_start_auto(void) { return start_sync(false, true); }

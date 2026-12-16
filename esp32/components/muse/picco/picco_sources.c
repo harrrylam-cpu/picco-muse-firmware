@@ -1,0 +1,266 @@
+/*
+ * Picco sources: news feeds and catalogs, kept in your Apps Script and cached on the card.
+ */
+
+#include "picco_sources.h"
+#include "picco_hw.h"
+#include "picco_opds.h"
+#include "picco_sync.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "cJSON.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+static const char *TAG = "picco.src";
+static const char *CACHE_DIR = "/sdcard/.picco_state";
+static const char *CACHE_PATH = "/sdcard/.picco_state/sources.json";
+
+static picco_source_t *s_list;   /* PSRAM, PICCO_SOURCES_MAX entries */
+static int s_count;
+static SemaphoreHandle_t s_lock;
+static picco_sources_status_t s_status;
+
+/* What the background task does next. */
+static char s_arg_id[24];
+static bool s_arg_on;
+static char *s_arg_url;
+
+static void ensure_init(void)
+{
+    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    if (!s_list) {
+        s_list = (picco_source_t *)heap_caps_calloc(PICCO_SOURCES_MAX, sizeof(picco_source_t),
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+}
+
+void picco_sources_lock(void) { ensure_init(); xSemaphoreTake(s_lock, portMAX_DELAY); }
+void picco_sources_unlock(void) { xSemaphoreGive(s_lock); }
+int picco_sources_count(void) { return s_list ? s_count : 0; }
+const picco_source_t *picco_sources_get(int idx)
+{
+    return (s_list && idx >= 0 && idx < s_count) ? &s_list[idx] : NULL;
+}
+
+void picco_sources_get_status(picco_sources_status_t *out)
+{
+    if (out) *out = s_status;
+}
+
+static void set_msg(const char *msg)
+{
+    strlcpy(s_status.msg, msg ? msg : "", sizeof(s_status.msg));
+    s_status.seq++;
+}
+
+static void copy_str(cJSON *obj, const char *key, char *out, size_t cap)
+{
+    cJSON *v = cJSON_GetObjectItem(obj, key);
+    strlcpy(out, cJSON_IsString(v) ? v->valuestring : "", cap);
+}
+
+/* Parse {"ok":true,"sources":[...]} into the list. Returns false if it isn't one. */
+static bool parse_list(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    cJSON *arr = cJSON_GetObjectItem(root, "sources");
+    if (!cJSON_IsTrue(cJSON_GetObjectItem(root, "ok")) || !cJSON_IsArray(arr)) {
+        cJSON *err = cJSON_GetObjectItem(root, "error");
+        if (cJSON_IsString(err)) set_msg(err->valuestring);
+        cJSON_Delete(root);
+        return false;
+    }
+    picco_sources_lock();
+    int n = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, arr) {
+        if (n >= PICCO_SOURCES_MAX) break;
+        picco_source_t *s = &s_list[n];
+        memset(s, 0, sizeof(*s));
+        copy_str(it, "id", s->id, sizeof(s->id));
+        copy_str(it, "name", s->name, sizeof(s->name));
+        copy_str(it, "kind", s->kind, sizeof(s->kind));
+        copy_str(it, "note", s->note, sizeof(s->note));
+        copy_str(it, "url", s->url, sizeof(s->url));
+        copy_str(it, "search", s->search, sizeof(s->search));
+        s->on = cJSON_IsTrue(cJSON_GetObjectItem(it, "on"));
+        s->custom = cJSON_IsTrue(cJSON_GetObjectItem(it, "custom"));
+        if (s->id[0] && s->name[0]) n++;
+    }
+    s_count = n;
+    picco_sources_unlock();
+    cJSON *msg = cJSON_GetObjectItem(root, "msg");
+    if (cJSON_IsString(msg)) set_msg(msg->valuestring);
+    cJSON_Delete(root);
+    s_status.seq++;
+    return true;
+}
+
+static void save_cache(const char *json)
+{
+    if (!picco_sd_mounted()) return;
+    mkdir(CACHE_DIR, 0755);
+    FILE *f = fopen(CACHE_PATH, "wb");
+    if (!f) return;
+    fputs(json, f);
+    fclose(f);
+}
+
+void picco_sources_load_cache(void)
+{
+    ensure_init();
+    if (!s_list || !picco_sd_mounted()) return;
+    FILE *f = fopen(CACHE_PATH, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz > 0 && sz < 64 * 1024) {
+        char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (buf) {
+            if (fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
+                buf[sz] = '\0';
+                if (!parse_list(buf)) ESP_LOGW(TAG, "sources cache unreadable");
+            }
+            free(buf);
+        }
+    }
+    fclose(f);
+}
+
+/* One request to the script; the answer is the whole list again. */
+static bool gas_list_call(const char *action, const char *extra, int timeout_ms)
+{
+    ensure_init();
+    if (!s_list) return false;
+    char *resp = picco_gas_get(action, extra, timeout_ms);
+    if (!resp) {
+        set_msg("No connection to the script");
+        return false;
+    }
+    bool ok = parse_list(resp);
+    if (ok) save_cache(resp);
+    free(resp);
+    return ok;
+}
+
+bool picco_sources_refresh_blocking(void)
+{
+    if (!picco_sync_configured()) return false;
+    return gas_list_call("sources", NULL, 30000);
+}
+
+static void url_encode(const char *in, char *out, size_t cap)
+{
+    static const char HEX[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 4 < cap; ++p) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+            *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+            out[o++] = (char)*p;
+        } else {
+            out[o++] = '%';
+            out[o++] = HEX[*p >> 4];
+            out[o++] = HEX[*p & 15];
+        }
+    }
+    out[o] = '\0';
+}
+
+typedef enum { JOB_REFRESH, JOB_SET, JOB_ADD } job_t;
+
+static void sources_task(void *arg)
+{
+    job_t job = (job_t)(intptr_t)arg;
+    bool ok = false;
+    if (job == JOB_REFRESH) {
+        ok = gas_list_call("sources", NULL, 30000);
+        if (ok) set_msg("");
+    } else if (job == JOB_SET) {
+        char extra[64];
+        char id[sizeof(s_arg_id) * 3 + 1];
+        url_encode(s_arg_id, id, sizeof(id));
+        snprintf(extra, sizeof(extra), "&id=%.40s&on=%d", id, s_arg_on ? 1 : 0);
+        ok = gas_list_call("source_set", extra, 30000);
+    } else {
+        size_t cap = strlen(s_arg_url) * 3 + 16;
+        char *extra = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (extra) {
+            strcpy(extra, "&url=");
+            url_encode(s_arg_url, extra + 5, cap - 5);
+            /* The script reads the URL first to see whether it's a feed or a catalog. */
+            ok = gas_list_call("source_add", extra, 45000);
+            free(extra);
+        }
+        free(s_arg_url);
+        s_arg_url = NULL;
+    }
+    s_status.ok = ok;
+    s_status.busy = false;
+    s_status.seq++;
+    vTaskDelete(NULL);
+}
+
+static esp_err_t start_job(job_t job, const char *msg)
+{
+    ensure_init();
+    if (!picco_sync_configured()) {
+        set_msg("Sign in with Google first");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_status.busy) return ESP_ERR_INVALID_STATE;
+    s_status.busy = true;
+    set_msg(msg);
+    if (xTaskCreate(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3, NULL) != pdPASS) {
+        s_status.busy = false;
+        set_msg("Out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t picco_sources_refresh_start(void) { return start_job(JOB_REFRESH, "Getting your sources..."); }
+
+esp_err_t picco_sources_set_start(const char *id, bool on)
+{
+    if (!id || s_status.busy) return ESP_ERR_INVALID_STATE;
+    strlcpy(s_arg_id, id, sizeof(s_arg_id));
+    s_arg_on = on;
+    /* Show the change at once; the script's answer replaces it. */
+    picco_sources_lock();
+    for (int i = 0; i < s_count; ++i) {
+        if (strcmp(s_list[i].id, id) == 0) s_list[i].on = on;
+    }
+    picco_sources_unlock();
+    return start_job(JOB_SET, on ? "Adding..." : "Removing...");
+}
+
+esp_err_t picco_sources_add_start(const char *url)
+{
+    if (!url || !url[0] || s_status.busy) return ESP_ERR_INVALID_STATE;
+    free(s_arg_url);
+    s_arg_url = strdup(url);
+    if (!s_arg_url) return ESP_ERR_NO_MEM;
+    return start_job(JOB_ADD, "Reading that link...");
+}
+
+void picco_sources_apply_catalogs(void)
+{
+    /* Start again from the built-ins and picco_config.json, then add what's on. */
+    picco_opds_init();
+    picco_sources_lock();
+    for (int i = 0; i < s_count; ++i) {
+        const picco_source_t *s = &s_list[i];
+        if (s->on && strcmp(s->kind, "catalog") == 0) picco_opds_add_server(s->name, s->url, s->search);
+    }
+    picco_sources_unlock();
+}

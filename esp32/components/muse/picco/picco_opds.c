@@ -72,6 +72,21 @@ void picco_opds_init(void)
     fclose(f);
 }
 
+bool picco_opds_add_server(const char *name, const char *url, const char *search_tmpl)
+{
+    if (!name || !url || !url[0] || s_server_count >= PICCO_OPDS_MAX_SERVERS) return false;
+    for (int i = 0; i < s_server_count; ++i) {
+        if (strcmp(s_servers[i].url, url) == 0) return false;   /* already there */
+    }
+    picco_opds_server_t *s = &s_servers[s_server_count];
+    strlcpy(s->name, name, sizeof(s->name));
+    strlcpy(s->url, url, sizeof(s->url));
+    if (search_tmpl && search_tmpl[0]) strlcpy(s->search_tmpl, search_tmpl, sizeof(s->search_tmpl));
+    else snprintf(s->search_tmpl, sizeof(s->search_tmpl), "%.150s/search?query={q}", url);
+    s_server_count++;
+    return true;
+}
+
 int picco_opds_server_count(void) { return s_server_count; }
 
 const picco_opds_server_t *picco_opds_get_server(int idx)
