@@ -2820,7 +2820,9 @@ static bool hub_tick_inner(void);
 /* Any power-off (menu, Settings, low battery, the board's power_off) asks for
  * the sleep screen first, so the panel never freezes on whatever page was up. */
 static volatile bool s_sleep_req = false;
-extern "C" void picco_ui_request_sleep(void) { s_sleep_req = true; }
+static volatile bool s_sleeping = false;   /* the sleep screen is on its way: ask once */
+extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
+extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
 
 bool picco_hub_tick(void)
 {
@@ -2828,6 +2830,7 @@ bool picco_hub_tick(void)
      * the e-ink, so it looked awake. Treat it as a real sleep: sleep screen, then deep sleep. */
     if (s_page != HUB_SLEEP && s_page != HUB_BOOT && (s_sleep_req || muse_state_asleep())) {
         s_sleep_req = false;
+        s_sleeping = true;
         if (!s_active) {
             s_active = true;
             navigation_changed();

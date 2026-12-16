@@ -902,6 +902,11 @@ static void set_page(bool settings)
 
 /* Touch events since the last pass, as FreeInkUI input: a press, then on its
  * release a tap, a long press or a swipe. */
+#if CONFIG_MUSE_PICCO_HUB
+extern "C" void picco_ui_request_sleep(void);
+extern "C" bool picco_ui_sleep_requested(void);
+#endif
+
 static void handle_touch(void)
 {
     static int16_t down_x, down_y;
@@ -980,6 +985,17 @@ static void ui_task(void *arg)
 
         /* Asleep: one clean refresh of what's showing, then nothing until awake. */
         bool asleep = muse_state_asleep();
+#if CONFIG_MUSE_PICCO_HUB
+        /* The Picco's e-ink would just freeze on the last page (often Settings)
+         * and look awake. Leave Settings and let the Hub draw its sleep screen,
+         * then deep-sleep; the Hub tick below is what does it. */
+        if (asleep || picco_ui_sleep_requested()) {
+            if (s_settings) set_page(false);
+            picco_ui_request_sleep();
+            s_draw_now = true;
+            asleep = false;
+        }
+#endif
         if (asleep && !s_dark) {
             s_dark = true;
             muse_link_prompt_hidden();   /* a setup prompt on a sleeping screen isn't on show: it arms again once awake */

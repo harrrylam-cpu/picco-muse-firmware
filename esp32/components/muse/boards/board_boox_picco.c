@@ -354,9 +354,15 @@ static esp_err_t touch_init_locked(void)
 #define TOUCH_STALE_US (3 * 1000000LL)
 static int64_t s_touch_seen_us;
 
+static bool s_release_pending;   /* a quick tap: reported as pressed once, released on the next read */
+
 static bool touch_read(int16_t *x, int16_t *y)
 {
     if (!s_touch_ready || !s_i2c_lock) return false;
+    if (s_release_pending) {
+        s_release_pending = false;
+        return false;
+    }
     if (gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) {
         /* Nothing pending: a resting finger stays pressed, but not forever. */
         if (s_was_pressed && esp_timer_get_time() - s_touch_seen_us > TOUCH_STALE_US) s_was_pressed = false;
@@ -368,6 +374,7 @@ static bool touch_read(int16_t *x, int16_t *y)
     }
 
     uint8_t buf[128];
+    bool saw_live = false;
     xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
     for (int n = 0; n < TOUCH_DRAIN_REPORTS; ++n) {
         if (n > 0 && gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) break;
@@ -400,12 +407,22 @@ static bool touch_read(int16_t *x, int16_t *y)
         if (py >= SCREEN_H) py = SCREEN_H - 1;
         if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();
         s_was_pressed = true;
+        saw_live = true;
         s_last_x = px;
         s_last_y = py;
         s_touch_seen_us = esp_timer_get_time();
     }
     xSemaphoreGive(s_i2c_lock);
 
+    /* A quick tap's press and lift-off often arrive in the same drain. Ending
+     * on "released" dropped the press entirely, so only a firm hold worked.
+     * Report the press now and the release on the next read. */
+    if (saw_live && !s_was_pressed) {
+        s_release_pending = true;
+        *x = s_last_x;
+        *y = s_last_y;
+        return true;
+    }
     if (s_was_pressed) {
         *x = s_last_x;
         *y = s_last_y;
