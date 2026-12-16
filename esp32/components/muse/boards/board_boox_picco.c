@@ -276,7 +276,18 @@ static esp_err_t touch_init_locked(void)
     gpio_set_level(PICCO_GPIO_TOUCH_RST, 1);
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    ESP_RETURN_ON_ERROR(i2c_add_if_present(PICCO_I2C_ADDR_TOUCH, &s_dev_touch), TAG, "TMA525C probe");
+    /* The real chip boots its firmware for a few hundred ms after reset and
+     * NACKs until then (the emulator answers at once). Keep probing for ~1.5 s. */
+    esp_err_t probe = ESP_ERR_NOT_FOUND;
+    for (int i = 0; i < 30 && probe != ESP_OK; ++i) {
+        probe = i2c_add_if_present(PICCO_I2C_ADDR_TOUCH, &s_dev_touch);
+        if (probe != ESP_OK) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (probe != ESP_OK) {
+        ESP_LOGW(TAG, "TMA525C not answering at 0x%02x (INT=%d)", PICCO_I2C_ADDR_TOUCH,
+                 gpio_get_level(PICCO_GPIO_TOUCH_INT));
+        return probe;
+    }
 
     uint8_t buf[64];
     for (int i = 0; i < 4 && gpio_get_level(PICCO_GPIO_TOUCH_INT) == 0; ++i) {
@@ -308,6 +319,13 @@ static esp_err_t touch_init_locked(void)
         pkt[11] = (uint8_t)(crc >> 8);
         i2c_master_transmit(s_dev_touch, pkt, sizeof(pkt), 50);
         if (tma_wait_int(400)) tma_read_report_locked(buf, sizeof(buf));
+        mode = 0xF7;
+    }
+
+    if (mode != 0xF7) {
+        /* Unrecognised answer: the chip is on the bus, so try it anyway rather
+         * than leave the screen dead. The log line above shows what it said. */
+        ESP_LOGW(TAG, "TMA525C mode 0x%02x not recognised; enabling touch anyway", mode);
         mode = 0xF7;
     }
 
@@ -365,6 +383,11 @@ static bool touch_read(int16_t *x, int16_t *y)
         if (!live) {
             s_was_pressed = false;
             continue;
+        }
+        static int s_logged;
+        if (s_logged < 5) {   /* raw coordinates, to check orientation on hardware */
+            ESP_LOGI(TAG, "touch raw X=%u Y=%u", rx, ry);
+            ++s_logged;
         }
         /* Stock orientation (FreeInk InputManager): x = 480 - X, y = 800 - Y. */
         int16_t px = (rx <= SCREEN_W) ? (int16_t)(SCREEN_W - rx) : 0;
