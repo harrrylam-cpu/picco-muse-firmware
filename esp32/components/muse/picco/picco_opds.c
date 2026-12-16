@@ -14,6 +14,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "picco_http.h"
 #include "esp_log.h"
 
 static const char *TAG = "picco.opds";
@@ -105,6 +106,7 @@ static esp_err_t opds_http_ev(esp_http_client_event_t *evt)
 {
     opds_buf_t *b = (opds_buf_t *)evt->user_data;
     if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) return ESP_OK;
+    if (picco_http_is_redirect(evt->client)) return ESP_OK;
     if (b->len + evt->data_len + 1 > b->cap) {
         size_t nc = b->cap ? b->cap * 2 : 16384;
         while (nc < b->len + evt->data_len + 1) nc *= 2;
@@ -304,13 +306,11 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return ESP_ERR_NO_MEM;
 
-    esp_err_t err = esp_http_client_open(cli, 0);
-    if (err != ESP_OK) {
+    int code = picco_http_open_follow(cli);   /* Gutenberg and others redirect downloads */
+    if (code < 0) {
         esp_http_client_cleanup(cli);
-        return err;
+        return ESP_FAIL;
     }
-    esp_http_client_fetch_headers(cli);
-    int code = esp_http_client_get_status_code(cli);
     if (code != 200) {
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);

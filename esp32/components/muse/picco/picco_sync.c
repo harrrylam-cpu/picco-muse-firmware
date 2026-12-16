@@ -17,6 +17,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "picco_http.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -122,7 +123,7 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 {
     http_buf_t *b = (http_buf_t *)evt->user_data;
     if (!b) return ESP_OK;
-    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0 && !picco_http_is_redirect(evt->client)) {
         if (b->len + evt->data_len + 1 > b->cap) {
             size_t new_cap = (b->cap ? b->cap * 2 : 8192);
             while (new_cap < b->len + evt->data_len + 1) new_cap *= 2;

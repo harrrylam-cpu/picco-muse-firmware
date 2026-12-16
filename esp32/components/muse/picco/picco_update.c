@@ -15,6 +15,7 @@
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "picco_http.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -100,8 +101,7 @@ static char *http_get_text(const char *url, size_t max_len)
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return NULL;
     char *out = NULL;
-    if (esp_http_client_open(c, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(c);
+    if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
         if (esp_http_client_get_status_code(c) == 200) {
             out = (char *)malloc(max_len + 1);
             if (out) {
@@ -194,8 +194,7 @@ static esp_err_t do_download(void)
     bool sha_ok = (psa_hash_setup(&sha, PSA_ALG_SHA_256) == PSA_SUCCESS);
 
     esp_err_t err = ESP_FAIL;
-    if (esp_http_client_open(c, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(c);
+    if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
         if (esp_http_client_get_status_code(c) == 200) {
             static uint8_t buf[4096];
             size_t total = 0;

@@ -14,6 +14,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "picco_http.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -65,8 +66,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     bool hashing = sha && sha[0] && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
 
     esp_err_t err = ESP_FAIL;
-    if (esp_http_client_open(c, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(c);
+    if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
         if (esp_http_client_get_status_code(c) == 200) {
             uint8_t buf[1024];   /* on the task's own stack */
             size_t total = 0;

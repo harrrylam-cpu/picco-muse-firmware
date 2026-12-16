@@ -12,6 +12,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "picco_http.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -38,7 +39,8 @@ typedef struct { char *buf; size_t len, cap; } body_t;
 static esp_err_t on_http(esp_http_client_event_t *ev)
 {
     body_t *b = (body_t *)ev->user_data;
-    if (ev->event_id == HTTP_EVENT_ON_DATA && b && ev->data_len > 0 && b->len + 1 < b->cap) {
+    if (ev->event_id == HTTP_EVENT_ON_DATA && b && ev->data_len > 0 && b->len + 1 < b->cap &&
+        !picco_http_is_redirect(ev->client)) {
         size_t n = (size_t)ev->data_len;
         if (b->len + n >= b->cap) n = b->cap - 1 - b->len;
         memcpy(b->buf + b->len, ev->data, n);
