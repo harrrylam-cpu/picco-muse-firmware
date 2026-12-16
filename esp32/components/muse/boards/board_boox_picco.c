@@ -149,6 +149,10 @@ static esp_err_t fl_configure_locked(void)
 
 static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
 {
+    /* Missed at boot (the LED driver was still powering up)? Look again now. */
+    if (!s_dev_fl && i2c_add_if_present(PICCO_I2C_ADDR_FL, &s_dev_fl) == ESP_OK) {
+        ESP_LOGI(TAG, "frontlight found late at 0x%02x", PICCO_I2C_ADDR_FL);
+    }
     if (!s_dev_fl) return ESP_ERR_NOT_FOUND;
     if (brightness_pct > 100) brightness_pct = 100;
     if (warm_pct > 100) warm_pct = 100;
@@ -795,14 +799,24 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c_bus), TAG, "shared I2C0");
 
     xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
-    if (i2c_add_if_present(PICCO_I2C_ADDR_FL, &s_dev_fl) == ESP_OK) {
+    /* The rail came up only ~15 ms ago: give the LED driver time to answer. */
+    esp_err_t fl_probe = ESP_ERR_NOT_FOUND;
+    for (int i = 0; i < 20 && fl_probe != ESP_OK; ++i) {
+        fl_probe = i2c_add_if_present(PICCO_I2C_ADDR_FL, &s_dev_fl);
+        if (fl_probe != ESP_OK) vTaskDelay(pdMS_TO_TICKS(25));
+    }
+    if (fl_probe != ESP_OK) {
+        ESP_LOGW(TAG, "frontlight not answering at 0x%02x", PICCO_I2C_ADDR_FL);
+    } else {
         nvs_handle_t h;
         if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
             nvs_get_u8(h, "fl_bri", &s_fl_brightness);
             nvs_get_u8(h, "fl_warm", &s_fl_warm);
             nvs_close(h);
         }
-        fl_apply_locked(s_fl_brightness, s_fl_warm);
+        esp_err_t fl_err = fl_apply_locked(s_fl_brightness, s_fl_warm);
+        ESP_LOGI(TAG, "frontlight at 0x%02x: brightness %u%% warm %u%% -> %s", PICCO_I2C_ADDR_FL,
+                 s_fl_brightness, s_fl_warm, esp_err_to_name(fl_err));
     }
     i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger);
     i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
