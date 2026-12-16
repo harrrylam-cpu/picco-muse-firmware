@@ -143,8 +143,21 @@ function installNewsTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'syncRssFeeds') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('syncRssFeeds').timeBased().everyHours(2).create();
-  Logger.log('News will be fetched every 2 hours.');
+  // Google sometimes answers "a server error occurred" here, often right after you
+  // allow access. It's on their side: wait and try again.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      ScriptApp.newTrigger('syncRssFeeds').timeBased().everyHours(2).create();
+      Logger.log('News will be fetched every 2 hours.');
+      return true;
+    } catch (err) {
+      Logger.log('Trigger attempt ' + attempt + ' failed: ' + err);
+      if (attempt < 3) Utilities.sleep(5000 * attempt);
+    }
+  }
+  Logger.log('Could not add the news timer now. Run installNewsTrigger again in a few minutes, ' +
+             'or add it by hand: Triggers (clock icon) > Add Trigger > syncRssFeeds > Time-driven > Every 2 hours.');
+  return false;
 }
 
 function getConfiguredToken_() {
