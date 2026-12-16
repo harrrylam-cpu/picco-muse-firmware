@@ -31,6 +31,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="devices/partitions_boox_picco.csv"
 # Native USB-C Serial/JTAG console (Picco has direct ESP32-S3 USB-C)
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+# Auto light sleep switches the USB PHY off, so the COM port vanishes a second
+# after boot and no log ever reaches the PC. Stay awake while a host is attached.
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 
 # 8 MB Octal PSRAM (dio_opi)
 CONFIG_SPIRAM=y
