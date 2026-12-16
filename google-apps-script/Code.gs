@@ -19,6 +19,8 @@
  *      (or enter them in Settings -> Sync on the device).
  *   5. Run setupOwner() once: it records you as the owner and fetches news every 2 hours.
  *   6. Pick news feeds on the Picco: Sync & Sources. You can add any RSS/Atom or OPDS link there.
+ *   7. Optional: Script Property INBOX_FOLDER_ID = a Drive folder (ID or link) to drop
+ *      books and manga into; the Picco sorts them by type. Deploy a new version after editing.
  */
 
 const ROOT_FOLDER_NAME = 'Picco';
@@ -190,6 +192,58 @@ function getOrCreateRoot_() {
   return { root: root, folders: folders };
 }
 
+/**
+ * Inbox: one Drive folder you drop anything into. Set Script Property
+ * INBOX_FOLDER_ID to its ID (or paste the whole folder link). The Picco files
+ * each item by type: EPUB/PDF/TXT/MD -> Books, CBZ/ZIP/images -> Manga.
+ * Subfolders are kept, so a series stays together (Manga/One Piece/Vol 01.cbz).
+ */
+const BOOK_EXT = ['epub', 'pdf', 'txt', 'md'];
+const MANGA_EXT = ['cbz', 'zip', 'jpg', 'jpeg', 'png'];
+
+function inboxFolder_() {
+  let id = PropertiesService.getScriptProperties().getProperty('INBOX_FOLDER_ID') || '';
+  const m = id.match(/folders\/([\w-]+)/);
+  if (m) id = m[1];
+  id = id.trim();
+  if (!id) return null;
+  try { return DriveApp.getFolderById(id); } catch (err) { return null; }
+}
+
+function classify_(name) {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  if (BOOK_EXT.indexOf(ext) >= 0) return 'books';
+  if (MANGA_EXT.indexOf(ext) >= 0) return 'manga';
+  return null;   // Google Docs, videos and the like: not something the Picco opens
+}
+
+function safeName_(n) { return String(n).replace(/[\\\/:*?"<>|]/g, '_'); }
+
+function collectInbox_(folder, rel, out) {
+  const files = folder.getFiles();
+  while (files.hasNext()) {
+    const f = files.next();
+    if (f.isTrashed()) continue;
+    const cat = classify_(f.getName());
+    if (!cat) continue;
+    out.push({
+      id: f.getId(),
+      path: cat + '/' + (rel ? rel + '/' : '') + safeName_(f.getName()),
+      name: f.getName(),
+      size: f.getSize(),
+      updated: Math.floor(f.getLastUpdated().getTime() / 1000),
+      added: Math.floor(f.getDateCreated().getTime() / 1000),
+    });
+  }
+  const subdirs = folder.getFolders();
+  while (subdirs.hasNext()) {
+    const d = subdirs.next();
+    if (d.isTrashed()) continue;
+    collectInbox_(d, (rel ? rel + '/' : '') + safeName_(d.getName()), out);
+  }
+}
+
 function collectFiles_(folder, prefix, out) {
   const files = folder.getFiles();
   while (files.hasNext()) {
@@ -201,6 +255,7 @@ function collectFiles_(folder, prefix, out) {
       name: f.getName(),
       size: f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
+      added: Math.floor(f.getDateCreated().getTime() / 1000),
     });
   }
   const subdirs = folder.getFolders();
@@ -240,6 +295,14 @@ function doGet(e) {
     collectFiles_(tree.folders.News, 'news', items);
     collectFiles_(tree.folders.Books, 'books', items);
     collectFiles_(tree.folders.Manga, 'manga', items);
+    const inbox = inboxFolder_();
+    if (inbox) {
+      const seen = {};
+      items.forEach(function (it) { seen[it.id] = true; });
+      const more = [];
+      collectInbox_(inbox, '', more);
+      more.forEach(function (it) { if (!seen[it.id]) items.push(it); });
+    }
     items.sort(function (a, b) { return b.updated - a.updated; });
     return jsonResponse_({
       ok: true,

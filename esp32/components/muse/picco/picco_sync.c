@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <utime.h>
 #include <time.h>
 
 #include "cJSON.h"
@@ -238,6 +239,16 @@ static void ensure_parent_dirs(const char *full_path)
     }
 }
 
+/* "Newest first" means newest in your Drive: give the card copy Drive's date. */
+static void stamp_added(const char *path, const struct stat *st, const cJSON *added)
+{
+    if (!cJSON_IsNumber(added) || added->valuedouble < 1e9) return;
+    time_t t = (time_t)added->valuedouble;
+    if (st->st_mtime == t) return;
+    struct utimbuf ub = {.actime = t, .modtime = t};
+    utime(path, &ub);
+}
+
 static bool download_drive_file(const char *file_id, const char *rel_path)
 {
     char local_path[256];
@@ -343,6 +354,8 @@ static void sync_task(void *arg)
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
         cJSON *j_size = cJSON_GetObjectItem(it, "size");
+        cJSON *j_added = cJSON_GetObjectItem(it, "added");
+        if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
 
         /* Skip files already on SD with matching size (fast delta sync) */
@@ -350,6 +363,7 @@ static void sync_task(void *arg)
         snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
         struct stat st;
         if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) && st.st_size == (off_t)j_size->valuedouble) {
+            stamp_added(local_path, &st, j_added);
             continue;
         }
 
@@ -358,6 +372,7 @@ static void sync_task(void *arg)
         set_status(msg);
         if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
             s_status.downloaded++;
+            if (stat(local_path, &st) == 0) stamp_added(local_path, &st, j_added);
         }
     }
 

@@ -43,12 +43,44 @@ static int cmp_items_desc(const void *a, const void *b)
     return strcmp(ib->name, ia->name);
 }
 
+/* "Vol 2" before "Vol 10", ignoring case. */
+static int natural_cmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            char *ea, *eb;
+            unsigned long va = strtoul(a, &ea, 10), vb = strtoul(b, &eb, 10);
+            if (va != vb) return va < vb ? -1 : 1;
+            a = ea;
+            b = eb;
+        } else {
+            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+            if (ca != cb) return ca < cb ? -1 : 1;
+            a++;
+            b++;
+        }
+    }
+    return (*a ? 1 : 0) - (*b ? 1 : 0);
+}
+
 static int cmp_items_asc(const void *a, const void *b)
 {
     const picco_item_t *ia = (const picco_item_t *)a;
     const picco_item_t *ib = (const picco_item_t *)b;
-    return strcmp(ia->name, ib->name);
+    if (ia->is_dir != ib->is_dir) return ia->is_dir ? -1 : 1;
+    return natural_cmp(ia->name, ib->name);
 }
+
+static int cmp_items_newest(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    if (ia->mtime != ib->mtime) return ia->mtime > ib->mtime ? -1 : 1;
+    return natural_cmp(ia->name, ib->name);
+}
+
+static picco_sort_t s_sort = PICCO_SORT_NEWEST;
+void picco_reader_set_sort(picco_sort_t sort) { s_sort = sort < PICCO_SORT_COUNT ? sort : PICCO_SORT_NEWEST; }
 
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
 {
@@ -70,14 +102,19 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
         if (stat(it->path, &st) == 0) {
             it->is_dir = S_ISDIR(st.st_mode);
             it->size = (size_t)st.st_size;
+            it->mtime = (uint32_t)st.st_mtime;
         }
         count++;
     }
     closedir(d);
 
-    /* Sort News newest-first (YYYY-MM-DD prefix), Books/Manga alphabetically */
+    /* News newest-first (YYYY-MM-DD prefix); Books/Manga by the chosen order.
+     * Inside a series folder, chapters always go in order (Vol 1, 2, ... 10). */
+    bool in_series = strncmp(dir_path, "/sdcard/", 8) == 0 && strchr(dir_path + 8, '/') != NULL;
     if (strstr(dir_path, "/news")) {
         qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_desc);
+    } else if (s_sort == PICCO_SORT_NEWEST && !in_series) {
+        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_newest);
     } else {
         qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_asc);
     }

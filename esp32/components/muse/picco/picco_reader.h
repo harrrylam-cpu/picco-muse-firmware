@@ -26,7 +26,12 @@ typedef struct {
     char path[192];
     bool is_dir;
     size_t size;
+    uint32_t mtime;   /* when it was added to Drive (sync sets it), else when copied */
 } picco_item_t;
+
+/* Library order for Books and Manga (News is always newest first). */
+typedef enum { PICCO_SORT_NEWEST = 0, PICCO_SORT_AZ = 1, PICCO_SORT_COUNT } picco_sort_t;
+void picco_reader_set_sort(picco_sort_t sort);
 
 /* List items inside /sdcard/{news,books,manga,muse} (or a specific subdirectory). */
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);

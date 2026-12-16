@@ -237,7 +237,8 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 1, 0, 2, 0, 1, 1, 0};
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_DEVICE, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_DEVICE, SET_ROWS };
+static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
@@ -1616,6 +1617,8 @@ static void load_cfg(void)
         if (nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof(c)) s_cfg = c;
         uint8_t a = 2;
         if (nvs_get_u8(h, "autosync", &a) == ESP_OK && a <= 3) s_autosync = a;
+        uint8_t so = 0;
+        if (nvs_get_u8(h, "sort", &so) == ESP_OK && so < PICCO_SORT_COUNT) s_sort = so;
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
@@ -1626,6 +1629,7 @@ static void load_cfg(void)
     if (s_cfg.spacing > 2) s_cfg.spacing = 1;
     if (s_cfg.margins > 2) s_cfg.margins = 1;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
+    picco_reader_set_sort((picco_sort_t)s_sort);
 }
 
 static void save_cfg(void)
@@ -1634,6 +1638,7 @@ static void save_cfg(void)
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg));
     nvs_set_u8(h, "autosync", s_autosync);
+    nvs_set_u8(h, "sort", s_sort);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -1740,7 +1745,8 @@ static void render_grid(Screen &screen, const char *title)
 }
 
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
-                                                 "Touch zones", "Full refresh", "Sleep screen", "Device settings"};
+                                                 "Touch zones", "Full refresh", "Sleep screen", "Library order",
+                                                 "Device settings"};
 
 static const char *setting_value(int row)
 {
@@ -1758,6 +1764,7 @@ static const char *setting_value(int row)
     case SET_ZONES: return ZONES[s_cfg.zones];
     case SET_REFRESH: return REFRESH[s_cfg.refresh];
     case SET_SLEEP: return SLEEP[s_cfg.sleep];
+    case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Newest in Drive first";
     default: return "Wi-Fi, Bluetooth, auto-sleep, battery";
     }
 }
@@ -1767,7 +1774,7 @@ static void render_settings(Screen &screen)
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
     for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(66 + i * 80), (int16_t)(g_w - 28), 72};
+        Rect r{14, (int16_t)(64 + i * 72), (int16_t)(g_w - 28), 66};   /* 10 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
@@ -1789,6 +1796,10 @@ static void activate_setting(int row)
     case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + 1) % 3); break;
     case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + 1) % 5); break;
     case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + 1) % 4); break;
+    case SET_ORDER:
+        s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
+        picco_reader_set_sort((picco_sort_t)s_sort);
+        break;
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
         return;
