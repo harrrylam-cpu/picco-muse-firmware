@@ -51,3 +51,4 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 # Text-first Muse over Link session (Picco has no mic/speaker)
 CONFIG_MUSE_HATCH=n
 CONFIG_MUSE_LATEST_REPLY=y
+CONFIG_PICCO_GAS_URL="https://script.google.com/macros/s/AKfycbwrshE--be1yzx8Pz-NQ9Qi0jFrustK98_uPGPimqfKkHY274jzA2SysQ5E85UHkKN50w/exec"
