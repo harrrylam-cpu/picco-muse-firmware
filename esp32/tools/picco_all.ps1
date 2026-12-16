@@ -31,19 +31,46 @@ Step "Loading ESP-IDF"
 $env:IDF_TOOLS_PATH = "C:\esp\tools"
 . "$IdfPath\export.ps1" | Out-Null
 
-# 3. Build
+# 3. Personal settings: asked once, kept only on this PC (git ignores the file).
+#    Delete esp32\devices\sdkconfig.picco-local to answer again.
 Set-Location "$Repo\esp32"
+$local = "devices\sdkconfig.picco-local"
+function Q($v) { '"' + ($v -replace '\\', '\\' -replace '"', '\"') + '"' }
+if (-not (Test-Path $local)) {
+    Step "One-time personal setup (saved only on this PC, never uploaded)"
+    $b = New-Object byte[] 16
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+    $key = ($b | ForEach-Object { $_.ToString("x2") }) -join ""
+    $ssid = Read-Host "Wi-Fi name for the Picco (Enter to skip)"
+    $pass = if ($ssid) { Read-Host "Wi-Fi password" } else { "" }
+    $muse = Read-Host "Muse SDK token, mgst_... from gadgets.muse.ai (Enter to skip)"
+    $lines = @("# Private Picco settings. Never commit this file.", "CONFIG_PICCO_SYNC_TOKEN=$(Q $key)")
+    if ($ssid) { $lines += "CONFIG_HOMEHUB_WIFI_SSID=$(Q $ssid)"; $lines += "CONFIG_HOMEHUB_WIFI_PASSWORD=$(Q $pass)" }
+    if ($muse) { $lines += "CONFIG_GADGET_SDK_TOKEN=$(Q $muse.Trim())" }
+    Set-Content -Path $local -Value $lines -Encoding ascii
+    Write-Host ""
+    Write-Host "Your Picco's key:  $key" -ForegroundColor Yellow
+    Write-Host "Add it to your Apps Script once: Project Settings (gear) > Script Properties >"
+    Write-Host "Add property  PICCO_SYNC_TOKEN  =  the key above  > Save. No redeploy needed."
+    Write-Host "(It's also saved in $Repo\esp32\$local)"
+    Read-Host "Press Enter to continue building"
+}
+
+# 4. Build
 $cfg = "build-boox-picco\sdkconfig"
-if ((Test-Path $cfg) -and ((Get-Item "devices\sdkconfig.boox-picco").LastWriteTime -gt (Get-Item $cfg).LastWriteTime)) {
-    Write-Host "Picco settings changed: regenerating the build config"
-    Remove-Item $cfg
+if (Test-Path $cfg) {
+    $built = (Get-Item $cfg).LastWriteTime
+    if ((Get-Item "devices\sdkconfig.boox-picco").LastWriteTime -gt $built -or (Get-Item $local).LastWriteTime -gt $built) {
+        Write-Host "Picco settings changed: regenerating the build config"
+        Remove-Item $cfg
+    }
 }
 Step "Building (the first build takes a while; later ones are quick)"
 idf.py -B build-boox-picco -DIDF_TARGET=esp32s3 "-DSDKCONFIG=$cfg" `
-    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.boox-picco" build
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.boox-picco;devices/sdkconfig.picco-local" build
 if ($LASTEXITCODE -ne 0) { throw "Build failed (see the errors above)" }
 
-# 4. Find the Picco
+# 5. Find the Picco
 Step "Looking for the Picco on USB"
 $Port = $null
 for ($i = 0; $i -lt 30 -and -not $Port; $i++) {
@@ -58,12 +85,12 @@ for ($i = 0; $i -lt 30 -and -not $Port; $i++) {
 if (-not $Port) { throw "No Picco found on USB." }
 Write-Host "Found it on $Port"
 
-# 5. Flash the app slot only
+# 6. Flash the app slot only
 Step "Flashing the app slot (0xE0000)"
 esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 build-boox-picco\muse-gadget.bin
 if ($LASTEXITCODE -ne 0) { throw "Flashing failed" }
 
-# 6. Log
+# 7. Log
 Step "Log (Ctrl+] to quit)"
 Start-Sleep -Seconds 2
 idf.py -B build-boox-picco -p $Port monitor

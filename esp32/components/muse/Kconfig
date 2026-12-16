@@ -476,6 +476,17 @@ menu "Muse"
             public build: every call but pairing needs a key that you approve
             while signed in to Google. picco_config.json on the card overrides it.
 
+    config PICCO_SYNC_TOKEN
+        string "Picco: shared key for your Apps Script (personal builds)"
+        depends on MUSE_PICCO_HUB
+        default ""
+        help
+            The same text as PICCO_SYNC_TOKEN in the script's Script Properties.
+            With it the Picco syncs, uses AI and the Store as soon as it is on
+            Wi-Fi, with no QR sign-in. Keep it out of git: tools/picco_all.ps1
+            writes it to devices/sdkconfig.picco-local, which git ignores.
+            A key from QR sign-in (stored on the device) takes precedence.
+
     config MUSE_STICKY_SD
         bool "Mount the reTerminal Sticky's microSD card at /sdcard"
         depends on MUSE_BOARD_RETERMINAL_STICKY

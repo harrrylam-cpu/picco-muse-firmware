@@ -52,6 +52,10 @@ void picco_sync_load_config(void)
 #ifdef CONFIG_PICCO_GAS_URL
     if (!s_gas_url[0]) strlcpy(s_gas_url, CONFIG_PICCO_GAS_URL, sizeof(s_gas_url));
 #endif
+#ifdef CONFIG_PICCO_SYNC_TOKEN
+    /* Personal build: the shared key is built in, so no sign-in is needed. */
+    if (!s_gas_token[0]) strlcpy(s_gas_token, CONFIG_PICCO_SYNC_TOKEN, sizeof(s_gas_token));
+#endif
 
     /* 2. Override from /sdcard/picco_config.json if present */
     FILE *f = fopen("/sdcard/picco_config.json", "rb");
