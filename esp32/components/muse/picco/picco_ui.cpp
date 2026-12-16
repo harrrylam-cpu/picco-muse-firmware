@@ -26,6 +26,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_sync.h"
 #include "picco_update.h"
 #include "picco_store.h"
+#include "picco_ai.h"
 #include "cJSON.h"
 #include "picco_icons.h"
 
@@ -84,18 +85,22 @@ enum HubPage {
     HUB_APPS,      /* installed apps, and the way to the Store */
     HUB_STORE,     /* the Picco Store catalog */
     HUB_APP,       /* a running app */
+    HUB_ASSIST,    /* the system assistant (AI through your Apps Script) */
 };
 
 enum KbTarget {
     KB_NONE = 0,
     KB_MUSE_PROMPT,
     KB_OPDS_SEARCH,
+    KB_AI_ASK,
+    KB_AI_APP,
 };
 
 /* Action IDs (200+ so they never collide with Face <100 or Settings 100..199) */
 enum : freeink::ui::ActionId {
     ACT_PICCO_BACK = 200,
     ACT_PICCO_HOME = 201,
+    ACT_PICCO_ASSIST = 202,         /* tap Inko: the assistant */
     ACT_PICCO_TILE_BASE = 210,      /* HI_COUNT home items */
     ACT_PICCO_ITEM_BASE = 230,      /* up to 10 visible list rows */
     ACT_PICCO_LIST_PREV = 245,
@@ -191,6 +196,15 @@ static int s_app_idx = 0;                   /* card / item / quote / preset */
 static bool s_app_flag = false;             /* card flipped, timer running */
 static uint32_t s_app_checks = 0;           /* checklist marks */
 static int64_t s_timer_end_us = 0;
+
+/* The assistant */
+static HubPage s_assist_return = HUB_HOME;
+static char *s_assist_ctx;           /* PSRAM: what was on screen when it opened */
+static bool s_assist_reader = false; /* opened from a book */
+static int s_assist_focus = 0;
+static size_t s_assist_scroll = 0;   /* into the answer */
+static size_t s_assist_next = 0;     /* where the next answer page starts */
+static uint32_t s_ai_seq_seen = 0;
 static int s_timer_left_drawn = -1;
 
 /* Reading settings (NVS "picco_cfg"). */
@@ -231,6 +245,7 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m);
 static int draw_status(Screen &screen, int right);
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white);
 static void name_without_ext(const char *name, char *out, size_t cap);
+static void run_assist(int i);
 static int s_pet_frame = 0;
 static int64_t s_pet_next_us = 0;
 static int s_streak = 0;        /* days in a row with reading */
@@ -566,6 +581,8 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12, FONT_M16, LV_SYMBOL_LEFT " Back");
         screen.frame().hit(back_r, ACT_PICCO_BACK);
+        draw_pet(screen, 96, 12, 3, PET_IDLE);
+        screen.frame().hit(Rect{90, 4, 44, 48}, ACT_PICCO_ASSIST);
         Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
         t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
@@ -577,6 +594,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
 
     if (!show_back) {
         draw_pet(screen, 14, 9, 4, pet_mood());
+        screen.frame().hit(Rect{4, 2, 56, 52}, ACT_PICCO_ASSIST);
         if (s_streak > 1) {
             char st[16];
             snprintf(st, sizeof(st), "%d days", s_streak);
@@ -608,7 +626,7 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
 /* ─── Screens ───────────────────────────────────────────────────────────── */
 
 static const char *const HOME_LABELS[HI_COUNT] = {
-    "Continue", "Today", "Books", "Manga", "Ask Muse", "Catalog", "Apps", "Muse face",
+    "Continue", "Today", "Books", "Manga", "Ask", "Catalog", "Apps", "Muse face",
     "Connect", "Sync", "Light", "Settings", "Sleep",
 };
 
@@ -1327,11 +1345,162 @@ static void apps_key(int key)
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
+    if (s_page == HUB_ASSIST) {
+        s_assist_focus = row;
+        run_assist(row);
+        return;
+    }
     if (s_page == HUB_APPS) s_apps_focus = row;
     else if (s_page == HUB_STORE) s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
     else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) s_app_idx = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
     apps_key(PICCO_KEY_SELECT);
 }
+
+/* ─── The assistant ─────────────────────────────────────────────────────── */
+
+struct AssistAction { const char *label; const char *task; bool keyboard; };
+static const AssistAction READER_ACTIONS[] = {
+    {"Explain this page", "explain", false},
+    {"Recap the story so far", "recap", false},
+    {"Define the hard words", "define", false},
+    {"Ask about this book...", "ask", true},
+};
+static const AssistAction GENERAL_ACTIONS[] = {
+    {"What should I read next?", "next", false},
+    {"Make me an app...", "app", true},
+    {"Inko, say something", "note", false},
+    {"Ask anything...", "ask", true},
+};
+static const AssistAction *assist_actions(int *n)
+{
+    *n = 4;
+    return s_assist_reader ? READER_ACTIONS : GENERAL_ACTIONS;
+}
+
+static void open_assistant(void)
+{
+    if (s_page == HUB_ASSIST) return;
+    s_assist_return = (s_page == HUB_BOOT || s_page == HUB_SLEEP || s_page == HUB_OPENING) ? HUB_HOME : s_page;
+    s_assist_reader = s_page == HUB_TEXT_READ;
+    if (!s_assist_ctx) s_assist_ctx = (char *)heap_caps_malloc(1400, MALLOC_CAP_SPIRAM);
+    if (s_assist_ctx) {
+        char title[64];
+        name_without_ext(s_doc_title[0] ? s_doc_title : "", title, sizeof(title));
+        if (s_assist_reader) {
+            size_t off = 0, total = 0;
+            const char *txt = picco_reader_page_text(&off, &total);
+            snprintf(s_assist_ctx, 1400, "Book: %s (%d%% read)\nPage:\n%.1150s", title,
+                     total ? (int)(off * 100 / total) : 0, txt);
+        } else {
+            snprintf(s_assist_ctx, 1400, "Reading now: %s. Library: %d books, %d manga, %d news items. Reading streak: %d days.",
+                     title[0] ? title : "nothing yet", s_counts[1], s_counts[2], s_counts[0], s_streak);
+        }
+    }
+    s_assist_focus = 0;
+    s_assist_scroll = 0;
+    enter_page(HUB_ASSIST);
+}
+
+static void run_assist(int i)
+{
+    int n;
+    const AssistAction *acts = assist_actions(&n);
+    if (i < 0 || i >= n) return;
+    if (!picco_ai_configured()) {
+        toast("Set up your Apps Script and Gemini key first");
+        return;
+    }
+    if (acts[i].keyboard) {
+        open_keyboard(strcmp(acts[i].task, "app") == 0 ? KB_AI_APP : KB_AI_ASK, HUB_ASSIST);
+        return;
+    }
+    s_assist_scroll = 0;
+    picco_ai_start(acts[i].task, "", s_assist_ctx);
+    request_draw();
+}
+
+static void render_assist(Screen &screen)
+{
+    draw_header(screen, "Ask", true);
+    int n;
+    const AssistAction *acts = assist_actions(&n);
+    for (int i = 0; i < n; ++i) {
+        row_box(screen, Rect{14, (int16_t)(66 + i * 60), (int16_t)(g_w - 28), 52}, s_keys_used && s_assist_focus == i,
+                acts[i].label, "", i);
+    }
+    picco_ai_status_t st = {};
+    picco_ai_get_status(&st);
+    const int top = 66 + n * 60 + 10;
+    auto &t = screen.frame().target();
+    t.fill(Rect{14, (int16_t)top, (int16_t)(g_w - 28), 2}, Paint::solid(Color::Black));
+    if (st.busy) {
+        draw_pet(screen, g_w / 2 - 50, top + 60, 10, PET_THINK);
+        draw_text_centered(g_w / 2, top + 190, FONT_M16, "Thinking...", Color::DarkGray);
+        return;
+    }
+    const char *ans = picco_ai_text();
+    if (!st.ok || !ans[0]) {
+        draw_wrapped(30, top + 30, g_w - 60, FONT_M14,
+                     st.status[0] ? st.status : (picco_ai_configured() ? "Pick an action, or ask anything."
+                                                                       : "Add your Apps Script URL and token, and a Gemini key in the script, to turn this on."),
+                     4, 4, true, Color::DarkGray);
+        return;
+    }
+    if (s_assist_scroll >= strlen(ans)) s_assist_scroll = 0;
+    const char *from = ans + s_assist_scroll;
+    const char *end = draw_page(22, top + 16, g_w - 44, FONT_M16, from, (g_h - top - 60) / (line_height(FONT_M16) + 6), 6);
+    s_assist_next = (size_t)(end - ans);
+    if (*end) draw_text_centered(g_w / 2, g_h - 34, FONT_M14, "Down: more", Color::DarkGray);
+}
+
+static void assist_key(int key)
+{
+    int n;
+    assist_actions(&n);
+    const char *ans = picco_ai_text();
+    if (key == PICCO_KEY_UP) {
+        if (s_assist_scroll > 0) s_assist_scroll = 0;
+        else if (s_assist_focus > 0) s_assist_focus--;
+    } else if (key == PICCO_KEY_DOWN) {
+        if (s_assist_focus < n - 1) s_assist_focus++;
+        else if (ans[0] && ans[s_assist_next]) s_assist_scroll = s_assist_next;
+    } else {
+        run_assist(s_assist_focus);
+        return;
+    }
+    request_draw();
+}
+
+/* An "app" answer: JSON (maybe in a code fence) saved into Apps if it parses. */
+static void save_ai_app(const char *text)
+{
+    const char *a = strchr(text, '{'), *b = strrchr(text, '}');
+    if (!a || !b || b < a) { toast("Inko couldn't make that app"); return; }
+    size_t len = (size_t)(b - a + 1);
+    char *js = (char *)heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
+    if (!js) return;
+    memcpy(js, a, len);
+    js[len] = '\0';
+    cJSON *r = cJSON_Parse(js);
+    const cJSON *type = r ? cJSON_GetObjectItem(r, "type") : nullptr;
+    if (cJSON_IsString(type) && picco_sd_mounted()) {
+        mkdir(PICCO_APPS_DIR, 0775);
+        char path[96];
+        snprintf(path, sizeof(path), PICCO_APPS_DIR "/ai-%lu.json", (unsigned long)time(nullptr));
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(js, 1, len, f);
+            fclose(f);
+            toast("New app added to Apps");
+        }
+    } else {
+        toast("Inko couldn't make that app");
+    }
+    cJSON_Delete(r);
+    free(js);
+}
+
+static void on_assist(const freeink::ui::ActionEvent &, void *) { open_assistant(); }
 
 static FontId reader_font(void)
 {
@@ -1562,6 +1731,13 @@ static void render_sleep(Screen &screen)
             "Back soon. Your book is right where you left it",
         };
         uint32_t n = (uint32_t)(now / 1800);
+        static char ai_note[120];
+        FILE *nf = fopen("/sdcard/.picco_state/note.txt", "rb");
+        if (nf) {
+            size_t got = fread(ai_note, 1, sizeof(ai_note) - 1, nf);
+            ai_note[got] = '\0';
+            fclose(nf);
+        }
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
         draw_pet(screen, px, 230, u, PET_DREAM);
@@ -1571,7 +1747,7 @@ static void render_sleep(Screen &screen)
             t.stroke(bub, Paint::solid(Color::Black), 3, 30);
             t.fill(Rect{(int16_t)(bub.x + 30), (int16_t)(bub.y + 18), 36, 34}, Paint::solid(Color::Black), 3);
         }
-        draw_wrapped(30, 440, g_w - 60, FONT_M16, NOTES[n % 4], 2, 6, true);
+        draw_wrapped(30, 440, g_w - 60, FONT_M16, (nf && ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
         draw_text_centered(g_w / 2, 520, FONT_M28, clk);
         draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
         if (s_streak > 1) {
@@ -1852,7 +2028,9 @@ static void render_keyboard(Screen &screen)
 
 static void go_back(void)
 {
-    if (s_page == HUB_APP || s_page == HUB_STORE) {
+    if (s_page == HUB_ASSIST) {
+        enter_page(s_assist_return);
+    } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
         enter_page(HUB_APPS);
     } else if (s_page == HUB_KEYBOARD) {
@@ -1913,7 +2091,10 @@ static void activate_tile(int idx)
     case HI_TODAY: open_library(PICCO_LIB_NEWS, "/sdcard/news"); break;
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
-    case HI_ASK: enter_page(HUB_MUSE_CHAT); break;
+    case HI_ASK:
+        if (picco_ai_configured()) open_assistant();
+        else enter_page(HUB_MUSE_CHAT);
+        break;
     case HI_CATALOG:
         picco_opds_init();
         enter_page(HUB_OPDS);
@@ -2056,7 +2237,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_KB_OK:
-        if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
+        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP) && s_kb_buf[0]) {
+            s_assist_scroll = 0;
+            picco_ai_start(s_kb_target == KB_AI_APP ? "app" : "ask", s_kb_buf, s_assist_ctx);
+            enter_page(HUB_ASSIST);
+        } else if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
             picco_muse_send_text(s_kb_buf);
             enter_page(HUB_MUSE_CHAT);
         } else if (s_kb_target == KB_OPDS_SEARCH && s_kb_buf[0]) {
@@ -2133,6 +2318,7 @@ void picco_hub_setup(App &app)
 
     app.on(ACT_PICCO_BACK, on_back);
     app.on(ACT_PICCO_HOME, on_home);
+    app.on(ACT_PICCO_ASSIST, on_assist);
     for (int i = 0; i < HI_COUNT; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i), on_tile);
     for (int i = 0; i < 4; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + i), on_connect);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
@@ -2173,6 +2359,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_APPS:       render_apps(screen); break;
     case HUB_STORE:      render_store(screen); break;
     case HUB_APP:        render_app(screen); break;
+    case HUB_ASSIST:     render_assist(screen); break;
     case HUB_BOOT:       render_boot(screen); break;
     case HUB_CONNECT:    render_connect(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
@@ -2304,6 +2491,9 @@ static void apply_key(int key)
     case HUB_APP:
         apps_key(key);
         break;
+    case HUB_ASSIST:
+        assist_key(key);
+        break;
     default:
         if (key == PICCO_KEY_SELECT) go_back();
         break;
@@ -2402,6 +2592,21 @@ static bool hub_tick_inner(void)
         return true;
     }
     if (s_active && make_visible_thumbs(3)) return true;
+    {
+        picco_ai_status_t ai = {};
+        picco_ai_get_status(&ai);
+        if (ai.seq != s_ai_seq_seen) {
+            s_ai_seq_seen = ai.seq;
+            if (!ai.busy && ai.ok) {
+                if (strcmp(ai.task, "app") == 0) save_ai_app(picco_ai_text());
+                if (strcmp(ai.task, "note") == 0 && picco_sd_mounted()) {   /* Inko's next sleep-screen line */
+                    FILE *f = fopen("/sdcard/.picco_state/note.txt", "wb");
+                    if (f) { fputs(picco_ai_text(), f); fclose(f); }
+                }
+            }
+            if (s_active && s_page == HUB_ASSIST) return true;
+        }
+    }
     if (s_active && s_page == HUB_STORE) {
         picco_store_status_t st = {};
         picco_store_get_status(&st);

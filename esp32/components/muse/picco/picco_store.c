@@ -68,7 +68,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     if (esp_http_client_open(c, 0) == ESP_OK) {
         esp_http_client_fetch_headers(c);
         if (esp_http_client_get_status_code(c) == 200) {
-            static uint8_t buf[2048];
+            uint8_t buf[1024];   /* on the task's own stack */
             size_t total = 0;
             int n;
             err = ESP_OK;
@@ -190,9 +190,11 @@ static void refresh_task(void *arg)
 
 static void install_task(void *arg)
 {
-    static picco_store_item_t items[PICCO_STORE_MAX];
-    int n = picco_store_items(items, PICCO_STORE_MAX);
+    /* PSRAM, not a static: internal RAM is what the UI and radios need. */
+    picco_store_item_t *items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
+    int n = items ? picco_store_items(items, PICCO_STORE_MAX) : 0;
     if (s_install_idx < 0 || s_install_idx >= n) {
+        free(items);
         set_status("Not in the catalog");
         finish();
     }
@@ -207,6 +209,7 @@ static void install_task(void *arg)
     else if (e == ESP_ERR_INVALID_CRC) snprintf(msg, sizeof(msg), "%.40s failed its checksum", it->name);
     else snprintf(msg, sizeof(msg), "Couldn't download %.40s", it->name);
     set_status(msg);
+    free(items);
     finish();
 }
 
@@ -257,12 +260,17 @@ esp_err_t picco_store_install_start(int idx)
 
 esp_err_t picco_store_remove(int idx)
 {
-    static picco_store_item_t items[PICCO_STORE_MAX];
+    picco_store_item_t *items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
+    if (!items) return ESP_ERR_NO_MEM;
     int n = picco_store_items(items, PICCO_STORE_MAX);
-    if (idx < 0 || idx >= n) return ESP_ERR_INVALID_ARG;
-    char dest[160];
-    item_dest(&items[idx], dest, sizeof(dest));
-    return remove(dest) == 0 ? ESP_OK : ESP_FAIL;
+    esp_err_t r = ESP_ERR_INVALID_ARG;
+    if (idx >= 0 && idx < n) {
+        char dest[160];
+        item_dest(&items[idx], dest, sizeof(dest));
+        r = remove(dest) == 0 ? ESP_OK : ESP_FAIL;
+    }
+    free(items);
+    return r;
 }
 
 esp_err_t picco_store_fetch_text_start(const char *url)

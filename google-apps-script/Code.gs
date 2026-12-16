@@ -116,6 +116,10 @@ function doGet(e) {
     });
   }
 
+  if (action === 'ai') {
+    return jsonResponse_(aiAnswer_(e.parameter));
+  }
+
   if (action === 'download') {
     const fileId = e.parameter.id;
     if (!fileId) return jsonResponse_({ ok: false, error: 'missing_id' });
@@ -258,4 +262,86 @@ function syncRssFeeds() {
       Logger.log('Feed error (' + feed.name + '): ' + err);
     }
   });
+}
+
+
+/* ─── AI for the Picco (Gemini by default, Claude optional) ────────────────
+ * Script Properties:
+ *   AI_PROVIDER      = gemini (default) | claude
+ *   GEMINI_API_KEY   = your key from Google AI Studio
+ *   GEMINI_MODEL     = optional, defaults to gemini-2.5-flash
+ *   CLAUDE_API_KEY   = optional, for AI_PROVIDER=claude
+ *   CLAUDE_MODEL     = optional, defaults to claude-haiku-5-5
+ * The keys never leave this script: the Picco only ever sees the answer text.
+ */
+const AI_TASKS = {
+  ask:     'Answer the question. Plain text, no markdown, under 180 words.',
+  explain: 'Explain this page of a book simply: what happens and anything hard to follow. Plain text, under 150 words.',
+  recap:   'Recap the story so far from this page and the title, without spoilers beyond it. Plain text, under 150 words.',
+  define:  'Pick the two or three hardest words on this page and define each in one line. Plain text.',
+  next:    'Suggest three things to read next, one line each with a reason. Plain text.',
+  note:    'Write one short, warm line (under 12 words) from Inko, a small ink-drop pet on an e-reader, for its sleep screen.',
+  app:     'Write a Picco Store app as JSON only, no prose. Use one of: ' +
+           '{"type":"checklist","name":...,"items":[...]}, {"type":"flashcards","name":...,"cards":[[front,back],...]}, ' +
+           '{"type":"quotes","name":...,"lines":[...]}, {"type":"timer","name":...,"minutes":[...]}, ' +
+           '{"type":"countdown","name":...,"date":"YYYY-MM-DD","label":...}. Keep strings short.',
+};
+
+function aiAnswer_(p) {
+  const task = AI_TASKS[p.task] ? p.task : 'ask';
+  const question = String(p.q || '').slice(0, 600);
+  const context = String(p.ctx || '').slice(0, 2400);
+  const system = 'You are the assistant built into a BOOX Picco, a small e-ink reader. ' +
+                 'Your answers are shown on a 480x800 black-and-white screen. ' + AI_TASKS[task];
+  const user = (context ? 'Context:\n' + context + '\n\n' : '') + (question || '(no question)');
+  const props = PropertiesService.getScriptProperties();
+  const provider = (props.getProperty('AI_PROVIDER') || 'gemini').toLowerCase();
+  try {
+    const text = provider === 'claude' ? claude_(props, system, user) : gemini_(props, system, user);
+    return { ok: true, task: task, text: String(text || '').slice(0, 3000) };
+  } catch (err) {
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+function gemini_(props, system, user) {
+  const key = props.getProperty('GEMINI_API_KEY');
+  if (!key) throw new Error('Set GEMINI_API_KEY in Script Properties');
+  const model = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) + ':generateContent', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-goog-api-key': key },
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { maxOutputTokens: 800, temperature: 0.7 },
+    }),
+  });
+  const body = JSON.parse(res.getContentText());
+  if (res.getResponseCode() !== 200) throw new Error((body.error && body.error.message) || 'Gemini error');
+  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
+  return parts.map(function (x) { return x.text || ''; }).join('');
+}
+
+function claude_(props, system, user) {
+  const key = props.getProperty('CLAUDE_API_KEY');
+  if (!key) throw new Error('Set CLAUDE_API_KEY in Script Properties');
+  const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      model: props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5',
+      max_tokens: 800,
+      system: system,
+      messages: [{ role: 'user', content: user }],
+    }),
+  });
+  const body = JSON.parse(res.getContentText());
+  if (res.getResponseCode() !== 200) throw new Error((body.error && body.error.message) || 'Claude error');
+  return (body.content || []).map(function (x) { return x.text || ''; }).join('');
 }
