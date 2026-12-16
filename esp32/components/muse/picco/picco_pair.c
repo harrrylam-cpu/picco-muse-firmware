@@ -15,11 +15,23 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
+#include "esp_netif.h"
 
 static const char *TAG = "picco.pair";
 
 static picco_pair_status_t s_st;
 static volatile bool s_busy, s_cancel;
+static bool s_psram_task;              /* stack in PSRAM: must not write flash itself */
+static char s_pending_token[128];      /* saved to NVS by the UI task (internal stack) */
+static char s_pending_gas[256];
+
+static bool wifi_up(void)
+{
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip = {0};
+    return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
+}
 
 typedef struct { char *buf; size_t len, cap; } body_t;
 
@@ -76,6 +88,10 @@ static void pair_task(void *arg)
         set_status("Add your Apps Script URL first (see the Picco guide)");
         goto done;
     }
+    if (!wifi_up()) {
+        set_status("Connect to Wi-Fi first (Settings), then press Power");
+        goto done;
+    }
     set_status("Getting a sign-in code...");
     snprintf(url, sizeof(url), "%s?action=pair_start&device=Picco", gas);
     cJSON *r = get_json(url);
@@ -107,7 +123,12 @@ static void pair_task(void *arg)
             goto done;
         }
         if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0 && cJSON_IsString(t)) {
-            picco_sync_set_credentials(gas, t->valuestring);
+            if (s_psram_task) {   /* NVS writes need an internal stack: hand it to the UI task */
+                strlcpy(s_pending_gas, gas, sizeof(s_pending_gas));
+                strlcpy(s_pending_token, t->valuestring, sizeof(s_pending_token));
+            } else {
+                picco_sync_set_credentials(gas, t->valuestring);
+            }
             s_st.linked = true;
             cJSON_Delete(p);
             set_status("Linked. Drive sync and AI are on");
@@ -120,7 +141,8 @@ done:
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
-    vTaskDelete(NULL);
+    if (s_psram_task) vTaskDeleteWithCaps(NULL);
+    else vTaskDelete(NULL);
 }
 
 esp_err_t picco_pair_start(void)
@@ -129,12 +151,21 @@ esp_err_t picco_pair_start(void)
     s_busy = true;
     s_cancel = false;
     s_st.busy = true;
-    if (xTaskCreate(pair_task, "picco_pair", 8192, NULL, 3, NULL) != pdPASS) {
-        s_busy = false;
-        s_st.busy = false;
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
+    s_st.url[0] = '\0';
+    set_status("Starting...");
+    /* Internal RAM is nearly gone once Wi-Fi and Bluetooth are up; an 8 KB
+     * internal stack often isn't there, and failing silently left the screen
+     * stuck on "Press Power". Fall back to a PSRAM stack. */
+    s_psram_task = false;
+    if (xTaskCreate(pair_task, "picco_pair", 8192, NULL, 3, NULL) == pdPASS) return ESP_OK;
+    s_psram_task = true;
+    if (xTaskCreateWithCaps(pair_task, "picco_pair", 10240, NULL, 3, NULL, MALLOC_CAP_SPIRAM) == pdPASS) return ESP_OK;
+    s_busy = false;
+    s_st.busy = false;
+    set_status("Out of memory. Turn Bluetooth off in Settings and try again");
+    ESP_LOGE(TAG, "no memory for the sign-in task (internal free %u)",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    return ESP_ERR_NO_MEM;
 }
 
 void picco_pair_cancel(void) { s_cancel = true; }
@@ -142,6 +173,10 @@ void picco_pair_cancel(void) { s_cancel = true; }
 void picco_pair_get_status(picco_pair_status_t *out)
 {
     if (!out) return;
+    if (s_pending_token[0]) {   /* UI task: safe to write NVS here */
+        picco_sync_set_credentials(s_pending_gas, s_pending_token);
+        s_pending_token[0] = '\0';
+    }
     char gas[256] = {0}, tok[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
     s_st.linked = tok[0] != '\0';
