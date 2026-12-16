@@ -1036,7 +1036,11 @@ static void ui_task(void *arg)
         /* Muse moves a frame per frame_ms while the face shows. */
         bool frame_due = (TickType_t)(xTaskGetTickCount() - next_frame) < portMAX_DELAY / 2;
         bool draw_requested = s_draw_now.exchange(false);
-        bool redraw = draw_requested || !(s_face == s_drawn) || g_app->invalidated();
+        bool face_showing = true;
+#if CONFIG_MUSE_PICCO_HUB
+        face_showing = s_settings || !picco_hub_active();   /* the Hub hides the face: its changes cost no frame */
+#endif
+        bool redraw = draw_requested || (face_showing && !(s_face == s_drawn)) || g_app->invalidated();
         if (s_image_shown) {
             /* An image stays as it is, unless the pairing card comes or goes over it. */
             redraw = draw_requested || strcmp(s_face.pair_code, s_drawn.pair_code) != 0;

@@ -1,0 +1,280 @@
+/*
+ * BOOX Picco — the Picco Store client.
+ */
+#include "picco_store.h"
+#include "picco_hw.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "psa/crypto.h"
+
+static const char *TAG = "picco.store";
+
+/* The catalog lives in the firmware's own repo, so publishing an app is a commit. */
+#define STORE_INDEX_URL "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/index.json"
+#define STORE_DIR "/sdcard/store"
+#define STORE_INDEX STORE_DIR "/index.json"
+#define MAX_ITEM_BYTES (2 * 1024 * 1024)
+
+static picco_store_status_t s_st;
+static volatile bool s_busy;
+static int s_install_idx;
+static char s_text_url[256];
+static char *s_text;
+
+static void set_status(const char *msg)
+{
+    strlcpy(s_st.status, msg, sizeof(s_st.status));
+    s_st.seq++;
+    ESP_LOGI(TAG, "%s", msg);
+}
+
+/* GET url into path; with sha (64 hex) the file must match it, else it's removed. */
+static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max)
+{
+    if (strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 20000,
+        .max_redirection_count = 5,
+        .buffer_size = 4096,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return ESP_ERR_NO_MEM;
+    char tmp[200];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        esp_http_client_cleanup(c);
+        return ESP_FAIL;
+    }
+    psa_crypto_init();
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    bool hashing = sha && sha[0] && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
+
+    esp_err_t err = ESP_FAIL;
+    if (esp_http_client_open(c, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(c);
+        if (esp_http_client_get_status_code(c) == 200) {
+            static uint8_t buf[2048];
+            size_t total = 0;
+            int n;
+            err = ESP_OK;
+            while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
+                total += (size_t)n;
+                if (total > max || fwrite(buf, 1, (size_t)n, f) != (size_t)n) { err = ESP_FAIL; break; }
+                if (hashing) psa_hash_update(&op, buf, (size_t)n);
+            }
+            if (n < 0) err = ESP_FAIL;
+        }
+    }
+    fclose(f);
+    esp_http_client_cleanup(c);
+
+    if (hashing) {
+        uint8_t d[32];
+        size_t dl = 0;
+        if (psa_hash_finish(&op, d, sizeof(d), &dl) != PSA_SUCCESS || dl != 32) {
+            err = ESP_FAIL;
+        } else if (err == ESP_OK) {
+            char hex[65];
+            for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", d[i]);
+            if (strcasecmp(hex, sha) != 0) err = ESP_ERR_INVALID_CRC;
+        }
+    } else if (sha && sha[0]) {
+        err = ESP_FAIL;
+    }
+    if (err != ESP_OK) {
+        remove(tmp);
+        return err;
+    }
+    remove(path);
+    return rename(tmp, path) == 0 ? ESP_OK : ESP_FAIL;
+}
+
+static void item_dest(const picco_store_item_t *it, char *out, size_t cap)
+{
+    if (strcmp(it->kind, "app") == 0) snprintf(out, cap, PICCO_APPS_DIR "/%s.json", it->id);
+    else snprintf(out, cap, STORE_DIR "/%s/%s.json", it->kind, it->id);
+}
+
+static void ensure_dirs(void)
+{
+    mkdir(STORE_DIR, 0775);
+    mkdir(PICCO_APPS_DIR, 0775);
+    mkdir(STORE_DIR "/feeds", 0775);
+    mkdir(STORE_DIR "/catalog", 0775);
+    mkdir(STORE_DIR "/sleep", 0775);
+}
+
+int picco_store_items(picco_store_item_t *out, int max)
+{
+    FILE *f = fopen(STORE_INDEX, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 128 * 1024) { fclose(f); return 0; }
+    char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return 0; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = '\0';
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) return 0;
+    const cJSON *items = cJSON_GetObjectItem(root, "items");
+    int n = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, items) {
+        if (n >= max) break;
+        const cJSON *id = cJSON_GetObjectItem(e, "id"), *name = cJSON_GetObjectItem(e, "name"),
+                    *kind = cJSON_GetObjectItem(e, "kind"), *url = cJSON_GetObjectItem(e, "url"),
+                    *sha = cJSON_GetObjectItem(e, "sha256"), *desc = cJSON_GetObjectItem(e, "desc"),
+                    *size = cJSON_GetObjectItem(e, "size");
+        if (!cJSON_IsString(id) || !cJSON_IsString(name) || !cJSON_IsString(kind) || !cJSON_IsString(url) ||
+            !cJSON_IsString(sha) || strlen(sha->valuestring) != 64)
+            continue;
+        /* ids become file names: letters, digits, - and _ only */
+        bool ok = id->valuestring[0] != '\0';
+        for (const char *p = id->valuestring; *p; ++p)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_')) ok = false;
+        if (!ok) continue;
+        picco_store_item_t *it = &out[n];
+        memset(it, 0, sizeof(*it));
+        strlcpy(it->id, id->valuestring, sizeof(it->id));
+        strlcpy(it->name, name->valuestring, sizeof(it->name));
+        strlcpy(it->kind, kind->valuestring, sizeof(it->kind));
+        strlcpy(it->url, url->valuestring, sizeof(it->url));
+        strlcpy(it->sha256, sha->valuestring, sizeof(it->sha256));
+        if (cJSON_IsString(desc)) strlcpy(it->desc, desc->valuestring, sizeof(it->desc));
+        if (cJSON_IsNumber(size)) it->size = (uint32_t)size->valuedouble;
+        char dest[160];
+        item_dest(it, dest, sizeof(dest));
+        struct stat st;
+        it->installed = stat(dest, &st) == 0;
+        n++;
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+static void finish(void)
+{
+    s_busy = false;
+    s_st.busy = false;
+    s_st.seq++;
+    vTaskDelete(NULL);
+}
+
+static void refresh_task(void *arg)
+{
+    ensure_dirs();
+    set_status("Getting the catalog...");
+    esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024);
+    set_status(e == ESP_OK ? "Catalog up to date" : "Couldn't reach the store (Wi-Fi?)");
+    finish();
+}
+
+static void install_task(void *arg)
+{
+    static picco_store_item_t items[PICCO_STORE_MAX];
+    int n = picco_store_items(items, PICCO_STORE_MAX);
+    if (s_install_idx < 0 || s_install_idx >= n) {
+        set_status("Not in the catalog");
+        finish();
+    }
+    const picco_store_item_t *it = &items[s_install_idx];
+    ensure_dirs();
+    char dest[160], msg[96];
+    item_dest(it, dest, sizeof(dest));
+    snprintf(msg, sizeof(msg), "Installing %.40s...", it->name);
+    set_status(msg);
+    esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES);
+    if (e == ESP_OK) snprintf(msg, sizeof(msg), "Installed %.40s", it->name);
+    else if (e == ESP_ERR_INVALID_CRC) snprintf(msg, sizeof(msg), "%.40s failed its checksum", it->name);
+    else snprintf(msg, sizeof(msg), "Couldn't download %.40s", it->name);
+    set_status(msg);
+    finish();
+}
+
+static void text_task(void *arg)
+{
+    set_status("Loading...");
+    char path[] = STORE_DIR "/dashboard.txt";
+    ensure_dirs();
+    esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096);
+    free(s_text);
+    s_text = NULL;
+    if (e == ESP_OK) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            s_text = (char *)calloc(1, 4097);
+            if (s_text) fread(s_text, 1, 4096, f);
+            fclose(f);
+        }
+    }
+    set_status(e == ESP_OK ? "Updated" : "Couldn't load (Wi-Fi?)");
+    finish();
+}
+
+static esp_err_t spawn(TaskFunction_t fn, const char *name)
+{
+    if (s_busy) return ESP_ERR_INVALID_STATE;
+    if (!picco_sd_mounted()) {
+        set_status("Insert a microSD card");
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_busy = true;
+    s_st.busy = true;
+    if (xTaskCreate(fn, name, 8192, NULL, 3, NULL) != pdPASS) {
+        s_busy = false;
+        s_st.busy = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t picco_store_refresh_start(void) { return spawn(refresh_task, "picco_store"); }
+
+esp_err_t picco_store_install_start(int idx)
+{
+    s_install_idx = idx;
+    return spawn(install_task, "picco_inst");
+}
+
+esp_err_t picco_store_remove(int idx)
+{
+    static picco_store_item_t items[PICCO_STORE_MAX];
+    int n = picco_store_items(items, PICCO_STORE_MAX);
+    if (idx < 0 || idx >= n) return ESP_ERR_INVALID_ARG;
+    char dest[160];
+    item_dest(&items[idx], dest, sizeof(dest));
+    return remove(dest) == 0 ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t picco_store_fetch_text_start(const char *url)
+{
+    if (!url || strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
+    strlcpy(s_text_url, url, sizeof(s_text_url));
+    return spawn(text_task, "picco_dash");
+}
+
+const char *picco_store_text(void) { return s_text ? s_text : ""; }
+
+void picco_store_get_status(picco_store_status_t *out)
+{
+    if (out) *out = s_st;
+}

@@ -214,7 +214,7 @@ if(CONFIG_MUSE_ENABLED)
             list(APPEND srcs "picco/picco_sync.c" "picco/picco_opds.c"
                              "picco/picco_reader.c" "picco/picco_muse_text.c"
                              "picco/picco_archive.c" "picco/picco_formats.c"
-                             "picco/picco_update.c"
+                             "picco/picco_update.c" "picco/picco_store.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)

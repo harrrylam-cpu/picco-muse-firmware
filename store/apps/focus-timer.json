@@ -1,0 +1,10 @@
+{
+  "type": "timer",
+  "name": "Focus timer",
+  "minutes": [
+    25,
+    5,
+    15,
+    45
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "type": "flashcards",
+  "name": "Spanish verbs",
+  "cards": [
+    [
+      "ser",
+      "to be (permanent)"
+    ],
+    [
+      "estar",
+      "to be (state, place)"
+    ],
+    [
+      "tener",
+      "to have"
+    ],
+    [
+      "hacer",
+      "to do, to make"
+    ],
+    [
+      "ir",
+      "to go"
+    ],
+    [
+      "poder",
+      "to be able to"
+    ],
+    [
+      "decir",
+      "to say"
+    ],
+    [
+      "querer",
+      "to want"
+    ],
+    [
+      "saber",
+      "to know (facts)"
+    ],
+    [
+      "conocer",
+      "to know (people, places)"
+    ],
+    [
+      "leer",
+      "to read"
+    ],
+    [
+      "dormir",
+      "to sleep"
+    ]
+  ]
+}

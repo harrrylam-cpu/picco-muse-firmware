@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "morning-routine",
+      "name": "Morning routine",
+      "kind": "app",
+      "desc": "A short checklist to start the day",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/morning-routine.json",
+      "sha256": "606af41edddecd55dc4ead661b41adc29fc61691b09a88d6dd3a88634729f5ee",
+      "size": 191
+    },
+    {
+      "id": "spanish-verbs",
+      "name": "Spanish verbs",
+      "kind": "app",
+      "desc": "Flashcards: 12 common verbs",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/spanish-verbs.json",
+      "sha256": "06e1cfaf2def6eed1dc152d00be8cbbbe4462cb0bc239cf86788962b7c2077f3",
+      "size": 655
+    },
+    {
+      "id": "focus-timer",
+      "name": "Focus timer",
+      "kind": "app",
+      "desc": "Inko keeps you company for 25 or 5 minutes",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/focus-timer.json",
+      "sha256": "de1497210315010269eba31593bcffaf34f5cb429db857cc567109c3ddb4eb41",
+      "size": 96
+    },
+    {
+      "id": "inko-notes",
+      "name": "Inko's notes",
+      "kind": "app",
+      "desc": "A new note from Inko every day",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/inko-notes.json",
+      "sha256": "a561c87114233ab2ee51c803ba5a564e5ebe76f05c90d0b1dcb054cbb7a677d1",
+      "size": 350
+    },
+    {
+      "id": "new-year",
+      "name": "New Year countdown",
+      "kind": "app",
+      "desc": "Days until 1 January 2027",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/new-year.json",
+      "sha256": "b2374078090f0508c77e7d02f5f825c7e7f852dd772ca00625252e735ffe9026",
+      "size": 114
+    }
+  ]
+}
