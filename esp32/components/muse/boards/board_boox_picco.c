@@ -734,8 +734,16 @@ void picco_enter_deep_sleep(void)
     esp_deep_sleep_start();
 }
 
+/* The Hub (picco_ui.cpp) draws the sleep screen, then deep-sleeps by itself. */
+void picco_ui_request_sleep(void) __attribute__((weak));
+
 static esp_err_t power_off(void)
 {
+    if (picco_ui_request_sleep) {
+        picco_ui_request_sleep();
+        vTaskDelay(pdMS_TO_TICKS(5000));   /* normally never returns from here */
+        ESP_LOGW(TAG, "sleep screen didn't finish; sleeping anyway");
+    }
     picco_enter_deep_sleep();
     return ESP_OK;
 }
