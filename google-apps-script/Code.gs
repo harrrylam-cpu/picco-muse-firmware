@@ -448,13 +448,21 @@ function runBriefingNow() {
   Logger.log(name ? 'Saved ' + name : 'No briefing saved (see the lines above)');
 }
 
-/** One Gemini call; returns { text } or { error }. */
-function geminiCall_(key, model, prompt, withSearch) {
-  const req = {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
-  };
-  if (withSearch) req.tools = [{ google_search: {} }];   // grounded in live Google Search results
+/* Gemini, with a second model to fall back on. 3.5 and 3.1 Flash Lite each have their own
+ * 500-a-day free quota, and "high demand" refusals are usually gone a few seconds later. */
+const GEMINI_FALLBACK_DEFAULT = 'gemini-3.1-flash-lite';
+
+function geminiModels_(props) {
+  const list = [props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT];
+  (props.getProperty('GEMINI_FALLBACK') || GEMINI_FALLBACK_DEFAULT).split(',').forEach(function (m) {
+    m = m.trim();
+    if (m && list.indexOf(m) < 0) list.push(m);
+  });
+  return list;
+}
+
+/** One request to one model; returns { text } or { error, code }. */
+function geminiOnce_(key, model, req) {
   const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(model) + ':generateContent', {
     method: 'post',
@@ -465,11 +473,40 @@ function geminiCall_(key, model, prompt, withSearch) {
   });
   let body;
   try { body = JSON.parse(res.getContentText()); } catch (e) { body = {}; }
-  if (res.getResponseCode() !== 200) {
-    return { error: (body.error && body.error.message) || ('HTTP ' + res.getResponseCode()) };
-  }
+  const code = res.getResponseCode();
+  if (code !== 200) return { code: code, error: (body.error && body.error.message) || ('HTTP ' + code) };
   const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
   return { text: parts.map(function (x) { return x.text || ''; }).join('') };
+}
+
+/** Tries each model in turn; a busy model gets two more tries a few seconds apart. */
+function geminiRequest_(props, req, modelsToTry) {
+  const key = props.getProperty('GEMINI_API_KEY');
+  if (!key) return { error: 'Set GEMINI_API_KEY in Script Properties' };
+  const models = modelsToTry || geminiModels_(props);
+  let last = { error: 'no model tried' };
+  for (let i = 0; i < models.length; i++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      last = geminiOnce_(key, models[i], req);
+      if (!last.error) return last;
+      Logger.log(models[i] + ': ' + last.error);
+      const busy = last.code === 503 || last.code === 500 || /high demand|overloaded|unavailable/i.test(last.error);
+      if (!busy) break;                       // quota, unknown model, bad request: next model
+      if (attempt < 2) Utilities.sleep(attempt === 0 ? 4000 : 10000);
+    }
+  }
+  return last;
+}
+
+/** A briefing request: with Google Search (primary model only) or without (any model). */
+function geminiCall_(props, prompt, withSearch) {
+  const req = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
+  };
+  if (!withSearch) return geminiRequest_(props, req);
+  req.tools = [{ google_search: {} }];   // grounded in live Google Search results
+  return geminiRequest_(props, req, geminiModels_(props).slice(0, 1));
 }
 
 /** The newest RSS stories already in the News folder, as notes for Gemini. */
@@ -498,19 +535,18 @@ function geminiBrief_(force) {
   const focus = props.getProperty('BRIEF_FOCUS') || BRIEF_FOCUS_DEFAULT;
   const tz = Session.getScriptTimeZone();
   const when = Utilities.formatDate(new Date(), tz, "EEEE d MMMM yyyy, h:mm a");
-  const model = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT;
   const prompt =
       'It is ' + when + '. Search the web for the most important news of the last 24 hours and write a news briefing for ' +
       focus + '. Give 8 to 12 stories under short section headings. For each: a plain headline line, then 3 to 5 ' +
       'sentences of facts (who, what, where, why it matters), then the outlet name in brackets. Plain text only: no ' +
       'Markdown symbols, no links. It will be read on a small e-ink screen.';
-  let r = geminiCall_(key, model, prompt, true);
+  let r = geminiCall_(props, prompt, true);
   if (r.error) {
     // Search grounding has its own (often zero) free quota: write it from the feeds we already have.
     Logger.log('Briefing with Google Search failed: ' + r.error + ' -- using the saved RSS stories instead');
     const notes = recentHeadlines_(40);
     if (!notes) { Logger.log('No RSS stories saved yet: run syncRssFeeds first'); return null; }
-    r = geminiCall_(key, model,
+    r = geminiCall_(props,
         'It is ' + when + '. Below are today\'s news stories from RSS feeds. Write a news briefing for ' + focus +
         ' using only these stories. Pick the 8 to 12 most important, group them under short section headings. ' +
         'For each: a plain headline line, then 3 to 5 sentences of facts (who, what, where, why it matters), ' +
@@ -632,6 +668,7 @@ function syncRssFeeds() {
  *   AI_PROVIDER      = gemini (default) | claude
  *   GEMINI_API_KEY   = your key from Google AI Studio
  *   GEMINI_MODEL     = optional, defaults to gemini-3.5-flash-lite
+ *   GEMINI_FALLBACK  = optional, comma-separated, defaults to gemini-3.1-flash-lite
  *   CLAUDE_API_KEY   = optional, for AI_PROVIDER=claude
  *   CLAUDE_MODEL     = optional, defaults to claude-haiku-5-5
  * The keys never leave this script: the Picco only ever sees the answer text.
@@ -667,25 +704,13 @@ function aiAnswer_(p) {
 }
 
 function gemini_(props, system, user) {
-  const key = props.getProperty('GEMINI_API_KEY');
-  if (!key) throw new Error('Set GEMINI_API_KEY in Script Properties');
-  const model = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT;
-  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(model) + ':generateContent', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: { 'x-goog-api-key': key },
-    muteHttpExceptions: true,
-    payload: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: { maxOutputTokens: 800, temperature: 0.7 },
-    }),
+  const r = geminiRequest_(props, {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: user }] }],
+    generationConfig: { maxOutputTokens: 800, temperature: 0.7 },
   });
-  const body = JSON.parse(res.getContentText());
-  if (res.getResponseCode() !== 200) throw new Error((body.error && body.error.message) || 'Gemini error');
-  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
-  return parts.map(function (x) { return x.text || ''; }).join('');
+  if (r.error) throw new Error(r.error);
+  return r.text;
 }
 
 function claude_(props, system, user) {
