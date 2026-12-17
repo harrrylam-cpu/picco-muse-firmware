@@ -631,27 +631,39 @@ function syncRssFeeds(budgetMs) {
   const fromPicco = typeof budgetMs === 'number';
   const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
   const started = Date.now();
+  const secs = function () { return Math.round((Date.now() - started) / 1000) + ' s'; };
+  Logger.log('News sync: starting');
   const tree = getOrCreateRoot_();
   const newsFolder = tree.folders.News;
 
-  // What's there already (the same story on a later day is no new file); old news goes.
+  // Old news goes (a minute at most per run: the rest next time).
+  const cutoff = new Date(Date.now() - MAX_NEWS_AGE_DAYS * 86400 * 1000);
+  let trashed = 0;
+  const old = newsFolder.searchFiles('modifiedDate < "' + cutoff.toISOString() + '" and trashed = false');
+  while (old.hasNext() && Date.now() - started < 60 * 1000) {
+    old.next().setTrashed(true);
+    trashed++;
+  }
+  if (trashed) Logger.log('Trashed ' + trashed + ' old stories (' + secs() + ')' + (old.hasNext() ? '; more next run' : ''));
+
+  // What's there already (the same story on a later day is no new file).
   const existing = {};
-  const cutoff = Date.now() - MAX_NEWS_AGE_DAYS * 86400 * 1000;
-  const it = newsFolder.getFiles();
+  let listed = 0;
+  const it = newsFolder.searchFiles('trashed = false');
   while (it.hasNext()) {
     const f = it.next();
-    if (f.getLastUpdated().getTime() < cutoff) {
-      f.setTrashed(true);
-    } else {
-      existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;
-    }
+    existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;
+    if (++listed % 500 === 0) Logger.log('  listed ' + listed + ' stories (' + secs() + ')');
   }
+  Logger.log('News folder: ' + listed + ' stories (' + secs() + ')');
   const cache = CacheService.getScriptCache();
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 
   // 1. Every feed at once.
   const feeds = enabledFeeds_();
+  Logger.log('Fetching ' + feeds.length + ' feeds...');
   const feedResps = fetchAllSafe_(feeds.map(function (f) { return f.url; }), false);
+  Logger.log('Feeds fetched (' + secs() + ')');
   const jobs = [], stats = {};
   feeds.forEach(function (feed, i) {
     stats[feed.name] = { added: 0, whole: 0, filled: 0 };
@@ -693,6 +705,8 @@ function syncRssFeeds(budgetMs) {
   });
   // New stories first, fill-ins after.
   jobs.sort(function (a, b) { return (a.have ? 1 : 0) - (b.have ? 1 : 0); });
+  Logger.log(jobs.filter(function (j) { return !j.have; }).length + ' new stories, ' +
+      jobs.filter(function (j) { return j.have; }).length + ' to fill in (' + secs() + ')');
 
   // 2. Article pages, 10 at a time, while there's time.
   const BATCH = 10;
@@ -705,10 +719,14 @@ function syncRssFeeds(budgetMs) {
       if (j.tried) cache.put(j.tried, '1', 21600);   // a page that gives nothing isn't asked again for 6 hours
     });
     fetched = i + BATCH;
+    Logger.log('  article pages ' + Math.min(fetched, jobs.length) + ' of ' + jobs.length + ' (' + secs() + ')');
   }
 
-  // 3. Save.
+  // 3. Save (stopping at 5 minutes: Apps Script ends a run at 6).
+  Logger.log('Saving (' + secs() + ')');
+  let unsaved = 0;
   jobs.forEach(function (j) {
+    if (Date.now() - started > 5 * 60 * 1000) { unsaved++; return; }
     const full = j.full || '';
     const st = stats[j.feed.name];
     if (j.have) {
@@ -730,6 +748,7 @@ function syncRssFeeds(budgetMs) {
     const st = stats[name];
     if (st.added || st.filled) Logger.log(name + ': ' + st.added + ' new (' + st.whole + ' whole articles), ' + st.filled + ' filled in');
   });
+  if (unsaved) Logger.log('Out of time: ' + unsaved + ' stories left for the next run');
   if (fetched < jobs.length) Logger.log('Out of time for whole articles: ' + (jobs.length - Math.min(fetched, jobs.length)) + ' left for the next run');
   Logger.log('News sync took ' + Math.round((Date.now() - started) / 1000) + ' s');
 
