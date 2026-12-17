@@ -77,19 +77,20 @@ jobs:
       # and in the Picco's NVS). A prerelease, so the on-device updater ignores it.
       - name: Publish the rolling "picco-latest" build
         if: github.ref_type != 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: picco-latest
-          target_commitish: ${{ github.sha }}
-          name: Latest branch build (testing)
-          prerelease: true
-          body: "Built from ${{ github.sha }}. Flash with esp32/tools/picco_flash_latest.ps1."
-          files: |
-            dist/picco-firmware.bin
-            dist/picco-firmware.bin.sha256
-            dist/latest.json
-            dist/picco-partition-table.bin
-            dist/picco-partition-table.bin.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FILES="dist/picco-firmware.bin dist/picco-firmware.bin.sha256 dist/latest.json dist/picco-partition-table.bin dist/picco-partition-table.bin.sha256"
+          if gh release view picco-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Only the files change (updating the release itself was refused).
+            gh release upload picco-latest $FILES --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create picco-latest $FILES --prerelease --target "$GITHUB_SHA" \
+              --title "Latest branch build (testing)" \
+              --notes "Rolling build for esp32/tools/picco_flash_latest.ps1 and over-the-air updates. latest.json names the commit." \
+              -R "$GITHUB_REPOSITORY"
+          fi
 
       - name: Keep artifacts for manual runs
         if: github.ref_type != 'tag'
