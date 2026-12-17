@@ -295,7 +295,7 @@ function doGet(e) {
   const tree = getOrCreateRoot_();
 
   if (action === 'sync_news') {
-    syncRssFeeds();
+    syncRssFeeds(35 * 1000);   // the Picco waits 90 s for the answer
     // fall through to return fresh manifest
   }
 
@@ -578,6 +578,7 @@ function fetchArticleText_(url) {
     });
     if (resp.getResponseCode() !== 200) return '';
     let html = resp.getContentText();
+    const ld = ldArticleBody_(html);   // most news sites put the whole story in their JSON-LD
     const art = html.match(/<article[\s\S]*?<\/article>/i);
     if (art && art[0].length > 2000) html = art[0];
     const paras = [];
@@ -587,14 +588,46 @@ function fetchArticleText_(url) {
       const t = stripHtml_(m[1]).replace(/\s+/g, ' ').trim();
       if (t.length >= 40 && !/^(advertisement|sign up|subscribe|follow us|read more|share this)/i.test(t)) paras.push(t);
     }
-    return paras.join('\n\n').slice(0, 15000);
+    const fromParas = paras.join('\n\n');
+    return (ld.length > fromParas.length ? ld : fromParas).slice(0, 15000);
   } catch (err) {
     return '';
   }
 }
 
-function syncRssFeeds() {
-  try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
+/** The longest "articleBody" in the page's JSON-LD blocks, as paragraphs ('' if none). */
+function ldArticleBody_(html) {
+  let best = '';
+  const re = /<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    let data;
+    try { data = JSON.parse(m[1].trim()); } catch (e) { continue; }
+    const stack = [data];
+    while (stack.length) {
+      const o = stack.pop();
+      if (!o || typeof o !== 'object') continue;
+      if (typeof o.articleBody === 'string' && o.articleBody.length > best.length) best = o.articleBody;
+      Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === 'object') stack.push(o[k]); });
+    }
+  }
+  best = stripHtml_(best).replace(/\r/g, '');
+  // Some sites run it together: break into paragraphs at sentence ends every few sentences.
+  let n = 0;
+  if (best.indexOf('\n') < 0) best = best.replace(/([.!?]["”’]?)\s+(?=[A-Z“"])/g, function (all, end) {
+    return end + (++n % 3 === 0 ? '\n\n' : ' ');
+  });
+  return best.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/* budgetMs: how long to spend fetching whole articles. The timer gives none (4 minutes);
+ * the Picco's "sync_news" gives a short one, since it waits at most 90 seconds. */
+function syncRssFeeds(budgetMs) {
+  const fromPicco = typeof budgetMs === 'number';
+  const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
+  if (!fromPicco) {
+    try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
+  }
   const tree = getOrCreateRoot_();
   const newsFolder = tree.folders.News;
 
@@ -607,9 +640,10 @@ function syncRssFeeds() {
     if (f.getLastUpdated().getTime() < cutoff) {
       f.setTrashed(true);
     } else {
-      existing[f.getName()] = true;
+      existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;   // the same story on a later day is no new file
     }
   }
+  const cache = CacheService.getScriptCache();
 
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
   const started = Date.now();
@@ -638,12 +672,29 @@ function syncRssFeeds() {
         const body = descEl ? stripHtml_(descEl.getText()) : '';
         const link = linkEl ? (linkEl.getText() || (linkEl.getAttribute('href') ? linkEl.getAttribute('href').getValue() : '')) : '';
 
-        const fname = today + '_' + sanitizeFilename_(feed.name).slice(0, 20) + '_' + sanitizeFilename_(title) + '.txt';
-        if (existing[fname]) return;
+        const key = sanitizeFilename_(feed.name).slice(0, 20) + '_' + sanitizeFilename_(title) + '.txt';
+        const fname = today + '_' + key;
+        const have = existing[key];
+        const timeLeft = Date.now() - started < budget;
+        if (have) {
+          // Saved earlier with only the feed's summary: fill in the whole article once.
+          if (!link || !timeLeft || have.getSize() > 1500) return;
+          const tried = 'ft_' + Utilities.base64EncodeWebSafe(
+              Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, link));
+          if (cache.get(tried)) return;
+          cache.put(tried, '1', 21600);   // a page that gives nothing isn't asked again for 6 hours
+          const full = fetchArticleText_(link);
+          if (full.length > body.length + 200) {
+            const old = have.getBlob().getDataAsString();
+            const head = old.split('----------------------------------------')[0];
+            have.setContent(head + '----------------------------------------\n\n' + full);
+          }
+          return;
+        }
 
         // The whole article, when the page gives it up, instead of the feed's 2-3 lines.
         let text = body;
-        if (link && Date.now() - started < FULL_TEXT_BUDGET_MS) {
+        if (link && timeLeft) {
           const full = fetchArticleText_(link);
           if (full.length > body.length + 200) text = full;
         }
@@ -653,8 +704,7 @@ function syncRssFeeds() {
           '----------------------------------------\n\n' +
           (text || '(No summary available in feed)');
 
-        newsFolder.createFile(fname, content, MimeType.PLAIN_TEXT);
-        existing[fname] = true;
+        existing[key] = newsFolder.createFile(fname, content, MimeType.PLAIN_TEXT);
       });
     } catch (err) {
       Logger.log('Feed error (' + feed.name + '): ' + err);

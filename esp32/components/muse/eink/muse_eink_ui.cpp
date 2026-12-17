@@ -940,6 +940,13 @@ static void handle_touch(void)
             request_draw();
             break;
         }
+        /* Any other swipe in the Hub is the Hub's: pages, the news feed. It never opens Settings. */
+        if (!s_settings && muse_eink::picco_hub_active() && (abs(dx) >= SWIPE_PX || abs(dy) >= SWIPE_PX)) {
+            if (picco_hub_typing()) continue;
+            muse_eink::picco_hub_swipe(dx, dy);
+            request_draw();
+            break;
+        }
 #endif
         if (abs(dy) >= SWIPE_PX && abs(dy) > abs(dx)) {
             /* Up and down page through a long Settings page. */

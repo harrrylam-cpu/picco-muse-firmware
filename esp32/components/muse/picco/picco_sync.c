@@ -331,6 +331,46 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
 static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }
 
+/* Downloads the list's news files (news = true) or everything else; files already
+ * on the card at the same size are skipped (fast delta sync). */
+static void download_items(cJSON *items, bool news)
+{
+    int count = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
+    int todo = 0, done = 0;
+    for (int i = 0; i < count; ++i) {
+        cJSON *j_path = cJSON_GetObjectItem(cJSON_GetArrayItem(items, i), "path");
+        if (cJSON_IsString(j_path) && (strncmp(j_path->valuestring, "news/", 5) == 0) == news) todo++;
+    }
+    s_status.total += todo;
+    for (int i = 0; i < count; ++i) {
+        cJSON *it = cJSON_GetArrayItem(items, i);
+        cJSON *j_id = cJSON_GetObjectItem(it, "id");
+        cJSON *j_path = cJSON_GetObjectItem(it, "path");
+        cJSON *j_size = cJSON_GetObjectItem(it, "size");
+        cJSON *j_added = cJSON_GetObjectItem(it, "added");
+        if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
+        if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
+        if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
+        done++;
+
+        char local_path[256];
+        snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
+        struct stat st;
+        if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) && st.st_size == (off_t)j_size->valuedouble) {
+            stamp_added(local_path, &st, j_added);
+            continue;
+        }
+
+        char msg[96];
+        snprintf(msg, sizeof(msg), "%s %d of %d...", news ? "News" : "Books and manga", done, todo);
+        set_status(msg);
+        if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
+            s_status.downloaded++;
+            if (stat(local_path, &st) == 0) stamp_added(local_path, &st, j_added);
+        }
+    }
+}
+
 static void sync_task(void *arg)
 {
     bool refresh_rss = (arg != NULL);
@@ -350,16 +390,10 @@ static void sync_task(void *arg)
     /* Opportunistically sync hardware RTC via NTP while Wi-Fi is active */
     picco_ntp_sync_now();
 
-    set_status(refresh_rss ? "Fetching fresh news..." : "Checking Drive...");
-    /* Fresh news makes the script read every feed first: give it longer. */
-    char *resp = picco_gas_get(refresh_rss ? "sync_news" : "manifest", NULL, refresh_rss ? 90000 : 30000);
-    if (!resp && refresh_rss) {
-        /* Reading every feed can outlast the wait (the script's own timer
-         * refreshes news every 2 h anyway): just list the files instead. */
-        ESP_LOGW(TAG, "fresh-news request failed; syncing the current files instead");
-        set_status("Checking Drive...");
-        resp = picco_gas_get("manifest", NULL, 30000);
-    }
+    /* Books and manga first, from the quick file list; news after (fresh news
+     * makes the script read every feed, which takes a while). */
+    set_status("Checking Drive...");
+    char *resp = picco_gas_get("manifest", NULL, 30000);
     for (int attempt = 0; !resp && attempt < 2; ++attempt) {   /* a dropped connection: try again */
         vTaskDelay(pdMS_TO_TICKS(3000));
         set_status("Retrying...");
@@ -369,7 +403,6 @@ static void sync_task(void *arg)
         finish(false, "Sync failed: no connection to the script");
         return;
     }
-
     cJSON *root = cJSON_Parse(resp);
     free(resp);
     if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok"))) {
@@ -378,37 +411,30 @@ static void sync_task(void *arg)
         return;
     }
 
-    cJSON *items = cJSON_GetObjectItem(root, "items");
-    int count = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
-    s_status.total = count;
+    s_status.total = 0;
     s_status.downloaded = 0;
+    download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
 
-    for (int i = 0; i < count; ++i) {
-        cJSON *it = cJSON_GetArrayItem(items, i);
-        cJSON *j_id = cJSON_GetObjectItem(it, "id");
-        cJSON *j_path = cJSON_GetObjectItem(it, "path");
-        cJSON *j_size = cJSON_GetObjectItem(it, "size");
-        cJSON *j_added = cJSON_GetObjectItem(it, "added");
-        if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
-        if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
-
-        /* Skip files already on SD with matching size (fast delta sync) */
-        char local_path[256];
-        snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
-        struct stat st;
-        if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) && st.st_size == (off_t)j_size->valuedouble) {
-            stamp_added(local_path, &st, j_added);
-            continue;
+    if (refresh_rss) {
+        cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
+        set_status("Fetching fresh news...");
+        char *fresh = picco_gas_get("sync_news", NULL, 90000);
+        if (!fresh) {
+            /* Reading every feed can outlast the wait (the script refreshes news on
+             * its own timer anyway): take the news Drive already has. */
+            ESP_LOGW(TAG, "fresh-news request failed; syncing the current news instead");
+            set_status("Checking Drive...");
+            fresh = picco_gas_get("manifest", NULL, 30000);
         }
-
-        char msg[96];
-        snprintf(msg, sizeof(msg), "Downloading %d of %d...", i + 1, count);
-        set_status(msg);
-        if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
-            s_status.downloaded++;
-            if (stat(local_path, &st) == 0) stamp_added(local_path, &st, j_added);
+        root = fresh ? cJSON_Parse(fresh) : NULL;
+        free(fresh);
+        if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok"))) {
+            if (root) cJSON_Delete(root);
+            finish(true, "Books and manga synced; news will come next time");
+            return;
         }
     }
+    download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
 
     cJSON_Delete(root);
 

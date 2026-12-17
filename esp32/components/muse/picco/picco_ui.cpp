@@ -46,6 +46,7 @@ extern "C" {
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -422,6 +423,7 @@ static bool open_document(const char *path, bool manga_dir, int manga_page, bool
     }
     if (ok) {
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
+        s_feed_pos = s_feed_count = 0;
         s_cont_cover_state = 0;
         strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
         navigation_changed();
@@ -1962,6 +1964,77 @@ static bool manga_sibling(int dir)
     return true;   /* no more chapters that way: stay */
 }
 
+/* News reads like a feed: swipe up for the next article, down for the one before.
+ * The order is the News list's own (newest first). */
+static int s_feed_pos = 0, s_feed_count = 0;   /* this article's place in its folder, 1-based */
+
+static bool doc_is_news(void) { return strncmp(s_doc_path, "/sdcard/news/", 13) == 0; }
+
+/* Finds the open article in its folder; with dir != 0, copies the neighbour's path to next. */
+static void feed_locate(int dir, char *next, size_t cap)
+{
+    if (next) next[0] = '\0';
+    s_feed_pos = s_feed_count = 0;
+    char dirp[192];
+    strlcpy(dirp, s_doc_path, sizeof(dirp));
+    char *sl = strrchr(dirp, '/');
+    if (!sl) return;
+    *sl = '\0';
+    picco_item_t *items = (picco_item_t *)heap_caps_malloc(sizeof(picco_item_t) * PICCO_LIST_MAX, MALLOC_CAP_SPIRAM);
+    if (!items) return;
+    int n = picco_reader_list(dirp, items, PICCO_LIST_MAX);
+    int cur = -1;
+    for (int i = 0; i < n; ++i) {
+        if (items[i].is_dir) continue;
+        s_feed_count++;
+        if (strcmp(items[i].path, s_doc_path) == 0) { cur = i; s_feed_pos = s_feed_count; }
+    }
+    for (int i = cur + dir; next && dir && cur >= 0 && i >= 0 && i < n; i += dir) {
+        if (items[i].is_dir) continue;
+        strlcpy(next, items[i].path, cap);
+        break;
+    }
+    free(items);
+}
+
+static bool open_neighbor_article(int dir)
+{
+    char next[192];
+    feed_locate(dir, next, sizeof(next));
+    if (!next[0]) {
+        toast(dir > 0 ? "That was the last article" : "This is the newest article");
+        return false;
+    }
+    if (!open_document(next, false, 0, true)) return false;
+    if (s_page == HUB_OPENING) s_page = HUB_TEXT_READ;   /* a feed flips; it doesn't open a book */
+    save_ui_state();
+    feed_locate(0, NULL, 0);
+    for (int i = 0; i < s_item_count; ++i) {   /* Back lands on this article in the list */
+        if (strcmp(s_items[i].path, s_doc_path) == 0) {
+            s_list_focus = i;
+            s_list_offset = (i / 9) * 9;
+            break;
+        }
+    }
+    picco_eink_force_clean_next();   /* a whole new page: a clean refresh, no ghost of the last one */
+    request_draw();
+    return true;
+}
+
+/* A page turn; in News, turning past the end (or before the start) moves to the next article. */
+static void reader_turn(int dir)
+{
+    if (doc_is_news()) {
+        size_t off = 0, total = 0;
+        picco_reader_page_text(&off, &total);
+        if (dir > 0 && off + s_last_page_chars >= total) { open_neighbor_article(1); return; }
+        if (dir < 0 && off == 0) { open_neighbor_article(-1); return; }
+    }
+    if (dir > 0) picco_reader_next_page(s_last_page_chars);
+    else picco_reader_prev_page(s_last_page_chars);
+    request_draw();
+}
+
 static void render_list(Screen &screen)
 {
     const char *title = (s_cur_lib == PICCO_LIB_NEWS)    ? "NEWS"
@@ -2030,8 +2103,18 @@ static void render_text_reader(Screen &screen)
     s_last_page_chars = end > txt ? (size_t)(end - txt) : 1;
 
     int pct = (total > 0) ? (int)((off * 100) / total) : 100;
-    char foot[32];
-    snprintf(foot, sizeof(foot), "%d%%", pct);
+    char foot[64];
+    if (doc_is_news()) {
+        if (!s_feed_count) feed_locate(0, NULL, 0);
+        if (off == 0 && s_feed_pos > 0)
+            snprintf(foot, sizeof(foot), "%d of %d  -  swipe up for the next story", s_feed_pos, s_feed_count);
+        else if (s_feed_pos > 0)
+            snprintf(foot, sizeof(foot), "%d of %d  -  %d%%", s_feed_pos, s_feed_count, pct);
+        else
+            snprintf(foot, sizeof(foot), "%d%%", pct);
+    } else {
+        snprintf(foot, sizeof(foot), "%d%%", pct);
+    }
     if (s_cfg.zones == 2) {
         draw_text_centered(g_w / 2, g_h - 42, FONT_M14, foot, Color::DarkGray);
         draw_button(screen, Rect{14, (int16_t)(g_h - 58), 110, 46}, "< Prev", ACT_PICCO_READ_PREV);
@@ -2787,8 +2870,12 @@ static void apply_key(int key)
     }
     case HUB_TEXT_READ:
         note_reading_today();
-        if (key == PICCO_KEY_UP) picco_reader_prev_page(s_last_page_chars);
-        else if (key == PICCO_KEY_DOWN) picco_reader_next_page(s_last_page_chars);
+        if (key == PICCO_KEY_UP) { reader_turn(-1); return; }
+        else if (key == PICCO_KEY_DOWN) { reader_turn(1); return; }
+        else if (doc_is_news() && (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER)) {
+            open_neighbor_article(key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1);   /* long press: skip the article */
+            return;
+        }
         else if (key == PICCO_KEY_PREV_CHAPTER) picco_reader_chapter(-1);
         else if (key == PICCO_KEY_NEXT_CHAPTER) picco_reader_chapter(1);
         else { go_back(); return; }
@@ -3153,13 +3240,8 @@ void picco_hub_on_button(unsigned btn_mask)
 {
     if (!s_active) return;
     if (s_page == HUB_TEXT_READ) {
-        if (btn_mask & MUSE_BTN_UP) {
-            picco_reader_prev_page(s_last_page_chars);
-            request_draw();
-        } else if (btn_mask & MUSE_BTN_DOWN) {
-            picco_reader_next_page(s_last_page_chars);
-            request_draw();
-        }
+        if (btn_mask & MUSE_BTN_UP) reader_turn(-1);
+        else if (btn_mask & MUSE_BTN_DOWN) reader_turn(1);
     } else if (s_page == HUB_MANGA_READ) {
         int p = picco_manga_current_page();
         if ((btn_mask & MUSE_BTN_UP) && p > 0) {
@@ -3175,6 +3257,32 @@ void picco_hub_on_button(unsigned btn_mask)
             s_list_offset += 9;
             request_draw();
         }
+    }
+}
+
+/* Swipes in the Hub stay in the Hub (Settings is under Connect > Wi-Fi). */
+bool picco_hub_swipe(int dx, int dy)
+{
+    if (!s_active) return false;
+    bool vertical = abs(dy) > abs(dx);
+    switch (s_page) {
+    case HUB_TEXT_READ:
+        note_reading_today();
+        if (vertical && doc_is_news()) open_neighbor_article(dy < 0 ? 1 : -1);   /* the feed */
+        else reader_turn((vertical ? dy : dx) < 0 ? 1 : -1);                    /* a page */
+        return true;
+    case HUB_MANGA_READ:
+        if (!vertical) apply_key(dx < 0 ? PICCO_KEY_DOWN : PICCO_KEY_UP);
+        return true;
+    case HUB_LIST:
+        if (vertical) {
+            if (dy < 0 && s_list_offset + 9 < s_item_count) s_list_offset += 9;
+            else if (dy > 0) s_list_offset = s_list_offset >= 9 ? s_list_offset - 9 : 0;
+            request_draw();
+        }
+        return true;
+    default:
+        return true;
     }
 }
 
