@@ -19,7 +19,7 @@ static const char *TAG = "picco.eink";
 static EInkDisplay *s_panel;
 static uint8_t *s_presented_frame;
 static bool s_presented_valid;
-static int s_fast_count;
+static float s_fast_area;   /* accumulated changed-area, in full screens */
 static int s_clean_interval = 12;
 static bool s_force_clean_once;
 
@@ -54,7 +54,7 @@ static void picco_begin(void *display)
     heap_caps_free(s_presented_frame);
     s_presented_frame = nullptr;
     s_presented_valid = false;
-    s_fast_count = 0;
+    s_fast_area = 0;
     s_force_clean_once = true;
 
     const size_t bytes = (size_t)s_panel->getDisplayWidthBytes() * s_panel->getDisplayHeight();
@@ -77,13 +77,20 @@ static void picco_present(bool force_clean)
 
     RefreshWindow win = compute_window(s_presented_valid ? s_presented_frame : nullptr, frame, row_bytes, rows);
     if (!clean && !win.changed) return;
-    if (!clean && s_clean_interval > 0 && ++s_fast_count >= s_clean_interval) clean = true;
+    if (!clean && s_clean_interval > 0) {
+        /* Area-weighted: a pet blink is not a page turn. Small updates burn
+         * almost no clean budget; a full-screen change burns one page. */
+        float frac = win.full ? 1.0f : (float)(win.w * win.h) / (float)(480 * 800);
+        if (frac < 0.02f) frac = 0.02f;
+        s_fast_area += frac;
+        if (s_fast_area >= (float)s_clean_interval) clean = true;
+    }
 
     int64_t t0 = esp_timer_get_time();
     s_panel->setCustomLUT(false);
     if (clean) {
         s_panel->displayBuffer(EInkDisplay::FULL_REFRESH, true);
-        s_fast_count = 0;
+        s_fast_area = 0;
     } else if (!win.full) {
         s_panel->displayWindow(win.x, win.y, win.w, win.h, true);
     } else {
@@ -146,7 +153,7 @@ esp_err_t picco_eink_present_gray4(const uint8_t *gray8_480x800)
         memcpy(s_presented_frame, fb, bytes);
         s_presented_valid = true;
     }
-    s_fast_count = 0;
+    s_fast_area = 0;
     return ESP_OK;
 }
 

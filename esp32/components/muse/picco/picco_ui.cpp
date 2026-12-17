@@ -447,7 +447,6 @@ static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
 static uint8_t *s_manga_cache[2];       /* [0] = page-1, [1] = page+1 */
 static int s_manga_cache_page[2] = {-1, -1};
 static volatile bool s_manga_prefetch_busy = false;
-static int s_manga_since_clean = 99;
 
 static void manga_prefetch_task(void *arg)
 {
@@ -486,11 +485,7 @@ static esp_err_t show_manga_page(int page)
     }
     s_manga_bw1_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
-    /* Partial refresh per turn (fast); a clean one every 8 turns for ghosting. */
-    if (++s_manga_since_clean >= 8) {
-        s_manga_since_clean = 0;
-        picco_eink_force_clean_next();
-    }
+    /* Partial refresh per turn; the area-weighted clean budget handles ghosting. */
     request_draw();
     if (!s_manga_zoom && !s_manga_prefetch_busy) {
         s_manga_prefetch_busy = true;
@@ -1831,7 +1826,6 @@ static void apps_key(int key)
         if (key == PICCO_KEY_SELECT) {
             if (s_timer_end_us) s_timer_end_us = 0;
             else s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
-            picco_eink_force_clean_next();
         } else if (!s_timer_end_us) {
             s_timer_min += key == PICCO_KEY_UP ? 1 : -1;
             if (s_timer_min < 1) s_timer_min = 1;
@@ -1842,7 +1836,6 @@ static void apps_key(int key)
         if (key == PICCO_KEY_SELECT) {   /* start / pause */
             if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
             else s_sw_start_us = esp_timer_get_time();
-            picco_eink_force_clean_next();
         } else if (key == PICCO_KEY_UP && s_sw_lap_n < 6 && stopwatch_us() > 0) {
             s_sw_laps[s_sw_lap_n++] = stopwatch_us();
             toast("Lap");
@@ -2650,7 +2643,6 @@ static bool open_article(const char *next)
             break;
         }
     }
-    picco_eink_force_clean_next();   /* a whole new page: a clean refresh, no ghost of the last one */
     request_draw();
     return true;
 }
@@ -2949,7 +2941,6 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
         s_rmenu = false;
         break;
     }
-    picco_eink_force_clean_next();
     request_draw();
 }
 
@@ -3363,10 +3354,8 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
         if (id - 24 < cJSON_GetArraySize(mins)) s_timer_min = cJSON_GetArrayItem(mins, id - 24)->valueint;
     } else if (id == 30) {   /* timer start */
         s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
-        picco_eink_force_clean_next();
     } else if (id == 31) {   /* stopwatch start / resume */
         if (!s_sw_start_us) s_sw_start_us = esp_timer_get_time();
-        picco_eink_force_clean_next();
     } else if (id == 32) {   /* lap */
         if (s_sw_lap_n < 6 && stopwatch_us() > 0) s_sw_laps[s_sw_lap_n++] = stopwatch_us();
     } else if (id == 33) {   /* reset */
@@ -3376,7 +3365,6 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
     } else if (id == 34) {   /* a tap on the full-screen clock: stop the timer, pause the stopwatch */
         if (strcmp(app_type(), "stopwatch") == 0) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
         else s_timer_end_us = 0;
-        picco_eink_force_clean_next();
     }
     if (strcmp(app_type(), "timer") == 0) { s_app_idx = s_timer_min; save_app_state(); }
     s_timer_left_drawn = -1;
@@ -3957,7 +3945,7 @@ static void apply_key(int key)
     }
     case HUB_TEXT_READ:
         note_reading_today();
-        if (s_rmenu) { s_rmenu = false; picco_eink_force_clean_next(); request_draw(); return; }
+        if (s_rmenu) { s_rmenu = false; request_draw(); return; }
         if (key == PICCO_KEY_UP) { reader_turn(-1); return; }
         else if (key == PICCO_KEY_DOWN) { reader_turn(1); return; }
         else if (doc_is_news() && (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER)) {
@@ -4394,7 +4382,6 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) {
         if (s_rmenu) {
             s_rmenu = false;
-            picco_eink_force_clean_next();
             request_draw();
             return true;
         }
