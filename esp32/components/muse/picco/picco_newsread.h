@@ -20,8 +20,12 @@ bool picco_news_is_read(const char *path);
 int picco_news_purge(const char *keep_path);
 /* The trash can: deletes the article now. UI task. */
 void picco_news_delete_now(const char *path);
-/* Sync: true for a "news/..." path deleted after reading (don't download it again). */
-bool picco_news_was_deleted(const char *rel_path);
+/* A book or manga file or folder you deleted (path under /sdcard/books or /sdcard/manga):
+ * remembered for good, so sync doesn't bring it back. */
+void picco_lib_note_deleted(const char *path, bool is_dir);
+/* Sync: true for a path ("news/...", "books/...", "manga/...") you deleted, or one inside
+ * a deleted folder: don't download it again. */
+bool picco_was_deleted(const char *rel_path);
 
 #ifdef __cplusplus
 }

@@ -678,6 +678,23 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+void picco_fmt_forget(const char *src_path)
+{
+    struct stat st;
+    if (!src_path || stat(src_path, &st) != 0 || S_ISDIR(st.st_mode)) return;
+    if (!picco_fmt_is_epub(src_path) && !picco_fmt_is_pdf(src_path)) return;
+    char cache[96];
+    cache_path_for(src_path, (size_t)st.st_size, cache, sizeof(cache));
+    remove(cache);
+    char *dot = strrchr(cache, '.');
+    if (dot) *dot = '\0';
+    for (int i = 0; i < PICTURES_MAX; ++i) {
+        char pim[112];
+        snprintf(pim, sizeof(pim), "%s_%d.pim", cache, i);
+        if (remove(pim) != 0) break;
+    }
+}
+
 /* ─── CBZ ────────────────────────────────────────────────────────────────── */
 
 static picco_zip_t s_cbz;

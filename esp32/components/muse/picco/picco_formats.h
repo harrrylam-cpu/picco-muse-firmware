@@ -30,6 +30,9 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
  * in PSRAM (caller free()s it). */
 bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h);
 
+/* Removes an EPUB/PDF's text cache and its picture pages (before deleting the book). */
+void picco_fmt_forget(const char *src_path);
+
 /* CBZ comic/manga archives */
 esp_err_t picco_cbz_open(const char *path);
 void picco_cbz_close(void);

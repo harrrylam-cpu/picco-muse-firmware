@@ -175,39 +175,79 @@ void picco_news_delete_now(const char *path)
     unlock();
 }
 
-/* The deleted list, read once and kept until the file changes ("\n" + lines). */
-static char *s_gone;
-static off_t s_gone_size = -1;
-static time_t s_gone_mtime;
+#define LIB_GONE_FILE "/sdcard/.picco_state/lib_gone.txt"   /* books and manga: never pruned */
 
-bool picco_news_was_deleted(const char *rel_path)
+void picco_lib_note_deleted(const char *path, bool is_dir)
 {
-    if (!rel_path || strncmp(rel_path, "news/", 5) != 0) return false;
+    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
     lock();
+    mkdir("/sdcard/.picco_state", 0775);
+    FILE *f = fopen(LIB_GONE_FILE, "a");
+    if (f) {
+        fprintf(f, "%s%s\n", path + 8, is_dir ? "/" : "");   /* a folder: everything inside it */
+        fclose(f);
+    }
+    unlock();
+}
+
+/* A deleted list, read once and kept until its file changes ("\n" + lines). */
+typedef struct { const char *file; char *buf; off_t size; time_t mtime; } gone_list_t;
+static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0}, {LIB_GONE_FILE, NULL, -1, 0}};
+
+static void gone_refresh(gone_list_t *g)
+{
     struct stat st;
-    if (stat(GONE_FILE, &st) != 0) {
-        unlock();
-        return false;
+    if (stat(g->file, &st) != 0) {
+        free(g->buf);
+        g->buf = NULL;
+        g->size = -1;
+        return;
     }
-    if (st.st_size != s_gone_size || st.st_mtime != s_gone_mtime) {
-        free(s_gone);
-        s_gone = (char *)heap_caps_malloc((size_t)st.st_size + 2, MALLOC_CAP_SPIRAM);
-        s_gone_size = -1;
-        FILE *f = s_gone ? fopen(GONE_FILE, "r") : NULL;
-        if (f) {
-            s_gone[0] = '\n';
-            size_t n = fread(s_gone + 1, 1, (size_t)st.st_size, f);
-            s_gone[n + 1] = '\0';
-            fclose(f);
-            s_gone_size = st.st_size;
-            s_gone_mtime = st.st_mtime;
+    if (g->buf && st.st_size == g->size && st.st_mtime == g->mtime) return;
+    free(g->buf);
+    g->size = -1;
+    g->buf = (char *)heap_caps_malloc((size_t)st.st_size + 2, MALLOC_CAP_SPIRAM);
+    FILE *f = g->buf ? fopen(g->file, "r") : NULL;
+    if (!f) {
+        free(g->buf);
+        g->buf = NULL;
+        return;
+    }
+    g->buf[0] = '\n';
+    size_t n = fread(g->buf + 1, 1, (size_t)st.st_size, f);
+    g->buf[n + 1] = '\0';
+    fclose(f);
+    g->size = st.st_size;
+    g->mtime = st.st_mtime;
+}
+
+static bool gone_has(const gone_list_t *g, const char *rel)
+{
+    if (!g->buf) return false;
+    /* each line: an exact path, or a folder ("manga/Series/") that rel is inside */
+    for (const char *line = g->buf + 1; *line;) {
+        const char *nl = strchr(line, '\n');
+        size_t len = nl ? (size_t)(nl - line) : strlen(line);
+        if (len && line[len - 1] == '\r') len--;
+        if (len) {
+            bool folder = line[len - 1] == '/';
+            if (folder ? strncmp(rel, line, len) == 0 : (strlen(rel) == len && strncmp(rel, line, len) == 0))
+                return true;
         }
+        if (!nl) break;
+        line = nl + 1;
     }
+    return false;
+}
+
+bool picco_was_deleted(const char *rel_path)
+{
+    if (!rel_path) return false;
+    lock();
     bool found = false;
-    if (s_gone && s_gone_size >= 0) {
-        size_t len = strlen(rel_path);
-        for (const char *p = strstr(s_gone, rel_path); p && !found; p = strstr(p + 1, rel_path))
-            found = p[-1] == '\n' && (p[len] == '\n' || p[len] == '\r' || p[len] == '\0');
+    for (int i = 0; i < 2 && !found; ++i) {
+        gone_refresh(&s_lists[i]);
+        found = gone_has(&s_lists[i], rel_path);
     }
     unlock();
     return found;

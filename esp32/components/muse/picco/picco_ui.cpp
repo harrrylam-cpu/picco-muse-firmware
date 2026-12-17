@@ -133,6 +133,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_SRC_PREV = 336,
     ACT_PICCO_SRC_NEXT = 337,
     ACT_PICCO_SRC_BASE = 340,       /* SRC_PER_PAGE Sources rows */
+    ACT_PICCO_DEL_BASE = 360,       /* the trash cans on the 9 Books / Manga tiles */
     ACT_PICCO_FL_BRI_DEC = 275,
     ACT_PICCO_FL_BRI_INC = 276,
     ACT_PICCO_FL_WARM_DEC = 277,
@@ -1756,6 +1757,72 @@ static bool make_visible_thumbs(int budget)
     return made;
 }
 
+static int s_del_armed = -1;          /* the tile whose trash can was tapped once */
+static int64_t s_del_until_us = 0;
+
+/* Deletes a folder and everything in it. */
+static bool remove_tree(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return remove(path) == 0;
+    char *child = (char *)heap_caps_malloc(320, MALLOC_CAP_SPIRAM);
+    if (!child) { closedir(d); return false; }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(child, 320, "%.200s/%.110s", path, e->d_name);
+        struct stat st;
+        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(child);
+        else remove(child);
+    }
+    closedir(d);
+    free(child);
+    return rmdir(path) == 0;
+}
+
+static void delete_library_item(int idx)
+{
+    if (idx < 0 || idx >= s_item_count) return;
+    picco_item_t it = s_items[idx];   /* a copy: the list is rebuilt below */
+    /* The Continue card mustn't point at it (or into it). */
+    size_t pl = strlen(it.path);
+    if (s_doc_path[0] && strncmp(s_doc_path, it.path, pl) == 0 && (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/')) {
+        s_doc_path[0] = '\0';
+        s_doc_title[0] = '\0';
+        s_cont_cover_state = 0;
+    }
+    picco_fmt_forget(it.path);
+    bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
+    if (ok) picco_lib_note_deleted(it.path, it.is_dir);
+    ESP_LOGI("picco.hub", "deleted %s: %s", it.path, ok ? "ok" : "failed");
+    clear_thumbs();
+    s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
+    if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
+    refresh_counts();
+    save_ui_state();
+    char msg[64];
+    snprintf(msg, sizeof(msg), ok ? "Deleted %.40s" : "Couldn't delete %.34s", it.name);
+    toast(msg);
+}
+
+static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
+{
+    int idx = s_list_offset + (int)(ev.action - ACT_PICCO_DEL_BASE);
+    if (idx < 0 || idx >= s_item_count) return;
+    int64_t now = esp_timer_get_time();
+    if (s_del_armed == idx && now < s_del_until_us) {
+        s_del_armed = -1;
+        delete_library_item(idx);
+        return;
+    }
+    s_del_armed = idx;
+    s_del_until_us = now + 4000000;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Tap the trash again to delete it");
+    toast(msg);
+}
+
 static void render_grid(Screen &screen, const char *title)
 {
     draw_header(screen, title, true);
@@ -1799,8 +1866,25 @@ static void render_grid(Screen &screen, const char *title)
             Rect fr{(int16_t)(cover.x - 5), (int16_t)(cover.y - 5), (int16_t)(THUMB_W + 10), (int16_t)(THUMB_H + 10)};
             t.stroke(fr, Paint::solid(Color::Black), 4, 8);
         }
-        draw_wrapped(x, y + THUMB_H + 6, cell_w, FONT_M14, label, 2, 0, true);
-        screen.frame().hit(Rect{(int16_t)x, (int16_t)y, (int16_t)cell_w, (int16_t)cell_h},
+        /* The title, and a trash can beside it (tap twice: once to arm, once to delete). */
+        const int trash_w = 36;
+        draw_wrapped(x, y + THUMB_H + 6, cell_w - trash_w - 4, FONT_M14, label, 2, 0, true);
+        Rect tr{(int16_t)(x + cell_w - trash_w), (int16_t)(y + THUMB_H + 4), (int16_t)trash_w, 34};
+        bool armed = s_del_armed == idx && esp_timer_get_time() < s_del_until_us;
+        if (armed) t.fill(tr, Paint::solid(Color::Black), 6);
+        else t.stroke(tr, Paint::solid(Color::Black), 2, 6);
+        const Color tc = armed ? Color::White : Color::Black;
+        int tcx = tr.x + trash_w / 2, ty = tr.y;
+        t.fill(Rect{(int16_t)(tcx - 3), (int16_t)(ty + 5), 6, 2}, Paint::solid(tc));       /* handle */
+        t.fill(Rect{(int16_t)(tcx - 9), (int16_t)(ty + 8), 18, 2}, Paint::solid(tc));      /* lid */
+        t.stroke(Rect{(int16_t)(tcx - 7), (int16_t)(ty + 12), 14, 17}, Paint::solid(tc), 2, 2);   /* can */
+        t.fill(Rect{(int16_t)(tcx - 1), (int16_t)(ty + 15), 2, 11}, Paint::solid(tc));
+        screen.frame().hit(Rect{(int16_t)(x + cell_w - trash_w - 4), (int16_t)(y + THUMB_H), (int16_t)(trash_w + 4),
+                                (int16_t)(cell_h - THUMB_H)},
+                           (freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i));
+        screen.frame().hit(Rect{(int16_t)x, (int16_t)y, (int16_t)cell_w, (int16_t)THUMB_H},
+                           (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
+        screen.frame().hit(Rect{(int16_t)x, (int16_t)(y + THUMB_H), (int16_t)(cell_w - trash_w - 4), (int16_t)(cell_h - THUMB_H)},
                            (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
     }
     if (s_list_offset > 0) draw_button(screen, Rect{14, (int16_t)(g_h - 60), 120, 48}, "Prev", ACT_PICCO_LIST_PREV);
@@ -2890,6 +2974,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
+    for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
 

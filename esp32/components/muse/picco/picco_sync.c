@@ -353,7 +353,7 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
         done++;
-        if (news && picco_news_was_deleted(j_path->valuestring)) continue;   /* read and deleted */
+        if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
 
         char local_path[256];
         snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
