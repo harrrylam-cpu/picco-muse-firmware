@@ -850,8 +850,11 @@ static void render_connect(Screen &screen)
     picco_pair_get_status(&ps);
     strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
     strlcpy(status[2], picco_usbmsc_active() ? "On: the card shows on your computer" : "Off", sizeof(status[2]));
-    snprintf(status[3], sizeof(status[3]), "v%.20s  %.60s", esp_app_get_description()->version,
-             up.status[0] ? up.status : "Press to check");
+    if (up.running && up.progress > 0)
+        snprintf(status[3], sizeof(status[3]), "Installing... %d%%", up.progress);
+    else
+        snprintf(status[3], sizeof(status[3]), "v%.20s  %.60s", esp_app_get_description()->version,
+                 up.status[0] ? up.status : "Press to check");
     for (int i = 0; i < 4; ++i) {
         Rect r{14, (int16_t)(72 + i * 104), (int16_t)(g_w - 28), 94};
         bool f = s_keys_used && s_connect_focus == i;
@@ -875,7 +878,17 @@ static void activate_connect(int idx)
         picco_usbmsc_set(!picco_usbmsc_active());
         toast(picco_usbmsc_active() ? "USB drive on" : "USB drive off");
         break;
-    case 3: picco_update_check_start(); toast("Checking for updates"); break;
+    case 3: {
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
+        if (up.update_available && up.ota_ready) {
+            if (picco_update_install_start(false) == ESP_OK) toast("Installing the update");
+        } else {
+            picco_update_check_start();
+            toast("Checking for updates");
+        }
+        break;
+    }
     default: break;
     }
 }
@@ -2619,6 +2632,7 @@ void picco_hub_setup(App &app)
     picco_sources_apply_catalogs();
     s_last_slide_sw = picco_slide_switch_on();
     picco_logs_init();
+    picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
     import_sd_token();
     keep_built_in_muse_token();
     load_cfg();
@@ -2872,7 +2886,7 @@ static void arm_sleep_timer(void)
 /* Timer wake: join Wi-Fi (up to 40 s), sync (up to 4 min). True while busy. */
 static bool quiet_sync_step(void)
 {
-    static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done */
+    static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
     static int64_t s_deadline = 0;
     if (s_state == 2) return false;
     if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
@@ -2891,9 +2905,21 @@ static bool quiet_sync_step(void)
         }
         return s_state != 2;
     }
-    picco_sync_status_t st = {};
-    picco_sync_get_status(&st);
-    if (!st.running || now > s_deadline) s_state = 2;
+    if (s_state == 1) {
+        picco_sync_status_t st = {};
+        picco_sync_get_status(&st);
+        if (st.running && now <= s_deadline) return true;
+        if (st.ok) picco_update_mark_healthy();
+        /* Then a new build, if there is one: it installs and comes back asleep. */
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 3) {
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
+        if (!up.running || now > s_deadline) s_state = 2;   /* none, or it failed: sleep */
+    }
     return s_state != 2;
 }
 
@@ -3052,6 +3078,7 @@ static bool hub_tick_inner(void)
         picco_update_get_status(&up);
         if (up.running) return true;
     }
+    if (now_us > 60000000LL) picco_update_mark_healthy();   /* up a minute: the build works */
     auto_sync_tick(now_us);
     {
         picco_sync_status_t st = {};

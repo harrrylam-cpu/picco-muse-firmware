@@ -1,10 +1,16 @@
 /*
- * BOOX Picco — firmware update client (GitHub Releases -> microSD -> verify -> apply).
+ * BOOX Picco: over-the-air firmware updates.
  *
- * The release workflow publishes latest.json + picco-firmware.bin. This module
- * checks latest.json, downloads the image to /sdcard/.picco_update/, verifies
- * its SHA-256, and marks it pending. Applying a pending image is done by the
- * `safeboot` partition flow (see picco_update_apply).
+ * Every push to the firmware branch publishes a rolling GitHub prerelease,
+ * "picco-latest", with latest.json + picco-firmware.bin. This module checks it,
+ * streams the image straight into the spare app slot (ota_1 or ota_0), checks
+ * its SHA-256 and signature, and boots it. A new image is on trial: if it
+ * doesn't stay up for a minute across 3 start-ups, the Picco goes back to the
+ * previous one by itself.
+ *
+ * It needs the two-slot partition table (devices/partitions_boox_picco.csv,
+ * flashed once over USB at 0x8000). On the old one-slot table it says so and
+ * USB flashing still works as before.
  */
 #pragma once
 
@@ -19,24 +25,30 @@ extern "C" {
 typedef struct {
     bool running;
     bool update_available;
-    bool staged; /* downloaded + SHA-256 verified, waiting to be applied */
-    char latest_version[32];
+    bool ota_ready;      /* the two-slot table is in place */
+    bool staged;         /* unused, kept for older callers */
+    int progress;        /* 0..100 while installing */
+    char latest_version[40];
     char status[96];
 } picco_update_status_t;
 
-/* Set "owner/repo" (e.g. "yourname/picco-firmware"); stored in NVS. Also read
- * from "update_repo" in /sdcard/picco_config.json. */
+/* Set "owner/repo"; stored in NVS. Default: harrrylam-cpu/picco-muse-firmware. */
 esp_err_t picco_update_set_repo(const char *owner_repo);
 
-/* Async: fetch latest.json and compare against the running app version. */
+/* Async: fetch latest.json and compare with the running build. */
 esp_err_t picco_update_check_start(void);
-/* Async: download + verify the newest image (runs a check first if needed). */
-esp_err_t picco_update_download_start(void);
+/* Async: check, download into the spare slot, verify, switch and restart.
+ * quiet: restart via a 1 s deep sleep, so it comes back on the sleep screen. */
+esp_err_t picco_update_install_start(bool quiet);
+/* Blocking check + install (for a background task that's already running). */
+esp_err_t picco_update_install_blocking(bool quiet);
+esp_err_t picco_update_download_start(void);   /* = install_start(false) */
 void picco_update_get_status(picco_update_status_t *out);
 
-/* Reboot into the recovery partition to flash the staged image.
- * Returns an error (and does nothing) if no verified image is staged. */
-esp_err_t picco_update_apply(void);
+/* Early at start-up (UI task): count trial boots, roll back after 3 failed ones. */
+void picco_update_boot_check(void);
+/* The new build works (a minute up, or a good sync): end its trial. */
+void picco_update_mark_healthy(void);
 
 #ifdef __cplusplus
 }

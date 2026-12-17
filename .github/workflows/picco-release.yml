@@ -45,6 +45,9 @@ jobs:
           VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p dist
           cp esp32/build-boox-picco/muse-gadget.bin dist/picco-firmware.bin
+          cp esp32/build-boox-picco/partition_table/partition-table.bin dist/picco-partition-table.bin
+          sha256sum dist/picco-partition-table.bin | sed 's| dist/| |' > dist/picco-partition-table.bin.sha256
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then REL="$GITHUB_REF_NAME"; else REL="picco-latest"; fi
           SHA=$(sha256sum dist/picco-firmware.bin | cut -d' ' -f1)
           SIZE=$(stat -c %s dist/picco-firmware.bin)
           echo "$SHA  picco-firmware.bin" > dist/picco-firmware.bin.sha256
@@ -52,7 +55,7 @@ jobs:
           {
             "board": "boox-picco",
             "version": "${VERSION}",
-            "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/picco-firmware.bin",
+            "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${REL}/picco-firmware.bin",
             "sha256": "${SHA}",
             "size": ${SIZE}
           }
@@ -84,6 +87,9 @@ jobs:
           files: |
             dist/picco-firmware.bin
             dist/picco-firmware.bin.sha256
+            dist/latest.json
+            dist/picco-partition-table.bin
+            dist/picco-partition-table.bin.sha256
 
       - name: Keep artifacts for manual runs
         if: github.ref_type != 'tag'
