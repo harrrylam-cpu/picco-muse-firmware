@@ -356,10 +356,13 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
                     (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
                      !strcasecmp(dot, ".raw"));
         if (!page) continue;
+        if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path)) continue;   /* won't fit: skip */
         picco_item_t *it = &s_manga_pages[s_manga_count];
         memset(it, 0, sizeof(*it));
         strlcpy(it->name, nm, sizeof(it->name));
-        snprintf(it->path, sizeof(it->path), "%s/%s", dir_path, nm);
+        strlcpy(it->path, dir_path, sizeof(it->path));   /* (not snprintf: -Werror=format-truncation) */
+        strlcat(it->path, "/", sizeof(it->path));
+        strlcat(it->path, nm, sizeof(it->path));
         struct stat st;
         if (stat(it->path, &st) == 0) {
             if (S_ISDIR(st.st_mode)) continue;

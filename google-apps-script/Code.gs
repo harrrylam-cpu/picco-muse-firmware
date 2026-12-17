@@ -231,6 +231,28 @@ function convertExt_(name) {
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
   return CONVERT_EXT.indexOf(ext) >= 0 ? ext : null;
 }
+/* A page the Picco can decode. Blob.getAs converts BMP and GIF but not WebP, so
+ * WebP (or a failed conversion) goes through Drive's own rendering of the image:
+ * its thumbnail link at full page size, a JPEG. The Picco's decoders go by the
+ * bytes, not the .png name, so a JPEG under that name reads fine. */
+function convertedPage_(file, blob) {
+  if (convertExt_(file.getName()) !== 'webp') {
+    try { return blob.getAs(MimeType.PNG); } catch (err) { /* below */ }
+  }
+  try {
+    const auth = { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true };
+    const meta = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + file.getId() + '?fields=thumbnailLink', auth);
+    const link = meta.getResponseCode() === 200 ? JSON.parse(meta.getContentText()).thumbnailLink : '';
+    if (link) {
+      const img = UrlFetchApp.fetch(link.replace(/=s\d+$/, '') + '=s1600', auth);
+      if (img.getResponseCode() === 200) return img.getBlob();
+    }
+  } catch (err) {
+    Logger.log('page conversion failed (' + file.getName() + '): ' + err);
+  }
+  return blob;   // as it is: the Picco skips what it can't decode
+}
+
 function piccoName_(name) {
   return convertExt_(name) ? name.slice(0, name.lastIndexOf('.')) + '.png' : name;
 }
@@ -364,9 +386,7 @@ function doGet(e) {
     try {
       const file = DriveApp.getFileById(fileId);
       let blob = file.getBlob();
-      if (convertExt_(file.getName())) {
-        try { blob = blob.getAs(MimeType.PNG); } catch (err) { /* send as-is */ }
-      }
+      if (convertExt_(file.getName())) blob = convertedPage_(file, blob);
       const bytes = blob.getBytes();
       const offset = parseInt(e.parameter.offset || '0', 10);
       const limit = parseInt(e.parameter.limit || '65536', 10);
