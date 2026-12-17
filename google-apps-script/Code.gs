@@ -339,6 +339,10 @@ function doGet(e) {
     return jsonResponse_(aiAnswer_(e.parameter));
   }
 
+  if (action === 'weather') {   // plain text for the Picco's Weather app
+    return ContentService.createTextOutput(weatherText_(e.parameter)).setMimeType(ContentService.MimeType.TEXT);
+  }
+
   if (action === 'sources') return jsonResponse_(sourcesResponse_(''));
   if (action === 'source_set') return jsonResponse_(setSource_(e.parameter));
   if (action === 'source_add') return jsonResponse_(addSource_(e.parameter));
@@ -795,6 +799,45 @@ function fetchAllSafe_(urls, asBrowser) {
     return reqs.map(function (r) {
       try { return UrlFetchApp.fetch(r.url, r); } catch (e) { return null; }
     });
+  }
+}
+
+
+/* ─── Weather (Open-Meteo: free, no key) ─────────────────────────────────── */
+const WMO_ = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Cloudy', 45: 'Fog', 48: 'Freezing fog',
+  51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle',
+  61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain',
+  71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Showers', 81: 'Showers',
+  82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm, hail',
+  99: 'Thunderstorm, hail'};
+
+function weatherText_(p) {
+  const lat = Number(p.lat || 49.28), lon = Number(p.lon || -123.12);
+  const city = String(p.city || 'Vancouver').slice(0, 40);
+  const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
+      '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
+      '&timezone=auto&forecast_days=5';
+  try {
+    const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) return city + '\n\nThe weather service didn\'t answer (' + r.getResponseCode() + ').';
+    const w = JSON.parse(r.getContentText());
+    const c = w.current, d = w.daily;
+    const t = function (x) { return Math.round(x) + 'C'; };   // the Picco's fonts may lack the degree sign
+    const lines = [city, '',
+      'Now: ' + t(c.temperature_2m) + ', ' + (WMO_[c.weather_code] || '') + ' (feels ' + t(c.apparent_temperature) + ')',
+      'Wind ' + Math.round(c.wind_speed_10m) + ' km/h, humidity ' + c.relative_humidity_2m + '%',
+      'Sunrise ' + String(d.sunrise[0]).slice(11) + ', sunset ' + String(d.sunset[0]).slice(11), ''];
+    for (let i = 0; i < d.time.length; i++) {
+      const day = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' :
+          Utilities.formatDate(new Date(d.time[i] + 'T12:00:00'), Session.getScriptTimeZone(), 'EEEE');
+      lines.push(day + ': ' + t(d.temperature_2m_max[i]) + ' / ' + t(d.temperature_2m_min[i]) + ', ' +
+          (WMO_[d.weather_code[i]] || '') + ', rain ' + d.precipitation_probability_max[i] + '%');
+    }
+    lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'));
+    return lines.join('\n');
+  } catch (err) {
+    return city + '\n\nWeather unavailable: ' + err;
   }
 }
 

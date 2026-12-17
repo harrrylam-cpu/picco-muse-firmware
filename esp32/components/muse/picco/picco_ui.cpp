@@ -138,6 +138,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_FL_BRI_BASE = 380,    /* the brightness slider: 21 steps, 0..100% */
     ACT_PICCO_FL_WARM_BASE = 410,   /* the warmth slider: 21 steps */
     ACT_PICCO_RMENU_BASE = 440,     /* the in-book menu's 8 buttons, and its close area */
+    ACT_PICCO_APPX_BASE = 460,      /* timer slider (24), presets (6), start, stopwatch (3), full screen */
     ACT_PICCO_FL_BRI_DEC = 275,
     ACT_PICCO_FL_BRI_INC = 276,
     ACT_PICCO_FL_WARM_DEC = 277,
@@ -219,6 +220,12 @@ static int s_app_idx = 0;                   /* card / item / quote / preset */
 static bool s_app_flag = false;             /* card flipped, timer running */
 static uint32_t s_app_checks = 0;           /* checklist marks */
 static int64_t s_timer_end_us = 0;
+static int s_timer_min = 25;            /* the timer's length, minutes (slider, presets, Up/Down) */
+static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped) */
+static int64_t s_sw_accum_us = 0;       /* stopwatch: time before the last start */
+static int64_t s_sw_laps[6];
+static int s_sw_lap_n = 0;
+static char s_weather_url[400];
 
 /* The assistant */
 static HubPage s_assist_return = HUB_HOME;
@@ -1277,6 +1284,25 @@ static void open_app(int i)
         const cJSON *u = app_list("url");
         if (cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
     }
+    if (strcmp(app_type(), "timer") == 0) {
+        const cJSON *mins = app_list("minutes");
+        if (cJSON_GetArraySize(mins) > 0) s_timer_min = cJSON_GetArrayItem(mins, 0)->valueint;
+        if (s_app_idx > 0 && s_app_idx <= 180) s_timer_min = s_app_idx;   /* the last one you set */
+    }
+    if (strcmp(app_type(), "weather") == 0) {   /* through your Apps Script (it asks Open-Meteo) */
+        char gas[256] = {0}, token[128] = {0};
+        picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));
+        const cJSON *la = app_list("lat"), *lo = app_list("lon"), *city = app_list("city");
+        s_weather_url[0] = '\0';
+        if (gas[0] && token[0]) {
+            snprintf(s_weather_url, sizeof(s_weather_url), "%s?action=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, token,
+                     cJSON_IsNumber(la) ? la->valuedouble : 49.28, cJSON_IsNumber(lo) ? lo->valuedouble : -123.12,
+                     cJSON_IsString(city) ? city->valuestring : "Vancouver");
+            picco_store_fetch_text_start(s_weather_url);
+        } else {
+            toast("Weather needs Drive sync linked (Connect)");
+        }
+    }
     enter_page(HUB_APP);
 }
 
@@ -1331,6 +1357,99 @@ static void store_reload(void)
     if (s_store_focus >= s_store_count) s_store_focus = s_store_count ? s_store_count - 1 : 0;
 }
 
+/* ─── Built-in apps (on the card the first time; delete any you don't want) ── */
+struct BuiltinApp { const char *file; const char *json; };
+static const BuiltinApp BUILTIN_APPS[] = {
+    {"timer.json", "{\"type\":\"timer\",\"name\":\"Timer\",\"minutes\":[5,10,15,25,45,60]}"},
+    {"stopwatch.json", "{\"type\":\"stopwatch\",\"name\":\"Stopwatch\"}"},
+    {"weather.json", "{\"type\":\"weather\",\"name\":\"Vancouver weather\",\"city\":\"Vancouver\",\"lat\":49.28,\"lon\":-123.12}"},
+    {"focus-timer.json", "{\"type\":\"timer\",\"name\":\"Focus timer\",\"minutes\":[25,5,15,45]}"},
+    {"morning-routine.json", "{\"type\":\"checklist\",\"name\":\"Morning routine\",\"items\":[\"Glass of water\",\"Stretch for 5 minutes\",\"Make the bed\",\"Plan the top 3 tasks\",\"Read 10 pages\"]}"},
+    {"inko-notes.json", "{\"type\":\"quotes\",\"name\":\"Inko's notes\",\"lines\":[\"One more page is still a page.\",\"Slow reading counts as reading.\",\"Inko saved your place. Take a breath.\",\"Ink dries, stories stay.\",\"Today's chapter can be a short one.\",\"You came back. That's the habit.\",\"Every book starts with one quiet minute.\"]}"},
+    {"spanish-verbs.json", "{\"type\":\"flashcards\",\"name\":\"Spanish verbs\",\"cards\":[[\"ser\",\"to be (permanent)\"],[\"estar\",\"to be (state, place)\"],[\"tener\",\"to have\"],[\"hacer\",\"to do, to make\"],[\"ir\",\"to go\"],[\"poder\",\"to be able to\"],[\"decir\",\"to say\"],[\"querer\",\"to want\"],[\"saber\",\"to know (facts)\"],[\"ver\",\"to see\"],[\"dar\",\"to give\"],[\"venir\",\"to come\"]]}"},
+    {"new-year.json", "{\"type\":\"countdown\",\"name\":\"New Year countdown\",\"date\":\"2027-01-01\",\"label\":\"until the new year\"}"},
+};
+#define BUILTIN_APPS_VERSION 1
+
+static void ensure_builtin_apps(void)
+{
+    if (!picco_sd_mounted()) return;
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_get_u8(h, "apps_v", &v);
+    if (v < BUILTIN_APPS_VERSION) {
+        mkdir(PICCO_APPS_DIR, 0775);
+        for (const BuiltinApp &a : BUILTIN_APPS) {
+            char path[96];
+            snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s", a.file);
+            struct stat st;
+            if (stat(path, &st) == 0) continue;   /* there already (from the Store, say) */
+            FILE *f = fopen(path, "wb");
+            if (f) { fputs(a.json, f); fclose(f); }
+        }
+        nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION);
+        nvs_commit(h);
+        ESP_LOGI("picco.hub", "built-in apps put on the card");
+    }
+    nvs_close(h);
+}
+
+/* Big seven-segment digits, laid out for the Picco held sideways (landscape):
+ * (u, v) is landscape, u along the long side (portrait y), v down (portrait x reversed). */
+static void fill_landscape(Screen &screen, int u, int v, int w, int h)
+{
+    screen.frame().target().fill(Rect{(int16_t)(g_w - (v + h)), (int16_t)u, (int16_t)h, (int16_t)w}, Paint::solid(Color::Black));
+}
+
+static void draw_seg_digit(Screen &screen, int u, int v, int W, int H, int digit)
+{
+    static const uint8_t SEGS[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};   /* gfedcba */
+    const int T = W / 6;
+    uint8_t m = SEGS[digit % 10];
+    if (m & 0x01) fill_landscape(screen, u + T, v, W - 2 * T, T);                    /* a */
+    if (m & 0x02) fill_landscape(screen, u + W - T, v + T, T, H / 2 - T);            /* b */
+    if (m & 0x04) fill_landscape(screen, u + W - T, v + H / 2, T, H / 2 - T);        /* c */
+    if (m & 0x08) fill_landscape(screen, u + T, v + H - T, W - 2 * T, T);            /* d */
+    if (m & 0x10) fill_landscape(screen, u, v + H / 2, T, H / 2 - T);                /* e */
+    if (m & 0x20) fill_landscape(screen, u, v + T, T, H / 2 - T);                    /* f */
+    if (m & 0x40) fill_landscape(screen, u + T, v + H / 2 - T / 2, W - 2 * T, T);    /* g */
+}
+
+/* The whole screen as a clock face, sideways: MM:SS (or H:MM:SS past an hour). */
+static void draw_fullscreen_time(Screen &screen, int secs, const char *caption)
+{
+    if (secs < 0) secs = 0;
+    int hh = secs / 3600, mm = (secs / 60) % 60, ss = secs % 60;
+    const int H = 300, v = 70;
+    int W = 150, gap = 24, colon = 40;
+    int digits[6], n = 0;
+    if (hh > 0) { W = 108; gap = 14; colon = 28; digits[n++] = hh % 10; }
+    digits[n++] = mm / 10; digits[n++] = mm % 10; digits[n++] = ss / 10; digits[n++] = ss % 10;
+    int colons = hh > 0 ? 2 : 1;
+    int total = n * W + (n - 1) * gap + colons * colon;
+    int u = (800 - total) / 2;
+    for (int i = 0; i < n; ++i) {
+        draw_seg_digit(screen, u, v, W, H, digits[i]);
+        u += W + gap;
+        bool colon_here = (hh > 0) ? (i == 0 || i == 2) : (i == 1);
+        if (colon_here) {
+            int cs = W / 6;
+            fill_landscape(screen, u + (colon - cs) / 2 - gap / 2, v + H / 3 - cs / 2, cs, cs);
+            fill_landscape(screen, u + (colon - cs) / 2 - gap / 2, v + 2 * H / 3 - cs / 2, cs, cs);
+            u += colon;
+        }
+    }
+    /* the caption runs along the bottom edge (upright in portrait: it's small) */
+    if (caption) draw_text_centered(g_w / 2, g_h - 40, FONT_M14, caption, Color::DarkGray);
+    screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 34));
+}
+
+static int64_t stopwatch_us(void)
+{
+    return s_sw_accum_us + (s_sw_start_us ? esp_timer_get_time() - s_sw_start_us : 0);
+}
+
 static void render_app(Screen &screen)
 {
     const cJSON *nm = app_list("name");
@@ -1381,24 +1500,69 @@ static void render_app(Screen &screen)
         screen.frame().hit(cr, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         draw_text_centered(g_w / 2, g_h - 50, FONT_M14, s_app_flag ? "Down: next card" : "Power or tap: flip", Color::DarkGray);
     } else if (strcmp(type, "timer") == 0) {
-        const cJSON *mins = app_list("minutes");
-        int n = cJSON_GetArraySize(mins);
-        if (n == 0) return;
-        if (s_app_idx >= n) s_app_idx = 0;
-        int preset = cJSON_GetArrayItem(mins, s_app_idx)->valueint;
-        int left_s = preset * 60;
-        if (s_timer_end_us) {
+        if (s_timer_end_us) {   /* running: the whole screen, sideways */
             int64_t left = (s_timer_end_us - esp_timer_get_time()) / 1000000;
-            left_s = left > 0 ? (int)left : 0;
+            screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+            draw_fullscreen_time(screen, (int)(left > 0 ? left : 0), "Tap to stop");
+            return;
         }
         char big[16];
-        snprintf(big, sizeof(big), "%d:%02d", left_s / 60, left_s % 60);
-        draw_text_centered(g_w / 2, 200, FONT_M28, big);
-        draw_pet(screen, g_w / 2 - 60, 300, 12, s_timer_end_us ? PET_THINK : PET_IDLE);
-        char sub[64];
-        snprintf(sub, sizeof(sub), s_timer_end_us ? "Focusing. Power stops" : "Up/Down: %d min  ·  Power starts", preset);
-        draw_text_centered(g_w / 2, 480, FONT_M16, sub, Color::DarkGray);
-        screen.frame().hit(Rect{0, 150, (int16_t)g_w, 400}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+        snprintf(big, sizeof(big), "%d:00", s_timer_min);
+        draw_text_centered(g_w / 2, 120, FONT_M28, big);
+        draw_text_centered(g_w / 2, 170, FONT_M14, "minutes", Color::DarkGray);
+        /* the slider: 5 to 120 minutes in 5s; Up/Down change it by one */
+        const int x0 = 40, w = g_w - 80, y = 220;
+        Rect bar{(int16_t)x0, (int16_t)(y + 20), (int16_t)w, 22};
+        t.stroke(bar, Paint::solid(Color::Black), 2, 11);
+        int fill = w * (s_timer_min > 120 ? 120 : s_timer_min) / 120;
+        if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, 22}, Paint::solid(Color::Black), 11);
+        Rect knob{(int16_t)(x0 + fill - 16), (int16_t)(y + 7), 32, 48};
+        t.fill(knob, Paint::solid(Color::White), 10);
+        t.stroke(knob, Paint::solid(Color::Black), 3, 10);
+        for (int i = 0; i < 24; ++i) {
+            int cx = x0 + w * (i + 1) / 24, half = w / 48 + 1;
+            int xa = i == 0 ? 0 : cx - half, xb = i == 23 ? g_w : cx + half;
+            screen.frame().hit(Rect{(int16_t)xa, (int16_t)(y - 4), (int16_t)(xb - xa), 70},
+                               (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + i));
+        }
+        draw_text(x0, y + 66, FONT_M14, "5", Color::DarkGray);
+        draw_text(g_w - x0 - 30, y + 66, FONT_M14, "120", Color::DarkGray);
+        /* presets */
+        const cJSON *mins = app_list("minutes");
+        int n = cJSON_GetArraySize(mins);
+        if (n > 6) n = 6;
+        const int pw = (g_w - 28 - 5 * 8) / 6;
+        for (int i = 0; i < n; ++i) {
+            char lbl[8];
+            snprintf(lbl, sizeof(lbl), "%d", cJSON_GetArrayItem(mins, i)->valueint);
+            draw_button(screen, Rect{(int16_t)(14 + i * (pw + 8)), 330, (int16_t)pw, 48}, lbl,
+                        (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 24 + i));
+        }
+        draw_button(screen, Rect{40, 420, (int16_t)(g_w - 80), 64}, "Start", (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 30), true);
+        draw_pet(screen, g_w / 2 - 50, 520, 10, PET_IDLE);
+        draw_text_centered(g_w / 2, g_h - 40, FONT_M14, "Hold the Picco sideways while it runs", Color::DarkGray);
+    } else if (strcmp(type, "stopwatch") == 0) {
+        int64_t us = stopwatch_us();
+        if (s_sw_start_us) {   /* running: the whole screen, sideways */
+            screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+            draw_fullscreen_time(screen, (int)(us / 1000000), "Tap to pause  -  Up: lap");
+            return;
+        }
+        char big[24];
+        int secs = (int)(us / 1000000);
+        snprintf(big, sizeof(big), "%d:%02d:%02d.%d", secs / 3600, (secs / 60) % 60, secs % 60, (int)(us / 100000 % 10));
+        draw_text_centered(g_w / 2, 130, FONT_M28, big);
+        const int bw = (g_w - 28 - 16) / 3;
+        draw_button(screen, Rect{14, 200, (int16_t)bw, 60}, us ? "Resume" : "Start", (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 31), true);
+        draw_button(screen, Rect{(int16_t)(14 + bw + 8), 200, (int16_t)bw, 60}, "Lap", (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 32));
+        draw_button(screen, Rect{(int16_t)(14 + 2 * (bw + 8)), 200, (int16_t)bw, 60}, "Reset", (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 33));
+        for (int i = 0; i < s_sw_lap_n; ++i) {
+            int ls = (int)(s_sw_laps[i] / 1000000);
+            char lap[40];
+            snprintf(lap, sizeof(lap), "Lap %d    %d:%02d:%02d.%d", i + 1, ls / 3600, (ls / 60) % 60, ls % 60,
+                     (int)(s_sw_laps[i] / 100000 % 10));
+            draw_text(40, 300 + i * 40, FONT_M16, lap);
+        }
     } else if (strcmp(type, "quotes") == 0) {
         const cJSON *lines = app_list("lines");
         int n = cJSON_GetArraySize(lines);
@@ -1424,10 +1588,11 @@ static void render_app(Screen &screen)
             draw_text_centered(g_w / 2, 290, FONT_M20, days == 1 ? "day to go" : "days to go");
         }
         if (cJSON_IsString(label)) draw_wrapped(30, 360, g_w - 60, FONT_M20, label->valuestring, 3, 6, true);
-    } else if (strcmp(type, "dashboard") == 0) {
+    } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         picco_store_status_t st = {};
         picco_store_get_status(&st);
-        draw_text(18, 66, FONT_M14, st.busy ? "Loading..." : "Power: refresh", Color::DarkGray);
+        draw_text(18, 66, FONT_M14, st.busy ? "Loading..." : "Power or tap: refresh", Color::DarkGray);
+        screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         draw_page(18, 96, g_w - 36, FONT_M16, picco_store_text(), 26, 6);
     } else {
         draw_wrapped(30, 200, g_w - 60, FONT_M16, "This app type isn't supported by this firmware yet. Check for an update.", 4, 6, true);
@@ -1490,19 +1655,32 @@ static void apps_key(int key)
         }
         save_app_state();
     } else if (strcmp(type, "timer") == 0) {
-        int n = cJSON_GetArraySize(app_list("minutes"));
         if (key == PICCO_KEY_SELECT) {
             if (s_timer_end_us) s_timer_end_us = 0;
-            else if (n > 0) s_timer_end_us = esp_timer_get_time() + (int64_t)cJSON_GetArrayItem(app_list("minutes"), s_app_idx)->valueint * 60 * 1000000;
-        } else if (!s_timer_end_us && n > 0) {
-            s_app_idx = (s_app_idx + (key == PICCO_KEY_UP ? n - 1 : 1)) % n;
+            else s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
+            picco_eink_force_clean_next();
+        } else if (!s_timer_end_us) {
+            s_timer_min += key == PICCO_KEY_UP ? 1 : -1;
+            if (s_timer_min < 1) s_timer_min = 1;
+            if (s_timer_min > 180) s_timer_min = 180;
+        }
+        s_timer_left_drawn = -1;
+    } else if (strcmp(type, "stopwatch") == 0) {
+        if (key == PICCO_KEY_SELECT) {   /* start / pause */
+            if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
+            else s_sw_start_us = esp_timer_get_time();
+            picco_eink_force_clean_next();
+        } else if (key == PICCO_KEY_UP && s_sw_lap_n < 6 && stopwatch_us() > 0) {
+            s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+            toast("Lap");
         }
         s_timer_left_drawn = -1;
     } else if (strcmp(type, "quotes") == 0) {
         s_app_idx += key == PICCO_KEY_UP ? -1 : 1;
-    } else if (strcmp(type, "dashboard") == 0) {
+    } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         const cJSON *u = app_list("url");
-        if (key == PICCO_KEY_SELECT && cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
+        if (key == PICCO_KEY_SELECT && strcmp(type, "weather") == 0 && s_weather_url[0]) picco_store_fetch_text_start(s_weather_url);
+        else if (key == PICCO_KEY_SELECT && cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
     }
     request_draw();
 }
@@ -2910,6 +3088,37 @@ static void draw_slider(Screen &screen, int y, int level, int act_base, const ch
     }
 }
 
+static void save_app_state(void);
+static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
+{
+    int id = (int)(ev.action - ACT_PICCO_APPX_BASE);
+    if (id < 24) {   /* timer slider: 5..120 */
+        s_timer_min = (id + 1) * 5;
+    } else if (id < 30) {   /* timer preset */
+        const cJSON *mins = app_list("minutes");
+        if (id - 24 < cJSON_GetArraySize(mins)) s_timer_min = cJSON_GetArrayItem(mins, id - 24)->valueint;
+    } else if (id == 30) {   /* timer start */
+        s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
+        picco_eink_force_clean_next();
+    } else if (id == 31) {   /* stopwatch start / resume */
+        if (!s_sw_start_us) s_sw_start_us = esp_timer_get_time();
+        picco_eink_force_clean_next();
+    } else if (id == 32) {   /* lap */
+        if (s_sw_lap_n < 6 && stopwatch_us() > 0) s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+    } else if (id == 33) {   /* reset */
+        s_sw_start_us = 0;
+        s_sw_accum_us = 0;
+        s_sw_lap_n = 0;
+    } else if (id == 34) {   /* a tap on the full-screen clock: stop the timer, pause the stopwatch */
+        if (strcmp(app_type(), "stopwatch") == 0) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
+        else s_timer_end_us = 0;
+        picco_eink_force_clean_next();
+    }
+    if (strcmp(app_type(), "timer") == 0) { s_app_idx = s_timer_min; save_app_state(); }
+    s_timer_left_drawn = -1;
+    request_draw();
+}
+
 static void on_slider(const freeink::ui::ActionEvent &ev, void *)
 {
     uint8_t bri = 0, warm = 0;
@@ -3264,6 +3473,7 @@ void picco_hub_setup(App &app)
     picco_logs_init();
     picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
     import_sd_token();
+    ensure_builtin_apps();
     keep_built_in_muse_token();
     load_cfg();
     apply_cfg();
@@ -3326,6 +3536,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
     for (int i = 0; i <= 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + i), on_reader_menu);
+    for (int i = 0; i <= 34; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + i), on_app_extra);
     for (int i = 0; i < SLIDER_STEPS; ++i) {
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_BRI_BASE + i), on_slider);
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_WARM_BASE + i), on_slider);
@@ -3787,11 +3998,14 @@ static bool hub_tick_inner(void)
             toast("Time's up! Nice focus");
             return s_page == HUB_APP;
         }
-        int mins = (int)(left / 60);
-        if (s_page == HUB_APP && mins != s_timer_left_drawn) {   /* a refresh a minute */
-            s_timer_left_drawn = mins;
+        if (s_page == HUB_APP && (int)left != s_timer_left_drawn) {   /* the full-screen clock: every second */
+            s_timer_left_drawn = (int)left;
             return true;
         }
+    }
+    if (s_sw_start_us && s_active && s_page == HUB_APP && strcmp(app_type(), "stopwatch") == 0) {
+        int secs = (int)(stopwatch_us() / 1000000);
+        if (secs != s_timer_left_drawn) { s_timer_left_drawn = secs; return true; }
     }
     if (s_active && s_page == HUB_CONNECT) {
         picco_update_status_t up = {};
