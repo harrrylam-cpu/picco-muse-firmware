@@ -29,6 +29,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_store.h"
 #include "picco_ai.h"
 #include "picco_pair.h"
+#include "picco_newsread.h"
 #include "picco_logs.h"
 #include "picco_task.h"
 extern "C" {
@@ -117,6 +118,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_LIST_NEXT = 246,
     ACT_PICCO_READ_PREV = 247,
     ACT_PICCO_READ_NEXT = 248,
+    ACT_PICCO_READ_TRASH = 249,   /* news: delete this article, show the next */
     ACT_PICCO_MUSE_TYPE = 250,
     ACT_PICCO_MUSE_QUICK1 = 251,
     ACT_PICCO_MUSE_QUICK2 = 252,
@@ -425,6 +427,7 @@ static bool open_document(const char *path, bool manga_dir, int manga_page, bool
     if (ok) {
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
         s_feed_pos = s_feed_count = 0;
+        picco_news_mark_read(s_doc_path);   /* news only: deleted a minute after you leave it */
         s_cont_cover_state = 0;
         strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
         navigation_changed();
@@ -1997,14 +2000,8 @@ static void feed_locate(int dir, char *next, size_t cap)
     free(items);
 }
 
-static bool open_neighbor_article(int dir)
+static bool open_article(const char *next)
 {
-    char next[192];
-    feed_locate(dir, next, sizeof(next));
-    if (!next[0]) {
-        toast(dir > 0 ? "That was the last article" : "This is the newest article");
-        return false;
-    }
     if (!open_document(next, false, 0, true)) return false;
     if (s_page == HUB_OPENING) s_page = HUB_TEXT_READ;   /* a feed flips; it doesn't open a book */
     save_ui_state();
@@ -2019,6 +2016,62 @@ static bool open_neighbor_article(int dir)
     picco_eink_force_clean_next();   /* a whole new page: a clean refresh, no ghost of the last one */
     request_draw();
     return true;
+}
+
+static bool open_neighbor_article(int dir)
+{
+    char next[192];
+    feed_locate(dir, next, sizeof(next));
+    if (!next[0]) {
+        toast(dir > 0 ? "That was the last article" : "This is the newest article");
+        return false;
+    }
+    return open_article(next);
+}
+
+/* The news list again, after articles went away (focus kept in range). */
+static void relist_news(void)
+{
+    if (s_cur_lib != PICCO_LIB_NEWS) return;
+    s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
+    if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
+}
+
+/* The trash can: this article goes now, and the next one (or the one before) comes up. */
+static void trash_article(void)
+{
+    if (!doc_is_news()) return;
+    char gone[192], next[192];
+    strlcpy(gone, s_doc_path, sizeof(gone));
+    feed_locate(1, next, sizeof(next));
+    if (!next[0]) feed_locate(-1, next, sizeof(next));
+    picco_reader_close_text();
+    picco_news_delete_now(gone);
+    relist_news();
+    if (next[0] && open_article(next)) {
+        toast("Deleted");
+        return;
+    }
+    s_doc_path[0] = '\0';
+    s_doc_title[0] = '\0';
+    save_ui_state();
+    enter_page(HUB_LIST);
+    toast("Deleted. No more articles");
+}
+
+static void draw_trash_button(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    Rect r{(int16_t)(g_w - 110 - 72), 6, 64, 44};   /* clear of Home's bigger touch area */
+    t.stroke(r, Paint::solid(Color::Black), 2, 10);
+    int cx = r.x + r.width / 2;
+    t.fill(Rect{(int16_t)(cx - 4), 11, 8, 3}, Paint::solid(Color::Black));      /* handle */
+    t.fill(Rect{(int16_t)(cx - 12), 14, 24, 3}, Paint::solid(Color::Black));    /* lid */
+    t.stroke(Rect{(int16_t)(cx - 9), 19, 18, 24}, Paint::solid(Color::Black), 2, 2);   /* can */
+    t.fill(Rect{(int16_t)(cx - 4), 23, 2, 16}, Paint::solid(Color::Black));
+    t.fill(Rect{(int16_t)(cx + 2), 23, 2, 16}, Paint::solid(Color::Black));
+    screen.frame().hit(Rect{(int16_t)(r.x - 8), 0, (int16_t)(r.width + 12), 60}, ACT_PICCO_READ_TRASH);
 }
 
 /* A page turn; in News, turning past the end (or before the start) moves to the next article. */
@@ -2068,9 +2121,11 @@ static void render_list(Screen &screen)
         bool focused = s_keys_used && (s_list_offset + i) == s_list_focus;
         if (focused) t.fill(r, Paint::solid(Color::Black), 10);
         else t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char label[64];
-        snprintf(label, sizeof(label), "%s%.56s", it.is_dir ? "[DIR] " : "", it.name);
-        draw_text(r.x + 14, r.y + 22, FONT_M16, label, focused ? Color::White : Color::Black);
+        char label[72];
+        bool read = !it.is_dir && picco_news_is_read(it.path);
+        snprintf(label, sizeof(label), "%s%s%.56s", it.is_dir ? "[DIR] " : "", read ? "Read - " : "", it.name);
+        draw_text(r.x + 14, r.y + 22, FONT_M16, label,
+                  focused ? Color::White : (read ? Color::DarkGray : Color::Black));
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
     }
 
@@ -2088,6 +2143,7 @@ static void render_text_reader(Screen &screen)
     char title[64];
     name_without_ext(picco_reader_title(), title, sizeof(title));
     draw_header(screen, title, true);
+    if (doc_is_news()) draw_trash_button(screen);
 
     const FontId font = reader_font();
     size_t off = 0, total = 0;
@@ -2453,6 +2509,7 @@ static void go_back(void)
         remember_progress();
         picco_reader_close_text();
         refresh_counts();
+        relist_news();   /* read marks, and articles already deleted */
         enter_page(HUB_LIST);
     } else if (s_page == HUB_MANGA_READ) {
         remember_progress();
@@ -2578,6 +2635,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_READ_NEXT:
         apply_key(ev.longPress ? PICCO_KEY_NEXT_CHAPTER : PICCO_KEY_DOWN);
+        break;
+    case ACT_PICCO_READ_TRASH:
+        trash_article();
         break;
     case ACT_PICCO_MUSE_TYPE:
         open_keyboard(KB_MUSE_PROMPT, HUB_MUSE_CHAT);
@@ -2766,7 +2826,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
 
     const freeink::ui::ActionId acts[] = {
-        ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT,
+        ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH,
         ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_SRC_SIGNIN,
@@ -3111,6 +3171,27 @@ static bool hub_tick_inner(void)
         s_active = true;
         navigation_changed();
         return true;
+    }
+    /* Read news goes a minute after you leave it (never the article that's open). */
+    static int64_t s_purge_us = 0;
+    int64_t t_us = esp_timer_get_time();
+    if (t_us - s_purge_us > 15 * 1000000LL && picco_sd_mounted()) {
+        s_purge_us = t_us;
+        bool reading = s_page == HUB_TEXT_READ || s_page == HUB_OPENING;
+        if (picco_news_purge(reading ? s_doc_path : NULL) > 0) {
+            if (!reading && doc_is_news()) {   /* the Continue card mustn't point at a deleted file */
+                struct stat dst;
+                if (stat(s_doc_path, &dst) != 0) {
+                    s_doc_path[0] = '\0';
+                    s_doc_title[0] = '\0';
+                    save_ui_state();
+                }
+            }
+            if (s_page == HUB_LIST && s_cur_lib == PICCO_LIB_NEWS) {
+                relist_news();
+                if (s_active) return true;
+            }
+        }
     }
     /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */
     int64_t now_us = esp_timer_get_time();
