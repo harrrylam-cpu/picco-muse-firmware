@@ -187,6 +187,8 @@ static char *http_get_text(const char *url, size_t max_len)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 15000,
         .max_redirection_count = 5,
+        .buffer_size = 4096,   /* GitHub's signed redirect URL overflows the default */
+        .buffer_size_tx = 1024,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return NULL;
