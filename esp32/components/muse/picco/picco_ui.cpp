@@ -769,7 +769,17 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
     }
     int ty = r.y + (r.height - line_height(FONT_M16)) / 2;
     draw_text_centered(r.x + r.width / 2, ty, FONT_M16, label, filled ? Color::White : Color::Black);
-    screen.frame().hit(r, id);
+    /* The touch target is bigger than the drawn button: fingers land low on
+     * the bottom-row buttons (a log showed repeated taps at y=793 on a Next
+     * button ending at y=788, all "nothing there"). Grow by 10 px a side,
+     * and to the screen edge when the button sits near it. */
+    int hx = r.x - 10, hy = r.y - 10, hw = r.width + 20, hh = r.height + 20;
+    if (hx < 0) { hw += hx; hx = 0; }
+    if (hy < 0) { hh += hy; hy = 0; }
+    if (hx + hw > g_w) hw = g_w - hx;
+    if (r.y + r.height > g_h - 24) hh = g_h - hy;   /* bottom row: to the edge */
+    else if (hy + hh > g_h) hh = g_h - hy;
+    screen.frame().hit(Rect{(int16_t)hx, (int16_t)hy, (int16_t)hw, (int16_t)hh}, id);
 }
 
 /* ─── Screens ───────────────────────────────────────────────────────────── */
