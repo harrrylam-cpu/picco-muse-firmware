@@ -328,10 +328,14 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
     return ok;
 }
 
+static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }
+
 static void sync_task(void *arg)
 {
     bool refresh_rss = (arg != NULL);
-    picco_sync_load_config();
+    /* NVS reads touch flash too, and flash access switches the cache (and a
+     * PSRAM stack) off: run it on an internal stack. */
+    picco_on_internal_stack(load_config_cb, NULL);
 
     if (!picco_sd_mounted()) {
         finish(false, "No microSD card");

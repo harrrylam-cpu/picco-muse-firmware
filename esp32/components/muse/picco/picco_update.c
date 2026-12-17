@@ -92,6 +92,10 @@ static bool s_on_trial;
 
 void picco_update_boot_check(void)
 {
+    /* Look the partitions up once here (UI task): the first lookup reads the
+     * table from flash, which a PSRAM-stack update task must never do. */
+    (void)esp_ota_get_running_partition();
+    (void)esp_ota_get_next_update_partition(NULL);
     nvs_handle_t h;
     uint8_t boots = 0;
     char prev[17] = {0};
@@ -198,9 +202,11 @@ static char *http_get_text(const char *url, size_t max_len)
     return out;
 }
 
+static void load_repo_cb(void *arg) { (void)arg; load_repo(); }
+
 static esp_err_t do_check(void)
 {
-    load_repo();
+    picco_on_internal_stack(load_repo_cb, NULL);   /* an NVS read is a flash read */
     s_st.ota_ready = ota_ready();
     char url[200];
     snprintf(url, sizeof(url), "https://github.com/%s/releases/download/%s/latest.json", s_repo, CHANNEL_TAG);

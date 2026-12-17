@@ -5,9 +5,10 @@
  * piece, so xTaskCreate() failed and jobs said "Out of memory". These start
  * the task with an internal stack when there's room, else with a PSRAM stack.
  *
- * A PSRAM-stack task must not write flash (NVS, OTA): the cache is off while
- * flash is written and the stack would vanish. picco_on_internal_stack() runs
- * such a call on the esp_timer task instead and waits for it.
+ * A PSRAM-stack task must not touch flash at all, reads included (NVS gets,
+ * partition lookups, OTA): the cache is off during any flash access and the
+ * stack would vanish (ESP-IDF asserts). picco_on_internal_stack() runs such a
+ * call on the esp_timer task instead and waits for it.
  */
 #pragma once
 
