@@ -51,6 +51,13 @@ CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 # DMA is the firmware's own, CONFIG_HOMEHUB_DMA_RESERVE_KB; ESP-IDF's stays 0.)
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+# Code and read-only data run from PSRAM (as on the other S3 Muse boards): flash
+# writes then leave the cache on, so setup tasks (Muse provisioning needs an 8 KB
+# stack) can have their stacks in PSRAM instead of the scarce internal RAM.
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
 # Downloads still ran internal RAM to 0 (wifi "m f null", the SD card's DMA
 # buffer refused): hold fewer packets in flight. A reader doesn't need speed.
 CONFIG_ESP_WIFI_RX_BA_WIN=6
