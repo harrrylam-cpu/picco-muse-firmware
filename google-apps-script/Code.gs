@@ -236,7 +236,7 @@ function convertExt_(name) {
  * its thumbnail link at full page size, a JPEG. The Picco's decoders go by the
  * bytes, not the .png name, so a JPEG under that name reads fine. */
 function convertedPage_(file, blob) {
-  if (convertExt_(file.getName()) !== 'webp') {
+  if (convertExt_(file.getName()) && convertExt_(file.getName()) !== 'webp') {
     try { return blob.getAs(MimeType.PNG); } catch (err) { /* below */ }
   }
   try {
@@ -255,6 +255,46 @@ function convertedPage_(file, blob) {
 
 function piccoName_(name) {
   return convertExt_(name) ? name.slice(0, name.lastIndexOf('.')) + '.png' : name;
+}
+
+/* Progressive JPEGs (SOF2) can't be decoded by the Picco's baseline-only
+ * decoder. Probe the first 64 KB of new/changed JPGs (verdict cached 6 h)
+ * and route progressive ones through the same conversion as WebP. */
+function isProgressiveJpeg_(file) {
+  const name = file.getName().toLowerCase();
+  if (!/\.jpe?g$/.test(name)) return false;
+  const cache = CacheService.getScriptCache();
+  const key = 'prog_' + file.getId() + '_' + Math.floor(file.getLastUpdated().getTime() / 1000);
+  const hit = cache.get(key);
+  if (hit !== null) return hit === '1';
+  let prog = false;
+  try {
+    const resp = UrlFetchApp.fetch(
+      'https://www.googleapis.com/drive/v3/files/' + file.getId() + '?alt=media',
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), Range: 'bytes=0-65535' },
+        muteHttpExceptions: true });
+    const code = resp.getResponseCode();
+    if (code === 200 || code === 206) {
+      const b = resp.getBlob().getBytes();
+      for (let i = 2; i + 1 < b.length; i++) {
+        if ((b[i] & 0xff) !== 0xff) continue;
+        const m = b[i + 1] & 0xff;
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) { prog = (m === 0xc2); break; }
+        if (m === 0xda) break;
+      }
+    }
+  } catch (err) {
+    Logger.log('progressive probe failed (' + file.getName() + '): ' + err);
+  }
+  cache.put(key, prog ? '1' : '0', 21600);
+  return prog;
+}
+function needsConvert_(file) {
+  return !!convertExt_(file.getName()) || isProgressiveJpeg_(file);
+}
+function piccoFileName_(file) {
+  const name = file.getName();
+  return needsConvert_(file) ? name.slice(0, name.lastIndexOf('.')) + '.png' : name;
 }
 
 function inboxFolder_() {
@@ -285,9 +325,9 @@ function collectInbox_(folder, rel, out) {
     if (!cat) continue;
     out.push({
       id: f.getId(),
-      path: cat + '/' + (rel ? rel + '/' : '') + safeName_(piccoName_(f.getName())),
+      path: cat + '/' + (rel ? rel + '/' : '') + safeName_(piccoFileName_(f)),
       name: f.getName(),
-      size: convertExt_(f.getName()) ? 0 : f.getSize(),
+      size: needsConvert_(f) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
       added: Math.floor(f.getDateCreated().getTime() / 1000),
     });
@@ -307,9 +347,9 @@ function collectFiles_(folder, prefix, out) {
     if (f.isTrashed()) continue;
     out.push({
       id: f.getId(),
-      path: prefix + '/' + safeName_(piccoName_(f.getName())),
+      path: prefix + '/' + safeName_(piccoFileName_(f)),
       name: f.getName(),
-      size: convertExt_(f.getName()) ? 0 : f.getSize(),
+      size: needsConvert_(f) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
       added: Math.floor(f.getDateCreated().getTime() / 1000),
     });
@@ -386,7 +426,7 @@ function doGet(e) {
     try {
       const file = DriveApp.getFileById(fileId);
       let blob = file.getBlob();
-      if (convertExt_(file.getName())) blob = convertedPage_(file, blob);
+      if (needsConvert_(file)) blob = convertedPage_(file, blob);
       const bytes = blob.getBytes();
       const offset = parseInt(e.parameter.offset || '0', 10);
       const limit = parseInt(e.parameter.limit || '65536', 10);
