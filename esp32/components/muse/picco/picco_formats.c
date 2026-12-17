@@ -61,6 +61,19 @@ static const char *ci_find(const char *hay, const char *needle)
     return NULL;
 }
 
+/* The tag "<name ...>" itself, not a longer one that starts the same ("<rootfile" vs "<rootfiles>"). */
+static const char *find_tag(const char *hay, const char *name)
+{
+    char open[32];
+    snprintf(open, sizeof(open), "<%s", name);
+    size_t n = strlen(open);
+    for (const char *p = ci_find(hay, open); p; p = ci_find(p + 1, open)) {
+        char c = p[n];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/' || c == '>') return p;
+    }
+    return NULL;
+}
+
 /* Copy attribute `name` of the tag starting at `tag` (up to `end`) into out. */
 static bool tag_attr(const char *tag, const char *end, const char *name, char *out, size_t cap)
 {
@@ -315,7 +328,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     if (!container) goto done;
 
     char opf_path[200] = {0};
-    const char *rf = ci_find((const char *)container, "<rootfile");
+    const char *rf = find_tag((const char *)container, "rootfile");
     if (!rf || !tag_attr(rf, strchr(rf, '>') ? strchr(rf, '>') : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
         goto done;
 
@@ -330,8 +343,8 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     man = (manifest_t *)heap_caps_calloc(EPUB_MAX_ITEMS, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!man) goto done;
     int mcount = 0;
-    for (const char *p = ci_find((const char *)opf, "<item "); p && mcount < EPUB_MAX_ITEMS;
-         p = ci_find(p + 5, "<item ")) {
+    for (const char *p = find_tag((const char *)opf, "item"); p && mcount < EPUB_MAX_ITEMS;
+         p = find_tag(p + 1, "item")) {
         const char *end = strchr(p, '>');
         if (!end) break;
         if (tag_attr(p, end, "id", man[mcount].id, sizeof(man[mcount].id)) &&
@@ -353,7 +366,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
 
     int chapters = 0;
-    for (const char *p = ci_find((const char *)opf, "<itemref "); p; p = ci_find(p + 8, "<itemref ")) {
+    for (const char *p = find_tag((const char *)opf, "itemref"); p; p = find_tag(p + 1, "itemref")) {
         const char *end = strchr(p, '>');
         if (!end) break;
         char idref[48];
@@ -932,7 +945,7 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
     int ci = picco_zip_find(&z, "META-INF/container.xml");
     if (ci < 0 || !(container = picco_zip_extract(&z, ci, NULL))) goto done;
     char opf_path[200] = {0};
-    const char *rf = ci_find((const char *)container, "<rootfile");
+    const char *rf = find_tag((const char *)container, "rootfile");
     const char *rfe = rf ? strchr(rf, '>') : NULL;
     if (!rf || !rfe || !tag_attr(rf, rfe, "full-path", opf_path, sizeof(opf_path))) goto done;
     int oi = picco_zip_find(&z, opf_path);
@@ -943,14 +956,14 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
     /* EPUB 2: <meta name="cover" content="ID">; EPUB 3: properties="cover-image";
      * else an image item whose id or href says "cover". */
     char cover_id[64] = {0}, href[160] = {0};
-    for (const char *m = ci_find((const char *)opf, "<meta "); m; m = ci_find(m + 5, "<meta ")) {
+    for (const char *m = find_tag((const char *)opf, "meta"); m; m = find_tag(m + 1, "meta")) {
         const char *me = strchr(m, '>');
         char name[32];
         if (me && tag_attr(m, me, "name", name, sizeof(name)) && strcasecmp(name, "cover") == 0 &&
             tag_attr(m, me, "content", cover_id, sizeof(cover_id)))
             break;
     }
-    for (const char *it = ci_find((const char *)opf, "<item "); it && !href[0]; it = ci_find(it + 5, "<item ")) {
+    for (const char *it = find_tag((const char *)opf, "item"); it && !href[0]; it = find_tag(it + 1, "item")) {
         const char *ie = strchr(it, '>');
         if (!ie) break;
         char id[64] = {0}, props[64] = {0}, h[160] = {0}, type[48] = {0};
@@ -962,7 +975,7 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
             strlcpy(href, h, sizeof(href));
     }
     if (!href[0]) {
-        for (const char *it = ci_find((const char *)opf, "<item "); it && !href[0]; it = ci_find(it + 5, "<item ")) {
+        for (const char *it = find_tag((const char *)opf, "item"); it && !href[0]; it = find_tag(it + 1, "item")) {
             const char *ie = strchr(it, '>');
             if (!ie) break;
             char id[64] = {0}, h[160] = {0}, type[48] = {0};

@@ -2760,7 +2760,7 @@ static void open_list_item(int idx)
     }
     char path[192];
     strlcpy(path, it.path, sizeof(path));
-    open_document(path, it.is_dir, 0, true);
+    if (!open_document(path, it.is_dir, 0, true)) toast("Couldn't open this one (see the log)");
 }
 
 static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
