@@ -344,7 +344,8 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
         const char *nm = s_manga_pages[i].name;
         const char *dot = strrchr(nm, '.');
         bool page = !s_manga_pages[i].is_dir && nm[0] != '.' && dot &&
-                    (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
+                    (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
+                     !strcasecmp(dot, ".raw"));
         if (page) s_manga_pages[s_manga_count++] = s_manga_pages[i];
     }
     s_manga_idx = 0;
@@ -381,8 +382,8 @@ esp_err_t picco_manga_show_page(int page_idx)
 
     uint8_t hdr[54] = {0};
     size_t got = fread(hdr, 1, sizeof(hdr), f);
-    if (got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
-        /* JPEG (what Drive sync brings): decode and fit the page. */
+    if ((got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) || (got >= 8 && hdr[0] == 0x89 && hdr[1] == 'P')) {
+        /* JPEG or PNG (what Drive sync brings): decode and fit the page. */
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         uint8_t *jpg = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
@@ -394,7 +395,7 @@ esp_err_t picco_manga_show_page(int page_idx)
         }
         fclose(f);
         if (jerr != ESP_OK) {
-            ESP_LOGW(TAG, "page %s: JPEG didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(jerr));
+            ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(jerr));
             free(gray);
             return jerr;
         }

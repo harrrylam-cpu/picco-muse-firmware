@@ -38,7 +38,7 @@ static bool has_ext(const char *path, const char *ext)
 
 bool picco_fmt_is_epub(const char *p) { return has_ext(p, ".epub"); }
 bool picco_fmt_is_pdf(const char *p) { return has_ext(p, ".pdf"); }
-bool picco_fmt_is_cbz(const char *p) { return has_ext(p, ".cbz"); }
+bool picco_fmt_is_cbz(const char *p) { return has_ext(p, ".cbz") || has_ext(p, ".zip"); }   /* a .zip of pages too */
 
 static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
 {
@@ -134,6 +134,7 @@ typedef struct {
 
 static void epub_picture(txt_t *t, const char *src);
 static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh);
+static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh);
 
 static void txt_newline(txt_t *t, int want)
 {
@@ -463,12 +464,13 @@ static void epub_picture(txt_t *t, const char *src)
     size_t len = 0;
     uint8_t *jpg = picco_zip_extract(t->zip, idx, &len);
     if (!jpg) return;
-    if (len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) {   /* PNG, GIF, SVG: not decoded on the Picco */
+    bool is_jpeg = len >= 4 && jpg[0] == 0xFF && jpg[1] == 0xD8, is_png = len >= 8 && jpg[0] == 0x89 && jpg[1] == 'P';
+    if (!is_jpeg && !is_png) {   /* GIF, SVG: not decoded on the Picco */
         free(jpg);
         return;
     }
     int gw = 0, gh = 0;
-    uint8_t *gray = jpeg_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh);
+    uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh);
     free(jpg);
     if (!gray) return;
     if (gw * gh < 96 * 96) {   /* an ornament or a drop cap, not a picture */
@@ -882,11 +884,187 @@ static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
     }
 }
 
+/* ─── PNG ──────────────────────────────────────────────────────────────────
+ * Decoded a row at a time (inflate into a 32 KB window, unfilter, to gray) and
+ * box-averaged down by a whole factor while it still covers min_w x min_h, so a
+ * big page never needs its full size in memory. Not interlaced (Adam7) PNGs. */
+
+static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+typedef struct {
+    int w, h, depth, ctype, channels, bpp;   /* bpp: bytes per pixel, for unfiltering (at least 1) */
+    size_t rowbytes;
+    const uint8_t *pal;                      /* PLTE, 3 bytes an entry */
+    int npal;
+    uint8_t *cur, *prev;                     /* filter byte + row */
+    size_t filled;                           /* bytes of the current row so far */
+    int y;                                   /* rows done */
+    int f, ow, oh;                           /* scale factor, output size */
+    uint32_t *acc;                           /* ow sums */
+    int acc_rows;
+    uint8_t *out;
+    uint8_t *grow;                           /* one row in gray, full width */
+} png_t;
+
+static inline uint8_t paeth(int a, int b, int c)
+{
+    int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+    return (uint8_t)((pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c));
+}
+
+static uint8_t png_sample(const png_t *g, const uint8_t *row, int x, int ch)
+{
+    if (g->depth == 8) return row[x * g->channels + ch];
+    if (g->depth == 16) return row[(x * g->channels + ch) * 2];   /* the high byte */
+    int bits = x * g->depth;   /* 1, 2, 4 bits: grey or palette, one channel */
+    int v = (row[bits >> 3] >> (8 - g->depth - (bits & 7))) & ((1 << g->depth) - 1);
+    return (uint8_t)v;
+}
+
+static void png_row_done(png_t *g)
+{
+    uint8_t *row = g->cur + 1;
+    const uint8_t *up = g->prev + 1;
+    const int bpp = g->bpp;
+    switch (g->cur[0]) {   /* unfilter */
+    case 1: for (size_t i = bpp; i < g->rowbytes; ++i) row[i] += row[i - bpp]; break;
+    case 2: for (size_t i = 0; i < g->rowbytes; ++i) row[i] += up[i]; break;
+    case 3:
+        for (size_t i = 0; i < g->rowbytes; ++i) row[i] += (uint8_t)(((i >= (size_t)bpp ? row[i - bpp] : 0) + up[i]) >> 1);
+        break;
+    case 4:
+        for (size_t i = 0; i < g->rowbytes; ++i)
+            row[i] += paeth(i >= (size_t)bpp ? row[i - bpp] : 0, up[i], i >= (size_t)bpp ? up[i - bpp] : 0);
+        break;
+    default: break;
+    }
+    for (int x = 0; x < g->w; ++x) {   /* to gray, on white where there's alpha */
+        int v, a = 255;
+        if (g->ctype == 3) {
+            int idx = png_sample(g, row, x, 0);
+            const uint8_t *c = (g->pal && idx < g->npal) ? g->pal + idx * 3 : (const uint8_t *)"\0\0\0";
+            v = (c[0] * 77 + c[1] * 150 + c[2] * 29) >> 8;
+        } else if (g->ctype == 2 || g->ctype == 6) {
+            v = (png_sample(g, row, x, 0) * 77 + png_sample(g, row, x, 1) * 150 + png_sample(g, row, x, 2) * 29) >> 8;
+            if (g->ctype == 6) a = png_sample(g, row, x, 3);
+        } else {
+            v = png_sample(g, row, x, 0);
+            if (g->depth < 8) v = v * 255 / ((1 << g->depth) - 1);
+            if (g->ctype == 4) a = png_sample(g, row, x, 1);
+        }
+        g->grow[x] = (uint8_t)((v * a + 255 * (255 - a)) / 255);
+    }
+    if (g->y < g->oh * g->f) {   /* box-average into the output */
+        for (int ox = 0; ox < g->ow; ++ox) {
+            uint32_t sum = 0;
+            for (int k = 0; k < g->f; ++k) sum += g->grow[ox * g->f + k];
+            g->acc[ox] += sum;
+        }
+        if (++g->acc_rows == g->f) {
+            uint8_t *o = g->out + (size_t)(g->y / g->f) * g->ow;
+            for (int ox = 0; ox < g->ow; ++ox) o[ox] = (uint8_t)(g->acc[ox] / (uint32_t)(g->f * g->f));
+            memset(g->acc, 0, sizeof(uint32_t) * g->ow);
+            g->acc_rows = 0;
+        }
+    }
+    uint8_t *t = g->prev; g->prev = g->cur; g->cur = t;
+    g->filled = 0;
+    g->y++;
+}
+
+static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int min_h, int *ow, int *oh)
+{
+    static const uint8_t SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (len < 33 || memcmp(png, SIG, 8) != 0 || memcmp(png + 12, "IHDR", 4) != 0) return NULL;
+    png_t g = {0};
+    g.w = (int)be32(png + 16);
+    g.h = (int)be32(png + 20);
+    g.depth = png[24];
+    g.ctype = png[25];
+    if (png[28] != 0 || g.w <= 0 || g.h <= 0 || g.w > 16384 || g.h > 16384) {
+        ESP_LOGW(TAG, "PNG %dx%d %s: not supported", g.w, g.h, png[28] ? "interlaced" : "");
+        return NULL;
+    }
+    g.channels = g.ctype == 2 ? 3 : g.ctype == 4 ? 2 : g.ctype == 6 ? 4 : 1;
+    g.bpp = (g.channels * g.depth + 7) / 8;
+    g.rowbytes = ((size_t)g.w * g.channels * g.depth + 7) / 8;
+
+    /* The compressed stream: every IDAT, in order, joined; and the palette. */
+    size_t zlen = 0;
+    for (size_t p = 8; p + 12 <= len;) {
+        uint32_t n = be32(png + p);
+        if (p + 12 + n > len) break;
+        if (!memcmp(png + p + 4, "IDAT", 4)) zlen += n;
+        if (!memcmp(png + p + 4, "PLTE", 4)) { g.pal = png + p + 8; g.npal = (int)(n / 3); }
+        if (!memcmp(png + p + 4, "IEND", 4)) break;
+        p += 12 + n;
+    }
+    uint8_t *z = zlen ? (uint8_t *)heap_caps_malloc(zlen, MALLOC_CAP_SPIRAM) : NULL;
+    if (!z) return NULL;
+    size_t zo = 0;
+    for (size_t p = 8; p + 12 <= len;) {
+        uint32_t n = be32(png + p);
+        if (p + 12 + n > len) break;
+        if (!memcmp(png + p + 4, "IDAT", 4)) { memcpy(z + zo, png + p + 8, n); zo += n; }
+        if (!memcmp(png + p + 4, "IEND", 4)) break;
+        p += 12 + n;
+    }
+
+    g.f = 1;
+    while (g.w / (g.f + 1) >= min_w && g.h / (g.f + 1) >= min_h) g.f++;
+    g.ow = g.w / g.f;
+    g.oh = g.h / g.f;
+    g.cur = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
+    g.prev = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
+    g.grow = (uint8_t *)heap_caps_malloc((size_t)g.w, MALLOC_CAP_SPIRAM);
+    g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
+    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    bool ok = false;
+    if (g.cur && g.prev && g.grow && g.acc && g.out && dict && d) {
+        memset(g.out, 0xFF, (size_t)g.ow * g.oh);
+        tinfl_init(d);
+        const uint8_t *in = z;
+        size_t in_left = zlen, dict_ofs = 0;
+        for (;;) {
+            size_t in_bytes = in_left, out_bytes = TINFL_LZ_DICT_SIZE - dict_ofs;
+            tinfl_status st = tinfl_decompress(d, in, &in_bytes, dict, dict + dict_ofs, &out_bytes,
+                                               TINFL_FLAG_PARSE_ZLIB_HEADER);
+            in += in_bytes;
+            in_left -= in_bytes;
+            for (size_t i = 0; i < out_bytes && g.y < g.h; ++i) {   /* rows out of the window */
+                g.cur[g.filled++] = dict[dict_ofs + i];
+                if (g.filled == g.rowbytes + 1) png_row_done(&g);
+            }
+            dict_ofs = (dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
+            if (st == TINFL_STATUS_DONE || g.y >= g.h) { ok = g.y >= g.h; break; }
+            if (st != TINFL_STATUS_HAS_MORE_OUTPUT) break;   /* an error, or the data ran out */
+        }
+    }
+    free(d); free(dict); free(z); free(g.cur); free(g.prev); free(g.grow); free(g.acc);
+    if (!ok) {
+        ESP_LOGW(TAG, "PNG %dx%d didn't decode (%d of %d rows)", g.w, g.h, g.y, g.h);
+        free(g.out);
+        return NULL;
+    }
+    *ow = g.ow;
+    *oh = g.oh;
+    return g.out;
+}
+
+/* A JPEG or a PNG, to gray (see jpeg_decode_gray / png_decode_gray). */
+static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh)
+{
+    if (len >= 8 && img[0] == 0x89 && img[1] == 'P') return png_decode_gray(img, len, min_w, min_h, ow, oh);
+    return jpeg_decode_gray(img, len, min_w, min_h, ow, oh);
+}
+
 esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
 {
     if (!jpg || !gray) return ESP_ERR_INVALID_ARG;
     int w = 0, h = 0;
-    uint8_t *tmp = jpeg_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
+    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
     if (!tmp) return ESP_FAIL;
     fit_to_page(tmp, w, h, gray);
     free(tmp);
@@ -897,8 +1075,8 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
 {
     if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
     const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
-    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg"))) {
-        ESP_LOGW(TAG, "unsupported page format (convert to JPEG): %s", e->name);
+    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") || has_ext(e->name, ".png"))) {
+        ESP_LOGW(TAG, "unsupported page format (convert to JPEG or PNG): %s", e->name);
         memset(gray, 0xFF, PAGE_W * PAGE_H);
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -906,7 +1084,7 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
     uint8_t *jpg = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
     if (!jpg) return ESP_ERR_NO_MEM;
     int w = 0, h = 0;
-    uint8_t *tmp = jpeg_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
+    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
     free(jpg);
     if (!tmp) return ESP_FAIL;
     fit_to_page(tmp, w, h, gray);
@@ -1035,7 +1213,8 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
         }
         s_sort_zip = &z;
         qsort(idx, (size_t)n, sizeof(int), sort_zip_cmp);
-        if (n > 0 && (has_ext(z.ents[idx[0]].name, ".jpg") || has_ext(z.ents[idx[0]].name, ".jpeg")))
+        if (n > 0 && (has_ext(z.ents[idx[0]].name, ".jpg") || has_ext(z.ents[idx[0]].name, ".jpeg") ||
+                      has_ext(z.ents[idx[0]].name, ".png")))
             img = picco_zip_extract(&z, idx[0], out_len);
         free(idx);
     }
@@ -1067,14 +1246,23 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len)
 {
     DIR *d = opendir(dir);
     if (!d) return NULL;
-    char best[96] = {0};
+    char best[96] = {0}, first_dir[96] = {0};
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
-        if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg"))) continue;
+        if (e->d_type == DT_DIR) {   /* a series: its first chapter's first page is the cover */
+            if (!first_dir[0] || natural_cmp(e->d_name, first_dir) < 0) strlcpy(first_dir, e->d_name, sizeof(first_dir));
+            continue;
+        }
+        if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg") || has_ext(e->d_name, ".png"))) continue;
         if (!best[0] || natural_cmp(e->d_name, best) < 0) strlcpy(best, e->d_name, sizeof(best));
     }
     closedir(d);
+    if (!best[0] && first_dir[0]) {
+        char sub[300];
+        snprintf(sub, sizeof(sub), "%.190s/%.96s", dir, first_dir);
+        return dir_first_jpeg(sub, out_len);
+    }
     if (!best[0]) return NULL;
     char path[300];
     snprintf(path, sizeof(path), "%.190s/%.96s", dir, best);
@@ -1147,11 +1335,11 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
     if (is_dir) jpg = dir_first_jpeg(path, &len);
     else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len);
     else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len);
-    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);
+    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);
     if (!jpg) return ESP_ERR_NOT_FOUND;
 
     int gw = 0, gh = 0;
-    uint8_t *gray = jpeg_decode_gray(jpg, len, w, h, &gw, &gh);
+    uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh);
     free(jpg);
     if (!gray) return ESP_ERR_NOT_SUPPORTED;
     gray_to_bw1_cover(gray, gw, gh, bw1, w, h);
