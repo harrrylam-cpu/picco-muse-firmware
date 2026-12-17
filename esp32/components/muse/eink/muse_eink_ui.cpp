@@ -966,7 +966,10 @@ static void handle_touch(void)
         in.touchReleased = true;
         in.longPress = e.time_us - down_us >= LONG_PRESS_MS * 1000;
         uint32_t epoch = s_navigation_epoch.load();
-        if (g_app->route(in)) {
+        bool routed = g_app->route(in);
+        ESP_LOGI("muse_eink", "tap %d,%d%s -> %s", in.touchX, in.touchY, in.longPress ? " (long)" : "",
+                 routed ? "handled" : "nothing there");
+        if (routed) {
             request_draw();
             if (epoch != s_navigation_epoch.load() || settings_keyboard_changed()
 #if CONFIG_MUSE_PICCO_HUB

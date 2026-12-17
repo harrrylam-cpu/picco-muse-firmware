@@ -30,6 +30,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_ai.h"
 #include "picco_pair.h"
 #include "picco_logs.h"
+#include "picco_task.h"
 extern "C" {
 #include "qrcode.h"
 }
@@ -603,7 +604,7 @@ static void opds_worker(void *arg)
     delete job;
     s_opds_busy = false;
     request_draw();
-    vTaskDelete(nullptr);
+    picco_task_exit();
 }
 
 static void start_opds_job(OpdsJob *job, const char *status_msg)
@@ -615,7 +616,7 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
     s_opds_busy = true;
     strlcpy(s_opds_status, status_msg, sizeof(s_opds_status));
     request_draw();
-    if (xTaskCreate(opds_worker, "picco_opds", 10240, job, 3, nullptr) != pdPASS) {
+    if (!picco_task_spawn(opds_worker, "picco_opds", 10240, job, 3)) {   /* PSRAM stack when internal RAM is short */
         delete job;
         s_opds_busy = false;
         strlcpy(s_opds_status, "Out of memory", sizeof(s_opds_status));
@@ -2559,10 +2560,13 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         picco_frontlight_set(bri, warm <= 90 ? (uint8_t)(warm + 10) : 100);
         request_draw();
         break;
-    case ACT_PICCO_KB_KEY:
-        s_kb_entry.key(ev.value, ev.longPress);
+    case ACT_PICCO_KB_KEY: {
+        bool typed = s_kb_entry.key(ev.value, ev.longPress);
+        ESP_LOGI("picco.hub", "key %d%s -> %s (%u chars)", ev.value, ev.longPress ? " (long)" : "",
+                 typed ? "typed" : "nothing", (unsigned)strlen(s_kb_buf));
         request_draw();
         break;
+    }
     case ACT_PICCO_KB_SHIFT:
         s_kb_entry.shift();
         request_draw();
