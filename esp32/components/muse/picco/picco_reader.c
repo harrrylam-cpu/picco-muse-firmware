@@ -356,66 +356,43 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
 int picco_manga_page_count(void) { return s_manga_count; }
 int picco_manga_current_page(void) { return s_manga_idx; }
 
-esp_err_t picco_manga_show_page(int page_idx)
+/* Page idx as 480x800 gray (white where the page doesn't reach). */
+static esp_err_t manga_page_gray(int page_idx, uint8_t *gray)
 {
-    if (page_idx < 0 || page_idx >= s_manga_count) return ESP_ERR_INVALID_ARG;
-    s_manga_idx = page_idx;
-
+    memset(gray, 0xFF, 480 * 800);
     if (s_cbz_mode) {
-        uint8_t *g = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
-        if (!g) return ESP_ERR_NO_MEM;
-        esp_err_t cerr = picco_cbz_render_page(page_idx, g);
-        if (cerr == ESP_OK || cerr == ESP_ERR_NOT_SUPPORTED) cerr = picco_eink_present_gray4(g);
-        free(g);
-        return cerr;
+        esp_err_t cerr = picco_cbz_render_page(page_idx, gray);
+        return cerr == ESP_ERR_NOT_SUPPORTED ? ESP_OK : cerr;   /* an unsupported page shows blank */
     }
-
     FILE *f = fopen(s_manga_pages[page_idx].path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
-
-    uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
-    if (!gray) {
-        fclose(f);
-        return ESP_ERR_NO_MEM;
-    }
-    memset(gray, 0xFF, 480 * 800);
-
     uint8_t hdr[54] = {0};
     size_t got = fread(hdr, 1, sizeof(hdr), f);
+    esp_err_t err = ESP_OK;
     if ((got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) || (got >= 8 && hdr[0] == 0x89 && hdr[1] == 'P')) {
         /* JPEG or PNG (what Drive sync brings): decode and fit the page. */
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
-        uint8_t *jpg = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
-        esp_err_t jerr = ESP_ERR_NO_MEM;
-        if (jpg) {
+        uint8_t *img = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
+        err = ESP_ERR_NO_MEM;
+        if (img) {
             fseek(f, 0, SEEK_SET);
-            jerr = fread(jpg, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_jpeg_page(jpg, (size_t)sz, gray) : ESP_FAIL;
-            free(jpg);
+            err = fread(img, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_jpeg_page(img, (size_t)sz, gray) : ESP_FAIL;
+            free(img);
         }
-        fclose(f);
-        if (jerr != ESP_OK) {
-            ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(jerr));
-            free(gray);
-            return jerr;
-        }
-        esp_err_t err = picco_eink_present_gray4(gray);
-        free(gray);
-        return err;
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
         /* Uncompressed BMP (8-bit grayscale or 24-bit RGB) */
-        uint32_t data_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) |
-                            ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
-        int32_t w = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) |
-                              ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
-        int32_t h = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) |
-                              ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
+        uint32_t data_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) | ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
+        int32_t w = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) | ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
+        int32_t h = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
         uint16_t bpp = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
         bool top_down = (h < 0);
         int ah = top_down ? -h : h;
         int stride = ((w * (bpp / 8)) + 3) & ~3;
-        uint8_t *row = (uint8_t *)malloc((size_t)stride);
-        if (row && w > 0 && ah > 0 && (bpp == 8 || bpp == 24)) {
+        uint8_t *row = (w > 0 && w <= 8192) ? (uint8_t *)malloc((size_t)stride) : NULL;
+        if (row && ah > 0 && (bpp == 8 || bpp == 24)) {
             fseek(f, (long)data_off, SEEK_SET);
             for (int y = 0; y < ah; ++y) {
                 if (fread(row, 1, (size_t)stride, f) != (size_t)stride) break;
@@ -439,8 +416,50 @@ esp_err_t picco_manga_show_page(int page_idx)
         fread(gray, 1, 480 * 800, f);
     }
     fclose(f);
+    return err;
+}
 
-    esp_err_t err = picco_eink_present_gray4(gray);
+esp_err_t picco_manga_show_page(int page_idx)
+{
+    if (page_idx < 0 || page_idx >= s_manga_count) return ESP_ERR_INVALID_ARG;
+    s_manga_idx = page_idx;
+    uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
+    if (!gray) return ESP_ERR_NO_MEM;
+    esp_err_t err = manga_page_gray(page_idx, gray);
+    if (err == ESP_OK) err = picco_eink_present_gray4(gray);
     free(gray);
+    return err;
+}
+
+/* Page idx dithered (Floyd-Steinberg) into a 480x800 BW1 bitmap: rows of 60 bytes,
+ * MSB first, set bit = ink. Drawn by the Hub like any other part of its screen. */
+esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1)
+{
+    if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
+    s_manga_idx = page_idx;
+    uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
+    int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    esp_err_t err = (gray && e0 && e1) ? manga_page_gray(page_idx, gray) : ESP_ERR_NO_MEM;
+    if (err == ESP_OK) {
+        memset(bw1, 0, 60 * 800);
+        for (int y = 0; y < 800; ++y) {   /* e0: this row's carried error, e1: the next row's (offset by 1) */
+            memset(e1, 0, 482 * sizeof(int16_t));
+            for (int x = 0; x < 480; ++x) {
+                int v = gray[y * 480 + x] + e0[x + 1];
+                int out = v < 128 ? 0 : 255;
+                if (!out) bw1[y * 60 + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
+                int q = v - out;
+                e0[x + 2] += (int16_t)(q * 7 / 16);
+                e1[x] += (int16_t)(q * 3 / 16);
+                e1[x + 1] += (int16_t)(q * 5 / 16);
+                e1[x + 2] += (int16_t)(q / 16);
+            }
+            int16_t *t = e0; e0 = e1; e1 = t;
+        }
+    }
+    free(gray);
+    free(e0);
+    free(e1);
     return err;
 }

@@ -199,7 +199,6 @@ static int s_manga_page_saved = 0;
 
 static HubPage s_resume_page = HUB_HOME;
 static int s_restore_manga_page = -1;   /* shown once the boot animation ends */
-static bool s_manga_repaint = false;    /* a frame drew over the manga image */
 static int s_boot_frame = 0;
 static int s_boot_frames = 6;
 static bool s_waking = false;
@@ -424,12 +423,19 @@ static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int 
 
 /* A manga page, drawn under the same guard: a page that crashes the Picco isn't
  * reopened at start-up either. */
+static uint8_t *s_manga_bw1;       /* the page on screen, 480x800 BW1 (PSRAM) */
+static bool s_manga_bw1_ok = false;
 static esp_err_t show_manga_page(int page)
 {
+    if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
+    if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     s_open_guard = OPEN_GUARD_MAGIC;
-    esp_err_t err = picco_manga_show_page(page);
+    esp_err_t err = picco_manga_render_bw1(page, s_manga_bw1);
     s_open_guard = 0;
+    s_manga_bw1_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
+    picco_eink_force_clean_next();   /* a whole new picture: a clean refresh */
+    request_draw();
     return err;
 }
 
@@ -3135,9 +3141,23 @@ void picco_hub_screen(Screen &screen)
     case HUB_LIST:       render_list(screen); break;
     case HUB_TEXT_READ:  render_text_reader(screen); break;
     case HUB_MANGA_READ:
-        draw_header(screen, "Manga", true);
+        /* The page fills the screen; Back and Home keep their corners (and the
+         * swipe up from the bottom still goes Home). */
+        if (s_manga_bw1_ok && s_manga_bw1) {
+            freeink::ui::BitmapRef bmp;
+            bmp.data = s_manga_bw1;
+            bmp.width = 480;
+            bmp.height = 800;
+            bmp.format = freeink::ui::BitmapFormat::BW1;
+            bmp.progmem = false;
+            screen.frame().target().bitmap(Rect{0, 0, 480, 800}, bmp, freeink::ui::BitmapMode::Stretch);
+        } else {
+            draw_header(screen, "Manga", true);
+            draw_text_centered(g_w / 2, g_h / 2, FONT_M16, "Couldn't show this page", Color::DarkGray);
+        }
         add_reader_zones(screen, 60, g_h);
-        s_manga_repaint = true;   /* the next tick puts the page image back */
+        screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
+        screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
         break;
     case HUB_SETTINGS:   render_settings(screen); break;
     case HUB_SLEEP:      render_sleep(screen); break;
@@ -3423,12 +3443,7 @@ static bool hub_tick_inner(void)
     }
     if (s_active && s_page == HUB_BOOT) {
         if (++s_boot_frame >= s_boot_frames) finish_boot();
-        return s_page != HUB_MANGA_READ;
-    }
-    if (s_active && s_page == HUB_MANGA_READ && s_manga_repaint) {
-        s_manga_repaint = false;
-        show_manga_page(picco_manga_current_page());
-        return false;
+        return true;
     }
     if (s_page == HUB_SLEEP) {
         /* Woke on the timer: stay up (screen untouched but for the sleep screen)
