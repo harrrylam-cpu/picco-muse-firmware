@@ -506,7 +506,11 @@ static void download_items(cJSON *items, bool news)
         char local_path[256];
         snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
         struct stat st;
-        if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) && st.st_size == (off_t)j_size->valuedouble) {
+        /* size 0 in the list means the script converts the file (WebP/GIF manga
+         * page -> PNG): the card copy's size will never match, so any non-empty
+         * copy counts as current. */
+        if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) &&
+            (st.st_size == (off_t)j_size->valuedouble || (j_size->valuedouble == 0 && st.st_size > 0))) {
             stamp_added(local_path, &st, j_added);
             continue;
         }

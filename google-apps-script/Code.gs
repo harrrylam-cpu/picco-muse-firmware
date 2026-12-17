@@ -34,8 +34,8 @@ const SOURCE_SUGGESTIONS = [
   // Canada and Vancouver
   { id: 'cbc_canada', kind: 'news', on: true,  name: 'CBC News: Canada',    note: 'National news from CBC',            url: 'https://www.cbc.ca/webfeed/rss/rss-canada' },
   { id: 'cbc_bc',     kind: 'news', on: true,  name: 'CBC British Columbia', note: 'B.C. and Vancouver from CBC',      url: 'https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia' },
-  { id: 'ctv',        kind: 'news', on: true,  name: 'CTV News',            note: 'Top stories from CTV',              url: 'https://www.ctvnews.ca/rss/ctvnews-ca-top-stories-public-rss-1.822009' },
-  { id: 'ctv_van',    kind: 'news', on: true,  name: 'CTV News Vancouver',  note: 'Vancouver and the Lower Mainland',  url: 'https://bc.ctvnews.ca/rss/ctv-news-vancouver-1.1176546' },
+  { id: 'ctv',        kind: 'news', on: true,  name: 'CTV News',            note: 'Top stories from CTV',              url: 'https://www.ctvnews.ca/arc/outboundfeeds/rss/category/canada/?outputType=xml' },
+  { id: 'ctv_van',    kind: 'news', on: true,  name: 'CTV News Vancouver',  note: 'Vancouver and the Lower Mainland',  url: 'https://www.ctvnews.ca/arc/outboundfeeds/rss/category/vancouver/?outputType=xml' },
   { id: 'global',     kind: 'news', on: true,  name: 'Global News',         note: 'Top stories from Global',           url: 'https://globalnews.ca/feed/' },
   { id: 'global_bc',  kind: 'news', on: true,  name: 'Global News B.C.',    note: 'B.C. news from Global',             url: 'https://globalnews.ca/bc/feed/' },
   { id: 'van_sun',    kind: 'news', on: false, name: 'Vancouver Sun',       note: 'Local news and opinion',            url: 'https://vancouversun.com/feed' },
@@ -222,7 +222,18 @@ function getOrCreateRoot_() {
  * Subfolders are kept, so a series stays together (Manga/One Piece/Vol 01.cbz).
  */
 const BOOK_EXT = ['epub', 'pdf', 'txt', 'md'];
-const MANGA_EXT = ['cbz', 'zip', 'jpg', 'jpeg', 'png'];
+const MANGA_EXT = ['cbz', 'zip', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'];
+// Page formats the Picco cannot decode: the script converts them to PNG
+// on download and lists them under a .png name (size 0 = converted, see below).
+const CONVERT_EXT = ['webp', 'gif', 'bmp'];
+function convertExt_(name) {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  return CONVERT_EXT.indexOf(ext) >= 0 ? ext : null;
+}
+function piccoName_(name) {
+  return convertExt_(name) ? name.slice(0, name.lastIndexOf('.')) + '.png' : name;
+}
 
 function inboxFolder_() {
   let id = PropertiesService.getScriptProperties().getProperty('INBOX_FOLDER_ID') || '';
@@ -252,9 +263,9 @@ function collectInbox_(folder, rel, out) {
     if (!cat) continue;
     out.push({
       id: f.getId(),
-      path: cat + '/' + (rel ? rel + '/' : '') + safeName_(f.getName()),
+      path: cat + '/' + (rel ? rel + '/' : '') + safeName_(piccoName_(f.getName())),
       name: f.getName(),
-      size: f.getSize(),
+      size: convertExt_(f.getName()) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
       added: Math.floor(f.getDateCreated().getTime() / 1000),
     });
@@ -274,9 +285,9 @@ function collectFiles_(folder, prefix, out) {
     if (f.isTrashed()) continue;
     out.push({
       id: f.getId(),
-      path: prefix + '/' + f.getName(),
+      path: prefix + '/' + piccoName_(f.getName()),
       name: f.getName(),
-      size: f.getSize(),
+      size: convertExt_(f.getName()) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
       added: Math.floor(f.getDateCreated().getTime() / 1000),
     });
@@ -352,7 +363,10 @@ function doGet(e) {
     if (!fileId) return jsonResponse_({ ok: false, error: 'missing_id' });
     try {
       const file = DriveApp.getFileById(fileId);
-      const blob = file.getBlob();
+      let blob = file.getBlob();
+      if (convertExt_(file.getName())) {
+        try { blob = blob.getAs(MimeType.PNG); } catch (err) { /* send as-is */ }
+      }
       const bytes = blob.getBytes();
       const offset = parseInt(e.parameter.offset || '0', 10);
       const limit = parseInt(e.parameter.limit || '65536', 10);

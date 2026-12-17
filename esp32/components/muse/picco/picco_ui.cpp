@@ -1099,11 +1099,90 @@ static PetMood pet_mood(void)
     return (s_pet_frame % 3 == 2) ? PET_BLINK : PET_IDLE;
 }
 
-/* Inko: a round ink drop with a pointed top, little feet and a face. u = pixel unit. */
+/* Dash transforms: the ink drop is the resting form, and Dash takes other
+ * shapes with the moment -- a rocket while thinking/syncing, a moon when
+ * sleepy or dreaming, a star when happy, and on Home it cycles drop -> book
+ * -> newspaper as the pet frame ticks. Same ~10u x 10u footprint and face in
+ * every form, so headers and sleep screens need no layout changes. */
+enum DashForm { DASH_DROP, DASH_BOOK, DASH_NEWS, DASH_ROCKET, DASH_MOON, DASH_STAR };
+static DashForm dash_form(PetMood m)
+{
+    switch (m) {
+    case PET_THINK: return DASH_ROCKET;
+    case PET_SLEEPY:
+    case PET_DREAM: return DASH_MOON;
+    case PET_HAPPY: return DASH_STAR;
+    default: break;
+    }
+    static const DashForm cycle[3] = {DASH_DROP, DASH_BOOK, DASH_NEWS};
+    return cycle[(s_pet_frame / 2) % 3];
+}
+
+/* Inko/Dash: a round ink drop with a pointed top, little feet and a face.
+ * u = pixel unit. Other forms are drawn by the transform block below. */
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 {
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
+    const DashForm form = dash_form(m);
+    if (form != DASH_DROP) {
+        auto box = [&](int dx, int dy, int w, int h, Paint c, int r = 0) {
+            t.fill(Rect{(int16_t)(x + dx * u), (int16_t)(y + dy * u), (int16_t)(w * u), (int16_t)(h * u)}, c, (uint8_t)(r * u));
+        };
+        auto eyes = [&](int ex, int ey, Paint c) {   /* the same face, two eyes + mouth */
+            int e = u / 2 > 0 ? u / 2 : 1;
+            if (m == PET_BLINK || m == PET_SLEEPY || m == PET_DREAM) {
+                t.fill(Rect{(int16_t)(x + ex * u), (int16_t)(y + ey * u + u / 2), (int16_t)u, (int16_t)e}, c);
+                t.fill(Rect{(int16_t)(x + (ex + 3) * u), (int16_t)(y + ey * u + u / 2), (int16_t)u, (int16_t)e}, c);
+            } else {
+                t.fill(Rect{(int16_t)(x + ex * u), (int16_t)(y + ey * u), (int16_t)u, (int16_t)u}, c);
+                t.fill(Rect{(int16_t)(x + (ex + 3) * u), (int16_t)(y + ey * u), (int16_t)u, (int16_t)u}, c);
+                t.fill(Rect{(int16_t)(x + (ex + 1) * u + u / 2), (int16_t)(y + (ey + 2) * u), (int16_t)u, (int16_t)e}, c);
+            }
+        };
+        switch (form) {
+        case DASH_BOOK:   /* an open book, face on the right page */
+            box(0, 2, 10, 7, ink, 1);
+            box(1, 3, 3, 5, paper);
+            box(6, 3, 3, 5, paper);
+            box(1, 4, 3, 1, ink); box(1, 6, 3, 1, ink);
+            eyes(6, 4, ink);
+            box(2, 9, 2, 1, ink); box(6, 9, 2, 1, ink);   /* feet */
+            break;
+        case DASH_NEWS:   /* a newspaper with a masthead */
+            box(1, 1, 8, 8, ink, 1);
+            box(2, 2, 6, 2, paper);
+            box(2, 5, 2, 3, paper);
+            eyes(5, 5, paper);
+            box(2, 9, 2, 1, ink); box(6, 9, 2, 1, ink);
+            break;
+        case DASH_ROCKET:   /* thinking: nose, window face, fins, flame */
+            box(4, 0, 2, 1, ink); box(3, 1, 4, 1, ink);
+            box(3, 2, 4, 5, ink, 1);
+            box(4, 3, 2, 2, paper, 1);
+            box(1, 6, 2, 3, ink); box(7, 6, 2, 3, ink);   /* fins */
+            box(4, 7, 2, 1, ink); box(4, 8, 2, 1, ink); box(5, 9, 1, 1, ink);   /* flame */
+            for (int i = 0; i < 3; ++i)   /* thought dots */
+                t.fill(Rect{(int16_t)(x + (10 + i) * u), (int16_t)(y + u), (int16_t)u, (int16_t)u}, ink, (uint8_t)(u / 2));
+            break;
+        case DASH_MOON:   /* a crescent: ink disc with a paper disc over it */
+            box(1, 0, 8, 9, ink, 4);
+            box(4, 0, 7, 8, paper, 4);
+            eyes(1, 4, paper);
+            box(9, 1, 1, 1, ink); box(8, 2, 1, 1, ink); box(10, 2, 1, 1, ink); box(9, 3, 1, 1, ink);   /* star */
+            break;
+        case DASH_STAR:   /* happy: a stepped star with the face in the middle */
+            box(4, 0, 2, 2, ink);
+            box(1, 2, 8, 3, ink);
+            box(2, 5, 6, 2, ink);
+            box(1, 7, 3, 3, ink); box(6, 7, 3, 3, ink);
+            eyes(3, 3, paper);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     /* the drop's tip, stepped up to a point */
     t.fill(Rect{(int16_t)(x + 4 * u), (int16_t)(y), (int16_t)(2 * u), (int16_t)u}, ink);
     t.fill(Rect{(int16_t)(x + 3 * u), (int16_t)(y + u), (int16_t)(4 * u), (int16_t)u}, ink);
@@ -1367,9 +1446,12 @@ static const BuiltinApp BUILTIN_APPS[] = {
     {"morning-routine.json", "{\"type\":\"checklist\",\"name\":\"Morning routine\",\"items\":[\"Glass of water\",\"Stretch for 5 minutes\",\"Make the bed\",\"Plan the top 3 tasks\",\"Read 10 pages\"]}"},
     {"inko-notes.json", "{\"type\":\"quotes\",\"name\":\"Inko's notes\",\"lines\":[\"One more page is still a page.\",\"Slow reading counts as reading.\",\"Inko saved your place. Take a breath.\",\"Ink dries, stories stay.\",\"Today's chapter can be a short one.\",\"You came back. That's the habit.\",\"Every book starts with one quiet minute.\"]}"},
     {"spanish-verbs.json", "{\"type\":\"flashcards\",\"name\":\"Spanish verbs\",\"cards\":[[\"ser\",\"to be (permanent)\"],[\"estar\",\"to be (state, place)\"],[\"tener\",\"to have\"],[\"hacer\",\"to do, to make\"],[\"ir\",\"to go\"],[\"poder\",\"to be able to\"],[\"decir\",\"to say\"],[\"querer\",\"to want\"],[\"saber\",\"to know (facts)\"],[\"ver\",\"to see\"],[\"dar\",\"to give\"],[\"venir\",\"to come\"]]}"},
+    {"dash-notes.json", "{\"type\":\"quotes\",\"name\":\"Dash notes\",\"lines\":[\"Briefing first, doomscroll never.\",\"One chapter is a whole win.\",\"Dash saved your place.\",\"News can wait until the page is done.\",\"Small screen, big library.\",\"Transform: drop, book, rocket, moon.\",\"Read a little, every day.\"]}"},
+    {"french-basics.json", "{\"type\":\"flashcards\",\"name\":\"French basics\",\"cards\":[[\"bonjour\",\"hello\"],[\"merci\",\"thank you\"],[\"s'il vous plait\",\"please\"],[\"oui / non\",\"yes / no\"],[\"au revoir\",\"goodbye\"],[\"excusez-moi\",\"excuse me\"],[\"combien\",\"how much\"],[\"ou sont les toilettes\",\"where is the bathroom\"],[\"je ne comprends pas\",\"I do not understand\"],[\"a demain\",\"see you tomorrow\"]]}"},
+    {"reading-reset.json", "{\"type\":\"checklist\",\"name\":\"Reading reset\",\"items\":[\"Sync fresh news\",\"Read the briefing\",\"Pick one long article\",\"Read 10 pages of a book\",\"Check tomorrow's weather\"]}"},
     {"new-year.json", "{\"type\":\"countdown\",\"name\":\"New Year countdown\",\"date\":\"2027-01-01\",\"label\":\"until the new year\"}"},
 };
-#define BUILTIN_APPS_VERSION 1
+#define BUILTIN_APPS_VERSION 2
 
 static void ensure_builtin_apps(void)
 {
