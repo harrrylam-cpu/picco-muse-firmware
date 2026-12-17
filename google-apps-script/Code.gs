@@ -575,7 +575,7 @@ function geminiBrief_(force) {
 }
 
 /** Full article text: the page's paragraphs, inside <article> when there is one. */
-const FULL_TEXT_BUDGET_MS = 4 * 60 * 1000;   // Apps Script stops a run at 6 minutes
+const FULL_TEXT_BUDGET_MS = 3 * 60 * 1000;   // Apps Script stops a run at 6 minutes; one page can take 30 s more
 function fetchArticleText_(url) {
   try {
     const resp = UrlFetchApp.fetch(url, {
@@ -631,6 +631,7 @@ function ldArticleBody_(html) {
 function syncRssFeeds(budgetMs) {
   const fromPicco = typeof budgetMs === 'number';
   const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
+  const started = Date.now();   // the briefing's time counts too
   if (!fromPicco) {
     try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
   }
@@ -652,12 +653,14 @@ function syncRssFeeds(budgetMs) {
   const cache = CacheService.getScriptCache();
 
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  const started = Date.now();
 
   enabledFeeds_().forEach(function (feed) {
     try {
       const resp = UrlFetchApp.fetch(feed.url, { muteHttpExceptions: true, followRedirects: true });
-      if (resp.getResponseCode() !== 200) return;
+      if (resp.getResponseCode() !== 200) {
+        Logger.log(feed.name + ': the feed answered ' + resp.getResponseCode() + ' (wrong address?)');
+        return;
+      }
       const doc = XmlService.parse(resp.getContentText());
       const root = doc.getRootElement();
       const ns = root.getNamespace();
@@ -670,6 +673,7 @@ function syncRssFeeds(budgetMs) {
         entries = root.getChildren('entry', ns);
       }
 
+      let added = 0, whole = 0, filled = 0;
       entries.slice(0, MAX_ARTICLES_PER_FEED).forEach(function (entry) {
         const titleEl = entry.getChild('title') || entry.getChild('title', ns);
         const descEl = entry.getChild('description') || entry.getChild('summary', ns) || entry.getChild('content', ns);
@@ -694,6 +698,7 @@ function syncRssFeeds(budgetMs) {
             const old = have.getBlob().getDataAsString();
             const head = old.split('----------------------------------------')[0];
             have.setContent(head + '----------------------------------------\n\n' + full);
+            filled++;
           }
           return;
         }
@@ -702,8 +707,9 @@ function syncRssFeeds(budgetMs) {
         let text = body;
         if (link && timeLeft) {
           const full = fetchArticleText_(link);
-          if (full.length > body.length + 200) text = full;
+          if (full.length > body.length + 200) { text = full; whole++; }
         }
+        added++;
         const content = title + '\n' +
           feed.name + ' | ' + today + '\n' +
           (link ? link + '\n' : '') +
@@ -712,6 +718,8 @@ function syncRssFeeds(budgetMs) {
 
         existing[key] = newsFolder.createFile(fname, content, MimeType.PLAIN_TEXT);
       });
+      Logger.log(feed.name + ': ' + added + ' new (' + whole + ' whole articles), ' + filled + ' filled in' +
+          (Date.now() - started >= budget ? ' -- out of time for whole articles; the rest next run' : ''));
     } catch (err) {
       Logger.log('Feed error (' + feed.name + '): ' + err);
     }
