@@ -451,7 +451,6 @@ function runBriefingNow() {
 /* Gemini, with a second model to fall back on. 3.5 and 3.1 Flash Lite each have their own
  * 500-a-day free quota, and "high demand" refusals are usually gone a few seconds later. */
 const GEMINI_FALLBACK_DEFAULT = 'gemini-3.1-flash-lite';
-const GEMINI_SEARCH_MODEL_DEFAULT = 'gemini-2.5-flash-lite';   // 20 a day, with Search
 
 function geminiModels_(props) {
   const list = [props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT];
@@ -507,8 +506,11 @@ function geminiCall_(props, prompt, withSearch) {
   };
   if (!withSearch) return geminiRequest_(props, req);
   req.tools = [{ google_search: {} }];   // grounded in live Google Search results
-  // The free tier gives Google Search to Gemini 2.x only (Gemini 3 and newer: 0 a day).
-  return geminiRequest_(props, req, [props.getProperty('GEMINI_SEARCH_MODEL') || GEMINI_SEARCH_MODEL_DEFAULT]);
+  // The free tier gives Gemini 3 and newer no Google Search, and 2.x is closed to new
+  // users: search only when GEMINI_SEARCH_MODEL names a model your plan can search with.
+  const searchModel = props.getProperty('GEMINI_SEARCH_MODEL');
+  if (!searchModel) return { error: 'no search model set' };
+  return geminiRequest_(props, req, [searchModel]);
 }
 
 /** The newest RSS stories already in the News folder, as notes for Gemini. */
@@ -545,7 +547,9 @@ function geminiBrief_(force) {
   let r = geminiCall_(props, prompt, true);
   if (r.error) {
     // Search grounding has its own (often zero) free quota: write it from the feeds we already have.
-    Logger.log('Briefing with Google Search failed: ' + r.error + ' -- using the saved RSS stories instead');
+    if (r.error !== 'no search model set') {
+      Logger.log('Briefing with Google Search failed: ' + r.error + ' -- using the saved RSS stories instead');
+    }
     const notes = recentHeadlines_(40);
     if (!notes) { Logger.log('No RSS stories saved yet: run syncRssFeeds first'); return null; }
     r = geminiCall_(props,
@@ -721,7 +725,7 @@ function syncRssFeeds(budgetMs) {
  *   GEMINI_API_KEY   = your key from Google AI Studio
  *   GEMINI_MODEL     = optional, defaults to gemini-3.5-flash-lite
  *   GEMINI_FALLBACK  = optional, comma-separated, defaults to gemini-3.1-flash-lite
- *   GEMINI_SEARCH_MODEL = optional, the briefing's web-search model, defaults to gemini-2.5-flash-lite
+ *   GEMINI_SEARCH_MODEL = optional, a model your plan lets search Google (off when unset)
  *   CLAUDE_API_KEY   = optional, for AI_PROVIDER=claude
  *   CLAUDE_MODEL     = optional, defaults to claude-haiku-5-5
  * The keys never leave this script: the Picco only ever sees the answer text.
