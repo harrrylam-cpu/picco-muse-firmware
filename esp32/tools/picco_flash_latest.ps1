@@ -38,8 +38,13 @@ for ($i = 0; $i -lt 30 -and -not $Port; $i++) {
 if (-not $Port) { throw "No Picco found on USB." }
 
 Step "Flashing the app slot (0xE0000) on $Port"
-esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 $bin
-if ($LASTEXITCODE -ne 0) { throw "Flashing failed" }
+for ($try = 1; $try -le 3; $try++) {
+    esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 $bin
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($try -eq 3) { throw "Flashing failed" }
+    Write-Host "Couldn't open $Port. Close any other window showing the Picco's log (Ctrl+])," -ForegroundColor Yellow
+    Read-Host "unplug and replug the Picco, then press Enter to try again"
+}
 
 Step "Log (Ctrl+] to quit)"
 Start-Sleep -Seconds 2

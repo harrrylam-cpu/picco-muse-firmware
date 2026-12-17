@@ -87,8 +87,13 @@ Write-Host "Found it on $Port"
 
 # 6. Flash the app slot only
 Step "Flashing the app slot (0xE0000)"
-esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 build-boox-picco\muse-gadget.bin
-if ($LASTEXITCODE -ne 0) { throw "Flashing failed" }
+for ($try = 1; $try -le 3; $try++) {
+    esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 build-boox-picco\muse-gadget.bin
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($try -eq 3) { throw "Flashing failed" }
+    Write-Host "Couldn't open $Port. Close any other window showing the Picco's log (Ctrl+])," -ForegroundColor Yellow
+    Read-Host "unplug and replug the Picco, then press Enter to try again"
+}
 
 # 7. Log
 Step "Log (Ctrl+] to quit)"
