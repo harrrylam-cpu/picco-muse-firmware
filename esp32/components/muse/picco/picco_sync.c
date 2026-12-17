@@ -329,18 +329,28 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
     snprintf(local_path, sizeof(local_path), "/sdcard/%s", rel_path);
     ensure_parent_dirs(local_path);
 
-    FILE *f = fopen(local_path, "wb");
+    /* Download to a .part file and rename at the end: a half-downloaded page
+     * must never look like a finished one in the library. */
+    char part_path[264];
+    snprintf(part_path, sizeof(part_path), "%s.part", local_path);
+    FILE *f = fopen(part_path, "wb");
     if (!f) return false;
 
     size_t offset = 0;
     bool ok = true;
-    const size_t chunk_sz = 32768;
+    /* 256 KB a request: each Apps Script call is slow, and a converted page
+     * is re-converted per call, so small chunks made chapters crawl. */
+    const size_t chunk_sz = 262144;
 
     for (;;) {
         char url[512];
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
                  s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
-        char *resp = http_get_json(url);
+        char *resp = picco_http_get(url, 60000);
+        if (!resp) {   /* one retry: a dropped connection shouldn't lose the file */
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            resp = picco_http_get(url, 60000);
+        }
         if (!resp) {
             ok = false;
             break;
@@ -381,8 +391,12 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
     }
 
     fclose(f);
-    if (!ok) remove(local_path);
-    return ok;
+    if (!ok) {
+        remove(part_path);
+        return false;
+    }
+    remove(local_path);
+    return rename(part_path, local_path) == 0;
 }
 
 static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }

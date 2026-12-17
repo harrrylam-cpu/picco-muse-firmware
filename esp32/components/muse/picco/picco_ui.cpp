@@ -24,6 +24,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_reader.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
+#include "picco_upload.h"
 #include "picco_sources.h"
 #include "picco_update.h"
 #include "picco_store.h"
@@ -130,6 +131,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_SYNC_NOW = 270,
     ACT_PICCO_SYNC_RSS = 271,
     ACT_PICCO_SYNC_AUTO = 272,
+    ACT_PICCO_UPLOAD = 273,
     ACT_PICCO_SRC_SIGNIN = 274,
     ACT_PICCO_SRC_PREV = 336,
     ACT_PICCO_SRC_NEXT = 337,
@@ -266,7 +268,7 @@ static size_t s_muse_reply_drawn = 0;
 static int s_set_focus = 0;
 
 /* Sync & Sources page, and auto-sync. */
-static const int SRC_PER_PAGE = 7;
+static const int SRC_PER_PAGE = 6;
 static int s_sync_focus = 0;        /* -1 Back, 0 Sync now, 1 Auto-sync, 2.. the rows */
 static int s_src_offset = 0;        /* first source row on the page */
 static uint8_t s_autosync = 1;      /* 0 off, 1 hourly (default), 2 every 3 h, 3 every 6 h */
@@ -3119,16 +3121,31 @@ static void render_sync(Screen &screen)
              now_title, line, ACT_PICCO_SYNC_NOW, -1);
     sync_row(screen, Rect{14, 144, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 1,
              "Auto-sync", AUTOSYNC_LABELS[s_autosync], ACT_PICCO_SYNC_AUTO, -1);
+    {
+        char up_line[96];
+        if (picco_upload_running()) {
+            char url[48], last[64];
+            picco_upload_url(url, sizeof(url));
+            picco_upload_last(last, sizeof(last));
+            snprintf(up_line, sizeof(up_line), "%s  %d received", url, picco_upload_count());
+            if (last[0]) { strlcat(up_line, " - ", sizeof(up_line)); strlcat(up_line, last, sizeof(up_line)); }
+        } else {
+            strlcpy(up_line, "Send manga/books from your phone browser, no computer", sizeof(up_line));
+        }
+        sync_row(screen, Rect{14, 222, (int16_t)(g_w - 28), 70}, false,
+                 picco_upload_running() ? "Phone upload: ON (tap to stop)" : "Phone upload", up_line,
+                 ACT_PICCO_UPLOAD, picco_upload_running() ? 1 : 0);
+    }
 
     picco_sources_status_t ss = {};
     picco_sources_get_status(&ss);
-    draw_text(16, 226, FONT_M14, "NEWS AND CATALOGS", Color::DarkGray);
+    draw_text(16, 304, FONT_M14, "NEWS AND CATALOGS", Color::DarkGray);
     if (ss.msg[0]) {
         int w = text_width(FONT_M14, ss.msg);
-        draw_text(g_w - 16 - (w < g_w - 220 ? w : g_w - 220), 226, FONT_M14, ss.msg, Color::DarkGray);
+        draw_text(g_w - 16 - (w < g_w - 220 ? w : g_w - 220), 304, FONT_M14, ss.msg, Color::DarkGray);
     }
 
-    const int top = 252, row_h = 60, gap = 6;
+    const int top = 330, row_h = 60, gap = 6;
     if (!picco_sync_configured()) {
         sync_row(screen, Rect{14, (int16_t)top, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 2,
                  "Sign in with Google", "Then pick news feeds here, and Drive syncs on its own",
@@ -3564,6 +3581,15 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_SYNC_AUTO:
         activate_sync_item(1);
         break;
+    case ACT_PICCO_UPLOAD:
+        if (picco_upload_running()) {
+            picco_upload_stop();
+            toast("Phone upload off");
+        } else if (!picco_upload_start()) {
+            toast("Connect Wi-Fi first");
+        }
+        request_draw();
+        break;
     case ACT_PICCO_SRC_SIGNIN:
         activate_sync_item(2);
         break;
@@ -3749,7 +3775,7 @@ void picco_hub_setup(App &app)
         ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH,
-        ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_SRC_SIGNIN,
+        ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_UPLOAD, ACT_PICCO_SRC_SIGNIN,
         ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
         ACT_PICCO_FL_BRI_DEC, ACT_PICCO_FL_BRI_INC, ACT_PICCO_FL_WARM_DEC, ACT_PICCO_FL_WARM_INC,
         ACT_PICCO_KB_KEY, ACT_PICCO_KB_SHIFT, ACT_PICCO_KB_MODE,

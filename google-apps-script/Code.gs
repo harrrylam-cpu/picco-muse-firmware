@@ -629,25 +629,62 @@ function geminiBrief_(force) {
 /** Full article text from a fetched page: its JSON-LD articleBody, or its paragraphs
  * (inside <article> when there is one). '' when the page gives nothing. */
 const FULL_TEXT_BUDGET_MS = 2 * 60 * 1000;   // Apps Script stops a run at 6 minutes; a slow batch can add a minute
-function articleText_(resp) {
+function articleText_(resp, link) {
   try {
-    if (!resp || resp.getResponseCode() !== 200) return '';
+    if (!resp) { Logger.log('  no answer from ' + (link || 'article page')); return ''; }
+    if (resp.getResponseCode() !== 200) {
+      Logger.log('  article page answered ' + resp.getResponseCode() + ': ' + (link || ''));
+      return '';
+    }
     let html = resp.getContentText();
+    const pageBytes = html.length;
     const ld = ldArticleBody_(html);   // most news sites put the whole story in their JSON-LD
-    const art = html.match(/<article[\s\S]*?<\/article>/i);
-    if (art && art[0].length > 2000) html = art[0];
-    const paras = [];
-    const re = /<p[^>]*>([\s\S]*?)<\/p>/gi;
+    // First <article> to the LAST </article>: a non-greedy match stops at a nested
+    // related-stories <article> and can cut the story short.
+    const artStart = html.search(/<article[\s>]/i);
+    const artEnd = html.toLowerCase().lastIndexOf('</article>');
+    if (artStart >= 0 && artEnd > artStart + 2000) html = html.slice(artStart, artEnd);
+    const paras = [], seen = {};
+    const re = /<(p|h2)[^>]*>([\s\S]*?)<\/\1>/gi;
     let m;
     while ((m = re.exec(html)) !== null) {
-      const t = stripHtml_(m[1]).replace(/\s+/g, ' ').trim();
-      if (t.length >= 40 && !/^(advertisement|sign up|subscribe|follow us|read more|share this)/i.test(t)) paras.push(t);
+      const t = stripHtml_(m[2]).replace(/\s+/g, ' ').trim();
+      const min = m[1].toLowerCase() === 'h2' ? 3 : 25;   // BBC paragraphs can be short
+      if (t.length < min || seen[t]) continue;
+      if (/^(advertisement|sign up|subscribe|follow us|read more|share this|more on this story|related topics)/i.test(t)) continue;
+      seen[t] = true;
+      paras.push(t);
     }
     const fromParas = paras.join('\n\n');
-    return (ld.length > fromParas.length ? ld : fromParas).slice(0, 15000);
+    const best = (ld.length > fromParas.length ? ld : fromParas).slice(0, 15000);
+    // A short result is worth one log line: it says whether the page never arrived,
+    // arrived without the story, or arrived and extraction missed it.
+    if (best.length < 600) Logger.log('  short article (' + best.length + ' chars from a ' +
+        pageBytes + '-byte page, ' + paras.length + ' paragraphs, JSON-LD ' + ld.length + '): ' + (link || ''));
+    return best;
   } catch (err) {
+    Logger.log('  article extraction failed for ' + (link || '') + ': ' + err);
     return '';
   }
+}
+
+/* Fetch order: round-robin across feeds, new stories before fill-ins within a feed.
+ * Feed-by-feed order starved the later feeds (BBC is tenth of eleven): the time
+ * budget ran out on the early feeds, so BBC stories were saved as feed snippets
+ * and their fill-ins queued behind every new story, run after run. */
+function orderJobs_(jobs) {
+  const byFeed = {}, feedOrder = [];
+  jobs.forEach(function (j) {
+    const name = j.feed.name;
+    if (!byFeed[name]) { byFeed[name] = { fresh: [], fill: [] }; feedOrder.push(name); }
+    byFeed[name][j.have ? 'fill' : 'fresh'].push(j);
+  });
+  const queues = feedOrder.map(function (name) { return byFeed[name].fresh.concat(byFeed[name].fill); });
+  const ordered = [];
+  for (let round = 0; ordered.length < jobs.length; round++) {
+    queues.forEach(function (q) { if (round < q.length) ordered.push(q[round]); });
+  }
+  return ordered;
 }
 
 /** The longest "articleBody" in the page's JSON-LD blocks, as paragraphs ('' if none). */
@@ -716,7 +753,7 @@ function syncRssFeeds(budgetMs) {
   Logger.log('Fetching ' + feeds.length + ' feeds...');
   const feedResps = fetchAllSafe_(feeds.map(function (f) { return f.url; }), false);
   Logger.log('Feeds fetched (' + secs() + ')');
-  const jobs = [], stats = {};
+  let jobs = [], stats = {};
   feeds.forEach(function (feed, i) {
     stats[feed.name] = { added: 0, whole: 0, filled: 0 };
     const resp = feedResps[i];
@@ -755,8 +792,8 @@ function syncRssFeeds(budgetMs) {
       Logger.log(feed.name + ': ' + err);
     }
   });
-  // New stories first, fill-ins after.
-  jobs.sort(function (a, b) { return (a.have ? 1 : 0) - (b.have ? 1 : 0); });
+  // Round-robin across feeds, so the time budget reaches every feed (see orderJobs_).
+  jobs = orderJobs_(jobs);
   Logger.log(jobs.filter(function (j) { return !j.have; }).length + ' new stories, ' +
       jobs.filter(function (j) { return j.have; }).length + ' to fill in (' + secs() + ')');
 
@@ -771,8 +808,10 @@ function syncRssFeeds(budgetMs) {
     const t0 = Date.now();
     const pages = fetchAllSafe_(batch.map(function (j) { return j.link; }), true);
     batch.forEach(function (j, k) {
-      j.full = articleText_(pages[k]);
-      if (j.tried) cache.put(j.tried, '1', 21600);   // a page that gives nothing isn't asked again for 6 hours
+      j.full = articleText_(pages[k], j.link);
+      // A page that gave nothing isn't asked again for an hour; a success needs no
+      // marker, the filled file is too big to queue as a fill-in again.
+      if (j.tried && !(j.full && j.full.length > j.body.length + 200)) cache.put(j.tried, '1', 3600);
     });
     fetched = i + BATCH;
     Logger.log('  article pages ' + Math.min(fetched, jobs.length) + ' of ' + jobs.length + ' (' + secs() + ')');
@@ -822,7 +861,11 @@ function syncRssFeeds(budgetMs) {
 function fetchAllSafe_(urls, asBrowser) {
   const reqs = urls.map(function (u) {
     const r = { url: u, muteHttpExceptions: true, followRedirects: true };
-    if (asBrowser) r.headers = { 'User-Agent': 'Mozilla/5.0 (compatible; PiccoReader/1.0)' };
+    if (asBrowser) r.headers = {
+      'User-Agent': 'Mozilla/5.0 (compatible; PiccoReader/1.0)',
+      'Accept': 'text/html,application/xhtml+xml',
+      'Accept-Language': 'en-CA,en;q=0.9'
+    };
     return r;
   });
   if (!reqs.length) return [];

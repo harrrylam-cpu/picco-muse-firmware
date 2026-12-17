@@ -4,6 +4,7 @@
 #include "picco_update.h"
 #include "picco_task.h"
 #include "picco_http.h"
+#include "muse_state.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -251,6 +252,14 @@ static esp_err_t do_install(bool quiet)
     if (do_check() != ESP_OK) return ESP_FAIL;
     if (!s_st.update_available) return ESP_OK;
     if (!s_st.ota_ready) return ESP_ERR_NOT_SUPPORTED;
+    /* Never start an install on a nearly-flat battery: a brownout mid-write
+     * is the classic way to brick a device. USB power always passes. */
+    muse_power_t pw = muse_state_power();
+    if (!pw.usb && pw.battery_pct >= 0 && pw.battery_pct < 30) {
+        set_status("Update waiting for charge (30%+)");
+        ESP_LOGW(TAG, "deferring update: battery %d%%", pw.battery_pct);
+        return ESP_ERR_INVALID_STATE;
+    }
 
     const esp_partition_t *run = esp_ota_get_running_partition();
     ota_call_t oc = {.part = esp_ota_get_next_update_partition(NULL)};
