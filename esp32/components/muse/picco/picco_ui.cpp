@@ -2537,14 +2537,24 @@ static void render_sleep(Screen &screen)
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 220 : 280, FONT_M28, clk);
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 270 : 330, FONT_M16, date, Color::DarkGray);
     }
-    draw_text_centered(g_w / 2, g_h - 90, FONT_M16, "Sleeping");
+    picco_sync_status_t sync_st = {};
+    picco_sync_get_status(&sync_st);
+    if (sync_st.running) {
+        char line[96];
+        strlcpy(line, "Sleeping - ", sizeof(line)); strlcat(line, sync_st.status, sizeof(line));
+        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, line);
+    } else {
+        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, "Sleeping");
+    }
     draw_text_centered(g_w / 2, g_h - 60, FONT_M14, "Press Power to wake", Color::DarkGray);
 }
 
 static void begin_sleep(void)
 {
     save_ui_state();
-    if (s_cfg.sleep == 2) {   /* keep the page: e-ink holds it */
+    picco_sync_status_t sync_st = {};
+    picco_sync_get_status(&sync_st);
+    if (s_cfg.sleep == 2 && !sync_st.running) {   /* keep the page: e-ink holds it */
         picco_sleep_set_timer(0);   /* "keep the page" isn't woken: only Power wakes it */
         picco_enter_deep_sleep();
         return;
@@ -4030,7 +4040,7 @@ static bool quiet_sync_step(void)
             time_t t = time(nullptr);
             /* synced in the last 10 minutes (say, just before sleeping): skip */
             if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) { s_state = 2; return false; }
-            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_deadline = now + 240000000LL; }
+            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_deadline = now + 3600000000LL; }   /* sync everything: 1 h safety cap */
             else s_state = 2;
         } else if (now > s_deadline) {
             s_state = 2;
@@ -4112,6 +4122,15 @@ static bool hub_tick_inner(void)
         /* Woke on the timer: stay up (screen untouched but for the sleep screen)
          * until Wi-Fi has joined and the sync is done, then sleep again. */
         if (s_living_wake && quiet_sync_step()) return false;
+        /* Never deep-sleep mid-sync: the sleep screen shows, syncing finishes
+         * first, however long the chapter takes. */
+        picco_sync_status_t sync_st = {};
+        picco_sync_get_status(&sync_st);
+        if (sync_st.running) {
+            static int s_sync_redraw = 0;
+            if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
+            return false;
+        }
         if (++s_sleep_ticks >= 6) {   /* ~1.5 s: the sleep screen is on the panel */
             arm_sleep_timer();
             picco_enter_deep_sleep();
