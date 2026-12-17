@@ -29,6 +29,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_store.h"
 #include "picco_ai.h"
 #include "picco_pair.h"
+#include "picco_logs.h"
 extern "C" {
 #include "qrcode.h"
 }
@@ -250,7 +251,7 @@ static int s_set_focus = 0;
 static const int SRC_PER_PAGE = 7;
 static int s_sync_focus = 0;        /* -1 Back, 0 Sync now, 1 Auto-sync, 2.. the rows */
 static int s_src_offset = 0;        /* first source row on the page */
-static uint8_t s_autosync = 2;      /* 0 off, 1 hourly, 2 every 3 h, 3 every 6 h */
+static uint8_t s_autosync = 1;      /* 0 off, 1 hourly (default), 2 every 3 h, 3 every 6 h */
 static int64_t s_next_auto_us = 15000000;   /* first look ~15 s after start: Wi-Fi joins first */
 static bool s_auto_first = true;    /* the first auto-sync after a boot or wake */
 static uint32_t s_sync_seq_seen = 0;
@@ -1635,7 +1636,7 @@ static void load_cfg(void)
         size_t len = sizeof(s_cfg);
         PiccoCfg c;
         if (nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof(c)) s_cfg = c;
-        uint8_t a = 2;
+        uint8_t a = 1;
         if (nvs_get_u8(h, "autosync", &a) == ESP_OK && a <= 3) s_autosync = a;
         uint8_t so = 0;
         if (nvs_get_u8(h, "sort", &so) == ESP_OK && so < PICCO_SORT_COUNT) s_sort = so;
@@ -2083,9 +2084,9 @@ static void render_opds(Screen &screen)
 
 static const char *const AUTOSYNC_LABELS[4] = {
     "Off: only when you press Sync now",
-    "Every hour, and when the Picco wakes",
-    "Every 3 hours, and when the Picco wakes",
-    "Every 6 hours, and when the Picco wakes",
+    "Every hour, even while asleep",
+    "Every 3 hours, even while asleep",
+    "Every 6 hours, even while asleep",
 };
 static const int AUTOSYNC_MIN[4] = {0, 60, 180, 360};
 
@@ -2257,6 +2258,12 @@ static void on_sync_row(const freeink::ui::ActionEvent &ev, void *)
 /* Auto-sync: on start-up or wake (if it's been 15 minutes), then every interval, on Wi-Fi. */
 static void auto_sync_tick(int64_t now_us)
 {
+    /* After a crash, send the log as soon as there's Wi-Fi: it's what explains it. */
+    static int64_t s_crash_try_us;
+    if (picco_logs_crash_pending() && now_us > s_crash_try_us && picco_sync_configured() && wifi_online(nullptr, 0)) {
+        s_crash_try_us = now_us + 120000000LL;
+        picco_logs_upload_async("after a crash");
+    }
     if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
     s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
     if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
@@ -2611,6 +2618,7 @@ void picco_hub_setup(App &app)
     picco_sources_load_cache();
     picco_sources_apply_catalogs();
     s_last_slide_sw = picco_slide_switch_on();
+    picco_logs_init();
     import_sd_token();
     keep_built_in_muse_token();
     load_cfg();
@@ -2629,8 +2637,8 @@ void picco_hub_setup(App &app)
             nvs_close(h);
         }
     }
-    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && s_cfg.sleep == 3) {
-        s_living_wake = true;   /* Inko's timer: a new dream, then back to sleep */
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
+        s_living_wake = true;   /* the sleep timer: sync and/or Inko's next dream, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
         picco_eink_force_clean_next();
@@ -2847,6 +2855,48 @@ bool picco_hub_key(int key)
     return true;
 }
 
+/* While asleep the Picco wakes on a timer: every auto-sync interval (to sync)
+ * and, with the Inko sleep screen, every 30 min (a new dream). "Keep the page"
+ * isn't woken: redrawing would replace the page it keeps. */
+static void arm_sleep_timer(void)
+{
+    uint64_t next_us = 0;
+    if (s_cfg.sleep == 3) next_us = 30ULL * 60 * 1000000;
+    if (s_autosync && s_cfg.sleep != 2 && picco_sync_configured()) {
+        uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
+        if (!next_us || a < next_us) next_us = a;
+    }
+    if (next_us) esp_sleep_enable_timer_wakeup(next_us);
+}
+
+/* Timer wake: join Wi-Fi (up to 40 s), sync (up to 4 min). True while busy. */
+static bool quiet_sync_step(void)
+{
+    static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done */
+    static int64_t s_deadline = 0;
+    if (s_state == 2) return false;
+    if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
+    int64_t now = esp_timer_get_time();
+    if (s_state == 0) {
+        if (!s_deadline) s_deadline = now + 40000000LL;
+        if (wifi_online(nullptr, 0)) {
+            uint32_t last = picco_sync_last_time();
+            time_t t = time(nullptr);
+            /* synced in the last 10 minutes (say, just before sleeping): skip */
+            if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) { s_state = 2; return false; }
+            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_deadline = now + 240000000LL; }
+            else s_state = 2;
+        } else if (now > s_deadline) {
+            s_state = 2;
+        }
+        return s_state != 2;
+    }
+    picco_sync_status_t st = {};
+    picco_sync_get_status(&st);
+    if (!st.running || now > s_deadline) s_state = 2;
+    return s_state != 2;
+}
+
 static bool hub_tick_inner(void);
 
 /* Any power-off (menu, Settings, low battery, the board's power_off) asks for
@@ -2906,8 +2956,11 @@ static bool hub_tick_inner(void)
         return false;
     }
     if (s_page == HUB_SLEEP) {
+        /* Woke on the timer: stay up (screen untouched but for the sleep screen)
+         * until Wi-Fi has joined and the sync is done, then sleep again. */
+        if (s_living_wake && quiet_sync_step()) return false;
         if (++s_sleep_ticks >= 6) {   /* ~1.5 s: the sleep screen is on the panel */
-            if (s_cfg.sleep == 3) esp_sleep_enable_timer_wakeup(30ULL * 60 * 1000000);   /* Inko's next dream */
+            arm_sleep_timer();
             picco_enter_deep_sleep();
         }
         return false;

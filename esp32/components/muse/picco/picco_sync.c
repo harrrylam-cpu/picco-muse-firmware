@@ -4,6 +4,7 @@
 
 #include "picco_sync.h"
 #include "picco_task.h"
+#include "picco_logs.h"
 #include "picco_hw.h"
 #include "picco_sources.h"
 
@@ -234,6 +235,7 @@ static void note_sync_time_cb(void *arg)
 static void finish(bool ok, const char *msg)
 {
     set_status(msg);
+    picco_logs_upload(ok ? "after a sync" : msg);   /* every sync leaves a log in Drive (Picco/logs) */
     if (ok) note_sync_time();
     s_status.ok = ok;
     s_status.seq++;

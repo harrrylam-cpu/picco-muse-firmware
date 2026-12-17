@@ -371,7 +371,26 @@ function doPost(e) {
     }
     return jsonResponse_({ ok: true });
   }
+  if (action === 'log') return jsonResponse_(saveLog_(e));
   return jsonResponse_({ ok: false, error: 'unknown_action' });
+}
+
+/** The Picco's log uploads: Picco/logs/<date time>.txt, newest 60 kept. */
+const LOG_KEEP = 60;
+function saveLog_(e) {
+  const root = getOrCreateRoot_().root;
+  const it = root.getFoldersByName('logs');
+  const logs = it.hasNext() ? it.next() : root.createFolder('logs');
+  const body = (e.postData && e.postData.contents) ? e.postData.contents : '';
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH-mm-ss');
+  const crash = body.indexOf('before the crash') >= 0 ? ' CRASH' : '';
+  logs.createFile(stamp + crash + '.txt', body.slice(0, 200000), MimeType.PLAIN_TEXT);
+  const files = [];
+  const all = logs.getFiles();
+  while (all.hasNext()) files.push(all.next());
+  files.sort(function (a, b) { return b.getDateCreated() - a.getDateCreated(); });
+  files.slice(LOG_KEEP).forEach(function (f) { f.setTrashed(true); });
+  return { ok: true };
 }
 
 function stripHtml_(html) {
