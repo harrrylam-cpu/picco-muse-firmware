@@ -307,7 +307,7 @@ function collectFiles_(folder, prefix, out) {
     if (f.isTrashed()) continue;
     out.push({
       id: f.getId(),
-      path: prefix + '/' + piccoName_(f.getName()),
+      path: prefix + '/' + safeName_(piccoName_(f.getName())),
       name: f.getName(),
       size: convertExt_(f.getName()) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
@@ -318,7 +318,7 @@ function collectFiles_(folder, prefix, out) {
   while (subdirs.hasNext()) {
     const d = subdirs.next();
     if (d.isTrashed()) continue;
-    collectFiles_(d, prefix + '/' + d.getName(), out);
+    collectFiles_(d, prefix + '/' + safeName_(d.getName()), out);
   }
 }
 
