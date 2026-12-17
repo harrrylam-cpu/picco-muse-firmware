@@ -323,25 +323,26 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     FILE *out = NULL;
 
     int ci = picco_zip_find(&z, "META-INF/container.xml");
-    if (ci < 0) goto done;
+    if (ci < 0) { ESP_LOGW(TAG, "EPUB %s: no META-INF/container.xml", src); goto done; }
     container = picco_zip_extract(&z, ci, NULL);
-    if (!container) goto done;
+    if (!container) { ESP_LOGW(TAG, "EPUB %s: container.xml didn't unpack", src); goto done; }
 
     char opf_path[200] = {0};
     const char *rf = find_tag((const char *)container, "rootfile");
     if (!rf || !tag_attr(rf, strchr(rf, '>') ? strchr(rf, '>') : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
-        goto done;
+        { ESP_LOGW(TAG, "EPUB %s: no <rootfile full-path> in container.xml", src); goto done; }
 
+    ESP_LOGI(TAG, "EPUB package: %s", opf_path);
     int oi = picco_zip_find(&z, opf_path);
-    if (oi < 0) goto done;
+    if (oi < 0) { ESP_LOGW(TAG, "EPUB %s: the package file named in container.xml isn't in the book", src); goto done; }
     opf = picco_zip_extract(&z, oi, NULL);
-    if (!opf) goto done;
+    if (!opf) { ESP_LOGW(TAG, "EPUB %s: the package file didn't unpack", src); goto done; }
 
     char opf_dir[200];
     path_dir(opf_path, opf_dir, sizeof(opf_dir));
 
     man = (manifest_t *)heap_caps_calloc(EPUB_MAX_ITEMS, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!man) goto done;
+    if (!man) { ESP_LOGW(TAG, "EPUB %s: out of memory (manifest)", src); goto done; }
     int mcount = 0;
     for (const char *p = find_tag((const char *)opf, "item"); p && mcount < EPUB_MAX_ITEMS;
          p = find_tag(p + 1, "item")) {
@@ -355,7 +356,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
 
     mkdir(CACHE_DIR, 0775);
     out = fopen(dst, "wb");
-    if (!out) goto done;
+    if (!out) { ESP_LOGW(TAG, "EPUB %s: couldn't write the text cache", src); goto done; }
     txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z};
     {   /* pictures go next to the text cache: <cache name>_<n>.pim */
         const char *dot = strrchr(dst, '.');
@@ -376,8 +377,12 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             char full[256];
             join_path(opf_dir, man[m].href, full, sizeof(full));
             int hi = picco_zip_find(&z, full);
-            if (hi < 0) break;
+            if (hi < 0) {
+                ESP_LOGW(TAG, "EPUB chapter not in the book: %s", full);
+                break;
+            }
             uint8_t *html = picco_zip_extract(&z, hi, NULL);
+            if (!html) ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
             if (html) {
                 path_dir(full, t.chap_dir, sizeof(t.chap_dir));
                 fputc('\f', out);   /* chapter mark: the reader's long-press jumps here */
@@ -389,7 +394,8 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             break;
         }
     }
-    ESP_LOGI(TAG, "EPUB %s: %d chapters, %u chars, %d pictures", src, chapters, (unsigned)t.chars, t.images);
+    ESP_LOGI(TAG, "EPUB %s: %d manifest items, %d chapters, %u chars, %d pictures", src, mcount, chapters,
+             (unsigned)t.chars, t.images);
     err = (chapters > 0 && t.chars > 0) ? ESP_OK : ESP_FAIL;
 
 done:

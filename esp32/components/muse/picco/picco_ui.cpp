@@ -430,7 +430,9 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
             else s_restore_manga_page = pg;
             s_doc_manga = true;
         }
-    } else if (picco_reader_open_text(path) == ESP_OK) {
+    } else if (esp_err_t rerr = picco_reader_open_text(path); rerr != ESP_OK) {
+        ESP_LOGW("picco.hub", "couldn't open %s: %s", path, esp_err_to_name(rerr));
+    } else {
         s_page = HUB_TEXT_READ;
         s_doc_manga = false;
         ok = true;
