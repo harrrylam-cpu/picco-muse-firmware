@@ -1135,6 +1135,14 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
     const DashForm form = dash_form(m);
+    const int fr = s_pet_frame;
+    if (m != PET_SLEEPY && m != PET_DREAM && (fr & 1)) y += u / 2 > 0 ? u / 2 : 1;   /* bob */
+    /* sparkles that swap sides each frame, around the lively forms */
+    if (form == DASH_STAR || form == DASH_BOOK || form == DASH_NEWS) {
+        int sx = (fr & 1) ? x - u : x + 10 * u, sy = y + ((fr >> 1) & 1) * 4 * u;
+        t.fill(Rect{(int16_t)(sx + u / 2), (int16_t)sy, (int16_t)(u / 2 > 0 ? u / 2 : 1), (int16_t)(2 * u)}, ink);
+        t.fill(Rect{(int16_t)sx, (int16_t)(sy + u / 2), (int16_t)(2 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, ink);
+    }
     if (form != DASH_DROP) {
         auto box = [&](int dx, int dy, int w, int h, Paint c, int r = 0) {
             t.fill(Rect{(int16_t)(x + dx * u), (int16_t)(y + dy * u), (int16_t)(w * u), (int16_t)(h * u)}, c, (uint8_t)(r * u));
@@ -1155,7 +1163,7 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
             box(0, 2, 10, 7, ink, 1);
             box(1, 3, 3, 5, paper);
             box(6, 3, 3, 5, paper);
-            box(1, 4, 3, 1, ink); box(1, 6, 3, 1, ink);
+            box(1, 4 + (fr & 1), 3, 1, ink); box(1, 6, 3, 1, ink);   /* lines drift as if reading */
             eyes(6, 4, ink);
             box(2, 9, 2, 1, ink); box(6, 9, 2, 1, ink);   /* feet */
             break;
@@ -1163,6 +1171,7 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
             box(1, 1, 8, 8, ink, 1);
             box(2, 2, 6, 2, paper);
             box(2, 5, 2, 3, paper);
+            if (fr & 1) box(2, 6, 2, 1, ink);   /* a column line blinks in */
             eyes(5, 5, paper);
             box(2, 9, 2, 1, ink); box(6, 9, 2, 1, ink);
             break;
@@ -1171,19 +1180,22 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
             box(3, 2, 4, 5, ink, 1);
             box(4, 3, 2, 2, paper, 1);
             box(1, 6, 2, 3, ink); box(7, 6, 2, 3, ink);   /* fins */
-            box(4, 7, 2, 1, ink); box(4, 8, 2, 1, ink); box(5, 9, 1, 1, ink);   /* flame */
-            for (int i = 0; i < 3; ++i)   /* thought dots */
+            box(4, 7, 2, 1, ink); box(4, 8, 2, 1, ink);
+            if (fr & 1) box(5, 9, 1, 1, ink); else box(4, 9, 2, 1, ink);   /* flame flickers */
+            for (int i = 0; i < 1 + (fr % 3); ++i)   /* thought dots grow */
                 t.fill(Rect{(int16_t)(x + (10 + i) * u), (int16_t)(y + u), (int16_t)u, (int16_t)u}, ink, (uint8_t)(u / 2));
             break;
         case DASH_MOON:   /* a crescent: ink disc with a paper disc over it */
             box(1, 0, 8, 9, ink, 4);
             box(4, 0, 7, 8, paper, 4);
             eyes(1, 4, paper);
-            box(9, 1, 1, 1, ink); box(8, 2, 1, 1, ink); box(10, 2, 1, 1, ink); box(9, 3, 1, 1, ink);   /* star */
+            box(9, 1, 1, 1, ink); box(9, 3, 1, 1, ink);
+            if (fr & 1) { box(8, 2, 1, 1, ink); box(10, 2, 1, 1, ink); }   /* star twinkles */
             break;
         case DASH_STAR:   /* happy: a stepped star with the face in the middle */
             box(4, 0, 2, 2, ink);
             box(1, 2, 8, 3, ink);
+            if (fr & 1) { box(0, 3, 1, 1, ink); box(9, 3, 1, 1, ink); }   /* points pulse */
             box(2, 5, 6, 2, ink);
             box(1, 7, 3, 3, ink); box(6, 7, 3, 3, ink);
             eyes(3, 3, paper);
@@ -1198,9 +1210,9 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
     t.fill(Rect{(int16_t)(x + 3 * u), (int16_t)(y + u), (int16_t)(4 * u), (int16_t)u}, ink);
     /* body */
     t.fill(Rect{(int16_t)(x + u), (int16_t)(y + 2 * u), (int16_t)(8 * u), (int16_t)(7 * u)}, ink, (uint8_t)(3 * u));
-    /* feet */
-    t.fill(Rect{(int16_t)(x + 2 * u), (int16_t)(y + 9 * u), (int16_t)(2 * u), (int16_t)u}, ink);
-    t.fill(Rect{(int16_t)(x + 6 * u), (int16_t)(y + 9 * u), (int16_t)(2 * u), (int16_t)u}, ink);
+    /* feet, alternating like little steps */
+    t.fill(Rect{(int16_t)(x + 2 * u), (int16_t)(y + 9 * u - ((fr & 1) ? u / 2 : 0)), (int16_t)(2 * u), (int16_t)u}, ink);
+    t.fill(Rect{(int16_t)(x + 6 * u), (int16_t)(y + 9 * u - ((fr & 1) ? 0 : u / 2)), (int16_t)(2 * u), (int16_t)u}, ink);
     /* eyes */
     const int ex1 = x + 3 * u, ex2 = x + 6 * u, ey = y + 4 * u;
     switch (m) {
@@ -4041,8 +4053,8 @@ static bool hub_tick_inner(void)
         s_toast[0] = '\0';
         return true;
     }
-    if (s_active && s_page == HUB_HOME && now_us > s_pet_next_us) {
-        s_pet_next_us = now_us + 8000000;
+    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST) && now_us > s_pet_next_us) {
+        s_pet_next_us = now_us + (s_page == HUB_ASSIST ? 2000000 : 3000000);   /* Dash animates */
         s_pet_frame++;
         return true;
     }
