@@ -22,7 +22,9 @@ Step "Downloading the two-slot partition table"
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $new = Join-Path $Dir "picco-partition-table.bin"
 Invoke-WebRequest "$Base/picco-partition-table.bin" -OutFile $new -UseBasicParsing
-$want = ((Invoke-WebRequest "$Base/picco-partition-table.bin.sha256" -UseBasicParsing).Content -split '\s+')[0].ToLower()
+$shaFile = Join-Path $Dir "picco-partition-table.bin.sha256"
+Invoke-WebRequest "$Base/picco-partition-table.bin.sha256" -OutFile $shaFile -UseBasicParsing
+$want = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLower()
 if ((Get-FileHash $new -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "Download damaged (checksum). Try again." }
 
 Step "Loading esptool"

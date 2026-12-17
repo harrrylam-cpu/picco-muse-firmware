@@ -15,7 +15,10 @@ Step "Downloading the newest build"
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $bin = Join-Path $Dir "picco-firmware.bin"
 Invoke-WebRequest "$Base/picco-firmware.bin" -OutFile $bin -UseBasicParsing
-$want = ((Invoke-WebRequest "$Base/picco-firmware.bin.sha256" -UseBasicParsing).Content -split '\s+')[0].ToLower()
+# GitHub serves .sha256 as binary, so PowerShell 5.1's .Content is bytes: save it, read it as text.
+$shaFile = Join-Path $Dir "picco-firmware.bin.sha256"
+Invoke-WebRequest "$Base/picco-firmware.bin.sha256" -OutFile $shaFile -UseBasicParsing
+$want = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLower()
 $have = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
 if ($want -ne $have) { throw "Download is damaged (checksum mismatch). Try again." }
 Write-Host ("OK, {0:N1} MB, checksum matches" -f ((Get-Item $bin).Length / 1MB))
