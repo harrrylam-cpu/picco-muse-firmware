@@ -157,6 +157,7 @@ static picco_item_t s_items[PICCO_LIST_MAX];
 static int s_item_count = 0;
 static int s_list_offset = 0;
 static size_t s_last_page_chars = 650;
+static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its folder, 1-based */
 
 static int s_opds_srv = 0;
 static picco_opds_entry_t s_opds_entries[PICCO_OPDS_MAX_ENTRIES];
@@ -1966,7 +1967,6 @@ static bool manga_sibling(int dir)
 
 /* News reads like a feed: swipe up for the next article, down for the one before.
  * The order is the News list's own (newest first). */
-static int s_feed_pos = 0, s_feed_count = 0;   /* this article's place in its folder, 1-based */
 
 static bool doc_is_news(void) { return strncmp(s_doc_path, "/sdcard/news/", 13) == 0; }
 
