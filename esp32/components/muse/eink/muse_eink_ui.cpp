@@ -932,6 +932,15 @@ static void handle_touch(void)
         if (!down) continue;   /* an orphan release cannot become a tap */
         down = false;
         int dx = e.x - down_x, dy = e.y - down_y;
+#if CONFIG_MUSE_PICCO_HUB
+        /* Swipe up from the bottom edge: Home, from anywhere (as on a phone). */
+        if (dy <= -SWIPE_PX && abs(dy) > abs(dx) && down_y >= g_h - 110) {
+            if (s_settings) set_page(false);
+            muse_eink::picco_hub_go_home();
+            request_draw();
+            break;
+        }
+#endif
         if (abs(dy) >= SWIPE_PX && abs(dy) > abs(dx)) {
             /* Up and down page through a long Settings page. */
             if (s_settings && !settings_typing()) {
@@ -1346,6 +1355,9 @@ extern "C" bool picco_hub_power_select(void)
     /* Pairing first: with the Muse app asking for confirmation, Power confirms. */
     if (muse_link_state() == MUSE_LINK_CONFIRM && muse_link_talk_press()) return true;
     if (!muse_eink::picco_hub_active()) return muse_eink::picco_hub_key(muse_eink::PICCO_KEY_HOME);
+    /* Otherwise Power sleeps, like an e-reader's, unless Up/Down just moved
+     * the focus: then it's Select (or, on Settings, back to the Hub). */
+    if (!muse_eink::picco_hub_power_selects()) return false;
     if (muse_eink::s_settings) {
         muse_eink::s_close_settings_req = true;
         muse_eink::request_draw();

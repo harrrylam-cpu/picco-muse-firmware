@@ -631,13 +631,13 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         Rect back_r{8, 6, 76, 44};
         t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12, FONT_M16, LV_SYMBOL_LEFT " Back");
-        screen.frame().hit(back_r, ACT_PICCO_BACK);
+        screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);   /* bigger than the drawn button */
         draw_pet(screen, 96, 12, 3, PET_IDLE);
         screen.frame().hit(Rect{90, 4, 44, 48}, ACT_PICCO_ASSIST);
         Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
         t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
-        screen.frame().hit(home_r, ACT_PICCO_HOME);
+        screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
         return;   /* the Home button takes the clock's place on inner pages */
     }
 
@@ -2853,10 +2853,21 @@ static void apply_key(int key)
     }
 }
 
+static volatile int64_t s_last_key_us = -100000000LL;
+
 static void handle_key(int key)
 {
     s_keys_used = true;
+    s_last_key_us = esp_timer_get_time();
     apply_key(key);
+}
+
+bool picco_hub_power_selects(void)
+{
+    if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ || s_page == HUB_SLEEP ||
+        s_page == HUB_BOOT)
+        return false;
+    return s_keys_used && esp_timer_get_time() - s_last_key_us < 15000000LL;
 }
 
 bool picco_hub_key(int key)

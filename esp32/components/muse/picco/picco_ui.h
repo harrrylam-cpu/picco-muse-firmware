@@ -28,5 +28,8 @@ enum PiccoKey {
 bool picco_hub_key(int key);
 /* UI task: show the Hub (if the Muse face was up) at its Home screen. */
 void picco_hub_go_home(void);
+/* A short Power press selects only right after Up/Down moved the focus (and
+ * never in a book); otherwise it sleeps the Picco. */
+bool picco_hub_power_selects(void);
 
 }  // namespace muse_eink

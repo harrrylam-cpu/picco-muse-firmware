@@ -63,7 +63,11 @@ static struct {
     .speaker_on = true,
     .mic_gain = MUSE_MIC_GAIN_TUNED,
     .brightness = 100,
+#if CONFIG_MUSE_BOARD_BOOX_PICCO
+    .sleep_s = 600,   /* an e-reader: a page can take minutes, and idle here means deep sleep */
+#else
     .sleep_s = 120,   /* desk and dev boards: 2 min */
+#endif
     .sleep_charged = true,
     .talk = MUSE_TALK_BUTTON,   /* "Button only" by default; boards without the choice ignore it */
     .haptics = true,
