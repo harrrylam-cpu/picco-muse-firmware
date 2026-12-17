@@ -67,9 +67,23 @@ function readJsonProp_(key, fallback) {
 function customSources_() { return readJsonProp_('CUSTOM_SOURCES', []); }
 
 /* The ids that are on: your choice once you've made one, the suggestions' defaults before. */
+/* Sources added to the defaults after you'd already chosen yours: switched on once. */
+const NEW_DEFAULT_SOURCES = ['cbc_canada', 'cbc_bc', 'ctv', 'ctv_van', 'global', 'global_bc'];
+
 function sourcesOn_() {
   const saved = readJsonProp_('SOURCES_ON', null);
-  if (saved) return saved;
+  if (saved) {
+    const props = PropertiesService.getScriptProperties();
+    const seen = readJsonProp_('SOURCES_SEEN', []);
+    const fresh = NEW_DEFAULT_SOURCES.filter(function (id) { return seen.indexOf(id) < 0; });
+    if (fresh.length) {
+      fresh.forEach(function (id) { if (saved.indexOf(id) < 0) saved.push(id); });
+      props.setProperty('SOURCES_ON', JSON.stringify(saved));
+      props.setProperty('SOURCES_SEEN', JSON.stringify(seen.concat(fresh)));
+      Logger.log('Switched on new sources: ' + fresh.join(', '));
+    }
+    return saved;
+  }
   return SOURCE_SUGGESTIONS.filter(function (s) { return s.on; }).map(function (s) { return s.id; });
 }
 
@@ -576,7 +590,7 @@ function geminiBrief_(force) {
 
 /** Full article text from a fetched page: its JSON-LD articleBody, or its paragraphs
  * (inside <article> when there is one). '' when the page gives nothing. */
-const FULL_TEXT_BUDGET_MS = 3 * 60 * 1000;   // Apps Script stops a run at 6 minutes
+const FULL_TEXT_BUDGET_MS = 2 * 60 * 1000;   // Apps Script stops a run at 6 minutes; a slow batch can add a minute
 function articleText_(resp) {
   try {
     if (!resp || resp.getResponseCode() !== 200) return '';
@@ -708,11 +722,15 @@ function syncRssFeeds(budgetMs) {
   Logger.log(jobs.filter(function (j) { return !j.have; }).length + ' new stories, ' +
       jobs.filter(function (j) { return j.have; }).length + ' to fill in (' + secs() + ')');
 
-  // 2. Article pages, 10 at a time, while there's time.
-  const BATCH = 10;
+  // 2. Article pages, 5 at a time, while there's time. Links to files (PDFs, videos:
+  // Hacker News has them) aren't fetched: they can be huge and hold up the batch.
+  const BATCH = 5;
   let fetched = 0;
+  const isPage = function (u) { return /^https?:/i.test(u) && !/\.(pdf|zip|gz|mp3|mp4|mov|webm|png|jpe?g|gif|epub|exe|dmg|iso)(\?|#|$)/i.test(u); };
   for (let i = 0; i < jobs.length && Date.now() - started < budget; i += BATCH) {
-    const batch = jobs.slice(i, i + BATCH).filter(function (j) { return j.link; });
+    const batch = jobs.slice(i, i + BATCH).filter(function (j) { return j.link && isPage(j.link); });
+    Logger.log('  fetching ' + batch.map(function (j) { return j.link.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40); }).join(', '));
+    const t0 = Date.now();
     const pages = fetchAllSafe_(batch.map(function (j) { return j.link; }), true);
     batch.forEach(function (j, k) {
       j.full = articleText_(pages[k]);
@@ -720,6 +738,10 @@ function syncRssFeeds(budgetMs) {
     });
     fetched = i + BATCH;
     Logger.log('  article pages ' + Math.min(fetched, jobs.length) + ' of ' + jobs.length + ' (' + secs() + ')');
+    if (Date.now() - t0 > 45 * 1000) {   // a site that barely answers: no more pages this run
+      Logger.log('  that batch took ' + Math.round((Date.now() - t0) / 1000) + ' s: stopping page fetches for this run');
+      break;
+    }
   }
 
   // 3. Save (stopping at 5 minutes: Apps Script ends a run at 6).
