@@ -739,7 +739,9 @@ static void opds_worker(void *arg)
             s_opds_count = n;
             snprintf(s_opds_status, sizeof(s_opds_status), "%d result(s)", n);
         } else {
-            snprintf(s_opds_status, sizeof(s_opds_status), "Catalog fetch failed (check Wi-Fi)");
+            snprintf(s_opds_status, sizeof(s_opds_status),
+                     err == ESP_ERR_NOT_ALLOWED ? "This catalog needs a membership/login"
+                                                : "Catalog fetch failed (check Wi-Fi)");
         }
     }
     delete job;

@@ -27,15 +27,17 @@ void picco_opds_init(void)
     s_server_count = 0;
 
     /* Built-in legitimate public-domain OPDS catalogs */
-    strlcpy(s_servers[s_server_count].name, "Standard Ebooks", sizeof(s_servers[0].name));
-    strlcpy(s_servers[s_server_count].url, "https://standardebooks.org/feeds/opds", sizeof(s_servers[0].url));
-    strlcpy(s_servers[s_server_count].search_tmpl, "https://standardebooks.org/feeds/opds/all?query={q}",
+    /* Gutenberg first: it is the one that works without an account. Standard
+     * Ebooks' OPDS feed answers 401 unless you are a Patrons Circle member. */
+    strlcpy(s_servers[s_server_count].name, "Project Gutenberg", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://www.gutenberg.org/ebooks.opds/", sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl, "https://www.gutenberg.org/ebooks/search.opds/?query={q}",
             sizeof(s_servers[0].search_tmpl));
     s_server_count++;
 
-    strlcpy(s_servers[s_server_count].name, "Project Gutenberg", sizeof(s_servers[0].name));
-    strlcpy(s_servers[s_server_count].url, "https://m.gutenberg.org/ebooks.opds/", sizeof(s_servers[0].url));
-    strlcpy(s_servers[s_server_count].search_tmpl, "https://m.gutenberg.org/ebooks/search.opds/?query={q}",
+    strlcpy(s_servers[s_server_count].name, "Standard Ebooks (Patrons)", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://standardebooks.org/feeds/opds", sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl, "https://standardebooks.org/feeds/opds/all?query={q}",
             sizeof(s_servers[0].search_tmpl));
     s_server_count++;
 
@@ -192,8 +194,9 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
     int code = esp_http_client_get_status_code(cli);
     esp_http_client_cleanup(cli);
     if (err != ESP_OK || code != 200 || !body.buf) {
+        ESP_LOGW(TAG, "fetch %s: %s, HTTP %d", url, esp_err_to_name(err), code);
         free(body.buf);
-        return ESP_FAIL;
+        return code == 401 || code == 403 ? ESP_ERR_NOT_ALLOWED : ESP_FAIL;
     }
 
     const char *p = body.buf;
