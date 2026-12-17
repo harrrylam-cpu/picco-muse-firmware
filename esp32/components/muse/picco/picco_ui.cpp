@@ -322,7 +322,6 @@ static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
 }
 
 static void save_ui_state(void);
-static void arm_sleep_timer(void);
 
 /* Online = the station has an IP. Asking the driver for the AP while it isn't
  * associated logs a warning each time, so only ask once there's an address. */
@@ -2114,7 +2113,7 @@ static void begin_sleep(void)
 {
     save_ui_state();
     if (s_cfg.sleep == 2) {   /* keep the page: e-ink holds it */
-        arm_sleep_timer();   /* none for "keep the page": only Power wakes it */
+        picco_sleep_set_timer(0);   /* "keep the page" isn't woken: only Power wakes it */
         picco_enter_deep_sleep();
         return;
     }
