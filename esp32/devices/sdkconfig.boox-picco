@@ -45,6 +45,13 @@ CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Internal RAM: ~142 KB at boot, ~50 KB once Wi-Fi and BLE are up, and a TLS
+# connection to Apps Script then failed (wifi "m f null", PSA -0x008D). Move
+# Wi-Fi/LWIP buffers and mid-sized mallocs to PSRAM, and keep 16 KB internal in
+# reserve for what must be internal (crypto DMA, drivers).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=16384
 
 # Power management & Wi-Fi/BLE coexistence (920 mAh battery)
 CONFIG_PM_ENABLE=y

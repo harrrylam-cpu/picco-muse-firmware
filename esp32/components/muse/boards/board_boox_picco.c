@@ -134,6 +134,109 @@ static esp_err_t i2c_reg_update(i2c_master_dev_handle_t dev, uint8_t reg, uint8_
 
 /* ─── Dual-channel warm/cool frontlight (@ 0x38) ────────────────────────── */
 
+static const uint8_t PICCO_FL_LUT[10][10][4] = {
+    {{1, 0, 24, 0},
+     {14, 0, 31, 0},
+     {34, 0, 31, 0},
+     {55, 0, 31, 0},
+     {75, 0, 31, 0},
+     {95, 0, 31, 0},
+     {116, 0, 31, 0},
+     {136, 0, 31, 0},
+     {157, 0, 31, 0},
+     {177, 0, 31, 0}},
+    {{1, 1, 19, 0},
+     {10, 3, 31, 1},
+     {30, 1, 31, 8},
+     {50, 1, 31, 19},
+     {71, 8, 31, 31},
+     {91, 28, 31, 31},
+     {112, 48, 31, 31},
+     {132, 69, 31, 31},
+     {152, 89, 31, 31},
+     {173, 110, 31, 31}},
+    {{1, 3, 17, 2},
+     {5, 1, 31, 10},
+     {25, 1, 31, 22},
+     {46, 12, 31, 31},
+     {66, 32, 31, 31},
+     {86, 53, 31, 31},
+     {107, 73, 31, 31},
+     {127, 94, 31, 31},
+     {148, 114, 31, 31},
+     {168, 134, 31, 31}},
+    {{1, 2, 14, 7},
+     {1, 1, 29, 18},
+     {20, 6, 31, 31},
+     {40, 27, 31, 31},
+     {61, 47, 31, 31},
+     {81, 67, 31, 31},
+     {101, 88, 31, 31},
+     {122, 108, 31, 31},
+     {142, 129, 31, 31},
+     {162, 149, 31, 31}},
+    {{2, 1, 10, 12},
+     {1, 1, 23, 26},
+     {13, 16, 31, 31},
+     {34, 37, 31, 31},
+     {54, 57, 31, 31},
+     {74, 78, 31, 31},
+     {95, 98, 31, 31},
+     {115, 118, 31, 31},
+     {136, 139, 31, 31},
+     {156, 159, 31, 31}},
+    {{1, 2, 7, 16},
+     {1, 4, 17, 31},
+     {5, 24, 31, 31},
+     {26, 45, 31, 31},
+     {46, 65, 31, 31},
+     {66, 86, 31, 31},
+     {87, 106, 31, 31},
+     {107, 126, 31, 31},
+     {128, 147, 31, 31},
+     {148, 167, 31, 31}},
+    {{3, 1, 3, 21},
+     {2, 11, 11, 31},
+     {1, 31, 25, 31},
+     {15, 51, 31, 31},
+     {36, 72, 31, 31},
+     {56, 92, 31, 31},
+     {76, 113, 31, 31},
+     {97, 133, 31, 31},
+     {117, 153, 31, 31},
+     {138, 174, 31, 31}},
+    {{2, 1, 0, 26},
+     {2, 16, 5, 31},
+     {2, 37, 14, 31},
+     {1, 57, 31, 31},
+     {21, 77, 31, 31},
+     {42, 98, 31, 31},
+     {62, 118, 31, 31},
+     {82, 138, 31, 31},
+     {103, 159, 31, 31},
+     {123, 179, 31, 31}},
+    {{1, 1, 0, 26},
+     {1, 21, 0, 31},
+     {1, 41, 4, 31},
+     {1, 62, 12, 31},
+     {1, 82, 26, 31},
+     {17, 102, 31, 31},
+     {37, 123, 31, 31},
+     {58, 143, 31, 31},
+     {78, 164, 31, 31},
+     {98, 184, 31, 31}},
+    {{0, 5, 0, 31},
+     {0, 25, 0, 31},
+     {0, 46, 0, 31},
+     {0, 66, 0, 31},
+     {0, 86, 0, 31},
+     {0, 107, 0, 31},
+     {0, 127, 0, 31},
+     {0, 147, 0, 31},
+     {0, 167, 0, 31},
+     {0, 184, 0, 31}},
+};
+
 static esp_err_t fl_configure_locked(void)
 {
     if (!s_dev_fl) return ESP_ERR_NOT_FOUND;
@@ -158,6 +261,7 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
     if (warm_pct > 100) warm_pct = 100;
 
     if (brightness_pct == 0) {
+        ESP_LOGI(TAG, "frontlight off");
         i2c_reg_update(s_dev_fl, 0x00, 0x14, 0x00);
         i2c_reg_update(s_dev_fl, 0x00, 0x0b, 0x00);
         i2c_reg_update(s_dev_fl, 0x00, 0x80, 0x80);  /* standby */
@@ -170,17 +274,25 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
         if (err != ESP_OK) return err;
     }
 
-    /* Perceptual brightness curve (x^1.5) split across cool (reg 0x03/0x05)
-     * and warm (reg 0x04/0x06) channels, matching the PiccoDualLed hardware. */
-    float b_norm = (float)brightness_pct / 100.0f;
-    float perc = b_norm * sqrtf(b_norm);
-    float warm_f = (float)warm_pct / 100.0f;
-    float cool_f = 1.0f - warm_f;
-
-    uint8_t cool_pwm = (warm_pct < 100) ? (uint8_t)(1.0f + perc * cool_f * 183.0f) : 0;
-    uint8_t warm_pwm = (warm_pct > 0) ? (uint8_t)(1.0f + perc * warm_f * 183.0f) : 0;
-    uint8_t cool_cur = (cool_pwm > 0) ? (uint8_t)(4 + (uint8_t)(perc * 27.0f)) : 0;
-    uint8_t warm_cur = (warm_pwm > 0) ? (uint8_t)(4 + (uint8_t)(perc * 27.0f)) : 0;
+    /* Stock Boox levels (FreeInk's FrontlightManager, recovered from the retail
+     * firmware): 10 warmth rows x 10 brightness steps of {cool PWM, warm PWM,
+     * cool current, warm current}, blended between neighbours. */
+    float bn = (float)(brightness_pct - 1) / 99.0f;
+    float step = 9.0f * bn * sqrtf(bn);
+    float warmth = (9.0f * warm_pct) / 100.0f;
+    int b = step >= 9 ? 8 : (int)step;
+    int w = warmth >= 9 ? 8 : (int)warmth;
+    float bf = step - b, wf = warmth - w;
+#define FL_BLEND(f) ((uint8_t)((1 - wf) * ((1 - bf) * PICCO_FL_LUT[w][b][f] + bf * PICCO_FL_LUT[w][b + 1][f]) + \
+                               wf * ((1 - bf) * PICCO_FL_LUT[w + 1][b][f] + bf * PICCO_FL_LUT[w + 1][b + 1][f]) + 0.5f))
+    bool cool_on = warm_pct < 100, warm_on = warm_pct > 0;
+    uint8_t cool_pwm = cool_on ? (FL_BLEND(0) ? FL_BLEND(0) : 1) : 0;
+    uint8_t warm_pwm = warm_on ? (FL_BLEND(1) ? FL_BLEND(1) : 1) : 0;
+    uint8_t cool_cur = cool_on ? FL_BLEND(2) : 0;
+    uint8_t warm_cur = warm_on ? FL_BLEND(3) : 0;
+#undef FL_BLEND
+    ESP_LOGI(TAG, "frontlight %u%% warm %u%%: pwm %u/%u current %u/%u", brightness_pct, warm_pct, cool_pwm, warm_pwm,
+             cool_cur, warm_cur);
 
     i2c_reg_write(s_dev_fl, 0x03, cool_pwm);
     i2c_reg_write(s_dev_fl, 0x04, warm_pwm);

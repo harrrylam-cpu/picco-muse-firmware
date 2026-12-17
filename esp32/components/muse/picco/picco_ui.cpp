@@ -540,6 +540,7 @@ static void apply_light_switch(bool on)
 {
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
+    ESP_LOGI("picco.hub", "slide switch: light %s", on ? "on" : "off");
     if (on) {
         picco_frontlight_set(s_fl_level ? s_fl_level : 50, warm);
     } else {

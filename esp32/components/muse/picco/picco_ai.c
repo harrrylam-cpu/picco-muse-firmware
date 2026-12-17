@@ -22,7 +22,7 @@ static const char *TAG = "picco.ai";
 
 #define AI_Q_MAX 400
 #define AI_CTX_MAX 1200
-#define AI_REPLY_MAX 6144
+#define AI_REPLY_MAX 16384   /* the script sends up to 3000 characters; JSON escapes can more than double them */
 
 static picco_ai_status_t s_st;
 static volatile bool s_busy;
@@ -116,7 +116,15 @@ static void ai_task(void *arg)
                 set_status("Done");
             } else {
                 char m[64];
-                snprintf(m, sizeof(m), "%.60s", cJSON_IsString(e) ? e->valuestring : "Unexpected reply");
+                if (cJSON_IsString(e)) {
+                    snprintf(m, sizeof(m), "%.60s", e->valuestring);
+                } else {
+                    /* Not our JSON: say what it was, and log its start. */
+                    ESP_LOGW(TAG, "ai reply not understood (%u bytes): %.200s", (unsigned)body.len, body.buf ? body.buf : "");
+                    snprintf(m, sizeof(m), "%s", body.buf && body.buf[0] == '<' ? "The script sent a web page: deploy a new version"
+                                                 : body.len >= AI_REPLY_MAX - 1 ? "Reply too long for the Picco"
+                                                                                : "Unexpected reply (see log)");
+                }
                 set_status(m);
             }
             cJSON_Delete(r);
