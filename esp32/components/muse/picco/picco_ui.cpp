@@ -135,6 +135,8 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_SRC_NEXT = 337,
     ACT_PICCO_SRC_BASE = 340,       /* SRC_PER_PAGE Sources rows */
     ACT_PICCO_DEL_BASE = 360,       /* the trash cans on the 9 Books / Manga tiles */
+    ACT_PICCO_FL_BRI_BASE = 380,    /* the brightness slider: 21 steps, 0..100% */
+    ACT_PICCO_FL_WARM_BASE = 410,   /* the warmth slider: 21 steps */
     ACT_PICCO_FL_BRI_DEC = 275,
     ACT_PICCO_FL_BRI_INC = 276,
     ACT_PICCO_FL_WARM_DEC = 277,
@@ -2637,6 +2639,44 @@ static void auto_sync_tick(int64_t now_us)
     }
 }
 
+/* A slider: a bar filled to the level with a knob, tapped anywhere along it
+ * (21 touch zones: 0, 5 ... 100%). */
+static const int SLIDER_X = 40, SLIDER_STEPS = 21;
+static void draw_slider(Screen &screen, int y, int level, int act_base, const char *lo, const char *hi)
+{
+    auto &t = screen.frame().target();
+    const int w = g_w - 2 * SLIDER_X, h = 22;
+    Rect bar{(int16_t)SLIDER_X, (int16_t)(y + 20), (int16_t)w, (int16_t)h};
+    t.stroke(bar, Paint::solid(Color::Black), 2, 11);
+    int fill = w * level / 100;
+    if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, (int16_t)h}, Paint::solid(Color::Black), 11);
+    int kx = SLIDER_X + fill;
+    Rect knob{(int16_t)(kx - 16), (int16_t)(y + 7), 32, 48};
+    t.fill(knob, Paint::solid(Color::White), 10);
+    t.stroke(knob, Paint::solid(Color::Black), 3, 10);
+    draw_text(SLIDER_X, y + 66, FONT_M14, lo, Color::DarkGray);
+    draw_text(g_w - SLIDER_X - 60, y + 66, FONT_M14, hi, Color::DarkGray);
+    /* touch zones a little taller than the bar, centred on each step */
+    for (int i = 0; i < SLIDER_STEPS; ++i) {
+        int cx = SLIDER_X + w * i / (SLIDER_STEPS - 1);
+        int half = w / (SLIDER_STEPS - 1) / 2 + 1;
+        int x0 = i == 0 ? 0 : cx - half, x1 = i == SLIDER_STEPS - 1 ? g_w : cx + half;
+        screen.frame().hit(Rect{(int16_t)x0, (int16_t)(y - 4), (int16_t)(x1 - x0), 70},
+                           (freeink::ui::ActionId)(act_base + i));
+    }
+}
+
+static void on_slider(const freeink::ui::ActionEvent &ev, void *)
+{
+    uint8_t bri = 0, warm = 0;
+    picco_frontlight_get(&bri, &warm);
+    int a = (int)ev.action;
+    if (a >= ACT_PICCO_FL_WARM_BASE) warm = (uint8_t)((a - ACT_PICCO_FL_WARM_BASE) * 5);
+    else bri = (uint8_t)((a - ACT_PICCO_FL_BRI_BASE) * 5);
+    picco_frontlight_set(bri, warm);
+    request_draw();
+}
+
 static void render_frontlight(Screen &screen)
 {
     draw_header(screen, "FRONTLIGHT", true);
@@ -2647,13 +2687,12 @@ static void render_frontlight(Screen &screen)
     snprintf(b_lbl, sizeof(b_lbl), "Brightness: %u%%", (unsigned)bri);
     snprintf(w_lbl, sizeof(w_lbl), "Warmth: %u%%", (unsigned)warm);
 
-    draw_text_centered(g_w / 2, 130, FONT_M20, b_lbl);
-    draw_button(screen, Rect{40, 180, 160, 64}, "- 10%", ACT_PICCO_FL_BRI_DEC);
-    draw_button(screen, Rect{(int16_t)(g_w - 200), 180, 160, 64}, "+ 10%", ACT_PICCO_FL_BRI_INC);
-
-    draw_text_centered(g_w / 2, 310, FONT_M20, w_lbl);
-    draw_button(screen, Rect{40, 360, 160, 64}, "Cooler", ACT_PICCO_FL_WARM_DEC);
-    draw_button(screen, Rect{(int16_t)(g_w - 200), 360, 160, 64}, "Warmer", ACT_PICCO_FL_WARM_INC);
+    draw_text_centered(g_w / 2, 120, FONT_M20, b_lbl);
+    draw_slider(screen, 170, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+    draw_text_centered(g_w / 2, 330, FONT_M20, w_lbl);
+    draw_slider(screen, 380, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
+    draw_wrapped(30, 560, g_w - 60, FONT_M14, "Tap anywhere on a bar, or swipe left and right to change the brightness.",
+                 3, 4, true, Color::DarkGray);
 }
 
 static void render_keyboard(Screen &screen)
@@ -3022,6 +3061,10 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
+    for (int i = 0; i < SLIDER_STEPS; ++i) {
+        app.on((freeink::ui::ActionId)(ACT_PICCO_FL_BRI_BASE + i), on_slider);
+        app.on((freeink::ui::ActionId)(ACT_PICCO_FL_WARM_BASE + i), on_slider);
+    }
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
 
@@ -3554,6 +3597,15 @@ bool picco_hub_swipe(int dx, int dy)
         return true;
     case HUB_MANGA_READ:
         if (!vertical) apply_key(dx < 0 ? PICCO_KEY_DOWN : PICCO_KEY_UP);
+        return true;
+    case HUB_FRONTLIGHT:
+        if (!vertical) {   /* drag the brightness: the bar's width is 0 to 100% */
+            uint8_t bri = 0, warm = 0;
+            picco_frontlight_get(&bri, &warm);
+            int v = bri + dx * 100 / (g_w - 2 * SLIDER_X);
+            picco_frontlight_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), warm);
+            request_draw();
+        }
         return true;
     case HUB_LIST:
         if (vertical) {
