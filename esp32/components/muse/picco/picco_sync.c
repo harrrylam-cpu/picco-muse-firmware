@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <utime.h>
 #include <time.h>
 
@@ -332,6 +333,98 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
 static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }
 
+/* ─── Deletions in Drive reach the Picco ──────────────────────────────────
+ * /sdcard/.picco_state/synced.txt lists what sync put on the card. After a sync
+ * whose lists came through, a listed file no longer in Drive is deleted here too.
+ * Files copied over USB or from the Catalog were never listed: never touched. */
+#define SYNCED_FILE "/sdcard/.picco_state/synced.txt"
+static char *s_seen;            /* "\n" + every path the lists named this sync, PSRAM */
+static size_t s_seen_len, s_seen_cap;
+static bool s_seen_failed;      /* out of memory: the list is incomplete, so nothing is deleted */
+
+static void seen_add(const char *rel)
+{
+    size_t n = strlen(rel);
+    if (s_seen_len + n + 2 >= s_seen_cap) {
+        size_t cap = s_seen_cap ? s_seen_cap * 2 : 16384;
+        while (cap < s_seen_len + n + 2) cap *= 2;
+        char *nb = (char *)heap_caps_realloc(s_seen, cap, MALLOC_CAP_SPIRAM);
+        if (!nb) { s_seen_failed = true; return; }
+        if (!s_seen) { nb[0] = '\n'; nb[1] = '\0'; s_seen_len = 1; }
+        s_seen = nb;
+        s_seen_cap = cap;
+    }
+    memcpy(s_seen + s_seen_len, rel, n);
+    s_seen_len += n;
+    s_seen[s_seen_len++] = '\n';
+    s_seen[s_seen_len] = '\0';
+}
+
+static bool seen_has(const char *rel)
+{
+    if (!s_seen) return false;
+    size_t n = strlen(rel);
+    for (const char *p = strstr(s_seen, rel); p; p = strstr(p + 1, rel))
+        if (p[-1] == '\n' && p[n] == '\n') return true;
+    return false;
+}
+
+/* Removes now-empty folders above a deleted file, up to its library folder. */
+static void prune_dirs(char *path)
+{
+    for (char *slash = strrchr(path, '/'); slash; slash = strrchr(path, '/')) {
+        *slash = '\0';
+        if (strlen(path) <= strlen("/sdcard/manga")) break;   /* /sdcard/news, /books, /manga stay */
+        if (rmdir(path) != 0) break;                          /* not empty: done */
+    }
+}
+
+/* Deletes what Drive no longer has, then records what it has now. */
+static int mirror_deletions(void)
+{
+    int deleted = 0;
+    FILE *f = fopen(SYNCED_FILE, "r");
+    if (f && s_seen) {   /* first a count: losing most of the card at once looks like a wrong list */
+        int listed = 0, missing = 0;
+        char line[300];
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (!line[0]) continue;
+            listed++;
+            if (!seen_has(line)) missing++;
+        }
+        if (missing > 20 && missing * 2 > listed) {
+            ESP_LOGW(TAG, "Drive lists %d of the %d synced files as gone: not deleting (a wrong list?)", missing, listed);
+            fclose(f);
+            return 0;
+        }
+        rewind(f);
+    }
+    if (f && s_seen) {
+        char line[300];
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (!line[0] || seen_has(line)) continue;
+            char path[320];
+            snprintf(path, sizeof(path), "/sdcard/%s", line);
+            if (remove(path) == 0) {
+                deleted++;
+                ESP_LOGI(TAG, "gone from Drive, deleted: %s", line);
+                prune_dirs(path);
+            }
+        }
+    }
+    if (f) fclose(f);
+    if (!s_seen) return deleted;
+    mkdir("/sdcard/.picco_state", 0775);
+    f = fopen(SYNCED_FILE, "w");
+    if (f) {
+        fputs(s_seen + 1, f);
+        fclose(f);
+    }
+    return deleted;
+}
+
 /* Downloads the list's news files (news = true) or everything else; files already
  * on the card at the same size are skipped (fast delta sync). */
 static void download_items(cJSON *items, bool news)
@@ -352,6 +445,7 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
+        seen_add(j_path->valuestring);
         done++;
         if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
 
@@ -415,6 +509,10 @@ static void sync_task(void *arg)
 
     s_status.total = 0;
     s_status.downloaded = 0;
+    free(s_seen);
+    s_seen = NULL;
+    s_seen_len = s_seen_cap = 0;
+    s_seen_failed = false;
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
 
     if (refresh_rss) {
@@ -437,14 +535,22 @@ static void sync_task(void *arg)
         }
     }
     download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
-
+    int items = cJSON_GetArraySize(cJSON_GetObjectItem(root, "items"));
     cJSON_Delete(root);
+
+    /* Both lists came through: what Drive no longer has goes from the card too.
+     * (An empty list is more likely a problem than an empty Drive: nothing goes.) */
+    int removed = (items > 0 && !s_seen_failed) ? mirror_deletions() : 0;
+    free(s_seen);
+    s_seen = NULL;
+    s_seen_len = s_seen_cap = 0;
 
     /* Keep the device's copy of your sources current (catalogs live on the Picco). */
     picco_sources_refresh_blocking();
 
     char done[96];
-    if (s_status.downloaded) snprintf(done, sizeof(done), "%d new, %d files in all", s_status.downloaded, s_status.total);
+    if (s_status.downloaded || removed)
+        snprintf(done, sizeof(done), "%d new, %d removed, %d files in all", s_status.downloaded, removed, s_status.total);
     else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
     finish(true, done);
 }

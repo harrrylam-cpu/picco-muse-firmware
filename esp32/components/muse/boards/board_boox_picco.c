@@ -821,9 +821,12 @@ static void wait_buttons(int timeout_ms)
     muse_gpio_buttons_wait(lines, 4, timeout_ms);
 }
 
+static uint64_t s_sleep_timer_us;
+void picco_sleep_set_timer(uint64_t us) { s_sleep_timer_us = us; }
+
 void picco_enter_deep_sleep(void)
 {
-    ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)");
+    ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)%s", s_sleep_timer_us ? "" : ", no timer wake");
 
     /* 1. Turn off frontlight & put TMA525C touch into sleep */
     if (s_i2c_lock) {
@@ -858,6 +861,13 @@ void picco_enter_deep_sleep(void)
     rtc_gpio_pullup_en(PICCO_GPIO_BTN_POWER);
     rtc_gpio_pulldown_dis(PICCO_GPIO_BTN_POWER);
     esp_sleep_enable_ext0_wakeup(PICCO_GPIO_BTN_POWER, 0);
+
+    /* 6. The timer: only the one asked for. Automatic light sleep leaves its own
+     * timer armed, and a deep sleep would wake on it at once (a sleep loop).
+     * Armed first so the disable never logs "Incorrect wakeup source". */
+    esp_sleep_enable_timer_wakeup(UINT64_C(24) * 3600 * 1000000);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    if (s_sleep_timer_us) esp_sleep_enable_timer_wakeup(s_sleep_timer_us);
 
     vTaskDelay(pdMS_TO_TICKS(50));
     esp_deep_sleep_start();

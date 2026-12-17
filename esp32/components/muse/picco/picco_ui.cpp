@@ -322,6 +322,7 @@ static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
 }
 
 static void save_ui_state(void);
+static void arm_sleep_timer(void);
 
 /* Online = the station has an IP. Asking the driver for the AP while it isn't
  * associated logs a warning each time, so only ask once there's an address. */
@@ -408,6 +409,19 @@ static void save_ui_state(void)
  * Found set at start-up, the last open crashed: that document isn't reopened. */
 #define OPEN_GUARD_MAGIC 0x0BE11A5Du
 static RTC_NOINIT_ATTR uint32_t s_open_guard;
+
+/* Covers too: a cover whose decoding crashed turns covers off until the next
+ * start, and the last document is forgotten (the Continue card draws its cover). */
+#define COVER_GUARD_MAGIC 0xC0E7C0E7u
+static bool s_covers_off = false;
+static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
+{
+    if (s_covers_off) return ESP_ERR_NOT_SUPPORTED;
+    s_open_guard = COVER_GUARD_MAGIC;
+    esp_err_t err = picco_fmt_cover_bw1(path, is_dir, bw1, w, h);
+    s_open_guard = 0;
+    return err;
+}
 
 /* A manga page, drawn under the same guard: a page that crashes the Picco isn't
  * reopened at start-up either. */
@@ -512,6 +526,11 @@ static void load_ui_state(void)
         s_list_focus = (lf >= -1 && lf < s_item_count) ? lf : (s_item_count ? 0 : -1);
         s_list_offset = s_list_focus > 0 ? (s_list_focus / 9) * 9 : 0;
         s_resume_page = HUB_LIST;
+    }
+    if (s_open_guard == COVER_GUARD_MAGIC) {   /* drawing a cover crashed the Picco */
+        ESP_LOGW("picco.hub", "a cover crashed last time: covers off until the next start");
+        s_covers_off = true;
+        s_open_guard = OPEN_GUARD_MAGIC;   /* and don't reopen the last document either (below) */
     }
     if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
         s_open_guard = 0;
@@ -745,7 +764,7 @@ static void render_home(Screen &screen)
         if (!s_cont_cover) s_cont_cover = (uint8_t *)heap_caps_malloc((size_t)(72 / 8) * 96, MALLOC_CAP_SPIRAM);
         struct stat st;
         bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-        s_cont_cover_state = (s_cont_cover && picco_fmt_cover_bw1(s_doc_path, is_dir, s_cont_cover, 72, 96) == ESP_OK) ? 1 : 2;
+        s_cont_cover_state = (s_cont_cover && guarded_cover(s_doc_path, is_dir, s_cont_cover, 72, 96) == ESP_OK) ? 1 : 2;
     }
     if (s_doc_path[0] && s_cont_cover_state == 1) {
         freeink::ui::BitmapRef bmp;
@@ -860,11 +879,15 @@ static void render_boot(Screen &screen)
     }
 }
 
+static int64_t s_net_hint_at_us = 0;   /* when to say "no Wi-Fi" if it's still off */
+
 static void finish_boot(void)
 {
     s_page = s_resume_page;
     s_waking = false;
     navigation_changed();
+    s_net_hint_at_us = esp_timer_get_time() + 30000000LL;
+    if (!picco_sync_configured()) toast("Drive sync isn't linked: Connect > Google Drive");
     if (s_page == HUB_MANGA_READ && s_restore_manga_page >= 0) {
         show_manga_page(s_restore_manga_page);
         s_restore_manga_page = -1;
@@ -1790,7 +1813,7 @@ static bool make_visible_thumbs(int budget)
             continue;
         }
         uint8_t *b = (uint8_t *)heap_caps_malloc(THUMB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (b && picco_fmt_cover_bw1(it.path, it.is_dir, b, THUMB_W, THUMB_H) == ESP_OK) {
+        if (b && guarded_cover(it.path, it.is_dir, b, THUMB_W, THUMB_H) == ESP_OK) {
             s_thumb[i] = b;
             s_thumb_state[i] = 1;
         } else {
@@ -2063,7 +2086,7 @@ static void render_sleep(Screen &screen)
         if (!s_sleep_cover) s_sleep_cover = (uint8_t *)heap_caps_malloc((size_t)((cw + 7) / 8) * ch, MALLOC_CAP_SPIRAM);
         struct stat st;
         bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-        if (s_sleep_cover && picco_fmt_cover_bw1(s_doc_path, is_dir, s_sleep_cover, cw, ch) == ESP_OK) {
+        if (s_sleep_cover && guarded_cover(s_doc_path, is_dir, s_sleep_cover, cw, ch) == ESP_OK) {
             freeink::ui::BitmapRef bmp;
             bmp.data = s_sleep_cover;
             bmp.width = cw;
@@ -2091,6 +2114,7 @@ static void begin_sleep(void)
 {
     save_ui_state();
     if (s_cfg.sleep == 2) {   /* keep the page: e-ink holds it */
+        arm_sleep_timer();   /* none for "keep the page": only Power wakes it */
         picco_enter_deep_sleep();
         return;
     }
@@ -3037,7 +3061,27 @@ void picco_hub_setup(App &app)
             nvs_close(h);
         }
     }
-    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
+    /* Timer wakes come at most every 30 minutes: several within two minutes are a
+     * loop (a timer left armed), so start normally instead of sleeping again. */
+    static RTC_NOINIT_ATTR uint32_t s_twake_magic, s_twake_count;
+    static RTC_NOINIT_ATTR int64_t s_twake_first_us;
+    bool timer_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+    if (timer_wake) {
+        int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
+        if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {
+            s_twake_magic = 0x7A3E5EEDu;
+            s_twake_first_us = now_us;
+            s_twake_count = 0;
+        }
+        if (++s_twake_count > 3) {
+            ESP_LOGW("picco.hub", "%u timer wakes in 2 minutes: starting normally", (unsigned)s_twake_count);
+            s_twake_magic = 0;
+            timer_wake = false;
+        }
+    } else {
+        s_twake_magic = 0;
+    }
+    if (timer_wake) {
         s_living_wake = true;   /* the sleep timer: sync and/or Inko's next dream, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
@@ -3286,7 +3330,7 @@ static void arm_sleep_timer(void)
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
-    if (next_us) esp_sleep_enable_timer_wakeup(next_us);
+    picco_sleep_set_timer(next_us);   /* 0: no timer wake (the board clears light sleep's) */
 }
 
 /* Timer wake: join Wi-Fi (up to 40 s), sync (up to 4 min). True while busy. */
@@ -3435,6 +3479,11 @@ static bool hub_tick_inner(void)
                 if (s_active) return true;
             }
         }
+    }
+    /* Thirty seconds after start-up and still offline: say how to get on Wi-Fi, once. */
+    if (s_net_hint_at_us && esp_timer_get_time() > s_net_hint_at_us) {
+        s_net_hint_at_us = 0;
+        if (!wifi_online(nullptr, 0) && s_active && s_page != HUB_SLEEP) toast("No Wi-Fi: Connect > Wi-Fi and Muse");
     }
     /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */
     int64_t now_us = esp_timer_get_time();

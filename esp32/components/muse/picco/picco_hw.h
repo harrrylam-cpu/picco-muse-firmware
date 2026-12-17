@@ -34,6 +34,8 @@ esp_err_t picco_sd_unmount(void);
 /* Power management: enter deep sleep keeping current E-Ink frame on screen.
  * Wakes on Power button (GPIO2) or Page-Turn buttons (GPIO21 / GPIO9). */
 void picco_enter_deep_sleep(void);
+/* The timer wake for the next deep sleep (0: none, only the Power button wakes it). */
+void picco_sleep_set_timer(uint64_t us);
 
 /* E-Ink 4-level grayscale presentation helper for Manga pages (480x800 2-bpp or 8-bpp) */
 esp_err_t picco_eink_present_gray4(const uint8_t *gray8_480x800);
