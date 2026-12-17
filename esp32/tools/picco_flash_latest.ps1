@@ -51,4 +51,6 @@ for ($try = 1; $try -le 3; $try++) {
 
 Step "Log (Ctrl+] to quit)"
 Start-Sleep -Seconds 2
-idf.py -p $Port monitor
+# Not "idf.py monitor": that wants a project build in the current folder. The
+# monitor alone just shows the log (no symbol names in backtraces; paste them anyway).
+python -m esp_idf_monitor -p $Port -b 115200
