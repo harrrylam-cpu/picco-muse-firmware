@@ -176,6 +176,7 @@ char *picco_http_get(const char *url, int timeout_ms)
     int code = esp_http_client_get_status_code(cli);
     esp_http_client_cleanup(cli);
     if (err != ESP_OK || code != 200) {
+        ESP_LOGW(TAG, "GET failed: %s, HTTP %d", esp_err_to_name(err), code);
         free(body.buf);
         return NULL;
     }
@@ -352,6 +353,18 @@ static void sync_task(void *arg)
     set_status(refresh_rss ? "Fetching fresh news..." : "Checking Drive...");
     /* Fresh news makes the script read every feed first: give it longer. */
     char *resp = picco_gas_get(refresh_rss ? "sync_news" : "manifest", NULL, refresh_rss ? 90000 : 30000);
+    if (!resp && refresh_rss) {
+        /* Reading every feed can outlast the wait (the script's own timer
+         * refreshes news every 2 h anyway): just list the files instead. */
+        ESP_LOGW(TAG, "fresh-news request failed; syncing the current files instead");
+        set_status("Checking Drive...");
+        resp = picco_gas_get("manifest", NULL, 30000);
+    }
+    for (int attempt = 0; !resp && attempt < 2; ++attempt) {   /* a dropped connection: try again */
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        set_status("Retrying...");
+        resp = picco_gas_get("manifest", NULL, 30000);
+    }
     if (!resp) {
         finish(false, "Sync failed: no connection to the script");
         return;
