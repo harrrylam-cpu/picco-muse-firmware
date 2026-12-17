@@ -918,6 +918,23 @@ static void render_home(Screen &screen)
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
     }
 
+    /* dash's daily note, rotating by day */
+    {
+        static const char *const NOTES[] = {
+            "dash: one chapter, then the world.",
+            "dash: read fast, sleep slow.",
+            "dash: the briefing can wait. this page can't.",
+            "dash: new pages smell like rain in Vancouver.",
+            "dash: you + a book = a good day.",
+            "dash: I synced everything. you're welcome.",
+            "dash: five more minutes of reading. deal?",
+        };
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        draw_text_centered(g_w / 2, 646, FONT_M14, NOTES[tmv.tm_yday % 7], Color::DarkGray);
+    }
+
     /* Bottom bar */
     const int bar_y = g_h - 118;
     t.fill(Rect{0, (int16_t)(bar_y - 10), (int16_t)g_w, 2}, Paint::solid(Color::Black));
