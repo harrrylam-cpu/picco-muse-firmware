@@ -431,7 +431,96 @@ function sanitizeFilename_(name) {
  * Scheduled trigger function: fetches RSS_FEEDS, writes clean .txt articles
  * into /Picco/News/, and prunes articles older than MAX_NEWS_AGE_DAYS.
  */
+/**
+ * Gemini news briefing: a written round-up of today's news, researched live
+ * with Google Search, saved to Picco/News (the Picco's Today list) every
+ * BRIEF_HOURS. Needs GEMINI_API_KEY. Script Property BRIEF_FOCUS changes the
+ * focus (default below). Run runBriefingNow() in the editor to try it.
+ */
+const BRIEF_HOURS = 6;
+const BRIEF_FOCUS_DEFAULT = 'a reader in Vancouver, British Columbia, Canada: ' +
+    'Vancouver and B.C. first, then Canada, then the world, then technology';
+
+function runBriefingNow() {
+  const name = geminiBrief_(true);
+  Logger.log(name ? 'Saved ' + name : 'No briefing (is GEMINI_API_KEY set?)');
+}
+
+function geminiBrief_(force) {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('GEMINI_API_KEY');
+  if (!key) return null;
+  const last = Number(props.getProperty('BRIEF_LAST') || 0);
+  if (!force && Date.now() - last < BRIEF_HOURS * 3600 * 1000) return null;
+
+  const focus = props.getProperty('BRIEF_FOCUS') || BRIEF_FOCUS_DEFAULT;
+  const tz = Session.getScriptTimeZone();
+  const when = Utilities.formatDate(new Date(), tz, "EEEE d MMMM yyyy, h:mm a");
+  const model = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const prompt =
+      'It is ' + when + '. Search the web for the most important news of the last 24 hours and write a news briefing for ' +
+      focus + '. Give 8 to 12 stories under short section headings. For each: a plain headline line, then 3 to 5 ' +
+      'sentences of facts (who, what, where, why it matters), then the outlet name in brackets. Plain text only: no ' +
+      'Markdown symbols, no links. It will be read on a small e-ink screen.';
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) + ':generateContent', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-goog-api-key': key },
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],   // grounded in live Google Search results
+      generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
+    }),
+  });
+  const body = JSON.parse(res.getContentText());
+  if (res.getResponseCode() !== 200) {
+    Logger.log('Briefing failed: ' + ((body.error && body.error.message) || res.getResponseCode()));
+    return null;
+  }
+  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
+  const text = parts.map(function (x) { return x.text || ''; }).join('').replace(/[*#]+/g, '').trim();
+  if (text.length < 200) return null;
+
+  const day = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const hour = Utilities.formatDate(new Date(), tz, 'HH');
+  const name = day + '_Briefing_' + hour + 'h_Gemini.txt';
+  const news = getOrCreateRoot_().folders.News;
+  const old = news.getFilesByName(name);
+  while (old.hasNext()) old.next().setTrashed(true);
+  news.createFile(name, 'Your news briefing\n' + when + '\n\n' + text + '\n', MimeType.PLAIN_TEXT);
+  props.setProperty('BRIEF_LAST', String(Date.now()));
+  return name;
+}
+
+/** Full article text: the page's paragraphs, inside <article> when there is one. */
+const FULL_TEXT_BUDGET_MS = 4 * 60 * 1000;   // Apps Script stops a run at 6 minutes
+function fetchArticleText_(url) {
+  try {
+    const resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true, followRedirects: true,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PiccoReader/1.0)' },
+    });
+    if (resp.getResponseCode() !== 200) return '';
+    let html = resp.getContentText();
+    const art = html.match(/<article[\s\S]*?<\/article>/i);
+    if (art && art[0].length > 2000) html = art[0];
+    const paras = [];
+    const re = /<p[^>]*>([\s\S]*?)<\/p>/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const t = stripHtml_(m[1]).replace(/\s+/g, ' ').trim();
+      if (t.length >= 40 && !/^(advertisement|sign up|subscribe|follow us|read more|share this)/i.test(t)) paras.push(t);
+    }
+    return paras.join('\n\n').slice(0, 15000);
+  } catch (err) {
+    return '';
+  }
+}
+
 function syncRssFeeds() {
+  try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
   const tree = getOrCreateRoot_();
   const newsFolder = tree.folders.News;
 
@@ -449,6 +538,7 @@ function syncRssFeeds() {
   }
 
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const started = Date.now();
 
   enabledFeeds_().forEach(function (feed) {
     try {
@@ -477,11 +567,17 @@ function syncRssFeeds() {
         const fname = today + '_' + sanitizeFilename_(feed.name).slice(0, 20) + '_' + sanitizeFilename_(title) + '.txt';
         if (existing[fname]) return;
 
+        // The whole article, when the page gives it up, instead of the feed's 2-3 lines.
+        let text = body;
+        if (link && Date.now() - started < FULL_TEXT_BUDGET_MS) {
+          const full = fetchArticleText_(link);
+          if (full.length > body.length + 200) text = full;
+        }
         const content = title + '\n' +
           feed.name + ' | ' + today + '\n' +
           (link ? link + '\n' : '') +
           '----------------------------------------\n\n' +
-          (body || '(No summary available in feed)');
+          (text || '(No summary available in feed)');
 
         newsFolder.createFile(fname, content, MimeType.PLAIN_TEXT);
         existing[fname] = true;
