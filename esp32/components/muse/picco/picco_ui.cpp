@@ -1685,6 +1685,11 @@ static void apps_key(int key)
     request_draw();
 }
 
+struct AssistAction;
+static const AssistAction *assist_actions(int *n);
+static int assist_suggestions(char out[4][72]);
+static void assist_send(const char *task, const char *question);
+
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
