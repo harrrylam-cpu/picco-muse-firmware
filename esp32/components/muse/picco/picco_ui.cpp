@@ -47,6 +47,7 @@ extern "C" {
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include <stdlib.h>
 #include "esp_log.h"
 #include "esp_sleep.h"
@@ -399,8 +400,22 @@ static void save_ui_state(void)
     nvs_close(h);
 }
 
+/* Set while a document opens; survives a crash's restart (not a power-on: hence the magic).
+ * Found set at start-up, the last open crashed: that document isn't reopened. */
+#define OPEN_GUARD_MAGIC 0x0BE11A5Du
+static RTC_NOINIT_ATTR uint32_t s_open_guard;
+
+static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now);
 /* Open a document (text, EPUB, PDF, a manga folder or a .cbz); manga_page < 0 = first page. */
 static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
+{
+    s_open_guard = OPEN_GUARD_MAGIC;
+    bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
+    s_open_guard = 0;
+    return ok;
+}
+
+static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
     const char *slash = strrchr(path, '/');
     bool ok = false;
@@ -480,6 +495,13 @@ static void load_ui_state(void)
         s_list_focus = (lf >= -1 && lf < s_item_count) ? lf : (s_item_count ? 0 : -1);
         s_list_offset = s_list_focus > 0 ? (s_list_focus / 9) * 9 : 0;
         s_resume_page = HUB_LIST;
+    }
+    if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
+        s_open_guard = 0;
+        ESP_LOGW("picco.hub", "opening %s crashed last time: not reopening it", s_doc_path);
+        s_doc_path[0] = '\0';
+        s_doc_title[0] = '\0';
+        if (page == HUB_TEXT_READ || page == HUB_MANGA_READ) page = HUB_LIST;
     }
     if ((page == HUB_TEXT_READ || page == HUB_MANGA_READ) && s_doc_path[0]) {
         struct stat st;

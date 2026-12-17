@@ -23,6 +23,19 @@ static uint32_t rd32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags)
+{
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!d) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
+    tinfl_init(d);
+    size_t in_sz = in_len, out_sz = out_len;
+    tinfl_status st = tinfl_decompress(d, (const mz_uint8 *)in, &in_sz, (mz_uint8 *)out, (mz_uint8 *)out, &out_sz,
+                                       ((mz_uint32)flags & ~(mz_uint32)TINFL_FLAG_HAS_MORE_INPUT) |
+                                           TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    free(d);
+    return st != TINFL_STATUS_DONE ? TINFL_DECOMPRESS_MEM_TO_MEM_FAILED : out_sz;
+}
+
 esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
 {
     if (!z || !path) return ESP_ERR_INVALID_ARG;
@@ -149,7 +162,7 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
         free(comp);
         return NULL;
     }
-    size_t got = tinfl_decompress_mem_to_mem(out, e->usize, comp, e->csize, 0);
+    size_t got = picco_inflate_mem(out, e->usize, comp, e->csize, 0);
     free(comp);
     if (got == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
         ESP_LOGW(TAG, "inflate failed: %s", e->name);

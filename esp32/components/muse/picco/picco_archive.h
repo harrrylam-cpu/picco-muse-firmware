@@ -35,6 +35,10 @@ void picco_zip_close(picco_zip_t *z);
 /* Case-insensitive exact name lookup. Returns entry index or -1. */
 int picco_zip_find(const picco_zip_t *z, const char *name);
 
+/* tinfl_decompress_mem_to_mem with its ~11 KB decompressor on the heap, not the
+ * stack (the UI task's stack can't spare it). Same flags and return value. */
+size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags);
+
 /* Extract an entry into a NUL-terminated PSRAM buffer. Caller free()s it. */
 uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len);
 

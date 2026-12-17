@@ -489,7 +489,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                         buf = nb;
                         cap = olen;
                     }
-                    size_t r = tinfl_decompress_mem_to_mem(buf, cap, s, clen, TINFL_FLAG_PARSE_ZLIB_HEADER);
+                    size_t r = picco_inflate_mem(buf, cap, s, clen, TINFL_FLAG_PARSE_ZLIB_HEADER);
                     if (r != TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
                         fputc('\f', out);   /* one mark per text stream, about a page */
                         pdf_stream_text(buf, r, &t);
