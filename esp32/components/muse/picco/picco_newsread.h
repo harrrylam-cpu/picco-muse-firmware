@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define PICCO_NEWS_DELETE_AFTER_S 60
+#define PICCO_NEWS_DELETE_AFTER_S (12 * 3600)   /* read column keeps them half a day, then clears */
 
 /* Marks a /sdcard/news/... article read (the first time only: the clock starts then). */
 void picco_news_mark_read(const char *path);

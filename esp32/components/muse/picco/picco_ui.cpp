@@ -155,6 +155,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_SET_BASE = 300,       /* SET_ROWS Settings rows */
     ACT_PICCO_ROW_BASE = 320,       /* 10 rows on the Apps / Store / app screens */
     ACT_PICCO_MANGA_SLIDER_BASE = 520,   /* the manga page slider: 40 steps */
+    ACT_PICCO_NEWS_ITEM_BASE = 560,      /* split-screen news: direct item index, up to 48 */
 };
 
 static bool s_active = true;
@@ -2707,52 +2708,51 @@ static void reader_turn(int dir)
 
 static void render_list(Screen &screen)
 {
-    const char *title = (s_cur_lib == PICCO_LIB_NEWS)    ? "NEWS"
-                        : (s_cur_lib == PICCO_LIB_BOOKS) ? "BOOKS"
-                                                         : "MANGA";
     if (s_cur_lib != PICCO_LIB_NEWS) {
         render_grid(screen, s_cur_lib == PICCO_LIB_BOOKS ? "Books" : "Manga");
         return;
     }
-    draw_header(screen, title, true);
-    if (s_keys_used && s_list_focus == -1) {
-        Rect back_r{8, 6, 76, 44};
-        screen.frame().target().fill(back_r, Paint::solid(Color::Black), 10);
-        draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12, FONT_M16, LV_SYMBOL_LEFT " Back", Color::White);
-    }
-
-    const int per_page = 9;
-    const int row_h = 66;
-    const int top = 68;
-
+    draw_header(screen, "Today - News", true);
     if (s_item_count == 0) {
-        draw_text_centered(g_w / 2, 260, FONT_M20, "No files found");
-        draw_text_centered(g_w / 2, 300, FONT_M14, "Use Sync Drive, OPDS Catalog, or USB Drive", Color::DarkGray);
+        draw_text_centered(g_w / 2, 260, FONT_M20, "No news yet");
+        draw_text_centered(g_w / 2, 300, FONT_M14, "Sync brings the day's articles here", Color::DarkGray);
         return;
     }
-
-    for (int i = 0; i < per_page && (s_list_offset + i) < s_item_count; ++i) {
-        const picco_item_t &it = s_items[s_list_offset + i];
-        Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
+    /* Split screen: unread on the left, read cleared into the right column
+     * (kept half a day, then deleted for good). */
+    const int col_w = (g_w - 36) / 2, row_h = 72, top = 104, per_page = 8;
+    draw_text(14, 76, FONT_M14, "UNREAD", Color::DarkGray);
+    draw_text(22 + col_w, 76, FONT_M14, "READ", Color::DarkGray);
+    screen.frame().target().fill(Rect{(int16_t)(g_w / 2), 72, 2, (int16_t)(g_h - 140)},
+                                 Paint::solid(Color::DarkGray));
+    int shown[2] = {0, 0}, total[2] = {0, 0};
+    for (int i = 0; i < s_item_count; ++i) {
+        const picco_item_t &it = s_items[i];
+        bool read = !it.is_dir && picco_news_is_read(it.path);
+        int col = read ? 1 : 0;
+        if (total[col]++ < s_list_offset) continue;
+        if (shown[col] >= per_page) continue;
+        int x = col ? 22 + col_w : 14;
+        Rect r{(int16_t)x, (int16_t)(top + shown[col] * (row_h + 6)), (int16_t)col_w, (int16_t)row_h};
         auto &t = screen.frame().target();
-        bool focused = s_keys_used && (s_list_offset + i) == s_list_focus;
-        if (focused) t.fill(r, Paint::solid(Color::Black), 10);
+        if (read) t.fill(r, Paint::solid(Color::LightGray), 10);
         else t.stroke(r, Paint::solid(Color::Black), 2, 10);
         char label[72];
-        bool read = !it.is_dir && picco_news_is_read(it.path);
-        snprintf(label, sizeof(label), "%s%s%.56s", it.is_dir ? "[DIR] " : "", read ? "Read - " : "", it.name);
-        draw_text(r.x + 14, r.y + 22, FONT_M16, label,
-                  focused ? Color::White : (read ? Color::DarkGray : Color::Black));
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
+        strlcpy(label, it.name, sizeof(label));
+        char *dot = strrchr(label, '.');
+        if (dot && dot != label) *dot = '\0';
+        for (char *q = label; *q; ++q) if (*q == '_') *q = ' ';
+        draw_wrapped(r.x + 10, r.y + 8, col_w - 20, FONT_M14, label, 3, 2, false,
+                     read ? Color::DarkGray : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i));
+        shown[col]++;
     }
-
-    /* Pagination controls */
-    if (s_list_offset > 0) {
+    if (shown[0] == 0 && s_list_offset == 0)
+        draw_wrapped(14, top + 8, col_w - 8, FONT_M14, "All caught up.", 2, 2, false, Color::DarkGray);
+    if (s_list_offset > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 60), 120, 48}, "Prev", ACT_PICCO_LIST_PREV);
-    }
-    if (s_list_offset + per_page < s_item_count) {
+    if (total[0] > s_list_offset + per_page || total[1] > s_list_offset + per_page)
         draw_button(screen, Rect{(int16_t)(g_w - 134), (int16_t)(g_h - 60), 120, 48}, "Next", ACT_PICCO_LIST_NEXT);
-    }
 }
 
 /* How to get around a book, for the hint and the menu. */
@@ -3534,6 +3534,10 @@ static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
 {
     open_list_item(s_list_offset + (int)(ev.action - ACT_PICCO_ITEM_BASE));
 }
+static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
+{
+    open_list_item((int)(ev.action - ACT_PICCO_NEWS_ITEM_BASE));
+}
 
 static void on_action(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -3770,6 +3774,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
+    for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
     for (int i = 0; i <= 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + i), on_reader_menu);
     for (int i = 0; i <= 34; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + i), on_app_extra);
