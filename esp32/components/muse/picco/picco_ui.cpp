@@ -2803,7 +2803,12 @@ static void open_list_item(int idx)
     }
     char path[192];
     strlcpy(path, it.path, sizeof(path));
-    if (!open_document(path, it.is_dir, 0, true)) toast("Couldn't open this one (see the log)");
+    if (open_document(path, it.is_dir, 0, true)) return;
+    if (it.is_dir) {   /* a series folder: its chapters are folders, so browse into it */
+        open_library(s_cur_lib, path);
+        return;
+    }
+    toast("Couldn't open this one (see the log)");
 }
 
 static void on_list_item(const freeink::ui::ActionEvent &ev, void *)

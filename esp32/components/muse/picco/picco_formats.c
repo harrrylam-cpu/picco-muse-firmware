@@ -882,6 +882,17 @@ static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
     }
 }
 
+esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
+{
+    if (!jpg || !gray) return ESP_ERR_INVALID_ARG;
+    int w = 0, h = 0;
+    uint8_t *tmp = jpeg_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
+    if (!tmp) return ESP_FAIL;
+    fit_to_page(tmp, w, h, gray);
+    free(tmp);
+    return ESP_OK;
+}
+
 esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
 {
     if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;

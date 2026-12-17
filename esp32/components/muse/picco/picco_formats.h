@@ -33,6 +33,9 @@ bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h);
 /* Removes an EPUB/PDF's text cache and its picture pages (before deleting the book). */
 void picco_fmt_forget(const char *src_path);
 
+/* A JPEG (bytes in memory) decoded and fitted to a 480x800 gray page. */
+esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray_480x800);
+
 /* CBZ comic/manga archives */
 esp_err_t picco_cbz_open(const char *path);
 void picco_cbz_close(void);

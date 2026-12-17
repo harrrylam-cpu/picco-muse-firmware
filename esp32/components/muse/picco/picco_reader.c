@@ -337,8 +337,18 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
         s_cbz_mode = false;
     }
     strlcpy(s_manga_src, dir_path, sizeof(s_manga_src));
-    s_manga_count = picco_reader_list(dir_path, s_manga_pages, PICCO_LIST_MAX);
+    int n = picco_reader_list(dir_path, s_manga_pages, PICCO_LIST_MAX);
+    /* Pages only: JPEG, BMP and raw images (no sub-folders, ComicInfo.xml, .DS_Store...). */
+    s_manga_count = 0;
+    for (int i = 0; i < n; ++i) {
+        const char *nm = s_manga_pages[i].name;
+        const char *dot = strrchr(nm, '.');
+        bool page = !s_manga_pages[i].is_dir && nm[0] != '.' && dot &&
+                    (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
+        if (page) s_manga_pages[s_manga_count++] = s_manga_pages[i];
+    }
     s_manga_idx = 0;
+    ESP_LOGI(TAG, "manga folder %s: %d pages", dir_path, s_manga_count);
     return (s_manga_count > 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
@@ -371,7 +381,27 @@ esp_err_t picco_manga_show_page(int page_idx)
 
     uint8_t hdr[54] = {0};
     size_t got = fread(hdr, 1, sizeof(hdr), f);
-    if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
+    if (got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
+        /* JPEG (what Drive sync brings): decode and fit the page. */
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        uint8_t *jpg = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
+        esp_err_t jerr = ESP_ERR_NO_MEM;
+        if (jpg) {
+            fseek(f, 0, SEEK_SET);
+            jerr = fread(jpg, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_jpeg_page(jpg, (size_t)sz, gray) : ESP_FAIL;
+            free(jpg);
+        }
+        fclose(f);
+        if (jerr != ESP_OK) {
+            ESP_LOGW(TAG, "page %s: JPEG didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(jerr));
+            free(gray);
+            return jerr;
+        }
+        esp_err_t err = picco_eink_present_gray4(gray);
+        free(gray);
+        return err;
+    } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
         /* Uncompressed BMP (8-bit grayscale or 24-bit RGB) */
         uint32_t data_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) |
                             ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
