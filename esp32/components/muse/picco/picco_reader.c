@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 
 static const char *TAG = "picco.reader";
@@ -403,6 +405,10 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
 
 int picco_manga_page_count(void) { return s_manga_count; }
 int picco_manga_current_page(void) { return s_manga_idx; }
+void picco_manga_set_current(int page_idx)
+{
+    if (page_idx >= 0 && page_idx < s_manga_count) s_manga_idx = page_idx;
+}
 const char *picco_manga_page_name(void)
 {
     return (!s_cbz_mode && s_manga_pages && s_manga_idx >= 0 && s_manga_idx < s_manga_count) ? s_manga_pages[s_manga_idx].name : "";
@@ -492,7 +498,31 @@ esp_err_t picco_manga_show_page(int page_idx)
  * MSB first, set bit = ink. Drawn by the Hub like any other part of its screen. */
 esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1) { return picco_manga_render_bw1_zoom(page_idx, bw1, -1); }
 
+static SemaphoreHandle_t s_render_mu;
+static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter);
+
 esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
+{
+    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
+    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    esp_err_t err = manga_render_locked(page_idx, bw1, quarter);
+    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    return err;
+}
+
+/* Render a page without making it current (the Hub's next/prev prefetch). */
+esp_err_t picco_manga_prefetch_bw1(int page_idx, uint8_t *bw1)
+{
+    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
+    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    int keep = s_manga_idx;
+    esp_err_t err = manga_render_locked(page_idx, bw1, -1);
+    s_manga_idx = keep;
+    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    return err;
+}
+
+static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter)
 {
     if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
     s_manga_idx = page_idx;

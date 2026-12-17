@@ -438,17 +438,61 @@ static bool s_manga_zoom = false;  /* twice the size, a quarter at a time */
 static int s_zoom_q = 0;           /* 0 top right, 1 top left, 2 bottom right, 3 bottom left */
 static bool s_rmenu = false;       /* the in-book menu (swipe down from the top) */
 static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
+/* Next/prev pages decoded ahead of time: a big PNG takes seconds to decode,
+ * and taps queued behind that decode feel like dead buttons. */
+static uint8_t *s_manga_cache[2];       /* [0] = page-1, [1] = page+1 */
+static int s_manga_cache_page[2] = {-1, -1};
+static volatile bool s_manga_prefetch_busy = false;
+static int s_manga_since_clean = 99;
+
+static void manga_prefetch_task(void *arg)
+{
+    int page = (int)(intptr_t)arg;
+    for (int i = 0; i < 2; ++i) {
+        int want = page + (i ? 1 : -1);
+        if (want < 0 || want >= picco_manga_page_count()) { s_manga_cache_page[i] = -1; continue; }
+        if (!s_manga_cache[i]) s_manga_cache[i] = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
+        if (!s_manga_cache[i]) { s_manga_cache_page[i] = -1; continue; }
+        s_manga_cache_page[i] = -1;
+        if (picco_manga_prefetch_bw1(want, s_manga_cache[i]) == ESP_OK) s_manga_cache_page[i] = want;
+    }
+    s_manga_prefetch_busy = false;
+    vTaskDelete(NULL);
+}
+
 static esp_err_t show_manga_page(int page)
 {
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
-    s_open_guard = OPEN_GUARD_MAGIC;
-    esp_err_t err = picco_manga_render_bw1_zoom(page, s_manga_bw1, s_manga_zoom ? s_zoom_q : -1);
-    s_open_guard = 0;
+    esp_err_t err = ESP_FAIL;
+    if (!s_manga_zoom) {
+        for (int i = 0; i < 2 && err != ESP_OK; ++i) {
+            if (s_manga_cache_page[i] == page && s_manga_cache[i]) {
+                memcpy(s_manga_bw1, s_manga_cache[i], 60 * 800);
+                picco_manga_set_current(page);
+                err = ESP_OK;
+                s_manga_cache_page[i] = -1;
+            }
+        }
+    }
+    if (err != ESP_OK) {
+        s_open_guard = OPEN_GUARD_MAGIC;
+        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, s_manga_zoom ? s_zoom_q : -1);
+        s_open_guard = 0;
+    }
     s_manga_bw1_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
-    picco_eink_force_clean_next();   /* a whole new picture: a clean refresh */
+    /* Partial refresh per turn (fast); a clean one every 8 turns for ghosting. */
+    if (++s_manga_since_clean >= 8) {
+        s_manga_since_clean = 0;
+        picco_eink_force_clean_next();
+    }
     request_draw();
+    if (!s_manga_zoom && !s_manga_prefetch_busy) {
+        s_manga_prefetch_busy = true;
+        if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 8192, (void *)(intptr_t)page, 2))
+            s_manga_prefetch_busy = false;
+    }
     return err;
 }
 
