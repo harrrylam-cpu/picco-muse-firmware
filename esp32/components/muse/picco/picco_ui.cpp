@@ -787,7 +787,8 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
         screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
-        return;   /* the Home button takes the clock's place on inner pages */
+        draw_text_centered(g_w / 2, 16, FONT_M20, title);
+        return;
     }
 
     if (show_back) draw_text_centered(g_w / 2, 16, FONT_M20, title);
@@ -2739,8 +2740,14 @@ static void render_list(Screen &screen)
     /* Split screen: unread on the left, read cleared into the right column
      * (kept half a day, then deleted for good). */
     const int col_w = (g_w - 36) / 2, row_h = 72, top = 104, per_page = 8;
-    draw_text(14, 76, FONT_M14, "UNREAD", Color::DarkGray);
-    draw_text(22 + col_w, 76, FONT_M14, "READ", Color::DarkGray);
+    int n_read = 0;
+    for (int i = 0; i < s_item_count; ++i)
+        if (!s_items[i].is_dir && picco_news_is_read(s_items[i].path)) n_read++;
+    char hdr[32];
+    snprintf(hdr, sizeof(hdr), "UNREAD  %d", s_item_count - n_read);
+    draw_text(14, 76, FONT_M14, hdr, Color::DarkGray);
+    snprintf(hdr, sizeof(hdr), "READ  %d", n_read);
+    draw_text(22 + col_w, 76, FONT_M14, hdr, Color::DarkGray);
     screen.frame().target().fill(Rect{(int16_t)(g_w / 2), 72, 2, (int16_t)(g_h - 140)},
                                  Paint::solid(Color::DarkGray));
     int shown[2] = {0, 0}, total[2] = {0, 0};
@@ -2798,6 +2805,7 @@ static void draw_reader_hint(Screen &screen, bool manga)
     draw_text(r.x + 18, r.y + 112, FONT_M14, "Swipe down from the top: menu", Color::DarkGray);
 }
 
+static void draw_slider(Screen &screen, int y, int level, int act_base, const char *lo, const char *hi);
 static void reader_menu_button(Screen &screen, int col, int row, const char *label, int id)
 {
     const int w = (g_w - 44) / 2, h = 52;
@@ -2809,7 +2817,7 @@ static void reader_menu_button(Screen &screen, int col, int row, const char *lab
 static void draw_reader_menu(Screen &screen, bool manga)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 60 + 4 * 62 + 60;
+    const int panel_h = 60 + 4 * 62 + 150;
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
     char title[64];
@@ -2836,7 +2844,15 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 0, 3, s_cfg.dark ? "Dark: on" : "Dark: off", 6);
         reader_menu_button(screen, 1, 3, "Close", 7);
     }
-    draw_wrapped(16, panel_h - 54, g_w - 32, FONT_M14, reader_help(manga), 2, 2, false, Color::DarkGray);
+    {
+        uint8_t bri = 0, warm = 0;
+        picco_frontlight_get(&bri, &warm);
+        char bl[40];
+        snprintf(bl, sizeof(bl), "Brightness: %u%%", (unsigned)bri);
+        draw_text(16, panel_h - 138, FONT_M14, bl, Color::DarkGray);
+        draw_slider(screen, panel_h - 118, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+    }
+    draw_wrapped(16, panel_h - 40, g_w - 32, FONT_M14, reader_help(manga), 2, 2, false, Color::DarkGray);
     /* Tapping below the menu closes it. */
     screen.frame().hit(Rect{0, (int16_t)panel_h, (int16_t)g_w, (int16_t)(g_h - panel_h)},
                        (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 8));

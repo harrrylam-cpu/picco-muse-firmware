@@ -828,7 +828,20 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
     jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
     JDEC jd;
     uint8_t *gray = NULL;
-    if (jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx) == JDR_OK) {
+    JRESULT prep = jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx);
+    if (prep != JDR_OK) {
+        /* tjpgd is baseline-only: progressive JPEGs (common in scanlations) land here. */
+        int sof = -1;
+        for (size_t i = 2; i + 3 < len; ++i) {
+            if (jpg[i] != 0xFF) continue;
+            uint8_t m = jpg[i + 1];
+            if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) { sof = m; break; }
+            if (m == 0xDA) break;
+        }
+        ESP_LOGW("picco.formats", "jpeg prepare failed %d, SOF marker 0x%02x%s", (int)prep, sof,
+                 sof == 0xC2 ? " (progressive: tjpgd cannot decode)" : "");
+    }
+    if (prep == JDR_OK) {
         uint8_t scale = 0;
         while (scale < 3 && (jd.width >> (scale + 1)) >= min_w && (jd.height >> (scale + 1)) >= min_h) scale++;
         ctx.gw = jd.width >> scale;
