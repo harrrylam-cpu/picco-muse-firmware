@@ -175,6 +175,21 @@ void picco_news_delete_now(const char *path)
     unlock();
 }
 
+int picco_news_delete_all_read(void)
+{
+    lock();
+    load();
+    int deleted = 0;
+    for (int i = 0; i < s_n; ++i) {
+        if (remove(s_read[i].path) == 0) deleted++;
+        note_gone(s_read[i].path);
+    }
+    if (s_n) { s_n = 0; save(); }
+    unlock();
+    ESP_LOGI(TAG, "cleared %d read articles", deleted);
+    return deleted;
+}
+
 #define LIB_GONE_FILE "/sdcard/.picco_state/lib_gone.txt"   /* books and manga: never pruned */
 
 void picco_lib_note_deleted(const char *path, bool is_dir)

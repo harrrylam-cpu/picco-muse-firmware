@@ -156,6 +156,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_ROW_BASE = 320,       /* 10 rows on the Apps / Store / app screens */
     ACT_PICCO_MANGA_SLIDER_BASE = 520,   /* the manga page slider: 40 steps */
     ACT_PICCO_NEWS_ITEM_BASE = 560,      /* split-screen news: direct item index, up to 48 */
+    ACT_PICCO_NEWS_CLEAR_READ = 620,     /* delete all read news */
 };
 
 static bool s_active = true;
@@ -2767,9 +2768,12 @@ static void render_list(Screen &screen)
     if (shown[0] == 0 && s_list_offset == 0)
         draw_wrapped(14, top + 8, col_w - 8, FONT_M14, "All caught up.", 2, 2, false, Color::DarkGray);
     if (s_list_offset > 0)
-        draw_button(screen, Rect{14, (int16_t)(g_h - 60), 120, 48}, "Prev", ACT_PICCO_LIST_PREV);
+        draw_button(screen, Rect{14, (int16_t)(g_h - 60), 104, 48}, "Prev", ACT_PICCO_LIST_PREV);
     if (total[0] > s_list_offset + per_page || total[1] > s_list_offset + per_page)
-        draw_button(screen, Rect{(int16_t)(g_w - 134), (int16_t)(g_h - 60), 120, 48}, "Next", ACT_PICCO_LIST_NEXT);
+        draw_button(screen, Rect{126, (int16_t)(g_h - 60), 104, 48}, "Next", ACT_PICCO_LIST_NEXT);
+    if (total[1] > 0)
+        draw_button(screen, Rect{(int16_t)(22 + col_w), (int16_t)(g_h - 60), (int16_t)col_w, 48},
+                    "Delete all read", ACT_PICCO_NEWS_CLEAR_READ);
 }
 
 /* How to get around a book, for the hint and the menu. */
@@ -3562,6 +3566,15 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     picco_frontlight_get(&bri, &warm);
 
     switch (ev.action) {
+    case ACT_PICCO_NEWS_CLEAR_READ: {
+        int n = picco_news_delete_all_read();
+        relist_news();
+        char msg[48];
+        snprintf(msg, sizeof(msg), "Deleted %d read article%s", n, n == 1 ? "" : "s");
+        toast(msg);
+        request_draw();
+        break;
+    }
     case ACT_PICCO_LIST_PREV:
         s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
         request_draw();

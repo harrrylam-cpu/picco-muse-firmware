@@ -19,6 +19,8 @@ bool picco_news_is_read(const char *path);
  * Returns how many it deleted. UI task. */
 int picco_news_purge(const char *keep_path);
 /* The trash can: deletes the article now. UI task. */
+/* Delete every read article now (the Clear read button). Returns count. */
+int picco_news_delete_all_read(void);
 void picco_news_delete_now(const char *path);
 /* A book or manga file or folder you deleted (path under /sdcard/books or /sdcard/manga):
  * remembered for good, so sync doesn't bring it back. */
