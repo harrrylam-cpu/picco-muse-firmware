@@ -18,7 +18,7 @@ bool picco_hub_tick(void);
 void picco_hub_on_button(unsigned btn_mask);
 void picco_hub_on_open_settings(void (*cb)(void));
 /* UI task: a swipe while the Hub is up (pages, news articles, list pages). */
-bool picco_hub_swipe(int dx, int dy);
+bool picco_hub_swipe(int dx, int dy, int y0);   /* y0: where the swipe started */
 
 /* Physical keys for the Hub. picco_hub_key() is safe from any task: it queues
  * the key and the UI task applies it (Up/Down move the focus, Select opens). */

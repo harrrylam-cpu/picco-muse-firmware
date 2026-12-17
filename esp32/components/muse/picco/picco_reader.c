@@ -357,11 +357,16 @@ int picco_manga_page_count(void) { return s_manga_count; }
 int picco_manga_current_page(void) { return s_manga_idx; }
 
 /* Page idx as 480x800 gray (white where the page doesn't reach). */
-static esp_err_t manga_page_gray(int page_idx, uint8_t *gray)
+static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H);
+static esp_err_t manga_page_gray(int page_idx, uint8_t *gray) { return manga_page_gray_sized(page_idx, gray, 480, 800); }
+
+/* Page idx as W x H gray: 480 x 800, or 960 x 1600 zoomed (JPEG and PNG pages;
+ * a BMP or raw page is drawn at 480 x 800 in the corner). */
+static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H)
 {
-    memset(gray, 0xFF, 480 * 800);
+    memset(gray, 0xFF, (size_t)W * H);
     if (s_cbz_mode) {
-        esp_err_t cerr = picco_cbz_render_page(page_idx, gray);
+        esp_err_t cerr = picco_cbz_render_page_sized(page_idx, gray, W, H);
         return cerr == ESP_ERR_NOT_SUPPORTED ? ESP_OK : cerr;   /* an unsupported page shows blank */
     }
     FILE *f = fopen(s_manga_pages[page_idx].path, "rb");
@@ -377,7 +382,7 @@ static esp_err_t manga_page_gray(int page_idx, uint8_t *gray)
         err = ESP_ERR_NO_MEM;
         if (img) {
             fseek(f, 0, SEEK_SET);
-            err = fread(img, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_jpeg_page(img, (size_t)sz, gray) : ESP_FAIL;
+            err = fread(img, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_image_sized(img, (size_t)sz, gray, W, H) : ESP_FAIL;
             free(img);
         }
         if (err != ESP_OK)
@@ -401,10 +406,10 @@ static esp_err_t manga_page_gray(int page_idx, uint8_t *gray)
                 int cw = (w < 480) ? w : 480;
                 for (int x = 0; x < cw; ++x) {
                     if (bpp == 8) {
-                        gray[dy * 480 + x] = row[x];
+                        gray[dy * W + x] = row[x];
                     } else {
                         uint8_t b = row[x * 3], g = row[x * 3 + 1], r = row[x * 3 + 2];
-                        gray[dy * 480 + x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+                        gray[dy * W + x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
                     }
                 }
             }
@@ -413,7 +418,7 @@ static esp_err_t manga_page_gray(int page_idx, uint8_t *gray)
     } else {
         /* Raw 480x800 8-bit grayscale image */
         fseek(f, 0, SEEK_SET);
-        fread(gray, 1, 480 * 800, f);
+        for (int y = 0; y < 800; ++y) if (fread(gray + (size_t)y * W, 1, 480, f) != 480) break;
     }
     fclose(f);
     return err;
@@ -433,14 +438,29 @@ esp_err_t picco_manga_show_page(int page_idx)
 
 /* Page idx dithered (Floyd-Steinberg) into a 480x800 BW1 bitmap: rows of 60 bytes,
  * MSB first, set bit = ink. Drawn by the Hub like any other part of its screen. */
-esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1)
+esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1) { return picco_manga_render_bw1_zoom(page_idx, bw1, -1); }
+
+esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
 {
     if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
     s_manga_idx = page_idx;
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    esp_err_t err = (gray && e0 && e1) ? manga_page_gray(page_idx, gray) : ESP_ERR_NO_MEM;
+    esp_err_t err = (gray && e0 && e1) ? ESP_OK : ESP_ERR_NO_MEM;
+    if (err == ESP_OK && quarter >= 0 && quarter < 4) {
+        /* Zoomed: the page at twice the size, and one quarter of it on screen, in
+         * manga order (top right, top left, bottom right, bottom left). */
+        uint8_t *big = (uint8_t *)heap_caps_malloc(960 * 1600, MALLOC_CAP_SPIRAM);
+        err = big ? manga_page_gray_sized(page_idx, big, 960, 1600) : ESP_ERR_NO_MEM;
+        if (err == ESP_OK) {
+            int ox = (quarter == 0 || quarter == 2) ? 480 : 0, oy = quarter >= 2 ? 800 : 0;
+            for (int y = 0; y < 800; ++y) memcpy(gray + y * 480, big + (size_t)(oy + y) * 960 + ox, 480);
+        }
+        free(big);
+    } else if (err == ESP_OK) {
+        err = manga_page_gray(page_idx, gray);
+    }
     if (err == ESP_OK) {
         memset(bw1, 0, 60 * 800);
         for (int y = 0; y < 800; ++y) {   /* e0: this row's carried error, e1: the next row's (offset by 1) */

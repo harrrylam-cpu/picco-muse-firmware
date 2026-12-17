@@ -42,6 +42,55 @@ static void set_status(const char *msg)
     ESP_LOGI(TAG, "sync: %s", s_status.status);
 }
 
+/* A copy of the sync key on the card: a Muse setup reset wipes the owner's data in
+ * NVS (Wi-Fi, and the key with it), and the card brings the key back. */
+#define KEY_BACKUP "/sdcard/.picco_state/sync_key.json"
+static void key_backup_restore(void)
+{
+    if (!picco_sd_mounted()) return;
+    char *buf = (char *)heap_caps_calloc(1, 1024, MALLOC_CAP_SPIRAM);
+    if (!buf) return;
+    FILE *f = fopen(KEY_BACKUP, "rb");
+    if (f) {
+        fread(buf, 1, 1023, f);
+        fclose(f);
+    }
+    cJSON *r = buf[0] ? cJSON_Parse(buf) : NULL;
+    const cJSON *u = r ? cJSON_GetObjectItem(r, "gas_url") : NULL;
+    const cJSON *t = r ? cJSON_GetObjectItem(r, "gas_token") : NULL;
+    bool have = cJSON_IsString(u) && cJSON_IsString(t) && t->valuestring[0];
+    if (s_gas_url[0] && s_gas_token[0]) {
+        /* Keep the copy current. */
+        if (!have || strcmp(u->valuestring, s_gas_url) != 0 || strcmp(t->valuestring, s_gas_token) != 0) {
+            mkdir("/sdcard/.picco_state", 0775);
+            f = fopen(KEY_BACKUP, "wb");
+            if (f) {
+                cJSON *o = cJSON_CreateObject();
+                cJSON_AddStringToObject(o, "gas_url", s_gas_url);
+                cJSON_AddStringToObject(o, "gas_token", s_gas_token);
+                char *js = cJSON_PrintUnformatted(o);
+                if (js) { fputs(js, f); cJSON_free(js); }
+                cJSON_Delete(o);
+                fclose(f);
+            }
+        }
+    } else if (have) {
+        /* NVS lost it (a Muse reset): take it back from the card, and keep it in NVS again. */
+        if (!s_gas_url[0] && cJSON_IsString(u)) strlcpy(s_gas_url, u->valuestring, sizeof(s_gas_url));
+        if (!s_gas_token[0]) strlcpy(s_gas_token, t->valuestring, sizeof(s_gas_token));
+        ESP_LOGI(TAG, "sync key restored from the card");
+        nvs_handle_t wh;
+        if (picco_flash_safe_here() && nvs_open("picco", NVS_READWRITE, &wh) == ESP_OK) {
+            nvs_set_str(wh, "gas_url", s_gas_url);
+            nvs_set_str(wh, "gas_token", s_gas_token);
+            nvs_commit(wh);
+            nvs_close(wh);
+        }
+    }
+    cJSON_Delete(r);
+    free(buf);
+}
+
 void picco_sync_load_config(void)
 {
     /* 1. Try NVS first */
@@ -64,7 +113,7 @@ void picco_sync_load_config(void)
     if (!s_gas_token[0] && CONFIG_PICCO_SYNC_TOKEN[0]) {
         strlcpy(s_gas_token, CONFIG_PICCO_SYNC_TOKEN, sizeof(s_gas_token));
         nvs_handle_t wh;
-        if (!picco_task_on_psram() && nvs_open("picco", NVS_READWRITE, &wh) == ESP_OK) {
+        if (picco_flash_safe_here() && nvs_open("picco", NVS_READWRITE, &wh) == ESP_OK) {
             nvs_set_str(wh, "gas_token", s_gas_token);
             nvs_commit(wh);
             nvs_close(wh);
@@ -74,7 +123,10 @@ void picco_sync_load_config(void)
 
     /* 2. Override from /sdcard/picco_config.json if present */
     FILE *f = fopen("/sdcard/picco_config.json", "rb");
-    if (!f) return;
+    if (!f) {
+        key_backup_restore();
+        return;
+    }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -105,6 +157,7 @@ void picco_sync_load_config(void)
         }
     }
     fclose(f);
+    key_backup_restore();
 }
 
 esp_err_t picco_sync_set_credentials(const char *gas_url, const char *gas_token)
@@ -118,6 +171,7 @@ esp_err_t picco_sync_set_credentials(const char *gas_url, const char *gas_token)
     nvs_set_str(h, "gas_token", s_gas_token);
     nvs_commit(h);
     nvs_close(h);
+    key_backup_restore();   /* and the copy on the card */
     return ESP_OK;
 }
 

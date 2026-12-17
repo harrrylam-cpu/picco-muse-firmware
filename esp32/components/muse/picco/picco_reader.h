@@ -62,6 +62,9 @@ esp_err_t picco_manga_show_page(int page_idx);
 /* The page dithered into a 480x800 BW1 bitmap (60-byte rows, set bit = ink), for
  * the Hub to draw as part of its screen. */
 esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1);
+/* The same, zoomed: one quarter (0..3: top right, top left, bottom right, bottom
+ * left) of the page at twice the size; quarter < 0 is the whole page. */
+esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter);
 
 #ifdef __cplusplus
 }

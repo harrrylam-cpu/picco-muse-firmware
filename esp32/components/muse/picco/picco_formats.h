@@ -36,6 +36,10 @@ void picco_fmt_forget(const char *src_path);
 /* A JPEG (bytes in memory) decoded and fitted to a 480x800 gray page. */
 esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray_480x800);
 
+/* A JPEG or PNG fitted into W x H gray (W x H bytes): a zoomed page is 960 x 1600. */
+esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, int W, int H);
+esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H);
+
 /* CBZ comic/manga archives */
 esp_err_t picco_cbz_open(const char *path);
 void picco_cbz_close(void);

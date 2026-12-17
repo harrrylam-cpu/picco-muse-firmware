@@ -6949,7 +6949,10 @@ void app_run(void) {
         // the idle stack leaves no 8 KB block for the muse_vm task and chat
         // never connects (#351). On WG1200, keep ~49 KB of internal DMA RAM
         // free unless Phone Setup is explicitly enabled.
-#if CONFIG_MUSE_BOARD_WXM_WG1200
+#if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_BOARD_BOOX_PICCO
+        // The Picco (no audio, little internal RAM) only once Bluetooth is
+        // switched on in Settings: the idle stack's ~37 KB of internal RAM is
+        // the DMA headroom Muse's registration and TLS need.
         if (muse_settings_ble_on()) {
             start_ble_setup_server_if_needed();
         }

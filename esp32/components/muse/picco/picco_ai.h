@@ -23,9 +23,14 @@ typedef struct {
     uint32_t seq;          /* bumps when anything changes */
     char task[12];
     char status[64];
+    uint32_t sugg_seq;     /* bumps when new suggestions arrive */
 } picco_ai_status_t;
 void picco_ai_get_status(picco_ai_status_t *out);
 const char *picco_ai_text(void);   /* the last answer ("" if none) */
+/* Suggested questions for now (Gemini writes them from the context), fetched
+ * quietly: the last answer and status stay as they are. */
+esp_err_t picco_ai_suggest_start(const char *context);
+const char *picco_ai_suggestions(void);   /* one per line ("" until they come) */
 
 #ifdef __cplusplus
 }

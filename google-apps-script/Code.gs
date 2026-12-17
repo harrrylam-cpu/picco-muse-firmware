@@ -813,6 +813,9 @@ function fetchAllSafe_(urls, asBrowser) {
 const AI_TASKS = {
   ask:     'Answer the question. Plain text, no markdown, under 180 words.',
   follow:  'Continue the conversation: answer the follow-up using the earlier question and answer in the context. Plain text, no markdown, under 180 words.',
+  suggest: 'Suggest 4 short questions (at most 7 words each) this reader would like to ask you right now, ' +
+           'fitting the context: about the page if there is one, else about today\'s news, reading, or the time of day. ' +
+           'One per line, no numbers, no quotes, no other text.',
   news:    'From these saved news stories, write today\'s news in 6 to 8 short lines, most important first, ' +
            'Vancouver and B.C. first when there are any. One line per story: what happened, then the outlet in brackets. Plain text.',
   explain: 'Explain this page of a book simply: what happens and anything hard to follow. Plain text, under 150 words.',
@@ -830,6 +833,16 @@ function aiAnswer_(p) {
   const task = AI_TASKS[p.task] ? p.task : 'ask';
   const question = String(p.q || '').slice(0, 600);
   let context = String(p.ctx || '').slice(0, 2400);
+  if (task === 'suggest') {   // the time, and today's headlines when not in a book
+    const when = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "EEEE h:mm a");
+    let heads = '';
+    if (context.indexOf('Page:') < 0) {
+      try {
+        heads = recentHeadlines_(12).split('\n\n=====\n\n').map(function (s) { return '- ' + s.split('\n')[0]; }).join('\n');
+      } catch (err) { heads = ''; }
+    }
+    context = 'It is ' + when + '.\n' + context + (heads ? '\nToday\'s headlines:\n' + heads : '');
+  }
   if (task === 'news') {   // the stories in your Drive's News folder, read here, not on the Picco
     try { context = recentHeadlines_(30) || 'No news saved yet.'; } catch (err) { context = 'No news saved yet.'; }
   }

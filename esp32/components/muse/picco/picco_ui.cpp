@@ -137,6 +137,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_DEL_BASE = 360,       /* the trash cans on the 9 Books / Manga tiles */
     ACT_PICCO_FL_BRI_BASE = 380,    /* the brightness slider: 21 steps, 0..100% */
     ACT_PICCO_FL_WARM_BASE = 410,   /* the warmth slider: 21 steps */
+    ACT_PICCO_RMENU_BASE = 440,     /* the in-book menu's 8 buttons, and its close area */
     ACT_PICCO_FL_BRI_DEC = 275,
     ACT_PICCO_FL_BRI_INC = 276,
     ACT_PICCO_FL_WARM_DEC = 277,
@@ -246,7 +247,7 @@ struct PiccoCfg {
     uint8_t margins;   /* 0 narrow, 1 normal, 2 wide */
     uint8_t dark;      /* reader in white on black */
 };
-static PiccoCfg s_cfg = {0, 1, 0, 2, 0, 1, 1, 0};
+static PiccoCfg s_cfg = {0, 2, 0, 2, 0, 1, 1, 0};   /* text size Large: Medium read small */
 enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_DEVICE, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
@@ -425,12 +426,16 @@ static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int 
  * reopened at start-up either. */
 static uint8_t *s_manga_bw1;       /* the page on screen, 480x800 BW1 (PSRAM) */
 static bool s_manga_bw1_ok = false;
+static bool s_manga_zoom = false;  /* twice the size, a quarter at a time */
+static int s_zoom_q = 0;           /* 0 top right, 1 top left, 2 bottom right, 3 bottom left */
+static bool s_rmenu = false;       /* the in-book menu (swipe down from the top) */
+static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
 static esp_err_t show_manga_page(int page)
 {
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     s_open_guard = OPEN_GUARD_MAGIC;
-    esp_err_t err = picco_manga_render_bw1(page, s_manga_bw1);
+    esp_err_t err = picco_manga_render_bw1_zoom(page, s_manga_bw1, s_manga_zoom ? s_zoom_q : -1);
     s_open_guard = 0;
     s_manga_bw1_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
@@ -479,6 +484,21 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
         s_feed_pos = s_feed_count = 0;
         picco_news_mark_read(s_doc_path);   /* news only: deleted a minute after you leave it */
+        s_rmenu = false;
+        s_zoom_q = 0;
+        if (show_now) {   /* the first few books and manga say how to turn pages */
+            nvs_handle_t hh;
+            uint8_t n = 0;
+            if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
+                nvs_get_u8(hh, "hints", &n);
+                if (n < 3) {
+                    s_hint_until_us = esp_timer_get_time() + 5000000;
+                    nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
+                    nvs_commit(hh);
+                }
+                nvs_close(hh);
+            }
+        }
         s_cont_cover_state = 0;
         strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
         navigation_changed();
@@ -1491,6 +1511,17 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
     if (s_page == HUB_ASSIST) {
+        int n;
+        assist_actions(&n);
+        if (row >= n) {   /* a suggested question */
+            char sugg[4][72];
+            int k = assist_suggestions(sugg);
+            if (row - n < k) {
+                assist_send("ask", sugg[row - n]);
+                request_draw();
+            }
+            return;
+        }
         s_assist_focus = row;
         run_assist(row);
         return;
@@ -1519,6 +1550,30 @@ static const AssistAction GENERAL_ACTIONS[] = {
 };
 static const AssistAction FOLLOW_ACTION = {"Follow up on that...", "follow", true};
 static char s_last_q[160];   /* the last question asked, for a follow-up */
+static bool s_assist_answering = false;   /* asked something since Ask opened: show the answer, not suggestions */
+static uint32_t s_sugg_seen = 0;
+
+/* The suggested questions, split into lines (at most 4, trimmed). */
+static int assist_suggestions(char out[4][72])
+{
+    const char *p = picco_ai_suggestions();
+    int k = 0;
+    while (*p && k < 4) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len && (p[0] == ' ' || p[0] == '-' || p[0] == '*')) { p++; len--; }
+        while (len && (p[len - 1] == ' ' || p[len - 1] == '\r')) len--;
+        if (len > 3) {
+            if (len > 71) len = 71;
+            memcpy(out[k], p, len);
+            out[k][len] = '\0';
+            k++;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return k;
+}
 
 /* The actions, with "Follow up" first once there's an answer to follow up on. */
 static const AssistAction *assist_actions(int *n)
@@ -1538,9 +1593,11 @@ static const AssistAction *assist_actions(int *n)
 static void assist_send(const char *task, const char *question)
 {
     s_assist_scroll = 0;
+    s_assist_answering = true;
     if (strcmp(task, "follow") != 0) {
         strlcpy(s_last_q, question && question[0] ? question : task, sizeof(s_last_q));
-        picco_ai_start(task, question, s_assist_ctx);
+        if (picco_ai_start(task, question, s_assist_ctx) == ESP_ERR_INVALID_STATE && picco_ai_configured())
+            toast("One moment: still getting suggestions");
         return;
     }
     char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
@@ -1573,6 +1630,8 @@ static void open_assistant(void)
     }
     s_assist_focus = 0;
     s_assist_scroll = 0;
+    s_assist_answering = false;
+    picco_ai_suggest_start(s_assist_ctx);   /* quietly: they appear when they come */
     enter_page(HUB_ASSIST);
 }
 
@@ -1614,6 +1673,24 @@ static void render_assist(Screen &screen)
         return;
     }
     const char *ans = picco_ai_text();
+    if (!s_assist_answering) {   /* just opened: questions to tap, written for now */
+        char sugg[4][72];
+        int k = assist_suggestions(sugg);
+        draw_text(22, top + 12, FONT_M14, k ? "Try asking" : (picco_ai_configured() ? "Finding things to ask..." : ""), Color::DarkGray);
+        for (int i = 0; i < k; ++i) {
+            Rect r{14, (int16_t)(top + 38 + i * 56), (int16_t)(g_w - 28), 48};
+            t.stroke(r, Paint::solid(Color::Black), 1, 24);
+            draw_text(r.x + 18, r.y + 15, FONT_M14, sugg[i]);
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
+        }
+        if (k) return;
+        if (!picco_ai_configured()) {
+            draw_wrapped(30, top + 40, g_w - 60, FONT_M14,
+                         "Add your Apps Script URL and token, and a Gemini key in the script, to turn this on.", 4, 4, true,
+                         Color::DarkGray);
+        }
+        return;
+    }
     if (!st.ok || !ans[0]) {
         draw_wrapped(30, top + 30, g_w - 60, FONT_M14,
                      st.status[0] ? st.status : (picco_ai_configured() ? "Pick an action, or ask anything."
@@ -1768,6 +1845,19 @@ static void load_cfg(void)
     if (s_cfg.spacing > 2) s_cfg.spacing = 1;
     if (s_cfg.margins > 2) s_cfg.margins = 1;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
+    {   /* once: the old default (Medium) read too small, so Large */
+        nvs_handle_t h2;
+        uint8_t done = 0;
+        if (nvs_open("picco_cfg", NVS_READWRITE, &h2) == ESP_OK) {
+            if (nvs_get_u8(h2, "sz2", &done) != ESP_OK) {
+                if (s_cfg.size < 2) s_cfg.size = 2;
+                nvs_set_blob(h2, "cfg", &s_cfg, sizeof(s_cfg));
+                nvs_set_u8(h2, "sz2", 1);
+                nvs_commit(h2);
+            }
+            nvs_close(h2);
+        }
+    }
     picco_reader_set_sort((picco_sort_t)s_sort);
 }
 
@@ -2319,12 +2409,131 @@ static void render_list(Screen &screen)
     }
 }
 
+/* How to get around a book, for the hint and the menu. */
+static const char *reader_help(bool manga)
+{
+    if (s_cfg.zones == 2) return manga ? "Prev / Next buttons, or Up / Down. Hold: chapter." : "Prev / Next buttons, or Up / Down. Hold: next or previous chapter.";
+    if (s_cfg.zones == 1)
+        return manga ? "Tap the bottom half: next page. Top half: back. Hold: chapter."
+                     : "Tap the bottom half: next page. Top half: back. Hold: next or previous chapter.";
+    return manga ? "Tap the right side: next page. Left side: back. Hold: chapter."
+                 : "Tap the right side: next page. Left side: back. Hold: next or previous chapter.";
+}
+
+static void draw_reader_hint(Screen &screen, bool manga)
+{
+    if (!s_hint_until_us) return;
+    auto &t = screen.frame().target();
+    Rect r{16, (int16_t)(g_h - 190), (int16_t)(g_w - 32), 150};
+    t.fill(r, Paint::solid(Color::White), 14);
+    t.stroke(r, Paint::solid(Color::Black), 3, 14);
+    draw_wrapped(r.x + 18, r.y + 16, r.width - 36, FONT_M16, reader_help(manga), 3, 4, false);
+    draw_text(r.x + 18, r.y + 112, FONT_M14, "Swipe down from the top: menu", Color::DarkGray);
+}
+
+static void reader_menu_button(Screen &screen, int col, int row, const char *label, int id)
+{
+    const int w = (g_w - 44) / 2, h = 52;
+    Rect r{(int16_t)(14 + col * (w + 16)), (int16_t)(60 + row * (h + 10)), (int16_t)w, (int16_t)h};
+    draw_button(screen, r, label, (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + id));
+}
+
+/* The in-book menu: text size, spacing, margins, chapters, dark (books); zoom (manga). */
+static void draw_reader_menu(Screen &screen, bool manga)
+{
+    auto &t = screen.frame().target();
+    const int panel_h = 60 + 4 * 62 + 60;
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
+    t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
+    char title[64];
+    name_without_ext(manga ? s_doc_title : picco_reader_title(), title, sizeof(title));
+    draw_text(16, 18, FONT_M16, title);
+    static const char *const SIZES[4] = {"Small", "Medium", "Large", "Extra large"};
+    static const char *const SPC[3] = {"Tight", "Normal", "Relaxed"};
+    char a[40], b[40];
+    if (manga) {
+        reader_menu_button(screen, 0, 0, s_manga_zoom ? "Zoom: 2x (on)" : "Zoom: fit page", 6);
+        reader_menu_button(screen, 1, 0, "Close", 7);
+        reader_menu_button(screen, 0, 1, "< Chapter", 4);
+        reader_menu_button(screen, 1, 1, "Chapter >", 5);
+    } else {
+        snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size & 3]);
+        reader_menu_button(screen, 0, 0, a, 0);
+        reader_menu_button(screen, 1, 0, "A+   Bigger", 1);
+        snprintf(a, sizeof(a), "Spacing: %s", SPC[s_cfg.spacing % 3]);
+        snprintf(b, sizeof(b), "Margins: %s", SPC[s_cfg.margins % 3]);
+        reader_menu_button(screen, 0, 1, a, 2);
+        reader_menu_button(screen, 1, 1, b, 3);
+        reader_menu_button(screen, 0, 2, doc_is_news() ? "< Article" : "< Chapter", 4);
+        reader_menu_button(screen, 1, 2, doc_is_news() ? "Article >" : "Chapter >", 5);
+        reader_menu_button(screen, 0, 3, s_cfg.dark ? "Dark: on" : "Dark: off", 6);
+        reader_menu_button(screen, 1, 3, "Close", 7);
+    }
+    draw_wrapped(16, panel_h - 54, g_w - 32, FONT_M14, reader_help(manga), 2, 2, false, Color::DarkGray);
+    /* Tapping below the menu closes it. */
+    screen.frame().hit(Rect{0, (int16_t)panel_h, (int16_t)g_w, (int16_t)(g_h - panel_h)},
+                       (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 8));
+}
+
+/* A manga page turn; zoomed, the next quarter first (manga order), then the next page. */
+static void manga_turn(int dir)
+{
+    int p = picco_manga_current_page();
+    if (s_manga_zoom) {
+        if (dir > 0 && s_zoom_q < 3) { s_zoom_q++; show_manga_page(p); return; }
+        if (dir < 0 && s_zoom_q > 0) { s_zoom_q--; show_manga_page(p); return; }
+    }
+    int np = p + dir;
+    if (np < 0 || np >= picco_manga_page_count()) {
+        toast(dir > 0 ? "Last page" : "First page");
+        return;
+    }
+    s_zoom_q = dir > 0 ? 0 : 3;
+    show_manga_page(np);
+    s_manga_page_saved = np;
+}
+
+
+static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
+{
+    int id = (int)(ev.action - ACT_PICCO_RMENU_BASE);
+    bool manga = s_page == HUB_MANGA_READ;
+    switch (id) {
+    case 0: if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
+    case 1: if (s_cfg.size < 3) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
+    case 2: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg(); break;
+    case 3: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg(); break;
+    case 4: case 5:
+        s_rmenu = false;
+        apply_key(id == 5 ? PICCO_KEY_NEXT_CHAPTER : PICCO_KEY_PREV_CHAPTER);
+        return;
+    case 6:
+        if (manga) {
+            s_manga_zoom = !s_manga_zoom;
+            s_zoom_q = 0;
+            s_rmenu = false;
+            show_manga_page(picco_manga_current_page());
+            return;
+        }
+        s_cfg.dark = !s_cfg.dark;
+        save_cfg();
+        break;
+    default:   /* Close, or a tap below the menu */
+        s_rmenu = false;
+        break;
+    }
+    picco_eink_force_clean_next();
+    request_draw();
+}
+
 static void render_text_reader(Screen &screen)
 {
     char title[64];
     name_without_ext(picco_reader_title(), title, sizeof(title));
-    draw_header(screen, title, true);
-    if (doc_is_news()) draw_trash_button(screen);
+    if (!s_rmenu) {
+        draw_header(screen, title, true);
+        if (doc_is_news()) draw_trash_button(screen);
+    }
 
     const FontId font = reader_font();
     size_t off = 0, total = 0;
@@ -2398,6 +2607,11 @@ static void render_text_reader(Screen &screen)
     } else {
         snprintf(foot, sizeof(foot), "%d%%", pct);
     }
+    if (s_rmenu) {
+        draw_text_centered(g_w / 2, g_h - 26, FONT_M14, foot, s_cfg.dark ? Color::White : Color::DarkGray);
+        draw_reader_menu(screen, false);
+        return;
+    }
     if (s_cfg.zones == 2) {
         draw_text_centered(g_w / 2, g_h - 42, FONT_M14, foot, Color::DarkGray);
         draw_button(screen, Rect{14, (int16_t)(g_h - 58), 110, 46}, "< Prev", ACT_PICCO_READ_PREV);
@@ -2406,6 +2620,7 @@ static void render_text_reader(Screen &screen)
         draw_text_centered(g_w / 2, g_h - 26, FONT_M14, foot, s_cfg.dark ? Color::White : Color::DarkGray);
         add_reader_zones(screen, 60, g_h - foot_h);
     }
+    draw_reader_hint(screen, false);
 }
 
 static void render_muse_chat(Screen &screen)
@@ -2720,8 +2935,8 @@ static void render_frontlight(Screen &screen)
     draw_slider(screen, 170, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
     draw_text_centered(g_w / 2, 330, FONT_M20, w_lbl);
     draw_slider(screen, 380, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
-    draw_wrapped(30, 560, g_w - 60, FONT_M14, "Tap anywhere on a bar, or swipe left and right to change the brightness.",
-                 3, 4, true, Color::DarkGray);
+    draw_wrapped(30, 560, g_w - 60, FONT_M14, "Tap anywhere on a bar, or swipe left and right along it. Warmth mixes the warm "
+                 "LEDs in: easiest to see with the light up.", 4, 4, true, Color::DarkGray);
 }
 
 static void render_keyboard(Screen &screen)
@@ -3110,6 +3325,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
+    for (int i = 0; i <= 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + i), on_reader_menu);
     for (int i = 0; i < SLIDER_STEPS; ++i) {
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_BRI_BASE + i), on_slider);
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_WARM_BASE + i), on_slider);
@@ -3155,9 +3371,14 @@ void picco_hub_screen(Screen &screen)
             draw_header(screen, "Manga", true);
             draw_text_centered(g_w / 2, g_h / 2, FONT_M16, "Couldn't show this page", Color::DarkGray);
         }
+        if (s_rmenu) {
+            draw_reader_menu(screen, true);
+            break;
+        }
         add_reader_zones(screen, 60, g_h);
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
         screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
+        draw_reader_hint(screen, true);
         break;
     case HUB_SETTINGS:   render_settings(screen); break;
     case HUB_SLEEP:      render_sleep(screen); break;
@@ -3236,6 +3457,7 @@ static void apply_key(int key)
     }
     case HUB_TEXT_READ:
         note_reading_today();
+        if (s_rmenu) { s_rmenu = false; picco_eink_force_clean_next(); request_draw(); return; }
         if (key == PICCO_KEY_UP) { reader_turn(-1); return; }
         else if (key == PICCO_KEY_DOWN) { reader_turn(1); return; }
         else if (doc_is_news() && (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER)) {
@@ -3256,8 +3478,10 @@ static void apply_key(int key)
             s_manga_page_saved = picco_manga_current_page();
             break;
         }
-        if (key == PICCO_KEY_UP) { if (p > 0) show_manga_page(p - 1); }
-        else if (key == PICCO_KEY_DOWN) { if (p + 1 < picco_manga_page_count()) show_manga_page(p + 1); }
+        (void)p;
+        if (s_rmenu) { s_rmenu = false; request_draw(); break; }
+        if (key == PICCO_KEY_UP) manga_turn(-1);
+        else if (key == PICCO_KEY_DOWN) manga_turn(1);
         else { go_back(); break; }
         s_manga_page_saved = picco_manga_current_page();
         break;
@@ -3494,6 +3718,10 @@ static bool hub_tick_inner(void)
             }
         }
     }
+    if (s_hint_until_us && esp_timer_get_time() > s_hint_until_us) {   /* the page-turn hint goes */
+        s_hint_until_us = 0;
+        if (s_active && (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ)) return true;
+    }
     /* Thirty seconds after start-up and still offline: say how to get on Wi-Fi, once. */
     if (s_net_hint_at_us && esp_timer_get_time() > s_net_hint_at_us) {
         s_net_hint_at_us = 0;
@@ -3525,7 +3753,9 @@ static bool hub_tick_inner(void)
         picco_ai_get_status(&ai);
         if (ai.seq != s_ai_seq_seen) {
             s_ai_seq_seen = ai.seq;
-            if (!ai.busy && ai.ok) {
+            bool suggestions = ai.sugg_seq != s_sugg_seen;   /* the quiet suggestions came, not an answer */
+            s_sugg_seen = ai.sugg_seq;
+            if (!suggestions && !ai.busy && ai.ok) {
                 if (strcmp(ai.task, "app") == 0) save_ai_app(picco_ai_text());
                 if (strcmp(ai.task, "note") == 0 && picco_sd_mounted()) {   /* Inko's next sleep-screen line */
                     FILE *f = fopen("/sdcard/.picco_state/note.txt", "wb");
@@ -3630,12 +3860,8 @@ void picco_hub_on_button(unsigned btn_mask)
         if (btn_mask & MUSE_BTN_UP) reader_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) reader_turn(1);
     } else if (s_page == HUB_MANGA_READ) {
-        int p = picco_manga_current_page();
-        if ((btn_mask & MUSE_BTN_UP) && p > 0) {
-            show_manga_page(p - 1);
-        } else if ((btn_mask & MUSE_BTN_DOWN) && p + 1 < picco_manga_page_count()) {
-            show_manga_page(p + 1);
-        }
+        if (btn_mask & MUSE_BTN_UP) manga_turn(-1);
+        else if (btn_mask & MUSE_BTN_DOWN) manga_turn(1);
     } else if (s_page == HUB_LIST) {
         if (btn_mask & MUSE_BTN_UP) {
             s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
@@ -3648,10 +3874,25 @@ void picco_hub_on_button(unsigned btn_mask)
 }
 
 /* Swipes in the Hub stay in the Hub (Settings is under Connect > Wi-Fi). */
-bool picco_hub_swipe(int dx, int dy)
+bool picco_hub_swipe(int dx, int dy, int y0)
 {
     if (!s_active) return false;
     bool vertical = abs(dy) > abs(dx);
+    /* In a book or manga, a swipe down from the top opens its menu; any swipe closes it. */
+    if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) {
+        if (s_rmenu) {
+            s_rmenu = false;
+            picco_eink_force_clean_next();
+            request_draw();
+            return true;
+        }
+        if (vertical && dy > 0 && y0 < 140) {
+            s_rmenu = true;
+            s_hint_until_us = 0;
+            request_draw();
+            return true;
+        }
+    }
     switch (s_page) {
     case HUB_TEXT_READ:
         note_reading_today();
@@ -3659,14 +3900,20 @@ bool picco_hub_swipe(int dx, int dy)
         else reader_turn((vertical ? dy : dx) < 0 ? 1 : -1);                    /* a page */
         return true;
     case HUB_MANGA_READ:
-        if (!vertical) apply_key(dx < 0 ? PICCO_KEY_DOWN : PICCO_KEY_UP);
+        if (!vertical) manga_turn(dx < 0 ? 1 : -1);
         return true;
     case HUB_FRONTLIGHT:
-        if (!vertical) {   /* drag the brightness: the bar's width is 0 to 100% */
+        if (!vertical) {   /* drag a bar: the one the swipe started on (warmth is the lower one) */
             uint8_t bri = 0, warm = 0;
             picco_frontlight_get(&bri, &warm);
-            int v = bri + dx * 100 / (g_w - 2 * SLIDER_X);
-            picco_frontlight_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), warm);
+            int delta = dx * 100 / (g_w - 2 * SLIDER_X);
+            if (y0 >= 300) {
+                int v = warm + delta;
+                picco_frontlight_set(bri, (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v));
+            } else {
+                int v = bri + delta;
+                picco_frontlight_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), warm);
+            }
             request_draw();
         }
         return true;

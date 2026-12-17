@@ -23,10 +23,23 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+
+/* With code running from PSRAM (SPIRAM_XIP_FROM_PSRAM) a flash access leaves the
+ * cache on, so a PSRAM stack is safe for flash too: jobs then start there first
+ * and leave internal RAM to TLS and Wi-Fi. */
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+#define PICCO_PSRAM_STACK_FLASH_SAFE 1
+#else
+#define PICCO_PSRAM_STACK_FLASH_SAFE 0
+#endif
 
 static inline bool picco_task_spawn(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
                                     UBaseType_t prio)
 {
+#if PICCO_PSRAM_STACK_FLASH_SAFE
+    if (xTaskCreateWithCaps(fn, name, stack + 2048, arg, prio, NULL, MALLOC_CAP_SPIRAM) == pdPASS) return true;
+#endif
     if (xTaskCreate(fn, name, stack, arg, prio, NULL) == pdPASS) return true;
     if (xTaskCreateWithCaps(fn, name, stack + 2048, arg, prio, NULL, MALLOC_CAP_SPIRAM) == pdPASS) {
         ESP_LOGI("picco.task", "%s: PSRAM stack (internal free %u)", name,
@@ -40,6 +53,12 @@ static inline bool picco_task_spawn(TaskFunction_t fn, const char *name, uint32_
 static inline bool picco_task_on_psram(void)
 {
     return esp_ptr_external_ram(pxTaskGetStackStart(NULL));
+}
+
+/* True where this task may read or write flash (NVS, partitions, OTA) itself. */
+static inline bool picco_flash_safe_here(void)
+{
+    return PICCO_PSRAM_STACK_FLASH_SAFE || !picco_task_on_psram();
 }
 
 /* End the calling task, however it was created. */
@@ -65,7 +84,7 @@ static inline void picco_internal_call_cb(void *p)
 /* Run fn(arg) where flash writes are safe, and wait for it. */
 static inline void picco_on_internal_stack(void (*fn)(void *), void *arg)
 {
-    if (!picco_task_on_psram()) {
+    if (picco_flash_safe_here()) {
         fn(arg);
         return;
     }

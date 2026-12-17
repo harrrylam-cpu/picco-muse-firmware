@@ -29,6 +29,8 @@ static volatile bool s_busy;
 static char s_task[12];
 static char *s_q, *s_ctx;      /* PSRAM copies for the worker */
 static char *s_text;           /* PSRAM */
+static char *s_sugg;           /* PSRAM: suggested questions, one per line */
+static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
 
 typedef struct { char *buf; size_t len; } body_t;
 
@@ -78,6 +80,8 @@ static void ai_task(void *arg)
     char *ec = (char *)heap_caps_malloc(AI_CTX_MAX * 3 + 1, MALLOC_CAP_SPIRAM);
     char *etok = (char *)heap_caps_malloc(128 * 3 + 1, MALLOC_CAP_SPIRAM);
     body_t body = {(char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM), 0};
+    const bool quiet = s_quiet;
+    picco_ai_status_t keep = s_st;   /* restored after quiet work */
     s_st.ok = false;
     if (!url || !eq || !ec || !etok || !body.buf) {
         set_status("Out of memory");
@@ -109,7 +113,10 @@ static void ai_task(void *arg)
             const cJSON *ok = r ? cJSON_GetObjectItem(r, "ok") : NULL;
             const cJSON *text = r ? cJSON_GetObjectItem(r, "text") : NULL;
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
-            if (cJSON_IsTrue(ok) && cJSON_IsString(text)) {
+            if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text)) {
+                if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
+                if (s_sugg) strlcpy(s_sugg, text->valuestring, 512);
+            } else if (cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
                 if (s_text) strlcpy(s_text, text->valuestring, AI_REPLY_MAX);
                 s_st.ok = true;
@@ -133,6 +140,13 @@ static void ai_task(void *arg)
     free(url); free(eq); free(ec); free(etok); free(body.buf);
     free(s_q); free(s_ctx);
     s_q = s_ctx = NULL;
+    if (quiet) {   /* the answer on screen and its status stay as they were */
+        uint32_t seq = s_st.seq;
+        s_st = keep;
+        s_st.seq = seq;
+        s_st.sugg_seq++;
+    }
+    s_quiet = false;
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
@@ -170,6 +184,27 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     }
     return ESP_OK;
 }
+
+esp_err_t picco_ai_suggest_start(const char *context)
+{
+    if (s_busy) return ESP_ERR_INVALID_STATE;
+    if (!picco_ai_configured()) return ESP_ERR_INVALID_STATE;
+    s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
+    s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
+    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL; return ESP_ERR_NO_MEM; }
+    if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
+    strlcpy(s_task, "suggest", sizeof(s_task));
+    s_quiet = true;
+    s_busy = true;   /* not s_st.busy: nothing on screen says "Thinking" */
+    if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
+        s_quiet = false;
+        s_busy = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+const char *picco_ai_suggestions(void) { return s_sugg ? s_sugg : ""; }
 
 void picco_ai_get_status(picco_ai_status_t *out) { if (out) *out = s_st; }
 const char *picco_ai_text(void) { return s_text ? s_text : ""; }

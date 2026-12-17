@@ -851,19 +851,20 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
 }
 
 /* Fit src (sw x sh gray) into 480x800 keeping aspect; rotate landscape spreads. */
-static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
+/* Fit src into W x H (a page, or a zoomed page twice the size), keeping its shape. */
+static void fit_to_size(const uint8_t *src, int sw, int sh, uint8_t *dst, int W, int H)
 {
-    memset(dst, 0xFF, PAGE_W * PAGE_H);
+    memset(dst, 0xFF, W * H);
     bool rot = sw > sh * 12 / 10;
     int rw = rot ? sh : sw, rh = rot ? sw : sh; /* logical size after rotation */
-    int dw = PAGE_W, dh = rh * PAGE_W / rw;
-    if (dh > PAGE_H) {
-        dh = PAGE_H;
-        dw = rw * PAGE_H / rh;
+    int dw = W, dh = rh * W / rw;
+    if (dh > H) {
+        dh = H;
+        dw = rw * H / rh;
     }
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
-    int ox = (PAGE_W - dw) / 2, oy = (PAGE_H - dh) / 2;
+    int ox = (W - dw) / 2, oy = (H - dh) / 2;
     for (int y = 0; y < dh; ++y) {
         int ry0 = y * rh / dh, ry1 = (y + 1) * rh / dh;
         if (ry1 <= ry0) ry1 = ry0 + 1;
@@ -879,10 +880,12 @@ static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst)
                     n++;
                 }
             }
-            dst[(oy + y) * PAGE_W + ox + x] = n ? (uint8_t)(sum / n) : 0xFF;
+            dst[(oy + y) * W + ox + x] = n ? (uint8_t)(sum / n) : 0xFF;
         }
     }
 }
+
+static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst) { fit_to_size(src, sw, sh, dst, PAGE_W, PAGE_H); }
 
 /* ─── PNG ──────────────────────────────────────────────────────────────────
  * Decoded a row at a time (inflate into a 32 KB window, unfilter, to gray) and
@@ -1069,6 +1072,33 @@ esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
     fit_to_page(tmp, w, h, gray);
     free(tmp);
     return ESP_OK;
+}
+
+esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, int W, int H)
+{
+    if (!img || !gray) return ESP_ERR_INVALID_ARG;
+    int w = 0, h = 0;
+    uint8_t *tmp = image_decode_gray(img, len, W, W, &w, &h);
+    if (!tmp) return ESP_FAIL;
+    fit_to_size(tmp, w, h, gray, W, H);
+    free(tmp);
+    return ESP_OK;
+}
+
+esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)
+{
+    if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
+    const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
+    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") || has_ext(e->name, ".png"))) {
+        memset(gray, 0xFF, (size_t)W * H);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    size_t len = 0;
+    uint8_t *img = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
+    if (!img) return ESP_ERR_NO_MEM;
+    esp_err_t err = picco_fmt_image_sized(img, len, gray, W, H);
+    free(img);
+    return err;
 }
 
 esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
