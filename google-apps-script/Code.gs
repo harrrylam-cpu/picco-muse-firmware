@@ -812,6 +812,9 @@ function fetchAllSafe_(urls, asBrowser) {
  */
 const AI_TASKS = {
   ask:     'Answer the question. Plain text, no markdown, under 180 words.',
+  follow:  'Continue the conversation: answer the follow-up using the earlier question and answer in the context. Plain text, no markdown, under 180 words.',
+  news:    'From these saved news stories, write today\'s news in 6 to 8 short lines, most important first, ' +
+           'Vancouver and B.C. first when there are any. One line per story: what happened, then the outlet in brackets. Plain text.',
   explain: 'Explain this page of a book simply: what happens and anything hard to follow. Plain text, under 150 words.',
   recap:   'Recap the story so far from this page and the title, without spoilers beyond it. Plain text, under 150 words.',
   define:  'Pick the two or three hardest words on this page and define each in one line. Plain text.',
@@ -826,7 +829,10 @@ const AI_TASKS = {
 function aiAnswer_(p) {
   const task = AI_TASKS[p.task] ? p.task : 'ask';
   const question = String(p.q || '').slice(0, 600);
-  const context = String(p.ctx || '').slice(0, 2400);
+  let context = String(p.ctx || '').slice(0, 2400);
+  if (task === 'news') {   // the stories in your Drive's News folder, read here, not on the Picco
+    try { context = recentHeadlines_(30) || 'No news saved yet.'; } catch (err) { context = 'No news saved yet.'; }
+  }
   const system = 'You are the assistant built into a BOOX Picco, a small e-ink reader. ' +
                  'Your answers are shown on a 480x800 black-and-white screen. ' + AI_TASKS[task];
   const user = (context ? 'Context:\n' + context + '\n\n' : '') + (question || '(no question)');

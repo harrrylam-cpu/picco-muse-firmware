@@ -104,6 +104,7 @@ enum KbTarget {
     KB_MUSE_PROMPT,
     KB_OPDS_SEARCH,
     KB_AI_ASK,
+    KB_AI_FOLLOW,   /* a follow-up to the last answer */
     KB_AI_APP,
     KB_SOURCE_URL,   /* a feed or catalog link for Sources */
 };
@@ -1461,6 +1462,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 
 /* ─── The assistant ─────────────────────────────────────────────────────── */
 
+/* Ask: Gemini, through your Apps Script (the key stays in the script). */
 struct AssistAction { const char *label; const char *task; bool keyboard; };
 static const AssistAction READER_ACTIONS[] = {
     {"Explain this page", "explain", false},
@@ -1469,15 +1471,44 @@ static const AssistAction READER_ACTIONS[] = {
     {"Ask about this book...", "ask", true},
 };
 static const AssistAction GENERAL_ACTIONS[] = {
+    {"Ask anything...", "ask", true},
+    {"Today's news, briefly", "news", false},
     {"What should I read next?", "next", false},
     {"Make me an app...", "app", true},
-    {"Inko, say something", "note", false},
-    {"Ask anything...", "ask", true},
 };
+static const AssistAction FOLLOW_ACTION = {"Follow up on that...", "follow", true};
+static char s_last_q[160];   /* the last question asked, for a follow-up */
+
+/* The actions, with "Follow up" first once there's an answer to follow up on. */
 static const AssistAction *assist_actions(int *n)
 {
-    *n = 4;
-    return s_assist_reader ? READER_ACTIONS : GENERAL_ACTIONS;
+    static AssistAction list[5];
+    const AssistAction *base = s_assist_reader ? READER_ACTIONS : GENERAL_ACTIONS;
+    picco_ai_status_t st = {};
+    picco_ai_get_status(&st);
+    int k = 0;
+    if (st.ok && !st.busy && picco_ai_text()[0] && strcmp(st.task, "app") != 0) list[k++] = FOLLOW_ACTION;
+    for (int i = 0; i < 4; ++i) list[k++] = base[i];
+    *n = k;
+    return list;
+}
+
+/* Sends a question; a follow-up carries the last question and answer. */
+static void assist_send(const char *task, const char *question)
+{
+    s_assist_scroll = 0;
+    if (strcmp(task, "follow") != 0) {
+        strlcpy(s_last_q, question && question[0] ? question : task, sizeof(s_last_q));
+        picco_ai_start(task, question, s_assist_ctx);
+        return;
+    }
+    char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
+    if (!ctx) return;
+    snprintf(ctx, 1300, "Earlier question: %.150s\nYour answer: %.650s\n%.400s", s_last_q, picco_ai_text(),
+             s_assist_ctx ? s_assist_ctx : "");
+    picco_ai_start("follow", question, ctx);
+    strlcpy(s_last_q, question, sizeof(s_last_q));
+    free(ctx);
 }
 
 static void open_assistant(void)
@@ -1514,11 +1545,11 @@ static void run_assist(int i)
         return;
     }
     if (acts[i].keyboard) {
-        open_keyboard(strcmp(acts[i].task, "app") == 0 ? KB_AI_APP : KB_AI_ASK, HUB_ASSIST);
+        KbTarget kt = strcmp(acts[i].task, "app") == 0 ? KB_AI_APP : strcmp(acts[i].task, "follow") == 0 ? KB_AI_FOLLOW : KB_AI_ASK;
+        open_keyboard(kt, HUB_ASSIST);
         return;
     }
-    s_assist_scroll = 0;
-    picco_ai_start(acts[i].task, "", s_assist_ctx);
+    assist_send(acts[i].task, "");
     request_draw();
 }
 
@@ -2717,8 +2748,7 @@ static void activate_tile(int idx)
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
     case HI_ASK:
-        if (picco_ai_configured()) open_assistant();
-        else enter_page(HUB_MUSE_CHAT);
+        open_assistant();   /* Gemini through your Apps Script; it says what to set up if it isn't */
         break;
     case HI_CATALOG:
         picco_opds_init();
@@ -2881,9 +2911,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_KB_OK:
-        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP) && s_kb_buf[0]) {
-            s_assist_scroll = 0;
-            picco_ai_start(s_kb_target == KB_AI_APP ? "app" : "ask", s_kb_buf, s_assist_ctx);
+        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) && s_kb_buf[0]) {
+            assist_send(s_kb_target == KB_AI_APP ? "app" : s_kb_target == KB_AI_FOLLOW ? "follow" : "ask", s_kb_buf);
             enter_page(HUB_ASSIST);
         } else if (s_kb_target == KB_SOURCE_URL && s_kb_buf[0]) {
             picco_sources_add_start(s_kb_buf);
