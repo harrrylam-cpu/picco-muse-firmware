@@ -451,6 +451,7 @@ function runBriefingNow() {
 /* Gemini, with a second model to fall back on. 3.5 and 3.1 Flash Lite each have their own
  * 500-a-day free quota, and "high demand" refusals are usually gone a few seconds later. */
 const GEMINI_FALLBACK_DEFAULT = 'gemini-3.1-flash-lite';
+const GEMINI_SEARCH_MODEL_DEFAULT = 'gemini-2.5-flash-lite';   // 20 a day, with Search
 
 function geminiModels_(props) {
   const list = [props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT];
@@ -506,7 +507,8 @@ function geminiCall_(props, prompt, withSearch) {
   };
   if (!withSearch) return geminiRequest_(props, req);
   req.tools = [{ google_search: {} }];   // grounded in live Google Search results
-  return geminiRequest_(props, req, geminiModels_(props).slice(0, 1));
+  // The free tier gives Google Search to Gemini 2.x only (Gemini 3 and newer: 0 a day).
+  return geminiRequest_(props, req, [props.getProperty('GEMINI_SEARCH_MODEL') || GEMINI_SEARCH_MODEL_DEFAULT]);
 }
 
 /** The newest RSS stories already in the News folder, as notes for Gemini. */
@@ -719,6 +721,7 @@ function syncRssFeeds(budgetMs) {
  *   GEMINI_API_KEY   = your key from Google AI Studio
  *   GEMINI_MODEL     = optional, defaults to gemini-3.5-flash-lite
  *   GEMINI_FALLBACK  = optional, comma-separated, defaults to gemini-3.1-flash-lite
+ *   GEMINI_SEARCH_MODEL = optional, the briefing's web-search model, defaults to gemini-2.5-flash-lite
  *   CLAUDE_API_KEY   = optional, for AI_PROVIDER=claude
  *   CLAUDE_MODEL     = optional, defaults to claude-haiku-5-5
  * The keys never leave this script: the Picco only ever sees the answer text.
