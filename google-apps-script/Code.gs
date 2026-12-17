@@ -31,6 +31,15 @@ const MAX_ARTICLES_PER_FEED = 8;
 // Suggested sources, shown on the Picco under Sync & Sources. `on` = on until you change it.
 // Turn them on or off on the device; add your own RSS, Atom or OPDS links there too.
 const SOURCE_SUGGESTIONS = [
+  // Canada and Vancouver
+  { id: 'cbc_canada', kind: 'news', on: true,  name: 'CBC News: Canada',    note: 'National news from CBC',            url: 'https://www.cbc.ca/webfeed/rss/rss-canada' },
+  { id: 'cbc_bc',     kind: 'news', on: true,  name: 'CBC British Columbia', note: 'B.C. and Vancouver from CBC',      url: 'https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia' },
+  { id: 'ctv',        kind: 'news', on: true,  name: 'CTV News',            note: 'Top stories from CTV',              url: 'https://www.ctvnews.ca/rss/ctvnews-ca-top-stories-public-rss-1.822009' },
+  { id: 'ctv_van',    kind: 'news', on: true,  name: 'CTV News Vancouver',  note: 'Vancouver and the Lower Mainland',  url: 'https://bc.ctvnews.ca/rss/ctv-news-vancouver-1.1176546' },
+  { id: 'global',     kind: 'news', on: true,  name: 'Global News',         note: 'Top stories from Global',           url: 'https://globalnews.ca/feed/' },
+  { id: 'global_bc',  kind: 'news', on: true,  name: 'Global News B.C.',    note: 'B.C. news from Global',             url: 'https://globalnews.ca/bc/feed/' },
+  { id: 'van_sun',    kind: 'news', on: false, name: 'Vancouver Sun',       note: 'Local news and opinion',            url: 'https://vancouversun.com/feed' },
+  { id: 'dailyhive',  kind: 'news', on: false, name: 'Daily Hive Vancouver', note: 'City news, food and events',      url: 'https://dailyhive.com/feed/vancouver' },
   { id: 'hn',        kind: 'news', on: true,  name: 'Hacker News',        note: 'Tech and startups, the front page', url: 'https://hnrss.org/frontpage?count=10' },
   { id: 'npr',       kind: 'news', on: true,  name: 'NPR News',           note: 'US and world headlines',            url: 'https://feeds.npr.org/1001/rss.xml' },
   { id: 'bbc_tech',  kind: 'news', on: true,  name: 'BBC Technology',     note: 'Tech news from the BBC',            url: 'https://feeds.bbci.co.uk/news/technology/rss.xml' },
