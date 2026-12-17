@@ -26,6 +26,10 @@ bool picco_fmt_is_cbz(const char *path);
  * existing cache). Writes the cache path to out_path. */
 esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap);
 
+/* An EPUB picture page ("\x01IMG <path>" line in the text cache): a BW1 bitmap
+ * in PSRAM (caller free()s it). */
+bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h);
+
 /* CBZ comic/manga archives */
 esp_err_t picco_cbz_open(const char *path);
 void picco_cbz_close(void);

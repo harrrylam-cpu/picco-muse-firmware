@@ -2177,8 +2177,54 @@ static void render_text_reader(Screen &screen)
     const int max_lines = body_h / (line_height(font) + line_sp);
     const Color ink = s_cfg.dark ? Color::White : Color::Black;
     if (s_cfg.dark) screen.frame().target().fill(Rect{0, 58, (int16_t)g_w, (int16_t)(g_h - 58)}, Paint::solid(Color::Black));
-    const char *end = draw_page(mx, body_y, g_w - 2 * mx, font, txt, max_lines, line_sp, ink);
-    s_last_page_chars = end > txt ? (size_t)(end - txt) : 1;
+    const char *lead = txt;
+    while (*lead == '\n' || *lead == ' ') lead++;
+    if (strncmp(lead, "\x01IMG ", 5) == 0) {
+        /* An EPUB picture: a page of its own. */
+        const char *nl = strchr(lead, '\n');
+        size_t plen = nl ? (size_t)(nl - lead - 5) : strlen(lead + 5);
+        char ipath[96];
+        if (plen >= sizeof(ipath)) plen = sizeof(ipath) - 1;
+        memcpy(ipath, lead + 5, plen);
+        ipath[plen] = '\0';
+        static uint8_t *s_pic;
+        static int s_pic_w, s_pic_h;
+        static char s_pic_path[96];
+        if (strcmp(s_pic_path, ipath) != 0) {
+            free(s_pic);
+            s_pic = nullptr;
+            s_pic_path[0] = '\0';
+            if (picco_fmt_load_picture(ipath, &s_pic, &s_pic_w, &s_pic_h)) strlcpy(s_pic_path, ipath, sizeof(s_pic_path));
+        }
+        if (s_pic) {
+            freeink::ui::BitmapRef bmp;
+            bmp.data = s_pic;
+            bmp.width = (uint16_t)s_pic_w;
+            bmp.height = (uint16_t)s_pic_h;
+            bmp.format = freeink::ui::BitmapFormat::BW1;
+            bmp.progmem = false;
+            Rect pr{(int16_t)((g_w - s_pic_w) / 2), (int16_t)(body_y + (body_h - s_pic_h) / 2), (int16_t)s_pic_w,
+                    (int16_t)s_pic_h};
+            screen.frame().target().fill(pr, Paint::solid(Color::White));
+            screen.frame().target().bitmap(pr, bmp, freeink::ui::BitmapMode::Stretch);
+        } else {
+            draw_text_centered(g_w / 2, body_y + body_h / 2, FONT_M16, "(picture)", Color::DarkGray);
+        }
+        const char *end = nl ? nl + 1 : lead + strlen(lead);
+        while (*end == '\n') end++;
+        s_last_page_chars = (size_t)(end - txt);
+    } else {
+        /* Text stops before the next picture: it starts a page of its own. */
+        char *pic = nullptr;
+        for (char *q = (char *)txt; *q && q < txt + 4096; ++q) {
+            if (q[0] == '\n' && q[1] == '\x01' && strncmp(q + 1, "\x01IMG ", 5) == 0) { pic = q + 1; break; }
+        }
+        char saved = 0;
+        if (pic) { saved = *pic; *pic = '\0'; }
+        const char *end = draw_page(mx, body_y, g_w - 2 * mx, font, txt, max_lines, line_sp, ink);
+        if (pic) *pic = saved;
+        s_last_page_chars = end > txt ? (size_t)(end - txt) : 1;
+    }
 
     int pct = (total > 0) ? (int)((off * 100) / total) : 100;
     char foot[64];

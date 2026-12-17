@@ -48,7 +48,7 @@ static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
         h *= 16777619u;
     }
     h ^= (uint32_t)size;
-    h ^= 0x76320000u;   /* cache format v2: chapters start with a form feed */
+    h ^= 0x76330000u;   /* cache format v3: chapters start with a form feed; pictures are marker lines */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
 }
 
@@ -112,7 +112,15 @@ typedef struct {
     int newlines; /* consecutive newlines just written */
     bool space;   /* last char written was whitespace */
     size_t chars;
+    /* EPUB pictures (NULL zip: none, as for PDF) */
+    const picco_zip_t *zip;
+    char chap_dir[200];   /* the chapter file's folder in the archive, for relative src */
+    char img_base[64];    /* cache path prefix for this book's pictures */
+    int images;
 } txt_t;
+
+static void epub_picture(txt_t *t, const char *src);
+static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh);
 
 static void txt_newline(txt_t *t, int want)
 {
@@ -208,6 +216,12 @@ static void html_to_text(const char *html, txt_t *t)
                     p = ce ? ce + 3 : end + 1;
                     continue;
                 }
+            }
+            if (!closing && t->zip && (strcasecmp(name, "img") == 0 || strcasecmp(name, "image") == 0)) {
+                char src[200];
+                if (tag_attr(p, end, "src", src, sizeof(src)) || tag_attr(p, end, "xlink:href", src, sizeof(src)) ||
+                    tag_attr(p, end, "href", src, sizeof(src)))
+                    epub_picture(t, src);
             }
             if (is_block_tag(name)) {
                 bool heading = (name[0] == 'h' && isdigit((unsigned char)name[1]));
@@ -329,7 +343,14 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     mkdir(CACHE_DIR, 0775);
     out = fopen(dst, "wb");
     if (!out) goto done;
-    txt_t t = {.out = out, .newlines = 2, .space = true};
+    txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z};
+    {   /* pictures go next to the text cache: <cache name>_<n>.pim */
+        const char *dot = strrchr(dst, '.');
+        size_t n = dot ? (size_t)(dot - dst) : strlen(dst);
+        if (n >= sizeof(t.img_base)) n = sizeof(t.img_base) - 1;
+        memcpy(t.img_base, dst, n);
+        t.img_base[n] = '\0';
+    }
 
     int chapters = 0;
     for (const char *p = ci_find((const char *)opf, "<itemref "); p; p = ci_find(p + 8, "<itemref ")) {
@@ -345,6 +366,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             if (hi < 0) break;
             uint8_t *html = picco_zip_extract(&z, hi, NULL);
             if (html) {
+                path_dir(full, t.chap_dir, sizeof(t.chap_dir));
                 fputc('\f', out);   /* chapter mark: the reader's long-press jumps here */
                 html_to_text((const char *)html, &t);
                 txt_newline(&t, 2);
@@ -354,7 +376,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             break;
         }
     }
-    ESP_LOGI(TAG, "EPUB %s: %d chapters, %u chars", src, chapters, (unsigned)t.chars);
+    ESP_LOGI(TAG, "EPUB %s: %d chapters, %u chars, %d pictures", src, chapters, (unsigned)t.chars, t.images);
     err = (chapters > 0 && t.chars > 0) ? ESP_OK : ESP_FAIL;
 
 done:
@@ -365,6 +387,129 @@ done:
     free(man);
     picco_zip_close(&z);
     return err;
+}
+
+/* ─── EPUB pictures ──────────────────────────────────────────────────────────
+ * Each JPEG picture becomes its own page: decoded, fitted into the reader's page
+ * area and dithered to 1 bit, saved as <cache>_<n>.pim ("PIM1", w, h as 16-bit
+ * little-endian, then BW1 rows), and marked in the text by a line
+ * "\x01IMG <path>" that the reader shows as a picture page. */
+
+#define PICTURE_MAX_W 460
+#define PICTURE_MAX_H 660
+#define PICTURES_MAX 300
+
+static void fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, uint8_t *bw1)
+{
+    int16_t *err = (int16_t *)heap_caps_malloc((size_t)dw * dh * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    const int bpr = (dw + 7) / 8;
+    memset(bw1, 0, (size_t)bpr * dh);
+    if (!err) return;
+    for (int y = 0; y < dh; ++y) {   /* box-average down, nearest up */
+        int y0 = y * sh / dh, y1 = (y + 1) * sh / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int x0 = x * sw / dw, x1 = (x + 1) * sw / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned sum = 0, n = 0;
+            for (int yy = y0; yy < y1 && yy < sh; ++yy)
+                for (int xx = x0; xx < x1 && xx < sw; ++xx) { sum += src[yy * sw + xx]; n++; }
+            err[y * dw + x] = (int16_t)(n ? sum / n : 255);
+        }
+    }
+    for (int y = 0; y < dh; ++y) {   /* Floyd-Steinberg */
+        for (int x = 0; x < dw; ++x) {
+            int v = err[y * dw + x];
+            int out = v < 128 ? 0 : 255;
+            if (out == 0) bw1[y * bpr + x / 8] |= (uint8_t)(0x80 >> (x % 8));   /* set bit = ink */
+            int e = v - out;
+            if (x + 1 < dw) err[y * dw + x + 1] += (int16_t)(e * 7 / 16);
+            if (y + 1 < dh) {
+                if (x > 0) err[(y + 1) * dw + x - 1] += (int16_t)(e * 3 / 16);
+                err[(y + 1) * dw + x] += (int16_t)(e * 5 / 16);
+                if (x + 1 < dw) err[(y + 1) * dw + x + 1] += (int16_t)(e / 16);
+            }
+        }
+    }
+    free(err);
+}
+
+static void epub_picture(txt_t *t, const char *src)
+{
+    if (!t->zip || t->images >= PICTURES_MAX || strncmp(src, "data:", 5) == 0) return;
+    char full[256];
+    join_path(t->chap_dir, src, full, sizeof(full));
+    int idx = picco_zip_find(t->zip, full);
+    if (idx < 0) return;
+    size_t len = 0;
+    uint8_t *jpg = picco_zip_extract(t->zip, idx, &len);
+    if (!jpg) return;
+    if (len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) {   /* PNG, GIF, SVG: not decoded on the Picco */
+        free(jpg);
+        return;
+    }
+    int gw = 0, gh = 0;
+    uint8_t *gray = jpeg_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh);
+    free(jpg);
+    if (!gray) return;
+    if (gw * gh < 96 * 96) {   /* an ornament or a drop cap, not a picture */
+        free(gray);
+        return;
+    }
+    /* Fit the page area, keeping its shape; small pictures grow at most 2x. */
+    int dw = PICTURE_MAX_W, dh = gh * PICTURE_MAX_W / gw;
+    if (dh > PICTURE_MAX_H) { dh = PICTURE_MAX_H; dw = gw * PICTURE_MAX_H / gh; }
+    if (dw > gw * 2) { dw = gw * 2; dh = gh * 2; }
+    if (dw < 8) dw = 8;
+    if (dh < 8) dh = 8;
+    size_t bytes = (size_t)((dw + 7) / 8) * dh;
+    uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (bw1) {
+        fit_dither_bw1(gray, gw, gh, dw, dh, bw1);
+        char path[96];
+        snprintf(path, sizeof(path), "%.60s_%d.pim", t->img_base, t->images);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            uint8_t hdr[8] = {'P', 'I', 'M', '1', (uint8_t)dw, (uint8_t)(dw >> 8), (uint8_t)dh, (uint8_t)(dh >> 8)};
+            bool ok = fwrite(hdr, 1, 8, f) == 8 && fwrite(bw1, 1, bytes, f) == bytes;
+            fclose(f);
+            if (ok) {
+                txt_newline(t, 2);
+                fprintf(t->out, "\x01IMG %s\n", path);
+                t->newlines = 1;
+                t->space = true;
+                t->images++;
+            } else {
+                remove(path);
+            }
+        }
+        free(bw1);
+    }
+    free(gray);
+}
+
+bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hdr[8];
+    bool ok = false;
+    if (fread(hdr, 1, 8, f) == 8 && memcmp(hdr, "PIM1", 4) == 0) {
+        int pw = hdr[4] | (hdr[5] << 8), ph = hdr[6] | (hdr[7] << 8);
+        size_t bytes = (size_t)((pw + 7) / 8) * ph;
+        uint8_t *b = (pw > 0 && ph > 0 && pw <= 480 && ph <= 800)
+                         ? (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM) : NULL;
+        if (b && fread(b, 1, bytes, f) == bytes) {
+            *bw1 = b;
+            *w = pw;
+            *h = ph;
+            ok = true;
+        } else {
+            free(b);
+        }
+    }
+    fclose(f);
+    return ok;
 }
 
 /* ─── PDF (best-effort text extraction) ──────────────────────────────────── */
@@ -640,6 +785,7 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
     if (len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) return NULL;
     const size_t pool_sz = 32 * 1024;
     void *pool = heap_caps_malloc(pool_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!pool) pool = heap_caps_malloc(pool_sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* slower, but works */
     if (!pool) return NULL;
     jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
     JDEC jd;
