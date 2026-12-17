@@ -2,6 +2,7 @@
  * BOOX Picco — the Picco Store client.
  */
 #include "picco_store.h"
+#include "picco_task.h"
 #include "picco_hw.h"
 
 #include <stdio.h>
@@ -176,7 +177,7 @@ static void finish(void)
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 static void refresh_task(void *arg)
@@ -242,7 +243,7 @@ static esp_err_t spawn(TaskFunction_t fn, const char *name)
     }
     s_busy = true;
     s_st.busy = true;
-    if (xTaskCreate(fn, name, 8192, NULL, 3, NULL) != pdPASS) {
+    if (!picco_task_spawn(fn, name, 8192, NULL, 3)) {
         s_busy = false;
         s_st.busy = false;
         return ESP_ERR_NO_MEM;

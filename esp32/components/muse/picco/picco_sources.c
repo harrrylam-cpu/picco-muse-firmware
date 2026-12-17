@@ -3,6 +3,7 @@
  */
 
 #include "picco_sources.h"
+#include "picco_task.h"
 #include "picco_hw.h"
 #include "picco_opds.h"
 #include "picco_sync.h"
@@ -207,7 +208,7 @@ static void sources_task(void *arg)
     s_status.ok = ok;
     s_status.busy = false;
     s_status.seq++;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 static esp_err_t start_job(job_t job, const char *msg)
@@ -220,7 +221,7 @@ static esp_err_t start_job(job_t job, const char *msg)
     if (s_status.busy) return ESP_ERR_INVALID_STATE;
     s_status.busy = true;
     set_msg(msg);
-    if (xTaskCreate(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3, NULL) != pdPASS) {
+    if (!picco_task_spawn(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3)) {
         s_status.busy = false;
         set_msg("Out of memory");
         return ESP_ERR_NO_MEM;

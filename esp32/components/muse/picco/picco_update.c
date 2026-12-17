@@ -4,6 +4,7 @@
  */
 
 #include "picco_update.h"
+#include "picco_task.h"
 #include "picco_hw.h"
 
 #include <stdio.h>
@@ -244,7 +245,7 @@ static void task_check(void *arg)
     do_check();
     s_st.running = false;
     s_busy = false;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 static void task_download(void *arg)
@@ -253,14 +254,14 @@ static void task_download(void *arg)
     do_download();
     s_st.running = false;
     s_busy = false;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 static esp_err_t spawn(TaskFunction_t fn, const char *name)
 {
     if (s_busy) return ESP_ERR_INVALID_STATE;
     s_busy = true;
-    if (xTaskCreate(fn, name, 8192, NULL, 4, NULL) != pdPASS) {
+    if (!picco_task_spawn(fn, name, 8192, NULL, 4)) {
         s_busy = false;
         return ESP_ERR_NO_MEM;
     }

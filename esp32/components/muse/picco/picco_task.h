@@ -1,0 +1,80 @@
+/*
+ * BOOX Picco: background jobs (sync, AI, Store, sources, updates).
+ *
+ * Once Wi-Fi and Bluetooth are up, internal RAM rarely has 8-10 KB in one
+ * piece, so xTaskCreate() failed and jobs said "Out of memory". These start
+ * the task with an internal stack when there's room, else with a PSRAM stack.
+ *
+ * A PSRAM-stack task must not write flash (NVS, OTA): the cache is off while
+ * flash is written and the stack would vanish. picco_on_internal_stack() runs
+ * such a call on the esp_timer task instead and waits for it.
+ */
+#pragma once
+
+#include <stdbool.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_memory_utils.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+static inline bool picco_task_spawn(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                    UBaseType_t prio)
+{
+    if (xTaskCreate(fn, name, stack, arg, prio, NULL) == pdPASS) return true;
+    if (xTaskCreateWithCaps(fn, name, stack + 2048, arg, prio, NULL, MALLOC_CAP_SPIRAM) == pdPASS) {
+        ESP_LOGI("picco.task", "%s: PSRAM stack (internal free %u)", name,
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        return true;
+    }
+    ESP_LOGE("picco.task", "%s: no memory for a task", name);
+    return false;
+}
+
+static inline bool picco_task_on_psram(void)
+{
+    return esp_ptr_external_ram(pxTaskGetStackStart(NULL));
+}
+
+/* End the calling task, however it was created. */
+static inline void picco_task_exit(void)
+{
+    if (picco_task_on_psram()) vTaskDeleteWithCaps(NULL);
+    else vTaskDelete(NULL);
+}
+
+typedef struct {
+    void (*fn)(void *);
+    void *arg;
+    SemaphoreHandle_t done;
+} picco_internal_call_t;
+
+static inline void picco_internal_call_cb(void *p)
+{
+    picco_internal_call_t *c = (picco_internal_call_t *)p;
+    c->fn(c->arg);
+    xSemaphoreGive(c->done);
+}
+
+/* Run fn(arg) where flash writes are safe, and wait for it. */
+static inline void picco_on_internal_stack(void (*fn)(void *), void *arg)
+{
+    if (!picco_task_on_psram()) {
+        fn(arg);
+        return;
+    }
+    picco_internal_call_t c = {fn, arg, xSemaphoreCreateBinary()};
+    esp_timer_handle_t t = NULL;
+    const esp_timer_create_args_t ta = {.callback = picco_internal_call_cb, .arg = &c, .name = "picco_flash"};
+    if (!c.done || esp_timer_create(&ta, &t) != ESP_OK || esp_timer_start_once(t, 0) != ESP_OK) {
+        ESP_LOGE("picco.task", "couldn't hand a flash write to the timer task; skipped");
+    } else {
+        xSemaphoreTake(c.done, portMAX_DELAY);
+    }
+    if (t) esp_timer_delete(t);
+    if (c.done) vSemaphoreDelete(c.done);
+}

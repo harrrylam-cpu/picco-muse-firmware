@@ -3,6 +3,7 @@
  */
 
 #include "picco_sync.h"
+#include "picco_task.h"
 #include "picco_hw.h"
 #include "picco_sources.h"
 
@@ -203,8 +204,12 @@ uint32_t picco_sync_last_time(void)
     return t;
 }
 
-static void note_sync_time(void)
+static void note_sync_time_cb(void *arg);
+static void note_sync_time(void) { picco_on_internal_stack(note_sync_time_cb, NULL); }   /* NVS = flash */
+
+static void note_sync_time_cb(void *arg)
 {
+    (void)arg;
     time_t now = time(NULL);
     if (now < 1700000000) return;   /* the clock isn't set yet */
     nvs_handle_t h;
@@ -223,7 +228,7 @@ static void finish(bool ok, const char *msg)
     s_status.ok = ok;
     s_status.seq++;
     s_status.running = false;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 static void ensure_parent_dirs(const char *full_path)
@@ -395,7 +400,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
     s_status.downloaded = 0;
     s_status.total = 0;
     set_status("Starting sync...");
-    if (xTaskCreate(sync_task, "picco_sync", 10240, refresh_rss_first ? (void *)1 : NULL, 3, NULL) != pdPASS) {
+    if (!picco_task_spawn(sync_task, "picco_sync", 10240, refresh_rss_first ? (void *)1 : NULL, 3)) {
         s_status.running = false;
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;

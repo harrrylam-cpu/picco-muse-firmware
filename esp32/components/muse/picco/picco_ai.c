@@ -2,6 +2,7 @@
  * BOOX Picco — AI client (GET to the Apps Script: a GET survives its redirect).
  */
 #include "picco_ai.h"
+#include "picco_task.h"
 #include "picco_sync.h"
 
 #include <stdio.h>
@@ -127,7 +128,7 @@ static void ai_task(void *arg)
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
-    vTaskDelete(NULL);
+    picco_task_exit();
 }
 
 bool picco_ai_configured(void)
@@ -154,7 +155,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     s_busy = true;
     s_st.busy = true;
     set_status("Thinking...");
-    if (xTaskCreate(ai_task, "picco_ai", 8192, NULL, 3, NULL) != pdPASS) {
+    if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
         s_busy = false;
         s_st.busy = false;
         return ESP_ERR_NO_MEM;
