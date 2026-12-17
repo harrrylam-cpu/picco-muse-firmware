@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -70,7 +71,13 @@ static inline void picco_on_internal_stack(void (*fn)(void *), void *arg)
     }
     picco_internal_call_t c = {fn, arg, xSemaphoreCreateBinary()};
     esp_timer_handle_t t = NULL;
-    const esp_timer_create_args_t ta = {.callback = picco_internal_call_cb, .arg = &c, .name = "picco_flash"};
+    esp_timer_create_args_t ta;   /* every field set: C++ builds treat a missing one as an error */
+    memset(&ta, 0, sizeof(ta));
+    ta.callback = picco_internal_call_cb;
+    ta.arg = &c;
+    ta.dispatch_method = ESP_TIMER_TASK;
+    ta.name = "picco_flash";
+    ta.skip_unhandled_events = false;
     if (!c.done || esp_timer_create(&ta, &t) != ESP_OK || esp_timer_start_once(t, 0) != ESP_OK) {
         ESP_LOGE("picco.task", "couldn't hand a flash write to the timer task; skipped");
     } else {
