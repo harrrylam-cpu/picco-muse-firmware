@@ -58,6 +58,7 @@ esp_err_t picco_manga_open_dir(const char *dir_path);
 esp_err_t picco_manga_open_cbz(const char *cbz_path);
 int picco_manga_page_count(void);
 int picco_manga_current_page(void);
+const char *picco_manga_page_name(void);   /* file name of the current page */
 esp_err_t picco_manga_show_page(int page_idx);
 /* The page dithered into a 480x800 BW1 bitmap (60-byte rows, set bit = ink), for
  * the Hub to draw as part of its screen. */

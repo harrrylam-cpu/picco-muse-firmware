@@ -152,6 +152,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_CONN_BASE = 290,      /* 4 Connect rows */
     ACT_PICCO_SET_BASE = 300,       /* SET_ROWS Settings rows */
     ACT_PICCO_ROW_BASE = 320,       /* 10 rows on the Apps / Store / app screens */
+    ACT_PICCO_MANGA_SLIDER_BASE = 520,   /* the manga page slider: 40 steps */
 };
 
 static bool s_active = true;
@@ -2780,6 +2781,50 @@ static void manga_turn(int dir)
     s_manga_page_saved = np;
 }
 
+/* The manga footer slider: 40 tap steps across the whole chapter. */
+static void on_manga_slider(const freeink::ui::ActionEvent &ev, void *)
+{
+    int count = picco_manga_page_count();
+    if (count <= 0) return;
+    int step = (int)(ev.action - ACT_PICCO_MANGA_SLIDER_BASE);
+    int page = count <= 1 ? 0 : step * (count - 1) / 39;
+    if (page == picco_manga_current_page() && !s_manga_zoom) return;
+    s_manga_zoom = false;
+    s_zoom_q = 0;
+    show_manga_page(page);
+    s_manga_page_saved = page;
+    request_draw();
+}
+
+/* Manga stats bar: <  slider  > on one row, file name and page x of y below.
+ * Drawn over the bottom of the page; the page itself is fit whole above it
+ * in the bitmap, so nothing is cropped by the bar except its lowest strip. */
+static void draw_manga_footer(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    const int bar_y = g_h - 64;
+    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 64}, Paint::solid(Color::White));
+    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 2}, Paint::solid(Color::Black));
+    draw_button(screen, Rect{8, (int16_t)(bar_y + 6), 56, 52}, "<", ACT_PICCO_READ_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w - 64), (int16_t)(bar_y + 6), 56, 52}, ">", ACT_PICCO_READ_NEXT);
+    int count = picco_manga_page_count();
+    int page = picco_manga_current_page();
+    const int sx = 76, sw = g_w - 152;
+    t.fill(Rect{(int16_t)sx, (int16_t)(bar_y + 16), (int16_t)sw, 4}, Paint::solid(Color::DarkGray));
+    int knob = count > 1 ? sx + sw * page / (count - 1) : sx;
+    t.fill(Rect{(int16_t)(knob - 7), (int16_t)(bar_y + 8), 14, 20}, Paint::solid(Color::Black), 6);
+    for (int i = 0; i < 40; ++i)
+        screen.frame().hit(Rect{(int16_t)(sx + sw * i / 40), (int16_t)(bar_y + 2), (int16_t)(sw / 40 + 1), 30},
+                           (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
+    char name[64];
+    strlcpy(name, picco_manga_page_name(), sizeof(name));
+    while (name[0] && text_width(FONT_M14, name) > sw - 90) name[strlen(name) - 1] = '\0';
+    draw_text(sx, bar_y + 36, FONT_M14, name, Color::DarkGray);
+    char stats[32];
+    snprintf(stats, sizeof(stats), "%d / %d", page + 1, count);
+    draw_text(sx + sw - text_width(FONT_M14, stats), bar_y + 36, FONT_M14, stats);
+}
+
 
 static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -3652,6 +3697,7 @@ void picco_hub_setup(App &app)
     }
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
+    for (int i = 0; i < 40; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i), on_manga_slider);
 
     const freeink::ui::ActionId acts[] = {
         ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
@@ -3695,7 +3741,8 @@ void picco_hub_screen(Screen &screen)
             draw_reader_menu(screen, true);
             break;
         }
-        add_reader_zones(screen, 60, g_h);
+        add_reader_zones(screen, 60, g_h - 64);
+        draw_manga_footer(screen);
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
         screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
         draw_reader_hint(screen, true);
