@@ -574,15 +574,12 @@ function geminiBrief_(force) {
   return name;
 }
 
-/** Full article text: the page's paragraphs, inside <article> when there is one. */
-const FULL_TEXT_BUDGET_MS = 3 * 60 * 1000;   // Apps Script stops a run at 6 minutes; one page can take 30 s more
-function fetchArticleText_(url) {
+/** Full article text from a fetched page: its JSON-LD articleBody, or its paragraphs
+ * (inside <article> when there is one). '' when the page gives nothing. */
+const FULL_TEXT_BUDGET_MS = 3 * 60 * 1000;   // Apps Script stops a run at 6 minutes
+function articleText_(resp) {
   try {
-    const resp = UrlFetchApp.fetch(url, {
-      muteHttpExceptions: true, followRedirects: true,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PiccoReader/1.0)' },
-    });
-    if (resp.getResponseCode() !== 200) return '';
+    if (!resp || resp.getResponseCode() !== 200) return '';
     let html = resp.getContentText();
     const ld = ldArticleBody_(html);   // most news sites put the whole story in their JSON-LD
     const art = html.match(/<article[\s\S]*?<\/article>/i);
@@ -626,19 +623,18 @@ function ldArticleBody_(html) {
   return best.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/* budgetMs: how long to spend fetching whole articles. The timer gives none (4 minutes);
- * the Picco's "sync_news" gives a short one, since it waits at most 90 seconds. */
+/* budgetMs: how long to spend fetching whole articles. The timer gives none (3 minutes);
+ * the Picco's "sync_news" gives a short one, since it waits at most 90 seconds.
+ * Feeds are fetched all at once and article pages 10 at a time (UrlFetchApp.fetchAll),
+ * so a run takes about a minute rather than one page after another. */
 function syncRssFeeds(budgetMs) {
   const fromPicco = typeof budgetMs === 'number';
   const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
-  const started = Date.now();   // the briefing's time counts too
-  if (!fromPicco) {
-    try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
-  }
+  const started = Date.now();
   const tree = getOrCreateRoot_();
   const newsFolder = tree.folders.News;
 
-  // Build set of existing filenames
+  // What's there already (the same story on a later day is no new file); old news goes.
   const existing = {};
   const cutoff = Date.now() - MAX_NEWS_AGE_DAYS * 86400 * 1000;
   const it = newsFolder.getFiles();
@@ -647,33 +643,29 @@ function syncRssFeeds(budgetMs) {
     if (f.getLastUpdated().getTime() < cutoff) {
       f.setTrashed(true);
     } else {
-      existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;   // the same story on a later day is no new file
+      existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;
     }
   }
   const cache = CacheService.getScriptCache();
-
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 
-  enabledFeeds_().forEach(function (feed) {
+  // 1. Every feed at once.
+  const feeds = enabledFeeds_();
+  const feedResps = fetchAllSafe_(feeds.map(function (f) { return f.url; }), false);
+  const jobs = [], stats = {};
+  feeds.forEach(function (feed, i) {
+    stats[feed.name] = { added: 0, whole: 0, filled: 0 };
+    const resp = feedResps[i];
+    if (!resp) { Logger.log(feed.name + ': no answer'); return; }
+    if (resp.getResponseCode() !== 200) {
+      Logger.log(feed.name + ': the feed answered ' + resp.getResponseCode() + ' (wrong address?)');
+      return;
+    }
     try {
-      const resp = UrlFetchApp.fetch(feed.url, { muteHttpExceptions: true, followRedirects: true });
-      if (resp.getResponseCode() !== 200) {
-        Logger.log(feed.name + ': the feed answered ' + resp.getResponseCode() + ' (wrong address?)');
-        return;
-      }
-      const doc = XmlService.parse(resp.getContentText());
-      const root = doc.getRootElement();
+      const root = XmlService.parse(resp.getContentText()).getRootElement();
       const ns = root.getNamespace();
-
-      let entries = [];
       const channel = root.getChild('channel');
-      if (channel) {
-        entries = channel.getChildren('item');
-      } else {
-        entries = root.getChildren('entry', ns);
-      }
-
-      let added = 0, whole = 0, filled = 0;
+      const entries = channel ? channel.getChildren('item') : root.getChildren('entry', ns);
       entries.slice(0, MAX_ARTICLES_PER_FEED).forEach(function (entry) {
         const titleEl = entry.getChild('title') || entry.getChild('title', ns);
         const descEl = entry.getChild('description') || entry.getChild('summary', ns) || entry.getChild('content', ns);
@@ -681,49 +673,88 @@ function syncRssFeeds(budgetMs) {
         const title = titleEl ? stripHtml_(titleEl.getText()) : 'Untitled';
         const body = descEl ? stripHtml_(descEl.getText()) : '';
         const link = linkEl ? (linkEl.getText() || (linkEl.getAttribute('href') ? linkEl.getAttribute('href').getValue() : '')) : '';
-
         const key = sanitizeFilename_(feed.name).slice(0, 20) + '_' + sanitizeFilename_(title) + '.txt';
-        const fname = today + '_' + key;
         const have = existing[key];
-        const timeLeft = Date.now() - started < budget;
         if (have) {
-          // Saved earlier with only the feed's summary: fill in the whole article once.
-          if (!link || !timeLeft || have.getSize() > 1500) return;
+          // Saved earlier with only the feed's summary: fill in the whole article, once.
+          if (!link || have.getSize() > 1500) return;
           const tried = 'ft_' + Utilities.base64EncodeWebSafe(
               Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, link));
           if (cache.get(tried)) return;
-          cache.put(tried, '1', 21600);   // a page that gives nothing isn't asked again for 6 hours
-          const full = fetchArticleText_(link);
-          if (full.length > body.length + 200) {
-            const old = have.getBlob().getDataAsString();
-            const head = old.split('----------------------------------------')[0];
-            have.setContent(head + '----------------------------------------\n\n' + full);
-            filled++;
-          }
+          jobs.push({ feed: feed, title: title, body: body, link: link, have: have, tried: tried });
           return;
         }
-
-        // The whole article, when the page gives it up, instead of the feed's 2-3 lines.
-        let text = body;
-        if (link && timeLeft) {
-          const full = fetchArticleText_(link);
-          if (full.length > body.length + 200) { text = full; whole++; }
-        }
-        added++;
-        const content = title + '\n' +
-          feed.name + ' | ' + today + '\n' +
-          (link ? link + '\n' : '') +
-          '----------------------------------------\n\n' +
-          (text || '(No summary available in feed)');
-
-        existing[key] = newsFolder.createFile(fname, content, MimeType.PLAIN_TEXT);
+        existing[key] = true;   // the same story twice in one feed
+        jobs.push({ feed: feed, title: title, body: body, link: link, fname: today + '_' + key });
       });
-      Logger.log(feed.name + ': ' + added + ' new (' + whole + ' whole articles), ' + filled + ' filled in' +
-          (Date.now() - started >= budget ? ' -- out of time for whole articles; the rest next run' : ''));
     } catch (err) {
-      Logger.log('Feed error (' + feed.name + '): ' + err);
+      Logger.log(feed.name + ': ' + err);
     }
   });
+  // New stories first, fill-ins after.
+  jobs.sort(function (a, b) { return (a.have ? 1 : 0) - (b.have ? 1 : 0); });
+
+  // 2. Article pages, 10 at a time, while there's time.
+  const BATCH = 10;
+  let fetched = 0;
+  for (let i = 0; i < jobs.length && Date.now() - started < budget; i += BATCH) {
+    const batch = jobs.slice(i, i + BATCH).filter(function (j) { return j.link; });
+    const pages = fetchAllSafe_(batch.map(function (j) { return j.link; }), true);
+    batch.forEach(function (j, k) {
+      j.full = articleText_(pages[k]);
+      if (j.tried) cache.put(j.tried, '1', 21600);   // a page that gives nothing isn't asked again for 6 hours
+    });
+    fetched = i + BATCH;
+  }
+
+  // 3. Save.
+  jobs.forEach(function (j) {
+    const full = j.full || '';
+    const st = stats[j.feed.name];
+    if (j.have) {
+      if (full.length > j.body.length + 200) {
+        const head = j.have.getBlob().getDataAsString().split('----------------------------------------')[0];
+        j.have.setContent(head + '----------------------------------------\n\n' + full);
+        st.filled++;
+      }
+      return;
+    }
+    let text = j.body;
+    if (full.length > j.body.length + 200) { text = full; st.whole++; }
+    newsFolder.createFile(j.fname, j.title + '\n' + j.feed.name + ' | ' + today + '\n' +
+        (j.link ? j.link + '\n' : '') + '----------------------------------------\n\n' +
+        (text || '(No summary available in feed)'), MimeType.PLAIN_TEXT);
+    st.added++;
+  });
+  Object.keys(stats).forEach(function (name) {
+    const st = stats[name];
+    if (st.added || st.filled) Logger.log(name + ': ' + st.added + ' new (' + st.whole + ' whole articles), ' + st.filled + ' filled in');
+  });
+  if (fetched < jobs.length) Logger.log('Out of time for whole articles: ' + (jobs.length - Math.min(fetched, jobs.length)) + ' left for the next run');
+  Logger.log('News sync took ' + Math.round((Date.now() - started) / 1000) + ' s');
+
+  // The briefing last: it's written from the stories just saved.
+  if (!fromPicco && Date.now() - started < 4 * 60 * 1000) {
+    try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
+  }
+}
+
+/** UrlFetchApp.fetchAll that never throws: a URL that fails comes back as null. */
+function fetchAllSafe_(urls, asBrowser) {
+  const reqs = urls.map(function (u) {
+    const r = { url: u, muteHttpExceptions: true, followRedirects: true };
+    if (asBrowser) r.headers = { 'User-Agent': 'Mozilla/5.0 (compatible; PiccoReader/1.0)' };
+    return r;
+  });
+  if (!reqs.length) return [];
+  try {
+    return UrlFetchApp.fetchAll(reqs);
+  } catch (err) {
+    // One bad address fails the whole batch: ask one by one instead.
+    return reqs.map(function (r) {
+      try { return UrlFetchApp.fetch(r.url, r); } catch (e) { return null; }
+    });
+  }
 }
 
 
