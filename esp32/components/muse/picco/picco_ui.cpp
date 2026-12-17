@@ -407,6 +407,17 @@ static void save_ui_state(void)
 #define OPEN_GUARD_MAGIC 0x0BE11A5Du
 static RTC_NOINIT_ATTR uint32_t s_open_guard;
 
+/* A manga page, drawn under the same guard: a page that crashes the Picco isn't
+ * reopened at start-up either. */
+static esp_err_t show_manga_page(int page)
+{
+    s_open_guard = OPEN_GUARD_MAGIC;
+    esp_err_t err = picco_manga_show_page(page);
+    s_open_guard = 0;
+    if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
+    return err;
+}
+
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now);
 /* Open a document (text, EPUB, PDF, a manga folder or a .cbz); manga_page < 0 = first page. */
 static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
@@ -427,7 +438,7 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
             int pg = (manga_page > 0 && manga_page < picco_manga_page_count()) ? manga_page : 0;
             s_manga_page_saved = pg;
             s_page = HUB_MANGA_READ;
-            if (show_now) picco_manga_show_page(pg);
+            if (show_now) show_manga_page(pg);
             else s_restore_manga_page = pg;
             s_doc_manga = true;
         }
@@ -853,7 +864,7 @@ static void finish_boot(void)
     s_waking = false;
     navigation_changed();
     if (s_page == HUB_MANGA_READ && s_restore_manga_page >= 0) {
-        picco_manga_show_page(s_restore_manga_page);
+        show_manga_page(s_restore_manga_page);
         s_restore_manga_page = -1;
     } else {
         request_draw();
@@ -3130,12 +3141,12 @@ static void apply_key(int key)
         note_reading_today();
         if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
             int dir = key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1;
-            if (picco_manga_is_cbz() || !manga_sibling(dir)) picco_manga_show_page(picco_manga_chapter_target(dir));
+            if (picco_manga_is_cbz() || !manga_sibling(dir)) show_manga_page(picco_manga_chapter_target(dir));
             s_manga_page_saved = picco_manga_current_page();
             break;
         }
-        if (key == PICCO_KEY_UP) { if (p > 0) picco_manga_show_page(p - 1); }
-        else if (key == PICCO_KEY_DOWN) { if (p + 1 < picco_manga_page_count()) picco_manga_show_page(p + 1); }
+        if (key == PICCO_KEY_UP) { if (p > 0) show_manga_page(p - 1); }
+        else if (key == PICCO_KEY_DOWN) { if (p + 1 < picco_manga_page_count()) show_manga_page(p + 1); }
         else { go_back(); break; }
         s_manga_page_saved = picco_manga_current_page();
         break;
@@ -3325,7 +3336,7 @@ static bool hub_tick_inner(void)
     }
     if (s_active && s_page == HUB_MANGA_READ && s_manga_repaint) {
         s_manga_repaint = false;
-        picco_manga_show_page(picco_manga_current_page());
+        show_manga_page(picco_manga_current_page());
         return false;
     }
     if (s_page == HUB_SLEEP) {
@@ -3510,9 +3521,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_MANGA_READ) {
         int p = picco_manga_current_page();
         if ((btn_mask & MUSE_BTN_UP) && p > 0) {
-            picco_manga_show_page(p - 1);
+            show_manga_page(p - 1);
         } else if ((btn_mask & MUSE_BTN_DOWN) && p + 1 < picco_manga_page_count()) {
-            picco_manga_show_page(p + 1);
+            show_manga_page(p + 1);
         }
     } else if (s_page == HUB_LIST) {
         if (btn_mask & MUSE_BTN_UP) {
