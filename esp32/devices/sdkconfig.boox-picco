@@ -35,6 +35,10 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=n
 # after boot and no log ever reaches the PC. Stay awake while a host is attached.
 CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 
+# microSD file names come from Drive in UTF-8 (accents, Japanese manga titles):
+# with the default ANSI/OEM API those names fail to open or save.
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+
 # 8 MB Octal PSRAM (dio_opi)
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
