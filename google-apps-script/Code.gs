@@ -441,9 +441,51 @@ const BRIEF_HOURS = 6;
 const BRIEF_FOCUS_DEFAULT = 'a reader in Vancouver, British Columbia, Canada: ' +
     'Vancouver and B.C. first, then Canada, then the world, then technology';
 
+const GEMINI_MODEL_DEFAULT = 'gemini-3.5-flash-lite';
+
 function runBriefingNow() {
   const name = geminiBrief_(true);
-  Logger.log(name ? 'Saved ' + name : 'No briefing (is GEMINI_API_KEY set?)');
+  Logger.log(name ? 'Saved ' + name : 'No briefing saved (see the lines above)');
+}
+
+/** One Gemini call; returns { text } or { error }. */
+function geminiCall_(key, model, prompt, withSearch) {
+  const req = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
+  };
+  if (withSearch) req.tools = [{ google_search: {} }];   // grounded in live Google Search results
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) + ':generateContent', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-goog-api-key': key },
+    muteHttpExceptions: true,
+    payload: JSON.stringify(req),
+  });
+  let body;
+  try { body = JSON.parse(res.getContentText()); } catch (e) { body = {}; }
+  if (res.getResponseCode() !== 200) {
+    return { error: (body.error && body.error.message) || ('HTTP ' + res.getResponseCode()) };
+  }
+  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
+  return { text: parts.map(function (x) { return x.text || ''; }).join('') };
+}
+
+/** The newest RSS stories already in the News folder, as notes for Gemini. */
+function recentHeadlines_(max) {
+  const news = getOrCreateRoot_().folders.News;
+  const files = [];
+  const it = news.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.getName().indexOf('_Briefing_') >= 0) continue;
+    files.push(f);
+  }
+  files.sort(function (a, b) { return b.getDateCreated() - a.getDateCreated(); });
+  return files.slice(0, max).map(function (f) {
+    return f.getBlob().getDataAsString().slice(0, 700);
+  }).join('\n\n=====\n\n');
 }
 
 function geminiBrief_(force) {
@@ -456,32 +498,28 @@ function geminiBrief_(force) {
   const focus = props.getProperty('BRIEF_FOCUS') || BRIEF_FOCUS_DEFAULT;
   const tz = Session.getScriptTimeZone();
   const when = Utilities.formatDate(new Date(), tz, "EEEE d MMMM yyyy, h:mm a");
-  const model = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const model = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT;
   const prompt =
       'It is ' + when + '. Search the web for the most important news of the last 24 hours and write a news briefing for ' +
       focus + '. Give 8 to 12 stories under short section headings. For each: a plain headline line, then 3 to 5 ' +
       'sentences of facts (who, what, where, why it matters), then the outlet name in brackets. Plain text only: no ' +
       'Markdown symbols, no links. It will be read on a small e-ink screen.';
-  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(model) + ':generateContent', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: { 'x-goog-api-key': key },
-    muteHttpExceptions: true,
-    payload: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      tools: [{ google_search: {} }],   // grounded in live Google Search results
-      generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
-    }),
-  });
-  const body = JSON.parse(res.getContentText());
-  if (res.getResponseCode() !== 200) {
-    Logger.log('Briefing failed: ' + ((body.error && body.error.message) || res.getResponseCode()));
-    return null;
+  let r = geminiCall_(key, model, prompt, true);
+  if (r.error) {
+    // Search grounding has its own (often zero) free quota: write it from the feeds we already have.
+    Logger.log('Briefing with Google Search failed: ' + r.error + ' -- using the saved RSS stories instead');
+    const notes = recentHeadlines_(40);
+    if (!notes) { Logger.log('No RSS stories saved yet: run syncRssFeeds first'); return null; }
+    r = geminiCall_(key, model,
+        'It is ' + when + '. Below are today\'s news stories from RSS feeds. Write a news briefing for ' + focus +
+        ' using only these stories. Pick the 8 to 12 most important, group them under short section headings. ' +
+        'For each: a plain headline line, then 3 to 5 sentences of facts (who, what, where, why it matters), ' +
+        'then the outlet name in brackets. Plain text only: no Markdown symbols, no links. It will be read on a ' +
+        'small e-ink screen.\n\nSTORIES:\n\n' + notes, false);
+    if (r.error) { Logger.log('Briefing failed: ' + r.error); return null; }
   }
-  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
-  const text = parts.map(function (x) { return x.text || ''; }).join('').replace(/[*#]+/g, '').trim();
-  if (text.length < 200) return null;
+  const text = r.text.replace(/[*#]+/g, '').trim();
+  if (text.length < 200) { Logger.log('Briefing too short: ' + text); return null; }
 
   const day = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   const hour = Utilities.formatDate(new Date(), tz, 'HH');
@@ -593,7 +631,7 @@ function syncRssFeeds() {
  * Script Properties:
  *   AI_PROVIDER      = gemini (default) | claude
  *   GEMINI_API_KEY   = your key from Google AI Studio
- *   GEMINI_MODEL     = optional, defaults to gemini-2.5-flash
+ *   GEMINI_MODEL     = optional, defaults to gemini-3.5-flash-lite
  *   CLAUDE_API_KEY   = optional, for AI_PROVIDER=claude
  *   CLAUDE_MODEL     = optional, defaults to claude-haiku-5-5
  * The keys never leave this script: the Picco only ever sees the answer text.
@@ -631,7 +669,7 @@ function aiAnswer_(p) {
 function gemini_(props, system, user) {
   const key = props.getProperty('GEMINI_API_KEY');
   if (!key) throw new Error('Set GEMINI_API_KEY in Script Properties');
-  const model = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const model = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_DEFAULT;
   const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(model) + ':generateContent', {
     method: 'post',
