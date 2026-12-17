@@ -212,7 +212,11 @@ static esp_err_t do_check(void)
     char url[200];
     snprintf(url, sizeof(url), "https://github.com/%s/releases/download/%s/latest.json", s_repo, CHANNEL_TAG);
     set_status("Checking for updates...");
-    char *body = http_get_text(url, 2048);
+    char *body = NULL;
+    for (int attempt = 0; !body && attempt < 3; ++attempt) {
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(3000));
+        body = http_get_text(url, 2048);
+    }
     if (!body) {
         set_status("Update check failed (Wi-Fi?)");
         return ESP_FAIL;
