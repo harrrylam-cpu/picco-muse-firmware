@@ -55,8 +55,18 @@ void picco_sync_load_config(void)
     if (!s_gas_url[0]) strlcpy(s_gas_url, CONFIG_PICCO_GAS_URL, sizeof(s_gas_url));
 #endif
 #ifdef CONFIG_PICCO_SYNC_TOKEN
-    /* Personal build: the shared key is built in, so no sign-in is needed. */
-    if (!s_gas_token[0]) strlcpy(s_gas_token, CONFIG_PICCO_SYNC_TOKEN, sizeof(s_gas_token));
+    /* Personal build: the shared key is built in, so no sign-in is needed. Keep
+     * it in NVS too, so a later generic (cloud) build still has it: flashing the
+     * app slot leaves NVS alone. Runs on the UI task, where NVS writes are safe. */
+    if (!s_gas_token[0] && CONFIG_PICCO_SYNC_TOKEN[0]) {
+        strlcpy(s_gas_token, CONFIG_PICCO_SYNC_TOKEN, sizeof(s_gas_token));
+        nvs_handle_t wh;
+        if (!picco_task_on_psram() && nvs_open("picco", NVS_READWRITE, &wh) == ESP_OK) {
+            nvs_set_str(wh, "gas_token", s_gas_token);
+            nvs_commit(wh);
+            nvs_close(wh);
+        }
+    }
 #endif
 
     /* 2. Override from /sdcard/picco_config.json if present */

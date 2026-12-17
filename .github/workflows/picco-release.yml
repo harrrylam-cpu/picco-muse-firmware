@@ -5,6 +5,8 @@ name: Picco firmware release
 on:
   push:
     tags: ["picco-v*"]
+    branches: ["main-fjunjr"]
+    paths: ["esp32/**", ".github/workflows/picco-release.yml"]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +68,22 @@ jobs:
             dist/picco-firmware.bin.sha256
             dist/latest.json
           generate_release_notes: true
+
+      # A fixed download link for the newest branch build, for tools/picco_flash_latest.ps1.
+      # It holds no private settings (those stay in devices/sdkconfig.picco-local on your PC
+      # and in the Picco's NVS). A prerelease, so the on-device updater ignores it.
+      - name: Publish the rolling "picco-latest" build
+        if: github.ref_type != 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: picco-latest
+          target_commitish: ${{ github.sha }}
+          name: Latest branch build (testing)
+          prerelease: true
+          body: "Built from ${{ github.sha }}. Flash with esp32/tools/picco_flash_latest.ps1."
+          files: |
+            dist/picco-firmware.bin
+            dist/picco-firmware.bin.sha256
 
       - name: Keep artifacts for manual runs
         if: github.ref_type != 'tag'

@@ -480,6 +480,26 @@ static void load_ui_state(void)
     }
 }
 
+/* A Muse token built in from devices/sdkconfig.picco-local goes into NVS once,
+ * so flashing a generic cloud build afterwards doesn't lose it. */
+static void keep_built_in_muse_token(void)
+{
+    const char *tok = CONFIG_GADGET_SDK_TOKEN;
+    if (!tok[0] || !identity_sdk_token_valid(tok)) return;
+    uint32_t h = 2166136261u;
+    for (const char *p = tok; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
+    nvs_handle_t nh;
+    uint32_t kept = 0;
+    if (nvs_open("picco_ui", NVS_READWRITE, &nh) != ESP_OK) return;
+    nvs_get_u32(nh, "muse_tok", &kept);
+    if (kept != h && identity_set_sdk_token(tok)) {
+        nvs_set_u32(nh, "muse_tok", h);
+        nvs_commit(nh);
+        ESP_LOGI("picco.hub", "built-in Muse token kept in NVS");
+    }
+    nvs_close(nh);
+}
+
 /* An SDK token in /sdcard/muse_token.txt (just the mgst_... text) is stored like
  * the console's >sdk_token= command, then the file is deleted and the Picco
  * restarts with it: no rebuild or serial cable needed to pair with Muse. */
@@ -2592,6 +2612,7 @@ void picco_hub_setup(App &app)
     picco_sources_apply_catalogs();
     s_last_slide_sw = picco_slide_switch_on();
     import_sd_token();
+    keep_built_in_muse_token();
     load_cfg();
     apply_cfg();
     load_ui_state();
