@@ -25,14 +25,12 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-/* With code running from PSRAM (SPIRAM_XIP_FROM_PSRAM) a flash access leaves the
- * cache on, so a PSRAM stack is safe for flash too: jobs then start there first
- * and leave internal RAM to TLS and Wi-Fi. */
-#if CONFIG_SPIRAM_XIP_FROM_PSRAM
-#define PICCO_PSRAM_STACK_FLASH_SAFE 1
-#else
+/* A PSRAM stack is NEVER flash-safe, XIP or not: esp_ota_begin's erase
+ * freezes caches and ESP-IDF asserts s_task_stack_is_sane_when_cache_frozen
+ * for any task whose stack is external (device log 2026-12-17, OTA install
+ * panic at "Preparing the spare slot"). Flash work must hop to an internal
+ * stack via picco_on_internal_stack(). */
 #define PICCO_PSRAM_STACK_FLASH_SAFE 0
-#endif
 
 static inline bool picco_task_spawn(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
                                     UBaseType_t prio)
