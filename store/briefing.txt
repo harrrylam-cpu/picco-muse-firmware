@@ -1,23 +1,45 @@
-dash briefing - sample, replaced by dash on schedule
+dash briefing - Thu Dec 17, 2026, 7:23 p.m. PST
 
-Hey Harry - this is the fallback briefing. Tap Dash, then Fresh news,
-and I'll research the real thing live. This file is what I publish on
-a schedule (morning and evening) so the Picco always has something
-fresh even when the live link is asleep.
+Hey Harry - dash here, evening edition. Big local plot twist today,
+plus Ottawa and Hormuz both making noise. Briefing first,
+doomscroll never.
 
-RICHMOND AND VANCOUVER BC
-- (dash fills this in: city hall, transit, weather that matters)
+- RICHMOND/BC: B.C. scrapped the George Massey Tunnel replacement
+  and will advance a 10-lane Fraser River bridge between Delta and
+  Richmond instead. Premier Lorne Doerkson said a review found a
+  bridge cheaper, lower-risk and sooner; no updated cost yet
+  (BC Gov News, Richmond News/Canadian Press).
+- RICHMOND: No. 9 Restaurant at Lansdowne Centre - the 24-hour
+  Hong Kong-style spot running since 1998 - closes Dec. 28
+  (Richmond News). Also handy: TransLink rides are free 5 p.m.
+  Dec. 31 to 5 a.m. Jan. 1 (TransLink via Peace Arch News).
+- CANADA: Bill C-22, the lawful-access law letting authorities
+  compel tech firms to preserve and disclose electronic data under
+  warrants, got royal assent. VPN provider Windscribe says it will
+  move its HQ out of Canada over it (CBC News).
+- CANADA: Porter Airlines pilots reached a tentative deal Wednesday
+  evening, averting a possible holiday strike (Global News). Prime
+  Minister Mark Carney was also fined $100 by the ethics
+  commissioner over an undisclosed friendship with Telesat's CEO
+  (CBC News).
+- WORLD: Iran struck at least eight oil tankers in 24 hours around
+  the Strait of Hormuz - the highest single-day tally since the
+  war began, per maritime sources (Al Jazeera, Reuters).
+- WORLD: The U.S. Congress overrode President Trump's veto of the
+  Epstein files transparency bill, enacting it into law - the first
+  override of his second term (BBC News, Al Jazeera).
+- TECH: The EU fined TikTok about 1.91 billion euros over
+  addictive design and ordered infinite scroll switched off
+  (European Commission, reported Dec. 17).
+- MANGA: Fresh on shelves Dec. 16: Black Butler Vol. 34,
+  A Bride's Story Vol. 15 and [Oshi No Ko] Vol. 12; Black Butler
+  Chapter 221 lands Dec. 18 (Yen Press calendar).
 
-CANADA
-- (the one or two stories a Canadian should actually know)
+That's the shape of tonight, Harry. Tap a branch and I'll dig in.
+- dash
 
-WORLD
-- (what moved, briefly, with the source named)
-
-TECH
-- (releases, outages, and anything touching your devices)
-
-MANGA
-- (new chapters and releases worth your shelf)
-
-Briefing first, doomscroll never. - dash
+OPTIONS:
+1. New items
+2. Categories
+3. Massey bridge: what changes for Richmond?
+4. Manga shelf: this week's releases
