@@ -26,7 +26,10 @@ using freeink::ui::FontId;
 using freeink::ui::Paint;
 using freeink::ui::Rect;
 
-using App = freeink::ui::FreeInkApp<160, 96>;
+/* MaxInteractions, MaxHandlers: picco_hub_setup registers ~330 handlers
+ * (48 news rows, 40 manga-slider steps, sliders, grids...). At 96 the
+ * later registrations silently dropped: Today/Fresh-news/Next dead. */
+using App = freeink::ui::FreeInkApp<160, 384>;
 using Screen = App::ScreenType;
 
 /* The DisplayTarget's font slots: the LVGL UI's fonts. */
