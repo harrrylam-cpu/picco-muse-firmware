@@ -22,6 +22,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_muse_text.h"
 #include "picco_opds.h"
 #include "picco_mangadex.h"
+#include "picco_comics.h"
 #include "picco_reader.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
@@ -107,6 +108,7 @@ enum HubPage {
     HUB_UPDATES,   /* version, revert, pin, version list */
     HUB_SAFE,      /* safe mode: boot-loop escape page, nothing automatic */
     HUB_MANGADEX,  /* MangaDex search + English chapter list (from Catalog) */
+    HUB_COMICS,    /* standalone xkcd doomscroll (Comics tile) */
 };
 
 enum KbTarget {
@@ -232,6 +234,22 @@ static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to s
 static char s_md_dl_label[64];                  /* "Vol.1 Ch.2" for progress */
 static char s_md_open_dir[192];                 /* finished chapter to auto-open */
 static volatile bool s_md_open_pending = false;
+
+/* Comics (xkcd doomscroll): the worker loads + decodes into the
+ * inactive slot, then flips s_comic_slot as the single publish step,
+ * so a redraw mid-fetch keeps showing the previous comic whole.
+ * s_comic_at is the doomscroll position (the shown comic, or a
+ * missing/undecodable number the buttons step from). */
+static const int COMIC_W = 480, COMIC_H = 500;
+static picco_comic_t s_comic_meta[2];
+static uint8_t *s_comic_bw1[2];       /* PSRAM, 60 x COMIC_H each */
+static bool s_comic_img_ok[2] = {false, false};
+static volatile int s_comic_slot = 0;
+static bool s_comic_have = false;     /* a comic has been published */
+static int s_comic_at = 0;            /* 0 = nothing yet / latest unknown */
+static int s_comic_latest = 0;        /* newest known xkcd number */
+static char s_comic_status[128] = "Loading today's comic...";
+static volatile bool s_comic_busy = false;
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -397,6 +415,7 @@ static bool md_cancel_if_downloading(void);   /* MangaDex download: nav cancels 
 extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
 static void activate_setting(int row);
+static void note_reading_today(void);
 
 static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
 {
@@ -1085,6 +1104,131 @@ static void start_md_job(MdJob *job, const char *status_msg)
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
         request_draw();
     }
+}
+
+/* Comics worker: load (cache or live xkcd) + decode off the UI task.
+ * Publishes by flipping s_comic_slot after the inactive slot is whole;
+ * s_comic_busy clears before the best-effort prefetch of the next
+ * older comic, so doomscrolling never waits on the warm-up (the
+ * module mutex keeps .part writes from colliding). */
+struct ComicJob { int num; };   /* 0 = latest */
+
+static void comic_worker(void *arg)
+{
+    ComicJob *job = static_cast<ComicJob *>(arg);
+    int target = job->num;
+    delete job;
+    picco_comic_t meta = {};
+    char img_path[96] = {0};
+    char err[96] = {0};
+    int rc = picco_comics_load(target, &meta, img_path, sizeof(img_path),
+                               err, sizeof(err));
+    int prefetch = 0;
+    if (rc == 0 || rc == 1) {
+        int slot = 1 - s_comic_slot;
+        bool img_ok = false;
+        if (rc == 0) {
+            if (!s_comic_bw1[slot])
+                s_comic_bw1[slot] = (uint8_t *)heap_caps_malloc(
+                    60 * COMIC_H, MALLOC_CAP_SPIRAM);
+            img_ok = s_comic_bw1[slot] &&
+                     picco_comics_render_bw1(img_path, s_comic_bw1[slot],
+                                             COMIC_W, COMIC_H);
+            if (!img_ok) {
+                if (!err[0])
+                    strlcpy(err, "This comic didn't decode", sizeof(err));
+                /* Negative-cache it: no re-download/re-decode loop. */
+                picco_comics_mark_bad(meta.num, err);
+            }
+        }
+        s_comic_meta[slot] = meta;
+        s_comic_img_ok[slot] = img_ok;
+        s_comic_at = meta.num;
+        if (target == 0 && meta.num > s_comic_latest &&
+            strncmp(err, "Offline", 7) != 0)
+            s_comic_latest = meta.num;
+        if (err[0]) strlcpy(s_comic_status, err, sizeof(s_comic_status));
+        else snprintf(s_comic_status, sizeof(s_comic_status),
+                      "xkcd #%d - Older to doomscroll", meta.num);
+        s_comic_have = true;
+        s_comic_slot = slot;   /* publish last */
+        prefetch = meta.num > 1 ? meta.num - 1 : 0;
+    } else {
+        /* Missing (404) or failed: keep the previous comic on screen,
+         * but step from the attempted number so Older/Newer escape. */
+        if (target > 0) s_comic_at = target;
+        strlcpy(s_comic_status,
+                err[0] ? err : "Comic failed (check Wi-Fi)",
+                sizeof(s_comic_status));
+    }
+    s_comic_busy = false;
+    request_draw();
+    if (prefetch) picco_comics_prefetch(prefetch);
+    picco_task_exit();
+}
+
+static void start_comic_job(int num)
+{
+    if (s_comic_busy) {
+        toast("Still loading the comic");
+        return;
+    }
+    if (!picco_sd_mounted() ||
+        picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        strlcpy(s_comic_status,
+                "Comics cache on the microSD - insert it / turn USB drive off",
+                sizeof(s_comic_status));
+        request_draw();
+        return;
+    }
+    picco_comics_init();
+    auto *job = new ComicJob{num};
+    s_comic_busy = true;
+    if (num > 0)
+        snprintf(s_comic_status, sizeof(s_comic_status),
+                 "Loading xkcd #%d...", num);
+    else
+        strlcpy(s_comic_status, "Loading today's comic...",
+                sizeof(s_comic_status));
+    request_draw();
+    if (!picco_task_spawn(comic_worker, "picco_comics", 10240, job, 3)) {
+        delete job;
+        s_comic_busy = false;
+        strlcpy(s_comic_status, "Out of memory", sizeof(s_comic_status));
+        request_draw();
+    }
+}
+
+static void open_comics(void)
+{
+    enter_page(HUB_COMICS);
+    /* First thing seen is a comic: fetch the latest (or, offline,
+     * the newest saved one). Re-entering keeps the doomscroll spot. */
+    if (!s_comic_have && !s_comic_busy) start_comic_job(0);
+}
+
+/* dir > 0 doomscrolls older, dir < 0 back toward the latest. */
+static void comic_turn(int dir)
+{
+    note_reading_today();
+    if (s_comic_busy) {
+        toast("Still loading the comic");
+        return;
+    }
+    if (s_comic_at <= 0) {
+        start_comic_job(0);
+        return;
+    }
+    int target = s_comic_at - dir;
+    if (target < 1) {
+        toast("First xkcd");
+        return;
+    }
+    if (s_comic_latest > 0 && target > s_comic_latest) {
+        toast("That's the newest xkcd");
+        return;
+    }
+    start_comic_job(target);
 }
 
 static void draw_header(Screen &screen, const char *title, bool show_back)
@@ -4136,6 +4280,63 @@ static void render_mangadex(Screen &screen)
     }
 }
 
+/* Comics: the comic itself first (full width, letterboxed like a
+ * manga page), title/date + alt text below, Older/Newer to
+ * doomscroll. Reuses the reader prev/next actions (no new handlers):
+ * READ_PREV = newer, READ_NEXT = older, matching the side buttons. */
+static void render_comics(Screen &screen)
+{
+    draw_header(screen, "COMICS", true);
+    auto &t = screen.frame().target();
+    const int img_y = 62;
+    int slot = s_comic_slot;
+    if (s_comic_have && s_comic_img_ok[slot] && s_comic_bw1[slot]) {
+        freeink::ui::BitmapRef bmp;
+        bmp.data = s_comic_bw1[slot];
+        bmp.width = (uint16_t)COMIC_W;
+        bmp.height = (uint16_t)COMIC_H;
+        bmp.format = freeink::ui::BitmapFormat::BW1;
+        bmp.progmem = false;
+        t.bitmap(Rect{0, (int16_t)img_y, (int16_t)COMIC_W,
+                      (int16_t)COMIC_H},
+                 bmp, freeink::ui::BitmapMode::Stretch);
+    } else {
+        /* Loading dash, or an undecodable comic's placeholder. */
+        draw_pet(screen, g_w / 2 - 40, img_y + 150, 10,
+                 s_comic_busy ? PET_THINK : PET_IDLE);
+        draw_text_centered(g_w / 2, img_y + 260, FONT_M16,
+                           s_comic_busy ? "dash is fetching your comic..."
+                                        : "No comic to show yet",
+                           Color::DarkGray);
+    }
+    int y = img_y + COMIC_H + 8;
+    if (s_comic_have) {
+        const picco_comic_t &m = s_comic_meta[slot];
+        char line[128];
+        if (m.year > 0)
+            snprintf(line, sizeof(line), "#%d  %.64s  (%d-%02d-%02d)",
+                     m.num, m.title[0] ? m.title : "xkcd",
+                     m.year, m.month, m.day);
+        else
+            snprintf(line, sizeof(line), "#%d  %.80s", m.num,
+                     m.title[0] ? m.title : "xkcd");
+        draw_wrapped(14, y, g_w - 28, FONT_M16, line, 1, 0, false);
+        y += 26;
+        if (m.alt[0])
+            draw_wrapped(14, y, g_w - 28, FONT_M14, m.alt, 4, 2, false,
+                         Color::DarkGray);
+    }
+    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_comic_status, 1, 0,
+                 false, Color::DarkGray);
+    /* draw_button's last arg is filled emphasis, not enabled: taps at
+     * either end toast why (comic_turn). Older is the doomscroll. */
+    draw_button(screen, Rect{14, (int16_t)(g_h - 68), 150, 54},
+                "< Newer", ACT_PICCO_READ_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w - 164), (int16_t)(g_h - 68),
+                             150, 54},
+                "Older >", ACT_PICCO_READ_NEXT, s_comic_at > 1);
+}
+
 static const char *const AUTOSYNC_LABELS[4] = {
     "Off: only when you press Sync now",
     "Every hour, even while asleep",
@@ -4625,8 +4826,7 @@ static void activate_tile(int idx)
     case HI_FAVORITES: open_favorites(); break;
     case HI_SEARCH: open_keyboard(KB_LIBRARY_SEARCH, HUB_HOME); break;
     case HI_COMICS:
-        open_library(PICCO_LIB_NEWS, "/sdcard/news");   /* daily comics land in Today */
-        toast("Daily comics in Today");
+        open_comics();   /* standalone xkcd doomscroll */
         break;
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
@@ -5165,6 +5365,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
     case HUB_OPDS:       render_opds(screen); break;
     case HUB_MANGADEX:   render_mangadex(screen); break;
+    case HUB_COMICS:     render_comics(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -5313,6 +5514,12 @@ static void apply_key(int key)
         break;
     case HUB_PAIR:
         if (key == PICCO_KEY_SELECT) { picco_pair_start(); request_draw(); }
+        break;
+    case HUB_COMICS:
+        /* Side buttons: Left/Newer, Right/Older (doomscroll). */
+        if (key == PICCO_KEY_UP) comic_turn(-1);
+        else if (key == PICCO_KEY_DOWN) comic_turn(1);
+        else { go_back(); return; }
         break;
     case HUB_MANGADEX: {
         int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
@@ -5510,7 +5717,7 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
-    if (s_md_busy) return true;
+    if (s_md_busy || s_comic_busy) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -5847,6 +6054,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_MANGA_READ) {
         if (btn_mask & MUSE_BTN_UP) manga_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) manga_turn(1);
+    } else if (s_page == HUB_COMICS) {
+        if (btn_mask & MUSE_BTN_UP) comic_turn(-1);
+        else if (btn_mask & MUSE_BTN_DOWN) comic_turn(1);
     } else if (s_page == HUB_LIST) {
         if (btn_mask & MUSE_BTN_UP) {
             s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
@@ -5890,6 +6100,10 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         return true;
     case HUB_MANGA_READ:
         if (!vertical) manga_turn(dx < 0 ? 1 : -1);
+        return true;
+    case HUB_COMICS:
+        /* Doomscroll: swipe up/left for the next older comic. */
+        comic_turn((vertical ? dy : dx) < 0 ? 1 : -1);
         return true;
     case HUB_FRONTLIGHT:
         if (!vertical) {   /* drag a bar: the one the swipe started on (warmth is the lower one) */

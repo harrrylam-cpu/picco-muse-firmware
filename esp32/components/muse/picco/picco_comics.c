@@ -1,0 +1,685 @@
+/* Comics (xkcd) — see picco_comics.h. */
+#include "picco_comics.h"
+
+#include <stdio.h>
+#include <string.h>
+
+bool picco_comics_img_ext(const char *url, char *out, size_t cap)
+{
+    if (!url || !out || cap < 5) return false;
+    out[0] = '\0';
+    if (strncmp(url, "https://", 8) != 0) return false;
+    const char *end = url + strlen(url);
+    const char *q = strchr(url, '?');
+    if (q) end = q;
+    const char *dot = NULL;
+    for (const char *p = url + 8; p < end; p++)
+        if (*p == '.') dot = p;
+        else if (*p == '/') dot = NULL; /* dot must be in the last component */
+    if (!dot || dot + 1 >= end) return false;
+    size_t n = (size_t)(end - (dot + 1));
+    if (n >= cap) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = dot[1 + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        out[i] = c;
+    }
+    out[n] = '\0';
+    if (strcmp(out, "jpg") == 0 || strcmp(out, "jpeg") == 0 ||
+        strcmp(out, "png") == 0)
+        return true;
+    out[0] = '\0';
+    return false;
+}
+
+bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
+{
+    if (!name || !num || !is_image) return false;
+    long v = 0;
+    const char *p = name;
+    if (*p < '0' || *p > '9') return false;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        if (v > 1000000) return false;
+        p++;
+    }
+    if (v <= 0 || *p != '.') return false;
+    const char *ext = p + 1;
+    if (strcmp(ext, "jpg") == 0 || strcmp(ext, "jpeg") == 0 ||
+        strcmp(ext, "png") == 0) {
+        *num = (int)v;
+        *is_image = true;
+        return true;
+    }
+    if (strcmp(ext, "json") == 0 || strcmp(ext, "bad") == 0) {
+        *num = (int)v;
+        *is_image = false;
+        return true;
+    }
+    return false;
+}
+
+#ifdef ESP_PLATFORM
+#include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "picco_formats.h"
+#include "picco_http.h"
+#include "picco_mangadex.h" /* picco_md_sniff_image */
+
+static const char *TAG = "picco.comics";
+#define COMICS_UA "PiccoMuse/0.1 (BOOX Picco e-reader)"
+#define COMICS_JSON_MAX (64 * 1024)
+#define COMICS_IMG_MAX (6 * 1024 * 1024)
+
+static SemaphoreHandle_t s_mu;
+
+void picco_comics_init(void)
+{
+    if (!s_mu) s_mu = xSemaphoreCreateMutex();
+}
+
+static void comics_err(char *err, size_t cap, const char *msg)
+{
+    if (err && cap) snprintf(err, cap, "%s", msg);
+}
+
+static bool mkdir_p(const char *dir)
+{
+    char buf[96];
+    if (strlcpy(buf, dir, sizeof(buf)) >= sizeof(buf)) return false;
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        if (mkdir(buf, 0777) != 0 && errno != EEXIST) return false;
+        *p = '/';
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST) return false;
+    struct stat st;
+    return stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool file_size(const char *path, long *size)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    if (size) *size = (long)st.st_size;
+    return true;
+}
+
+/* --- HTTP ------------------------------------------------------------ */
+
+typedef struct {
+    char *buf;
+    size_t len, cap;
+    bool too_big, oom;
+} body_t;
+
+static esp_err_t body_ev(esp_http_client_event_t *evt)
+{
+    body_t *b = (body_t *)evt->user_data;
+    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
+        return ESP_OK;
+    if (picco_http_is_redirect(evt->client)) return ESP_OK;
+    if (b->len + (size_t)evt->data_len + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 4096;
+        while (nc < b->len + (size_t)evt->data_len + 1) nc *= 2;
+        if (nc > COMICS_JSON_MAX) { b->too_big = true; return ESP_ERR_NO_MEM; }
+        char *nb = heap_caps_realloc(b->buf, nc,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nb) { b->oom = true; return ESP_ERR_NO_MEM; }
+        b->buf = nb;
+        b->cap = nc;
+    }
+    memcpy(b->buf + b->len, evt->data, (size_t)evt->data_len);
+    b->len += (size_t)evt->data_len;
+    b->buf[b->len] = '\0';
+    return ESP_OK;
+}
+
+/* GET a small JSON body. Returns the HTTP status (200 + *out set), or
+ * <= 0 on a transport failure. Caller frees *out. */
+static int get_json(const char *url, char **out, char *err, size_t err_cap)
+{
+    *out = NULL;
+    body_t body = {0};
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .event_handler = body_ev,
+        .user_data = &body,
+        .user_agent = COMICS_UA,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+        .timeout_ms = 20000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) { comics_err(err, err_cap, "Out of memory"); return -1; }
+    esp_err_t e = esp_http_client_perform(cli);
+    int code = esp_http_client_get_status_code(cli);
+    esp_http_client_cleanup(cli);
+    if (e != ESP_OK || code != 200 || !body.buf) {
+        if (body.too_big) comics_err(err, err_cap, "xkcd reply too large");
+        else if (body.oom) comics_err(err, err_cap, "Out of memory");
+        else if (code == 429)
+            comics_err(err, err_cap, "xkcd is busy (429) - wait a bit");
+        else if (code > 0 && code != 404 && err && err_cap)
+            snprintf(err, err_cap, "xkcd HTTP %d", code);
+        else if (code <= 0)
+            comics_err(err, err_cap, "Can't reach xkcd (check Wi-Fi)");
+        ESP_LOGW(TAG, "GET %s: %s HTTP %d", url, esp_err_to_name(e), code);
+        free(body.buf);
+        return code > 0 ? code : -1;
+    }
+    *out = body.buf;
+    return 200;
+}
+
+/* Download url to dest via .part + rename, sniffing the result.
+ * dest is rewritten to the sniffed extension (a .png URL serving a
+ * JPEG lands as .jpg). 0 saved, 1 undecodable (not saved, err
+ * explains), -1 failed. */
+static int download_image(const char *url, char *dest, size_t dest_cap,
+                          char *err, size_t err_cap)
+{
+    char part[128];
+    if (snprintf(part, sizeof(part), "%s.part", dest) >= (int)sizeof(part)) {
+        comics_err(err, err_cap, "Comic path too long");
+        return -1;
+    }
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .user_agent = COMICS_UA,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+        .timeout_ms = 30000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) { comics_err(err, err_cap, "Out of memory"); return -1; }
+    int code = picco_http_open_follow(cli); /* https stays https */
+    if (code != 200) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        if (code == 429)
+            comics_err(err, err_cap, "xkcd is busy (429) - wait a bit");
+        else if (code > 0 && err && err_cap)
+            snprintf(err, err_cap, "Comic image HTTP %d", code);
+        else
+            comics_err(err, err_cap, "Comic image failed (check Wi-Fi)");
+        return -1;
+    }
+    int64_t want = esp_http_client_get_content_length(cli);
+    uint8_t *io = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    FILE *f = io ? fopen(part, "wb") : NULL;
+    if (!f) {
+        free(io);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        comics_err(err, err_cap, io ? "Can't write to microSD"
+                                    : "Out of memory");
+        return -1;
+    }
+    size_t got = 0;
+    int r = 0;
+    bool ok = true;
+    while ((r = esp_http_client_read(cli, (char *)io, 4096)) > 0) {
+        if (fwrite(io, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
+        got += (size_t)r;
+        if (got > COMICS_IMG_MAX) { ok = false; break; }
+    }
+    if (r < 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    free(io);
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    if (!ok || got == 0 || (want >= 0 && got != (size_t)want)) {
+        remove(part);
+        comics_err(err, err_cap,
+                   got > COMICS_IMG_MAX ? "Comic image too large"
+                                        : "Comic download interrupted");
+        return -1;
+    }
+    /* Sniff before saving: the decoder is baseline-JPEG /
+     * non-interlaced-PNG only, so anything else is title + alt.
+     * 256 KB of head puts the SOF within reach even past a fat EXIF
+     * block; a JPEG still unproven after that is not kept. */
+    uint8_t *head = heap_caps_malloc(262144, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    picco_md_img_t img = PICCO_MD_IMG_UNKNOWN;
+    bool gif = false, webp = false;
+    if (head) {
+        FILE *hf = fopen(part, "rb");
+        if (hf) {
+            size_t n = fread(head, 1, 262144, hf);
+            fclose(hf);
+            gif = n >= 4 && memcmp(head, "GIF8", 4) == 0;
+            webp = n >= 12 && memcmp(head, "RIFF", 4) == 0 &&
+                   memcmp(head + 8, "WEBP", 4) == 0;
+            img = picco_md_sniff_image(head, n);
+        }
+        free(head);
+    }
+    bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG;
+    if (!decodable) {
+        remove(part);
+        comics_err(err, err_cap,
+                   img == PICCO_MD_IMG_JPEG_OTHER
+                       ? "Progressive JPEG - can't show this one"
+                   : img == PICCO_MD_IMG_PNG_INTERLACED
+                       ? "Interlaced PNG - can't show this one"
+                   : gif ? "GIF - can't show this one"
+                   : webp ? "WebP - can't show this one"
+                       : "Image format the Picco can't show");
+        return 1;
+    }
+    /* Name it for what it is, not what the URL claimed. */
+    {
+        char *dot = strrchr(dest, '.');
+        const char *real_ext = img == PICCO_MD_IMG_PNG ? ".png" : ".jpg";
+        if (!dot || strlcpy(dot, real_ext, dest_cap - (size_t)(dot - dest)) >=
+                        dest_cap - (size_t)(dot - dest)) {
+            remove(part);
+            comics_err(err, err_cap, "Comic path too long");
+            return -1;
+        }
+    }
+    if (rename(part, dest) != 0 && (remove(dest), rename(part, dest) != 0)) {
+        remove(part);
+        comics_err(err, err_cap, "Can't save comic to microSD");
+        return -1;
+    }
+    return 0;
+}
+
+/* --- Cache ----------------------------------------------------------- */
+
+static void sidecar_path(int num, char *out, size_t cap)
+{
+    snprintf(out, cap, PICCO_COMICS_DIR "/%d.json", num);
+}
+
+static bool parse_meta(const char *json, picco_comic_t *out)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    memset(out, 0, sizeof(*out));
+    const cJSON *num = cJSON_GetObjectItemCaseSensitive(root, "num");
+    const cJSON *img = cJSON_GetObjectItemCaseSensitive(root, "img");
+    bool ok = cJSON_IsNumber(num) && num->valueint > 0 &&
+              cJSON_IsString(img) && img->valuestring[0];
+    if (ok) {
+        out->num = num->valueint;
+        strlcpy(out->img, img->valuestring, sizeof(out->img));
+        const cJSON *v;
+        v = cJSON_GetObjectItemCaseSensitive(root, "safe_title");
+        if (!cJSON_IsString(v) || !v->valuestring[0])
+            v = cJSON_GetObjectItemCaseSensitive(root, "title");
+        if (cJSON_IsString(v)) strlcpy(out->title, v->valuestring,
+                                       sizeof(out->title));
+        v = cJSON_GetObjectItemCaseSensitive(root, "alt");
+        if (cJSON_IsString(v)) strlcpy(out->alt, v->valuestring,
+                                       sizeof(out->alt));
+        /* year/month/day arrive as strings. */
+        struct { const char *key; int *dst; } dates[3] = {
+            {"year", &out->year}, {"month", &out->month}, {"day", &out->day}};
+        for (int i = 0; i < 3; i++) {
+            v = cJSON_GetObjectItemCaseSensitive(root, dates[i].key);
+            if (cJSON_IsString(v)) *dates[i].dst = atoi(v->valuestring);
+            else if (cJSON_IsNumber(v)) *dates[i].dst = v->valueint;
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+static bool read_sidecar(int num, picco_comic_t *out)
+{
+    char path[96];
+    sidecar_path(num, path, sizeof(path));
+    long size = 0;
+    if (!file_size(path, &size) || size <= 0 || size > COMICS_JSON_MAX)
+        return false;
+    char *buf = heap_caps_malloc((size_t)size + 1,
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return false;
+    bool ok = false;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        ok = fread(buf, 1, (size_t)size, f) == (size_t)size;
+        fclose(f);
+    }
+    if (ok) {
+        buf[size] = '\0';
+        ok = parse_meta(buf, out) && out->num == num;
+    }
+    free(buf);
+    return ok;
+}
+
+static void write_sidecar(int num, const char *json)
+{
+    char path[96], part[112];
+    sidecar_path(num, path, sizeof(path));
+    if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
+        return;
+    FILE *f = fopen(part, "wb");
+    if (!f) return;
+    size_t n = strlen(json);
+    bool ok = fwrite(json, 1, n, f) == n;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || (rename(part, path) != 0 &&
+                (remove(path), rename(part, path) != 0)))
+        remove(part);
+}
+
+/* Negative cache: <num>.bad holds the one-line reason the image
+ * can't be shown, so revisits don't re-download it. */
+static void write_bad(int num, const char *reason)
+{
+    char path[96], part[112];
+    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
+        return;
+    FILE *f = fopen(part, "wb");
+    if (!f) return;
+    const char *r = reason && reason[0] ? reason
+                                        : "Image format the Picco can't show";
+    bool ok = fprintf(f, "%.90s\n", r) > 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || (rename(part, path) != 0 &&
+                (remove(path), rename(part, path) != 0)))
+        remove(part);
+}
+
+static bool read_bad(int num, char *err, size_t err_cap)
+{
+    char path[96];
+    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char line[96] = {0};
+    size_t n = fread(line, 1, sizeof(line) - 1, f);
+    fclose(f);
+    line[n] = '\0';
+    line[strcspn(line, "\r\n")] = '\0';
+    comics_err(err, err_cap,
+               line[0] ? line : "Image format the Picco can't show");
+    return true;
+}
+
+void picco_comics_mark_bad(int num, const char *reason)
+{
+    if (num <= 0) return;
+    picco_comics_init();
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    if (mkdir_p(PICCO_COMICS_DIR)) {
+        static const char *const exts[3] = {"png", "jpg", "jpeg"};
+        char path[96];
+        for (int i = 0; i < 3; i++) {
+            snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
+                     num, exts[i]);
+            remove(path);
+        }
+        write_bad(num, reason);
+    }
+    if (s_mu) xSemaphoreGive(s_mu);
+}
+
+/* The cached image for num, whatever decodable extension it landed
+ * as. Returns false when none is on the card. */
+static bool cached_image(int num, char *out, size_t cap)
+{
+    static const char *const exts[3] = {"png", "jpg", "jpeg"};
+    for (int i = 0; i < 3; i++) {
+        char path[96];
+        snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
+        long size = 0;
+        if (file_size(path, &size) && size > 0) {
+            strlcpy(out, path, cap);
+            return true;
+        }
+    }
+    return false;
+}
+
+static int newest_cached(void)
+{
+    DIR *d = opendir(PICCO_COMICS_DIR);
+    if (!d) return 0;
+    int best = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        int num;
+        bool is_image;
+        if (picco_comics_cache_name(e->d_name, &num, &is_image) && is_image &&
+            num > best)
+            best = num;
+    }
+    closedir(d);
+    return best;
+}
+
+/* Cache cap, counted over every cached comic (image and/or sidecar
+ * — a sidecar-only comic still takes a slot). Only this folder.
+ *
+ * A latest fetch (page open) prunes to PICCO_COMICS_CACHE_KEEP,
+ * which keeps the newest comics. While doomscrolling backwards the
+ * cap is only a hard ceiling at twice that, and victims are the
+ * comics farthest from keep_num (the one being viewed / just
+ * fetched), so scrolling back never deletes the comic on screen,
+ * the ones around it, or the newest saved comic. */
+static void prune_cache(int keep_num, bool latest_fetch)
+{
+    DIR *d = opendir(PICCO_COMICS_DIR);
+    if (!d) return;
+    int nums[512];
+    int count = 0;
+    int newest = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && count < 512) {
+        int num;
+        bool is_image;
+        if (!picco_comics_cache_name(e->d_name, &num, &is_image))
+            continue;
+        if (num > newest) newest = num;
+        bool seen = false;
+        for (int i = 0; i < count; i++)
+            if (nums[i] == num) seen = true;
+        if (!seen) nums[count++] = num;
+    }
+    closedir(d);
+    int limit = latest_fetch ? PICCO_COMICS_CACHE_KEEP
+                             : PICCO_COMICS_CACHE_KEEP * 2;
+    while (count > limit) {
+        /* Victim: farthest from keep_num, never keep_num or newest. */
+        int victim = -1, victim_dist = -1;
+        for (int i = 0; i < count; i++) {
+            if (nums[i] == keep_num || nums[i] == newest) continue;
+            int dist = nums[i] > keep_num ? nums[i] - keep_num
+                                          : keep_num - nums[i];
+            if (dist > victim_dist) {
+                victim_dist = dist;
+                victim = i;
+            }
+        }
+        if (victim < 0) break;
+        char path[96];
+        static const char *const exts[5] = {"png", "jpg", "jpeg", "json",
+                                            "bad"};
+        for (int k = 0; k < 5; k++) {
+            snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
+                     nums[victim], exts[k]);
+            remove(path);
+        }
+        nums[victim] = nums[--count];
+    }
+}
+
+/* --- Load ------------------------------------------------------------ */
+
+static int load_locked(int num, picco_comic_t *out,
+                       char *img_path, size_t img_cap,
+                       char *err, size_t err_cap)
+{
+    if (err && err_cap) err[0] = '\0';
+    if (img_path && img_cap) img_path[0] = '\0';
+    if (!out || num < 0) {
+        comics_err(err, err_cap, "Bad comic number");
+        return -1;
+    }
+    if (!mkdir_p(PICCO_COMICS_DIR)) {
+        comics_err(err, err_cap, "Can't use the microSD comics folder");
+        return -1;
+    }
+
+    /* Cache hit: sidecar + image, no network at all. */
+    if (num > 0 && read_sidecar(num, out) &&
+        cached_image(num, img_path, img_cap)) {
+        prune_cache(num, false);
+        return 0;
+    }
+
+    /* Negative cache hit: known undecodable, no re-download. */
+    if (num > 0 && read_sidecar(num, out) && read_bad(num, err, err_cap)) {
+        prune_cache(num, false);
+        return 1;
+    }
+
+    bool have_meta = num > 0 && read_sidecar(num, out);
+    if (!have_meta) {
+        char url[64];
+        if (num > 0)
+            snprintf(url, sizeof(url), "https://xkcd.com/%d/info.0.json", num);
+        else
+            strlcpy(url, "https://xkcd.com/info.0.json", sizeof(url));
+        char *json = NULL;
+        int code = get_json(url, &json, err, err_cap);
+        if (code == 404 && num > 0) {
+            if (err && err_cap)
+                snprintf(err, err_cap, "xkcd #%d doesn't exist%s", num,
+                         num == 404 ? " (that's the joke)" : "");
+            return 2;
+        }
+        if (code != 200 || !json) {
+            /* Offline open: the newest saved comic beats an error. */
+            if (num == 0) {
+                int cached = newest_cached();
+                if (cached > 0 && read_sidecar(cached, out) &&
+                    cached_image(cached, img_path, img_cap)) {
+                    comics_err(err, err_cap,
+                               "Offline - newest saved comic");
+                    return 0;
+                }
+            }
+            return -1;
+        }
+        bool ok = parse_meta(json, out) && (num == 0 || out->num == num);
+        if (ok) write_sidecar(out->num, json);
+        free(json);
+        if (!ok) {
+            comics_err(err, err_cap, "Bad xkcd reply");
+            return -1;
+        }
+    }
+
+    if (cached_image(out->num, img_path, img_cap)) {
+        prune_cache(out->num, num == 0);
+        return 0;
+    }
+    if (read_bad(out->num, err, err_cap)) {
+        prune_cache(out->num, num == 0);
+        return 1;
+    }
+    char ext[8];
+    if (!picco_comics_img_ext(out->img, ext, sizeof(ext))) {
+        comics_err(err, err_cap, "Image format the Picco can't show");
+        write_bad(out->num, err);
+        prune_cache(out->num, num == 0); /* sidecar-only still counts */
+        return 1;
+    }
+    char dest[96];
+    snprintf(dest, sizeof(dest), PICCO_COMICS_DIR "/%d.%s", out->num, ext);
+    int rc = download_image(out->img, dest, sizeof(dest), err, err_cap);
+    if (rc == 0) strlcpy(img_path, dest, img_cap);
+    if (rc == 1) write_bad(out->num, err);
+    if (rc >= 0) prune_cache(out->num, num == 0);
+    return rc;
+}
+
+int picco_comics_load(int num, picco_comic_t *out,
+                      char *img_path, size_t img_cap,
+                      char *err, size_t err_cap)
+{
+    picco_comics_init();
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    int rc = load_locked(num, out, img_path, img_cap, err, err_cap);
+    if (s_mu) xSemaphoreGive(s_mu);
+    return rc;
+}
+
+void picco_comics_prefetch(int num)
+{
+    if (num <= 0) return;
+    picco_comic_t meta;
+    char path[96], err[64];
+    picco_comics_load(num, &meta, path, sizeof(path), err, sizeof(err));
+}
+
+bool picco_comics_render_bw1(const char *img_path, uint8_t *bw1, int w, int h)
+{
+    if (!img_path || !bw1 || w <= 0 || h <= 0) return false;
+    long size = 0;
+    if (!file_size(img_path, &size) || size <= 0 || size > COMICS_IMG_MAX)
+        return false;
+    uint8_t *img = heap_caps_malloc((size_t)size,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *gray = heap_caps_malloc((size_t)w * h,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t *e0 = heap_caps_calloc(w + 2, sizeof(int16_t),
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t *e1 = heap_caps_calloc(w + 2, sizeof(int16_t),
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool ok = img && gray && e0 && e1;
+    if (ok) {
+        FILE *f = fopen(img_path, "rb");
+        ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
+        if (f) fclose(f);
+    }
+    if (ok)
+        ok = picco_fmt_image_sized(img, (size_t)size, gray, w, h) == ESP_OK;
+    if (ok) { /* Floyd-Steinberg, same as the manga page dither */
+        int bpr = (w + 7) / 8;
+        memset(bw1, 0, (size_t)bpr * h);
+        for (int y = 0; y < h; y++) {
+            memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
+            for (int x = 0; x < w; x++) {
+                int v = gray[y * w + x] + e0[x + 1];
+                int out = v < 128 ? 0 : 255;
+                if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
+                int q = v - out;
+                e0[x + 2] += (int16_t)(q * 7 / 16);
+                e1[x] += (int16_t)(q * 3 / 16);
+                e1[x + 1] += (int16_t)(q * 5 / 16);
+                e1[x + 2] += (int16_t)(q / 16);
+            }
+            int16_t *t = e0; e0 = e1; e1 = t;
+        }
+    }
+    free(img);
+    free(gray);
+    free(e0);
+    free(e1);
+    return ok;
+}
+#endif /* ESP_PLATFORM */

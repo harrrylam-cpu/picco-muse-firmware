@@ -1,0 +1,88 @@
+/*
+ * BOOX Picco — standalone Comics page (Harry: "comics should be a
+ * standalone page, first thing i should see is a comic, to
+ * doomscroll"). v1 is xkcd via its JSON API (approved in the API
+ * research; xkcd is default-on server-side too). SMBC has no clean
+ * keyless image feed without Code.gs changes, so it stays for later.
+ *
+ * Comics are cached on the card under /sdcard/comics/xkcd/ as
+ * <num>.<ext> plus the raw <num>.json sidecar, so re-scrolling is
+ * instant and works offline. Opening the page prunes the cache to
+ * the newest ~60 comics (sidecar-only ones count too); doomscrolling
+ * backwards only hits a hard ceiling at twice that, deleting the
+ * comics farthest from the one on screen. Pruning only ever touches
+ * that one folder.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PICCO_COMICS_CACHE_KEEP 60
+#define PICCO_COMICS_DIR "/sdcard/comics/xkcd"
+
+typedef struct {
+    int num;              /* xkcd number, > 0 */
+    int year, month, day; /* 0 when unknown */
+    char title[96];
+    char alt[320];        /* the hover text */
+    char img[224];        /* https image URL */
+} picco_comic_t;
+
+/* Pure helpers (host-tested). */
+
+/* Decodable image extension from an xkcd img URL, lowercased
+ * ("jpg"/"jpeg"/"png"; a query string is ignored). Anything else
+ * (gif, no extension, non-https) returns false: such a comic is
+ * shown as title + alt text, never saved under a lying name. */
+bool picco_comics_img_ext(const char *url, char *out, size_t cap);
+
+/* Parse a cache filename: "<num>.jpg|jpeg|png" (image),
+ * "<num>.json" (sidecar) or "<num>.bad" (negative cache: the image
+ * can't be shown, reason inside). Returns false for anything else
+ * (including .part files and other folders' names). */
+bool picco_comics_cache_name(const char *name, int *num, bool *is_image);
+
+/* Device only (ESP_PLATFORM). Call once from the UI thread before
+ * spawning workers (creates the cache mutex). */
+void picco_comics_init(void);
+
+/* Load one comic: num == 0 means the latest. Cache first (sidecar +
+ * image, no network); otherwise fetch https://xkcd.com/info.0.json
+ * or /<num>/info.0.json, cache the sidecar, then download the image
+ * to <num>.<ext> via .part + rename (an existing complete image is
+ * kept). Progressive JPEGs / interlaced PNGs / unknown formats are
+ * sniffed and NOT saved. When the latest fetch fails offline, the
+ * newest cached comic is returned instead (err notes it).
+ *
+ * Returns 0 with img_path set to the cached image, 1 when the comic
+ * exists but its image can't be shown (meta filled, err explains),
+ * 2 when the number doesn't exist (xkcd #404 is the famous one),
+ * -1 on failure (err explains). Serialized internally, so a
+ * prefetch and a load never write the same .part. */
+int picco_comics_load(int num, picco_comic_t *out,
+                      char *img_path, size_t img_cap,
+                      char *err, size_t err_cap);
+
+/* Best-effort cache warm for doomscrolling: fetch + cache num if it
+ * isn't already there. Errors are swallowed. */
+void picco_comics_prefetch(int num);
+
+/* Negative-cache a comic whose saved image turned out not to decode:
+ * removes the image, writes <num>.bad with the reason, so revisits
+ * show the status instantly instead of re-trying. */
+void picco_comics_mark_bad(int num, const char *reason);
+
+/* Decode a cached comic image fitted into w x h, dithered to BW1
+ * (rows of (w+7)/8 bytes, MSB first, set bit = ink), letterboxed
+ * like a manga page. False when it doesn't decode. */
+bool picco_comics_render_bw1(const char *img_path, uint8_t *bw1, int w, int h);
+
+#ifdef __cplusplus
+}
+#endif

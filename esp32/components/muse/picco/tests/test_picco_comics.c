@@ -1,0 +1,56 @@
+/* Host tests for picco_comics.c pure helpers. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_comics.c \
+ *      ../picco_comics.c -o /tmp/t && /tmp/t
+ */
+#include "picco_comics.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    char ext[8];
+    CHECK(picco_comics_img_ext("https://imgs.xkcd.com/comics/a.png",
+                               ext, sizeof(ext)) && strcmp(ext, "png") == 0);
+    CHECK(picco_comics_img_ext("https://imgs.xkcd.com/comics/a.JPG",
+                               ext, sizeof(ext)) && strcmp(ext, "jpg") == 0);
+    CHECK(picco_comics_img_ext("https://imgs.xkcd.com/comics/a.jpeg?v=2",
+                               ext, sizeof(ext)) && strcmp(ext, "jpeg") == 0);
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/comics/a.gif",
+                                ext, sizeof(ext)) && ext[0] == '\0');
+    CHECK(!picco_comics_img_ext("http://imgs.xkcd.com/comics/a.png",
+                                ext, sizeof(ext)));
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/comics/a",
+                                ext, sizeof(ext)));
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/a.png/comic",
+                                ext, sizeof(ext)));
+    CHECK(!picco_comics_img_ext(NULL, ext, sizeof(ext)));
+
+    int num = 0;
+    bool is_image = false;
+    CHECK(picco_comics_cache_name("3338.png", &num, &is_image) &&
+          num == 3338 && is_image);
+    CHECK(picco_comics_cache_name("404.json", &num, &is_image) &&
+          num == 404 && !is_image);
+    CHECK(picco_comics_cache_name("123.bad", &num, &is_image) &&
+          num == 123 && !is_image);
+    CHECK(picco_comics_cache_name("1.jpg", &num, &is_image) && num == 1);
+    CHECK(!picco_comics_cache_name("3338.png.part", &num, &is_image));
+    CHECK(!picco_comics_cache_name("0.png", &num, &is_image));
+    CHECK(!picco_comics_cache_name("-5.png", &num, &is_image));
+    CHECK(!picco_comics_cache_name("abc.png", &num, &is_image));
+    CHECK(!picco_comics_cache_name("3338.gif", &num, &is_image));
+    CHECK(!picco_comics_cache_name("3338", &num, &is_image));
+    CHECK(!picco_comics_cache_name("", &num, &is_image));
+
+    if (failures) {
+        printf("%d failures\n", failures);
+        return 1;
+    }
+    printf("all comics tests passed\n");
+    return 0;
+}
