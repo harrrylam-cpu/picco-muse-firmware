@@ -4988,6 +4988,12 @@ bool picco_hub_tick(void)
 
 static bool hub_tick_inner(void)
 {
+    /* Any brightness change (sliders, keys) becomes the retained level. */
+    {
+        uint8_t bri = 0, warm = 0;
+        picco_frontlight_get(&bri, &warm);
+        if (bri > 0 && bri != s_fl_level) { s_fl_level = bri; save_ui_state(); }
+    }
     bool sw = picco_slide_switch_on();
     if (sw != s_last_slide_sw) {
         s_last_slide_sw = sw;

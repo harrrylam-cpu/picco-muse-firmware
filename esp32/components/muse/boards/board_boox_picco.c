@@ -958,7 +958,7 @@ static esp_err_t init(void)
         nvs_handle_t h;
         if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
             nvs_get_u8(h, "fl_warm", &s_fl_warm);
-            s_fl_brightness = 100;   /* Harry: always start at full brightness */
+            nvs_get_u8(h, "fl_bri", &s_fl_brightness);   /* retain Harry's level across sleep/wake */
             nvs_close(h);
         }
         esp_err_t fl_err = fl_apply_locked(s_fl_brightness, s_fl_warm);
