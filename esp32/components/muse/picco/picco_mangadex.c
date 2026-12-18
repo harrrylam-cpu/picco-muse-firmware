@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+static int32_t chapter_x100(const char *s);
+
 /* Is candidate a better release of the same chapter than current? */
 static bool better(const picco_md_chapter_t *cand,
                    const picco_md_chapter_t *cur)
@@ -24,8 +26,13 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
             continue;
         }
         size_t slot = out;
+        int32_t ix = chapter_x100(ch[i].chapter);
         for (size_t j = 0; j < out; j++) {
-            if (strcmp(ch[j].chapter, ch[i].chapter) == 0) { slot = j; break; }
+            int32_t jx = chapter_x100(ch[j].chapter);
+            bool same = (ix >= 0 && jx >= 0)
+                            ? ix == jx
+                            : strcmp(ch[j].chapter, ch[i].chapter) == 0;
+            if (same) { slot = j; break; }
         }
         if (slot == out) {
             ch[out++] = ch[i];
@@ -105,6 +112,21 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
             out[n++] = (char)c;
         }
     }
+    /* Drop a trailing incomplete UTF-8 sequence (truncation edge). */
+    if (n > 0) {
+        size_t k = n;
+        while (k > 0 && ((unsigned char)out[k - 1] & 0xC0) == 0x80 &&
+               n - k < 3)
+            k--;
+        if (k > 0) {
+            unsigned char lead = (unsigned char)out[k - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                          : lead >= 0xC0 ? 2 : 1;
+            if (want > 1 && n - (k - 1) < want) n = k - 1;
+        } else if (((unsigned char)out[0] & 0xC0) == 0x80) {
+            n = 0; /* nothing but continuation bytes */
+        }
+    }
     while (n > 0 && (out[n - 1] == '.' || out[n - 1] == ' ')) n--;
     size_t start = 0;
     while (start < n && (out[start] == '.' || out[start] == ' ')) start++;
@@ -143,6 +165,7 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
         for (const char *p = ch->volume; *p; p++) {
             if (*p < '0' || *p > '9') { numeric = false; break; }
             vol = vol * 10 + (*p - '0');
+            if (vol > 99999) { numeric = false; break; }
         }
         char volbuf[16];
         if (numeric) snprintf(volbuf, sizeof(volbuf), "%02d", vol);
@@ -232,6 +255,8 @@ typedef struct {
     char *buf;
     size_t len;
     size_t cap;
+    bool too_big; /* body exceeded MD_BODY_MAX */
+    bool oom;     /* PSRAM realloc failed */
 } md_body_t;
 
 static esp_err_t md_http_ev(esp_http_client_event_t *evt)
@@ -243,10 +268,10 @@ static esp_err_t md_http_ev(esp_http_client_event_t *evt)
     if (b->len + (size_t)evt->data_len + 1 > b->cap) {
         size_t nc = b->cap ? b->cap * 2 : 16384;
         while (nc < b->len + (size_t)evt->data_len + 1) nc *= 2;
-        if (nc > MD_BODY_MAX) return ESP_ERR_NO_MEM;
+        if (nc > MD_BODY_MAX) { b->too_big = true; return ESP_ERR_NO_MEM; }
         char *nb = heap_caps_realloc(b->buf, nc,
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!nb) return ESP_ERR_NO_MEM;
+        if (!nb) { b->oom = true; return ESP_ERR_NO_MEM; }
         b->buf = nb;
         b->cap = nc;
     }
@@ -279,7 +304,11 @@ static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
     esp_err_t e = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
     if (e != ESP_OK || code != 200 || !body.buf) {
-        if (code == 429) {
+        if (body.too_big) {
+            md_err(err, err_cap, "MangaDex reply too large");
+        } else if (body.oom) {
+            md_err(err, err_cap, "Out of memory");
+        } else if (code == 429) {
             char *retry = NULL;
             esp_http_client_get_header(cli, "X-RateLimit-Retry-After",
                                        &retry);
@@ -306,9 +335,13 @@ static bool md_uuid_ok(const char *s)
     if (!s || strlen(s) != PICCO_MD_UUID_LEN) return false;
     for (size_t i = 0; i < PICCO_MD_UUID_LEN; i++) {
         char c = s[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+            continue;
+        }
         bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
                    (c >= 'A' && c <= 'F');
-        if (!hex && c != '-') return false;
+        if (!hex) return false;
     }
     return true;
 }
@@ -335,6 +368,7 @@ static void md_localized(char *dst, size_t cap, const cJSON *map)
 int picco_md_search(const char *query, picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap)
 {
+    if (err && err_cap) err[0] = '\0';
     if (!query || !query[0] || !out || max_out == 0) {
         md_err(err, err_cap, "Type a title first");
         return -1;
@@ -400,6 +434,7 @@ int picco_md_search(const char *query, picco_md_series_t *out,
 int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap)
 {
+    if (err && err_cap) err[0] = '\0';
     if (!md_uuid_ok(series_id) || !out || max_out == 0) {
         md_err(err, err_cap, "Bad series");
         return -1;
@@ -425,6 +460,9 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
         cJSON *root = md_get_json(url, err, err_cap);
         if (!root) {
             if (!n) return -1;
+            /* Partial feed is still a success: don't leave err set. */
+            ESP_LOGW(MD_TAG, "feed partial at offset %u", (unsigned)offset);
+            if (err && err_cap) err[0] = '\0';
             n = picco_md_dedupe_chapters(out, n);
             picco_md_sort_chapters(out, n);
             return (int)n;

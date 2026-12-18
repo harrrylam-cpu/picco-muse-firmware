@@ -32,7 +32,8 @@ typedef struct {
     bool external;
 } picco_md_chapter_t;
 
-/* Collapse duplicate releases of the same chapter (same chapter string,
+/* Collapse duplicate releases of the same chapter (numeric chapter
+ * strings normalized, so "1"/"1.0"/"01" collapse; non-numeric by string,
  * volume ignored — groups disagree on volumes): keep the downloadable
  * release with the most pages; an external release only survives when
  * no downloadable one exists. Oneshots (chapter == "") are never
