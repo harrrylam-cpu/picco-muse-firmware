@@ -27,6 +27,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
+#include "picco_apicards.h"
 #include "picco_reader.h"
 #include "picco_library.h"
 #include "picco_formats.h"
@@ -498,6 +499,7 @@ static const char * heavy_busy_what(void)
     if (s_md_busy || s_md_downloading) return "MangaDex";
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy) return "Comics";
+    if (picco_apicards_busy()) return "Cards";
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.busy) return "dash";
@@ -4218,6 +4220,28 @@ static void build_lock_cards(void)
             strlcpy(c->sub, "From Today - News on the card", sizeof(c->sub));
         }
     }
+    /* Cached API cards (weather/air/markets): only when a cache
+     * exists, staleness in the sub line. Fetching happens elsewhere
+     * (quiet sync / awake idle), never here. */
+    if (picco_sd_mounted()) {
+        static const struct { picco_api_kind_t api; picco_lock_kind_t kind; const char *title; } API_CARDS[] = {
+            {PICCO_API_WEATHER, PICCO_LOCK_WEATHER, "VANCOUVER WEATHER"},
+            {PICCO_API_AIR, PICCO_LOCK_AIR, "AIR OVER VANCOUVER"},
+            {PICCO_API_MARKETS, PICCO_LOCK_MARKETS, "MARKETS"},
+        };
+        for (const auto &ac : API_CARDS) {
+            char sub[80];
+            int64_t epoch = 0;
+            if (!picco_apicards_read(ac.api, body, sizeof(body), sub, sizeof(sub), &epoch))
+                continue;
+            picco_lock_card_t *c = lock_add(ac.kind, ac.title);
+            if (!c) break;
+            char age[24];
+            picco_api_age_label(epoch, (int64_t)now, age, sizeof(age));
+            strlcpy(c->body, body, sizeof(c->body));
+            snprintf(c->sub, sizeof(c->sub), "%.48s - %.20s", sub, age);
+        }
+    }
     if (picco_lock_card_t *c = lock_add(PICCO_LOCK_QUOTE, "QUOTE OF THE DAY")) {
         strlcpy(c->body, picco_lock_quote(day), sizeof(c->body));
         snprintf(c->sub, sizeof(c->sub), "- %.60s", picco_lock_quote_author(day));
@@ -7069,6 +7093,18 @@ static void auto_sync_tick(int64_t now_us)
     if (!s_living_wake && picco_sd_mounted() && wifi_online(nullptr, 0) &&
         picco_briefing_stale(6 * 3600))
         picco_briefing_refresh_start();
+    /* API lock cards: awake idle only, heavy gate clear, rechecked
+     * every 10 min; the fetcher itself only fetches stale caches. */
+    {
+        static int64_t s_cards_try_us;
+        if (!s_living_wake && now_us > s_cards_try_us) {
+            s_cards_try_us = now_us + 600000000LL;
+            if (s_page != HUB_SLEEP && s_page != HUB_BOOT && picco_sd_mounted() &&
+                wifi_online(nullptr, 0) && !heavy_busy_what() &&
+                !picco_briefing_busy() && picco_apicards_stale())
+                picco_apicards_refresh_start();
+        }
+    }
     if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
     s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
     if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
@@ -7076,6 +7112,7 @@ static void auto_sync_tick(int64_t now_us)
     picco_sync_status_t st = {};
     picco_sync_get_status(&st);
     if (st.running) return;
+    if (picco_apicards_busy()) return;   /* card fetch owns SD/TLS; retry in a minute */
     int64_t interval_s = (int64_t)AUTOSYNC_MIN[s_autosync] * 60;
     int64_t due_after_s = s_auto_first ? 15 * 60 : interval_s;
     time_t now = time(nullptr);
@@ -8414,7 +8451,22 @@ static bool quiet_sync_step(void)
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
+        /* Cached API cards, while Wi-Fi is already up. State 4 waits
+         * for the fetch to finish before OTA: TLS/SD writes must
+         * never overlap flash writes. Each GET has a 15 s timeout,
+         * so the wait is bounded by construction. */
+        if (!heavy_busy_what() && !picco_briefing_busy() &&
+            picco_apicards_refresh_start() == ESP_OK) {
+            s_state = 4;
+            return true;
+        }
         /* Then a new build, if there is one: it installs and comes back asleep. */
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 4) {
+        if (picco_apicards_busy()) return true;   /* join before OTA, no cap */
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
         return false;
@@ -8440,7 +8492,7 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
-    if (s_md_busy || s_comic_busy || s_open_busy) return true;
+    if (s_md_busy || s_comic_busy || s_open_busy || picco_apicards_busy()) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;

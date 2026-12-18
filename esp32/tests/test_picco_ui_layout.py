@@ -852,7 +852,19 @@ class BugBundleTest(unittest.TestCase):
         # News flips stay synchronous (feed order expectations).
         self.assertIn('strncmp(path, "/sdcard/news/", 13) != 0', UI)
         # Sleep/home/back cannot abandon a half-open reader.
-        self.assertIn("s_open_busy) return true", UI)
+        self.assertIn("s_open_busy || picco_apicards_busy()) return true", UI)
+
+    def test_api_lock_cards_cached_only(self):
+        # Cards join rotation only from SD cache; fetching is gated.
+        self.assertIn("picco_apicards_read(ac.api", UI)
+        self.assertIn("picco_api_age_label(epoch", UI)
+        self.assertIn('if (picco_apicards_busy()) return "Cards";', UI)
+        self.assertIn("picco_apicards_refresh_start()", UI)
+        api = (ROOT / "components/muse/picco/picco_apicards.c").read_text()
+        self.assertIn("api.open-meteo.com", api)
+        self.assertIn("air-quality-api.open-meteo.com", api)
+        self.assertIn("api.frankfurter.dev", api)
+        self.assertNotIn("apikey", api.lower())
 
     def test_epub_conversion_budget(self):
         fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()
