@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <string.h>
 
 #include "esp_http_client.h"
 
@@ -21,11 +22,33 @@ static inline bool picco_http_is_redirect(esp_http_client_handle_t c)
  * does). Open, follow up to 5 of them, and return the final status (or -1). */
 static inline int picco_http_open_follow(esp_http_client_handle_t c)
 {
+    /* An https start must stay https across redirects: catalogs and other
+     * unsigned bodies have no sha to catch a silent downgrade to http. */
+    char scheme[16] = "";
+    bool started_https = esp_http_client_get_url(c, scheme, sizeof(scheme)) == ESP_OK &&
+                         strncmp(scheme, "https://", 8) == 0;
     for (int i = 0; i < 6; ++i) {
         if (esp_http_client_open(c, 0) != ESP_OK) return -1;
         esp_http_client_fetch_headers(c);
+        if (esp_http_client_get_status_code(c) == 0) {   /* header fetch failed/timed out */
+            esp_http_client_close(c);
+            return -1;
+        }
         if (!picco_http_is_redirect(c)) return esp_http_client_get_status_code(c);
-        esp_http_client_set_redirection(c);
+        if (esp_http_client_set_redirection(c) != ESP_OK) {   /* 3xx without Location */
+            esp_http_client_flush_response(c, NULL);
+            esp_http_client_close(c);
+            return -1;
+        }
+        if (started_https) {
+            scheme[0] = '\0';
+            if (esp_http_client_get_url(c, scheme, sizeof(scheme)) != ESP_OK ||
+                strncmp(scheme, "https://", 8) != 0) {
+                esp_http_client_flush_response(c, NULL);
+                esp_http_client_close(c);
+                return -1;
+            }
+        }
         esp_http_client_flush_response(c, NULL);
         esp_http_client_close(c);
     }

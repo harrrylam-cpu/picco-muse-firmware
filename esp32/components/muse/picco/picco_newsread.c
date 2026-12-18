@@ -7,6 +7,7 @@
 #include "picco_newsread.h"
 #include "picco_hw.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static const char *TAG = "picco.newsread";
 #define GONE_FILE "/sdcard/.picco_state/news_gone.txt"
 #define GONE_MAX_BYTES (48 * 1024)   /* Drive drops news after 7 days: older names can go */
 #define MAX_READ 64
+#define SANE_EPOCH 1700000000LL   /* before this the clock has not been set yet */
 
 typedef struct { long long when; char path[192]; } read_t;
 
@@ -46,10 +48,13 @@ static void load(void)
     if (s_loaded || !picco_sd_mounted()) return;
     if (!s_read) s_read = (read_t *)heap_caps_calloc(MAX_READ, sizeof(read_t), MALLOC_CAP_SPIRAM);
     if (!s_read) return;
-    s_loaded = true;
     s_n = 0;
     FILE *f = fopen(READ_FILE, "r");
-    if (!f) return;
+    if (!f) {
+        if (errno == ENOENT) s_loaded = true;   /* genuinely no file yet; other errors retry */
+        return;
+    }
+    s_loaded = true;
     char line[224];
     while (s_n < MAX_READ && fgets(line, sizeof(line), f)) {
         char *sp = strchr(line, ' ');
@@ -68,10 +73,10 @@ static void load(void)
 static void save(void)
 {
     mkdir("/sdcard/.picco_state", 0775);
-    FILE *f = fopen(READ_FILE, "w");
+    FILE *f = fopen(READ_FILE ".tmp", "w");
     if (!f) return;
     for (int i = 0; i < s_n; ++i) fprintf(f, "%lld %s\n", s_read[i].when, s_read[i].path);
-    fclose(f);
+    if (fclose(f) != 0 || rename(READ_FILE ".tmp", READ_FILE) != 0) remove(READ_FILE ".tmp");
 }
 
 static void note_gone(const char *path)
@@ -85,13 +90,19 @@ static void note_gone(const char *path)
             size_t n = fread(buf, 1, (size_t)st.st_size, in);
             buf[n] = '\0';
             char *half = strchr(buf + n / 2, '\n');
-            FILE *out = fopen(GONE_FILE, "w");
-            if (out && half) fputs(half + 1, out);
-            if (out) fclose(out);
+            if (half) {   /* only replace once the newer half is known to exist */
+                FILE *out = fopen(GONE_FILE ".tmp", "w");
+                if (out) {
+                    fputs(half + 1, out);
+                    if (fclose(out) != 0 || rename(GONE_FILE ".tmp", GONE_FILE) != 0)
+                        remove(GONE_FILE ".tmp");
+                }
+            }
         }
         if (in) fclose(in);
         free(buf);
     }
+    mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen(GONE_FILE, "a");
     if (!f) return;
     fprintf(f, "%s\n", path + 8);   /* "news/...", as the sync list names it */
@@ -107,12 +118,17 @@ void picco_news_mark_read(const char *path)
     for (int i = 0; i < s_n && !have; ++i) have = strcmp(s_read[i].path, path) == 0;
     if (!have && s_read) {
         if (s_n == MAX_READ) {   /* full: the oldest goes now */
-            remove(s_read[0].path);
+            if (remove(s_read[0].path) != 0 && errno != ENOENT) {
+                ESP_LOGW(TAG, "evict failed, keeping: %s", s_read[0].path + 13);
+                unlock();
+                return;
+            }
             note_gone(s_read[0].path);
             memmove(&s_read[0], &s_read[1], sizeof(read_t) * (MAX_READ - 1));
             s_n--;
         }
-        s_read[s_n].when = (long long)time(NULL);
+        long long now = (long long)time(NULL);
+        s_read[s_n].when = now >= SANE_EPOCH ? now : 0;   /* purge restamps once clock is sane */
         strlcpy(s_read[s_n].path, path, sizeof(s_read[s_n].path));
         s_n++;
         save();
@@ -136,22 +152,30 @@ int picco_news_purge(const char *keep_path)
     lock();
     load();
     long long now = (long long)time(NULL);
+    bool sane = now >= SANE_EPOCH;
     int deleted = 0, w = 0;
+    bool changed = false;
     for (int i = 0; i < s_n; ++i) {
         bool open = keep_path && strcmp(s_read[i].path, keep_path) == 0;
-        /* A clock that jumped backwards (it was set) restarts the minute rather than keeping it forever. */
-        if (s_read[i].when > now) s_read[i].when = now;
-        if (!open && now - s_read[i].when >= PICCO_NEWS_DELETE_AFTER_S) {
-            if (remove(s_read[i].path) == 0) ESP_LOGI(TAG, "read, deleted: %s", s_read[i].path + 13);
-            note_gone(s_read[i].path);
-            deleted++;
-            continue;
+        /* Pre-NTP stamp (or a clock that jumped) restarts the wait once time is sane. */
+        if (sane && (s_read[i].when < SANE_EPOCH || s_read[i].when > now)) {
+            s_read[i].when = now;
+            changed = true;
+        }
+        if (sane && !open && now - s_read[i].when >= PICCO_NEWS_DELETE_AFTER_S) {
+            if (remove(s_read[i].path) == 0 || errno == ENOENT) {
+                ESP_LOGI(TAG, "read, deleted: %s", s_read[i].path + 13);
+                note_gone(s_read[i].path);
+                deleted++;
+                continue;
+            }
+            ESP_LOGW(TAG, "purge remove failed, keeping: %s", s_read[i].path + 13);
         }
         if (w != i) s_read[w] = s_read[i];
         w++;
     }
     s_n = w;
-    if (deleted) save();
+    if (deleted || changed) save();
     unlock();
     return deleted;
 }
@@ -161,6 +185,12 @@ void picco_news_delete_now(const char *path)
     if (!is_news(path)) return;
     lock();
     load();
+    if (remove(path) != 0 && errno != ENOENT) {
+        ESP_LOGW(TAG, "trash failed, keeping listed: %s", path + 13);
+        unlock();
+        return;
+    }
+    ESP_LOGI(TAG, "trashed: %s", path + 13);
     int w = 0;
     for (int i = 0; i < s_n; ++i) {
         if (strcmp(s_read[i].path, path) == 0) continue;
@@ -169,7 +199,6 @@ void picco_news_delete_now(const char *path)
     }
     bool listed = w != s_n;
     s_n = w;
-    if (remove(path) == 0) ESP_LOGI(TAG, "trashed: %s", path + 13);
     note_gone(path);
     if (listed) save();
     unlock();
@@ -179,12 +208,18 @@ int picco_news_delete_all_read(void)
 {
     lock();
     load();
-    int deleted = 0;
+    int deleted = 0, w = 0;
     for (int i = 0; i < s_n; ++i) {
-        if (remove(s_read[i].path) == 0) deleted++;
-        note_gone(s_read[i].path);
+        if (remove(s_read[i].path) == 0 || errno == ENOENT) {
+            deleted++;
+            note_gone(s_read[i].path);
+            continue;
+        }
+        ESP_LOGW(TAG, "clear remove failed, keeping: %s", s_read[i].path + 13);
+        if (w != i) s_read[w] = s_read[i];
+        w++;
     }
-    if (s_n) { s_n = 0; save(); }
+    if (deleted) { s_n = w; save(); }
     unlock();
     ESP_LOGI(TAG, "cleared %d read articles", deleted);
     return deleted;
@@ -230,8 +265,14 @@ static void gone_refresh(gone_list_t *g)
     }
     g->buf[0] = '\n';
     size_t n = fread(g->buf + 1, 1, (size_t)st.st_size, f);
-    g->buf[n + 1] = '\0';
     fclose(f);
+    if (n != (size_t)st.st_size) {   /* torn read: do not cache it as current */
+        free(g->buf);
+        g->buf = NULL;
+        g->size = -1;
+        return;
+    }
+    g->buf[n + 1] = '\0';
     g->size = st.st_size;
     g->mtime = st.st_mtime;
 }
