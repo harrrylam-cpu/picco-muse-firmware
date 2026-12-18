@@ -38,6 +38,44 @@ int main(void)
     CHECK(strcmp(ch[1].group, "B") == 0 && !ch[1].external);
     CHECK(ch[2].chapter[0] == '\0' && ch[3].chapter[0] == '\0');
 
+    /* Volume-restarted numbering: Vol.1 Ch.1 and Vol.2 Ch.1 are
+     * different chapters and must not collapse. A release with no
+     * volume collapses into the matching labelled slot, and a losing
+     * unlabelled slot adopts the volume so it cannot then swallow
+     * another volume's Ch.1. */
+    picco_md_chapter_t vol[5] = {
+        mk("1", "A", 20, false), mk("1", "B", 30, false),
+        mk("1", "C", 10, false), mk("01", "D", 25, false),
+        mk("2", "A", 18, false),
+    };
+    snprintf(vol[0].volume, sizeof(vol[0].volume), "1");
+    snprintf(vol[1].volume, sizeof(vol[1].volume), "2");
+    /* vol[2] volume "" (unlabelled, fewest pages) */
+    snprintf(vol[3].volume, sizeof(vol[3].volume), "01");
+    snprintf(vol[4].volume, sizeof(vol[4].volume), "1");
+    n = picco_md_dedupe_chapters(vol, 5);
+    CHECK(n == 3); /* Vol1 Ch1 (D, 25p), Vol2 Ch1 (B), Vol1 Ch2 */
+    picco_md_sort_chapters(vol, n);
+    CHECK(strcmp(vol[0].volume, "01") == 0 &&
+          strcmp(vol[0].chapter, "01") == 0 && vol[0].pages == 25);
+    CHECK(strcmp(vol[1].volume, "1") == 0 &&
+          strcmp(vol[1].chapter, "2") == 0);
+    CHECK(strcmp(vol[2].volume, "2") == 0 &&
+          strcmp(vol[2].chapter, "1") == 0);
+
+    /* Unlabelled slot first, then both volumes: the unlabelled slot
+     * adopts Vol.1, Vol.2 Ch.1 still gets its own slot. */
+    picco_md_chapter_t adopt[3] = {
+        mk("1", "A", 40, false), mk("1", "B", 20, false),
+        mk("1", "C", 30, false),
+    };
+    snprintf(adopt[1].volume, sizeof(adopt[1].volume), "1");
+    snprintf(adopt[2].volume, sizeof(adopt[2].volume), "2");
+    n = picco_md_dedupe_chapters(adopt, 3);
+    CHECK(n == 2);
+    CHECK(strcmp(adopt[0].volume, "1") == 0 && adopt[0].pages == 40);
+    CHECK(strcmp(adopt[1].volume, "2") == 0 && adopt[1].pages == 30);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };
@@ -78,6 +116,15 @@ int main(void)
     f = mk("", "Box", 3, false);
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
     CHECK(strcmp(buf, "Oneshot (en) [Box]") == 0);
+    /* Named extras keep their name: no folder collision with the
+     * oneshot or with each other. */
+    f = mk("extra", "Box", 3, false);
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Ch.extra (en) [Box]") == 0);
+    f = mk("10a", "Box", 3, false);
+    snprintf(f.volume, sizeof(f.volume), "2");
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Vol.02 Ch.10a (en) [Box]") == 0);
     CHECK(!picco_md_chapter_folder(&f, buf, 4) && buf[0] == '\0');
 
     /* Page URLs: https only, single components only. */

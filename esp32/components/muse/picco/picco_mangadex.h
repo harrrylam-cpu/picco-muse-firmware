@@ -33,15 +33,18 @@ typedef struct {
 } picco_md_chapter_t;
 
 /* Collapse duplicate releases of the same chapter (numeric chapter
- * strings normalized, so "1"/"1.0"/"01" collapse; non-numeric by string,
- * volume ignored — groups disagree on volumes): keep the downloadable
- * release with the most pages; an external release only survives when
- * no downloadable one exists. Oneshots (chapter == "") are never
- * collapsed. Compacts in place, preserves first-seen order of the
- * surviving slots' chapter keys. Returns the new count. */
+ * strings normalized, so "1"/"1.0"/"01" collapse; non-numeric by
+ * string). Volumes must match (normalized, "01" == "1") or one side
+ * must omit the volume — Vol.1 Ch.1 and Vol.2 Ch.1 are different
+ * chapters and both survive. Keep the downloadable release with the
+ * most pages; an external release only survives when no downloadable
+ * one exists. Oneshots (chapter == "") are never collapsed. Compacts
+ * in place, preserves first-seen order of the surviving slots'
+ * chapter keys. Returns the new count. */
 size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count);
 
-/* Sort ascending by chapter number ("2" < "10" < "10.5"); oneshots and
+/* Sort ascending by volume (when both sides have a numeric volume),
+ * then chapter number ("2" < "10" < "10.5"); oneshots and
  * non-numeric chapters sort last, stable among themselves. */
 void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count);
 
@@ -52,8 +55,10 @@ void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count);
 size_t picco_md_safe_name(const char *in, char *out, size_t cap);
 
 /* Chapter folder name the library parser understands, e.g.
- * "Vol.01 Ch.0001 (en) [Box]" / "Ch.0010.5 (en)" / "Oneshot (en) [Box]".
- * Returns false (out = "") when cap is too small. */
+ * "Vol.01 Ch.0001 (en) [Box]" / "Ch.0010.50 (en)" / "Oneshot (en) [Box]".
+ * A non-empty non-numeric chapter keeps its name ("Ch.extra (en) [Box]")
+ * so distinct extras never share a folder. Returns false (out = "")
+ * when cap is too small. */
 bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
                              char *out, size_t cap);
 
@@ -76,8 +81,12 @@ typedef struct {
 /* Slice 1b (device only; ESP_PLATFORM): HTTPS search + English chapter
  * feed against api.mangadex.org, guest access. Both return the entry
  * count (>= 0) or -1 with a short message in err (when provided).
- * Chapters are paginated at limit=100 up to max_out raw entries, then
- * deduped and sorted; pass a generous max_out for long series.
+ * Chapters are fetched newest-first, paginated at limit=100 up to
+ * max_out raw entries, then deduped and sorted; pass a generous
+ * max_out for long series. A successful but incomplete chapter list
+ * (raw cap hit, or the connection dropped mid-feed) still returns its
+ * count with err set to a "showing newest / partial list" note, so
+ * callers should show err whenever it is non-empty.
  * A 429 is reported, never retried in a tight loop. */
 int picco_md_search(const char *query, picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap);

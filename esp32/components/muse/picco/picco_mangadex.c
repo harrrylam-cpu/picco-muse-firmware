@@ -16,6 +16,19 @@ static bool better(const picco_md_chapter_t *cand,
     return cand->pages > cur->pages;
 }
 
+/* Volumes match when both are present and equal (numeric normalized,
+ * so "01" == "1"); a missing volume on either side also matches,
+ * because releases often omit it. Vol.1 Ch.1 vs Vol.2 Ch.1 do NOT
+ * match: volume-restarted numbering makes them different chapters. */
+static bool volume_matches(const char *a, const char *b, bool exact_only)
+{
+    if (!a[0] || !b[0]) return !exact_only;
+    int32_t ax = chapter_x100(a);
+    int32_t bx = chapter_x100(b);
+    if (ax >= 0 && bx >= 0) return ax == bx;
+    return strcmp(a, b) == 0;
+}
+
 size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
 {
     if (!ch) return 0;
@@ -27,17 +40,31 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
         }
         size_t slot = out;
         int32_t ix = chapter_x100(ch[i].chapter);
-        for (size_t j = 0; j < out; j++) {
-            int32_t jx = chapter_x100(ch[j].chapter);
-            bool same = (ix >= 0 && jx >= 0)
-                            ? ix == jx
-                            : strcmp(ch[j].chapter, ch[i].chapter) == 0;
-            if (same) { slot = j; break; }
+        /* Prefer an exact-volume slot; only fall back to a slot (or a
+         * candidate) with no volume, so an unlabelled release cannot
+         * swallow two different volumes' chapters. */
+        for (int pass = 0; pass < 2 && slot == out; pass++) {
+            for (size_t j = 0; j < out; j++) {
+                int32_t jx = chapter_x100(ch[j].chapter);
+                bool same = (ix >= 0 && jx >= 0)
+                                ? ix == jx
+                                : strcmp(ch[j].chapter, ch[i].chapter) == 0;
+                if (same &&
+                    volume_matches(ch[j].volume, ch[i].volume, pass == 0)) {
+                    slot = j;
+                    break;
+                }
+            }
         }
         if (slot == out) {
             ch[out++] = ch[i];
         } else if (better(&ch[i], &ch[slot])) {
             ch[slot] = ch[i];
+        } else if (!ch[slot].volume[0] && ch[i].volume[0]) {
+            /* Adopt the volume even when this release loses, so the
+             * slot stops matching other volumes' same-number chapter. */
+            memcpy(ch[slot].volume, ch[i].volume,
+                   sizeof(ch[slot].volume));
         }
     }
     return out;
@@ -72,19 +99,31 @@ static int32_t chapter_x100(const char *s)
     return whole * 100 + frac;
 }
 
+/* Is a strictly before b? Numeric chapters first, ordered by volume
+ * when both volumes are numeric (volume-restarted numbering), then by
+ * chapter number; oneshots/non-numeric last, stable among themselves. */
+static bool chapter_before(const picco_md_chapter_t *a,
+                           const picco_md_chapter_t *b)
+{
+    int32_t ax = chapter_x100(a->chapter);
+    int32_t bx = chapter_x100(b->chapter);
+    if (ax < 0 || bx < 0) return ax >= 0 && bx < 0;
+    int32_t av = chapter_x100(a->volume);
+    int32_t bv = chapter_x100(b->volume);
+    if (av >= 0 && bv >= 0 && av != bv) return av < bv;
+    if (ax != bx) return ax < bx;
+    /* Same chapter number: a labelled volume before an unlabelled one. */
+    return av >= 0 && bv < 0;
+}
+
 void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count)
 {
     if (!ch) return;
     /* Insertion sort: chapter lists are small and stability matters. */
     for (size_t i = 1; i < count; i++) {
         picco_md_chapter_t key = ch[i];
-        int32_t kx = chapter_x100(key.chapter);
         size_t j = i;
-        while (j > 0) {
-            int32_t jx = chapter_x100(ch[j - 1].chapter);
-            bool before = (kx >= 0 && jx < 0) ||
-                          (kx >= 0 && jx >= 0 && kx < jx);
-            if (!before) break;
+        while (j > 0 && chapter_before(&key, &ch[j - 1])) {
             ch[j] = ch[j - 1];
             j--;
         }
@@ -153,14 +192,12 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
     picco_md_safe_name(ch->group, group, sizeof(group));
     bool has_group = ch->group[0] != '\0';
     int32_t cx = chapter_x100(ch->chapter);
-    int w;
-    if (cx < 0) {
-        w = has_group ? snprintf(out, cap, "Oneshot (en) [%s]", group)
-                      : snprintf(out, cap, "Oneshot (en)");
-    } else if (ch->volume[0]) {
+
+    /* "Vol.01 " prefix, or "" when the volume is unknown. Non-numeric
+     * volumes pass through safe_name instead of atoi mangling. */
+    char volpre[24] = "";
+    if (ch->volume[0]) {
         int vol = 0;
-        /* Volume is display-only here; non-numeric volumes pass raw
-         * through safe_name instead of atoi mangling. */
         bool numeric = true;
         for (const char *p = ch->volume; *p; p++) {
             if (*p < '0' || *p > '9') { numeric = false; break; }
@@ -170,29 +207,29 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
         char volbuf[16];
         if (numeric) snprintf(volbuf, sizeof(volbuf), "%02d", vol);
         else picco_md_safe_name(ch->volume, volbuf, sizeof(volbuf));
-        if (cx % 100 == 0)
-            w = has_group
-                ? snprintf(out, cap, "Vol.%s Ch.%04d (en) [%s]",
-                           volbuf, (int)(cx / 100), group)
-                : snprintf(out, cap, "Vol.%s Ch.%04d (en)",
-                           volbuf, (int)(cx / 100));
-        else
-            w = has_group
-                ? snprintf(out, cap, "Vol.%s Ch.%04d.%02d (en) [%s]",
-                           volbuf, (int)(cx / 100), (int)(cx % 100), group)
-                : snprintf(out, cap, "Vol.%s Ch.%04d.%02d (en)",
-                           volbuf, (int)(cx / 100), (int)(cx % 100));
-    } else if (cx % 100 == 0) {
-        w = has_group
-            ? snprintf(out, cap, "Ch.%04d (en) [%s]", (int)(cx / 100), group)
-            : snprintf(out, cap, "Ch.%04d (en)", (int)(cx / 100));
-    } else {
-        w = has_group
-            ? snprintf(out, cap, "Ch.%04d.%02d (en) [%s]",
-                       (int)(cx / 100), (int)(cx % 100), group)
-            : snprintf(out, cap, "Ch.%04d.%02d (en)",
-                       (int)(cx / 100), (int)(cx % 100));
+        snprintf(volpre, sizeof(volpre), "Vol.%s ", volbuf);
     }
+
+    /* Chapter part. Only an empty chapter is a oneshot: a named extra
+     * ("extra", "10a") keeps its name so two extras from one group do
+     * not download into the same folder and overwrite each other. */
+    char chpart[40];
+    if (cx >= 0 && cx % 100 == 0)
+        snprintf(chpart, sizeof(chpart), "Ch.%04d", (int)(cx / 100));
+    else if (cx >= 0)
+        snprintf(chpart, sizeof(chpart), "Ch.%04d.%02d",
+                 (int)(cx / 100), (int)(cx % 100));
+    else if (ch->chapter[0]) {
+        char safe[24];
+        picco_md_safe_name(ch->chapter, safe, sizeof(safe));
+        snprintf(chpart, sizeof(chpart), "Ch.%s", safe);
+    } else {
+        snprintf(chpart, sizeof(chpart), "Oneshot");
+    }
+
+    int w = has_group
+                ? snprintf(out, cap, "%s%s (en) [%s]", volpre, chpart, group)
+                : snprintf(out, cap, "%s%s (en)", volpre, chpart);
     if (w < 0 || (size_t)w >= cap) {
         out[0] = '\0';
         return false;
@@ -353,16 +390,18 @@ static void md_copy_str(char *dst, size_t cap, const cJSON *v)
         strlcpy(dst, v->valuestring, cap);
 }
 
-/* Localized map: prefer en, then ja-ro, then the first entry. */
-static void md_localized(char *dst, size_t cap, const cJSON *map)
+/* Localized map: prefer en, then ja-ro, then the first entry.
+ * Returns true when the picked title is the English one. */
+static bool md_localized(char *dst, size_t cap, const cJSON *map)
 {
     dst[0] = '\0';
-    if (!cJSON_IsObject(map)) return;
+    if (!cJSON_IsObject(map)) return false;
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(map, "en");
-    if (!cJSON_IsString(v))
-        v = cJSON_GetObjectItemCaseSensitive(map, "ja-ro");
+    bool english = cJSON_IsString(v) && v->valuestring[0];
+    if (!english) v = cJSON_GetObjectItemCaseSensitive(map, "ja-ro");
     if (!cJSON_IsString(v)) v = map->child;
     md_copy_str(dst, cap, v);
+    return english && dst[0];
 }
 
 int picco_md_search(const char *query, picco_md_series_t *out,
@@ -375,20 +414,25 @@ int picco_md_search(const char *query, picco_md_series_t *out,
     }
     char enc[192];
     size_t j = 0;
+    bool truncated = false;
     for (size_t i = 0; query[i]; i++) {
         unsigned char c = (unsigned char)query[i];
         bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                      (c >= '0' && c <= '9') || c == '-' || c == '_' ||
                      c == '.' || c == '~';
         if (plain) {
-            if (j + 1 >= sizeof(enc)) break;
+            if (j + 1 >= sizeof(enc)) { truncated = true; break; }
             enc[j++] = (char)c;
         } else {
-            if (j + 3 >= sizeof(enc)) break;
+            if (j + 3 >= sizeof(enc)) { truncated = true; break; }
             j += (size_t)snprintf(enc + j, sizeof(enc) - j, "%%%02X", c);
         }
     }
     enc[j] = '\0';
+    if (truncated) { /* never silently search a prefix */
+        md_err(err, err_cap, "Search too long");
+        return -1;
+    }
     char url[512];
     int w = snprintf(url, sizeof(url),
                      MD_API "/manga?title=%s&limit=20"
@@ -413,8 +457,24 @@ int picco_md_search(const char *query, picco_md_series_t *out,
         picco_md_series_t *s = &out[n];
         memset(s, 0, sizeof(*s));
         strlcpy(s->id, id->valuestring, sizeof(s->id));
-        md_localized(s->title, sizeof(s->title),
-                     cJSON_GetObjectItemCaseSensitive(at, "title"));
+        bool english = md_localized(
+            s->title, sizeof(s->title),
+            cJSON_GetObjectItemCaseSensitive(at, "title"));
+        if (!english) {
+            /* The English title often lives only in altTitles; prefer
+             * it over a romaji/Japanese main title (it also becomes
+             * the library folder name at download time). */
+            const cJSON *alts =
+                cJSON_GetObjectItemCaseSensitive(at, "altTitles");
+            for (const cJSON *a = cJSON_IsArray(alts) ? alts->child : NULL;
+                 a; a = a->next) {
+                char alt[sizeof(s->title)];
+                if (md_localized(alt, sizeof(alt), a) && alt[0]) {
+                    strlcpy(s->title, alt, sizeof(s->title));
+                    break;
+                }
+            }
+        }
         if (!s->title[0]) continue;
         md_copy_str(s->status, sizeof(s->status),
                     cJSON_GetObjectItemCaseSensitive(at, "status"));
@@ -441,6 +501,7 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
     }
     size_t n = 0;
     size_t offset = 0;
+    size_t last_raw = 0;
     int total = -1;
     while (n < max_out) {
         char url[512];
@@ -450,7 +511,12 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                                 "&includes%%5B%%5D=scanlation_group"
                                 "&contentRating%%5B%%5D=safe"
                                 "&contentRating%%5B%%5D=suggestive"
-                                "&order%%5Bchapter%%5D=asc"
+                                /* Newest first: if the raw cap truncates
+                                 * a long series, the oldest chapters are
+                                 * the ones dropped, not the newest. The
+                                 * dedupe + sort below restore reading
+                                 * order for display. */
+                                "&order%%5Bchapter%%5D=desc"
                                 "&limit=100&offset=%u",
                          series_id, (unsigned)offset);
         if (w < 0 || (size_t)w >= sizeof(url)) {
@@ -460,9 +526,11 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
         cJSON *root = md_get_json(url, err, err_cap);
         if (!root) {
             if (!n) return -1;
-            /* Partial feed is still a success: don't leave err set. */
+            /* Partial feed is still a success, but say so in err: the
+             * UI shows err whenever non-empty, count or not. */
             ESP_LOGW(MD_TAG, "feed partial at offset %u", (unsigned)offset);
-            if (err && err_cap) err[0] = '\0';
+            md_err(err, err_cap,
+                   "Partial list - connection dropped, newest shown");
             n = picco_md_dedupe_chapters(out, n);
             picco_md_sort_chapters(out, n);
             return (int)n;
@@ -518,8 +586,18 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
         }
         cJSON_Delete(root);
         offset += raw;
+        last_raw = raw;
         if (raw < 100) break;
         if (total >= 0 && offset >= (size_t)total) break;
+    }
+    if ((total >= 0 && offset < (size_t)total) ||
+        (total < 0 && n >= max_out && last_raw >= 100)) {
+        /* Raw cap hit before the feed ran out: newest chapters are
+         * here, the oldest are not. Surface it instead of silently
+         * presenting a truncated list as complete. */
+        if (err && err_cap)
+            snprintf(err, err_cap,
+                     "Showing newest chapters; older ones omitted");
     }
     n = picco_md_dedupe_chapters(out, n);
     picco_md_sort_chapters(out, n);

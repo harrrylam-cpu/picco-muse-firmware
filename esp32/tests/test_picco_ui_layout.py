@@ -496,7 +496,7 @@ class PageGeometryTest(unittest.TestCase):
         labels = [
             ("Connect", ["Wi-Fi and Muse", "Google Drive", "USB drive", "Updates"], "FONT_M16", W - 60),
             ("Settings", ["Dark reading", "Library order", "Device settings",
-                          "Inko (updates while asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
+                          "Dash (updates while asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
                           "A to Z (series in order)"], "FONT_M14", W - 60),
             ("Safe", ["Revert to previous version", "Clear safe mode & reboot",
                       "Check updates (manual)"], "FONT_M16", W - 60),
@@ -604,6 +604,33 @@ class TruncationTest(unittest.TestCase):
         # chopping the last byte, splitting UTF-8 sequences.
         self.assertNotIn("label[strlen(label) - 1] = '\\0'", UI)
         self.assertNotIn("name[strlen(name) - 1] = '\\0'", UI)
+
+
+class MangaDexTest(unittest.TestCase):
+    def test_rows_and_paging_fit(self):
+        # render_mangadex: 8 rows of 64 + 6 gap from y154, paging bar
+        # at g_h-68 h48. Rows must clear the bar; bar clears the edge.
+        per_page = const_int("MD_PER_PAGE")
+        self.assertEqual(per_page, 8)
+        body = fn_slice("render_mangadex")
+        self.assertIn("const int top = 154;", body)
+        self.assertIn("const int row_h = 64;", body)
+        last_y = 154 + (per_page - 1) * (64 + 6) + 64
+        self.assertLessEqual(last_y, H - 68)
+        self.assertLessEqual(H - 68 + 48, H)
+        self.assertGreaterEqual(64, MIN_HIT)
+
+    def test_reuses_opds_actions(self):
+        # Handler headroom: MangaDex adds exactly one action id and
+        # reuses OPDS search/rows + list paging (page-checked).
+        ids = action_ids()
+        self.assertEqual(ids["ACT_PICCO_MD_OPEN"], 710)
+        self.assertFalse(any(k.startswith("ACT_PICCO_MD_") and
+                             k != "ACT_PICCO_MD_OPEN" for k in ids))
+        body = fn_slice("render_mangadex")
+        self.assertIn("ACT_PICCO_OPDS_ROW_BASE + i", body)
+        self.assertIn("ACT_PICCO_LIST_PREV", body)
+        self.assertIn("ACT_PICCO_LIST_NEXT", body)
 
 
 class ButtonOverlapTest(unittest.TestCase):

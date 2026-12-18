@@ -21,6 +21,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_hw.h"
 #include "picco_muse_text.h"
 #include "picco_opds.h"
+#include "picco_mangadex.h"
 #include "picco_reader.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
@@ -105,6 +106,7 @@ enum HubPage {
     HUB_PET,       /* dash the tamagotchi */
     HUB_UPDATES,   /* version, revert, pin, version list */
     HUB_SAFE,      /* safe mode: boot-loop escape page, nothing automatic */
+    HUB_MANGADEX,  /* MangaDex search + English chapter list (from Catalog) */
 };
 
 enum KbTarget {
@@ -116,6 +118,7 @@ enum KbTarget {
     KB_AI_APP,
     KB_SOURCE_URL,   /* a feed or catalog link for Sources */
     KB_LIBRARY_SEARCH,   /* filter books + manga by name */
+    KB_MANGADEX_SEARCH,  /* MangaDex title search */
 };
 
 /* Action IDs (200+ so they never collide with Face <100 or Settings 100..199) */
@@ -180,6 +183,9 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
+    ACT_PICCO_MD_OPEN = 710,       /* Catalog -> MangaDex; on the page: back to results */
+    /* MangaDex reuses OPDS search/row actions and list prev/next (page-
+     * checked in the handlers): handler headroom is precious (367/384). */
 };
 
 static bool s_active = true;
@@ -201,6 +207,25 @@ static picco_opds_entry_t s_opds_entries[PICCO_OPDS_MAX_ENTRIES];
 static int s_opds_count = 0;
 static char s_opds_status[96] = "Tap a server or Search";
 static bool s_opds_busy = false;
+
+/* MangaDex (slice 1c): search results, then one series' English
+ * chapters. Buffers are PSRAM, allocated lazily and kept for the app
+ * lifetime; counts are published by the worker only after a fill, and
+ * zeroed before spawning, so a redraw mid-fetch never renders torn
+ * rows. Download is slice 1d: chapter taps only set the status. */
+static const int MD_PER_PAGE = 8;
+static const int MD_SERIES_MAX = 24;
+static const int MD_CHAPTERS_MAX = 512;
+static picco_md_series_t *s_md_series;     /* PSRAM, MD_SERIES_MAX */
+static picco_md_chapter_t *s_md_chapters;  /* PSRAM, MD_CHAPTERS_MAX */
+static int s_md_series_count = 0;
+static int s_md_chapter_count = 0;
+static bool s_md_chapters_mode = false;    /* false: series results */
+static int s_md_offset = 0;
+static int s_md_series_offset = 0;         /* restored on Back to results */
+static char s_md_status[128] = "Tap Search and type a title";
+static char s_md_series_title[96];
+static bool s_md_busy = false;
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -898,6 +923,94 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
         delete job;
         s_opds_busy = false;
         strlcpy(s_opds_status, "Out of memory", sizeof(s_opds_status));
+    }
+}
+
+struct MdJob {
+    bool chapters;          /* false: search, true: one series' feed */
+    char query[128];        /* search text */
+    char series_id[PICCO_MD_UUID_LEN + 1];
+    char series_title[96];  /* chapters mode header */
+};
+
+static void md_worker(void *arg)
+{
+    MdJob *job = static_cast<MdJob *>(arg);
+    char err[96] = {0};
+    if (job->chapters) {
+        int n = picco_md_chapters(job->series_id, s_md_chapters,
+                                  MD_CHAPTERS_MAX, err, sizeof(err));
+        if (n < 0) {
+            strlcpy(s_md_status, err[0] ? err : "MangaDex fetch failed (check Wi-Fi)",
+                    sizeof(s_md_status));
+        } else {
+            s_md_chapter_count = n;   /* publish only after the fill */
+            if (err[0]) strlcpy(s_md_status, err, sizeof(s_md_status));
+            else if (n == 0) strlcpy(s_md_status, "No English chapters", sizeof(s_md_status));
+            else snprintf(s_md_status, sizeof(s_md_status),
+                          "%d English chapter%s - download arrives next update",
+                          n, n == 1 ? "" : "s");
+        }
+    } else {
+        int n = picco_md_search(job->query, s_md_series, MD_SERIES_MAX,
+                                err, sizeof(err));
+        if (n < 0) {
+            strlcpy(s_md_status, err[0] ? err : "MangaDex search failed (check Wi-Fi)",
+                    sizeof(s_md_status));
+        } else {
+            s_md_series_count = n;
+            if (n == 0) strlcpy(s_md_status, "No series found (English chapters only)",
+                                sizeof(s_md_status));
+            else snprintf(s_md_status, sizeof(s_md_status),
+                          "%d series - tap one for its English chapters", n);
+        }
+    }
+    delete job;
+    s_md_busy = false;   /* last: handlers/renders trust count+status once clear */
+    request_draw();
+    picco_task_exit();
+}
+
+static void start_md_job(MdJob *job, const char *status_msg)
+{
+    if (s_md_busy) {
+        delete job;
+        return;
+    }
+    if (!s_md_series)
+        s_md_series = (picco_md_series_t *)heap_caps_calloc(
+            MD_SERIES_MAX, sizeof(picco_md_series_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_md_chapters)
+        s_md_chapters = (picco_md_chapter_t *)heap_caps_calloc(
+            MD_CHAPTERS_MAX, sizeof(picco_md_chapter_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Mode + zeroed target count BEFORE spawning: a redraw mid-fetch
+     * (clock tick, tap) shows the status, never the previous list
+     * read through the other mode's array. */
+    s_md_chapters_mode = job->chapters;
+    s_md_offset = 0;
+    if (job->chapters) {
+        s_md_chapter_count = 0;
+        strlcpy(s_md_series_title, job->series_title,
+                sizeof(s_md_series_title));
+    } else {
+        s_md_series_count = 0;
+    }
+    if (!s_md_series || !s_md_chapters) {
+        delete job;
+        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
+        request_draw();
+        return;
+    }
+    s_md_busy = true;
+    strlcpy(s_md_status, status_msg, sizeof(s_md_status));
+    request_draw();
+    if (!picco_task_spawn(md_worker, "picco_mangadex", 10240, job, 3)) {
+        delete job;
+        s_md_busy = false;
+        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
+        request_draw();
     }
 }
 
@@ -1939,7 +2052,7 @@ static void render_apps(Screen &screen)
     if (s_app_count == 0)
         draw_wrapped(30, 220, g_w - 60, FONT_M14, "No apps yet. Get some from the Store, or ask Muse to make one.", 3, 4, true, Color::DarkGray);
     if (pages > 1) {
-        char pg[32];
+        char pg[48];
         snprintf(pg, sizeof(pg), "Page %d of %d", s_apps_page + 1, pages);
         draw_button(screen, Rect{14, 596, 140, 52}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
         draw_text_centered(g_w / 2, 612, FONT_M14, pg, Color::DarkGray);
@@ -3839,9 +3952,10 @@ static void render_opds(Screen &screen)
 
     const picco_opds_server_t *srv = picco_opds_get_server(s_opds_srv);
     char srv_lbl[64];
-    snprintf(srv_lbl, sizeof(srv_lbl), "Catalog: %s", srv ? srv->name : "None");
-    draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
-    draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search", ACT_PICCO_OPDS_SEARCH, true);
+    snprintf(srv_lbl, sizeof(srv_lbl), "%.20s", srv ? srv->name : "No catalog");
+    draw_button(screen, Rect{14, 68, 196, 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
+    draw_button(screen, Rect{218, 68, 116, 48}, "MangaDex", ACT_PICCO_MD_OPEN, true);
+    draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH);
 
     draw_text(16, 126, FONT_M14, s_opds_status, Color::DarkGray);
 
@@ -3857,6 +3971,87 @@ static void render_opds(Screen &screen)
         draw_text(r.x + 12, r.y + 12, FONT_M16, line1);
         if (e.author[0]) draw_text(r.x + 12, r.y + 40, FONT_M14, e.author, Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
+    }
+}
+
+static void render_mangadex(Screen &screen)
+{
+    draw_header(screen, "MANGADEX", true);
+
+    if (s_md_chapters_mode) {
+        draw_button(screen, Rect{14, 68, 130, 48}, "< Results", ACT_PICCO_MD_OPEN);
+        draw_wrapped(152, 76, g_w - 292, FONT_M16, s_md_series_title, 1, 0, false);
+        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
+                    ACT_PICCO_OPDS_SEARCH, true);
+    } else {
+        draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
+                    "English chapters, no account", ACT_PICCO_OPDS_SEARCH);
+        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
+                    ACT_PICCO_OPDS_SEARCH, true);
+    }
+    draw_wrapped(16, 124, g_w - 32, FONT_M14, s_md_status, 1, 0, false,
+                 Color::DarkGray);
+
+    const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
+    const int top = 154;
+    const int row_h = 64;
+    for (int i = 0; i < MD_PER_PAGE; ++i) {
+        int idx = s_md_offset + i;
+        if (idx >= count) break;
+        Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
+        auto &t = screen.frame().target();
+        t.stroke(r, Paint::solid(Color::Black), 2, 10);
+        char line1[96];
+        char line2[96];
+        bool grey = false;
+        if (s_md_chapters_mode) {
+            const picco_md_chapter_t &c = s_md_chapters[idx];
+            char head[40];
+            if (!c.chapter[0]) strlcpy(head, "Oneshot", sizeof(head));
+            else if (c.volume[0])
+                snprintf(head, sizeof(head), "Vol.%s Ch.%s", c.volume, c.chapter);
+            else snprintf(head, sizeof(head), "Ch.%s", c.chapter);
+            if (c.title[0]) snprintf(line1, sizeof(line1), "%s - %.44s", head, c.title);
+            else strlcpy(line1, head, sizeof(line1));
+            grey = c.external || c.pages == 0;
+            if (grey)
+                snprintf(line2, sizeof(line2), "External%s%s - not downloadable",
+                         c.group[0] ? " - " : "", c.group);
+            else
+                snprintf(line2, sizeof(line2), "%s%s%u pages",
+                         c.group, c.group[0] ? " - " : "", (unsigned)c.pages);
+        } else {
+            const picco_md_series_t &m = s_md_series[idx];
+            snprintf(line1, sizeof(line1), "%.52s", m.title);
+            char year[16] = "";
+            if (m.year) snprintf(year, sizeof(year), " - %u", (unsigned)m.year);
+            char last[32] = "";
+            if (m.last_chapter[0])
+                snprintf(last, sizeof(last), " - to Ch.%s", m.last_chapter);
+            snprintf(line2, sizeof(line2), "%s%s%s",
+                     m.status[0] ? m.status : "series", year, last);
+        }
+        draw_text(r.x + 12, r.y + 10, FONT_M16, line1,
+                  grey ? Color::DarkGray : Color::Black);
+        draw_text(r.x + 12, r.y + 38, FONT_M14, line2, Color::DarkGray);
+        /* Rows reuse the OPDS row actions; on_opds_row page-checks.
+         * External chapters are greyed and not tappable. */
+        if (!grey)
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
+    }
+
+    if (count > MD_PER_PAGE) {
+        if (s_md_offset > 0)
+            draw_button(screen, Rect{14, (int16_t)(g_h - 68), 110, 48}, "< Prev",
+                        ACT_PICCO_LIST_PREV);
+        char pg[48];
+        int last = s_md_offset + MD_PER_PAGE;
+        if (last > count) last = count;
+        snprintf(pg, sizeof(pg), "%d-%d of %d", s_md_offset + 1, last, count);
+        draw_text_centered(g_w / 2, g_h - 54, FONT_M14, pg, Color::DarkGray);
+        if (s_md_offset + MD_PER_PAGE < count)
+            draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)(g_h - 68), 110, 48},
+                        "Next >", ACT_PICCO_LIST_NEXT);
     }
 }
 
@@ -4188,7 +4383,7 @@ static void render_frontlight(Screen &screen)
 
 static void render_keyboard(Screen &screen)
 {
-    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : "OPDS SEARCH";
+    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" : "OPDS SEARCH";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
@@ -4231,6 +4426,15 @@ static void go_back(void)
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
         enter_page(HUB_APPS);
+    } else if (s_page == HUB_MANGADEX && s_md_chapters_mode) {
+        s_md_chapters_mode = false;   /* Back: chapters -> search results */
+        s_md_offset = s_md_series_offset;
+        snprintf(s_md_status, sizeof(s_md_status),
+                 "%d series - tap one for its English chapters",
+                 s_md_series_count);
+        request_draw();
+    } else if (s_page == HUB_MANGADEX) {
+        enter_page(HUB_OPDS);
     } else if (s_page == HUB_KEYBOARD) {
         enter_page(s_kb_return);
     } else if (s_page == HUB_TEXT_READ) {
@@ -4395,11 +4599,20 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         pet_action((int)ev.action);
         break;
     case ACT_PICCO_LIST_PREV:
-        s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
+        if (s_page == HUB_MANGADEX) {
+            s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
+        } else {
+            s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
+        }
         request_draw();
         break;
     case ACT_PICCO_LIST_NEXT:
-        if (s_list_offset + 9 < s_item_count) s_list_offset += 9;
+        if (s_page == HUB_MANGADEX) {
+            int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
+            if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
+        } else if (s_list_offset + 9 < s_item_count) {
+            s_list_offset += 9;
+        }
         request_draw();
         break;
     case ACT_PICCO_READ_PREV:
@@ -4463,8 +4676,17 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             start_opds_job(job, "Loading catalog...");
         }
         break;
+    case ACT_PICCO_MD_OPEN:
+        if (s_page == HUB_MANGADEX) go_back();   /* "< Results" */
+        else enter_page(HUB_MANGADEX);
+        break;
     case ACT_PICCO_OPDS_SEARCH:
-        open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
+        if (s_page == HUB_MANGADEX) {
+            if (s_md_busy) toast("Still loading");
+            else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
+        } else {
+            open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
+        }
         break;
     case ACT_PICCO_APPS_PREV:
         if (s_apps_page > 0) { s_apps_page--; request_draw(); }
@@ -4556,6 +4778,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             enter_page(HUB_MUSE_CHAT);
         } else if (s_kb_target == KB_LIBRARY_SEARCH && s_kb_buf[0]) {
             open_search_results(s_kb_buf);
+        } else if (s_kb_target == KB_MANGADEX_SEARCH && s_kb_buf[0]) {
+            auto *job = new MdJob{};
+            job->chapters = false;
+            strlcpy(job->query, s_kb_buf, sizeof(job->query));
+            enter_page(HUB_MANGADEX);
+            start_md_job(job, "Searching MangaDex...");
         } else if (s_kb_target == KB_OPDS_SEARCH && s_kb_buf[0]) {
             auto *job = new OpdsJob{};
             job->is_search = true;
@@ -4573,6 +4801,33 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
 static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int idx = (int)(ev.action - ACT_PICCO_OPDS_ROW_BASE);
+    if (s_page == HUB_MANGADEX) {
+        /* MangaDex rows reuse these actions (handler headroom). Stale
+         * hit regions from the pre-fetch frame land here too, so the
+         * busy check comes first. */
+        if (s_md_busy || idx < 0 || idx >= MD_PER_PAGE) return;
+        int at = s_md_offset + idx;
+        if (s_md_chapters_mode) {
+            if (at >= s_md_chapter_count) return;
+            const picco_md_chapter_t &c = s_md_chapters[at];
+            strlcpy(s_md_status,
+                    (c.external || c.pages == 0)
+                        ? "External chapter - not downloadable"
+                        : "Download arrives next update",
+                    sizeof(s_md_status));
+            request_draw();
+            return;
+        }
+        if (at >= s_md_series_count) return;
+        auto *job = new MdJob{};
+        job->chapters = true;
+        strlcpy(job->series_id, s_md_series[at].id, sizeof(job->series_id));
+        strlcpy(job->series_title, s_md_series[at].title,
+                sizeof(job->series_title));
+        s_md_series_offset = s_md_offset;
+        start_md_job(job, "Loading English chapters...");
+        return;
+    }
     if (idx < 0 || idx >= s_opds_count) return;
     auto *job = new OpdsJob{};
     job->srv_idx = s_opds_srv;
@@ -4717,7 +4972,7 @@ void picco_hub_setup(App &app)
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),
-        ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH,
+        ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH, ACT_PICCO_MD_OPEN,
         ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_UPLOAD, ACT_PICCO_SRC_SIGNIN,
         ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
         ACT_PICCO_FL_BRI_DEC, ACT_PICCO_FL_BRI_INC, ACT_PICCO_FL_WARM_DEC, ACT_PICCO_FL_WARM_INC,
@@ -4777,6 +5032,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_SAFE:       render_safe(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
     case HUB_OPDS:       render_opds(screen); break;
+    case HUB_MANGADEX:   render_mangadex(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -4926,6 +5182,16 @@ static void apply_key(int key)
     case HUB_PAIR:
         if (key == PICCO_KEY_SELECT) { picco_pair_start(); request_draw(); }
         break;
+    case HUB_MANGADEX: {
+        int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
+        if (key == PICCO_KEY_UP)
+            s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
+        else if (key == PICCO_KEY_DOWN) {
+            if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
+        } else { go_back(); return; }
+        request_draw();
+        break;
+    }
     default:
         if (key == PICCO_KEY_SELECT) go_back();
         break;
