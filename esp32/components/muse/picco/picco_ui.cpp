@@ -23,6 +23,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_opds.h"
 #include "picco_mangadex.h"
 #include "picco_comics.h"
+#include "picco_tetris.h"
 #include "picco_reader.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
@@ -109,6 +110,7 @@ enum HubPage {
     HUB_SAFE,      /* safe mode: boot-loop escape page, nothing automatic */
     HUB_MANGADEX,  /* MangaDex search + English chapter list (from Catalog) */
     HUB_COMICS,    /* standalone xkcd doomscroll (Comics tile) */
+    HUB_TETRIS,    /* landscape Tetris (Apps grid, first tile) */
 };
 
 enum KbTarget {
@@ -252,6 +254,20 @@ static int s_comic_at = 0;            /* 0 = nothing yet / latest unknown */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
+
+/* Tetris (landscape): logic in picco_tetris.c; this page owns the
+ * gravity deadline, pause state and the NVS high score. Leaving the
+ * page (Back/Home/sleep) pauses; gravity only runs while it is up. */
+static picco_tetris_t s_tet;
+static bool s_tet_started = false;   /* a game exists (ready screen if not) */
+static bool s_tet_paused = true;
+static int s_tet_best = 0;
+static int64_t s_tet_next_us = 0;    /* next gravity step */
+static char s_tet_cheer[24];         /* dash on a line clear */
+static int64_t s_tet_cheer_until_us = 0;
+static void open_tetris(void);
+static void tetris_pause(void);
+static void tetris_action(int row);  /* ROW_BASE rows, page-checked */
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -2249,7 +2265,13 @@ static char *read_small_file(const char *path, size_t max)
 
 static void scan_apps(void)
 {
+    /* Tetris is firmware, not a card file: a synthetic first tile, so
+     * it is always in Apps (even with no card) and can't be deleted. */
     s_app_count = 0;
+    AppEntry &tet = s_apps[s_app_count++];
+    tet.path[0] = '\0';
+    strlcpy(tet.name, "Tetris", sizeof(tet.name));
+    strlcpy(tet.type, "tetris", sizeof(tet.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2296,6 +2318,7 @@ static void save_app_state(void)
 static void open_app(int i)
 {
     if (i < 0 || i >= s_app_count) return;
+    if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2369,6 +2392,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "flashcards") == 0) return PICCO_ICON_CATALOG;
     if (strcmp(type, "weather") == 0) return PICCO_ICON_LIGHT;
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
+    if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     return PICCO_ICON_APPS;
 }
 
@@ -2838,6 +2862,7 @@ static void assist_send(const char *task, const char *question);
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
+    if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -3758,6 +3783,7 @@ static void begin_sleep(void)
         toast("USB drive is on: eject before sleeping");
         return;
     }
+    tetris_pause();   /* gravity never runs under the sleep screen */
     save_ui_state();
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
@@ -4606,6 +4632,365 @@ static void render_comics(Screen &screen)
                 "Older >", ACT_PICCO_READ_NEXT, s_comic_at > 1);
 }
 
+
+/* ─── Tetris, landscape ───────────────────────────────────────────────
+ * Harry: "Make a full working tetris game, Its landscape game."
+ * Held sideways the panel is 800 wide (u, along portrait y) by 480
+ * tall (v, portrait x reversed — same mapping as the timer's
+ * fill_landscape). Board centre, score/next/dash on the left, big
+ * touch controls on the right. Text is a tiny 3x5 pixel font drawn
+ * in landscape coordinates, since draw_text only runs portrait.
+ * Controls reuse the ROW_BASE actions (no new handlers):
+ *   0 Left  1 Right  2 Rotate (also tap the board)  3 Drop (hard)
+ *   4 Start/Pause/Resume  5 New  6 Exit  7 Down (soft)
+ * Side buttons move, long Left rotates, long Right hard-drops,
+ * swipes move/slam/rotate. Gravity 800 ms at level 1 (see
+ * picco_tetris_gravity_ms): one partial refresh per step, and the
+ * frame only changes where cells/score changed, so the present
+ * diff stays small. */
+
+static const uint8_t TET_GLYPH[36][5] = {
+    /* A-Z */
+    {2,5,7,5,5},{6,5,6,5,6},{3,4,4,4,3},{6,5,5,5,6},{7,4,6,4,7},
+    {7,4,6,4,4},{3,4,5,5,3},{5,5,7,5,5},{7,2,2,2,7},{1,1,1,5,2},
+    {5,5,6,5,5},{4,4,4,4,7},{5,7,5,5,5},{5,7,7,7,5},{2,5,5,5,2},
+    {6,5,6,4,4},{2,5,5,6,3},{6,5,6,5,5},{3,4,2,1,6},{7,2,2,2,2},
+    {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2},
+    {7,1,2,4,7},
+    /* 0-9 */
+    {7,5,5,5,7},{2,6,2,2,7},{6,1,2,4,7},{6,1,2,1,6},{5,5,7,1,1},
+    {7,4,6,1,6},{3,4,6,5,2},{7,1,2,2,2},{2,5,2,5,2},{2,5,3,1,6},
+};
+static const uint8_t *tet_glyph(char c)
+{
+    static const uint8_t SPACE[5] = {0,0,0,0,0};
+    static const uint8_t BANG[5] = {2,2,2,0,2};
+    static const uint8_t COLON[5] = {0,2,0,2,0};
+    static const uint8_t LT[5] = {1,2,4,2,1};
+    static const uint8_t GT[5] = {4,2,1,2,4};
+    static const uint8_t DASH[5] = {0,0,7,0,0};
+    if (c >= 'A' && c <= 'Z') return TET_GLYPH[c - 'A'];
+    if (c >= '0' && c <= '9') return TET_GLYPH[26 + c - '0'];
+    if (c == '!') return BANG;
+    if (c == ':') return COLON;
+    if (c == '<') return LT;
+    if (c == '>') return GT;
+    if (c == '-') return DASH;
+    return SPACE;
+}
+
+static void tet_fill(Screen &screen, int u, int v, int w, int h, Color c)
+{
+    screen.frame().target().fill(
+        Rect{(int16_t)(g_w - (v + h)), (int16_t)u, (int16_t)h, (int16_t)w},
+        Paint::solid(c));
+}
+
+static int tet_text_w(const char *str, int scale)
+{
+    int n = (int)strlen(str);
+    return n ? n * 4 * scale - scale : 0;
+}
+
+static void tet_text(Screen &screen, int u, int v, int scale,
+                     const char *str, Color c = Color::Black)
+{
+    for (const char *p = str; *p; p++, u += 4 * scale) {
+        const uint8_t *g = tet_glyph(*p);
+        for (int r = 0; r < 5; r++)
+            for (int col = 0; col < 3; col++)
+                if (g[r] & (4 >> col))
+                    tet_fill(screen, u + col * scale, v + r * scale,
+                             scale, scale, c);
+    }
+}
+
+static void tet_text_centered(Screen &screen, int uc, int v, int scale,
+                              const char *str, Color c = Color::Black)
+{
+    tet_text(screen, uc - tet_text_w(str, scale) / 2, v, scale, str, c);
+}
+
+static Rect tet_rect(int u, int v, int w, int h)
+{
+    return Rect{(int16_t)(g_w - (v + h)), (int16_t)u, (int16_t)h, (int16_t)w};
+}
+
+static void tet_button(Screen &screen, int u, int v, int w, int h,
+                       const char *label, int row, bool filled = false)
+{
+    auto &t = screen.frame().target();
+    Rect r = tet_rect(u, v, w, h);
+    if (filled) t.fill(r, Paint::solid(Color::Black), 12);
+    else t.stroke(r, Paint::solid(Color::Black), 3, 12);
+    int scale = strlen(label) > 4 ? 3 : 4;
+    tet_text_centered(screen, u + w / 2, v + (h - 5 * scale) / 2, scale,
+                      label, filled ? Color::White : Color::Black);
+    screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + row));
+}
+
+/* One board cell. Settled/falling cells shade by piece (black, dark
+ * and light gray cycle) so pieces stay tellable apart in 4 grays;
+ * the falling piece gets a white core, the ghost is an outline. */
+static void tet_cell(Screen &screen, int bu, int bv, int cx, int cy,
+                     int cell, int piece, int kind /*0 settled 1 falling 2 ghost*/)
+{
+    int u = bu + cx * cell, v = bv + cy * cell;
+    auto &t = screen.frame().target();
+    if (kind == 2) {
+        t.stroke(tet_rect(u + 2, v + 2, cell - 4, cell - 4),
+                 Paint::solid(Color::DarkGray), 2, 3);
+        return;
+    }
+    static const Color SHADE[3] = {Color::Black, Color::DarkGray,
+                                   Color::LightGray};
+    t.fill(tet_rect(u + 1, v + 1, cell - 2, cell - 2),
+           Paint::solid(SHADE[piece % 3]), 3);
+    t.stroke(tet_rect(u + 1, v + 1, cell - 2, cell - 2),
+             Paint::solid(Color::Black), 2, 3);
+    if (kind == 1)
+        tet_fill(screen, u + cell / 2 - 3, v + cell / 2 - 3, 6, 6,
+                 Color::White);
+}
+
+static void tet_save_best(void)
+{
+    if (!s_tet_started || s_tet.score <= s_tet_best) return;
+    s_tet_best = s_tet.score;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "tetris_hi", s_tet_best);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void tetris_pause(void)
+{
+    if (s_tet_started && !s_tet.over) s_tet_paused = true;
+    tet_save_best();
+}
+
+static void tet_new_game(void)
+{
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0x7E7u;
+    picco_tetris_init(&s_tet, seed);
+    s_tet_started = true;
+    s_tet_paused = false;
+    s_tet_cheer[0] = '\0';
+    s_tet_next_us = esp_timer_get_time() +
+                    (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+    request_draw();
+}
+
+static void open_tetris(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        int32_t hi = 0;
+        if (nvs_get_i32(h, "tetris_hi", &hi) == ESP_OK && hi > 0)
+            s_tet_best = (int)hi;
+        nvs_close(h);
+    }
+    if (!s_tet_started)
+        picco_tetris_init(&s_tet, 0x7E7u);   /* ready screen backdrop */
+    s_tet_paused = true;   /* always land paused: tap START/RESUME */
+    enter_page(HUB_TETRIS);
+}
+
+static void tet_after(int ev)
+{
+    if (ev & PICCO_TET_EV_LINES) {
+        static const char *const CHEERS[5] = {
+            "", "DASH: NICE!", "DASH: GREAT!", "DASH: WOW!",
+            "DASH: TETRIS!!",
+        };
+        strlcpy(s_tet_cheer, CHEERS[s_tet.last_clear], sizeof(s_tet_cheer));
+        s_tet_cheer_until_us = esp_timer_get_time() + 2500000;
+    }
+    if (ev & PICCO_TET_EV_LOCKED)
+        s_tet_next_us = esp_timer_get_time() +
+                        (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+    if (ev & PICCO_TET_EV_OVER) tet_save_best();
+    request_draw();
+}
+
+static void tetris_action(int row)
+{
+    if (s_page != HUB_TETRIS) return;
+    if (row == 6) { go_back(); return; }          /* Exit -> Apps */
+    if (row == 5) { tet_new_game(); return; }     /* New */
+    if (row == 4) {                               /* Start/Pause/Resume */
+        if (!s_tet_started || s_tet.over) { tet_new_game(); return; }
+        s_tet_paused = !s_tet_paused;
+        if (!s_tet_paused)
+            s_tet_next_us = esp_timer_get_time() +
+                            (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+        request_draw();
+        return;
+    }
+    if (!s_tet_started || s_tet.over) {           /* any play tap starts */
+        if (row == 2 || row == 3) tet_new_game();
+        return;
+    }
+    if (s_tet_paused) return;
+    switch (row) {
+    case 0: picco_tetris_move(&s_tet, -1); request_draw(); break;
+    case 1: picco_tetris_move(&s_tet, 1); request_draw(); break;
+    case 2: picco_tetris_rotate(&s_tet); request_draw(); break;
+    case 3: tet_after(picco_tetris_hard_drop(&s_tet)); break;
+    case 7: tet_after(picco_tetris_soft_drop(&s_tet)); break;
+    default: break;
+    }
+}
+
+/* Gravity + cheer expiry, from the hub tick. One step per tick at
+ * most: a late tick never bursts, it just re-arms from now. */
+static bool tetris_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_tet_cheer[0] && now > s_tet_cheer_until_us) {
+        s_tet_cheer[0] = '\0';
+        return true;
+    }
+    if (!s_tet_started || s_tet_paused || s_tet.over) return false;
+    if (now < s_tet_next_us) return false;
+    int ev = picco_tetris_step(&s_tet);
+    s_tet_next_us = now +
+                    (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+    tet_after(ev);
+    return true;
+}
+
+static void render_tetris(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+
+    const int cell = 21;
+    const int bu = 295, bv = 30;                  /* board origin */
+    const int bw = PICCO_TET_W * cell, bh = PICCO_TET_H * cell;
+
+    /* Left panel: title, score, next, dash. */
+    tet_text(screen, 24, 30, 5, "TETRIS");
+    char num[24];
+    tet_text(screen, 24, 84, 2, "SCORE");
+    snprintf(num, sizeof(num), "%d", s_tet_started ? s_tet.score : 0);
+    tet_text(screen, 24, 100, 4, num);
+    tet_text(screen, 24, 140, 2, "BEST");
+    snprintf(num, sizeof(num), "%d", s_tet_best);
+    tet_text(screen, 24, 156, 3, num);
+    tet_text(screen, 150, 140, 2, "LINES");
+    snprintf(num, sizeof(num), "%d", s_tet_started ? s_tet.lines : 0);
+    tet_text(screen, 150, 156, 3, num);
+    tet_text(screen, 150, 190, 2, "LEVEL");
+    snprintf(num, sizeof(num), "%d", s_tet_started ? s_tet.level : 1);
+    tet_text(screen, 150, 206, 3, num);
+
+    tet_text(screen, 24, 196, 2, "NEXT");
+    t.stroke(tet_rect(24, 214, 96, 72), Paint::solid(Color::Black), 2, 8);
+    {
+        int cells[4][2], minx = 9, miny = 9, maxx = -9, maxy = -9;
+        picco_tetris_cells(s_tet.next, 0, cells);
+        for (int i = 0; i < 4; i++) {
+            if (cells[i][0] < minx) minx = cells[i][0];
+            if (cells[i][0] > maxx) maxx = cells[i][0];
+            if (cells[i][1] < miny) miny = cells[i][1];
+            if (cells[i][1] > maxy) maxy = cells[i][1];
+        }
+        const int pc = 16;
+        int pu = 24 + (96 - (maxx - minx + 1) * pc) / 2;
+        int pv = 214 + (72 - (maxy - miny + 1) * pc) / 2;
+        for (int i = 0; i < 4; i++)
+            tet_cell(screen, pu - minx * pc, pv - miny * pc,
+                     cells[i][0], cells[i][1], pc, s_tet.next, 0);
+    }
+
+    if (s_tet_cheer[0]) {
+        /* Dash cheers, drawn in landscape (draw_pet is portrait):
+         * a little ink drop with a point, eyes and feet. */
+        tet_fill(screen, 196, 292, 8, 10, Color::Black);
+        t.fill(tet_rect(182, 300, 36, 34), Paint::solid(Color::Black), 14);
+        tet_fill(screen, 192, 312, 6, 8, Color::White);
+        tet_fill(screen, 204, 312, 6, 8, Color::White);
+        tet_fill(screen, 197, 324, 8, 3, Color::White);
+        tet_fill(screen, 188, 336, 10, 4, Color::Black);
+        tet_fill(screen, 204, 336, 10, 4, Color::Black);
+        tet_text(screen, 24, 354, 3, s_tet_cheer);
+    } else {
+        tet_text(screen, 24, 306, 2, "SIDE KEYS MOVE");
+        tet_text(screen, 24, 324, 2, "LONG TURN OR DROP");
+        tet_text(screen, 24, 342, 2, "SWIPE DOWN DROPS");
+    }
+    tet_button(screen, 24, 396, 118, 56, "EXIT", 6);
+
+    /* Board: settled stack, ghost, falling piece. */
+    t.stroke(tet_rect(bu - 4, bv - 4, bw + 8, bh + 8),
+             Paint::solid(Color::Black), 3, 6);
+    for (int y = 0; y < PICCO_TET_H; y++)
+        for (int x = 0; x < PICCO_TET_W; x++)
+            if (s_tet.board[y][x])
+                tet_cell(screen, bu, bv, x, y, cell,
+                         s_tet.board[y][x] - 1, 0);
+    if (s_tet_started && !s_tet.over) {
+        int cells[4][2];
+        picco_tetris_cells(s_tet.piece, s_tet.rot, cells);
+        int gy = picco_tetris_ghost_y(&s_tet);
+        if (gy > s_tet.y)
+            for (int i = 0; i < 4; i++) {
+                int cy = gy + cells[i][1];
+                if (cy >= 0)
+                    tet_cell(screen, bu, bv, s_tet.x + cells[i][0], cy,
+                             cell, s_tet.piece, 2);
+            }
+        for (int i = 0; i < 4; i++) {
+            int cy = s_tet.y + cells[i][1];
+            if (cy >= 0)
+                tet_cell(screen, bu, bv, s_tet.x + cells[i][0], cy,
+                         cell, s_tet.piece, 1);
+        }
+    }
+    /* Tapping the board rotates (or starts). Registered before the
+     * overlay so START stays a button, not a board tap. */
+    screen.frame().hit(tet_rect(bu, bv, bw, bh),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+
+    /* Right panel: big touch controls. */
+    tet_button(screen, 530, 30, 118, 76, "<", 0);
+    tet_button(screen, 658, 30, 118, 76, ">", 1);
+    tet_button(screen, 530, 118, 118, 76, "TURN", 2);
+    tet_button(screen, 658, 118, 118, 76, "DOWN", 7);
+    tet_button(screen, 530, 206, 246, 76, "DROP", 3, true);
+    tet_button(screen, 530, 294, 118, 76,
+               !s_tet_started || s_tet.over ? "START"
+               : s_tet_paused ? "RESUME" : "PAUSE", 4);
+    tet_button(screen, 658, 294, 118, 76, "NEW", 5);
+    tet_text_centered(screen, 653, 396, 2, "TAP BOARD TURNS");
+
+    /* Ready / paused / game-over card over the board. */
+    const char *card = nullptr;
+    if (!s_tet_started) card = "READY";
+    else if (s_tet.over) card = "GAME OVER";
+    else if (s_tet_paused) card = "PAUSED";
+    if (card) {
+        int cu = bu + 15, cv = bv + 150, cw = bw - 30, ch = 110;
+        t.fill(tet_rect(cu, cv, cw, ch), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, cw, ch), Paint::solid(Color::Black), 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 18, 4, card);
+        if (s_tet.over) {
+            snprintf(num, sizeof(num), "SCORE %d", s_tet.score);
+            tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
+            tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                              s_tet.score >= s_tet_best && s_tet.score > 0
+                                  ? "NEW BEST!" : "TAP NEW");
+        } else {
+            tet_text_centered(screen, bu + bw / 2, cv + 58, 2,
+                              s_tet_started ? "TAP RESUME" : "TAP START");
+        }
+    }
+}
+
 static const char *const AUTOSYNC_LABELS[4] = {
     "Off: only when you press Sync now",
     "Every hour, even while asleep",
@@ -4992,6 +5377,11 @@ static void go_back(void)
         enter_page(s_updates_return);   /* Home tile or Connect, wherever you came from */
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
+    } else if (s_page == HUB_TETRIS) {
+        tetris_pause();
+        scan_apps();
+        store_reload();
+        enter_page(HUB_APPS);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
         scan_apps();   /* a just-installed app shows in the grid at once */
@@ -5036,6 +5426,7 @@ static void go_home(void)
     } else if (s_page == HUB_MANGA_READ) {
         remember_progress();
     }
+    tetris_pause();
     refresh_counts();
     enter_page(HUB_HOME);
 }
@@ -5688,6 +6079,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_OPDS:       render_opds(screen); break;
     case HUB_MANGADEX:   render_mangadex(screen); break;
     case HUB_COMICS:     render_comics(screen); break;
+    case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -5704,7 +6096,7 @@ void picco_hub_go_home(void)
     }
     if (s_page != HUB_BOOT) go_home();
 }
-void picco_hub_set_active(bool active) { s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) tetris_pause(); s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -5838,6 +6230,13 @@ static void apply_key(int key)
     case HUB_PAIR:
         if (key == PICCO_KEY_SELECT) { picco_pair_start(); request_draw(); }
         break;
+    case HUB_TETRIS:
+        /* Side buttons move the piece (handle_key bypasses the
+         * double-press Search wait here); Select rotates. */
+        if (key == PICCO_KEY_UP) tetris_action(0);
+        else if (key == PICCO_KEY_DOWN) tetris_action(1);
+        else tetris_action(2);
+        break;
     case HUB_COMICS:
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
@@ -5894,6 +6293,16 @@ static void handle_key(int key)
     }
     if (s_page == HUB_BOOT || s_page == HUB_OPENING || s_page == HUB_SLEEP) {
         apply_key(key);   /* skip animation / wake behaviour unchanged */
+        return;
+    }
+    if (s_page == HUB_TETRIS) {
+        /* Game keys are immediate: no 450 ms double-press wait, no
+         * Search/Favorites shortcuts. Long Left rotates, long Right
+         * hard-drops. */
+        s_pending_key = 0;
+        if (key == PICCO_KEY_PREV_CHAPTER) tetris_action(2);
+        else if (key == PICCO_KEY_NEXT_CHAPTER) tetris_action(3);
+        else apply_key(key);
         return;
     }
     if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
@@ -6130,6 +6539,7 @@ static bool finish_async_open(void)
 
 static bool hub_tick_inner(void)
 {
+    if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
@@ -6455,6 +6865,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_MANGA_READ) {
         if (btn_mask & MUSE_BTN_UP) manga_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) manga_turn(1);
+    } else if (s_page == HUB_TETRIS) {
+        if (btn_mask & MUSE_BTN_UP) tetris_action(0);
+        else if (btn_mask & MUSE_BTN_DOWN) tetris_action(1);
     } else if (s_page == HUB_COMICS) {
         if (btn_mask & MUSE_BTN_UP) comic_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) comic_turn(1);
@@ -6501,6 +6914,13 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         return true;
     case HUB_MANGA_READ:
         if (!vertical) manga_turn(dx < 0 ? 1 : -1);
+        return true;
+    case HUB_TETRIS:
+        /* Landscape swipes, in portrait deltas: the holder's left is
+         * dy < 0, their down is dx < 0. Sideways moves, down slams,
+         * up rotates. */
+        if (abs(dy) >= abs(dx)) tetris_action(dy < 0 ? 0 : 1);
+        else tetris_action(dx < 0 ? 3 : 2);
         return true;
     case HUB_COMICS:
         /* Doomscroll: swipe up/left for the next older comic. */
