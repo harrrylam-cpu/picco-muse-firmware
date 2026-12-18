@@ -1232,12 +1232,13 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
 
 // The companion whose UUID wants advertising now, if any.
 static const ble_companion_t *advertised_companion(void) {
-#if CONFIG_MUSE_GADGET_BLE_AUDIO   // only the musegadgets companion (mg_glue.c) has its own UUID
+    // musegadgets (mg_glue.c) advertises its 128-bit UUID; the Picco's
+    // BT Remote advertises only the HID 16-bit UUID + appearance.
     for (int i = 0; i < s_ncompanions; i++) {
         const ble_companion_t *c = &s_companions[i];
-        if (c->adv_uuid128 && c->wants_advertising && c->wants_advertising()) return c;
+        if ((c->adv_uuid128 || c->adv_uuid16) && c->wants_advertising &&
+            c->wants_advertising()) return c;
     }
-#endif
     return NULL;
 }
 
@@ -1316,9 +1317,14 @@ static void start_advertising(void) {
     adv.num_uuids128 = 1;
     adv.uuids128_is_complete = 1;
     if (show_other) {
-        other_uuid.u.type = BLE_UUID_TYPE_128;
-        memcpy(other_uuid.value, other->adv_uuid128, sizeof(other_uuid.value));
-        adv.uuids128 = &other_uuid;
+        if (other->adv_uuid128) {
+            other_uuid.u.type = BLE_UUID_TYPE_128;
+            memcpy(other_uuid.value, other->adv_uuid128, sizeof(other_uuid.value));
+            adv.uuids128 = &other_uuid;
+        } else {
+            adv.num_uuids128 = 0;   /* HID-only companion: no 128-bit UUID */
+            adv.uuids128_is_complete = 0;
+        }
         static ble_uuid16_t other_uuid16;
         uint16_t u16 = other->adv_uuid16 ? other->adv_uuid16() : 0;
         uint16_t appearance = other->adv_appearance ? other->adv_appearance() : 0;
@@ -1354,6 +1360,9 @@ static void start_advertising(void) {
 
     static char safe_name[32];
     const char *name = s_device_name;
+    if (show_other && other->adv_name && other->adv_name()) {
+        name = other->adv_name();
+    }
     if (s_safe_identity) {
         // No UUIDs, no Link flags: nothing a Muse scan matches.
         memset(&adv, 0, sizeof(adv));

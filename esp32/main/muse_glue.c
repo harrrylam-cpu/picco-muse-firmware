@@ -68,6 +68,9 @@
 #include "wifi_mgr.h"
 
 #include "muse_ble.h"
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+#include "picco/picco_btremote.h"
+#endif
 #include "muse_board.h"
 #include "muse_input.h"
 #include "muse_ui.h"
@@ -749,7 +752,7 @@ static void keeper_task(void *arg) {
             setup_done = done;
         }
         if (pending & KEEP_BLE) {
-            app_ble_companion_set(muse_settings_ble_on());
+            app_ble_companion_set(muse_settings_ble_on() || muse_ble_remote_on());
         }
         if (pending & KEEP_WIFI) {
             backoff = RETRY_MIN_US;
@@ -962,6 +965,27 @@ static bool console_line(const char *line) {
 }
 #endif
 
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+static int btremote_gap_event(struct ble_gap_event *ev)
+{
+    picco_btremote_gap_event(ev);
+    return 0;
+}
+static bool btremote_wants_advertising(void) { return muse_ble_remote_on(); }
+static uint16_t btremote_adv_uuid16(void)
+{
+    return muse_ble_remote_on() ? 0x1812 : 0;   /* HID service */
+}
+static uint16_t btremote_adv_appearance(void)
+{
+    return muse_ble_remote_on() ? 0x03C0 : 0;   /* generic HID */
+}
+static const char *btremote_adv_name(void)
+{
+    return muse_ble_remote_on() ? "Picco Remote" : NULL;
+}
+#endif
+
 void muse_glue_start(void) {
     // The user's way into SAFE (muse_bootguard.h): the board's SAFE key
     // pressed in the first 3 s and held 10 s. Watched from here, the boot's
@@ -1028,6 +1052,21 @@ void muse_glue_start(void) {
         .on_gap_event = muse_ble_gap_event,
     };
     ble_server_set_companion(&companion);
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+    /* BT Remote: HID service beside phone setup, hidden until Harry
+     * opens it; then advertised as "Picco Remote" (HID UUID +
+     * appearance, so phones/TVs/laptops list an input device). */
+    ble_companion_t remote = {
+        .svcs = picco_btremote_services(),
+        .on_gap_event = btremote_gap_event,
+        .wants_advertising = btremote_wants_advertising,
+        .adv_uuid16 = btremote_adv_uuid16,
+        .adv_appearance = btremote_adv_appearance,
+        .adv_name = btremote_adv_name,
+    };
+    ble_server_set_companion(&remote);
+    if (muse_ble_remote_on()) picco_btremote_set_visible(true);
+#endif
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS

@@ -30,6 +30,10 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_apicards.h"
 #include "picco_stocks.h"
 #include "picco_story.h"
+#include "picco_btremote.h"
+extern "C" {
+#include "muse_ble.h"
+}
 #include "picco_reader.h"
 #include "picco_library.h"
 #include "picco_formats.h"
@@ -123,6 +127,7 @@ enum HubPage {
     HUB_LOCK,      /* lock cards: dash + clock + rotating cached cards (Apps) */
     HUB_STOCKS,    /* paper-trading game, dash coaches (Apps grid) */
     HUB_STORY,     /* AI Story + AI Manga generator (Apps grid) */
+    HUB_BTREMOTE,  /* BLE HID keyboard/media remote (Apps grid) */
 };
 
 enum KbTarget {
@@ -388,6 +393,17 @@ static void stocks_save(void);
 static picco_story_state_t s_story = {};
 static int s_story_view = 0;   /* 0 setup, 1 reading */
 static void open_story(int mode);
+
+/* BT Remote: logic/service in picco_btremote.c; this page owns the
+ * Media/Keys views and the on/off switch. Zero new handler ids:
+ * keys reuse ROW_BASE rows, on/off + view reuse APP_GRID ids,
+ * page-checked in on_row/on_app_grid. */
+static int s_bt_view = 0;   /* 0 media, 1 keys */
+static int s_bt_status_seen = -1;
+static int64_t s_bt_poll_us = 0;
+static void open_btremote(void);
+static void btremote_action(int row);
+static bool btremote_tick(void);
 static void story_action(int row);  /* ROW_BASE rows, page-checked */
 static bool story_tick(void);
 
@@ -532,6 +548,7 @@ static const char * heavy_busy_what(void)
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy) return "Comics";
     if (picco_apicards_busy()) return "Cards";
+    if (muse_ble_remote_on()) return "BT Remote";
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.busy) return "dash";
@@ -2551,6 +2568,10 @@ static void scan_apps(void)
     aim.path[0] = '\0';
     strlcpy(aim.name, "AI Manga", sizeof(aim.name));
     strlcpy(aim.type, "aimanga", sizeof(aim.type));
+    AppEntry &btr = s_apps[s_app_count++];
+    btr.path[0] = '\0';
+    strlcpy(btr.name, "BT Remote", sizeof(btr.name));
+    strlcpy(btr.type, "btremote", sizeof(btr.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2614,6 +2635,7 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "aimanga") == 0) {
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
+    if (strcmp(s_apps[i].type, "btremote") == 0) { open_btremote(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2695,6 +2717,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
     if (strcmp(type, "story") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     return PICCO_ICON_APPS;
 }
 
@@ -3187,6 +3210,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_LOCK) { lock_action(row); return; }
     if (s_page == HUB_STOCKS) { stocks_action(row); return; }
     if (s_page == HUB_STORY) { story_action(row); return; }
+    if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -3223,6 +3247,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
+    if (s_page == HUB_BTREMOTE) {   /* 0 on/off, 1 Media/Keys view */
+        btremote_action(10 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE));
+        return;
+    }
     if (s_page != HUB_APPS) return;
     int focus = s_apps_page * 12 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
     if (focus < 0 || focus >= s_app_count) return;
@@ -4479,6 +4507,149 @@ static void render_lock(Screen &screen)
                        Color::DarkGray);
 }
 
+
+/* ─── BT Remote, BLE HID keyboard / media remote ────────────────────
+ * Harry: "Do it" (Bluetooth remote, no ring). The HID service rides
+ * the shared NimBLE host beside phone setup, hidden until this page
+ * turns it on; then the Picco advertises as "Picco Remote" (HID
+ * UUID + appearance) and pairs with the passkey shown here (the
+ * host's display-passkey bond; bonds persist in NVS). Turning it
+ * on is heavy-gated (the BLE stack is ~37 KB of internal RAM, the
+ * same pool TLS fights over) and leaving/sleeping turns it off.
+ * Rows: 0..8 keys (view-dependent), 10 on/off, 11 Media/Keys. */
+
+static const picco_bt_key_t BT_MEDIA_KEYS[9] = {
+    PICCO_BT_KEY_PLAY_PAUSE, PICCO_BT_KEY_PREV_TRACK,
+    PICCO_BT_KEY_NEXT_TRACK, PICCO_BT_KEY_VOL_DOWN,
+    PICCO_BT_KEY_VOL_UP, PICCO_BT_KEY_MUTE, PICCO_BT_KEY_CAMERA,
+    PICCO_BT_KEY_HOME, PICCO_BT_KEY_BACK,
+};
+static const picco_bt_key_t BT_KEYS_KEYS[9] = {
+    PICCO_BT_KEY_PAGE_UP, PICCO_BT_KEY_PAGE_DOWN, PICCO_BT_KEY_UP,
+    PICCO_BT_KEY_DOWN, PICCO_BT_KEY_LEFT, PICCO_BT_KEY_RIGHT,
+    PICCO_BT_KEY_ENTER, PICCO_BT_KEY_SPACE, PICCO_BT_KEY_TAB,
+};
+
+static int btremote_status_code(void)
+{
+    muse_ble_status_t st = {};
+    muse_ble_status(&st);
+    if (!muse_ble_remote_on()) return 0;
+    if (st.passkey) return 1000000 + (int)(st.passkey % 900000);
+    if (picco_btremote_ready()) return 3;
+    if (picco_btremote_connected()) return 2;
+    return 1;   /* advertising / starting */
+}
+
+static void open_btremote(void)
+{
+    s_bt_view = 0;
+    s_bt_status_seen = -1;
+    s_bt_poll_us = 0;
+    enter_page(HUB_BTREMOTE);
+}
+
+static void btremote_action(int row)
+{
+    if (s_page != HUB_BTREMOTE) return;
+    if (row == 10) {                       /* on/off */
+        if (muse_ble_remote_on()) {
+            muse_ble_remote_set(false);
+            toast("BT Remote off");
+        } else if (heavy_gate("BT Remote")) {
+            muse_ble_remote_set(true);
+            toast("Pair with Picco Remote");
+        }
+        request_draw();
+        return;
+    }
+    if (row == 11) {                       /* Media <-> Keys */
+        s_bt_view = s_bt_view ? 0 : 1;
+        request_draw();
+        return;
+    }
+    if (row < 0 || row > 8) return;
+    picco_bt_key_t key = s_bt_view ? BT_KEYS_KEYS[row]
+                                   : BT_MEDIA_KEYS[row];
+    if (!muse_ble_remote_on()) {
+        toast("Turn BT Remote on first");
+    } else if (!picco_btremote_send(key)) {
+        toast(picco_btremote_connected()
+                  ? "Pairing... enter the code on the host"
+                  : "Not connected: pair Picco Remote");
+    }
+    request_draw();
+}
+
+/* Redraw when pairing/connection state changes (1 s poll). */
+static bool btremote_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now < s_bt_poll_us) return false;
+    s_bt_poll_us = now + 1000000;
+    int code = btremote_status_code();
+    if (code == s_bt_status_seen) return false;
+    s_bt_status_seen = code;
+    return true;
+}
+
+static void render_btremote(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    draw_header(screen, "BT Remote", true);
+    muse_ble_status_t st = {};
+    muse_ble_status(&st);
+    bool on = muse_ble_remote_on();
+
+    Rect card{14, 64, (int16_t)(g_w - 28), 104};
+    t.stroke(card, Paint::solid(Color::Black), 3, 16);
+    const char *state = !on ? "Off"
+                        : st.passkey ? "Pairing code"
+                        : picco_btremote_ready() ? "Connected"
+                        : picco_btremote_connected() ? "Connected, pairing"
+                                                     : "Advertising";
+    draw_text(card.x + 16, card.y + 10, FONT_M20, state);
+    char line[96];
+    if (!on)
+        strlcpy(line, "Tap Turn on, then pair Picco Remote",
+                sizeof(line));
+    else if (st.passkey)
+        snprintf(line, sizeof(line), "Enter %06u on the host",
+                 (unsigned)st.passkey);
+    else if (picco_btremote_ready())
+        strlcpy(line, "Taps land on the host now", sizeof(line));
+    else
+        strlcpy(line, "On the host: Bluetooth > Picco Remote",
+                sizeof(line));
+    draw_text(card.x + 16, card.y + 42, FONT_M16, line,
+              Color::DarkGray);
+    draw_text(card.x + 16, card.y + 68, FONT_M14,
+              "Phone, TV or laptop. Bonds are remembered.",
+              Color::DarkGray);
+
+    draw_button(screen, Rect{14, 180, 220, 56},
+                on ? "Turn off" : "Turn on",
+                (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + 0), on);
+    draw_button(screen, Rect{(int16_t)(g_w - 234), 180, 220, 56},
+                s_bt_view ? "< Media" : "Keys >",
+                (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + 1));
+
+    /* Big tap targets: 2 columns, Play/Pause (or Page Up) wide. */
+    const picco_bt_key_t *keys = s_bt_view ? BT_KEYS_KEYS
+                                           : BT_MEDIA_KEYS;
+    draw_button(screen, Rect{14, 252, (int16_t)(g_w - 28), 84},
+                picco_bt_key_label(keys[0]),
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
+    for (int i = 1; i < 9; i++) {
+        int col = (i - 1) % 2, row = (i - 1) / 2;
+        Rect r{(int16_t)(14 + col * ((g_w - 28 + 12) / 2)),
+               (int16_t)(348 + row * 104),
+               (int16_t)((g_w - 28 - 12) / 2), 92};
+        draw_button(screen, r, picco_bt_key_label(keys[i]),
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+    }
+}
+
 /* ─── Stocks, the paper-trading game ───────────────────────────────────
  * Harry: "Imagine you had a stock buy sell button based on real
  * life pricing / Lets make it a game tho / Read real stocks /
@@ -5436,6 +5607,7 @@ static void begin_sleep(void)
         return;
     }
     tetris_pause();   /* gravity never runs under the sleep screen */
+    if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
     save_ui_state();
@@ -8203,7 +8375,9 @@ static void go_back(void)
         request_draw();
     } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
-               s_page == HUB_STOCKS || s_page == HUB_STORY) {
+               s_page == HUB_STOCKS || s_page == HUB_STORY ||
+               s_page == HUB_BTREMOTE) {
+        if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
         tetris_pause();
         words_save_stars();
         cantonese_save();
@@ -8258,6 +8432,7 @@ static void go_home(void)
     tetris_pause();
     words_save_stars();
     stocks_save();
+    if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     refresh_counts();
     enter_page(HUB_HOME);
 }
@@ -9018,6 +9193,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_LOCK:       render_lock(screen); break;
     case HUB_STOCKS:     render_stocks(screen); break;
     case HUB_STORY:      render_story(screen); break;
+    case HUB_BTREMOTE:   render_btremote(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -9207,6 +9383,10 @@ static void apply_key(int key)
             stocks_action(6);   /* Select = Hold, the safe default */
         }
         break;
+    case HUB_BTREMOTE:
+        /* Side buttons: media Prev/Next, keys Page Up/Down. */
+        btremote_action(key == PICCO_KEY_UP ? 1 : key == PICCO_KEY_DOWN ? 2 : 0);
+        break;
     case HUB_STORY:
         /* Select starts from setup; choices are taps (no accidental
          * chapter turns from a pocket press). */
@@ -9284,7 +9464,7 @@ static void handle_key(int key)
         return;
     }
     if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
-        s_page == HUB_STOCKS) {
+        s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
         s_pending_key = 0;
@@ -9547,6 +9727,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
     if (s_active && s_page == HUB_STOCKS && stocks_tick()) return true;
+    if (s_active && s_page == HUB_BTREMOTE && btremote_tick()) return true;
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();

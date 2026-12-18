@@ -43,6 +43,9 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+#include "picco/picco_btremote.h"
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 #include "wg1200_card_prompt.h"
 #endif
@@ -716,9 +719,54 @@ int muse_ble_gap_event(struct ble_gap_event *ev)
     return 0;
 }
 
+/* BT Remote state: -1 unread, else the persisted switch. Read lazily
+ * (NVS is up before any caller: boot, keeper, UI). */
+static int s_remote_on = -1;
+
+bool muse_ble_remote_on(void)
+{
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+    if (s_remote_on < 0) {
+        s_remote_on = 0;
+        nvs_handle_t h;
+        if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+            uint8_t v = 0;
+            if (nvs_get_u8(h, "bt_remote", &v) == ESP_OK) s_remote_on = v != 0;
+            nvs_close(h);
+        }
+    }
+    return s_remote_on != 0;
+#else
+    return false;
+#endif
+}
+
+void muse_ble_remote_set(bool on)
+{
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+    if (muse_ble_remote_on() == on && picco_btremote_visible() == on) {
+        muse_link_ble_apply();   /* still re-assert advertising */
+        return;
+    }
+    s_remote_on = on;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "bt_remote", on);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    picco_btremote_set_visible(on);
+    ESP_LOGI(TAG, "BT Remote %s", on ? "on: advertising as Picco Remote"
+                                     : "off");
+    muse_link_ble_apply();   /* keeper starts/stops companion advertising */
+#else
+    (void)on;
+#endif
+}
+
 void muse_ble_apply(void)
 {
-    if (!muse_settings_ble_on()) {
+    if (!muse_settings_ble_on() && !muse_ble_remote_on()) {
         s_window_until_us = 0;   /* Phone setup off, whatever turned it off (Settings, the keeper): the window closes */
         if (s_conn != BLE_HS_CONN_HANDLE_NONE && s_secure) {
             /* Drop a phone-setup session; the Muse app's unencrypted setup link stays. */
@@ -741,7 +789,7 @@ void muse_ble_status(muse_ble_status_t *out)
     out->passkey = s_passkey;
     out->secure = s_secure;
     strlcpy(out->name, s_name[0] ? s_name : "Muse", sizeof(out->name));
-    if (!muse_link_ble_started() || !(muse_settings_ble_on() || link_advertising())) {
+    if (!muse_link_ble_started() || !(muse_settings_ble_on() || muse_ble_remote_on() || link_advertising())) {
         out->state = s_conn != BLE_HS_CONN_HANDLE_NONE ? MUSE_BLE_CONNECTED : MUSE_BLE_OFF;
     } else if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
         out->state = MUSE_BLE_CONNECTED;

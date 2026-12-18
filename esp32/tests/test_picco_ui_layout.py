@@ -1004,6 +1004,35 @@ class StoryGeneratorTest(unittest.TestCase):
         self.assertIn("status & (1u << 1)", board)
 
 
+class BtRemoteTest(unittest.TestCase):
+    def test_btremote_tile_and_no_new_handlers(self):
+        self.assertIn('strlcpy(btr.name, "BT Remote"', UI)
+        self.assertIn('strcmp(s_apps[i].type, "btremote") == 0', UI)
+        self.assertIn("if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }", UI)
+        self.assertNotIn("ACT_PICCO_BT", UI)
+        self.assertIn("case HUB_BTREMOTE:   render_btremote(screen); break;", UI)
+
+    def test_btremote_geometry(self):
+        page = fn_slice("render_btremote")
+        self.assertIn("Rect card{14, 64,", page)
+        self.assertLess(64 + 104, 180)           # card above on/off
+        self.assertLess(180 + 56, 252)           # toggles above keys
+        self.assertLess(252 + 84, 348)           # wide key above grid
+        self.assertLess(348 + 3 * 104 + 92, H)   # last key row in bounds
+        self.assertIn("ACT_PICCO_ROW_BASE + i", page)
+        self.assertIn("ACT_PICCO_APP_GRID_BASE + 0", page)
+
+    def test_btremote_gated_and_stops(self):
+        # Heavy-gated start, exit/sleep stop advertising, passkey shown.
+        self.assertIn('heavy_gate("BT Remote")', UI)
+        self.assertIn('if (muse_ble_remote_on()) return "BT Remote";', UI)
+        self.assertIn("muse_ble_remote_set(false)", UI)
+        self.assertIn("Enter %06u on the host", UI)
+        logic = (ROOT / "components/muse/picco/picco_btremote.c").read_text()
+        self.assertIn("ble_gatts_svc_set_visibility", logic)
+        self.assertIn("UUID_HID_SERVICE    0x1812", logic)
+
+
 def render_home_png(path):
     """Mock render of Home from the parsed constants, for visual check.
     Not pixel-true (no FreeInk rasterizer/fonts) — layout-true."""

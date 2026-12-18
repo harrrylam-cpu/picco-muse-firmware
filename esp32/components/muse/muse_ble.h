@@ -86,5 +86,14 @@ bool muse_ble_setup_window_open(void);
 /* The user turns Phone setup on or off (the Settings switch, the key-only
  * menu's Phone item, the aux double press): on also opens the setup window. */
 void muse_ble_phone_setup(bool on);
+/* BT Remote (Picco): the HID keyboard/media remote beside phone setup.
+ * Persisted (picco_cfg/bt_remote) so a boot with it on starts the BLE
+ * stack early, before TLS fragments the internal RAM it needs.
+ * Turning it on shows the HID service and advertises as "Picco
+ * Remote"; off hides it and stops that advertising. Bonds persist
+ * in NimBLE's NVS store like phone setup's. */
+void muse_ble_remote_set(bool on);
+bool muse_ble_remote_on(void);
+
 /* The STATUS characteristic's JSON; returns its length, as snprintf does. */
 int muse_ble_status_json(char *out, size_t len);

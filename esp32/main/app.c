@@ -131,6 +131,7 @@
 #include "setup_boot.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#include "muse_ble.h"
 #include "muse_input.h"
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
@@ -6952,9 +6953,12 @@ void app_run(void) {
 #if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_BOARD_BOOX_PICCO
         // The Picco (no audio, little internal RAM) only once Bluetooth is
         // switched on in Settings: the idle stack's ~37 KB of internal RAM is
-        // the DMA headroom Muse's registration and TLS need.
-        if (muse_settings_ble_on()) {
+        // the DMA headroom Muse's registration and TLS need. BT Remote left
+        // on counts too: starting it late, after TLS fragmented internal
+        // RAM, is exactly when the controller's block isn't there.
+        if (muse_settings_ble_on() || muse_ble_remote_on()) {
             start_ble_setup_server_if_needed();
+            if (muse_ble_remote_on()) ble_server_set_companion_advertising(true);
         }
 #else
         start_ble_setup_server_if_needed();

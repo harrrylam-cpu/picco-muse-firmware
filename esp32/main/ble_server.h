@@ -82,6 +82,9 @@ typedef struct {
     // start; call ble_server_refresh_advertising() when they change.
     uint16_t (*adv_uuid16)(void);
     uint16_t (*adv_appearance)(void);
+    // Advertised local name while this companion is the advertised one
+    // (the Picco's BT Remote: "Picco Remote"), or NULL for the device name.
+    const char *(*adv_name)(void);
     // True while the companion's protocol is stalled (its task missed
     // its heartbeat). Checked every second on the host task: the normal
     // identity stops advertising until it beats again (the SAFE identity
