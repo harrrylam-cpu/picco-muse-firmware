@@ -196,6 +196,32 @@ int main(void)
                  "manga/S/Vol.01/Ch.0001 (en)") == 0);
     CHECK(strstr(dn_pool + dn_recs[2].title_off, "Deep Book") != NULL);
 
+    /* Nested category subfolders (Harry reorganized Drive):
+     * manga/Cat/Series/Ch/page groups under Series, not Cat;
+     * volume folder above chapters groups under the series. */
+    picco_libidx_rec_t nn_recs[8];
+    char nn_pool[2048];
+    uint32_t nn_slots[16];
+    picco_libidx_builder_t nb;
+    picco_libidx_builder_init(&nb, nn_recs, 8, nn_pool, sizeof(nn_pool),
+                              nn_slots, 16);
+    const char *nn_paths[4] = {
+        "manga/Shonen/Gantz/Vol.01 Ch.0001/001.jpg",
+        "manga/Shonen/Gantz/Vol.01 Ch.0002/001.jpg",
+        "manga/Gantz/Vol.01/Ch.0003/001.jpg",
+        "manga/Shonen/Berserk/Ch.0041/001.jpg",
+    };
+    for (int i = 0; i < 4; ++i) {
+        picco_libidx_entry_t ne = { nn_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&nb, &ne));
+    }
+    CHECK(nb.rec_count == 4);
+    picco_libidx_sort(&nb);
+    CHECK(strcmp(nn_pool + nn_recs[0].series_off, "Berserk") == 0);
+    CHECK(strcmp(nn_pool + nn_recs[1].series_off, "Gantz") == 0);
+    CHECK(nn_recs[1].chapter_x100 == 100);
+    CHECK(nn_recs[3].chapter_x100 == 300);
+
     if (failures)
         printf("%d failures\n", failures);
     else

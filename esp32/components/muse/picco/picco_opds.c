@@ -13,6 +13,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "picco_http.h"
@@ -20,7 +21,7 @@
 
 static const char *TAG = "picco.opds";
 
-static picco_opds_server_t s_servers[PICCO_OPDS_MAX_SERVERS];
+static EXT_RAM_BSS_ATTR picco_opds_server_t s_servers[PICCO_OPDS_MAX_SERVERS];
 static int s_server_count;
 
 void picco_opds_init(void)

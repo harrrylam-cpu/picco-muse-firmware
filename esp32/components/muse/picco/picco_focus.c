@@ -283,11 +283,6 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
     out->chap_x100 = -1;
     if (strncmp(path, "manga/", 6) != 0) return false;
     const char *rest = path + 6;
-    const char *slash = strchr(rest, '/');
-    size_t sl = slash ? (size_t)(slash - rest) : strlen(rest);
-    if (sl >= sizeof(out->series)) sl = sizeof(out->series) - 1;
-    memcpy(out->series, rest, sl);
-    out->series[sl] = '\0';
     /* Chapter component: parent folder of a page file, else the file. */
     const char *last = strrchr(path, '/');
     const char *comp = last ? last + 1 : path;
@@ -322,6 +317,37 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
                 out->chap_x100 = whole * 100;
             }
         }
+    }
+    /* Series = every folder above the chapter component, so nested
+     * categories (manga/Cat/Series/Ch/page) group by Cat/Series and
+     * chapters of one series never interleave with another's. A
+     * trailing volume folder is dropped (vol is its own key). */
+    {
+        const char *unit = (src == parent && parent[0]) ? NULL : comp;
+        const char *end;
+        if (unit) {
+            end = unit > rest + 1 ? unit - 1 : rest;
+        } else {
+            /* parent folder start: walk back over comp and parent */
+            const char *p = last;
+            while (p > rest && p[-1] != '/') p--;
+            end = p > rest + 1 ? p - 1 : rest;
+        }
+        if (end > rest) {
+            const char *seg = end;
+            while (seg > rest && seg[-1] != '/') seg--;
+            if ((end - seg >= 3 && memcmp(seg, "Vol", 3) == 0) ||
+                (end - seg >= 3 && memcmp(seg, "vol", 3) == 0))
+                end = seg > rest + 1 ? seg - 1 : rest;
+        }
+        size_t sl = end > rest ? (size_t)(end - rest) : 0;
+        if (!sl) {
+            const char *slash = strchr(rest, '/');
+            sl = slash ? (size_t)(slash - rest) : strlen(rest);
+        }
+        if (sl >= sizeof(out->series)) sl = sizeof(out->series) - 1;
+        memcpy(out->series, rest, sl);
+        out->series[sl] = '\0';
     }
     out->special = (order_contains_ci(src, "extra") ||
                     order_contains_ci(src, "omake") ||

@@ -24,6 +24,7 @@
 #include <time.h>
 
 #include "cJSON.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -53,7 +54,7 @@ static char *s_reply;         /* PSRAM, committed + delta, for the UI */
 static char *s_line;          /* PSRAM, subscription line gather */
 static size_t s_line_len;
 static bool s_line_overflow;
-static char s_ack[ACK_MAX];
+static EXT_RAM_BSS_ATTR char s_ack[ACK_MAX];
 static size_t s_ack_len;
 static int64_t s_sub_id, s_post_id;
 /* Link req status semantics (noise_control.h): the HTTP status rides the
@@ -80,7 +81,7 @@ static int64_t s_started_us, s_last_event_us;
 static char s_stage[24] = "idle";
 static bool s_acked, s_retried;
 static int64_t s_retry_at_us;
-static char s_prompt_full[4096];
+static EXT_RAM_BSS_ATTR char s_prompt_full[4096];
 static bool s_news_turn;
 static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
 static bool s_sync_paused_by_us;   /* sync parked for this turn */

@@ -401,7 +401,12 @@ function manifestOrder_(a, b) {
   if (ra === 1) return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
   function key(f) {
     var parts = f.path.split('/');
-    var series = parts.length > 2 ? parts[1] : parts[parts.length - 1];
+    // Nested subfolders (manga/Cat/Series/Ch/page): series is every
+    // folder above the chapter component, minus a volume folder.
+    var seriesParts = parts.slice(1, Math.max(1, parts.length - 2));
+    if (seriesParts.length > 1 && /^vol/i.test(seriesParts[seriesParts.length - 1]))
+      seriesParts.pop();
+    var series = seriesParts.join('/') || parts[parts.length - 1];
     var comp = parts.length > 2 ? parts[parts.length - 2] : parts[parts.length - 1];
     var vol = matchNum_(comp, /(?:vol\.?|volume)\s*(\d+(?:\.\d+)?)/i);
     var ch = matchNum_(comp, /(?:chapter|ch\.?)\s*(\d+(?:\.\d+)?)/i);
@@ -424,10 +429,10 @@ function manifestIndex_(tree, force) {
   if (found.hasNext()) cacheFile = found.next();
   if (!force && cacheFile) {
     const age = Date.now() - cacheFile.getLastUpdated().getTime();
-    /* Serve stale up to 6h: a rebuild walks Drive for ~a minute and
-     * the Picco manifest GET timed out at 180s twice. sync_news
-     * (force) still rebuilds, so new files land on the news sync. */
-    if (age < 6 * 60 * 60 * 1000) {
+    /* Serve stale up to 15 min (was 6h: Harry reorganized Drive
+     * manga into subfolders and the cache hid the move). Manual
+     * Sync sends &fresh=1 and always rebuilds; sync_news too. */
+    if (age < 15 * 60 * 1000) {
       try {
         const cached = JSON.parse(cacheFile.getBlob().getDataAsString());
         if (cached && cached.ok && cached.items) return cached;
@@ -498,7 +503,8 @@ function doGet(e) {
   }
 
   if (action === 'manifest' || action === 'sync_news') {
-    return jsonResponse_(manifestIndex_(tree, action === 'sync_news'));
+    return jsonResponse_(manifestIndex_(tree,
+      action === 'sync_news' || e.parameter.fresh === '1'));
   }
 
   if (action === 'ai') {

@@ -55,7 +55,7 @@ CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 # Wi-Fi/LWIP buffers and mid-sized mallocs to PSRAM. (The internal reserve for
 # DMA is the firmware's own, CONFIG_HOMEHUB_DMA_RESERVE_KB; ESP-IDF's stays 0.)
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 # Code and read-only data run from PSRAM (as on the other S3 Muse boards): flash
 # writes then leave the cache on, so setup tasks (Muse provisioning needs an 8 KB
 # stack) can have their stacks in PSRAM instead of the scarce internal RAM.
@@ -65,18 +65,29 @@ CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
 # Downloads still ran internal RAM to 0 (wifi "m f null", the SD card's DMA
 # buffer refused): hold fewer packets in flight. A reader doesn't need speed.
-CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_ESP_WIFI_RX_BA_WIN=4
 # DMA starvation (Harry f601ee1 log: DMA 5-6K free, link.register
 # held 55 s+ needing 16K): Wi-Fi dynamic buffers are the big DMA
 # consumers and defaults (64 RX / 32 TX) are for throughput boards.
 # A reader syncs in bursts; fewer packets in flight keeps >=16K DMA
 # free for the Link session beside one heavy TLS job.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
-CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=12
-CONFIG_ESP_WIFI_TX_BA_WIN=6
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=12
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_TX_BA_WIN=4
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+# DMA headroom round 2 (Harry c52c1f1 log: DMA free 13-15K awake idle,
+# link.register held 65 s+ needing 16K, dash reply stuck): mailboxes
+# 64->32 (AtomS3 precedent), TLS out-record 16K->4K (ditto; inbound
+# stays 16K for server records), and external BSS so EXT_RAM_BSS_ATTR
+# buffers (chat turn, Picco apps/lock-cards/prompt) live in PSRAM
+# instead of internal DRAM. TCP windows stay 16384 (validator).
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # BLE: one advertiser and one connection is all pairing uses (828 B per slot).
 CONFIG_BT_CTRL_BLE_MAX_ACT=2
 

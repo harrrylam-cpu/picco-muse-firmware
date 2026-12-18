@@ -218,8 +218,8 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
      * swallow the file name into comp[3]. */
     const char *comp[3];
     size_t clen[3];
-    const char *last = NULL, *prev = NULL;
-    size_t last_len = 0, prev_len = 0;
+    const char *last = NULL, *prev = NULL, *prev2 = NULL, *prev3 = NULL;
+    size_t last_len = 0, prev_len = 0, prev2_len = 0, prev3_len = 0;
     int ncomp = 0;
     const char *start = path;
     for (size_t i = 0; i <= len; ++i) {
@@ -228,6 +228,10 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                 comp[ncomp] = start;
                 clen[ncomp] = (size_t)(path + i - start);
             }
+            prev3 = prev2;
+            prev3_len = prev2_len;
+            prev2 = prev;
+            prev2_len = prev_len;
             prev = last;
             prev_len = last_len;
             last = start;
@@ -273,11 +277,27 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
             name[nl] = '\0';
             const char *par = NULL;
             if (ncomp >= 4) {
-                size_t pl = clen[1] < sizeof(parent) - 1 ? clen[1]
+                /* Parent = folder above the chapter unit, however
+                 * deep Harry nests series (manga/Cat/Series/Ch/page
+                 * -> Series, not Cat). A volume folder above the
+                 * chapter (manga/S/Vol.01/Ch/page) is not the
+                 * series: step one more up. */
+                const char *pc = prev2;
+                size_t pl0 = prev2_len;
+                if (pc && pl0 >= 3 && (memcmp(pc, "Vol", 3) == 0 ||
+                                       memcmp(pc, "vol", 3) == 0 ||
+                                       memcmp(pc, "VOL", 3) == 0) &&
+                    prev3) {
+                    pc = prev3;
+                    pl0 = prev3_len;
+                }
+                if (pc) {
+                    size_t pl = pl0 < sizeof(parent) - 1 ? pl0
                                                          : sizeof(parent) - 1;
-                memcpy(parent, comp[1], pl);
-                parent[pl] = '\0';
-                par = parent;
+                    memcpy(parent, pc, pl);
+                    parent[pl] = '\0';
+                    par = parent;
+                }
             }
             if (!fill_parsed(b, r, name, par, PICCO_LIB_KIND_MANGA)) {
                 drop_created(b, r);

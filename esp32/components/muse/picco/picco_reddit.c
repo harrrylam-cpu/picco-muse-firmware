@@ -1,0 +1,235 @@
+/* See picco_reddit.h. Parser is pure; fetch/image are device-only. */
+#include "picco_reddit.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "picco_comics.h"   /* img ext sniff, shared with Comics */
+
+static void clean_copy(char *dst, size_t cap, const char *src)
+{
+    if (!cap) return;
+    size_t w = 0;
+    bool space = false;
+    for (const char *p = src; *p && w + 1 < cap; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+            space = w > 0;
+            continue;
+        }
+        if (space) {
+            dst[w++] = ' ';
+            space = false;
+            if (w + 1 >= cap) break;
+        }
+        dst[w++] = (char)c;
+    }
+    dst[w] = '\0';
+}
+
+static const char *str_field(const cJSON *obj, const char *key)
+{
+    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key) : NULL;
+    return cJSON_IsString(v) && v->valuestring[0] ? v->valuestring : NULL;
+}
+
+int picco_reddit_parse(const char *json, bool want_images,
+                       picco_reddit_post_t *out, int max_posts)
+{
+    if (!json || !out || max_posts <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    const cJSON *posts = cJSON_GetObjectItemCaseSensitive(root, "posts");
+    int n = 0;
+    if (cJSON_IsArray(posts)) {
+        const cJSON *item;
+        cJSON_ArrayForEach(item, posts) {
+            if (n >= max_posts) break;
+            const cJSON *post =
+                cJSON_GetObjectItemCaseSensitive(item, "post");
+            const char *name = str_field(post, "name");
+            if (!name) continue;
+            const cJSON *nsfw =
+                cJSON_GetObjectItemCaseSensitive(post, "nsfw");
+            if (cJSON_IsTrue(nsfw)) continue;
+            picco_reddit_post_t *o = &out[n];
+            memset(o, 0, sizeof(*o));
+            clean_copy(o->title, sizeof(o->title), name);
+            if (!o->title[0]) continue;
+            const char *body = str_field(post, "body");
+            if (body) clean_copy(o->body, sizeof(o->body), body);
+            const char *img = str_field(post, "url");
+            char ext[8];
+            if (!img || !picco_comics_img_ext(img, ext, sizeof(ext))) {
+                img = str_field(post, "thumbnail_url");
+                if (!img || !picco_comics_img_ext(img, ext, sizeof(ext)))
+                    img = NULL;
+            }
+            if (img) {
+                size_t l = strlen(img);
+                if (l < sizeof(o->img)) memcpy(o->img, img, l + 1);
+            }
+            if (want_images && !o->img[0]) continue;
+            const cJSON *counts =
+                cJSON_GetObjectItemCaseSensitive(item, "counts");
+            const cJSON *score =
+                counts ? cJSON_GetObjectItemCaseSensitive(counts, "score")
+                       : NULL;
+            const cJSON *comments =
+                counts ? cJSON_GetObjectItemCaseSensitive(counts, "comments")
+                       : NULL;
+            o->score = cJSON_IsNumber(score) ? (int)score->valuedouble : 0;
+            o->comments =
+                cJSON_IsNumber(comments) ? (int)comments->valuedouble : 0;
+            n++;
+        }
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+#ifdef ESP_PLATFORM
+#include <sys/stat.h>
+
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "picco_http.h"
+#include "picco_sync.h"   /* picco_http_get */
+
+static const char *TAG = "picco.reddit";
+
+static const char *const URLS[2] = {
+    "https://lemmy.world/api/v3/post/list"
+    "?community_name=asklemmy&sort=Hot&limit=20",
+    "https://lemmy.world/api/v3/post/list"
+    "?community_name=pics&sort=Hot&limit=20",
+};
+static const char *const CACHE[2] = {
+    "/sdcard/.picco_state/reddit-ask.json",
+    "/sdcard/.picco_state/reddit-pics.json",
+};
+
+static char *read_cache(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 512 * 1024) { fclose(f); return NULL; }
+    char *buf = heap_caps_malloc((size_t)sz + 1,
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = '\0';
+    return got ? buf : (free(buf), NULL);
+}
+
+static void write_cache(const char *path, const char *json)
+{
+    mkdir("/sdcard/.picco_state", 0775);
+    char tmp[96];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    size_t len = strlen(json);
+    bool ok = fwrite(json, 1, len, f) == len;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || rename(tmp, path) != 0) remove(tmp);
+}
+
+int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
+                       char *err, size_t err_cap)
+{
+    if (mode < 0 || mode > 1) mode = 0;
+    char *json = picco_http_get(URLS[mode], 30000);
+    int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
+                                      out, max_posts)
+                 : 0;
+    if (n > 0) {
+        write_cache(CACHE[mode], json);
+        free(json);
+        return n;
+    }
+    free(json);
+    json = read_cache(CACHE[mode]);
+    n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
+                                  out, max_posts)
+             : 0;
+    free(json);
+    if (n > 0) {
+        if (err && err_cap)
+            snprintf(err, err_cap, "Offline - showing cached posts");
+        return n;
+    }
+    if (err && err_cap)
+        snprintf(err, err_cap, "Couldn't fetch posts (check Wi-Fi)");
+    ESP_LOGW(TAG, "fetch mode %d: no network, no cache", mode);
+    return 0;
+}
+
+bool picco_reddit_image(const picco_reddit_post_t *post,
+                        char *img_path, size_t img_cap)
+{
+    if (!post || !post->img[0] || !img_path || img_cap < 64) return false;
+    char ext[8];
+    if (!picco_comics_img_ext(post->img, ext, sizeof(ext))) return false;
+    uint32_t h = 2166136261u;
+    for (const char *p = post->img; *p; p++) {
+        h ^= (unsigned char)*p;
+        h *= 16777619u;
+    }
+    mkdir("/sdcard/reddit", 0775);
+    snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.%s",
+             (unsigned long)h, ext);
+    struct stat st;
+    if (stat(img_path, &st) == 0 && st.st_size > 0) return true;
+
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.part", img_path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    esp_http_client_config_t cfg = {
+        .url = post->img,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 30000,
+        .max_redirection_count = 5,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    bool ok = false;
+    if (cli) {
+        int status = picco_http_open_follow(cli);
+        if (status == 200) {
+            char *buf = heap_caps_malloc(8192,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            size_t total = 0;
+            ok = buf != NULL;
+            while (ok) {
+                int r = esp_http_client_read(cli, buf, 8192);
+                if (r < 0) { ok = false; break; }
+                if (r == 0) break;
+                total += (size_t)r;
+                if (total > 8 * 1024 * 1024 ||
+                    fwrite(buf, 1, (size_t)r, f) != (size_t)r)
+                    ok = false;
+            }
+            free(buf);
+            ok = ok && total > 0;
+        }
+        esp_http_client_cleanup(cli);
+    }
+    if (fclose(f) != 0) ok = false;
+    if (!ok || rename(tmp, img_path) != 0) {
+        remove(tmp);
+        return false;
+    }
+    return true;
+}
+#endif /* ESP_PLATFORM */

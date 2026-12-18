@@ -40,6 +40,7 @@ static const char *TAG = "picco.sync";
 static char s_gas_url[256];
 static char s_gas_token[128];
 static picco_sync_status_t s_status;
+static bool s_manual;   /* tapped Sync: manifest must be realtime */
 static _Atomic bool s_start_busy; /* one starter at a time (UI tick + quiet wake) */
 static volatile bool s_cancel;   /* Harry tapped Stop sync */
 static volatile bool s_pause_req;    /* dash wants the heavy slot */
@@ -1111,7 +1112,14 @@ static void sync_task(void *arg)
         }
         sync_pause_point();
         if (s_cancel) break;
-        resp = picco_gas_get("manifest", NULL, 60000);
+        /* Manual Sync = realtime manifest (Harry reorganized Drive
+         * and the 6 h cache hid it): first try forces a Code.gs
+         * rebuild (&fresh=1, walk can take ~1 min); retries fall
+         * back to the cached manifest so a slow walk never blocks
+         * sync entirely. Quiet/auto sync uses the cache. */
+        resp = (s_manual && attempt == 0)
+                   ? picco_gas_get("manifest", "&fresh=1", 120000)
+                   : picco_gas_get("manifest", NULL, 60000);
     }
     if (!resp) {
         if (s_cancel)
@@ -1265,6 +1273,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
      * rejected start must not mutate a running sync's filter. */
     if (item_prefix) strlcpy(s_item_prefix, item_prefix, sizeof(s_item_prefix));
     else s_item_prefix[0] = '\0';
+    s_manual = !automatic;
     s_cancel = false;
     s_pause_req = false;
     s_paused = false;

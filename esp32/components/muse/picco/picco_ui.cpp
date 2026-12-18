@@ -23,6 +23,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_opds.h"
 #include "picco_mangadex.h"
 #include "picco_comics.h"
+#include "picco_reddit.h"
 #include "picco_tetris.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -149,6 +150,7 @@ enum HubPage {
     HUB_STATS,     /* reading stats + battery ETA + undo delete (Apps) */
     HUB_MAPS,      /* cached map packs from /sdcard/maps (Apps) */
     HUB_GLASSES,   /* MemoMind HUD + Maps share (Apps) */
+    HUB_REDDIT,    /* AskReddit / r/pics doomscroll via Lemmy (Apps) */
 };
 
 enum KbTarget {
@@ -461,6 +463,17 @@ static bool s_comic_zoom = false;
 static int s_comic_zoom_cx = 500, s_comic_zoom_cy = 500;  /* permille */
 static char s_comic_img_path[160] = {0};  /* published strip, for zoom */
 static int64_t s_comic_started_us = 0;  /* for the loading clock */
+
+/* Reddit doomscroll (AskReddit text / r/pics images, Lemmy-backed):
+ * manual open only, heavy-gated, cached JSON + images on card. */
+static EXT_RAM_BSS_ATTR picco_reddit_post_t s_reddit_posts[PICCO_REDDIT_MAX_POSTS];
+static int s_reddit_mode = 0;      /* PICCO_REDDIT_ASK / _PICS */
+static int s_reddit_count = 0;
+static int s_reddit_at = 0;
+static volatile bool s_reddit_busy = false;
+static char s_reddit_status[128] = "Loading posts...";
+static uint8_t *s_reddit_bw1;      /* PSRAM, 60 x COMIC_H */
+static bool s_reddit_img_ok = false;
 static int s_comic_shown_s = -1;
 
 /* Tetris (landscape): logic in picco_tetris.c; this page owns the
@@ -511,7 +524,7 @@ static void cantonese_save(void);
  * same list feeds the Dash sleep screen, so what rotates awake is
  * what the panel holds asleep. Zero new handler ids: card/buttons
  * reuse ROW_BASE rows, page-checked in on_row. */
-static picco_lock_card_t s_lock_cards[PICCO_LOCK_MAX_CARDS];
+static EXT_RAM_BSS_ATTR picco_lock_card_t s_lock_cards[PICCO_LOCK_MAX_CARDS];
 static int s_lock_count = 0;
 static int s_lock_idx = 0;
 static int64_t s_lock_next_us = 0;   /* next 15 s rotation (awake) */
@@ -540,6 +553,8 @@ static void pet_load(void);            /* Dash World page (HUB_PET) */
 static void scan_apps(void);
 static void open_app(int i);
 static void open_comics(void);
+static void open_reddit(int mode);
+static void reddit_turn(int dir);
 static void open_apps_store(void);
 static void open_says(void);
 static void open_puzzle(bool daily);
@@ -557,6 +572,7 @@ static void highlights_action(int row);
 static bool pomo_tick(void);
 static void highlight_current_page(void);
 static void render_stats(Screen &screen);
+static void render_reddit(Screen &screen);
 static void render_maps(Screen &screen);
 static void open_maps(void);
 static void maps_action(int row);
@@ -629,7 +645,7 @@ static int s_connect_focus = 0;
 
 /* Apps and the Store */
 struct AppEntry { char path[96]; char name[48]; char type[16]; };
-static AppEntry s_apps[48];
+static EXT_RAM_BSS_ATTR AppEntry s_apps[48];
 static int s_app_count = 0, s_apps_focus = 0, s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 static int s_store_preview[2] = {-1, -1};   /* store indices shown in Apps & Store's Get-more rows */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
@@ -747,6 +763,7 @@ static const char * heavy_busy_what(void)
     if (s_md_busy || s_md_downloading) return "MangaDex";
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy || s_offline_comics_busy) return "Comics";
+    if (s_reddit_busy) return "Reddit";
     if (picco_apicards_busy()) return "Cards";
     if (picco_briefing_busy()) return "Briefing";
     if (picco_heavy_owner() != PICCO_HEAVY_NONE)
@@ -893,6 +910,56 @@ static void enter_page(HubPage p)
  * Top-level-only counting hid every chapter inside a series folder.
  * News = article files, Books = book files (recursive), Manga =
  * chapters (series subfolders + loose chapter files/folders). */
+/* Manga chapters at any nesting (Harry reorganized Drive into
+ * subfolders): a folder holding page images (or a .cbz file) is one
+ * chapter; category/series/volume folders recurse. Counting by fixed
+ * depth either hid nested chapters or counted pages. */
+static bool dir_has_pages(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return false;
+    struct dirent *e;
+    bool found = false;
+    while ((e = readdir(d)) != NULL) {
+        size_t nl = strlen(e->d_name);
+        if (nl > 4 && (strcasecmp(e->d_name + nl - 4, ".jpg") == 0 ||
+                       strcasecmp(e->d_name + nl - 4, ".png") == 0 ||
+                       strcasecmp(e->d_name + nl - 4, ".bmp") == 0 ||
+                       (nl > 5 && strcasecmp(e->d_name + nl - 5, ".jpeg") == 0))) {
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+static int count_manga_chapters(const char *path, int depth, int *budget)
+{
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    char child[224];
+    while ((e = readdir(d)) != NULL && *budget > 0) {
+        if (e->d_name[0] == '.') continue;
+        size_t nl = strlen(e->d_name);
+        if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
+        (*budget)--;
+        snprintf(child, sizeof(child), "%.120s/%.100s", path, e->d_name);
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (dir_has_pages(child)) n++;
+            else if (depth > 0) n += count_manga_chapters(child, depth - 1, budget);
+            else n++;   /* too deep to peek further: count the folder */
+        } else if (nl > 4 && (strcasecmp(e->d_name + nl - 4, ".cbz") == 0 ||
+                              strcasecmp(e->d_name + nl - 4, ".zip") == 0)) {
+            n++;
+        }
+    }
+    closedir(d);
+    return n;
+}
 static int count_recursive(const char *path, int depth, int budget)
 {
     DIR *d = opendir(path);
@@ -1053,10 +1120,10 @@ static void refresh_counts(void)
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
         if (!s_counts[1]) s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
-        if (!s_counts[2]) s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
+        if (!s_counts[2]) { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
     } else {
         s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
-        s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
+        { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
     }
     ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
              s_counts[0], s_counts[1], s_counts[2]);
@@ -2429,6 +2496,113 @@ static void comic_turn(int dir)
     start_comic_job(target, dir);
 }
 
+
+/* Reddit doomscroll worker: one job at a time (heavy-gated start),
+ * fetch list (or reuse it) then, for r/pics, download + decode the
+ * shown image. Turning pages within the list never refetches it. */
+struct RedditJob { int mode; bool fetch_list; };
+static void reddit_worker(void *arg)
+{
+    RedditJob *job = static_cast<RedditJob *>(arg);
+    int mode = job->mode;
+    bool fetch_list = job->fetch_list;
+    delete job;
+    char err[128] = {0};
+    if (fetch_list) {
+        int n = picco_reddit_fetch(mode, s_reddit_posts,
+                                   PICCO_REDDIT_MAX_POSTS,
+                                   err, sizeof(err));
+        if (n > 0) {
+            s_reddit_count = n;
+            s_reddit_at = 0;
+        }
+        if (err[0]) strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
+    }
+    s_reddit_img_ok = false;
+    if (mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
+        char img_path[160] = {0};
+        if (picco_reddit_image(&s_reddit_posts[s_reddit_at],
+                               img_path, sizeof(img_path))) {
+            if (!s_reddit_bw1)
+                s_reddit_bw1 = (uint8_t *)heap_caps_malloc(
+                    60 * COMIC_H, MALLOC_CAP_SPIRAM);
+            s_reddit_img_ok = s_reddit_bw1 &&
+                picco_comics_render_bw1(img_path, s_reddit_bw1,
+                                        COMIC_W, COMIC_H) ==
+                    PICCO_COMIC_RENDER_OK;
+        }
+        if (!s_reddit_img_ok && !err[0])
+            strlcpy(s_reddit_status, "That image didn't load - Next >",
+                    sizeof(s_reddit_status));
+    }
+    if (!err[0] && s_reddit_count > 0)
+        snprintf(s_reddit_status, sizeof(s_reddit_status),
+                 "%s via Lemmy - %d/%d, swipe or Next to doomscroll",
+                 mode == PICCO_REDDIT_PICS ? "r/pics" : "AskReddit",
+                 s_reddit_at + 1, s_reddit_count);
+    s_reddit_busy = false;
+    request_draw();
+    picco_task_exit();
+}
+
+static void start_reddit_job(bool fetch_list)
+{
+    if (s_reddit_busy) { toast("Still loading posts"); return; }
+    if (!heavy_gate("Reddit")) return;
+    if (!picco_sd_mounted() ||
+        picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        strlcpy(s_reddit_status,
+                "Posts cache on the microSD - insert it / turn USB drive off",
+                sizeof(s_reddit_status));
+        request_draw();
+        return;
+    }
+    auto *job = new RedditJob{s_reddit_mode, fetch_list};
+    s_reddit_busy = true;
+    strlcpy(s_reddit_status, fetch_list ? "Loading posts..."
+                                        : "Loading image...",
+            sizeof(s_reddit_status));
+    request_draw();
+    if (!picco_task_spawn(reddit_worker, "picco_reddit", 10240, job, 3)) {
+        delete job;
+        s_reddit_busy = false;
+        strlcpy(s_reddit_status, "Out of memory", sizeof(s_reddit_status));
+        request_draw();
+    }
+}
+
+static void open_reddit(int mode)
+{
+    bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
+    s_reddit_mode = mode;
+    enter_page(HUB_REDDIT);
+    /* Fresh list on every open (manual tap only, never background);
+     * the Refresh button re-enters here too. */
+    if (!s_reddit_busy) start_reddit_job(true);
+    else if (!same) toast("Still loading posts");
+}
+
+static void reddit_turn(int dir)
+{
+    if (s_reddit_busy) { toast("Still loading posts"); return; }
+    if (s_reddit_count <= 0) { start_reddit_job(true); return; }
+    int next = s_reddit_at + dir;
+    if (next < 0) { toast("That's the top post"); return; }
+    if (next >= s_reddit_count) {
+        toast("End of the list - Refresh for more");
+        return;
+    }
+    s_reddit_at = next;
+    if (s_reddit_mode == PICCO_REDDIT_PICS) start_reddit_job(false);
+    else {
+        snprintf(s_reddit_status, sizeof(s_reddit_status),
+                 "AskReddit via Lemmy - %d/%d, swipe or Next to doomscroll",
+                 s_reddit_at + 1, s_reddit_count);
+        request_draw();
+    }
+}
+
+
 /* Battery % always at top (Harry): compact chip, bolt when plugged
  * in/charging, "?" when the gauge is implausible (never fake 0%).
  * Drawn right-aligned ending at `right`; returns its left edge. */
@@ -3712,9 +3886,7 @@ static void render_opening(Screen &screen)
         }
     }
     char title[64];
-    strlcpy(title, s_doc_title, sizeof(title));
-    char *dot = strrchr(title, '.');
-    if (dot && dot != title) *dot = '\0';
+    name_without_ext(s_doc_title, title, sizeof(title));
     draw_wrapped(30, cy + bh / 2 + 40, g_w - 60, FONT_M20, title, 2, 6, true);
     if (s_open_loading) {
         draw_pet(screen, cx - 50, cy + bh / 2 + 110, 10, PET_THINK);
@@ -3864,6 +4036,14 @@ static void scan_apps(void)
     map.path[0] = '\0';
     strlcpy(map.name, "Maps", sizeof(map.name));
     strlcpy(map.type, "maps", sizeof(map.type));
+    AppEntry &ask = s_apps[s_app_count++];
+    ask.path[0] = '\0';
+    strlcpy(ask.name, "AskReddit", sizeof(ask.name));
+    strlcpy(ask.type, "askreddit", sizeof(ask.type));
+    AppEntry &pics = s_apps[s_app_count++];
+    pics.path[0] = '\0';
+    strlcpy(pics.name, "r/pics", sizeof(pics.name));
+    strlcpy(pics.type, "rpics", sizeof(pics.type));
     /* Glasses removed (Harry: memory/stability, pairing BLE only) */
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
@@ -3938,6 +4118,8 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
     if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
+    if (strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
+    if (strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -4024,6 +4206,8 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "says") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "puzzle") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "askreddit") == 0) return PICCO_ICON_NEWS;
+    if (strcmp(type, "rpics") == 0) return PICCO_ICON_COMICS;
     return PICCO_ICON_APPS;
 }
 
@@ -4540,6 +4724,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_MAPS) { maps_action(row); return; }
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
+    if (s_page == HUB_REDDIT) { if (row == 0) open_reddit(s_reddit_mode); return; }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
         /* Double-tap middle on manga: zoom in/out centred (Harry).
          * Tap coordinates aren't in the action system, so the centre
@@ -5494,9 +5679,23 @@ static void add_reader_zones(Screen &screen, int top, int bottom)
 
 static void name_without_ext(const char *name, char *out, size_t cap)
 {
+    /* Strip only a known file extension: chapter folders are named
+     * "Vol.01 Ch.0001" / "Ch.0041", and cutting at the last dot
+     * blanked everything after it (Harry's Drive screenshot). */
+    static const char *const exts[] = {
+        ".epub", ".cbz", ".cbr", ".pdf", ".txt", ".md", ".zip",
+        ".mobi", ".azw3", ".azw", ".fb2", ".json", ".jpg", ".jpeg",
+        ".png", ".webp", ".gif", ".bmp", ".html", ".htm",
+    };
     strlcpy(out, name, cap);
-    char *dot = strrchr(out, '.');
-    if (dot && dot != out) *dot = '\0';
+    size_t len = strlen(out);
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); ++i) {
+        size_t el = strlen(exts[i]);
+        if (len > el && strcasecmp(out + len - el, exts[i]) == 0) {
+            out[len - el] = '\0';
+            break;
+        }
+    }
     for (char *p = out; *p; ++p) if (*p == '_') *p = ' ';
 }
 
@@ -8836,10 +9035,7 @@ static void render_list(Screen &screen)
         if (read) t.fill(r, Paint::solid(Color::LightGray), 10);
         else t.stroke(r, Paint::solid(Color::Black), 2, 10);
         char label[72];
-        strlcpy(label, it.name, sizeof(label));
-        char *dot = strrchr(label, '.');
-        if (dot && dot != label) *dot = '\0';
-        for (char *q = label; *q; ++q) if (*q == '_') *q = ' ';
+        name_without_ext(it.name, label, sizeof(label));
         draw_wrapped(r.x + 10, r.y + 8, col_w - 20, FONT_M14, label, 3, 2, false,
                      read ? Color::DarkGray : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i));
@@ -9912,6 +10108,68 @@ static void render_mangadex(Screen &screen)
  * manga page), title/date + alt text below, Older/Newer to
  * doomscroll. Reuses the reader prev/next actions (no new handlers):
  * READ_PREV = newer, READ_NEXT = older, matching the side buttons. */
+static void render_reddit(Screen &screen)
+{
+    bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
+    draw_header(screen, pics ? "R/PICS" : "ASKREDDIT", true);
+    int y = 72;
+    if (s_reddit_count > 0 && s_reddit_at < s_reddit_count) {
+        const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
+        if (pics && s_reddit_img_ok && s_reddit_bw1) {
+            freeink::ui::BitmapRef bmp;
+            bmp.data = s_reddit_bw1;
+            bmp.width = (uint16_t)COMIC_W;
+            bmp.height = (uint16_t)COMIC_H;
+            bmp.format = freeink::ui::BitmapFormat::BW1;
+            bmp.progmem = false;
+            screen.frame().target().bitmap(
+                Rect{0, (int16_t)62, (int16_t)COMIC_W, (int16_t)COMIC_H},
+                bmp, freeink::ui::BitmapMode::Stretch);
+            y = 62 + COMIC_H + 8;
+            draw_wrapped(14, y, g_w - 28, FONT_M16, post.title, 3, 2, false);
+        } else {
+            if (pics) {
+                draw_pet(screen, g_w / 2 - 40, y + 120, 10,
+                         s_reddit_busy ? PET_THINK : PET_IDLE);
+                draw_text_centered(g_w / 2, y + 230, FONT_M16,
+                                   s_reddit_busy
+                                       ? "dash is fetching your pic..."
+                                       : "No pic to show - Next >",
+                                   Color::DarkGray);
+                y += 290;
+            }
+            draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 8, 4, false);
+            y += 8 * 30 + 12;
+            if (post.body[0])
+                draw_wrapped(14, y, g_w - 28, FONT_M16, post.body, 8, 3,
+                             false, Color::DarkGray);
+        }
+        char meta[96];
+        snprintf(meta, sizeof(meta), "%d points - %d comments",
+                 post.score, post.comments);
+        draw_wrapped(14, g_h - 122, g_w - 28, FONT_M14, meta, 1, 0,
+                     false, Color::DarkGray);
+    } else {
+        draw_pet(screen, g_w / 2 - 40, y + 150, 10,
+                 s_reddit_busy ? PET_THINK : PET_IDLE);
+        draw_text_centered(g_w / 2, y + 260, FONT_M16,
+                           s_reddit_busy ? "dash is fetching posts..."
+                                         : "No posts yet - Refresh",
+                           Color::DarkGray);
+    }
+    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_reddit_status, 1, 0,
+                 false, Color::DarkGray);
+    draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
+                "< Prev", ACT_PICCO_READ_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 68),
+                             140, 54},
+                "Refresh", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0),
+                true);
+    draw_button(screen, Rect{(int16_t)(g_w - 144), (int16_t)(g_h - 68),
+                             130, 54},
+                "Next >", ACT_PICCO_READ_NEXT);
+}
+
 static void render_comics(Screen &screen)
 {
     draw_header(screen, "COMICS", true);
@@ -12817,6 +13075,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_OPDS:       render_opds(screen); break;
     case HUB_MANGADEX:   render_mangadex(screen); break;
     case HUB_COMICS:     render_comics(screen); break;
+    case HUB_REDDIT:     render_reddit(screen); break;
     case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
@@ -13060,6 +13319,11 @@ static void apply_key(int key)
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
         else if (key == PICCO_KEY_DOWN) comic_turn(1);
+        else { go_back(); return; }
+        break;
+    case HUB_REDDIT:
+        if (key == PICCO_KEY_UP) reddit_turn(-1);
+        else if (key == PICCO_KEY_DOWN) reddit_turn(1);
         else { go_back(); return; }
         break;
     case HUB_MANGADEX: {
@@ -13904,6 +14168,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_COMICS) {
         if (btn_mask & MUSE_BTN_UP) comic_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) comic_turn(1);
+    } else if (s_page == HUB_REDDIT) {
+        if (btn_mask & MUSE_BTN_UP) reddit_turn(-1);
+        else if (btn_mask & MUSE_BTN_DOWN) reddit_turn(1);
     } else if (s_page == HUB_LIST) {
         if (btn_mask & MUSE_BTN_UP) {
             s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
@@ -13973,6 +14240,9 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         return true;
     case HUB_CANTONESE:
         cantonese_action(0);   /* a swipe presses the primary button */
+        return true;
+    case HUB_REDDIT:
+        reddit_turn((vertical ? dy : dx) < 0 ? 1 : -1);
         return true;
     case HUB_COMICS:
         if (s_comic_zoom) return true;   /* drag pans instead */
