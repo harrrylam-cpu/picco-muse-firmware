@@ -1,0 +1,582 @@
+/*
+ * BOOX Picco — library name parser (see picco_library.h). Parse, don't
+ * rename: original paths stay untouched, this only derives display and
+ * grouping metadata. Patterns in priority order, per the library design
+ * (manga-organization.md section 3):
+ *   trailing [group] / (en) / (Series #n) tags, Vol/Ch markers,
+ *   Extra/Omake/Special bucket, #n, "Series - 001", "001 - Title",
+ *   manga-shelf bare trailing number, book "Author - Title",
+ *   else parent folder = series, own name = title.
+ */
+#include "picco_library.h"
+
+#include <ctype.h>
+#include <string.h>
+
+/* strlcpy is not portable to the host test build; keep a local copy. */
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    if (!cap) return;
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static bool ci_equal_n(const char *a, const char *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool ci_equal(const char *a, const char *b)
+{
+    return strlen(a) == strlen(b) && ci_equal_n(a, b, strlen(a));
+}
+
+/* Collapse runs of whitespace to one space, trim ends and stray separator
+ * punctuation left behind by removed markers ("Series - " -> "Series"). */
+static void clean(char *s)
+{
+    char *r = s, *w = s;
+    bool pending_space = false;
+    while (*r) {
+        if (isspace((unsigned char)*r)) {
+            pending_space = (w != s);
+            r++;
+            continue;
+        }
+        if (pending_space) *w++ = ' ';
+        pending_space = false;
+        *w++ = *r++;
+    }
+    *w = '\0';
+    /* Trim leading/trailing separators left by removed markers. */
+    while (s[0] && strchr("-:,|", s[0])) memmove(s, s + 1, strlen(s));
+    size_t n = strlen(s);
+    while (n > 0 && strchr("-:,| ", s[n - 1])) s[--n] = '\0';
+}
+
+/* Replace s[start..end) with spaces so later scans keep their offsets. */
+static void blank_span(char *s, size_t start, size_t end)
+{
+    for (size_t i = start; i < end && s[i]; i++) s[i] = ' ';
+}
+
+static bool is_word_char(char c)
+{
+    return isalnum((unsigned char)c) != 0;
+}
+
+/* Parse a decimal number at s (digits, optional ".digits"); returns chars
+ * consumed, 0 when there is no number. Value is x100 (1.5 -> 150, extra
+ * fraction digits truncated). */
+static size_t parse_number_x100(const char *s, int32_t *out_x100)
+{
+    if (!isdigit((unsigned char)s[0])) return 0;
+    int32_t whole = 0;
+    size_t i = 0;
+    while (isdigit((unsigned char)s[i]) && i < 7) {
+        whole = whole * 10 + (s[i] - '0');
+        i++;
+    }
+    int32_t frac = 0;
+    if (s[i] == '.' && isdigit((unsigned char)s[i + 1])) {
+        i++; /* '.' */
+        int digits = 0;
+        while (isdigit((unsigned char)s[i])) {
+            if (digits == 0) frac += (s[i] - '0') * 10;
+            else if (digits == 1) frac += (s[i] - '0');
+            digits++;
+            i++;
+        }
+    }
+    *out_x100 = whole * 100 + frac;
+    return i;
+}
+
+/* Find a marker word ("vol", "volume", "ch", "chapter", or single-letter
+ * "v"/"c" glued to its number) followed by a number. On a hit, blanks the
+ * whole span and returns the value x100, else -1. */
+static int32_t extract_marker(char *s, const char *const *words, size_t nwords)
+{
+    size_t len = strlen(s);
+    for (size_t i = 0; i < len; i++) {
+        if (i > 0 && is_word_char(s[i - 1])) continue; /* mid-word */
+        for (size_t w = 0; w < nwords; w++) {
+            size_t wl = strlen(words[w]);
+            if (i + wl > len || !ci_equal_n(s + i, words[w], wl)) continue;
+            size_t j = i + wl;
+            /* "v"/"c" must be glued to the number ("v01", "c.5" style
+             * aside) so ordinary words starting with those letters and
+             * stray initials never match. Longer words may be separated
+             * by '.', space, or '-'. */
+            if (wl == 1) {
+                if (s[j] == '.') j++;
+            } else {
+                while (s[j] == '.' || s[j] == ' ' || s[j] == '-') j++;
+                if (isalpha((unsigned char)s[i + wl])) continue; /* "volcano"; glued "Chapter12" ok */
+            }
+            int32_t val;
+            size_t used = parse_number_x100(s + j, &val);
+            if (!used) continue;
+            blank_span(s, i, j + used);
+            return val;
+        }
+    }
+    return -1;
+}
+
+static bool is_lang_tag(const char *s)
+{
+    static const char *const langs[] = {
+        "en", "eng", "english", "jp", "ja", "japanese", "kr", "ko",
+        "korean", "zh", "cn", "chinese", "es", "fr", "de", "it", "pt",
+        "ru", "id", "th", "vi", "ar", "tr", "pl",
+    };
+    for (size_t i = 0; i < sizeof(langs) / sizeof(langs[0]); i++)
+        if (ci_equal(s, langs[i])) return true;
+    return false;
+}
+
+static bool looks_like_source_tag(const char *s)
+{
+    /* "( WeLib.gl)", "[example.com]" and friends: a dot with no spaces. */
+    return strchr(s, '.') && !strchr(s, ' ');
+}
+
+static bool is_year(const char *s)
+{
+    if (strlen(s) != 4) return false;
+    for (int i = 0; i < 4; i++)
+        if (!isdigit((unsigned char)s[i])) return false;
+    return true;
+}
+
+/* Extract [..] and (..) tags. [..] is a scanlation group; (..) is a
+ * language, a source tag, a year, "(Series #n)", or (when vol/chapter
+ * markers are present elsewhere) a group — otherwise a book author. */
+static void extract_tags(char *s, picco_lib_parsed_t *out, bool has_markers)
+{
+    for (size_t i = 0; s[i]; i++) {
+        char open = s[i];
+        if (open != '[' && open != '(') continue;
+        char close = (open == '[') ? ']' : ')';
+        char *end = strchr(s + i + 1, close);
+        if (!end || end == s + i + 1) continue;
+        char inner[96];
+        size_t n = (size_t)(end - (s + i + 1));
+        if (n >= sizeof(inner)) continue;
+        memcpy(inner, s + i + 1, n);
+        inner[n] = '\0';
+        clean(inner);
+        if (!inner[0]) continue;
+
+        bool consumed = true;
+        if (is_lang_tag(inner)) {
+            if (ci_equal(inner, "en") || ci_equal(inner, "eng") ||
+                ci_equal(inner, "english"))
+                out->flags |= PICCO_LIB_F_LANG_EN;
+        } else if (open == '(' && strchr(inner, '#')) {
+            /* "(Series #2)": series + chapter in one tag. */
+            char *hash = strchr(inner, '#');
+            int32_t val;
+            size_t used = parse_number_x100(hash + 1, &val);
+            if (used && hash > inner) {
+                *hash = '\0';
+                clean(inner);
+                if (inner[0] && !out->series[0])
+                    copy_str(out->series, sizeof(out->series), inner);
+                if (out->chapter_x100 < 0) out->chapter_x100 = val;
+            }
+        } else if (looks_like_source_tag(inner) || is_year(inner)) {
+            /* drop */
+        } else if (open == '[' || has_markers) {
+            if (!out->group[0])
+                copy_str(out->group, sizeof(out->group), inner);
+        } else if (!out->author[0]) {
+            copy_str(out->author, sizeof(out->author), inner);
+        } else {
+            consumed = false; /* leave it in the title */
+        }
+        if (consumed) blank_span(s, i, (size_t)(end - s) + 1);
+    }
+}
+
+static bool extract_special(char *s)
+{
+    static const char *const words[] = {"extra", "omake", "special"};
+    size_t len = strlen(s);
+    for (size_t i = 0; i < len; i++) {
+        if (i > 0 && is_word_char(s[i - 1])) continue;
+        for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+            size_t wl = strlen(words[w]);
+            if (i + wl > len || !ci_equal_n(s + i, words[w], wl)) continue;
+            if (is_word_char(s[i + wl])) continue;
+            blank_span(s, i, i + wl);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_generic_parent(const char *s)
+{
+    static const char *const generic[] = {
+        "manga", "books", "book", "comics", "library", "sdcard",
+        "downloads", "inbox", "news", "articles",
+    };
+    for (size_t i = 0; i < sizeof(generic) / sizeof(generic[0]); i++)
+        if (ci_equal(s, generic[i])) return true;
+    return false;
+}
+
+static void strip_extension(char *s)
+{
+    static const char *const exts[] = {
+        ".epub", ".cbz", ".cbr", ".pdf", ".txt", ".zip", ".mobi",
+        ".azw3", ".azw", ".fb2", ".md",
+    };
+    size_t len = strlen(s);
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+        size_t el = strlen(exts[i]);
+        if (len > el && ci_equal(s + len - el, exts[i])) {
+            s[len - el] = '\0';
+            return;
+        }
+    }
+}
+
+void picco_lib_parse_name(const char *name, const char *parent_series,
+                          picco_lib_kind_t kind, picco_lib_parsed_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->vol_x100 = -1;
+    out->chapter_x100 = -1;
+    if (!name) return;
+
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    char work[256];
+    copy_str(work, sizeof(work), base);
+    strip_extension(work);
+    for (char *p = work; *p; p++)
+        if (*p == '_') *p = ' ';
+
+    /* A parent folder that itself parses ("Gantz Color Ban" is plain, but
+     * "Series Vol.2" happens) contributes its series part only. */
+    char parent[96] = "";
+    if (parent_series && parent_series[0] && !is_generic_parent(parent_series)) {
+        picco_lib_parsed_t pp;
+        /* Avoid recursion depth surprises: parents are plain folder names,
+         * parse them with no parent of their own. */
+        picco_lib_parse_name(parent_series, NULL, kind, &pp);
+        copy_str(parent, sizeof(parent), pp.series[0] ? pp.series : pp.title);
+        if (is_generic_parent(parent)) parent[0] = '\0';
+    }
+
+    /* Markers first or tags first? "(Series #2)" sets chapter, and tag
+     * handling wants to know whether markers exist, so peek cheaply. */
+    char probe[256];
+    copy_str(probe, sizeof(probe), work);
+    static const char *const vol_words[] = {"volume", "vol", "v"};
+    static const char *const ch_words[] = {"chapter", "ch", "c"};
+    bool has_markers = extract_marker(probe, vol_words, 3) >= 0 ||
+                       extract_marker(probe, ch_words, 3) >= 0;
+
+    extract_tags(work, out, has_markers);
+
+    /* Extra/Omake/Special bucket is manga-only: a book titled
+     * "A Special Day" is a title, not a special chapter. */
+    bool special = kind != PICCO_LIB_KIND_BOOK && extract_special(work);
+
+    int32_t vol = extract_marker(work, vol_words, 3);
+    if (vol >= 0) out->vol_x100 = vol;
+    int32_t ch = extract_marker(work, ch_words, 3);
+    if (ch >= 0 && out->chapter_x100 < 0) out->chapter_x100 = ch;
+
+    /* "#001" chapter. */
+    if (out->chapter_x100 < 0) {
+        char *hash = strchr(work, '#');
+        if (hash) {
+            int32_t val;
+            size_t used = parse_number_x100(hash + 1, &val);
+            if (used) {
+                out->chapter_x100 = val;
+                blank_span(work, (size_t)(hash - work),
+                           (size_t)(hash - work) + 1 + used);
+            }
+        }
+    }
+
+    clean(work);
+
+    /* Bare numeric chapter folder ("001", "010.5") inside a series
+     * folder: the number is the chapter, parent names the series.
+     * Without a parent it stays a title so the item is never nameless. */
+    if (out->chapter_x100 < 0 && kind == PICCO_LIB_KIND_MANGA && parent[0]) {
+        int32_t val;
+        size_t used = parse_number_x100(work, &val);
+        if (used && work[used] == '\0') {
+            out->chapter_x100 = val;
+            work[0] = '\0';
+        }
+    }
+
+    /* "001 - Title": leading number is the chapter, rest is its title. */
+    bool leading_chapter_title = false;
+    if (out->chapter_x100 < 0 && isdigit((unsigned char)work[0])) {
+        int32_t val;
+        size_t used = parse_number_x100(work, &val);
+        const char *rest = work + used;
+        while (*rest == ' ') rest++;
+        if (used && rest[0] == '-' && rest[1] == ' ' && rest[2]) {
+            out->chapter_x100 = val;
+            memmove(work, rest + 2, strlen(rest + 2) + 1);
+            clean(work);
+            leading_chapter_title = true;
+        }
+    }
+
+    /* "Series - 001.5": trailing number after a dash. */
+    if (out->chapter_x100 < 0 && !leading_chapter_title) {
+        char *dash = strrchr(work, '-');
+        if (dash && dash > work) {
+            const char *num = dash + 1;
+            while (*num == ' ') num++;
+            int32_t val;
+            size_t used = parse_number_x100(num, &val);
+            if (used && num[used] == '\0') {
+                out->chapter_x100 = val;
+                *dash = '\0';
+                clean(work);
+            }
+        }
+    }
+
+    /* Manga shelf only: "Series 001" bare trailing number. Padded or
+     * small numbers only, so a year-like tail stays in the title. */
+    if (out->chapter_x100 < 0 && kind == PICCO_LIB_KIND_MANGA &&
+        !leading_chapter_title) {
+        size_t len = strlen(work);
+        size_t start = len;
+        while (start > 0 && (isdigit((unsigned char)work[start - 1]) ||
+                             work[start - 1] == '.'))
+            start--;
+        if (start > 0 && start < len && work[start - 1] == ' ') {
+            int32_t val;
+            size_t used = parse_number_x100(work + start, &val);
+            bool padded = work[start] == '0' && isdigit((unsigned char)work[start + 1]);
+            if (used && start + used == len && (padded || val < 100000)) {
+                /* Require some letters before it: a bare "001" folder is
+                 * a chapter of the parent series, handled below. */
+                bool letters = false;
+                for (size_t i = 0; i < start; i++)
+                    if (isalpha((unsigned char)work[i])) letters = true;
+                if (letters) {
+                    out->chapter_x100 = val;
+                    work[start] = '\0';
+                    clean(work);
+                }
+            }
+        }
+    }
+
+    if (special) {
+        out->flags |= PICCO_LIB_F_SPECIAL;
+        int32_t base_ch = out->chapter_x100 >= 0 ? out->chapter_x100 : 0;
+        out->chapter_x100 = PICCO_LIB_SPECIAL_BASE_X100 + base_ch;
+    }
+
+    bool have_chapter = out->chapter_x100 >= 0;
+    bool have_vol = out->vol_x100 >= 0;
+
+    if (leading_chapter_title) {
+        copy_str(out->title, sizeof(out->title), work);
+        if (!out->series[0] && parent[0])
+            copy_str(out->series, sizeof(out->series), parent);
+    } else if (have_chapter || have_vol) {
+        /* Remainder names the series; a bare chapter takes the parent. */
+        if (!out->series[0] && work[0])
+            copy_str(out->series, sizeof(out->series), work);
+        if (!out->series[0] && parent[0])
+            copy_str(out->series, sizeof(out->series), parent);
+        /* work was consumed as the series (or was empty): no title. But
+         * if the series came from a "(Series #n)" tag, work is the book
+         * title and must survive ("Author - Title (Series #2)"). */
+        if (work[0] && strcmp(work, out->series) != 0) {
+            char *dash = (kind == PICCO_LIB_KIND_BOOK && !out->author[0])
+                             ? strstr(work, " - ")
+                             : NULL;
+            if (dash && dash > work + 1 && dash[3]) {
+                *dash = '\0';
+                char *title = dash + 3;
+                clean(work);
+                clean(title);
+                copy_str(out->author, sizeof(out->author), work);
+                copy_str(out->title, sizeof(out->title), title);
+            } else {
+                copy_str(out->title, sizeof(out->title), work);
+            }
+        }
+    } else if (kind == PICCO_LIB_KIND_BOOK && !out->author[0]) {
+        /* "Author - Title". Only the first dash, and only when both
+         * sides are non-trivial, so hyphenated titles survive. */
+        char *dash = strstr(work, " - ");
+        if (dash && dash > work + 1 && dash[3]) {
+            *dash = '\0';
+            char *title = dash + 3;
+            clean(work);
+            clean(title);
+            copy_str(out->author, sizeof(out->author), work);
+            copy_str(out->title, sizeof(out->title), title);
+        } else {
+            copy_str(out->title, sizeof(out->title), work);
+        }
+        if (!out->series[0] && parent[0])
+            copy_str(out->series, sizeof(out->series), parent);
+    } else {
+        copy_str(out->title, sizeof(out->title), work);
+        if (!out->series[0] && parent[0])
+            copy_str(out->series, sizeof(out->series), parent);
+    }
+
+    if (!out->title[0] && !out->series[0]) {
+        /* Nothing parsed at all (e.g. name was only a tag): fall back to
+         * the cleaned basename so the item is never nameless. */
+        char fb[256];
+        copy_str(fb, sizeof(fb), base);
+        strip_extension(fb);
+        clean(fb);
+        copy_str(out->title, sizeof(out->title), fb);
+    }
+
+    if (out->series[0]) out->flags |= PICCO_LIB_F_HAS_SERIES;
+    if (have_vol) out->flags |= PICCO_LIB_F_HAS_VOL;
+    if (out->chapter_x100 >= 0) out->flags |= PICCO_LIB_F_HAS_CHAPTER;
+}
+
+size_t picco_lib_series_key(const char *series, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    out[0] = '\0';
+    if (!series) return 0;
+    size_t w = 0;
+    bool pending_space = false;
+    for (const char *p = series; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (isalnum(c)) {
+            if (pending_space && w > 0 && w + 1 < cap) out[w++] = ' ';
+            pending_space = false;
+            if (w + 1 < cap) out[w++] = (char)tolower(c);
+        } else if (c >= 0x80) {
+            /* Keep UTF-8 bytes verbatim so non-Latin series still group. */
+            if (pending_space && w > 0 && w + 1 < cap) out[w++] = ' ';
+            pending_space = false;
+            if (w + 1 < cap) out[w++] = (char)c;
+        } else {
+            pending_space = true;
+        }
+    }
+    out[w] = '\0';
+    if (strncmp(out, "the ", 4) == 0) {
+        memmove(out, out + 4, strlen(out + 4) + 1);
+        w -= 4;
+    }
+    return w;
+}
+
+uint32_t picco_lib_series_id(const char *series)
+{
+    char key[96];
+    size_t n = picco_lib_series_key(series, key, sizeof(key));
+    if (!n) return 0;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)key[i];
+        h *= 16777619u;
+    }
+    return h ? h : 1;
+}
+
+static void fmt_x100(char *dst, size_t cap, int32_t v)
+{
+    int32_t whole = v / 100, frac = v % 100;
+    if (frac == 0) {
+        /* small local itoa; avoids printf format-truncation warnings */
+        char tmp[16];
+        int i = 0;
+        if (whole == 0) tmp[i++] = '0';
+        char rev[16];
+        int r = 0;
+        while (whole > 0) {
+            rev[r++] = (char)('0' + whole % 10);
+            whole /= 10;
+        }
+        while (r > 0) tmp[i++] = rev[--r];
+        tmp[i] = '\0';
+        copy_str(dst, cap, tmp);
+        return;
+    }
+    char whole_s[16];
+    fmt_x100(whole_s, sizeof(whole_s), whole * 100);
+    char tmp[24];
+    size_t w = strlen(whole_s);
+    copy_str(tmp, sizeof(tmp), whole_s);
+    if (w + 1 < sizeof(tmp)) {
+        tmp[w++] = '.';
+        tmp[w++] = (char)('0' + frac / 10);
+        if (frac % 10) tmp[w++] = (char)('0' + frac % 10);
+        tmp[w] = '\0';
+    }
+    copy_str(dst, cap, tmp);
+}
+
+bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap)
+{
+    if (!cap) return false;
+    out[0] = '\0';
+    if (!p) return false;
+    char buf[48] = "";
+    size_t w = 0;
+    if (p->vol_x100 >= 0) {
+        char num[16];
+        fmt_x100(num, sizeof(num), p->vol_x100);
+        copy_str(buf + w, sizeof(buf) - w, "Vol. ");
+        w = strlen(buf);
+        copy_str(buf + w, sizeof(buf) - w, num);
+        w = strlen(buf);
+    }
+    if (p->flags & PICCO_LIB_F_SPECIAL) {
+        if (w) {
+            copy_str(buf + w, sizeof(buf) - w, " ");
+            w = strlen(buf);
+        }
+        copy_str(buf + w, sizeof(buf) - w, "Extra");
+        w = strlen(buf);
+        int32_t extra = p->chapter_x100 - PICCO_LIB_SPECIAL_BASE_X100;
+        if (extra > 0) {
+            char num[16];
+            fmt_x100(num, sizeof(num), extra);
+            copy_str(buf + w, sizeof(buf) - w, " ");
+            w = strlen(buf);
+            copy_str(buf + w, sizeof(buf) - w, num);
+        }
+    } else if (p->chapter_x100 >= 0) {
+        char num[16];
+        fmt_x100(num, sizeof(num), p->chapter_x100);
+        if (w) {
+            copy_str(buf + w, sizeof(buf) - w, " ");
+            w = strlen(buf);
+        }
+        copy_str(buf + w, sizeof(buf) - w, "Ch. ");
+        w = strlen(buf);
+        copy_str(buf + w, sizeof(buf) - w, num);
+    }
+    if (!buf[0]) return false;
+    copy_str(out, cap, buf);
+    return true;
+}
