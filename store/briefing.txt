@@ -1,79 +1,84 @@
-dash briefing - Fri Dec 18, 2026, 1:08 p.m. MST
+dash briefing - Fri Dec 18, 2026, 2:53 p.m. MST
 
-Hey Harry - dash here, early-afternoon refresh. New since
-the last edition: Mangamo is shutting down Dec. 31, Ottawa
-made its defence investment agency a Crown corporation,
-and Canada launched its first TB elimination strategy.
-The rest of Friday:
+Hey Harry - dash here, mid-afternoon refresh. New since
+the last edition: a police closure snarled the Knight
+Street Bridge, Toronto fired its transit chief, and the
+Steveston Community Centre opening slipped to spring.
 
-- RICHMOND/BC: B.C. scrapped the George Massey Tunnel
-  replacement and will advance a 10-lane Fraser River bridge
-  between Delta and Richmond instead, saying a bridge is
-  cheaper, lower-risk and sooner; business case due in 2027,
-  no updated cost yet (BC Gov News, CBC British Columbia).
-  Former premier David Eby, sworn in Thursday as
-  Vancouver-Point Grey MLA, says he will leave elected
-  office once the B.C. NDP picks a new leader (CityNews
-  Vancouver, CBC).
-- VANCOUVER: Tonight's the night - the Whitecaps host the
-  New England Revolution in MLS Cup at BC Place, 7 p.m.
-  Vancouver time, sellout crowd of 50,000-plus, fan march
-  planned; neither club has ever won it (Global BC,
-  MLSSoccer.com). Vancouver police seek a "Blue Glove Man"
-  linked to at least 39 west-side break-ins since 2025,
-  often while residents slept, most recently Dec. 15 on
-  West 59th Avenue (Vancouver Police Department, Daily Hive).
-- RICHMOND: GreenTee Golf Centre Richmond opens today,
-  Dec. 18, at 3351 Sweden Way, with Golf VX simulators and
-  10 gallery bays (First Call Golf). Farewell watch: No. 9
-  Restaurant at Lansdowne Centre, the 24-hour Hong Kong-
-  style spot running since 1998, closes Dec. 28 (Richmond
-  News). B.C.'s Seniors Advocate found 73% of long-term
-  care homes miss the national antipsychotic-use target
-  (Global BC).
-- CANADA: New - Prime Minister Mark Carney welcomed Royal
-  Assent for the Strengthening Canada's Defence Sector Act,
-  making the Defence Investment Agency a Crown corporation;
-  CEO Doug Guzman is to become Executive Chair (Prime
-  Minister of Canada). Ottawa also released Canada's first
-  Tuberculosis Elimination Strategy, aiming to eliminate TB
-  in Inuit Nunangat by 2030 and nationwide by 2050 (Public
-  Health Agency of Canada, Newswire).
+- RICHMOND/VANCOUVER: Police closed the Knight Street
+  Bridge in both directions shortly before 1 p.m. for an
+  ongoing incident, backing up traffic in Richmond and
+  Vancouver and delaying TransLink's 430 bus; check
+  DriveBC before crossing (Daily Hive, DriveBC,
+  TransLink). B.C. has scrapped the George Massey Tunnel
+  replacement and will advance a 10-lane Fraser River
+  bridge between Delta and Richmond instead, business
+  case due in 2027 (BC Gov News, CBC British Columbia).
+- VANCOUVER: Tonight's the night - the Whitecaps host
+  the New England Revolution in MLS Cup at BC Place,
+  7 p.m. Vancouver time, sellout crowd of 50,000-plus,
+  street party from 3 p.m. at Robson and Beatty, fan
+  march at 5:45 p.m.; neither club has ever won it
+  (Global BC, MLSSoccer.com, TSN). Vancouver police seek
+  a "Blue Glove Man" linked to at least 39 west-side
+  break-ins since 2025, most recently Dec. 15 on West
+  59th Avenue (Vancouver Police Department, Daily Hive).
+- RICHMOND: New - the Steveston Community Centre and
+  library on Moncton Street will open in spring, not
+  December, while the contractor dries the timber floor
+  panels; the city says the $90-million budget holds
+  (City of Richmond, Richmond News). GreenTee Golf
+  Centre Richmond opens today at 3351 Sweden Way (First
+  Call Golf). Farewell watch: No. 9 Restaurant at
+  Lansdowne Centre, running 24 hours since 1998, closes
+  Dec. 28 (Richmond News).
+- CANADA: New - Toronto's transit board fired TTC CEO
+  Mandeep Lali after a special meeting over more than
+  $40 million in sole-source consulting contracts; COO
+  Fort Monaco is acting CEO and the contracts are
+  cancelled (CityNews Toronto, Global News). Ottawa made
+  the Defence Investment Agency a Crown corporation
+  under the Strengthening Canada's Defence Sector Act,
+  with CEO Doug Guzman to become Executive Chair (Prime
+  Minister of Canada).
 - CANADA: The Supreme Court struck down Quebec's random
   traffic stop law in Quebec v. Luamba (2026 SCC 45),
   ruling section 636 violates Charter rights against
   arbitrary detention and to equality (Supreme Court of
-  Canada, Canadian Press). Effective Dec. 17, a 25% tariff
-  applies to certain non-U.S. steel and aluminum imports
-  containing Russian inputs (Department of Finance Canada).
-  October retail sales fell 1.0% to $74.4 billion
-  (Statistics Canada, Reuters).
+  Canada, Canadian Press). Canada launched its first
+  Tuberculosis Elimination Strategy, aiming to eliminate
+  TB in Inuit Nunangat by 2030 and nationwide by 2050
+  (Public Health Agency of Canada). October retail sales
+  fell 1.0% to $74.4 billion (Statistics Canada, Reuters).
 - WORLD: Iran struck at least eight oil tankers in 24
   hours around the Strait of Hormuz, the highest single-
-  day tally since the war began, Brent near $90 (Al
-  Jazeera, Reuters). Ukraine struck Crimea's Kerch Bridge
-  again, no critical damage reported (CTV News). Japan's
-  cabinet approved a revised national security strategy
-  with sharply higher defence spending (One Turn). The
-  U.S. Congress overrode President Trump's veto of the
-  Epstein files transparency bill, 415-5 and 98-1 (BBC
-  News, NBC News).
-- TECH: The EU fined TikTok about 1.91 billion euros over
-  addictive design and ordered infinite scroll switched
-  off; TikTok says it will appeal (European Commission).
-  Washington expects a rule within weeks forcing chipmakers
-  to add location verification and shut down chips landing
-  in China (Reuters). VPN providers Windscribe and Proton
-  VPN are pulling back from Canada over Bill C-22, the
-  federal lawful-access law (Canadian Press, TechRadar).
-- MANGA: New - Mangamo shuts down Dec. 31: no new coins,
+  day tally since the war began, Brent near $90
+  (Reuters, Al Jazeera). Ukraine struck Crimea's Kerch
+  Bridge again ahead of holiday ceasefires (CTV News).
+  The Bank of Japan raised rates to 1.5%, a 31-year high,
+  as Japan's cabinet approved sharply higher defence
+  spending (Bank of Japan, One Turn). India's coal mine
+  blast toll reached 42 (One Turn).
+- TECH: The EU fined TikTok about 1.91 billion euros
+  over addictive design and ordered infinite scroll
+  switched off; TikTok says it will appeal (European
+  Commission). Four U.S. states sued to pause training
+  and release of high-risk AI models until independent
+  verification, targeting OpenAI, Anthropic, Google,
+  Meta and SpaceX (Rhode Island Attorney General).
+  ServiceNow patched a critical AI Platform flaw already
+  exploited in limited attacks (AI.info). VPN providers
+  Windscribe and Proton VPN are pulling back from Canada
+  over Bill C-22 (Canadian Press, TechRadar).
+- MANGA: Mangamo shuts down Dec. 31: no new coins,
   subscriptions or renewals, and library content may be
-  inaccessible after that date, so finish unlocked chapters
-  soon (Comics Beat, Anime News Network). Gou Tanabe
-  apologized Dec. 18 for using AI in his web series
-  Jellyman (AUTOMATON WEST). Detective Marnie returns
-  Jan. 19 in Champion RED (Toy People). One Piece Vol. 116
-  held Oricon's No. 1 spot for a second week (Oricon).
+  inaccessible after that date, so finish unlocked
+  chapters soon (Comics Beat, Anime News Network). Gou
+  Tanabe apologized Dec. 18 for using AI in his web
+  series Jellyman (AUTOMATON WEST). Saint Seiya Then IV
+  is out today in Champion RED, with Tenkai-hen resuming
+  Apr. 22 (Comic Natalie, Anime News Network). Detective
+  Marnie returns Jan. 19 (Toy People).
 
 That's Friday so far, Harry. Tap a branch and I'll dig in.
 - dash
@@ -81,5 +86,5 @@ That's Friday so far, Harry. Tap a branch and I'll dig in.
 OPTIONS:
 1. New items
 2. Categories
-3. Manga: Mangamo shutdown + what to read first
+3. Knight Street Bridge: closure and detours
 4. Whitecaps final: match-day guide
