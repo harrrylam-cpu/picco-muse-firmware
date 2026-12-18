@@ -281,7 +281,7 @@ struct PiccoCfg {
     uint8_t size;      /* 0..3 */
     uint8_t zones;     /* 0 left/right, 1 top/bottom, 2 off */
     uint8_t refresh;   /* index into REFRESH_PAGES */
-    uint8_t sleep;     /* 0 book cover, 1 clock, 2 keep the page, 3 Inko */
+    uint8_t sleep;     /* 0 book cover, 1 clock, 2 keep the page, 3 Dash */
     uint8_t spacing;   /* 0 tight, 1 normal, 2 relaxed */
     uint8_t margins;   /* 0 narrow, 1 normal, 2 wide */
     uint8_t dark;      /* reader in white on black */
@@ -1548,7 +1548,8 @@ static int effective_streak(void)
 {
     uint32_t d = today_ymd();
     if (!d || !s_last_read_day) return s_streak;
-    return ymd_day_number(d) - ymd_day_number(s_last_read_day) <= 1 ? s_streak : 0;
+    int32_t diff = ymd_day_number(d) - ymd_day_number(s_last_read_day);
+    return diff >= 0 && diff <= 1 ? s_streak : 0;   /* future lastday (TZ/clock step) shows 0 */
 }
 
 static void note_reading_today(void)
@@ -3001,7 +3002,7 @@ static const char *setting_value(int row)
     static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large"};
     static const char *const ZONES[] = {"Left / right", "Top / bottom", "Off: buttons only"};
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
-    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Inko (updates while asleep)"};
+    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash (updates while asleep)"};
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font];
     case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size];
@@ -3075,11 +3076,11 @@ static void render_sleep(Screen &screen)
     strftime(date, sizeof(date), "%A, %B %d", &lt);
 
     if (s_cfg.sleep == 3) {
-        /* Inko asleep: a different dream each time the timer wakes the Picco. */
+        /* Dash asleep: a different dream each time the timer wakes the Picco. */
         static const char *const NOTES[] = {
-            "Inko is dreaming about your next chapter",
-            "Shh. Inko is saving your page",
-            "Inko counts pages instead of sheep",
+            "Dash is dreaming about your next chapter",
+            "Shh. Dash is saving your page",
+            "Dash counts pages instead of sheep",
             "Back soon. Your book is right where you left it",
         };
         uint32_t n = (uint32_t)(now / 1800);
@@ -3089,6 +3090,8 @@ static void render_sleep(Screen &screen)
             size_t got = fread(ai_note, 1, sizeof(ai_note) - 1, nf);
             ai_note[got] = '\0';
             fclose(nf);
+        } else {
+            ai_note[0] = '\0';   /* note deleted: don't keep showing the stale line */
         }
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
@@ -3099,10 +3102,13 @@ static void render_sleep(Screen &screen)
             t.stroke(bub, Paint::solid(Color::Black), 3, 30);
             t.fill(Rect{(int16_t)(bub.x + 30), (int16_t)(bub.y + 18), 36, 34}, Paint::solid(Color::Black), 3);
         }
-        draw_wrapped(30, 440, g_w - 60, FONT_M16, (nf && ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
-        draw_text_centered(g_w / 2, 520, FONT_M28, clk);
-        draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
-        if (effective_streak() > 1) {
+        draw_wrapped(30, 440, g_w - 60, FONT_M16, (ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
+        bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
+        if (clock_set) {
+            draw_text_centered(g_w / 2, 520, FONT_M28, clk);
+            draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
+        }
+        if (clock_set && effective_streak() > 1) {
             char st[40];
             snprintf(st, sizeof(st), "Reading streak: %d days", effective_streak());
             draw_text_centered(g_w / 2, 610, FONT_M14, st);
@@ -4617,7 +4623,13 @@ void picco_hub_setup(App &app)
             int16_t st = 0;
             nvs_get_i16(h, "streak", &st);
             nvs_get_u32(h, "lastday", &s_last_read_day);
-            s_streak = st;
+            s_streak = st > 0 ? st : 0;
+            uint32_t ld = s_last_read_day;   /* drop corrupt/implausible stored day */
+            if (ld && (ld < 20250101u || ld > 21001231u || (ld / 100) % 100 < 1 ||
+                       (ld / 100) % 100 > 12 || ld % 100 < 1 || ld % 100 > 31)) {
+                s_last_read_day = 0;
+                s_streak = 0;
+            }
             nvs_close(h);
         }
     }
