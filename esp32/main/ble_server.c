@@ -138,6 +138,13 @@ static bool s_safe_public;     // SAFE on the public address (both random addres
 static bool s_stall_quiet;     // a companion's protocol is stalled: the normal identity doesn't advertise
 static bool s_safe_identity;   // advertising as SAFE's identity (above)
 static bool s_shutting_down = false;
+// Full-shutdown tail state: a failed nimble_port_deinit/esp_bt_mem_release
+// must stay retryable via a later ble_server_full_shutdown() instead of
+// latching shut with controller memory still allocated. Once released,
+// the stack cannot restart this boot.
+static bool s_deinit_pending = false;
+static bool s_release_pending = false;
+static bool s_memory_released = false;
 static bool s_synced = false;
 static bool s_advertising_enabled = false;
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
@@ -1073,8 +1080,60 @@ bool ble_server_power_off(void) {
     return !s_started;
 }
 
+// Release tail of a full shutdown; the stack is already stopped and
+// s_started is false. On failure the pending flag stays set and
+// s_shutting_down clears, so the next ble_server_full_shutdown() retries
+// here instead of early-returning with the memory still allocated.
+static void release_bt_memory(void) {
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+    s_deinit_pending = false;
+    s_release_pending = false;
+    s_memory_released = true;
+    s_shutting_down = true;   // released for good: no restart
+    ESP_LOGI(TAG, "BLE shut down");
+#else
+    if (s_deinit_pending) {
+        esp_err_t err = nimble_port_deinit();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nimble_port_deinit retry failed: %s — will retry",
+                     esp_err_to_name(err));
+            s_shutting_down = false;
+            return;
+        }
+        s_deinit_pending = false;
+    }
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        err = esp_bt_mem_release(ESP_BT_MODE_BLE);
+        if (err == ESP_OK) break;
+        ESP_LOGW(TAG, "esp_bt_mem_release: %s (attempt %d/3)",
+                 esp_err_to_name(err), attempt + 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (err != ESP_OK) {
+        s_release_pending = true;
+        s_shutting_down = false;
+        ESP_LOGE(TAG, "esp_bt_mem_release failed — memory kept, will retry");
+        return;
+    }
+    s_release_pending = false;
+    s_memory_released = true;
+    s_shutting_down = true;   // released for good: no restart
+    ESP_LOGI(TAG, "BLE shut down, memory released");
+#endif
+}
+
 static void shutdown_stack(bool release_memory) {
-    if (!s_started || s_shutting_down) return;
+    if (s_memory_released || s_shutting_down) return;
+    if (!s_started) {
+        // A previous full shutdown stopped the stack but its deinit/memory
+        // release failed: retry just that tail.
+        if (release_memory && (s_deinit_pending || s_release_pending)) {
+            s_shutting_down = true;
+            release_bt_memory();
+        }
+        return;
+    }
     s_shutting_down = true;
     s_advertising_enabled = false;
     ESP_LOGI(TAG, "shutting down BLE");
@@ -1110,6 +1169,9 @@ static void shutdown_stack(bool release_memory) {
     esp_err_t err = nimble_port_deinit();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
+        // Only a full shutdown retries the tail; a power-off keeps the
+        // controller memory so the stack can restart.
+        if (release_memory) s_deinit_pending = true;
     }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s_subscribed = false;
@@ -1136,17 +1198,8 @@ static void shutdown_stack(bool release_memory) {
         ESP_LOGI(TAG, "BLE stopped");
         return;
     }
-    s_shutting_down = true;   // released for good: no restart
-#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
-    ESP_LOGI(TAG, "BLE shut down");
-#else
-    err = esp_bt_mem_release(ESP_BT_MODE_BLE);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_bt_mem_release: %s", esp_err_to_name(err));
-    }
-
-    ESP_LOGI(TAG, "BLE shut down, memory released");
-#endif
+    s_shutting_down = true;
+    release_bt_memory();
 }
 
 // ---- GAP / NimBLE host wiring ----------------------------------------------
@@ -1624,6 +1677,13 @@ static void host_task(void *arg) {
 
 void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     if (s_started) return;
+    if (s_memory_released || s_deinit_pending || s_release_pending) {
+        // Controller memory is gone or half-released: restarting would
+        // fault. A pending release retries via ble_server_full_shutdown().
+        ESP_LOGE(TAG, "BLE start refused: memory %s",
+                 s_memory_released ? "released" : "release pending");
+        return;
+    }
     if (cb) {
         s_cb = *cb;
     } else {
