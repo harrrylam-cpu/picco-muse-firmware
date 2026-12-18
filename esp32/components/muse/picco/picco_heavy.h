@@ -24,6 +24,7 @@ typedef enum {
     PICCO_HEAVY_DASH,
     PICCO_HEAVY_CARDS,
     PICCO_HEAVY_BRIEFING,
+    PICCO_HEAVY_REDDIT,
 } picco_heavy_t;
 
 /* Claim the slot. True if free (or already ours). */

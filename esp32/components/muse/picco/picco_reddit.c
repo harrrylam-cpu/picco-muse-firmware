@@ -277,7 +277,9 @@ int picco_reddit_parse_gas_comments(const char *json,
 }
 
 #ifdef ESP_PLATFORM
+#include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -421,6 +423,57 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
     return 0;
 }
 
+/* Keep the hash-named image cache bounded: after a fresh download,
+ * if more than 64 files sit in /sdcard/reddit, delete oldest (by
+ * mtime) until 48 remain, never the just-written file. Bounded
+ * single pass; a huge backlog drains over successive downloads. */
+static void prune_image_cache(const char *keep_path)
+{
+    const char *slash = strrchr(keep_path, '/');
+    const char *keep = slash ? slash + 1 : keep_path;
+    typedef struct { char name[32]; time_t mtime; } ent_t;
+    ent_t *ents = heap_caps_malloc(128 * sizeof(ent_t),
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ents) return;
+    DIR *d = opendir("/sdcard/reddit");
+    if (!d) { free(ents); return; }
+    int n = 0, total = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        total++;
+        if (n >= 128 || strlen(e->d_name) >= sizeof(ents[0].name))
+            continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/sdcard/reddit/%s", e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        strcpy(ents[n].name, e->d_name);
+        ents[n].mtime = st.st_mtime;
+        n++;
+    }
+    closedir(d);
+    int excess = total - 48;
+    if (total > 64 && excess > 0) {
+        for (int i = 0; i < excess; i++) {
+            int oldest = -1;
+            for (int j = 0; j < n; j++) {
+                if (!ents[j].name[0] ||
+                    strcmp(ents[j].name, keep) == 0) continue;
+                if (oldest < 0 || ents[j].mtime < ents[oldest].mtime)
+                    oldest = j;
+            }
+            if (oldest < 0) break;
+            char path[64];
+            snprintf(path, sizeof(path), "/sdcard/reddit/%s",
+                     ents[oldest].name);
+            remove(path);
+            ents[oldest].name[0] = '\0';
+        }
+    }
+    free(ents);
+}
+
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap)
 {
@@ -499,6 +552,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         remove(tmp);
         return false;
     }
+    prune_image_cache(img_path);
     return true;
 }
 int picco_reddit_fetch_comments(picco_reddit_post_t *post)

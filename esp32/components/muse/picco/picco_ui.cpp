@@ -2636,6 +2636,7 @@ static void reddit_worker(void *arg)
                  mode == PICCO_REDDIT_ASK && s_reddit_from_reddit
                      ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count);
+    picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;
     request_draw();
     picco_task_exit();
@@ -2653,6 +2654,10 @@ static void start_reddit_job(bool fetch_list)
         request_draw();
         return;
     }
+    if (!picco_heavy_claim(PICCO_HEAVY_REDDIT)) {
+        toast("Busy: try again in a bit");
+        return;
+    }
     auto *job = new RedditJob{s_reddit_mode, fetch_list};
     s_reddit_busy = true;
     strlcpy(s_reddit_status, fetch_list ? "Loading posts..."
@@ -2661,6 +2666,7 @@ static void start_reddit_job(bool fetch_list)
     request_draw();
     if (!picco_task_spawn(reddit_worker, "picco_reddit", 10240, job, 3)) {
         delete job;
+        picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
         strlcpy(s_reddit_status, "Out of memory", sizeof(s_reddit_status));
         request_draw();
