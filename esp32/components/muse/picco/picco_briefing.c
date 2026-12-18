@@ -67,8 +67,12 @@ static void fetch_task(void *arg)
     if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
     if (c) esp_http_client_cleanup(c);
     if (err == ESP_OK) {
-        remove(PICCO_BRIEFING_PATH);
-        err = rename(tmp, PICCO_BRIEFING_PATH) == 0 ? ESP_OK : ESP_FAIL;
+        /* Rename over the cache where the FS allows it; only fall back to
+         * remove+rename (which can lose the cache) if that fails. */
+        if (rename(tmp, PICCO_BRIEFING_PATH) != 0) {
+            remove(PICCO_BRIEFING_PATH);
+            err = rename(tmp, PICCO_BRIEFING_PATH) == 0 ? ESP_OK : ESP_FAIL;
+        }
     } else {
         remove(tmp);
     }
@@ -109,7 +113,10 @@ const char *picco_briefing_text(void)
     size_t got = fread(s_text, 1, BRIEFING_MAX, f);
     fclose(f);
     s_text[got] = '\0';
-    s_text_mtime = st.st_mtime;
+    /* Only cache under this mtime if the read was complete; a transient
+     * short SD read must not pin a truncated briefing for the boot. */
+    size_t want = st.st_size > BRIEFING_MAX ? BRIEFING_MAX : (size_t)st.st_size;
+    if (got == want) s_text_mtime = st.st_mtime;
     return s_text;
 }
 
@@ -119,5 +126,6 @@ bool picco_briefing_stale(uint32_t max_age_s)
     if (stat(PICCO_BRIEFING_PATH, &st) != 0) return true;
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
+    if (st.st_mtime > now + 300) return true;   /* written under a fast clock: refresh */
     return now - st.st_mtime > (time_t)max_age_s;
 }

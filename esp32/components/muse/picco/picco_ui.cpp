@@ -315,6 +315,7 @@ static bool s_auto_first = true;    /* the first auto-sync after a boot or wake 
 static uint32_t s_sync_seq_seen = 0;
 static uint32_t s_src_seq_seen = 0;
 static int s_sleep_ticks = 0;
+static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per sleep attempt */
 
 /* Toast: a short message at the bottom of any Hub page. */
 static char s_toast[64];
@@ -3170,6 +3171,7 @@ static void begin_sleep(void)
     }
     s_page = HUB_SLEEP;
     s_sleep_ticks = 0;
+    s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
     navigation_changed();
     request_draw();
@@ -4589,15 +4591,18 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 void picco_hub_setup(App &app)
 {
     if (!s_key_q) s_key_q = xQueueCreate(8, sizeof(uint8_t));
+    /* Boot-loop guard first: count this start-up before anything that
+     * could crash (SD/JSON parsing included), and skip the automatic
+     * machinery in safe mode. NVS is already up (muse_settings). */
+    const bool safe = picco_safemode_boot_check();
     picco_sync_load_config();
     picco_opds_init();
-    picco_sources_load_cache();
-    picco_sources_apply_catalogs();
+    if (!safe) {
+        picco_sources_load_cache();
+        picco_sources_apply_catalogs();
+    }
     s_last_slide_sw = picco_slide_switch_on();
     picco_logs_init();
-    /* Boot-loop guard first: count this start-up before anything that
-     * could crash, and skip the automatic machinery in safe mode. */
-    const bool safe = picco_safemode_boot_check();
     picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
     if (!safe) {
         import_sd_token();
@@ -5143,7 +5148,6 @@ static bool hub_tick_inner(void)
          * a stuck up.running must not pin the device awake. */
         picco_update_status_t up = {};
         picco_update_get_status(&up);
-        static int64_t s_ota_wait_until_us = 0;
         if (up.running) {
             if (!s_ota_wait_until_us) s_ota_wait_until_us = esp_timer_get_time() + 300000000LL;   /* 5 min */
             if (esp_timer_get_time() < s_ota_wait_until_us) {
