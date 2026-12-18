@@ -4617,7 +4617,12 @@ void picco_hub_setup(App &app)
         picco_frontlight_set(50, warm);   /* moderate, whatever was saved */
     } else {
         load_ui_state();
-        apply_light_switch(s_last_slide_sw);
+        /* Quiet timer wakes stay dark (board init already applied 0);
+         * re-lighting here would burn the frontlight through every
+         * hourly sync/OTA. The loop-guard branch below re-applies if
+         * this turns into a normal interactive start after all. */
+        if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER)
+            apply_light_switch(s_last_slide_sw);
         refresh_counts();
     }
 
@@ -4653,6 +4658,10 @@ void picco_hub_setup(App &app)
             ESP_LOGW("picco.hub", "%u timer wakes in 2 minutes: starting normally", (unsigned)s_twake_count);
             s_twake_magic = 0;
             timer_wake = false;
+            /* Interactive start after all: the light was left dark for the
+             * quiet wake, so apply the slide switch now (safe mode already
+             * set its own moderate level above). */
+            if (!safe) apply_light_switch(s_last_slide_sw);
         }
     } else {
         s_twake_magic = 0;

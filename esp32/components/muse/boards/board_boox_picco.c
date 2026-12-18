@@ -307,15 +307,20 @@ esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
 {
     if (brightness_pct > 100) brightness_pct = 100;
     if (warm_pct > 100) warm_pct = 100;
+    bool changed = brightness_pct != s_fl_brightness || warm_pct != s_fl_warm;
     s_fl_brightness = brightness_pct;
     s_fl_warm = warm_pct;
 
-    nvs_handle_t h;
-    if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "fl_bri", s_fl_brightness);
-        nvs_set_u8(h, "fl_warm", s_fl_warm);
-        nvs_commit(h);
-        nvs_close(h);
+    /* Skip the NVS commit when nothing changed (boot re-apply, drag steps
+     * that land on the same level): flash wear for no benefit. */
+    if (changed) {
+        nvs_handle_t h;
+        if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_u8(h, "fl_bri", s_fl_brightness);
+            nvs_set_u8(h, "fl_warm", s_fl_warm);
+            nvs_commit(h);
+            nvs_close(h);
+        }
     }
 
     if (!s_i2c_lock) return ESP_OK;
@@ -978,9 +983,14 @@ static esp_err_t init(void)
             nvs_get_u8(h, "fl_bri", &s_fl_brightness);   /* retain Harry's level across sleep/wake */
             nvs_close(h);
         }
-        esp_err_t fl_err = fl_apply_locked(s_fl_brightness, s_fl_warm);
-        ESP_LOGI(TAG, "frontlight at 0x%02x: brightness %u%% warm %u%% -> %s", PICCO_I2C_ADDR_FL,
-                 s_fl_brightness, s_fl_warm, esp_err_to_name(fl_err));
+        /* Quiet timer wakes (hourly sync/OTA) stay dark: apply 0 but keep
+         * the restored level in s_fl_brightness so picco_frontlight_get
+         * still reports Harry's level for the next interactive start. */
+        bool quiet_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+        esp_err_t fl_err = fl_apply_locked(quiet_wake ? 0 : s_fl_brightness, s_fl_warm);
+        ESP_LOGI(TAG, "frontlight at 0x%02x: brightness %u%% warm %u%%%s -> %s", PICCO_I2C_ADDR_FL,
+                 s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
+                 esp_err_to_name(fl_err));
     }
     i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger);
     i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
