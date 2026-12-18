@@ -4882,9 +4882,9 @@ static void apply_key(int key)
 
 static volatile int64_t s_last_key_us = -100000000LL;
 
-/* Side buttons are shortcuts ONLY (Harry's call): taps turn pages.
- *   Left (Up)        Home        long Left    Favorites
- *   Right (Down)     Recent      long Right   Continue
+/* Side buttons (Harry 2026-12-17 late): single press turns pages again.
+ *   Left (Up)        Prev page   long Left    Favorites
+ *   Right (Down)     Next page   long Right   Continue
  *   double-press either          Search
  * Every press toasts what it did. Tap zones, manga footer buttons and
  * reader-menu chapter buttons call apply_key() directly, so page turns and
@@ -4924,7 +4924,7 @@ static void handle_key(int key)
             open_keyboard(KB_LIBRARY_SEARCH, s_page);
             return;
         }
-        if (s_pending_key) shortcut_now(s_pending_key);   /* other side: fire it now */
+        if (s_pending_key) apply_key(s_pending_key);   /* other side: fire it now */
         s_pending_key = key;
         s_pending_at_us = now;
         return;
@@ -5146,10 +5146,10 @@ static bool hub_tick_inner(void)
         if (!wifi_online(nullptr, 0) && s_active && s_page != HUB_SLEEP) toast("No Wi-Fi: Connect > Wi-Fi and Muse");
     }
     int64_t now_us = esp_timer_get_time();
-    if (s_pending_key && now_us - s_pending_at_us >= 450000) {
+    if (s_pending_key && now_us - s_pending_at_us >= 450000) {   /* single: page turn */
         int k = s_pending_key;
         s_pending_key = 0;
-        shortcut_now(k);
+        apply_key(k);   /* single press: prev/next page */
         return true;
     }
     /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */

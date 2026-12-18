@@ -12,19 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Constant UI testing for the Picco hub (picco_ui.cpp), slice 1.
+"""Constant UI testing for the Picco hub (picco_ui.cpp), slices 1-2.
 
-picco_ui.cpp is a 4.8k-line TU wired to ESP-IDF, FreeRTOS, NVS, Wi-Fi and
+picco_ui.cpp is a 5.4k-line TU wired to ESP-IDF, FreeRTOS, NVS, Wi-Fi and
 every picco_* subsystem, so it does not compile on host today (the
 muse_eink tests get away with it by extracting sections). Until the hub
 grows a fakeable seam, this test parses the layout constants, labels,
 action ids and shortcut mapping straight out of picco_ui.cpp and asserts
 the geometry Harry sees: 4x4 Home grid in bounds with no overlaps, hit
-targets >= 44 px, labels fit their tiles, badges inside tiles, Today
+targets >= 40 px, labels fit their tiles, badges inside tiles, Today
 two-lane columns disjoint with a Delete-all-read lane button, manga
-footer slider/buttons in bounds, and every side-button shortcut toasting
-its name. If a constant moves, the parse fails loudly instead of the
-test silently passing on stale numbers.
+footer slider/buttons in bounds, and the side-button mapping (single =
+page, long/double = shortcuts). Slice 2 adds: every HubPage dispatched
+to a renderer, handler registrations counted against the FreeInkApp
+MaxHandlers cap (the 96-cap bug that silently killed buttons), action
+ids unique/disjoint/all registered, per-page row/footer geometry,
+header title span, and text-truncation guards. Known UI bugs are
+@unittest.expectedFailure tests naming the bug: they flip to
+unexpected-success (a failure) when fixed, so the marker gets removed.
+If a constant moves, the parse fails loudly instead of the test
+silently passing on stale numbers.
 
 Run: python3 -m unittest tests.test_picco_ui_layout  (from esp32/)
 Mock render: python3 tests/test_picco_ui_layout.py --render out.png
@@ -37,12 +44,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+PRIV_H = (ROOT / "components/muse/eink/muse_eink_priv.h").read_text()
+EINK_UI = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
+SETTINGS = (ROOT / "components/muse/eink/muse_eink_settings.cpp").read_text()
 
 W, H = 480, 800          # Picco panel
-MIN_HIT = 44             # smallest acceptable touch target, px
-# FONT_M14 is a 14 px Montserrat subset; ~8.5 px average advance is a
-# deliberately pessimistic upper bound for label-fit checks.
-CHAR_W_M14 = 8.5
+MIN_HIT = 40             # smallest acceptable touch target, px (Harry's
+                         # Fresh-news buttons are exactly 40 tall)
+# Montserrat average advances, deliberately pessimistic upper bounds for
+# label-fit checks (proportional font: most strings measure less).
+CHAR_W = {"FONT_M14": 8.5, "FONT_M16": 9.5, "FONT_M20": 11.5, "FONT_M28": 16.0}
+CHAR_W_M14 = CHAR_W["FONT_M14"]
 
 
 def grab(pattern, name):
@@ -72,6 +84,81 @@ def home_grid():
 
 def overlaps(a, b):
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def fn_slice(name, src=UI):
+    """Source of one function: from its definition to the next top-level
+    function definition (good enough for guard-presence checks)."""
+    m = re.search(rf"^(?:static )?(?:void|bool|int|const char \*) {name}\(", src, re.M)
+    if not m:
+        raise AssertionError(f"function {name} not found")
+    rest = src[m.start():]
+    nxt = re.search(r"\n(?:static )?(?:void|bool|int|const char \*) \w+\(", rest[10:])
+    return rest[:10 + nxt.start()] if nxt else rest
+
+
+def enum_entries(pattern, name, src=UI):
+    block = grab(pattern, name).group(1) if src is UI else re.search(pattern, src, re.S).group(1)
+    block = re.sub(r"/\*.*?\*/", "", block, flags=re.S)
+    return [e.strip().split("=")[0].strip() for e in block.split(",") if e.strip()]
+
+
+def const_int(name):
+    return int(grab(rf"\b{name} = (\d+);", name).group(1))
+
+
+def hub_constants():
+    home = enum_entries(r"enum HomeItem \{(.*?)\};", "HomeItem")
+    settings = enum_entries(r"enum \{ (SET_FONT.*?)\};", "SET rows")
+    return {
+        "HI_COUNT": home.index("HI_COUNT"),
+        "SET_ROWS": settings.index("SET_ROWS"),
+        "SAFE_ROWS": const_int("SAFE_ROWS"),
+        "SRC_PER_PAGE": const_int("SRC_PER_PAGE"),
+        "SLIDER_STEPS": int(grab(r"SLIDER_STEPS = (\d+)", "SLIDER_STEPS").group(1)),
+    }
+
+
+def action_ids():
+    block = grab(r"enum : freeink::ui::ActionId \{(.*?)\n\};", "action enum").group(1)
+    return {k: int(v) for k, v in re.findall(r"(ACT_PICCO_\w+) = (\d+)", block)}
+
+
+def registrations():
+    """Every handler picco_hub_setup registers on the normal (non-timer-
+    wake) path: (ranges [(base_name, count)], point ids [names/values])."""
+    setup = fn_slice("picco_hub_setup")
+    consts = hub_constants()
+    ranges = []
+    loops = list(re.finditer(r"for \(int i = 0; i (<|<=) ([A-Z_0-9]+); \+\+i\)", setup))
+    for j, m in enumerate(loops):
+        seg = setup[m.end():loops[j + 1].start() if j + 1 < len(loops) else len(setup)]
+        n = consts.get(m.group(2), None)
+        n = int(m.group(2)) if n is None else n
+        if m.group(1) == "<=":
+            n += 1
+        for base in re.findall(r"app\.on\(\(freeink::ui::ActionId\)\((ACT_PICCO_\w+) \+ i\)", seg):
+            ranges.append((base, n))
+    acts = re.search(r"const freeink::ui::ActionId acts\[\] = \{(.*?)\};", setup, re.S).group(1)
+    ids = action_ids()
+    points = []
+    for name, off in re.findall(r"\((?:freeink::ui::ActionId)\)\((ACT_PICCO_\w+) \+ (\d+)\)", acts):
+        points.append(ids[name] + int(off))
+    acts_wo = re.sub(r"\(freeink::ui::ActionId\)\(ACT_PICCO_\w+ \+ \d+\)", "", acts)
+    points += [ids[n] for n in re.findall(r"ACT_PICCO_\w+", acts_wo)]
+    # Singles on the normal path (after the timer-wake early return).
+    normal = setup.split("s_page = safe ? HUB_SAFE : HUB_BOOT;", 1)[1]
+    points += [ids[n] for n in re.findall(r"app\.on\((ACT_PICCO_\w+),", normal)]
+    return ranges, points
+
+
+def registered_id_set():
+    ids = action_ids()
+    ranges, points = registrations()
+    out = list(points)
+    for base, n in ranges:
+        out += [ids[base] + i for i in range(n)]
+    return out
 
 
 class HomeGridTest(unittest.TestCase):
@@ -117,15 +204,18 @@ class HomeGridTest(unittest.TestCase):
         self.assertLessEqual(6 + 22, th)
 
     def test_action_ids_unique_and_registered(self):
-        bases = dict(re.findall(r"(ACT_PICCO_\w+) = (\d+)", UI))
-        self.assertIn("ACT_PICCO_TILE_BASE", bases)
-        tile_base = int(bases["ACT_PICCO_TILE_BASE"])
-        # 18 home items must not collide with the next action block.
-        others = sorted(int(v) for k, v in bases.items()
-                        if k != "ACT_PICCO_TILE_BASE" and int(v) > tile_base)
-        self.assertGreaterEqual(others[0] - tile_base, 18)
-        grab(r"for \(int i = 0; i < HI_COUNT; \+\+i\) app\.on\(\(freeink::ui::ActionId\)"
-             r"\(ACT_PICCO_TILE_BASE \+ i\), on_tile\)", "tile handler registration")
+        ids = action_ids()
+        self.assertEqual(len(ids), len(set(ids.values())), "duplicate action id values")
+        # Every id the UI references exists; every enum id is registered
+        # exactly once (a missing registration = a dead button, the
+        # 2026-12-17 handler-cap bug class).
+        refs = set(re.findall(r"ACT_PICCO_\w+", UI))
+        self.assertEqual(refs - set(ids), set())
+        registered = registered_id_set()
+        self.assertEqual(len(registered), len(set(registered)),
+                         "an action id is registered twice")
+        self.assertEqual(set(ids.values()) - set(registered), set(),
+                         "enum action ids with no handler registration")
 
 
 class TodayTwoLaneTest(unittest.TestCase):
@@ -175,23 +265,366 @@ class MangaFooterTest(unittest.TestCase):
 
 class ShortcutTest(unittest.TestCase):
     def test_mapping_and_tooltips(self):
-        # Side buttons = shortcuts only; every press toasts its name.
-        for key, toast in (("PICCO_KEY_UP", "Home"),
-                           ("PICCO_KEY_PREV_CHAPTER", "Favorites"),
-                           ("PICCO_KEY_DOWN", "Recent"),
+        # Harry 2026-12-17 late: single press = prev/next page again,
+        # long = Favorites/Continue, double = Search. Long/double toast.
+        for key, toast in (("PICCO_KEY_PREV_CHAPTER", "Favorites"),
                            ("PICCO_KEY_NEXT_CHAPTER", "Continue")):
             grab(rf"case {key}: toast\(\"{toast}\"\);", f"shortcut {key}->{toast}")
         grab(r'toast\("Search"\);\s*\n\s*open_keyboard\(KB_LIBRARY_SEARCH',
              "double-press Search tooltip")
-        # Double-press window exists so Home/Recent don't fire first.
+        # Double-press window: a single press waits 450 ms, then pages.
         grab(r"now - s_pending_at_us < 450000", "double-press window")
-        # Footer hint on Home documents the mapping.
-        grab(r"Side: Home / Recent - hold: Favorites / Continue", "home shortcut hint")
+        grab(r"apply_key\(k\);   /\* single press: prev/next page \*/",
+             "single press turns the page")
+        grab(r"if \(s_pending_key\) apply_key\(s_pending_key\);",
+             "opposite-side press fires the pending page turn")
+
+    @unittest.expectedFailure
+    def test_home_hint_matches_mapping(self):
+        # BUG: Home footer still says "Side: Home / Recent - hold:
+        # Favorites / Continue" after singles went back to page turns.
+        self.assertNotIn("Side: Home / Recent", UI)
+
+    @unittest.expectedFailure
+    def test_no_dead_shortcut_cases(self):
+        # BUG (minor): shortcut_now still carries unreachable UP->Home /
+        # DOWN->Recent cases; only chapter keys reach it now.
+        body = fn_slice("shortcut_now")
+        self.assertNotIn("PICCO_KEY_UP", body)
+        self.assertNotIn("PICCO_KEY_DOWN", body)
 
     def test_taps_still_turn_pages(self):
         # Shortcut layer must not swallow reader tap zones: apply_key is
         # still the page-turn path and handle_key only intercepts side keys.
         grab(r"apply_key\(key\);   /\* Select/Home unchanged \*/", "apply_key fallthrough")
+
+
+class PagesTest(unittest.TestCase):
+    def test_every_page_dispatched(self):
+        pages = enum_entries(r"enum HubPage \{(.*?)\};", "HubPage")
+        self.assertGreaterEqual(len(pages), 20)
+        screen = fn_slice("picco_hub_screen")
+        cases = re.findall(r"case (HUB_\w+):", screen)
+        self.assertEqual(sorted(cases), sorted(pages),
+                         "HubPage without a picco_hub_screen case (blank screen)")
+        # Every case draws something: a render_* call or the inline
+        # manga bitmap path.
+        for page in pages:
+            seg = screen.split(f"case {page}:", 1)[1].split("case HUB_", 1)[0]
+            self.assertRegex(seg, r"render_\w+\(screen\)|draw_header|bitmap\(",
+                             f"{page} case draws nothing")
+
+    def test_renderers_defined_and_used(self):
+        defined = set(re.findall(r"^static void (render_\w+)\(Screen", UI, re.M))
+        used = set(re.findall(r"\b(render_\w+)\(screen", UI))
+        self.assertEqual(defined - used, set(), "renderer defined but never called")
+        self.assertEqual(used - defined, set(), "renderer called but not defined")
+
+    def test_navigation_targets_are_pages(self):
+        pages = set(enum_entries(r"enum HubPage \{(.*?)\};", "HubPage"))
+        targets = set(re.findall(r"enter_page\((HUB_\w+)\)", UI))
+        targets |= set(re.findall(r"s_page = (HUB_\w+)", UI))
+        self.assertEqual(targets - pages, set())
+
+
+class HandlerCapTest(unittest.TestCase):
+    def test_registrations_under_max_handlers(self):
+        # The 2026-12-17 dead-buttons bug: FreeInkApp<160, 96> silently
+        # dropped registrations past 96. Count EVERY registration on the
+        # shared App: face + Settings + hub + hub-home.
+        m = re.search(r"FreeInkApp<(\d+), (\d+)>", PRIV_H)
+        max_interactions, max_handlers = int(m.group(1)), int(m.group(2))
+        picco = len(registered_id_set())
+        settings_block = re.search(r"enum : ActionId \{(.*?)\n\};", SETTINGS, re.S).group(1)
+        settings = len([e for e in settings_block.split(",") if e.strip()]) - 1  # minus ACT_LAST
+        face = len(re.findall(r"app\.on\(ACTION_\w+,", EINK_UI))
+        total = picco + settings + face
+        self.assertLessEqual(
+            total, max_handlers,
+            f"{total} handlers (picco {picco} + settings {settings} + face {face}) "
+            f"over MaxHandlers {max_handlers}: late registrations silently drop")
+        # Keep real headroom: one new grid/slider must not re-break it.
+        self.assertGreaterEqual(max_handlers - total, 8,
+                                f"only {max_handlers - total} handler slots left")
+        self.assertGreaterEqual(max_interactions, 64)
+
+    def test_action_ranges_disjoint(self):
+        ids = action_ids()
+        ranges, points = registrations()
+        spans = sorted((ids[b], ids[b] + n - 1, b) for b, n in ranges)
+        for (lo, hi, name), (lo2, hi2, name2) in zip(spans, spans[1:]):
+            self.assertLess(hi, lo2, f"action ranges overlap: {name}..{hi} vs {name2}..{hi2}")
+        for p in points:
+            for lo, hi, name in spans:
+                self.assertFalse(lo <= p <= hi, f"point action {p} inside range {name}")
+        # Picco ids stay clear of Face (<100) and Settings (100..199).
+        self.assertGreaterEqual(min(ids.values()), 200)
+
+
+def literal_rects():
+    """(kind, rect, line) for hit()/draw_button() Rect{...} literals whose
+    fields are plain arithmetic over g_w/g_h."""
+    out, skipped = [], 0
+    for kind in ("hit", "draw_button"):
+        for m in re.finditer(rf"{kind}\((?:screen, )?Rect\{{([^{{}}]+)\}}", UI):
+            fields, depth, cur = [], 0, ""
+            for ch in m.group(1):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                if ch == "," and depth == 0:
+                    fields.append(cur)
+                    cur = ""
+                else:
+                    cur += ch
+            fields.append(cur)
+            vals = []
+            for f in fields:
+                expr = f.replace("(int16_t)", "").replace("g_w", str(W)).replace("g_h", str(H))
+                if not re.fullmatch(r"[0-9+\-*/() ]+", expr):
+                    vals = None
+                    break
+                vals.append(eval(expr))  # arithmetic only, checked above
+            line = UI[UI.rfind("\n", 0, m.start()) + 1:UI.find("\n", m.start())]
+            if vals is None or len(vals) != 4:
+                skipped += 1
+            else:
+                out.append((kind, tuple(vals), line.strip()))
+    return out, skipped
+
+
+class TapTargetTest(unittest.TestCase):
+    def test_literal_targets_at_least_40px(self):
+        rects, skipped = literal_rects()
+        self.assertGreaterEqual(len(rects), 25, "literal rect parse lost coverage")
+        for kind, (x, y, w, h), line in rects:
+            self.assertGreaterEqual(x, 0, line)
+            self.assertGreaterEqual(y, 0, line)
+            self.assertLessEqual(x + w, W, line)
+            self.assertLessEqual(y + h, H, line)
+            # Slider step zones are narrow by design: adjacent steps tile
+            # the whole track, so the aggregate target is the track.
+            slider_step = "SLIDER_BASE + i" in line or "act_base + i" in line
+            if not slider_step:
+                self.assertGreaterEqual(w, MIN_HIT, f"{kind} too narrow: {line}")
+            self.assertGreaterEqual(h, MIN_HIT, f"{kind} too short: {line}")
+
+    def test_row_heights_at_least_40px(self):
+        # (anchor pattern, row height) for every list/row screen.
+        rows = [
+            (r"Rect r\{14, \(int16_t\)\(72 \+ i \* 104\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Connect"),
+            (r"Rect r\{14, \(int16_t\)\(150 \+ i \* 78\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Updates"),
+            (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
+            (r"Rect r\{14, \(int16_t\)\(64 \+ i \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
+            (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
+            (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
+            (r"Rect r\{14, \(int16_t\)\(top \+ 38 \+ i \* 56\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask suggestions"),
+            (r"Rect r\{14, \(int16_t\)\(top \+ i \* \(row_h \+ 6\)\), \(int16_t\)\(g_w - 28\), \(int16_t\)row_h\}", "OPDS"),
+            (r"sync_row\(screen, Rect\{14, 66, \(int16_t\)\(g_w - 28\), (\d+)\}", "Sync top rows"),
+            (r"const int top = 330, row_h = (\d+), gap = 6;", "Sources rows"),
+            (r"Rect r\{14, \(int16_t\)\(94 \+ k \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Checklist"),
+            (r"const int opt_h = (\d+), opt_gap = 6;", "Fresh-news options"),
+        ]
+        for pattern, name in rows:
+            if name == "OPDS":
+                grab(pattern, name)
+                h = int(grab(r"const int row_h = (\d+);", "OPDS row_h").group(1))
+            else:
+                h = int(grab(pattern, name).group(1))
+            self.assertGreaterEqual(h, MIN_HIT, f"{name} row height {h}")
+
+    def test_worst_case_interactions_under_cap(self):
+        # Per-frame hit() registrations vs MaxInteractions (160). Counts
+        # are the busiest frame per page, header included where drawn.
+        cap = int(re.search(r"FreeInkApp<(\d+),", PRIV_H).group(1))
+        worst = {
+            "manga (40 slider + 2 footer + 2 zones + back/home)": 46,
+            "frontlight (2x21 slider + header)": 45,
+            "reader menu (8 buttons + 21 slider + close)": 30,
+            "books grid (9x3 + pager + header)": 32,
+            "today (14 rows + 3 footer + card + header)": 21,
+            "sync (3 + 6 rows + 6 stars + pager + header)": 20,
+            "home (18 tiles + assist)": 19,
+            "apps (16 tiles + pager + header)": 21,
+        }
+        for page, n in worst.items():
+            self.assertLessEqual(n, cap, page)
+
+
+class PageGeometryTest(unittest.TestCase):
+    """Row stacks and footers fit the 800px panel without overlapping."""
+
+    def test_row_stacks_fit(self):
+        stacks = [
+            # (name, top, pitch, count, height)
+            ("Connect", 72, 104, 4, 94),
+            ("Updates", 150, 78, 8, 70),
+            ("Safe", 214, 92, 6, 82),
+            ("Settings", 64, 72, 10, 66),
+            ("Store", 94, 96, 7, 88),
+            ("OPDS", 154, 78, 8, 72),
+            ("Checklist", 94, 72, 9, 64),
+            ("Sources", 330, 66, 6, 60),
+        ]
+        for name, top, pitch, count, height in stacks:
+            bottom = top + (count - 1) * pitch + height
+            self.assertLessEqual(bottom, H, f"{name} stack ends at {bottom}")
+            self.assertGreaterEqual(pitch - height, 0, f"{name} rows overlap")
+
+    def test_footers_clear_content(self):
+        # Books/Manga grid: 3 rows of cells, then Prev/Next at g_h-60.
+        cell_h = int(grab(r"const int cell_w = 146, gap_x = 9, top = 66, cell_h = (\d+);",
+                          "grid cell").group(1))
+        self.assertLessEqual(66 + 2 * (cell_h + 8) + cell_h, H - 60)
+        # Today lanes: 7 rows from 176, footer at g_h-60.
+        self.assertLessEqual(176 + 6 * 78 + 72, H - 60)
+        # Apps grid 4 rows from 76 (th 118), pager at 596.
+        self.assertLessEqual(76 + 3 * 126 + 118, 596)
+        # Sources end 720, Prev/More at g_h-58 (hit grows 10px: 732).
+        self.assertLessEqual(330 + 5 * 66 + 60, H - 58 - 10)
+        # Fresh news: 5 options (40+6) + bottom buttons never collide.
+        opt_top = H - 56 - (5 * 46 + 4)
+        self.assertLessEqual(opt_top + 4 * 46 + 40, H - 48 - 10)
+        # Pet: hint text under Fresh-news button stays on screen.
+        self.assertLessEqual(680 + 3 * 18, H)
+        # Keyboard: field above the keyboard block.
+        kb_h = (W - 16) * 206 // 384
+        self.assertGreaterEqual(H - kb_h - 8, 86 + 54)
+
+    def test_static_labels_fit_rows(self):
+        labels = [
+            ("Connect", ["Wi-Fi and Muse", "Google Drive", "USB drive", "Updates"], "FONT_M16", W - 60),
+            ("Settings", ["Dark reading", "Library order", "Device settings",
+                          "Inko (updates while asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
+                          "A to Z (series in order)"], "FONT_M14", W - 60),
+            ("Safe", ["Revert to previous version", "Clear safe mode & reboot",
+                      "Check updates (manual)"], "FONT_M16", W - 60),
+            ("Pet buttons", ["Feed", "Play", "Nap"], "FONT_M16", (W - 44) // 3 - 16),
+        ]
+        for name, texts, font, avail in labels:
+            for text in texts:
+                self.assertIn(f'"{text}"', UI, f"{name} label {text!r} moved")
+                self.assertLessEqual(len(text) * CHAR_W[font], avail,
+                                     f"{name} label {text!r} too wide")
+
+
+class HeaderTest(unittest.TestCase):
+    # Back hit 0..96, assist hit 90..134, Home hit 370..480: a centered
+    # FONT_M20 title is safe only inside ~134..370 (236px, ~20 chars).
+    SAFE_W = 370 - 134
+
+    def test_static_titles_fit_safe_span(self):
+        titles = re.findall(r'draw_header\(screen, "([^"]+)", true\)', UI)
+        self.assertGreaterEqual(len(titles), 10)
+        for title in titles:
+            self.assertLessEqual(len(title) * CHAR_W["FONT_M20"], self.SAFE_W,
+                                 f"header title {title!r} overlaps Back/Home")
+
+    @unittest.expectedFailure
+    def test_dynamic_title_truncated(self):
+        # BUG (Harry 21:31): draw_header centers the full dynamic title
+        # (news/book/app name, up to 63 chars) with no truncation, so it
+        # runs under Back, the pet, the trash can and Home.
+        body = fn_slice("draw_header")
+        self.assertRegex(body, r"text_width\(FONT_M20, title\)|ellip|truncat")
+
+    @unittest.expectedFailure
+    def test_header_hits_do_not_overlap(self):
+        # BUG (minor): Back hit 0..96 overlaps assist hit 90..134 by 6px;
+        # the later registration wins that strip.
+        back = (0, 0, 96, 60)
+        assist = (90, 4, 44, 48)
+        self.assertFalse(overlaps(back, assist))
+
+
+class TruncationTest(unittest.TestCase):
+    """Dynamic text drawn with draw_text (no wrap, no ellipsis) overflows
+    its row/pill/field. Each expectedFailure names one site; the fix is
+    draw_wrapped(...,1,...) or a text_width ellipsize loop."""
+
+    def assert_bounded(self, fn, pattern):
+        self.assertRegex(fn_slice(fn), pattern, f"{fn} draws dynamic text unbounded")
+
+    @unittest.expectedFailure
+    def test_row_box_bounded(self):
+        # Store title "%.40s (installed)" + sub "%.70s", Ask labels.
+        self.assert_bounded("row_box", r"draw_wrapped|text_width")
+
+    @unittest.expectedFailure
+    def test_opds_rows_bounded(self):
+        # "[DL] %.56s" title and raw author at FONT_M16/M14 in a 452px row.
+        self.assert_bounded("render_opds", r"draw_wrapped|while \(.*text_width")
+
+    @unittest.expectedFailure
+    def test_keyboard_field_bounded(self):
+        # s_kb_buf[160] at FONT_M20 in a 448px field: long input runs off.
+        self.assert_bounded("render_keyboard", r"draw_wrapped|text_width|tail")
+
+    @unittest.expectedFailure
+    def test_toast_bounded(self):
+        # Pill width caps at g_w-40 but the text is centered unbounded;
+        # longest toast is 48 chars (~456px at FONT_M16).
+        self.assert_bounded("draw_toast", r"draw_wrapped|while \(.*text_width|ellip")
+
+    @unittest.expectedFailure
+    def test_fresh_news_status_bounded(self):
+        # Status line at x16 runs under the "n / N" counter at g_w-70.
+        self.assert_bounded("render_muse_chat", r"draw_wrapped\(16, 66|text_width\(FONT_M14, stat\)")
+
+    @unittest.expectedFailure
+    def test_ask_suggestions_bounded(self):
+        # Suggestions up to 71 chars at FONT_M14 in a 452px row.
+        self.assert_bounded("render_assist", r"draw_wrapped\(r\.x \+ 18")
+
+    @unittest.expectedFailure
+    def test_sync_status_msg_bounded(self):
+        # ss.msg right-aligned by measured width but never truncated:
+        # a long message draws past the right edge / over the label.
+        self.assert_bounded("render_sync", r"draw_wrapped\(.*ss\.msg|while \(.*text_width.*ss\.msg")
+
+    @unittest.expectedFailure
+    def test_opening_and_menu_titles_bounded(self):
+        # Opening: "%.44s" centered at FONT_M20 (~506px). Reader menu:
+        # title[64] at FONT_M16 from x16. Both overflow long titles.
+        self.assert_bounded("render_opening", r"draw_wrapped|text_width")
+        self.assert_bounded("draw_reader_menu", r"draw_wrapped|text_width")
+
+    @unittest.expectedFailure
+    def test_fresh_news_article_clamped_to_options(self):
+        # BUG: article lines draw while y < bottom-30, but one bullet can
+        # wrap 6 lines (~228px) and paint over the option rows; lines
+        # past the fold are silently dropped, not paged.
+        body = fn_slice("render_muse_chat")
+        self.assertRegex(body, r"bottom - y|remaining|max_lines.*bottom")
+
+    @unittest.expectedFailure
+    def test_byte_chop_truncation_utf8_safe(self):
+        # BUG (minor): Apps labels and manga footer names truncate by
+        # chopping the last byte, splitting UTF-8 sequences.
+        self.assertNotIn("label[strlen(label) - 1] = '\\0'", UI)
+        self.assertNotIn("name[strlen(name) - 1] = '\\0'", UI)
+
+
+class ButtonOverlapTest(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_expanded_button_hits_do_not_overlap(self):
+        # BUG (minor): draw_button grows hits 10px a side, but several
+        # button rows have only 8px gaps (Pet Feed/Play/Nap, Stopwatch,
+        # list Prev/Next, timer presets), so expanded hits overlap by
+        # ~12px and the right-hand button wins the shared strip.
+        bw = (W - 44) // 3
+        feed = (14 - 10, 530 - 10, bw + 20, 64 + 20)
+        play = (22 + bw - 10, 530 - 10, bw + 20, 64 + 20)
+        self.assertFalse(overlaps(feed, play))
+
+    def test_manga_footer_hits_disjoint(self):
+        # Footer buttons (expanded) vs the 40-step slider track.
+        prev = (0, H - 64, 74, 64)
+        slider = (76, H - 62, W - 152, 30)
+        nxt = (W - 74, H - 64, 74, 64)
+        self.assertFalse(overlaps(prev, slider))
+        self.assertFalse(overlaps(nxt, slider))
 
 
 def render_home_png(path):

@@ -53,6 +53,13 @@ static bool s_line_overflow;
 static char s_ack[ACK_MAX];
 static size_t s_ack_len;
 static int64_t s_sub_id, s_post_id;
+/* Link req status semantics (noise_control.h): the HTTP status rides the
+ * response head frame only; later body chunks carry status 0, and -1/-2/-3
+ * end the stream. Latch the head status per request, like muse_chat_link's
+ * on_frame (if (status) rx->status = status). Treating a final status-0
+ * chunk as the HTTP status was the "dash didn't take it (0)" bug, and
+ * gating subscription parsing on status==200 dropped every reply chunk. */
+static int s_sub_status, s_post_status;
 static uint32_t s_gen;        /* bumped per turn; stale frames dropped */
 static char s_note_id[80], s_parent_id[80];
 static char s_delta_msg[80];
@@ -271,15 +278,17 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         xSemaphoreGive(s_lock);
         return;
     }
-    if (status < 0 || status >= 400) {
+    if (status) s_sub_status = status;
+    if ((status < 0 && !s_have_final) || s_sub_status >= 400) {
         char msg[80];
-        snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below", status);
+        snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below",
+                 status ? status : s_sub_status);
         finish_locked(false, msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);   /* sub already ended */
         return;
     }
-    if (status == 200) {
+    if (s_sub_status == 200) {
         for (size_t i = 0; i < len; i++) {
             char c = (char)data[i];
             if (c == '\n') {
@@ -296,7 +305,7 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
             }
         }
     }
-    if (end && s_state.busy && !s_have_final) {
+    if ((end || status < 0) && s_state.busy && !s_have_final) {
         finish_locked(false, "dash went quiet - cached briefing below", &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);
@@ -315,19 +324,21 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         xSemaphoreGive(s_lock);
         return;
     }
+    if (status) s_post_status = status;
     if (len && s_ack_len + len < ACK_MAX) {
         memcpy(s_ack + s_ack_len, data, len);
         s_ack_len += len;
         s_ack[s_ack_len] = '\0';
     }
-    if (!end) {
+    if (!end && status >= 0) {
         xSemaphoreGive(s_lock);
         return;
     }
     s_post_id = 0;
-    if (status != 200) {
+    if (s_post_status != 200) {
         char msg[80];
-        snprintf(msg, sizeof(msg), "dash didn't take it (%d) - cached briefing below", status);
+        snprintf(msg, sizeof(msg), "dash didn't take it (%d) - cached briefing below",
+                 s_post_status);
         finish_locked(false, msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(cancel_sub, 0);
@@ -400,6 +411,7 @@ static esp_err_t send_turn(const char *prompt, bool news)
     s_line_overflow = false;
     s_ack_len = 0;
     s_ack[0] = '\0';
+    s_sub_status = s_post_status = 0;
     s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
     s_seen_count = 0;
     s_have_final = false;
