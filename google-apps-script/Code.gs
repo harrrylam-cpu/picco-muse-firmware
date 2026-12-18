@@ -1766,6 +1766,100 @@ function setupMangaDex() {
   }
 }
 
+/* MangaDex auth from Apps Script.
+ * Harry's setupMangaDex() got "<!doctype ..." HTML instead of the
+ * Keycloak JSON token reply: auth.mangadex.org (Cloudflare) is
+ * challenging UrlFetchApp's default Google user-agent / form post.
+ * Fixes, in order, retrying only on HTML/redirect/5xx (never on a
+ * real JSON auth error, which means credentials/client state):
+ *  1. Descriptive app User-Agent (MangaDex API rules require one;
+ *     generic/default agents get challenged) + Accept: json.
+ *  2. Payload as a pre-encoded string, not an object, so Apps
+ *     Script cannot re-encode or add a multipart boundary.
+ *  3. followRedirects:false + log Location/Content-Type/cf-ray so
+ *     a challenge/redirect is visible in the execution log instead
+ *     of surfacing as a JSON parse error on HTML.
+ *  4. Browser-like UA as a second attempt if the app UA is still
+ *     challenged; trimmed property values (paste whitespace).
+ */
+var MANGADEX_TOKEN_URL_ =
+  'https://auth.mangadex.org/realms/mangadex/protocol/' +
+  'openid-connect/token';
+var MANGADEX_UA_APP_ =
+  'PiccoDash/1.0 (BOOX Picco personal reader; Apps Script)';
+var MANGADEX_UA_BROWSER_ =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+  '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function mangadexForm_(fields) {
+  return Object.keys(fields).map(function (k) {
+    return encodeURIComponent(k) + '=' +
+           encodeURIComponent(fields[k]);
+  }).join('&');
+}
+
+function mangadexHeader_(resp, name) {
+  try {
+    var h = resp.getAllHeaders() || {};
+    return h[name] || h[name.toLowerCase()] || '';
+  } catch (e) { return ''; }
+}
+
+/* One token attempt. Returns {token} on success,
+ * {retry:true} on HTML/redirect/5xx, {retry:false} on a real
+ * JSON auth error (bad client/credentials: retrying won't help). */
+function mangadexTokenAttempt_(ua, fields) {
+  var resp;
+  try {
+    resp = UrlFetchApp.fetch(MANGADEX_TOKEN_URL_, {
+      method: 'post',
+      contentType: 'application/x-www-form-urlencoded',
+      payload: mangadexForm_(fields),
+      headers: {
+        'User-Agent': ua,
+        'Accept': 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Origin': 'https://mangadex.org',
+        'Referer': 'https://mangadex.org/',
+      },
+      followRedirects: false,
+      muteHttpExceptions: true,
+      validateHttpsCertificates: true,
+    });
+  } catch (err) {
+    Logger.log('MangaDex auth fetch exception: ' + err);
+    return { retry: true };
+  }
+  var code = resp.getResponseCode();
+  var text = resp.getContentText() || '';
+  var ctype = mangadexHeader_(resp, 'Content-Type');
+  var loc = mangadexHeader_(resp, 'Location');
+  var ray = mangadexHeader_(resp, 'Cf-Ray');
+  var isHtml = /^\s*</.test(text) ||
+               ctype.indexOf('text/html') !== -1;
+  if (code >= 300 && code < 400) {
+    Logger.log('MangaDex token HTTP ' + code + ' redirect to ' +
+               (loc || '(no Location)') + ' cf-ray=' + ray);
+    return { retry: true };
+  }
+  if (isHtml) {
+    Logger.log('MangaDex token HTTP ' + code + ' HTML challenge ' +
+               '(ctype=' + ctype + ' cf-ray=' + ray + '): ' +
+               text.replace(/\s+/g, ' ').slice(0, 200));
+    return { retry: true };
+  }
+  var data = null;
+  try { data = JSON.parse(text); } catch (e) { data = null; }
+  if (code === 200 && data && data.access_token) {
+    return { token: data.access_token,
+             expiresIn: data.expires_in | 0 };
+  }
+  Logger.log('MangaDex token HTTP ' + code + ' ' +
+             text.slice(0, 300));
+  /* 429/5xx are transient; 400/401 JSON = credentials/client. */
+  return { retry: code === 429 || code >= 500 };
+}
+
 function mangadexToken_(force) {
   const cache = CacheService.getScriptCache();
   if (!force) {
@@ -1773,40 +1867,38 @@ function mangadexToken_(force) {
     if (hit) return hit;
   }
   const props = PropertiesService.getScriptProperties();
-  const cid = props.getProperty('MANGADEX_CLIENT_ID');
-  const secret = props.getProperty('MANGADEX_CLIENT_SECRET');
-  const user = props.getProperty('MANGADEX_USERNAME');
-  const pass = props.getProperty('MANGADEX_PASSWORD');
+  const trim = function (v) { return v ? String(v).trim() : ''; };
+  const cid = trim(props.getProperty('MANGADEX_CLIENT_ID'));
+  const secret = trim(props.getProperty('MANGADEX_CLIENT_SECRET'));
+  const user = trim(props.getProperty('MANGADEX_USERNAME'));
+  const pass = props.getProperty('MANGADEX_PASSWORD') || ''; /* not trimmed: spaces may be real */
   if (!cid || !secret || !user || !pass) return null;
-  try {
-    const resp = UrlFetchApp.fetch(
-      'https://auth.mangadex.org/realms/mangadex/protocol/' +
-      'openid-connect/token', {
-        method: 'post',
-        contentType: 'application/x-www-form-urlencoded',
-        payload: {
-          grant_type: 'password',
-          username: user,
-          password: pass,
-          client_id: cid,
-          client_secret: secret,
-        },
-        muteHttpExceptions: true,
-      });
-    if (resp.getResponseCode() !== 200) {
-      Logger.log('MangaDex token HTTP ' + resp.getResponseCode() +
-                 ' ' + resp.getContentText().slice(0, 300));
-      return null;
+  const fields = {
+    grant_type: 'password',
+    username: user,
+    password: pass,
+    client_id: cid,
+    client_secret: secret,
+  };
+  const uas = [MANGADEX_UA_APP_, MANGADEX_UA_BROWSER_];
+  for (var i = 0; i < uas.length; i++) {
+    var r = mangadexTokenAttempt_(uas[i], fields);
+    if (r.token) {
+      cache.put('mangadex_token', r.token,
+                Math.min(1500, r.expiresIn - 60 || 900));
+      if (i > 0) {
+        Logger.log('MangaDex auth OK on attempt ' + (i + 1) +
+                   ' (browser UA).');
+      }
+      return r.token;
     }
-    const data = JSON.parse(resp.getContentText());
-    if (!data.access_token) return null;
-    cache.put('mangadex_token', data.access_token,
-              Math.min(1500, (data.expires_in | 0) - 60 || 900));
-    return data.access_token;
-  } catch (err) {
-    Logger.log('MangaDex auth exception: ' + err);
-    return null;
+    if (!r.retry) return null;
+    if (i + 1 < uas.length) Utilities.sleep(800);
   }
+  Logger.log('MangaDex auth still HTML/challenged after both ' +
+             'user-agents - Cloudflare is blocking Apps Script ' +
+             'egress for auth.mangadex.org; see cf-ray above.');
+  return null;
 }
 
 function mangadexFollows_() {
@@ -1821,7 +1913,10 @@ function mangadexFollows_() {
       'https://api.mangadex.org/user/follows/manga/feed' +
       '?limit=50&translatedLanguage[]=en' +
       '&order[readableAt]=desc&includes[]=manga', {
-        headers: { Authorization: 'Bearer ' + token },
+        headers: { Authorization: 'Bearer ' + token,
+                   'User-Agent': MANGADEX_UA_APP_,
+                   'Accept': 'application/json' },
+        followRedirects: false,
         muteHttpExceptions: true,
       });
     if (resp.getResponseCode() === 401) {
