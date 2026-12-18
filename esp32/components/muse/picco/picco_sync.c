@@ -561,11 +561,11 @@ static void sync_task(void *arg)
     /* Books and manga first, from the quick file list; news after (fresh news
      * makes the script read every feed, which takes a while). */
     set_status("Checking Drive...");
-    char *resp = picco_gas_get("manifest", NULL, 60000);
+    char *resp = picco_gas_get("manifest", NULL, 180000);
     for (int attempt = 0; !resp && attempt < 2; ++attempt) {   /* a dropped connection: try again */
         vTaskDelay(pdMS_TO_TICKS(3000));
         set_status("Retrying...");
-        resp = picco_gas_get("manifest", NULL, 60000);
+        resp = picco_gas_get("manifest", NULL, 180000);
     }
     if (!resp) {
         finish(false, "Sync failed: no connection to the script");
@@ -590,13 +590,13 @@ static void sync_task(void *arg)
     if (refresh_rss) {
         cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
         set_status("Fetching fresh news...");
-        char *fresh = picco_gas_get("sync_news", NULL, 90000);
+        char *fresh = picco_gas_get("sync_news", NULL, 180000);
         if (!fresh) {
             /* Reading every feed can outlast the wait (the script refreshes news on
              * its own timer anyway): take the news Drive already has. */
             ESP_LOGW(TAG, "fresh-news request failed; syncing the current news instead");
             set_status("Checking Drive...");
-            fresh = picco_gas_get("manifest", NULL, 60000);
+            fresh = picco_gas_get("manifest", NULL, 180000);
         }
         root = fresh ? cJSON_Parse(fresh) : NULL;
         free(fresh);
