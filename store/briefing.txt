@@ -1,75 +1,79 @@
-dash briefing - Fri Dec 18, 2026, 10:54 a.m. MST
+dash briefing - Fri Dec 18, 2026, 1:08 p.m. MST
 
-Hey Harry - dash here, late-morning refresh. New since the
-last edition: Vancouver police are hunting a prolific
-break-in suspect, Ottawa widened steel tariffs, and Ukraine
-hit the Kerch Bridge again. The rest of Friday:
+Hey Harry - dash here, early-afternoon refresh. New since
+the last edition: Mangamo is shutting down Dec. 31, Ottawa
+made its defence investment agency a Crown corporation,
+and Canada launched its first TB elimination strategy.
+The rest of Friday:
 
 - RICHMOND/BC: B.C. scrapped the George Massey Tunnel
   replacement and will advance a 10-lane Fraser River bridge
   between Delta and Richmond instead, saying a bridge is
-  cheaper, lower-risk and sooner; no updated cost yet (BC Gov
-  News, Richmond News/Canadian Press). Former premier David
-  Eby, sworn in Thursday as Vancouver-Point Grey MLA, says he
-  will leave elected office once the B.C. NDP picks a new
-  leader (CityNews Vancouver, CBC).
-- VANCOUVER: Tonight's the night - the Whitecaps host the New
-  England Revolution in MLS Cup at BC Place, 7 p.m. Vancouver
-  time, in front of a sellout crowd of 50,000-plus with a fan
-  march planned; neither club has ever won it (Global BC,
-  MLSSoccer.com). New: Vancouver police seek a "Blue Glove
-  Man" linked to at least 39 west-side break-ins since 2025,
-  often while residents slept, most recently Dec. 15 on West
-  59th Avenue (Vancouver Police Department, Daily Hive).
+  cheaper, lower-risk and sooner; business case due in 2027,
+  no updated cost yet (BC Gov News, CBC British Columbia).
+  Former premier David Eby, sworn in Thursday as
+  Vancouver-Point Grey MLA, says he will leave elected
+  office once the B.C. NDP picks a new leader (CityNews
+  Vancouver, CBC).
+- VANCOUVER: Tonight's the night - the Whitecaps host the
+  New England Revolution in MLS Cup at BC Place, 7 p.m.
+  Vancouver time, sellout crowd of 50,000-plus, fan march
+  planned; neither club has ever won it (Global BC,
+  MLSSoccer.com). Vancouver police seek a "Blue Glove Man"
+  linked to at least 39 west-side break-ins since 2025,
+  often while residents slept, most recently Dec. 15 on
+  West 59th Avenue (Vancouver Police Department, Daily Hive).
 - RICHMOND: GreenTee Golf Centre Richmond opens today,
-  Dec. 18, at 3351 Sweden Way, with Golf VX simulators and 10
-  gallery bays (First Call Golf). Farewell watch: No. 9
-  Restaurant at Lansdowne Centre, the 24-hour Hong Kong-style
-  spot running since 1998, closes Dec. 28 (Richmond News).
-  B.C.'s Seniors Advocate found 73% of long-term care homes
-  miss the national antipsychotic-use target (Global BC).
+  Dec. 18, at 3351 Sweden Way, with Golf VX simulators and
+  10 gallery bays (First Call Golf). Farewell watch: No. 9
+  Restaurant at Lansdowne Centre, the 24-hour Hong Kong-
+  style spot running since 1998, closes Dec. 28 (Richmond
+  News). B.C.'s Seniors Advocate found 73% of long-term
+  care homes miss the national antipsychotic-use target
+  (Global BC).
+- CANADA: New - Prime Minister Mark Carney welcomed Royal
+  Assent for the Strengthening Canada's Defence Sector Act,
+  making the Defence Investment Agency a Crown corporation;
+  CEO Doug Guzman is to become Executive Chair (Prime
+  Minister of Canada). Ottawa also released Canada's first
+  Tuberculosis Elimination Strategy, aiming to eliminate TB
+  in Inuit Nunangat by 2030 and nationwide by 2050 (Public
+  Health Agency of Canada, Newswire).
 - CANADA: The Supreme Court struck down Quebec's random
-  traffic stop law in Quebec v. Luamba (2026 SCC 45), ruling
-  section 636 violates Charter rights against arbitrary
-  detention and to equality, since unstructured police
-  discretion lets racial bias taint stops (Supreme Court of
-  Canada, Canadian Press). October retail sales fell 1.0% to
-  $74.4 billion, led by car dealers (Statistics Canada,
-  Reuters).
-- CANADA: New today - Ottawa expanded its surtax framework:
-  effective Dec. 17, a 25% tariff applies to certain non-U.S.
-  steel and aluminum imports containing Russian melted-and-
-  poured steel or smelted-and-cast aluminum (Department of
-  Finance Canada). India says Canada has committed US$250
-  billion in investment over 15 years under the new trade
-  pact (Hindu BusinessLine, Reuters). Prime Minister Mark
-  Carney urges keeping emergency cash and paper maps ready as
-  AI-driven cyberattacks grow (Associated Press).
-- WORLD: Iran struck at least eight oil tankers in 24 hours
-  around the Strait of Hormuz, the highest single-day tally
-  since the war began (Al Jazeera, Reuters); Brent crude
-  eased to about $89.54 early Friday. Ukraine struck Crimea's
-  Kerch Bridge again, with no critical damage reported by a
-  Russian official (CTV News). The U.S. Congress overrode
-  President Trump's veto of the Epstein files transparency
-  bill, 415-5 in the House and 98-1 in the Senate (BBC News,
-  NBC News).
+  traffic stop law in Quebec v. Luamba (2026 SCC 45),
+  ruling section 636 violates Charter rights against
+  arbitrary detention and to equality (Supreme Court of
+  Canada, Canadian Press). Effective Dec. 17, a 25% tariff
+  applies to certain non-U.S. steel and aluminum imports
+  containing Russian inputs (Department of Finance Canada).
+  October retail sales fell 1.0% to $74.4 billion
+  (Statistics Canada, Reuters).
+- WORLD: Iran struck at least eight oil tankers in 24
+  hours around the Strait of Hormuz, the highest single-
+  day tally since the war began, Brent near $90 (Al
+  Jazeera, Reuters). Ukraine struck Crimea's Kerch Bridge
+  again, no critical damage reported (CTV News). Japan's
+  cabinet approved a revised national security strategy
+  with sharply higher defence spending (One Turn). The
+  U.S. Congress overrode President Trump's veto of the
+  Epstein files transparency bill, 415-5 and 98-1 (BBC
+  News, NBC News).
 - TECH: The EU fined TikTok about 1.91 billion euros over
-  addictive design and ordered infinite scroll switched off;
-  TikTok says it will appeal (European Commission).
+  addictive design and ordered infinite scroll switched
+  off; TikTok says it will appeal (European Commission).
   Washington expects a rule within weeks forcing chipmakers
-  to add location verification to chips and shut down any
-  that land in China (Reuters). VPN providers Windscribe and
-  Proton VPN are pulling back from Canada over Bill C-22, the
+  to add location verification and shut down chips landing
+  in China (Reuters). VPN providers Windscribe and Proton
+  VPN are pulling back from Canada over Bill C-22, the
   federal lawful-access law (Canadian Press, TechRadar).
-- MANGA: Lovecraft adapter Gou Tanabe posted a preemptive
-  apology Dec. 18 for using AI in his web series Jellyman,
-  saying he found it convenient and is deeply sorry
-  (AUTOMATON WEST). Detective Marnie returns after 13 years:
-  a Second-Year Arc starts Jan. 19 in Champion RED (Toy
-  People). I'm in Love with the Villainess manga ends Jan. 18
-  (Anime News Network). One Piece Vol. 116 held Oricon's
-  No. 1 spot for a second week (Oricon, AniDongh).
+- MANGA: New - Mangamo shuts down Dec. 31: no new coins,
+  subscriptions or renewals, and library content may be
+  inaccessible after that date, so finish unlocked chapters
+  soon (Comics Beat, Anime News Network). Gou Tanabe
+  apologized Dec. 18 for using AI in his web series
+  Jellyman (AUTOMATON WEST). Detective Marnie returns
+  Jan. 19 in Champion RED (Toy People). One Piece Vol. 116
+  held Oricon's No. 1 spot for a second week (Oricon).
 
 That's Friday so far, Harry. Tap a branch and I'll dig in.
 - dash
@@ -77,5 +81,5 @@ That's Friday so far, Harry. Tap a branch and I'll dig in.
 OPTIONS:
 1. New items
 2. Categories
-3. Whitecaps final: match-day guide
-4. Vancouver: Blue Glove Man + Canada tariffs
+3. Manga: Mangamo shutdown + what to read first
+4. Whitecaps final: match-day guide
