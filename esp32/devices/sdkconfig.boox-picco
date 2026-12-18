@@ -98,8 +98,8 @@ CONFIG_PICCO_GAS_URL="https://script.google.com/macros/s/AKfycbwrshE--be1yzx8Pz-
 # characters and CJK manga/book titles render instead of tofu.
 CONFIG_MUSE_CJK_FONT=y
 
-# BLE central/observer/GATTC removed with Glasses/BT Remote
-# (Harry: memory/stability, pairing BLE only).
+# BLE central/observer removed with Glasses/BT Remote
+# (Harry: memory/stability, pairing BLE only). No BT_NIMBLE_GATTC
+# Kconfig symbol exists; the central role gates the GATT client.
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
-CONFIG_BT_NIMBLE_GATTC=n

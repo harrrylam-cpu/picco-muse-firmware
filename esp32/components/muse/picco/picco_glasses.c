@@ -176,6 +176,7 @@ bool picco_share_valid(const char *s)
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -190,7 +191,9 @@ static const char *TAG = "picco.glasses";
 static volatile bool s_busy, s_share_on;
 static picco_share_rx_t s_rx;
 static char s_status[96] = "Glasses: not tried yet";
+#if CONFIG_BT_NIMBLE_ROLE_CENTRAL
 static uint8_t s_event = 1;
+#endif
 
 const char *picco_glasses_status(void) { return s_status; }
 bool picco_glasses_busy(void) { return s_busy; }
@@ -280,7 +283,13 @@ void picco_glasses_gap_event(struct ble_gap_event *ev)
         picco_share_rx_init(&s_rx);
 }
 
-/* ---- MemoMind central ---- */
+/* ---- MemoMind central ----
+ * Compiled only with the central role: without it NimBLE drops the
+ * GATT-client procedures (ble_gattc_write_flat/disc_*) and a fresh
+ * build fails to link (CI c00bc99; incremental builds with a cached
+ * sdkconfig hid it). Harry removed Glasses/BT Remote for memory, so
+ * Picco builds peripheral-only and send_text stubs out below. */
+#if CONFIG_BT_NIMBLE_ROLE_CENTRAL
 static ble_addr_t s_peer;
 static bool s_found, s_connected, s_notify;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -477,4 +486,13 @@ bool picco_glasses_send_text(const char *text)
     }
     return true;
 }
+#else /* !CONFIG_BT_NIMBLE_ROLE_CENTRAL */
+bool picco_glasses_send_text(const char *text)
+{
+    (void)text;
+    snprintf(s_status, sizeof(s_status),
+             "Glasses removed (BLE central off for memory)");
+    return false;
+}
+#endif /* CONFIG_BT_NIMBLE_ROLE_CENTRAL */
 #endif
