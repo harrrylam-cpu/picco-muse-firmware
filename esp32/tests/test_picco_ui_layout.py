@@ -528,9 +528,9 @@ class HeaderTest(unittest.TestCase):
             self.assertLessEqual(len(title) * CHAR_W["FONT_M20"], self.SAFE_W,
                                  f"header title {title!r} overlaps Back/Home")
 
-    @unittest.expectedFailure
     def test_dynamic_title_truncated(self):
-        # BUG (Harry 21:31): draw_header centers the full dynamic title
+        # Fixed: draw_header ellipsizes the dynamic title into 140..g_w-116.
+        # Was (Harry 21:31): draw_header centers the full dynamic title
         # (news/book/app name, up to 63 chars) with no truncation, so it
         # runs under Back, the pet, the trash can and Home.
         body = fn_slice("draw_header")
@@ -574,12 +574,10 @@ class TruncationTest(unittest.TestCase):
         # longest toast is 48 chars (~456px at FONT_M16).
         self.assert_bounded("draw_toast", r"draw_wrapped|while \(.*text_width|ellip")
 
-    @unittest.expectedFailure
     def test_fresh_news_status_bounded(self):
         # Status line at x16 runs under the "n / N" counter at g_w-70.
         self.assert_bounded("render_muse_chat", r"draw_wrapped\(16, 66|text_width\(FONT_M14, stat\)")
 
-    @unittest.expectedFailure
     def test_ask_suggestions_bounded(self):
         # Suggestions up to 71 chars at FONT_M14 in a 452px row.
         self.assert_bounded("render_assist", r"draw_wrapped\(r\.x \+ 18")
@@ -590,16 +588,15 @@ class TruncationTest(unittest.TestCase):
         # a long message draws past the right edge / over the label.
         self.assert_bounded("render_sync", r"draw_wrapped\(.*ss\.msg|while \(.*text_width.*ss\.msg")
 
-    @unittest.expectedFailure
     def test_opening_and_menu_titles_bounded(self):
         # Opening: "%.44s" centered at FONT_M20 (~506px). Reader menu:
         # title[64] at FONT_M16 from x16. Both overflow long titles.
         self.assert_bounded("render_opening", r"draw_wrapped|text_width")
         self.assert_bounded("draw_reader_menu", r"draw_wrapped|text_width")
 
-    @unittest.expectedFailure
     def test_fresh_news_article_clamped_to_options(self):
-        # BUG: article lines draw while y < bottom-30, but one bullet can
+        # Fixed: max_lines capped by remaining space above the options.
+        # Was: article lines draw while y < bottom-30, but one bullet can
         # wrap 6 lines (~228px) and paint over the option rows; lines
         # past the fold are silently dropped, not paged.
         body = fn_slice("render_muse_chat")
@@ -774,6 +771,40 @@ class ButtonOverlapTest(unittest.TestCase):
         nxt = (W - 74, H - 64, 74, 64)
         self.assertFalse(overlaps(prev, slider))
         self.assertFalse(overlaps(nxt, slider))
+
+
+class BugBundleTest(unittest.TestCase):
+    """Harry's bug bundle: EPUB freeze, Ask suggestions, weather URL."""
+
+    def test_book_open_is_async_with_loading(self):
+        # Worker parses; UI shows HUB_OPENING loading dash; tick finishes.
+        self.assertIn("picco_task_spawn(open_worker", UI)
+        self.assertIn("s_open_loading = true", UI)
+        self.assertIn("finish_async_open()", UI)
+        self.assertIn("Opening...", UI)
+        # News flips stay synchronous (feed order expectations).
+        self.assertIn('strncmp(path, "/sdcard/news/", 13) != 0', UI)
+        # Sleep/home/back cannot abandon a half-open reader.
+        self.assertIn("s_open_busy) return true", UI)
+
+    def test_epub_conversion_budget(self):
+        fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()
+        self.assertIn("CONVERT_BUDGET_US", fmt)
+        self.assertIn("ESP_ERR_TIMEOUT", fmt)
+        self.assertIn("keeping partial", fmt)   # budget abort opens truncated, not never
+        self.assertNotIn("strchr(p, ';')", fmt)   # was O(n^2) on '&'-heavy chapters
+
+    def test_ask_fallback_and_queue(self):
+        self.assertIn("FALLBACK_SUGG_GENERAL", UI)
+        self.assertIn("FALLBACK_SUGG_READER", UI)
+        self.assertIn("s_assist_pend = true", UI)
+        ai = (ROOT / "components/muse/picco/picco_ai.c").read_text()
+        self.assertIn("quiet ? 12000 : 45000", ai)
+
+    def test_weather_url_not_truncated(self):
+        store = (ROOT / "components/muse/picco/picco_store.c").read_text()
+        self.assertIn("static char s_text_url[512]", store)
+        self.assertIn("strlen(url) >= sizeof(s_text_url)", store)
 
 
 def render_home_png(path):

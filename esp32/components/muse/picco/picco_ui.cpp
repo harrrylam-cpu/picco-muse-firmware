@@ -595,9 +595,62 @@ static esp_err_t show_manga_page(int page)
 }
 
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now);
+
+/* Async book open (Harry: a synced EPUB froze the Picco, no loading sign).
+ * Conversion + parse used to run on the UI task before the opening screen
+ * ever drew. Now a worker does only picco_reader_open_text(); the loading
+ * dash animates on HUB_OPENING and hub_tick finishes the open (or reports
+ * the error and returns) on the UI task. News flips and resume stay sync. */
+static volatile bool s_open_busy = false;
+static volatile bool s_open_done = false;
+static esp_err_t s_open_err = ESP_OK;
+static char s_open_path[192];
+static char s_open_prev_title[64];
+static HubPage s_open_return = HUB_HOME;
+static int64_t s_open_started_us = 0;
+static bool s_open_loading = false;   /* HUB_OPENING is loading, not the fan transition */
+
+static void open_worker(void *)
+{
+    s_open_guard = OPEN_GUARD_MAGIC;
+    s_open_err = picco_reader_open_text(s_open_path);
+    s_open_guard = 0;
+    s_open_done = true;   /* publish last; hub_tick picks it up */
+    request_draw();
+    picco_task_exit();
+}
+
+static bool start_async_open(const char *path)
+{
+    if (s_open_busy) { toast("Still opening your book"); return true; }
+    strlcpy(s_open_path, path, sizeof(s_open_path));
+    strlcpy(s_open_prev_title, s_doc_title, sizeof(s_open_prev_title));
+    const char *slash = strrchr(path, '/');
+    strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
+    s_open_return = (s_page == HUB_OPENING || s_page == HUB_SLEEP || s_page == HUB_BOOT) ? HUB_HOME : s_page;
+    s_open_done = false;
+    s_open_err = ESP_OK;
+    s_open_busy = true;
+    if (!picco_task_spawn(open_worker, "picco_open", 10240, nullptr, 3)) {
+        s_open_busy = false;
+        strlcpy(s_doc_title, s_open_prev_title, sizeof(s_doc_title));
+        return false;   /* caller falls back to the old synchronous open */
+    }
+    s_open_loading = true;
+    s_open_frame = 0;
+    s_open_started_us = esp_timer_get_time();
+    s_page = HUB_OPENING;
+    navigation_changed();
+    request_draw();
+    return true;
+}
+
 /* Open a document (text, EPUB, PDF, a manga folder or a .cbz); manga_page < 0 = first page. */
 static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
+    if (show_now && !manga_dir && !picco_fmt_is_cbz(path) &&
+        strncmp(path, "/sdcard/news/", 13) != 0 && start_async_open(path))
+        return true;   /* accepted: hub_tick lands in the reader or reports why not */
     s_open_guard = OPEN_GUARD_MAGIC;
     bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
     s_open_guard = 0;
@@ -1303,7 +1356,24 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
         screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
-        draw_text_centered(g_w / 2, 16, FONT_M20, title);
+        /* ellipsize into the span between the pet and Home: a long
+         * news/book title used to run under Back/pet/Home (Harry 21:31). */
+        {
+            const int span_l = 140, span_r = g_w - 116, span_w = span_r - span_l;
+            char tbuf[96];
+            strlcpy(tbuf, title ? title : "", sizeof(tbuf));
+            if (text_width(FONT_M20, tbuf) > span_w) {
+                size_t n = strlen(tbuf);
+                while (n > 0) {
+                    do n--; while (n > 0 && ((unsigned char)tbuf[n] & 0xC0) == 0x80);
+                    tbuf[n] = '\0';
+                    char probe[100];
+                    snprintf(probe, sizeof(probe), "%s...", tbuf);
+                    if (text_width(FONT_M20, probe) <= span_w) { strlcpy(tbuf, probe, sizeof(tbuf)); break; }
+                }
+            }
+            draw_text_centered((span_l + span_r) / 2, 16, FONT_M20, tbuf);
+        }
         return;
     }
 
@@ -2131,11 +2201,18 @@ static void render_opening(Screen &screen)
             t.fill(Rect{(int16_t)(right.x + 16), (int16_t)ly, (int16_t)(spread - 32), 3}, Paint::solid(Color::Black));
         }
     }
-    char title[48];
-    snprintf(title, sizeof(title), "%.44s", s_doc_title);
+    char title[64];
+    strlcpy(title, s_doc_title, sizeof(title));
     char *dot = strrchr(title, '.');
     if (dot && dot != title) *dot = '\0';
-    draw_text_centered(cx, cy + bh / 2 + 40, FONT_M20, title);
+    draw_wrapped(30, cy + bh / 2 + 40, g_w - 60, FONT_M20, title, 2, 6, true);
+    if (s_open_loading) {
+        draw_pet(screen, cx - 50, cy + bh / 2 + 110, 10, PET_THINK);
+        char msg[48];
+        unsigned secs = (unsigned)((esp_timer_get_time() - s_open_started_us) / 1000000LL);
+        snprintf(msg, sizeof(msg), "Opening... %us", secs);
+        draw_text_centered(cx, cy + bh / 2 + 230, FONT_M16, msg, Color::DarkGray);
+    }
 }
 
 static void draw_toast(Screen &screen)
@@ -2816,6 +2893,21 @@ static char s_last_q[160];   /* the last question asked, for a follow-up */
 static bool s_assist_answering = false;   /* asked something since Ask opened: show the answer, not suggestions */
 static uint32_t s_sugg_seen = 0;
 
+/* Local fallbacks: shown instantly and kept if Gemini is slow/fails, so
+ * Ask never sits on "Finding things to ask..." (Harry 21:27). */
+static const char *const FALLBACK_SUGG_READER[4] = {
+    "What just happened in this chapter?",
+    "Who are the main characters so far?",
+    "Explain the hardest idea on this page",
+    "What should I watch for next?",
+};
+static const char *const FALLBACK_SUGG_GENERAL[4] = {
+    "What's the news in Richmond today?",
+    "What manga should I read next?",
+    "Tell me something interesting",
+    "Plan a cozy reading evening",
+};
+
 /* The suggested questions, split into lines (at most 4, trimmed). */
 static int assist_suggestions(char out[4][72])
 {
@@ -2835,6 +2927,10 @@ static int assist_suggestions(char out[4][72])
         if (!nl) break;
         p = nl + 1;
     }
+    if (k == 0 && picco_ai_configured()) {   /* nothing (yet) from Gemini: local, tappable now */
+        const char *const *fb = s_assist_reader ? FALLBACK_SUGG_READER : FALLBACK_SUGG_GENERAL;
+        for (; k < 4; ++k) strlcpy(out[k], fb[k], 72);
+    }
     return k;
 }
 
@@ -2852,15 +2948,18 @@ static const AssistAction *assist_actions(int *n)
     return list;
 }
 
-/* Sends a question; a follow-up carries the last question and answer. */
-static void assist_send(const char *task, const char *question)
+/* A tap while the quiet suggestions fetch runs is queued, not dropped:
+ * hub_tick sends it the moment the fetch ends (12 s cap in picco_ai). */
+static char s_assist_pend_task[12];
+static char s_assist_pend_q[400];
+static bool s_assist_pend = false;
+
+static void assist_send_now(const char *task, const char *question)
 {
-    s_assist_scroll = 0;
-    s_assist_answering = true;
     if (strcmp(task, "follow") != 0) {
         strlcpy(s_last_q, question && question[0] ? question : task, sizeof(s_last_q));
         if (picco_ai_start(task, question, s_assist_ctx) == ESP_ERR_INVALID_STATE && picco_ai_configured())
-            toast("One moment: still getting suggestions");
+            toast("One moment: still thinking");
         return;
     }
     char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
@@ -2870,6 +2969,22 @@ static void assist_send(const char *task, const char *question)
     picco_ai_start("follow", question, ctx);
     strlcpy(s_last_q, question, sizeof(s_last_q));
     free(ctx);
+}
+
+/* Sends a question; a follow-up carries the last question and answer. */
+static void assist_send(const char *task, const char *question)
+{
+    s_assist_scroll = 0;
+    s_assist_answering = true;
+    if (picco_ai_suggest_pending()) {
+        strlcpy(s_assist_pend_task, task, sizeof(s_assist_pend_task));
+        strlcpy(s_assist_pend_q, question ? question : "", sizeof(s_assist_pend_q));
+        s_assist_pend = true;
+        toast("One moment: queued");
+        request_draw();
+        return;
+    }
+    assist_send_now(task, question);
 }
 
 static void open_assistant(void)
@@ -3067,11 +3182,13 @@ static void render_assist(Screen &screen)
     if (!s_assist_answering) {   /* just opened: questions to tap, written for now */
         char sugg[4][72];
         int k = assist_suggestions(sugg);
-        draw_text(22, top + 12, FONT_M14, k ? "Try asking" : (picco_ai_configured() ? "Finding things to ask..." : ""), Color::DarkGray);
+        draw_text(22, top + 12, FONT_M14,
+                  picco_ai_configured() ? (picco_ai_suggest_pending() ? "Try asking (more coming...)" : "Try asking") : "",
+                  Color::DarkGray);
         for (int i = 0; i < k; ++i) {
             Rect r{14, (int16_t)(top + 38 + i * 56), (int16_t)(g_w - 28), 48};
             t.stroke(r, Paint::solid(Color::Black), 1, 24);
-            draw_text(r.x + 18, r.y + 15, FONT_M14, sugg[i]);
+            draw_wrapped(r.x + 18, r.y + 15, r.width - 36, FONT_M14, sugg[i], 1, 0, false);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
         }
         if (k) return;
@@ -4227,7 +4344,7 @@ static void render_muse_chat(Screen &screen)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
     else
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
-    draw_text(16, 66, FONT_M14, stat, Color::DarkGray);
+    draw_wrapped(16, 66, g_w - 120, FONT_M14, stat, 1, 0, false, Color::DarkGray);
     if (st.busy && !live)
         draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK);
 
@@ -4277,12 +4394,20 @@ static void render_muse_chat(Screen &screen)
             if (nl) *nl = '\0';
             if (line[0]) {
                 if (first && line[0] != '-') {
-                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line, 3, 6, false);
+                    int remaining = (bottom - y) / (line_height(FONT_M28) + 6);
+                    if (remaining <= 0) break;
+                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line,
+                                             remaining < 3 ? remaining : 3, 6, false);
                     y += lines * (line_height(FONT_M28) + 6) + 14;
                 } else {
                     const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
+                    /* A long bullet wraps only into the space left above the
+                     * option rows (draw_wrapped dots the overflow). */
+                    int remaining = (bottom - y) / (line_height(FONT_M20) + 8);
+                    if (remaining <= 0) break;
                     draw_text(18, y, FONT_M20, "-");
-                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt, 6, 8, false);
+                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt,
+                                             remaining < 6 ? remaining : 6, 8, false);
                     y += lines * (line_height(FONT_M20) + 8) + 12;
                 }
                 first = false;
@@ -4857,6 +4982,7 @@ static bool md_cancel_if_downloading(void)
 
 static void go_back(void)
 {
+    if (s_open_loading) { toast("Opening your book..."); return; }
     if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) {
         enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
@@ -4901,6 +5027,7 @@ static void on_back(const freeink::ui::ActionEvent &, void *) { go_back(); }
 
 static void go_home(void)
 {
+    if (s_open_loading) { toast("Opening your book..."); return; }
     if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) { enter_page(HUB_SAFE); return; }
     if (s_page == HUB_TEXT_READ) {
@@ -5690,6 +5817,7 @@ static void apply_key(int key)
     case HUB_SLEEP:
         break;
     case HUB_OPENING:
+        if (s_open_loading) { toast("Opening your book..."); break; }
         s_page = s_open_target;   /* any key skips the transition */
         request_draw();
         break;
@@ -5911,7 +6039,7 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
-    if (s_md_busy || s_comic_busy) return true;
+    if (s_md_busy || s_comic_busy || s_open_busy) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -5951,8 +6079,58 @@ bool picco_hub_tick(void)
     return hub_tick_inner() || keyed;
 }
 
+/* Finish an async book open on the UI task: land in the reader (via the
+ * fan transition), or go back where Harry was with the reason. */
+static bool finish_async_open(void)
+{
+    if (!s_open_loading || !s_open_done) return false;
+    s_open_loading = false;
+    s_open_busy = false;
+    s_open_done = false;
+    if (s_open_err != ESP_OK) {
+        ESP_LOGW("picco.hub", "couldn't open %s: %s", s_open_path, esp_err_to_name(s_open_err));
+        strlcpy(s_doc_title, s_open_prev_title, sizeof(s_doc_title));
+        s_page = s_open_return;
+        navigation_changed();
+        toast(s_open_err == ESP_ERR_TIMEOUT ? "That book took too long to open"
+              : s_open_err == ESP_ERR_NOT_SUPPORTED ? "Couldn't read that book's format"
+              : s_open_err == ESP_ERR_NO_MEM ? "Out of memory opening that book"
+              : "Couldn't open this one (see the log)");
+        request_draw();
+        return true;
+    }
+    strlcpy(s_doc_path, s_open_path, sizeof(s_doc_path));
+    s_feed_pos = s_feed_count = 0;
+    picco_news_mark_read(s_doc_path);
+    s_rmenu = false;
+    s_zoom_q = 0;
+    s_doc_manga = false;
+    s_cont_cover_state = 0;
+    {   /* the first few books say how to turn pages */
+        nvs_handle_t hh;
+        uint8_t n = 0;
+        if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
+            nvs_get_u8(hh, "hints", &n);
+            if (n < 3) {
+                s_hint_until_us = esp_timer_get_time() + 5000000;
+                nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
+                nvs_commit(hh);
+            }
+            nvs_close(hh);
+        }
+    }
+    s_open_target = HUB_TEXT_READ;
+    s_open_frame = 0;
+    s_page = HUB_OPENING;   /* fan transition, then the page */
+    navigation_changed();
+    save_ui_state();
+    request_draw();
+    return true;
+}
+
 static bool hub_tick_inner(void)
 {
+    if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
         toast("Ejected: card back on the Picco");
@@ -6006,7 +6184,7 @@ static bool hub_tick_inner(void)
          * chapter download (bounded pages, each with a timeout). */
         picco_sync_status_t sync_st = {};
         picco_sync_get_status(&sync_st);
-        if (sync_st.running || s_md_busy) {
+        if (sync_st.running || s_md_busy || s_open_busy) {
             static int s_sync_redraw = 0;
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;
@@ -6033,6 +6211,10 @@ static bool hub_tick_inner(void)
         return false;
     }
     if (s_page == HUB_OPENING) {
+        if (s_open_loading) {   /* dash thinks while the worker converts/parses */
+            s_open_frame = (s_open_frame + 1) % 3;
+            return true;
+        }
         if (++s_open_frame >= 3) s_page = s_open_target;
         return true;
     }
@@ -6106,6 +6288,11 @@ static bool hub_tick_inner(void)
             if (ps.url[0]) make_qr(ps.url);
             return true;
         }
+    }
+    if (s_assist_pend && !picco_ai_busy()) {
+        s_assist_pend = false;
+        assist_send_now(s_assist_pend_task, s_assist_pend_q);
+        if (s_active && s_page == HUB_ASSIST) return true;
     }
     {
         picco_ai_status_t ai = {};

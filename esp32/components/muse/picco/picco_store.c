@@ -37,7 +37,7 @@ static const char *TAG = "picco.store";
 static picco_store_status_t s_st;
 static volatile bool s_busy;
 static int s_install_idx;
-static char s_text_url[256];
+static char s_text_url[512];   /* weather URL (gas+token+coords) exceeds 256: never truncate it */
 static char *s_text;
 
 static void set_status(const char *msg)
@@ -332,7 +332,8 @@ esp_err_t picco_store_remove(int idx)
 
 esp_err_t picco_store_fetch_text_start(const char *url)
 {
-    if (!url || strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
+    if (!url || strncmp(url, "https://", 8) != 0 || strlen(url) >= sizeof(s_text_url))
+        return ESP_ERR_INVALID_ARG;   /* a truncated URL fails mysteriously; refuse it whole */
     strlcpy(s_text_url, url, sizeof(s_text_url));
     return spawn(text_task, "picco_dash");
 }

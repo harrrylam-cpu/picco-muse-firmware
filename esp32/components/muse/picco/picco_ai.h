@@ -30,6 +30,8 @@ const char *picco_ai_text(void);   /* the last answer ("" if none) */
 /* Suggested questions for now (Gemini writes them from the context), fetched
  * quietly: the last answer and status stay as they are. */
 esp_err_t picco_ai_suggest_start(const char *context);
+bool picco_ai_busy(void);            /* any job, quiet suggestions included */
+bool picco_ai_suggest_pending(void); /* the quiet suggestions job is running */
 const char *picco_ai_suggestions(void);   /* one per line ("" until they come) */
 
 #ifdef __cplusplus

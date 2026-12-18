@@ -18,6 +18,7 @@
 #include <dirent.h>
 
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "miniz.h"
 #include "rom/tjpgd.h"
@@ -130,7 +131,16 @@ typedef struct {
     char chap_dir[200];   /* the chapter file's folder in the archive, for relative src */
     char img_base[64];    /* cache path prefix for this book's pictures */
     int images;
+    int64_t deadline_us;   /* conversion budget: a pathological book errors, never wedges */
+    bool aborted;          /* deadline hit mid-conversion */
 } txt_t;
+
+#define CONVERT_BUDGET_US (45LL * 1000000LL)
+static bool txt_expired(txt_t *t)
+{
+    if (t->deadline_us && esp_timer_get_time() > t->deadline_us) t->aborted = true;
+    return t->aborted;
+}
 
 static void epub_picture(txt_t *t, const char *src);
 static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh);
@@ -163,8 +173,9 @@ static void txt_char(txt_t *t, uint32_t cp)
 static uint32_t decode_entity(const char *p, size_t *consumed)
 {
     /* p points at '&' */
-    const char *semi = strchr(p, ';');
-    if (!semi || semi - p > 10) {
+    const char *semi = NULL;
+    for (int i = 1; i <= 10 && p[i]; ++i) if (p[i] == ';') { semi = p + i; break; }
+    if (!semi) {
         *consumed = 1;
         return '&';
     }
@@ -203,7 +214,9 @@ static void html_to_text(const char *html, txt_t *t)
     const char *body = ci_find(html, "<body");
     if (body) p = body;
 
+    unsigned iter = 0;
     while (*p) {
+        if ((++iter & 0xFFF) == 0 && txt_expired(t)) return;
         if (*p == '<') {
             const char *end = strchr(p, '>');
             if (!end) break;
@@ -374,7 +387,8 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     mkdir(CACHE_DIR, 0775);
     out = fopen(dst, "wb");
     if (!out) { ESP_LOGW(TAG, "EPUB %s: couldn't write the text cache", src); goto done; }
-    txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z};
+    txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z,
+               .deadline_us = esp_timer_get_time() + CONVERT_BUDGET_US};
     {   /* pictures go next to the text cache: <cache name>_<n>.pim */
         const char *dot = strrchr(dst, '.');
         size_t n = dot ? (size_t)(dot - dst) : strlen(dst);
@@ -384,7 +398,11 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
 
     int chapters = 0;
+    size_t extracted = 0;
     for (const char *p = find_tag((const char *)opf, "itemref"); p; p = find_tag(p + 1, "itemref")) {
+        if (txt_expired(&t)) break;
+        if (t.chars > 4 * 1024 * 1024) break;   /* the reader loads 4 MB: converting more is waste */
+        if (extracted > 48 * 1024 * 1024) { t.aborted = true; break; }   /* zip-bomb guard */
         const char *end = strchr(p, '>');
         if (!end) break;
         char idref[48], linear[8] = {0};
@@ -399,7 +417,9 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
                 ESP_LOGW(TAG, "EPUB chapter not in the book: %s", full);
                 break;
             }
-            uint8_t *html = picco_zip_extract(&z, hi, NULL);
+            size_t html_len = 0;
+            uint8_t *html = picco_zip_extract(&z, hi, &html_len);
+            extracted += html_len;
             if (!html) ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
             if (html) {
                 path_dir(full, t.chap_dir, sizeof(t.chap_dir));
@@ -414,7 +434,21 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
     ESP_LOGI(TAG, "EPUB %s: %d manifest items, %d chapters, %u chars, %d pictures", src, mcount, chapters,
              (unsigned)t.chars, t.images);
-    err = (chapters > 0 && (t.chars > 0 || t.images > 0)) ? ESP_OK : ESP_FAIL;   /* picture-only books count */
+    if (t.aborted && (chapters > 0 || t.chars > 500 || t.images > 0)) {
+        /* Keep the partial conversion (marked in the text): a large/slow
+         * book opens truncated instead of failing every tap forever. */
+        ESP_LOGW(TAG, "EPUB %s: budget exceeded, keeping partial (%d chapters, %u chars)", src, chapters,
+                 (unsigned)t.chars);
+        txt_newline(&t, 2);
+        fprintf(out, "[Truncated: this book was too large to convert fully on the Picco.]\n");
+        err = ESP_OK;
+    } else if (t.aborted) {
+        ESP_LOGW(TAG, "EPUB %s: conversion budget exceeded (%d chapters, %u chars)", src, chapters,
+                 (unsigned)t.chars);
+        err = ESP_ERR_TIMEOUT;
+    } else {
+        err = (chapters > 0 && (t.chars > 0 || t.images > 0)) ? ESP_OK : ESP_FAIL;   /* picture-only books count */
+    }
 
 done:
     if (out) fclose(out);
@@ -474,6 +508,7 @@ static void fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, u
 static void epub_picture(txt_t *t, const char *src)
 {
     if (!t->zip || t->images >= PICTURES_MAX || strncmp(src, "data:", 5) == 0) return;
+    if (txt_expired(t)) return;   /* picture decoding is the expensive part */
     char full[256];
     join_path(t->chap_dir, src, full, sizeof(full));
     int idx = picco_zip_find(t->zip, full);
@@ -639,12 +674,14 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         free(pdf);
         return ESP_FAIL;
     }
-    txt_t t = {.out = out, .newlines = 2, .space = true};
+    txt_t t = {.out = out, .newlines = 2, .space = true,
+               .deadline_us = esp_timer_get_time() + CONVERT_BUDGET_US};
 
     size_t cap = 256 * 1024;
     char *buf = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int streams = 0;
     for (const char *p = pdf; buf && (p = mem_find(p, end, "stream")) != NULL;) {
+        if (txt_expired(&t)) break;
         if (p > pdf + 3 && memcmp(p - 3, "end", 3) == 0) {
             p += 6;
             continue;
@@ -690,10 +727,18 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         }
         p = e + 9;
     }
+    if (t.aborted && t.chars >= 100)   /* partial PDF text beats no book; mark it */
+        fprintf(out, "\n[Truncated: this book was too large to convert fully on the Picco.]\n");
     free(buf);
     free(pdf);
     fclose(out);
     ESP_LOGI(TAG, "PDF %s: %d text streams, %u chars", src, streams, (unsigned)t.chars);
+    if (t.aborted && t.chars < 100) {
+        remove(dst);
+        return ESP_ERR_TIMEOUT;
+    }
+    if (t.aborted)
+        ESP_LOGW(TAG, "PDF %s: budget exceeded, keeping partial (%u chars)", src, (unsigned)t.chars);
     if (t.chars < 100) {
         remove(dst);
         return ESP_ERR_NOT_SUPPORTED; /* scanned or CID-font PDF */

@@ -96,7 +96,7 @@ static void ai_task(void *arg)
             .event_handler = on_http,
             .user_data = &body,
             .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = 45000,          /* model replies can take a while */
+            .timeout_ms = quiet ? 12000 : 45000,   /* suggestions must never hold Ask hostage */
             .max_redirection_count = 5,
             .buffer_size = 8192,
             .buffer_size_tx = 8192,
@@ -194,6 +194,7 @@ esp_err_t picco_ai_suggest_start(const char *context)
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL; return ESP_ERR_NO_MEM; }
     if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
     strlcpy(s_task, "suggest", sizeof(s_task));
+    if (s_sugg) s_sugg[0] = '\0';   /* stale suggestions from last time aren't fresh ones */
     s_quiet = true;
     s_busy = true;   /* not s_st.busy: nothing on screen says "Thinking" */
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
@@ -205,6 +206,8 @@ esp_err_t picco_ai_suggest_start(const char *context)
 }
 
 const char *picco_ai_suggestions(void) { return s_sugg ? s_sugg : ""; }
+bool picco_ai_busy(void) { return s_busy; }
+bool picco_ai_suggest_pending(void) { return s_busy && s_quiet; }
 
 void picco_ai_get_status(picco_ai_status_t *out) { if (out) *out = s_st; }
 const char *picco_ai_text(void) { return s_text ? s_text : ""; }
