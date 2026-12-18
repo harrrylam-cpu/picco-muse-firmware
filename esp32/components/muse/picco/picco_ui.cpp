@@ -31,6 +31,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_ai.h"
 #include "picco_pair.h"
 #include "picco_newsread.h"
+#include "picco_briefing.h"
 #include "picco_logs.h"
 #include "picco_task.h"
 extern "C" {
@@ -168,6 +169,11 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_APP_GRID_BASE = 650,  /* 16 Apps grid tiles */
     ACT_PICCO_APPS_PREV = 666,
     ACT_PICCO_APPS_NEXT = 667,
+    ACT_PICCO_DASH_NEWS = 668,   /* Fresh news: live dash briefing */
+    ACT_PICCO_NEWS_PREV = 669,   /* briefing page back */
+    ACT_PICCO_NEWS_NEXT = 670,   /* briefing page forward */
+    ACT_PICCO_NEWS_REFRESH = 671,
+    ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
 };
 
 static bool s_active = true;
@@ -281,7 +287,15 @@ static int s_doc_left_chars = -1;   /* characters after the saved page, for "min
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
 static bool s_muse_busy_drawn = false;
-static size_t s_muse_reply_drawn = 0;
+static uint32_t s_muse_seq_drawn = 0;
+static bool s_news_mode = false;      /* Muse page is showing Fresh news */
+static int s_news_page = 0;
+static size_t s_news_offsets[24];     /* byte offset of each briefing page */
+static size_t s_news_next_off = 0;    /* offset after the page just drawn */
+static bool s_news_has_next = false;
+static char s_news_options[5][96];   /* dash's tappable choices */
+static int s_news_option_count = 0;
+static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
 static int s_set_focus = 0;
 
 /* Sync & Sources page, and auto-sync. */
@@ -2301,7 +2315,10 @@ static void render_pet(Screen &screen)
     draw_button(screen, Rect{14, 530, (int16_t)bw, 64}, "Feed", ACT_PICCO_PET_FEED);
     draw_button(screen, Rect{(int16_t)(22 + bw), 530, (int16_t)bw, 64}, "Play", ACT_PICCO_PET_PLAY);
     draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 530, (int16_t)bw, 64}, "Nap", ACT_PICCO_PET_NAP);
-    draw_wrapped(30, 630, g_w - 60, FONT_M14,
+    /* The true-agent path: dash researches fresh news live (picco_muse_text). */
+    draw_button(screen, Rect{14, 610, (int16_t)(g_w - 28), 56}, "Fresh news from dash",
+                ACT_PICCO_DASH_NEWS, true);
+    draw_wrapped(30, 680, g_w - 60, FONT_M14,
                  "Tap dash, double-tap, triple-tap. Swipe up to feed, down to nap, sideways to play.",
                  3, 4, true, Color::DarkGray);
 }
@@ -3042,6 +3059,17 @@ static void render_list(Screen &screen)
         return;
     }
     draw_header(screen, "Today - News", true);
+    /* dash's briefing card: live fresh news, cached briefing until it lands. */
+    {
+        auto &t = screen.frame().target();
+        Rect card{14, 64, (int16_t)(g_w - 28), 72};
+        t.fill(card, Paint::solid(Color::LightGray), 14);
+        t.stroke(card, Paint::solid(Color::Black), 3, 14);
+        draw_pet(screen, 30, 80, 4, PET_IDLE);
+        draw_text(86, 76, FONT_M20, "Fresh news from dash");
+        draw_text(86, 106, FONT_M14, "dash researches it live - tap", Color::DarkGray);
+        screen.frame().hit(card, ACT_PICCO_DASH_NEWS);
+    }
     if (s_item_count == 0) {
         draw_text_centered(g_w / 2, 260, FONT_M20, "No news yet");
         draw_text_centered(g_w / 2, 300, FONT_M14, "Sync brings the day's articles here", Color::DarkGray);
@@ -3049,16 +3077,16 @@ static void render_list(Screen &screen)
     }
     /* Split screen: unread on the left, read cleared into the right column
      * (kept half a day, then deleted for good). */
-    const int col_w = (g_w - 36) / 2, row_h = 72, top = 104, per_page = 8;
+    const int col_w = (g_w - 36) / 2, row_h = 72, top = 176, per_page = 7;
     int n_read = 0;
     for (int i = 0; i < s_item_count; ++i)
         if (!s_items[i].is_dir && picco_news_is_read(s_items[i].path)) n_read++;
     char hdr[32];
     snprintf(hdr, sizeof(hdr), "UNREAD  %d", s_item_count - n_read);
-    draw_text(14, 76, FONT_M14, hdr, Color::DarkGray);
+    draw_text(14, 148, FONT_M14, hdr, Color::DarkGray);
     snprintf(hdr, sizeof(hdr), "READ  %d", n_read);
-    draw_text(22 + col_w, 76, FONT_M14, hdr, Color::DarkGray);
-    screen.frame().target().fill(Rect{(int16_t)(g_w / 2), 72, 2, (int16_t)(g_h - 140)},
+    draw_text(22 + col_w, 148, FONT_M14, hdr, Color::DarkGray);
+    screen.frame().target().fill(Rect{(int16_t)(g_w / 2), 144, 2, (int16_t)(g_h - 212)},
                                  Paint::solid(Color::DarkGray));
     int shown[2] = {0, 0}, total[2] = {0, 0};
     for (int i = 0; i < s_item_count; ++i) {
@@ -3359,32 +3387,143 @@ static void render_text_reader(Screen &screen)
     draw_reader_hint(screen, false);
 }
 
-static void render_muse_chat(Screen &screen)
+/* Fresh news (live dash briefing) and Ask dash share this page.
+ * Tap-driven protocol (Harry: NO typing): dash replies with bullet items
+ * then an "OPTIONS:" block of numbered choices; the firmware renders the
+ * bullets paged on top and the choices as big tap rows below. Tapping a
+ * choice sends it back to dash as the next turn, same format again.
+ * Live reply wins; before it lands (or link down) the cached briefing
+ * shows, so the page is never blank. */
+static void open_dash_news(bool force)
 {
-    draw_header(screen, "ASK MUSE", true);
-
+    s_news_mode = true;
+    s_news_page = 0;
+    s_news_offsets[0] = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
-
-    draw_button(screen, Rect{14, 70, (int16_t)(g_w - 28), 52}, LV_SYMBOL_EDIT " Type Prompt (Keyboard)",
-                ACT_PICCO_MUSE_TYPE, true);
-    draw_button(screen, Rect{14, 132, (int16_t)((g_w - 40) / 2), 46}, "Morning Briefing", ACT_PICCO_MUSE_QUICK1);
-    draw_button(screen, Rect{(int16_t)(26 + (g_w - 40) / 2), 132, (int16_t)((g_w - 40) / 2), 46},
-                "Summarize Book", ACT_PICCO_MUSE_QUICK2);
-
-    char stat[80];
-    snprintf(stat, sizeof(stat), "Status: %s", st.status[0] ? st.status : (st.connected ? "Connected" : "Offline"));
-    draw_text(16, 192, FONT_M14, stat, Color::DarkGray);
-
-    if (st.prompt[0]) {
-        char q[96];
-        snprintf(q, sizeof(q), "You: %.80s", st.prompt);
-        draw_text(16, 220, FONT_M16, q);
+    if (!st.busy && (force || !st.news || !picco_muse_reply()[0])) {
+        if (picco_muse_fresh_news() != ESP_OK)
+            picco_briefing_refresh_start();   /* fallback: cron briefing.txt */
     }
+    enter_page(HUB_MUSE_CHAT);
+}
 
-    if (st.reply[0]) {
-        draw_wrapped(16, 256, g_w - 32, FONT_M16, st.reply, 20, 6, false);
+/* Split reply into body (bullets) + options. Tolerant: OPTIONS:/Options:
+ * header, "1." / "1)" / "- " items. No block + turn done = default choices. */
+static const char *news_body_and_options(const char *reply, bool done)
+{
+    if (!s_news_body)
+        s_news_body = (char *)heap_caps_calloc(1, 6144, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_news_option_count = 0;
+    if (!s_news_body) return reply;
+    const char *opt = nullptr;
+    for (const char *p = reply; *p; p++) {
+        if ((p == reply || p[-1] == '\n') &&
+            (strncmp(p, "OPTIONS:", 8) == 0 || strncmp(p, "Options:", 8) == 0)) {
+            opt = p;
+            break;
+        }
     }
+    size_t body_len = opt ? (size_t)(opt - reply) : strlen(reply);
+    if (body_len > 6143) body_len = 6143;
+    memcpy(s_news_body, reply, body_len);
+    s_news_body[body_len] = '\0';
+    if (opt) {
+        const char *p = strchr(opt, '\n');
+        while (p && s_news_option_count < 5) {
+            p++;   /* start of a line */
+            while (*p == ' ' || *p == '\t') p++;
+            const char *line_end = strchr(p, '\n');
+            size_t len = line_end ? (size_t)(line_end - p) : strlen(p);
+            /* strip "1." / "1)" / "- " / "* " */
+            const char *t = p;
+            if (isdigit((unsigned char)*t)) {
+                while (isdigit((unsigned char)*t)) t++;
+                if (*t == '.' || *t == ')') t++;
+            } else if (*t == '-' || *t == '*') {
+                t++;
+            }
+            while (*t == ' ' || *t == '\t') t++;
+            size_t tlen = (size_t)((p + len) - t);
+            while (tlen && (t[tlen - 1] == ' ' || t[tlen - 1] == '\r')) tlen--;
+            if (tlen > 2) {
+                if (tlen > 95) tlen = 95;
+                memcpy(s_news_options[s_news_option_count], t, tlen);
+                s_news_options[s_news_option_count][tlen] = '\0';
+                s_news_option_count++;
+            }
+            p = line_end;
+        }
+    }
+    if (!s_news_option_count && done && reply[0]) {
+        const char *def[3] = {"New items", "Categories", "Read more: top story"};
+        for (int i = 0; i < 3; i++)
+            strlcpy(s_news_options[s_news_option_count++], def[i], 96);
+    }
+    return s_news_body;
+}
+
+static void render_muse_chat(Screen &screen)
+{
+    draw_header(screen, s_news_mode ? "Fresh news" : "Ask dash", true);
+    picco_muse_state_t st = {};
+    picco_muse_get_state(&st);
+    const char *reply = picco_muse_reply();
+    bool live = reply[0] != '\0';
+    const char *raw = live ? reply : picco_briefing_text();
+    const char *body = news_body_and_options(raw, !st.busy);
+    int n_opt = s_news_option_count;
+
+    char stat[112];
+    if (st.busy)
+        snprintf(stat, sizeof(stat), "%s (%us)", st.status, (unsigned)st.elapsed_s);
+    else if (live)
+        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "From dash");
+    else if (body[0])
+        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
+    else
+        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
+    draw_text(16, 66, FONT_M14, stat, Color::DarkGray);
+    if (st.busy && !live)
+        draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK);
+
+    /* Options are big tap rows pinned above the page buttons; bullets page
+     * in whatever space is left. */
+    const int opt_h = 54, opt_gap = 8;
+    int opt_top = g_h - 76 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
+    const int top = 96, bottom = opt_top - 8;
+    if (body[0]) {
+        if (s_news_page < 0) s_news_page = 0;
+        if (s_news_page > 23) s_news_page = 23;
+        size_t off = s_news_offsets[s_news_page];
+        if (off >= strlen(body)) { s_news_page = 0; off = 0; }
+        const char *end = draw_page(18, top, g_w - 36, FONT_M16, body + off,
+                                    (bottom - top) / (line_height(FONT_M16) + 6), 6);
+        s_news_next_off = (size_t)(end - body);
+        s_news_has_next = *end != '\0';
+        if (s_news_has_next && s_news_page + 1 < 24)
+            s_news_offsets[s_news_page + 1] = s_news_next_off;
+    } else if (!st.busy) {
+        draw_wrapped(30, 200, g_w - 60, FONT_M16,
+                     "No briefing yet. Fresh news asks dash to research "
+                     "Richmond/Vancouver, Canada, world, tech and manga right now.",
+                     6, 6, true, Color::DarkGray);
+    }
+    for (int i = 0; i < n_opt; i++) {
+        Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
+        auto &t = screen.frame().target();
+        t.stroke(r, Paint::solid(Color::Black), 2, 14);
+        draw_wrapped(r.x + 18, r.y + 8, r.width - 36, FONT_M16, s_news_options[i], 2, 2, false);
+        if (!st.busy)
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
+    }
+    if (s_news_page > 0)
+        draw_button(screen, Rect{14, (int16_t)(g_h - 64), 110, 52}, "< Prev", ACT_PICCO_NEWS_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w / 2 - 90), (int16_t)(g_h - 64), 180, 52},
+                st.busy ? "Researching..." : "Fresh news", ACT_PICCO_NEWS_REFRESH, true);
+    if (s_news_has_next)
+        draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)(g_h - 64), 110, 52},
+                    "Next >", ACT_PICCO_NEWS_NEXT);
 }
 
 static void render_opds(Screen &screen)
@@ -3629,6 +3768,9 @@ static void auto_sync_tick(int64_t now_us)
         s_crash_try_us = now_us + 120000000LL;
         picco_logs_upload_async("after a crash");
     }
+    if (!s_living_wake && picco_sd_mounted() && wifi_online(nullptr, 0) &&
+        picco_briefing_stale(6 * 3600))
+        picco_briefing_refresh_start();
     if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
     s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
     if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
@@ -3958,12 +4100,40 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_READ_TRASH:
         trash_article();
         break;
+    case ACT_PICCO_DASH_NEWS:
+        toast("Fresh news");
+        open_dash_news(false);
+        break;
+    case ACT_PICCO_NEWS_REFRESH:
+        open_dash_news(true);
+        break;
+    default:
+        if (ev.action >= ACT_PICCO_NEWS_OPT_BASE && ev.action < ACT_PICCO_NEWS_OPT_BASE + 5) {
+            int i = (int)(ev.action - ACT_PICCO_NEWS_OPT_BASE);
+            if (i < s_news_option_count) {
+                toast(s_news_options[i]);
+                s_news_page = 0;
+                s_news_offsets[0] = 0;
+                if (picco_muse_tap_option(s_news_options[i]) != ESP_OK)
+                    toast("dash is busy or offline");
+                request_draw();
+            }
+        }
+        break;
+    case ACT_PICCO_NEWS_PREV:
+        if (s_news_page > 0) s_news_page--;
+        request_draw();
+        break;
+    case ACT_PICCO_NEWS_NEXT:
+        if (s_news_has_next && s_news_page + 1 < 24) s_news_page++;
+        request_draw();
+        break;
     case ACT_PICCO_MUSE_TYPE:
+        s_news_mode = false;
         open_keyboard(KB_MUSE_PROMPT, HUB_MUSE_CHAT);
         break;
     case ACT_PICCO_MUSE_QUICK1:
-        picco_muse_send_text("Give me a concise 5-bullet morning news and weather briefing for my e-ink reader.");
-        request_draw();
+        open_dash_news(true);
         break;
     case ACT_PICCO_MUSE_QUICK2: {
         char q[192];
@@ -4068,6 +4238,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             picco_sources_add_start(s_kb_buf);
             enter_page(HUB_SYNC);
         } else if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
+            s_news_mode = false;
+            s_news_page = 0;
+            s_news_offsets[0] = 0;
             picco_muse_send_text(s_kb_buf);
             enter_page(HUB_MUSE_CHAT);
         } else if (s_kb_target == KB_LIBRARY_SEARCH && s_kb_buf[0]) {
@@ -4082,8 +4255,6 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         } else {
             enter_page(s_kb_return);
         }
-        break;
-    default:
         break;
     }
 }
@@ -4195,6 +4366,10 @@ void picco_hub_setup(App &app)
     const freeink::ui::ActionId acts[] = {
         ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
+        ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),
         ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH,
         ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_UPLOAD, ACT_PICCO_SRC_SIGNIN,
         ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
@@ -4387,6 +4562,12 @@ static void apply_key(int key)
     case HUB_ASSIST:
         assist_key(key);
         break;
+    case HUB_MUSE_CHAT:
+        if (key == PICCO_KEY_DOWN) { if (s_news_has_next && s_news_page + 1 < 24) s_news_page++; }
+        else if (key == PICCO_KEY_UP) { if (s_news_page > 0) s_news_page--; }
+        else { go_back(); return; }
+        request_draw();
+        break;
     case HUB_PAIR:
         if (key == PICCO_KEY_SELECT) { picco_pair_start(); request_draw(); }
         break;
@@ -4507,6 +4688,9 @@ static bool quiet_sync_step(void)
         picco_sync_get_status(&st);
         if (st.running && now <= s_deadline) return true;
         if (st.ok) picco_update_mark_healthy();
+        /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
+         * (Live Fresh news is on demand; this keeps the cache warm.) */
+        if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
         /* Then a new build, if there is one: it installs and comes back asleep. */
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
@@ -4761,14 +4945,17 @@ static bool hub_tick_inner(void)
         }
         return false;
     }
+    picco_muse_tick();   /* settle/timeout for a live dash turn */
     if (s_active && s_page == HUB_MUSE_CHAT) {
         picco_muse_state_t st = {};
         picco_muse_get_state(&st);
-        size_t rl = strlen(st.reply);
-        if (st.busy != s_muse_busy_drawn || rl != s_muse_reply_drawn) {
+        static uint32_t brief_seq_drawn = 0;
+        if (st.busy != s_muse_busy_drawn || st.seq != s_muse_seq_drawn ||
+            picco_briefing_seq() != brief_seq_drawn) {
             s_muse_busy_drawn = st.busy;
-            s_muse_reply_drawn = rl;
-            return true;   /* only when the reply grew or the state changed */
+            s_muse_seq_drawn = st.seq;
+            brief_seq_drawn = picco_briefing_seq();
+            return true;   /* only when the reply/status changed */
         }
         return false;
     }
@@ -4842,6 +5029,11 @@ bool picco_hub_swipe(int dx, int dy, int y0)
             }
             request_draw();
         }
+        return true;
+    case HUB_MUSE_CHAT:
+        if ((vertical ? dy < 0 : dx < 0)) { if (s_news_has_next && s_news_page + 1 < 24) s_news_page++; }
+        else if (s_news_page > 0) s_news_page--;
+        request_draw();
         return true;
     case HUB_APPS:
         if ((s_apps_page + 1) * 16 < s_app_count + 1 && (vertical ? dy < 0 : dx < 0)) s_apps_page++;

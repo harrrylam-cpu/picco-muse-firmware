@@ -1,0 +1,23 @@
+dash briefing - sample, replaced by dash on schedule
+
+Hey Harry - this is the fallback briefing. Tap Dash, then Fresh news,
+and I'll research the real thing live. This file is what I publish on
+a schedule (morning and evening) so the Picco always has something
+fresh even when the live link is asleep.
+
+RICHMOND AND VANCOUVER BC
+- (dash fills this in: city hall, transit, weather that matters)
+
+CANADA
+- (the one or two stories a Canadian should actually know)
+
+WORLD
+- (what moved, briefly, with the source named)
+
+TECH
+- (releases, outages, and anything touching your devices)
+
+MANGA
+- (new chapters and releases worth your shelf)
+
+Briefing first, doomscroll never. - dash

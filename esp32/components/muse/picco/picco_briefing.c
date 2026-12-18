@@ -1,0 +1,123 @@
+/*
+ * BOOX Picco — briefing.txt fallback fetch (see picco_briefing.h).
+ * Fetch discipline mirrors picco_store.c's fetch_to_file: 8 KB header
+ * buffer (GitHub's redirect headers overflow smaller), .part + rename,
+ * content-length integrity, size cap.
+ */
+#include "picco_briefing.h"
+#include "picco_task.h"
+#include "picco_hw.h"
+#include "picco_http.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+
+static const char *TAG = "picco.briefing";
+
+#define BRIEFING_URL "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/briefing.txt"
+#define BRIEFING_MAX (16 * 1024)
+
+static volatile bool s_busy;
+static uint32_t s_seq;
+static char *s_text;          /* PSRAM cache of the file */
+static time_t s_text_mtime;
+
+static void fetch_task(void *arg)
+{
+    (void)arg;
+    mkdir("/sdcard/.picco_state", 0775);
+    esp_http_client_config_t cfg = {
+        .url = BRIEFING_URL,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 20000,
+        .max_redirection_count = 5,
+        .buffer_size = 8192,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.part", PICCO_BRIEFING_PATH);
+    FILE *f = c ? fopen(tmp, "wb") : NULL;
+    esp_err_t err = ESP_FAIL;
+    size_t total = 0;
+    int64_t want = -1;
+    if (c && f && picco_http_open_follow(c) >= 0 &&
+        esp_http_client_get_status_code(c) == 200) {
+        want = esp_http_client_get_content_length(c);
+        uint8_t buf[1024];
+        int n;
+        err = ESP_OK;
+        while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
+            total += (size_t)n;
+            if (total > BRIEFING_MAX || fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
+                err = ESP_FAIL;
+                break;
+            }
+        }
+        if (n < 0) err = ESP_FAIL;
+    }
+    if (f && fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+    if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
+    if (c) esp_http_client_cleanup(c);
+    if (err == ESP_OK) {
+        remove(PICCO_BRIEFING_PATH);
+        err = rename(tmp, PICCO_BRIEFING_PATH) == 0 ? ESP_OK : ESP_FAIL;
+    } else {
+        remove(tmp);
+    }
+    ESP_LOGI(TAG, "briefing.txt fetch: %s (%u bytes)",
+             err == ESP_OK ? "ok" : "failed, keeping cache", (unsigned)total);
+    s_text_mtime = 0;   /* force reload on next read */
+    s_seq++;
+    s_busy = false;
+    picco_task_exit();
+}
+
+esp_err_t picco_briefing_refresh_start(void)
+{
+    if (s_busy) return ESP_ERR_INVALID_STATE;
+    if (!picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    s_busy = true;
+    if (!picco_task_spawn(fetch_task, "picco_brief", 8192, NULL, 3)) {
+        s_busy = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+bool picco_briefing_busy(void) { return s_busy; }
+uint32_t picco_briefing_seq(void) { return s_seq; }
+
+const char *picco_briefing_text(void)
+{
+    struct stat st;
+    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return "";
+    if (s_text && s_text_mtime == st.st_mtime) return s_text;
+    if (!s_text)
+        s_text = (char *)heap_caps_calloc(1, BRIEFING_MAX + 1,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_text) return "";
+    FILE *f = fopen(PICCO_BRIEFING_PATH, "rb");
+    if (!f) return "";
+    size_t got = fread(s_text, 1, BRIEFING_MAX, f);
+    fclose(f);
+    s_text[got] = '\0';
+    s_text_mtime = st.st_mtime;
+    return s_text;
+}
+
+bool picco_briefing_stale(uint32_t max_age_s)
+{
+    struct stat st;
+    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return true;
+    time_t now = time(NULL);
+    if (now < 1700000000) return false;   /* clock unset: don't churn */
+    return now - st.st_mtime > (time_t)max_age_s;
+}

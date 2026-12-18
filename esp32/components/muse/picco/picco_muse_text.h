@@ -1,12 +1,24 @@
 /*
  * Text-first Muse Agent client for BOOX Picco (no mic/speaker).
- * Sends typed prompts over Home Link's encrypted Noise session (POST /chat/stream)
- * and buffers reply text for crisp E-Ink reading and /sdcard/muse/ archiving.
+ *
+ * This is the LIVE dash path: a typed prompt goes to Harry's real Muse
+ * agent (dash) over Home Link's encrypted Noise session, and the agent's
+ * reply streams back. Protocol (same as muse_chat_link.c, which only does
+ * voice notes on this board because CONFIG_MUSE_HATCH=n):
+ *   1. POST /chat/subscribe {}        -> NDJSON reply events, held open
+ *   2. POST /chat/stream {node_id, message, output_modality:"text"}
+ *                                     -> ack {message_id, reply_to_message_id}
+ *   3. delta.text_append events accumulate; message.assistant /
+ *      delta.message_done finals commit. Correlated by reply_to_message_id.
+ * The turn ends after a quiet settle once a final arrived, or on timeout.
+ * Replies are archived to /sdcard/muse/; a fresh-news turn also refreshes
+ * the briefing cache (/sdcard/.picco_state/dash-briefing.txt).
  */
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -14,15 +26,29 @@ extern "C" {
 #endif
 
 typedef struct {
-    bool busy;
-    bool connected;
+    bool busy;          /* a turn is in flight (research can take minutes) */
+    bool connected;     /* Link session ready to take a turn */
+    bool ok;            /* last finished turn produced a reply */
+    bool news;          /* the current/last turn is a fresh-news briefing */
     char prompt[256];
-    char reply[2048];
-    char status[64];
+    char status[80];
+    uint32_t seq;       /* bumps on every change (reply growth included) */
+    uint32_t elapsed_s; /* seconds since the turn started, while busy */
 } picco_muse_state_t;
 
+/* Send a typed prompt to dash. ESP_ERR_INVALID_STATE if busy or Link down. */
 esp_err_t picco_muse_send_text(const char *prompt);
+/* Harry's "Fresh news": dash researches and writes a briefing, live. */
+esp_err_t picco_muse_fresh_news(void);
+/* Tap-driven follow-up: Harry tapped one of dash's OPTIONS choices. */
+esp_err_t picco_muse_tap_option(const char *choice);
+void picco_muse_cancel(void);
+/* Drive settle/timeout finalization; call from the UI tick. Cheap. */
+void picco_muse_tick(void);
 void picco_muse_get_state(picco_muse_state_t *out);
+/* Reply so far (committed finals + streaming delta), NUL-terminated.
+ * Owned by the client; copy it if you keep it across turns. */
+const char *picco_muse_reply(void);
 
 #ifdef __cplusplus
 }

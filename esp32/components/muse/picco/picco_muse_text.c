@@ -1,36 +1,120 @@
 /*
- * BOOX Picco — Text-First Muse Agent Client over Home Link's Noise Session.
+ * BOOX Picco — live typed turns to dash (the Muse agent) over Home Link.
+ *
+ * Why not muse_chat_link.c: on this board (CONFIG_MUSE_HATCH=n) that backend
+ * only carries voice notes (WAV upload, 1 KB caption replies, 60 s timeout).
+ * A fresh-news turn is typed text, a multi-KB reply, and minutes of agent
+ * research, so this client speaks the same wire protocol itself:
+ * subscribe first (replies never ride the /chat/stream response — that is
+ * only an ack with message ids), then post {node_id, message,
+ * output_modality:"text"}, then collect delta/final events correlated by
+ * reply_to_message_id. Headers and event shapes mirror muse_chat_link.c.
  */
-
 #include "picco_muse_text.h"
 #include "picco_hw.h"
 #include "muse_link.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+/* Provided by the app glue (esp32/main/muse_glue.c): Link's node id, the
+ * identity link.register sends. Every /chat/stream body must name it. */
+const char *muse_chat_node_id(void);
+
 static const char *TAG = "picco.muse";
+
+#define REPLY_MAX 6144        /* committed finals + live delta, PSRAM */
+#define SUB_LINE_MAX 16384        /* one subscription NDJSON line, PSRAM */
+#define ACK_MAX 2048
+#define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
+#define TIMEOUT_US 240000000LL /* agent research is slow; 4 min cap */
+#define BRIEFING_CACHE "/sdcard/.picco_state/dash-briefing.txt"
 
 static picco_muse_state_t s_state;
 static SemaphoreHandle_t s_lock;
-static char s_line_buf[1024];
+static char *s_committed;     /* PSRAM, finals joined */
+static char *s_delta;         /* PSRAM, streaming text of the open message */
+static char *s_reply;         /* PSRAM, committed + delta, for the UI */
+static char *s_line;          /* PSRAM, subscription line gather */
 static size_t s_line_len;
+static bool s_line_overflow;
+static char s_ack[ACK_MAX];
+static size_t s_ack_len;
+static int64_t s_sub_id, s_post_id;
+static uint32_t s_gen;        /* bumped per turn; stale frames dropped */
+static char s_note_id[80], s_parent_id[80];
+static char s_delta_msg[80];
+static char s_seen[4][80];    /* final message ids already committed */
+static int s_seen_count;
+static bool s_have_final;
+static int64_t s_started_us, s_last_event_us;
 
 static void ensure_lock(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
 }
 
-static void save_reply_to_sd(const char *prompt, const char *reply)
+static char *psram(size_t n)
 {
-    if (!picco_sd_mounted() || !reply || !reply[0]) return;
+    return (char *)heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+static bool ensure_buffers(void)
+{
+    if (!s_committed) s_committed = psram(REPLY_MAX);
+    if (!s_delta) s_delta = psram(REPLY_MAX);
+    if (!s_reply) s_reply = psram(REPLY_MAX);
+    if (!s_line) s_line = psram(SUB_LINE_MAX);
+    return s_committed && s_delta && s_reply && s_line;
+}
+
+/* Append whole UTF-8 characters; never split a sequence at the cap. */
+static void append_text(char *out, size_t cap, const char *text)
+{
+    size_t used = strlen(out), n = strlen(text);
+    if (used + 1 >= cap) return;
+    if (n >= cap - used) {
+        n = cap - used - 1;
+        while (n && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(out + used, text, n);
+    out[used + n] = '\0';
+}
+
+static void rebuild_reply_locked(void)
+{
+    s_reply[0] = '\0';
+    append_text(s_reply, REPLY_MAX, s_committed);
+    if (s_delta[0]) {
+        if (s_reply[0]) append_text(s_reply, REPLY_MAX, "\n\n");
+        append_text(s_reply, REPLY_MAX, s_delta);
+    }
+    s_state.seq++;
+}
+
+static void set_status_locked(const char *msg)
+{
+    strlcpy(s_state.status, msg, sizeof(s_state.status));
+    s_state.seq++;
+    ESP_LOGI(TAG, "%s", msg);
+}
+
+static void save_reply_locked(void)
+{
+    if (!picco_sd_mounted() || !s_reply[0]) return;
+    mkdir("/sdcard/muse", 0775);
     time_t now = time(NULL);
     struct tm t = {0};
     localtime_r(&now, &t);
@@ -39,125 +123,415 @@ static void save_reply_to_sd(const char *prompt, const char *reply)
              t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
     FILE *f = fopen(path, "wb");
     if (f) {
-        fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n", prompt, reply);
+        fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n",
+                s_state.prompt, s_reply);
         fclose(f);
+    }
+    if (s_state.news) {
+        /* The briefing cache: what Today/Dash show when live is unreachable,
+         * and what the cron-published briefing.txt would otherwise supply. */
+        mkdir("/sdcard/.picco_state", 0775);
+        char tmp[160];
+        snprintf(tmp, sizeof(tmp), "%s.part", BRIEFING_CACHE);
+        f = fopen(tmp, "wb");
+        if (f) {
+            fprintf(f, "dash briefing - %04d-%02d-%02d %02d:%02d\n\n%s\n",
+                    t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, s_reply);
+            if (fclose(f) == 0) {
+                remove(BRIEFING_CACHE);
+                rename(tmp, BRIEFING_CACHE);
+            } else {
+                remove(tmp);
+            }
+        }
     }
 }
 
-static void parse_ndjson_line(const char *line)
+/* End the turn. Caller holds the lock; requests are cancelled outside it
+ * (cancel may wait on Link's session task, which calls our callbacks). */
+static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int64_t *cancel_post)
+{
+    *cancel_sub = s_sub_id;
+    *cancel_post = s_post_id;
+    s_sub_id = s_post_id = 0;
+    s_gen++;
+    s_state.busy = false;
+    s_state.ok = ok;
+    if (ok) save_reply_locked();
+    set_status_locked(status);
+}
+
+static void cancel_both(int64_t sub, int64_t post)
+{
+    if (sub) muse_link_req_cancel(sub);
+    if (post) muse_link_req_cancel(post);
+}
+
+static bool related_locked(const char *msg, const char *reply_to)
+{
+    (void)msg;
+    if (!s_note_id[0]) return true;   /* ack not in yet: provisional */
+    if (!reply_to[0]) return true;    /* unparented live replies follow the turn */
+    return strcmp(reply_to, s_note_id) == 0 || strcmp(reply_to, s_parent_id) == 0;
+}
+
+static bool seen_locked(const char *msg)
+{
+    for (int i = 0; i < s_seen_count; i++)
+        if (strcmp(s_seen[i], msg) == 0) return true;
+    return false;
+}
+
+static void commit_final_locked(const char *msg, const char *text)
+{
+    if (!text[0] || seen_locked(msg)) return;
+    if (s_seen_count < 4) strlcpy(s_seen[s_seen_count++], msg, sizeof(s_seen[0]));
+    if (s_committed[0]) append_text(s_committed, REPLY_MAX, "\n\n");
+    append_text(s_committed, REPLY_MAX, text);
+    if (strcmp(s_delta_msg, msg) == 0) {
+        s_delta[0] = '\0';
+        s_delta_msg[0] = '\0';
+    }
+    s_have_final = true;
+    set_status_locked("dash is writing...");
+    rebuild_reply_locked();
+}
+
+static const char *field_str(const cJSON *obj, const char *key)
+{
+    const char *v = cJSON_GetStringValue(cJSON_GetObjectItem(obj, key));
+    return v ? v : "";
+}
+
+/* One subscription NDJSON line: {"type":"event","seq":N,"payload":{...}}.
+ * Field names mirror muse_chat_link.c's row parser. Caller holds the lock. */
+static void parse_event_locked(const char *line)
 {
     cJSON *root = cJSON_Parse(line);
     if (!root) return;
-    cJSON *ev = cJSON_GetObjectItem(root, "event");
-    cJSON *txt = cJSON_GetObjectItem(root, "display_text");
-    if (!cJSON_IsString(txt)) txt = cJSON_GetObjectItem(root, "text");
-    if (!cJSON_IsString(txt)) txt = cJSON_GetObjectItem(root, "content");
+    const cJSON *payload = cJSON_GetObjectItem(root, "payload");
+    const cJSON *p = cJSON_IsObject(payload) ? payload : root;
+    const char *event = field_str(p, "event_name");
+    if (!event[0]) event = field_str(p, "event");
+    const char *msg = field_str(p, "message_id");
+    if (!msg[0]) msg = field_str(p, "id");
+    const char *reply_to = field_str(p, "reply_to_message_id");
+    if (!reply_to[0]) reply_to = field_str(p, "parent_message_id");
+    const char *text = field_str(p, "display_text");
+    if (!text[0]) text = field_str(p, "content");
+    if (!text[0]) text = field_str(p, "text");
+    const cJSON *ready = cJSON_GetObjectItem(p, "display_text_ready");
+    bool is_ready = !cJSON_IsBool(ready) || cJSON_IsTrue(ready);
 
-    if (cJSON_IsString(txt) && txt->valuestring[0]) {
-        bool is_delta = cJSON_IsString(ev) && strcmp(ev->valuestring, "delta.text_append") == 0;
-        if (is_delta) {
-            size_t cur = strlen(s_state.reply);
-            if (cur + 1 < sizeof(s_state.reply)) {
-                strlcpy(s_state.reply + cur, txt->valuestring, sizeof(s_state.reply) - cur);
+    if (msg[0] && related_locked(msg, reply_to)) {
+        if (strcmp(event, "delta.text_append") == 0) {
+            if (strcmp(s_delta_msg, msg) != 0) {
+                /* A new streaming message: commit any un-finalized delta of
+                 * the previous one rather than losing it. */
+                if (s_delta[0] && s_delta_msg[0]) commit_final_locked(s_delta_msg, s_delta);
+                s_delta[0] = '\0';
+                strlcpy(s_delta_msg, msg, sizeof(s_delta_msg));
             }
-        } else {
-            strlcpy(s_state.reply, txt->valuestring, sizeof(s_state.reply));
+            append_text(s_delta, REPLY_MAX, text);
+            s_last_event_us = esp_timer_get_time();
+            set_status_locked("dash is writing...");
+            rebuild_reply_locked();
+        } else if (strcmp(event, "delta.message_done") == 0 ||
+                   (strcmp(event, "message.assistant") == 0 && is_ready)) {
+            /* Final text wins; fall back to the accumulated delta. */
+            const char *final = text[0] ? text
+                                : (strcmp(s_delta_msg, msg) == 0 ? s_delta : "");
+            char *copy = NULL;
+            if (final == s_delta && s_delta[0]) {
+                copy = psram(strlen(s_delta) + 1);
+                if (copy) strcpy(copy, s_delta);
+                final = copy ? copy : "";
+            }
+            commit_final_locked(msg, final);
+            free(copy);
+            s_last_event_us = esp_timer_get_time();
         }
     }
     cJSON_Delete(root);
 }
 
-static void on_chat_chunk(void *ctx, int status, const uint8_t *data, size_t len, bool end)
-{
-    (void)ctx;
-    ensure_lock();
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+typedef struct {
+    uint32_t gen;
+    bool sub;
+} frame_ctx_t;
+static frame_ctx_t s_sub_ctx, s_post_ctx;
 
-    if (status < 0 || (status >= 400 && status != 0)) {
-        snprintf(s_state.status, sizeof(s_state.status), "Muse error (%d)", status);
-        s_state.busy = false;
+static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    frame_ctx_t *fc = (frame_ctx_t *)ctx;
+    ensure_lock();
+    int64_t cancel_sub = 0, cancel_post = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (fc->gen != s_gen || !s_state.busy) {
         xSemaphoreGive(s_lock);
         return;
     }
-
-    for (size_t i = 0; i < len; ++i) {
-        char c = (char)data[i];
-        if (c == '\n') {
-            s_line_buf[s_line_len] = '\0';
-            if (s_line_len > 0) parse_ndjson_line(s_line_buf);
-            s_line_len = 0;
-        } else if (s_line_len + 1 < sizeof(s_line_buf)) {
-            s_line_buf[s_line_len++] = c;
+    if (status < 0 || status >= 400) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below", status);
+        finish_locked(false, msg, &cancel_sub, &cancel_post);
+        xSemaphoreGive(s_lock);
+        cancel_both(0, cancel_post);   /* sub already ended */
+        return;
+    }
+    if (status == 200) {
+        for (size_t i = 0; i < len; i++) {
+            char c = (char)data[i];
+            if (c == '\n') {
+                if (!s_line_overflow && s_line_len > 0) {
+                    s_line[s_line_len] = '\0';
+                    parse_event_locked(s_line);
+                }
+                s_line_len = 0;
+                s_line_overflow = false;
+            } else if (s_line_len + 1 < SUB_LINE_MAX) {
+                s_line[s_line_len++] = c;
+            } else {
+                s_line_overflow = true;   /* skip to the newline, keep going */
+            }
         }
     }
-
-    if (end) {
-        if (s_line_len > 0) {
-            s_line_buf[s_line_len] = '\0';
-            parse_ndjson_line(s_line_buf);
-            s_line_len = 0;
-        }
-        strlcpy(s_state.status, s_state.reply[0] ? "Done" : "Sent to Muse", sizeof(s_state.status));
-        s_state.busy = false;
-        save_reply_to_sd(s_state.prompt, s_state.reply);
+    if (end && s_state.busy && !s_have_final) {
+        finish_locked(false, "dash went quiet - cached briefing below", &cancel_sub, &cancel_post);
+        xSemaphoreGive(s_lock);
+        cancel_both(0, cancel_post);
+        return;
     }
-
     xSemaphoreGive(s_lock);
 }
 
-esp_err_t picco_muse_send_text(const char *prompt)
+static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    frame_ctx_t *fc = (frame_ctx_t *)ctx;
+    ensure_lock();
+    int64_t cancel_sub = 0, cancel_post = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (fc->gen != s_gen || !s_state.busy) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    if (len && s_ack_len + len < ACK_MAX) {
+        memcpy(s_ack + s_ack_len, data, len);
+        s_ack_len += len;
+        s_ack[s_ack_len] = '\0';
+    }
+    if (!end) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    s_post_id = 0;
+    if (status != 200) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "dash didn't take it (%d) - cached briefing below", status);
+        finish_locked(false, msg, &cancel_sub, &cancel_post);
+        xSemaphoreGive(s_lock);
+        cancel_both(cancel_sub, 0);
+        return;
+    }
+    cJSON *root = cJSON_Parse(s_ack);
+    const cJSON *result = root ? cJSON_GetObjectItem(root, "result") : NULL;
+    const cJSON *r = cJSON_IsObject(result) ? result : root;
+    strlcpy(s_note_id, r ? field_str(r, "message_id") : "", sizeof(s_note_id));
+    strlcpy(s_parent_id, r ? field_str(r, "reply_to_message_id") : "", sizeof(s_parent_id));
+    cJSON_Delete(root);
+    if (!s_note_id[0]) {
+        finish_locked(false, "dash didn't take it - cached briefing below", &cancel_sub, &cancel_post);
+        xSemaphoreGive(s_lock);
+        cancel_both(cancel_sub, 0);
+        return;
+    }
+    ESP_LOGI(TAG, "turn acked, waiting on dash");
+    set_status_locked(s_state.news ? "dash is researching fresh news..." : "dash is thinking...");
+    xSemaphoreGive(s_lock);
+}
+
+static bool open_req(bool sub, const char *path, int64_t *out_id)
+{
+    char req_id[40];
+    snprintf(req_id, sizeof(req_id), "muse-%08" PRIx32 "-%08" PRIx32, esp_random(), esp_random());
+    const char *headers[] = {"x-request-id", req_id, "x-app-id", "hatch-web",
+                             "Content-Type", "application/json",
+                             "Accept", sub ? "application/x-ndjson" : "application/json", NULL};
+    frame_ctx_t *fc = sub ? &s_sub_ctx : &s_post_ctx;
+    fc->gen = s_gen;
+    fc->sub = sub;
+    *out_id = muse_link_req_open("POST", path, headers, false,
+                                 sub ? on_sub_frame : on_post_frame, fc);
+    return *out_id != 0;
+}
+
+static esp_err_t send_turn(const char *prompt, bool news)
 {
     if (!prompt || !prompt[0]) return ESP_ERR_INVALID_ARG;
     ensure_lock();
-
     if (!muse_link_req_ready()) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        strlcpy(s_state.status, "Pair with Muse app & connect Wi-Fi first", sizeof(s_state.status));
-        s_state.connected = false;
+        s_state.news = news;
+        set_status_locked("Pair with Muse and connect Wi-Fi first");
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const char *node = muse_chat_node_id();
+    if (!node || !node[0]) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_state.news = news;
+        set_status_locked("dash isn't reachable yet - try again");
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    strlcpy(s_state.prompt, prompt, sizeof(s_state.prompt));
-    s_state.reply[0] = '\0';
-    strlcpy(s_state.status, "Asking Muse...", sizeof(s_state.status));
-    s_state.busy = true;
-    s_state.connected = true;
+    if (s_state.busy) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!ensure_buffers()) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_NO_MEM;
+    }
+    s_gen++;
+    s_committed[0] = s_delta[0] = s_reply[0] = '\0';
     s_line_len = 0;
+    s_line_overflow = false;
+    s_ack_len = 0;
+    s_ack[0] = '\0';
+    s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
+    s_seen_count = 0;
+    s_have_final = false;
+    s_started_us = s_last_event_us = esp_timer_get_time();
+    strlcpy(s_state.prompt, prompt, sizeof(s_state.prompt));
+    s_state.busy = true;
+    s_state.ok = false;
+    s_state.news = news;
+    set_status_locked("Asking dash...");
     xSemaphoreGive(s_lock);
 
-    cJSON *body = cJSON_CreateObject();
-    cJSON_AddStringToObject(body, "text", prompt);
-    cJSON_AddStringToObject(body, "source", "boox-picco");
-    char *json = cJSON_PrintUnformatted(body);
-    cJSON_Delete(body);
-    if (!json) return ESP_ERR_NO_MEM;
-
-    static const char *const headers[] = {"Content-Type: application/json", NULL};
-    int64_t req_id = muse_link_req_open("POST", "/chat/stream", headers, false, on_chat_chunk, NULL);
-    if (req_id <= 0) {
-        free(json);
+    /* Subscribe BEFORE posting, so no reply event can slip past. */
+    int64_t sub_id = 0, post_id = 0;
+    bool ok = open_req(true, "/chat/subscribe", &sub_id) &&
+              muse_link_req_send(sub_id, "{}", 2, true, 5000);
+    if (ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_state.busy = false;
-        strlcpy(s_state.status, "Failed to open Muse session", sizeof(s_state.status));
+        s_sub_id = sub_id;
         xSemaphoreGive(s_lock);
+    }
+    cJSON *body = NULL;
+    char *json = NULL;
+    if (ok) {
+        body = cJSON_CreateObject();
+        if (body) {
+            cJSON_AddStringToObject(body, "node_id", node);
+            cJSON_AddStringToObject(body, "message", prompt);
+            cJSON_AddStringToObject(body, "output_modality", "text");
+            json = cJSON_PrintUnformatted(body);
+        }
+        ok = json && open_req(false, "/chat/stream", &post_id) &&
+             muse_link_req_send(post_id, json, strlen(json), true, 5000);
+        if (ok) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_post_id = post_id;
+            xSemaphoreGive(s_lock);
+        }
+    }
+    cJSON_Delete(body);
+    free(json);
+    if (!ok) {
+        int64_t cancel_sub = 0, cancel_post = 0;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_state.busy) finish_locked(false, "Couldn't reach dash - cached briefing below",
+                                        &cancel_sub, &cancel_post);
+        xSemaphoreGive(s_lock);
+        cancel_both(sub_id ? sub_id : cancel_sub, post_id ? post_id : cancel_post);
         return ESP_FAIL;
     }
-
-    bool sent = muse_link_req_send(req_id, json, strlen(json), true, 5000);
-    free(json);
-    if (!sent) {
-        muse_link_req_cancel(req_id);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_state.busy = false;
-        strlcpy(s_state.status, "Send timed out", sizeof(s_state.status));
-        xSemaphoreGive(s_lock);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    ESP_LOGI(TAG, "Sent text prompt to Muse (%u bytes)", (unsigned)strlen(prompt));
+    ESP_LOGI(TAG, "typed turn sent to dash (%u bytes%s)", (unsigned)strlen(prompt),
+             news ? ", fresh news" : "");
     return ESP_OK;
+}
+
+esp_err_t picco_muse_send_text(const char *prompt)
+{
+    return send_turn(prompt, false);
+}
+
+esp_err_t picco_muse_fresh_news(void)
+{
+    /* The prompt is the product: a true agent researches NOW, in dash's
+     * voice, shaped for a 480x800 e-ink page. Keep it under the reply cap. */
+    return send_turn(
+        "Fresh news for my Picco e-ink reader, please - research what is "
+        "actually new right now, don't just recap old headlines. I will "
+        "not type: this is tap-driven. Reply in EXACTLY this plain-text "
+        "format, under 4500 characters, no markdown tables/links/images:\n"
+        "One intro line in your dash voice with the date/time researched.\n"
+        "Then 6-8 bullet items, each starting with '- ', covering Richmond "
+        "and Vancouver BC, Canada, the world, tech, and manga. Name your "
+        "source inline per bullet (e.g. CBC, Richmond News); say so if "
+        "unconfirmed.\n"
+        "Then a line that is exactly: OPTIONS:\n"
+        "Then 4 numbered tappable choices, each under 60 characters, e.g. "
+        "'1. Read more: <top story>', '2. New items', '3. Categories', "
+        "'4. More local'. Always include New items and Categories. When I "
+        "tap a choice it comes back to you as my next message - answer in "
+        "this same bullets + OPTIONS format every time (Categories means: "
+        "offer Local / Canada / World / Tech / Manga as the options).",
+        true);
+}
+
+esp_err_t picco_muse_tap_option(const char *choice)
+{
+    if (!choice || !choice[0]) return ESP_ERR_INVALID_ARG;
+    char q[384];
+    snprintf(q, sizeof(q),
+             "[Tapped on my Picco] %.120s\nAnswer in the same format: "
+             "bullet items, then OPTIONS: with 4 numbered tappable choices "
+             "(always include New items and Categories). Plain text, "
+             "under 4500 characters.",
+             choice);
+    return send_turn(q, true);
+}
+
+void picco_muse_cancel(void)
+{
+    ensure_lock();
+    int64_t cancel_sub = 0, cancel_post = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy) finish_locked(s_reply[0] != '\0', "Stopped", &cancel_sub, &cancel_post);
+    xSemaphoreGive(s_lock);
+    cancel_both(cancel_sub, cancel_post);
+}
+
+void picco_muse_tick(void)
+{
+    if (!s_lock) return;
+    int64_t cancel_sub = 0, cancel_post = 0;
+    bool done = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy) {
+        int64_t now = esp_timer_get_time();
+        uint32_t elapsed = (uint32_t)((now - s_started_us) / 1000000);
+        if (elapsed != s_state.elapsed_s) {
+            s_state.elapsed_s = elapsed;
+            s_state.seq++;   /* the status line's clock */
+        }
+        if (s_have_final && now - s_last_event_us > SETTLE_US) {
+            finish_locked(true, "Fresh from dash", &cancel_sub, &cancel_post);
+            done = true;
+        } else if (now - s_started_us > TIMEOUT_US) {
+            bool have = s_reply[0] != '\0';
+            finish_locked(have, have ? "dash took long - here's what arrived"
+                                     : "dash timed out - cached briefing below",
+                          &cancel_sub, &cancel_post);
+            done = true;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (done) cancel_both(cancel_sub, cancel_post);
 }
 
 void picco_muse_get_state(picco_muse_state_t *out)
@@ -168,4 +542,9 @@ void picco_muse_get_state(picco_muse_state_t *out)
     *out = s_state;
     out->connected = muse_link_req_ready();
     xSemaphoreGive(s_lock);
+}
+
+const char *picco_muse_reply(void)
+{
+    return s_reply ? s_reply : "";
 }
