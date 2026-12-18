@@ -6,6 +6,13 @@
  *   weather  Open-Meteo forecast        (Vancouver, hourly)
  *   air      Open-Meteo air quality     (Vancouver, hourly)
  *   markets  Frankfurter CAD/USD rate   (daily reference, 12 h)
+ *   alerts   Environment Canada GeoMet weather-alerts, Metro
+ *            Vancouver bbox (hourly; "no alerts" is a real card)
+ *   lemmy    lemmy.world AskLemmy top post, text only (6 h)
+ *   wiki     Wikipedia random article summary (daily)
+ *   nasa     NASA APOD RSS title + explainer head (daily)
+ *   tides    CHS IWLS Vancouver 07735 high/low predictions (6 h,
+ *            two-step: station code -> id -> wlp-hilo data)
  * Stocks have no truly keyless source in 2026 (Stooq keyed), so
  * live quotes come through Harry's Apps Script (GOOGLEFINANCE,
  * action=stocks) into /sdcard/.picco_state/stocks.txt hourly;
@@ -38,6 +45,11 @@ typedef enum {
     PICCO_API_AIR,
     PICCO_API_MARKETS,
     PICCO_API_STOCKS,   /* not a card: live quotes -> stocks.txt */
+    PICCO_API_ALERTS,
+    PICCO_API_LEMMY,
+    PICCO_API_WIKI,
+    PICCO_API_NASA,
+    PICCO_API_TIDES,
     PICCO_API_COUNT,
 } picco_api_kind_t;
 
@@ -54,6 +66,21 @@ bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
  * "SYMBOL,price,epoch" lines. Validates >=4 sane lines; the raw
  * text is cached as stocks.txt for the Stocks game. Pure. */
 bool picco_api_parse_stocks(const char *text);
+bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
+                            char *sub, size_t sub_cap);
+bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
+                           char *sub, size_t sub_cap);
+bool picco_api_parse_wiki(const char *json, char *body, size_t body_cap,
+                          char *sub, size_t sub_cap);
+/* APOD is RSS XML, not JSON: first item title + stripped head. */
+bool picco_api_parse_nasa(const char *xml, char *body, size_t body_cap,
+                          char *sub, size_t sub_cap);
+/* IWLS: station lookup JSON -> station id; hilo data JSON + now ->
+ * next high/low relative to now (no clock conversion on card). */
+bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap);
+bool picco_api_parse_tides(const char *json, int64_t now_epoch,
+                           char *body, size_t body_cap,
+                           char *sub, size_t sub_cap);
 
 /* Cache file format: "<epoch>\n<body>\n<sub>\n". Pure parse. */
 bool picco_api_parse_cache(const char *text, int64_t *epoch,

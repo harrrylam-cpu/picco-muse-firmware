@@ -138,6 +138,291 @@ bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
     return ok;
 }
 
+
+/* Copy src into dst, collapsing whitespace and dropping control /
+ * non-ASCII bytes (card fonts are Latin-1-ish; provider text is
+ * UTF-8). Truncates with "..." when it does not fit. */
+static void card_text(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap < 8) return;
+    dst[0] = '\0';
+    if (!src) return;
+    size_t o = 0;
+    bool space = true;   /* also trims leading space */
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 0x80) continue;              /* UTF-8 byte: skip */
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (c < 0x20) continue;
+        if (c == ' ' && space) continue;
+        space = c == ' ';
+        if (o + 5 >= cap) {                   /* room for "..." + NUL */
+            if (o >= 3) memcpy(dst + o - 0, "...", 4);
+            else memcpy(dst, "...", 4);
+            return;
+        }
+        dst[o++] = (char)c;
+        dst[o] = '\0';
+    }
+    while (o && dst[o - 1] == ' ') dst[--o] = '\0';
+}
+
+static const char *str_field(const cJSON *obj, const char *key)
+{
+    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key) : NULL;
+    return cJSON_IsString(v) && v->valuestring[0] ? v->valuestring : NULL;
+}
+
+bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
+                            char *sub, size_t sub_cap)
+{
+    if (!json || !body || !sub || body_cap < 32 || sub_cap < 16) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    const cJSON *feats = cJSON_GetObjectItemCaseSensitive(root, "features");
+    bool ok = cJSON_IsArray(feats);
+    if (ok && cJSON_GetArraySize(feats) == 0) {
+        snprintf(body, body_cap, "No weather alerts for Metro Vancouver.");
+        snprintf(sub, sub_cap, "Environment Canada");
+    } else if (ok) {
+        const cJSON *f0 = cJSON_GetArrayItem(feats, 0);
+        const cJSON *props = f0 ? cJSON_GetObjectItemCaseSensitive(f0, "properties") : NULL;
+        const char *name = str_field(props, "alert_name_en");
+        const char *area = str_field(props, "feature_name_en");
+        const char *type = str_field(props, "alert_type");
+        ok = name != NULL;
+        if (ok) {
+            char clean[128];
+            card_text(clean, sizeof(clean), name);
+            if (area) {
+                char aclean[64];
+                card_text(aclean, sizeof(aclean), area);
+                snprintf(body, body_cap, "%.90s - %.60s", clean, aclean);
+            } else {
+                snprintf(body, body_cap, "%.150s", clean);
+            }
+            int n = cJSON_GetArraySize(feats);
+            snprintf(sub, sub_cap, "Environment Canada %.20s%s",
+                     type ? type : "alert", n > 1 ? " (+more nearby)" : "");
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
+                           char *sub, size_t sub_cap)
+{
+    if (!json || !body || !sub || body_cap < 32 || sub_cap < 16) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    const cJSON *posts = cJSON_GetObjectItemCaseSensitive(root, "posts");
+    const cJSON *p0 = cJSON_IsArray(posts) ? cJSON_GetArrayItem(posts, 0) : NULL;
+    const cJSON *post = p0 ? cJSON_GetObjectItemCaseSensitive(p0, "post") : NULL;
+    const char *name = str_field(post, "name");
+    bool ok = name != NULL;
+    if (ok) {
+        card_text(body, body_cap, name);
+        const cJSON *counts = cJSON_GetObjectItemCaseSensitive(p0, "counts");
+        double score = 0, comments = 0;
+        if (num_field(counts, "score", &score) &&
+            num_field(counts, "comments", &comments))
+            snprintf(sub, sub_cap, "AskLemmy - %d points, %d comments",
+                     (int)score, (int)comments);
+        else
+            snprintf(sub, sub_cap, "AskLemmy, lemmy.world");
+        ok = body[0] != '\0';
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+bool picco_api_parse_wiki(const char *json, char *body, size_t body_cap,
+                          char *sub, size_t sub_cap)
+{
+    if (!json || !body || !sub || body_cap < 32 || sub_cap < 16) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    const char *title = str_field(root, "title");
+    const char *extract = str_field(root, "extract");
+    if (!extract) extract = str_field(root, "description");
+    bool ok = title && extract;
+    if (ok) {
+        char t[64], e[160];
+        card_text(t, sizeof(t), title);
+        card_text(e, sizeof(e), extract);
+        snprintf(body, body_cap, "%.60s: %.120s", t, e);
+        snprintf(sub, sub_cap, "Wikipedia, random article");
+        ok = t[0] && e[0];
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* First <tag>...</tag> content after `from`, CDATA unwrapped. */
+static bool xml_tag_text(const char *from, const char *tag,
+                         char *out, size_t cap)
+{
+    char open[24], close[24];
+    snprintf(open, sizeof(open), "<%.16s>", tag);
+    snprintf(close, sizeof(close), "</%.16s>", tag);
+    const char *a = from ? strstr(from, open) : NULL;
+    if (!a) return false;
+    a += strlen(open);
+    const char *b = strstr(a, close);
+    if (!b || b == a) return false;
+    size_t n = (size_t)(b - a);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, a, n);
+    out[n] = '\0';
+    if (strncmp(out, "<![CDATA[", 9) == 0) {
+        memmove(out, out + 9, strlen(out + 9) + 1);
+        char *end = strstr(out, "]]>");
+        if (end) *end = '\0';
+    }
+    return out[0] != '\0';
+}
+
+/* Strip HTML tags + the common entities, in place-ish via dst. */
+static void strip_html_text(char *dst, size_t cap, const char *src)
+{
+    char raw[512];
+    size_t o = 0;
+    bool in_tag = false;
+    for (const char *p = src; *p && o + 1 < sizeof(raw); p++) {
+        if (*p == '<') { in_tag = true; continue; }
+        if (*p == '>') { in_tag = false; raw[o++] = ' '; continue; }
+        if (in_tag) continue;
+        if (strncmp(p, "&amp;", 5) == 0) { raw[o++] = '&'; p += 4; continue; }
+        if (strncmp(p, "&lt;", 4) == 0) { raw[o++] = '<'; p += 3; continue; }
+        if (strncmp(p, "&gt;", 4) == 0) { raw[o++] = '>'; p += 3; continue; }
+        if (strncmp(p, "&quot;", 6) == 0) { raw[o++] = '"'; p += 5; continue; }
+        if (strncmp(p, "&#39;", 5) == 0 || strncmp(p, "&apos;", 6) == 0) {
+            raw[o++] = '\''; p += (p[1] == '#') ? 4 : 5; continue;
+        }
+        raw[o++] = *p;
+    }
+    raw[o] = '\0';
+    card_text(dst, cap, raw);
+}
+
+bool picco_api_parse_nasa(const char *xml, char *body, size_t body_cap,
+                          char *sub, size_t sub_cap)
+{
+    if (!xml || !body || !sub || body_cap < 32 || sub_cap < 16) return false;
+    const char *item = strstr(xml, "<item>");
+    if (!item) item = strstr(xml, "<item ");
+    if (!item) return false;
+    char title[160], desc[512];
+    if (!xml_tag_text(item, "title", title, sizeof(title))) return false;
+    char t[96];
+    strip_html_text(t, sizeof(t), title);
+    if (!t[0]) return false;
+    if (xml_tag_text(item, "description", desc, sizeof(desc))) {
+        char d[160];
+        strip_html_text(d, sizeof(d), desc);
+        if (d[0]) snprintf(body, body_cap, "%.80s - %.100s", t, d);
+        else snprintf(body, body_cap, "%.150s", t);
+    } else {
+        snprintf(body, body_cap, "%.150s", t);
+    }
+    snprintf(sub, sub_cap, "NASA picture of the day");
+    return true;
+}
+
+bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
+{
+    if (!json || !id || id_cap < 16) return false;
+    id[0] = '\0';
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    const cJSON *row = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : root;
+    const char *v = str_field(row, "id");
+    bool ok = v && strlen(v) < id_cap && strlen(v) >= 8;
+    if (ok) {
+        for (const char *p = v; *p; p++)
+            if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
+                  (*p >= 'A' && *p <= 'F') || *p == '-'))
+                ok = false;
+    }
+    if (ok) snprintf(id, id_cap, "%s", v);
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* "2026-12-18T13:33:00Z" -> epoch (UTC, no TZ database needed). */
+static bool iso_utc_epoch(const char *s, int64_t *out)
+{
+    int y, mo, d, h, mi, sec = 0;
+    if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) < 5)
+        return false;
+    if (y < 2020 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
+        h < 0 || h > 23 || mi < 0 || mi > 59)
+        return false;
+    static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int64_t days = 0;
+    for (int yy = 1970; yy < y; yy++)
+        days += (yy % 4 == 0 && (yy % 100 != 0 || yy % 400 == 0)) ? 366 : 365;
+    for (int mm = 1; mm < mo; mm++) {
+        days += mdays[mm - 1];
+        if (mm == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) days += 1;
+    }
+    days += d - 1;
+    *out = days * 86400 + h * 3600 + mi * 60 + sec;
+    return true;
+}
+
+bool picco_api_parse_tides(const char *json, int64_t now_epoch,
+                           char *body, size_t body_cap,
+                           char *sub, size_t sub_cap)
+{
+    if (!json || !body || !sub || body_cap < 32 || sub_cap < 16 ||
+        now_epoch < 1700000000LL)
+        return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    bool ok = false;
+    if (cJSON_IsArray(root)) {
+        /* Collect up to 8 future hilo points, in feed order. */
+        int64_t when[8];
+        double val[8];
+        int n = 0;
+        const cJSON *row;
+        cJSON_ArrayForEach(row, root) {
+            if (n >= 8) break;
+            const char *date = str_field(row, "eventDate");
+            double v = 0;
+            int64_t ep = 0;
+            if (!date || !num_field(row, "value", &v) ||
+                v < -2 || v > 20 || !iso_utc_epoch(date, &ep))
+                continue;
+            if (ep < now_epoch - 1800) continue;   /* just past: skip */
+            when[n] = ep;
+            val[n] = v;
+            n++;
+        }
+        if (n >= 2) {
+            /* High vs low by neighbour comparison (hilo alternates). */
+            bool first_high = val[0] > val[1];
+            int64_t in1 = when[0] - now_epoch;
+            int64_t in2 = when[1] - now_epoch;
+            snprintf(body, body_cap,
+                     "Vancouver: %s tide %.1fm %s, then %s %.1fm %s.",
+                     first_high ? "high" : "low", val[0],
+                     in1 <= 1800 ? "about now" : "coming up",
+                     first_high ? "low" : "high", val[1],
+                     in2 <= 1800 ? "about now" : "after that");
+            /* Relative hours in sub: no timezone conversion to get wrong. */
+            snprintf(sub, sub_cap, "CHS station 07735 - next in ~%dh, then ~%dh",
+                     (int)((in1 + 1800) / 3600 < 0 ? 0 : (in1 + 1800) / 3600),
+                     (int)((in2 + 1800) / 3600 < 0 ? 0 : (in2 + 1800) / 3600));
+            ok = true;
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
 bool picco_api_parse_cache(const char *text, int64_t *epoch,
                            char *body, size_t body_cap,
                            char *sub, size_t sub_cap)
@@ -248,9 +533,38 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
         NULL,   /* URL built from sync credentials at fetch time */
         3600, NULL,
     },
+    [PICCO_API_ALERTS] = {
+        "/sdcard/.picco_state/card-alerts.txt",
+        /* Metro Vancouver bbox; limit small (alert polygons are fat,
+         * an oversize reply just keeps the old cache). */
+        "https://api.weather.gc.ca/collections/weather-alerts/items"
+        "?bbox=-123.4,49.0,-122.8,49.4&limit=3&f=json",
+        3600, picco_api_parse_alerts,
+    },
+    [PICCO_API_LEMMY] = {
+        "/sdcard/.picco_state/card-lemmy.txt",
+        "https://lemmy.world/api/v3/post/list"
+        "?community_name=asklemmy&sort=Hot&limit=1",
+        6 * 3600, picco_api_parse_lemmy,
+    },
+    [PICCO_API_WIKI] = {
+        "/sdcard/.picco_state/card-wiki.txt",
+        "https://en.wikipedia.org/api/rest_v1/page/random/summary",
+        24 * 3600, picco_api_parse_wiki,
+    },
+    [PICCO_API_NASA] = {
+        "/sdcard/.picco_state/card-nasa.txt",
+        "https://apod.nasa.gov/apod.rss",
+        24 * 3600, picco_api_parse_nasa,
+    },
+    [PICCO_API_TIDES] = {
+        "/sdcard/.picco_state/card-tides.txt",
+        NULL,   /* two-step IWLS fetch in fetch_task */
+        6 * 3600, NULL,
+    },
 };
 
-#define API_JSON_MAX 8192
+#define API_JSON_MAX 32768   /* Lemmy/APOD/alerts are fat; PSRAM */
 
 static _Atomic bool s_busy;
 
@@ -273,7 +587,8 @@ static bool src_stale(const api_src_t *src)
 {
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
-    if (!src->url) {   /* stocks.txt: staleness by file mtime */
+    if (!src->url && !src->parse && src->path &&
+        strstr(src->path, "stocks")) {   /* stocks.txt: by mtime */
         struct stat st;
         if (stat(src->path, &st) != 0) return true;
         return (int64_t)now - (int64_t)st.st_mtime >
@@ -405,6 +720,40 @@ static void fetch_task(void *arg)
             }
             ESP_LOGI(TAG, "stocks: %s",
                      ok ? "live quotes cached" : "failed, keeping cache");
+            continue;
+        }
+        if (i == PICCO_API_TIDES) {
+            /* CHS IWLS: code 07735 (Vancouver) -> id -> hilo window.
+             * Keyless; any failure keeps the old cache. */
+            bool ok = false;
+            char *st = fetch_json(
+                "https://api-iwls.dfo-mpo.gc.ca/api/v1/stations?code=07735");
+            char id[64] = {0};
+            if (st && picco_api_parse_tide_station(st, id, sizeof(id))) {
+                time_t now = time(NULL);
+                struct tm a, b;
+                time_t from = now - 3600, to = now + 36 * 3600;
+                gmtime_r(&from, &a);
+                gmtime_r(&to, &b);
+                char url[320];
+                snprintf(url, sizeof(url),
+                         "https://api-iwls.dfo-mpo.gc.ca/api/v1/stations/%.60s"
+                         "/data?time-series-code=wlp-hilo"
+                         "&from=%04d-%02d-%02dT%02d:%02d:00Z"
+                         "&to=%04d-%02d-%02dT%02d:%02d:00Z",
+                         id, a.tm_year + 1900, a.tm_mon + 1, a.tm_mday,
+                         a.tm_hour, a.tm_min, b.tm_year + 1900, b.tm_mon + 1,
+                         b.tm_mday, b.tm_hour, b.tm_min);
+                char *json = fetch_json(url);
+                char body[192], sub[80];
+                ok = json && picco_api_parse_tides(json, (int64_t)now,
+                                                   body, sizeof(body),
+                                                   sub, sizeof(sub)) &&
+                     write_cache(src->path, body, sub);
+                free(json);
+            }
+            free(st);
+            ESP_LOGI(TAG, "tides: %s", ok ? "cached" : "failed, keeping cache");
             continue;
         }
         char *json = fetch_json(src->url);

@@ -112,6 +112,74 @@ int main(void)
         "NVDA,181.22,123\nTSLA,402.00,1766000000\n"));
     CHECK(!picco_api_parse_stocks(NULL));
 
+    /* EC alerts: none is a real card; alert names the area. */
+    CHECK(picco_api_parse_alerts("{\"type\":\"FeatureCollection\",\"features\":[]}",
+                                 body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "No weather alerts") != NULL);
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":[{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind warning") != NULL);
+    CHECK(strstr(body, "Metro Vancouver") != NULL);
+    CHECK(!picco_api_parse_alerts("{}", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_alerts("{\"features\":[{\"properties\":{}}]}",
+                                  body, sizeof(body), sub, sizeof(sub)));
+
+    /* Lemmy top post, text only. */
+    CHECK(picco_api_parse_lemmy(
+        "{\"posts\":[{\"post\":{\"name\":\"What small thing made your day?\"},"
+        "\"counts\":{\"score\":1234,\"comments\":567}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "small thing") != NULL);
+    CHECK(strstr(sub, "1234 points") != NULL);
+    CHECK(!picco_api_parse_lemmy("{\"posts\":[]}", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_lemmy("junk", body, sizeof(body), sub, sizeof(sub)));
+
+    /* Wikipedia summary. */
+    CHECK(picco_api_parse_wiki(
+        "{\"title\":\"Fraser River\",\"extract\":\"The longest river in BC.\"}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Fraser River:") != NULL);
+    CHECK(!picco_api_parse_wiki("{\"title\":\"X\"}", body, sizeof(body), sub, sizeof(sub)));
+
+    /* NASA APOD RSS: first item, tags/entities stripped. */
+    CHECK(picco_api_parse_nasa(
+        "<rss><channel><title>APOD</title><item>"
+        "<title>Orion &amp; the Horsehead</title>"
+        "<description>&lt;p&gt;A nebula &amp; stars.&lt;/p&gt;</description>"
+        "</item></channel></rss>",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Orion & the Horsehead") != NULL);
+    CHECK(!picco_api_parse_nasa("<rss></rss>", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_nasa(NULL, body, sizeof(body), sub, sizeof(sub)));
+
+    /* Tides: station id + hilo relative to now.
+     * 2026-12-18T18:00:00Z epoch = 1797616800 (checked vs date -u). */
+    char tid[64];
+    CHECK(picco_api_parse_tide_station(
+        "[{\"id\":\"5cebf1e43d0f4a073c4bc44d\",\"code\":\"07735\"}]",
+        tid, sizeof(tid)));
+    CHECK(strcmp(tid, "5cebf1e43d0f4a073c4bc44d") == 0);
+    CHECK(!picco_api_parse_tide_station("[{\"id\":\"../etc\"}]", tid, sizeof(tid)));
+    CHECK(!picco_api_parse_tide_station("[]", tid, sizeof(tid)));
+    CHECK(picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-18T21:33:00Z\",\"value\":4.57},"
+        "{\"eventDate\":\"2026-12-19T03:49:00Z\",\"value\":2.12}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "high tide 4.6m") != NULL);
+    CHECK(strstr(body, "low 2.1m") != NULL);
+    CHECK(strstr(sub, "07735") != NULL);
+    /* Past-only / absurd / unset clock rejected. */
+    CHECK(!picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-18T01:00:00Z\",\"value\":4.0},"
+        "{\"eventDate\":\"2026-12-18T07:00:00Z\",\"value\":1.0}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_tides("[]", 1797616800LL,
+                                 body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_tides("[]", 0, body, sizeof(body), sub, sizeof(sub)));
+
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

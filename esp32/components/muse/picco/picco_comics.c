@@ -59,6 +59,44 @@ bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
     return false;
 }
 
+
+bool picco_comics_smbc_name(const char *name, bool *is_image,
+                            int *year, int *month, int *day)
+{
+    if (!name || !is_image) return false;
+    /* yyyymmdd- */
+    for (int i = 0; i < 8; i++)
+        if (name[i] < '0' || name[i] > '9') return false;
+    if (name[8] != '-') return false;
+    int y = (name[0]-'0')*1000 + (name[1]-'0')*100 + (name[2]-'0')*10 + (name[3]-'0');
+    int mo = (name[4]-'0')*10 + (name[5]-'0');
+    int d = (name[6]-'0')*10 + (name[7]-'0');
+    if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31)
+        return false;
+    const char *slug = name + 9;
+    const char *dot = NULL;
+    for (const char *p = slug; *p; p++) {
+        if (*p == '.') { dot = p; continue; }
+        if (dot) continue;   /* extension checked below */
+        bool ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
+                  *p == '-' || *p == '_';
+        if (!ok) return false;
+    }
+    if (!dot || dot == slug) return false;
+    const char *ext = dot + 1;
+    if (strcmp(ext, "png") == 0 || strcmp(ext, "jpg") == 0 ||
+        strcmp(ext, "jpeg") == 0)
+        *is_image = true;
+    else if (strcmp(ext, "txt") == 0)
+        *is_image = false;
+    else
+        return false;
+    if (year) *year = y;
+    if (month) *month = mo;
+    if (day) *day = d;
+    return true;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
@@ -636,8 +674,9 @@ void picco_comics_prefetch(int num)
     picco_comics_load(num, &meta, path, sizeof(path), err, sizeof(err));
 }
 
-picco_comic_render_t picco_comics_render_bw1(const char *img_path,
-                                             uint8_t *bw1, int w, int h)
+static picco_comic_render_t render_bw1_impl(const char *img_path,
+                                            uint8_t *bw1, int w, int h,
+                                            int cx, int cy)
 {
     if (!img_path || !bw1 || w <= 0 || h <= 0)
         return PICCO_COMIC_RENDER_TRANSIENT;   /* caller bug, not the image */
@@ -648,7 +687,9 @@ picco_comic_render_t picco_comics_render_bw1(const char *img_path,
         return PICCO_COMIC_RENDER_UNDECODABLE;   /* deterministically too big */
     uint8_t *img = heap_caps_malloc((size_t)size,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    uint8_t *gray = heap_caps_malloc((size_t)w * h,
+    const bool zoom = cx >= 0 && cy >= 0;
+    const int dw = zoom ? w * 2 : w, dh = zoom ? h * 2 : h;
+    uint8_t *gray = heap_caps_malloc((size_t)dw * dh,
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t *e0 = heap_caps_calloc(w + 2, sizeof(int16_t),
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -660,15 +701,26 @@ picco_comic_render_t picco_comics_render_bw1(const char *img_path,
         bool read_ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
         if (f) fclose(f);
         if (read_ok) {
-            if (picco_fmt_image_sized(img, (size_t)size, gray, w, h) != ESP_OK) {
+            if (picco_fmt_image_sized(img, (size_t)size, gray, dw, dh) != ESP_OK) {
                 rc = PICCO_COMIC_RENDER_UNDECODABLE;
             } else { /* Floyd-Steinberg, same as the manga page dither */
                 int bpr = (w + 7) / 8;
                 memset(bw1, 0, (size_t)bpr * h);
+                /* Zoom: crop the w x h window centred on the finger
+                 * (permille of the fitted comic), clamped in-frame. */
+                int ox = 0, oy = 0;
+                if (zoom) {
+                    ox = cx * dw / 1000 - w / 2;
+                    oy = cy * dh / 1000 - h / 2;
+                    if (ox < 0) ox = 0;
+                    if (oy < 0) oy = 0;
+                    if (ox > dw - w) ox = dw - w;
+                    if (oy > dh - h) oy = dh - h;
+                }
                 for (int y = 0; y < h; y++) {
                     memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
                     for (int x = 0; x < w; x++) {
-                        int v = gray[y * w + x] + e0[x + 1];
+                        int v = gray[(y + oy) * dw + (x + ox)] + e0[x + 1];
                         int out = v < 128 ? 0 : 255;
                         if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
                         int q = v - out;
@@ -691,4 +743,151 @@ picco_comic_render_t picco_comics_render_bw1(const char *img_path,
     free(e1);
     return rc;
 }
+
+picco_comic_render_t picco_comics_render_bw1(const char *img_path,
+                                             uint8_t *bw1, int w, int h)
+{
+    return render_bw1_impl(img_path, bw1, w, h, -1, -1);
+}
+
+picco_comic_render_t picco_comics_render_bw1_zoom(const char *img_path,
+                                                  uint8_t *bw1, int w, int h,
+                                                  int cx, int cy)
+{
+    if (cx < 0) cx = 0;
+    if (cx > 1000) cx = 1000;
+    if (cy < 0) cy = 0;
+    if (cy > 1000) cy = 1000;
+    return render_bw1_impl(img_path, bw1, w, h, cx, cy);
+}
+
+/* --- SMBC: synced folder listing (route B) ------------------------ */
+
+#define SMBC_MAX_LIST 128
+#define SMBC_NAME_MAX 96
+
+/* Newest-first image names in PICCO_SMBC_DIR. PSRAM list, caller
+ * frees. Returns count (<= SMBC_MAX_LIST), -1 when no folder. */
+static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
+{
+    *names_out = NULL;
+    DIR *d = opendir(PICCO_SMBC_DIR);
+    if (!d) return -1;
+    char (*names)[SMBC_NAME_MAX] = heap_caps_malloc(
+        SMBC_MAX_LIST * SMBC_NAME_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!names) { closedir(d); return -1; }
+    int n = 0, scanned = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && scanned < 512) {
+        scanned++;
+        bool is_image = false;
+        if (!picco_comics_smbc_name(e->d_name, &is_image, NULL, NULL, NULL) ||
+            !is_image || strlen(e->d_name) >= SMBC_NAME_MAX)
+            continue;
+        if (n < SMBC_MAX_LIST) {
+            strlcpy(names[n], e->d_name, SMBC_NAME_MAX);
+            n++;
+        }
+    }
+    closedir(d);
+    /* Date-prefixed names sort chronologically as strings. */
+    for (int i = 1; i < n; i++) {
+        char tmp[SMBC_NAME_MAX];
+        strlcpy(tmp, names[i], sizeof(tmp));
+        int j = i - 1;
+        while (j >= 0 && strcmp(names[j], tmp) < 0) {
+            memcpy(names[j + 1], names[j], SMBC_NAME_MAX);
+            j--;
+        }
+        memcpy(names[j + 1], tmp, SMBC_NAME_MAX);
+    }
+    *names_out = names;
+    return n;
+}
+
+int picco_smbc_count(void)
+{
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int n = smbc_list(&names);
+    free(names);
+    return n < 0 ? 0 : n;
+}
+
+static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
+{
+    for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
+        char path[160];
+        snprintf(path, sizeof(path), PICCO_SMBC_DIR "/%.95s", names[i]);
+        remove(path);
+        /* Sidecar shares the stem. */
+        char *dot = strrchr(path, '.');
+        if (dot) {
+            strlcpy(dot, ".txt", sizeof(path) - (size_t)(dot - path));
+            remove(path);
+        }
+    }
+}
+
+int picco_smbc_load(int index, picco_comic_t *out,
+                    char *img_path, size_t img_cap,
+                    char *err, size_t err_cap)
+{
+    if (!out || !img_path || img_cap < 32) return -1;
+    memset(out, 0, sizeof(*out));
+    if (index < 0) index = 0;
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int n = smbc_list(&names);
+    if (n < 0) {
+        comics_err(err, err_cap,
+                   "No SMBC yet - turn SMBC on in Sync & Sources, then Sync");
+        return 1;
+    }
+    smbc_prune(names, n);
+    if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    if (index >= n) {
+        free(names);
+        comics_err(err, err_cap, n == 0
+            ? "No SMBC yet - turn SMBC on in Sync & Sources, then Sync"
+            : "That's the oldest SMBC on the card");
+        return 1;
+    }
+    const char *name = names[index];
+    bool is_image = false;
+    picco_comics_smbc_name(name, &is_image, &out->year, &out->month, &out->day);
+    out->num = index + 1;
+    snprintf(img_path, img_cap, PICCO_SMBC_DIR "/%.95s", name);
+    /* Title/hover from the .txt sidecar; slug humanised as fallback. */
+    char side[160];
+    snprintf(side, sizeof(side), "%.150s", img_path);
+    char *dot = strrchr(side, '.');
+    if (dot) strlcpy(dot, ".txt", sizeof(side) - (size_t)(dot - side));
+    FILE *f = fopen(side, "rb");
+    if (f) {
+        char text[512];
+        size_t got = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        text[got] = '\0';
+        char *nl = strchr(text, '\n');
+        if (nl) {
+            *nl = '\0';
+            strlcpy(out->alt, nl + 1, sizeof(out->alt));
+            char *end = out->alt + strlen(out->alt);
+            while (end > out->alt && (end[-1] == '\n' || end[-1] == '\r'))
+                *--end = '\0';
+        }
+        strlcpy(out->title, text, sizeof(out->title));
+    }
+    if (!out->title[0]) {
+        const char *slug = name + 9;
+        size_t o = 0;
+        for (const char *p = slug; *p && *p != '.' && o + 1 < sizeof(out->title); p++)
+            out->title[o++] = (*p == '-' || *p == '_') ? ' ' : *p;
+        out->title[o] = '\0';
+        if (out->title[0] >= 'a' && out->title[0] <= 'z')
+            out->title[0] = (char)(out->title[0] - 'a' + 'A');
+    }
+    free(names);
+    return 0;
+}
+
 #endif /* ESP_PLATFORM */

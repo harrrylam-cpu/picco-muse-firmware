@@ -72,6 +72,27 @@ int main(void)
     CHECK(picco_img_scale_factor(0, 100, 480, 480) == 1);
     CHECK(picco_img_scale_factor(100, 100, 480, 480) == 1);
 
+    /* SMBC synced names: date-prefixed, slug, image/sidecar only. */
+    {
+        bool img = false;
+        int y = 0, mo = 0, d = 0;
+        CHECK(picco_comics_smbc_name("20261217-brain.png", &img, &y, &mo, &d));
+        CHECK(img && y == 2026 && mo == 12 && d == 17);
+        CHECK(picco_comics_smbc_name("20261217-brain-2.txt", &img, NULL, NULL, NULL));
+        CHECK(!img);
+        CHECK(picco_comics_smbc_name("20261216-a_b.jpg", &img, NULL, NULL, NULL) && img);
+        CHECK(!picco_comics_smbc_name("20261217-brain.webp", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20261217-brain.png.part", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20261317-brain.png", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("brain.png", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20261217-.png", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20261217-Brain.png", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name(NULL, &img, NULL, NULL, NULL));
+        /* String sort = chronological (newest-first listing relies on it). */
+        CHECK(strcmp("20261217-b.png", "20261216-z.png") > 0);
+    }
+
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

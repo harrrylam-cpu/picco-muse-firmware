@@ -868,6 +868,25 @@ class BugBundleTest(unittest.TestCase):
         self.assertIn("api.frankfurter.dev", api)
         self.assertNotIn("apikey", api.lower())
 
+    def test_smbc_and_api_cards_slice(self):
+        # SMBC route B: device lists synced folder, no SMBC network.
+        self.assertIn("picco_smbc_load(target", UI)
+        self.assertIn("comics_action(row)", UI)
+        self.assertIn("picco_comics_render_bw1_zoom", UI)
+        comics = (ROOT / "components/muse/picco/picco_comics.c").read_text()
+        self.assertNotIn("smbc-comics.com", comics)
+        # New keyless cards, cached + stale-labelled like the rest.
+        api = (ROOT / "components/muse/picco/picco_apicards.c").read_text()
+        for host in ("api.weather.gc.ca", "lemmy.world",
+                     "en.wikipedia.org", "apod.nasa.gov",
+                     "api-iwls.dfo-mpo.gc.ca"):
+            self.assertIn(host, api)
+        self.assertNotIn("translink", api.lower())
+        for title in ("WEATHER ALERTS", "VANCOUVER TIDES", "ASKLEMMY",
+                      "WIKIPEDIA", "NASA TODAY"):
+            self.assertIn(title, UI)
+
+
     def test_epub_conversion_budget(self):
         fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()
         self.assertIn("CONVERT_BUDGET_US", fmt)

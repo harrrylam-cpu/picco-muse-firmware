@@ -1,9 +1,11 @@
 /*
  * BOOX Picco — standalone Comics page (Harry: "comics should be a
  * standalone page, first thing i should see is a comic, to
- * doomscroll"). v1 is xkcd via its JSON API (approved in the API
- * research; xkcd is default-on server-side too). SMBC has no clean
- * keyless image feed without Code.gs changes, so it stays for later.
+ * doomscroll"). xkcd via its JSON API; SMBC via route B: Code.gs
+ * extracts the strip image from the RSS, converts WebP/progressive
+ * server-side, and sync lands it in /sdcard/comics/smbc/ as
+ * <yyyymmdd>-<slug>.png + .txt (title / hovertext). The device
+ * only lists that folder, newest first — no SMBC network code.
  *
  * Comics are cached on the card under /sdcard/comics/xkcd/ as
  * <num>.<ext> plus the raw <num>.json sidecar, so re-scrolling is
@@ -25,6 +27,7 @@ extern "C" {
 
 #define PICCO_COMICS_CACHE_KEEP 60
 #define PICCO_COMICS_DIR "/sdcard/comics/xkcd"
+#define PICCO_SMBC_DIR "/sdcard/comics/smbc"
 
 typedef struct {
     int num;              /* xkcd number, > 0 */
@@ -47,6 +50,12 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap);
  * can't be shown, reason inside). Returns false for anything else
  * (including .part files and other folders' names). */
 bool picco_comics_cache_name(const char *name, int *num, bool *is_image);
+
+/* Parse an SMBC cache filename: "<yyyymmdd>-<slug>.png|jpg|jpeg"
+ * (image) or ".txt" sidecar. Date must be plausible; slug is
+ * [a-z0-9-]. Fills y/m/d when non-NULL. Pure, host-tested. */
+bool picco_comics_smbc_name(const char *name, bool *is_image,
+                            int *year, int *month, int *day);
 
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */
@@ -91,6 +100,22 @@ typedef enum {
  * like a manga page. */
 picco_comic_render_t picco_comics_render_bw1(const char *img_path,
                                              uint8_t *bw1, int w, int h);
+
+/* SMBC from the synced folder: index 0 = newest. Returns 0 with
+ * meta + img_path filled, 1 when the folder has no strip at that
+ * index (err explains: sync / turn SMBC on), -1 on SD failure.
+ * Prunes the folder to the newest PICCO_COMICS_CACHE_KEEP strips
+ * (Code.gs caps Drive the same way, so sync won't re-add them). */
+int picco_smbc_load(int index, picco_comic_t *out,
+                    char *img_path, size_t img_cap,
+                    char *err, size_t err_cap);
+int picco_smbc_count(void);
+
+/* 2x zoom render centred at cx/cy permille of the fitted comic
+ * (double-tap finger centre, like manga). Same tri-state. */
+picco_comic_render_t picco_comics_render_bw1_zoom(const char *img_path,
+                                                  uint8_t *bw1, int w, int h,
+                                                  int cx, int cy);
 
 #ifdef __cplusplus
 }

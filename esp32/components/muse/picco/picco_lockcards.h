@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define PICCO_LOCK_MAX_CARDS 12
+#define PICCO_LOCK_MAX_CARDS 18
 
 typedef enum {
     PICCO_LOCK_HEADLINE = 0, /* cached briefing / news headline */
@@ -33,6 +33,11 @@ typedef enum {
     PICCO_LOCK_WEATHER,      /* cached Open-Meteo Vancouver (picco_apicards) */
     PICCO_LOCK_AIR,          /* cached Open-Meteo air quality */
     PICCO_LOCK_MARKETS,      /* cached Frankfurter CAD/USD */
+    PICCO_LOCK_ALERTS,       /* cached Environment Canada alerts */
+    PICCO_LOCK_LEMMY,        /* cached Lemmy top post */
+    PICCO_LOCK_WIKI,         /* cached Wikipedia summary */
+    PICCO_LOCK_NASA,         /* cached NASA APOD */
+    PICCO_LOCK_TIDES,        /* cached CHS Vancouver tides */
 } picco_lock_kind_t;
 
 typedef struct {

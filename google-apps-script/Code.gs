@@ -24,7 +24,7 @@
  */
 
 const ROOT_FOLDER_NAME = 'Picco';
-const SUBFOLDERS = ['News', 'Books', 'Manga', 'Maps', '.state'];
+const SUBFOLDERS = ['News', 'Books', 'Manga', 'Maps', 'Comics', '.state'];
 const MAX_NEWS_AGE_DAYS = 7;
 const MAX_ARTICLES_PER_FEED = 8;
 
@@ -62,7 +62,7 @@ const SOURCE_SUGGESTIONS = [
   { id: 'dw',        kind: 'news', on: false, name: 'DW News',             note: 'World news from Germany',           url: 'https://rss.dw.com/xml/rss-en-all' },
   // Comics and digests, text-first (verified live)
   { id: 'xkcd',      kind: 'news', on: true,  name: 'xkcd',                note: 'Daily comic, alt text included',    url: 'https://xkcd.com/atom.xml' },
-  { id: 'smbc',      kind: 'news', on: false, name: 'SMBC',                note: 'Saturday Morning Breakfast Cereal', url: 'https://www.smbc-comics.com/comic/rss' },
+  { id: 'smbc',      kind: 'news', on: true, name: 'SMBC',                note: 'Saturday Morning Breakfast Cereal', url: 'https://www.smbc-comics.com/comic/rss' },
   { id: 'ask_hn',    kind: 'news', on: false, name: 'Ask Hacker News',     note: 'Questions and discussion, text',    url: 'https://hnrss.org/ask?count=10' },
   { id: 'se_new',    kind: 'news', on: false, name: 'Standard Ebooks: New', note: 'New classic ebooks, free',         url: 'https://standardebooks.org/feeds/atom/new-releases' },
   // Add your own Substack (https://NAME.substack.com/feed) or Royal Road fiction
@@ -441,6 +441,9 @@ function manifestIndex_(tree, force) {
   // sheet route: save the pair into Drive Picco/Maps (or POST via
   // the upload action), sync pulls them to /sdcard/maps/.
   if (tree.folders.Maps) collectFiles_(tree.folders.Maps, 'maps', items);
+  // Comics packs: Picco/Comics/smbc/<yyyymmdd>-<slug>.png + .txt
+  // (SMBC route B; sync lands them in /sdcard/comics/smbc/).
+  if (tree.folders.Comics) collectFiles_(tree.folders.Comics, 'comics', items);
   const inbox = inboxFolder_();
   if (inbox) {
     const seen = {};
@@ -937,6 +940,98 @@ function ldArticleBody_(html) {
  * the Picco's "sync_news" gives a short one, since it waits at most 90 seconds.
  * Feeds are fetched all at once and article pages 10 at a time (UrlFetchApp.fetchAll),
  * so a run takes about a minute rather than one page after another. */
+
+/* SMBC route B: the strip image lives in the RSS description HTML.
+ * Extract it before stripHtml_ throws it away, save the image (WebP
+ * kept as-is: the download action converts it to PNG for the Picco,
+ * same as manga pages) plus a title/hovertext sidecar into
+ * Picco/Comics/smbc/, and normal sync lands both on the card.
+ * Drive keeps the newest 60 strips, matching the device prune. */
+const SMBC_KEEP = 60;
+function smbcFolder_(tree) {
+  const comics = tree.folders.Comics;
+  if (!comics) return null;
+  const sub = comics.getFoldersByName('smbc');
+  return sub.hasNext() ? sub.next() : comics.createFolder('smbc');
+}
+function syncSmbc_(tree, entries, ns, started, budget) {
+  const folder = smbcFolder_(tree);
+  if (!folder) return 0;
+  const have = {};
+  const existing = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.isTrashed()) continue;
+    have[f.getName().replace(/\.[^.]+$/, '')] = true;
+    existing.push(f);
+  }
+  const jobs = [];
+  entries.forEach(function (entry) {
+    const linkEl = entry.getChild('link') || entry.getChild('link', ns);
+    const link = linkEl ? (linkEl.getText() || '') : '';
+    const slugM = link.match(/\/comic\/([a-z0-9-]+)/i);
+    const descEl = entry.getChild('description') || entry.getChild('summary', ns);
+    const desc = descEl ? descEl.getText() : '';
+    const imgM = desc.match(/<img[^>]+src=["']([^"']+)["']/i);
+    if (!slugM || !imgM) return;
+    const img = imgM[1];
+    const dateM = img.match(/-(\d{8})\.(webp|png|jpe?g)/i);
+    const pubEl = entry.getChild('pubDate');
+    let ymd = dateM ? dateM[1] : '';
+    if (!ymd && pubEl) {
+      const d = new Date(pubEl.getText());
+      if (!isNaN(d)) ymd = Utilities.formatDate(d, 'America/Vancouver', 'yyyyMMdd');
+    }
+    if (!ymd) return;
+    const ext = dateM ? dateM[2].toLowerCase() : 'webp';
+    const stem = ymd + '-' + slugM[1].toLowerCase();
+    if (have[stem]) return;
+    have[stem] = true;
+    const titleEl = entry.getChild('title') || entry.getChild('title', ns);
+    let title = titleEl ? stripHtml_(titleEl.getText()) : slugM[1];
+    title = title.replace(/^Saturday Morning Breakfast Cereal\s*-\s*/i, '');
+    const hoverM = desc.match(/Hovertext:\s*([^<]+)/i);
+    jobs.push({ stem: stem, ext: ext, img: img, title: title,
+                hover: hoverM ? stripHtml_(hoverM[1]).trim() : '' });
+  });
+  if (!jobs.length) return 0;
+  let saved = 0;
+  const resps = fetchAllSafe_(jobs.map(function (j) { return j.img; }), false);
+  jobs.forEach(function (j, i) {
+    if (Date.now() - started > budget) return;
+    const resp = resps[i];
+    if (!resp || resp.getResponseCode() !== 200) return;
+    const blob = resp.getBlob();
+    if (blob.getBytes().length < 1000) return;   // error page, not a strip
+    blob.setName(j.stem + '.' + j.ext);
+    folder.createFile(blob);
+    folder.createFile(j.stem + '.txt',
+        j.title + '\n' + j.hover + '\n', MimeType.PLAIN_TEXT);
+    saved++;
+  });
+  // Retention: newest SMBC_KEEP stems stay (names are date-prefixed).
+  const stems = {};
+  const all = folder.getFiles();
+  const files = [];
+  while (all.hasNext()) {
+    const f = all.next();
+    if (f.isTrashed()) continue;
+    files.push(f);
+    stems[f.getName().replace(/\.[^.]+$/, '')] = true;
+  }
+  const sorted = Object.keys(stems).sort().reverse();
+  if (sorted.length > SMBC_KEEP) {
+    const drop = {};
+    sorted.slice(SMBC_KEEP).forEach(function (stem) { drop[stem] = true; });
+    files.forEach(function (f) {
+      if (drop[f.getName().replace(/\.[^.]+$/, '')]) f.setTrashed(true);
+    });
+  }
+  if (saved) Logger.log('SMBC: ' + saved + ' new strips');
+  return saved;
+}
+
 function syncRssFeeds(budgetMs) {
   const fromPicco = typeof budgetMs === 'number';
   const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
@@ -988,6 +1083,12 @@ function syncRssFeeds(budgetMs) {
       const ns = root.getNamespace();
       const channel = root.getChild('channel');
       const entries = channel ? channel.getChildren('item') : root.getChildren('entry', ns);
+      if (feed.id === 'smbc') {
+        // Comic feed: strip images to Comics/smbc, not news text.
+        try { syncSmbc_(tree, entries, ns, started, budget); }
+        catch (err) { Logger.log('SMBC: ' + err); }
+        return;
+      }
       entries.slice(0, MAX_ARTICLES_PER_FEED).forEach(function (entry) {
         const titleEl = entry.getChild('title') || entry.getChild('title', ns);
         const descEl = entry.getChild('description') || entry.getChild('summary', ns) || entry.getChild('content', ns);
