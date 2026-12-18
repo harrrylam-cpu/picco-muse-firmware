@@ -22,6 +22,14 @@
 extern "C" {
 #endif
 
+#define PICCO_UPDATE_VERSIONS_MAX 8
+
+typedef struct {
+    char version[40];
+    bool is_running;
+    bool is_pinned;
+} picco_update_version_t;
+
 typedef struct {
     bool running;
     bool update_available;
@@ -30,6 +38,13 @@ typedef struct {
     int progress;        /* 0..100 while installing */
     char latest_version[40];
     char status[96];
+    /* Version revert / pinning. */
+    char current_version[40];
+    char prev_version[40];   /* build in the other OTA slot, "" if none/invalid */
+    bool prev_available;
+    char pin_version[40];    /* "" = follow latest */
+    int version_count;       /* entries from versions.json (newest first) */
+    picco_update_version_t versions[PICCO_UPDATE_VERSIONS_MAX];
 } picco_update_status_t;
 
 /* Set "owner/repo"; stored in NVS. Default: harrrylam-cpu/picco-muse-firmware. */
@@ -44,6 +59,17 @@ esp_err_t picco_update_install_start(bool quiet);
 esp_err_t picco_update_install_blocking(bool quiet);
 esp_err_t picco_update_download_start(void);   /* = install_start(false) */
 void picco_update_get_status(picco_update_status_t *out);
+
+/* Revert: boot the build already in the other OTA slot (no download), and
+ * pin to it so hourly auto-update doesn't immediately re-upgrade. The
+ * reverted build goes on trial: if it fails 3 start-ups we come back. */
+esp_err_t picco_update_revert_previous_start(void);
+/* Install versions[index] from versions.json (same SHA/size/board checks as
+ * latest) and pin to it. Async; restarts on success. */
+esp_err_t picco_update_install_version_start(int index);
+/* Pin to a version ("" or NULL = unpin, follow latest). NVS-backed; safe to
+ * call from the UI task (flash write goes via the internal stack). */
+esp_err_t picco_update_set_pin(const char *version);
 
 /* Early at start-up (UI task): count trial boots, roll back after 3 failed ones. */
 void picco_update_boot_check(void);

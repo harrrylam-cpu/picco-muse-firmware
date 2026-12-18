@@ -33,6 +33,10 @@
 
 static char *s_ring;
 static size_t s_head, s_fill;   /* RAM ring: next write, bytes held */
+static uint64_t s_total;        /* bytes ever written to the RAM ring */
+static uint64_t s_sheet_sent;   /* s_total value last sent to the Logs sheet */
+static bool s_sheet_started;    /* log_session sent this boot (sheet rewritten) */
+static int64_t s_sheet_last_ms; /* last sheet append, for throttling */
 
 typedef struct {
     uint32_t magic;
@@ -67,7 +71,7 @@ static void on_line(const char *text, size_t len, size_t full, uint32_t token)
 {
     (void)full;
     (void)token;
-    if (s_ring) ring_put(s_ring, RAM_RING, &s_head, &s_fill, text, len);
+    if (s_ring) { ring_put(s_ring, RAM_RING, &s_head, &s_fill, text, len); s_total += len; }
     size_t h = s_rtc.head, f = s_rtc.fill;
     ring_put(s_rtc.buf, RTC_RING, &h, &f, text, len);
     s_rtc.head = (uint32_t)h;
@@ -113,6 +117,119 @@ void picco_logs_init(void)
 
 static volatile bool s_uploading;
 
+/* POST text to a script action. Apps Script runs doPost, then 302s to the
+ * result; re-POSTing there fails and the work is already done, so stop at
+ * the 302. (That also means an old script without the action looks the
+ * same as success — sheet logging just silently no-ops until deployed.) */
+static bool post_action(const char *gas, const char *tok, const char *action,
+                        const char *body, size_t len)
+{
+    char url[512];
+    snprintf(url, sizeof(url), "%s?action=%s&token=%s&device=Picco", gas, action, tok);
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+        .timeout_ms = 20000,
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    bool ok = false;
+    if (c) {
+        esp_http_client_set_header(c, "Content-Type", "text/plain; charset=utf-8");
+        esp_http_client_set_post_field(c, body, (int)len);
+        if (esp_http_client_perform(c) == ESP_OK) {
+            int st = esp_http_client_get_status_code(c);
+            ok = st == 200 || picco_http_is_redirect(c);
+        }
+        esp_http_client_cleanup(c);
+    }
+    return ok;
+}
+
+static size_t json_escape(char *out, size_t cap, const char *s, size_t n)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 7 < cap; ++i) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch == '"' || ch == '\\') { out[o++] = '\\'; out[o++] = (char)ch; }
+        else if (ch < 0x20) o += (size_t)snprintf(out + o, cap - o, "\\u%04x", ch);
+        else out[o++] = (char)ch;
+    }
+    out[o] = '\0';
+    return o;
+}
+
+/* Mirror this session to the spreadsheet's Logs tab: first call rewrites
+ * the tab (log_session), later calls append only lines not yet sent
+ * (log_append, one JSON batch). Throttled to once a minute unless a crash
+ * report is pending; runs inside the upload claim, never on the UI task. */
+static void sheet_sync(const char *gas, const char *tok)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (s_sheet_started && !s_prev && now_ms - s_sheet_last_ms < 60000) return;
+    if (!s_sheet_started) {
+        char body[256];
+        int n = snprintf(body, sizeof(body),
+                         "{\"device\":\"Picco\",\"firmware\":\"%s\",\"boot_reason\":\"%s\"}",
+                         esp_app_get_description()->version, reason_text(s_reason));
+        if (!post_action(gas, tok, "log_session", body, (size_t)n)) return;
+        s_sheet_started = true;
+        s_sheet_sent = 0;
+    }
+    uint64_t total = s_total;
+    if (total == s_sheet_sent && !s_prev) { s_sheet_last_ms = now_ms; return; }
+
+    /* Unsent segment of the ring (tail only if it wrapped past us). */
+    size_t avail = s_fill;
+    uint64_t want = total - s_sheet_sent;
+    size_t seg = want < avail ? (size_t)want : avail;
+    char *raw = (char *)heap_caps_malloc(seg + 1, MALLOC_CAP_SPIRAM);
+    char *json = (char *)heap_caps_malloc(seg * 2 + RTC_RING * 2 + 1024, MALLOC_CAP_SPIRAM);
+    if (!raw || !json) { free(raw); free(json); return; }
+    ring_get(s_ring, RAM_RING, s_head, seg, raw, seg + 1);
+
+    size_t cap = seg * 2 + RTC_RING * 2 + 1024, o = 0;
+    o += (size_t)snprintf(json + o, cap - o, "{\"lines\":[");
+    int lines = 0;
+    /* After a crash, the previous start-up's tail goes first. */
+    const char *srcs[2] = {s_prev, raw};
+    for (int s = 0; s < 2; ++s) {
+        const char *p = srcs[s];
+        if (!p) continue;
+        while (*p && lines < 400 && o + 512 < cap) {
+            const char *eol = strchr(p, '\n');
+            size_t ln = eol ? (size_t)(eol - p) : strlen(p);
+            if (ln > 400) ln = 400;
+            if (ln) {
+                /* ESP log prefix "I (12345) tag: msg" -> level + ms. */
+                char level = ' ', tbuf[16] = "";
+                if (ln > 4 && strchr("IWE DV", p[0]) && p[1] == ' ' && p[2] == '(') {
+                    level = p[0];
+                    const char *close = memchr(p, ')', ln < 16 ? ln : 16);
+                    if (close) snprintf(tbuf, sizeof(tbuf), "%.*s", (int)(close - p - 3), p + 3);
+                }
+                o += (size_t)snprintf(json + o, cap - o, "%s{\"t\":\"%s\",\"level\":\"%c\",\"line\":\"",
+                                      lines ? "," : "", tbuf, level == ' ' ? '-' : level);
+                o += json_escape(json + o, cap - o, p, ln);
+                o += (size_t)snprintf(json + o, cap - o, "\"}");
+                lines++;
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+    o += (size_t)snprintf(json + o, cap - o, "]}");
+    if (lines && post_action(gas, tok, "log_append", json, o)) {
+        s_sheet_sent = total;
+        s_sheet_last_ms = now_ms;
+    }
+    free(raw);
+    free(json);
+}
+
 bool picco_logs_upload(const char *why)
 {
     /* One upload at a time, claimed here so the synchronous sync-finish
@@ -145,31 +262,9 @@ bool picco_logs_upload(const char *why)
     }
     if (n < (int)cap) n += (int)ring_get(s_ring, RAM_RING, s_head, s_fill, body + n, cap - n);
 
-    char url[512];
-    snprintf(url, sizeof(url), "%s?action=log&token=%s&device=Picco", gas, tok);
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .buffer_size = 8192,
-        .buffer_size_tx = 2048,
-        .timeout_ms = 20000,
-        /* Apps Script runs doPost on this request, then 302s to the result.
-         * Re-POSTing there fails, and the log is already stored: stop at the 302. */
-        .disable_auto_redirect = true,
-    };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    bool ok = false;
-    if (c) {
-        esp_http_client_set_header(c, "Content-Type", "text/plain; charset=utf-8");
-        esp_http_client_set_post_field(c, body, n);
-        if (esp_http_client_perform(c) == ESP_OK) {
-            int st = esp_http_client_get_status_code(c);
-            ok = st == 200 || picco_http_is_redirect(c);
-        }
-        esp_http_client_cleanup(c);
-    }
+    bool ok = post_action(gas, tok, "log", body, (size_t)n);
     free(body);
+    sheet_sync(gas, tok);   /* Logs tab mirror; failure never blocks the above */
     if (ok && s_prev) {   /* the crash is reported: don't send it again */
         free(s_prev);
         s_prev = NULL;

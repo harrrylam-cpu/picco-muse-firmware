@@ -14,7 +14,9 @@ extern "C" {
 void picco_logs_init(void);
 
 /* POST the kept lines (and, after a crash, the lines from before it) to the
- * script. Blocking HTTP; call from a background task. True if it was stored. */
+ * script, and mirror the session to the spreadsheet's Logs tab (rewritten
+ * each boot, then batch-appended, throttled). Blocking HTTP; call from a
+ * background task. True if the Drive log was stored. */
 bool picco_logs_upload(const char *why);
 
 /* The last start-up ended in a crash that hasn't been sent yet. */

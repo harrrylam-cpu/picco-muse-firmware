@@ -497,7 +497,84 @@ function doPost(e) {
     return jsonResponse_({ ok: true });
   }
   if (action === 'log') return jsonResponse_(saveLog_(e));
+  if (action === 'log_session') return jsonResponse_(logSession_(e));
+  if (action === 'log_append') return jsonResponse_(logAppend_(e));
   return jsonResponse_({ ok: false, error: 'unknown_action' });
+}
+
+/**
+ * Session logging to the "Logs" tab of this spreadsheet (rewrites itself
+ * each session, so the tab always shows just the current boot):
+ *   POST ?action=log_session&token=...  Body JSON {device, firmware, boot_reason}
+ *        -> clears the Logs tab, writes the session banner + column headers.
+ *   POST ?action=log_append&token=...   Body JSON {lines: [{t, level, line}, ...]}
+ *        -> batch-appends rows (one setValues call), trims to LOG_SHEET_MAX rows.
+ * Same token check as every other device action (isAuthorized_ in doPost).
+ */
+const LOG_SHEET_NAME = 'Logs';
+const LOG_SHEET_MAX = 2000;   // data rows kept; oldest trimmed first
+const LOG_SHEET_HEAD = 2;     // banner row + header row above the data
+
+function logSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;   // script not bound to a sheet: nothing to write to
+  return ss.getSheetByName(LOG_SHEET_NAME) || ss.insertSheet(LOG_SHEET_NAME);
+}
+
+function logBodyJson_(e) {
+  try {
+    return JSON.parse((e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return {};
+  }
+}
+
+function logSession_(e) {
+  const sheet = logSheet_();
+  if (!sheet) return { ok: false, error: 'no_spreadsheet' };
+  const p = logBodyJson_(e);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    sheet.clearContents();
+    const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+    sheet.getRange(1, 1, 2, 4).setValues([
+      ['Picco session', stamp, String(p.device || 'Picco').slice(0, 64),
+       ('firmware ' + String(p.firmware || '?') + ' · boot: ' + String(p.boot_reason || '?')).slice(0, 128)],
+      ['time', 'level', 'line', ''],
+    ]);
+    sheet.setFrozenRows(LOG_SHEET_HEAD);
+    sheet.setColumnWidth(1, 90);
+    sheet.setColumnWidth(2, 55);
+    sheet.setColumnWidth(3, 900);
+    return { ok: true, session: stamp };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function logAppend_(e) {
+  const sheet = logSheet_();
+  if (!sheet) return { ok: false, error: 'no_spreadsheet' };
+  const lines = logBodyJson_(e).lines;
+  if (!Array.isArray(lines) || !lines.length) return { ok: false, error: 'no_lines' };
+  const rows = lines.slice(0, 500).map(function (l) {
+    if (typeof l === 'string') l = { line: l };
+    return [String(l.t || '').slice(0, 32),
+            String(l.level || '').slice(0, 8),
+            String(l.line || '').slice(0, 1000), ''];
+  });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const start = Math.max(sheet.getLastRow(), LOG_SHEET_HEAD) + 1;
+    sheet.getRange(start, 1, rows.length, 4).setValues(rows);
+    const excess = sheet.getLastRow() - LOG_SHEET_HEAD - LOG_SHEET_MAX;
+    if (excess > 0) sheet.deleteRows(LOG_SHEET_HEAD + 1, excess);
+    return { ok: true, appended: rows.length, rows: sheet.getLastRow() - LOG_SHEET_HEAD };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /** The Picco's log uploads: Picco/logs/<date time>.txt, newest 60 kept. */

@@ -101,6 +101,7 @@ enum HubPage {
     HUB_ASSIST,    /* the system assistant (AI through your Apps Script) */
     HUB_PAIR,      /* Google sign-in with a QR code */
     HUB_PET,       /* dash the tamagotchi */
+    HUB_UPDATES,   /* version, revert, pin, version list */
 };
 
 enum KbTarget {
@@ -174,6 +175,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_NEXT = 670,   /* briefing page forward */
     ACT_PICCO_NEWS_REFRESH = 671,
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
+    ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
 };
 
 static bool s_active = true;
@@ -1198,17 +1200,10 @@ static void activate_connect(int idx)
         picco_usbmsc_set(!picco_usbmsc_active());
         toast(picco_usbmsc_active() ? "USB drive on" : "USB drive off");
         break;
-    case 3: {
-        picco_update_status_t up = {};
-        picco_update_get_status(&up);
-        if (up.update_available && up.ota_ready) {
-            if (picco_update_install_start(false) == ESP_OK) toast("Installing the update");
-        } else {
-            picco_update_check_start();
-            toast("Checking for updates");
-        }
+    case 3:
+        picco_update_check_start();
+        enter_page(HUB_UPDATES);
         break;
-    }
     default: break;
     }
 }
@@ -1217,6 +1212,108 @@ static void on_connect(const freeink::ui::ActionEvent &ev, void *)
 {
     s_connect_focus = (int)(ev.action - ACT_PICCO_CONN_BASE);
     activate_connect(s_connect_focus);
+}
+
+/* Updates: current version, check/install, revert to the previous slot,
+ * pin/unpin, and the downloadable version list (versions.json). */
+static void render_updates(Screen &screen)
+{
+    draw_header(screen, "Updates", true);
+    auto &t = screen.frame().target();
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    char line[128];
+    snprintf(line, sizeof(line), "Running %.36s", esp_app_get_description()->version);
+    draw_text(16, 66, FONT_M16, line, Color::Black);
+    if (up.pin_version[0]) {
+        snprintf(line, sizeof(line), "Pinned: %.36s (auto-update held)", up.pin_version);
+        draw_text(16, 92, FONT_M14, line, Color::DarkGray);
+    }
+    struct Row { char label[64]; char sub[96]; bool enabled; };
+    Row rows[8];
+    int n = 0;
+    if (up.running && up.progress > 0)
+        snprintf(rows[n].label, sizeof(rows[n].label), "Installing... %d%%", up.progress);
+    else if (up.update_available)
+        strlcpy(rows[n].label, "Install update", sizeof(rows[n].label));
+    else
+        strlcpy(rows[n].label, "Check for updates", sizeof(rows[n].label));
+    snprintf(rows[n].sub, sizeof(rows[n].sub), "Latest %.30s  %.50s",
+             up.latest_version[0] ? up.latest_version : "?", up.status);
+    rows[n].enabled = !up.running;
+    n++;
+    strlcpy(rows[n].label, "Revert to previous", sizeof(rows[n].label));
+    if (up.prev_available)
+        snprintf(rows[n].sub, sizeof(rows[n].sub), "%.36s is in the other slot. No download; pins to it", up.prev_version);
+    else
+        strlcpy(rows[n].sub, "No previous build in the other slot", sizeof(rows[n].sub));
+    rows[n].enabled = up.prev_available && !up.running;
+    n++;
+    if (up.pin_version[0]) {
+        strlcpy(rows[n].label, "Unpin (follow latest)", sizeof(rows[n].label));
+        strlcpy(rows[n].sub, "Hourly auto-update resumes", sizeof(rows[n].sub));
+    } else {
+        strlcpy(rows[n].label, "Pin this version", sizeof(rows[n].label));
+        strlcpy(rows[n].sub, "Stay here; auto-update held until unpinned", sizeof(rows[n].sub));
+    }
+    rows[n].enabled = !up.running;
+    n++;
+    for (int i = 0; i < up.version_count && n < 8; ++i) {
+        snprintf(rows[n].label, sizeof(rows[n].label), "%.36s%s%s", up.versions[i].version,
+                 up.versions[i].is_running ? "  (running)" : "",
+                 up.versions[i].is_pinned ? "  (pinned)" : "");
+        strlcpy(rows[n].sub, up.versions[i].is_running ? "This build" : "Tap to install and pin", sizeof(rows[n].sub));
+        rows[n].enabled = !up.versions[i].is_running && !up.running;
+        n++;
+    }
+    if (up.version_count == 0) {
+        draw_wrapped(16, 122, g_w - 32, FONT_M14,
+                     "Version list appears after a check, once CI publishes versions.json.", 2, 4, false);
+    }
+    for (int i = 0; i < n; ++i) {
+        Rect r{14, (int16_t)(150 + i * 78), (int16_t)(g_w - 28), 70};
+        if (r.y + r.height > g_h - 8) break;
+        t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray), 2, 12);
+        draw_text(r.x + 16, r.y + 10, FONT_M16, rows[i].label, rows[i].enabled ? Color::Black : Color::DarkGray);
+        draw_wrapped(r.x + 16, r.y + 38, r.width - 32, FONT_M14, rows[i].sub, 1, 4, false);
+        if (rows[i].enabled)
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i));
+    }
+}
+
+static void on_updates(const freeink::ui::ActionEvent &ev, void *)
+{
+    int row = (int)(ev.action - ACT_PICCO_UPD_BASE);
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    if (row == 0) {
+        if (up.update_available && up.ota_ready) {
+            if (picco_update_install_start(false) == ESP_OK) toast("Installing the update");
+        } else {
+            picco_update_check_start();
+            toast("Checking for updates");
+        }
+    } else if (row == 1) {
+        if (picco_update_revert_previous_start() == ESP_OK) toast("Reverting to previous build");
+        else toast("Can't revert right now");
+    } else if (row == 2) {
+        if (up.pin_version[0]) {
+            picco_update_set_pin(nullptr);
+            toast("Unpinned: following latest");
+        } else {
+            picco_update_set_pin(esp_app_get_description()->version);
+            toast("Pinned to this version");
+        }
+        picco_update_check_start();
+    } else if (row >= 3) {
+        int idx = row - 3;
+        if (idx < up.version_count &&
+            picco_update_install_version_start(idx) == ESP_OK)
+            toast("Installing that version");
+        else
+            toast("Can't install that version");
+    }
+    request_draw();
 }
 
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white)
@@ -3914,7 +4011,7 @@ static void render_keyboard(Screen &screen)
 
 static void go_back(void)
 {
-    if (s_page == HUB_PAIR) {
+    if (s_page == HUB_PAIR || s_page == HUB_UPDATES) {
         enter_page(HUB_CONNECT);
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
@@ -4346,6 +4443,7 @@ void picco_hub_setup(App &app)
     app.on(ACT_PICCO_ASSIST, on_assist);
     for (int i = 0; i < HI_COUNT; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i), on_tile);
     for (int i = 0; i < 4; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + i), on_connect);
+    for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i), on_updates);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
@@ -4426,6 +4524,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_PET:        render_pet(screen); break;
     case HUB_BOOT:       render_boot(screen); break;
     case HUB_CONNECT:    render_connect(screen); break;
+    case HUB_UPDATES:    render_updates(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
     case HUB_OPDS:       render_opds(screen); break;
     case HUB_SYNC:       render_sync(screen); break;

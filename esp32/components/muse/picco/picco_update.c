@@ -35,6 +35,9 @@ static const char *TAG = "picco.update";
 static char s_repo[96];
 static char s_url[256], s_sha[65];
 static size_t s_size;
+/* Downloadable builds from versions.json (newest first), kept beside the
+ * public list in s_st.versions so an install-by-index needs no refetch. */
+static struct { char url[256]; char sha[65]; size_t size; } s_ver_dl[PICCO_UPDATE_VERSIONS_MAX];
 static picco_update_status_t s_st;
 static volatile bool s_busy;
 
@@ -74,6 +77,73 @@ static esp_err_t ota_op(ota_call_t *c, int op)
     return c->err;
 }
 
+
+/* ─── Pin + previous slot (version revert) ─────────────────────────────────
+ * Pin lives in NVS "picco_ota"/"pin": a version string the device must stay
+ * on. While pinned, checks never offer (or auto-install) anything else; if
+ * the pinned build is downloadable (latest.json or versions.json names it)
+ * and not running, it is offered as the update. Unpin = follow latest.
+ * dash can also steer this by publishing store/pin.txt on the branch
+ * (a version, or "latest" to unpin); see fetch_remote_pin(). */
+
+static void pin_load(void)
+{
+    s_st.pin_version[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open("picco_ota", NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(s_st.pin_version);
+        nvs_get_str(h, "pin", s_st.pin_version, &len);
+        nvs_close(h);
+    }
+}
+
+typedef struct { char version[40]; } pin_arg_t;
+static void pin_write_cb(void *a)
+{
+    pin_arg_t *t = (pin_arg_t *)a;
+    nvs_handle_t h;
+    if (nvs_open("picco_ota", NVS_READWRITE, &h) != ESP_OK) return;
+    if (t->version[0]) nvs_set_str(h, "pin", t->version);
+    else nvs_erase_key(h, "pin");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+esp_err_t picco_update_set_pin(const char *version)
+{
+    pin_arg_t t = {0};
+    if (version) strlcpy(t.version, version, sizeof(t.version));
+    picco_on_internal_stack(pin_write_cb, &t);
+    strlcpy(s_st.pin_version, t.version, sizeof(s_st.pin_version));
+    ESP_LOGI(TAG, "%s", t.version[0] ? "pinned to a version" : "unpinned: following latest");
+    return ESP_OK;
+}
+
+/* What is in the other slot? Read once at boot (flash read, UI task) and
+ * cached: get_status() runs on every render and must not touch flash. */
+static void prev_slot_probe(void)
+{
+    s_st.prev_version[0] = '\0';
+    s_st.prev_available = false;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (!run || !next || next == run) return;
+    esp_app_desc_t desc;
+    if (esp_ota_get_partition_description(next, &desc) != ESP_OK) return;
+    desc.version[sizeof(desc.version) - 1] = '\0';
+    desc.project_name[sizeof(desc.project_name) - 1] = '\0';
+    if (!desc.version[0]) return;
+    /* Only offer a revert to our own firmware, never a foreign image that
+     * happens to sit in the slot (e.g. safeboot leftovers). */
+    const char *mine = esp_app_get_description()->project_name;
+    if (mine[0] && desc.project_name[0] && strcmp(mine, desc.project_name) != 0) {
+        ESP_LOGW(TAG, "other slot holds '%s', not offering revert", desc.project_name);
+        return;
+    }
+    strlcpy(s_st.prev_version, desc.version, sizeof(s_st.prev_version));
+    s_st.prev_available = true;
+}
+
 /* ─── Trial boots and rollback (NVS "picco_ota") ──────────────────────────── */
 
 static void nvs_trial_set(uint8_t boots, const char *prev_label)
@@ -97,6 +167,9 @@ void picco_update_boot_check(void)
      * table from flash, which a PSRAM-stack update task must never do. */
     (void)esp_ota_get_running_partition();
     (void)esp_ota_get_next_update_partition(NULL);
+    strlcpy(s_st.current_version, esp_app_get_description()->version, sizeof(s_st.current_version));
+    prev_slot_probe();
+    pin_load();
     nvs_handle_t h;
     uint8_t boots = 0;
     char prev[17] = {0};
@@ -212,6 +285,92 @@ static char *http_get_text(const char *url, size_t max_len)
 
 static void load_repo_cb(void *arg) { (void)arg; load_repo(); }
 
+
+/* Validate one manifest object (latest.json or a versions.json entry) and,
+ * if good, copy out version/url/sha/size. Same rules for every install. */
+static bool manifest_ok(const cJSON *j, char *ver, size_t ver_cap, char *url, size_t url_cap,
+                        char *sha, size_t *size)
+{
+    const cJSON *v = j ? cJSON_GetObjectItem(j, "version") : NULL;
+    const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
+    const cJSON *sh = j ? cJSON_GetObjectItem(j, "sha256") : NULL;
+    const cJSON *sz = j ? cJSON_GetObjectItem(j, "size") : NULL;
+    const cJSON *bd = j ? cJSON_GetObjectItem(j, "board") : NULL;
+    if (!cJSON_IsString(v) || !cJSON_IsString(u) || !cJSON_IsString(sh) || !cJSON_IsNumber(sz) ||
+        !cJSON_IsString(bd) || strcmp(bd->valuestring, "boox-picco") != 0 ||
+        strlen(sh->valuestring) != 64 || sz->valuedouble <= 0 || sz->valuedouble > MAX_IMAGE_BYTES ||
+        strncmp(u->valuestring, "https://github.com/", 19) != 0)
+        return false;
+    strlcpy(ver, v->valuestring, ver_cap);
+    strlcpy(url, u->valuestring, url_cap);
+    strlcpy(sha, sh->valuestring, 65);
+    *size = (size_t)sz->valuedouble;
+    return true;
+}
+
+/* Best-effort: versions.json beside latest.json, newest first:
+ * [{"version":..,"url":..,"sha256":..,"size":..,"board":"boox-picco"}, ...]
+ * CI keeps the last N builds there (see workflow). Absent today = no list. */
+static void fetch_versions(void)
+{
+    char url[200];
+    snprintf(url, sizeof(url), "https://github.com/%s/releases/download/%s/versions.json", s_repo, CHANNEL_TAG);
+    char *body = http_get_text(url, 8192);
+    if (!body) return;
+    cJSON *j = cJSON_Parse(body);
+    free(body);
+    if (!cJSON_IsArray(j)) { cJSON_Delete(j); return; }
+    int n = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, j) {
+        if (n >= PICCO_UPDATE_VERSIONS_MAX) break;
+        char ver[40];
+        if (!manifest_ok(e, ver, sizeof(ver), s_ver_dl[n].url, sizeof(s_ver_dl[n].url),
+                         s_ver_dl[n].sha, &s_ver_dl[n].size))
+            continue;
+        strlcpy(s_st.versions[n].version, ver, sizeof(s_st.versions[n].version));
+        s_st.versions[n].is_running = same_build(ver, esp_app_get_description()->version);
+        s_st.versions[n].is_pinned = s_st.pin_version[0] && same_build(ver, s_st.pin_version);
+        n++;
+    }
+    s_st.version_count = n;
+    cJSON_Delete(j);
+}
+
+/* dash-triggered revert/pin: store/pin.txt on the branch holds one line —
+ * a version to pin to, or "latest" to unpin. Only honoured when it names a
+ * build we can actually get (running, in the other slot, latest, or in
+ * versions.json); anything else is ignored, so a typo can't strand Harry. */
+static void fetch_remote_pin(void)
+{
+    char url[220];
+    snprintf(url, sizeof(url), "https://raw.githubusercontent.com/%s/main-fjunjr/store/pin.txt", s_repo);
+    char *body = http_get_text(url, 128);
+    if (!body) return;   /* no pin file: the normal case */
+    char want[40] = {0};
+    size_t k = 0;
+    for (const char *c = body; *c && *c != '\n' && *c != '\r' && k + 1 < sizeof(want); ++c)
+        if (*c != ' ' && *c != '\t') want[k++] = *c;
+    free(body);
+    if (!want[0]) return;
+    if (strcmp(want, "latest") == 0) {
+        if (s_st.pin_version[0]) picco_update_set_pin(NULL);
+        return;
+    }
+    if (s_st.pin_version[0] && same_build(want, s_st.pin_version)) return;
+    bool known = same_build(want, esp_app_get_description()->version) ||
+                 (s_st.prev_available && same_build(want, s_st.prev_version)) ||
+                 (s_st.latest_version[0] && same_build(want, s_st.latest_version));
+    for (int i = 0; !known && i < s_st.version_count; ++i)
+        known = same_build(want, s_st.versions[i].version);
+    if (known) {
+        ESP_LOGW(TAG, "remote pin file: pinning to %s", want);
+        picco_update_set_pin(want);
+    } else {
+        ESP_LOGW(TAG, "remote pin file names unknown build %s; ignored", want);
+    }
+}
+
 static esp_err_t do_check(void)
 {
     picco_on_internal_stack(load_repo_cb, NULL);   /* an NVS read is a flash read */
@@ -230,24 +389,46 @@ static esp_err_t do_check(void)
     }
     cJSON *j = cJSON_Parse(body);
     free(body);
-    const cJSON *ver = j ? cJSON_GetObjectItem(j, "version") : NULL;
-    const cJSON *u = j ? cJSON_GetObjectItem(j, "url") : NULL;
-    const cJSON *sha = j ? cJSON_GetObjectItem(j, "sha256") : NULL;
-    const cJSON *size = j ? cJSON_GetObjectItem(j, "size") : NULL;
-    const cJSON *board = j ? cJSON_GetObjectItem(j, "board") : NULL;
     esp_err_t err = ESP_FAIL;
-    if (cJSON_IsString(ver) && cJSON_IsString(u) && cJSON_IsString(sha) && cJSON_IsNumber(size) &&
-        cJSON_IsString(board) && strcmp(board->valuestring, "boox-picco") == 0 &&
-        strlen(sha->valuestring) == 64 && size->valuedouble > 0 && size->valuedouble <= MAX_IMAGE_BYTES &&
-        strncmp(u->valuestring, "https://github.com/", 19) == 0) {
-        strlcpy(s_st.latest_version, ver->valuestring, sizeof(s_st.latest_version));
-        strlcpy(s_url, u->valuestring, sizeof(s_url));
-        strlcpy(s_sha, sha->valuestring, sizeof(s_sha));
-        s_size = (size_t)size->valuedouble;
-        s_st.update_available = !same_build(s_st.latest_version, esp_app_get_description()->version);
-        if (!s_st.update_available) set_status("Up to date");
-        else if (!s_st.ota_ready) set_status("New build out. Flash the two-slot table once to update over Wi-Fi");
-        else set_status("Update available: press to install");
+    if (manifest_ok(j, s_st.latest_version, sizeof(s_st.latest_version),
+                    s_url, sizeof(s_url), s_sha, &s_size)) {
+        fetch_versions();
+        fetch_remote_pin();
+        const char *running = esp_app_get_description()->version;
+        strlcpy(s_st.current_version, running, sizeof(s_st.current_version));
+        if (s_st.pin_version[0] && same_build(s_st.pin_version, running)) {
+            /* Pinned and already there: never offer/auto-install newer. */
+            s_st.update_available = false;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Pinned to %.30s (latest %.30s held back)",
+                     s_st.pin_version, s_st.latest_version);
+            set_status(msg);
+        } else if (s_st.pin_version[0]) {
+            /* Pinned to a build we are not running: that build is the update,
+             * from latest.json if it still points there, else versions.json. */
+            s_st.update_available = false;
+            if (same_build(s_st.latest_version, s_st.pin_version)) {
+                s_st.update_available = true;   /* s_url/s_sha/s_size already set */
+            } else {
+                for (int i = 0; i < s_st.version_count; ++i) {
+                    if (!same_build(s_st.versions[i].version, s_st.pin_version)) continue;
+                    strlcpy(s_url, s_ver_dl[i].url, sizeof(s_url));
+                    strlcpy(s_sha, s_ver_dl[i].sha, sizeof(s_sha));
+                    s_size = s_ver_dl[i].size;
+                    s_st.update_available = true;
+                    break;
+                }
+            }
+            if (s_st.update_available) set_status("Pinned build ready: press to install");
+            else if (s_st.prev_available && same_build(s_st.prev_version, s_st.pin_version))
+                set_status("Pinned build is in the other slot: Revert to previous");
+            else set_status("Pinned build isn't downloadable anymore");
+        } else {
+            s_st.update_available = !same_build(s_st.latest_version, running);
+            if (!s_st.update_available) set_status("Up to date");
+            else if (!s_st.ota_ready) set_status("New build out. Flash the two-slot table once to update over Wi-Fi");
+            else set_status("Update available: press to install");
+        }
         err = ESP_OK;
     } else {
         set_status("Update info looks wrong; skipped");
@@ -256,12 +437,19 @@ static esp_err_t do_check(void)
     return err;
 }
 
+static esp_err_t do_install_target(bool quiet);
+
 /* ─── Installing ──────────────────────────────────────────────────────────── */
 
 static esp_err_t do_install(bool quiet)
 {
     if (do_check() != ESP_OK) return ESP_FAIL;
     if (!s_st.update_available) return ESP_OK;
+    return do_install_target(quiet);
+}
+
+static esp_err_t do_install_target(bool quiet)
+{
     if (!s_st.ota_ready) return ESP_ERR_NOT_SUPPORTED;
     /* Never start an install on a nearly-flat battery: a brownout mid-write
      * is the classic way to brick a device. USB power always passes. */
@@ -401,6 +589,72 @@ static esp_err_t spawn(TaskFunction_t fn, const char *name, void *arg)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+/* Install a specific versions.json entry: point the shared download state
+ * at it, pin to it, then run the normal install path without re-checking
+ * (do_install's check would overwrite the target with latest/pin logic). */
+
+static void task_install_version(void *arg)
+{
+    int idx = (int)(intptr_t)arg;
+    s_st.running = true;
+    s_st.progress = 0;
+    if (idx < 0 || idx >= s_st.version_count) {
+        set_status("That version is no longer listed");
+    } else {
+        strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url));
+        strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha));
+        s_size = s_ver_dl[idx].size;
+        picco_update_set_pin(s_st.versions[idx].version);
+        do_install_target(false);
+    }
+    s_st.running = false;
+    s_busy = false;
+    picco_task_exit();
+}
+
+esp_err_t picco_update_install_version_start(int index)
+{
+    return spawn(task_install_version, "picco_upd_ver", (void *)(intptr_t)index);
+}
+
+/* Revert to the build already in the other slot: no download, just switch
+ * the boot partition. Pinned first (so auto-update stays off it), and put
+ * on trial with the current slot as fallback. */
+static void task_revert(void *arg)
+{
+    (void)arg;
+    s_st.running = true;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (!s_st.prev_available || !run || !next || next == run) {
+        set_status("No previous build in the other slot");
+    } else if (!ota_ready()) {
+        set_status("Revert needs the two-slot table");
+    } else {
+        picco_update_set_pin(s_st.prev_version);
+        trial_arg_t t = {1, run->label};
+        picco_on_internal_stack(trial_cb, &t);
+        ota_call_t oc = {.part = next};
+        if (ota_op(&oc, 4) != ESP_OK) {
+            t.boots = 0;
+            picco_on_internal_stack(trial_cb, &t);
+            set_status("Couldn't switch to the previous build");
+        } else {
+            set_status("Reverting. Restarting...");
+            vTaskDelay(pdMS_TO_TICKS(800));
+            esp_restart();
+        }
+    }
+    s_st.running = false;
+    s_busy = false;
+    picco_task_exit();
+}
+
+esp_err_t picco_update_revert_previous_start(void)
+{
+    return spawn(task_revert, "picco_revert", NULL);
 }
 
 esp_err_t picco_update_check_start(void) { return spawn(task_check, "picco_upd_chk", NULL); }
