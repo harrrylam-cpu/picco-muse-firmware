@@ -45,6 +45,12 @@ bool picco_reader_manga_latest(void);
  * auto-deleted). Either out pointer may be NULL. */
 int picco_manga_read_state(const char *chapter_path, int *page, int *pages);
 
+/* Read state of one book file: 0 unread, 1 in progress (*pct =
+ * 0..99 when the total is knowable from the shelf, else -1),
+ * 2 finished (turned past the last page; persisted .bread, never
+ * auto-deleted). pct may be NULL. */
+int picco_book_read_state(const char *book_path, int *pct);
+
 /* List items inside /sdcard/{news,books,manga,muse} (or a specific subdirectory). */
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
 

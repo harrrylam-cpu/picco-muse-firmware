@@ -478,10 +478,10 @@ class PageGeometryTest(unittest.TestCase):
 
     def test_footers_clear_content(self):
         # Books/Manga grid: 3 rows of cells, then Prev/Next at g_h-60.
-        cell_h = int(grab(r"const int cell_h = manga \? (\d+) : (\d+);",
-                          "grid cell").group(2))
-        self.assertLessEqual(66 + 2 * (cell_h + 8) + cell_h, H - 60)
-        manga_h = int(grab(r"const int cell_h = manga \? (\d+) : (\d+);",
+        cell_h = int(grab(r"const int cell_h = \(manga \|\| books\) \? (\d+) : (\d+);",
+                          "grid cell").group(1))  # manga/books cell (menu bar)
+        self.assertLessEqual(112 + 2 * (cell_h + 8) + cell_h, H - 60)  # menu bar now
+        manga_h = int(grab(r"const int cell_h = \(manga \|\| books\) \? (\d+) : (\d+);",
                            "manga cell").group(1))
         # Manga shelf: menu bar 60..104, grid from 112, footer g_h-60.
         self.assertLessEqual(112 + 2 * (manga_h + 8) + manga_h, H - 60)
@@ -1175,3 +1175,68 @@ class HarryFeedback2Test(unittest.TestCase):
     def test_psram_lists_dma_relief(self):
         self.assertIn("static picco_item_t *s_items;", UI)
         self.assertIn("MALLOC_CAP_SPIRAM);\n    if (!s_opds_entries)", UI)
+
+
+class BooksQuickEndcardTest(unittest.TestCase):
+    def test_books_two_lane(self):
+        self.assertIn("books_lane_view", UI)
+        self.assertIn("draw_books_menu", UI)
+        self.assertIn("s_books_view", UI)          # split/list/grid cycle
+        self.assertIn("picco_book_read_state", UI)
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn('"bread"', reader)           # finished persists
+        self.assertIn("picco_book_read_state", reader)
+        # Delete-all-read covers books via the batched job kind, two-tap.
+        self.assertIn("s_del_job.kind", UI)
+        self.assertIn('"books"', UI)
+        # Lane geometry: 9 rows of 56+4 from y=138 end above footer.
+        self.assertLess(138 + 9 * 60, 684)
+        # Compact books rows: 16 rows of 34 from y=112, delete btn 660.
+        self.assertLess(112 + 16 * 34, 660)
+
+    def test_quick_settings_overlay(self):
+        self.assertIn("draw_quick_settings", UI)
+        self.assertIn("quick_toggle", UI)
+        self.assertIn('"Quick settings"', UI)
+        self.assertIn("Wake+sync: hourly", UI)
+        self.assertIn("ACT_PICCO_FL_BRI_BASE", UI)  # brightness slider reuse
+        # Panel 548 tall; last button row 176+3*66+54 in bounds.
+        self.assertLess(176 + 3 * 66 + 54, 548)
+        self.assertLess(548, H)
+        # Swipe-down + header tap triggers, games excluded.
+        self.assertIn("y0 < 80", UI)
+        self.assertIn("HUB_TETRIS: case HUB_WORDS", UI)
+
+    def test_chapter_end_card(self):
+        self.assertIn("draw_end_card", UI)
+        self.assertIn("endcard_show(true)", UI)    # manga last page
+        self.assertIn("endcard_show(false)", UI)   # book past end
+        self.assertIn('"Next chapter >"', UI)
+        self.assertIn('"* Add to favorites"', UI)
+        self.assertIn("ratings.txt", UI)
+        self.assertIn("favorites.txt", UI)
+        # Card buttons: rows at 330 + 4*70 + 58 in bounds; stars fit.
+        self.assertLess(330 + 4 * 70 + 58, H)
+        self.assertLess(120 + 4 * 68 + 60, W)
+        # ROW_BASE reuse, checked before page handlers.
+        self.assertIn("if (s_endcard) { endcard_action(row); return; }", UI)
+
+
+class MuseRoutingTest(unittest.TestCase):
+    """Live dash diagnosis (2026-12-18): turn landed in Harry's other
+    dash account. Routing is the paired VM session; firmware logs
+    identity/stage/ids, retries once only if never acked, and names
+    the likely pairing mismatch instead of a bare timeout."""
+
+    def test_stage_retry_and_identity_logging(self):
+        src = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
+        self.assertIn("turn start node=%s", src)
+        self.assertIn("dma_largest=%u", src)
+        self.assertIn('set_stage_locked("subscribe"', src)
+        self.assertIn('set_stage_locked("post"', src)
+        self.assertIn('set_stage_locked("waiting"', src)
+        self.assertIn("DROPPED (id mismatch)", src)
+        self.assertIn("if (!s_acked && !s_retried", src)
+        self.assertIn("paired to another dash? cached below", src)
+        # Acked turns are never reposted (would duplicate in other account).
+        self.assertIn("s_acked = true;", src)

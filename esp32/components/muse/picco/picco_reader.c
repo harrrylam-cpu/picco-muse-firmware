@@ -330,6 +330,32 @@ static void save_offset(void)
     state_write(sp, (unsigned)s_doc_offset, s_doc_path);
 }
 
+int picco_book_read_state(const char *book_path, int *pct)
+{
+    if (pct) *pct = -1;
+    if (!book_path || !book_path[0] || !picco_sd_mounted()) return 0;
+    char sp[128];
+    state_path_ext(book_path, "bread", sp, sizeof(sp));
+    if (state_read(sp, book_path) > 0) {
+        if (pct) *pct = 100;
+        return 2;
+    }
+    state_path_for(book_path, sp, sizeof(sp));
+    unsigned pos = state_read(sp, book_path);
+    if (pos == 0) return 0;
+    /* Percent only when the file itself is the text (txt/md): an
+     * EPUB/PDF offset counts converted-cache chars, not file bytes,
+     * so a shelf percent would be a lie. */
+    if (pct && !picco_fmt_is_epub(book_path) && !picco_fmt_is_pdf(book_path)) {
+        struct stat st;
+        if (stat(book_path, &st) == 0 && st.st_size > 0) {
+            unsigned p = (unsigned)((uint64_t)pos * 100 / (uint64_t)st.st_size);
+            *pct = p > 99 ? 99 : (int)p;
+        }
+    }
+    return 1;
+}
+
 static size_t load_offset(const char *file_path)
 {
     char sp[128];
@@ -476,6 +502,19 @@ const char *picco_reader_page_text(size_t *out_offset, size_t *out_total)
 void picco_reader_next_page(size_t chars_shown)
 {
     if (!s_doc_buf || chars_shown == 0) return;
+    if (s_doc_offset + chars_shown >= s_doc_len) {
+        /* Turned past the last page: finished. Persisted for the
+         * Books Read lane; nothing is ever auto-deleted. News is
+         * excluded by the caller never paging it past the end here
+         * for a book path check anyway. */
+        if (s_doc_path[0] && strncmp(s_doc_path, "/sdcard/news/", 13) != 0 &&
+            picco_sd_mounted()) {
+            char sp[128];
+            state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
+            state_write(sp, (unsigned)s_doc_len, s_doc_path);
+        }
+        return;
+    }
     if (s_doc_offset + chars_shown < s_doc_len) {
         if (s_page_hist_len < 64) s_page_history[s_page_hist_len++] = s_doc_offset;
         s_doc_offset += chars_shown;

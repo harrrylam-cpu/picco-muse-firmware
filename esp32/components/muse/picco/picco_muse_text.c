@@ -68,6 +68,18 @@ static char s_seen[4][80];    /* final message ids already committed */
 static int s_seen_count;
 static bool s_have_final;
 static int64_t s_started_us, s_last_event_us;
+/* Diagnosis + one safe retry (Harry 2026-12-18: turn landed in his OTHER
+ * dash account, reply never came back). Routing is by the paired VM
+ * session, not node_id: subscribe {} and post ride the same Link session
+ * to the VM the device key is bound to. So log identity/stage/ids, name
+ * the stage in status, and retry ONCE only when the turn was never acked
+ * (acked + no reply = wrong-account pairing or dropped reply; reposting
+ * would duplicate the turn in that other account). */
+static char s_stage[24] = "idle";
+static bool s_acked, s_retried;
+static int64_t s_retry_at_us;
+static char s_prompt_full[1024];
+static bool s_news_turn;
 
 static void ensure_lock(void)
 {
@@ -116,7 +128,13 @@ static void set_status_locked(const char *msg)
 {
     strlcpy(s_state.status, msg, sizeof(s_state.status));
     s_state.seq++;
-    ESP_LOGI(TAG, "%s", msg);
+    ESP_LOGI(TAG, "[%s] %s", s_stage, msg);
+}
+
+static void set_stage_locked(const char *stage, const char *msg)
+{
+    strlcpy(s_stage, stage, sizeof(s_stage));
+    set_status_locked(msg);
 }
 
 static void save_reply_locked(void)
@@ -175,6 +193,21 @@ static void cancel_both(int64_t sub, int64_t post)
     if (post) muse_link_req_cancel(post);
 }
 
+/* Fail the turn; if dash never acked it and we have not retried, schedule
+ * one re-send (tick fires it once Link is ready again). Caller holds lock. */
+static void fail_locked(const char *status, int64_t *cancel_sub, int64_t *cancel_post)
+{
+    if (!s_acked && !s_retried && s_prompt_full[0]) {
+        s_retried = true;
+        s_retry_at_us = esp_timer_get_time() + 3000000LL;
+        char msg[80];
+        snprintf(msg, sizeof(msg), "%s failed - retrying once...", s_stage);
+        finish_locked(false, msg, cancel_sub, cancel_post);
+        return;
+    }
+    finish_locked(false, status, cancel_sub, cancel_post);
+}
+
 static bool related_locked(const char *msg, const char *reply_to)
 {
     (void)msg;
@@ -231,7 +264,12 @@ static void parse_event_locked(const char *line)
     const cJSON *ready = cJSON_GetObjectItem(p, "display_text_ready");
     bool is_ready = !cJSON_IsBool(ready) || cJSON_IsTrue(ready);
 
-    if (msg[0] && related_locked(msg, reply_to)) {
+    bool related = msg[0] && related_locked(msg, reply_to);
+    if (event[0] && strcmp(event, "delta.text_append") != 0)
+        ESP_LOGI(TAG, "event %s msg=%s reply_to=%s note=%s parent=%s %s",
+                 event, msg, reply_to, s_note_id, s_parent_id,
+                 related ? "accepted" : "DROPPED (id mismatch)");
+    if (related) {
         if (strcmp(event, "delta.text_append") == 0) {
             if (strcmp(s_delta_msg, msg) != 0) {
                 /* A new streaming message: commit any un-finalized delta of
@@ -284,7 +322,7 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         char msg[80];
         snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below",
                  status ? status : s_sub_status);
-        finish_locked(false, msg, &cancel_sub, &cancel_post);
+        fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);   /* sub already ended */
         return;
@@ -307,7 +345,7 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         }
     }
     if ((end || status < 0) && s_state.busy && !s_have_final) {
-        finish_locked(false, "dash went quiet - cached briefing below", &cancel_sub, &cancel_post);
+        fail_locked("dash went quiet - cached briefing below", &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);
         return;
@@ -340,7 +378,7 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         char msg[80];
         snprintf(msg, sizeof(msg), "dash didn't take it (%d) - cached briefing below",
                  s_post_status);
-        finish_locked(false, msg, &cancel_sub, &cancel_post);
+        fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(cancel_sub, 0);
         return;
@@ -352,13 +390,15 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     strlcpy(s_parent_id, r ? field_str(r, "reply_to_message_id") : "", sizeof(s_parent_id));
     cJSON_Delete(root);
     if (!s_note_id[0]) {
-        finish_locked(false, "dash didn't take it - cached briefing below", &cancel_sub, &cancel_post);
+        fail_locked("dash didn't take it - cached briefing below", &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(cancel_sub, 0);
         return;
     }
-    ESP_LOGI(TAG, "turn acked, waiting on dash");
-    set_status_locked(s_state.news ? "dash is researching fresh news..." : "dash is thinking...");
+    s_acked = true;
+    ESP_LOGI(TAG, "turn acked note=%s parent=%s, waiting on dash", s_note_id, s_parent_id);
+    set_stage_locked("waiting", s_state.news ? "dash is researching fresh news..."
+                                             : "dash is thinking...");
     xSemaphoreGive(s_lock);
 }
 
@@ -377,7 +417,7 @@ static bool open_req(bool sub, const char *path, int64_t *out_id)
     return *out_id != 0;
 }
 
-static esp_err_t send_turn(const char *prompt, bool news)
+static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
 {
     if (!prompt || !prompt[0]) return ESP_ERR_INVALID_ARG;
     ensure_lock();
@@ -416,12 +456,23 @@ static esp_err_t send_turn(const char *prompt, bool news)
     s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
     s_seen_count = 0;
     s_have_final = false;
+    s_acked = false;
+    if (!is_retry) s_retried = false;
+    s_retry_at_us = 0;
+    strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+    s_news_turn = news;
+    ESP_LOGI(TAG, "turn start node=%s link_ready=%d dma_free=%u dma_largest=%u internal_free=%u%s",
+             node, (int)muse_link_req_ready(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             is_retry ? " (retry)" : "");
     s_started_us = s_last_event_us = esp_timer_get_time();
     strlcpy(s_state.prompt, prompt, sizeof(s_state.prompt));
     s_state.busy = true;
     s_state.ok = false;
     s_state.news = news;
-    set_status_locked("Asking dash...");
+    set_stage_locked("subscribe", "Asking dash...");
     xSemaphoreGive(s_lock);
 
     /* Subscribe BEFORE posting, so no reply event can slip past. */
@@ -431,6 +482,11 @@ static esp_err_t send_turn(const char *prompt, bool news)
     if (ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_sub_id = sub_id;
+        xSemaphoreGive(s_lock);
+    }
+    if (ok) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        set_stage_locked("post", "Sending to dash...");
         xSemaphoreGive(s_lock);
     }
     cJSON *body = NULL;
@@ -456,8 +512,8 @@ static esp_err_t send_turn(const char *prompt, bool news)
     if (!ok) {
         int64_t cancel_sub = 0, cancel_post = 0;
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (s_state.busy) finish_locked(false, "Couldn't reach dash - cached briefing below",
-                                        &cancel_sub, &cancel_post);
+        if (s_state.busy) fail_locked("Couldn't reach dash - cached briefing below",
+                                      &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(sub_id ? sub_id : cancel_sub, post_id ? post_id : cancel_post);
         return ESP_FAIL;
@@ -469,14 +525,14 @@ static esp_err_t send_turn(const char *prompt, bool news)
 
 esp_err_t picco_muse_send_text(const char *prompt)
 {
-    return send_turn(prompt, false);
+    return send_turn_retry(prompt, false, false);
 }
 
 esp_err_t picco_muse_fresh_news(void)
 {
     /* The prompt is the product: a true agent researches NOW, in dash's
      * voice, shaped for a 480x800 e-ink page. Keep it under the reply cap. */
-    return send_turn(
+    return send_turn_retry(
         "Fresh news for my Picco e-ink reader, please - research what is "
         "actually new right now, don't just recap old headlines. I will "
         "not type: this is tap-driven. Reply in EXACTLY this plain-text "
@@ -495,7 +551,7 @@ esp_err_t picco_muse_fresh_news(void)
         "tap a choice it comes back to you as my next message - answer in "
         "this same bullets + OPTIONS format every time (Categories means: "
         "offer Local / Canada / World / Tech / Manga as the options).",
-        true);
+        true, false);
 }
 
 esp_err_t picco_muse_tap_option(const char *choice)
@@ -511,7 +567,7 @@ esp_err_t picco_muse_tap_option(const char *choice)
              "again and give DIFFERENT stories than your last reply - "
              "never repeat the same items.",
              choice);
-    return send_turn(q, true);
+    return send_turn_retry(q, true, false);
 }
 
 void picco_muse_cancel(void)
@@ -519,6 +575,7 @@ void picco_muse_cancel(void)
     ensure_lock();
     int64_t cancel_sub = 0, cancel_post = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_retry_at_us = 0;
     if (s_state.busy) finish_locked(s_reply[0] != '\0', "Stopped", &cancel_sub, &cancel_post);
     xSemaphoreGive(s_lock);
     cancel_both(cancel_sub, cancel_post);
@@ -527,6 +584,20 @@ void picco_muse_cancel(void)
 void picco_muse_tick(void)
 {
     if (!s_lock) return;
+    /* One safe retry of a never-acked turn, once Link is back. */
+    bool fire_retry = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_state.busy && s_retry_at_us && esp_timer_get_time() > s_retry_at_us
+        && muse_link_req_ready()) {
+        s_retry_at_us = 0;
+        fire_retry = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (fire_retry) {
+        ESP_LOGI(TAG, "retrying never-acked turn once");
+        send_turn_retry(s_prompt_full, s_news_turn, true);
+        return;
+    }
     int64_t cancel_sub = 0, cancel_post = 0;
     bool done = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -547,9 +618,21 @@ void picco_muse_tick(void)
              * falls back to the cached briefing with a clear status;
              * a partial reply gets up to the 2 min hard cap. */
             bool have = s_reply[0] != '\0';
-            finish_locked(have, have ? "dash took long - here's what arrived"
-                                     : "dash timed out - cached briefing below",
-                          &cancel_sub, &cancel_post);
+            if (have) {
+                finish_locked(true, "dash took long - here's what arrived",
+                              &cancel_sub, &cancel_post);
+            } else if (s_acked) {
+                /* Dash took the turn but no reply event arrived: the
+                 * Picco is likely paired to a different dash account/VM
+                 * than the one Harry is watching (2026-12-18). Cached
+                 * briefing shows below; re-pairing is Harry's fix. */
+                finish_locked(false,
+                              "dash got it, no reply - paired to another dash? cached below",
+                              &cancel_sub, &cancel_post);
+            } else {
+                fail_locked("dash timed out - cached briefing below",
+                            &cancel_sub, &cancel_post);
+            }
             done = true;
         }
     }
