@@ -1,0 +1,143 @@
+/* Host tests for picco_libindex.c. Not built into the firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_libindex.c \
+ *      ../picco_libindex.c ../picco_library.c -o /tmp/t && /tmp/t
+ */
+#include "picco_libindex.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+static picco_libidx_rec_t recs[64];
+static char pool[8192];
+static uint32_t slots[128];
+static picco_libidx_builder_t b;
+
+static void add(const char *path, uint32_t size, uint32_t ts)
+{
+    picco_libidx_entry_t e = { path, size, ts };
+    CHECK(picco_libidx_add(&b, &e));
+}
+
+int main(void)
+{
+    picco_libidx_builder_init(&b, recs, 64, pool, sizeof(pool),
+                              slots, 128);
+
+    /* Manga chapter folder: 3 pages collapse into one record. */
+    add("manga/Gantz Color Ban/Vol.01 Ch.0001 (en) [Box]/001.jpg", 100, 10);
+    add("manga/Gantz Color Ban/Vol.01 Ch.0001 (en) [Box]/002.jpg", 200, 20);
+    add("manga/Gantz Color Ban/Vol.01 Ch.0001 (en) [Box]/003.png", 300, 15);
+    add("manga/Gantz Color Ban/Vol.01 Ch.0002/001.jpg", 50, 30);
+    add("manga/Gantz Color Ban/Extra/001.jpg", 10, 40);
+    /* .cbz chapter and a standalone book + series book. */
+    add("manga/Other Series/Other Series - 005.cbz", 999, 50);
+    add("books/Jane Doe - A Special Day.epub", 1234, 60);
+    add("books/Dune/Dune - 01.epub", 2000, 70);
+    /* Ignored: other shelves, stray files. */
+    add("news/today.txt", 1, 1);
+    add("manga/Gantz Color Ban/cover.jpg", 1, 1);
+    add("books/notes.md", 1, 1);
+    add("comics/xkcd/2026-12-17.jpg", 1, 1);
+
+    CHECK(b.rec_count == 6);
+    CHECK(b.dropped == 0);
+    CHECK(picco_libidx_series_count(&b) == 3); /* Gantz, Other, Dune */
+
+    picco_libidx_sort(&b);
+    /* Manga kind first, series grouped, chapters in order, Extra last
+     * within Gantz; then books. */
+    const char *want_paths[6] = {
+        "manga/Gantz Color Ban/Vol.01 Ch.0001 (en) [Box]",
+        "manga/Gantz Color Ban/Vol.01 Ch.0002",
+        "manga/Gantz Color Ban/Extra",
+        "manga/Other Series/Other Series - 005.cbz",
+        "books/Dune/Dune - 01.epub",
+        "books/Jane Doe - A Special Day.epub",
+    };
+    for (int i = 0; i < 6; ++i) {
+        const char *got = pool + recs[i].path_off;
+        if (strcmp(got, want_paths[i])) {
+            printf("FAIL order[%d] got '%s' want '%s'\n", i, got,
+                   want_paths[i]);
+            failures++;
+        }
+    }
+    CHECK(recs[0].pages == 3);
+    CHECK(recs[0].size == 600);
+    CHECK(recs[0].added_ts == 20); /* newest page */
+    CHECK(recs[0].vol_x100 == 100 && recs[0].chapter_x100 == 100);
+    CHECK(recs[0].flags & PICCO_LIBIDX_F_PAGES);
+    CHECK(recs[0].flags & PICCO_LIBIDX_F_LANG_EN);
+    CHECK(strcmp(pool + recs[0].series_off, "Gantz Color Ban") == 0);
+    CHECK(strcmp(pool + recs[0].group_off, "Box") == 0);
+    /* Series string deduped across the three Gantz records. */
+    CHECK(recs[0].series_off == recs[1].series_off);
+    CHECK(recs[2].flags & PICCO_LIBIDX_F_SPECIAL);
+    CHECK(recs[5].series_id == 0);
+    CHECK(strcmp(pool + recs[5].author_off, "Jane Doe") == 0);
+    CHECK(recs[0].path_hash ==
+          picco_libidx_path_hash(want_paths[0]));
+
+    /* Serialize / open round-trip. */
+    static uint8_t buf[16384];
+    size_t n = picco_libidx_serialize(&b, 42, buf, sizeof(buf));
+    CHECK(n == picco_libidx_serialized_size(&b));
+    CHECK(picco_libidx_serialize(&b, 42, buf, 10) == 0);
+    picco_libidx_view_t v;
+    CHECK(picco_libidx_open(buf, n, &v));
+    CHECK(v.rec_count == 6 && v.built_seq == 42);
+    const picco_libidx_rec_t *f =
+        picco_libidx_find(&v, picco_libidx_path_hash(want_paths[3]));
+    CHECK(f && f->chapter_x100 == 500);
+    CHECK(picco_libidx_find(&v, 0xdeadbeef) == NULL);
+    /* Corruption is rejected, not trusted. */
+    buf[0] ^= 0xff;
+    CHECK(!picco_libidx_open(buf, n, &v));
+    buf[0] ^= 0xff;
+    CHECK(!picco_libidx_open(buf, n - 1, &v));
+
+    /* Caps: a tiny builder drops units and says so. */
+    picco_libidx_rec_t tiny_recs[1];
+    char tiny_pool[256];
+    uint32_t tiny_slots[4];
+    picco_libidx_builder_t tb;
+    picco_libidx_builder_init(&tb, tiny_recs, 1, tiny_pool,
+                              sizeof(tiny_pool), tiny_slots, 4);
+    picco_libidx_entry_t e1 = { "books/A.epub", 1, 1 };
+    picco_libidx_entry_t e2 = { "books/B.epub", 1, 1 };
+    CHECK(picco_libidx_add(&tb, &e1));
+    CHECK(!picco_libidx_add(&tb, &e2));
+    CHECK(tb.dropped == 1 && tb.rec_count == 1);
+
+    /* Pool full mid-fill: the half-filled record must be rolled back,
+     * not left with UINT32_MAX offsets that poison serialize/open. */
+    picco_libidx_rec_t pf_recs[4];
+    char pf_pool[96];
+    uint32_t pf_slots[8];
+    picco_libidx_builder_t pb;
+    picco_libidx_builder_init(&pb, pf_recs, 4, pf_pool, sizeof(pf_pool),
+                              pf_slots, 8);
+    picco_libidx_entry_t p1 = { "books/Short.epub", 1, 1 };
+    picco_libidx_entry_t p2 = {
+        "manga/A Rather Long Series Name/Vol.01 Ch.0001 (en)/001.jpg", 1, 1 };
+    CHECK(picco_libidx_add(&pb, &p1));
+    CHECK(!picco_libidx_add(&pb, &p2));
+    CHECK(pb.dropped == 1 && pb.rec_count == 1);
+    picco_libidx_sort(&pb);
+    static uint8_t pf_buf[4096];
+    size_t pn = picco_libidx_serialize(&pb, 7, pf_buf, sizeof(pf_buf));
+    CHECK(pn > 0);
+    picco_libidx_view_t pv;
+    CHECK(picco_libidx_open(pf_buf, pn, &pv));
+    CHECK(pv.rec_count == 1);
+
+    if (failures)
+        printf("%d failures\n", failures);
+    else
+        printf("all libindex tests passed\n");
+    return failures ? 1 : 0;
+}

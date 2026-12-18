@@ -1,0 +1,435 @@
+/* Unified library index records — see picco_libindex.h. Pure C. */
+#include "picco_libindex.h"
+
+#include <string.h>
+
+_Static_assert(sizeof(picco_libidx_rec_t) == 64, "record must stay 64 B");
+
+#define LIBIDX_MAGIC 0x42494c50u /* "PLIB" little-endian */
+#define LIBIDX_VERSION 1u
+#define LIBIDX_HEADER_LEN 32u
+
+uint32_t picco_libidx_path_hash(const char *rel_path)
+{
+    uint32_t h = 2166136261u;
+    for (const char *p = "/sdcard/"; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    for (const char *p = rel_path; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void picco_libidx_builder_init(picco_libidx_builder_t *b,
+                               picco_libidx_rec_t *recs, size_t rec_cap,
+                               char *pool, size_t pool_cap,
+                               uint32_t *slots, size_t slot_cap)
+{
+    memset(b, 0, sizeof(*b));
+    b->recs = recs;
+    b->rec_cap = rec_cap;
+    b->pool = pool;
+    b->pool_cap = pool_cap;
+    b->slots = slots;
+    b->slot_cap = slot_cap;
+    if (slots && slot_cap)
+        memset(slots, 0xff, slot_cap * sizeof(*slots)); /* empty = UINT32_MAX */
+    if (pool && pool_cap)
+        pool[0] = '\0'; /* offset 0 is always the empty string */
+    b->pool_len = (pool && pool_cap) ? 1 : 0;
+}
+
+/* Append s (len bytes) to the pool; returns offset or UINT32_MAX. */
+static uint32_t pool_add(picco_libidx_builder_t *b, const char *s, size_t len)
+{
+    if (len == 0)
+        return 0;
+    if (b->pool_len + len + 1 > b->pool_cap)
+        return UINT32_MAX;
+    uint32_t off = (uint32_t)b->pool_len;
+    memcpy(b->pool + off, s, len);
+    b->pool[off + len] = '\0';
+    b->pool_len += len + 1;
+    return off;
+}
+
+/* Series strings dedupe: hundreds of chapters share one series. */
+static uint32_t pool_add_series(picco_libidx_builder_t *b, const char *s,
+                                uint32_t series_id)
+{
+    if (!s[0])
+        return 0;
+    for (size_t i = 0; i < b->rec_count; ++i) {
+        if (b->recs[i].series_id == series_id && b->recs[i].series_off &&
+            strcmp(b->pool + b->recs[i].series_off, s) == 0)
+            return b->recs[i].series_off;
+    }
+    return pool_add(b, s, strlen(s));
+}
+
+static bool has_ext(const char *name, size_t len, const char *ext)
+{
+    size_t elen = strlen(ext);
+    if (len <= elen)
+        return false;
+    const char *tail = name + len - elen;
+    for (size_t i = 0; i < elen; ++i) {
+        char c = tail[i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if (c != ext[i])
+            return false;
+    }
+    return true;
+}
+
+static bool is_page_image(const char *name, size_t len)
+{
+    return has_ext(name, len, ".jpg") || has_ext(name, len, ".jpeg") ||
+           has_ext(name, len, ".png") || has_ext(name, len, ".webp");
+}
+
+static bool is_book_file(const char *name, size_t len)
+{
+    return has_ext(name, len, ".epub") || has_ext(name, len, ".pdf") ||
+           has_ext(name, len, ".cbz") || has_ext(name, len, ".txt");
+}
+
+/* Find-or-create the record for a unit path. NULL when out of room. */
+static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
+                                    const char *unit, size_t unit_len,
+                                    bool *created)
+{
+    *created = false;
+    uint32_t hash = 2166136261u;
+    for (const char *p = "/sdcard/"; *p; ++p) {
+        hash ^= (uint8_t)*p;
+        hash *= 16777619u;
+    }
+    for (size_t i = 0; i < unit_len; ++i) {
+        hash ^= (uint8_t)unit[i];
+        hash *= 16777619u;
+    }
+
+    size_t mask = b->slot_cap ? b->slot_cap - 1 : 0;
+    size_t at = hash & mask;
+    for (size_t probe = 0; b->slot_cap && probe < b->slot_cap; ++probe) {
+        uint32_t idx = b->slots[at];
+        if (idx == UINT32_MAX)
+            break;
+        const char *have = b->pool + b->recs[idx].path_off;
+        if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
+            return &b->recs[idx];
+        at = (at + 1) & mask;
+    }
+    /* No slot table (or full): fall back to a linear scan. */
+    if (!b->slot_cap) {
+        for (size_t i = 0; i < b->rec_count; ++i) {
+            const char *have = b->pool + b->recs[i].path_off;
+            if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
+                return &b->recs[i];
+        }
+    }
+
+    if (b->rec_count >= b->rec_cap)
+        return NULL;
+    uint32_t path_off = pool_add(b, unit, unit_len);
+    if (path_off == UINT32_MAX)
+        return NULL;
+    picco_libidx_rec_t *r = &b->recs[b->rec_count];
+    memset(r, 0, sizeof(*r));
+    r->path_hash = hash;
+    r->path_off = path_off;
+    r->vol_x100 = -1;
+    r->chapter_x100 = -1;
+    if (b->slot_cap && b->rec_count < b->slot_cap)
+        b->slots[at] = (uint32_t)b->rec_count;
+    b->rec_count++;
+    *created = true;
+    return r;
+}
+
+/* Undo a just-created record (always the last one) whose parse fill
+ * failed, e.g. pool full: a half-filled record left in the index would
+ * carry UINT32_MAX string offsets into sort/serialize. */
+static void drop_created(picco_libidx_builder_t *b, picco_libidx_rec_t *r)
+{
+    uint32_t idx = (uint32_t)(r - b->recs);
+    for (size_t i = 0; i < b->slot_cap; ++i)
+        if (b->slots[i] == idx)
+            b->slots[i] = UINT32_MAX;
+    memset(r, 0, sizeof(*r));
+    if (b->rec_count > 0)
+        b->rec_count--;
+}
+
+/* Fill parse-derived fields once, when the unit is first seen.
+ * name/parent are NUL-terminated scratch copies. */
+static bool fill_parsed(picco_libidx_builder_t *b, picco_libidx_rec_t *r,
+                        const char *name, const char *parent,
+                        picco_lib_kind_t kind)
+{
+    picco_lib_parsed_t p;
+    picco_lib_parse_name(name, parent, kind, &p);
+    r->kind = (uint8_t)kind;
+    r->vol_x100 = p.vol_x100;
+    r->chapter_x100 = p.chapter_x100;
+    r->series_id = picco_lib_series_id(p.series);
+    if (p.flags & PICCO_LIB_F_SPECIAL)
+        r->flags |= PICCO_LIBIDX_F_SPECIAL;
+    if (p.flags & PICCO_LIB_F_LANG_EN)
+        r->flags |= PICCO_LIBIDX_F_LANG_EN;
+    r->series_off = pool_add_series(b, p.series, r->series_id);
+    r->title_off = pool_add(b, p.title, strlen(p.title));
+    r->author_off = pool_add(b, p.author, strlen(p.author));
+    r->group_off = pool_add(b, p.group, strlen(p.group));
+    return r->series_off != UINT32_MAX && r->title_off != UINT32_MAX &&
+           r->author_off != UINT32_MAX && r->group_off != UINT32_MAX;
+}
+
+bool picco_libidx_add(picco_libidx_builder_t *b,
+                      const picco_libidx_entry_t *e)
+{
+    if (!e || !e->path)
+        return true;
+    const char *path = e->path;
+    while (*path == '/')
+        path++;
+    size_t len = strlen(path);
+
+    /* Split into up to 4 components (shelf/series/unit/file). */
+    const char *comp[4];
+    size_t clen[4];
+    int ncomp = 0;
+    const char *start = path;
+    for (size_t i = 0; i <= len && ncomp < 4; ++i) {
+        if (path[i] == '/' || path[i] == '\0') {
+            comp[ncomp] = start;
+            clen[ncomp] = (size_t)(path + i - start);
+            ncomp++;
+            start = path + i + 1;
+            if (path[i] == '\0')
+                break;
+        }
+    }
+    if (ncomp < 2)
+        return true;
+
+    bool manga = clen[0] == 5 && memcmp(comp[0], "manga", 5) == 0;
+    bool books = clen[0] == 5 && memcmp(comp[0], "books", 5) == 0;
+    if (!manga && !books)
+        return true; /* news/comics/etc. are not library units */
+
+    char name[192], parent[128];
+    bool created = false;
+    picco_libidx_rec_t *r = NULL;
+
+    if (manga && ncomp >= 4 && is_page_image(comp[ncomp - 1], clen[ncomp - 1])) {
+        /* manga/<series>/<chapter>/<page>: unit is the chapter folder.
+         * Deeper nesting keeps the first chapter folder as the unit. */
+        size_t unit_len = (size_t)(comp[2] + clen[2] - path);
+        r = unit_rec(b, path, unit_len, &created);
+        if (!r) {
+            b->dropped++;
+            return false;
+        }
+        if (created) {
+            size_t nl = clen[2] < sizeof(name) - 1 ? clen[2] : sizeof(name) - 1;
+            memcpy(name, comp[2], nl);
+            name[nl] = '\0';
+            size_t pl = clen[1] < sizeof(parent) - 1 ? clen[1] : sizeof(parent) - 1;
+            memcpy(parent, comp[1], pl);
+            parent[pl] = '\0';
+            if (!fill_parsed(b, r, name, parent, PICCO_LIB_KIND_MANGA)) {
+                drop_created(b, r);
+                b->dropped++;
+                return false;
+            }
+            r->flags |= PICCO_LIBIDX_F_PAGES;
+        }
+        if (r->pages < UINT16_MAX)
+            r->pages++;
+    } else if (is_book_file(comp[ncomp - 1], clen[ncomp - 1])) {
+        /* A book file, or a .cbz chapter on either shelf. */
+        r = unit_rec(b, path, len, &created);
+        if (!r) {
+            b->dropped++;
+            return false;
+        }
+        if (created) {
+            size_t nl = clen[ncomp - 1] < sizeof(name) - 1
+                            ? clen[ncomp - 1] : sizeof(name) - 1;
+            memcpy(name, comp[ncomp - 1], nl);
+            name[nl] = '\0';
+            const char *par = NULL;
+            if (ncomp >= 3) { /* folder above the file may name a series */
+                size_t pl = clen[ncomp - 2] < sizeof(parent) - 1
+                                ? clen[ncomp - 2] : sizeof(parent) - 1;
+                memcpy(parent, comp[ncomp - 2], pl);
+                parent[pl] = '\0';
+                par = parent;
+            }
+            picco_lib_kind_t kind = manga ? PICCO_LIB_KIND_MANGA
+                                          : PICCO_LIB_KIND_BOOK;
+            if (!fill_parsed(b, r, name, par, kind)) {
+                drop_created(b, r);
+                b->dropped++;
+                return false;
+            }
+        }
+    } else {
+        return true; /* cover art, metadata, stray files: not units */
+    }
+
+    uint32_t sum = r->size + e->size;
+    r->size = sum < r->size ? UINT32_MAX : sum;
+    if (e->added_ts > r->added_ts)
+        r->added_ts = e->added_ts;
+    return true;
+}
+
+/* ---- sorting ---- */
+
+static const picco_libidx_builder_t *s_sort_b;
+
+static int rec_cmp(const picco_libidx_rec_t *a, const picco_libidx_rec_t *c)
+{
+    if (a->kind != c->kind)
+        return a->kind < c->kind ? -1 : 1;
+    bool a_series = a->series_id != 0, c_series = c->series_id != 0;
+    if (a_series != c_series)
+        return a_series ? -1 : 1; /* series groups before standalones */
+    if (a_series && a->series_id != c->series_id) {
+        /* Display-name order; series_id breaks normalized-key ties. */
+        int d = strcmp(s_sort_b->pool + a->series_off,
+                       s_sort_b->pool + c->series_off);
+        if (d)
+            return d;
+        return a->series_id < c->series_id ? -1 : 1;
+    }
+    /* Unknown vol/chapter (-1) sorts after known values, so an
+     * unnumbered Extra never jumps ahead of Vol. 1. */
+    int32_t av = a->vol_x100 < 0 ? INT32_MAX : a->vol_x100;
+    int32_t cv = c->vol_x100 < 0 ? INT32_MAX : c->vol_x100;
+    if (av != cv)
+        return av < cv ? -1 : 1;
+    int32_t ac = a->chapter_x100 < 0 ? INT32_MAX : a->chapter_x100;
+    int32_t cc = c->chapter_x100 < 0 ? INT32_MAX : c->chapter_x100;
+    if (ac != cc)
+        return ac < cc ? -1 : 1;
+    int d = strcmp(s_sort_b->pool + a->title_off,
+                   s_sort_b->pool + c->title_off);
+    if (d)
+        return d;
+    return strcmp(s_sort_b->pool + a->path_off, s_sort_b->pool + c->path_off);
+}
+
+void picco_libidx_sort(picco_libidx_builder_t *b)
+{
+    /* Insertion sort: index builds are incremental-ish and mostly
+     * pre-grouped by the manifest; n is thousands, worst case still
+     * well under a second, and it needs no scratch or qsort_r. */
+    s_sort_b = b;
+    for (size_t i = 1; i < b->rec_count; ++i) {
+        picco_libidx_rec_t tmp = b->recs[i];
+        size_t j = i;
+        while (j > 0 && rec_cmp(&b->recs[j - 1], &tmp) > 0) {
+            b->recs[j] = b->recs[j - 1];
+            j--;
+        }
+        b->recs[j] = tmp;
+    }
+    s_sort_b = NULL;
+}
+
+size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < b->rec_count; ++i) {
+        if (!b->recs[i].series_id)
+            continue;
+        bool seen = false;
+        for (size_t j = 0; j < i && !seen; ++j)
+            seen = b->recs[j].series_id == b->recs[i].series_id;
+        if (!seen)
+            n++;
+    }
+    return n;
+}
+
+/* ---- serialization ---- */
+
+size_t picco_libidx_serialized_size(const picco_libidx_builder_t *b)
+{
+    return LIBIDX_HEADER_LEN + b->rec_count * sizeof(picco_libidx_rec_t) +
+           b->pool_len;
+}
+
+size_t picco_libidx_serialize(const picco_libidx_builder_t *b,
+                              uint32_t built_seq,
+                              uint8_t *out, size_t out_cap)
+{
+    size_t need = picco_libidx_serialized_size(b);
+    if (!out || out_cap < need)
+        return 0;
+    uint32_t hdr[8] = { LIBIDX_MAGIC, LIBIDX_VERSION,
+                        (uint32_t)b->rec_count,
+                        (uint32_t)picco_libidx_series_count(b),
+                        (uint32_t)b->pool_len, built_seq,
+                        LIBIDX_HEADER_LEN, 0 };
+    memcpy(out, hdr, sizeof(hdr));
+    memcpy(out + LIBIDX_HEADER_LEN, b->recs,
+           b->rec_count * sizeof(picco_libidx_rec_t));
+    memcpy(out + LIBIDX_HEADER_LEN +
+               b->rec_count * sizeof(picco_libidx_rec_t),
+           b->pool, b->pool_len);
+    return need;
+}
+
+bool picco_libidx_open(const uint8_t *buf, size_t len,
+                       picco_libidx_view_t *view)
+{
+    if (!buf || !view || len < LIBIDX_HEADER_LEN)
+        return false;
+    uint32_t hdr[8];
+    memcpy(hdr, buf, sizeof(hdr));
+    if (hdr[0] != LIBIDX_MAGIC || hdr[1] != LIBIDX_VERSION ||
+        hdr[6] != LIBIDX_HEADER_LEN)
+        return false;
+    size_t rec_count = hdr[2], pool_len = hdr[4];
+    if (pool_len == 0 ||
+        LIBIDX_HEADER_LEN + rec_count * sizeof(picco_libidx_rec_t) +
+                pool_len != len)
+        return false;
+    view->recs = (const picco_libidx_rec_t *)(buf + LIBIDX_HEADER_LEN);
+    view->rec_count = rec_count;
+    view->pool = (const char *)(buf + LIBIDX_HEADER_LEN +
+                                rec_count * sizeof(picco_libidx_rec_t));
+    view->pool_len = pool_len;
+    view->built_seq = hdr[5];
+    if (view->pool[0] != '\0' || view->pool[pool_len - 1] != '\0')
+        return false;
+    for (size_t i = 0; i < rec_count; ++i) {
+        const picco_libidx_rec_t *r = &view->recs[i];
+        const uint32_t offs[5] = { r->title_off, r->series_off,
+                                   r->author_off, r->group_off, r->path_off };
+        for (int k = 0; k < 5; ++k) {
+            if (offs[k] >= pool_len ||
+                !memchr(view->pool + offs[k], '\0', pool_len - offs[k]))
+                return false;
+        }
+    }
+    return true;
+}
+
+const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
+                                            uint32_t path_hash)
+{
+    for (size_t i = 0; i < v->rec_count; ++i)
+        if (v->recs[i].path_hash == path_hash)
+            return &v->recs[i];
+    return NULL;
+}

@@ -1,0 +1,134 @@
+/*
+ * BOOX Picco — unified library index records (approved queue item 1,
+ * slice 1b core). Pure C, no allocation, no ESP-IDF dependencies:
+ * the caller supplies the record array, string pool and hash scratch
+ * (PSRAM on device, stack/static in host tests).
+ *
+ * Ships dark like slice 1a: nothing builds or reads the index yet.
+ * Slice 1c wires it to the sync manifest (build at sync finish,
+ * tmp+rename to /sdcard/.picco_state/library.idx) and the UI.
+ *
+ * A record is one readable unit: a book file, a .cbz chapter, or a
+ * manga chapter folder collapsed from its page files. The two-lane
+ * read/unread UI reads PICCO_LIBIDX_F_FINISHED: finished items move
+ * to the read lane, which is a manual deletion queue only — nothing
+ * here ever auto-deletes.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "picco_library.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Record flags. Low bits mirror picco_lib_parsed_t flags so the
+ * parser result can be carried over; finished/fav/new are index-only
+ * state merged in from the journal at load time (slice 1c). */
+#define PICCO_LIBIDX_F_SPECIAL  PICCO_LIB_F_SPECIAL
+#define PICCO_LIBIDX_F_LANG_EN  PICCO_LIB_F_LANG_EN
+#define PICCO_LIBIDX_F_FINISHED (1u << 8) /* read lane (manual delete queue) */
+#define PICCO_LIBIDX_F_FAV      (1u << 9)
+#define PICCO_LIBIDX_F_NEW      (1u << 10) /* added since last library open */
+#define PICCO_LIBIDX_F_PAGES    (1u << 11) /* chapter folder, pages counted */
+
+/* Fixed 64-byte record; strings live in the pool at *_off offsets. */
+typedef struct {
+    uint32_t path_hash;  /* FNV-1a of "/sdcard/<rel path>", as reader .pos */
+    uint32_t series_id;  /* picco_lib_series_id(series), 0 = standalone */
+    int32_t vol_x100;
+    int32_t chapter_x100;
+    uint32_t size;       /* bytes, summed over pages, saturates */
+    uint16_t pages;      /* page files in a chapter folder, else 0 */
+    uint8_t kind;        /* picco_lib_kind_t */
+    uint8_t progress_pct;
+    uint32_t flags;      /* PICCO_LIBIDX_F_* */
+    uint32_t added_ts;   /* newest page/file added time, 0 = unknown */
+    uint32_t opened_ts;
+    uint32_t open_seq;   /* monotonic open counter for Recent ordering */
+    uint32_t title_off;
+    uint32_t series_off;
+    uint32_t author_off;
+    uint32_t group_off;
+    uint32_t path_off;   /* rel path, e.g. "manga/Gantz/Vol.01 Ch.0001" */
+    uint32_t reserved;
+} picco_libidx_rec_t;
+
+/* One input file, as the sync manifest lists it (rel path, no leading
+ * slash or /sdcard prefix). */
+typedef struct {
+    const char *path;
+    uint32_t size;
+    uint32_t added_ts;
+} picco_libidx_entry_t;
+
+typedef struct {
+    picco_libidx_rec_t *recs;
+    size_t rec_cap;
+    size_t rec_count;
+    char *pool;
+    size_t pool_cap;
+    size_t pool_len;
+    uint32_t *slots;     /* hash scratch, slot_cap a power of two */
+    size_t slot_cap;
+    size_t dropped;      /* units skipped: caps hit or unreadable */
+} picco_libidx_builder_t;
+
+/* Prepare a builder over caller storage. slots must hold at least
+ * twice rec_cap entries for sane load; smaller still works, slower. */
+void picco_libidx_builder_init(picco_libidx_builder_t *b,
+                               picco_libidx_rec_t *recs, size_t rec_cap,
+                               char *pool, size_t pool_cap,
+                               uint32_t *slots, size_t slot_cap);
+
+/* Feed one manifest file. Manga page files collapse into their
+ * chapter-folder record; book/.cbz files become their own record;
+ * anything outside books/ and manga/, and non-readable extensions,
+ * are ignored (not counted as dropped). Returns false only when a
+ * readable unit had to be dropped for lack of room. */
+bool picco_libidx_add(picco_libidx_builder_t *b,
+                      const picco_libidx_entry_t *e);
+
+/* Sort records for browsing: series (normalized key), then vol,
+ * chapter (specials last via the parser's base offset), then title.
+ * Standalone books (no series) sort by title among themselves after
+ * series items of the same kind. Call once after all adds. */
+void picco_libidx_sort(picco_libidx_builder_t *b);
+
+/* Distinct series_id != 0 count. */
+size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
+
+/* Serialized form: 32-byte header, records, pool. Returns bytes
+ * written, or 0 when out_cap is too small. */
+size_t picco_libidx_serialize(const picco_libidx_builder_t *b,
+                              uint32_t built_seq,
+                              uint8_t *out, size_t out_cap);
+size_t picco_libidx_serialized_size(const picco_libidx_builder_t *b);
+
+/* Zero-copy view over a serialized buffer (e.g. library.idx in PSRAM).
+ * Validates magic/version/lengths and every string offset. */
+typedef struct {
+    const picco_libidx_rec_t *recs;
+    size_t rec_count;
+    const char *pool;
+    size_t pool_len;
+    uint32_t built_seq;
+} picco_libidx_view_t;
+
+bool picco_libidx_open(const uint8_t *buf, size_t len,
+                       picco_libidx_view_t *view);
+
+/* Record by path_hash (progress/finished journal join), or NULL. */
+const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
+                                            uint32_t path_hash);
+
+/* FNV-1a of "/sdcard/<rel path>" — matches picco_reader state files. */
+uint32_t picco_libidx_path_hash(const char *rel_path);
+
+#ifdef __cplusplus
+}
+#endif
