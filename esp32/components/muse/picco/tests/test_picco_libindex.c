@@ -135,6 +135,63 @@ int main(void)
     CHECK(picco_libidx_open(pf_buf, pn, &pv));
     CHECK(pv.rec_count == 1);
 
+    /* Crafted header: rec_count whose byte size wraps 32-bit size_t
+     * must be rejected, not pass the exact-length check. */
+    uint32_t bad_hdr[8];
+    memcpy(bad_hdr, pf_buf, sizeof(bad_hdr));
+    bad_hdr[2] = 0x04000001u; /* * 64 wraps to 64 on 32-bit */
+    memcpy(pf_buf, bad_hdr, sizeof(bad_hdr));
+    CHECK(!picco_libidx_open(pf_buf, pn, &pv));
+
+    /* Undersized / non-power-of-two slot table: cap 3 rounds down to
+     * 2, the third unit lives outside the table, and re-adding its
+     * pages must find it (linear scan), not duplicate the record. */
+    picco_libidx_rec_t us_recs[8];
+    char us_pool[1024];
+    uint32_t us_slots[3];
+    picco_libidx_builder_t ub;
+    picco_libidx_builder_init(&ub, us_recs, 8, us_pool, sizeof(us_pool),
+                              us_slots, 3);
+    CHECK(ub.slot_cap == 2);
+    const char *us_paths[6] = {
+        "manga/S/Ch.1/001.jpg", "manga/S/Ch.2/001.jpg",
+        "manga/S/Ch.3/001.jpg", "manga/S/Ch.3/002.jpg",
+        "manga/S/Ch.1/002.jpg", "manga/S/Ch.2/002.jpg",
+    };
+    for (int i = 0; i < 6; ++i) {
+        picco_libidx_entry_t ue = { us_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&ub, &ue));
+    }
+    CHECK(ub.rec_count == 3);
+    for (int i = 0; i < 3; ++i)
+        CHECK(us_recs[i].pages == 2);
+
+    /* Deep nesting: a volume folder above chapters must not merge
+     * them into one unit, and a book three folders deep keeps its
+     * real file name (parent = folder above it). */
+    picco_libidx_rec_t dn_recs[8];
+    char dn_pool[2048];
+    uint32_t dn_slots[16];
+    picco_libidx_builder_t db;
+    picco_libidx_builder_init(&db, dn_recs, 8, dn_pool, sizeof(dn_pool),
+                              dn_slots, 16);
+    const char *dn_paths[5] = {
+        "manga/S/Vol.01/Ch.0001 (en)/001.jpg",
+        "manga/S/Vol.01/Ch.0001 (en)/002.jpg",
+        "manga/S/Vol.01/Ch.0002 (en)/001.jpg",
+        "books/a/b/c/Deep Book.epub",
+        "books/a/b/c/Other.epub",
+    };
+    for (int i = 0; i < 5; ++i) {
+        picco_libidx_entry_t de = { dn_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&db, &de));
+    }
+    CHECK(db.rec_count == 4);
+    CHECK(dn_recs[0].pages == 2 && dn_recs[1].pages == 1);
+    CHECK(strcmp(dn_pool + dn_recs[0].path_off,
+                 "manga/S/Vol.01/Ch.0001 (en)") == 0);
+    CHECK(strstr(dn_pool + dn_recs[2].title_off, "Deep Book") != NULL);
+
     if (failures)
         printf("%d failures\n", failures);
     else

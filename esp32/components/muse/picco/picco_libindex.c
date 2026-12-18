@@ -34,6 +34,13 @@ void picco_libidx_builder_init(picco_libidx_builder_t *b,
     b->pool = pool;
     b->pool_cap = pool_cap;
     b->slots = slots;
+    /* Probing masks with slot_cap - 1, so enforce the power-of-two
+     * contract here: round a non-power-of-two cap down instead of
+     * visiting only a subset of slots and duplicating records. */
+    if (!slots)
+        slot_cap = 0;
+    while (slot_cap & (slot_cap - 1))
+        slot_cap &= slot_cap - 1;
     b->slot_cap = slot_cap;
     if (slots && slot_cap)
         memset(slots, 0xff, slot_cap * sizeof(*slots)); /* empty = UINT32_MAX */
@@ -116,17 +123,22 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
 
     size_t mask = b->slot_cap ? b->slot_cap - 1 : 0;
     size_t at = hash & mask;
+    bool empty_slot = false;
     for (size_t probe = 0; b->slot_cap && probe < b->slot_cap; ++probe) {
         uint32_t idx = b->slots[at];
-        if (idx == UINT32_MAX)
+        if (idx == UINT32_MAX) {
+            empty_slot = true;
             break;
+        }
         const char *have = b->pool + b->recs[idx].path_off;
         if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
             return &b->recs[idx];
         at = (at + 1) & mask;
     }
-    /* No slot table (or full): fall back to a linear scan. */
-    if (!b->slot_cap) {
+    /* No slot table, or table full: records created past slot_cap are
+     * not in the table, so a probe miss proves nothing — linear scan
+     * before creating, or the same unit gets a duplicate record. */
+    if (!empty_slot || b->rec_count >= b->slot_cap) {
         for (size_t i = 0; i < b->rec_count; ++i) {
             const char *have = b->pool + b->recs[i].path_off;
             if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
@@ -145,7 +157,7 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
     r->path_off = path_off;
     r->vol_x100 = -1;
     r->chapter_x100 = -1;
-    if (b->slot_cap && b->rec_count < b->slot_cap)
+    if (empty_slot)
         b->slots[at] = (uint32_t)b->rec_count;
     b->rec_count++;
     *created = true;
@@ -200,15 +212,26 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         path++;
     size_t len = strlen(path);
 
-    /* Split into up to 4 components (shelf/series/unit/file). */
-    const char *comp[4];
-    size_t clen[4];
+    /* Split: keep the first three components (shelf/series/unit) plus
+     * the last two (parent folder/file) however deep the path is, so a
+     * volume folder or extra book subfolders don't merge units or
+     * swallow the file name into comp[3]. */
+    const char *comp[3];
+    size_t clen[3];
+    const char *last = NULL, *prev = NULL;
+    size_t last_len = 0, prev_len = 0;
     int ncomp = 0;
     const char *start = path;
-    for (size_t i = 0; i <= len && ncomp < 4; ++i) {
+    for (size_t i = 0; i <= len; ++i) {
         if (path[i] == '/' || path[i] == '\0') {
-            comp[ncomp] = start;
-            clen[ncomp] = (size_t)(path + i - start);
+            if (ncomp < 3) {
+                comp[ncomp] = start;
+                clen[ncomp] = (size_t)(path + i - start);
+            }
+            prev = last;
+            prev_len = last_len;
+            last = start;
+            last_len = (size_t)(path + i - start);
             ncomp++;
             start = path + i + 1;
             if (path[i] == '\0')
@@ -227,18 +250,22 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
     bool created = false;
     picco_libidx_rec_t *r = NULL;
 
-    if (manga && ncomp >= 4 && is_page_image(comp[ncomp - 1], clen[ncomp - 1])) {
+    if (manga && ncomp >= 4 && is_page_image(last, last_len)) {
         /* manga/<series>/<chapter>/<page>: unit is the chapter folder.
-         * Deeper nesting keeps the first chapter folder as the unit. */
-        size_t unit_len = (size_t)(comp[2] + clen[2] - path);
+         * Deeper nesting (a volume folder above chapters) uses the
+         * page's own parent folder, so chapters stay separate units. */
+        const char *unit = ncomp == 4 ? comp[2] : prev;
+        size_t unit_clen = ncomp == 4 ? clen[2] : prev_len;
+        size_t unit_len = (size_t)(unit + unit_clen - path);
         r = unit_rec(b, path, unit_len, &created);
         if (!r) {
             b->dropped++;
             return false;
         }
         if (created) {
-            size_t nl = clen[2] < sizeof(name) - 1 ? clen[2] : sizeof(name) - 1;
-            memcpy(name, comp[2], nl);
+            size_t nl = unit_clen < sizeof(name) - 1 ? unit_clen
+                                                     : sizeof(name) - 1;
+            memcpy(name, unit, nl);
             name[nl] = '\0';
             size_t pl = clen[1] < sizeof(parent) - 1 ? clen[1] : sizeof(parent) - 1;
             memcpy(parent, comp[1], pl);
@@ -252,7 +279,7 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         }
         if (r->pages < UINT16_MAX)
             r->pages++;
-    } else if (is_book_file(comp[ncomp - 1], clen[ncomp - 1])) {
+    } else if (is_book_file(last, last_len)) {
         /* A book file, or a .cbz chapter on either shelf. */
         r = unit_rec(b, path, len, &created);
         if (!r) {
@@ -260,15 +287,15 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
             return false;
         }
         if (created) {
-            size_t nl = clen[ncomp - 1] < sizeof(name) - 1
-                            ? clen[ncomp - 1] : sizeof(name) - 1;
-            memcpy(name, comp[ncomp - 1], nl);
+            size_t nl = last_len < sizeof(name) - 1 ? last_len
+                                                    : sizeof(name) - 1;
+            memcpy(name, last, nl);
             name[nl] = '\0';
             const char *par = NULL;
             if (ncomp >= 3) { /* folder above the file may name a series */
-                size_t pl = clen[ncomp - 2] < sizeof(parent) - 1
-                                ? clen[ncomp - 2] : sizeof(parent) - 1;
-                memcpy(parent, comp[ncomp - 2], pl);
+                size_t pl = prev_len < sizeof(parent) - 1
+                                ? prev_len : sizeof(parent) - 1;
+                memcpy(parent, prev, pl);
                 parent[pl] = '\0';
                 par = parent;
             }
@@ -400,7 +427,12 @@ bool picco_libidx_open(const uint8_t *buf, size_t len,
         hdr[6] != LIBIDX_HEADER_LEN)
         return false;
     size_t rec_count = hdr[2], pool_len = hdr[4];
-    if (pool_len == 0 ||
+    /* Division first: on 32-bit size_t a crafted rec_count could wrap
+     * rec_count * sizeof(rec) back to a small value and pass the
+     * exact-length check, then the offset loop reads out of bounds. */
+    if (pool_len == 0 || pool_len > len - LIBIDX_HEADER_LEN ||
+        rec_count > (len - LIBIDX_HEADER_LEN - pool_len) /
+                        sizeof(picco_libidx_rec_t) ||
         LIBIDX_HEADER_LEN + rec_count * sizeof(picco_libidx_rec_t) +
                 pool_len != len)
         return false;
