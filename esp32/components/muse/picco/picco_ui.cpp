@@ -361,6 +361,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
+extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
 static void activate_setting(int row);
 
@@ -3160,11 +3161,9 @@ static void begin_sleep(void)
         toast("USB drive is on: eject before sleeping");
         return;
     }
-    picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
     save_ui_state();
-    picco_sync_status_t sync_st = {};
-    picco_sync_get_status(&sync_st);
-    if (s_cfg.sleep == 2 && !sync_st.running) {   /* keep the page: e-ink holds it */
+    if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
+        picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
         picco_sleep_set_timer(0);   /* "keep the page" isn't woken: only Power wakes it */
         picco_enter_deep_sleep();
         return;
@@ -5139,6 +5138,21 @@ static bool hub_tick_inner(void)
             static int s_sync_redraw = 0;
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;
+        }
+        /* Never deep-sleep mid-OTA either (flash writes), but cap the wait:
+         * a stuck up.running must not pin the device awake. */
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
+        static int64_t s_ota_wait_until_us = 0;
+        if (up.running) {
+            if (!s_ota_wait_until_us) s_ota_wait_until_us = esp_timer_get_time() + 300000000LL;   /* 5 min */
+            if (esp_timer_get_time() < s_ota_wait_until_us) {
+                static int s_ota_redraw = 0;
+                if (++s_ota_redraw >= 40) { s_ota_redraw = 0; request_draw(); }
+                return false;
+            }
+        } else {
+            s_ota_wait_until_us = 0;
         }
         if (++s_sleep_ticks >= 6) {   /* ~1.5 s: the sleep screen is on the panel */
             picco_safemode_clean_sleep();   /* quiet-wake sleep is clean too (no-op in safe mode) */
