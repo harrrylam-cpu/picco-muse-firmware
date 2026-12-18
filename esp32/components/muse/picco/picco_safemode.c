@@ -1,0 +1,111 @@
+/*
+ * BOOX Picco: safe-mode boot sequence (see picco_safemode.h).
+ */
+#include "picco_safemode.h"
+
+#include <stdio.h>
+
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+static const char *TAG = "picco.safe";
+
+/* Page-turn buttons, active-low (board_boox_picco.c). */
+#define GPIO_BTN_DOWN GPIO_NUM_9
+#define GPIO_BTN_UP   GPIO_NUM_21
+/* Held this long through hub setup = deliberate. A wake-up tap is
+ * released long before this; only a held button delays start-up. */
+#define FORCE_HOLD_MS 1200
+
+static bool s_active;
+static bool s_cleared;        /* counter already cleared this boot */
+static uint8_t s_bad;
+static char s_reason[48];
+
+static void bad_store(uint8_t bad)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_safe", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u8(h, "bad", bad);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static bool side_button_held(void)
+{
+    gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << GPIO_BTN_DOWN) | (1ULL << GPIO_BTN_UP),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) return false;
+    if (gpio_get_level(GPIO_BTN_DOWN) && gpio_get_level(GPIO_BTN_UP)) return false;
+    /* One is down: it only counts if it stays down (long-press at boot). */
+    for (int waited = 0; waited < FORCE_HOLD_MS; waited += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (gpio_get_level(GPIO_BTN_DOWN) && gpio_get_level(GPIO_BTN_UP)) return false;
+    }
+    return true;
+}
+
+bool picco_safemode_boot_check(void)
+{
+    nvs_handle_t h;
+    s_bad = 0;
+    if (nvs_open("picco_safe", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "bad", &s_bad);
+        nvs_close(h);
+    }
+    if (s_bad < 250) s_bad++;
+    bad_store(s_bad);
+
+    bool forced = side_button_held();
+    if (forced && s_bad < PICCO_SAFEMODE_BAD_LIMIT) {
+        /* Stay in safe mode across any crash while fixing things, until
+         * it is explicitly cleared or reverted. */
+        s_bad = PICCO_SAFEMODE_BAD_LIMIT;
+        bad_store(s_bad);
+    }
+    s_active = forced || s_bad >= PICCO_SAFEMODE_BAD_LIMIT;
+    if (s_active) {
+        snprintf(s_reason, sizeof(s_reason), "%s (%d unproven start-ups)",
+                 forced ? "side button held" : "boot loop", s_bad);
+        ESP_LOGE(TAG, "SAFE MODE: %s; autosync/auto-update/pet/apps off, "
+                      "OTA trial NOT marked healthy", s_reason);
+    } else {
+        ESP_LOGI(TAG, "start-up %d of %d before safe mode (clears after %d s healthy or clean sleep)",
+                 s_bad, PICCO_SAFEMODE_BAD_LIMIT, PICCO_SAFEMODE_HEALTHY_S);
+    }
+    return s_active;
+}
+
+bool picco_safemode_active(void) { return s_active; }
+int picco_safemode_bad_boots(void) { return s_bad; }
+const char *picco_safemode_reason(void) { return s_active ? s_reason : ""; }
+
+static void clear_counter(const char *why)
+{
+    if (s_active || s_cleared || s_bad == 0) return;
+    s_cleared = true;
+    s_bad = 0;
+    bad_store(0);
+    ESP_LOGI(TAG, "boot proven (%s): bad-boot counter cleared", why);
+}
+
+void picco_safemode_mark_healthy(void) { clear_counter("stable uptime"); }
+void picco_safemode_clean_sleep(void) { clear_counter("clean sleep"); }
+
+void picco_safemode_clear_and_reboot(void)
+{
+    ESP_LOGW(TAG, "safe mode cleared by hand: restarting normally");
+    s_active = false;
+    s_bad = 0;
+    bad_store(0);
+    esp_restart();
+}

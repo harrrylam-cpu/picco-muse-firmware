@@ -7,6 +7,7 @@
  *   happened just before it.
  */
 #include "picco_logs.h"
+#include "picco_safemode.h"
 #include "picco_sync.h"
 #include "picco_http.h"
 #include "picco_task.h"
@@ -171,10 +172,12 @@ static void sheet_sync(const char *gas, const char *tok)
     int64_t now_ms = esp_timer_get_time() / 1000;
     if (s_sheet_started && !s_prev && now_ms - s_sheet_last_ms < 60000) return;
     if (!s_sheet_started) {
-        char body[256];
+        char body[384];
         int n = snprintf(body, sizeof(body),
-                         "{\"device\":\"Picco\",\"firmware\":\"%s\",\"boot_reason\":\"%s\"}",
-                         esp_app_get_description()->version, reason_text(s_reason));
+                         "{\"device\":\"Picco\",\"firmware\":\"%s\",\"boot_reason\":\"%s%s%s\"}",
+                         esp_app_get_description()->version, reason_text(s_reason),
+                         picco_safemode_active() ? " + SAFE MODE: " : "",
+                         picco_safemode_reason());
         if (!post_action(gas, tok, "log_session", body, (size_t)n)) return;
         s_sheet_started = true;
         s_sheet_sent = 0;
@@ -248,10 +251,11 @@ bool picco_logs_upload(const char *why)
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) rssi = ap.rssi;
     int n = snprintf(body, cap,
-                     "Picco log (%s)\nfirmware %s  uptime %llus  last start-up ended: %s\n"
+                     "Picco log (%s)\nfirmware %s  uptime %llus  last start-up ended: %s%s%s\n"
                      "internal free %u (largest %u)  psram free %u  wifi rssi %d\n",
                      why ? why : "upload", esp_app_get_description()->version,
                      (unsigned long long)(esp_timer_get_time() / 1000000), reason_text(s_reason),
+                     picco_safemode_active() ? " + SAFE MODE: " : "", picco_safemode_reason(),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), rssi);

@@ -33,6 +33,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_newsread.h"
 #include "picco_briefing.h"
 #include "picco_logs.h"
+#include "picco_safemode.h"
 #include "picco_task.h"
 extern "C" {
 #include "qrcode.h"
@@ -102,6 +103,7 @@ enum HubPage {
     HUB_PAIR,      /* Google sign-in with a QR code */
     HUB_PET,       /* dash the tamagotchi */
     HUB_UPDATES,   /* version, revert, pin, version list */
+    HUB_SAFE,      /* safe mode: boot-loop escape page, nothing automatic */
 };
 
 enum KbTarget {
@@ -176,6 +178,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_REFRESH = 671,
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
+    ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
 };
 
 static bool s_active = true;
@@ -299,6 +302,7 @@ static char s_news_options[5][96];   /* dash's tappable choices */
 static int s_news_option_count = 0;
 static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
 static int s_set_focus = 0;
+static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
 
 /* Sync & Sources page, and auto-sync. */
 static const int SRC_PER_PAGE = 6;
@@ -1314,6 +1318,110 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
             toast("Can't install that version");
     }
     request_draw();
+}
+
+/* Safe mode: the boot-loop escape page. Static dash (no animation), big
+ * rows, nothing automatic behind it. Side buttons move, Power/tap picks. */
+static const int SAFE_ROWS = 6;
+static void render_safe(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    draw_pet(screen, g_w / 2 - 30, 18, 6, PET_IDLE);
+    draw_text_centered(g_w / 2, 96, FONT_M28, "Safe mode");
+    char line[128];
+    snprintf(line, sizeof(line), "%s", picco_safemode_reason());
+    draw_text_centered(g_w / 2, 136, FONT_M16, line, Color::DarkGray);
+    snprintf(line, sizeof(line), "Running %.36s", esp_app_get_description()->version);
+    draw_text_centered(g_w / 2, 160, FONT_M14, line, Color::DarkGray);
+    draw_text_centered(g_w / 2, 182, FONT_M14,
+                       "Auto-sync, auto-update and apps are off.", Color::DarkGray);
+    struct Row { char label[64]; char sub[96]; bool enabled; };
+    Row rows[SAFE_ROWS];
+    strlcpy(rows[0].label, "Revert to previous version", sizeof(rows[0].label));
+    if (up.prev_available)
+        snprintf(rows[0].sub, sizeof(rows[0].sub), "%.36s, no download; pins to it", up.prev_version);
+    else
+        strlcpy(rows[0].sub, "No previous build in the other slot", sizeof(rows[0].sub));
+    rows[0].enabled = up.prev_available && !up.running;
+    strlcpy(rows[1].label, up.pin_version[0] ? "Pinned to this version" : "Pin current version",
+            sizeof(rows[1].label));
+    strlcpy(rows[1].sub, "Auto-update held until unpinned", sizeof(rows[1].sub));
+    rows[1].enabled = !up.running && !up.pin_version[0];
+    strlcpy(rows[2].label, up.running ? "Checking..." : "Check updates (manual)", sizeof(rows[2].label));
+    snprintf(rows[2].sub, sizeof(rows[2].sub), "Latest %.30s  %.50s",
+             up.latest_version[0] ? up.latest_version : "?", up.status);
+    rows[2].enabled = !up.running;
+    strlcpy(rows[3].label, "Clear safe mode & reboot", sizeof(rows[3].label));
+    strlcpy(rows[3].sub, "Try a normal start again", sizeof(rows[3].sub));
+    rows[3].enabled = !up.running && !sy.running;
+    strlcpy(rows[4].label, sy.running ? "Syncing..." : "Sync now", sizeof(rows[4].label));
+    snprintf(rows[4].sub, sizeof(rows[4].sub), "%.90s", sy.status[0] ? sy.status : "Manual only in safe mode");
+    rows[4].enabled = !sy.running;
+    strlcpy(rows[5].label, "Sleep", sizeof(rows[5].label));
+    strlcpy(rows[5].sub, "Wakes back into safe mode", sizeof(rows[5].sub));
+    rows[5].enabled = true;
+    for (int i = 0; i < SAFE_ROWS; ++i) {
+        Rect r{14, (int16_t)(214 + i * 92), (int16_t)(g_w - 28), 82};
+        bool f = s_keys_used && s_safe_focus == i;
+        if (f) t.fill(r, Paint::solid(Color::Black), 12);
+        else t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray), 2, 12);
+        draw_text(r.x + 16, r.y + 12, FONT_M16, rows[i].label,
+                  f ? Color::White : rows[i].enabled ? Color::Black : Color::DarkGray);
+        draw_wrapped(r.x + 16, r.y + 42, r.width - 32, FONT_M14, rows[i].sub, 1, 4, false);
+        if (rows[i].enabled)
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i));
+    }
+}
+
+static void activate_safe(int row)
+{
+    s_safe_focus = row;
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    switch (row) {
+    case 0:
+        if (picco_update_revert_previous_start() == ESP_OK) toast("Reverting to previous build");
+        else toast("Can't revert right now");
+        break;
+    case 1:
+        picco_update_set_pin(esp_app_get_description()->version);
+        toast("Pinned to this version");
+        break;
+    case 2:
+        /* Manual check only: installing is a deliberate tap on Updates,
+         * never something safe mode does by itself. */
+        if (up.update_available && up.ota_ready) {
+            toast("Update ready: see Connect > Updates");
+            enter_page(HUB_UPDATES);
+            return;
+        }
+        picco_update_check_start();
+        toast("Checking for updates");
+        break;
+    case 3:
+        toast("Clearing safe mode");
+        picco_safemode_clear_and_reboot();
+        break;
+    case 4:
+        if (picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+        else toast("Syncing");
+        break;
+    case 5:
+        begin_sleep();
+        return;
+    default:
+        break;
+    }
+    request_draw();
+}
+
+static void on_safe(const freeink::ui::ActionEvent &ev, void *)
+{
+    activate_safe((int)(ev.action - ACT_PICCO_SAFE_BASE));
 }
 
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white)
@@ -2996,6 +3104,7 @@ static void render_sleep(Screen &screen)
 
 static void begin_sleep(void)
 {
+    picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
     save_ui_state();
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
@@ -3865,6 +3974,7 @@ static void auto_sync_tick(int64_t now_us)
         s_crash_try_us = now_us + 120000000LL;
         picco_logs_upload_async("after a crash");
     }
+    if (picco_safemode_active()) return;   /* crash logs yes; autosync/briefing no */
     if (!s_living_wake && picco_sd_mounted() && wifi_online(nullptr, 0) &&
         picco_briefing_stale(6 * 3600))
         picco_briefing_refresh_start();
@@ -4011,7 +4121,9 @@ static void render_keyboard(Screen &screen)
 
 static void go_back(void)
 {
-    if (s_page == HUB_PAIR || s_page == HUB_UPDATES) {
+    if (picco_safemode_active()) {
+        enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
+    } else if (s_page == HUB_PAIR || s_page == HUB_UPDATES) {
         enter_page(HUB_CONNECT);
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
@@ -4039,6 +4151,7 @@ static void on_back(const freeink::ui::ActionEvent &, void *) { go_back(); }
 
 static void go_home(void)
 {
+    if (picco_safemode_active()) { enter_page(HUB_SAFE); return; }
     if (s_page == HUB_TEXT_READ) {
         remember_progress();
         picco_reader_close_text();
@@ -4383,15 +4496,26 @@ void picco_hub_setup(App &app)
     picco_sources_apply_catalogs();
     s_last_slide_sw = picco_slide_switch_on();
     picco_logs_init();
+    /* Boot-loop guard first: count this start-up before anything that
+     * could crash, and skip the automatic machinery in safe mode. */
+    const bool safe = picco_safemode_boot_check();
     picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
-    import_sd_token();
-    ensure_builtin_apps();
-    keep_built_in_muse_token();
+    if (!safe) {
+        import_sd_token();
+        ensure_builtin_apps();   /* no mini-apps in safe mode */
+        keep_built_in_muse_token();
+    }
     load_cfg();
     apply_cfg();
-    load_ui_state();
-    apply_light_switch(s_last_slide_sw);
-    refresh_counts();
+    if (safe) {
+        uint8_t bri = 0, warm = 50;
+        picco_frontlight_get(&bri, &warm);
+        picco_frontlight_set(50, warm);   /* moderate, whatever was saved */
+    } else {
+        load_ui_state();
+        apply_light_switch(s_last_slide_sw);
+        refresh_counts();
+    }
 
     {
         nvs_handle_t h;
@@ -4423,6 +4547,7 @@ void picco_hub_setup(App &app)
     } else {
         s_twake_magic = 0;
     }
+    if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
     if (timer_wake) {
         s_living_wake = true;   /* the sleep timer: sync and/or Inko's next dream, then back to sleep */
         s_page = HUB_SLEEP;
@@ -4432,11 +4557,13 @@ void picco_hub_setup(App &app)
         return;
     }
 
-    /* Boot (or deep-sleep wake) animation, then the screen you left. */
+    /* Boot (or deep-sleep wake) animation, then the screen you left.
+     * Safe mode skips the animation and lands on its escape page. */
     s_waking = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED;
     s_boot_frames = s_waking ? 5 : 6;
     s_boot_frame = 0;
-    s_page = HUB_BOOT;
+    s_page = safe ? HUB_SAFE : HUB_BOOT;
+    if (safe) picco_eink_force_clean_next();
 
     app.on(ACT_PICCO_BACK, on_back);
     app.on(ACT_PICCO_HOME, on_home);
@@ -4444,6 +4571,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < HI_COUNT; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i), on_tile);
     for (int i = 0; i < 4; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + i), on_connect);
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i), on_updates);
+    for (int i = 0; i < SAFE_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i), on_safe);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
     for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
@@ -4525,6 +4653,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_BOOT:       render_boot(screen); break;
     case HUB_CONNECT:    render_connect(screen); break;
     case HUB_UPDATES:    render_updates(screen); break;
+    case HUB_SAFE:       render_safe(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
     case HUB_OPDS:       render_opds(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
@@ -4564,6 +4693,12 @@ static void apply_key(int key)
     switch (s_page) {
     case HUB_BOOT:
         finish_boot();   /* any key skips the animation */
+        break;
+    case HUB_SAFE:
+        if (key == PICCO_KEY_UP) s_safe_focus = (s_safe_focus + SAFE_ROWS - 1) % SAFE_ROWS;
+        else if (key == PICCO_KEY_DOWN) s_safe_focus = (s_safe_focus + 1) % SAFE_ROWS;
+        else { activate_safe(s_safe_focus); return; }
+        request_draw();
         break;
     case HUB_HOME:
         if (key == PICCO_KEY_UP) s_home_focus = (s_home_focus + HI_COUNT - 1) % HI_COUNT;
@@ -4703,6 +4838,11 @@ static void shortcut_now(int key)
 static void handle_key(int key)
 {
     s_last_key_us = esp_timer_get_time();
+    if (picco_safemode_active()) {   /* no shortcuts/Search in safe mode: rows only */
+        s_pending_key = 0;
+        apply_key(key);
+        return;
+    }
     if (s_page == HUB_BOOT || s_page == HUB_OPENING || s_page == HUB_SLEEP) {
         apply_key(key);   /* skip animation / wake behaviour unchanged */
         return;
@@ -4752,6 +4892,7 @@ bool picco_hub_key(int key)
 static void arm_sleep_timer(void)
 {
     uint64_t next_us = 0;
+    if (picco_safemode_active()) { picco_sleep_set_timer(0); return; }   /* no timer wakes in safe mode */
     if (s_cfg.sleep == 3) next_us = 30ULL * 60 * 1000000;
     if (s_autosync && s_cfg.sleep != 2 && picco_sync_configured()) {
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
@@ -4786,7 +4927,7 @@ static bool quiet_sync_step(void)
         picco_sync_status_t st = {};
         picco_sync_get_status(&st);
         if (st.running && now <= s_deadline) return true;
-        if (st.ok) picco_update_mark_healthy();
+        if (st.ok && !picco_safemode_active()) picco_update_mark_healthy();
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
@@ -4870,6 +5011,7 @@ static bool hub_tick_inner(void)
             return false;
         }
         if (++s_sleep_ticks >= 6) {   /* ~1.5 s: the sleep screen is on the panel */
+            picco_safemode_clean_sleep();   /* quiet-wake sleep is clean too (no-op in safe mode) */
             arm_sleep_timer();
             picco_enter_deep_sleep();
         }
@@ -4896,7 +5038,7 @@ static bool hub_tick_inner(void)
     /* Read news goes a minute after you leave it (never the article that's open). */
     static int64_t s_purge_us = 0;
     int64_t t_us = esp_timer_get_time();
-    if (t_us - s_purge_us > 15 * 1000000LL && picco_sd_mounted()) {
+    if (!picco_safemode_active() && t_us - s_purge_us > 15 * 1000000LL && picco_sd_mounted()) {
         s_purge_us = t_us;
         bool reading = s_page == HUB_TEXT_READ || s_page == HUB_OPENING;
         if (picco_news_purge(reading ? s_doc_path : NULL) > 0) {
@@ -5003,7 +5145,28 @@ static bool hub_tick_inner(void)
         picco_update_get_status(&up);
         if (up.running) return true;
     }
-    if (now_us > 60000000LL) picco_update_mark_healthy();   /* up a minute: the build works */
+    if (s_active && (s_page == HUB_SAFE || s_page == HUB_UPDATES)) {
+        /* Manual check/sync progress on the safe page, only on change. */
+        static char last_safe[256];
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        char cur[256];
+        snprintf(cur, sizeof(cur), "%d|%.95s|%.39s|%d|%.95s", up.running, up.status,
+                 up.latest_version, sy.running, sy.status);
+        if (strcmp(last_safe, cur) != 0) {
+            strlcpy(last_safe, cur, sizeof(last_safe));
+            return true;
+        }
+    }
+    if (!picco_safemode_active()) {
+        if (now_us > 60000000LL) picco_update_mark_healthy();   /* up a minute: the build works */
+        /* 120 s stable with the UI up: this boot is proven, clear the
+         * bad-boot counter. Safe mode never proves itself by sitting. */
+        if (now_us > (int64_t)PICCO_SAFEMODE_HEALTHY_S * 1000000LL && s_page != HUB_BOOT)
+            picco_safemode_mark_healthy();
+    }
     auto_sync_tick(now_us);
     {
         picco_sync_status_t st = {};
