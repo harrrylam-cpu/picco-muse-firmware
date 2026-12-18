@@ -98,6 +98,7 @@ enum HubPage {
     HUB_APP,       /* a running app */
     HUB_ASSIST,    /* the system assistant (AI through your Apps Script) */
     HUB_PAIR,      /* Google sign-in with a QR code */
+    HUB_PET,       /* dash the tamagotchi */
 };
 
 enum KbTarget {
@@ -157,6 +158,10 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_MANGA_SLIDER_BASE = 520,   /* the manga page slider: 40 steps */
     ACT_PICCO_NEWS_ITEM_BASE = 560,      /* split-screen news: direct item index, up to 48 */
     ACT_PICCO_NEWS_CLEAR_READ = 620,     /* delete all read news */
+    ACT_PICCO_PET_FEED = 630,
+    ACT_PICCO_PET_PLAY = 631,
+    ACT_PICCO_PET_NAP = 632,
+    ACT_PICCO_PET_TAP = 633,
 };
 
 static bool s_active = true;
@@ -925,11 +930,14 @@ static void render_home(Screen &screen)
             "dash: you + a book = a good day.",
             "dash: I synced everything. you're welcome.",
             "dash: five more minutes of reading. deal?",
+            "dash: I updated myself. no cables were harmed.",
+            "dash: Gantz won't read itself. sadly.",
+            "dash: full brightness, full heart.",
         };
         time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
-        draw_text_centered(g_w / 2, 646, FONT_M14, NOTES[tmv.tm_yday % 7], Color::DarkGray);
+        draw_text_centered(g_w / 2, 646, FONT_M14, NOTES[tmv.tm_yday % 10], Color::DarkGray);
     }
 
     /* Bottom bar */
@@ -2000,6 +2008,121 @@ static void run_assist(int i)
     }
     assist_send(acts[i].task, "");
     request_draw();
+}
+
+
+/* ─── dash the tamagotchi ─────────────────────────────────────────────────── */
+typedef struct { uint8_t hunger, happy, energy; int64_t last; } PetStats;  /* hunger = fullness */
+static PetStats s_pet = {70, 70, 80, 0};
+static bool s_pet_loaded = false;
+static char s_pet_say[64] = "hi Harry!";
+static PetMood s_pet_react = PET_IDLE;
+static int64_t s_pet_react_until = 0;
+static int s_pet_taps = 0;
+static int64_t s_pet_tap_at = 0;
+
+static void pet_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_pet", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "stats", &s_pet, sizeof(s_pet));
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void pet_load(void)
+{
+    if (s_pet_loaded) return;
+    s_pet_loaded = true;
+    nvs_handle_t h;
+    if (nvs_open("picco_pet", NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(s_pet);
+        nvs_get_blob(h, "stats", &s_pet, &len);
+        nvs_close(h);
+    }
+    int64_t now = (int64_t)time(NULL);
+    if (s_pet.last > 0 && now > s_pet.last) {
+        int hours = (int)((now - s_pet.last) / 3600);
+        if (hours > 0) {
+            int full = s_pet.hunger - hours * 4;
+            int happy = s_pet.happy - hours * 2;
+            int energy = s_pet.energy + hours * 6;   /* rests while you're away */
+            s_pet.hunger = (uint8_t)(full < 5 ? 5 : full);
+            s_pet.happy = (uint8_t)(happy < 10 ? 10 : happy);
+            s_pet.energy = (uint8_t)(energy > 100 ? 100 : energy);
+        }
+    }
+    s_pet.last = now;
+    pet_save();
+}
+static void pet_bump(int full, int happy, int energy, const char *say, PetMood mood)
+{
+    pet_load();
+    int f = s_pet.hunger + full, ha = s_pet.happy + happy, e = s_pet.energy + energy;
+    s_pet.hunger = (uint8_t)(f < 0 ? 0 : f > 100 ? 100 : f);
+    s_pet.happy = (uint8_t)(ha < 0 ? 0 : ha > 100 ? 100 : ha);
+    s_pet.energy = (uint8_t)(e < 0 ? 0 : e > 100 ? 100 : e);
+    s_pet.last = (int64_t)time(NULL);
+    pet_save();
+    strlcpy(s_pet_say, say, sizeof(s_pet_say));
+    s_pet_react = mood;
+    s_pet_react_until = esp_timer_get_time() + 4000000;
+    request_draw();
+}
+static PetMood pet_current_mood(void)
+{
+    if (esp_timer_get_time() < s_pet_react_until) return s_pet_react;
+    if (s_pet.energy < 25) return PET_SLEEPY;
+    if (s_pet.hunger < 30) return PET_THINK;
+    if (s_pet.happy > 75) return PET_HAPPY;
+    return PET_IDLE;
+}
+static void pet_bar(Screen &screen, int y, const char *label, int v)
+{
+    auto &t = screen.frame().target();
+    draw_text(40, y, FONT_M14, label, Color::DarkGray);
+    Rect bar{150, (int16_t)y, (int16_t)(g_w - 190), 18};
+    t.stroke(bar, Paint::solid(Color::Black), 2, 9);
+    int fill = bar.width * v / 100;
+    if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, bar.height}, Paint::solid(Color::Black), 9);
+}
+static void render_pet(Screen &screen)
+{
+    pet_load();
+    draw_header(screen, "dash", true);
+    draw_pet(screen, g_w / 2 - 70, 110, 14, pet_current_mood());
+    screen.frame().hit(Rect{(int16_t)(g_w / 2 - 110), 90, 220, 220}, ACT_PICCO_PET_TAP);
+    const char *say = s_pet_say;
+    if (esp_timer_get_time() >= s_pet_react_until) {
+        if (s_pet.hunger < 30) say = "my tummy is rumbling...";
+        else if (s_pet.energy < 25) say = "so sleepy... nap time?";
+        else if (s_pet.happy < 35) say = "play with me?";
+        else if (s_pet.happy > 85) say = "best day ever!";
+    }
+    draw_text_centered(g_w / 2, 330, FONT_M20, say);
+    pet_bar(screen, 390, "Full", s_pet.hunger);
+    pet_bar(screen, 430, "Happy", s_pet.happy);
+    pet_bar(screen, 470, "Energy", s_pet.energy);
+    const int bw = (g_w - 44) / 3;
+    draw_button(screen, Rect{14, 530, (int16_t)bw, 64}, "Feed", ACT_PICCO_PET_FEED);
+    draw_button(screen, Rect{(int16_t)(22 + bw), 530, (int16_t)bw, 64}, "Play", ACT_PICCO_PET_PLAY);
+    draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 530, (int16_t)bw, 64}, "Nap", ACT_PICCO_PET_NAP);
+    draw_wrapped(30, 630, g_w - 60, FONT_M14,
+                 "Tap dash, double-tap, triple-tap. Swipe up to feed, down to nap, sideways to play.",
+                 3, 4, true, Color::DarkGray);
+}
+static void pet_action(int id)
+{
+    if (id == ACT_PICCO_PET_FEED) pet_bump(25, 5, 0, "nom nom nom! thank you!", PET_HAPPY);
+    else if (id == ACT_PICCO_PET_PLAY) pet_bump(-5, 15, -10, "wheee! again again!", PET_HAPPY);
+    else if (id == ACT_PICCO_PET_NAP) pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM);
+    else if (id == ACT_PICCO_PET_TAP) {
+        int64_t now = esp_timer_get_time();
+        s_pet_taps = (now - s_pet_tap_at < 700000) ? s_pet_taps + 1 : 1;
+        s_pet_tap_at = now;
+        if (s_pet_taps >= 3) { s_pet_taps = 0; pet_bump(0, 10, -5, "TRIPLE TAP! rocket dash!", PET_THINK); }
+        else if (s_pet_taps == 2) pet_bump(0, 6, 0, "double tap! star dash!", PET_HAPPY);
+        else pet_bump(0, 2, 0, "hehe, that tickles", PET_HAPPY);
+    }
 }
 
 static void render_assist(Screen &screen)
@@ -3521,9 +3644,8 @@ static void activate_tile(int idx)
         enter_page(HUB_APPS);
         break;
     case HI_FACE:
-        s_active = false;   /* Power brings the Hub back */
-        navigation_changed();
-        request_draw();
+        pet_load();
+        enter_page(HUB_PET);
         break;
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
@@ -3579,6 +3701,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     }
+    case ACT_PICCO_PET_FEED:
+    case ACT_PICCO_PET_PLAY:
+    case ACT_PICCO_PET_NAP:
+    case ACT_PICCO_PET_TAP:
+        pet_action((int)ev.action);
+        break;
     case ACT_PICCO_LIST_PREV:
         s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
         request_draw();
@@ -3876,6 +4004,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_APP:        render_app(screen); break;
     case HUB_ASSIST:     render_assist(screen); break;
     case HUB_PAIR:       render_pair(screen); break;
+    case HUB_PET:        render_pet(screen); break;
     case HUB_BOOT:       render_boot(screen); break;
     case HUB_CONNECT:    render_connect(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
@@ -4230,7 +4359,7 @@ static bool hub_tick_inner(void)
         s_toast[0] = '\0';
         return true;
     }
-    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST) && now_us > s_pet_next_us) {
+    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST || s_page == HUB_PET) && now_us > s_pet_next_us) {
         s_pet_next_us = now_us + (s_page == HUB_ASSIST ? 2000000 : 3000000);   /* Dash animates */
         s_pet_frame++;
         return true;
@@ -4393,6 +4522,11 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         }
     }
     switch (s_page) {
+    case HUB_PET:
+        if (vertical && dy < 0) pet_action(ACT_PICCO_PET_FEED);
+        else if (vertical) pet_action(ACT_PICCO_PET_NAP);
+        else pet_action(ACT_PICCO_PET_PLAY);
+        return true;
     case HUB_TEXT_READ:
         note_reading_today();
         if (vertical && doc_is_news()) open_neighbor_article(dy < 0 ? 1 : -1);   /* the feed */
