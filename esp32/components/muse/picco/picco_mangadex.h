@@ -62,6 +62,27 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
 bool picco_md_page_url(const char *base, const char *hash,
                        const char *file, char *out, size_t cap);
 
+/* One series from search. Title prefers English, then romaji, then
+ * whatever localized title the API returns first. */
+typedef struct {
+    char id[PICCO_MD_UUID_LEN + 1];
+    char title[96];
+    char status[16];      /* ongoing/completed/hiatus/cancelled, may be "" */
+    char last_chapter[16]; /* may be "" */
+    uint16_t year;         /* 0 = unknown */
+} picco_md_series_t;
+
+/* Slice 1b (device only; ESP_PLATFORM): HTTPS search + English chapter
+ * feed against api.mangadex.org, guest access. Both return the entry
+ * count (>= 0) or -1 with a short message in err (when provided).
+ * Chapters are paginated at limit=100 up to max_out raw entries, then
+ * deduped and sorted; pass a generous max_out for long series.
+ * A 429 is reported, never retried in a tight loop. */
+int picco_md_search(const char *query, picco_md_series_t *out,
+                    size_t max_out, char *err, size_t err_cap);
+int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
+                      size_t max_out, char *err, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif

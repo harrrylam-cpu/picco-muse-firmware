@@ -204,3 +204,288 @@ bool picco_md_page_url(const char *base, const char *hash,
     }
     return true;
 }
+
+#ifdef ESP_PLATFORM
+/* Slice 1b: HTTPS search + English chapter feed. Ships dark until the
+ * Catalog UI slice calls it. MangaDex requires a legitimate, non-spoofed
+ * User-Agent; auth headers are never sent (guest access). */
+#include <stdlib.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "picco_http.h"
+
+static const char *MD_TAG = "picco.mangadex";
+#define MD_API "https://api.mangadex.org"
+#define MD_UA "PiccoMuse/0.1 (BOOX Picco e-reader)"
+#define MD_BODY_MAX (512 * 1024)
+
+static void md_err(char *err, size_t cap, const char *msg)
+{
+    if (err && cap) snprintf(err, cap, "%s", msg);
+}
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} md_body_t;
+
+static esp_err_t md_http_ev(esp_http_client_event_t *evt)
+{
+    md_body_t *b = (md_body_t *)evt->user_data;
+    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
+        return ESP_OK;
+    if (picco_http_is_redirect(evt->client)) return ESP_OK;
+    if (b->len + (size_t)evt->data_len + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 16384;
+        while (nc < b->len + (size_t)evt->data_len + 1) nc *= 2;
+        if (nc > MD_BODY_MAX) return ESP_ERR_NO_MEM;
+        char *nb = heap_caps_realloc(b->buf, nc,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nb) return ESP_ERR_NO_MEM;
+        b->buf = nb;
+        b->cap = nc;
+    }
+    memcpy(b->buf + b->len, evt->data, (size_t)evt->data_len);
+    b->len += (size_t)evt->data_len;
+    b->buf[b->len] = '\0';
+    return ESP_OK;
+}
+
+/* GET url, return the parsed JSON root (caller cJSON_Delete) or NULL. */
+static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
+{
+    md_body_t body = {0};
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .event_handler = md_http_ev,
+        .user_data = &body,
+        .user_agent = MD_UA,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+        .timeout_ms = 20000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) {
+        md_err(err, err_cap, "Out of memory");
+        return NULL;
+    }
+    esp_err_t e = esp_http_client_perform(cli);
+    int code = esp_http_client_get_status_code(cli);
+    if (e != ESP_OK || code != 200 || !body.buf) {
+        if (code == 429) {
+            char *retry = NULL;
+            esp_http_client_get_header(cli, "X-RateLimit-Retry-After",
+                                       &retry);
+            if (err && err_cap)
+                snprintf(err, err_cap, "MangaDex busy, retry after %s",
+                         retry ? retry : "a bit");
+        } else if (err && err_cap) {
+            snprintf(err, err_cap, "MangaDex HTTP %d", code);
+        }
+        ESP_LOGW(MD_TAG, "GET failed: %s HTTP %d", esp_err_to_name(e), code);
+        esp_http_client_cleanup(cli);
+        free(body.buf);
+        return NULL;
+    }
+    esp_http_client_cleanup(cli);
+    cJSON *root = cJSON_Parse(body.buf);
+    free(body.buf);
+    if (!root) md_err(err, err_cap, "Bad MangaDex reply");
+    return root;
+}
+
+static bool md_uuid_ok(const char *s)
+{
+    if (!s || strlen(s) != PICCO_MD_UUID_LEN) return false;
+    for (size_t i = 0; i < PICCO_MD_UUID_LEN; i++) {
+        char c = s[i];
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                   (c >= 'A' && c <= 'F');
+        if (!hex && c != '-') return false;
+    }
+    return true;
+}
+
+static void md_copy_str(char *dst, size_t cap, const cJSON *v)
+{
+    dst[0] = '\0';
+    if (cJSON_IsString(v) && v->valuestring)
+        strlcpy(dst, v->valuestring, cap);
+}
+
+/* Localized map: prefer en, then ja-ro, then the first entry. */
+static void md_localized(char *dst, size_t cap, const cJSON *map)
+{
+    dst[0] = '\0';
+    if (!cJSON_IsObject(map)) return;
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(map, "en");
+    if (!cJSON_IsString(v))
+        v = cJSON_GetObjectItemCaseSensitive(map, "ja-ro");
+    if (!cJSON_IsString(v)) v = map->child;
+    md_copy_str(dst, cap, v);
+}
+
+int picco_md_search(const char *query, picco_md_series_t *out,
+                    size_t max_out, char *err, size_t err_cap)
+{
+    if (!query || !query[0] || !out || max_out == 0) {
+        md_err(err, err_cap, "Type a title first");
+        return -1;
+    }
+    char enc[192];
+    size_t j = 0;
+    for (size_t i = 0; query[i]; i++) {
+        unsigned char c = (unsigned char)query[i];
+        bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                     c == '.' || c == '~';
+        if (plain) {
+            if (j + 1 >= sizeof(enc)) break;
+            enc[j++] = (char)c;
+        } else {
+            if (j + 3 >= sizeof(enc)) break;
+            j += (size_t)snprintf(enc + j, sizeof(enc) - j, "%%%02X", c);
+        }
+    }
+    enc[j] = '\0';
+    char url[512];
+    int w = snprintf(url, sizeof(url),
+                     MD_API "/manga?title=%s&limit=20"
+                            "&availableTranslatedLanguage%%5B%%5D=en"
+                            "&contentRating%%5B%%5D=safe"
+                            "&contentRating%%5B%%5D=suggestive"
+                            "&order%%5Brelevance%%5D=desc",
+                     enc);
+    if (w < 0 || (size_t)w >= sizeof(url)) {
+        md_err(err, err_cap, "Search too long");
+        return -1;
+    }
+    cJSON *root = md_get_json(url, err, err_cap);
+    if (!root) return -1;
+    size_t n = 0;
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+    for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
+         it && n < max_out; it = it->next) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring)) continue;
+        const cJSON *at = cJSON_GetObjectItemCaseSensitive(it, "attributes");
+        picco_md_series_t *s = &out[n];
+        memset(s, 0, sizeof(*s));
+        strlcpy(s->id, id->valuestring, sizeof(s->id));
+        md_localized(s->title, sizeof(s->title),
+                     cJSON_GetObjectItemCaseSensitive(at, "title"));
+        if (!s->title[0]) continue;
+        md_copy_str(s->status, sizeof(s->status),
+                    cJSON_GetObjectItemCaseSensitive(at, "status"));
+        md_copy_str(s->last_chapter, sizeof(s->last_chapter),
+                    cJSON_GetObjectItemCaseSensitive(at, "lastChapter"));
+        const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
+        if (cJSON_IsNumber(year) && year->valueint > 0 &&
+            year->valueint < 10000)
+            s->year = (uint16_t)year->valueint;
+        n++;
+    }
+    cJSON_Delete(root);
+    ESP_LOGI(MD_TAG, "search: %u series", (unsigned)n);
+    return (int)n;
+}
+
+int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
+                      size_t max_out, char *err, size_t err_cap)
+{
+    if (!md_uuid_ok(series_id) || !out || max_out == 0) {
+        md_err(err, err_cap, "Bad series");
+        return -1;
+    }
+    size_t n = 0;
+    size_t offset = 0;
+    int total = -1;
+    while (n < max_out) {
+        char url[512];
+        int w = snprintf(url, sizeof(url),
+                         MD_API "/manga/%s/feed"
+                                "?translatedLanguage%%5B%%5D=en"
+                                "&includes%%5B%%5D=scanlation_group"
+                                "&contentRating%%5B%%5D=safe"
+                                "&contentRating%%5B%%5D=suggestive"
+                                "&order%%5Bchapter%%5D=asc"
+                                "&limit=100&offset=%u",
+                         series_id, (unsigned)offset);
+        if (w < 0 || (size_t)w >= sizeof(url)) {
+            md_err(err, err_cap, "Bad series");
+            return -1;
+        }
+        cJSON *root = md_get_json(url, err, err_cap);
+        if (!root) {
+            if (!n) return -1;
+            n = picco_md_dedupe_chapters(out, n);
+            picco_md_sort_chapters(out, n);
+            return (int)n;
+        }
+        const cJSON *tot = cJSON_GetObjectItemCaseSensitive(root, "total");
+        if (cJSON_IsNumber(tot)) total = tot->valueint;
+        size_t raw = 0;
+        const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+        for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
+             it; it = it->next) {
+            raw++;
+            if (n >= max_out) continue;
+            const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+            if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring))
+                continue;
+            const cJSON *at =
+                cJSON_GetObjectItemCaseSensitive(it, "attributes");
+            picco_md_chapter_t *ch = &out[n];
+            memset(ch, 0, sizeof(*ch));
+            strlcpy(ch->id, id->valuestring, sizeof(ch->id));
+            md_copy_str(ch->volume, sizeof(ch->volume),
+                        cJSON_GetObjectItemCaseSensitive(at, "volume"));
+            md_copy_str(ch->chapter, sizeof(ch->chapter),
+                        cJSON_GetObjectItemCaseSensitive(at, "chapter"));
+            md_copy_str(ch->title, sizeof(ch->title),
+                        cJSON_GetObjectItemCaseSensitive(at, "title"));
+            const cJSON *pages =
+                cJSON_GetObjectItemCaseSensitive(at, "pages");
+            if (cJSON_IsNumber(pages) && pages->valueint > 0)
+                ch->pages = pages->valueint > 65535
+                                ? 65535
+                                : (uint16_t)pages->valueint;
+            const cJSON *ext =
+                cJSON_GetObjectItemCaseSensitive(at, "externalUrl");
+            ch->external = cJSON_IsString(ext) && ext->valuestring[0];
+            const cJSON *rel =
+                cJSON_GetObjectItemCaseSensitive(it, "relationships");
+            for (const cJSON *r = cJSON_IsArray(rel) ? rel->child : NULL;
+                 r; r = r->next) {
+                const cJSON *type =
+                    cJSON_GetObjectItemCaseSensitive(r, "type");
+                if (cJSON_IsString(type) &&
+                    strcmp(type->valuestring, "scanlation_group") == 0) {
+                    md_copy_str(ch->group, sizeof(ch->group),
+                                cJSON_GetObjectItemCaseSensitive(
+                                    cJSON_GetObjectItemCaseSensitive(
+                                        r, "attributes"),
+                                    "name"));
+                    break;
+                }
+            }
+            n++;
+        }
+        cJSON_Delete(root);
+        offset += raw;
+        if (raw < 100) break;
+        if (total >= 0 && offset >= (size_t)total) break;
+    }
+    n = picco_md_dedupe_chapters(out, n);
+    picco_md_sort_chapters(out, n);
+    ESP_LOGI(MD_TAG, "feed: %u chapters (total %d)", (unsigned)n, total);
+    return (int)n;
+}
+#endif /* ESP_PLATFORM */
