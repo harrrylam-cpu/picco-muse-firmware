@@ -920,8 +920,6 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         return;
     }
 
-    if (show_back) draw_text_centered(g_w / 2, 16, FONT_M20, title);
-
     if (!show_back) {
         draw_pet(screen, 14, 9, 4, pet_mood());
         screen.frame().hit(Rect{4, 2, 56, 52}, ACT_PICCO_ASSIST);
@@ -934,9 +932,11 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         time_t now = time(nullptr);
         struct tm lt = {};
         localtime_r(&now, &lt);
-        char clk[16];
-        snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
-        draw_text(left - text_width(FONT_M16, clk) - 4, 18, FONT_M16, clk);
+        if (lt.tm_year + 1900 >= 2025) {   /* pre-NTP: no 1970-derived clock */
+            char clk[16];
+            snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
+            draw_text(left - text_width(FONT_M16, clk) - 4, 18, FONT_M16, clk);
+        }
     }
 }
 
@@ -3074,6 +3074,7 @@ static void render_sleep(Screen &screen)
     char clk[16], date[48];
     snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
     strftime(date, sizeof(date), "%A, %B %d", &lt);
+    bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
 
     if (s_cfg.sleep == 3) {
         /* Dash asleep: a different dream each time the timer wakes the Picco. */
@@ -3103,7 +3104,6 @@ static void render_sleep(Screen &screen)
             t.fill(Rect{(int16_t)(bub.x + 30), (int16_t)(bub.y + 18), 36, 34}, Paint::solid(Color::Black), 3);
         }
         draw_wrapped(30, 440, g_w - 60, FONT_M16, (ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
-        bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
         if (clock_set) {
             draw_text_centered(g_w / 2, 520, FONT_M28, clk);
             draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
@@ -3138,7 +3138,7 @@ static void render_sleep(Screen &screen)
         name_without_ext(s_doc_title, title, sizeof(title));
         draw_wrapped(30, drew_cover ? 540 : 360, g_w - 60, FONT_M20, title, 2, 6, true);
     }
-    if (!drew_cover) {
+    if (!drew_cover && clock_set) {
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 220 : 280, FONT_M28, clk);
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 270 : 330, FONT_M16, date, Color::DarkGray);
     }
