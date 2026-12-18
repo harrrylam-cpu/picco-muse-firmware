@@ -10,6 +10,7 @@
 #include "picco_http.h"
 #include "picco_heavy.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,7 @@ static const char *TAG = "picco.briefing";
 #define BRIEFING_URL "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/briefing.txt"
 #define BRIEFING_MAX (16 * 1024)
 
-static volatile bool s_busy;
+static _Atomic bool s_busy;
 static uint32_t s_seq;
 static char *s_text;          /* PSRAM cache of the file */
 static time_t s_text_mtime;
@@ -81,27 +82,29 @@ static void fetch_task(void *arg)
              err == ESP_OK ? "ok" : "failed, keeping cache", (unsigned)total);
     s_text_mtime = 0;   /* force reload on next read */
     s_seq++;
-    s_busy = false;
     picco_heavy_release(PICCO_HEAVY_BRIEFING);
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
 esp_err_t picco_briefing_refresh_start(void)
 {
-    if (s_busy) return ESP_ERR_INVALID_STATE;
     if (!picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
-    if (!picco_heavy_claim(PICCO_HEAVY_BRIEFING))
+    /* Busy-exchange before the re-entrant heavy claim (see picco_sync.c). */
+    if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_BRIEFING)) {
+        atomic_store(&s_busy, false);
         return ESP_ERR_INVALID_STATE;   /* cache shows; retry later */
-    s_busy = true;
+    }
     if (!picco_task_spawn(fetch_task, "picco_brief", 8192, NULL, 3)) {
-        s_busy = false;
         picco_heavy_release(PICCO_HEAVY_BRIEFING);
+        atomic_store(&s_busy, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }
 
-bool picco_briefing_busy(void) { return s_busy; }
+bool picco_briefing_busy(void) { return atomic_load(&s_busy); }
 uint32_t picco_briefing_seq(void) { return s_seq; }
 
 const char *picco_briefing_text(void)

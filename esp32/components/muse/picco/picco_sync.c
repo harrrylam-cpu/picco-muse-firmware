@@ -33,12 +33,14 @@
 #include "mbedtls/base64.h"
 #include "nvs.h"
 #include "sdkconfig.h"
+#include <stdatomic.h>
 
 static const char *TAG = "picco.sync";
 
 static char s_gas_url[256];
 static char s_gas_token[128];
 static picco_sync_status_t s_status;
+static _Atomic bool s_start_busy; /* one starter at a time (UI tick + quiet wake) */
 static volatile bool s_cancel;   /* Harry tapped Stop sync */
 static volatile bool s_pause_req;    /* dash wants the heavy slot */
 static char s_item_prefix[192];      /* item-only download filter, "" = full */
@@ -401,13 +403,16 @@ static void finish(bool ok, const char *msg)
     s_pause_req = false;
     s_paused = false;
     sizes_free();
-    picco_heavy_release(PICCO_HEAVY_SYNC);
     set_status(msg);
+    /* Log upload is a TLS POST: keep the heavy slot until it is done so
+     * dash/cards/briefing cannot overlap it. */
     picco_logs_upload(ok ? "after a sync" : msg);   /* every sync leaves a log in Drive (Picco/logs) */
     if (ok) note_sync_time();
     s_status.ok = ok;
     s_status.seq++;
     s_status.running = false;
+    picco_heavy_release(PICCO_HEAVY_SYNC);
+    atomic_store(&s_start_busy, false);
     picco_task_exit();
 }
 
@@ -1244,10 +1249,14 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
         set_status("USB drive is on: eject it first");
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_status.running) return ESP_ERR_INVALID_STATE;
+    /* Busy-exchange first: the heavy claim is re-entrant for its owner,
+     * so claim-then-check would let a second starter spawn a second
+     * sync_task (and free the slot under the first on spawn failure). */
+    if (atomic_exchange(&s_start_busy, true)) return ESP_ERR_INVALID_STATE;
     if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {
         /* dash/cards/briefing owns TLS right now; auto-sync retries
          * in a minute, manual gets the busy toast from the UI gate. */
+        atomic_store(&s_start_busy, false);
         set_status("Busy: another download is running");
         return ESP_ERR_INVALID_STATE;
     }
@@ -1261,6 +1270,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
     set_status("Starting sync...");
     if (!picco_task_spawn(sync_task, "picco_sync", 10240, refresh_rss_first ? (void *)1 : NULL, 3)) {
         picco_heavy_release(PICCO_HEAVY_SYNC);
+        atomic_store(&s_start_busy, false);
         s_status.running = false;
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;

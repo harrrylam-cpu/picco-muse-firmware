@@ -800,8 +800,8 @@ static void fetch_task(void *arg)
         card_result(i, ok, json ? "parse/write" : "fetch");
         free(json);
     }
-    atomic_store(&s_busy, false);
     picco_heavy_release(PICCO_HEAVY_CARDS);
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
@@ -811,14 +811,14 @@ esp_err_t picco_apicards_refresh_start(void)
     if (!picco_apicards_stale()) return ESP_ERR_INVALID_STATE;
     /* Claim atomically: UI tick and quiet wake both call this.
      * Heavy slot too: never overlap sync/dash/briefing TLS. */
-    if (!picco_heavy_claim(PICCO_HEAVY_CARDS)) return ESP_ERR_INVALID_STATE;
-    if (atomic_exchange(&s_busy, true)) {
-        picco_heavy_release(PICCO_HEAVY_CARDS);
+    if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_CARDS)) {
+        atomic_store(&s_busy, false);
         return ESP_ERR_INVALID_STATE;
     }
     if (!picco_task_spawn(fetch_task, "picco_cards", 8192, NULL, 3)) {
-        atomic_store(&s_busy, false);
         picco_heavy_release(PICCO_HEAVY_CARDS);
+        atomic_store(&s_busy, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
