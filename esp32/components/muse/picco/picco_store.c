@@ -24,7 +24,12 @@
 static const char *TAG = "picco.store";
 
 /* The catalog lives in the firmware's own repo, so publishing an app is a commit. */
-#define STORE_INDEX_URL "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/index.json"
+/* dash publishes on main-fjunjr, so the store reads from there. Extra
+ * sources: /sdcard/store/sources.json {"sources": ["https://.../index.json"]}
+ * — any HTTPS catalog in the same format merges into the store. */
+#define STORE_INDEX_URL "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/index.json"
+#define STORE_SOURCES STORE_DIR "/sources.json"
+#define STORE_MAX_SOURCES 5
 #define STORE_DIR "/sdcard/store"
 #define STORE_INDEX STORE_DIR "/index.json"
 #define MAX_ITEM_BYTES (2 * 1024 * 1024)
@@ -120,24 +125,23 @@ static void ensure_dirs(void)
     mkdir(STORE_DIR "/sleep", 0775);
 }
 
-int picco_store_items(picco_store_item_t *out, int max)
+static int items_from_file(const char *path, picco_store_item_t *out, int max, int n)
 {
-    FILE *f = fopen(STORE_INDEX, "rb");
-    if (!f) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return n;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 128 * 1024) { fclose(f); return 0; }
+    if (sz <= 0 || sz > 128 * 1024) { fclose(f); return n; }
     char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) { fclose(f); return 0; }
+    if (!buf) { fclose(f); return n; }
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[got] = '\0';
     cJSON *root = cJSON_Parse(buf);
     free(buf);
-    if (!root) return 0;
+    if (!root) return n;
     const cJSON *items = cJSON_GetObjectItem(root, "items");
-    int n = 0;
     const cJSON *e;
     cJSON_ArrayForEach(e, items) {
         if (n >= max) break;
@@ -153,6 +157,8 @@ int picco_store_items(picco_store_item_t *out, int max)
         for (const char *p = id->valuestring; *p; ++p)
             if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_')) ok = false;
         if (!ok) continue;
+        for (int k = 0; k < n; ++k) if (strcmp(out[k].id, id->valuestring) == 0) { ok = false; break; }
+        if (!ok) continue;   /* earlier source wins */
         picco_store_item_t *it = &out[n];
         memset(it, 0, sizeof(*it));
         strlcpy(it->id, id->valuestring, sizeof(it->id));
@@ -172,6 +178,17 @@ int picco_store_items(picco_store_item_t *out, int max)
     return n;
 }
 
+int picco_store_items(picco_store_item_t *out, int max)
+{
+    int n = items_from_file(STORE_INDEX, out, max, 0);
+    for (int i = 1; i < STORE_MAX_SOURCES && n < max; ++i) {
+        char path[64];
+        snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", i);
+        n = items_from_file(path, out, max, n);
+    }
+    return n;
+}
+
 static void finish(void)
 {
     s_busy = false;
@@ -185,7 +202,29 @@ static void refresh_task(void *arg)
     ensure_dirs();
     set_status("Getting the catalog...");
     esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024);
-    set_status(e == ESP_OK ? "Catalog up to date" : "Couldn't reach the store (Wi-Fi?)");
+    int sources = 1;
+    FILE *sf = fopen(STORE_SOURCES, "rb");
+    if (sf) {
+        char sbuf[2048];
+        size_t got = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+        fclose(sf);
+        sbuf[got] = '\0';
+        cJSON *root = cJSON_Parse(sbuf);
+        const cJSON *arr = root ? cJSON_GetObjectItem(root, "sources") : NULL;
+        const cJSON *u;
+        cJSON_ArrayForEach(u, arr) {
+            if (sources >= STORE_MAX_SOURCES) break;
+            if (!cJSON_IsString(u)) continue;
+            char path[64];
+            snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
+            if (fetch_to_file(u->valuestring, path, NULL, 128 * 1024) == ESP_OK) sources++;
+        }
+        if (root) cJSON_Delete(root);
+    }
+    char msg[96];
+    if (e == ESP_OK) snprintf(msg, sizeof(msg), "Catalog up to date (%d source%s)", sources, sources == 1 ? "" : "s");
+    else strlcpy(msg, "Couldn't reach the store (Wi-Fi?)", sizeof(msg));
+    set_status(msg);
     finish();
 }
 

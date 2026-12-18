@@ -6,7 +6,7 @@
       "name": "Morning routine",
       "kind": "app",
       "desc": "A short checklist to start the day",
-      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/morning-routine.json",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/morning-routine.json",
       "sha256": "606af41edddecd55dc4ead661b41adc29fc61691b09a88d6dd3a88634729f5ee",
       "size": 191
     },
@@ -15,7 +15,7 @@
       "name": "Spanish verbs",
       "kind": "app",
       "desc": "Flashcards: 12 common verbs",
-      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/spanish-verbs.json",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/spanish-verbs.json",
       "sha256": "06e1cfaf2def6eed1dc152d00be8cbbbe4462cb0bc239cf86788962b7c2077f3",
       "size": 655
     },
@@ -24,7 +24,7 @@
       "name": "Focus timer",
       "kind": "app",
       "desc": "Inko keeps you company for 25 or 5 minutes",
-      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/focus-timer.json",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/focus-timer.json",
       "sha256": "de1497210315010269eba31593bcffaf34f5cb429db857cc567109c3ddb4eb41",
       "size": 96
     },
@@ -33,7 +33,7 @@
       "name": "Inko's notes",
       "kind": "app",
       "desc": "A new note from Inko every day",
-      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/inko-notes.json",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/inko-notes.json",
       "sha256": "a561c87114233ab2ee51c803ba5a564e5ebe76f05c90d0b1dcb054cbb7a677d1",
       "size": 350
     },
@@ -42,9 +42,36 @@
       "name": "New Year countdown",
       "kind": "app",
       "desc": "Days until 1 January 2027",
-      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main/store/apps/new-year.json",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/new-year.json",
       "sha256": "b2374078090f0508c77e7d02f5f825c7e7f852dd772ca00625252e735ffe9026",
       "size": 114
+    },
+    {
+      "id": "dash-notes",
+      "name": "Dash's notes",
+      "kind": "app",
+      "desc": "A note from dash every day",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/dash-notes.json",
+      "sha256": "eeef5ca7395d8a8c93c52ba8218c401dc93c05cc56a9cfb92fc23aa52dc113f3",
+      "size": 329
+    },
+    {
+      "id": "japanese-basics",
+      "name": "Japanese basics",
+      "kind": "app",
+      "desc": "12 manga words",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/japanese-basics.json",
+      "sha256": "7aeeaf368e52f8a7bfd25a05c923a8cf1106cd1f741f06d354104b73ff2747f4",
+      "size": 566
+    },
+    {
+      "id": "evening-wind-down",
+      "name": "Evening wind-down",
+      "kind": "app",
+      "desc": "Close the day gently",
+      "url": "https://raw.githubusercontent.com/harrrylam-cpu/picco-muse-firmware/main-fjunjr/store/apps/evening-wind-down.json",
+      "sha256": "2a32435aaf0b8bc06985fb9f248b6af93b75915b564c5d9ca28d5de268026336",
+      "size": 184
     }
   ]
 }

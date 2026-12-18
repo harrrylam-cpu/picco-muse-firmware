@@ -1,0 +1,54 @@
+{
+  "type": "flashcards",
+  "name": "Japanese basics",
+  "cards": [
+    [
+      "manga",
+      "comics"
+    ],
+    [
+      "tomo",
+      "friend"
+    ],
+    [
+      "yume",
+      "dream"
+    ],
+    [
+      "hoshi",
+      "star"
+    ],
+    [
+      "tsuki",
+      "moon"
+    ],
+    [
+      "umi",
+      "sea"
+    ],
+    [
+      "sora",
+      "sky"
+    ],
+    [
+      "kaze",
+      "wind"
+    ],
+    [
+      "hana",
+      "flower"
+    ],
+    [
+      "neko",
+      "cat"
+    ],
+    [
+      "inu",
+      "dog"
+    ],
+    [
+      "arigatou",
+      "thank you"
+    ]
+  ]
+}
