@@ -4912,7 +4912,7 @@ static void md_preset_tap(int i)
     auto *job = new MdJob{};
     job->follows = pr.follows;
     if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
-    else {
+    else if (pr.order) {
         strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));
         if (pr.tag) strlcpy(job->browse_tag, pr.tag, sizeof(job->browse_tag));
     }
