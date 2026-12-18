@@ -78,10 +78,19 @@ void picco_comics_prefetch(int num);
  * show the status instantly instead of re-trying. */
 void picco_comics_mark_bad(int num, const char *reason);
 
+/* Render outcome, tri-state so a transient failure never blacklists
+ * a good comic: only UNDECODABLE may be negative-cached (.bad). */
+typedef enum {
+    PICCO_COMIC_RENDER_OK = 0,
+    PICCO_COMIC_RENDER_UNDECODABLE,   /* the image itself can't be shown */
+    PICCO_COMIC_RENDER_TRANSIENT,     /* OOM / SD read hiccup: retry later */
+} picco_comic_render_t;
+
 /* Decode a cached comic image fitted into w x h, dithered to BW1
  * (rows of (w+7)/8 bytes, MSB first, set bit = ink), letterboxed
- * like a manga page. False when it doesn't decode. */
-bool picco_comics_render_bw1(const char *img_path, uint8_t *bw1, int w, int h);
+ * like a manga page. */
+picco_comic_render_t picco_comics_render_bw1(const char *img_path,
+                                             uint8_t *bw1, int w, int h);
 
 #ifdef __cplusplus
 }

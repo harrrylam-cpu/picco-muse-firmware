@@ -47,6 +47,12 @@ int main(void)
     CHECK(!picco_comics_cache_name("3338", &num, &is_image));
     CHECK(!picco_comics_cache_name("", &num, &is_image));
 
+    /* Tri-state render: only UNDECODABLE may be negative-cached, so
+     * the three outcomes must stay distinct (OOM/short-read retry). */
+    CHECK(PICCO_COMIC_RENDER_OK != PICCO_COMIC_RENDER_UNDECODABLE);
+    CHECK(PICCO_COMIC_RENDER_OK != PICCO_COMIC_RENDER_TRANSIENT);
+    CHECK(PICCO_COMIC_RENDER_UNDECODABLE != PICCO_COMIC_RENDER_TRANSIENT);
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

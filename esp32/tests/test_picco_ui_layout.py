@@ -188,9 +188,13 @@ class HomeGridTest(unittest.TestCase):
         for label in labels[1:17]:
             self.assertLessEqual(len(label) * CHAR_W_M14, tw - 8,
                                  f"label {label!r} too wide for {tw}px tile")
-        for want in ("Today", "Books", "Manga", "Recent", "Favorites",
-                     "Search", "Comics", "Store", "Dash"):
-            self.assertIn(want, labels)
+        # Harry 2026-12-17 grid: Dash News own icon, Favorites+Recent and
+        # Apps+Store merged, Ask stays, freed slot = Updates.
+        self.assertEqual(labels[1:17],
+                         ["Today", "Books", "Manga", "Fav/Recent",
+                          "Dash News", "Ask", "Dash", "Comics",
+                          "Catalog", "Apps+Store", "Search", "Updates",
+                          "Settings", "Sync", "Light", "Sleep"])
 
     def test_badges_inside_tiles(self):
         # Badge: bw = text + 12, at (x + tw - bw - 6, y + 6), height 22.
@@ -267,9 +271,9 @@ class ShortcutTest(unittest.TestCase):
     def test_mapping_and_tooltips(self):
         # Harry 2026-12-17 late: single press = prev/next page again,
         # long = Favorites/Continue, double = Search. Long/double toast.
-        for key, toast in (("PICCO_KEY_PREV_CHAPTER", "Favorites"),
+        for key, toast in (("PICCO_KEY_PREV_CHAPTER", "Favorites + Recent"),
                            ("PICCO_KEY_NEXT_CHAPTER", "Continue")):
-            grab(rf"case {key}: toast\(\"{toast}\"\);", f"shortcut {key}->{toast}")
+            grab(rf"case {key}: toast\(\"{re.escape(toast)}\"\);", f"shortcut {key}->{toast}")
         grab(r'toast\("Search"\);\s*\n\s*open_keyboard\(KB_LIBRARY_SEARCH',
              "double-press Search tooltip")
         # Double-press window: a single press waits 450 ms, then pages.
@@ -279,19 +283,18 @@ class ShortcutTest(unittest.TestCase):
         grab(r"if \(s_pending_key\) apply_key\(s_pending_key\);",
              "opposite-side press fires the pending page turn")
 
-    @unittest.expectedFailure
     def test_home_hint_matches_mapping(self):
-        # BUG: Home footer still says "Side: Home / Recent - hold:
-        # Favorites / Continue" after singles went back to page turns.
+        # Fixed with the grid evolution: singles turn pages, long-left is
+        # the merged Favorites + Recent page.
         self.assertNotIn("Side: Home / Recent", UI)
+        self.assertIn("Side: pages - hold: Fav/Recent / Continue", UI)
 
-    @unittest.expectedFailure
     def test_no_dead_shortcut_cases(self):
-        # BUG (minor): shortcut_now still carries unreachable UP->Home /
-        # DOWN->Recent cases; only chapter keys reach it now.
+        # Only chapter (long-press) keys reach shortcut_now.
         body = fn_slice("shortcut_now")
         self.assertNotIn("PICCO_KEY_UP", body)
         self.assertNotIn("PICCO_KEY_DOWN", body)
+        self.assertIn("open_recent_favorites()", body)
 
     def test_taps_still_turn_pages(self):
         # Shortcut layer must not swallow reader tap zones: apply_key is
@@ -418,6 +421,7 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
             (r"Rect r\{14, \(int16_t\)\(64 \+ i \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
+            (r"row_box\(screen, Rect\{14, \(int16_t\)\(486 \+ shown \* 68\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Get-more preview"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
             (r"Rect r\{14, \(int16_t\)\(top \+ 38 \+ i \* 56\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask suggestions"),
             (r"Rect r\{14, \(int16_t\)\(top \+ i \* \(row_h \+ 6\)\), \(int16_t\)\(g_w - 28\), \(int16_t\)row_h\}", "OPDS"),
@@ -446,7 +450,7 @@ class TapTargetTest(unittest.TestCase):
             "today (14 rows + 3 footer + card + header)": 21,
             "sync (3 + 6 rows + 6 stars + pager + header)": 20,
             "home (18 tiles + assist)": 19,
-            "apps (16 tiles + pager + header)": 21,
+            "apps (12 tiles + 2 preview + 3 buttons + header)": 20,
         }
         for page, n in worst.items():
             self.assertLessEqual(n, cap, page)
@@ -479,8 +483,11 @@ class PageGeometryTest(unittest.TestCase):
         self.assertLessEqual(66 + 2 * (cell_h + 8) + cell_h, H - 60)
         # Today lanes: 7 rows from 176, footer at g_h-60.
         self.assertLessEqual(176 + 6 * 78 + 72, H - 60)
-        # Apps grid 4 rows from 76 (th 118), pager at 596.
-        self.assertLessEqual(76 + 3 * 126 + 118, 596)
+        # Apps & Store: 3 grid rows from 76 (th 118) end 446, GET MORE
+        # header 458, preview rows 486/554 (h60), button row 634 (h48).
+        self.assertLessEqual(76 + 2 * 126 + 118, 458)
+        self.assertLessEqual(486 + 68 + 60, 634 - 10)   # expanded hit clears rows
+        self.assertLessEqual(634 + 48, H)
         # Sources end 720, Prev/More at g_h-58 (hit grows 10px: 732).
         self.assertLessEqual(330 + 5 * 66 + 60, H - 58 - 10)
         # Fresh news: 5 options (40+6) + bottom buttons never collide.
@@ -606,6 +613,106 @@ class TruncationTest(unittest.TestCase):
         self.assertNotIn("name[strlen(name) - 1] = '\\0'", UI)
 
 
+class MergedPagesTest(unittest.TestCase):
+    """Harry 2026-12-17: Dash News own icon, Favorites+Recent combine,
+    Store and Apps are the same. Nothing lost, no new handlers."""
+
+    def test_tile_destinations(self):
+        body = fn_slice("activate_tile")
+        self.assertIn("case HI_DASH_NEWS: open_dash_news(false);", body)
+        self.assertIn("case HI_FAV_RECENT: open_recent_favorites();", body)
+        self.assertIn("case HI_APPS_STORE: open_apps_store();", body)
+        self.assertIn("case HI_ASK:", body)      # Ask stays
+        self.assertIn("case HI_FACE:", body)     # Dash tamagotchi stays
+        self.assertIn("case HI_UPDATES:", body)  # freed slot
+        # Every grid item has a case (Continue/Connect included).
+        items = enum_entries(r"enum HomeItem \{(.*?)\};", "HomeItem")
+        for item in items:
+            if item != "HI_COUNT":
+                self.assertIn(f"case {item}:", body, f"{item} tile does nothing")
+
+    def test_favorites_first_then_recent_deduped(self):
+        # Definition, not the forward declaration fn_slice would find.
+        body = UI[UI.index("static int build_recent_favorites(void)\n{"):]
+        body = body[:body.index("\nstatic void open_recent_favorites")]
+        # Favorites are read (and starred) before recent items append.
+        self.assertLess(body.index("favorites.txt"), body.index("load_recent_items"))
+        self.assertIn("s_item_fav[n] = true", body)
+        self.assertIn("strcmp(s_items[j].path, tmp[i].path)", body)   # dedupe
+        self.assertIn('"Favorites + Recent"', body)
+        # Starred label in the grid, and Search keeps the stars.
+        self.assertIn('s_item_fav[idx] ? "* %.60s"', UI)
+        search = fn_slice("open_search_results")
+        self.assertIn("build_recent_favorites()", search)
+        self.assertIn("s_item_fav[n] = s_item_fav[i]", search)
+
+    def test_apps_installed_first_store_below(self):
+        body = fn_slice("render_apps")
+        self.assertIn('draw_header(screen, "Apps & Store", true)', body)
+        self.assertIn("s_apps_page * 12 + k", body)          # installed grid
+        self.assertIn('"GET MORE"', body)
+        self.assertIn("s_store_preview[shown] = i", body)    # uninstalled preview
+        self.assertIn("if (s_store_items[i].installed) continue;", body)
+        self.assertIn('"All store items"', body)
+        self.assertNotIn('"Get apps"', UI)                   # old slot-0 tile gone
+        # Preview taps install via the shared store path; no new action ids.
+        row = fn_slice("on_row")
+        self.assertIn("store_activate(s_store_preview[row - 8])", row)
+        self.assertIn("if (row == 7) open_store_page();", row)
+        # Back from Store/App rescans so a fresh install joins the grid.
+        self.assertIn("scan_apps();   /* a just-installed app", UI)
+
+
+class LibraryButtonsTest(unittest.TestCase):
+    """Refresh + Download on Books/Manga (Harry 2026-12-17)."""
+
+    def test_footer_geometry(self):
+        # Prev 18..122, Refresh 142..230, Download 250..338, Next 358..462
+        # at y g_h-60 h48: 20px gaps, so draw_button's 10px hit growth
+        # touches but never overlaps a neighbour.
+        rects = [(18, 104), (142, 88), (250, 88), (358, 104)]
+        for (x, w), (x2, _w2) in zip(rects, rects[1:]):
+            self.assertGreaterEqual(x2 - (x + w), 20)
+        self.assertLessEqual(rects[-1][0] + rects[-1][1], W - 18)
+        for _x, w in rects:
+            self.assertGreaterEqual(w, MIN_HIT)
+        self.assertLessEqual(H - 60 + 48, H)
+        # Labels fit their 88px buttons at FONT_M16.
+        for label in ("Refresh", "Download", "Syncing"):
+            self.assertLessEqual(len(label) * CHAR_W["FONT_M16"], 88 - 8, label)
+        body = fn_slice("render_grid")
+        self.assertIn('"Refresh", ACT_PICCO_LIB_REFRESH', body)
+        self.assertIn('sy.running ? "Syncing" : "Download", ACT_PICCO_SYNC_NOW', body)
+        # Only Books/Manga get them, and even an empty shelf does.
+        self.assertIn("s_cur_lib == PICCO_LIB_BOOKS || s_cur_lib == PICCO_LIB_MANGA", body)
+        self.assertIn("draw_grid_footer();   /* Download is exactly", body)
+
+    def test_guards_and_sync_finish_rescan(self):
+        for fn in ("library_refresh", "library_download"):
+            body = fn_slice(fn)
+            self.assertIn("PICCO_USBDRIVE_OFF", body, fn)
+            self.assertIn("USB drive is on: eject it first", body, fn)
+            self.assertIn("sy.running", body, fn)
+        self.assertIn("picco_reader_list(s_cur_dir", fn_slice("library_refresh"))
+        self.assertIn("picco_sync_start(true)", fn_slice("library_download"))
+        # Download stays on the shelf; sync-finish rescans it (not Search).
+        self.assertIn("Download from Books/Manga", UI)
+        self.assertIn('strcmp(s_list_title, "Search") != 0', UI)
+
+
+class ComicsBadCacheTest(unittest.TestCase):
+    def test_mark_bad_only_on_undecodable(self):
+        # One OOM/short SD read must not blacklist a good comic (.bad
+        # deletes the cached image): render is tri-state and the
+        # worker negative-caches only the undecodable outcome.
+        body = fn_slice("comic_worker")
+        self.assertIn("PICCO_COMIC_RENDER_UNDECODABLE", body)
+        self.assertIn("PICCO_COMIC_RENDER_TRANSIENT", body)
+        self.assertLess(body.index("PICCO_COMIC_RENDER_UNDECODABLE"),
+                        body.index("picco_comics_mark_bad"))
+        self.assertEqual(body.count("picco_comics_mark_bad"), 1)
+
+
 class MangaDexTest(unittest.TestCase):
     def test_rows_and_paging_fit(self):
         # render_mangadex: 8 rows of 64 + 6 gap from y154, paging bar
@@ -692,7 +799,7 @@ def render_home_png(path):
     d.text((W // 2 - 110, 630), "dash: one chapter, then the world.", fill=90)
     d.rounded_rectangle([14, 656, W - 14, 656 + 52], radius=14, outline=0, width=2)
     d.text((74, 672), "Connect   Wi-Fi / Drive / Updates", fill=0)
-    hint = "Side: Home / Recent - hold: Favorites / Continue"
+    hint = "Side: pages - hold: Fav/Recent / Continue"
     d.text((W // 2 - len(hint) * 3, H - 36), hint, fill=90)
     img.save(path)
     return path

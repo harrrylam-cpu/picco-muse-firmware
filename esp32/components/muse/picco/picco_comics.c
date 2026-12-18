@@ -636,12 +636,16 @@ void picco_comics_prefetch(int num)
     picco_comics_load(num, &meta, path, sizeof(path), err, sizeof(err));
 }
 
-bool picco_comics_render_bw1(const char *img_path, uint8_t *bw1, int w, int h)
+picco_comic_render_t picco_comics_render_bw1(const char *img_path,
+                                             uint8_t *bw1, int w, int h)
 {
-    if (!img_path || !bw1 || w <= 0 || h <= 0) return false;
+    if (!img_path || !bw1 || w <= 0 || h <= 0)
+        return PICCO_COMIC_RENDER_TRANSIENT;   /* caller bug, not the image */
     long size = 0;
-    if (!file_size(img_path, &size) || size <= 0 || size > COMICS_IMG_MAX)
-        return false;
+    if (!file_size(img_path, &size) || size <= 0)
+        return PICCO_COMIC_RENDER_TRANSIENT;   /* SD hiccup: keep the cache */
+    if (size > COMICS_IMG_MAX)
+        return PICCO_COMIC_RENDER_UNDECODABLE;   /* deterministically too big */
     uint8_t *img = heap_caps_malloc((size_t)size,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t *gray = heap_caps_malloc((size_t)w * h,
@@ -650,36 +654,41 @@ bool picco_comics_render_bw1(const char *img_path, uint8_t *bw1, int w, int h)
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t *e1 = heap_caps_calloc(w + 2, sizeof(int16_t),
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    bool ok = img && gray && e0 && e1;
-    if (ok) {
+    picco_comic_render_t rc = PICCO_COMIC_RENDER_TRANSIENT;   /* OOM until proven otherwise */
+    if (img && gray && e0 && e1) {
         FILE *f = fopen(img_path, "rb");
-        ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
+        bool read_ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
         if (f) fclose(f);
-    }
-    if (ok)
-        ok = picco_fmt_image_sized(img, (size_t)size, gray, w, h) == ESP_OK;
-    if (ok) { /* Floyd-Steinberg, same as the manga page dither */
-        int bpr = (w + 7) / 8;
-        memset(bw1, 0, (size_t)bpr * h);
-        for (int y = 0; y < h; y++) {
-            memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
-            for (int x = 0; x < w; x++) {
-                int v = gray[y * w + x] + e0[x + 1];
-                int out = v < 128 ? 0 : 255;
-                if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
-                int q = v - out;
-                e0[x + 2] += (int16_t)(q * 7 / 16);
-                e1[x] += (int16_t)(q * 3 / 16);
-                e1[x + 1] += (int16_t)(q * 5 / 16);
-                e1[x + 2] += (int16_t)(q / 16);
+        if (read_ok) {
+            if (picco_fmt_image_sized(img, (size_t)size, gray, w, h) != ESP_OK) {
+                rc = PICCO_COMIC_RENDER_UNDECODABLE;
+            } else { /* Floyd-Steinberg, same as the manga page dither */
+                int bpr = (w + 7) / 8;
+                memset(bw1, 0, (size_t)bpr * h);
+                for (int y = 0; y < h; y++) {
+                    memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
+                    for (int x = 0; x < w; x++) {
+                        int v = gray[y * w + x] + e0[x + 1];
+                        int out = v < 128 ? 0 : 255;
+                        if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
+                        int q = v - out;
+                        e0[x + 2] += (int16_t)(q * 7 / 16);
+                        e1[x] += (int16_t)(q * 3 / 16);
+                        e1[x + 1] += (int16_t)(q * 5 / 16);
+                        e1[x + 2] += (int16_t)(q / 16);
+                    }
+                    int16_t *t = e0; e0 = e1; e1 = t;
+                }
+                rc = PICCO_COMIC_RENDER_OK;
             }
-            int16_t *t = e0; e0 = e1; e1 = t;
         }
+        /* Short fread / fopen failure stays TRANSIENT: the cached
+         * image is kept and a revisit retries instead of .bad. */
     }
     free(img);
     free(gray);
     free(e0);
     free(e1);
-    return ok;
+    return rc;
 }
 #endif /* ESP_PLATFORM */
