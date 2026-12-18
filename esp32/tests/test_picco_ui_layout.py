@@ -1523,7 +1523,7 @@ class SyncStopBannerTest(unittest.TestCase):
         sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
         for needle in ("wait_cancel", "if (s_cancel) return ESP_FAIL",
                        "Retrying (%d/2)", "gave up after 3 tries",
-                       "s_dl_fail_streak >= 5", "Sync paused: downloads keep failing"):
+                       "s_dl_fail_streak >= 20", "Sync paused: downloads failing"):
             self.assertIn(needle, sync)
 
     def test_no_sync_banner(self):

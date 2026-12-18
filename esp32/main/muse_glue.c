@@ -70,6 +70,7 @@
 #include "muse_ble.h"
 #if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
 #include "picco/picco_btremote.h"
+#include "picco/picco_glasses.h"
 #endif
 #include "muse_board.h"
 #include "muse_input.h"
@@ -1066,6 +1067,13 @@ void muse_glue_start(void) {
     };
     ble_server_set_companion(&remote);
     if (muse_ble_remote_on()) picco_btremote_set_visible(true);
+    /* Glasses share receiver: service registered, advertises only
+     * while Harry has share mode on (no silent BLE). */
+    ble_companion_t glasses = {
+        .svcs = picco_glasses_services(),
+        .wants_advertising = picco_glasses_share_wants_adv,
+    };
+    ble_server_set_companion(&glasses);
 #endif
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).

@@ -610,6 +610,10 @@ static int mirror_deletions(void)
         while (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = '\0';
             if (!line[0] || seen_has(line)) continue;
+            /* Never mirror-delete books/manga (Harry): right lane is
+             * the manual deletion queue; Drive gaps must not wipe. */
+            if (strncmp(line, "books/", 6) == 0 ||
+                strncmp(line, "manga/", 6) == 0) continue;
             char path[320];
             snprintf(path, sizeof(path), "/sdcard/%s", line);
             if (remove(path) == 0) {
@@ -869,10 +873,11 @@ static void download_items(cJSON *items, bool news)
                 stamp_added(local_path, &st, j_added);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             }
-        } else if (!s_cancel && ++s_dl_fail_streak >= 5) {
-            /* Bounded: a dead script/network must not retry-storm
-             * through hundreds of files. Give up with a reason. */
-            ESP_LOGW(TAG, "5 downloads failed in a row: giving up this sync");
+        } else if (!s_cancel && ++s_dl_fail_streak >= 20) {
+            /* Per-file skip first (one bad file must not pause all);
+             * only a long streak = dead script/network. Resume: tap
+             * Sync again, finished files are skipped by size. */
+            ESP_LOGW(TAG, "20 downloads failed in a row (last http=%d): pausing", s_last_http_code);
             s_dl_abort = true;
             break;
         }
@@ -958,7 +963,7 @@ static void sync_task(void *arg)
         cJSON_Delete(root);
         free(s_seen); s_seen = NULL; s_seen_len = s_seen_cap = 0;
         finish(false, s_cancel ? "Sync stopped - tap Sync to resume"
-                               : "Sync paused: downloads keep failing (check Wi-Fi/script) - tap Sync to resume");
+                               : "Sync paused: downloads failing - redeploy Code.gs / check Wi-Fi, tap Sync to resume");
         return;
     }   /* before the RSS branch: its early finish must not skip the index */
 

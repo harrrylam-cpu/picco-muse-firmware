@@ -15,14 +15,17 @@ size_t picco_journal_parse(const char *text, size_t len,
         size_t line_end = i;
         while (line_end < len && text[line_end] != '\n') line_end++;
         size_t line_len = line_end - i;
-        if (line_len > 0 && line_len < 96) {
+        /* Torn append (crash mid-write): final line without \n is
+         * incomplete; require all 5 fields too, else a partial line
+         * could clear finished/fav with zeroed fields. */
+        if (line_end < len && line_len > 0 && line_len < 96) {
             char line[96];
             memcpy(line, text + i, line_len);
             line[line_len] = '\0';
             unsigned hash = 0, flags = 0, pct = 0, seq = 0, ts = 0;
             int got = sscanf(line, "%8x %u %u %u %u",
                              &hash, &flags, &pct, &seq, &ts);
-            if (got >= 2 && hash != 0) {
+            if (got == 5 && hash != 0) {
                 picco_journal_entry_t e = {
                     .path_hash = hash,
                     .flags = flags & (PICCO_LIBIDX_F_FINISHED |

@@ -86,3 +86,9 @@ CONFIG_PICCO_GAS_URL="https://script.google.com/macros/s/AKfycbwrshE--be1yzx8Pz-
 # CJK fallback (GNU Unifont 16px, ~1.2 MB flash): Cantonese lesson
 # characters and CJK manga/book titles render instead of tofu.
 CONFIG_MUSE_CJK_FONT=y
+
+# MemoMind glasses: Picco is BLE central toward the glasses HUD
+# (scan/connect/GATT client) while staying peripheral for setup/share.
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_GATTC=y

@@ -270,6 +270,9 @@ esp_err_t picco_usbdrive_set(bool enable, const char **why)
 
 picco_usbdrive_state_t picco_usbdrive_state(void)
 {
+    /* Transition counts as on: OTA/sync guards checking != OFF must
+     * not slip through while enable/disable is mid-flight. */
+    if (s_transition) return PICCO_USBDRIVE_WAITING;
     if (!s_on) return PICCO_USBDRIVE_OFF;
     return tud_mounted() ? PICCO_USBDRIVE_CONNECTED : PICCO_USBDRIVE_WAITING;
 }

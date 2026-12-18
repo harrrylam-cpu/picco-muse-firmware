@@ -31,6 +31,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_stocks.h"
 #include "picco_story.h"
 #include "picco_btremote.h"
+#include "picco_glasses.h"
 #include "picco_dashworld.h"
 #include "picco_play.h"
 #include "picco_focus.h"
@@ -146,6 +147,7 @@ enum HubPage {
     HUB_HIGHLIGHTS,/* saved highlights / quote shelf (Apps grid) */
     HUB_STATS,     /* reading stats + battery ETA + undo delete (Apps) */
     HUB_MAPS,      /* cached map packs from /sdcard/maps (Apps) */
+    HUB_GLASSES,   /* MemoMind HUD + Maps share (Apps) */
 };
 
 enum KbTarget {
@@ -325,6 +327,7 @@ static void series_mark_seen(const char *path)
     if (f) { fprintf(f, "%lld %s\n", (long long)time(nullptr), path); fclose(f); }
 }
 static bool index_load(void);
+static void books_recent_sort(void);
 static bool index_finished(const char *path);
 static void manga_compute_read_states(void)
 {
@@ -333,6 +336,7 @@ static void manga_compute_read_states(void)
     memset(s_item_page, 0, sizeof(s_item_page));
     memset(s_item_pages, 0, sizeof(s_item_pages));
     if (s_cur_lib != PICCO_LIB_MANGA && s_cur_lib != PICCO_LIB_BOOKS) return;
+    books_recent_sort();
     int n = s_item_count;
     if (n > PICCO_LIST_MAX) n = PICCO_LIST_MAX;
     for (int i = 0; i < n; i++) {
@@ -543,6 +547,8 @@ static void render_stats(Screen &screen);
 static void render_maps(Screen &screen);
 static void open_maps(void);
 static void maps_action(int row);
+static void render_glasses(Screen &screen);
+static void glasses_action(int row);
 static void pet_scene_action(int row); /* scene chips, ROW_BASE page-checked */
 static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
 static void stocks_save(void);
@@ -689,6 +695,8 @@ static const char *const NEWS_GRID[20] = {
     "Health", "Categories", "New", "Read-more", "Related",
 };
 static char s_news_headline[72];
+static char s_news_sugg[6][48];
+static int s_news_sugg_count = 0;
 static void news_grid_action(int idx);
 static int s_set_focus = 0;
 static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
@@ -727,6 +735,7 @@ static const char * heavy_busy_what(void)
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy || s_offline_comics_busy) return "Comics";
     if (picco_apicards_busy()) return "Cards";
+    if (picco_glasses_busy()) return "Glasses";
     if (muse_ble_remote_on()) return "BT Remote";
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
@@ -1002,12 +1011,33 @@ static bool index_finished(const char *path)
     return r && (r->flags & PICCO_LIBIDX_F_FINISHED);
 }
 
+static void books_recent_sort(void)
+{
+    if (s_cur_lib != PICCO_LIB_BOOKS || !index_load()) return;
+        for (int i = 1; i < s_item_count; i++) {
+            picco_item_t tmp = s_items[i];
+            const picco_libidx_rec_t *rt = strncmp(tmp.path, "/sdcard/", 8) == 0
+                ? picco_libidx_find(&s_idx_view, picco_libidx_path_hash(tmp.path + 8)) : nullptr;
+            uint32_t seq = rt ? rt->open_seq : 0;
+            int j = i - 1;
+            while (j >= 0) {
+                const picco_libidx_rec_t *rj = strncmp(s_items[j].path, "/sdcard/", 8) == 0
+                    ? picco_libidx_find(&s_idx_view, picco_libidx_path_hash(s_items[j].path + 8)) : nullptr;
+                if ((rj ? rj->open_seq : 0) >= seq) break;
+                s_items[j + 1] = s_items[j]; j--;
+            }
+            s_items[j + 1] = tmp;
+        }
+}
+
 static void refresh_counts(void)
 {
     s_counts[0] = count_recursive("/sdcard/news", 1, 4096);
-    if (index_load()) {
+    if (index_load() && (s_idx_books || s_idx_manga)) {
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
+        if (!s_counts[1]) s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
+        if (!s_counts[2]) s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
     } else {
         s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
         s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
@@ -1038,7 +1068,7 @@ static void save_ui_state(void)
     if (!picco_qol_resume_page((int)p)) p = HUB_HOME;
     /* Which app to reopen: synthetic type or mini-app path. */
     if (s_apps_focus >= 0 && s_apps_focus < s_app_count &&
-        (p == HUB_APP || (p >= HUB_TETRIS && p <= HUB_MAPS)))
+        (p == HUB_APP || (p >= HUB_TETRIS && p <= HUB_GLASSES)))
         strlcpy(s_resume_app, s_apps[s_apps_focus].path[0]
                 ? s_apps[s_apps_focus].path : s_apps[s_apps_focus].type,
                 sizeof(s_resume_app));
@@ -3808,6 +3838,10 @@ static void scan_apps(void)
     map.path[0] = '\0';
     strlcpy(map.name, "Maps", sizeof(map.name));
     strlcpy(map.type, "maps", sizeof(map.type));
+    AppEntry &gls = s_apps[s_app_count++];
+    gls.path[0] = '\0';
+    strlcpy(gls.name, "Glasses", sizeof(gls.name));
+    strlcpy(gls.type, "glasses", sizeof(gls.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -3882,6 +3916,7 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
     if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
+    if (strcmp(s_apps[i].type, "glasses") == 0) { enter_page(HUB_GLASSES); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -4482,6 +4517,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_HIGHLIGHTS) { highlights_action(row); return; }
     if (s_page == HUB_STATS) { stats_action(row); return; }
     if (s_page == HUB_MAPS) { maps_action(row); return; }
+    if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
         /* Double-tap middle on manga: zoom in/out centred (Harry).
@@ -8313,6 +8349,56 @@ static void render_maps(Screen &screen)
                 "Next >", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 21));
 }
 
+
+static void glasses_action(int row)
+{
+    if (row == 0) {
+        if (heavy_gate("Glasses") &&
+            !picco_glasses_send_text("dash here, Harry! Picco HUD test."))
+            toast("Glasses busy");
+    } else if (row == 1) {
+        if (heavy_gate("Glasses") &&
+            !picco_glasses_send_text("News: headlines from Picco land here."))
+            toast("Glasses busy");
+    } else if (row == 2) {
+        if (heavy_gate("Glasses") &&
+            !picco_glasses_send_text("Cantonese: nei5 hou2 = hello"))
+            toast("Glasses busy");
+    } else if (row == 3) {
+        picco_glasses_share_set(!picco_glasses_share_on());
+        toast(picco_glasses_share_on() ? "Share receiver on" : "Share receiver off");
+    } else if (row == 4) {
+        char pend[256];
+        if (!picco_glasses_pending(pend, sizeof(pend)))
+            toast("No shared destination yet");
+        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK)
+            toast("Sync already running");
+        else toast("Fetching map pack on Wi-Fi");
+    }
+    request_draw();
+}
+static void render_glasses(Screen &screen)
+{
+    draw_header(screen, "Glasses", true);
+    draw_dash_cute(screen, 24, 76, 8, PET_IDLE);
+    draw_wrapped(130, 84, g_w - 154, FONT_M16, picco_glasses_status(), 4, 4, false);
+    char pend[256];
+    if (picco_glasses_pending(pend, sizeof(pend))) {
+        char line[300];
+        snprintf(line, sizeof(line), "Pending: %.240s", pend);
+        draw_wrapped(24, 196, g_w - 48, FONT_M14, line, 3, 4, false, Color::DarkGray);
+    }
+    const char *labels[5] = {"Send HUD test", "Send news card",
+        "Send Cantonese",
+        picco_glasses_share_on() ? "Share receiver: ON" : "Share receiver: off",
+        "Fetch shared map (Wi-Fi)"};
+    for (int i = 0; i < 5; i++)
+        draw_button(screen, Rect{14, (int16_t)(268 + i * 92),
+                                 (int16_t)(g_w - 28), 80}, labels[i],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
+                    i == 3 && picco_glasses_share_on());
+}
+
 static void open_highlights(void)
 {
     s_hl_offset = 0;
@@ -9379,19 +9465,16 @@ static const char *news_body_and_options(const char *reply, bool done)
 
 static void news_grid_action(int idx)
 {
-    if (idx < 0 || idx >= 20) return;
     char q[192];
-    if (idx == 17) strlcpy(q, "New items", sizeof(q));
-    else if (idx == 16) strlcpy(q, "Categories", sizeof(q));
-    else if (idx == 18)
+    if (idx >= 0 && idx < s_news_sugg_count)
+        snprintf(q, sizeof(q), "More about %.44s - related to: %.80s",
+                 s_news_sugg[idx], s_news_headline);
+    else if (idx == 6)
         snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline);
-    else if (idx == 19)
-        snprintf(q, sizeof(q), "Related to: %.100s", s_news_headline);
-    else
-        snprintf(q, sizeof(q),
-                 "More %s articles - 25 article doomscroll batch",
-                 NEWS_GRID[idx]);
-    toast(NEWS_GRID[idx]);
+    else if (idx == 7) strlcpy(q, "New items", sizeof(q));
+    else if (idx == 8) strlcpy(q, "Categories", sizeof(q));
+    else return;
+    toast(idx < s_news_sugg_count ? s_news_sugg[idx] : q);
     s_news_page = 0;
     s_news_append_pending = false;
     if (s_news_archive) s_news_archive[0] = '\0';
@@ -9441,7 +9524,7 @@ static void render_muse_chat(Screen &screen)
     const int opt_h = 40, opt_gap = 6;
     /* Dash News: 5x4 grid of 20 small buttons (topics + per-article
      * actions) in the options area; Ask keeps big option rows. */
-    int opt_top = s_news_mode ? g_h - 56 - 4 * 38
+    int opt_top = s_news_mode ? g_h - 56 - 64
                               : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
     const int top = 96, bottom = opt_top - 8;
     if (body[0]) {
@@ -9489,6 +9572,42 @@ static void render_muse_chat(Screen &screen)
             if (hl >= sizeof(head)) hl = sizeof(head) - 1;
             memcpy(head, a, hl); head[hl] = '\0';
             strlcpy(s_news_headline, head, sizeof(s_news_headline));
+            s_news_sugg_count = 0;
+            const char *art_end0 = s_news_page + 1 < n_art
+                ? starts[s_news_page + 1] : body + strlen(body);
+            const char *sg = nullptr;
+            for (const char *r = a; r + 12 < art_end0; r++)
+                if ((r == a || r[-1] == '\n') &&
+                    strncmp(r, "SUGGESTIONS:", 12) == 0) sg = r + 12;
+            if (sg) {
+                const char *eol = strchr(sg, '\n');
+                if (!eol || eol > art_end0) eol = art_end0;
+                while (sg < eol && s_news_sugg_count < 6) {
+                    while (sg < eol && (*sg == ' ' || *sg == '|')) sg++;
+                    const char *bar = sg;
+                    while (bar < eol && *bar != '|') bar++;
+                    size_t tl = (size_t)(bar - sg);
+                    while (tl && sg[tl - 1] == ' ') tl--;
+                    if (tl > 2) {
+                        if (tl > 47) tl = 47;
+                        memcpy(s_news_sugg[s_news_sugg_count], sg, tl);
+                        s_news_sugg[s_news_sugg_count][tl] = '\0';
+                        s_news_sugg_count++;
+                    }
+                    sg = bar;
+                }
+            }
+            if (!s_news_sugg_count) {
+                char tmp[72]; strlcpy(tmp, head, sizeof(tmp));
+                for (char *w = strtok(tmp, " ,:;()"); w &&
+                     s_news_sugg_count < 6; w = strtok(nullptr, " ,:;()")) {
+                    if (strlen(w) < 5) continue;
+                    bool dup = false;
+                    for (int i = 0; i < s_news_sugg_count; i++)
+                        if (!strcasecmp(s_news_sugg[i], w)) dup = true;
+                    if (!dup) strlcpy(s_news_sugg[s_news_sugg_count++], w, 48);
+                }
+            }
             snprintf(s_news_options[0], 96, "Read more: %.70s", head);
             snprintf(s_news_options[1], 96, "Related to: %.68s", head);
             strlcpy(s_news_options[2], "New items", 96);
@@ -9503,6 +9622,8 @@ static void render_muse_chat(Screen &screen)
         if (alen >= sizeof(buf)) alen = sizeof(buf) - 1;
         memcpy(buf, art, alen); buf[alen] = '\0';
         while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == ' ')) buf[--alen] = '\0';
+        char *sgline = strstr(buf, "\nSUGGESTIONS:");
+        if (sgline) { *sgline = '\0'; alen = strlen(buf); }
         char counter[32];
         snprintf(counter, sizeof(counter), "%d / %d", s_news_page + 1, n_art);
         draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
@@ -9516,7 +9637,7 @@ static void render_muse_chat(Screen &screen)
                 if (first && line[0] != '-') {
                     int remaining = (bottom - y) / (line_height(FONT_M28) + 6);
                     if (remaining <= 0) break;
-                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line,
+                    int lines = draw_wrapped(18, y, s_news_mode ? 292 : g_w - 36, FONT_M28, line,
                                              remaining < 3 ? remaining : 3, 6, false);
                     y += lines * (line_height(FONT_M28) + 6) + 14;
                 } else {
@@ -9526,7 +9647,7 @@ static void render_muse_chat(Screen &screen)
                     int remaining = (bottom - y) / (line_height(FONT_M20) + 3);
                     if (remaining <= 0) break;
                     draw_text(18, y, FONT_M20, "-");
-                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt,
+                    int lines = draw_wrapped(48, y, s_news_mode ? 262 : g_w - 66, FONT_M20, txt,
                                              remaining < 6 ? remaining : 6, 3, false);
                     y += lines * (line_height(FONT_M20) + 3) + 8;
                 }
@@ -9541,23 +9662,25 @@ static void render_muse_chat(Screen &screen)
                      6, 6, true, Color::DarkGray);
     }
     if (s_news_mode) {
-        const int gw = (g_w - 28 - 4 * 6) / 5;
-        for (int i = 0; i < 20; i++) {
-            int col = i % 5, row = i / 5;
-            Rect r{(int16_t)(14 + col * (gw + 6)),
-                   (int16_t)(opt_top + row * 38), (int16_t)gw, 34};
-            auto &t = screen.frame().target();
-            bool per_article = i >= 18;
-            if (per_article) t.fill(r, Paint::solid(Color::Black), 10);
-            else t.stroke(r, Paint::solid(Color::Black), 1, 10);
-            draw_text_centered(r.x + gw / 2, r.y + 8, FONT_M14, NEWS_GRID[i],
-                               per_article ? Color::White : Color::Black);
-            if (!st.busy) {
-                freeink::ui::ActionId id = i < 10
-                    ? (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i)
-                    : (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i - 10);
-                screen.frame().hit(r, id);
-            }
+        auto &t = screen.frame().target();
+        draw_text(326, 72, FONT_M14, "Related", Color::DarkGray);
+        for (int i = 0; i < s_news_sugg_count && i < 6; i++) {
+            Rect r{316, (int16_t)(96 + i * 72), 150, 64};
+            t.stroke(r, Paint::solid(Color::Black), 2, 14);
+            draw_wrapped(r.x + 8, r.y + 8, r.width - 16, FONT_M14,
+                         s_news_sugg[i], 2, 2, false);
+            if (!st.busy)
+                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+        }
+        const char *acts[3] = {"Read more", "New items", "Categories"};
+        for (int i = 0; i < 3; i++) {
+            Rect r{(int16_t)(14 + i * 154), (int16_t)opt_top, 146, 56};
+            if (i == 0) t.fill(r, Paint::solid(Color::Black), 14);
+            else t.stroke(r, Paint::solid(Color::Black), 2, 14);
+            draw_text_centered(r.x + 73, r.y + 18, FONT_M16, acts[i],
+                               i == 0 ? Color::White : Color::Black);
+            if (!st.busy)
+                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6 + i));
         }
     } else {
         for (int i = 0; i < n_opt; i++) {
@@ -12657,6 +12780,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_HIGHLIGHTS: render_highlights(screen); break;
     case HUB_STATS:      render_stats(screen); break;
     case HUB_MAPS:       render_maps(screen); break;
+    case HUB_GLASSES:    render_glasses(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;

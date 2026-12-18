@@ -460,6 +460,17 @@ void picco_reader_chapter(int dir)
 
 esp_err_t picco_reader_open_text(const char *file_path)
 {
+    /* Recently-opened first on Books shelf: journal open_seq=now.
+     * pct>=1 so merge never clears finished/fav flags. */
+    if (file_path && strncmp(file_path, "/sdcard/books/", 14) == 0) {
+        picco_journal_entry_t je = {
+            .path_hash = picco_libidx_path_hash(file_path + 8),
+            .flags = 0, .progress_pct = 1,
+            .open_seq = (uint32_t)time(NULL),
+            .opened_ts = (uint32_t)time(NULL),
+        };
+        picco_journal_append(PICCO_JOURNAL_FILE, &je);
+    }
     if (!file_path) return ESP_ERR_INVALID_ARG;
     picco_reader_close_text();
 

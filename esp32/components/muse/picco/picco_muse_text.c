@@ -584,13 +584,19 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
 {
     if (!prompt || !prompt[0]) return ESP_ERR_INVALID_ARG;
     ensure_lock();
-    if (!muse_link_req_ready()) {
+    if (!muse_link_req_ready() && !is_retry) {
+        /* Queue until link ready (tunnel down during sync/DMA):
+         * tick retries with backoff instead of failing the tap. */
+        ensure_buffers();
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_state.news = news;
-        set_status_locked("Pair with Muse and connect Wi-Fi first");
+        strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+        s_news_turn = news; s_state.news = news; s_retried = false;
+        s_retry_at_us = esp_timer_get_time() + 5000000LL;
+        set_status_locked("Queued - waiting for dash link...");
         xSemaphoreGive(s_lock);
-        return ESP_ERR_INVALID_STATE;
+        return ESP_OK;
     }
+    if (!muse_link_req_ready()) return ESP_ERR_INVALID_STATE;
     const char *node = muse_chat_node_id();
     if (!node || !node[0]) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -741,6 +747,9 @@ esp_err_t picco_muse_fresh_news(void)
         "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
         "stocks and science. Name the source in a bullet; say so if "
         "unconfirmed. Never repeat an article or headline.\n"
+        "End EACH article with one line: SUGGESTIONS: topic | topic "
+        "| topic | topic (4 related entities/topics for THAT article, "
+        "under 24 chars each).\n"
         "Then a line that is exactly: OPTIONS:\n"
         "Then 4 numbered choices under 60 chars, always including "
         "'New items' and 'Categories'.");
@@ -757,7 +766,9 @@ esp_err_t picco_muse_tap_option(const char *choice)
              "format: articles one per page, headline + at least 5 short "
              "bullets, blank line between, NO intro or title-only page, "
              "then OPTIONS: with 4 choices (always New items and "
-             "Categories). Plain text under 11000 characters. For a new "
+             "Categories). End each article with SUGGESTIONS: a | b | "
+             "c | d (related topics for that article). Plain text "
+             "under 11000 characters. For a new "
              "batch give 25 articles. Never repeat a seen article.",
              choice);
     append_seen_exclusion(q, sizeof(q));

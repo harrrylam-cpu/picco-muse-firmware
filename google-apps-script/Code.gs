@@ -38,33 +38,33 @@ const SOURCE_SUGGESTIONS = [
   { id: 'ctv_van',    kind: 'news', on: true,  name: 'CTV News Vancouver',  note: 'Vancouver and the Lower Mainland',  url: 'https://www.ctvnews.ca/arc/outboundfeeds/rss/category/vancouver/?outputType=xml' },
   { id: 'global',     kind: 'news', on: true,  name: 'Global News',         note: 'Top stories from Global',           url: 'https://globalnews.ca/feed/' },
   { id: 'global_bc',  kind: 'news', on: true,  name: 'Global News B.C.',    note: 'B.C. news from Global',             url: 'https://globalnews.ca/bc/feed/' },
-  { id: 'van_sun',    kind: 'news', on: false, name: 'Vancouver Sun',       note: 'Local news and opinion',            url: 'https://vancouversun.com/feed' },
-  { id: 'dailyhive',  kind: 'news', on: false, name: 'Daily Hive Vancouver', note: 'City news, food and events',      url: 'https://dailyhive.com/feed/vancouver' },
+  { id: 'van_sun',    kind: 'news', on: true, name: 'Vancouver Sun',       note: 'Local news and opinion',            url: 'https://vancouversun.com/feed' },
+  { id: 'dailyhive',  kind: 'news', on: true, name: 'Daily Hive Vancouver', note: 'City news, food and events',      url: 'https://dailyhive.com/feed/vancouver' },
   { id: 'hn',        kind: 'news', on: true,  name: 'Hacker News',        note: 'Tech and startups, the front page', url: 'https://hnrss.org/frontpage?count=10' },
   { id: 'npr',       kind: 'news', on: true,  name: 'NPR News',           note: 'US and world headlines',            url: 'https://feeds.npr.org/1001/rss.xml' },
   { id: 'bbc_tech',  kind: 'news', on: true,  name: 'BBC Technology',     note: 'Tech news from the BBC',            url: 'https://feeds.bbci.co.uk/news/technology/rss.xml' },
   { id: 'ars',       kind: 'news', on: true,  name: 'Ars Technica',       note: 'Science, tech and policy',          url: 'https://feeds.arstechnica.com/arstechnica/index' },
-  { id: 'bbc_world', kind: 'news', on: false, name: 'BBC World',          note: 'World news from the BBC',           url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-  { id: 'guardian',  kind: 'news', on: false, name: 'The Guardian World', note: 'International reporting',           url: 'https://www.theguardian.com/world/rss' },
-  { id: 'verge',     kind: 'news', on: false, name: 'The Verge',          note: 'Gadgets, apps and culture',         url: 'https://www.theverge.com/rss/index.xml' },
-  { id: 'quanta',    kind: 'news', on: false, name: 'Quanta Magazine',    note: 'Long reads on math and science',    url: 'https://www.quantamagazine.org/feed/' },
-  { id: 'aeon',      kind: 'news', on: false, name: 'Aeon',               note: 'Essays on ideas and culture',       url: 'https://aeon.co/feed.rss' },
-  { id: 'longreads', kind: 'news', on: false, name: 'Longreads',          note: 'The best long-form stories',        url: 'https://longreads.com/feed/' },
-  { id: 'atlas',     kind: 'news', on: false, name: 'Atlas Obscura',      note: 'Curious places and history',        url: 'https://www.atlasobscura.com/feeds/latest' },
-  { id: 'wiki_fa',   kind: 'news', on: false, name: 'Wikipedia: Featured', note: "Today's featured article",         url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=featured&feedformat=atom' },
-  { id: 'wiki_otd',  kind: 'news', on: false, name: 'Wikipedia: On this day', note: 'What happened on this date',    url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom' },
-  { id: 'apod',      kind: 'news', on: false, name: 'NASA Picture of the Day', note: "The day's astronomy explainer", url: 'https://apod.nasa.gov/apod.rss' },
+  { id: 'bbc_world', kind: 'news', on: true, name: 'BBC World',          note: 'World news from the BBC',           url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+  { id: 'guardian',  kind: 'news', on: true, name: 'The Guardian World', note: 'International reporting',           url: 'https://www.theguardian.com/world/rss' },
+  { id: 'verge',     kind: 'news', on: true, name: 'The Verge',          note: 'Gadgets, apps and culture',         url: 'https://www.theverge.com/rss/index.xml' },
+  { id: 'quanta',    kind: 'news', on: true, name: 'Quanta Magazine',    note: 'Long reads on math and science',    url: 'https://www.quantamagazine.org/feed/' },
+  { id: 'aeon',      kind: 'news', on: true, name: 'Aeon',               note: 'Essays on ideas and culture',       url: 'https://aeon.co/feed.rss' },
+  { id: 'longreads', kind: 'news', on: true, name: 'Longreads',          note: 'The best long-form stories',        url: 'https://longreads.com/feed/' },
+  { id: 'atlas',     kind: 'news', on: true, name: 'Atlas Obscura',      note: 'Curious places and history',        url: 'https://www.atlasobscura.com/feeds/latest' },
+  { id: 'wiki_fa',   kind: 'news', on: true, name: 'Wikipedia: Featured', note: "Today's featured article",         url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=featured&feedformat=atom' },
+  { id: 'wiki_otd',  kind: 'news', on: true, name: 'Wikipedia: On this day', note: 'What happened on this date',    url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom' },
+  { id: 'apod',      kind: 'news', on: true, name: 'NASA Picture of the Day', note: "The day's astronomy explainer", url: 'https://apod.nasa.gov/apod.rss' },
   // Local: Vancouver / Richmond BC (verified live 2026-12-17)
   { id: 'richmond',  kind: 'news', on: true,  name: 'Richmond News',       note: 'Richmond, B.C. local news',         url: 'https://www.richmond-news.com/rss' },
-  { id: 'province',  kind: 'news', on: false, name: 'The Province',        note: 'Vancouver and B.C. news',           url: 'https://theprovince.com/feed' },
+  { id: 'province',  kind: 'news', on: true, name: 'The Province',        note: 'Vancouver and B.C. news',           url: 'https://theprovince.com/feed' },
   // World wideners (verified live)
   { id: 'aljazeera', kind: 'news', on: true,  name: 'Al Jazeera',          note: 'World news, Middle East focus',     url: 'https://www.aljazeera.com/xml/rss/all.xml' },
-  { id: 'dw',        kind: 'news', on: false, name: 'DW News',             note: 'World news from Germany',           url: 'https://rss.dw.com/xml/rss-en-all' },
+  { id: 'dw',        kind: 'news', on: true, name: 'DW News',             note: 'World news from Germany',           url: 'https://rss.dw.com/xml/rss-en-all' },
   // Comics and digests, text-first (verified live)
   { id: 'xkcd',      kind: 'news', on: true,  name: 'xkcd',                note: 'Daily comic, alt text included',    url: 'https://xkcd.com/atom.xml' },
   { id: 'smbc',      kind: 'news', on: true, name: 'SMBC',                note: 'Saturday Morning Breakfast Cereal', url: 'https://www.smbc-comics.com/comic/rss' },
-  { id: 'ask_hn',    kind: 'news', on: false, name: 'Ask Hacker News',     note: 'Questions and discussion, text',    url: 'https://hnrss.org/ask?count=10' },
-  { id: 'se_new',    kind: 'news', on: false, name: 'Standard Ebooks: New', note: 'New classic ebooks, free',         url: 'https://standardebooks.org/feeds/atom/new-releases' },
+  { id: 'ask_hn',    kind: 'news', on: true, name: 'Ask Hacker News',     note: 'Questions and discussion, text',    url: 'https://hnrss.org/ask?count=10' },
+  { id: 'se_new',    kind: 'news', on: true, name: 'Standard Ebooks: New', note: 'New classic ebooks, free',         url: 'https://standardebooks.org/feeds/atom/new-releases' },
   // Add your own Substack (https://NAME.substack.com/feed) or Royal Road fiction
   // feed via "+ Add a feed or catalog" on the Picco; both are plain RSS.
 ];
@@ -81,7 +81,7 @@ function customSources_() { return readJsonProp_('CUSTOM_SOURCES', []); }
 
 /* The ids that are on: your choice once you've made one, the suggestions' defaults before. */
 /* Sources added to the defaults after you'd already chosen yours: switched on once. */
-const NEW_DEFAULT_SOURCES = ['cbc_canada', 'cbc_bc', 'ctv', 'ctv_van', 'global', 'global_bc', 'richmond', 'aljazeera', 'xkcd'];
+const NEW_DEFAULT_SOURCES = SOURCE_SUGGESTIONS.map(function (s) { return s.id; });
 
 function sourcesOn_() {
   const saved = readJsonProp_('SOURCES_ON', null);
