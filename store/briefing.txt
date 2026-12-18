@@ -1,9 +1,9 @@
-dash briefing - Fri Dec 18, 2026, 3:08 a.m. Vancouver time
+dash briefing - Fri Dec 18, 2026, 7:23 a.m. MST
 
-Hey Harry - dash here, deep-overnight edition. Friday's stacking
-up: Whitecaps final tonight, B.C. politics reshuffling, and a
-manga artist apologizing for using AI. Coffee first, headlines
-second.
+Hey Harry - dash here, morning edition. Friday's stacking up:
+Whitecaps final tonight, B.C. politics reshuffling, retail sales
+dipping, and a manga artist apologizing for using AI. Coffee
+first, headlines second.
 
 - RICHMOND/BC: B.C. scrapped the George Massey Tunnel replacement
   and will advance a 10-lane Fraser River bridge between Delta and
@@ -28,7 +28,10 @@ second.
   checklist for digital disruptions - he stresses it is not a
   warning of an imminent attack (Sky News via Q Radio). Carney
   also accepted a $100 ethics fine over an undisclosed friendship
-  with Telesat's CEO (BNN Bloomberg).
+  with Telesat's CEO (BNN Bloomberg). Fresh this morning: October
+  retail sales fell 1.0% to $74.4 billion, down in seven of nine
+  subsectors and led by car dealers, with a further 0.2% November
+  dip estimated (Statistics Canada, Reuters).
 - WORLD: Iran struck at least eight oil tankers in 24 hours around
   the Strait of Hormuz, the highest single-day tally since the war
   began, per maritime sources (Al Jazeera, Reuters); Brent crude
@@ -44,8 +47,9 @@ second.
   addictive design and ordered infinite scroll switched off;
   TikTok says it will appeal (European Commission, One Turn).
   Crypto thefts have passed a record $9 billion in 2026, much of
-  it one $6.3 billion Binance heist (One Turn). Mistral previewed
-  its efficient 5 Nano and Flash models (AI Podium).
+  it one $6.3 billion Binance heist (One Turn). VPN provider
+  Windscribe says it is leaving Canada over Bill C-22, the federal
+  lawful-access law (Canadian Press via NCR NOW).
 - MANGA: Lovecraft adapter Gou Tanabe posted a preemptive apology
   Dec. 18 for using AI in his web series Jellyman, saying he found
   it convenient and is deeply sorry (AUTOMATON WEST). Detective
