@@ -360,6 +360,8 @@ picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len)
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "picco_http.h"
 
 static const char *MD_TAG = "picco.mangadex";
@@ -402,9 +404,15 @@ static esp_err_t md_http_ev(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-/* GET url, return the parsed JSON root (caller cJSON_Delete) or NULL. */
+/* GET url, return the parsed JSON root (caller cJSON_Delete) or NULL.
+ * HTTP 0 = transport never got a status (DNS/TLS/connect/timeout):
+ * retry those up to 3 tries with backoff; a real HTTP status (429
+ * included) is reported at once, never hammered. */
 static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
 {
+    static const char *alpn[] = {"http/1.1", NULL};
+    for (int attempt = 0; attempt < 3; attempt++) {
+    if (attempt) vTaskDelay(pdMS_TO_TICKS(attempt == 1 ? 800 : 2000));
     md_body_t body = {0};
     esp_http_client_config_t cfg = {
         .url = url,
@@ -412,9 +420,10 @@ static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
         .user_data = &body,
         .user_agent = MD_UA,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .alpn_protos = alpn,
         .buffer_size = 8192,
-        .buffer_size_tx = 2048,
-        .timeout_ms = 20000,
+        .buffer_size_tx = 4096,
+        .timeout_ms = 30000,
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -422,9 +431,19 @@ static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
         md_err(err, err_cap, "Out of memory");
         return NULL;
     }
+    esp_http_client_set_header(cli, "Accept", "application/json");
     esp_err_t e = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
     if (e != ESP_OK || code != 200 || !body.buf) {
+        bool transport = code == 0 && !body.too_big && !body.oom;
+        ESP_LOGW(MD_TAG, "GET try %d: %s HTTP %d dma=%u",
+                 attempt + 1, esp_err_to_name(e), code,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
+        if (transport && attempt < 2) {
+            esp_http_client_cleanup(cli);
+            free(body.buf);
+            continue;
+        }
         if (body.too_big) {
             md_err(err, err_cap, "MangaDex reply too large");
         } else if (body.oom) {
@@ -436,10 +455,12 @@ static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
             if (err && err_cap)
                 snprintf(err, err_cap, "MangaDex busy, retry after %s",
                          retry ? retry : "a bit");
+        } else if (code == 0) {
+            md_err(err, err_cap,
+                   "MangaDex unreachable - check Wi-Fi, tap again");
         } else if (err && err_cap) {
             snprintf(err, err_cap, "MangaDex HTTP %d", code);
         }
-        ESP_LOGW(MD_TAG, "GET failed: %s HTTP %d", esp_err_to_name(e), code);
         esp_http_client_cleanup(cli);
         free(body.buf);
         return NULL;
@@ -449,6 +470,9 @@ static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
     free(body.buf);
     if (!root) md_err(err, err_cap, "Bad MangaDex reply");
     return root;
+    }
+    md_err(err, err_cap, "MangaDex unreachable - check Wi-Fi, tap again");
+    return NULL;
 }
 
 static bool md_uuid_ok(const char *s)
@@ -486,6 +510,90 @@ static bool md_localized(char *dst, size_t cap, const cJSON *map)
     if (!cJSON_IsString(v)) v = map->child;
     md_copy_str(dst, cap, v);
     return english && dst[0];
+}
+
+static int md_series_list(const char *url, picco_md_series_t *out,
+                          size_t max_out, char *err, size_t err_cap)
+{
+    cJSON *root = md_get_json(url, err, err_cap);
+    if (!root) return -1;
+    size_t n = 0;
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+    for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
+         it && n < max_out; it = it->next) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring)) continue;
+        const cJSON *at = cJSON_GetObjectItemCaseSensitive(it, "attributes");
+        picco_md_series_t *s = &out[n];
+        memset(s, 0, sizeof(*s));
+        strlcpy(s->id, id->valuestring, sizeof(s->id));
+        bool english = md_localized(
+            s->title, sizeof(s->title),
+            cJSON_GetObjectItemCaseSensitive(at, "title"));
+        if (!english) {
+            /* The English title often lives only in altTitles; prefer
+             * it over a romaji/Japanese main title (it also becomes
+             * the library folder name at download time). */
+            const cJSON *alts =
+                cJSON_GetObjectItemCaseSensitive(at, "altTitles");
+            for (const cJSON *a = cJSON_IsArray(alts) ? alts->child : NULL;
+                 a; a = a->next) {
+                char alt[sizeof(s->title)];
+                if (md_localized(alt, sizeof(alt), a) && alt[0]) {
+                    strlcpy(s->title, alt, sizeof(s->title));
+                    break;
+                }
+            }
+        }
+        if (!s->title[0]) continue;
+        md_copy_str(s->status, sizeof(s->status),
+                    cJSON_GetObjectItemCaseSensitive(at, "status"));
+        md_copy_str(s->last_chapter, sizeof(s->last_chapter),
+                    cJSON_GetObjectItemCaseSensitive(at, "lastChapter"));
+        const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
+        if (cJSON_IsNumber(year) && year->valueint > 0 &&
+            year->valueint < 10000)
+            s->year = (uint16_t)year->valueint;
+        n++;
+    }
+    cJSON_Delete(root);
+    ESP_LOGI(MD_TAG, "series list: %u", (unsigned)n);
+    return (int)n;
+}
+
+/* No-typing browse (Harry): Popular/Latest/Top/New + genre chips.
+ * order is whitelisted; tag is a MangaDex genre UUID or NULL. */
+int picco_md_browse(const char *order, const char *tag,
+                    picco_md_series_t *out, size_t max_out,
+                    char *err, size_t err_cap)
+{
+    if (err && err_cap) err[0] = '\0';
+    static const char *const orders[] = {
+        "followedCount", "latestUploadedChapter", "rating", "createdAt",
+    };
+    bool ok = false;
+    for (size_t i = 0; i < sizeof(orders) / sizeof(orders[0]); i++)
+        if (order && strcmp(order, orders[i]) == 0) ok = true;
+    if (!ok || !out || max_out == 0 || (tag && !md_uuid_ok(tag))) {
+        md_err(err, err_cap, "Bad browse preset");
+        return -1;
+    }
+    char url[640];
+    int w = snprintf(url, sizeof(url),
+                     MD_API "/manga?limit=24&hasAvailableChapters=true"
+                            "&availableTranslatedLanguage%%5B%%5D=en"
+                            "&contentRating%%5B%%5D=safe"
+                            "&contentRating%%5B%%5D=suggestive"
+                            "%s%s%s"
+                            "&order%%5B%s%%5D=desc",
+                     tag ? "&includedTags%5B%5D=" : "",
+                     tag ? tag : "", tag ? "&includedTagsMode=AND" : "",
+                     order);
+    if (w < 0 || (size_t)w >= sizeof(url)) {
+        md_err(err, err_cap, "Bad browse preset");
+        return -1;
+    }
+    return md_series_list(url, out, max_out, err, err_cap);
 }
 
 int picco_md_search(const char *query, picco_md_series_t *out,
@@ -529,52 +637,8 @@ int picco_md_search(const char *query, picco_md_series_t *out,
         md_err(err, err_cap, "Search too long");
         return -1;
     }
-    cJSON *root = md_get_json(url, err, err_cap);
-    if (!root) return -1;
-    size_t n = 0;
-    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
-         it && n < max_out; it = it->next) {
-        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
-        if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring)) continue;
-        const cJSON *at = cJSON_GetObjectItemCaseSensitive(it, "attributes");
-        picco_md_series_t *s = &out[n];
-        memset(s, 0, sizeof(*s));
-        strlcpy(s->id, id->valuestring, sizeof(s->id));
-        bool english = md_localized(
-            s->title, sizeof(s->title),
-            cJSON_GetObjectItemCaseSensitive(at, "title"));
-        if (!english) {
-            /* The English title often lives only in altTitles; prefer
-             * it over a romaji/Japanese main title (it also becomes
-             * the library folder name at download time). */
-            const cJSON *alts =
-                cJSON_GetObjectItemCaseSensitive(at, "altTitles");
-            for (const cJSON *a = cJSON_IsArray(alts) ? alts->child : NULL;
-                 a; a = a->next) {
-                char alt[sizeof(s->title)];
-                if (md_localized(alt, sizeof(alt), a) && alt[0]) {
-                    strlcpy(s->title, alt, sizeof(s->title));
-                    break;
-                }
-            }
-        }
-        if (!s->title[0]) continue;
-        md_copy_str(s->status, sizeof(s->status),
-                    cJSON_GetObjectItemCaseSensitive(at, "status"));
-        md_copy_str(s->last_chapter, sizeof(s->last_chapter),
-                    cJSON_GetObjectItemCaseSensitive(at, "lastChapter"));
-        const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
-        if (cJSON_IsNumber(year) && year->valueint > 0 &&
-            year->valueint < 10000)
-            s->year = (uint16_t)year->valueint;
-        n++;
-    }
-    cJSON_Delete(root);
-    ESP_LOGI(MD_TAG, "search: %u series", (unsigned)n);
-    return (int)n;
+    return md_series_list(url, out, max_out, err, err_cap);
 }
-
 int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap)
 {
@@ -1005,7 +1069,7 @@ int picco_md_download_chapter(const char *series_title,
     snprintf(url, sizeof(url), MD_API "/at-home/server/%s?forcePort443=true", ch->id);
     cJSON *root = md_get_json(url, err, err_cap); /* 429 reported as-is */
     if (!root) {
-        if (err && err_cap && strcmp(err, "MangaDex HTTP 0") == 0)
+        if (err && err_cap && strstr(err, "unreachable") != NULL)
             md_err(err, err_cap, "Download failed (check Wi-Fi)");
         if (result) *result = res;
         return -1;

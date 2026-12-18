@@ -19,12 +19,29 @@ extern "C" {
 #define PICCO_REDDIT_MAX_POSTS 20
 enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
 
+#define PICCO_REDDIT_MAX_COMMENTS 3
+typedef struct {
+    char text[640];   /* exact comment text (wording untouched) */
+    char author[48];
+    int score;
+    int upvotes;
+    int downvotes;
+} picco_reddit_comment_t;
+
 typedef struct {
     char title[160];
     char body[320];   /* self-text, cleaned + truncated (Ask) */
     char img[224];    /* https image URL (Pics), "" for text posts */
+    int id;           /* Lemmy post id, for the comments fetch */
+    char rid[16];     /* Reddit post id via Code.gs, "" if Lemmy */
     int score;
+    int upvotes;
+    int downvotes;
     int comments;
+    /* Ask: exact top comments, fetched per shown thread. */
+    picco_reddit_comment_t top[PICCO_REDDIT_MAX_COMMENTS];
+    int top_count;
+    bool top_loaded;
 } picco_reddit_post_t;
 
 /* Pure parser (host-tested): Lemmy post/list JSON -> posts.
@@ -33,16 +50,38 @@ typedef struct {
 int picco_reddit_parse(const char *json, bool want_images,
                        picco_reddit_post_t *out, int max_posts);
 
+/* Pure parser (host-tested): Lemmy comment/list JSON -> exact top
+ * comments with votes. Deleted/removed/empty skipped. */
+int picco_reddit_parse_comments(const char *json,
+                                picco_reddit_comment_t *out,
+                                int max_comments);
+
+/* Pure parsers (host-tested): Code.gs Reddit shapes
+ * (action=reddit_ask / reddit_comments). 0 when not configured. */
+int picco_reddit_parse_gas(const char *json,
+                           picco_reddit_post_t *out, int max_posts);
+int picco_reddit_parse_gas_comments(const char *json,
+                                    picco_reddit_comment_t *out,
+                                    int max_comments);
+
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
  * failure parse the last cached JSON. Returns post count, 0 with
  * err filled when neither worked. Worker-task only (TLS). */
+/* Category subreddit for the Code.gs feed (whitelisted there);
+ * NULL/"" = AskReddit/pics by mode. Lemmy fallback only covers
+ * AskReddit + pics. */
+void picco_reddit_set_sub(const char *sub);
+
 int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
-                       char *err, size_t err_cap);
+                       char *err, size_t err_cap, bool *from_reddit);
 /* Download a post image to the card cache (or reuse it).
  * Returns true with img_path set. Worker-task only. */
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap);
+/* Fetch exact top comments for one Ask thread (Hot, limit 3).
+ * Returns count. Worker-task only (TLS). */
+int picco_reddit_fetch_comments(picco_reddit_post_t *post);
 #endif
 
 #ifdef __cplusplus

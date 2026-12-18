@@ -82,6 +82,22 @@ static char s_stage[24] = "idle";
 static bool s_acked, s_retried;
 static int64_t s_retry_at_us;
 static EXT_RAM_BSS_ATTR char s_prompt_full[4096];
+static char s_prefs[512];   /* thumbs up/down topics, UI-owned text */
+
+void picco_muse_set_prefs(const char *prefs)
+{
+    if (prefs) strlcpy(s_prefs, prefs, sizeof(s_prefs));
+    else s_prefs[0] = '\0';
+}
+
+static void append_prefs(char *prompt, size_t cap)
+{
+    if (!s_prefs[0]) return;
+    size_t used = strlen(prompt);
+    snprintf(prompt + used, cap - used,
+             "\nHarry's topic preferences (thumbs up/down): %.400s",
+             s_prefs);
+}
 static bool s_news_turn;
 static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
 static bool s_sync_paused_by_us;   /* sync parked for this turn */
@@ -860,6 +876,7 @@ esp_err_t picco_muse_fresh_news(void)
         "Then a line that is exactly: OPTIONS:\n"
         "Then 4 numbered choices under 60 chars, always including "
         "'New items' and 'Categories'.");
+    append_prefs(prompt, sizeof(prompt));
     append_seen_exclusion(prompt, sizeof(prompt));
     return send_turn_retry(prompt, true, false);
 }
@@ -879,6 +896,7 @@ esp_err_t picco_muse_tap_option(const char *choice)
              "under 11000 characters. For a new "
              "batch give 25 articles. Never repeat a seen article.",
              choice);
+    append_prefs(q, sizeof(q));
     append_seen_exclusion(q, sizeof(q));
     return send_turn_retry(q, true, false);
 }

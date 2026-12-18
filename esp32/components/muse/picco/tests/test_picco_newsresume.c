@@ -1,0 +1,46 @@
+#include "../picco_newsresume.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    /* Batch identity */
+    assert(picco_news_hash(NULL) == 0);
+    assert(picco_news_hash("") == 0);
+    uint32_t a = picco_news_hash("Headline\n- bullet\n");
+    uint32_t b = picco_news_hash("Other\n- bullet\n");
+    assert(a != 0 && b != 0 && a != b);
+    assert(a == picco_news_hash("Headline\n- bullet\n"));
+
+    /* Resume: same batch returns to the article left off at */
+    assert(picco_news_resume_page(a, 12, a, 25) == 12);
+    assert(picco_news_resume_page(a, 0, a, 25) == 0);
+    /* New batch clears the position */
+    assert(picco_news_resume_page(a, 12, b, 25) == 0);
+    assert(picco_news_resume_page(0, 12, a, 25) == 0);
+    assert(picco_news_resume_page(a, 12, 0, 25) == 0);
+    /* Clamp torn/out-of-range saves */
+    assert(picco_news_resume_page(a, 99, a, 25) == 24);
+    assert(picco_news_resume_page(a, -3, a, 25) == 0);
+    assert(picco_news_resume_page(a, 12, a, 0) == 12);
+
+    /* Prefetch at article 15 of 25, not before, not chained */
+    assert(!picco_news_should_prefetch(13, 25, false, false)); /* art 14 */
+    assert(picco_news_should_prefetch(14, 25, false, false));  /* art 15 */
+    assert(picco_news_should_prefetch(17, 25, false, false));  /* art 18 */
+    assert(!picco_news_should_prefetch(14, 50, false, false)); /* appended */
+    assert(picco_news_should_prefetch(39, 50, false, false));  /* next round */
+    assert(!picco_news_should_prefetch(14, 25, true, false));  /* pending */
+    assert(!picco_news_should_prefetch(14, 25, false, true));  /* busy */
+    assert(!picco_news_should_prefetch(14, 6, false, false));  /* follow-up */
+
+    /* Thumbs preference clamp */
+    assert(picco_news_pref_apply(0, 1) == 1);
+    assert(picco_news_pref_apply(5, 1) == 5);
+    assert(picco_news_pref_apply(-5, -1) == -5);
+    assert(picco_news_pref_apply(2, -1) == 1);
+
+    puts("newsresume ok");
+    return 0;
+}

@@ -495,6 +495,11 @@ function doGet(e) {
   }
 
   const action = (e.parameter && e.parameter.action) ? String(e.parameter.action) : 'manifest';
+  if (action === 'reddit_ask') return jsonResponse_(redditAsk_());
+  if (action === 'reddit_pics') return jsonResponse_(redditSub_('pics'));
+  if (action === 'reddit_sub') return jsonResponse_(redditSub_(e.parameter.sub));
+  if (action === 'mangadex_follows') return jsonResponse_(mangadexFollows_());
+  if (action === 'reddit_comments') return jsonResponse_(redditComments_(e.parameter));
   const tree = getOrCreateRoot_();
 
   if (action === 'sync_news') {
@@ -555,6 +560,222 @@ function doGet(e) {
   }
 
   return jsonResponse_({ ok: false, error: 'unknown_action' });
+}
+
+
+/**
+ * Reddit (AskReddit) via Harry's existing installed app.
+ *
+ * Setup (one time, Harry):
+ *   1. reddit.com/prefs/apps -> your existing "installed app"
+ *      (new apps are capped; reuse the old one). Copy the client
+ *      ID shown under the app name. Installed apps have no secret.
+ *   2. Apps Script -> Project Settings -> Script Properties, add:
+ *        REDDIT_CLIENT_ID = that client ID
+ *        REDDIT_USERNAME  = your Reddit username (for the UA string)
+ *      Never paste the client ID into chat or into this file.
+ *   3. Run setupReddit() once from the editor; check the log says OK.
+ *   4. Redeploy both deployments (device API + pairing) as usual.
+ * Without REDDIT_CLIENT_ID the Picco falls back to Lemmy AskLemmy.
+ */
+function setupReddit() {
+  const props = PropertiesService.getScriptProperties();
+  const clientId = props.getProperty('REDDIT_CLIENT_ID');
+  if (!clientId) {
+    Logger.log('Reddit not configured: add Script Property ' +
+      'REDDIT_CLIENT_ID (from reddit.com/prefs/apps, your existing ' +
+      'installed app) and REDDIT_USERNAME, then run setupReddit() again. ' +
+      'Until then the Picco uses Lemmy AskLemmy.');
+    return { ok: false, error: 'reddit_not_configured' };
+  }
+  if (!props.getProperty('REDDIT_DEVICE_ID')) {
+    props.setProperty('REDDIT_DEVICE_ID', Utilities.getUuid());
+  }
+  const token = redditToken_(true);
+  Logger.log(token ? 'Reddit OK: installed-app token works. ' +
+                     'Redeploy both deployments.'
+                   : 'Reddit token failed: check REDDIT_CLIENT_ID ' +
+                     'is the installed-app ID (no secret).');
+  return { ok: !!token };
+}
+
+function redditToken_(force) {
+  const cache = CacheService.getScriptCache();
+  if (!force) {
+    const hit = cache.get('REDDIT_TOKEN');
+    if (hit) return hit;
+  }
+  const props = PropertiesService.getScriptProperties();
+  const clientId = props.getProperty('REDDIT_CLIENT_ID');
+  if (!clientId) return '';
+  let deviceId = props.getProperty('REDDIT_DEVICE_ID');
+  if (!deviceId) {
+    deviceId = Utilities.getUuid();
+    props.setProperty('REDDIT_DEVICE_ID', deviceId);
+  }
+  try {
+    const resp = UrlFetchApp.fetch(
+      'https://www.reddit.com/api/v1/access_token', {
+        method: 'post',
+        headers: {
+          Authorization: 'Basic ' +
+            Utilities.base64Encode(clientId + ':'),
+          'User-Agent': redditUa_(),
+        },
+        payload: {
+          grant_type: 'https://oauth.reddit.com/grants/installed_client',
+          device_id: deviceId,
+        },
+        muteHttpExceptions: true,
+      });
+    if (resp.getResponseCode() !== 200) {
+      Logger.log('Reddit token HTTP ' + resp.getResponseCode());
+      return '';
+    }
+    const data = JSON.parse(resp.getContentText());
+    if (!data.access_token) return '';
+    cache.put('REDDIT_TOKEN', data.access_token, 3000);
+    return data.access_token;
+  } catch (err) {
+    Logger.log('Reddit token error: ' + err);
+    return '';
+  }
+}
+
+function redditUa_() {
+  const user = PropertiesService.getScriptProperties()
+    .getProperty('REDDIT_USERNAME');
+  return 'web:picco-muse:1.0' + (user ? ' (by /u/' + user + ')' : '');
+}
+
+function redditGet_(path) {
+  let token = redditToken_(false);
+  if (!token) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = UrlFetchApp.fetch('https://oauth.reddit.com' + path, {
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'User-Agent': redditUa_(),
+        },
+        muteHttpExceptions: true,
+      });
+      const code = resp.getResponseCode();
+      if (code === 200) return JSON.parse(resp.getContentText());
+      if (code === 401 && attempt === 0) {
+        CacheService.getScriptCache().remove('REDDIT_TOKEN');
+        token = redditToken_(true);
+        if (!token) return null;
+        continue;
+      }
+      Logger.log('Reddit GET ' + path + ' HTTP ' + code);
+      return null;
+    } catch (err) {
+      Logger.log('Reddit GET error: ' + err);
+      return null;
+    }
+  }
+  return null;
+}
+
+/* ?action=reddit_ask -> AskReddit hot posts with votes. */
+function redditAsk_() {
+  if (!PropertiesService.getScriptProperties()
+        .getProperty('REDDIT_CLIENT_ID')) {
+    return { ok: false, error: 'reddit_not_configured',
+             setup: 'Run setupReddit() after adding REDDIT_CLIENT_ID ' +
+                    'to Script Properties.' };
+  }
+  const data = redditGet_('/r/AskReddit/hot?limit=25&raw_json=1');
+  const children = data && data.data && data.data.children;
+  if (!children) return { ok: false, error: 'reddit_fetch_failed' };
+  const posts = [];
+  children.forEach(function (child) {
+    const d = child && child.data;
+    if (!d || d.stickied || d.over_18 || posts.length >= 20) return;
+    posts.push({
+      id: String(d.id || ''),
+      title: String(d.title || ''),
+      body: String(d.selftext || '').slice(0, 300),
+      score: d.score | 0,
+      upvotes: d.ups | 0,
+      downvotes: d.downs | 0,
+      comments: d.num_comments | 0,
+    });
+  });
+  return { ok: posts.length > 0, source: 'reddit', posts: posts };
+}
+
+/* ?action=reddit_pics / reddit_sub&sub=<name> -> hot posts with
+ * votes + image URL. Whitelist only (no arbitrary subreddits). */
+var REDDIT_SUBS_ = ['AskReddit', 'pics', 'aww', 'funny',
+  'todayilearned', 'science', 'worldnews', 'manga', 'anime'];
+function redditSub_(sub) {
+  sub = String(sub || '');
+  if (REDDIT_SUBS_.indexOf(sub) < 0) {
+    return { ok: false, error: 'sub_not_allowed',
+             allowed: REDDIT_SUBS_ };
+  }
+  if (!PropertiesService.getScriptProperties()
+        .getProperty('REDDIT_CLIENT_ID')) {
+    return { ok: false, error: 'reddit_not_configured' };
+  }
+  const data = redditGet_('/r/' + sub + '/hot?limit=25&raw_json=1');
+  const children = data && data.data && data.data.children;
+  if (!children) return { ok: false, error: 'reddit_fetch_failed' };
+  const posts = [];
+  children.forEach(function (child) {
+    const d = child && child.data;
+    if (!d || d.stickied || d.over_18 || posts.length >= 20) return;
+    let img = String(d.url_overridden_by_dest || d.url || '');
+    if (!/^https:\/\/[^\s]+\.(jpg|jpeg|png)(\?[^\s]*)?$/i.test(img)) {
+      img = '';
+    }
+    posts.push({
+      id: String(d.id || ''),
+      title: String(d.title || ''),
+      body: String(d.selftext || '').slice(0, 300),
+      image: img,
+      score: d.score | 0,
+      upvotes: d.ups | 0,
+      downvotes: d.downs | 0,
+      comments: d.num_comments | 0,
+    });
+  });
+  return { ok: posts.length > 0, source: 'reddit', sub: sub,
+           posts: posts };
+}
+
+/* ?action=reddit_comments&id=<post id> -> exact top comments. */
+function redditComments_(params) {
+  const id = String((params && params.id) || '').replace(/[^a-z0-9]/gi, '');
+  if (!id) return { ok: false, error: 'missing_id' };
+  if (!PropertiesService.getScriptProperties()
+        .getProperty('REDDIT_CLIENT_ID')) {
+    return { ok: false, error: 'reddit_not_configured' };
+  }
+  const data = redditGet_('/comments/' + id +
+    '?sort=top&limit=10&depth=1&raw_json=1');
+  const listing = Array.isArray(data) && data[1] && data[1].data &&
+                  data[1].data.children;
+  if (!listing) return { ok: false, error: 'reddit_fetch_failed' };
+  const comments = [];
+  listing.forEach(function (child) {
+    const d = child && child.data;
+    if (!d || child.kind !== 't1' || d.stickied ||
+        comments.length >= 3) return;
+    const body = String(d.body || '');
+    if (!body || body === '[deleted]' || body === '[removed]') return;
+    comments.push({
+      text: body.slice(0, 2000),   /* exact wording */
+      author: String(d.author || ''),
+      score: d.score | 0,
+      upvotes: d.ups | 0,
+      downvotes: d.downs | 0,
+    });
+  });
+  return { ok: comments.length > 0, source: 'reddit',
+           comments: comments };
 }
 
 /**
@@ -1509,4 +1730,130 @@ function stocksText_() {
     }
   });
   return lines.join('\n') + (lines.length ? '\n' : '');
+}
+
+/**
+ * MangaDex personal client (Harry created "PiccoDash").
+ * Setup (one time, values never in code/chat):
+ *   Project Settings -> Script Properties, add:
+ *     MANGADEX_CLIENT_ID, MANGADEX_CLIENT_SECRET,
+ *     MANGADEX_USERNAME, MANGADEX_PASSWORD
+ *   Then run setupMangaDex() once and check the log says OK.
+ * Optional: ?action=mangadex_follows returns the account's
+ * followed-manga latest chapters (needs the properties above);
+ * the Picco falls back to guest MangaDex without it.
+ */
+function setupMangaDex() {
+  const props = PropertiesService.getScriptProperties();
+  const missing = ['MANGADEX_CLIENT_ID', 'MANGADEX_CLIENT_SECRET',
+    'MANGADEX_USERNAME', 'MANGADEX_PASSWORD']
+    .filter(function (k) { return !props.getProperty(k); });
+  if (missing.length) {
+    Logger.log('MangaDex NOT configured. Add Script Properties: ' +
+               missing.join(', '));
+    return;
+  }
+  const token = mangadexToken_(true);
+  if (token) {
+    Logger.log('MangaDex OK - token received, follows feed ready.');
+  } else {
+    Logger.log('MangaDex FAILED - see HTTP code/body above. ' +
+      'invalid_client = client not APPROVED yet on mangadex.org ' +
+      '(Settings -> API Clients; pending cannot auth) or wrong ' +
+      'secret. invalid_grant = username (not email) or password ' +
+      'wrong. unauthorized_client = client not allowed password ' +
+      'grant. Re-copy secret whole, no spaces.');
+  }
+}
+
+function mangadexToken_(force) {
+  const cache = CacheService.getScriptCache();
+  if (!force) {
+    const hit = cache.get('mangadex_token');
+    if (hit) return hit;
+  }
+  const props = PropertiesService.getScriptProperties();
+  const cid = props.getProperty('MANGADEX_CLIENT_ID');
+  const secret = props.getProperty('MANGADEX_CLIENT_SECRET');
+  const user = props.getProperty('MANGADEX_USERNAME');
+  const pass = props.getProperty('MANGADEX_PASSWORD');
+  if (!cid || !secret || !user || !pass) return null;
+  try {
+    const resp = UrlFetchApp.fetch(
+      'https://auth.mangadex.org/realms/mangadex/protocol/' +
+      'openid-connect/token', {
+        method: 'post',
+        contentType: 'application/x-www-form-urlencoded',
+        payload: {
+          grant_type: 'password',
+          username: user,
+          password: pass,
+          client_id: cid,
+          client_secret: secret,
+        },
+        muteHttpExceptions: true,
+      });
+    if (resp.getResponseCode() !== 200) {
+      Logger.log('MangaDex token HTTP ' + resp.getResponseCode() +
+                 ' ' + resp.getContentText().slice(0, 300));
+      return null;
+    }
+    const data = JSON.parse(resp.getContentText());
+    if (!data.access_token) return null;
+    cache.put('mangadex_token', data.access_token,
+              Math.min(1500, (data.expires_in | 0) - 60 || 900));
+    return data.access_token;
+  } catch (err) {
+    Logger.log('MangaDex auth exception: ' + err);
+    return null;
+  }
+}
+
+function mangadexFollows_() {
+  const token = mangadexToken_(false);
+  if (!token) {
+    return { ok: false, error: 'mangadex_not_configured',
+             setup: 'Add MANGADEX_* Script Properties, run ' +
+                    'setupMangaDex().' };
+  }
+  try {
+    const resp = UrlFetchApp.fetch(
+      'https://api.mangadex.org/user/follows/manga/feed' +
+      '?limit=50&translatedLanguage[]=en' +
+      '&order[readableAt]=desc&includes[]=manga', {
+        headers: { Authorization: 'Bearer ' + token },
+        muteHttpExceptions: true,
+      });
+    if (resp.getResponseCode() === 401) {
+      CacheService.getScriptCache().remove('mangadex_token');
+      return { ok: false, error: 'mangadex_auth_expired' };
+    }
+    if (resp.getResponseCode() !== 200) {
+      return { ok: false, error: 'mangadex_fetch_failed' };
+    }
+    const data = JSON.parse(resp.getContentText());
+    const items = [];
+    (data.data || []).forEach(function (ch) {
+      const a = ch.attributes || {};
+      let manga = '', mangaId = '';
+      (ch.relationships || []).forEach(function (r) {
+        if (r.type === 'manga') {
+          mangaId = r.id;
+          const t = r.attributes && r.attributes.title;
+          manga = (t && (t.en || Object.values(t)[0])) || '';
+        }
+      });
+      items.push({
+        id: ch.id, mangaId: mangaId, manga: String(manga),
+        chapter: String(a.chapter || ''),
+        title: String(a.title || ''),
+        pages: a.pages | 0,
+        readableAt: String(a.readableAt || ''),
+      });
+    });
+    return { ok: items.length > 0, source: 'mangadex',
+             items: items };
+  } catch (err) {
+    return { ok: false, error: 'mangadex_fetch_failed' };
+  }
 }

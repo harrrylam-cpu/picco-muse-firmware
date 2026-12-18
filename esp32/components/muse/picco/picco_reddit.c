@@ -26,6 +26,16 @@ static void clean_copy(char *dst, size_t cap, const char *src)
         }
         dst[w++] = (char)c;
     }
+    /* A cap cut can split a UTF-8 sequence; drop the partial tail so
+     * the renderer never sees a broken lead byte. */
+    size_t i = w;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i > 0) {
+        unsigned char lead = (unsigned char)dst[i - 1];
+        size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                      : lead >= 0xC0 ? 2 : 1;
+        if (lead >= 0xF8 || w - (i - 1) < want) w = i - 1;
+    }
     dst[w] = '\0';
 }
 
@@ -54,6 +64,11 @@ int picco_reddit_parse(const char *json, bool want_images,
             const cJSON *nsfw =
                 cJSON_GetObjectItemCaseSensitive(post, "nsfw");
             if (cJSON_IsTrue(nsfw)) continue;
+            if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    post, "deleted")) ||
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    post, "removed")))
+                continue;
             picco_reddit_post_t *o = &out[n];
             memset(o, 0, sizeof(*o));
             clean_copy(o->title, sizeof(o->title), name);
@@ -80,10 +95,181 @@ int picco_reddit_parse(const char *json, bool want_images,
             const cJSON *comments =
                 counts ? cJSON_GetObjectItemCaseSensitive(counts, "comments")
                        : NULL;
+            const cJSON *pid =
+                cJSON_GetObjectItemCaseSensitive(post, "id");
+            o->id = cJSON_IsNumber(pid) ? (int)pid->valuedouble : 0;
             o->score = cJSON_IsNumber(score) ? (int)score->valuedouble : 0;
+            const cJSON *up = counts ? cJSON_GetObjectItemCaseSensitive(
+                                           counts, "upvotes") : NULL;
+            const cJSON *down = counts ? cJSON_GetObjectItemCaseSensitive(
+                                             counts, "downvotes") : NULL;
+            o->upvotes = cJSON_IsNumber(up) ? (int)up->valuedouble : 0;
+            o->downvotes =
+                cJSON_IsNumber(down) ? (int)down->valuedouble : 0;
             o->comments =
                 cJSON_IsNumber(comments) ? (int)comments->valuedouble : 0;
             n++;
+        }
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+/* Exact comment text: wording untouched, only CRs dropped and
+ * 3+ blank lines collapsed so it fits the page. */
+static void exact_copy(char *dst, size_t cap, const char *src)
+{
+    if (!cap) return;
+    size_t w = 0;
+    int newlines = 0;
+    for (const char *p = src; *p && w + 1 < cap; p++) {
+        if (*p == '\r') continue;
+        if (*p == '\n') {
+            if (++newlines > 2) continue;
+        } else {
+            newlines = 0;
+        }
+        dst[w++] = *p;
+    }
+    while (w && (dst[w - 1] == '\n' || dst[w - 1] == ' ')) w--;
+    /* Never split a UTF-8 sequence at the cap. */
+    size_t i = w;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i > 0) {
+        unsigned char lead = (unsigned char)dst[i - 1];
+        size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                      : lead >= 0xC0 ? 2 : 1;
+        if (lead >= 0xF8 || w - (i - 1) < want) w = i - 1;
+    }
+    dst[w] = '\0';
+}
+
+int picco_reddit_parse_comments(const char *json,
+                                picco_reddit_comment_t *out,
+                                int max_comments)
+{
+    if (!json || !out || max_comments <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    const cJSON *comments =
+        cJSON_GetObjectItemCaseSensitive(root, "comments");
+    int n = 0;
+    if (cJSON_IsArray(comments)) {
+        const cJSON *item;
+        cJSON_ArrayForEach(item, comments) {
+            if (n >= max_comments) break;
+            const cJSON *comment =
+                cJSON_GetObjectItemCaseSensitive(item, "comment");
+            if (!comment) continue;
+            if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    comment, "deleted")) ||
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    comment, "removed")))
+                continue;
+            const char *content = str_field(comment, "content");
+            if (!content) continue;
+            picco_reddit_comment_t *o = &out[n];
+            memset(o, 0, sizeof(*o));
+            exact_copy(o->text, sizeof(o->text), content);
+            if (!o->text[0]) continue;
+            const cJSON *creator =
+                cJSON_GetObjectItemCaseSensitive(item, "creator");
+            const char *name = str_field(creator, "name");
+            if (name) clean_copy(o->author, sizeof(o->author), name);
+            const cJSON *counts =
+                cJSON_GetObjectItemCaseSensitive(item, "counts");
+            const cJSON *score = counts ? cJSON_GetObjectItemCaseSensitive(
+                                              counts, "score") : NULL;
+            const cJSON *up = counts ? cJSON_GetObjectItemCaseSensitive(
+                                           counts, "upvotes") : NULL;
+            const cJSON *down = counts ? cJSON_GetObjectItemCaseSensitive(
+                                             counts, "downvotes") : NULL;
+            o->score = cJSON_IsNumber(score) ? (int)score->valuedouble : 0;
+            o->upvotes = cJSON_IsNumber(up) ? (int)up->valuedouble : 0;
+            o->downvotes =
+                cJSON_IsNumber(down) ? (int)down->valuedouble : 0;
+            n++;
+        }
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+
+static int json_int(const cJSON *obj, const char *key)
+{
+    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                         : NULL;
+    return cJSON_IsNumber(v) ? (int)v->valuedouble : 0;
+}
+
+int picco_reddit_parse_gas(const char *json,
+                           picco_reddit_post_t *out, int max_posts)
+{
+    if (!json || !out || max_posts <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    int n = 0;
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
+        const cJSON *posts =
+            cJSON_GetObjectItemCaseSensitive(root, "posts");
+        if (cJSON_IsArray(posts)) {
+            const cJSON *item;
+            cJSON_ArrayForEach(item, posts) {
+                if (n >= max_posts) break;
+                const char *title = str_field(item, "title");
+                const char *rid = str_field(item, "id");
+                if (!title || !rid) continue;
+                picco_reddit_post_t *o = &out[n];
+                memset(o, 0, sizeof(*o));
+                clean_copy(o->title, sizeof(o->title), title);
+                if (!o->title[0]) continue;
+                clean_copy(o->rid, sizeof(o->rid), rid);
+                const char *body = str_field(item, "body");
+                if (body) clean_copy(o->body, sizeof(o->body), body);
+                const char *image = str_field(item, "image");
+                if (image) clean_copy(o->img, sizeof(o->img), image);
+                o->score = json_int(item, "score");
+                o->upvotes = json_int(item, "upvotes");
+                o->downvotes = json_int(item, "downvotes");
+                o->comments = json_int(item, "comments");
+                n++;
+            }
+        }
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+int picco_reddit_parse_gas_comments(const char *json,
+                                    picco_reddit_comment_t *out,
+                                    int max_comments)
+{
+    if (!json || !out || max_comments <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    int n = 0;
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
+        const cJSON *comments =
+            cJSON_GetObjectItemCaseSensitive(root, "comments");
+        if (cJSON_IsArray(comments)) {
+            const cJSON *item;
+            cJSON_ArrayForEach(item, comments) {
+                if (n >= max_comments) break;
+                const char *text = str_field(item, "text");
+                if (!text) continue;
+                picco_reddit_comment_t *o = &out[n];
+                memset(o, 0, sizeof(*o));
+                exact_copy(o->text, sizeof(o->text), text);
+                if (!o->text[0]) continue;
+                const char *author = str_field(item, "author");
+                if (author)
+                    clean_copy(o->author, sizeof(o->author), author);
+                o->score = json_int(item, "score");
+                o->upvotes = json_int(item, "upvotes");
+                o->downvotes = json_int(item, "downvotes");
+                n++;
+            }
         }
     }
     cJSON_Delete(root);
@@ -143,10 +329,58 @@ static void write_cache(const char *path, const char *json)
     if (!ok || rename(tmp, path) != 0) remove(tmp);
 }
 
+static char s_reddit_sub[24];
+void picco_reddit_set_sub(const char *sub)
+{
+    if (!sub) sub = "";
+    size_t i = 0;
+    for (; sub[i] && i + 1 < sizeof(s_reddit_sub); i++) {
+        char c = sub[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_';
+        s_reddit_sub[i] = ok ? c : '_';
+    }
+    s_reddit_sub[i] = '\0';
+}
+
 int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
-                       char *err, size_t err_cap)
+                       char *err, size_t err_cap, bool *from_reddit)
 {
     if (mode < 0 || mode > 1) mode = 0;
+    if (from_reddit) *from_reddit = false;
+    {
+        /* Real Reddit first via Code.gs (Harry's installed app,
+         * client ID in Script Properties); Lemmy is the fallback. */
+        char extra[40];
+        const char *action = "reddit_ask";
+        const char *ex = NULL;
+        if (s_reddit_sub[0]) {
+            action = "reddit_sub";
+            snprintf(extra, sizeof(extra), "sub=%s", s_reddit_sub);
+            ex = extra;
+        } else if (mode == PICCO_REDDIT_PICS) {
+            action = "reddit_pics";
+        }
+        char *gas = picco_gas_get(action, ex, 60000);
+        int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
+        if (gn > 0 && mode == PICCO_REDDIT_PICS) {
+            /* Keep only decodable image posts, like Lemmy pics. */
+            int w = 0;
+            for (int i = 0; i < gn; i++)
+                if (out[i].img[0]) out[w++] = out[i];
+            gn = w;
+        }
+        if (gn > 0) {
+            write_cache(mode == PICCO_REDDIT_PICS
+                            ? "/sdcard/.picco_state/reddit-pics-gas.json"
+                            : "/sdcard/.picco_state/reddit-ask-gas.json",
+                        gas);
+            free(gas);
+            if (from_reddit) *from_reddit = true;
+            return gn;
+        }
+        free(gas);
+    }
     char *json = picco_http_get(URLS[mode], 30000);
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
@@ -166,6 +400,20 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
         if (err && err_cap)
             snprintf(err, err_cap, "Offline - showing cached posts");
         return n;
+    }
+    {
+        json = read_cache(mode == PICCO_REDDIT_PICS
+                              ? "/sdcard/.picco_state/reddit-pics-gas.json"
+                              : "/sdcard/.picco_state/reddit-ask-gas.json");
+        n = json ? picco_reddit_parse_gas(json, out, max_posts) : 0;
+        free(json);
+        if (n > 0) {
+            if (from_reddit) *from_reddit = true;
+            if (err && err_cap)
+                snprintf(err, err_cap,
+                         "Offline - showing cached Reddit posts");
+            return n;
+        }
     }
     if (err && err_cap)
         snprintf(err, err_cap, "Couldn't fetch posts (check Wi-Fi)");
@@ -207,21 +455,42 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     if (cli) {
         int status = picco_http_open_follow(cli);
         if (status == 200) {
+            int64_t want = esp_http_client_get_content_length(cli);
             char *buf = heap_caps_malloc(8192,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            unsigned char head[8];
+            size_t head_len = 0;
             size_t total = 0;
             ok = buf != NULL;
             while (ok) {
                 int r = esp_http_client_read(cli, buf, 8192);
                 if (r < 0) { ok = false; break; }
                 if (r == 0) break;
+                if (head_len < sizeof(head)) {
+                    size_t take = sizeof(head) - head_len;
+                    if (take > (size_t)r) take = (size_t)r;
+                    memcpy(head + head_len, buf, take);
+                    head_len += take;
+                }
                 total += (size_t)r;
                 if (total > 8 * 1024 * 1024 ||
                     fwrite(buf, 1, (size_t)r, f) != (size_t)r)
                     ok = false;
             }
             free(buf);
-            ok = ok && total > 0;
+            /* A truncated or non-image body must not enter the hash
+             * cache: the stat>0 early-return would reuse it forever. */
+            static const unsigned char png_sig[8] = {
+                0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            bool magic = (head_len >= 2 && head[0] == 0xFF &&
+                          head[1] == 0xD8) ||
+                         (head_len == sizeof(png_sig) &&
+                          memcmp(head, png_sig, sizeof(png_sig)) == 0);
+            ok = ok && total > 0 && magic &&
+                 (want < 0 || total == (size_t)want);
+            if (!ok)
+                ESP_LOGW(TAG, "image rejected: total %u want %lld magic %d",
+                         (unsigned)total, (long long)want, (int)magic);
         }
         esp_http_client_cleanup(cli);
     }
@@ -232,4 +501,42 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     }
     return true;
 }
+int picco_reddit_fetch_comments(picco_reddit_post_t *post)
+{
+    if (!post) return 0;
+    if (post->rid[0]) {
+        /* Real Reddit exact top comments via Code.gs. */
+        char extra[48];
+        snprintf(extra, sizeof(extra), "&id=%.15s", post->rid);
+        char *gas = picco_gas_get("reddit_comments", extra, 60000);
+        int gn = gas ? picco_reddit_parse_gas_comments(
+                           gas, post->top, PICCO_REDDIT_MAX_COMMENTS)
+                     : 0;
+        free(gas);
+        if (gn > 0) {
+            post->top_count = gn;
+            post->top_loaded = true;
+            return gn;
+        }
+        post->top_count = 0;
+        post->top_loaded = true;
+        return 0;
+    }
+    if (post->id <= 0) return 0;
+    char url[160];
+    snprintf(url, sizeof(url),
+             "https://lemmy.world/api/v3/comment/list"
+             "?post_id=%d&sort=Hot&limit=%d&type_=All",
+             post->id, PICCO_REDDIT_MAX_COMMENTS);
+    char *json = picco_http_get(url, 30000);
+    int n = json ? picco_reddit_parse_comments(
+                       json, post->top, PICCO_REDDIT_MAX_COMMENTS)
+                 : 0;
+    free(json);
+    post->top_count = n;
+    post->top_loaded = true;   /* even on failure: no refetch loop */
+    if (!n) ESP_LOGW(TAG, "comments post %d: none fetched", post->id);
+    return n;
+}
+
 #endif /* ESP_PLATFORM */

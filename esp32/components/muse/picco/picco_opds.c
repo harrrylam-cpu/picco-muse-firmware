@@ -18,6 +18,8 @@
 #include "esp_http_client.h"
 #include "picco_http.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "picco.opds";
 
@@ -184,26 +186,39 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
     if (!url || !out || !out_count) return ESP_ERR_INVALID_ARG;
     *out_count = 0;
 
+    /* HTTP 0 = transport failure: retry 3 tries with backoff (same
+     * as MangaDex); a real status is reported at once. */
+    static const char *alpn[] = {"http/1.1", NULL};
     opds_buf_t body = {0};
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .event_handler = opds_http_ev,
-        .user_data = &body,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .buffer_size = 8192,
-        .buffer_size_tx = 2048,
-        .timeout_ms = 15000,
-        .max_redirection_count = 5,
-    };
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    if (!cli) return ESP_ERR_NO_MEM;
-    esp_err_t err = esp_http_client_perform(cli);
-    int code = esp_http_client_get_status_code(cli);
-    esp_http_client_cleanup(cli);
-    if (err != ESP_OK || code != 200 || !body.buf) {
-        ESP_LOGW(TAG, "fetch %s: %s, HTTP %d", url, esp_err_to_name(err), code);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(attempt == 1 ? 800 : 2000));
         free(body.buf);
-        return code == 401 || code == 403 ? ESP_ERR_NOT_ALLOWED : ESP_FAIL;
+        memset(&body, 0, sizeof(body));
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .event_handler = opds_http_ev,
+            .user_data = &body,
+            .user_agent = "PiccoMuse/0.1 (BOOX Picco e-reader)",
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .alpn_protos = alpn,
+            .buffer_size = 8192,
+            .buffer_size_tx = 4096,
+            .timeout_ms = 30000,
+            .max_redirection_count = 5,
+        };
+        esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+        if (!cli) { free(body.buf); return ESP_ERR_NO_MEM; }
+        esp_err_t err = esp_http_client_perform(cli);
+        int code = esp_http_client_get_status_code(cli);
+        esp_http_client_cleanup(cli);
+        if (err == ESP_OK && code == 200 && body.buf) break;
+        ESP_LOGW(TAG, "fetch try %d %s: %s, HTTP %d", attempt + 1, url,
+                 esp_err_to_name(err), code);
+        if (code != 0 || attempt == 2) {
+            free(body.buf);
+            return code == 401 || code == 403 ? ESP_ERR_NOT_ALLOWED
+                                              : ESP_FAIL;
+        }
     }
 
     const char *p = body.buf;

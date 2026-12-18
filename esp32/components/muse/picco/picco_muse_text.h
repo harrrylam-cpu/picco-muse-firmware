@@ -43,6 +43,9 @@ esp_err_t picco_muse_fresh_news(void);
 /* Tap-driven follow-up: Harry tapped one of dash's OPTIONS choices. */
 esp_err_t picco_muse_tap_option(const char *choice);
 void picco_muse_cancel(void);
+/* Harry's thumbs up/down topic preferences, appended to every
+ * news/doomscroll prompt. Set by the UI from its SD prefs file. */
+void picco_muse_set_prefs(const char *prefs);
 /* Drive settle/timeout finalization; call from the UI tick. Cheap. */
 void picco_muse_tick(void);
 void picco_muse_get_state(picco_muse_state_t *out);

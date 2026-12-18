@@ -53,6 +53,7 @@ extern "C" {
 #include "picco_ai.h"
 #include "picco_pair.h"
 #include "picco_newsread.h"
+#include "picco_newsresume.h"
 #include "picco_briefing.h"
 #include "picco_logs.h"
 #include "picco_safemode.h"
@@ -229,6 +230,9 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_PREV = 669,   /* briefing page back */
     ACT_PICCO_NEWS_NEXT = 670,   /* briefing page forward */
     ACT_PICCO_NEWS_REFRESH = 671,
+    ACT_PICCO_NEWS_BACK = 672,   /* Dash News: previous batch (history) */
+    ACT_PICCO_NEWS_LIKE = 673,   /* thumbs up: more of this topic */
+    ACT_PICCO_NEWS_LESS = 674,   /* thumbs down: less of this topic */
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
@@ -413,7 +417,30 @@ static void manga_compute_read_states(void)
 static int s_opds_srv = 0;
 static picco_opds_entry_t *s_opds_entries;
 static int s_opds_count = 0;
-static char s_opds_status[96] = "Tap a server or Search";
+static char s_opds_status[96] = "Tap a chip - no typing needed";
+static int s_opds_offset = 0;
+static const int OPDS_PER_PAGE = 5;  /* dense list under the chips */
+/* Gutenberg tap chips (Harry: no typing). kind 0 = fetch URL in
+ * query, 1 = catalog search for query. First 10 ride ROW_BASE,
+ * last 5 NEWS_OPT_BASE (both page-checked, no new handlers). */
+struct OpdsPreset { const char *label; int kind; const char *query; };
+static const OpdsPreset OPDS_PRESETS[15] = {
+    {"Popular", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"},
+    {"Latest", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=release_date"},
+    {"Random", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=random"},
+    {"Classics", 1, "classic literature"},
+    {"Sci-Fi", 1, "science fiction"},
+    {"Mystery", 1, "mystery detective"},
+    {"Romance", 1, "romance love"},
+    {"Adventure", 1, "adventure"},
+    {"Horror", 1, "horror ghost"},
+    {"History", 1, "history"},
+    {"Philosophy", 1, "philosophy"},
+    {"Children", 1, "children stories"},
+    {"Poetry", 1, "poetry poems"},
+    {"Drama", 1, "drama plays"},
+    {"Science", 1, "science nature"},
+};
 static bool s_opds_busy = false;
 
 /* MangaDex (slices 1c/1d): search results, then one series' English
@@ -422,7 +449,9 @@ static bool s_opds_busy = false;
  * lazily and kept for the app lifetime; counts are published by the
  * worker only after a fill, and zeroed before spawning, so a redraw
  * mid-fetch never renders torn rows. */
-static const int MD_PER_PAGE = 8;
+static const int MD_PER_PAGE = 8;      /* chapters */
+static const int MD_SERIES_PER_PAGE = 5;  /* series list under chips */
+static int md_per_page();
 static const int MD_SERIES_MAX = 24;
 static const int MD_CHAPTERS_MAX = 512;
 static picco_md_series_t *s_md_series;     /* PSRAM, MD_SERIES_MAX */
@@ -432,7 +461,27 @@ static int s_md_chapter_count = 0;
 static bool s_md_chapters_mode = false;    /* false: series results */
 static int s_md_offset = 0;
 static int s_md_series_offset = 0;         /* restored on Back to results */
-static char s_md_status[128] = "Tap Search and type a title";
+static char s_md_status[128] = "Tap a chip - no typing needed";
+/* MangaDex tap chips: order/tag browse, or a preset title search
+ * (Gantz). Genre tag UUIDs from api.mangadex.org/manga/tag. */
+struct MdPreset { const char *label; const char *order; const char *tag; const char *query; };
+static const MdPreset MD_PRESETS[15] = {
+    {"Popular", "followedCount", nullptr, nullptr},
+    {"Latest", "latestUploadedChapter", nullptr, nullptr},
+    {"Top rated", "rating", nullptr, nullptr},
+    {"New", "createdAt", nullptr, nullptr},
+    {"Gantz", nullptr, nullptr, "Gantz"},
+    {"Action", "followedCount", "391b0423-d847-456f-aff0-8b0cfc03066b", nullptr},
+    {"Romance", "followedCount", "423e2eae-a7a2-4a8b-ac03-a8351462d71d", nullptr},
+    {"Comedy", "followedCount", "4d32cc48-9f00-4cca-9b5a-a839f0764984", nullptr},
+    {"Horror", "followedCount", "cdad7e68-1419-41dd-bdce-27753074a640", nullptr},
+    {"Fantasy", "followedCount", "cdc58593-87dd-415e-bbc0-2ec27bf404cc", nullptr},
+    {"Sci-Fi", "followedCount", "256c8bd9-4904-4360-bf4f-508a76d67183", nullptr},
+    {"Isekai", "followedCount", "ace04997-f6bd-436e-b261-779182193d3d", nullptr},
+    {"Adventure", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},
+    {"Mystery", "followedCount", "ee968100-4191-4968-93d3-f82d72be7e46", nullptr},
+    {"Drama", "followedCount", "b9af3a63-f058-46de-a9a0-e0c13906197a", nullptr},
+};
 static char s_md_series_title[96];
 static bool s_md_busy = false;
 static volatile bool s_md_downloading = false;  /* a chapter download runs */
@@ -440,6 +489,7 @@ static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to s
 static char s_md_dl_label[64];                  /* "Vol.1 Ch.2" for progress */
 static char s_md_open_dir[192];                 /* finished chapter to auto-open */
 static volatile bool s_md_open_pending = false;
+static int md_per_page() { return s_md_chapters_mode ? MD_PER_PAGE : MD_SERIES_PER_PAGE; }
 
 /* Comics (xkcd doomscroll): the worker loads + decodes into the
  * inactive slot, then flips s_comic_slot as the single publish step,
@@ -468,8 +518,20 @@ static int64_t s_comic_started_us = 0;  /* for the loading clock */
  * manual open only, heavy-gated, cached JSON + images on card. */
 static EXT_RAM_BSS_ATTR picco_reddit_post_t s_reddit_posts[PICCO_REDDIT_MAX_POSTS];
 static int s_reddit_mode = 0;      /* PICCO_REDDIT_ASK / _PICS */
+static int s_reddit_cat = 0;       /* category chip index */
+static const struct { const char *label; const char *sub; int mode; }
+    REDDIT_CATS[6] = {
+        {"Ask", "AskReddit", PICCO_REDDIT_ASK},
+        {"pics", "pics", PICCO_REDDIT_PICS},
+        {"aww", "aww", PICCO_REDDIT_PICS},
+        {"funny", "funny", PICCO_REDDIT_PICS},
+        {"TIL", "todayilearned", PICCO_REDDIT_ASK},
+        {"manga", "manga", PICCO_REDDIT_ASK},
+    };
 static int s_reddit_count = 0;
 static int s_reddit_at = 0;
+static int s_reddit_sub = 0;   /* Ask: 0 question, 1.. top comments */
+static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
 static uint8_t *s_reddit_bw1;      /* PSRAM, 60 x COMIC_H */
@@ -717,6 +779,16 @@ static int s_news_option_count = 0;
 static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
 static char *s_news_archive;         /* PSRAM: doomscroll batches appended */
 static bool s_news_append_pending;   /* prefetch fired, append on arrival */
+#define NEWS_ARCHIVE_MAX 32768
+#define NEWS_HISTORY_MAX 4
+struct NewsHist { char *body; int page; };
+static NewsHist s_news_hist[NEWS_HISTORY_MAX];
+static int s_news_hist_count = 0;
+static int s_news_resume_page = 0;
+static bool s_news_expect_new = false;
+static bool s_news_adopting = false;
+static uint32_t s_news_old_hash = 0;
+static bool s_news_state_loaded = false;
 static const char *const NEWS_GRID[20] = {
     "Local", "World", "Canada", "Tech", "Manga",
     "Anime", "Sports", "Stocks", "Science", "Weather",
@@ -2078,6 +2150,8 @@ struct MdJob {
     bool chapters;          /* false: search, true: one series' feed */
     bool download;          /* true: download job->chapter, then open it */
     char query[128];        /* search text */
+    char browse_order[24];  /* preset browse order, "" = search */
+    char browse_tag[PICCO_MD_UUID_LEN + 1];
     char series_id[PICCO_MD_UUID_LEN + 1];
     char series_title[96];  /* chapters mode header / download folder */
     picco_md_chapter_t chapter;  /* download only (copied at tap time) */
@@ -2156,8 +2230,14 @@ static void md_worker(void *arg)
                           n, n == 1 ? "" : "s");
         }
     } else {
-        int n = picco_md_search(job->query, s_md_series, MD_SERIES_MAX,
-                                err, sizeof(err));
+        int n = job->browse_order[0]
+                    ? picco_md_browse(job->browse_order,
+                                      job->browse_tag[0] ? job->browse_tag
+                                                         : nullptr,
+                                      s_md_series, MD_SERIES_MAX,
+                                      err, sizeof(err))
+                    : picco_md_search(job->query, s_md_series,
+                                      MD_SERIES_MAX, err, sizeof(err));
         if (n < 0) {
             strlcpy(s_md_status, err[0] ? err : "MangaDex search failed (check Wi-Fi)",
                     sizeof(s_md_status));
@@ -2509,16 +2589,27 @@ static void reddit_worker(void *arg)
     delete job;
     char err[128] = {0};
     if (fetch_list) {
+        bool from_reddit = false;
         int n = picco_reddit_fetch(mode, s_reddit_posts,
                                    PICCO_REDDIT_MAX_POSTS,
-                                   err, sizeof(err));
+                                   err, sizeof(err), &from_reddit);
+        if (n > 0) s_reddit_from_reddit = from_reddit;
         if (n > 0) {
             s_reddit_count = n;
             s_reddit_at = 0;
+            s_reddit_sub = 0;
         }
         if (err[0]) strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
     }
     s_reddit_img_ok = false;
+    if (mode == PICCO_REDDIT_ASK && s_reddit_count > 0 &&
+        s_reddit_at < s_reddit_count &&
+        !s_reddit_posts[s_reddit_at].top_loaded) {
+        if (!picco_reddit_fetch_comments(&s_reddit_posts[s_reddit_at]) &&
+            !err[0])
+            strlcpy(err, "Top comments didn't load - Next >",
+                    sizeof(err));
+    }
     if (mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
         char img_path[160] = {0};
         if (picco_reddit_image(&s_reddit_posts[s_reddit_at],
@@ -2537,8 +2628,10 @@ static void reddit_worker(void *arg)
     }
     if (!err[0] && s_reddit_count > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
-                 "%s via Lemmy - %d/%d, swipe or Next to doomscroll",
+                 "%s via %s - %d/%d, swipe or Next to doomscroll",
                  mode == PICCO_REDDIT_PICS ? "r/pics" : "AskReddit",
+                 mode == PICCO_REDDIT_ASK && s_reddit_from_reddit
+                     ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count);
     s_reddit_busy = false;
     request_draw();
@@ -2575,6 +2668,9 @@ static void open_reddit(int mode)
 {
     bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
     s_reddit_mode = mode;
+    if (REDDIT_CATS[s_reddit_cat].mode != mode)
+        s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
+    picco_reddit_set_sub(REDDIT_CATS[s_reddit_cat].sub);
     enter_page(HUB_REDDIT);
     /* Fresh list on every open (manual tap only, never background);
      * the Refresh button re-enters here too. */
@@ -2586,14 +2682,34 @@ static void reddit_turn(int dir)
 {
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
-    int next = s_reddit_at + dir;
-    if (next < 0) { toast("That's the top post"); return; }
-    if (next >= s_reddit_count) {
-        toast("End of the list - Refresh for more");
-        return;
+    bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
+    if (dir > 0) {
+        /* One page at a time: question, then each exact top
+         * comment, then the next thread. */
+        if (ask && s_reddit_sub <
+                       s_reddit_posts[s_reddit_at].top_count) {
+            s_reddit_sub++;
+            request_draw();
+            return;
+        }
+        if (s_reddit_at + 1 >= s_reddit_count) {
+            toast("End of the list - Refresh for more");
+            return;
+        }
+        s_reddit_at++;
+        s_reddit_sub = 0;
+    } else {
+        if (ask && s_reddit_sub > 0) {
+            s_reddit_sub--;
+            request_draw();
+            return;
+        }
+        if (s_reddit_at <= 0) { toast("That's the top post"); return; }
+        s_reddit_at--;
+        s_reddit_sub = ask ? s_reddit_posts[s_reddit_at].top_count : 0;
     }
-    s_reddit_at = next;
-    if (s_reddit_mode == PICCO_REDDIT_PICS) start_reddit_job(false);
+    if (!ask || !s_reddit_posts[s_reddit_at].top_loaded)
+        start_reddit_job(false);
     else {
         snprintf(s_reddit_status, sizeof(s_reddit_status),
                  "AskReddit via Lemmy - %d/%d, swipe or Next to doomscroll",
@@ -2601,7 +2717,6 @@ static void reddit_turn(int dir)
         request_draw();
     }
 }
-
 
 /* Battery % always at top (Harry): compact chip, bolt when plugged
  * in/charging, "?" when the gauge is implausible (never fake 0%).
@@ -3503,6 +3618,58 @@ static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m)
     s_dash_cute_only = false;
 }
 
+/* Loading dance: Picco pixel owl mascot (Harry's reference:
+ * ear tufts, big eyes, striped scarf, tiny book, music notes),
+ * 4 vector poses. Memory-safe: rects only, no bitmaps. */
+static void draw_owl_dance(Screen &screen, int cx, int cy, int u,
+                           int frame)
+{
+    auto &t = screen.frame().target();
+    const Paint ink = Paint::solid(Color::Black);
+    const Paint paper = Paint::solid(Color::White);
+    int pose = frame & 3;
+    int lean = (pose == 0) ? -u : (pose == 2) ? u : 0;
+    int hop = (pose == 1 || pose == 3) ? -u : 0;
+    int x = cx - 5 * u + lean, y = cy - 6 * u + hop;
+    auto box = [&](int dx, int dy, int w, int h, Paint c, int r = 0) {
+        t.fill(Rect{(int16_t)(x + dx * u), (int16_t)(y + dy * u),
+                    (int16_t)(w * u), (int16_t)(h * u)}, c,
+               (uint8_t)(r * u));
+    };
+    draw_text(cx + ((pose & 1) ? 7 * u : -10 * u), cy - 8 * u,
+              FONT_M28, "\xE2\x99\xAA");
+    draw_text(cx + ((pose & 1) ? -10 * u : 7 * u), cy - 4 * u,
+              FONT_M20, "\xE2\x99\xA5");
+    box(0, 0, 3, 2, ink); box(7, 0, 3, 2, ink);   /* ear tufts */
+    box(0, 1, 10, 11, ink, 3);                    /* body */
+    box(1, 2, 8, 5, paper, 2);                    /* face */
+    box(2, 8, 6, 4, paper, 2);                    /* belly */
+    for (int i = 0; i < 3; i++) box(3 + i * 2, 9 + (i & 1), 1, 1, ink);
+    for (int e = 0; e < 2; e++) {                 /* big eyes, wink pose 3 */
+        int ex = 2 + e * 4;
+        if (pose == 3 && e == 1) { box(ex, 4, 2, 1, ink); continue; }
+        box(ex, 3, 2, 3, ink, 1);
+        box(ex, 3, 1, 1, paper);
+    }
+    box(4, 5, 2, 1, ink);                         /* beak */
+    if (pose & 1) box(4, 6, 2, 1, ink, 1);
+    box(1, 6, 1, 1, ink); box(8, 6, 1, 1, ink);   /* cheeks */
+    box(0, 7, 10, 1, ink);                        /* striped scarf */
+    for (int i = 0; i < 5; i++) box(1 + i * 2, 7, 1, 1, paper);
+    int tail = (pose & 1) ? -3 : -2;
+    box(tail, 8, 3, 1, ink); box(tail + 1, 8, 1, 1, paper);
+    if (pose & 1) { box(-2, 4, 2, 4, ink, 1); box(10, 6, 2, 4, ink, 1); }
+    else { box(-2, 6, 2, 4, ink, 1); box(10, 3, 2, 5, ink, 1); }
+    int by = 9 + ((pose & 1) ? 0 : 1);            /* tiny book */
+    box(3, by, 4, 3, paper);
+    t.stroke(Rect{(int16_t)(x + 3 * u), (int16_t)(y + by * u),
+                  (int16_t)(4 * u), (int16_t)(3 * u)}, ink, 2, 2);
+    box(5, by, 1, 3, ink);
+    box(2, 12, 2, 1, ink);                        /* feet / kick */
+    if (pose & 1) box(9, 11, 3, 1, ink);
+    else box(6, 12, 2, 1, ink);
+}
+
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 {
     auto &t = screen.frame().target();
@@ -3969,6 +4136,7 @@ static bool app_json_string(const char *js, const char *key,
     return n > 0;
 }
 
+static void open_dash_prompt(const char *choice);
 static void scan_apps(void)
 {
     /* Tetris, Words, Cantonese, Lock cards, Stocks and Story are firmware,
@@ -4044,6 +4212,20 @@ static void scan_apps(void)
     pics.path[0] = '\0';
     strlcpy(pics.name, "r/pics", sizeof(pics.name));
     strlcpy(pics.type, "rpics", sizeof(pics.type));
+    /* Muse-generated doomscroll tiles (same engine as Dash News:
+     * resume, Back history, early prefetch all apply). */
+    AppEntry &trv = s_apps[s_app_count++];
+    trv.path[0] = '\0';
+    strlcpy(trv.name, "Trivia", sizeof(trv.name));
+    strlcpy(trv.type, "trivia", sizeof(trv.type));
+    AppEntry &adv = s_apps[s_app_count++];
+    adv.path[0] = '\0';
+    strlcpy(adv.name, "Adventure", sizeof(adv.name));
+    strlcpy(adv.type, "adventure", sizeof(adv.type));
+    AppEntry &his = s_apps[s_app_count++];
+    his.path[0] = '\0';
+    strlcpy(his.name, "History", sizeof(his.name));
+    strlcpy(his.type, "history", sizeof(his.type));
     /* Glasses removed (Harry: memory/stability, pairing BLE only) */
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
@@ -4120,6 +4302,25 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
     if (strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
     if (strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
+    if (strcmp(s_apps[i].type, "trivia") == 0) {
+        open_dash_prompt("Trivia topics doomscroll - each article is "
+                         "one trivia question as the headline, bullets "
+                         "are clues, the answer is the last bullet");
+        return;
+    }
+    if (strcmp(s_apps[i].type, "adventure") == 0) {
+        open_dash_prompt("Choose your adventure - each article is one "
+                         "story scene, bullets tell the scene, "
+                         "SUGGESTIONS are the choices for what dash "
+                         "does next");
+        return;
+    }
+    if (strcmp(s_apps[i].type, "history") == 0) {
+        open_dash_prompt("History doomscroll - fascinating true "
+                         "history stories, each article one event or "
+                         "person, exact dates in the bullets");
+        return;
+    }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -4208,6 +4409,9 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "askreddit") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "rpics") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "trivia") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "adventure") == 0) return PICCO_ICON_BOOK;
+    if (strcmp(type, "history") == 0) return PICCO_ICON_CATALOG;
     return PICCO_ICON_APPS;
 }
 
@@ -4695,9 +4899,54 @@ static int assist_suggestions(char out[4][72]);
 static void assist_send(const char *task, const char *question);
 static void translate_page(bool to_cantonese);
 
+
+/* Preset chips (MangaDex + Gutenberg): index 0..14, first 10 via
+ * ROW_BASE, last 5 via NEWS_OPT_BASE. No typing (Harry). */
+static void md_preset_tap(int i)
+{
+    if (i < 0 || i >= 15 || s_md_busy || s_md_chapters_mode) return;
+    const MdPreset &pr = MD_PRESETS[i];
+    auto *job = new MdJob{};
+    if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
+    else {
+        strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));
+        if (pr.tag) strlcpy(job->browse_tag, pr.tag, sizeof(job->browse_tag));
+    }
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
+    start_md_job(job, msg);
+}
+static void opds_preset_tap(int i)
+{
+    if (i < 0 || i >= 15 || s_opds_busy) return;
+    const OpdsPreset &pr = OPDS_PRESETS[i];
+    auto *job = new OpdsJob{};
+    job->srv_idx = 0;  /* Gutenberg presets */
+    s_opds_srv = 0;
+    s_opds_offset = 0;
+    job->is_search = pr.kind == 1;
+    strlcpy(job->query, pr.query, sizeof(job->query));
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
+    start_opds_job(job, msg);
+}
+static void draw_preset_chips(Screen &screen, const char *const labels[15], int y)
+{
+    for (int i = 0; i < 15; i++) {
+        int col = i % 5, row = i / 5;
+        Rect r{(int16_t)(14 + col * 92), (int16_t)(y + row * 48), 86, 42};
+        freeink::ui::ActionId id = i < 10
+            ? (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i)
+            : (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i - 10);
+        draw_button(screen, r, labels[i], id);
+    }
+}
+
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
+    if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(row); return; }
+    if (s_page == HUB_OPDS) { opds_preset_tap(row); return; }
     if (s_page == HUB_KEYBOARD && s_kb_target == KB_LIBRARY_SEARCH) {
         if (row >= 0 && row < 4 && s_search_top[row] >= 0)
             open_search_entry(s_search_top[row]);
@@ -4724,7 +4973,17 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_MAPS) { maps_action(row); return; }
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
-    if (s_page == HUB_REDDIT) { if (row == 0) open_reddit(s_reddit_mode); return; }
+    if (s_page == HUB_REDDIT) {
+        if (row == 0) open_reddit(s_reddit_mode);
+        else if (row >= 10 && row < 16 && !s_reddit_busy) {
+            s_reddit_cat = row - 10;
+            s_reddit_count = 0;
+            s_reddit_at = 0;
+            s_reddit_sub = 0;
+            open_reddit(REDDIT_CATS[s_reddit_cat].mode);
+        }
+        return;
+    }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
         /* Double-tap middle on manga: zoom in/out centred (Harry).
          * Tap coordinates aren't in the action system, so the centre
@@ -5454,6 +5713,7 @@ static void save_ai_app(const char *text)
 }
 
 static void open_dash_news(bool force);
+static void open_dash_prompt(const char *choice);
 static void on_assist(const freeink::ui::ActionEvent &, void *)
 {
     /* Double-tap dash = fresh news (Harry); single tap = Ask. */
@@ -9611,20 +9871,376 @@ static void render_text_reader(Screen &screen)
  * choice sends it back to dash as the next turn, same format again.
  * Live reply wins; before it lands (or link down) the cached briefing
  * shows, so the page is never blank. */
+
+/* ---- Dash News resume / history / persistence ---- */
+static bool news_ensure_archive(void)
+{
+    if (!s_news_archive)
+        s_news_archive = (char *)heap_caps_calloc(
+            1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_news_archive != nullptr;
+}
+
+static bool news_write_file(const char *path, const char *data)
+{
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    size_t len = strlen(data);
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); return false; }
+    remove(path);
+    return rename(tmp, path) == 0;
+}
+
+static void news_hist_path(int i, char *out, size_t cap)
+{
+    snprintf(out, cap, "/sdcard/.picco_state/dash-news-hist%d.txt", i);
+}
+
+/* Position only (every page turn): tiny write, hash-keyed so a
+ * stale save can never resurrect a page in a different batch. */
+static void news_save_pos(void)
+{
+    if (!picco_sd_mounted() || !s_news_archive || !s_news_archive[0]) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "v1 %08lx %d %d",
+                     (unsigned long)picco_news_hash(s_news_archive),
+                     s_news_resume_page, s_news_hist_count);
+    for (int i = 0; i < s_news_hist_count && n > 0 &&
+         n < (int)sizeof(buf) - 8; i++)
+        n += snprintf(buf + n, sizeof(buf) - (size_t)n, " %d",
+                      s_news_hist[i].page);
+    news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
+}
+
+/* Full state (batch adopted / appended / history changed). */
+static void news_save_state(void)
+{
+    if (!picco_sd_mounted()) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    if (s_news_archive && s_news_archive[0])
+        news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
+                        s_news_archive);
+    else
+        remove("/sdcard/.picco_state/dash-news-archive.txt");
+    for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
+        char path[96];
+        news_hist_path(i, path, sizeof(path));
+        if (i < s_news_hist_count && s_news_hist[i].body)
+            news_write_file(path, s_news_hist[i].body);
+        else
+            remove(path);
+    }
+    news_save_pos();
+}
+
+static char *news_read_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return nullptr;
+    char *buf = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return nullptr; }
+    size_t rd = fread(buf, 1, NEWS_ARCHIVE_MAX - 1, f);
+    fclose(f);
+    buf[rd] = '\0';
+    if (!rd) { free(buf); return nullptr; }
+    return buf;
+}
+
+/* Once per boot: restore archive + page + history from SD so
+ * reopening Dash News (even after sleep/reboot) resumes. */
+static void news_load_state(void)
+{
+    if (s_news_state_loaded) return;
+    s_news_state_loaded = true;
+    if (!picco_sd_mounted() || !news_ensure_archive()) return;
+    if (s_news_archive[0]) return;   /* live batch already in memory */
+    char *arch = news_read_file("/sdcard/.picco_state/dash-news-archive.txt");
+    if (!arch) return;
+    char *pos = news_read_file("/sdcard/.picco_state/dash-news-pos.txt");
+    unsigned long saved_hash = 0;
+    int saved_page = 0, hist_count = 0;
+    int hist_pages[NEWS_HISTORY_MAX] = {0, 0, 0, 0};
+    bool parsed = pos && sscanf(pos, "v1 %lx %d %d %d %d %d %d",
+                                &saved_hash, &saved_page, &hist_count,
+                                &hist_pages[0], &hist_pages[1],
+                                &hist_pages[2], &hist_pages[3]) >= 3;
+    if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
+        saved_page < 0) {
+        /* Torn/mismatched save: don't resume into the wrong batch. */
+        free(arch);
+        free(pos);
+        return;
+    }
+    strlcpy(s_news_archive, arch, NEWS_ARCHIVE_MAX);
+    free(arch);
+    free(pos);
+    s_news_resume_page = saved_page;
+    s_news_page = saved_page;
+    if (hist_count > NEWS_HISTORY_MAX) hist_count = NEWS_HISTORY_MAX;
+    for (int i = 0; i < hist_count; i++) {
+        char path[96];
+        news_hist_path(i, path, sizeof(path));
+        char *body = news_read_file(path);
+        if (!body) break;
+        s_news_hist[s_news_hist_count].body = body;
+        s_news_hist[s_news_hist_count].page =
+            hist_pages[i] < 0 ? 0 : hist_pages[i];
+        s_news_hist_count++;
+    }
+}
+
+static void news_set_page(int page)
+{
+    if (page < 0) page = 0;
+    s_news_page = page;
+    s_news_resume_page = page;
+    news_save_pos();
+}
+
+static void news_push_history(void)
+{
+    if (!s_news_archive || !s_news_archive[0]) return;
+    /* No duplicate snapshot when a jump fails and Harry retries. */
+    if (s_news_hist_count > 0) {
+        NewsHist &top = s_news_hist[s_news_hist_count - 1];
+        if (top.page == s_news_resume_page && top.body &&
+            strcmp(top.body, s_news_archive) == 0)
+            return;
+    }
+    if (s_news_hist_count == NEWS_HISTORY_MAX) {
+        free(s_news_hist[0].body);
+        memmove(&s_news_hist[0], &s_news_hist[1],
+                (NEWS_HISTORY_MAX - 1) * sizeof(NewsHist));
+        s_news_hist_count--;
+    }
+    char *copy = (char *)heap_caps_calloc(1, strlen(s_news_archive) + 1,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!copy) return;
+    strcpy(copy, s_news_archive);
+    s_news_hist[s_news_hist_count].body = copy;
+    s_news_hist[s_news_hist_count].page = s_news_resume_page;
+    s_news_hist_count++;
+}
+
+/* A jump (Fresh / grid topic / option / past-the-end): remember
+ * where Harry was, clear the position for the new batch. The old
+ * batch stays on screen until the new body actually arrives. */
+static void news_begin_new_batch(void)
+{
+    news_load_state();
+    news_push_history();
+    s_news_old_hash = picco_news_hash(s_news_archive);
+    s_news_expect_new = true;
+    s_news_adopting = false;
+    s_news_append_pending = false;
+    news_save_state();
+}
+
+/* Early prefetch after any page advance (button/swipe/side). */
+static void news_maybe_prefetch(void)
+{
+    if (!s_news_mode || !news_ensure_archive() || !s_news_archive[0]) return;
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (!picco_news_should_prefetch(s_news_page, s_news_total,
+                                    s_news_append_pending, ms.busy))
+        return;
+    s_news_old_hash = picco_news_hash(s_news_body);
+    s_news_append_pending = true;
+    if (picco_muse_tap_option(
+            "More articles - next 25 article doomscroll batch") != ESP_OK)
+        s_news_append_pending = false;
+    else
+        toast("Loading more articles...");
+}
+
+/* Next article; at the end the same swipe/button loads more
+ * automatically (Harry: doomscroll never dead-ends). */
+static void news_next_action(void)
+{
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (s_news_has_next && s_news_page + 1 < 80) {
+        if (s_news_mode) {
+            news_set_page(s_news_page + 1);
+            news_maybe_prefetch();
+        } else {
+            s_news_page++;
+        }
+    } else if (!ms.busy && s_news_mode && !s_news_append_pending) {
+        news_begin_new_batch();
+        if (picco_muse_tap_option(
+                "More articles - next 25 article doomscroll batch")
+                != ESP_OK)
+            s_news_expect_new = false;
+        toast("Loading more articles...");
+    }
+    request_draw();
+}
+
+/* Back: previous batch at the article Harry left it. Cancels a
+ * still-loading jump so its reply can't replace what he went
+ * back to. Returns false when there is no history. */
+static bool news_go_back(void)
+{
+    while (s_news_hist_count > 0) {
+        NewsHist top = s_news_hist[s_news_hist_count - 1];
+        bool same_as_current = s_news_archive && top.body &&
+                               strcmp(top.body, s_news_archive) == 0 &&
+                               top.page == s_news_resume_page &&
+                               !s_news_expect_new;
+        s_news_hist_count--;
+        if (same_as_current) { free(top.body); continue; }
+        if (s_news_expect_new || s_news_adopting || s_news_append_pending) {
+            picco_muse_cancel();
+            s_news_expect_new = false;
+            s_news_adopting = false;
+            s_news_append_pending = false;
+        }
+        if (!news_ensure_archive()) { free(top.body); return false; }
+        strlcpy(s_news_archive, top.body ? top.body : "", NEWS_ARCHIVE_MAX);
+        free(top.body);
+        news_set_page(top.page);
+        news_save_state();
+        toast("Back to previous articles");
+        return true;
+    }
+    return false;
+}
+
+
+/* Thumbs up/down topic preferences (Dash News / History / Trivia /
+ * Adventure): persisted on SD, fed into every doomscroll prompt. */
+#define NEWS_PREF_MAX 40
+struct NewsPref { char topic[48]; int score; };
+static NewsPref s_news_prefs[NEWS_PREF_MAX];
+static int s_news_pref_count = 0;
+static bool s_news_prefs_loaded = false;
+
+static void news_prefs_publish(void)
+{
+    char more[256] = "", less[256] = "";
+    for (int i = 0; i < s_news_pref_count; i++) {
+        char *dst = s_news_prefs[i].score > 0 ? more
+                    : s_news_prefs[i].score < 0 ? less : nullptr;
+        if (!dst) continue;
+        if (dst[0]) strlcat(dst, ", ", 256);
+        strlcat(dst, s_news_prefs[i].topic, 256);
+    }
+    char buf[512];
+    snprintf(buf, sizeof(buf), "more of: %s. less of: %s.",
+             more[0] ? more : "(nothing yet)",
+             less[0] ? less : "(nothing yet)");
+    picco_muse_set_prefs(buf);
+}
+
+static void news_prefs_load(void)
+{
+    if (s_news_prefs_loaded) return;
+    s_news_prefs_loaded = true;
+    if (picco_sd_mounted()) {
+        FILE *f = fopen("/sdcard/.picco_state/dash-news-prefs.txt", "rb");
+        if (f) {
+            char line[96];
+            while (s_news_pref_count < NEWS_PREF_MAX &&
+                   fgets(line, sizeof(line), f)) {
+                char *tab = strchr(line, '\t');
+                if (!tab) continue;
+                *tab = '\0';
+                int score = atoi(tab + 1);
+                if (!line[0] || !score) continue;
+                strlcpy(s_news_prefs[s_news_pref_count].topic, line, 48);
+                s_news_prefs[s_news_pref_count].score =
+                    picco_news_pref_apply(0, score);
+                s_news_pref_count++;
+            }
+            fclose(f);
+        }
+    }
+    news_prefs_publish();
+}
+
+static void news_thumb(int delta)
+{
+    news_prefs_load();
+    const char *topic = s_news_sugg_count > 0 ? s_news_sugg[0]
+                                              : s_news_headline;
+    if (!topic[0]) { toast("No topic yet"); return; }
+    int idx = -1;
+    for (int i = 0; i < s_news_pref_count; i++)
+        if (!strcasecmp(s_news_prefs[i].topic, topic)) idx = i;
+    if (idx < 0) {
+        if (s_news_pref_count == NEWS_PREF_MAX) {
+            memmove(&s_news_prefs[0], &s_news_prefs[1],
+                    (NEWS_PREF_MAX - 1) * sizeof(NewsPref));
+            s_news_pref_count--;
+        }
+        idx = s_news_pref_count++;
+        strlcpy(s_news_prefs[idx].topic, topic, 48);
+        s_news_prefs[idx].score = 0;
+    }
+    s_news_prefs[idx].score =
+        picco_news_pref_apply(s_news_prefs[idx].score, delta);
+    if (picco_sd_mounted()) {
+        mkdir("/sdcard/.picco_state", 0777);
+        char buf[NEWS_PREF_MAX * 56];
+        buf[0] = '\0';
+        for (int i = 0; i < s_news_pref_count; i++) {
+            char line[64];
+            snprintf(line, sizeof(line), "%.47s\t%d\n",
+                     s_news_prefs[i].topic, s_news_prefs[i].score);
+            strlcat(buf, line, sizeof(buf));
+        }
+        news_write_file("/sdcard/.picco_state/dash-news-prefs.txt", buf);
+    }
+    news_prefs_publish();
+    char msg[80];
+    snprintf(msg, sizeof(msg), "%s %.40s",
+             delta > 0 ? "More" : "Less", s_news_prefs[idx].topic);
+    toast(msg);
+    request_draw();
+}
+
 static void open_dash_news(bool force)
 {
     s_news_mode = true;
-    s_news_page = 0;
-    s_news_append_pending = false;
-    if (s_news_archive) s_news_archive[0] = '\0';
+    news_load_state();
+    news_prefs_load();
     s_news_offsets[0] = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
-    if (!st.busy && (force || !st.news || !picco_muse_reply()[0])) {
+    bool have_batch = s_news_archive && s_news_archive[0];
+    if (force && !st.busy) news_begin_new_batch();
+    else s_news_page = s_news_resume_page;   /* resume where he left */
+    if (!st.busy && (force || !have_batch)) {
         /* Sync pauses / cards finish first: the turn queues inside
          * picco_muse_text instead of silently showing cache. */
         if (picco_muse_fresh_news() != ESP_OK && !heavy_busy_what())
             picco_briefing_refresh_start();   /* fallback: cron briefing.txt */
+    }
+    enter_page(HUB_MUSE_CHAT);
+}
+
+/* Trivia / Adventure / History tiles: a Muse doomscroll batch on
+ * that theme, in the Dash News page (resume/Back/prefetch apply;
+ * Back returns to the batch Harry was reading before). */
+static void open_dash_prompt(const char *choice)
+{
+    s_news_mode = true;
+    news_load_state();
+    picco_muse_state_t st = {};
+    picco_muse_get_state(&st);
+    if (st.busy) { toast("dash is busy"); enter_page(HUB_MUSE_CHAT); return; }
+    news_begin_new_batch();
+    if (picco_muse_tap_option(choice) != ESP_OK) {
+        s_news_expect_new = false;
+        toast("dash is busy or offline");
     }
     enter_page(HUB_MUSE_CHAT);
 }
@@ -9684,34 +10300,42 @@ static const char *news_body_and_options(const char *reply, bool done)
     return s_news_body;
 }
 
-/* Dash News grid (Harry final layout): 5 cols x 4 rows = 20 big
- * buttons (88x58 targets). Rightmost column = 4 dynamic categories
- * (SUGGESTIONS 1-4 for THIS article); other 16 = dynamic actions /
- * topics (SUGGESTIONS 5-8 woven in, rest templated on the headline).
+/* Dash News grid (Harry): 8 fixed buttons, then dynamic
+ * categories filling the last 3 rows. No Numbers/Compare.
+ *   Row0: Read more | Timeline | Why? | Who? | What next
+ *   Row1: Explain | Other opinions | Local angle | dyn | dyn
+ *   Row2-3: dynamic categories (SUGGESTIONS, then fallbacks)
  * Buttons 0-9 ride ROW ids, 10-19 APP_GRID ids: no new handlers. */
-static void news_grid_label(int idx, char *out, size_t cap)
+static const char *const NEWS_FIXED[8] = {
+    "Read more", "Timeline", "Why?", "Who?",
+    "What next", "Explain", "Other opinions", "Local angle",
+};
+static void news_dyn_label(int k, char *out, size_t cap)
 {
-    int col = idx % 5, row = idx / 5;
-    if (col == 4) {
-        static const char *const fallback[4] = {"Local", "Canada", "World", "Tech"};
-        strlcpy(out, row < s_news_sugg_count ? s_news_sugg[row]
-                                             : fallback[row], cap);
+    if (k < s_news_sugg_count) {
+        strlcpy(out, s_news_sugg[k], cap);
         return;
     }
-    int slot = row * 4 + col;
-    static const char *const acts[16] = {
-        "Read more", "Why?", "Timeline", nullptr,
-        "Who?", "What next", "Local", nullptr,
-        "Numbers", "Reactions", "History", nullptr,
-        "Explain", "Compare", "New items", nullptr,
+    static const char *const pool[] = {
+        "Local", "Canada", "World", "Tech", "Manga", "Anime",
+        "Sports", "Stocks", "Science", "Weather", "Comics",
+        "Games", "Movies", "Music", "Travel", "Health",
     };
-    if (acts[slot]) { strlcpy(out, acts[slot], cap); return; }
-    int topic = 4 + slot / 4;   /* slots 3,7,11,15 -> sugg 4..7 */
-    static const char *const topic_fallback[4] = {
-        "Background", "Angles", "Quotes", "Categories",
-    };
-    strlcpy(out, topic < s_news_sugg_count ? s_news_sugg[topic]
-                                           : topic_fallback[slot / 4], cap);
+    int want = k - s_news_sugg_count;
+    for (size_t i = 0; i < sizeof(pool) / sizeof(pool[0]); i++) {
+        bool dup = false;
+        for (int j = 0; j < s_news_sugg_count; j++)
+            if (!strcasecmp(s_news_sugg[j], pool[i])) dup = true;
+        if (dup) continue;
+        if (want-- == 0) { strlcpy(out, pool[i], cap); return; }
+    }
+    strlcpy(out, "Categories", cap);
+}
+
+static void news_grid_label(int idx, char *out, size_t cap)
+{
+    if (idx < 8) { strlcpy(out, NEWS_FIXED[idx], cap); return; }
+    news_dyn_label(idx - 8, out, cap);
 }
 
 static void news_grid_action(int idx)
@@ -9720,40 +10344,33 @@ static void news_grid_action(int idx)
     char label[48];
     news_grid_label(idx, label, sizeof(label));
     char q[224];
-    int col = idx % 5, row = idx / 5;
-    if (col == 4) {
-        snprintf(q, sizeof(q), "More %.40s news - category related to: %.80s",
-                 label, s_news_headline);
-    } else {
-        int slot = row * 4 + col;
-        switch (slot) {
-        case 0: snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline); break;
-        case 1: snprintf(q, sizeof(q), "Why it matters: %.100s", s_news_headline); break;
-        case 2: snprintf(q, sizeof(q), "Timeline of: %.100s", s_news_headline); break;
-        case 4: snprintf(q, sizeof(q), "Who is affected by: %.90s", s_news_headline); break;
-        case 5: snprintf(q, sizeof(q), "What happens next: %.90s", s_news_headline); break;
-        case 6: snprintf(q, sizeof(q), "Richmond/Vancouver BC angle on: %.80s", s_news_headline); break;
-        case 8: snprintf(q, sizeof(q), "The numbers behind: %.90s", s_news_headline); break;
-        case 9: snprintf(q, sizeof(q), "Reactions to: %.100s", s_news_headline); break;
-        case 10: snprintf(q, sizeof(q), "History/background of: %.90s", s_news_headline); break;
-        case 12: snprintf(q, sizeof(q), "Explain simply: %.100s", s_news_headline); break;
-        case 13: snprintf(q, sizeof(q), "Compare views on: %.100s", s_news_headline); break;
-        case 14: strlcpy(q, "New items", sizeof(q)); break;
-        default:   /* topic slots 3,7,11,15 */
-            if (strcmp(label, "Categories") == 0)
-                strlcpy(q, "Categories", sizeof(q));
-            else
-                snprintf(q, sizeof(q), "More about %.40s - related to: %.80s",
-                         label, s_news_headline);
-            break;
-        }
+    switch (idx) {
+    case 0: snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline); break;
+    case 1: snprintf(q, sizeof(q), "Timeline of: %.100s", s_news_headline); break;
+    case 2: snprintf(q, sizeof(q), "Why it matters: %.100s", s_news_headline); break;
+    case 3: snprintf(q, sizeof(q), "Who is affected by: %.90s", s_news_headline); break;
+    case 4: snprintf(q, sizeof(q), "What happens next: %.90s", s_news_headline); break;
+    case 5: snprintf(q, sizeof(q), "Explain simply: %.100s", s_news_headline); break;
+    case 6: snprintf(q, sizeof(q), "Other opinions on: %.90s", s_news_headline); break;
+    case 7: snprintf(q, sizeof(q),
+                     "Richmond/Vancouver BC local angle on: %.70s",
+                     s_news_headline); break;
+    default:
+        if (strcmp(label, "Categories") == 0)
+            strlcpy(q, "Categories", sizeof(q));
+        else
+            snprintf(q, sizeof(q),
+                     "More %.40s news - category related to: %.80s",
+                     label, s_news_headline);
+        break;
     }
     toast(label);
-    s_news_page = 0;
-    s_news_append_pending = false;
-    if (s_news_archive) s_news_archive[0] = '\0';
+    news_begin_new_batch();
     /* Queues/pauses sync inside picco_muse_text when TLS is busy. */
-    if (picco_muse_tap_option(q) != ESP_OK) toast("dash is busy or offline");
+    if (picco_muse_tap_option(q) != ESP_OK) {
+        s_news_expect_new = false;
+        toast("dash is busy or offline");
+    }
     request_draw();
 }
 
@@ -9766,18 +10383,48 @@ static void render_muse_chat(Screen &screen)
     bool live = reply[0] != '\0';
     const char *raw = live ? reply : picco_briefing_text();
     const char *body = news_body_and_options(raw, !st.busy);
-    if (s_news_append_pending && !st.busy && live && s_news_archive &&
-        s_news_archive[0]) {
-        /* Prefetched batch arrived: append, keep the reader's place. */
-        size_t used = strlen(s_news_archive);
-        if (used + strlen(body) + 3 < 32768) {
-            snprintf(s_news_archive + used, 32768 - used, "\n\n%s", body);
+    if (s_news_mode && news_ensure_archive()) {
+        if (s_news_append_pending && !st.busy && live &&
+            s_news_archive[0] && body[0] &&
+            picco_news_hash(body) != s_news_old_hash) {
+            /* Prefetched batch arrived: append, keep the place. */
+            size_t used = strlen(s_news_archive);
+            if (used + strlen(body) + 3 < NEWS_ARCHIVE_MAX)
+                snprintf(s_news_archive + used, NEWS_ARCHIVE_MAX - used,
+                         "\n\n%s", body);
+            s_news_append_pending = false;
+            news_save_state();
+        } else if (s_news_expect_new && live && body[0] &&
+                   picco_news_hash(body) != s_news_old_hash) {
+            /* New batch streaming in: position clears, page 1. */
+            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            s_news_expect_new = false;
+            s_news_adopting = true;
+            news_set_page(0);
+            news_save_state();
+        } else if (s_news_adopting && live && body[0]) {
+            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            if (!st.busy) {
+                s_news_adopting = false;
+                news_save_state();
+            }
+        } else if (!s_news_archive[0] && body[0] && !s_news_expect_new) {
+            /* First open: adopt live reply / cached briefing. */
+            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            s_news_page = s_news_resume_page;
+            s_news_adopting = st.busy;
+            news_save_state();
         }
-        s_news_append_pending = false;
+        if (!st.busy && s_news_expect_new &&
+            (!live || (body[0] &&
+                       picco_news_hash(body) == s_news_old_hash)))
+            s_news_expect_new = false;   /* failed/dup: keep old batch */
+        if (!st.busy && !live) s_news_adopting = false;
+        if (!st.busy && s_news_append_pending && live && body[0] &&
+            picco_news_hash(body) == s_news_old_hash)
+            s_news_append_pending = false;   /* duplicate batch: skip */
+        if (s_news_archive[0]) body = s_news_archive;
     }
-    if (s_news_archive && s_news_archive[0] &&
-        (s_news_append_pending || strlen(s_news_archive) > strlen(body)))
-        body = s_news_archive;
     int n_opt = s_news_option_count;
     char stat[112];
     if (st.busy)
@@ -9802,11 +10449,11 @@ static void render_muse_chat(Screen &screen)
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
          * 2-3 bullets under it, page counter so he knows where he is. */
-        const char *starts[40]; int n_art = 0;
+        const char *starts[80]; int n_art = 0;
         const char *q = body;
         while (*q == '\n' || *q == ' ') q++;
         if (*q) starts[n_art++] = q;
-        for (const char *r = body; *r && n_art < 40; r++) {
+        for (const char *r = body; *r && n_art < 80; r++) {
             if (r[0] == '\n' && r[1] == '\n') {
                 const char *t = r + 2;
                 while (*t == '\n' || *t == ' ') t++;
@@ -9932,18 +10579,33 @@ static void render_muse_chat(Screen &screen)
                      "Richmond/Vancouver, Canada, world, tech and manga right now.",
                      6, 6, true, Color::DarkGray);
     }
+    if (s_news_mode && st.busy) {
+        /* Funny loading dance over the article area. */
+        auto &t = screen.frame().target();
+        int cy = (top + bottom) / 2;
+        Rect disc{(int16_t)(g_w / 2 - 110), (int16_t)(cy - 110),
+                  220, 220};
+        t.fill(disc, Paint::solid(Color::White), 110);
+        t.stroke(disc, Paint::solid(Color::Black), 3, 110);
+        draw_owl_dance(screen, g_w / 2, cy - 10, 9,
+                        (int)st.elapsed_s);
+        draw_text_centered(g_w / 2, cy + 82, FONT_M14,
+                           "Picco owl is dancing up more articles...",
+                           Color::DarkGray);
+    }
     if (s_news_mode) {
         auto &t = screen.frame().target();
-        /* 5x4 grid: 88x58 targets, rightmost column categories. */
+        /* 5x4 grid: 88x58 targets, dynamic categories last 3 rows. */
         for (int idx = 0; idx < 20; idx++) {
             int col = idx % 5, row = idx / 5;
             Rect r{(int16_t)(10 + col * 92), (int16_t)(opt_top + row * 62), 88, 58};
             char label[48];
             news_grid_label(idx, label, sizeof(label));
-            if (col == 4) t.fill(r, Paint::solid(Color::Black), 12);
+            bool dyn = idx >= 8;   /* dynamic categories: black */
+            if (dyn) t.fill(r, Paint::solid(Color::Black), 12);
             else t.stroke(r, Paint::solid(Color::Black), 2, 12);
             draw_wrapped(r.x + 6, r.y + 8, r.width - 12, FONT_M14, label,
-                         2, 2, true, col == 4 ? Color::White : Color::Black);
+                         2, 2, true, dyn ? Color::White : Color::Black);
             if (!st.busy)
                 screen.frame().hit(r, (freeink::ui::ActionId)(
                     idx < 10 ? ACT_PICCO_ROW_BASE + idx
@@ -9951,6 +10613,12 @@ static void render_muse_chat(Screen &screen)
         }
         /* Dash bottom-right (Harry), overlaying the article corner
          * clear of the grid/buttons, on a white backing disc. */
+        draw_button(screen, Rect{(int16_t)(g_w - 198),
+                                 (int16_t)(opt_top - 54), 62, 44},
+                    "+ Like", ACT_PICCO_NEWS_LIKE);
+        draw_button(screen, Rect{(int16_t)(g_w - 130),
+                                 (int16_t)(opt_top - 54), 62, 44},
+                    "- Less", ACT_PICCO_NEWS_LESS);
         Rect disc{(int16_t)(g_w - 62), (int16_t)(opt_top - 58), 52, 52};
         t.fill(disc, Paint::solid(Color::White), 26);
         t.stroke(disc, Paint::solid(Color::Black), 2, 26);
@@ -9966,15 +10634,20 @@ static void render_muse_chat(Screen &screen)
                 screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
         }
     }
+    if (s_news_mode && s_news_hist_count > 0)
+        draw_button(screen, Rect{14, (int16_t)(g_h - 48), 76, 40},
+                    "< Back", ACT_PICCO_NEWS_BACK);
     if (s_news_page > 0)
-        draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40}, "< Prev", ACT_PICCO_NEWS_PREV);
+        draw_button(screen, Rect{(int16_t)(s_news_mode && s_news_hist_count > 0 ? 96 : 14),
+                                 (int16_t)(g_h - 48), 84, 40},
+                    "< Prev", ACT_PICCO_NEWS_PREV);
     {
         char lbl[40];
         if (st.busy)
             snprintf(lbl, sizeof(lbl), "Stop (%ds)", (int)st.elapsed_s);
         else
             strlcpy(lbl, "Fresh news", sizeof(lbl));
-        draw_button(screen, Rect{(int16_t)(g_w / 2 - 80), (int16_t)(g_h - 48), 160, 40},
+        draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 48), 140, 40},
                     lbl, ACT_PICCO_NEWS_REFRESH, true);
     }
     if (s_news_has_next)
@@ -9993,12 +10666,17 @@ static void render_opds(Screen &screen)
     draw_button(screen, Rect{218, 68, 116, 48}, "MangaDex", ACT_PICCO_MD_OPEN, true);
     draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH);
 
-    draw_text(16, 126, FONT_M14, s_opds_status, Color::DarkGray);
+    {
+        const char *labels[15];
+        for (int i = 0; i < 15; i++) labels[i] = OPDS_PRESETS[i].label;
+        draw_preset_chips(screen, labels, 124);
+    }
+    draw_text(16, 272, FONT_M14, s_opds_status, Color::DarkGray);
 
-    const int top = 154;
-    const int row_h = 72;
-    for (int i = 0; i < 8 && i < s_opds_count; ++i) {
-        const picco_opds_entry_t &e = s_opds_entries[i];
+    const int top = 298;
+    const int row_h = 64;
+    for (int i = 0; i < OPDS_PER_PAGE && s_opds_offset + i < s_opds_count; ++i) {
+        const picco_opds_entry_t &e = s_opds_entries[s_opds_offset + i];
         Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
         auto &t = screen.frame().target();
         t.stroke(r, Paint::solid(Color::Black), 2, 10);
@@ -10007,6 +10685,21 @@ static void render_opds(Screen &screen)
         draw_text(r.x + 12, r.y + 12, FONT_M16, line1);
         if (e.author[0]) draw_text(r.x + 12, r.y + 40, FONT_M14, e.author, Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
+    }
+    if (s_opds_count > OPDS_PER_PAGE) {
+        const int fy = g_h - 68;
+        if (s_opds_offset > 0)
+            draw_button(screen, Rect{14, (int16_t)fy, 110, 48}, "< Prev",
+                        ACT_PICCO_LIST_PREV);
+        char pg[48];
+        int last = s_opds_offset + OPDS_PER_PAGE;
+        if (last > s_opds_count) last = s_opds_count;
+        snprintf(pg, sizeof(pg), "%d-%d of %d", s_opds_offset + 1, last,
+                 s_opds_count);
+        draw_text_centered(g_w / 2, fy + 14, FONT_M14, pg, Color::DarkGray);
+        if (s_opds_offset + OPDS_PER_PAGE < s_opds_count)
+            draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)fy, 110, 48},
+                        "Next >", ACT_PICCO_LIST_NEXT);
     }
 }
 
@@ -10028,20 +10721,25 @@ static void render_mangadex(Screen &screen)
         draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
                     ACT_PICCO_OPDS_SEARCH, true);
     }
+    if (!s_md_chapters_mode) {
+        const char *labels[15];
+        for (int i = 0; i < 15; i++) labels[i] = MD_PRESETS[i].label;
+        draw_preset_chips(screen, labels, 124);
+    }
     {
         char st[160];
         if (s_md_chapters_mode && !s_md_busy)
             snprintf(st, sizeof(st), "%.110s - earliest first", s_md_status);
         else
             strlcpy(st, s_md_status, sizeof(st));
-        draw_wrapped(16, 124, g_w - 32, FONT_M14, st, 1, 0, false,
-                     Color::DarkGray);
+        draw_wrapped(16, s_md_chapters_mode ? 124 : 272, g_w - 32,
+                     FONT_M14, st, 1, 0, false, Color::DarkGray);
     }
 
     const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-    const int top = 154;
+    const int top = s_md_chapters_mode ? 154 : 298;
     const int row_h = 64;
-    for (int i = 0; i < MD_PER_PAGE; ++i) {
+    for (int i = 0; i < md_per_page(); ++i) {
         int idx = s_md_offset + i;
         if (idx >= count) break;
         Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
@@ -10086,7 +10784,7 @@ static void render_mangadex(Screen &screen)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
     }
 
-    if (count > MD_PER_PAGE) {
+    if (count > md_per_page()) {
         const int fy = g_h - 68;
         if (s_md_offset > 0) {
             draw_button(screen, Rect{14, (int16_t)fy, 72, 48}, "First",
@@ -10095,11 +10793,11 @@ static void render_mangadex(Screen &screen)
                         ACT_PICCO_LIST_PREV);
         }
         char pg[48];
-        int last = s_md_offset + MD_PER_PAGE;
+        int last = s_md_offset + md_per_page();
         if (last > count) last = count;
         snprintf(pg, sizeof(pg), "%d-%d of %d", s_md_offset + 1, last, count);
         draw_text_centered(g_w / 2, fy + 14, FONT_M14, pg, Color::DarkGray);
-        if (s_md_offset + MD_PER_PAGE < count) {
+        if (s_md_offset + md_per_page() < count) {
             draw_button(screen, Rect{316, (int16_t)fy, 72, 48}, "Next >",
                         ACT_PICCO_LIST_NEXT);
             draw_button(screen, Rect{394, (int16_t)fy, 72, 48}, "Latest",
@@ -10115,8 +10813,30 @@ static void render_mangadex(Screen &screen)
 static void render_reddit(Screen &screen)
 {
     bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
-    draw_header(screen, pics ? "R/PICS" : "ASKREDDIT", true);
-    int y = 72;
+    char rtitle[32];
+    snprintf(rtitle, sizeof(rtitle), "R/%s",
+             REDDIT_CATS[s_reddit_cat].sub);
+    for (char *c = rtitle; *c; c++)
+        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+    draw_header(screen, rtitle, true);
+    {
+        auto &t = screen.frame().target();
+        int cw = (g_w - 28 - 5 * 6) / 6;
+        for (int i = 0; i < 6; i++) {
+            Rect chip{(int16_t)(14 + i * (cw + 6)), 62,
+                      (int16_t)cw, 40};
+            bool on = i == s_reddit_cat;
+            t.fill(chip, Paint::solid(on ? Color::Black
+                                         : Color::White), 10);
+            t.stroke(chip, Paint::solid(Color::Black), 2, 10);
+            draw_text_centered(chip.x + cw / 2, 72, FONT_M14,
+                               REDDIT_CATS[i].label,
+                               on ? Color::White : Color::Black);
+            screen.frame().hit(chip, (freeink::ui::ActionId)(
+                ACT_PICCO_ROW_BASE + 10 + i));
+        }
+    }
+    int y = 112;
     if (s_reddit_count > 0 && s_reddit_at < s_reddit_count) {
         const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
         if (pics && s_reddit_img_ok && s_reddit_bw1) {
@@ -10127,10 +10847,25 @@ static void render_reddit(Screen &screen)
             bmp.format = freeink::ui::BitmapFormat::BW1;
             bmp.progmem = false;
             screen.frame().target().bitmap(
-                Rect{0, (int16_t)62, (int16_t)COMIC_W, (int16_t)COMIC_H},
+                Rect{0, (int16_t)106, (int16_t)COMIC_W, (int16_t)COMIC_H},
                 bmp, freeink::ui::BitmapMode::Stretch);
-            y = 62 + COMIC_H + 8;
+            y = 106 + COMIC_H + 8;
             draw_wrapped(14, y, g_w - 28, FONT_M16, post.title, 3, 2, false);
+        } else if (!pics && s_reddit_sub > 0 &&
+                   s_reddit_sub <= post.top_count) {
+            const picco_reddit_comment_t &cm = post.top[s_reddit_sub - 1];
+            draw_wrapped(14, y, g_w - 28, FONT_M14, post.title, 2, 2,
+                         false, Color::DarkGray);
+            y += 52;
+            char head[96];
+            snprintf(head, sizeof(head), "Top comment %d/%d - +%d / -%d%s%s",
+                     s_reddit_sub, post.top_count, cm.upvotes,
+                     cm.downvotes, cm.author[0] ? " - u/" : "",
+                     cm.author);
+            draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0, false);
+            y += 30;
+            draw_wrapped(14, y, g_w - 28, FONT_M20, cm.text, 16, 4,
+                         false);
         } else {
             if (pics) {
                 draw_pet(screen, g_w / 2 - 40, y + 120, 10,
@@ -10149,8 +10884,8 @@ static void render_reddit(Screen &screen)
                              false, Color::DarkGray);
         }
         char meta[96];
-        snprintf(meta, sizeof(meta), "%d points - %d comments",
-                 post.score, post.comments);
+        snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
+                 post.upvotes, post.downvotes, post.comments);
         draw_wrapped(14, g_h - 122, g_w - 28, FONT_M14, meta, 1, 0,
                      false, Color::DarkGray);
     } else {
@@ -12448,8 +13183,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         pet_action((int)ev.action);
         break;
     case ACT_PICCO_LIST_PREV:
-        if (s_page == HUB_MANGADEX) {
-            s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
+        if (s_page == HUB_OPDS) {
+            s_opds_offset = s_opds_offset >= OPDS_PER_PAGE ? s_opds_offset - OPDS_PER_PAGE : 0;
+        } else if (s_page == HUB_MANGADEX) {
+            s_md_offset = s_md_offset >= md_per_page() ? s_md_offset - md_per_page() : 0;
         } else if (lane_view() && !compact_view()) {
             s_lane_offset = s_lane_offset >= 9 ? s_lane_offset - 9 : 0;
         } else {
@@ -12459,9 +13196,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_LIST_NEXT:
-        if (s_page == HUB_MANGADEX) {
+        if (s_page == HUB_OPDS) {
+            if (s_opds_offset + OPDS_PER_PAGE < s_opds_count) s_opds_offset += OPDS_PER_PAGE;
+        } else if (s_page == HUB_MANGADEX) {
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-            if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
+            if (s_md_offset + md_per_page() < md_count) s_md_offset += md_per_page();
         } else if (lane_view() && !compact_view()) {
             if (s_lane_offset + 9 < lane_page_count()) s_lane_offset += 9;
         } else {
@@ -12471,7 +13210,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_LIST_FIRST:
-        if (s_page == HUB_MANGADEX) s_md_offset = 0;
+        if (s_page == HUB_OPDS) s_opds_offset = 0;
+        else if (s_page == HUB_MANGADEX) s_md_offset = 0;
         else if (lane_view() && !compact_view()) s_lane_offset = 0;
         else s_list_offset = 0;
         request_draw();
@@ -12479,7 +13219,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_LIST_LATEST:
         if (s_page == HUB_MANGADEX) {
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-            s_md_offset = picco_lib_page_latest(md_count, MD_PER_PAGE);
+            s_md_offset = picco_lib_page_latest(md_count, md_per_page());
         } else if (lane_view() && !compact_view()) {
             s_lane_offset = picco_lib_page_latest(lane_page_count(), 9);
         } else {
@@ -12558,53 +13298,41 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     default:
         if (ev.action >= ACT_PICCO_NEWS_OPT_BASE && ev.action < ACT_PICCO_NEWS_OPT_BASE + 5) {
             int i = (int)(ev.action - ACT_PICCO_NEWS_OPT_BASE);
+            if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(10 + i); break; }
+            if (s_page == HUB_OPDS) { opds_preset_tap(10 + i); break; }
             if (i < s_news_option_count) {
                 toast(s_news_options[i]);
-                s_news_page = 0;
+                if (s_news_mode) news_begin_new_batch();
+                else s_news_page = 0;
                 s_news_offsets[0] = 0;
-                if (picco_muse_tap_option(s_news_options[i]) != ESP_OK)
+                if (picco_muse_tap_option(s_news_options[i]) != ESP_OK) {
+                    s_news_expect_new = false;
                     toast("dash is busy or offline");
+                }
                 request_draw();
             }
         }
         break;
     case ACT_PICCO_NEWS_PREV:
-        if (s_news_page > 0) s_news_page--;
-        request_draw();
-        break;
-    case ACT_PICCO_NEWS_NEXT: {
-        picco_muse_state_t ms = {};
-        picco_muse_get_state(&ms);
-        if (s_news_has_next && s_news_page + 1 < 40) {
-            s_news_page++;
-            /* Prefetch the next batch 3 from the end; it appends to
-             * the archive so scrolling never stops or resets. */
-            if (!s_news_append_pending && !ms.busy && s_news_mode &&
-                s_news_page >= s_news_total - 3 && s_news_total >= 8) {
-                if (!s_news_archive)
-                    s_news_archive = (char *)heap_caps_calloc(
-                        1, 32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (s_news_archive && s_news_body) {
-                    if (!s_news_archive[0])
-                        strlcpy(s_news_archive, s_news_body, 32768);
-                    s_news_append_pending = true;
-                    picco_muse_tap_option(
-                        "More articles - next 25 article doomscroll batch");
-                    toast("Loading more articles...");
-                }
-            }
-        } else if (!ms.busy && s_news_mode) {
-            /* Past the end: keep doomscrolling with a fresh batch. */
-            s_news_page = 0;
-            s_news_append_pending = false;
-            if (s_news_archive) s_news_archive[0] = '\0';
-            picco_muse_tap_option(
-                "More articles - next 25 article doomscroll batch");
-            toast("Loading more articles...");
+        if (s_news_page > 0) {
+            if (s_news_mode) news_set_page(s_news_page - 1);
+            else s_news_page--;
         }
         request_draw();
         break;
-    }
+    case ACT_PICCO_NEWS_BACK:
+        if (!news_go_back()) toast("No previous articles");
+        request_draw();
+        break;
+    case ACT_PICCO_NEWS_LIKE:
+        news_thumb(+1);
+        break;
+    case ACT_PICCO_NEWS_LESS:
+        news_thumb(-1);
+        break;
+    case ACT_PICCO_NEWS_NEXT:
+        news_next_action();
+        break;
     case ACT_PICCO_MUSE_TYPE:
         s_news_mode = false;
         open_keyboard(KB_MUSE_PROMPT, HUB_MUSE_CHAT);
@@ -12623,6 +13351,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_OPDS_SRV_NEXT:
         if (picco_opds_server_count() > 0) {
             s_opds_srv = (s_opds_srv + 1) % picco_opds_server_count();
+            s_opds_offset = 0;
             auto *job = new OpdsJob{};
             job->srv_idx = s_opds_srv;
             strlcpy(job->query, picco_opds_get_server(s_opds_srv)->url, sizeof(job->query));
@@ -12764,7 +13493,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         /* MangaDex rows reuse these actions (handler headroom). Stale
          * hit regions from the pre-fetch frame land here too, so the
          * busy check comes first. */
-        if (s_md_busy || idx < 0 || idx >= MD_PER_PAGE) return;
+        if (s_md_busy || idx < 0 || idx >= md_per_page()) return;
         int at = s_md_offset + idx;
         if (s_md_chapters_mode) {
             if (at >= s_md_chapter_count) return;
@@ -12821,6 +13550,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         start_md_job(job, "Loading English chapters...");
         return;
     }
+    idx += s_opds_offset;
     if (idx < 0 || idx >= s_opds_count) return;
     auto *job = new OpdsJob{};
     job->srv_idx = s_opds_srv;
@@ -12981,6 +13711,7 @@ void picco_hub_setup(App &app)
         ACT_PICCO_NEWS_CLEAR_READ,
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
         ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
+        ACT_PICCO_NEWS_BACK, ACT_PICCO_NEWS_LIKE, ACT_PICCO_NEWS_LESS,
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),
@@ -13251,8 +13982,13 @@ static void apply_key(int key)
         assist_key(key);
         break;
     case HUB_MUSE_CHAT:
-        if (key == PICCO_KEY_DOWN) { if (s_news_has_next && s_news_page + 1 < 40) s_news_page++; }
-        else if (key == PICCO_KEY_UP) { if (s_news_page > 0) s_news_page--; }
+        if (key == PICCO_KEY_DOWN) { news_next_action(); return; }
+        else if (key == PICCO_KEY_UP) {
+            if (s_news_page > 0) {
+                if (s_news_mode) news_set_page(s_news_page - 1);
+                else s_news_page--;
+            }
+        }
         else { go_back(); return; }
         request_draw();
         break;
@@ -13333,9 +14069,9 @@ static void apply_key(int key)
     case HUB_MANGADEX: {
         int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
         if (key == PICCO_KEY_UP)
-            s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
+            s_md_offset = s_md_offset >= md_per_page() ? s_md_offset - md_per_page() : 0;
         else if (key == PICCO_KEY_DOWN) {
-            if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
+            if (s_md_offset + md_per_page() < md_count) s_md_offset += md_per_page();
         } else { go_back(); return; }
         request_draw();
         break;
@@ -14282,8 +15018,11 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         }
         return true;
     case HUB_MUSE_CHAT:
-        if ((vertical ? dy < 0 : dx < 0)) { if (s_news_has_next && s_news_page + 1 < 40) s_news_page++; }
-        else if (s_news_page > 0) s_news_page--;
+        if ((vertical ? dy < 0 : dx < 0)) { news_next_action(); return true; }
+        else if (s_news_page > 0) {
+            if (s_news_mode) news_set_page(s_news_page - 1);
+            else s_news_page--;
+        }
         request_draw();
         return true;
     case HUB_APPS:
