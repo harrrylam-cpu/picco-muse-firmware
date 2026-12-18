@@ -629,6 +629,10 @@ static void sync_task(void *arg)
 
 static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
 {
+    if (picco_usbmsc_active()) {   /* the computer owns the card */
+        set_status("USB drive is on: eject it first");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_status.running) return ESP_ERR_INVALID_STATE;
     s_status.running = true;
     s_status.automatic = automatic;

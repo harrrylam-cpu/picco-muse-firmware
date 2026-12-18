@@ -25,6 +25,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_formats.h"
 #include "picco_sync.h"
 #include "picco_upload.h"
+#include "picco_usbdrive.h"
 #include "picco_sources.h"
 #include "picco_update.h"
 #include "picco_store.h"
@@ -1175,7 +1176,16 @@ static void render_connect(Screen &screen)
     picco_pair_status_t ps = {};
     picco_pair_get_status(&ps);
     strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
-    strlcpy(status[2], picco_usbmsc_active() ? "On: the card shows on your computer" : "Off", sizeof(status[2]));
+    {
+        picco_usbdrive_state_t usb = picco_usbdrive_state();
+        strlcpy(status[2],
+                usb == PICCO_USBDRIVE_CONNECTED
+                    ? "Connected. Eject on the computer before unplugging"
+                    : usb == PICCO_USBDRIVE_WAITING
+                          ? "On: plug into a computer. No serial/flashing while on"
+                          : "Off: show the card on a computer",
+                sizeof(status[2]));
+    }
     if (up.running && up.progress > 0)
         snprintf(status[3], sizeof(status[3]), "Installing... %d%%", up.progress);
     else
@@ -1200,10 +1210,21 @@ static void activate_connect(int idx)
         picco_pair_start();
         enter_page(HUB_PAIR);
         break;
-    case 2:
-        picco_usbmsc_set(!picco_usbmsc_active());
-        toast(picco_usbmsc_active() ? "USB drive on" : "USB drive off");
+    case 2: {
+        bool turn_on = picco_usbdrive_state() == PICCO_USBDRIVE_OFF;
+        if (turn_on) save_ui_state();   /* reader state before the card leaves */
+        const char *why = NULL;
+        if (picco_usbdrive_set(turn_on, &why) != ESP_OK) {
+            toast(why ? why : "USB drive couldn't change");
+        } else if (turn_on) {
+            toast("USB drive on: plug into your computer");
+        } else {
+            refresh_counts();
+            toast(picco_sd_mounted() ? "USB drive off: card back" : "Card didn't remount: reinsert it");
+        }
+        request_draw();
         break;
+    }
     case 3:
         picco_update_check_start();
         enter_page(HUB_UPDATES);
@@ -3104,6 +3125,10 @@ static void render_sleep(Screen &screen)
 
 static void begin_sleep(void)
 {
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject before sleeping");
+        return;
+    }
     picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
     save_ui_state();
     picco_sync_status_t sync_st = {};
@@ -3713,9 +3738,9 @@ static void render_muse_chat(Screen &screen)
                 if (*t && t != starts[n_art - 1]) starts[n_art++] = t;
             } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
-                const char *prev = starts[n_art - 1];
-                bool prev_has_bullet = strstr(prev, "\n- ") && strstr(prev, "\n- ") < r;
-                if (prev_has_bullet || prev[0] == '-') starts[n_art++] = r + 1;
+                /* Old format only: an article that itself starts with a
+                 * bullet; headline+bullets stays one page. */
+                if (starts[n_art - 1][0] == '-') starts[n_art++] = r + 1;
             }
         }
         if (s_news_page < 0) s_news_page = 0;
@@ -5030,6 +5055,11 @@ bool picco_hub_tick(void)
 
 static bool hub_tick_inner(void)
 {
+    if (picco_usbdrive_poll_ejected()) {
+        refresh_counts();
+        toast("Ejected: card back on the Picco");
+        request_draw();
+    }
     /* Any brightness change (sliders, keys) becomes the retained level. */
     {
         uint8_t bri = 0, warm = 0;

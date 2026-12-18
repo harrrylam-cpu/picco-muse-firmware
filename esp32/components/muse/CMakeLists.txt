@@ -216,7 +216,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_archive.c" "picco/picco_formats.c"
                              "picco/picco_update.c" "picco/picco_store.c" "picco/picco_ai.c" "picco/picco_pair.c"
                              "picco/picco_sources.c" "picco/picco_logs.c" "picco/picco_newsread.c" "picco/picco_upload.c"
-                             "picco/picco_briefing.c" "picco/picco_safemode.c"
+                             "picco/picco_briefing.c" "picco/picco_safemode.c" "picco/picco_usbdrive.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)
@@ -409,7 +409,7 @@ set(muse_priv_requires
     esp_driver_pcnt efuse bootloader_support app_update esp_partition esp_mm
     # The Sticky's microSD (CONFIG_MUSE_STICKY_SD). Requirements are resolved
     # before Kconfig values exist, so these can't depend on it; only the code does.
-    fatfs esp_driver_sdspi sdmmc
+    fatfs esp_driver_sdspi sdmmc espressif__esp_tinyusb
     log_tee)   # picco_logs: Picco log lines sent to Drive
 # The ESP-VoCat's capacitive pad peripheral exists on ESP32-S3.
 if(IDF_TARGET STREQUAL "esp32s3")

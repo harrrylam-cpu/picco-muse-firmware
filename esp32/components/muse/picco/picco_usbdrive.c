@@ -1,0 +1,262 @@
+/*
+ * USB drive mode (TinyUSB MSC). Ownership model: esp_tinyusb owns the
+ * card only while drive mode is on; the normal /sdcard mount path is
+ * untouched otherwise. Enable unmounts /sdcard (board stub sets the
+ * usbmsc flag so hotplug/mount stay out), re-initializes the SDMMC
+ * host+card (esp_vfs_fat_sdcard_unmount freed the old handle), hands
+ * the card to TinyUSB and installs the USB driver. Disable/eject
+ * reverses it and remounts. The card is never formatted.
+ *
+ * While on, the USB port is a drive: no serial log, no flashing.
+ * Toggle off (or eject on the computer) to get the COM port back.
+ */
+#include "picco_usbdrive.h"
+#include "picco_hw.h"
+#include "picco_sync.h"
+#include "picco_upload.h"
+#include "picco_update.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/sdmmc_host.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "sdmmc_cmd.h"
+#include "tinyusb.h"
+#include "tinyusb_default_config.h"
+#include "tinyusb_msc.h"
+
+static const char *TAG = "picco.usbdrive";
+
+/* SDMMC pins, same as board_boox_picco.c. */
+#define SD_CLK GPIO_NUM_41
+#define SD_CMD GPIO_NUM_42
+#define SD_D0  GPIO_NUM_40
+#define SD_D1  GPIO_NUM_39
+#define SD_D2  GPIO_NUM_44
+#define SD_D3  GPIO_NUM_43
+
+static tinyusb_msc_storage_handle_t s_storage;
+static sdmmc_card_t *s_card;
+static sdmmc_host_t s_host;
+static bool s_host_init;
+static volatile bool s_on;
+static volatile bool s_eject_pending;  /* host ejected: hand the card back */
+static volatile bool s_ejected;        /* handed back: UI should toast/relist */
+
+/* ─── TinyUSB descriptors (MSC only, from the IDF tusb_msc example) ─── */
+
+#define TUSB_DESC_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN)
+
+enum { ITF_NUM_MSC = 0, ITF_NUM_TOTAL };
+enum { EDPT_MSC_OUT = 0x01, EDPT_MSC_IN = 0x81 };
+
+static tusb_desc_device_t s_device_desc = {
+    .bLength = sizeof(s_device_desc),
+    .bDescriptorType = TUSB_DESC_DEVICE,
+    .bcdUSB = 0x0200,
+    .bDeviceClass = TUSB_CLASS_MISC,
+    .bDeviceSubClass = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor = 0x303A,   /* Espressif VID, as in the example */
+    .idProduct = 0x4002,
+    .bcdDevice = 0x100,
+    .iManufacturer = 0x01,
+    .iProduct = 0x02,
+    .iSerialNumber = 0x03,
+    .bNumConfigurations = 0x01,
+};
+
+static const uint8_t s_config_desc[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, TUSB_DESC_TOTAL_LEN,
+                          TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+    TUD_MSC_DESCRIPTOR(ITF_NUM_MSC, 0, EDPT_MSC_OUT, EDPT_MSC_IN, 64),
+};
+
+static const char *s_string_desc[] = {
+    (const char[]){0x09, 0x04},  /* English (0x0409) */
+    "BOOX",                      /* manufacturer */
+    "Picco microSD",             /* product */
+    "PICCO001",                  /* serial */
+    "microSD",                   /* MSC interface */
+};
+
+/* ─── SDMMC host/card for TinyUSB ─── */
+
+static esp_err_t card_init(void)
+{
+    s_host = (sdmmc_host_t)SDMMC_HOST_DEFAULT();
+    s_host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 4;
+    slot.clk = SD_CLK;
+    slot.cmd = SD_CMD;
+    slot.d0 = SD_D0;
+    slot.d1 = SD_D1;
+    slot.d2 = SD_D2;
+    slot.d3 = SD_D3;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    s_card = (sdmmc_card_t *)malloc(sizeof(sdmmc_card_t));
+    if (!s_card) return ESP_ERR_NO_MEM;
+
+    esp_err_t err = (*s_host.init)();
+    if (err != ESP_OK) goto fail;
+    s_host_init = true;
+    err = sdmmc_host_init_slot(s_host.slot, &slot);
+    if (err != ESP_OK) goto fail;
+    err = sdmmc_card_init(&s_host, s_card);
+    if (err != ESP_OK) goto fail;
+    ESP_LOGI(TAG, "card ready for USB host (%.1f GB)",
+             (double)s_card->csd.capacity * s_card->csd.sector_size / (1024.0 * 1024.0 * 1024.0));
+    return ESP_OK;
+fail:
+    if (s_host_init) {
+        if (s_host.flags & SDMMC_HOST_FLAG_DEINIT_ARG) s_host.deinit_p(s_host.slot);
+        else (*s_host.deinit)();
+        s_host_init = false;
+    }
+    free(s_card);
+    s_card = NULL;
+    return err;
+}
+
+static void card_deinit(void)
+{
+    if (s_host_init) {
+        if (s_host.flags & SDMMC_HOST_FLAG_DEINIT_ARG) s_host.deinit_p(s_host.slot);
+        else (*s_host.deinit)();
+        s_host_init = false;
+    }
+    free(s_card);
+    s_card = NULL;
+}
+
+/* ─── Eject: the computer handed the card back ─── */
+
+static void storage_cb(tinyusb_msc_storage_handle_t handle, tinyusb_msc_event_t *event, void *arg)
+{
+    (void)handle; (void)arg;
+    if (event->id == TINYUSB_MSC_EVENT_MOUNT_COMPLETE &&
+        event->mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP && s_on) {
+        ESP_LOGI(TAG, "host ejected: handing the card back");
+        s_eject_pending = true;
+    } else if (event->id == TINYUSB_MSC_EVENT_FORMAT_REQUIRED) {
+        ESP_LOGW(TAG, "host wants a format: refusing, card untouched");
+    }
+}
+
+static esp_err_t drive_disable(void);
+
+static void eject_task(void *arg)
+{
+    (void)arg;
+    /* Let the host finish its eject handshake before the port changes. */
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (s_on && drive_disable() == ESP_OK) s_ejected = true;
+    vTaskDelete(NULL);
+}
+
+/* ─── Enable / disable ─── */
+
+static esp_err_t drive_enable(const char **why)
+{
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    if (sy.running) { if (why) *why = "Sync is running: wait for it"; return ESP_ERR_INVALID_STATE; }
+    if (picco_upload_running()) { if (why) *why = "Phone upload is on: stop it first"; return ESP_ERR_INVALID_STATE; }
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    if (up.running) { if (why) *why = "An update is running: wait for it"; return ESP_ERR_INVALID_STATE; }
+    if (!picco_sd_mounted()) { if (why) *why = "No microSD card"; return ESP_ERR_INVALID_STATE; }
+
+    ESP_LOGI(TAG, "drive mode on: internal heap %u free",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+
+    /* Unmount /sdcard and arm the board flag (hotplug + mount stay out). */
+    picco_usbmsc_set(true);
+
+    esp_err_t err = card_init();
+    if (err != ESP_OK) goto fail;
+    {
+        tinyusb_msc_storage_config_t cfg = {
+            .mount_point = TINYUSB_MSC_STORAGE_MOUNT_USB,
+            .fat_fs = {
+                .base_path = NULL,        /* the app must not mount it */
+                .config.max_files = 5,
+                .format_flags = 0,        /* never format Harry's card */
+            },
+        };
+        cfg.medium.card = s_card;
+        err = tinyusb_msc_new_storage_sdmmc(&cfg, &s_storage);
+        if (err != ESP_OK) goto fail;
+    }
+    err = tinyusb_msc_set_storage_callback(storage_cb, NULL);
+    if (err != ESP_OK) goto fail;
+    {
+        tinyusb_config_t tusb = TINYUSB_DEFAULT_CONFIG();
+        tusb.descriptor.device = &s_device_desc;
+        tusb.descriptor.full_speed_config = s_config_desc;
+        tusb.descriptor.string = s_string_desc;
+        tusb.descriptor.string_count = sizeof(s_string_desc) / sizeof(s_string_desc[0]);
+        err = tinyusb_driver_install(&tusb);
+        if (err != ESP_OK) goto fail;
+    }
+    s_on = true;
+    s_eject_pending = false;
+    ESP_LOGI(TAG, "USB drive live: internal heap %u free",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    return ESP_OK;
+fail:
+    ESP_LOGE(TAG, "drive mode failed: %s", esp_err_to_name(err));
+    if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
+    card_deinit();
+    picco_usbmsc_set(false);   /* remount /sdcard */
+    if (why) *why = "USB drive couldn't start (see log)";
+    return err;
+}
+
+static esp_err_t drive_disable(void)
+{
+    if (!s_on) return ESP_OK;
+    s_on = false;
+    tinyusb_driver_uninstall();
+    if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
+    card_deinit();
+    esp_err_t err = picco_usbmsc_set(false);   /* flag off + remount /sdcard */
+    ESP_LOGI(TAG, "drive mode off: /sdcard %s", picco_sd_mounted() ? "remounted" : "NOT remounted");
+    return err;
+}
+
+esp_err_t picco_usbdrive_set(bool enable, const char **why)
+{
+    if (why) *why = NULL;
+    if (enable == s_on) return ESP_OK;
+    return enable ? drive_enable(why) : drive_disable();
+}
+
+picco_usbdrive_state_t picco_usbdrive_state(void)
+{
+    if (!s_on) return PICCO_USBDRIVE_OFF;
+    return tud_mounted() ? PICCO_USBDRIVE_CONNECTED : PICCO_USBDRIVE_WAITING;
+}
+
+bool picco_usbdrive_poll_ejected(void)
+{
+    if (s_eject_pending && s_on) {
+        s_eject_pending = false;
+        /* Internal stack: remounting FAT/SDMMC must not run on PSRAM. */
+        if (xTaskCreate(eject_task, "picco_eject", 6144, NULL, 5, NULL) != pdPASS) {
+            s_eject_pending = true;   /* try again next poll */
+        }
+        return false;
+    }
+    bool e = s_ejected;
+    s_ejected = false;
+    return e;
+}

@@ -443,7 +443,9 @@ static esp_err_t do_install_target(bool quiet);
 
 static esp_err_t do_install(bool quiet)
 {
-    if (do_check() != ESP_OK) return ESP_FAIL;
+    /* Already checked and offered: install that, don't re-check (Harry:
+     * tapping Install said "Checking..." again, then failed). */
+    if (!(s_st.update_available && s_url[0]) && do_check() != ESP_OK) return ESP_FAIL;
     if (!s_st.update_available) return ESP_OK;
     return do_install_target(quiet);
 }
@@ -483,7 +485,14 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Not enough memory to update");
         return ESP_ERR_NO_MEM;
     }
-    if (picco_http_open_follow(c) != 200) {
+    int open_status = picco_http_open_follow(c);
+    if (open_status != 200) {   /* one retry: GitHub redirects can drop */
+        esp_http_client_cleanup(c);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        c = esp_http_client_init(&cfg);
+        open_status = c ? picco_http_open_follow(c) : 0;
+    }
+    if (open_status != 200) {
         esp_http_client_cleanup(c);
         free(buf);
         set_status("Download failed (Wi-Fi?)");
