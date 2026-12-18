@@ -4,9 +4,10 @@
  * the caller supplies the record array, string pool and hash scratch
  * (PSRAM on device, stack/static in host tests).
  *
- * Ships dark like slice 1a: nothing builds or reads the index yet.
- * Slice 1c wires it to the sync manifest (build at sync finish,
- * tmp+rename to /sdcard/.picco_state/library.idx) and the UI.
+ * Slice 1c wired capture into sync: the books/manga pass feeds the
+ * builder and serializes to /sdcard/.picco_state/library.idx
+ * (tmp+rename). Still dark — nothing reads it until the journal
+ * merge (1d) and two-lane UI (1e) land.
  *
  * A record is one readable unit: a book file, a .cbz chapter, or a
  * manga chapter folder collapsed from its page files. The two-lane

@@ -8,6 +8,7 @@
 #include "picco_logs.h"
 #include "picco_hw.h"
 #include "picco_sources.h"
+#include "picco_libindex.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -493,6 +494,86 @@ static int mirror_deletions(void)
     return deleted;
 }
 
+/* ─── Library index (slice 1c, dark) ──────────────────────────────────────
+ * While the books/manga pass runs, every file proven present on the card
+ * feeds the unified library index builder; right after the pass the index
+ * is serialized to /sdcard/.picco_state/library.idx (tmp+rename). Nothing
+ * reads it yet — journal merge and the two-lane UI are slices 1d/1e — but
+ * building it on every sync proves capture + sizing on the real library.
+ * All storage is PSRAM, allocated per sync and freed after the write;
+ * any allocation failure just skips the index for this sync. */
+#define LIBIDX_REC_CAP 4096
+#define LIBIDX_POOL_CAP (512 * 1024)
+#define LIBIDX_SLOT_CAP 8192
+#define LIBIDX_FILE "/sdcard/.picco_state/library.idx"
+static picco_libidx_builder_t s_libidx;
+static bool s_libidx_on;
+
+static void libidx_begin(void)
+{
+    picco_libidx_rec_t *recs = heap_caps_calloc(LIBIDX_REC_CAP, sizeof(*recs),
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *pool = heap_caps_calloc(1, LIBIDX_POOL_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint32_t *slots = heap_caps_calloc(LIBIDX_SLOT_CAP, sizeof(*slots),
+                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!recs || !pool || !slots) {
+        free(recs); free(pool); free(slots);
+        ESP_LOGW(TAG, "library index: out of PSRAM, skipping this sync");
+        return;
+    }
+    picco_libidx_builder_init(&s_libidx, recs, LIBIDX_REC_CAP,
+                              pool, LIBIDX_POOL_CAP, slots, LIBIDX_SLOT_CAP);
+    s_libidx_on = true;
+}
+
+static void libidx_feed(const char *rel_path, off_t size, const cJSON *added)
+{
+    if (!s_libidx_on) return;
+    picco_libidx_entry_t e = {
+        .path = rel_path,
+        .size = size > 0 ? (uint32_t)size : 0,
+        .added_ts = (cJSON_IsNumber(added) && added->valuedouble >= 1e9 &&
+                     added->valuedouble < 4e9) ? (uint32_t)added->valuedouble : 0,
+    };
+    picco_libidx_add(&s_libidx, &e);
+}
+
+static void libidx_finish(void)
+{
+    if (!s_libidx_on) return;
+    s_libidx_on = false;
+    picco_libidx_sort(&s_libidx);
+    size_t out_cap = picco_libidx_serialized_size(&s_libidx);
+    uint8_t *out = heap_caps_malloc(out_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    time_t now = time(NULL);
+    size_t n = out ? picco_libidx_serialize(&s_libidx,
+                                            now > 1700000000 ? (uint32_t)now : 0,
+                                            out, out_cap) : 0;
+    bool wrote = false;
+    if (n > 0) {
+        mkdir("/sdcard/.picco_state", 0775);
+        char tmp[sizeof(LIBIDX_FILE) + 5];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", LIBIDX_FILE);
+        FILE *f = fopen(tmp, "wb");
+        if (f) {
+            bool ok = fwrite(out, 1, n, f) == n;
+            if (fclose(f) != 0) ok = false;
+            if (ok) wrote = rename(tmp, LIBIDX_FILE) == 0;
+            if (!wrote) remove(tmp);
+        }
+    }
+    ESP_LOGI(TAG, "library index: %u records, %u series, %u dropped, %u bytes%s",
+             (unsigned)s_libidx.rec_count,
+             (unsigned)picco_libidx_series_count(&s_libidx),
+             (unsigned)s_libidx.dropped, (unsigned)n,
+             wrote ? "" : " (write failed)");
+    free(out);
+    free(s_libidx.recs);
+    free(s_libidx.pool);
+    free(s_libidx.slots);
+    memset(&s_libidx, 0, sizeof(s_libidx));
+}
+
 /* Downloads the list's news files (news = true) or everything else; files already
  * on the card at the same size are skipped (fast delta sync). */
 static void download_items(cJSON *items, bool news)
@@ -526,6 +607,7 @@ static void download_items(cJSON *items, bool news)
         if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) &&
             (st.st_size == (off_t)j_size->valuedouble || (j_size->valuedouble == 0 && st.st_size > 0))) {
             stamp_added(local_path, &st, j_added);
+            if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             continue;
         }
 
@@ -534,7 +616,10 @@ static void download_items(cJSON *items, bool news)
         set_status(msg);
         if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
             s_status.downloaded++;
-            if (stat(local_path, &st) == 0) stamp_added(local_path, &st, j_added);
+            if (stat(local_path, &st) == 0) {
+                stamp_added(local_path, &st, j_added);
+                if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
+            }
         }
     }
 }
@@ -585,7 +670,9 @@ static void sync_task(void *arg)
     s_seen = NULL;
     s_seen_len = s_seen_cap = 0;
     s_seen_failed = false;
+    libidx_begin();
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
+    libidx_finish();   /* before the RSS branch: its early finish must not skip the index */
 
     if (refresh_rss) {
         cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
