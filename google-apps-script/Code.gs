@@ -54,6 +54,19 @@ const SOURCE_SUGGESTIONS = [
   { id: 'wiki_fa',   kind: 'news', on: false, name: 'Wikipedia: Featured', note: "Today's featured article",         url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=featured&feedformat=atom' },
   { id: 'wiki_otd',  kind: 'news', on: false, name: 'Wikipedia: On this day', note: 'What happened on this date',    url: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom' },
   { id: 'apod',      kind: 'news', on: false, name: 'NASA Picture of the Day', note: "The day's astronomy explainer", url: 'https://apod.nasa.gov/apod.rss' },
+  // Local: Vancouver / Richmond BC (verified live 2026-12-17)
+  { id: 'richmond',  kind: 'news', on: true,  name: 'Richmond News',       note: 'Richmond, B.C. local news',         url: 'https://www.richmond-news.com/rss' },
+  { id: 'province',  kind: 'news', on: false, name: 'The Province',        note: 'Vancouver and B.C. news',           url: 'https://theprovince.com/feed' },
+  // World wideners (verified live)
+  { id: 'aljazeera', kind: 'news', on: true,  name: 'Al Jazeera',          note: 'World news, Middle East focus',     url: 'https://www.aljazeera.com/xml/rss/all.xml' },
+  { id: 'dw',        kind: 'news', on: false, name: 'DW News',             note: 'World news from Germany',           url: 'https://rss.dw.com/xml/rss-en-all' },
+  // Comics and digests, text-first (verified live)
+  { id: 'xkcd',      kind: 'news', on: true,  name: 'xkcd',                note: 'Daily comic, alt text included',    url: 'https://xkcd.com/atom.xml' },
+  { id: 'smbc',      kind: 'news', on: false, name: 'SMBC',                note: 'Saturday Morning Breakfast Cereal', url: 'https://www.smbc-comics.com/comic/rss' },
+  { id: 'ask_hn',    kind: 'news', on: false, name: 'Ask Hacker News',     note: 'Questions and discussion, text',    url: 'https://hnrss.org/ask?count=10' },
+  { id: 'se_new',    kind: 'news', on: false, name: 'Standard Ebooks: New', note: 'New classic ebooks, free',         url: 'https://standardebooks.org/feeds/atom/new-releases' },
+  // Add your own Substack (https://NAME.substack.com/feed) or Royal Road fiction
+  // feed via "+ Add a feed or catalog" on the Picco; both are plain RSS.
 ];
 const MAX_CUSTOM_SOURCES = 12;
 
@@ -68,7 +81,7 @@ function customSources_() { return readJsonProp_('CUSTOM_SOURCES', []); }
 
 /* The ids that are on: your choice once you've made one, the suggestions' defaults before. */
 /* Sources added to the defaults after you'd already chosen yours: switched on once. */
-const NEW_DEFAULT_SOURCES = ['cbc_canada', 'cbc_bc', 'ctv', 'ctv_van', 'global', 'global_bc'];
+const NEW_DEFAULT_SOURCES = ['cbc_canada', 'cbc_bc', 'ctv', 'ctv_van', 'global', 'global_bc', 'richmond', 'aljazeera', 'xkcd'];
 
 function sourcesOn_() {
   const saved = readJsonProp_('SOURCES_ON', null);
@@ -87,16 +100,21 @@ function sourcesOn_() {
   return SOURCE_SUGGESTIONS.filter(function (s) { return s.on; }).map(function (s) { return s.id; });
 }
 
+function sourcesFav_() { return readJsonProp_('SOURCES_FAV', []); }
+
 function allSources_() {
-  const on = {};
+  const on = {}, fav = {};
   sourcesOn_().forEach(function (id) { on[id] = true; });
+  sourcesFav_().forEach(function (id) { fav[id] = true; });
   const list = SOURCE_SUGGESTIONS.map(function (s) {
-    return { id: s.id, kind: s.kind, name: s.name, note: s.note, url: s.url, search: s.search || '', on: !!on[s.id], custom: false };
+    return { id: s.id, kind: s.kind, name: s.name, note: s.note, url: s.url, search: s.search || '', on: !!on[s.id], fav: !!fav[s.id], custom: false };
   });
   customSources_().forEach(function (s) {
-    list.push({ id: s.id, kind: s.kind, name: s.name, note: s.note || '', url: s.url, search: s.search || '', on: !!on[s.id], custom: true });
+    list.push({ id: s.id, kind: s.kind, name: s.name, note: s.note || '', url: s.url, search: s.search || '', on: !!on[s.id], fav: !!fav[s.id], custom: true });
   });
-  return list;
+  /* Favorites first (stable within each group): they lead the list on the
+   * Picco and get first reach of the news-fetch time budget. */
+  return list.filter(function (s) { return s.fav; }).concat(list.filter(function (s) { return !s.fav; }));
 }
 
 function sourcesResponse_(msg) {
@@ -106,6 +124,12 @@ function sourcesResponse_(msg) {
 function setSource_(p) {
   const id = String(p.id || '');
   if (!allSources_().some(function (s) { return s.id === id; })) return { ok: false, error: 'No such source' };
+  if (p.fav !== undefined) {
+    const favs = sourcesFav_().filter(function (x) { return x !== id; });
+    if (String(p.fav) === '1') favs.push(id);
+    PropertiesService.getScriptProperties().setProperty('SOURCES_FAV', JSON.stringify(favs));
+    return sourcesResponse_(String(p.fav) === '1' ? 'Favorite: shown first' : 'Favorite removed');
+  }
   const ids = sourcesOn_().filter(function (x) { return x !== id; });
   if (String(p.on) === '1') ids.push(id);
   PropertiesService.getScriptProperties().setProperty('SOURCES_ON', JSON.stringify(ids));
