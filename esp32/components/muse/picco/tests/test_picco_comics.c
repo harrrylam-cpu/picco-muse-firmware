@@ -3,6 +3,7 @@
  *      ../picco_comics.c -o /tmp/t && /tmp/t
  */
 #include "picco_comics.h"
+#include "picco_img_scale.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -52,6 +53,24 @@ int main(void)
     CHECK(PICCO_COMIC_RENDER_OK != PICCO_COMIC_RENDER_UNDECODABLE);
     CHECK(PICCO_COMIC_RENDER_OK != PICCO_COMIC_RENDER_TRANSIENT);
     CHECK(PICCO_COMIC_RENDER_UNDECODABLE != PICCO_COMIC_RENDER_TRANSIENT);
+
+    /* Decode scale: normal xkcd stays full-size; wide/tall strips
+     * are capped so the gray buffer cannot OOM ("didn't decode"). */
+    CHECK(picco_img_scale_factor(740, 320, 480, 480) == 1);
+    CHECK(picco_img_scale_factor(1500, 1200, 480, 480) == 2);
+    {
+        int f = picco_img_scale_factor(6000, 800, 480, 480);
+        CHECK(f >= 3);
+        CHECK((6000 / f) * (800 / f) <= 1500000);
+        CHECK(6000 / f <= 1920);
+    }
+    {
+        int f = picco_img_scale_factor(740, 6000, 480, 480);
+        CHECK((740 / f) * (6000 / f) <= 1500000);
+        CHECK(6000 / f <= 3840);
+    }
+    CHECK(picco_img_scale_factor(0, 100, 480, 480) == 1);
+    CHECK(picco_img_scale_factor(100, 100, 480, 480) == 1);
 
     if (failures) {
         printf("%d failures\n", failures);

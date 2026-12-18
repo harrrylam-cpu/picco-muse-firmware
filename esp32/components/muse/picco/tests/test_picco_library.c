@@ -7,6 +7,8 @@
 #include <string.h>
 
 static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
 static void check(const char *name, const char *parent, picco_lib_kind_t kind,
                   const char *series, const char *title, const char *author,
@@ -141,6 +143,15 @@ int main(void)
             failures++;
         }
     }
+
+    /* First/Latest paging jumps (earliest-first chapter lists). */
+    CHECK(picco_lib_page_first(500, 9) == 0);
+    CHECK(picco_lib_page_latest(500, 9) == 495);
+    CHECK(picco_lib_page_latest(9, 9) == 0);
+    CHECK(picco_lib_page_latest(10, 9) == 9);
+    CHECK(picco_lib_page_latest(0, 9) == 0);
+    CHECK(picco_lib_page_latest(500, 8) == 496);
+    CHECK(picco_lib_page_latest(500, 0) == 0);
 
     if (failures) {
         printf("%d failure(s)\n", failures);

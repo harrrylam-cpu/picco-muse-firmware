@@ -478,9 +478,13 @@ class PageGeometryTest(unittest.TestCase):
 
     def test_footers_clear_content(self):
         # Books/Manga grid: 3 rows of cells, then Prev/Next at g_h-60.
-        cell_h = int(grab(r"const int cell_w = 146, gap_x = 9, top = 66, cell_h = (\d+);",
-                          "grid cell").group(1))
+        cell_h = int(grab(r"const int cell_h = manga \? (\d+) : (\d+);",
+                          "grid cell").group(2))
         self.assertLessEqual(66 + 2 * (cell_h + 8) + cell_h, H - 60)
+        manga_h = int(grab(r"const int cell_h = manga \? (\d+) : (\d+);",
+                           "manga cell").group(1))
+        # Manga shelf: menu bar 60..104, grid from 112, footer g_h-60.
+        self.assertLessEqual(112 + 2 * (manga_h + 8) + manga_h, H - 60)
         # Today lanes: 7 rows from 176, footer at g_h-60.
         self.assertLessEqual(176 + 6 * 78 + 72, H - 60)
         # Apps & Store: 3 grid rows from 76 (th 118) end 446, GET MORE
@@ -677,12 +681,21 @@ class LibraryButtonsTest(unittest.TestCase):
         # Labels fit their 88px buttons at FONT_M16.
         for label in ("Refresh", "Download", "Syncing"):
             self.assertLessEqual(len(label) * CHAR_W["FONT_M16"], 88 - 8, label)
-        body = fn_slice("render_grid")
-        self.assertIn('"Refresh", ACT_PICCO_LIB_REFRESH', body)
-        self.assertIn('sy.running ? "Syncing" : "Download", ACT_PICCO_SYNC_NOW', body)
-        # Only Books/Manga get them, and even an empty shelf does.
-        self.assertIn("s_cur_lib == PICCO_LIB_BOOKS || s_cur_lib == PICCO_LIB_MANGA", body)
-        self.assertIn("draw_grid_footer();   /* Download is exactly", body)
+        body = fn_slice("draw_list_footer")
+        self.assertIn('"Refresh",', body)
+        self.assertIn("ACT_PICCO_LIB_REFRESH", body)
+        self.assertIn('sy.running ? "Syncing" : "Download",', body)
+        self.assertIn("ACT_PICCO_SYNC_NOW", body)
+        # Manga footer: First/Prev/Refresh/Download/Next/Latest slots.
+        manga_rects = [(12, 64), (82, 64), (152, 80), (238, 88),
+                       (332, 64), (402, 64)]
+        for (x, w), (x2, _w2) in zip(manga_rects, manga_rects[1:]):
+            self.assertGreaterEqual(x2 - (x + w), 6)
+        self.assertLessEqual(manga_rects[-1][0] + manga_rects[-1][1], W - 12)
+        for _x, w in manga_rects:
+            self.assertGreaterEqual(w, MIN_HIT)
+        grid = fn_slice("render_grid")
+        self.assertIn("draw_grid_footer();   /* Download is exactly", grid)
 
     def test_guards_and_sync_finish_rescan(self):
         for fn in ("library_refresh", "library_download"):
@@ -695,6 +708,60 @@ class LibraryButtonsTest(unittest.TestCase):
         # Download stays on the shelf; sync-finish rescans it (not Search).
         self.assertIn("Download from Books/Manga", UI)
         self.assertIn('strcmp(s_list_title, "Search") != 0', UI)
+
+
+class RamSerializationTest(unittest.TestCase):
+    """1f22d67 log: Apps tap -> catalog TLS -> reboot; heap min 2K."""
+
+    def test_apps_open_no_store_refresh_no_cjson(self):
+        self.assertNotIn("picco_store_refresh_start", fn_slice("open_apps_store"))
+        self.assertNotIn("picco_store_refresh_start", fn_slice("open_store_page"))
+        self.assertNotIn("cJSON_Parse", fn_slice("scan_apps"))
+        # Refresh is explicit on the Store page, gated.
+        self.assertIn("Refresh catalog", UI)
+        self.assertIn('heavy_gate("Store")', UI)
+
+    def test_heavy_gate_serializes(self):
+        body = fn_slice("heavy_busy_what")
+        for what in ('"Sync"', '"Store"', '"MangaDex"', '"Catalog"',
+                     '"Comics"', '"dash"'):
+            self.assertIn(what, body)
+        for gate in ('heavy_gate("Sync")', 'heavy_gate("Comics")',
+                     'heavy_gate("MangaDex")', 'heavy_gate("Catalog")',
+                     'heavy_gate("dash")'):
+            self.assertIn(gate, UI)
+
+    def test_font_switch_clamped(self):
+        self.assertIn("FONTS[s_cfg.font > 1 ? 0 : s_cfg.font]", UI)
+        self.assertIn("SIZES[s_cfg.size & 3]", UI)
+        self.assertIn("if (s_cfg.font > 1) s_cfg.font = 0;",
+                      fn_slice("save_cfg"))
+
+
+class MangaMenuSplitTest(unittest.TestCase):
+    """Earliest-first, menu bar, Unread|Read split (Harry)."""
+
+    def test_menu_and_lanes(self):
+        menu = fn_slice("draw_manga_menu")
+        for act in ("ACT_PICCO_MANGA_SORT", "ACT_PICCO_LIST_FIRST",
+                    "ACT_PICCO_LIST_LATEST", "ACT_PICCO_OPDS_SEARCH",
+                    "ACT_PICCO_MANGA_HIDE_READ"):
+            self.assertIn(act, menu)
+        lanes = fn_slice("render_manga_lanes")
+        self.assertIn("UNREAD (%d)", lanes)
+        self.assertIn("READ (%d)", lanes)
+        self.assertIn("Delete all read", lanes)
+        self.assertIn("ACT_PICCO_NEWS_CLEAR_READ", lanes)
+        # Lane geometry: 9 rows from 138 (56+4), delete btn, footer.
+        self.assertLessEqual(138 + 8 * 60 + 56, 684)
+        self.assertLessEqual(684 + 44, H - 60)
+        # Menu bar slots fit the panel.
+        self.assertLessEqual(380 + 88, W - 12)
+
+    def test_read_state_and_jump(self):
+        self.assertIn("picco_manga_read_state", UI)
+        self.assertIn("picco_lib_page_latest", UI)
+        self.assertIn("earliest first", UI)
 
 
 class ComicsBadCacheTest(unittest.TestCase):

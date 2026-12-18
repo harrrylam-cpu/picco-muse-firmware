@@ -137,7 +137,7 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 128 * 1024) { fclose(f); return n; }
+    if (sz <= 0 || sz > 64 * 1024) { fclose(f); return n; } /* parse cap: UI task reads this */
     char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { fclose(f); return n; }
     size_t got = fread(buf, 1, (size_t)sz, f);

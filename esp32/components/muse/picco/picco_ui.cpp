@@ -25,7 +25,9 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_comics.h"
 #include "picco_tetris.h"
 #include "picco_words.h"
+#include "picco_cantonese.h"
 #include "picco_reader.h"
+#include "picco_library.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
 #include "picco_upload.h"
@@ -113,6 +115,7 @@ enum HubPage {
     HUB_COMICS,    /* standalone xkcd doomscroll (Comics tile) */
     HUB_TETRIS,    /* landscape Tetris (Apps grid, first tile) */
     HUB_WORDS,     /* toddler word game with dash (Apps grid, second tile) */
+    HUB_CANTONESE, /* Cantonese lessons with dash (Apps grid, third tile) */
 };
 
 enum KbTarget {
@@ -136,6 +139,10 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_ITEM_BASE = 230,      /* up to 10 visible list rows */
     ACT_PICCO_LIST_PREV = 245,
     ACT_PICCO_LIST_NEXT = 246,
+    ACT_PICCO_LIST_FIRST = 253,  /* jump to earliest (manga menu/footer) */
+    ACT_PICCO_LIST_LATEST = 254, /* jump to latest */
+    ACT_PICCO_MANGA_SORT = 257,  /* manga menu: Earliest <-> Latest */
+    ACT_PICCO_MANGA_HIDE_READ = 258, /* manga menu: split <-> hide read */
     ACT_PICCO_READ_PREV = 247,
     ACT_PICCO_READ_NEXT = 248,
     ACT_PICCO_READ_TRASH = 249,   /* news: delete this article, show the next */
@@ -204,11 +211,44 @@ static picco_lib_t s_cur_lib = PICCO_LIB_NEWS;
 static char s_cur_dir[192] = "/sdcard/news";
 static picco_item_t s_items[PICCO_LIST_MAX];
 static bool s_item_fav[PICCO_LIST_MAX];   /* starred (favorite) rows in the merged list */
+/* Manga read state per listed item (0 unread, 1 in progress, 2 read),
+ * computed when a manga list loads; lanes render from these. */
+static uint8_t s_item_read[PICCO_LIST_MAX];
+static int16_t s_item_page[PICCO_LIST_MAX];
+static int16_t s_item_pages[PICCO_LIST_MAX];
+static bool s_manga_hide_read = false;  /* menu toggle: split vs unread only */
+static int s_lane_map[18];              /* split-lane row -> item index */
+static int s_lane_offset = 0;           /* shared lane page offset */
+static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
 static char s_list_title[32] = "Books";   /* grid header: Books/Manga/Favorites + Recent/Search */
 static int s_item_count = 0;
 static int s_list_offset = 0;
 static size_t s_last_page_chars = 650;
 static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its folder, 1-based */
+
+static void open_list_item(int idx);
+static bool manga_lane_view(void)
+{
+    /* A series' chapter list (not the shelf): split Unread/Read. */
+    return s_cur_lib == PICCO_LIB_MANGA &&
+           strcmp(s_cur_dir, "/sdcard/manga") != 0;
+}
+static void manga_compute_read_states(void)
+{
+    memset(s_item_read, 0, sizeof(s_item_read));
+    memset(s_item_page, 0, sizeof(s_item_page));
+    memset(s_item_pages, 0, sizeof(s_item_pages));
+    if (s_cur_lib != PICCO_LIB_MANGA) return;
+    int n = s_item_count;
+    if (n > PICCO_LIST_MAX) n = PICCO_LIST_MAX;
+    for (int i = 0; i < n; i++) {
+        int page = 0, pages = 0;
+        s_item_read[i] = (uint8_t)picco_manga_read_state(
+            s_items[i].path, &page, &pages);
+        s_item_page[i] = (int16_t)page;
+        s_item_pages[i] = (int16_t)pages;
+    }
+}
 
 static int s_opds_srv = 0;
 static picco_opds_entry_t s_opds_entries[PICCO_OPDS_MAX_ENTRIES];
@@ -256,6 +296,8 @@ static int s_comic_at = 0;            /* 0 = nothing yet / latest unknown */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
+static int64_t s_comic_started_us = 0;  /* for the loading clock */
+static int s_comic_shown_s = -1;
 
 /* Tetris (landscape): logic in picco_tetris.c; this page owns the
  * gravity deadline, pause state and the NVS high score. Leaving the
@@ -283,6 +325,21 @@ static int64_t s_words_blink_next_us = 0;
 static void open_words(void);
 static void words_action(int row);   /* ROW_BASE rows, page-checked */
 static void words_save_stars(void);
+
+/* Cantonese lessons: logic in picco_cantonese.c; this page owns the
+ * view (home / lesson / tone guide), the celebrate clock and the
+ * persisted XP/streak progress. */
+static picco_cantonese_t s_can;
+static picco_cantonese_progress_t s_can_prog;
+static bool s_can_started = false;   /* progress loaded from NVS */
+static bool s_can_in_lesson = false; /* a session exists in s_can */
+static int s_can_view = 0;           /* 0 home, 1 lesson, 2 tone guide */
+static int s_can_anim_frame = 0;
+static int64_t s_can_anim_next_us = 0;
+static int64_t s_can_blink_next_us = 0;
+static void open_cantonese(void);
+static void cantonese_action(int row);  /* ROW_BASE rows, page-checked */
+static void cantonese_save(void);
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -407,6 +464,38 @@ static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per s
 /* Toast: a short message at the bottom of any Hub page. */
 static char s_toast[64];
 static int64_t s_toast_until_us = 0;
+/* Heavy network jobs (sync / store / comics / dash / MangaDex) each
+ * spin a TLS stack; run together they exhaust internal/DMA RAM
+ * (Harry's 1f22d67 log: heap min 2K, DMA under the 16K the link
+ * needs, Apps tap rebooted in the catalog refresh). One at a time:
+ * user starts get a "busy" toast instead of a concurrent TLS. */
+static void toast(const char *msg);
+static const char * heavy_busy_what(void)
+{
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    if (sy.running) return "Sync";
+    picco_store_status_t st = {};
+    picco_store_get_status(&st);
+    if (st.busy) return "Store";
+    if (s_md_busy || s_md_downloading) return "MangaDex";
+    if (s_opds_busy) return "Catalog";
+    if (s_comic_busy) return "Comics";
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (ms.busy) return "dash";
+    return nullptr;
+}
+static bool heavy_gate(const char *self)
+{
+    const char *what = heavy_busy_what();
+    if (!what || (self && strcmp(what, self) == 0)) return true;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Busy: %s running - try again in a bit", what);
+    toast(msg);
+    return false;
+}
+
 static void toast(const char *msg)
 {
     strlcpy(s_toast, msg, sizeof(s_toast));
@@ -790,6 +879,7 @@ static void load_ui_state(void)
         s_item_count = s_cur_lib == PICCO_LIB_RECENT
                            ? build_recent_favorites()
                            : picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+        manga_compute_read_states();
         s_list_focus = (lf >= -1 && lf < s_item_count) ? lf : (s_item_count ? 0 : -1);
         s_list_offset = s_list_focus > 0 ? (s_list_focus / 9) * 9 : 0;
         s_resume_page = HUB_LIST;
@@ -892,6 +982,7 @@ static void open_library(picco_lib_t lib, const char *dir)
     memset(s_item_fav, 0, sizeof(s_item_fav));
     clear_thumbs();
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
     s_list_offset = 0;
     s_list_focus = s_item_count > 0 ? 0 : -1;
     enter_page(HUB_LIST);
@@ -1073,6 +1164,13 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
         delete job;
         return;
     }
+    if (!heavy_gate("Catalog")) {
+        delete job;
+        strlcpy(s_opds_status, "Busy - another download is running, try again",
+                sizeof(s_opds_status));
+        request_draw();
+        return;
+    }
     s_opds_busy = true;
     strlcpy(s_opds_status, status_msg, sizeof(s_opds_status));
     request_draw();
@@ -1190,6 +1288,13 @@ static void start_md_job(MdJob *job, const char *status_msg)
         delete job;
         return;
     }
+    if (!heavy_gate("MangaDex")) {
+        delete job;
+        strlcpy(s_md_status, "Busy - another download is running, try again",
+                sizeof(s_md_status));
+        request_draw();
+        return;
+    }
     if (!s_md_series)
         s_md_series = (picco_md_series_t *)heap_caps_calloc(
             MD_SERIES_MAX, sizeof(picco_md_series_t),
@@ -1242,12 +1347,14 @@ static void start_md_job(MdJob *job, const char *status_msg)
  * s_comic_busy clears before the best-effort prefetch of the next
  * older comic, so doomscrolling never waits on the warm-up (the
  * module mutex keeps .part writes from colliding). */
-struct ComicJob { int num; };   /* 0 = latest */
+struct ComicJob { int num; int dir; int skips; };  /* num 0 = latest; dir: skip toward older(+1)/newer(-1) */
 
 static void comic_worker(void *arg)
 {
     ComicJob *job = static_cast<ComicJob *>(arg);
     int target = job->num;
+    int dir = job->dir ? job->dir : 1;
+    int skips = job->skips;
     delete job;
     picco_comic_t meta = {};
     char img_path[96] = {0};
@@ -1275,6 +1382,34 @@ static void comic_worker(void *arg)
                     strlcpy(err, "This comic didn't decode", sizeof(err));
                 /* Negative-cache it: no re-download/re-decode loop. */
                 picco_comics_mark_bad(meta.num, err);
+                if (skips < 2 && meta.num > 1) {
+                    /* Auto-skip to the neighbouring comic with a note,
+                     * instead of leaving Harry on a bad screen. */
+                    int next = meta.num - dir;
+                    if (next >= 1) {
+                        char note[96];
+                        snprintf(note, sizeof(note),
+                                 "xkcd #%d didn't decode - showing #%d",
+                                 meta.num, next);
+                        s_comic_busy = false;
+                        auto *nj = new ComicJob{next, dir, skips + 1};
+                        s_comic_busy = true;
+                        s_comic_started_us = esp_timer_get_time();
+                        strlcpy(s_comic_status, note, sizeof(s_comic_status));
+                        request_draw();
+                        if (!picco_task_spawn(comic_worker, "picco_comics",
+                                              10240, nj, 3)) {
+                            delete nj;
+                            s_comic_busy = false;
+                            strlcpy(s_comic_status,
+                                    "Out of memory - try Older",
+                                    sizeof(s_comic_status));
+                            request_draw();
+                        }
+                        picco_task_exit();
+                        return;
+                    }
+                }
             } else if (rr == PICCO_COMIC_RENDER_TRANSIENT && !err[0]) {
                 strlcpy(err, "Couldn't show it just now - try again",
                         sizeof(err));
@@ -1306,12 +1441,13 @@ static void comic_worker(void *arg)
     picco_task_exit();
 }
 
-static void start_comic_job(int num)
+static void start_comic_job(int num, int dir = 1)
 {
     if (s_comic_busy) {
         toast("Still loading the comic");
         return;
     }
+    if (!heavy_gate("Comics")) return;
     if (!picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         strlcpy(s_comic_status,
@@ -1321,8 +1457,10 @@ static void start_comic_job(int num)
         return;
     }
     picco_comics_init();
-    auto *job = new ComicJob{num};
+    auto *job = new ComicJob{num, dir, 0};
     s_comic_busy = true;
+    s_comic_started_us = esp_timer_get_time();
+    s_comic_shown_s = -1;
     if (num > 0)
         snprintf(s_comic_status, sizeof(s_comic_status),
                  "Loading xkcd #%d...", num);
@@ -1367,7 +1505,7 @@ static void comic_turn(int dir)
         toast("That's the newest xkcd");
         return;
     }
-    start_comic_job(target);
+    start_comic_job(target, dir);
 }
 
 static void draw_header(Screen &screen, const char *title, bool show_back)
@@ -1920,7 +2058,7 @@ static void activate_safe(int row)
         picco_safemode_clear_and_reboot();
         break;
     case 4:
-        if (picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+        if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
         else toast("Syncing");
         break;
     case 5:
@@ -2278,9 +2416,50 @@ static char *read_small_file(const char *path, size_t max)
     return b;
 }
 
+/* Extract a top-level string field ("name"/"type") from an app JSON
+ * head without a full cJSON parse: Apps opening used to parse every
+ * the apps folder JSON files (up to 64 KB each) on the UI task, which with
+ * internal RAM already squeezed by Wi-Fi/link is the prime suspect
+ * for the Apps-tap reboot on 1f22d67. Bounded, allocation-free,
+ * filename fallback stays. */
+static bool app_json_string(const char *js, const char *key,
+                            char *out, size_t cap)
+{
+    char pat[24];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(js, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return false;
+    p++;
+    size_t n = 0;
+    while (*p && *p != '"' && n + 1 < cap) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'u') {          /* \uXXXX: not worth decoding */
+                out[n++] = '?';
+                p++;
+                for (int i = 0; i < 4 && *p; i++) p++;
+                continue;
+            }
+            out[n++] = *p == 'n' ? ' ' : *p;
+            p++;
+        } else {
+            out[n++] = *p++;
+        }
+    }
+    out[n] = '\0';
+    return n > 0;
+}
+
 static void scan_apps(void)
 {
-    /* Tetris and Words are firmware, not card files: synthetic first
+    /* Tetris, Words and Cantonese are firmware, not card files:
+     * synthetic first
      * tiles, so they are always in Apps (even with no card) and
      * can't be deleted. */
     s_app_count = 0;
@@ -2292,6 +2471,10 @@ static void scan_apps(void)
     wrd.path[0] = '\0';
     strlcpy(wrd.name, "Words", sizeof(wrd.name));
     strlcpy(wrd.type, "words", sizeof(wrd.type));
+    AppEntry &can = s_apps[s_app_count++];
+    can.path[0] = '\0';
+    strlcpy(can.name, "Cantonese", sizeof(can.name));
+    strlcpy(can.type, "cantonese", sizeof(can.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2299,19 +2482,25 @@ static void scan_apps(void)
         size_t l = strlen(e->d_name);
         if (e->d_name[0] == '.' || l < 6 || strcmp(e->d_name + l - 5, ".json") != 0) continue;
         AppEntry &a = s_apps[s_app_count];
+        memset(&a, 0, sizeof(a));   /* never stale name/type from a prior scan */
         snprintf(a.path, sizeof(a.path), PICCO_APPS_DIR "/%.80s", e->d_name);
         strlcpy(a.name, e->d_name, sizeof(a.name));
         char *dot = strrchr(a.name, '.');
         if (dot) *dot = '\0';
-        char *js = read_small_file(a.path, 64 * 1024);
-        if (js) {
-            cJSON *r = cJSON_Parse(js);
-            const cJSON *nm = r ? cJSON_GetObjectItem(r, "name") : nullptr;
-            if (cJSON_IsString(nm)) strlcpy(a.name, nm->valuestring, sizeof(a.name));
-            const cJSON *tp = r ? cJSON_GetObjectItem(r, "type") : nullptr;
-            strlcpy(a.type, cJSON_IsString(tp) ? tp->valuestring : "", sizeof(a.type));
-            cJSON_Delete(r);
-            free(js);
+        /* Head only (2 KB): name/type live at the top of every app
+         * file we ship; a huge or damaged file still lists by
+         * filename and opens (or reports damaged) on tap. */
+        FILE *f = fopen(a.path, "rb");
+        if (f) {
+            char head[2048];
+            size_t got = fread(head, 1, sizeof(head) - 1, f);
+            fclose(f);
+            head[got] = '\0';
+            char buf[48];
+            if (app_json_string(head, "name", buf, sizeof(buf)))
+                strlcpy(a.name, buf, sizeof(a.name));
+            if (app_json_string(head, "type", buf, sizeof(buf)))
+                strlcpy(a.type, buf, sizeof(a.type));
         }
         s_app_count++;
     }
@@ -2340,6 +2529,7 @@ static void open_app(int i)
     if (i < 0 || i >= s_app_count) return;
     if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
     if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
+    if (strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2406,6 +2596,7 @@ static void row_box(Screen &screen, Rect r, bool focused, const char *title, con
 
 static const uint8_t *app_icon_for(const char *type)
 {
+    if (!type) return PICCO_ICON_APPS;
     if (strcmp(type, "timer") == 0 || strcmp(type, "stopwatch") == 0 || strcmp(type, "countdown") == 0)
         return PICCO_ICON_RECENT;
     if (strcmp(type, "checklist") == 0) return PICCO_ICON_BOOK;
@@ -2415,6 +2606,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     return PICCO_ICON_APPS;
 }
 
@@ -2426,6 +2618,10 @@ static void render_apps(Screen &screen)
 {
     draw_header(screen, "Apps & Store", true);
     auto &t = screen.frame().target();
+    if (s_app_count < 0) s_app_count = 0;
+    if (s_app_count > 48) s_app_count = 48;
+    if (s_store_count < 0) s_store_count = 0;
+    if (s_store_count > PICCO_STORE_MAX) s_store_count = PICCO_STORE_MAX;
     const int pages = s_app_count > 0 ? (s_app_count + 11) / 12 : 1;
     if (s_apps_page >= pages) s_apps_page = pages - 1;
     if (s_apps_page < 0) s_apps_page = 0;
@@ -2444,7 +2640,11 @@ static void render_apps(Screen &screen)
         draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 14, 44, app_icon_for(s_apps[g].type), f);
         char label[32];
         strlcpy(label, s_apps[g].name, sizeof(label));
-        while (label[0] && text_width(FONT_M14, label) > tw - 12) label[strlen(label) - 1] = '\0';
+        while (label[0] && text_width(FONT_M14, label) > tw - 12) {
+            size_t ln = strlen(label) - 1;
+            while (ln > 0 && ((unsigned char)label[ln] & 0xC0) == 0x80) ln--;
+            label[ln] = '\0';   /* chop whole UTF-8 characters */
+        }
         draw_text_centered(r.x + tw / 2, r.y + th - 32, FONT_M14, label, f ? Color::White : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
@@ -2510,7 +2710,10 @@ static void render_store(Screen &screen)
         row_box(screen, Rect{14, (int16_t)(94 + k * 96), (int16_t)(g_w - 28), 88}, s_keys_used && s_store_focus == i, title, sub, k);
     }
     if (s_store_count == 0 && !st.busy)
-        draw_wrapped(30, 200, g_w - 60, FONT_M14, "The catalog is empty or couldn't be loaded. Connect to Wi-Fi and open the Store again.", 3, 4, true, Color::DarkGray);
+        draw_wrapped(30, 200, g_w - 60, FONT_M14, "The catalog is empty. Tap Refresh catalog (needs Wi-Fi).", 3, 4, true, Color::DarkGray);
+    draw_button(screen, Rect{(int16_t)(g_w / 2 - 110), (int16_t)(g_h - 60), 220, 48},
+                st.busy ? "Refreshing..." : "Refresh catalog",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7), !st.busy);
 }
 
 static void store_reload(void)
@@ -2518,6 +2721,8 @@ static void store_reload(void)
     if (!s_store_items)
         s_store_items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
     s_store_count = s_store_items ? picco_store_items(s_store_items, PICCO_STORE_MAX) : 0;
+    if (s_store_count < 0) s_store_count = 0;
+    if (s_store_count > PICCO_STORE_MAX) s_store_count = PICCO_STORE_MAX;
     if (s_store_focus >= s_store_count) s_store_focus = s_store_count ? s_store_count - 1 : 0;
 }
 
@@ -2526,7 +2731,9 @@ static void open_store_page(void)
 {
     store_reload();
     s_store_focus = 0;
-    picco_store_refresh_start();
+    /* Cached catalog only: auto-starting the catalog TLS refresh here
+     * is what rebooted the Picco on Apps tap (1f22d67 log). Refresh
+     * is explicit: the Refresh catalog button below. */
     enter_page(HUB_STORE);
 }
 
@@ -2539,7 +2746,9 @@ static void open_apps_store(void)
     store_reload();
     s_apps_focus = 0;
     s_apps_page = 0;
-    picco_store_refresh_start();
+    /* No catalog TLS refresh on Apps open (crash root cause); the
+     * preview reads the cached catalog. Refresh lives on the Store
+     * page behind "All store items". */
     enter_page(HUB_APPS);
 }
 
@@ -2549,7 +2758,7 @@ static void store_activate(int idx)
 {
     if (idx < 0 || idx >= s_store_count || !s_store_items) return;
     const picco_store_item_t &it = s_store_items[idx];
-    if (!it.installed) picco_store_install_start(idx);
+    if (!it.installed) { if (heavy_gate("Store")) picco_store_install_start(idx); }
     else if (strcmp(it.kind, "app") == 0) {
         scan_apps();
         for (int i = 0; i < s_app_count; ++i)
@@ -2886,6 +3095,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
+    if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -2908,7 +3118,14 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         return;
     }
-    if (s_page == HUB_STORE) s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
+    if (s_page == HUB_STORE) {
+        if (row == 7) {   /* explicit catalog refresh, gated */
+            if (heavy_gate("Store")) picco_store_refresh_start();
+            request_draw();
+            return;
+        }
+        s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
+    }
     else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) s_app_idx = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
     apps_key(PICCO_KEY_SELECT);
 }
@@ -2916,7 +3133,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
     if (s_page != HUB_APPS) return;
-    s_apps_focus = s_apps_page * 12 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
+    int focus = s_apps_page * 12 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
+    if (focus < 0 || focus >= s_app_count) return;
+    s_apps_focus = focus;
     apps_key(PICCO_KEY_SELECT);
 }
 
@@ -3419,6 +3638,16 @@ static void load_cfg(void)
 
 static void save_cfg(void)
 {
+    /* Persist only valid values (font switch crash-proofing): a bad
+     * blob must never come back at boot. */
+    if (s_cfg.font > 1) s_cfg.font = 0;
+    if (s_cfg.size > 3) s_cfg.size = 2;
+    if (s_cfg.zones > 2) s_cfg.zones = 0;
+    if (s_cfg.refresh > 4) s_cfg.refresh = 2;
+    if (s_cfg.sleep > 3) s_cfg.sleep = 0;
+    if (s_cfg.spacing > 2) s_cfg.spacing = 1;
+    if (s_cfg.margins > 2) s_cfg.margins = 1;
+    if (s_cfg.dark > 1) s_cfg.dark = 0;
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg));
@@ -3522,6 +3751,7 @@ static void delete_library_item(int idx)
     else {
         memset(s_item_fav, 0, sizeof(s_item_fav));
         s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
     }
     if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
     if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
@@ -3534,7 +3764,14 @@ static void delete_library_item(int idx)
 
 static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
 {
-    int idx = s_list_offset + (int)(ev.action - ACT_PICCO_DEL_BASE);
+    int row = (int)(ev.action - ACT_PICCO_DEL_BASE);
+    if (s_page == HUB_LIST && manga_lane_view()) {
+        /* Right (Read) lane rows reuse these ids to open, not delete. */
+        if (row >= 0 && row < 9 && s_lane_map[9 + row] >= 0)
+            open_list_item(s_lane_map[9 + row]);
+        return;
+    }
+    int idx = s_list_offset + row;
     if (idx < 0 || idx >= s_item_count) return;
     int64_t now = esp_timer_get_time();
     if (s_del_armed == idx && now < s_del_until_us) {
@@ -3549,9 +3786,160 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
     toast(msg);
 }
 
-static void render_grid(Screen &screen, const char *title)
+/* Visible manga menu bar (Harry: "a menu like the news menu"):
+ * sort order, jump to earliest/latest, search, read-lane toggle. */
+static void draw_manga_menu(Screen &screen)
+{
+    const int y = 60, h = 44;
+    draw_button(screen, Rect{12, (int16_t)y, 104, (int16_t)h},
+                picco_reader_manga_latest() ? "Latest" : "Earliest",
+                ACT_PICCO_MANGA_SORT, true);
+    draw_button(screen, Rect{124, (int16_t)y, 72, (int16_t)h}, "First",
+                ACT_PICCO_LIST_FIRST);
+    draw_button(screen, Rect{204, (int16_t)y, 80, (int16_t)h}, "Latest",
+                ACT_PICCO_LIST_LATEST);
+    draw_button(screen, Rect{292, (int16_t)y, 80, (int16_t)h}, "Search",
+                ACT_PICCO_OPDS_SEARCH);
+    draw_button(screen, Rect{380, (int16_t)y, 88, (int16_t)h},
+                s_manga_hide_read ? "Show read" : "Hide read",
+                ACT_PICCO_MANGA_HIDE_READ);
+}
+
+/* Books/Manga footer. Manga gets First/Latest jumps flanking paging
+ * (one tap to Ch.1 or the newest, however many chapters). */
+static void draw_list_footer(Screen &screen, int offset, int count, int per)
+{
+    const int y = g_h - 60;
+    if (s_cur_lib == PICCO_LIB_MANGA) {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        if (offset > 0) {
+            draw_button(screen, Rect{12, (int16_t)y, 64, 48}, "First",
+                        ACT_PICCO_LIST_FIRST);
+            draw_button(screen, Rect{82, (int16_t)y, 64, 48}, "Prev",
+                        ACT_PICCO_LIST_PREV);
+        }
+        draw_button(screen, Rect{152, (int16_t)y, 80, 48}, "Refresh",
+                    ACT_PICCO_LIB_REFRESH);
+        draw_button(screen, Rect{238, (int16_t)y, 88, 48},
+                    sy.running ? "Syncing" : "Download",
+                    ACT_PICCO_SYNC_NOW, sy.running);
+        if (offset + per < count) {
+            draw_button(screen, Rect{332, (int16_t)y, 64, 48}, "Next",
+                        ACT_PICCO_LIST_NEXT);
+            draw_button(screen, Rect{402, (int16_t)y, 64, 48}, "Latest",
+                        ACT_PICCO_LIST_LATEST);
+        }
+        return;
+    }
+    if (offset > 0)
+        draw_button(screen, Rect{18, (int16_t)y, 104, 48}, "Prev",
+                    ACT_PICCO_LIST_PREV);
+    if (s_cur_lib == PICCO_LIB_BOOKS) {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        draw_button(screen, Rect{142, (int16_t)y, 88, 48}, "Refresh",
+                    ACT_PICCO_LIB_REFRESH);
+        draw_button(screen, Rect{250, (int16_t)y, 88, 48},
+                    sy.running ? "Syncing" : "Download",
+                    ACT_PICCO_SYNC_NOW, sy.running);
+    }
+    if (offset + per < count)
+        draw_button(screen, Rect{358, (int16_t)y, 104, 48}, "Next",
+                    ACT_PICCO_LIST_NEXT);
+}
+
+static void manga_state_label(int idx, char *out, size_t cap)
+{
+    if (s_item_read[idx] == 2) {
+        strlcpy(out, "Read", cap);
+    } else if (s_item_read[idx] == 1) {
+        if (s_item_pages[idx] > 0)
+            snprintf(out, cap, "p. %d/%d - %d%%", s_item_page[idx],
+                     s_item_pages[idx],
+                     s_item_page[idx] * 100 / s_item_pages[idx]);
+        else
+            snprintf(out, cap, "p. %d", s_item_page[idx]);
+    } else {
+        strlcpy(out, "Unread", cap);
+    }
+}
+
+/* Chapter list, News-style split screen (Harry): Unread left, Read
+ * right as the manual deletion queue (Delete-all-read under it,
+ * never auto-delete). Earliest first in both lanes. Hide-read
+ * collapses to one full-width unread lane. */
+static void render_manga_lanes(Screen &screen, const char *title)
 {
     draw_header(screen, title, true);
+    draw_manga_menu(screen);
+    auto &t = screen.frame().target();
+    int left_idx[PICCO_LIST_MAX], right_idx[PICCO_LIST_MAX];
+    int nl = 0, nr = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++) {
+        if (s_item_read[i] == 2) right_idx[nr++] = i;
+        else left_idx[nl++] = i;
+    }
+    const int per = 9;
+    int lane_count = nl > nr ? nl : nr;
+    if (s_lane_offset > 0 && s_lane_offset >= lane_count)
+        s_lane_offset = picco_lib_page_latest(lane_count, per);
+    for (int i = 0; i < 18; i++) s_lane_map[i] = -1;
+    const bool split = !s_manga_hide_read;
+    const int lx = 12, lw = split ? 218 : g_w - 24;
+    const int rx = 248, rw = 218;
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "UNREAD (%d)", nl);
+    draw_text(lx + 2, 112, FONT_M14, hdr, Color::DarkGray);
+    if (split) {
+        snprintf(hdr, sizeof(hdr), "READ (%d)", nr);
+        draw_text(rx + 2, 112, FONT_M14, hdr, Color::DarkGray);
+        t.fill(Rect{239, 108, 2, 570}, Paint::solid(Color::DarkGray));
+    }
+    const int top = 138, row_h = 56, gap = 4;
+    auto draw_lane = [&](const int *idxs, int n, int x, int w, int base) {
+        for (int r = 0; r < per; r++) {
+            int at = s_lane_offset + r;
+            if (at >= n) break;
+            int idx = idxs[at];
+            s_lane_map[base + r] = idx;
+            Rect rr{(int16_t)x, (int16_t)(top + r * (row_h + gap)),
+                    (int16_t)w, (int16_t)row_h};
+            bool read = s_item_read[idx] == 2;
+            if (read) t.fill(rr, Paint::solid(Color::LightGray), 10);
+            else t.stroke(rr, Paint::solid(Color::Black), 2, 10);
+            char plain[64];
+            name_without_ext(s_items[idx].name, plain, sizeof(plain));
+            draw_wrapped(rr.x + 10, rr.y + 6, w - 20, FONT_M16, plain,
+                         1, 0, false);
+            char st[40];
+            manga_state_label(idx, st, sizeof(st));
+            draw_text(rr.x + 10, rr.y + 34, FONT_M14, st,
+                      read ? Color::Black : Color::DarkGray);
+            auto act = (freeink::ui::ActionId)(
+                (base == 0 ? ACT_PICCO_ITEM_BASE : ACT_PICCO_DEL_BASE) + r);
+            screen.frame().hit(rr, act);
+        }
+    };
+    draw_lane(left_idx, nl, lx, lw, 0);
+    if (split) {
+        draw_lane(right_idx, nr, rx, rw, 9);
+        bool armed = esp_timer_get_time() < s_del_read_armed_until_us;
+        draw_button(screen, Rect{(int16_t)rx, 684, (int16_t)rw, 44},
+                    armed ? "Tap again to delete" : "Delete all read",
+                    ACT_PICCO_NEWS_CLEAR_READ, armed);
+    }
+    if (nl == 0 && nr == 0)
+        draw_text_centered(g_w / 2, 300, FONT_M20, "No chapters here yet");
+    draw_list_footer(screen, s_lane_offset, lane_count, per);
+}
+
+static void render_grid(Screen &screen, const char *title)
+{
+    if (manga_lane_view()) { render_manga_lanes(screen, title); return; }
+    draw_header(screen, title, true);
+    const bool manga = s_cur_lib == PICCO_LIB_MANGA;
+    if (manga) draw_manga_menu(screen);
     auto &t = screen.frame().target();
     if (s_keys_used && s_list_focus == -1) {
         Rect back_r{8, 6, 76, 44};
@@ -3563,16 +3951,7 @@ static void render_grid(Screen &screen, const char *title)
      * Prev/Next in the same slots. 20px gaps so draw_button's 10px hit
      * growth never overlaps a neighbour. */
     auto draw_grid_footer = [&]() {
-        if (s_list_offset > 0) draw_button(screen, Rect{18, (int16_t)(g_h - 60), 104, 48}, "Prev", ACT_PICCO_LIST_PREV);
-        if (s_cur_lib == PICCO_LIB_BOOKS || s_cur_lib == PICCO_LIB_MANGA) {
-            picco_sync_status_t sy = {};
-            picco_sync_get_status(&sy);
-            draw_button(screen, Rect{142, (int16_t)(g_h - 60), 88, 48}, "Refresh", ACT_PICCO_LIB_REFRESH);
-            draw_button(screen, Rect{250, (int16_t)(g_h - 60), 88, 48},
-                        sy.running ? "Syncing" : "Download", ACT_PICCO_SYNC_NOW, sy.running);
-        }
-        if (s_list_offset + 9 < s_item_count)
-            draw_button(screen, Rect{358, (int16_t)(g_h - 60), 104, 48}, "Next", ACT_PICCO_LIST_NEXT);
+        draw_list_footer(screen, s_list_offset, s_item_count, 9);
     };
     if (s_item_count == 0) {
         draw_text_centered(g_w / 2, 260, FONT_M20, "Nothing here yet");
@@ -3580,16 +3959,26 @@ static void render_grid(Screen &screen, const char *title)
         draw_grid_footer();   /* Download is exactly what an empty shelf needs */
         return;
     }
-    const int cell_w = 146, gap_x = 9, top = 66, cell_h = 212;
+    const int cell_w = 146, gap_x = 9;
+    const int top = manga ? 112 : 66;
+    const int cell_h = manga ? 201 : 212;
+    const int cover_h = manga ? 140 : THUMB_H;
     for (int i = 0; i < 9 && s_list_offset + i < s_item_count; ++i) {
         const int idx = s_list_offset + i;
         const picco_item_t &it = s_items[idx];
         const int x = 14 + (i % 3) * (cell_w + gap_x);
         const int y = top + (i / 3) * (cell_h + 8);
-        Rect cover{(int16_t)(x + (cell_w - THUMB_W) / 2), (int16_t)y, (int16_t)THUMB_W, (int16_t)THUMB_H};
+        Rect cover{(int16_t)(x + (cell_w - THUMB_W) / 2), (int16_t)y, (int16_t)THUMB_W, (int16_t)cover_h};
         char plain[64], label[72];
         name_without_ext(it.name, plain, sizeof(plain));
         snprintf(label, sizeof(label), s_item_fav[idx] ? "* %.60s" : "%.63s", plain);   /* starred favorite */
+        if (manga && s_item_read[idx] == 2)
+            strlcat(label, " - Read", sizeof(label));
+        else if (manga && s_item_read[idx] == 1) {
+            char pg[24];
+            snprintf(pg, sizeof(pg), " - p.%d", s_item_page[idx]);
+            strlcat(label, pg, sizeof(label));
+        }
         if (s_thumb_state[idx] == 1 && s_thumb[idx]) {
             freeink::ui::BitmapRef bmp;
             bmp.data = s_thumb[idx];
@@ -3607,13 +3996,13 @@ static void render_grid(Screen &screen, const char *title)
             draw_wrapped(cover.x + 8, cover.y + 50, THUMB_W - 16, FONT_M16, label, 5, 4, true);
         }
         if (s_keys_used && idx == s_list_focus) {
-            Rect fr{(int16_t)(cover.x - 5), (int16_t)(cover.y - 5), (int16_t)(THUMB_W + 10), (int16_t)(THUMB_H + 10)};
+            Rect fr{(int16_t)(cover.x - 5), (int16_t)(cover.y - 5), (int16_t)(THUMB_W + 10), (int16_t)(cover_h + 10)};
             t.stroke(fr, Paint::solid(Color::Black), 4, 8);
         }
         /* The title, and a trash can beside it (tap twice: once to arm, once to delete). */
         const int trash_w = 36;
-        draw_wrapped(x, y + THUMB_H + 6, cell_w - trash_w - 4, FONT_M14, label, 2, 0, true);
-        Rect tr{(int16_t)(x + cell_w - trash_w), (int16_t)(y + THUMB_H + 4), (int16_t)trash_w, 34};
+        draw_wrapped(x, y + cover_h + 6, cell_w - trash_w - 4, FONT_M14, label, 2, 0, true);
+        Rect tr{(int16_t)(x + cell_w - trash_w), (int16_t)(y + cover_h + 4), (int16_t)trash_w, 34};
         bool armed = s_del_armed == idx && esp_timer_get_time() < s_del_until_us;
         if (armed) t.fill(tr, Paint::solid(Color::Black), 6);
         else t.stroke(tr, Paint::solid(Color::Black), 2, 6);
@@ -3623,12 +4012,12 @@ static void render_grid(Screen &screen, const char *title)
         t.fill(Rect{(int16_t)(tcx - 9), (int16_t)(ty + 8), 18, 2}, Paint::solid(tc));      /* lid */
         t.stroke(Rect{(int16_t)(tcx - 7), (int16_t)(ty + 12), 14, 17}, Paint::solid(tc), 2, 2);   /* can */
         t.fill(Rect{(int16_t)(tcx - 1), (int16_t)(ty + 15), 2, 11}, Paint::solid(tc));
-        screen.frame().hit(Rect{(int16_t)(x + cell_w - trash_w - 4), (int16_t)(y + THUMB_H), (int16_t)(trash_w + 4),
-                                (int16_t)(cell_h - THUMB_H)},
+        screen.frame().hit(Rect{(int16_t)(x + cell_w - trash_w - 4), (int16_t)(y + cover_h), (int16_t)(trash_w + 4),
+                                (int16_t)(cell_h - cover_h)},
                            (freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i));
-        screen.frame().hit(Rect{(int16_t)x, (int16_t)y, (int16_t)cell_w, (int16_t)THUMB_H},
+        screen.frame().hit(Rect{(int16_t)x, (int16_t)y, (int16_t)cell_w, (int16_t)cover_h},
                            (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
-        screen.frame().hit(Rect{(int16_t)x, (int16_t)(y + THUMB_H), (int16_t)(cell_w - trash_w - 4), (int16_t)(cell_h - THUMB_H)},
+        screen.frame().hit(Rect{(int16_t)x, (int16_t)(y + cover_h), (int16_t)(cell_w - trash_w - 4), (int16_t)(cell_h - cover_h)},
                            (freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i));
     }
     draw_grid_footer();
@@ -3646,8 +4035,8 @@ static const char *setting_value(int row)
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
     static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash (updates while asleep)"};
     switch (row) {
-    case SET_FONT: return FONTS[s_cfg.font];
-    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size];
+    case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
+    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size & 3];
     case SET_SPACING: { static const char *const V[] = {"Tight", "Normal", "Relaxed"}; return V[s_cfg.spacing % 3]; }
     case SET_MARGINS: { static const char *const V[] = {"Narrow", "Normal", "Wide"}; return V[s_cfg.margins % 3]; }
     case SET_DARK: return s_cfg.dark ? "On: white text on black" : "Off";
@@ -3807,6 +4196,7 @@ static void begin_sleep(void)
         return;
     }
     tetris_pause();   /* gravity never runs under the sleep screen */
+    cantonese_save(); /* XP/streak survive the night */
     save_ui_state();
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
@@ -3906,6 +4296,7 @@ static void relist_news(void)
 {
     if (s_cur_lib != PICCO_LIB_NEWS) return;
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
     if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
     if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
 }
@@ -4216,7 +4607,9 @@ static void render_text_reader(Screen &screen)
     const int body_y = 68, line_sp = SPACING[s_cfg.spacing % 3], mx = MARGIN[s_cfg.margins % 3];
     const int foot_h = s_cfg.zones == 2 ? 68 : 34;
     const int body_h = g_h - body_y - foot_h;
-    const int max_lines = body_h / (line_height(font) + line_sp);
+    int lh = line_height(font);
+    if (lh < 8) lh = 16;   /* never divide by a broken metric */
+    const int max_lines = body_h / (lh + line_sp);
     const Color ink = s_cfg.dark ? Color::White : Color::Black;
     if (s_cfg.dark) screen.frame().target().fill(Rect{0, 58, (int16_t)g_w, (int16_t)(g_h - 58)}, Paint::solid(Color::Black));
     const char *lead = txt;
@@ -4312,7 +4705,9 @@ static void open_dash_news(bool force)
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
     if (!st.busy && (force || !st.news || !picco_muse_reply()[0])) {
-        if (picco_muse_fresh_news() != ESP_OK)
+        if (!heavy_gate("dash")) {
+            /* busy elsewhere: cached briefing shows, no second TLS */
+        } else if (picco_muse_fresh_news() != ESP_OK)
             picco_briefing_refresh_start();   /* fallback: cron briefing.txt */
     }
     enter_page(HUB_MUSE_CHAT);
@@ -4479,8 +4874,15 @@ static void render_muse_chat(Screen &screen)
     }
     if (s_news_page > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40}, "< Prev", ACT_PICCO_NEWS_PREV);
-    draw_button(screen, Rect{(int16_t)(g_w / 2 - 80), (int16_t)(g_h - 48), 160, 40},
-                st.busy ? "Researching..." : "Fresh news", ACT_PICCO_NEWS_REFRESH, true);
+    {
+        char lbl[40];
+        if (st.busy)
+            snprintf(lbl, sizeof(lbl), "Stop (%ds)", (int)st.elapsed_s);
+        else
+            strlcpy(lbl, "Fresh news", sizeof(lbl));
+        draw_button(screen, Rect{(int16_t)(g_w / 2 - 80), (int16_t)(g_h - 48), 160, 40},
+                    lbl, ACT_PICCO_NEWS_REFRESH, true);
+    }
     if (s_news_has_next)
         draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
                     "Next >", ACT_PICCO_NEWS_NEXT);
@@ -4532,8 +4934,15 @@ static void render_mangadex(Screen &screen)
         draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
                     ACT_PICCO_OPDS_SEARCH, true);
     }
-    draw_wrapped(16, 124, g_w - 32, FONT_M14, s_md_status, 1, 0, false,
-                 Color::DarkGray);
+    {
+        char st[160];
+        if (s_md_chapters_mode && !s_md_busy)
+            snprintf(st, sizeof(st), "%.110s - earliest first", s_md_status);
+        else
+            strlcpy(st, s_md_status, sizeof(st));
+        draw_wrapped(16, 124, g_w - 32, FONT_M14, st, 1, 0, false,
+                     Color::DarkGray);
+    }
 
     const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
     const int top = 154;
@@ -4584,17 +4993,24 @@ static void render_mangadex(Screen &screen)
     }
 
     if (count > MD_PER_PAGE) {
-        if (s_md_offset > 0)
-            draw_button(screen, Rect{14, (int16_t)(g_h - 68), 110, 48}, "< Prev",
+        const int fy = g_h - 68;
+        if (s_md_offset > 0) {
+            draw_button(screen, Rect{14, (int16_t)fy, 72, 48}, "First",
+                        ACT_PICCO_LIST_FIRST);
+            draw_button(screen, Rect{92, (int16_t)fy, 72, 48}, "< Prev",
                         ACT_PICCO_LIST_PREV);
+        }
         char pg[48];
         int last = s_md_offset + MD_PER_PAGE;
         if (last > count) last = count;
         snprintf(pg, sizeof(pg), "%d-%d of %d", s_md_offset + 1, last, count);
-        draw_text_centered(g_w / 2, g_h - 54, FONT_M14, pg, Color::DarkGray);
-        if (s_md_offset + MD_PER_PAGE < count)
-            draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)(g_h - 68), 110, 48},
-                        "Next >", ACT_PICCO_LIST_NEXT);
+        draw_text_centered(g_w / 2, fy + 14, FONT_M14, pg, Color::DarkGray);
+        if (s_md_offset + MD_PER_PAGE < count) {
+            draw_button(screen, Rect{316, (int16_t)fy, 72, 48}, "Next >",
+                        ACT_PICCO_LIST_NEXT);
+            draw_button(screen, Rect{394, (int16_t)fy, 72, 48}, "Latest",
+                        ACT_PICCO_LIST_LATEST);
+        }
     }
 }
 
@@ -4644,8 +5060,17 @@ static void render_comics(Screen &screen)
             draw_wrapped(14, y, g_w - 28, FONT_M14, m.alt, 4, 2, false,
                          Color::DarkGray);
     }
-    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_comic_status, 1, 0,
-                 false, Color::DarkGray);
+    {
+        char st[160];
+        if (s_comic_busy && s_comic_started_us) {
+            int secs = (int)((esp_timer_get_time() - s_comic_started_us) / 1000000);
+            snprintf(st, sizeof(st), "%.110s (%ds)", s_comic_status, secs);
+        } else {
+            strlcpy(st, s_comic_status, sizeof(st));
+        }
+        draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, st, 1, 0,
+                     false, Color::DarkGray);
+    }
     /* draw_button's last arg is filled emphasis, not enabled: taps at
      * either end toast why (comic_turn). Older is the doomscroll. */
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 150, 54},
@@ -5657,6 +6082,478 @@ static void render_words(Screen &screen)
                        Color::DarkGray);
 }
 
+/* ─── Cantonese lessons with dash ────────────────────────────────────────
+ * Harry: "Duolingo style dash... to learn a language, Cantonese
+ * please." Logic in picco_cantonese.c (50 items, learn -> quiz with
+ * missed items requeued, XP + daily goal + streak); this page owns
+ * the views, the celebrate clock and NVS. Characters render through
+ * the CJK fallback (CONFIG_MUSE_CJK_FONT, Unifont 16 px) chained
+ * into every Montserrat slot, so they draw at 16 px whatever slot
+ * asks — small next to FONT_M28 Jyutping, but real glyphs, no tofu.
+ * Controls reuse the ROW_BASE actions (no new handlers):
+ *   0 primary (Start / Next / Continue / Another lesson)
+ *   1..4 quiz choices   5 secondary (Tone guide / Done for now)
+ * Exit is the normal Back/Home header (drawn here without the
+ * assistant pet hit, like Words); side buttons and swipes press
+ * the primary button and stay in the lesson. */
+
+static int s_can_xp_awarded = 0;   /* session XP already in progress */
+static bool s_can_counted = false; /* lesson completion recorded */
+
+static void cantonese_save(void)
+{
+    if (!s_can_started) return;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "can_xp", s_can_prog.xp_total);
+        nvs_set_i32(h, "can_xpd", s_can_prog.xp_today);
+        nvs_set_u32(h, "can_xpday", s_can_prog.xp_day);
+        nvs_set_i32(h, "can_streak", s_can_prog.streak);
+        nvs_set_u32(h, "can_last", s_can_prog.last_day);
+        nvs_set_i32(h, "can_lessons", s_can_prog.lessons_done);
+        nvs_set_i32(h, "can_next", s_can_prog.next_start);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void cantonese_load(void)
+{
+    memset(&s_can_prog, 0, sizeof(s_can_prog));
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        int32_t v = 0;
+        uint32_t u = 0;
+        if (nvs_get_i32(h, "can_xp", &v) == ESP_OK && v > 0)
+            s_can_prog.xp_total = (int)v;
+        if (nvs_get_i32(h, "can_xpd", &v) == ESP_OK && v > 0)
+            s_can_prog.xp_today = (int)v;
+        if (nvs_get_u32(h, "can_xpday", &u) == ESP_OK)
+            s_can_prog.xp_day = u;
+        if (nvs_get_i32(h, "can_streak", &v) == ESP_OK && v > 0)
+            s_can_prog.streak = (int)v;
+        if (nvs_get_u32(h, "can_last", &u) == ESP_OK)
+            s_can_prog.last_day = u;
+        if (nvs_get_i32(h, "can_lessons", &v) == ESP_OK && v > 0)
+            s_can_prog.lessons_done = (int)v;
+        if (nvs_get_i32(h, "can_next", &v) == ESP_OK && v > 0 &&
+            v < picco_cantonese_count())
+            s_can_prog.next_start = (int)v;
+        nvs_close(h);
+    }
+    s_can_started = true;
+}
+
+static void cantonese_start_lesson(void)
+{
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0xCA7u;
+    picco_cantonese_init(&s_can, seed, s_can_prog.next_start);
+    s_can_in_lesson = true;
+    s_can_counted = false;
+    s_can_xp_awarded = 0;
+    s_can_view = 1;
+    s_can_anim_frame = 0;
+    s_can_anim_next_us = esp_timer_get_time() + 380000;
+}
+
+/* Move newly earned session XP into persisted progress. */
+static void cantonese_award(void)
+{
+    int delta = s_can.xp - s_can_xp_awarded;
+    if (delta <= 0) return;
+    s_can_xp_awarded = s_can.xp;
+    picco_cantonese_add_xp(&s_can_prog, delta, today_ymd());
+    cantonese_save();
+}
+
+static void open_cantonese(void)
+{
+    if (!s_can_started) cantonese_load();
+    if (!s_can_in_lesson) s_can_view = 0;
+    s_can_blink_next_us = esp_timer_get_time() + 2800000;
+    enter_page(HUB_CANTONESE);
+}
+
+static void cantonese_action(int row)
+{
+    if (s_page != HUB_CANTONESE || !s_can_started) return;
+    if (s_can_view == 0) {                    /* home */
+        if (row == 0) cantonese_start_lesson();
+        else if (row == 5) s_can_view = 2;    /* tone guide */
+        request_draw();
+        return;
+    }
+    if (s_can_view == 2) {                    /* tone guide */
+        if (row == 0 || row == 5) s_can_view = 0;
+        request_draw();
+        return;
+    }
+    /* Lesson view. */
+    if (s_can.phase == PICCO_CAN_PHASE_DONE) {
+        if (row == 0) cantonese_start_lesson();
+        else if (row == 5) { s_can_in_lesson = false; s_can_view = 0; }
+        request_draw();
+        return;
+    }
+    if (row >= 1 && row <= PICCO_CAN_CHOICES) {
+        if (picco_cantonese_answer(&s_can, row - 1) != PICCO_CAN_IGNORED) {
+            cantonese_award();
+            s_can_anim_frame = 0;
+            s_can_anim_next_us = esp_timer_get_time() + 380000;
+            request_draw();
+        }
+        return;
+    }
+    if (row == 0) {                           /* Next / Continue */
+        int phase = picco_cantonese_next(&s_can);
+        cantonese_award();
+        if (phase == PICCO_CAN_PHASE_DONE && !s_can_counted) {
+            s_can_counted = true;
+            picco_cantonese_complete_lesson(&s_can_prog, today_ymd());
+            s_can_prog.next_start = picco_cantonese_next_start(&s_can);
+            cantonese_save();
+            s_can_anim_frame = 0;
+            s_can_anim_next_us = esp_timer_get_time() + 380000;
+        }
+        request_draw();
+    }
+}
+
+/* Celebrate bounce on a right answer / lesson done, dash's idle
+ * blink otherwise. One frame per tick at most, like Words. */
+static bool cantonese_tick(void)
+{
+    if (!s_can_started) return false;
+    int64_t now = esp_timer_get_time();
+    bool celebrate = s_can_view == 1 && s_can_in_lesson &&
+                     (s_can.phase == PICCO_CAN_PHASE_DONE ||
+                      (s_can.phase == PICCO_CAN_PHASE_FEEDBACK &&
+                       s_can.last_correct));
+    if (celebrate && s_can_anim_frame < 8) {
+        if (now < s_can_anim_next_us) return false;
+        s_can_anim_next_us = now + 380000;
+        s_can_anim_frame++;
+        s_pet_frame++;
+        return true;
+    }
+    if (now > s_can_blink_next_us) {
+        s_can_blink_next_us = now + 2800000;
+        s_pet_frame++;
+        return true;
+    }
+    return false;
+}
+
+static void can_header(Screen &screen, const char *title)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+    t.fill(Rect{0, 55, (int16_t)g_w, 2}, Paint::solid(Color::Black));
+    Rect back_r{8, 6, 76, 44};
+    t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
+    draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12,
+                       FONT_M16, LV_SYMBOL_LEFT " Back");
+    screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
+    Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
+    t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
+    draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12,
+                       FONT_M16, "Home");
+    screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60},
+                       ACT_PICCO_HOME);
+    draw_text_centered(g_w / 2, 16, FONT_M20, title);
+}
+
+static void can_button(Screen &screen, Rect r, const char *label,
+                       bool filled, int row)
+{
+    auto &t = screen.frame().target();
+    if (filled) t.fill(r, Paint::solid(Color::Black), 16);
+    else t.stroke(r, Paint::solid(Color::Black), 3, 16);
+    draw_text_centered(r.x + r.width / 2,
+                       r.y + (r.height - line_height(FONT_M20)) / 2,
+                       FONT_M20, label, filled ? Color::White : Color::Black);
+    screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + row));
+}
+
+/* Today's XP against the daily goal, as a bar with its label. */
+static void can_goal_bar(Screen &screen, int x, int y, int w)
+{
+    auto &t = screen.frame().target();
+    int today = picco_cantonese_xp_today(&s_can_prog, today_ymd());
+    int pct = today * 100 / PICCO_CAN_DAILY_GOAL;
+    if (pct > 100) pct = 100;
+    char label[64];
+    snprintf(label, sizeof(label), "Today %d/%d XP%s", today,
+             PICCO_CAN_DAILY_GOAL,
+             today >= PICCO_CAN_DAILY_GOAL ? " - goal done!" : "");
+    draw_text(x, y, FONT_M16, label);
+    Rect bar{(int16_t)x, (int16_t)(y + 26), (int16_t)w, 18};
+    t.stroke(bar, Paint::solid(Color::Black), 2, 9);
+    if (pct > 0)
+        t.fill(Rect{(int16_t)(x + 2), (int16_t)(y + 28),
+                    (int16_t)((w - 4) * pct / 100), 14},
+               Paint::solid(Color::Black), 7);
+}
+
+static void can_dash_bubble(Screen &screen, int y, PetMood mood,
+                            const char *say)
+{
+    auto &t = screen.frame().target();
+    int bounce = (s_can_anim_frame % 2 && mood == PET_HAPPY) ? -8 : 0;
+    draw_pet(screen, 24, y + bounce, 9, mood);
+    Rect bubble{140, (int16_t)y, (int16_t)(g_w - 140 - 16), 92};
+    t.stroke(bubble, Paint::solid(Color::Black), 3, 18);
+    t.fill(Rect{128, (int16_t)(y + 34), 14, 10}, Paint::solid(Color::Black));
+    draw_wrapped(bubble.x + 14, bubble.y + 14, bubble.width - 28,
+                 FONT_M20, say, 2, 4, false);
+}
+
+static void render_cantonese_home(Screen &screen)
+{
+    can_header(screen, "Cantonese");
+    int streak = picco_cantonese_effective_streak(&s_can_prog, today_ymd());
+    int today = picco_cantonese_xp_today(&s_can_prog, today_ymd());
+    char say[96];
+    if (today >= PICCO_CAN_DAILY_GOAL)
+        strlcpy(say, "Goal done! One more lesson?", sizeof(say));
+    else if (streak > 1)
+        snprintf(say, sizeof(say), "Nei5 hou2! %d-day streak - keep it!",
+                 streak);
+    else if (s_can_prog.lessons_done > 0)
+        strlcpy(say, "Nei5 hou2! Ready for more?", sizeof(say));
+    else
+        strlcpy(say, "Nei5 hou2! I will teach you Cantonese.",
+                sizeof(say));
+    can_dash_bubble(screen, 76, PET_IDLE, say);
+
+    char line[96];
+    snprintf(line, sizeof(line), "Streak %d day%s   %d XP   %d lesson%s",
+             streak, streak == 1 ? "" : "s", s_can_prog.xp_total,
+             s_can_prog.lessons_done,
+             s_can_prog.lessons_done == 1 ? "" : "s");
+    draw_text_centered(g_w / 2, 196, FONT_M20, line);
+    can_goal_bar(screen, 40, 240, g_w - 80);
+
+    int next = s_can_prog.next_start;
+    snprintf(line, sizeof(line), "Next up: %s",
+             picco_cantonese_category_name(picco_cantonese_category(next)));
+    draw_text_centered(g_w / 2, 330, FONT_M16, line, Color::DarkGray);
+    snprintf(line, sizeof(line), "%s = %s %s",
+             picco_cantonese_english(next),
+             picco_cantonese_jyutping(next), picco_cantonese_chars(next));
+    draw_wrapped(40, 360, g_w - 80, FONT_M20, line, 2, 4, true);
+
+    can_button(screen, Rect{40, 470, (int16_t)(g_w - 80), 88},
+               "Start lesson", true, 0);
+    can_button(screen, Rect{40, 578, (int16_t)(g_w - 80), 76},
+               "Tone guide 1-6", false, 5);
+    draw_text_centered(g_w / 2, g_h - 44, FONT_M16,
+                       "Six words a lesson, dash checks you",
+                       Color::DarkGray);
+}
+
+static void render_cantonese_tones(Screen &screen)
+{
+    can_header(screen, "Tone guide");
+    draw_wrapped(24, 70, g_w - 48, FONT_M16,
+                 "Same syllable, six tones, six meanings. The number "
+                 "after each syllable is its tone.",
+                 2, 4, true, Color::DarkGray);
+    for (int tone = 1; tone <= 6; tone++) {
+        int y = 140 + (tone - 1) * 84;
+        auto &t = screen.frame().target();
+        Rect card{24, (int16_t)y, (int16_t)(g_w - 48), 72};
+        t.stroke(card, Paint::solid(Color::Black), 2, 14);
+        char num[8];
+        snprintf(num, sizeof(num), "%d", tone);
+        draw_text(44, y + 18, FONT_M28, num);
+        char line[96];
+        snprintf(line, sizeof(line), "%s  %s  %s",
+                 picco_cantonese_tone_example(tone),
+                 picco_cantonese_tone_chars(tone),
+                 picco_cantonese_tone_meaning(tone));
+        draw_text(96, y + 10, FONT_M20, line);
+        draw_text(96, y + 42, FONT_M16, picco_cantonese_tone_shape(tone),
+                  Color::DarkGray);
+    }
+    can_button(screen, Rect{40, 664, (int16_t)(g_w - 80), 76},
+               "Back to lessons", true, 0);
+}
+
+static void render_cantonese_done(Screen &screen)
+{
+    can_header(screen, "Cantonese");
+    int bounce = s_can_anim_frame % 2 ? -10 : 0;
+    draw_pet(screen, g_w / 2 - 55, 110 + bounce, 11, PET_HAPPY);
+    for (int i = 0; i < 6; i++) {
+        static const int16_t BURST[6][2] = {
+            {64, 120}, {416, 120}, {52, 230},
+            {428, 230}, {80, 330}, {400, 330}};
+        if ((i + s_can_anim_frame) % 2 == 0)
+            words_star(screen, BURST[i][0], BURST[i][1], 18, true);
+    }
+    draw_text_centered(g_w / 2, 268, FONT_M28, "Lesson done!");
+    char line[96];
+    snprintf(line, sizeof(line), "+%d XP   %d of %d mastered", s_can.xp,
+             s_can.mastered, PICCO_CAN_LESSON_ITEMS);
+    draw_text_centered(g_w / 2, 316, FONT_M20, line);
+    int streak = picco_cantonese_effective_streak(&s_can_prog, today_ymd());
+    if (streak > 0) {
+        snprintf(line, sizeof(line), "Streak: %d day%s", streak,
+                 streak == 1 ? "" : "s");
+        draw_text_centered(g_w / 2, 352, FONT_M20, line);
+    }
+    can_goal_bar(screen, 40, 400, g_w - 80);
+    can_button(screen, Rect{40, 500, (int16_t)(g_w - 80), 88},
+               "Another lesson", true, 0);
+    can_button(screen, Rect{40, 608, (int16_t)(g_w - 80), 76},
+               "Done for now", false, 5);
+}
+
+static void render_cantonese_lesson(Screen &screen)
+{
+    can_header(screen, "Cantonese");
+    auto &t = screen.frame().target();
+    int item = s_can.item;
+    bool feedback = s_can.phase == PICCO_CAN_PHASE_FEEDBACK;
+
+    /* Session progress + XP so far. */
+    int done = picco_cantonese_progress_done(&s_can);
+    int total = picco_cantonese_progress_total(&s_can);
+    Rect bar{24, 66, (int16_t)(g_w - 48), 16};
+    t.stroke(bar, Paint::solid(Color::Black), 2, 8);
+    if (total > 0 && done > 0)
+        t.fill(Rect{26, 68, (int16_t)((g_w - 52) * done / total), 12},
+               Paint::solid(Color::Black), 6);
+    char line[128];
+    snprintf(line, sizeof(line), "%s   %d/%d   +%d XP",
+             picco_cantonese_category_name(picco_cantonese_category(item)),
+             done + (feedback ? 1 : 0), total, s_can.xp);
+    draw_text_centered(g_w / 2, 90, FONT_M16, line, Color::DarkGray);
+
+    char say[128];
+    PetMood mood = PET_IDLE;
+    if (feedback && s_can.last_correct) {
+        snprintf(say, sizeof(say), "Hou2! +%d XP", s_can.last_xp);
+        mood = PET_HAPPY;
+    } else if (feedback) {
+        strlcpy(say, "Not quite - it comes back later.", sizeof(say));
+        mood = PET_THINK;
+    } else if (s_can.kind == PICCO_CAN_LEARN) {
+        strlcpy(say, "New one! Say it out loud:", sizeof(say));
+    } else {
+        strlcpy(say, "Your turn - tap one:", sizeof(say));
+        mood = PET_THINK;
+    }
+    can_dash_bubble(screen, 122, mood, say);
+
+    if (s_can.kind == PICCO_CAN_LEARN) {
+        draw_wrapped(32, 244, g_w - 64, FONT_M28,
+                     picco_cantonese_english(item), 2, 6, true);
+        draw_text_centered(g_w / 2, 330, FONT_M28,
+                           picco_cantonese_jyutping(item));
+        draw_text_centered(g_w / 2, 386, FONT_M20,
+                           picco_cantonese_chars(item));
+        snprintf(line, sizeof(line), "first syllable: tone %d (%s)",
+                 picco_cantonese_first_tone(item),
+                 picco_cantonese_tone_shape(
+                     picco_cantonese_first_tone(item)));
+        draw_text_centered(g_w / 2, 430, FONT_M16, line, Color::DarkGray);
+        can_button(screen, Rect{40, 640, (int16_t)(g_w - 80), 88},
+                   "Got it - next", true, 0);
+        return;
+    }
+
+    /* Quiz prompt. */
+    const char *prompt = "How do you say:";
+    char big[96];
+    if (s_can.kind == PICCO_CAN_QUIZ_EN2JP) {
+        strlcpy(big, picco_cantonese_english(item), sizeof(big));
+    } else if (s_can.kind == PICCO_CAN_QUIZ_JP2EN) {
+        prompt = "What does this mean?";
+        snprintf(big, sizeof(big), "%s  %s",
+                 picco_cantonese_jyutping(item),
+                 picco_cantonese_chars(item));
+    } else {
+        prompt = "Which tone starts it?";
+        strlcpy(big, picco_cantonese_jyutping(item), sizeof(big));
+        for (char *p = big; *p; p++)
+            if (*p >= '1' && *p <= '6') { *p = '?'; break; }
+    }
+    draw_text_centered(g_w / 2, 232, FONT_M16, prompt, Color::DarkGray);
+    draw_wrapped(32, 258, g_w - 64, FONT_M28, big, 2, 6, true);
+    if (s_can.kind != PICCO_CAN_QUIZ_JP2EN) {
+        snprintf(line, sizeof(line), "%s  (%s)",
+                 picco_cantonese_chars(item),
+                 s_can.kind == PICCO_CAN_QUIZ_TONE
+                     ? picco_cantonese_english(item)
+                     : picco_cantonese_category_name(
+                           picco_cantonese_category(item)));
+        draw_text_centered(g_w / 2, 330, FONT_M16, line, Color::DarkGray);
+    }
+
+    for (int i = 0; i < PICCO_CAN_CHOICES; i++) {
+        int y = 364 + i * 76;
+        Rect r{32, (int16_t)y, (int16_t)(g_w - 64), 64};
+        char label[96];
+        if (s_can.kind == PICCO_CAN_QUIZ_TONE)
+            snprintf(label, sizeof(label), "Tone %d - %s", s_can.choices[i],
+                     picco_cantonese_tone_shape(s_can.choices[i]));
+        else if (s_can.kind == PICCO_CAN_QUIZ_EN2JP)
+            snprintf(label, sizeof(label), "%s  %s",
+                     picco_cantonese_jyutping(s_can.choices[i]),
+                     picco_cantonese_chars(s_can.choices[i]));
+        else
+            strlcpy(label, picco_cantonese_english(s_can.choices[i]),
+                    sizeof(label));
+        bool is_answer = i == s_can.answer_pos;
+        bool is_chosen = feedback && i == s_can.chosen_pos;
+        if (feedback && is_answer)
+            t.fill(r, Paint::solid(Color::LightGray), 16);
+        t.stroke(r, Paint::solid(feedback && !is_answer && !is_chosen
+                                     ? Color::LightGray
+                                     : Color::Black),
+                 feedback && is_answer ? 5 : 3, 16);
+        draw_text_centered(g_w / 2,
+                           y + (64 - line_height(FONT_M20)) / 2,
+                           FONT_M20, label,
+                           feedback && !is_answer && !is_chosen
+                               ? Color::DarkGray
+                               : Color::Black);
+        if (feedback && is_answer)
+            words_star(screen, 64, y + 32, 14, true);
+        if (is_chosen && !s_can.last_correct)
+            draw_text(g_w - 76, y + 18, FONT_M28, "X");
+        if (!feedback)
+            screen.frame().hit(
+                r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
+    }
+
+    if (feedback) {
+        snprintf(line, sizeof(line), "%s  %s = %s",
+                 picco_cantonese_jyutping(item),
+                 picco_cantonese_chars(item),
+                 picco_cantonese_english(item));
+        draw_wrapped(32, 666, g_w - 64, FONT_M20, line, 1, 4, true);
+        can_button(screen, Rect{40, 700, (int16_t)(g_w - 80), 80},
+                   "Continue", true, 0);
+    }
+}
+
+static void render_cantonese(Screen &screen)
+{
+    if (s_can_view == 2) { render_cantonese_tones(screen); return; }
+    if (s_can_view == 1 && s_can_in_lesson) {
+        if (s_can.phase == PICCO_CAN_PHASE_DONE)
+            render_cantonese_done(screen);
+        else
+            render_cantonese_lesson(screen);
+        return;
+    }
+    render_cantonese_home(screen);
+}
+
 static const char *const AUTOSYNC_LABELS[4] = {
     "Off: only when you press Sync now",
     "Every hour, even while asleep",
@@ -5802,7 +6699,7 @@ static void activate_sync_item(int item)
 {
     s_sync_focus = item;
     if (item == 0) {
-        if (picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+        if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
     } else if (item == 1) {
         s_autosync = (uint8_t)((s_autosync + 1) % 4);
         save_cfg();
@@ -6043,9 +6940,11 @@ static void go_back(void)
         enter_page(s_updates_return);   /* Home tile or Connect, wherever you came from */
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS) {
+    } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+               s_page == HUB_CANTONESE) {
         tetris_pause();
         words_save_stars();
+        cantonese_save();
         scan_apps();
         store_reload();
         enter_page(HUB_APPS);
@@ -6120,6 +7019,7 @@ static void activate_tile(int idx)
                 memset(s_item_fav, 0, sizeof(s_item_fav));
                 clear_thumbs();
                 s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
             }
             if (open_document(s_doc_path, s_doc_manga && is_dir, s_manga_page_saved, true)) break;
         }
@@ -6196,7 +7096,13 @@ static void open_list_item(int idx)
 
 static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
 {
-    open_list_item(s_list_offset + (int)(ev.action - ACT_PICCO_ITEM_BASE));
+    int row = (int)(ev.action - ACT_PICCO_ITEM_BASE);
+    if (s_page == HUB_LIST && manga_lane_view()) {
+        if (row >= 0 && row < 9 && s_lane_map[row] >= 0)
+            open_list_item(s_lane_map[row]);
+        return;
+    }
+    open_list_item(s_list_offset + row);
 }
 static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -6222,6 +7128,7 @@ static void library_refresh(void)
     clear_thumbs();
     memset(s_item_fav, 0, sizeof(s_item_fav));
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
     if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
     if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
     refresh_counts();
@@ -6250,7 +7157,7 @@ static void library_download(void)
         toast("Link Drive first: Connect > Google Drive");
         return;
     }
-    if (picco_sync_start(true) == ESP_OK) toast("Downloading: sync started");
+    if (heavy_gate("Sync") && picco_sync_start(true) == ESP_OK) toast("Downloading: sync started");
     else toast("Couldn't start sync");
     request_draw();
 }
@@ -6262,6 +7169,46 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
 
     switch (ev.action) {
     case ACT_PICCO_NEWS_CLEAR_READ: {
+        if (s_page == HUB_LIST && manga_lane_view()) {
+            /* Delete-all-read: manual only, two taps, this series. */
+            int64_t now = esp_timer_get_time();
+            if (now >= s_del_read_armed_until_us) {
+                s_del_read_armed_until_us = now + 4000000;
+                toast("Tap Delete all read again to delete them");
+                request_draw();
+                break;
+            }
+            s_del_read_armed_until_us = 0;
+            char paths[PICCO_LIST_MAX][192];
+            bool dirs[PICCO_LIST_MAX];
+            int ndel = 0;
+            for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++) {
+                if (s_item_read[i] != 2) continue;
+                strlcpy(paths[ndel], s_items[i].path, 192);
+                dirs[ndel] = s_items[i].is_dir;
+                ndel++;
+            }
+            int done = 0;
+            for (int i = 0; i < ndel; i++) {
+                picco_fmt_forget(paths[i]);
+                if (dirs[i] ? remove_tree(paths[i])
+                            : remove(paths[i]) == 0) {
+                    picco_lib_note_deleted(paths[i], dirs[i]);
+                    done++;
+                }
+            }
+            clear_thumbs();
+            s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+            manga_compute_read_states();
+            s_lane_offset = 0;
+            refresh_counts();
+            char msg[56];
+            snprintf(msg, sizeof(msg), "Deleted %d read chapter%s",
+                     done, done == 1 ? "" : "s");
+            toast(msg);
+            request_draw();
+            break;
+        }
         int n = picco_news_delete_all_read();
         relist_news();
         char msg[48];
@@ -6279,6 +7226,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_LIST_PREV:
         if (s_page == HUB_MANGADEX) {
             s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
+        } else if (manga_lane_view()) {
+            s_lane_offset = s_lane_offset >= 9 ? s_lane_offset - 9 : 0;
         } else {
             s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
         }
@@ -6288,9 +7237,47 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_page == HUB_MANGADEX) {
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
             if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
+        } else if (manga_lane_view()) {
+            if (s_lane_offset + 9 < s_item_count) s_lane_offset += 9;
         } else if (s_list_offset + 9 < s_item_count) {
             s_list_offset += 9;
         }
+        request_draw();
+        break;
+    case ACT_PICCO_LIST_FIRST:
+        if (s_page == HUB_MANGADEX) s_md_offset = 0;
+        else if (manga_lane_view()) s_lane_offset = 0;
+        else s_list_offset = 0;
+        request_draw();
+        break;
+    case ACT_PICCO_LIST_LATEST:
+        if (s_page == HUB_MANGADEX) {
+            int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
+            s_md_offset = picco_lib_page_latest(md_count, MD_PER_PAGE);
+        } else if (manga_lane_view()) {
+            s_lane_offset = picco_lib_page_latest(s_item_count, 9);
+        } else {
+            s_list_offset = picco_lib_page_latest(s_item_count, 9);
+        }
+        request_draw();
+        break;
+    case ACT_PICCO_MANGA_SORT: {
+        bool latest = !picco_reader_manga_latest();
+        picco_reader_set_manga_latest(latest);
+        clear_thumbs();
+        s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+        manga_compute_read_states();
+        s_list_offset = 0;
+        s_lane_offset = 0;
+        toast(latest ? "Latest chapters first" : "Earliest chapters first");
+        request_draw();
+        break;
+    }
+    case ACT_PICCO_MANGA_HIDE_READ:
+        s_manga_hide_read = !s_manga_hide_read;
+        s_lane_offset = 0;
+        toast(s_manga_hide_read ? "Read chapters hidden"
+                                : "Split: unread | read");
         request_draw();
         break;
     case ACT_PICCO_READ_PREV:
@@ -6306,9 +7293,18 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         toast("Fresh news");
         open_dash_news(false);
         break;
-    case ACT_PICCO_NEWS_REFRESH:
-        open_dash_news(true);
+    case ACT_PICCO_NEWS_REFRESH: {
+        picco_muse_state_t ms = {};
+        picco_muse_get_state(&ms);
+        if (ms.busy) {   /* the busy button is Stop now */
+            picco_muse_cancel();
+            toast("Stopped - cached briefing below");
+        } else {
+            open_dash_news(true);
+        }
+        request_draw();
         break;
+    }
     default:
         if (ev.action >= ACT_PICCO_NEWS_OPT_BASE && ev.action < ACT_PICCO_NEWS_OPT_BASE + 5) {
             int i = (int)(ev.action - ACT_PICCO_NEWS_OPT_BASE);
@@ -6359,7 +7355,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         else enter_page(HUB_MANGADEX);
         break;
     case ACT_PICCO_OPDS_SEARCH:
-        if (s_page == HUB_MANGADEX) {
+        if (s_page == HUB_LIST && s_cur_lib == PICCO_LIB_MANGA) {
+            open_keyboard(KB_LIBRARY_SEARCH, HUB_LIST);   /* manga menu */
+        } else if (s_page == HUB_MANGADEX) {
             if (md_cancel_if_downloading()) break;   /* the Cancel slot */
             if (s_md_busy) toast("Still loading");
             else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
@@ -6677,7 +7675,9 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 40; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i), on_manga_slider);
 
     const freeink::ui::ActionId acts[] = {
-        ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
+        ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_LIST_FIRST, ACT_PICCO_LIST_LATEST,
+        ACT_PICCO_MANGA_SORT, ACT_PICCO_MANGA_HIDE_READ,
+        ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_NEWS_CLEAR_READ,
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
@@ -6749,6 +7749,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_COMICS:     render_comics(screen); break;
     case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_WORDS:      render_words(screen); break;
+    case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -6913,6 +7914,12 @@ static void apply_key(int key)
         if (key == PICCO_KEY_SELECT) words_action(0);
         else words_action(9);
         break;
+    case HUB_CANTONESE:
+        /* Side buttons press the primary button (Start / Next /
+         * Continue); quiz choices are taps. No shortcuts in here
+         * (handle_key bypasses them, like Words). */
+        cantonese_action(0);
+        break;
     case HUB_COMICS:
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
@@ -6981,7 +7988,7 @@ static void handle_key(int key)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_WORDS) {
+    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
         s_pending_key = 0;
@@ -7224,6 +8231,7 @@ static bool hub_tick_inner(void)
 {
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
+    if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
@@ -7419,6 +8427,11 @@ static bool hub_tick_inner(void)
             return true;
         }
     }
+    if (s_active && s_page == HUB_COMICS && s_comic_busy &&
+        s_comic_started_us) {
+        int secs = (int)((esp_timer_get_time() - s_comic_started_us) / 1000000);
+        if (secs != s_comic_shown_s) { s_comic_shown_s = secs; return true; }
+    }
     if (s_active && s_page == HUB_APP && strcmp(app_type(), "dashboard") == 0) {
         picco_store_status_t st = {};
         picco_store_get_status(&st);
@@ -7492,6 +8505,7 @@ static bool hub_tick_inner(void)
                 else {
                     memset(s_item_fav, 0, sizeof(s_item_fav));
                     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+    manga_compute_read_states();
                 }
                 if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
                 if (s_list_offset >= s_item_count)
@@ -7554,6 +8568,8 @@ void picco_hub_on_button(unsigned btn_mask)
         else if (btn_mask & MUSE_BTN_DOWN) tetris_action(1);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
+    } else if (s_page == HUB_CANTONESE) {
+        if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) cantonese_action(0);
     } else if (s_page == HUB_COMICS) {
         if (btn_mask & MUSE_BTN_UP) comic_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) comic_turn(1);
@@ -7610,6 +8626,9 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         return true;
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
+        return true;
+    case HUB_CANTONESE:
+        cantonese_action(0);   /* a swipe presses the primary button */
         return true;
     case HUB_COMICS:
         /* Doomscroll: swipe up/left for the next older comic. */

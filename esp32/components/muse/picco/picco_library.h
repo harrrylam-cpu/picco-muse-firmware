@@ -66,6 +66,12 @@ uint32_t picco_lib_series_id(const char *series);
  * returns false when there is no vol/chapter to label. */
 bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap);
 
+/* Paging jumps for chapter lists (Harry: get to Ch.1 / the latest in
+ * one tap): offset of the first page, and of the last page (the page
+ * containing the final item). per = items per page. */
+int picco_lib_page_first(int count, int per);
+int picco_lib_page_latest(int count, int per);
+
 #ifdef __cplusplus
 }
 #endif

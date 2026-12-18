@@ -9,6 +9,7 @@
 #include "picco_formats.h"
 #include "picco_archive.h"
 #include "picco_hw.h"
+#include "picco_img_scale.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -905,7 +906,11 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
     }
     if (prep == JDR_OK) {
         uint8_t scale = 0;
-        while (scale < 3 && (jd.width >> (scale + 1)) >= min_w && (jd.height >> (scale + 1)) >= min_h) scale++;
+        while (scale < 3 &&
+               (((jd.width >> (scale + 1)) >= min_w &&
+                 (jd.height >> (scale + 1)) >= min_h) ||
+                (long)(jd.width >> scale) * (jd.height >> scale) > 1500000L))
+            scale++;   /* wide/tall strips must not decode full-size */
         ctx.gw = jd.width >> scale;
         ctx.gh = jd.height >> scale;
         gray = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1059,8 +1064,17 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     g.h = (int)be32(png + 20);
     g.depth = png[24];
     g.ctype = png[25];
-    if (png[28] != 0 || g.w <= 0 || g.h <= 0 || g.w > 16384 || g.h > 16384) {
-        ESP_LOGW(TAG, "PNG %dx%d %s: not supported", g.w, g.h, png[28] ? "interlaced" : "");
+    bool depth_ok = g.depth == 1 || g.depth == 2 || g.depth == 4 ||
+                    g.depth == 8 || g.depth == 16;
+    bool ctype_ok = g.ctype == 0 || g.ctype == 2 || g.ctype == 3 ||
+                    g.ctype == 4 || g.ctype == 6;
+    if (g.ctype != 0 && g.ctype != 3 && g.depth < 8) depth_ok = false;
+    if (g.ctype == 3 && g.depth > 8) depth_ok = false;
+    if (png[28] != 0 || g.w <= 0 || g.h <= 0 || g.w > 16384 ||
+        g.h > 16384 || !depth_ok || !ctype_ok) {
+        ESP_LOGW(TAG, "PNG %dx%d depth %d type %d %s: not supported",
+                 g.w, g.h, g.depth, g.ctype,
+                 png[28] ? "interlaced" : "");
         return NULL;
     }
     g.channels = g.ctype == 2 ? 3 : g.ctype == 4 ? 2 : g.ctype == 6 ? 4 : 1;
@@ -1088,10 +1102,9 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
         p += 12 + n;
     }
 
-    g.f = 1;
-    while (g.w / (g.f + 1) >= min_w && g.h / (g.f + 1) >= min_h) g.f++;
-    g.ow = g.w / g.f;
-    g.oh = g.h / g.f;
+    g.f = picco_img_scale_factor(g.w, g.h, min_w, min_h);
+    g.ow = g.w / g.f > 0 ? g.w / g.f : 1;
+    g.oh = g.h / g.f > 0 ? g.h / g.f : 1;
     g.cur = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
     g.prev = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
     g.grow = (uint8_t *)heap_caps_malloc((size_t)g.w, MALLOC_CAP_SPIRAM);
@@ -1116,6 +1129,7 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
                 if (g.filled == g.rowbytes + 1) png_row_done(&g);
             }
             dict_ofs = (dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
+            if (in_bytes == 0 && out_bytes == 0) break;  /* no progress: fail, don't spin */
             if (st == TINFL_STATUS_DONE || g.y >= g.h) { ok = g.y >= g.h; break; }
             if (st != TINFL_STATUS_HAS_MORE_OUTPUT) break;   /* an error, or the data ran out */
         }

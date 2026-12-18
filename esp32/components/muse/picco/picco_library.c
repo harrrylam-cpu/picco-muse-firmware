@@ -580,3 +580,15 @@ bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap)
     copy_str(out, cap, buf);
     return true;
 }
+
+int picco_lib_page_first(int count, int per)
+{
+    (void)count; (void)per;
+    return 0;
+}
+
+int picco_lib_page_latest(int count, int per)
+{
+    if (count <= 0 || per <= 0) return 0;
+    return ((count - 1) / per) * per;
+}

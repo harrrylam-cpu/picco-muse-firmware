@@ -34,6 +34,17 @@ typedef struct {
 typedef enum { PICCO_SORT_NEWEST = 0, PICCO_SORT_AZ = 1, PICCO_SORT_COUNT } picco_sort_t;
 void picco_reader_set_sort(picco_sort_t sort);
 
+/* Manga shelf/chapters are earliest-first by default (Harry), whatever
+ * the Books order setting says; the manga menu can flip to latest. */
+void picco_reader_set_manga_latest(bool latest);
+bool picco_reader_manga_latest(void);
+
+/* Read state of one manga chapter (folder or .cbz): 0 unread,
+ * 1 in progress (*page = 1-based page reached, *pages = total when
+ * known else 0), 2 read (last page reached; persisted, never
+ * auto-deleted). Either out pointer may be NULL. */
+int picco_manga_read_state(const char *chapter_path, int *page, int *pages);
+
 /* List items inside /sdcard/{news,books,manga,muse} (or a specific subdirectory). */
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
 

@@ -595,12 +595,11 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                                 "&includes%%5B%%5D=scanlation_group"
                                 "&contentRating%%5B%%5D=safe"
                                 "&contentRating%%5B%%5D=suggestive"
-                                /* Newest first: if the raw cap truncates
-                                 * a long series, the oldest chapters are
-                                 * the ones dropped, not the newest. The
-                                 * dedupe + sort below restore reading
-                                 * order for display. */
-                                "&order%%5Bchapter%%5D=desc"
+                                /* Earliest first (Harry): if the raw cap
+                                 * truncates a long series, Ch.1 is here
+                                 * and the newest are the ones dropped.
+                                 * Dedupe + sort below keep reading order. */
+                                "&order%%5Bchapter%%5D=asc"
                                 "&limit=100&offset=%u",
                          series_id, (unsigned)offset);
         if (w < 0 || (size_t)w >= sizeof(url)) {
@@ -614,7 +613,7 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
              * UI shows err whenever non-empty, count or not. */
             ESP_LOGW(MD_TAG, "feed partial at offset %u", (unsigned)offset);
             md_err(err, err_cap,
-                   "Partial list - connection dropped, newest shown");
+                   "Partial list - connection dropped, earliest shown");
             n = picco_md_dedupe_chapters(out, n);
             picco_md_sort_chapters(out, n);
             return (int)n;
@@ -676,12 +675,12 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
     }
     if ((total >= 0 && offset < (size_t)total) ||
         (total < 0 && n >= max_out && last_raw >= 100)) {
-        /* Raw cap hit before the feed ran out: newest chapters are
-         * here, the oldest are not. Surface it instead of silently
+        /* Raw cap hit before the feed ran out: earliest chapters are
+         * here, the newest are not. Surface it instead of silently
          * presenting a truncated list as complete. */
         if (err && err_cap)
             snprintf(err, err_cap,
-                     "Showing newest chapters; older ones omitted");
+                     "Showing earliest chapters; newest omitted");
     }
     n = picco_md_dedupe_chapters(out, n);
     picco_md_sort_chapters(out, n);

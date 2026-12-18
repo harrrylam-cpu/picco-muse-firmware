@@ -39,7 +39,8 @@ static const char *TAG = "picco.muse";
 #define SUB_LINE_MAX 16384        /* one subscription NDJSON line, PSRAM */
 #define ACK_MAX 2048
 #define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
-#define TIMEOUT_US 240000000LL /* agent research is slow; 4 min cap */
+#define TIMEOUT_US 120000000LL /* hard cap even with a partial reply */
+#define NO_REPLY_TIMEOUT_US 45000000LL /* nothing arrived: cached briefing wins */
 #define BRIEFING_CACHE "/sdcard/.picco_state/dash-briefing.txt"
 
 static picco_muse_state_t s_state;
@@ -539,7 +540,12 @@ void picco_muse_tick(void)
         if (s_have_final && now - s_last_event_us > SETTLE_US) {
             finish_locked(true, "Fresh from dash", &cancel_sub, &cancel_post);
             done = true;
-        } else if (now - s_started_us > TIMEOUT_US) {
+        } else if (now - s_started_us > TIMEOUT_US ||
+                   (s_reply[0] == '\0' &&
+                    now - s_started_us > NO_REPLY_TIMEOUT_US)) {
+            /* Never a silent minute-plus (Harry): no reply in 45 s
+             * falls back to the cached briefing with a clear status;
+             * a partial reply gets up to the 2 min hard cap. */
             bool have = s_reply[0] != '\0';
             finish_locked(have, have ? "dash took long - here's what arrived"
                                      : "dash timed out - cached briefing below",

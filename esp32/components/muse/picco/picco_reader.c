@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "esp_heap_caps.h"
@@ -85,46 +86,75 @@ static int cmp_items_newest(const void *a, const void *b)
 static picco_sort_t s_sort = PICCO_SORT_NEWEST;
 void picco_reader_set_sort(picco_sort_t sort) { s_sort = sort < PICCO_SORT_COUNT ? sort : PICCO_SORT_NEWEST; }
 
+static bool s_manga_latest = false;   /* earliest first unless flipped */
+void picco_reader_set_manga_latest(bool latest) { s_manga_latest = latest; }
+bool picco_reader_manga_latest(void) { return s_manga_latest; }
+
+static int cmp_items_desc_natural(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    if (ia->is_dir != ib->is_dir) return ia->is_dir ? -1 : 1;
+    return natural_cmp(ib->name, ia->name);
+}
+
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
 {
     if (!dir_path || !out || max_out <= 0 || !picco_sd_mounted()) return 0;
     DIR *d = opendir(dir_path);
     if (!d) return 0;
 
+    /* News newest-first (YYYY-MM-DD prefix); manga earliest-first
+     * (Harry: Ch.1 first, menu flips to latest) at shelf and chapter
+     * level alike; Books by the chosen order, series folders in
+     * order. The comparator is chosen before scanning so a folder
+     * bigger than the cap keeps the FIRST max_out in display order
+     * (earliest chapters), not an arbitrary readdir slice. */
+    bool is_manga = strncmp(dir_path, "/sdcard/manga", 13) == 0 &&
+                    (dir_path[13] == '\0' || dir_path[13] == '/');
+    bool in_series = strncmp(dir_path, "/sdcard/", 8) == 0 &&
+                     strchr(dir_path + 8, '/') != NULL;
+    int (*cmp)(const void *, const void *);
+    if (strstr(dir_path, "/news")) cmp = cmp_items_desc;
+    else if (is_manga) cmp = s_manga_latest ? cmp_items_desc_natural
+                                            : cmp_items_asc;
+    else if (s_sort == PICCO_SORT_NEWEST && !in_series)
+        cmp = cmp_items_newest;
+    else cmp = cmp_items_asc;
+
     int count = 0;
     struct dirent *ent;
-    while (count < max_out && (ent = readdir(d)) != NULL) {
+    while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         {   /* a half-downloaded file is not a book yet */
             size_t nl = strlen(ent->d_name);
             if (nl > 5 && strcmp(ent->d_name + nl - 5, ".part") == 0) continue;
         }
-        picco_item_t *it = &out[count];
-        memset(it, 0, sizeof(*it));
-        strlcpy(it->name, ent->d_name, sizeof(it->name));
-        strlcpy(it->path, dir_path, sizeof(it->path));
-        strlcat(it->path, "/", sizeof(it->path));
-        strlcat(it->path, ent->d_name, sizeof(it->path));
+        picco_item_t it;
+        memset(&it, 0, sizeof(it));
+        strlcpy(it.name, ent->d_name, sizeof(it.name));
+        strlcpy(it.path, dir_path, sizeof(it.path));
+        strlcat(it.path, "/", sizeof(it.path));
+        strlcat(it.path, ent->d_name, sizeof(it.path));
         struct stat st;
-        if (stat(it->path, &st) == 0) {
-            it->is_dir = S_ISDIR(st.st_mode);
-            it->size = (size_t)st.st_size;
-            it->mtime = (uint32_t)st.st_mtime;
+        if (stat(it.path, &st) == 0) {
+            it.is_dir = S_ISDIR(st.st_mode);
+            it.size = (size_t)st.st_size;
+            it.mtime = (uint32_t)st.st_mtime;
         }
-        count++;
+        if (count < max_out) {
+            out[count++] = it;
+        } else {
+            /* Full: keep the item only if it belongs before the
+             * current last-in-order, evicting that one. */
+            int worst = 0;
+            for (int i = 1; i < count; i++)
+                if (cmp(&out[i], &out[worst]) > 0) worst = i;
+            if (cmp(&it, &out[worst]) < 0) out[worst] = it;
+        }
     }
     closedir(d);
-
-    /* News newest-first (YYYY-MM-DD prefix); Books/Manga by the chosen order.
-     * Inside a series folder, chapters always go in order (Vol 1, 2, ... 10). */
-    bool in_series = strncmp(dir_path, "/sdcard/", 8) == 0 && strchr(dir_path + 8, '/') != NULL;
-    if (strstr(dir_path, "/news")) {
-        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_desc);
-    } else if (s_sort == PICCO_SORT_NEWEST && !in_series) {
-        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_newest);
-    } else {
-        qsort(out, (size_t)count, sizeof(picco_item_t), cmp_items_asc);
-    }
+    qsort(out, (size_t)count, sizeof(picco_item_t), cmp);
     return count;
 }
 
@@ -185,6 +215,12 @@ static void manga_save_pos(void)
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     state_write(sp, (unsigned)s_manga_idx, s_manga_src);
+    if (s_manga_idx >= s_manga_count - 1) {
+        /* Last page reached: finished. Persisted for the Read lane;
+         * nothing is ever auto-deleted. Value = total pages. */
+        state_path_ext(s_manga_src, "mread", sp, sizeof(sp));
+        state_write(sp, (unsigned)s_manga_count, s_manga_src);
+    }
 }
 
 static int manga_load_pos(void)
@@ -195,6 +231,49 @@ static int manga_load_pos(void)
     int pos = (int)state_read(sp, s_manga_src);
     if (pos >= s_manga_count) pos = s_manga_count - 1;   /* chapter shrank since */
     return pos;
+}
+
+/* Image files directly in a chapter folder (its page count), or 0
+ * when unknown (.cbz, unreadable). Bounded scan. */
+static int manga_chapter_pages(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && n < 1024) {
+        const char *dot = strrchr(ent->d_name, '.');
+        if (!dot) continue;
+        if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
+            !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
+            !strcasecmp(dot, ".webp") || !strcasecmp(dot, ".gif"))
+            n++;
+    }
+    closedir(d);
+    return n;
+}
+
+int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
+{
+    if (page) *page = 0;
+    if (pages) *pages = 0;
+    if (!chapter_path || !chapter_path[0] || !picco_sd_mounted()) return 0;
+    char sp[128];
+    state_path_ext(chapter_path, "mread", sp, sizeof(sp));
+    unsigned total = state_read(sp, chapter_path);
+    if (total > 0) {
+        if (page) *page = (int)total;
+        if (pages) *pages = (int)total;
+        return 2;
+    }
+    state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
+    unsigned pos = state_read(sp, chapter_path);
+    if (pos > 0) {
+        if (page) *page = (int)pos + 1;
+        if (pages) *pages = manga_chapter_pages(chapter_path);
+        return 1;
+    }
+    return 0;
 }
 
 static void save_offset(void)
