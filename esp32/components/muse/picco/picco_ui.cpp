@@ -2040,19 +2040,27 @@ static void pet_load(void)
         nvs_close(h);
     }
     int64_t now = (int64_t)time(NULL);
-    if (s_pet.last > 0 && now > s_pet.last) {
-        int hours = (int)((now - s_pet.last) / 3600);
-        if (hours > 0) {
-            int full = s_pet.hunger - hours * 4;
-            int happy = s_pet.happy - hours * 2;
-            int energy = s_pet.energy + hours * 6;   /* rests while you're away */
-            s_pet.hunger = (uint8_t)(full < 5 ? 5 : full);
-            s_pet.happy = (uint8_t)(happy < 10 ? 10 : happy);
-            s_pet.energy = (uint8_t)(energy > 100 ? 100 : energy);
+    /* Only trust a sane clock (post-NTP): stamping an unsynced or stepped-
+     * back time would make the next load see a huge elapsed span and floor
+     * dash's stats. Never move last backwards; advance by whole hours so
+     * the sub-hour remainder isn't discarded on every peek. */
+    if (now > 1700000000) {
+        if (s_pet.last <= 0) {
+            s_pet.last = now;
+        } else if (now > s_pet.last) {
+            int hours = (int)((now - s_pet.last) / 3600);
+            if (hours > 0) {
+                int full = s_pet.hunger - hours * 4;
+                int happy = s_pet.happy - hours * 2;
+                int energy = s_pet.energy + hours * 6;   /* rests while you're away */
+                s_pet.hunger = (uint8_t)(full < 5 ? 5 : full);
+                s_pet.happy = (uint8_t)(happy < 10 ? 10 : happy);
+                s_pet.energy = (uint8_t)(energy > 100 ? 100 : energy);
+                s_pet.last += (int64_t)hours * 3600;
+            }
         }
+        pet_save();
     }
-    s_pet.last = now;
-    pet_save();
 }
 static void pet_bump(int full, int happy, int energy, const char *say, PetMood mood)
 {
@@ -2061,7 +2069,8 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
     s_pet.hunger = (uint8_t)(f < 0 ? 0 : f > 100 ? 100 : f);
     s_pet.happy = (uint8_t)(ha < 0 ? 0 : ha > 100 ? 100 : ha);
     s_pet.energy = (uint8_t)(e < 0 ? 0 : e > 100 ? 100 : e);
-    s_pet.last = (int64_t)time(NULL);
+    int64_t now = (int64_t)time(NULL);
+    if (now > 1700000000 && now > s_pet.last) s_pet.last = now;   /* sane clock only, never backwards */
     pet_save();
     strlcpy(s_pet_say, say, sizeof(s_pet_say));
     s_pet_react = mood;

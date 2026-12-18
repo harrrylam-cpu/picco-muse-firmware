@@ -72,10 +72,12 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     bool hashing = sha && sha[0] && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
 
     esp_err_t err = ESP_FAIL;
+    size_t total = 0;
+    int64_t want = -1;
     if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
         if (esp_http_client_get_status_code(c) == 200) {
+            want = esp_http_client_get_content_length(c);
             uint8_t buf[1024];   /* on the task's own stack */
-            size_t total = 0;
             int n;
             err = ESP_OK;
             while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
@@ -86,7 +88,10 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
             if (n < 0) err = ESP_FAIL;
         }
     }
-    fclose(f);
+    if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+    /* A truncated/empty catalog must not replace the previous good one
+     * (installs are sha-checked, catalogs are not). */
+    if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
     esp_http_client_cleanup(c);
 
     if (hashing) {
@@ -156,6 +161,11 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
         bool ok = id->valuestring[0] != '\0';
         for (const char *p = id->valuestring; *p; ++p)
             if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_')) ok = false;
+        /* kind becomes a directory name: whitelist it, so a hostile source
+         * can't install over /sdcard/store/sources.json or escape the store. */
+        if (strcmp(kind->valuestring, "app") != 0 && strcmp(kind->valuestring, "feeds") != 0 &&
+            strcmp(kind->valuestring, "catalog") != 0 && strcmp(kind->valuestring, "sleep") != 0)
+            continue;
         if (!ok) continue;
         for (int k = 0; k < n; ++k) if (strcmp(out[k].id, id->valuestring) == 0) { ok = false; break; }
         if (!ok) continue;   /* earlier source wins */
@@ -201,6 +211,13 @@ static void refresh_task(void *arg)
 {
     ensure_dirs();
     set_status("Getting the catalog...");
+    /* Drop extra-source catalogs first: if sources.json shrank or a fetch
+     * fails, stale index_N.json files must not keep merging forever. */
+    for (int i = 1; i < STORE_MAX_SOURCES; ++i) {
+        char stale[64];
+        snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json", i);
+        remove(stale);
+    }
     esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024);
     int sources = 1;
     FILE *sf = fopen(STORE_SOURCES, "rb");

@@ -111,15 +111,22 @@ void picco_logs_init(void)
     ESP_LOGI("picco.logs", "last start-up ended: %s", reason_text(s_reason));
 }
 
+static volatile bool s_uploading;
+
 bool picco_logs_upload(const char *why)
 {
+    /* One upload at a time, claimed here so the synchronous sync-finish
+     * upload and the async crash-retry upload can't run together (both
+     * read s_prev/s_ring and both could free(s_prev) — double-free). */
+    if (s_uploading) return false;
+    s_uploading = true;
     char gas[256] = {0}, tok[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
-    if (!gas[0] || !tok[0] || !s_ring) return false;
+    if (!gas[0] || !tok[0] || !s_ring) { s_uploading = false; return false; }
 
     size_t cap = RAM_RING + RTC_RING + 1024;
     char *body = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!body) return false;
+    if (!body) { s_uploading = false; return false; }
     int8_t rssi = 0;
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) rssi = ap.rssi;
@@ -167,24 +174,22 @@ bool picco_logs_upload(const char *why)
         free(s_prev);
         s_prev = NULL;
     }
+    s_uploading = false;
     return ok;
 }
 
 bool picco_logs_crash_pending(void) { return s_prev != NULL; }
 
-static volatile bool s_uploading;
-
 static void upload_task(void *arg)
 {
+    /* picco_logs_upload claims/releases s_uploading itself. */
     bool ok = picco_logs_upload((const char *)arg);
     ESP_LOGI("picco.logs", "log upload %s", ok ? "stored in Drive" : "failed");
-    s_uploading = false;
     picco_task_exit();
 }
 
 void picco_logs_upload_async(const char *why)
 {
-    if (s_uploading) return;
-    s_uploading = true;
-    if (!picco_task_spawn(upload_task, "picco_log", 6144, (void *)why, 2)) s_uploading = false;
+    if (s_uploading) return;   /* busy: the running upload carries the same tail */
+    picco_task_spawn(upload_task, "picco_log", 6144, (void *)why, 2);
 }

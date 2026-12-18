@@ -107,9 +107,14 @@ void picco_update_boot_check(void)
         nvs_close(h);
     }
     if (!boots) return;
-    if (esp_reset_reason() == ESP_RST_DEEPSLEEP && boots > 1) {
-        /* Waking from sleep isn't a failed start-up: it ran fine before sleeping. */
-        nvs_trial_set(0, NULL);
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        /* A sleep wake is neutral: it neither counts as a failed start-up
+         * nor proves the new build healthy. Keep the trial open (and
+         * s_on_trial set) until mark_healthy — 60 s up or a good sync —
+         * so a build that sleeps before proving itself, then crash-loops
+         * on a wake path, still rolls back. */
+        s_on_trial = true;
+        ESP_LOGW(TAG, "new firmware still on trial after sleep wake (start-up %d of %d)", boots, TRIAL_MAX_BOOTS);
         return;
     }
     if (boots > TRIAL_MAX_BOOTS) {

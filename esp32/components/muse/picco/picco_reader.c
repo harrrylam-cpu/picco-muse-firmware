@@ -128,14 +128,48 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     return count;
 }
 
-static void state_path_for(const char *file_path, char *out, size_t cap)
+static void state_path_ext(const char *file_path, const char *ext, char *out, size_t cap)
 {
     uint32_t h = 2166136261u;
     for (const char *p = file_path; *p; ++p) {
         h ^= (uint8_t)*p;
         h *= 16777619u;
     }
-    snprintf(out, cap, "/sdcard/.picco_state/%08lx.pos", (unsigned long)h);
+    snprintf(out, cap, "/sdcard/.picco_state/%08lx.%s", (unsigned long)h, ext);
+}
+
+static void state_path_for(const char *file_path, char *out, size_t cap)
+{
+    state_path_ext(file_path, "pos", out, cap);
+}
+
+/* Manga/CBZ page position, keyed by chapter path like the text offset. */
+static void manga_save_pos(void)
+{
+    if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
+    mkdir("/sdcard/.picco_state", 0775);
+    char sp[128];
+    state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
+    FILE *f = fopen(sp, "wb");
+    if (f) {
+        fprintf(f, "%d\n", s_manga_idx);
+        fclose(f);
+    }
+}
+
+static int manga_load_pos(void)
+{
+    if (!s_manga_src[0] || s_manga_count <= 0) return 0;
+    char sp[128];
+    state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
+    FILE *f = fopen(sp, "rb");
+    if (!f) return 0;
+    int pos = 0;
+    if (fscanf(f, "%d", &pos) != 1) pos = 0;
+    fclose(f);
+    if (pos < 0) pos = 0;
+    if (pos >= s_manga_count) pos = s_manga_count - 1;   /* chapter shrank since */
+    return pos;
 }
 
 static void save_offset(void)
@@ -333,7 +367,7 @@ esp_err_t picco_manga_open_cbz(const char *cbz_path)
     s_cbz_mode = true;
     strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
     s_manga_count = picco_cbz_page_count();
-    s_manga_idx = 0;
+    s_manga_idx = manga_load_pos();
     return ESP_OK;
 }
 
@@ -402,7 +436,7 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
     manga_scan(dir_path, 0);
     if (s_manga_count == 0 && s_manga_skipped == 0) return ESP_ERR_NOT_FOUND;
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
-    s_manga_idx = 0;
+    s_manga_idx = manga_load_pos();
     ESP_LOGI(TAG, "manga folder %s: %d pages (%d skipped)", dir_path, s_manga_count, s_manga_skipped);
     return (s_manga_count > 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
@@ -411,7 +445,10 @@ int picco_manga_page_count(void) { return s_manga_count; }
 int picco_manga_current_page(void) { return s_manga_idx; }
 void picco_manga_set_current(int page_idx)
 {
-    if (page_idx >= 0 && page_idx < s_manga_count) s_manga_idx = page_idx;
+    if (page_idx >= 0 && page_idx < s_manga_count && page_idx != s_manga_idx) {
+        s_manga_idx = page_idx;
+        manga_save_pos();
+    }
 }
 const char *picco_manga_page_name(void)
 {
@@ -490,6 +527,7 @@ esp_err_t picco_manga_show_page(int page_idx)
 {
     if (page_idx < 0 || page_idx >= s_manga_count) return ESP_ERR_INVALID_ARG;
     s_manga_idx = page_idx;
+    manga_save_pos();
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     if (!gray) return ESP_ERR_NO_MEM;
     esp_err_t err = manga_page_gray(page_idx, gray);

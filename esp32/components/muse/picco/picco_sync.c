@@ -497,15 +497,15 @@ static int mirror_deletions(void)
  * on the card at the same size are skipped (fast delta sync). */
 static void download_items(cJSON *items, bool news)
 {
-    int count = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
+    /* Walk the child list directly: cJSON_GetArrayItem is O(n) per call,
+     * so indexing a big manga manifest was O(n^2) twice per sync. */
     int todo = 0, done = 0;
-    for (int i = 0; i < count; ++i) {
-        cJSON *j_path = cJSON_GetObjectItem(cJSON_GetArrayItem(items, i), "path");
+    for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
+        cJSON *j_path = cJSON_GetObjectItem(it, "path");
         if (cJSON_IsString(j_path) && (strncmp(j_path->valuestring, "news/", 5) == 0) == news) todo++;
     }
     s_status.total += todo;
-    for (int i = 0; i < count; ++i) {
-        cJSON *it = cJSON_GetArrayItem(items, i);
+    for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
         cJSON *j_size = cJSON_GetObjectItem(it, "size");

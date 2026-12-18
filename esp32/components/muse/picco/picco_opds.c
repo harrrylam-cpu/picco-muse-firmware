@@ -324,23 +324,43 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         return ESP_FAIL;
     }
 
-    FILE *f = fopen(path, "wb");
+    /* Download to .part and rename on success, like sync: a truncated or
+     * failed download must not leave a broken book, nor clobber a good
+     * same-title copy already on the card. */
+    char part_path[200];
+    strlcpy(part_path, path, sizeof(part_path));
+    strlcat(part_path, ".part", sizeof(part_path));
+    FILE *f = fopen(part_path, "wb");
     if (!f) {
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
         return ESP_FAIL;
     }
-
-    uint8_t *buf = (uint8_t *)malloc(4096);
+    int64_t want = esp_http_client_get_content_length(cli);
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t total = 0;
     int r = 0;
-    while (buf && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
-        fwrite(buf, 1, (size_t)r, f);
+    bool ok = buf != NULL;
+    while (ok && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
+        if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
+        total += (size_t)r;
     }
+    if (r < 0) ok = false;
     free(buf);
-    fclose(f);
+    if (fclose(f) != 0) ok = false;
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
-
+    if (total == 0 || (want >= 0 && total != (size_t)want)) ok = false;
+    if (!ok) {
+        remove(part_path);
+        ESP_LOGW(TAG, "OPDS download failed (%u bytes): %s", (unsigned)total, path);
+        return ESP_FAIL;
+    }
+    remove(path);
+    if (rename(part_path, path) != 0) {
+        remove(part_path);
+        return ESP_FAIL;
+    }
     if (saved_path && path_cap) strlcpy(saved_path, path, path_cap);
     ESP_LOGI(TAG, "Downloaded OPDS item -> %s", path);
     return ESP_OK;
