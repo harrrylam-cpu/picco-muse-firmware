@@ -1,0 +1,85 @@
+/*
+ * BOOX Picco — Dash World: dash's garden / aquarium / constellation /
+ * library shelf / treehouse, and dash levelling up (Harry: "dash
+ * garden... aquarium/constellation/library shelf/treehouse", "Level
+ * up dash / He grows cooler").
+ *
+ * Pure logic only: no drawing, no NVS, no timers — the hub page in
+ * picco_ui.cpp owns those, so this host-tests as-is
+ * (tests/test_picco_dashworld.c). XP comes from interacting with
+ * dash (tap/feed/play/nap), from reading days (the streak), and the
+ * worlds grow with streak days + level: more plants, fish, stars,
+ * books, treehouse floors. Levels unlock cooler dash accessories.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    PICCO_WORLD_GARDEN = 0,
+    PICCO_WORLD_AQUARIUM = 1,
+    PICCO_WORLD_STARS = 2,
+    PICCO_WORLD_SHELF = 3,
+    PICCO_WORLD_TREEHOUSE = 4,
+    PICCO_WORLD_COUNT = 5,
+};
+
+enum { PICCO_DASH_MAX_LEVEL = 10 };
+
+/* XP awards. Reading a day is the big one: dash grows by reading. */
+enum {
+    PICCO_XP_TAP = 2,
+    PICCO_XP_DOUBLE_TAP = 4,
+    PICCO_XP_TRIPLE_TAP = 8,
+    PICCO_XP_FEED = 5,
+    PICCO_XP_PLAY = 8,
+    PICCO_XP_NAP = 4,
+    PICCO_XP_SCENE = 1,        /* visiting a world (first tap per visit) */
+    PICCO_XP_READ_DAY = 25,    /* a new reading day (streak tick) */
+};
+
+/* Scene name, clamped: any index maps to a real scene. */
+const char *picco_world_name(int scene);
+int picco_world_clamp(int scene);
+
+/* Level 1..PICCO_DASH_MAX_LEVEL from total XP. Junk (negative/huge)
+ * clamps instead of wrapping. */
+int picco_dash_level(int32_t xp);
+/* Cumulative XP needed to reach `level` (clamped 1..max). */
+int32_t picco_dash_xp_for_level(int level);
+/* XP still needed for the next level; 0 at max level. */
+int32_t picco_dash_xp_to_next(int32_t xp);
+/* Progress through the current level, 0..100 (100 at max). */
+int picco_dash_level_pct(int32_t xp);
+
+/* The cooler thing dash wears at this level ("scarf", "crown"...).
+ * Level 1 is plain dash: returns "" so the UI can skip the label. */
+const char *picco_dash_accessory(int level);
+/* Accessory id 0..9 for the renderer (0 = none). */
+int picco_dash_accessory_id(int level);
+
+/* World growth from streak days + level, all capped so the scene
+ * stays drawable and a huge streak can't overflow the panel. */
+typedef struct {
+    int plants;    /* garden flowers/plants, 2..12 */
+    int fish;      /* aquarium fish, 1..10 */
+    int stars;     /* constellation stars, 6..40 */
+    int books;     /* shelf books, 4..24 */
+    int floors;    /* treehouse floors, 1..4 */
+    int leaves;    /* treehouse leaves, 6..30 */
+} picco_world_growth_t;
+picco_world_growth_t picco_world_growth(int streak_days, int level);
+
+/* Add XP with saturation; returns the new total. */
+int32_t picco_dash_xp_add(int32_t xp, int award);
+/* True when adding `award` crosses into a higher level. */
+bool picco_dash_levels_up(int32_t xp, int award);
+
+#ifdef __cplusplus
+}
+#endif

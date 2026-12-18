@@ -966,6 +966,43 @@ class StocksGameTest(unittest.TestCase):
         self.assertIn("Yes, reset the game", UI)
 
 
+class DashWorldTest(unittest.TestCase):
+    def test_dash_world_page_geometry(self):
+        pet = fn_slice("render_pet")
+        # Scene chips, scene box, dash, level, bars, buttons in bounds.
+        self.assertIn('"Dash World"', pet)
+        self.assertIn("Rect box{14, 114,", pet)
+        self.assertLess(114 + 248, 372)          # scene above say line
+        self.assertIn("ACT_PICCO_PET_TAP", pet)  # tap dash himself
+        self.assertIn("pet_bar(screen, 432,", pet)   # XP bar
+        self.assertLess(616 + 52, 680)           # news above hint
+        self.assertLess(680 + 60, H)
+        # Five scene chips reuse ROW_BASE, page-checked: no new ids.
+        self.assertIn("ACT_PICCO_ROW_BASE + i", pet)
+        self.assertIn("if (s_page == HUB_PET) { pet_scene_action(row); return; }", UI)
+        self.assertNotIn("ACT_PICCO_WORLD", UI)
+        self.assertNotIn("ACT_PICCO_DASHWORLD", UI)
+
+    def test_dash_world_tile_and_scenes(self):
+        self.assertIn('strlcpy(dw.name, "Dash World"', UI)
+        self.assertIn('strcmp(s_apps[i].type, "dashworld") == 0', UI)
+        scene = fn_slice("draw_world_scene")
+        for name in ("PICCO_WORLD_GARDEN", "PICCO_WORLD_AQUARIUM",
+                     "PICCO_WORLD_STARS", "PICCO_WORLD_SHELF"):
+            self.assertIn(name, scene)
+        self.assertIn("picco_world_growth(effective_streak()", scene)
+        self.assertIn("draw_dash_accessory", UI)
+
+    def test_dash_world_xp_persisted_and_reading_grows(self):
+        self.assertIn('nvs_set_i32(h, "xp", s_dash_xp)', UI)
+        self.assertIn('nvs_set_u8(h, "scene"', UI)
+        self.assertIn("dash_award_read_day();", UI)   # streak tick hook
+        for award in ("PICCO_XP_FEED", "PICCO_XP_PLAY", "PICCO_XP_NAP",
+                      "PICCO_XP_TAP", "PICCO_XP_TRIPLE_TAP"):
+            self.assertIn(award, UI)
+        self.assertIn("LEVEL UP!", UI)
+
+
 class StoryGeneratorTest(unittest.TestCase):
     def test_story_tiles_and_no_new_handlers(self):
         self.assertIn('strlcpy(sty.name, "Story"', UI)

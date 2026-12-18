@@ -31,6 +31,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_stocks.h"
 #include "picco_story.h"
 #include "picco_btremote.h"
+#include "picco_dashworld.h"
 extern "C" {
 #include "muse_ble.h"
 }
@@ -384,6 +385,8 @@ static int64_t s_stk_blink_next_us = 0;
 static int64_t s_stk_cache_check_us = 0;
 static int64_t s_stk_cache_mtime = -1;
 static void open_stocks(void);
+static void pet_load(void);            /* Dash World page (HUB_PET) */
+static void pet_scene_action(int row); /* scene chips, ROW_BASE page-checked */
 static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
 static void stocks_save(void);
 
@@ -584,6 +587,7 @@ static int s_pet_frame = 0;
 static int64_t s_pet_next_us = 0;
 static int s_streak = 0;        /* days in a row with reading */
 static int effective_streak(void);  /* 0 once a day has been missed */
+static void dash_award_read_day(void);  /* Dash World XP for a reading day */
 static uint32_t s_last_read_day = 0;
 static bool s_pair_face = false;   /* the face is up for a pairing prompt */
 static HubPage s_open_target = HUB_TEXT_READ;
@@ -2275,6 +2279,7 @@ static void note_reading_today(void)
         nvs_commit(h);
         nvs_close(h);
     }
+    dash_award_read_day();   /* dash grows by reading: +XP once a day */
 }
 
 static PetMood pet_mood(void)
@@ -2572,6 +2577,10 @@ static void scan_apps(void)
     btr.path[0] = '\0';
     strlcpy(btr.name, "BT Remote", sizeof(btr.name));
     strlcpy(btr.type, "btremote", sizeof(btr.type));
+    AppEntry &dw = s_apps[s_app_count++];
+    dw.path[0] = '\0';
+    strlcpy(dw.name, "Dash World", sizeof(dw.name));
+    strlcpy(dw.type, "dashworld", sizeof(dw.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2636,6 +2645,7 @@ static void open_app(int i)
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
     if (strcmp(s_apps[i].type, "btremote") == 0) { open_btremote(); return; }
+    if (strcmp(s_apps[i].type, "dashworld") == 0) { pet_load(); enter_page(HUB_PET); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2718,6 +2728,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "story") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
+    if (strcmp(type, "dashworld") == 0) return PICCO_ICON_FACE;
     return PICCO_ICON_APPS;
 }
 
@@ -3211,6 +3222,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_STOCKS) { stocks_action(row); return; }
     if (s_page == HUB_STORY) { story_action(row); return; }
     if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }
+    if (s_page == HUB_PET) { pet_scene_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -3428,12 +3440,19 @@ static PetMood s_pet_react = PET_IDLE;
 static int64_t s_pet_react_until = 0;
 static int s_pet_taps = 0;
 static int64_t s_pet_tap_at = 0;
+/* Dash World: XP/level + chosen scene, persisted with the pet stats.
+ * Growth (plants/fish/stars/books/floors) derives from the reading
+ * streak + level in picco_dashworld.c — reading grows the worlds. */
+static int32_t s_dash_xp = 0;
+static int s_dash_scene = PICCO_WORLD_GARDEN;
 
 static void pet_save(void)
 {
     nvs_handle_t h;
     if (nvs_open("picco_pet", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "stats", &s_pet, sizeof(s_pet));
+    nvs_set_i32(h, "xp", s_dash_xp);
+    nvs_set_u8(h, "scene", (uint8_t)s_dash_scene);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -3445,6 +3464,11 @@ static void pet_load(void)
     if (nvs_open("picco_pet", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(s_pet);
         nvs_get_blob(h, "stats", &s_pet, &len);
+        int32_t xp = 0;
+        if (nvs_get_i32(h, "xp", &xp) == ESP_OK && xp > 0) s_dash_xp = xp;
+        uint8_t scene = 0;
+        if (nvs_get_u8(h, "scene", &scene) == ESP_OK)
+            s_dash_scene = picco_world_clamp(scene);
         nvs_close(h);
     }
     int64_t now = (int64_t)time(NULL);
@@ -3485,6 +3509,42 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
     s_pet_react_until = esp_timer_get_time() + 4000000;
     request_draw();
 }
+/* Award Dash World XP; on level-up dash celebrates in the say line.
+ * Returns true when a level was gained. */
+static bool dash_award_xp(int award)
+{
+    pet_load();
+    bool up = picco_dash_levels_up(s_dash_xp, award);
+    s_dash_xp = picco_dash_xp_add(s_dash_xp, award);
+    pet_save();
+    if (up) {
+        int level = picco_dash_level(s_dash_xp);
+        const char *acc = picco_dash_accessory(level);
+        if (acc[0])
+            snprintf(s_pet_say, sizeof(s_pet_say), "LEVEL UP! Lv %d - %s!", level, acc);
+        else
+            snprintf(s_pet_say, sizeof(s_pet_say), "LEVEL UP! Lv %d!", level);
+        s_pet_react = PET_HAPPY;
+        s_pet_react_until = esp_timer_get_time() + 5000000;
+    }
+    request_draw();
+    return up;
+}
+static void dash_award_read_day(void) { dash_award_xp(PICCO_XP_READ_DAY); }
+static void pet_scene_action(int row)
+{
+    if (row < 0 || row >= PICCO_WORLD_COUNT) return;
+    pet_load();
+    if (row != s_dash_scene) {
+        s_dash_scene = row;
+        pet_save();
+        dash_award_xp(PICCO_XP_SCENE);
+        snprintf(s_pet_say, sizeof(s_pet_say), "my %s!", picco_world_name(row));
+        s_pet_react = PET_HAPPY;
+        s_pet_react_until = esp_timer_get_time() + 3000000;
+    }
+    request_draw();
+}
 static PetMood pet_current_mood(void)
 {
     if (esp_timer_get_time() < s_pet_react_until) return s_pet_react;
@@ -3502,12 +3562,191 @@ static void pet_bar(Screen &screen, int y, const char *label, int v)
     int fill = bar.width * v / 100;
     if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, bar.height}, Paint::solid(Color::Black), 9);
 }
+
+/* Dash World scenes: vector doodles behind dash, grown by streak +
+ * level. Deterministic positions (no RNG state), s_pet_frame animates
+ * fish/bubbles/twinkle on the existing 3 s pet tick — partial-refresh
+ * friendly, one redraw per tick like the rest of the page. */
+static void draw_world_scene(Screen &screen, Rect box)
+{
+    auto &t = screen.frame().target();
+    const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
+    const Paint gray = Paint::solid(Color::DarkGray);
+    t.stroke(box, ink, 2, 18);
+    const int fr = s_pet_frame;
+    picco_world_growth_t g = picco_world_growth(effective_streak(),
+                                                picco_dash_level(s_dash_xp));
+    auto px = [&](int x, int y, int w, int h, Paint c, int r = 0) {
+        t.fill(Rect{(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h}, c, (uint8_t)r);
+    };
+    const int x0 = box.x + 12, x1 = box.x + box.width - 12;
+    const int ground = box.y + box.height - 34;
+    switch (s_dash_scene) {
+    case PICCO_WORLD_GARDEN: {
+        px(box.x + 30, box.y + 22, 34, 34, ink, 17);          /* sun */
+        px(box.x + 38, box.y + 30, 18, 18, paper, 9);
+        px(x0, ground, x1 - x0, 4, ink);                      /* soil */
+        for (int i = 0; i < g.plants; i++) {
+            int x = x0 + 14 + i * ((x1 - x0 - 28) / 11);
+            int h = 34 + (i * 13) % 40;
+            px(x, ground - h, 4, h, ink);                     /* stem */
+            px(x - 8, ground - h - 16, 20, 20, i & 1 ? gray : ink, 10);  /* bloom */
+            px(x - 2, ground - h - 10, 8, 8, paper, 4);
+            px(x - 12, ground - h / 2, 12, 6, gray, 3);       /* leaf */
+        }
+        break;
+    }
+    case PICCO_WORLD_AQUARIUM: {
+        for (int i = 0; i < 7; i++) {                         /* bubbles rise */
+            int x = x0 + 20 + (i * 61) % (x1 - x0 - 40);
+            int y = ground - 20 - ((fr * 18 + i * 47) % 170);
+            t.stroke(Rect{(int16_t)x, (int16_t)y, 12, 12}, gray, 2, 6);
+        }
+        for (int i = 0; i < g.fish; i++) {
+            int dir = (i & 1) ? -1 : 1;
+            int span = x1 - x0 - 90;
+            int travel = (fr * 22 + i * 83) % (2 * span);
+            int x = x0 + 16 + (travel < span ? travel : 2 * span - travel);
+            int y = box.y + 36 + (i * 53) % 150;
+            px(x, y, 34, 16, i & 1 ? gray : ink, 8);          /* body */
+            px(dir > 0 ? x - 12 : x + 34, y + 2, 12, 12, ink, 3);  /* tail */
+            px(dir > 0 ? x + 24 : x + 4, y + 5, 5, 5, paper, 2);   /* eye */
+        }
+        for (int i = 0; i < 5; i++) {                         /* seaweed */
+            int x = x0 + 24 + i * ((x1 - x0 - 48) / 4);
+            px(x + ((fr + i) & 1) * 4, ground - 52, 6, 52, gray, 3);
+        }
+        px(x0, ground + 18, x1 - x0, 4, gray);                /* sand */
+        break;
+    }
+    case PICCO_WORLD_STARS: {
+        px(box.x + box.width - 86, box.y + 20, 44, 44, ink, 22);  /* moon */
+        px(box.x + box.width - 70, box.y + 16, 40, 40, paper, 20);
+        int prevx = -1, prevy = -1;
+        for (int i = 0; i < g.stars; i++) {
+            int x = x0 + 16 + (i * 97 + 31) % (x1 - x0 - 32);
+            int y = box.y + 22 + (i * 61 + 17) % (box.height - 90);
+            int r = ((fr + i) % 3 == 0) ? 5 : 3;             /* twinkle */
+            px(x - r, y - 1, 2 * r, 3, ink);
+            px(x - 1, y - r, 3, 2 * r, ink);
+            if (i < 8 && prevx >= 0) {                        /* constellation line */
+                int steps = 8;
+                for (int k = 1; k < steps; k++)
+                    px(prevx + (x - prevx) * k / steps,
+                       prevy + (y - prevy) * k / steps, 3, 3, gray, 1);
+            }
+            if (i < 8) { prevx = x; prevy = y; }
+        }
+        break;
+    }
+    case PICCO_WORLD_SHELF: {
+        for (int shelf = 0; shelf < 3; shelf++) {
+            int y = box.y + 78 + shelf * 72;
+            px(x0, y, x1 - x0, 6, ink);                       /* shelf board */
+            int per = (g.books + 2) / 3;
+            for (int i = 0; i < per; i++) {
+                int idx = shelf * per + i;
+                if (idx >= g.books) break;
+                int bw = 20 + (idx * 7) % 12, bh = 46 + (idx * 11) % 18;
+                int x = x0 + 12 + i * 46;
+                if (x + bw > x1 - 8) break;
+                px(x, y - bh, bw, bh, idx & 1 ? gray : ink, 2);
+                px(x + 4, y - bh + 8, bw - 8, 4, paper);
+            }
+        }
+        break;
+    }
+    default: {   /* treehouse */
+        int trunk_x = box.x + box.width / 2 - 16;
+        px(trunk_x, box.y + 90, 32, ground - box.y - 90, ink);   /* trunk */
+        for (int i = 0; i < g.leaves; i++) {                     /* canopy */
+            int x = box.x + 40 + (i * 71 + 23) % (box.width - 110);
+            int y = box.y + 16 + (i * 37 + 11) % 74;
+            px(x, y, 26, 18, i & 1 ? gray : ink, 9);
+        }
+        for (int f = 0; f < g.floors; f++) {                     /* house floors */
+            int w = 150 - f * 18, x = box.x + box.width / 2 - w / 2;
+            int y = ground - 62 - f * 54;
+            px(x, y, w, 50, paper, 6);
+            t.stroke(Rect{(int16_t)x, (int16_t)y, (int16_t)w, 50}, ink, 3, 6);
+            px(x + w / 2 - 13, y + 12, 26, 26, ink, 4);          /* window */
+            px(x + w / 2 - 8, y + 17, 16, 16, paper, 3);
+        }
+        px(x0, ground + 18, x1 - x0, 4, ink);                    /* grass */
+        break;
+    }
+    }
+}
+
+/* The cooler thing dash wears at this level, drawn over the pet at
+ * (x, y) with unit u (same footprint as draw_pet). */
+static void draw_dash_accessory(Screen &screen, int x, int y, int u)
+{
+    auto &t = screen.frame().target();
+    const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
+    const Paint gray = Paint::solid(Color::DarkGray);
+    auto px = [&](int dx, int dy, int w, int h, Paint c, int r = 0) {
+        t.fill(Rect{(int16_t)(x + dx * u), (int16_t)(y + dy * u),
+                    (int16_t)(w * u), (int16_t)(h * u)}, c, (uint8_t)(r * u));
+    };
+    switch (picco_dash_accessory_id(picco_dash_level(s_dash_xp))) {
+    case 1:   /* scarf */
+        px(2, 7, 6, 1, gray); px(7, 8, 1, 2, gray);
+        break;
+    case 2:   /* star pin */
+        px(7, 5, 1, 2, paper); px(6, 6, 3, 1, paper);
+        break;
+    case 3:   /* cap */
+        px(3, 0, 4, 1, ink); px(2, 1, 7, 1, ink);
+        break;
+    case 4:   /* cape */
+        px(0, 3, 1, 6, gray); px(9, 3, 1, 6, gray);
+        break;
+    case 5:   /* rocket fins */
+        px(0, 6, 2, 3, ink); px(8, 6, 2, 3, ink);
+        break;
+    case 6:   /* crown */
+        px(3, 0, 1, 1, ink); px(5, 0, 1, 1, ink); px(7, 0, 1, 1, ink);
+        px(3, 1, 5, 1, ink);
+        break;
+    case 7:   /* halo */
+        t.stroke(Rect{(int16_t)(x + 3 * u), (int16_t)(y - u),
+                       (int16_t)(4 * u), (int16_t)u}, ink, 3, (uint8_t)(u / 2));
+        break;
+    case 8:   /* galaxy swirl */
+        px(1, 2, 1, 1, paper); px(8, 3, 1, 1, paper);
+        px(2, 6, 1, 1, paper); px(7, 7, 1, 1, paper);
+        break;
+    case 9:   /* legend aura */
+        t.stroke(Rect{(int16_t)(x - u), (int16_t)(y - u),
+                       (int16_t)(12 * u), (int16_t)(12 * u)}, ink, 3, (uint8_t)(3 * u));
+        px(4, 0, 2, 1, ink); px(3, 1, 4, 1, ink);
+        break;
+    default:
+        break;
+    }
+}
+
 static void render_pet(Screen &screen)
 {
     pet_load();
-    draw_header(screen, "dash", true);
-    draw_pet(screen, g_w / 2 - 70, 110, 14, pet_current_mood());
-    screen.frame().hit(Rect{(int16_t)(g_w / 2 - 110), 90, 220, 220}, ACT_PICCO_PET_TAP);
+    draw_header(screen, "Dash World", true);
+    /* Scene picker: five worlds, current one filled. ROW_BASE rows,
+     * page-checked in on_row — zero new handler ids. */
+    const int cw = (g_w - 28 - 4 * 5) / 5;
+    for (int i = 0; i < PICCO_WORLD_COUNT; i++) {
+        Rect r{(int16_t)(14 + i * (cw + 5)), 64, (int16_t)cw, 40};
+        draw_button(screen, r, picco_world_name(i),
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
+                    i == s_dash_scene);
+    }
+    Rect box{14, 114, (int16_t)(g_w - 28), 248};
+    draw_world_scene(screen, box);
+    /* dash himself, tappable (no text button for dash) */
+    const int du = 13, dx = g_w / 2 - 5 * du, dy = 176;
+    draw_pet(screen, dx, dy, du, pet_current_mood());
+    draw_dash_accessory(screen, dx, dy, du);
+    screen.frame().hit(Rect{(int16_t)(g_w / 2 - 90), 130, 180, 210}, ACT_PICCO_PET_TAP);
     const char *say = s_pet_say;
     if (esp_timer_get_time() >= s_pet_react_until) {
         if (s_pet.hunger < 30) say = "my tummy is rumbling...";
@@ -3515,33 +3754,47 @@ static void render_pet(Screen &screen)
         else if (s_pet.happy < 35) say = "play with me?";
         else if (s_pet.happy > 85) say = "best day ever!";
     }
-    draw_text_centered(g_w / 2, 330, FONT_M20, say);
-    pet_bar(screen, 390, "Full", s_pet.hunger);
-    pet_bar(screen, 430, "Happy", s_pet.happy);
-    pet_bar(screen, 470, "Energy", s_pet.energy);
+    draw_text_centered(g_w / 2, 372, FONT_M20, say);
+    /* Level + XP: dash grows cooler as Harry reads and plays. */
+    int level = picco_dash_level(s_dash_xp);
+    const char *acc = picco_dash_accessory(level);
+    char lvl[72];
+    if (level >= PICCO_DASH_MAX_LEVEL)
+        snprintf(lvl, sizeof(lvl), "Lv %d LEGEND - %s", level, acc);
+    else if (acc[0])
+        snprintf(lvl, sizeof(lvl), "Lv %d - %s - %d XP to Lv %d",
+                 level, acc, (int)picco_dash_xp_to_next(s_dash_xp), level + 1);
+    else
+        snprintf(lvl, sizeof(lvl), "Lv %d - %d XP to Lv %d",
+                 level, (int)picco_dash_xp_to_next(s_dash_xp), level + 1);
+    draw_text_centered(g_w / 2, 404, FONT_M16, lvl);
+    pet_bar(screen, 432, "XP", picco_dash_level_pct(s_dash_xp));
+    pet_bar(screen, 460, "Full", s_pet.hunger);
+    pet_bar(screen, 488, "Happy", s_pet.happy);
+    pet_bar(screen, 516, "Energy", s_pet.energy);
     const int bw = (g_w - 44) / 3;
-    draw_button(screen, Rect{14, 530, (int16_t)bw, 64}, "Feed", ACT_PICCO_PET_FEED);
-    draw_button(screen, Rect{(int16_t)(22 + bw), 530, (int16_t)bw, 64}, "Play", ACT_PICCO_PET_PLAY);
-    draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 530, (int16_t)bw, 64}, "Nap", ACT_PICCO_PET_NAP);
+    draw_button(screen, Rect{14, 548, (int16_t)bw, 56}, "Feed", ACT_PICCO_PET_FEED);
+    draw_button(screen, Rect{(int16_t)(22 + bw), 548, (int16_t)bw, 56}, "Play", ACT_PICCO_PET_PLAY);
+    draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 548, (int16_t)bw, 56}, "Nap", ACT_PICCO_PET_NAP);
     /* The true-agent path: dash researches fresh news live (picco_muse_text). */
-    draw_button(screen, Rect{14, 610, (int16_t)(g_w - 28), 56}, "Fresh news from dash",
+    draw_button(screen, Rect{14, 616, (int16_t)(g_w - 28), 52}, "Fresh news from dash",
                 ACT_PICCO_DASH_NEWS, true);
     draw_wrapped(30, 680, g_w - 60, FONT_M14,
-                 "Tap dash, double-tap, triple-tap. Swipe up to feed, down to nap, sideways to play.",
+                 "Tap dash, double-tap, triple-tap. Reading grows his worlds.",
                  3, 4, true, Color::DarkGray);
 }
 static void pet_action(int id)
 {
-    if (id == ACT_PICCO_PET_FEED) pet_bump(25, 5, 0, "nom nom nom! thank you!", PET_HAPPY);
-    else if (id == ACT_PICCO_PET_PLAY) pet_bump(-5, 15, -10, "wheee! again again!", PET_HAPPY);
-    else if (id == ACT_PICCO_PET_NAP) pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM);
+    if (id == ACT_PICCO_PET_FEED) { pet_bump(25, 5, 0, "nom nom nom! thank you!", PET_HAPPY); dash_award_xp(PICCO_XP_FEED); }
+    else if (id == ACT_PICCO_PET_PLAY) { pet_bump(-5, 15, -10, "wheee! again again!", PET_HAPPY); dash_award_xp(PICCO_XP_PLAY); }
+    else if (id == ACT_PICCO_PET_NAP) { pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM); dash_award_xp(PICCO_XP_NAP); }
     else if (id == ACT_PICCO_PET_TAP) {
         int64_t now = esp_timer_get_time();
         s_pet_taps = (now - s_pet_tap_at < 700000) ? s_pet_taps + 1 : 1;
         s_pet_tap_at = now;
-        if (s_pet_taps >= 3) { s_pet_taps = 0; pet_bump(0, 10, -5, "TRIPLE TAP! rocket dash!", PET_THINK); }
-        else if (s_pet_taps == 2) pet_bump(0, 6, 0, "double tap! star dash!", PET_HAPPY);
-        else pet_bump(0, 2, 0, "hehe, that tickles", PET_HAPPY);
+        if (s_pet_taps >= 3) { s_pet_taps = 0; pet_bump(0, 10, -5, "TRIPLE TAP! rocket dash!", PET_THINK); dash_award_xp(PICCO_XP_TRIPLE_TAP); }
+        else if (s_pet_taps == 2) { pet_bump(0, 6, 0, "double tap! star dash!", PET_HAPPY); dash_award_xp(PICCO_XP_DOUBLE_TAP); }
+        else { pet_bump(0, 2, 0, "hehe, that tickles", PET_HAPPY); dash_award_xp(PICCO_XP_TAP); }
     }
 }
 

@@ -222,6 +222,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_words.c" "picco/picco_cantonese.c"
                              "picco/picco_lockcards.c" "picco/picco_apicards.c"
                              "picco/picco_stocks.c" "picco/picco_story.c" "picco/picco_btremote.c"
+                             "picco/picco_dashworld.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)
