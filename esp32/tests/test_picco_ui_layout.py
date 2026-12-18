@@ -1432,3 +1432,17 @@ class StopSyncTest(unittest.TestCase):
         self.assertIn("Sync stopped - tap Sync to resume", sync)
         self.assertIn("if (!s_cancel) remove(part_path)", sync)
         self.assertIn("!s_cancel && items > 0", sync)
+
+
+class QolBatchTest(unittest.TestCase):
+    def test_qol_features_wired(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        for needle in ("picco_qol_zoom_centre", "picco_qol_zoom_pan",
+                       "picco_hub_note_tap", "Translate: Cantonese",
+                       "Translate: English", "prefetch_next_chapters",
+                       "wifi_known()", "unknown Wi-Fi, sync skipped",
+                       "picco_qol_resume_page", "s_series_new",
+                       "picco_qol_series_pct", "picco_qol_turn_fold"):
+            self.assertIn(needle, ui)
+        eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
+        self.assertIn("picco_hub_note_tap(in.touchX, in.touchY)", eink)

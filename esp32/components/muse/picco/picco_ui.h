@@ -23,6 +23,9 @@ bool picco_hub_swipe(int dx, int dy, int y0);   /* y0: where the swipe started *
  * pad is up; a drag stroke never becomes a tap/swipe. */
 bool picco_hub_wants_drag(void);
 void picco_hub_drag(int x, int y, bool down);
+/* Touch coords of the tap about to route (ActionEvent has none):
+ * finger-centre manga zoom reads these. */
+void picco_hub_note_tap(int x, int y);
 
 /* Physical keys for the Hub. picco_hub_key() is safe from any task: it queues
  * the key and the UI task applies it (Up/Down move the focus, Select opens). */

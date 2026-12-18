@@ -53,6 +53,10 @@ extern "C" {
 #include "picco_logs.h"
 #include "picco_safemode.h"
 #include "picco_task.h"
+#include "picco_qol.h"
+extern "C" {
+#include "muse_wifi.h"
+}
 extern "C" {
 #include "qrcode.h"
 }
@@ -242,6 +246,12 @@ static bool s_item_fav[PICCO_LIST_MAX];   /* starred (favorite) rows in the merg
 static uint8_t s_item_read[PICCO_LIST_MAX];
 static int16_t s_item_page[PICCO_LIST_MAX];
 static int16_t s_item_pages[PICCO_LIST_MAX];
+static int16_t s_series_pct[PICCO_LIST_MAX];  /* manga shelf: % read, -1 n/a */
+static bool s_series_new[PICCO_LIST_MAX];     /* new chapter since last open */
+static int s_last_tap_x = 240, s_last_tap_y = 400;  /* finger coords (note_tap) */
+static int s_turn_frame = PICCO_QOL_TURN_FRAMES, s_turn_dir = 1;
+static int64_t s_turn_next_us = 0;
+static char s_resume_app[96];                 /* app path/type to reopen */
 static bool s_manga_hide_read = false;  /* menu toggle: split vs unread only */
 static bool s_manga_compact = false;    /* menu toggle: dense small-row list */
 static bool s_books_hide_read = false;  /* Books menu: split vs unread only */
@@ -286,8 +296,34 @@ static bool compact_view(void)
     return (s_cur_lib == PICCO_LIB_MANGA && s_manga_compact) ||
            (s_cur_lib == PICCO_LIB_BOOKS && s_books_view == 1);
 }
+/* Per-series last-opened stamp: .picco_state/seen.txt "ts path" lines,
+ * newest line for a path wins. Drives the NEW chapter badge. */
+static int64_t series_seen_ts(const char *path)
+{
+    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "r");
+    if (!f) return 0;
+    int64_t best = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        long long ts = 0; int used = 0;
+        if (sscanf(line, "%lld %n", &ts, &used) == 1 && used > 0) {
+            char *pp = line + used;
+            pp[strcspn(pp, "\r\n")] = '\0';
+            if (strcmp(pp, path) == 0 && ts > best) best = ts;
+        }
+    }
+    fclose(f);
+    return best;
+}
+static void series_mark_seen(const char *path)
+{
+    mkdir("/sdcard/.picco_state", 0777);
+    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "a");
+    if (f) { fprintf(f, "%lld %s\n", (long long)time(nullptr), path); fclose(f); }
+}
 static void manga_compute_read_states(void)
 {
+    for (int i = 0; i < PICCO_LIST_MAX; i++) { s_series_pct[i] = -1; s_series_new[i] = false; }
     memset(s_item_read, 0, sizeof(s_item_read));
     memset(s_item_page, 0, sizeof(s_item_page));
     memset(s_item_pages, 0, sizeof(s_item_pages));
@@ -307,6 +343,37 @@ static void manga_compute_read_states(void)
             s_items[i].path, &page, &pages);
         s_item_page[i] = (int16_t)page;
         s_item_pages[i] = (int16_t)pages;
+    }
+    /* Series shelf: progress % + NEW badge per series folder.
+     * Bounded scan (chapters capped) so a huge library stays snappy. */
+    if (s_cur_lib == PICCO_LIB_MANGA &&
+        strcmp(s_cur_dir, "/sdcard/manga") == 0) {
+        int budget = 3000;
+        for (int i = 0; i < n && budget > 0; i++) {
+            if (!s_items[i].is_dir) continue;
+            DIR *d = opendir(s_items[i].path);
+            if (!d) continue;
+            int total = 0, read = 0, cp = 0, cpg = 0;
+            int64_t newest = 0;
+            struct dirent *e;
+            char child[224];
+            while ((e = readdir(d)) != NULL && budget-- > 0) {
+                if (e->d_name[0] == '.') continue;
+                snprintf(child, sizeof(child), "%.120s/%.100s",
+                         s_items[i].path, e->d_name);
+                struct stat st;
+                if (stat(child, &st) != 0) continue;
+                if ((int64_t)st.st_mtime > newest) newest = (int64_t)st.st_mtime;
+                total++;
+                int pg = 0, pgs = 0;
+                int rs = picco_manga_read_state(child, &pg, &pgs);
+                if (rs == 2) read++;
+                else if (rs == 1 && cp == 0) { cp = pg; cpg = pgs; }
+            }
+            closedir(d);
+            s_series_pct[i] = (int16_t)picco_qol_series_pct(read, total, cp, cpg);
+            s_series_new[i] = picco_qol_series_new(newest, series_seen_ts(s_items[i].path));
+        }
     }
 }
 
@@ -433,6 +500,10 @@ static int64_t s_stk_cache_check_us = 0;
 static int64_t s_stk_cache_mtime = -1;
 static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
+static void scan_apps(void);
+static void open_app(int i);
+static void open_comics(void);
+static void open_apps_store(void);
 static void open_says(void);
 static void open_puzzle(bool daily);
 static void open_draw(void);
@@ -719,6 +790,18 @@ static bool wifi_online(char *ssid, size_t cap)
     return true;
 }
 
+/* Auto/quiet sync only on known (saved) Wi-Fi (Harry QOL): a café
+ * network never triggers background downloads. Manual Sync is free. */
+static bool wifi_known(void)
+{
+    char ssid[33];
+    if (!wifi_online(ssid, sizeof(ssid)) || !ssid[0]) return false;
+    muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
+    int n = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
+    const char *names[MUSE_WIFI_SAVED_MAX];
+    for (int i = 0; i < n; i++) names[i] = saved[i].ssid;
+    return picco_qol_wifi_known(ssid, names, n);
+}
 static void apply_orientation(void);   /* horizontal reading, below */
 
 static void enter_page(HubPage p)
@@ -785,7 +868,13 @@ static void save_ui_state(void)
 {
     remember_progress();
     HubPage p = s_page;
-    if (p != HUB_LIST && p != HUB_TEXT_READ && p != HUB_MANGA_READ) p = HUB_HOME;
+    if (!picco_qol_resume_page((int)p)) p = HUB_HOME;
+    /* Which app to reopen: synthetic type or mini-app path. */
+    if (s_apps_focus >= 0 && s_apps_focus < s_app_count &&
+        (p == HUB_APP || (p >= HUB_TETRIS && p <= HUB_MAPS)))
+        strlcpy(s_resume_app, s_apps[s_apps_focus].path[0]
+                ? s_apps[s_apps_focus].path : s_apps[s_apps_focus].type,
+                sizeof(s_resume_app));
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, "page", (uint8_t)p);
@@ -800,6 +889,7 @@ static void save_ui_state(void)
     nvs_set_i16(h, "pct", (int16_t)s_doc_pct);
     nvs_set_i32(h, "left", s_doc_left_chars);
     nvs_set_u8(h, "fl", s_fl_level);
+    nvs_set_str(h, "app", s_resume_app);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -929,6 +1019,50 @@ static esp_err_t show_manga_page(int page)
     return err;
 }
 
+/* Smart prefetch: decode-warm the next 3 chapters' first pages while
+ * Harry reads this one; if fewer than 3 remain on card, kick a sync
+ * (known Wi-Fi only) so new chapters land before he runs out. */
+static volatile bool s_ch_prefetch_busy = false;
+struct ChPrefetch { char paths[3][192]; int n; };
+static void chapter_prefetch_task(void *arg)
+{
+    ChPrefetch *job = (ChPrefetch *)arg;
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(THUMB_BYTES, MALLOC_CAP_SPIRAM);
+    int ok = 0;
+    for (int i = 0; buf && i < job->n; i++)
+        if (picco_fmt_cover_bw1(job->paths[i], true, buf, THUMB_W, THUMB_H) == ESP_OK) ok++;
+    ESP_LOGI("picco.hub", "prefetch next chapters: %d/%d warm", ok, job->n);
+    free(buf);
+    free(job);
+    s_ch_prefetch_busy = false;
+    vTaskDelete(NULL);
+}
+static void prefetch_next_chapters(void)
+{
+    if (s_ch_prefetch_busy || s_cur_lib != PICCO_LIB_MANGA) return;
+    int cur = -1;
+    for (int i = 0; i < s_item_count; i++)
+        if (strcmp(s_items[i].path, s_doc_path) == 0) { cur = i; break; }
+    if (cur < 0) return;
+    bool *dirs = (bool *)heap_caps_malloc(s_item_count > 0 ? s_item_count : 1, MALLOC_CAP_SPIRAM);
+    if (!dirs) return;
+    for (int i = 0; i < s_item_count; i++) dirs[i] = s_items[i].is_dir;
+    int pick[3];
+    int n = picco_qol_prefetch_next(cur, dirs, s_item_count, 3, pick);
+    free(dirs);
+    if (n < 3 && wifi_known() && picco_sync_configured())
+        picco_sync_start_auto();   /* running out: fetch what's new */
+    if (n == 0) return;
+    ChPrefetch *job = (ChPrefetch *)heap_caps_calloc(1, sizeof(ChPrefetch), MALLOC_CAP_SPIRAM);
+    if (!job) return;
+    job->n = n;
+    for (int i = 0; i < n; i++) strlcpy(job->paths[i], s_items[pick[i]].path, 192);
+    s_ch_prefetch_busy = true;
+    if (!picco_task_spawn(chapter_prefetch_task, "picco_ch_pf", 8192, job, 2)) {
+        s_ch_prefetch_busy = false;
+        free(job);
+    }
+}
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now);
 
 /* Async book open (Harry: a synced EPUB froze the Picco, no loading sign).
@@ -1092,6 +1226,7 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
             }
         }
         s_cont_cover_state = 0;
+        if (s_doc_manga && show_now) prefetch_next_chapters();
         strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
         navigation_changed();
         if (show_now) {
@@ -1123,6 +1258,8 @@ static void load_ui_state(void)
     nvs_get_i16(h, "mpage", &mpage);
     nvs_get_i16(h, "pct", &pct);
     nvs_get_u8(h, "fl", &fl);
+    len = sizeof(s_resume_app);
+    nvs_get_str(h, "app", s_resume_app, &len);
     int32_t left = -1;
     nvs_get_i32(h, "left", &left);
     s_doc_left_chars = left;
@@ -1169,6 +1306,28 @@ static void load_ui_state(void)
         struct stat st;
         bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
         if (open_document(s_doc_path, s_doc_manga && is_dir, mpage, false)) s_resume_page = s_page;
+    }
+    /* Resume-everywhere: reopen the app that was up (games, mini-apps,
+     * comics, Dash World...). Crash guard above already vetoed a
+     * document that crashed; apps reopen to their start screens. */
+    if (picco_qol_resume_page(page) && page != HUB_LIST &&
+        page != HUB_TEXT_READ && page != HUB_MANGA_READ &&
+        s_open_guard != OPEN_GUARD_MAGIC) {
+        scan_apps();
+        bool opened = false;
+        for (int i = 0; i < s_app_count && s_resume_app[0]; i++) {
+            if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
+                strcmp(s_apps[i].type, s_resume_app) == 0) {
+                s_apps_focus = i;
+                open_app(i);
+                opened = true;
+                break;
+            }
+        }
+        if (!opened && page == HUB_COMICS) { open_comics(); opened = true; }
+        if (!opened && page == HUB_PET) { pet_load(); enter_page(HUB_PET); opened = true; }
+        if (!opened && page == HUB_APPS) { open_apps_store(); opened = true; }
+        if (opened) s_resume_page = s_page;
     }
 }
 
@@ -3661,6 +3820,7 @@ struct AssistAction;
 static const AssistAction *assist_actions(int *n);
 static int assist_suggestions(char out[4][72]);
 static void assist_send(const char *task, const char *question);
+static void translate_page(bool to_cantonese);
 
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -3695,10 +3855,13 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             s_mid_tap_us = 0;
             s_manga_zoom = !s_manga_zoom;
             s_zoom_q = 0;
-            s_zoom_cx = 750; s_zoom_cy = 250;
+            /* True finger-centre zoom (Harry): centre on the tapped
+             * panel, coords noted by the touch layer before routing. */
+            picco_qol_zoom_centre(s_last_tap_x, s_last_tap_y, g_w, g_h,
+                                  &s_zoom_cx, &s_zoom_cy);
             zoom_remember_series();
             show_manga_page(picco_manga_current_page());
-            toast(s_manga_zoom ? "Zoom 2x - taps pan, double-tap out" : "Fit page");
+            toast(s_manga_zoom ? "Zoom 2x - drag to pan, double-tap out" : "Fit page");
             return;
         }
         s_mid_tap_us = now_us;
@@ -3707,9 +3870,11 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         return;
     }
-    if (s_page == HUB_TEXT_READ && s_rmenu) {   /* reader menu extra row */
+    if (s_page == HUB_TEXT_READ && s_rmenu) {   /* reader menu extra rows */
         if (row == 0) highlight_current_page();
         else if (row == 1) open_highlights();
+        else if (row == 2) translate_page(true);
+        else if (row == 3) translate_page(false);
         return;
     }
     if (s_page == HUB_PET) { pet_scene_action(row); return; }
@@ -3902,6 +4067,18 @@ static void open_assistant(void)
     enter_page(HUB_ASSIST);
 }
 
+static void translate_page(bool to_cantonese)
+{
+    /* Translate tap (Harry): this page via Gemini Ask, Cantonese with
+     * Jyutping or plain English. Uses the ask task + page context, so
+     * it works with the deployed Code.gs as-is. */
+    s_rmenu = false;
+    open_assistant();
+    assist_send("ask", to_cantonese
+        ? "Translate this page into Cantonese. Traditional characters first, then Jyutping with tone numbers, line by line. Plain text."
+        : "Translate this page into plain English. If it is already English, rewrite it simply. Plain text.");
+    request_draw();
+}
 static void run_assist(int i)
 {
     int n;
@@ -4937,6 +5114,11 @@ static void render_manga_compact(Screen &screen, const char *title)
             char st[40];
             manga_state_label(idx, st, sizeof(st));
             draw_text(g_w - 130, rr.y + 8, FONT_M14, st, Color::DarkGray);
+        } else if (s_cur_lib == PICCO_LIB_MANGA && s_series_pct[idx] >= 0) {
+            char st[32];
+            snprintf(st, sizeof(st), "%s%d%% read",
+                     s_series_new[idx] ? "NEW - " : "", s_series_pct[idx]);
+            draw_text(g_w - 150, rr.y + 8, FONT_M14, st, Color::DarkGray);
         } else if (s_items[idx].is_dir) {
             draw_text(g_w - 60, rr.y + 8, FONT_M14, ">", Color::DarkGray);
         }
@@ -5023,6 +5205,25 @@ static void render_grid(Screen &screen, const char *title)
             const char *kind = it.is_dir ? "Folder" : (picco_fmt_is_pdf(it.path) ? "PDF" : (picco_fmt_is_epub(it.path) ? "EPUB" : (picco_fmt_is_cbz(it.path) ? "CBZ" : "Text")));
             draw_text_centered(cover.x + cover.width / 2, cover.y + 14, FONT_M14, kind, Color::DarkGray);
             draw_wrapped(cover.x + 8, cover.y + 50, THUMB_W - 16, FONT_M16, label, 5, 4, true);
+        }
+        /* Series progress bar + NEW badge (manga shelf cover grid). */
+        if (manga && s_series_pct[idx] >= 0) {
+            Rect bar{(int16_t)cover.x, (int16_t)(cover.y + cover_h - 10),
+                     (int16_t)THUMB_W, 8};
+            t.fill(bar, Paint::solid(Color::White));
+            t.stroke(bar, Paint::solid(Color::Black), 1, 0);
+            int fw = THUMB_W * s_series_pct[idx] / 100;
+            if (fw > 0) t.fill(Rect{bar.x, bar.y, (int16_t)fw, 8},
+                               Paint::solid(Color::Black));
+            char pc[16];
+            snprintf(pc, sizeof(pc), "%d%%", s_series_pct[idx]);
+            draw_text(cover.x + THUMB_W - text_width(FONT_M14, pc) - 2,
+                      cover.y + cover_h - 30, FONT_M14, pc);
+        }
+        if (manga && s_series_new[idx]) {
+            Rect nb{(int16_t)(cover.x + THUMB_W - 52), (int16_t)(cover.y + 4), 48, 24};
+            t.fill(nb, Paint::solid(Color::Black), 8);
+            draw_text_centered(nb.x + 24, nb.y + 4, FONT_M14, "NEW", Color::White);
         }
         if (s_keys_used && idx == s_list_focus) {
             Rect fr{(int16_t)(cover.x - 5), (int16_t)(cover.y - 5), (int16_t)(THUMB_W + 10), (int16_t)(cover_h + 10)};
@@ -6786,10 +6987,38 @@ static void render_draw(Screen &screen)
 }
 static bool hub_wants_drag_impl(void)
 {
-    return s_active && s_page == HUB_DRAW && !s_draw_gallery;
+    if (!s_active) return false;
+    if (s_page == HUB_DRAW && !s_draw_gallery) return true;
+    /* Zoomed manga: drag pans the panel (Harry). */
+    return s_page == HUB_MANGA_READ && s_manga_zoom && !s_rmenu && !s_quick;
 }
 static void hub_drag_impl(int x, int y, bool down)
 {
+    if (s_page == HUB_MANGA_READ && s_manga_zoom) {
+        static int sx = -1, sy = -1, lx = 0, ly = 0;
+        static int64_t last_tap_us = 0;
+        if (down && sx < 0) { sx = lx = x; sy = ly = y; return; }
+        if (down) {
+            picco_qol_zoom_pan(&s_zoom_cx, &s_zoom_cy, x - lx, y - ly, g_w, g_h);
+            lx = x; ly = y;
+            return;   /* render on release: e-ink can't chase the finger */
+        }
+        int moved = abs(x - sx) + abs(y - sy);
+        sx = -1;
+        if (moved < 24) {   /* a tap: double-tap zooms back out */
+            int64_t now = esp_timer_get_time();
+            if (now - last_tap_us < 700000) {
+                last_tap_us = 0;
+                s_manga_zoom = false;
+                zoom_remember_series();
+                show_manga_page(picco_manga_current_page());
+                toast("Fit page");
+            } else last_tap_us = now;
+            return;
+        }
+        show_manga_page(picco_manga_current_page());
+        return;
+    }
     if (!s_draw_bits) return;
     int cx = x - DRAW_X, cy = y - DRAW_Y;
     if (!down) { s_draw_last_x = -1; return; }
@@ -7739,6 +7968,7 @@ static void reader_turn(int dir)
             return;
         }
     } else picco_reader_prev_page(s_last_page_chars);
+    s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
     request_draw();
 }
 
@@ -7845,7 +8075,7 @@ static void reader_menu_button(Screen &screen, int col, int row, const char *lab
 static void draw_reader_menu(Screen &screen, bool manga)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 60 + (manga ? 4 : 5) * 62 + 150;
+    const int panel_h = 60 + (manga ? 4 : 6) * 62 + 150;
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
     char title[64];
@@ -7883,6 +8113,13 @@ static void draw_reader_menu(Screen &screen, bool manga)
                         (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
             draw_button(screen, r1, "Highlights",
                         (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+            Rect r2{14, (int16_t)(60 + 5 * 62), (int16_t)w, (int16_t)h};
+            Rect r3{(int16_t)(14 + w + 16), (int16_t)(60 + 5 * 62),
+                    (int16_t)w, (int16_t)h};
+            draw_button(screen, r2, "Translate: Cantonese",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2), true);
+            draw_button(screen, r3, "Translate: English",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
         }
     }
     {
@@ -8162,6 +8399,7 @@ static void manga_turn(int dir)
     }
     show_manga_page(np);
     s_manga_page_saved = np;
+    s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
 }
 
 /* The manga footer slider: 40 tap steps across the whole chapter. */
@@ -10467,7 +10705,7 @@ static void auto_sync_tick(int64_t now_us)
     if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
     s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
     if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
-    if (!picco_sync_configured() || !picco_sd_mounted() || !wifi_online(nullptr, 0)) return;
+    if (!picco_sync_configured() || !picco_sd_mounted() || !wifi_known()) return;
     picco_sync_status_t st = {};
     picco_sync_get_status(&st);
     if (st.running) return;
@@ -10823,6 +11061,7 @@ static void open_list_item(int idx)
     strlcpy(path, it.path, sizeof(path));
     if (open_document(path, it.is_dir, 0, true)) return;
     if (it.is_dir) {   /* a series folder: its chapters are folders, so browse into it */
+        if (s_cur_lib == PICCO_LIB_MANGA) series_mark_seen(path);
         open_library(s_cur_lib, path);
         return;
     }
@@ -11319,6 +11558,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 }  // namespace
 
 bool picco_hub_wants_drag(void) { return hub_wants_drag_impl(); }
+void picco_hub_note_tap(int x, int y) { s_last_tap_x = x; s_last_tap_y = y; }
 void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
 
 void picco_hub_setup(App &app)
@@ -11479,7 +11719,23 @@ void picco_hub_screen(Screen &screen)
 {
     struct ToastAfter {   /* draw the toast over whatever the page drew */
         Screen &sc;
-        ~ToastAfter() { if (s_page != HUB_SLEEP && s_page != HUB_BOOT) draw_toast(sc); }
+        ~ToastAfter() {
+            /* Page-turn animation: corner fold, partial refresh. */
+            int fold = picco_qol_turn_fold(s_turn_frame);
+            if (fold > 0 && (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ)) {
+                auto &t = sc.frame().target();
+                int x0 = s_turn_dir > 0 ? g_w - fold : 0;
+                for (int i = 0; i < fold; i += 6) {
+                    int w = s_turn_dir > 0 ? fold - i : i;
+                    t.fill(Rect{(int16_t)(s_turn_dir > 0 ? g_w - w : 0),
+                                (int16_t)(g_h - 64 - i), (int16_t)w, 3},
+                           Paint::solid(Color::DarkGray));
+                }
+                (void)x0;
+                draw_dash_cute(sc, s_turn_dir > 0 ? g_w - 70 : 16, g_h - 150, 4, PET_HAPPY);
+            }
+            if (s_page != HUB_SLEEP && s_page != HUB_BOOT) draw_toast(sc);
+        }
     } toast_after{screen};
     switch (s_page) {
     case HUB_HOME:       render_home(screen); break;
@@ -12001,7 +12257,12 @@ static bool quiet_sync_step(void)
     int64_t now = esp_timer_get_time();
     if (s_state == 0) {
         if (!s_deadline) s_deadline = now + 40000000LL;
-        if (wifi_online(nullptr, 0)) {
+        if (wifi_online(nullptr, 0) && !wifi_known()) {
+            /* Unknown network: no background sync (Harry QOL), but
+             * briefing/OTA below may still use the connection. */
+            ESP_LOGI("picco.hub", "quiet wake: unknown Wi-Fi, sync skipped");
+            s_state = 1; s_deadline = now;
+        } else if (wifi_online(nullptr, 0)) {
             uint32_t last = picco_sync_last_time();
             time_t t = time(nullptr);
             /* synced in the last 10 minutes (say, just before sleeping): skip */
@@ -12111,6 +12372,14 @@ bool picco_hub_tick(void)
             handle_key(k);
             keyed = s_page != HUB_MANGA_READ;
         }
+    }
+    /* Page-turn animation frames (~120 ms apart, partial refresh). */
+    if (s_active && s_turn_frame < PICCO_QOL_TURN_FRAMES &&
+        esp_timer_get_time() >= s_turn_next_us) {
+        s_turn_frame++;
+        s_turn_next_us = esp_timer_get_time() + 120000;
+        request_draw();
+        return true;
     }
     /* Dash Says: flash the sequence, one pad per tick step. */
     if (s_active && s_page == HUB_SAYS && esp_timer_get_time() >= s_says_next_us) {

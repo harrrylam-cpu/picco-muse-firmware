@@ -1028,6 +1028,9 @@ static void handle_touch(void)
         in.touchReleased = true;
         in.longPress = e.time_us - down_us >= LONG_PRESS_MS * 1000;
         uint32_t epoch = s_navigation_epoch.load();
+        #if CONFIG_MUSE_PICCO_HUB
+        muse_eink::picco_hub_note_tap(in.touchX, in.touchY);
+#endif
         bool routed = static_cast<bool>(g_app->route(in));   /* ActionEvent: explicit bool */
         ESP_LOGI("muse_eink", "tap %d,%d%s -> %s", in.touchX, in.touchY, in.longPress ? " (long)" : "",
                  routed ? "handled" : "nothing there");
