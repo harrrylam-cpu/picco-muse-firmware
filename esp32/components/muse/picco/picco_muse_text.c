@@ -469,9 +469,11 @@ esp_err_t picco_muse_fresh_news(void)
         "not type: this is tap-driven. Reply in EXACTLY this plain-text "
         "format, under 4500 characters, no markdown tables/links/images:\n"
         "One intro line in your dash voice with the date/time researched.\n"
-        "Then 6-8 bullet items, each starting with '- ', covering Richmond "
-        "and Vancouver BC, Canada, the world, tech, and manga. Name your "
-        "source inline per bullet (e.g. CBC, Richmond News); say so if "
+        "Then 6-8 articles, ONE PER PAGE on my reader, separated by a "
+        "blank line. Each article: a short headline line, then 2-3 "
+        "bullet points each starting with '- '. Cover Richmond and "
+        "Vancouver BC, Canada, the world, tech, and manga. Name your "
+        "source inline (e.g. CBC, Richmond News); say so if "
         "unconfirmed.\n"
         "Then a line that is exactly: OPTIONS:\n"
         "Then 4 numbered tappable choices, each under 60 characters, e.g. "
@@ -486,12 +488,15 @@ esp_err_t picco_muse_fresh_news(void)
 esp_err_t picco_muse_tap_option(const char *choice)
 {
     if (!choice || !choice[0]) return ESP_ERR_INVALID_ARG;
-    char q[384];
+    char q[640];
     snprintf(q, sizeof(q),
              "[Tapped on my Picco] %.120s\nAnswer in the same format: "
-             "bullet items, then OPTIONS: with 4 numbered tappable choices "
+             "one article per page (headline + 2-3 bullets, blank line "
+             "between), then OPTIONS: with 4 numbered tappable choices "
              "(always include New items and Categories). Plain text, "
-             "under 4500 characters.",
+             "under 4500 characters. If I tapped New items, research "
+             "again and give DIFFERENT stories than your last reply - "
+             "never repeat the same items.",
              choice);
     return send_turn(q, true);
 }

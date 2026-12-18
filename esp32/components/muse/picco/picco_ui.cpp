@@ -3695,20 +3695,62 @@ static void render_muse_chat(Screen &screen)
 
     /* Options are big tap rows pinned above the page buttons; bullets page
      * in whatever space is left. */
-    const int opt_h = 54, opt_gap = 8;
-    int opt_top = g_h - 76 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
+    const int opt_h = 40, opt_gap = 6;   /* Harry: smaller buttons, bigger text */
+    int opt_top = g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
     const int top = 96, bottom = opt_top - 8;
     if (body[0]) {
+        /* One article per page (Harry loses his place in a wall of text):
+         * articles start at a blank line or a '- ' bullet; headline big,
+         * 2-3 bullets under it, page counter so he knows where he is. */
+        const char *starts[24]; int n_art = 0;
+        const char *q = body;
+        while (*q == '\n' || *q == ' ') q++;
+        if (*q) starts[n_art++] = q;
+        for (const char *r = body; *r && n_art < 24; r++) {
+            if (r[0] == '\n' && r[1] == '\n') {
+                const char *t = r + 2;
+                while (*t == '\n' || *t == ' ') t++;
+                if (*t && t != starts[n_art - 1]) starts[n_art++] = t;
+            } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
+                /* a bullet right after the intro/headline starts its article */
+                const char *prev = starts[n_art - 1];
+                bool prev_has_bullet = strstr(prev, "\n- ") && strstr(prev, "\n- ") < r;
+                if (prev_has_bullet || prev[0] == '-') starts[n_art++] = r + 1;
+            }
+        }
         if (s_news_page < 0) s_news_page = 0;
-        if (s_news_page > 23) s_news_page = 23;
-        size_t off = s_news_offsets[s_news_page];
-        if (off >= strlen(body)) { s_news_page = 0; off = 0; }
-        const char *end = draw_page(18, top, g_w - 36, FONT_M16, body + off,
-                                    (bottom - top) / (line_height(FONT_M16) + 6), 6);
-        s_news_next_off = (size_t)(end - body);
-        s_news_has_next = *end != '\0';
-        if (s_news_has_next && s_news_page + 1 < 24)
-            s_news_offsets[s_news_page + 1] = s_news_next_off;
+        if (s_news_page >= n_art) s_news_page = n_art - 1;
+        s_news_has_next = s_news_page + 1 < n_art;
+        const char *art = starts[s_news_page];
+        const char *art_end = s_news_has_next ? starts[s_news_page + 1] : body + strlen(body);
+        char buf[1200];
+        size_t alen = (size_t)(art_end - art);
+        if (alen >= sizeof(buf)) alen = sizeof(buf) - 1;
+        memcpy(buf, art, alen); buf[alen] = '\0';
+        while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == ' ')) buf[--alen] = '\0';
+        char counter[32];
+        snprintf(counter, sizeof(counter), "%d / %d", s_news_page + 1, n_art);
+        draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
+        int y = top;
+        char *line = buf;
+        bool first = true;
+        while (line && *line && y < bottom - 30) {
+            char *nl = strchr(line, '\n');
+            if (nl) *nl = '\0';
+            if (line[0]) {
+                if (first && line[0] != '-') {
+                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line, 3, 6, false);
+                    y += lines * (line_height(FONT_M28) + 6) + 14;
+                } else {
+                    const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
+                    draw_text(18, y, FONT_M20, "-");
+                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt, 6, 8, false);
+                    y += lines * (line_height(FONT_M20) + 8) + 12;
+                }
+                first = false;
+            }
+            line = nl ? nl + 1 : NULL;
+        }
     } else if (!st.busy) {
         draw_wrapped(30, 200, g_w - 60, FONT_M16,
                      "No briefing yet. Fresh news asks dash to research "
@@ -3719,16 +3761,16 @@ static void render_muse_chat(Screen &screen)
         Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
         auto &t = screen.frame().target();
         t.stroke(r, Paint::solid(Color::Black), 2, 14);
-        draw_wrapped(r.x + 18, r.y + 8, r.width - 36, FONT_M16, s_news_options[i], 2, 2, false);
+        draw_wrapped(r.x + 16, r.y + 9, r.width - 32, FONT_M14, s_news_options[i], 1, 2, false);
         if (!st.busy)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
     }
     if (s_news_page > 0)
-        draw_button(screen, Rect{14, (int16_t)(g_h - 64), 110, 52}, "< Prev", ACT_PICCO_NEWS_PREV);
-    draw_button(screen, Rect{(int16_t)(g_w / 2 - 90), (int16_t)(g_h - 64), 180, 52},
+        draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40}, "< Prev", ACT_PICCO_NEWS_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w / 2 - 80), (int16_t)(g_h - 48), 160, 40},
                 st.busy ? "Researching..." : "Fresh news", ACT_PICCO_NEWS_REFRESH, true);
     if (s_news_has_next)
-        draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)(g_h - 64), 110, 52},
+        draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
                     "Next >", ACT_PICCO_NEWS_NEXT);
 }
 
