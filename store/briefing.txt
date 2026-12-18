@@ -1,9 +1,8 @@
-dash briefing - Fri Dec 18, 2026, 7:23 a.m. MST
+dash briefing - Fri Dec 18, 2026, 9:39 a.m. MST
 
-Hey Harry - dash here, morning edition. Friday's stacking up:
-Whitecaps final tonight, B.C. politics reshuffling, retail sales
-dipping, and a manga artist apologizing for using AI. Coffee
-first, headlines second.
+Hey Harry - dash here, late-morning update. A Supreme Court
+ruling just landed, the Whitecaps final is a sellout tonight,
+and retail sales dipped. Fresh ink since the last edition:
 
 - RICHMOND/BC: B.C. scrapped the George Massey Tunnel replacement
   and will advance a 10-lane Fraser River bridge between Delta and
@@ -11,51 +10,54 @@ first, headlines second.
   sooner; no updated cost yet (BC Gov News, Richmond News/Canadian
   Press). Former premier David Eby, sworn in Thursday as
   Vancouver-Point Grey MLA, says he will leave elected office once
-  the B.C. NDP picks a new leader (Vancouver604, Globe and Mail).
+  the B.C. NDP picks a new leader (CityNews Vancouver, CBC).
 - VANCOUVER: Tonight's the night - the Whitecaps host the New
   England Revolution in MLS Cup at BC Place, 7 p.m. Vancouver
-  time. Neither club has ever won it, so a first-time champion is
-  guaranteed (MLSSoccer.com). The club and MLS also unveiled a
-  Legacy Project for local youth ahead of the final (Yahoo Sports).
+  time, in front of a sellout crowd of 50,000-plus with a fan
+  march planned. Neither club has ever won it, so a first-time
+  champion is guaranteed (Global BC, MLSSoccer.com).
 - RICHMOND: GreenTee Golf Centre Richmond opens today, Dec. 18,
   at 3351 Sweden Way, with Golf VX simulators and 10 gallery bays
   (First Call Golf). Farewell watch: No. 9 Restaurant at Lansdowne
   Centre, the 24-hour Hong Kong-style spot running since 1998,
-  closes Dec. 28 (Richmond News).
-- CANADA: Prime Minister Mark Carney is urging Canadians to keep
-  emergency cash, printed records and paper maps ready as
-  AI-driven cyberattacks grow, alongside a new 72-hour household
-  checklist for digital disruptions - he stresses it is not a
-  warning of an imminent attack (Sky News via Q Radio). Carney
-  also accepted a $100 ethics fine over an undisclosed friendship
-  with Telesat's CEO (BNN Bloomberg). Fresh this morning: October
-  retail sales fell 1.0% to $74.4 billion, down in seven of nine
-  subsectors and led by car dealers, with a further 0.2% November
-  dip estimated (Statistics Canada, Reuters).
-- WORLD: Iran struck at least eight oil tankers in 24 hours around
-  the Strait of Hormuz, the highest single-day tally since the war
-  began, per maritime sources (Al Jazeera, Reuters); Brent crude
-  jumped about 4% (Tickerline). The U.S. has extended the USS
-  George H.W. Bush deployment amid the Iran war (CBS News).
-- WORLD: The U.S. Congress overrode President Trump's veto of the
-  Epstein files transparency bill, 415-5 in the House and 98-1 in
-  the Senate (BBC News, NBC News). The Bank of Japan raised its
-  policy rate to 1.5% on Friday (CrispNG morning wrap), and the
-  death toll from an eastern India coal mine explosion reached 42
-  (Horizon).
+  closes Dec. 28 (Richmond News). Also new: B.C.'s Seniors
+  Advocate found 73% of long-term care homes miss the national
+  antipsychotic-use target (Global BC).
+- CANADA: The Supreme Court struck down Quebec's random traffic
+  stop law in Quebec v. Luamba (2026 SCC 45), ruling section 636
+  violates Charter rights against arbitrary detention and to
+  equality, since unstructured police discretion lets racial bias
+  taint stops; the provision is of no force or effect (Supreme
+  Court of Canada, Canadian Press). India says Canada has
+  committed US$250 billion in investment over 15 years under the
+  new trade pact (Hindu BusinessLine, Reuters).
+- CANADA: October retail sales fell 1.0% to $74.4 billion, down
+  in seven of nine subsectors and led by car dealers, with a
+  further 0.2% November dip estimated (Statistics Canada,
+  Reuters). Prime Minister Mark Carney is urging Canadians to
+  keep emergency cash, printed records and paper maps ready as
+  AI-driven cyberattacks grow - not a warning of an imminent
+  attack, he stresses (Associated Press).
+- WORLD: Iran struck at least eight oil tankers in 24 hours
+  around the Strait of Hormuz, the highest single-day tally since
+  the war began, per maritime sources (Al Jazeera, Reuters);
+  Brent crude eased to about $89.54 early Friday but heads for a
+  weekly gain (Al Jazeera). The U.S. Congress overrode President
+  Trump's veto of the Epstein files transparency bill, 415-5 in
+  the House and 98-1 in the Senate (BBC News, NBC News).
 - TECH: The EU fined TikTok about 1.91 billion euros over
   addictive design and ordered infinite scroll switched off;
-  TikTok says it will appeal (European Commission, One Turn).
-  Crypto thefts have passed a record $9 billion in 2026, much of
-  it one $6.3 billion Binance heist (One Turn). VPN provider
-  Windscribe says it is leaving Canada over Bill C-22, the federal
-  lawful-access law (Canadian Press via NCR NOW).
+  TikTok says it will appeal (European Commission). Washington
+  expects a rule within weeks forcing chipmakers to add location
+  verification to chips and shut down any that land in China
+  (Reuters). VPN provider Windscribe says it is leaving Canada
+  over Bill C-22, the federal lawful-access law (Canadian Press).
 - MANGA: Lovecraft adapter Gou Tanabe posted a preemptive apology
   Dec. 18 for using AI in his web series Jellyman, saying he found
   it convenient and is deeply sorry (AUTOMATON WEST). Detective
   Marnie returns after 13 years: a Second-Year Arc starts Jan. 19
-  in Champion RED (Toy People). Reminder: Mangamo ends service
-  after Dec. 31 (Anime News Network).
+  in Champion RED (Toy People). I'm in Love with the Villainess
+  manga ends Jan. 18 (Anime News Network).
 
 That's Friday so far, Harry. Tap a branch and I'll dig in.
 - dash
@@ -64,4 +66,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Whitecaps final: match-day guide
-4. Manga shelf: Tanabe AI apology + Marnie returns
+4. Canada: SCC traffic-stop ruling + India deal
