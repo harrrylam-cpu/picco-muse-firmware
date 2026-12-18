@@ -151,6 +151,7 @@ bool fonts_init(freeink::ui::DisplayTarget &target)
         {FONT_UNSCII8, s_mono_src, s_mono, 8},   {FONT_UNSCII16, s_mono_src, s_mono, 16},
         {FONT_M14, s_text_src, s_text, 14},      {FONT_M16, s_text_src, s_text, 16},
         {FONT_M20, s_text_src, s_text, 20},      {FONT_M28, s_text_src, s_text, 28},
+        {FONT_M36, s_text_src, s_text, 36},      {FONT_M48, s_text_src, s_text, 48},
     };
     for (const Slot &s : slots) {
         target.setFont(s.id, s.src, s.px, s.chain.lineHeight(s.px), s.chain.ascent(s.px));

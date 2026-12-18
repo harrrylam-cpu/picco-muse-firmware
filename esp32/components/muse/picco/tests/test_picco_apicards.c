@@ -100,6 +100,18 @@ int main(void)
     picco_api_age_label(1766000000LL, 100, age, sizeof(age));
     CHECK(strcmp(age, "cached") == 0);
 
+    /* Live stocks validator (GOOGLEFINANCE plain text). */
+    CHECK(picco_api_parse_stocks(
+        "AAPL,271.40,1766000000\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+    CHECK(!picco_api_parse_stocks("AAPL,271.40,1766000000\n"));
+    CHECK(!picco_api_parse_stocks(
+        "{\"ok\":false,\"error\":\"unknown_action\"}\n"));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,-1,1766000000\nMSFT,0,1766000000\n"
+        "NVDA,181.22,123\nTSLA,402.00,1766000000\n"));
+    CHECK(!picco_api_parse_stocks(NULL));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

@@ -419,7 +419,7 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(72 \+ i \* 104\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Connect"),
             (r"Rect r\{14, \(int16_t\)\(150 \+ i \* 78\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Updates"),
             (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
-            (r"Rect r\{14, \(int16_t\)\(64 \+ i \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
+            (r"Rect r\{14, \(int16_t\)\(60 \+ i \* 66\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(486 \+ shown \* 68\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Get-more preview"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
@@ -733,7 +733,7 @@ class RamSerializationTest(unittest.TestCase):
 
     def test_font_switch_clamped(self):
         self.assertIn("FONTS[s_cfg.font > 1 ? 0 : s_cfg.font]", UI)
-        self.assertIn("SIZES[s_cfg.size & 3]", UI)
+        self.assertIn("SIZES[s_cfg.size > 5 ? 2 : s_cfg.size]", UI)
         self.assertIn("if (s_cfg.font > 1) s_cfg.font = 0;",
                       fn_slice("save_cfg"))
 
@@ -816,7 +816,7 @@ class MangaDexTest(unittest.TestCase):
         blocked = UI[UI.index("picco_ui_sleep_blocked(void)\n{"):]
         self.assertIn("s_md_busy", blocked[:400])
         tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
-        self.assertIn("s_md_open_pending", tick[:1500])
+        self.assertIn("s_md_open_pending", tick[:4000])
 
 
 class ButtonOverlapTest(unittest.TestCase):
@@ -895,7 +895,7 @@ class LockCardsTest(unittest.TestCase):
         self.assertIn("Rect{24, 680, 140, 52}", lock)
         self.assertLess(680 + 52, H)
         # Dash large (u=16 -> 160px) above the card, clock + date up top.
-        self.assertIn("draw_pet(screen, (g_w - 160) / 2, 152, 16", lock)
+        self.assertIn("draw_dash_cute(screen, (g_w - 160) / 2, 152, 16", lock)
         self.assertLess(152 + 160, 336)
         # 15 s rotation, manual cycle restarts the clock.
         self.assertIn("15000000LL", UI)
@@ -1069,6 +1069,53 @@ class BtRemoteTest(unittest.TestCase):
         self.assertIn("ble_gatts_svc_set_visibility", logic)
         self.assertIn("UUID_HID_SERVICE    0x1812", logic)
 
+class FontsLandscapeGamesTest(unittest.TestCase):
+    def test_large_print_sizes(self):
+        self.assertIn("FONT_M36", UI)
+        self.assertIn("FONT_M48", UI)
+        self.assertIn('"Giant (large print)"', UI)
+        self.assertIn("s_cfg.size > 5", UI)   # clamped, crash-proof
+        self.assertIn("(s_cfg.size + 1) % 6", UI)
+        fonts = (ROOT / "components/muse/eink/muse_eink_fonts.cpp").read_text()
+        self.assertIn("{FONT_M48, s_text_src, s_text, 48}", fonts)
+
+    def test_landscape_reader_only(self):
+        self.assertIn('"Horizontal reading"', UI)
+        self.assertIn("s_page == HUB_TEXT_READ && !s_rmenu", UI)
+        self.assertIn('"Sideways: on"', UI)
+        eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
+        self.assertIn("LandscapeCounterClockwise", eink)
+        self.assertIn("479 - nx", eink)       # touch remap matches frame
+        # 11 settings rows fit the 800px panel
+        self.assertLess(60 + 10 * 66 + 60, H)
+
+    def test_words_back_exit(self):
+        # No rescan/reload on game exit; scan head buffer off-stack.
+        self.assertIn("s_words_anim = 0;", UI)
+        game_exit = UI.split("s_words_anim = 0;")[1].split("HUB_APP")[0]
+        self.assertNotIn("scan_apps();", game_exit)
+        self.assertNotIn("store_reload();", game_exit)
+        self.assertIn("static char head[2048];", UI)
+
+    def test_cute_dash_in_games(self):
+        self.assertIn("s_dash_cute_only ? DASH_DROP : dash_form(m)", UI)
+        self.assertGreaterEqual(UI.count("draw_dash_cute(screen"), 10)
+
+    def test_cantonese_large_print(self):
+        lesson = fn_slice("render_cantonese_lesson")
+        self.assertIn("FONT_M48", lesson)     # Jyutping huge
+        self.assertIn("FONT_M36", lesson)     # English/prompt
+        self.assertLess(380 + 2 * 84 + 72, 640)  # choices above feedback
+
+    def test_live_stocks(self):
+        self.assertIn("Live prices, updated %s", UI)
+        api = (ROOT / "components/muse/picco/picco_apicards.c").read_text()
+        self.assertIn("action=stocks", api)
+        self.assertIn("picco_api_parse_stocks", api)
+        gs = (ROOT.parent / "google-apps-script/Code.gs").read_text()
+        self.assertIn("GOOGLEFINANCE", gs)
+        self.assertIn("action === 'stocks'", gs)
+
 
 def render_home_png(path):
     """Mock render of Home from the parsed constants, for visual check.
@@ -1104,3 +1151,27 @@ if __name__ == "__main__":
         print(render_home_png(sys.argv[2]))
     else:
         unittest.main()
+
+
+class HarryFeedback2Test(unittest.TestCase):
+    def test_weather_gated_and_cached(self):
+        self.assertIn("static char s_weather_url[512];", UI)
+        self.assertIn('heavy_gate("Weather")', UI)
+    def test_manga_compact_and_parsed_sort(self):
+        self.assertIn("render_manga_compact", UI)
+        self.assertIn("ACT_PICCO_MANGA_COMPACT = 259", UI)
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn("picco_lib_parse_name", reader)
+        self.assertIn("manga_key_cmp", reader)
+    def test_delete_all_batched_two_tap(self):
+        self.assertIn("s_del_job.active", UI)
+        self.assertNotIn("char paths[PICCO_LIST_MAX][192];", UI)
+        self.assertIn("picco_news_read_paths", UI)
+    def test_dash_news_corner_and_default_font(self):
+        self.assertIn("draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK)", UI)
+        self.assertNotIn("draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK)", UI)
+        self.assertIn('"sz3"', UI)
+        self.assertIn("SPACING[3] = {0, 4, 10}", UI)
+    def test_psram_lists_dma_relief(self):
+        self.assertIn("static picco_item_t *s_items;", UI)
+        self.assertIn("MALLOC_CAP_SPIRAM);\n    if (!s_opds_entries)", UI)

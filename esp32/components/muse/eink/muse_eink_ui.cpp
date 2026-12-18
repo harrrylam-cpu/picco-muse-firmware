@@ -108,6 +108,7 @@ static std::atomic<bool> s_ready{}, s_paused{}, s_dark{}, s_draw_now{}, s_want_f
 static std::atomic<bool> s_face_active{true}, s_image_shown{};
 static int s_fast_count;
 static std::atomic<bool> s_need_clean{true};
+static std::atomic<bool> s_landscape{};
 static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
 
 /* The layout, worked out as muse_ui.c does for the full layout. */
@@ -144,6 +145,14 @@ static TouchState s_touch;
 
 static void touch_sample(bool down, int16_t nx, int16_t ny)
 {
+    /* Board touch is portrait-logical (480x800). In horizontal
+     * reading the frame is 800x480, held like Tetris: landscape
+     * (x, y) = (portrait y, 479 - portrait x). */
+    if (s_landscape.load()) {
+        int16_t lx = ny, ly = (int16_t)(479 - nx);
+        nx = lx;
+        ny = ly;
+    }
     TouchState &t = s_touch;
     if (down) {
         t.x = nx;
@@ -815,6 +824,21 @@ void request_draw(void)
 void request_face(void)
 {
     s_want_face = true;
+    request_draw();
+}
+
+bool landscape_on(void) { return s_landscape.load(); }
+
+void set_landscape(bool on)
+{
+    if (!s_target || s_landscape.load() == on) return;
+    s_landscape = on;
+    s_target->setOrientation(on ? freeink::ui::Orientation::LandscapeCounterClockwise
+                                 : freeink::ui::Orientation::Portrait);
+    g_w = s_target->logicalWidth();
+    g_h = s_target->logicalHeight();
+    navigation_changed();   /* fence touches aimed at the old frame */
+    s_need_clean = true;    /* rotated frame: full refresh, no ghosts */
     request_draw();
 }
 

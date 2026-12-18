@@ -204,6 +204,17 @@ void picco_news_delete_now(const char *path)
     unlock();
 }
 
+int picco_news_read_paths(char (*out)[192], int max)
+{
+    if (!out || max <= 0) return 0;
+    lock();
+    load();
+    int n = s_n < max ? s_n : max;
+    for (int i = 0; i < n; i++) strlcpy(out[i], s_read[i].path, 192);
+    unlock();
+    return n;
+}
+
 int picco_news_delete_all_read(void)
 {
     lock();

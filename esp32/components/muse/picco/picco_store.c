@@ -275,10 +275,18 @@ static void text_task(void *arg)
     set_status("Loading...");
     char path[] = STORE_DIR "/dashboard.txt";
     ensure_dirs();
+    if (!s_text) {   /* cached fallback shows instantly / offline */
+        FILE *cf = fopen(path, "rb");
+        if (cf) {
+            s_text = (char *)calloc(1, 4097);
+            if (s_text) fread(s_text, 1, 4096, cf);
+            fclose(cf);
+        }
+    }
     esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096);
-    free(s_text);
-    s_text = NULL;
     if (e == ESP_OK) {
+        free(s_text);
+        s_text = NULL;
         FILE *f = fopen(path, "rb");
         if (f) {
             s_text = (char *)calloc(1, 4097);
@@ -286,7 +294,9 @@ static void text_task(void *arg)
             fclose(f);
         }
     }
-    set_status(e == ESP_OK ? "Updated" : "Couldn't load (Wi-Fi?)");
+    set_status(e == ESP_OK ? "Updated"
+               : (s_text && s_text[0]) ? "Couldn't refresh - showing saved copy"
+                                       : "Couldn't load (Wi-Fi?)");
     finish();
 }
 

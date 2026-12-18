@@ -6,10 +6,10 @@
  *   weather  Open-Meteo forecast        (Vancouver, hourly)
  *   air      Open-Meteo air quality     (Vancouver, hourly)
  *   markets  Frankfurter CAD/USD rate   (daily reference, 12 h)
- * Stocks (TSX/S&P/Nasdaq) have no truly keyless source in 2026 —
- * Stooq's CSV now needs a captcha-issued key — so no index numbers
- * are shown rather than fake ones; the markets card is FX only
- * until a keyed source goes through Apps Script. Tides (CHS IWLS,
+ * Stocks have no truly keyless source in 2026 (Stooq keyed), so
+ * live quotes come through Harry's Apps Script (GOOGLEFINANCE,
+ * action=stocks) into /sdcard/.picco_state/stocks.txt hourly;
+ * pre-deploy/offline the game keeps its starter snapshot. Tides (CHS IWLS,
  * keyless) need a verified station code + hilo shape first.
  *
  * Fetch discipline: one background task, sequential GETs, only for
@@ -37,6 +37,7 @@ typedef enum {
     PICCO_API_WEATHER = 0,
     PICCO_API_AIR,
     PICCO_API_MARKETS,
+    PICCO_API_STOCKS,   /* not a card: live quotes -> stocks.txt */
     PICCO_API_COUNT,
 } picco_api_kind_t;
 
@@ -49,6 +50,10 @@ bool picco_api_parse_air(const char *json, char *body, size_t body_cap,
                          char *sub, size_t sub_cap);
 bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
                         char *sub, size_t sub_cap);
+/* Live stock quotes from Apps Script GOOGLEFINANCE: plain text
+ * "SYMBOL,price,epoch" lines. Validates >=4 sane lines; the raw
+ * text is cached as stocks.txt for the Stocks game. Pure. */
+bool picco_api_parse_stocks(const char *text);
 
 /* Cache file format: "<epoch>\n<body>\n<sub>\n". Pure parse. */
 bool picco_api_parse_cache(const char *text, int64_t *epoch,

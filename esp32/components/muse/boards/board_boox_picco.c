@@ -1090,8 +1090,36 @@ static esp_err_t init(void)
                  s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
                  esp_err_to_name(fl_err));
     }
-    if (i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger) != ESP_OK)
-        ESP_LOGW(TAG, "charger: SGM41562 not answering at 0x03 - NOT charging");
+    /* I2C scan (Harry's log: charger absent at 0x03, battery implausible,
+     * NOT charging). 0x03 is datasheet-correct for SGM41562 (FreeInk
+     * board notes agree), so log every ACK to see what is actually on
+     * the bus, then try known charger addresses: 0x03 SGM41562,
+     * 0x6B BQ25601/BQ25895 family, 0x49 AW32001/SGM variant. A
+     * candidate only counts if REG0B reads a sane device id. */
+    {
+        char found[128] = "";
+        size_t fl = 0;
+        for (uint8_t a = 0x08; a < 0x78; a++) {
+            if (i2c_master_probe(s_i2c_bus, a, 20) == ESP_OK && fl < sizeof(found) - 6)
+                fl += (size_t)snprintf(found + fl, sizeof(found) - fl, " 0x%02x", a);
+        }
+        ESP_LOGI(TAG, "i2c scan ACK:%s", found[0] ? found : " (none)");
+        static const uint8_t cand[] = {0x03, 0x6B, 0x49};
+        for (size_t i = 0; i < sizeof(cand) && !s_dev_charger; i++) {
+            i2c_master_dev_handle_t dev = NULL;
+            if (i2c_add_if_present(cand[i], &dev) != ESP_OK) continue;
+            uint8_t id = 0xFF;
+            if (i2c_reg_read(dev, 0x0B, &id, 1) == ESP_OK && id != 0xFF) {
+                s_dev_charger = dev;
+                ESP_LOGI(TAG, "charger: found at 0x%02x (REG0B id=0x%02x)", cand[i], id);
+            } else {
+                ESP_LOGW(TAG, "charger: 0x%02x ACKs but REG0B unreadable, skipping", cand[i]);
+                i2c_master_bus_rm_device(dev);
+            }
+        }
+        if (!s_dev_charger)
+            ESP_LOGE(TAG, "charger: no charger answering (tried 0x03/0x6B/0x49) - NOT charging; see i2c scan above");
+    }
     charger_ensure_locked();   /* CEB=1 by default: enable charging NOW */
     i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
     if (touch_init_locked() != ESP_OK) {

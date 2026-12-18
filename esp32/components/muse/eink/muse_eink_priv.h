@@ -33,7 +33,7 @@ using App = freeink::ui::FreeInkApp<160, 384>;
 using Screen = App::ScreenType;
 
 /* The DisplayTarget's font slots: the LVGL UI's fonts. */
-enum : FontId { FONT_UNSCII8, FONT_UNSCII16, FONT_M14, FONT_M16, FONT_M20, FONT_M28 };
+enum : FontId { FONT_UNSCII8, FONT_UNSCII16, FONT_M14, FONT_M16, FONT_M20, FONT_M28, FONT_M36, FONT_M48 };
 
 /* Action ids: the face's are below 100, Settings' from 100. */
 enum : freeink::ui::ActionId { ACTION_SETTINGS_BASE = 100 };
@@ -90,5 +90,10 @@ void request_draw(void);
 /* Fence old-page touches until the replacement page is presented. */
 void navigation_changed(void);
 void request_face(void);
+/* Horizontal reading: flip the logical frame to 800x480 (same hold
+ * direction as Tetris) and remap touch to match. Reader only; the
+ * caller restores portrait on every other page. Full repaint. */
+void set_landscape(bool on);
+bool landscape_on(void);
 
 }  // namespace muse_eink

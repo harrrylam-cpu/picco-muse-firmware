@@ -156,6 +156,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_LIST_LATEST = 254, /* jump to latest */
     ACT_PICCO_MANGA_SORT = 257,  /* manga menu: Earliest <-> Latest */
     ACT_PICCO_MANGA_HIDE_READ = 258, /* manga menu: split <-> hide read */
+    ACT_PICCO_MANGA_COMPACT = 259,   /* manga menu: grid/split <-> compact list */
     ACT_PICCO_READ_PREV = 247,
     ACT_PICCO_READ_NEXT = 248,
     ACT_PICCO_READ_TRASH = 249,   /* news: delete this article, show the next */
@@ -222,7 +223,9 @@ static void (*s_open_settings_cb)(void) = nullptr;
 
 static picco_lib_t s_cur_lib = PICCO_LIB_NEWS;
 static char s_cur_dir[192] = "/sdcard/news";
-static picco_item_t s_items[PICCO_LIST_MAX];
+/* PSRAM, not internal BSS: these two lists were ~37 KB of internal
+ * RAM, starving TLS DMA (link.register held). Allocated in hub setup. */
+static picco_item_t *s_items;
 static bool s_item_fav[PICCO_LIST_MAX];   /* starred (favorite) rows in the merged list */
 /* Manga read state per listed item (0 unread, 1 in progress, 2 read),
  * computed when a manga list loads; lanes render from these. */
@@ -230,9 +233,17 @@ static uint8_t s_item_read[PICCO_LIST_MAX];
 static int16_t s_item_page[PICCO_LIST_MAX];
 static int16_t s_item_pages[PICCO_LIST_MAX];
 static bool s_manga_hide_read = false;  /* menu toggle: split vs unread only */
+static bool s_manga_compact = false;    /* menu toggle: dense small-row list */
 static int s_lane_map[18];              /* split-lane row -> item index */
 static int s_lane_offset = 0;           /* shared lane page offset */
 static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
+/* Batched delete-all job, advanced a few files per hub_tick. */
+static struct {
+    bool active, manga;
+    char (*paths)[192];
+    bool dirs[PICCO_LIST_MAX];
+    int n, at, done;
+} s_del_job;
 static char s_list_title[32] = "Books";   /* grid header: Books/Manga/Favorites + Recent/Search */
 static int s_item_count = 0;
 static int s_list_offset = 0;
@@ -264,7 +275,7 @@ static void manga_compute_read_states(void)
 }
 
 static int s_opds_srv = 0;
-static picco_opds_entry_t s_opds_entries[PICCO_OPDS_MAX_ENTRIES];
+static picco_opds_entry_t *s_opds_entries;
 static int s_opds_count = 0;
 static char s_opds_status[96] = "Tap a server or Search";
 static bool s_opds_busy = false;
@@ -470,7 +481,7 @@ static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped)
 static int64_t s_sw_accum_us = 0;       /* stopwatch: time before the last start */
 static int64_t s_sw_laps[6];
 static int s_sw_lap_n = 0;
-static char s_weather_url[400];
+static char s_weather_url[512];
 
 /* The assistant */
 static HubPage s_assist_return = HUB_HOME;
@@ -491,7 +502,7 @@ static int s_timer_left_drawn = -1;
 /* Reading settings (NVS "picco_cfg"). */
 struct PiccoCfg {
     uint8_t font;      /* 0 sans, 1 pixel */
-    uint8_t size;      /* 0..3 */
+    uint8_t size;      /* 0..5 */
     uint8_t zones;     /* 0 left/right, 1 top/bottom, 2 off */
     uint8_t refresh;   /* index into REFRESH_PAGES */
     uint8_t sleep;     /* 0 book cover, 1 clock, 2 keep the page, 3 Dash */
@@ -500,8 +511,9 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 2, 0, 2, 0, 1, 1, 0};   /* text size Large: Medium read small */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_DEVICE, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_DEVICE, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
+static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
@@ -578,6 +590,7 @@ static void toast(const char *msg)
 enum PetMood { PET_IDLE, PET_BLINK, PET_HAPPY, PET_SLEEPY, PET_THINK, PET_DREAM };
 static PetMood pet_mood(void);
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m);
+static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m);
 static int draw_status(Screen &screen, int right);
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white);
 static void draw_icon_big(Screen &screen, int x, int y, int size, const uint8_t *icon, bool white);
@@ -641,9 +654,12 @@ static bool wifi_online(char *ssid, size_t cap)
     return true;
 }
 
+static void apply_orientation(void);   /* horizontal reading, below */
+
 static void enter_page(HubPage p)
 {
     s_page = p;
+    apply_orientation();
     navigation_changed();
     request_draw();
     save_ui_state();
@@ -732,6 +748,15 @@ static bool s_manga_bw1_ok = false;
 static bool s_manga_zoom = false;  /* twice the size, a quarter at a time */
 static int s_zoom_q = 0;           /* 0 top right, 1 top left, 2 bottom right, 3 bottom left */
 static bool s_rmenu = false;       /* the in-book menu (swipe down from the top) */
+
+/* Horizontal reading lives only on the text reader page (books and
+ * news): every other page, the in-book menu and sleep restore the
+ * upright 480x800 frame, so no other layout ever sees 800x480.
+ * Side buttons and tap zones already turn pages either way. */
+static void apply_orientation(void)
+{
+    set_landscape(s_landscape_read && s_page == HUB_TEXT_READ && !s_rmenu);
+}
 static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
 /* Next/prev pages decoded ahead of time: a big PNG takes seconds to decode,
  * and taps queued behind that decode feel like dead buttons. */
@@ -2316,11 +2341,23 @@ static DashForm dash_form(PetMood m)
 
 /* Inko/Dash: a round ink drop with a pointed top, little feet and a face.
  * u = pixel unit. Other forms are drawn by the transform block below. */
+static bool s_dash_cute_only = false;   /* games: original dash, no transforms */
+
+static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m)
+{
+    /* Harry: "dash needs to be original dash remember? the cute
+     * one. on all the games" — the early Ask-menu ink drop with
+     * point, feet and face, never the book/rocket/moon/star forms. */
+    s_dash_cute_only = true;
+    draw_pet(screen, x, y, u, m);
+    s_dash_cute_only = false;
+}
+
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 {
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
-    const DashForm form = dash_form(m);
+    const DashForm form = s_dash_cute_only ? DASH_DROP : dash_form(m);
     const int fr = s_pet_frame;
     if (m != PET_SLEEPY && m != PET_DREAM && (fr & 1)) y += u / 2 > 0 ? u / 2 : 1;   /* bob */
     /* sparkles that swap sides each frame, around the lively forms */
@@ -2598,7 +2635,9 @@ static void scan_apps(void)
          * filename and opens (or reports damaged) on tap. */
         FILE *f = fopen(a.path, "rb");
         if (f) {
-            char head[2048];
+            /* Static, not stack: Back from a game rescanned Apps with
+             * this 2 KB on the 16 KB UI stack (Words Back reboot). */
+            static char head[2048];
             size_t got = fread(head, 1, sizeof(head) - 1, f);
             fclose(f);
             head[got] = '\0';
@@ -2692,7 +2731,7 @@ static void open_app(int i)
             snprintf(s_weather_url, sizeof(s_weather_url), "%s?action=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, token,
                      cJSON_IsNumber(la) ? la->valuedouble : 49.28, cJSON_IsNumber(lo) ? lo->valuedouble : -123.12,
                      cJSON_IsString(city) ? city->valuestring : "Vancouver");
-            picco_store_fetch_text_start(s_weather_url);
+            if (heavy_gate("Weather")) picco_store_fetch_text_start(s_weather_url);
         } else {
             toast("Weather needs Drive sync linked (Connect)");
         }
@@ -3125,7 +3164,8 @@ static void render_app(Screen &screen)
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         picco_store_status_t st = {};
         picco_store_get_status(&st);
-        draw_text(18, 66, FONT_M14, st.busy ? "Loading..." : "Power or tap: refresh", Color::DarkGray);
+        draw_text(18, 66, FONT_M14, st.busy ? "Loading..."
+                  : st.status[0] ? st.status : "Power or tap: refresh", Color::DarkGray);
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         draw_page(18, 96, g_w - 36, FONT_M16, picco_store_text(), 26, 6);
     } else {
@@ -3201,8 +3241,10 @@ static void apps_key(int key)
         s_app_idx += key == PICCO_KEY_UP ? -1 : 1;
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         const cJSON *u = app_list("url");
-        if (key == PICCO_KEY_SELECT && strcmp(type, "weather") == 0 && s_weather_url[0]) picco_store_fetch_text_start(s_weather_url);
-        else if (key == PICCO_KEY_SELECT && cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
+        if (key == PICCO_KEY_SELECT && heavy_gate("Weather")) {
+            if (strcmp(type, "weather") == 0 && s_weather_url[0]) picco_store_fetch_text_start(s_weather_url);
+            else if (cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
+        }
     }
     request_draw();
 }
@@ -3744,7 +3786,7 @@ static void render_pet(Screen &screen)
     draw_world_scene(screen, box);
     /* dash himself, tappable (no text button for dash) */
     const int du = 13, dx = g_w / 2 - 5 * du, dy = 176;
-    draw_pet(screen, dx, dy, du, pet_current_mood());
+    draw_dash_cute(screen, dx, dy, du, pet_current_mood());
     draw_dash_accessory(screen, dx, dy, du);
     screen.frame().hit(Rect{(int16_t)(g_w / 2 - 90), 130, 180, 210}, ACT_PICCO_PET_TAP);
     const char *say = s_pet_say;
@@ -3959,8 +4001,12 @@ static void render_pair(Screen &screen)
 
 static FontId reader_font(void)
 {
-    static const FontId SIZES[4] = {FONT_M14, FONT_M16, FONT_M20, FONT_M28};
-    return s_cfg.font == 1 ? FONT_UNSCII16 : SIZES[s_cfg.size & 3];
+    /* Large-print beyond the old max: M36/M48 are the same bundled
+     * Montserrat TTF at bigger em sizes (slots 6/7 of 8). */
+    static const FontId SIZES[6] = {FONT_M14, FONT_M16, FONT_M20,
+                                    FONT_M28, FONT_M36, FONT_M48};
+    return s_cfg.font == 1 ? FONT_UNSCII16
+                           : SIZES[s_cfg.size > 5 ? 2 : s_cfg.size];
 }
 
 static const int REFRESH_PAGES[5] = {1, 5, 10, 20, 0};
@@ -3982,24 +4028,30 @@ static void load_cfg(void)
         if (nvs_get_u8(h, "autosync", &a) == ESP_OK && a <= 3) s_autosync = a;
         uint8_t so = 0;
         if (nvs_get_u8(h, "sort", &so) == ESP_OK && so < PICCO_SORT_COUNT) s_sort = so;
+        uint8_t ls = 0;
+        if (nvs_get_u8(h, "landscape", &ls) == ESP_OK) s_landscape_read = ls != 0;
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
-    if (s_cfg.size > 3) s_cfg.size = 1;
+    if (s_cfg.size > 5) s_cfg.size = 1;
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
     if (s_cfg.sleep > 3) s_cfg.sleep = 0;
     if (s_cfg.spacing > 2) s_cfg.spacing = 1;
     if (s_cfg.margins > 2) s_cfg.margins = 1;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
-    {   /* once: the old default (Medium) read too small, so Large */
+    {   /* once: Harry wants way bigger + tighter by default:
+         * Extra large (28), tight spacing, narrow margins. Smaller
+         * options stay in Settings/reader menu. */
         nvs_handle_t h2;
         uint8_t done = 0;
         if (nvs_open("picco_cfg", NVS_READWRITE, &h2) == ESP_OK) {
-            if (nvs_get_u8(h2, "sz2", &done) != ESP_OK) {
-                if (s_cfg.size < 2) s_cfg.size = 2;
+            if (nvs_get_u8(h2, "sz3", &done) != ESP_OK) {
+                if (s_cfg.size < 3) s_cfg.size = 3;
+                s_cfg.spacing = 0;
+                s_cfg.margins = 0;
                 nvs_set_blob(h2, "cfg", &s_cfg, sizeof(s_cfg));
-                nvs_set_u8(h2, "sz2", 1);
+                nvs_set_u8(h2, "sz3", 1);
                 nvs_commit(h2);
             }
             nvs_close(h2);
@@ -4013,7 +4065,7 @@ static void save_cfg(void)
     /* Persist only valid values (font switch crash-proofing): a bad
      * blob must never come back at boot. */
     if (s_cfg.font > 1) s_cfg.font = 0;
-    if (s_cfg.size > 3) s_cfg.size = 2;
+    if (s_cfg.size > 5) s_cfg.size = 2;
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
     if (s_cfg.sleep > 3) s_cfg.sleep = 0;
@@ -4025,6 +4077,7 @@ static void save_cfg(void)
     nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg));
     nvs_set_u8(h, "autosync", s_autosync);
     nvs_set_u8(h, "sort", s_sort);
+    nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -4163,18 +4216,21 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
 static void draw_manga_menu(Screen &screen)
 {
     const int y = 60, h = 44;
-    draw_button(screen, Rect{12, (int16_t)y, 104, (int16_t)h},
+    draw_button(screen, Rect{8, (int16_t)y, 88, (int16_t)h},
                 picco_reader_manga_latest() ? "Latest" : "Earliest",
                 ACT_PICCO_MANGA_SORT, true);
-    draw_button(screen, Rect{124, (int16_t)y, 72, (int16_t)h}, "First",
+    draw_button(screen, Rect{102, (int16_t)y, 60, (int16_t)h}, "First",
                 ACT_PICCO_LIST_FIRST);
-    draw_button(screen, Rect{204, (int16_t)y, 80, (int16_t)h}, "Latest",
+    draw_button(screen, Rect{168, (int16_t)y, 68, (int16_t)h}, "Latest",
                 ACT_PICCO_LIST_LATEST);
-    draw_button(screen, Rect{292, (int16_t)y, 80, (int16_t)h}, "Search",
+    draw_button(screen, Rect{242, (int16_t)y, 68, (int16_t)h}, "Search",
                 ACT_PICCO_OPDS_SEARCH);
-    draw_button(screen, Rect{380, (int16_t)y, 88, (int16_t)h},
+    draw_button(screen, Rect{316, (int16_t)y, 76, (int16_t)h},
                 s_manga_hide_read ? "Show read" : "Hide read",
                 ACT_PICCO_MANGA_HIDE_READ);
+    draw_button(screen, Rect{398, (int16_t)y, 74, (int16_t)h},
+                s_manga_compact ? "Grid" : "List",
+                ACT_PICCO_MANGA_COMPACT, s_manga_compact);
 }
 
 /* Books/Manga footer. Manga gets First/Latest jumps flanking paging
@@ -4306,8 +4362,55 @@ static void render_manga_lanes(Screen &screen, const char *title)
     draw_list_footer(screen, s_lane_offset, lane_count, per);
 }
 
+/* Compact small-row list (Harry: "specific mangas and chapters on a
+ * list format that is small"): 18 dense rows/page for shelf and
+ * chapters alike, earliest-first, read state on the right. Rows reuse
+ * the news-item ids as row numbers (on_news_item page-checks). */
+static void render_manga_compact(Screen &screen, const char *title)
+{
+    draw_header(screen, title, true);
+    draw_manga_menu(screen);
+    auto &t = screen.frame().target();
+    const bool chapters = manga_lane_view();
+    const int per = chapters ? 16 : 18;
+    if (s_list_offset >= s_item_count && s_item_count > 0)
+        s_list_offset = picco_lib_page_latest(s_item_count, per);
+    for (int r = 0; r < per; r++) {
+        int idx = s_list_offset + r;
+        if (idx >= s_item_count) break;
+        Rect rr{12, (int16_t)(112 + r * 34), (int16_t)(g_w - 24), 32};
+        bool read = chapters && s_item_read[idx] == 2;
+        if (read) t.fill(rr, Paint::solid(Color::LightGray), 6);
+        else t.stroke(rr, Paint::solid(Color::Black), 1, 6);
+        char plain[64];
+        name_without_ext(s_items[idx].name, plain, sizeof(plain));
+        draw_wrapped(rr.x + 10, rr.y + 7, g_w - 150, FONT_M16, plain, 1, 0, false);
+        if (chapters) {
+            char st[40];
+            manga_state_label(idx, st, sizeof(st));
+            draw_text(g_w - 130, rr.y + 8, FONT_M14, st, Color::DarkGray);
+        } else if (s_items[idx].is_dir) {
+            draw_text(g_w - 60, rr.y + 8, FONT_M14, ">", Color::DarkGray);
+        }
+        screen.frame().hit(rr, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + r));
+    }
+    if (s_item_count == 0)
+        draw_text_centered(g_w / 2, 300, FONT_M20, "Nothing here yet");
+    if (chapters && !s_manga_hide_read) {
+        bool armed = esp_timer_get_time() < s_del_read_armed_until_us;
+        draw_button(screen, Rect{248, 660, 218, 44},
+                    armed ? "Tap again to delete" : "Delete all read",
+                    ACT_PICCO_NEWS_CLEAR_READ, armed);
+    }
+    draw_list_footer(screen, s_list_offset, s_item_count, per);
+}
+
 static void render_grid(Screen &screen, const char *title)
 {
+    if (s_cur_lib == PICCO_LIB_MANGA && s_manga_compact) {
+        render_manga_compact(screen, title);
+        return;
+    }
     if (manga_lane_view()) { render_manga_lanes(screen, title); return; }
     draw_header(screen, title, true);
     const bool manga = s_cur_lib == PICCO_LIB_MANGA;
@@ -4396,19 +4499,20 @@ static void render_grid(Screen &screen, const char *title)
 }
 
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
-                                                 "Touch zones", "Full refresh", "Sleep screen", "Library order",
-                                                 "Device settings"};
+                                                 "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
+                                                 "Library order", "Device settings"};
 
 static const char *setting_value(int row)
 {
     static const char *const FONTS[] = {"Sans", "Pixel"};
-    static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large"};
+    static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large", "Huge", "Giant (large print)"};
     static const char *const ZONES[] = {"Left / right", "Top / bottom", "Off: buttons only"};
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
     static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)"};
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
-    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size & 3];
+    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size > 5 ? 2 : s_cfg.size];
+    case SET_LANDSCAPE: return s_landscape_read ? "On: hold sideways to read" : "Off: upright";
     case SET_SPACING: { static const char *const V[] = {"Tight", "Normal", "Relaxed"}; return V[s_cfg.spacing % 3]; }
     case SET_MARGINS: { static const char *const V[] = {"Narrow", "Normal", "Wide"}; return V[s_cfg.margins % 3]; }
     case SET_DARK: return s_cfg.dark ? "On: white text on black" : "Off";
@@ -4425,12 +4529,12 @@ static void render_settings(Screen &screen)
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
     for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(64 + i * 72), (int16_t)(g_w - 28), 66};   /* 10 rows fit 800 px */
+        Rect r{14, (int16_t)(60 + i * 66), (int16_t)(g_w - 28), 60};   /* 11 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
         draw_text(r.x + 16, r.y + 10, FONT_M16, SET_LABELS[i], f ? Color::White : Color::Black);
-        draw_text(r.x + 16, r.y + 40, FONT_M14, setting_value(i), f ? Color::White : Color::DarkGray);
+        draw_text(r.x + 16, r.y + 36, FONT_M14, setting_value(i), f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i));
     }
 }
@@ -4440,7 +4544,8 @@ static void activate_setting(int row)
     s_set_focus = row;
     switch (row) {
     case SET_FONT: s_cfg.font = (uint8_t)((s_cfg.font + 1) % 2); break;
-    case SET_SIZE: if (s_cfg.font == 0) s_cfg.size = (uint8_t)((s_cfg.size + 1) % 4); break;
+    case SET_SIZE: if (s_cfg.font == 0) s_cfg.size = (uint8_t)((s_cfg.size + 1) % 6); break;
+    case SET_LANDSCAPE: s_landscape_read = !s_landscape_read; break;
     case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); break;
     case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); break;
     case SET_DARK: s_cfg.dark = (uint8_t)!s_cfg.dark; break;
@@ -4738,7 +4843,7 @@ static void render_lock(Screen &screen)
         draw_text_centered(g_w / 2, 84, FONT_M20, "Dash is keeping watch");
     }
     /* Dash large, transforming with the card (form cycles on rotation). */
-    draw_pet(screen, (g_w - 160) / 2, 152, 16, pet_mood());
+    draw_dash_cute(screen, (g_w - 160) / 2, 152, 16, pet_mood());
     if (s_lock_count <= 0) build_lock_cards();
     if (s_lock_count > 0) {
         if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
@@ -5097,7 +5202,7 @@ static void stocks_source_label(char *out, size_t cap)
         char age[24];
         picco_api_age_label(s_stk_prices.epoch, (int64_t)time(nullptr),
                             age, sizeof(age));
-        snprintf(out, cap, "Prices cached %s - paper only, no real money",
+        snprintf(out, cap, "Live prices, updated %s - paper only",
                  age);
     } else {
         snprintf(out, cap, "Starter prices (%s) - not live - paper only",
@@ -5123,7 +5228,7 @@ static void stocks_coach_bubble(Screen &screen, int y)
     int64_t pnl = picco_stocks_pnl_cents(&s_stk, &s_stk_prices);
     PetMood mood = pnl > 0 ? PET_HAPPY : pnl < -25000 ? PET_THINK
                                                        : PET_IDLE;
-    draw_pet(screen, 16, y + 4, 6, mood);
+    draw_dash_cute(screen, 16, y + 4, 6, mood);
     Rect bubble{96, (int16_t)y, (int16_t)(g_w - 96 - 14), 62};
     t.stroke(bubble, Paint::solid(Color::Black), 3, 16);
     t.fill(Rect{84, (int16_t)(y + 24), 14, 10}, Paint::solid(Color::Black));
@@ -5298,7 +5403,7 @@ static void render_stocks_trade(Screen &screen)
 static void render_stocks_reset(Screen &screen)
 {
     draw_header(screen, "Stocks", true);
-    draw_pet(screen, (g_w - 120) / 2, 110, 12, PET_THINK);
+    draw_dash_cute(screen, (g_w - 120) / 2, 110, 12, PET_THINK);
     draw_wrapped(40, 270, g_w - 80, FONT_M20,
                  "Start over with $5,000 paper cash? "
                  "Your trades and P&L are wiped.",
@@ -5620,7 +5725,7 @@ static void story_action(int row)
 static void render_story_setup(Screen &screen)
 {
     bool manga = s_story.mode == PICCO_STORY_MODE_MANGA;
-    draw_pet(screen, g_w / 2 - 50, 66, 9, PET_HAPPY);
+    draw_dash_cute(screen, g_w / 2 - 50, 66, 9, PET_HAPPY);
     draw_wrapped(30, 190, g_w - 60, FONT_M16,
                  manga ? "Tap your hero, place and tone. Start is instant; "
                          "dash draws each next scene from your choices."
@@ -5693,7 +5798,7 @@ static void render_story_read(Screen &screen)
                    (int16_t)pw, (int16_t)ph};
             t.stroke(r, Paint::solid(Color::Black), 3, 8);
             if (i < s_story_ch->panel_count) {
-                draw_pet(screen, r.x + pw / 2 - 30, r.y + 8, 6,
+                draw_dash_cute(screen, r.x + pw / 2 - 30, r.y + 8, 6,
                          s_story_waiting && i == 3 ? PET_THINK : MOODS[i]);
                 draw_wrapped(r.x + 10, r.y + 76, pw - 20, FONT_M14,
                              s_story_ch->panels[i], 5, 4, false);
@@ -5789,7 +5894,7 @@ static void render_sleep(Screen &screen)
         build_lock_cards();
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
-        draw_pet(screen, px, 64, u, PET_DREAM);
+        draw_dash_cute(screen, px, 64, u, PET_DREAM);
         if (n % 2 == 0) {
             /* a dream bubble with a little book */
             Rect bub{(int16_t)(px + 13 * u), 40, 96, 70};
@@ -6128,7 +6233,7 @@ static void draw_reader_menu(Screen &screen, bool manga)
     char title[64];
     name_without_ext(manga ? s_doc_title : picco_reader_title(), title, sizeof(title));
     draw_text(16, 18, FONT_M16, title);
-    static const char *const SIZES[4] = {"Small", "Medium", "Large", "Extra large"};
+    static const char *const SIZES[6] = {"Small", "Medium", "Large", "Extra large", "Huge", "Giant"};
     static const char *const SPC[3] = {"Tight", "Normal", "Relaxed"};
     char a[40], b[40];
     if (manga) {
@@ -6137,7 +6242,7 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 0, 1, "< Chapter", 4);
         reader_menu_button(screen, 1, 1, "Chapter >", 5);
     } else {
-        snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size & 3]);
+        snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size > 5 ? 2 : s_cfg.size]);
         reader_menu_button(screen, 0, 0, a, 0);
         reader_menu_button(screen, 1, 0, "A+   Bigger", 1);
         snprintf(a, sizeof(a), "Spacing: %s", SPC[s_cfg.spacing % 3]);
@@ -6147,7 +6252,8 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 0, 2, doc_is_news() ? "< Article" : "< Chapter", 4);
         reader_menu_button(screen, 1, 2, doc_is_news() ? "Article >" : "Chapter >", 5);
         reader_menu_button(screen, 0, 3, s_cfg.dark ? "Dark: on" : "Dark: off", 6);
-        reader_menu_button(screen, 1, 3, "Close", 7);
+        reader_menu_button(screen, 1, 3,
+                           s_landscape_read ? "Sideways: on" : "Sideways: off", 9);
     }
     {
         uint8_t bri = 0, warm = 0;
@@ -6233,7 +6339,7 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     bool manga = s_page == HUB_MANGA_READ;
     switch (id) {
     case 0: if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
-    case 1: if (s_cfg.size < 3) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
+    case 1: if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
     case 2: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg(); break;
     case 3: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg(); break;
     case 4: case 5:
@@ -6251,10 +6357,18 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
         s_cfg.dark = !s_cfg.dark;
         save_cfg();
         break;
+    case 9:   /* horizontal reading on/off; menu closes into it */
+        s_landscape_read = !s_landscape_read;
+        save_cfg();
+        s_rmenu = false;
+        apply_orientation();
+        toast(s_landscape_read ? "Hold the Picco sideways" : "Upright reading");
+        break;
     default:   /* Close, or a tap below the menu */
         s_rmenu = false;
         break;
     }
+    apply_orientation();
     request_draw();
 }
 
@@ -6270,7 +6384,7 @@ static void render_text_reader(Screen &screen)
     const FontId font = reader_font();
     size_t off = 0, total = 0;
     const char *txt = picco_reader_page_text(&off, &total);
-    static const int SPACING[3] = {2, 6, 12}, MARGIN[3] = {10, 18, 34};
+    static const int SPACING[3] = {0, 4, 10}, MARGIN[3] = {8, 14, 28};
     const int body_y = 68, line_sp = SPACING[s_cfg.spacing % 3], mx = MARGIN[s_cfg.margins % 3];
     const int foot_h = s_cfg.zones == 2 ? 68 : 34;
     const int body_h = g_h - body_y - foot_h;
@@ -6457,7 +6571,9 @@ static void render_muse_chat(Screen &screen)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
     draw_wrapped(16, 66, g_w - 120, FONT_M14, stat, 1, 0, false, Color::DarkGray);
     if (st.busy && !live)
-        draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK);
+        /* Small dash in the corner only (Harry: "the man is sitting
+         * in the middle of the screen" over the cached article). */
+        draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK);
 
     /* Options are big tap rows pinned above the page buttons; bullets page
      * in whatever space is left. */
@@ -6514,12 +6630,12 @@ static void render_muse_chat(Screen &screen)
                     const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
                     /* A long bullet wraps only into the space left above the
                      * option rows (draw_wrapped dots the overflow). */
-                    int remaining = (bottom - y) / (line_height(FONT_M20) + 8);
+                    int remaining = (bottom - y) / (line_height(FONT_M20) + 3);
                     if (remaining <= 0) break;
                     draw_text(18, y, FONT_M20, "-");
                     int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt,
-                                             remaining < 6 ? remaining : 6, 8, false);
-                    y += lines * (line_height(FONT_M20) + 8) + 12;
+                                             remaining < 6 ? remaining : 6, 3, false);
+                    y += lines * (line_height(FONT_M20) + 3) + 8;
                 }
                 first = false;
             }
@@ -7022,9 +7138,9 @@ static void render_tetris(Screen &screen)
                      cells[i][0], cells[i][1], pc, s_tet.next, 0);
     }
 
-    if (s_tet_cheer[0]) {
-        /* Dash cheers, drawn in landscape (draw_pet is portrait):
-         * a little ink drop with a point, eyes and feet. */
+    {
+        /* Original cute dash, always here (Harry: on all the games),
+         * drawn in landscape: ink drop with point, eyes and feet. */
         tet_fill(screen, 196, 292, 8, 10, Color::Black);
         t.fill(tet_rect(182, 300, 36, 34), Paint::solid(Color::Black), 14);
         tet_fill(screen, 192, 312, 6, 8, Color::White);
@@ -7032,11 +7148,11 @@ static void render_tetris(Screen &screen)
         tet_fill(screen, 197, 324, 8, 3, Color::White);
         tet_fill(screen, 188, 336, 10, 4, Color::Black);
         tet_fill(screen, 204, 336, 10, 4, Color::Black);
-        tet_text(screen, 24, 354, 3, s_tet_cheer);
-    } else {
-        tet_text(screen, 24, 306, 2, "SIDE KEYS MOVE");
-        tet_text(screen, 24, 324, 2, "LONG TURN OR DROP");
-        tet_text(screen, 24, 342, 2, "SWIPE DOWN DROPS");
+        if (s_tet_cheer[0]) tet_text(screen, 24, 354, 3, s_tet_cheer);
+        else {
+            tet_text(screen, 24, 350, 2, "SIDE KEYS MOVE");
+            tet_text(screen, 24, 368, 2, "SWIPE DOWN DROPS");
+        }
     }
     tet_button(screen, 24, 396, 118, 56, "EXIT", 6);
 
@@ -7653,7 +7769,7 @@ static void render_words(Screen &screen)
     int bounce = celebrate ? (s_words_anim_frame % 2 ? -10 : 0) : 0;
     int wiggle = (s_words_anim == 2)
                      ? (s_words_anim_frame % 2 ? 8 : -8) : 0;
-    draw_pet(screen, 30 + wiggle, 118 + bounce, 11,
+    draw_dash_cute(screen, 30 + wiggle, 118 + bounce, 11,
              celebrate ? PET_HAPPY
                        : (s_pet_frame % 3 == 2 ? PET_BLINK : PET_IDLE));
     Rect bubble{168, 112, (int16_t)(g_w - 168 - 16), 104};
@@ -7938,8 +8054,8 @@ static void can_button(Screen &screen, Rect r, const char *label,
     if (filled) t.fill(r, Paint::solid(Color::Black), 16);
     else t.stroke(r, Paint::solid(Color::Black), 3, 16);
     draw_text_centered(r.x + r.width / 2,
-                       r.y + (r.height - line_height(FONT_M20)) / 2,
-                       FONT_M20, label, filled ? Color::White : Color::Black);
+                       r.y + (r.height - line_height(FONT_M28)) / 2,
+                       FONT_M28, label, filled ? Color::White : Color::Black);
     screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + row));
 }
 
@@ -7968,12 +8084,12 @@ static void can_dash_bubble(Screen &screen, int y, PetMood mood,
 {
     auto &t = screen.frame().target();
     int bounce = (s_can_anim_frame % 2 && mood == PET_HAPPY) ? -8 : 0;
-    draw_pet(screen, 24, y + bounce, 9, mood);
+    draw_dash_cute(screen, 24, y + bounce, 9, mood);
     Rect bubble{140, (int16_t)y, (int16_t)(g_w - 140 - 16), 92};
     t.stroke(bubble, Paint::solid(Color::Black), 3, 18);
     t.fill(Rect{128, (int16_t)(y + 34), 14, 10}, Paint::solid(Color::Black));
-    draw_wrapped(bubble.x + 14, bubble.y + 14, bubble.width - 28,
-                 FONT_M20, say, 2, 4, false);
+    draw_wrapped(bubble.x + 14, bubble.y + 10, bubble.width - 28,
+                 FONT_M28, say, 2, 4, false);
 }
 
 static void render_cantonese_home(Screen &screen)
@@ -8005,11 +8121,11 @@ static void render_cantonese_home(Screen &screen)
     int next = s_can_prog.next_start;
     snprintf(line, sizeof(line), "Next up: %s",
              picco_cantonese_category_name(picco_cantonese_category(next)));
-    draw_text_centered(g_w / 2, 330, FONT_M16, line, Color::DarkGray);
+    draw_text_centered(g_w / 2, 340, FONT_M20, line, Color::DarkGray);
     snprintf(line, sizeof(line), "%s = %s %s",
              picco_cantonese_english(next),
              picco_cantonese_jyutping(next), picco_cantonese_chars(next));
-    draw_wrapped(40, 360, g_w - 80, FONT_M20, line, 2, 4, true);
+    draw_wrapped(24, 352, g_w - 48, FONT_M28, line, 2, 6, true);
 
     can_button(screen, Rect{40, 470, (int16_t)(g_w - 80), 88},
                "Start lesson", true, 0);
@@ -8040,8 +8156,8 @@ static void render_cantonese_tones(Screen &screen)
                  picco_cantonese_tone_example(tone),
                  picco_cantonese_tone_chars(tone),
                  picco_cantonese_tone_meaning(tone));
-        draw_text(96, y + 10, FONT_M20, line);
-        draw_text(96, y + 42, FONT_M16, picco_cantonese_tone_shape(tone),
+        draw_text(96, y + 6, FONT_M28, line);
+        draw_text(96, y + 44, FONT_M20, picco_cantonese_tone_shape(tone),
                   Color::DarkGray);
     }
     can_button(screen, Rect{40, 664, (int16_t)(g_w - 80), 76},
@@ -8052,7 +8168,7 @@ static void render_cantonese_done(Screen &screen)
 {
     can_header(screen, "Cantonese");
     int bounce = s_can_anim_frame % 2 ? -10 : 0;
-    draw_pet(screen, g_w / 2 - 55, 110 + bounce, 11, PET_HAPPY);
+    draw_dash_cute(screen, g_w / 2 - 55, 110 + bounce, 11, PET_HAPPY);
     for (int i = 0; i < 6; i++) {
         static const int16_t BURST[6][2] = {
             {64, 120}, {416, 120}, {52, 230},
@@ -8116,17 +8232,17 @@ static void render_cantonese_lesson(Screen &screen)
     can_dash_bubble(screen, 122, mood, say);
 
     if (s_can.kind == PICCO_CAN_LEARN) {
-        draw_wrapped(32, 244, g_w - 64, FONT_M28,
+        draw_wrapped(24, 236, g_w - 48, FONT_M36,
                      picco_cantonese_english(item), 2, 6, true);
-        draw_text_centered(g_w / 2, 330, FONT_M28,
-                           picco_cantonese_jyutping(item));
-        draw_text_centered(g_w / 2, 386, FONT_M20,
+        draw_wrapped(16, 336, g_w - 32, FONT_M48,
+                     picco_cantonese_jyutping(item), 1, 6, true);
+        draw_text_centered(g_w / 2, 412, FONT_M28,
                            picco_cantonese_chars(item));
         snprintf(line, sizeof(line), "first syllable: tone %d (%s)",
                  picco_cantonese_first_tone(item),
                  picco_cantonese_tone_shape(
                      picco_cantonese_first_tone(item)));
-        draw_text_centered(g_w / 2, 430, FONT_M16, line, Color::DarkGray);
+        draw_text_centered(g_w / 2, 462, FONT_M20, line, Color::DarkGray);
         can_button(screen, Rect{40, 640, (int16_t)(g_w - 80), 88},
                    "Got it - next", true, 0);
         return;
@@ -8148,8 +8264,8 @@ static void render_cantonese_lesson(Screen &screen)
         for (char *p = big; *p; p++)
             if (*p >= '1' && *p <= '6') { *p = '?'; break; }
     }
-    draw_text_centered(g_w / 2, 232, FONT_M16, prompt, Color::DarkGray);
-    draw_wrapped(32, 258, g_w - 64, FONT_M28, big, 2, 6, true);
+    draw_text_centered(g_w / 2, 228, FONT_M20, prompt, Color::DarkGray);
+    draw_wrapped(24, 256, g_w - 48, FONT_M36, big, 2, 6, true);
     if (s_can.kind != PICCO_CAN_QUIZ_JP2EN) {
         snprintf(line, sizeof(line), "%s  (%s)",
                  picco_cantonese_chars(item),
@@ -8161,8 +8277,8 @@ static void render_cantonese_lesson(Screen &screen)
     }
 
     for (int i = 0; i < PICCO_CAN_CHOICES; i++) {
-        int y = 364 + i * 76;
-        Rect r{32, (int16_t)y, (int16_t)(g_w - 64), 64};
+        int y = 380 + i * 84;
+        Rect r{24, (int16_t)y, (int16_t)(g_w - 48), 72};
         char label[96];
         if (s_can.kind == PICCO_CAN_QUIZ_TONE)
             snprintf(label, sizeof(label), "Tone %d - %s", s_can.choices[i],
@@ -8183,15 +8299,15 @@ static void render_cantonese_lesson(Screen &screen)
                                      : Color::Black),
                  feedback && is_answer ? 5 : 3, 16);
         draw_text_centered(g_w / 2,
-                           y + (64 - line_height(FONT_M20)) / 2,
-                           FONT_M20, label,
+                           y + (72 - line_height(FONT_M28)) / 2,
+                           FONT_M28, label,
                            feedback && !is_answer && !is_chosen
                                ? Color::DarkGray
                                : Color::Black);
         if (feedback && is_answer)
-            words_star(screen, 64, y + 32, 14, true);
+            words_star(screen, 60, y + 36, 14, true);
         if (is_chosen && !s_can.last_correct)
-            draw_text(g_w - 76, y + 18, FONT_M28, "X");
+            draw_text(g_w - 72, y + 20, FONT_M28, "X");
         if (!feedback)
             screen.frame().hit(
                 r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
@@ -8202,8 +8318,8 @@ static void render_cantonese_lesson(Screen &screen)
                  picco_cantonese_jyutping(item),
                  picco_cantonese_chars(item),
                  picco_cantonese_english(item));
-        draw_wrapped(32, 666, g_w - 64, FONT_M20, line, 1, 4, true);
-        can_button(screen, Rect{40, 700, (int16_t)(g_w - 80), 80},
+        draw_wrapped(24, 640, g_w - 48, FONT_M28, line, 1, 4, true);
+        can_button(screen, Rect{40, 684, (int16_t)(g_w - 80), 84},
                    "Continue", true, 0);
     }
 }
@@ -8632,11 +8748,14 @@ static void go_back(void)
                s_page == HUB_BTREMOTE) {
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
         tetris_pause();
+        s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         cantonese_save();
         stocks_save();
-        scan_apps();
-        store_reload();
+        /* No scan_apps/store_reload here: the grid is unchanged by a
+         * game, and rescanning on exit was the Words-Back reboot
+         * path (SD scan + catalog reload on the UI task). Apps
+         * entry from Home still scans fresh. */
         enter_page(HUB_APPS);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
@@ -8798,7 +8917,12 @@ static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
 }
 static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 {
-    open_list_item((int)(ev.action - ACT_PICCO_NEWS_ITEM_BASE));
+    int row = (int)(ev.action - ACT_PICCO_NEWS_ITEM_BASE);
+    if (s_page == HUB_LIST && s_cur_lib == PICCO_LIB_MANGA && s_manga_compact) {
+        open_list_item(s_list_offset + row);   /* compact: row number */
+        return;
+    }
+    open_list_item(row);
 }
 
 /* Refresh on Books/Manga: rescan the folder being shown. Guarded: the
@@ -8861,50 +8985,42 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
 
     switch (ev.action) {
     case ACT_PICCO_NEWS_CLEAR_READ: {
-        if (s_page == HUB_LIST && manga_lane_view()) {
-            /* Delete-all-read: manual only, two taps, this series. */
-            int64_t now = esp_timer_get_time();
-            if (now >= s_del_read_armed_until_us) {
-                s_del_read_armed_until_us = now + 4000000;
-                toast("Tap Delete all read again to delete them");
-                request_draw();
-                break;
-            }
-            s_del_read_armed_until_us = 0;
-            char paths[PICCO_LIST_MAX][192];
-            bool dirs[PICCO_LIST_MAX];
-            int ndel = 0;
-            for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++) {
-                if (s_item_read[i] != 2) continue;
-                strlcpy(paths[ndel], s_items[i].path, 192);
-                dirs[ndel] = s_items[i].is_dir;
-                ndel++;
-            }
-            int done = 0;
-            for (int i = 0; i < ndel; i++) {
-                picco_fmt_forget(paths[i]);
-                if (dirs[i] ? remove_tree(paths[i])
-                            : remove(paths[i]) == 0) {
-                    picco_lib_note_deleted(paths[i], dirs[i]);
-                    done++;
-                }
-            }
-            clear_thumbs();
-            s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
-            manga_compute_read_states();
-            s_lane_offset = 0;
-            refresh_counts();
-            char msg[56];
-            snprintf(msg, sizeof(msg), "Deleted %d read chapter%s",
-                     done, done == 1 ? "" : "s");
-            toast(msg);
+        /* Delete-all-read (news and manga): manual only, two taps,
+         * then batched from hub_tick with progress. The old path
+         * deleted up to 96 trees synchronously on the UI task with
+         * an 18 KB paths array on its stack -- Harry: crashed. */
+        if (s_del_job.active) { toast("Deleting... hang on"); break; }
+        int64_t now = esp_timer_get_time();
+        if (now >= s_del_read_armed_until_us) {
+            s_del_read_armed_until_us = now + 4000000;
+            toast("Tap Delete all read again to delete them");
             request_draw();
             break;
         }
-        int n = picco_news_delete_all_read();
-        relist_news();
+        s_del_read_armed_until_us = 0;
+        if (!s_del_job.paths)
+            s_del_job.paths = (char (*)[192])heap_caps_calloc(
+                PICCO_LIST_MAX, 192, MALLOC_CAP_SPIRAM);
+        if (!s_del_job.paths) { toast("No memory to delete safely"); break; }
+        s_del_job.n = 0;
+        s_del_job.at = 0;
+        s_del_job.done = 0;
+        s_del_job.manga = s_page == HUB_LIST && manga_lane_view();
+        if (s_del_job.manga) {
+            for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++) {
+                if (s_item_read[i] != 2) continue;
+                strlcpy(s_del_job.paths[s_del_job.n], s_items[i].path, 192);
+                s_del_job.dirs[s_del_job.n] = s_items[i].is_dir;
+                s_del_job.n++;
+            }
+        } else {
+            s_del_job.n = picco_news_read_paths(s_del_job.paths, PICCO_LIST_MAX);
+        }
+        if (s_del_job.n == 0) { toast("Nothing read to delete"); break; }
+        s_del_job.active = true;
         char msg[48];
-        snprintf(msg, sizeof(msg), "Deleted %d read article%s", n, n == 1 ? "" : "s");
+        snprintf(msg, sizeof(msg), "Deleting %d read item%s...",
+                 s_del_job.n, s_del_job.n == 1 ? "" : "s");
         toast(msg);
         request_draw();
         break;
@@ -8918,10 +9034,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_LIST_PREV:
         if (s_page == HUB_MANGADEX) {
             s_md_offset = s_md_offset >= MD_PER_PAGE ? s_md_offset - MD_PER_PAGE : 0;
-        } else if (manga_lane_view()) {
+        } else if (manga_lane_view() && !s_manga_compact) {
             s_lane_offset = s_lane_offset >= 9 ? s_lane_offset - 9 : 0;
         } else {
-            s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
+            int per = s_manga_compact ? 18 : 9;
+            s_list_offset = (s_list_offset >= per) ? (s_list_offset - per) : 0;
         }
         request_draw();
         break;
@@ -8929,16 +9046,17 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_page == HUB_MANGADEX) {
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
             if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
-        } else if (manga_lane_view()) {
+        } else if (manga_lane_view() && !s_manga_compact) {
             if (s_lane_offset + 9 < s_item_count) s_lane_offset += 9;
-        } else if (s_list_offset + 9 < s_item_count) {
-            s_list_offset += 9;
+        } else {
+            int per = s_manga_compact ? 18 : 9;
+            if (s_list_offset + per < s_item_count) s_list_offset += per;
         }
         request_draw();
         break;
     case ACT_PICCO_LIST_FIRST:
         if (s_page == HUB_MANGADEX) s_md_offset = 0;
-        else if (manga_lane_view()) s_lane_offset = 0;
+        else if (manga_lane_view() && !s_manga_compact) s_lane_offset = 0;
         else s_list_offset = 0;
         request_draw();
         break;
@@ -8946,10 +9064,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_page == HUB_MANGADEX) {
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
             s_md_offset = picco_lib_page_latest(md_count, MD_PER_PAGE);
-        } else if (manga_lane_view()) {
+        } else if (manga_lane_view() && !s_manga_compact) {
             s_lane_offset = picco_lib_page_latest(s_item_count, 9);
         } else {
-            s_list_offset = picco_lib_page_latest(s_item_count, 9);
+            s_list_offset = picco_lib_page_latest(s_item_count,
+                                                  s_manga_compact ? 18 : 9);
         }
         request_draw();
         break;
@@ -8965,6 +9084,13 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     }
+    case ACT_PICCO_MANGA_COMPACT:
+        s_manga_compact = !s_manga_compact;
+        s_list_offset = 0;
+        s_lane_offset = 0;
+        toast(s_manga_compact ? "Compact list" : "Grid / split view");
+        request_draw();
+        break;
     case ACT_PICCO_MANGA_HIDE_READ:
         s_manga_hide_read = !s_manga_hide_read;
         s_lane_offset = 0;
@@ -9248,6 +9374,10 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 
 void picco_hub_setup(App &app)
 {
+    if (!s_items)
+        s_items = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t), MALLOC_CAP_SPIRAM);
+    if (!s_opds_entries)
+        s_opds_entries = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
     if (!s_key_q) s_key_q = xQueueCreate(8, sizeof(uint8_t));
     /* Boot-loop guard first: count this start-up before anything that
      * could crash (SD/JSON parsing included), and skip the automatic
@@ -9356,7 +9486,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
-    for (int i = 0; i <= 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + i), on_reader_menu);
+    for (int i = 0; i <= 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + i), on_reader_menu);
     for (int i = 0; i <= 34; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + i), on_app_extra);
     for (int i = 0; i < SLIDER_STEPS; ++i) {
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_BRI_BASE + i), on_slider);
@@ -9369,7 +9499,7 @@ void picco_hub_setup(App &app)
 
     const freeink::ui::ActionId acts[] = {
         ACT_PICCO_LIST_PREV, ACT_PICCO_LIST_NEXT, ACT_PICCO_LIST_FIRST, ACT_PICCO_LIST_LATEST,
-        ACT_PICCO_MANGA_SORT, ACT_PICCO_MANGA_HIDE_READ,
+        ACT_PICCO_MANGA_SORT, ACT_PICCO_MANGA_HIDE_READ, ACT_PICCO_MANGA_COMPACT,
         ACT_PICCO_READ_PREV, ACT_PICCO_READ_NEXT, ACT_PICCO_READ_TRASH,
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_NEWS_CLEAR_READ,
@@ -9518,7 +9648,7 @@ static void apply_key(int key)
     }
     case HUB_TEXT_READ:
         note_reading_today();
-        if (s_rmenu) { s_rmenu = false; request_draw(); return; }
+        if (s_rmenu) { s_rmenu = false; apply_orientation(); request_draw(); return; }
         if (key == PICCO_KEY_UP) { reader_turn(-1); return; }
         else if (key == PICCO_KEY_DOWN) { reader_turn(1); return; }
         else if (doc_is_news() && (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER)) {
@@ -9883,7 +10013,7 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
-    if (s_md_busy || s_comic_busy || s_open_busy || s_story_waiting ||
+    if (s_del_job.active || s_md_busy || s_comic_busy || s_open_busy || s_story_waiting ||
         picco_apicards_busy()) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
@@ -9981,6 +10111,46 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
     if (s_active && s_page == HUB_STOCKS && stocks_tick()) return true;
     if (s_active && s_page == HUB_BTREMOTE && btremote_tick()) return true;
+    if (s_del_job.active) {
+        for (int k = 0; k < 4 && s_del_job.at < s_del_job.n; k++, s_del_job.at++) {
+            const char *path = s_del_job.paths[s_del_job.at];
+            if (s_del_job.manga) {
+                picco_fmt_forget(path);
+                if (s_del_job.dirs[s_del_job.at] ? remove_tree(path)
+                                                 : remove(path) == 0) {
+                    picco_lib_note_deleted(path, s_del_job.dirs[s_del_job.at]);
+                    s_del_job.done++;
+                }
+            } else {
+                picco_news_delete_now(path);
+                s_del_job.done++;
+            }
+        }
+        if (s_del_job.at >= s_del_job.n) {
+            s_del_job.active = false;
+            if (s_del_job.manga) {
+                clear_thumbs();
+                s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+                manga_compute_read_states();
+                s_lane_offset = 0;
+                if (s_list_offset >= s_item_count) s_list_offset = 0;
+            } else {
+                relist_news();
+            }
+            refresh_counts();
+            char msg[56];
+            snprintf(msg, sizeof(msg), "Deleted %d read %s",
+                     s_del_job.done, s_del_job.manga ? "chapters" : "articles");
+            toast(msg);
+        } else if (s_del_job.at % 12 == 0) {
+            char msg[48];
+            snprintf(msg, sizeof(msg), "Deleting %d/%d...",
+                     s_del_job.at, s_del_job.n);
+            toast(msg);
+        }
+        request_draw();
+        return true;
+    }
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
@@ -10357,11 +10527,13 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) {
         if (s_rmenu) {
             s_rmenu = false;
+            apply_orientation();
             request_draw();
             return true;
         }
         if (vertical && dy > 0 && y0 < 140) {
             s_rmenu = true;
+            apply_orientation();   /* menu is upright; reader sideways */
             s_hint_until_us = 0;
             request_draw();
             return true;

@@ -3,6 +3,7 @@
  */
 
 #include "picco_reader.h"
+#include "picco_library.h"
 #include "picco_hw.h"
 #include "picco_formats.h"
 
@@ -98,6 +99,48 @@ static int cmp_items_desc_natural(const void *a, const void *b)
     return natural_cmp(ib->name, ia->name);
 }
 
+/* Manga order by parsed numbers, not raw names (Harry: still out of
+ * order). Raw natural sort puts "Ch.2" before "Vol.01 Ch.0001" and
+ * titled/special chapters wherever their title lands. The library
+ * parser extracts series/vol/chapter (decimals x100, specials last);
+ * sort series -> vol -> chapter -> name. Unknown vol sorts as 0 so
+ * chapter-only names interleave by chapter; unknown chapter last.
+ * Static parse buffers: qsort is single-threaded here and the parsed
+ * struct is ~300 B -- two of them do not belong on the UI stack. */
+static const char *s_manga_parent;
+static int manga_key_cmp(const picco_item_t *ia, const picco_item_t *ib)
+{
+    static picco_lib_parsed_t pa, pb;
+    picco_lib_parse_name(ia->name, s_manga_parent, PICCO_LIB_KIND_MANGA, &pa);
+    picco_lib_parse_name(ib->name, s_manga_parent, PICCO_LIB_KIND_MANGA, &pb);
+    char ka[96], kb[96];
+    picco_lib_series_key(pa.series[0] ? pa.series : ia->name, ka, sizeof(ka));
+    picco_lib_series_key(pb.series[0] ? pb.series : ib->name, kb, sizeof(kb));
+    int c = strcmp(ka, kb);
+    if (c) return c;
+    int va = pa.vol_x100 < 0 ? 0 : pa.vol_x100;
+    int vb = pb.vol_x100 < 0 ? 0 : pb.vol_x100;
+    if (va != vb) return va < vb ? -1 : 1;
+    int ca = pa.chapter_x100 < 0 ? 800000 : pa.chapter_x100;
+    int cb = pb.chapter_x100 < 0 ? 800000 : pb.chapter_x100;
+    if (ca != cb) return ca < cb ? -1 : 1;
+    return natural_cmp(ia->name, ib->name);
+}
+static int cmp_manga_asc(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    if (ia->is_dir != ib->is_dir) return ia->is_dir ? -1 : 1;
+    return manga_key_cmp(ia, ib);
+}
+static int cmp_manga_desc(const void *a, const void *b)
+{
+    const picco_item_t *ia = (const picco_item_t *)a;
+    const picco_item_t *ib = (const picco_item_t *)b;
+    if (ia->is_dir != ib->is_dir) return ia->is_dir ? -1 : 1;
+    return manga_key_cmp(ib, ia);
+}
+
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
 {
     if (!dir_path || !out || max_out <= 0 || !picco_sd_mounted()) return 0;
@@ -116,8 +159,11 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
                      strchr(dir_path + 8, '/') != NULL;
     int (*cmp)(const void *, const void *);
     if (strstr(dir_path, "/news")) cmp = cmp_items_desc;
-    else if (is_manga) cmp = s_manga_latest ? cmp_items_desc_natural
-                                            : cmp_items_asc;
+    else if (is_manga) {
+        cmp = s_manga_latest ? cmp_manga_desc : cmp_manga_asc;
+        const char *slash = strrchr(dir_path, '/');
+        s_manga_parent = slash ? slash + 1 : dir_path;
+    }
     else if (s_sort == PICCO_SORT_NEWEST && !in_series)
         cmp = cmp_items_newest;
     else cmp = cmp_items_asc;

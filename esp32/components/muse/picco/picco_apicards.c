@@ -11,6 +11,7 @@
 
 #ifndef PICCO_APICARDS_HOST_TEST
 #include "picco_http.h"
+#include "picco_sync.h"
 #include "picco_hw.h"
 #include "picco_task.h"
 
@@ -177,6 +178,39 @@ void picco_api_age_label(int64_t epoch, int64_t now, char *out, size_t cap)
 
 /* ── Fetch + cache (firmware only) ────────────────────────────────── */
 
+bool picco_api_parse_stocks(const char *text)
+{
+    if (!text) return false;
+    int good = 0;
+    const char *p = text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0 && len < 64) {
+            char line[64];
+            memcpy(line, p, len);
+            line[len] = '\0';
+            char *c1 = strchr(line, ',');
+            char *c2 = c1 ? strchr(c1 + 1, ',') : NULL;
+            if (c1 && c2 && c1 > line && c1 - line <= 8) {
+                char *end = NULL;
+                double price = strtod(c1 + 1, &end);
+                long long epoch = strtoll(c2 + 1, &end, 10);
+                bool sym_ok = true;
+                for (char *q = line; q < c1; q++)
+                    if (!((*q >= 'A' && *q <= 'Z') || *q == '.' || *q == '-'))
+                        sym_ok = false;
+                if (sym_ok && price > 0.01 && price < 100000.0 &&
+                    epoch > 1700000000LL)
+                    good++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return good >= 4;
+}
+
 #ifndef PICCO_APICARDS_HOST_TEST
 
 static const char *TAG = "picco.apicards";
@@ -209,6 +243,11 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
         "https://api.frankfurter.dev/v2/rates?base=cad&quotes=usd",
         12 * 3600, picco_api_parse_fx,
     },
+    [PICCO_API_STOCKS] = {
+        "/sdcard/.picco_state/stocks.txt",
+        NULL,   /* URL built from sync credentials at fetch time */
+        3600, NULL,
+    },
 };
 
 #define API_JSON_MAX 8192
@@ -234,6 +273,12 @@ static bool src_stale(const api_src_t *src)
 {
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
+    if (!src->url) {   /* stocks.txt: staleness by file mtime */
+        struct stat st;
+        if (stat(src->path, &st) != 0) return true;
+        return (int64_t)now - (int64_t)st.st_mtime >
+               (int64_t)src->max_age_s;
+    }
     int64_t epoch = 0;
     if (!cache_epoch(src->path, &epoch)) return true;
     if (epoch > (int64_t)now + 300) return true;   /* fast-clock stamp */
@@ -252,7 +297,8 @@ bool picco_apicards_busy(void) { return atomic_load(&s_busy); }
 bool picco_apicards_read(picco_api_kind_t kind, char *body, size_t body_cap,
                          char *sub, size_t sub_cap, int64_t *epoch_out)
 {
-    if (kind < 0 || kind >= PICCO_API_COUNT) return false;
+    if (kind < 0 || kind >= PICCO_API_COUNT || kind == PICCO_API_STOCKS)
+        return false;
     FILE *f = fopen(SOURCES[kind].path, "rb");
     if (!f) return false;
     char text[384];
@@ -329,6 +375,38 @@ static void fetch_task(void *arg)
     for (int i = 0; i < PICCO_API_COUNT; i++) {
         const api_src_t *src = &SOURCES[i];
         if (!src_stale(src)) continue;
+        if (i == PICCO_API_STOCKS) {
+            /* Live quotes via Harry's Apps Script GOOGLEFINANCE.
+             * Pre-deploy the action is unknown: validation fails
+             * and the starter snapshot / old cache stays. */
+            char gas[256] = {0}, token[128] = {0};
+            picco_sync_get_credentials(gas, sizeof(gas),
+                                       token, sizeof(token));
+            bool ok = false;
+            if (gas[0] && token[0]) {
+                char url[512];
+                snprintf(url, sizeof(url),
+                         "%.200s?action=stocks&token=%.100s", gas, token);
+                char *text = fetch_json(url);
+                if (text && picco_api_parse_stocks(text)) {
+                    char tmp[128];
+                    snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
+                    FILE *f = fopen(tmp, "wb");
+                    if (f) {
+                        ok = fputs(text, f) >= 0 && fclose(f) == 0;
+                        if (ok && rename(tmp, src->path) != 0) {
+                            remove(src->path);
+                            ok = rename(tmp, src->path) == 0;
+                        }
+                        if (!ok) remove(tmp);
+                    }
+                }
+                free(text);
+            }
+            ESP_LOGI(TAG, "stocks: %s",
+                     ok ? "live quotes cached" : "failed, keeping cache");
+            continue;
+        }
         char *json = fetch_json(src->url);
         char body[192], sub[80];
         bool ok = json && src->parse(json, body, sizeof(body), sub, sizeof(sub)) &&

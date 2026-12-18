@@ -465,6 +465,13 @@ function doGet(e) {
     return jsonResponse_(aiAnswer_(e.parameter));
   }
 
+  if (action === 'sorted') {   // manga reading order (see sortedLibrary_)
+    return jsonResponse_(sortedLibrary_(tree, e.parameter));
+  }
+  if (action === 'stocks') {   // live quotes for the Stocks game
+    return ContentService.createTextOutput(stocksText_()).setMimeType(ContentService.MimeType.TEXT);
+  }
+
   if (action === 'weather') {   // plain text for the Picco's Weather app
     return ContentService.createTextOutput(weatherText_(e.parameter)).setMimeType(ContentService.MimeType.TEXT);
   }
@@ -1272,4 +1279,81 @@ function unlinkDevice(token) {
   const tokens = deviceTokens_();
   delete tokens[token];
   PropertiesService.getScriptProperties().setProperty('DEVICE_TOKENS', JSON.stringify(tokens));
+}
+
+/**
+ * Live stock quotes for the Picco Stocks game: GOOGLEFINANCE in a
+ * "Stocks" sheet (created on first call, formulas set once; Sheets
+ * keeps them recalculated). Returns plain text, one
+ * "SYMBOL,price,epoch" line per quote. Symbols match the game.
+ */
+const STOCK_QUOTES_ = [
+  ['AAPL', 'NASDAQ:AAPL'], ['MSFT', 'NASDAQ:MSFT'],
+  ['NVDA', 'NASDAQ:NVDA'], ['TSLA', 'NASDAQ:TSLA'],
+  ['AMZN', 'NASDAQ:AMZN'], ['GOOGL', 'NASDAQ:GOOGL'],
+  ['SHOP', 'NYSE:SHOP'], ['RY', 'NYSE:RY'],
+];
+/* Sorted library order (Harry asked for AI sort on the Sheet: this is
+ * the deterministic version -- natural Vol/Ch parsing server-side, no
+ * AI needed). Returns manga paths in reading order: series, then vol,
+ * then chapter (decimals ok), specials/extras last. The Picco sorts
+ * locally with the same rules; this endpoint lets the Sheet/other
+ * clients agree, and ?apply=1 also writes a "Sorted" tab to eyeball. */
+function sortedLibrary_(tree, p) {
+  var rows = [];
+  manifestIndex_(tree, false).items.forEach(function (f) {
+    if (f.path.indexOf('manga/') !== 0) return;
+    var parts = f.path.split('/');
+    var name = parts[parts.length - 1];
+    var series = parts.length > 2 ? parts[1] : name;
+    var vol = matchNum_(name, /(?:vol\.?|v)\s*(\d+(?:\.\d+)?)/i);
+    var ch = matchNum_(name, /(?:ch\.?|chapter|c)\s*(\d+(?:\.\d+)?)/i);
+    if (ch === null) ch = matchNum_(name, /(\d+(?:\.\d+)?)\s*(?:\(|\[|$)/);
+    var special = /extra|omake|special|bonus/i.test(name) ? 1 : 0;
+    rows.push({ path: f.path, series: series, vol: vol || 0,
+                chapter: special ? 9000 : (ch === null ? 8000 : ch) });
+  });
+  rows.sort(function (a, b) {
+    return a.series.localeCompare(b.series) || a.vol - b.vol ||
+           a.chapter - b.chapter || a.path.localeCompare(b.path);
+  });
+  if (p && p.apply === '1') {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sh = ss.getSheetByName('Sorted') || ss.insertSheet('Sorted');
+    sh.clear();
+    sh.getRange(1, 1, rows.length + 1, 4).setValues(
+      [['Series', 'Vol', 'Chapter', 'Path']].concat(rows.map(function (r) {
+        return [r.series, r.vol, r.chapter, r.path];
+      })));
+  }
+  return { ok: true, count: rows.length,
+           order: rows.map(function (r) { return r.path; }) };
+}
+function matchNum_(s, re) {
+  var m = s.match(re);
+  return m ? parseFloat(m[1]) : null;
+}
+
+function stocksText_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return '';
+  let sh = ss.getSheetByName('Stocks');
+  if (!sh) sh = ss.insertSheet('Stocks');
+  if (sh.getRange(1, 1).getValue() !== 'AAPL') {
+    STOCK_QUOTES_.forEach(function (q, i) {
+      sh.getRange(i + 1, 1).setValue(q[0]);
+      sh.getRange(i + 1, 2).setFormula('=GOOGLEFINANCE("' + q[1] + '","price")');
+    });
+    SpreadsheetApp.flush();
+    Utilities.sleep(3000);   // first calculation
+  }
+  const epoch = Math.floor(Date.now() / 1000);
+  const lines = [];
+  STOCK_QUOTES_.forEach(function (q, i) {
+    const v = sh.getRange(i + 1, 2).getValue();
+    if (typeof v === 'number' && v > 0) {
+      lines.push(q[0] + ',' + v.toFixed(2) + ',' + epoch);
+    }
+  });
+  return lines.join('\n') + (lines.length ? '\n' : '');
 }

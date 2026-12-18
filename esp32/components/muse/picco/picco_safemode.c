@@ -62,8 +62,23 @@ bool picco_safemode_boot_check(void)
         nvs_get_u8(h, "bad", &s_bad);
         nvs_close(h);
     }
-    if (s_bad < 250) s_bad++;
-    bad_store(s_bad);
+    /* Only crash resets count toward safe mode. Power-on, external
+     * reset (USB flash / reset button) and clean software restarts
+     * during testing must not punish Harry into safe mode; a real
+     * boot loop crashes (panic/watchdog/brownout) every time. */
+    esp_reset_reason_t rr = esp_reset_reason();
+    bool crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                 rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+                 rr == ESP_RST_BROWNOUT;
+    if (crash) {
+        if (s_bad < 250) s_bad++;
+        bad_store(s_bad);
+    } else if (s_bad > 0 && s_bad < PICCO_SAFEMODE_BAD_LIMIT) {
+        s_bad = 0;   /* reached normal boot code cleanly: proven */
+        bad_store(0);
+    }
+    ESP_LOGI(TAG, "reset reason %d (%s), bad-boot counter %d",
+             (int)rr, crash ? "crash" : "clean", s_bad);
 
     bool forced = side_button_held();
     if (forced && s_bad < PICCO_SAFEMODE_BAD_LIMIT) {
