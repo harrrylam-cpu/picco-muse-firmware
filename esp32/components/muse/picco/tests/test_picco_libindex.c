@@ -42,23 +42,27 @@ int main(void)
     add("manga/Gantz Color Ban/cover.jpg", 1, 1);
     add("books/notes.md", 1, 1);
     add("comics/xkcd/2026-12-17.jpg", 1, 1);
+    /* Loose chapter directly on the shelf. */
+    add("manga/Loose Series - 003/001.jpg", 10, 80);
+    add("manga/Loose Series - 003/002.jpg", 10, 81);
 
-    CHECK(b.rec_count == 6);
+    CHECK(b.rec_count == 7);
     CHECK(b.dropped == 0);
-    CHECK(picco_libidx_series_count(&b) == 3); /* Gantz, Other, Dune */
+    CHECK(picco_libidx_series_count(&b) == 4); /* Gantz, Other, Dune */
 
     picco_libidx_sort(&b);
     /* Manga kind first, series grouped, chapters in order, Extra last
      * within Gantz; then books. */
-    const char *want_paths[6] = {
+    const char *want_paths[7] = {
         "manga/Gantz Color Ban/Vol.01 Ch.0001 (en) [Box]",
         "manga/Gantz Color Ban/Vol.01 Ch.0002",
         "manga/Gantz Color Ban/Extra",
+        "manga/Loose Series - 003",
         "manga/Other Series/Other Series - 005.cbz",
         "books/Dune/Dune - 01.epub",
         "books/Jane Doe - A Special Day.epub",
     };
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         const char *got = pool + recs[i].path_off;
         if (strcmp(got, want_paths[i])) {
             printf("FAIL order[%d] got '%s' want '%s'\n", i, got,
@@ -77,8 +81,8 @@ int main(void)
     /* Series string deduped across the three Gantz records. */
     CHECK(recs[0].series_off == recs[1].series_off);
     CHECK(recs[2].flags & PICCO_LIBIDX_F_SPECIAL);
-    CHECK(recs[5].series_id == 0);
-    CHECK(strcmp(pool + recs[5].author_off, "Jane Doe") == 0);
+    CHECK(recs[6].series_id == 0);
+    CHECK(strcmp(pool + recs[6].author_off, "Jane Doe") == 0);
     CHECK(recs[0].path_hash ==
           picco_libidx_path_hash(want_paths[0]));
 
@@ -89,9 +93,9 @@ int main(void)
     CHECK(picco_libidx_serialize(&b, 42, buf, 10) == 0);
     picco_libidx_view_t v;
     CHECK(picco_libidx_open(buf, n, &v));
-    CHECK(v.rec_count == 6 && v.built_seq == 42);
+    CHECK(v.rec_count == 7 && v.built_seq == 42);
     const picco_libidx_rec_t *f =
-        picco_libidx_find(&v, picco_libidx_path_hash(want_paths[3]));
+        picco_libidx_find(&v, picco_libidx_path_hash(want_paths[4]));
     CHECK(f && f->chapter_x100 == 500);
     CHECK(picco_libidx_find(&v, 0xdeadbeef) == NULL);
     /* Corruption is rejected, not trusted. */
@@ -158,7 +162,7 @@ int main(void)
         "manga/S/Ch.3/001.jpg", "manga/S/Ch.3/002.jpg",
         "manga/S/Ch.1/002.jpg", "manga/S/Ch.2/002.jpg",
     };
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         picco_libidx_entry_t ue = { us_paths[i], 10, 1 };
         CHECK(picco_libidx_add(&ub, &ue));
     }

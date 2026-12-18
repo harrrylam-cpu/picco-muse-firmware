@@ -250,12 +250,16 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
     bool created = false;
     picco_libidx_rec_t *r = NULL;
 
-    if (manga && ncomp >= 4 && is_page_image(last, last_len)) {
-        /* manga/<series>/<chapter>/<page>: unit is the chapter folder.
-         * Deeper nesting (a volume folder above chapters) uses the
-         * page's own parent folder, so chapters stay separate units. */
-        const char *unit = ncomp == 4 ? comp[2] : prev;
-        size_t unit_clen = ncomp == 4 ? clen[2] : prev_len;
+    bool series_cover = ncomp == 3 && last_len >= 5 &&
+                        memcmp(last, "cover", 5) == 0;
+    if (manga && ncomp >= 3 && !series_cover &&
+        is_page_image(last, last_len)) {
+        /* manga/<series>/<chapter>/<page>, or a loose chapter directly
+         * on the shelf manga/<chapter>/<page>: unit is the chapter
+         * folder. Deeper nesting (a volume folder above chapters) uses
+         * the page's own parent folder, so chapters stay separate. */
+        const char *unit = ncomp == 3 ? comp[1] : ncomp == 4 ? comp[2] : prev;
+        size_t unit_clen = ncomp == 3 ? clen[1] : ncomp == 4 ? clen[2] : prev_len;
         size_t unit_len = (size_t)(unit + unit_clen - path);
         r = unit_rec(b, path, unit_len, &created);
         if (!r) {
@@ -267,10 +271,15 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                                                      : sizeof(name) - 1;
             memcpy(name, unit, nl);
             name[nl] = '\0';
-            size_t pl = clen[1] < sizeof(parent) - 1 ? clen[1] : sizeof(parent) - 1;
-            memcpy(parent, comp[1], pl);
-            parent[pl] = '\0';
-            if (!fill_parsed(b, r, name, parent, PICCO_LIB_KIND_MANGA)) {
+            const char *par = NULL;
+            if (ncomp >= 4) {
+                size_t pl = clen[1] < sizeof(parent) - 1 ? clen[1]
+                                                         : sizeof(parent) - 1;
+                memcpy(parent, comp[1], pl);
+                parent[pl] = '\0';
+                par = parent;
+            }
+            if (!fill_parsed(b, r, name, par, PICCO_LIB_KIND_MANGA)) {
                 drop_created(b, r);
                 b->dropped++;
                 return false;
