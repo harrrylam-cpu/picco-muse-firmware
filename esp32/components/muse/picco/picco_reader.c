@@ -547,7 +547,12 @@ esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
 {
     if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
     if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    int prev = s_manga_idx;
     esp_err_t err = manga_render_locked(page_idx, bw1, quarter);
+    /* The cache-hit path saves the page via picco_manga_set_current; this
+     * cache-miss/zoom path must too, or a sleep/crash resumes the old page.
+     * Prefetch calls manga_render_locked directly, so it never saves. */
+    if (err == ESP_OK && prev != page_idx) manga_save_pos();
     if (s_render_mu) xSemaphoreGive(s_render_mu);
     return err;
 }
