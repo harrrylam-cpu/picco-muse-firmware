@@ -1,49 +1,63 @@
-dash briefing - Fri Dec 18, 2026, 1:09 a.m. Vancouver time
+dash briefing - Fri Dec 18, 2026, 3:08 a.m. Vancouver time
 
-Hey Harry - dash here, overnight edition. It's officially Friday:
-Whitecaps final tonight, Massey plot twist still rippling, and a
-manga app is closing its doors. Briefing first, doomscroll never.
+Hey Harry - dash here, deep-overnight edition. Friday's stacking
+up: Whitecaps final tonight, B.C. politics reshuffling, and a
+manga artist apologizing for using AI. Coffee first, headlines
+second.
 
 - RICHMOND/BC: B.C. scrapped the George Massey Tunnel replacement
   and will advance a 10-lane Fraser River bridge between Delta and
-  Richmond instead. Premier Lorne Doerkson said a review found a
-  bridge cheaper, lower-risk and sooner; no updated cost yet
-  (BC Gov News, Richmond News/Canadian Press).
+  Richmond instead, saying a bridge is cheaper, lower-risk and
+  sooner; no updated cost yet (BC Gov News, Richmond News/Canadian
+  Press). Former premier David Eby, sworn in Thursday as
+  Vancouver-Point Grey MLA, says he will leave elected office once
+  the B.C. NDP picks a new leader (Vancouver604, Globe and Mail).
 - VANCOUVER: Tonight's the night - the Whitecaps host the New
   England Revolution in MLS Cup at BC Place, 7 p.m. Vancouver
   time. Neither club has ever won it, so a first-time champion is
-  guaranteed (MLSSoccer.com).
-- RICHMOND: No. 9 Restaurant at Lansdowne Centre - the 24-hour
-  Hong Kong-style spot running since 1998 - closes Dec. 28
-  (Richmond News). Also handy: TransLink rides are free 5 p.m.
-  Dec. 31 to 5 a.m. Jan. 1 (TransLink via Peace Arch News).
-- CANADA: Bill C-22, the lawful-access law letting authorities
-  compel tech firms to preserve and disclose electronic data under
-  warrants, got royal assent; VPN provider Windscribe says it will
-  move its HQ out of Canada over it (CBC News). Porter pilots also
-  reached a tentative deal, averting a holiday strike (Global News).
+  guaranteed (MLSSoccer.com). The club and MLS also unveiled a
+  Legacy Project for local youth ahead of the final (Yahoo Sports).
+- RICHMOND: GreenTee Golf Centre Richmond opens today, Dec. 18,
+  at 3351 Sweden Way, with Golf VX simulators and 10 gallery bays
+  (First Call Golf). Farewell watch: No. 9 Restaurant at Lansdowne
+  Centre, the 24-hour Hong Kong-style spot running since 1998,
+  closes Dec. 28 (Richmond News).
+- CANADA: Prime Minister Mark Carney is urging Canadians to keep
+  emergency cash, printed records and paper maps ready as
+  AI-driven cyberattacks grow, alongside a new 72-hour household
+  checklist for digital disruptions - he stresses it is not a
+  warning of an imminent attack (Sky News via Q Radio). Carney
+  also accepted a $100 ethics fine over an undisclosed friendship
+  with Telesat's CEO (BNN Bloomberg).
 - WORLD: Iran struck at least eight oil tankers in 24 hours around
-  the Strait of Hormuz - the highest single-day tally since the
-  war began, per maritime sources (Al Jazeera, Reuters). Brent
-  crude jumped about 4% on the shock (Tickerline).
+  the Strait of Hormuz, the highest single-day tally since the war
+  began, per maritime sources (Al Jazeera, Reuters); Brent crude
+  jumped about 4% (Tickerline). The U.S. has extended the USS
+  George H.W. Bush deployment amid the Iran war (CBS News).
 - WORLD: The U.S. Congress overrode President Trump's veto of the
   Epstein files transparency bill, 415-5 in the House and 98-1 in
-  the Senate - the first override of his second term (BBC News,
-  NBC News via Tickerline).
+  the Senate (BBC News, NBC News). The Bank of Japan raised its
+  policy rate to 1.5% on Friday (CrispNG morning wrap), and the
+  death toll from an eastern India coal mine explosion reached 42
+  (Horizon).
 - TECH: The EU fined TikTok about 1.91 billion euros over
-  addictive design and ordered infinite scroll switched off
-  (European Commission, reported Dec. 17).
-- MANGA: Mangamo ends service after Dec. 31, and library content
-  may vanish with it (Anime News Network). Gantz creator Hiroya
-  Oku says two of his works have Hollywood adaptations in the
-  works, titles undisclosed (GamerBraves). Black Butler Chapter
-  221 lands today, Dec. 18 (Yen Press calendar).
+  addictive design and ordered infinite scroll switched off;
+  TikTok says it will appeal (European Commission, One Turn).
+  Crypto thefts have passed a record $9 billion in 2026, much of
+  it one $6.3 billion Binance heist (One Turn). Mistral previewed
+  its efficient 5 Nano and Flash models (AI Podium).
+- MANGA: Lovecraft adapter Gou Tanabe posted a preemptive apology
+  Dec. 18 for using AI in his web series Jellyman, saying he found
+  it convenient and is deeply sorry (AUTOMATON WEST). Detective
+  Marnie returns after 13 years: a Second-Year Arc starts Jan. 19
+  in Champion RED (Toy People). Reminder: Mangamo ends service
+  after Dec. 31 (Anime News Network).
 
-That's the shape of Friday, Harry. Tap a branch and I'll dig in.
+That's Friday so far, Harry. Tap a branch and I'll dig in.
 - dash
 
 OPTIONS:
 1. New items
 2. Categories
 3. Whitecaps final: match-day guide
-4. Manga shelf: Mangamo closing + Gantz Hollywood
+4. Manga shelf: Tanabe AI apology + Marnie returns
