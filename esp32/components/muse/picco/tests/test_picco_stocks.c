@@ -1,0 +1,182 @@
+/* Host tests for picco_stocks.c pure logic. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_stocks.c \
+ *      ../picco_stocks.c -o /tmp/t && /tmp/t
+ */
+#include "picco_stocks.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    /* Watchlist: 8 unique symbols, names present, lookup sane. */
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        CHECK(picco_stocks_symbol(i)[0]);
+        CHECK(picco_stocks_name(i)[0]);
+        CHECK(picco_stocks_index(picco_stocks_symbol(i)) == i);
+        for (int j = i + 1; j < PICCO_STOCK_COUNT; j++)
+            CHECK(strcmp(picco_stocks_symbol(i),
+                         picco_stocks_symbol(j)) != 0);
+    }
+    CHECK(picco_stocks_index("ZZZZ") == -1);
+    CHECK(picco_stocks_index(NULL) == -1);
+    CHECK(picco_stocks_symbol(-1) == picco_stocks_symbol(0));
+    CHECK(picco_stocks_name(99)[0] == '\0');
+
+    /* Snapshot: labelled, positive, not pretending to be live. */
+    picco_stock_prices_t p;
+    picco_stocks_snapshot(&p);
+    CHECK(p.source == PICCO_STOCKS_SRC_SNAPSHOT);
+    CHECK(p.epoch == 0 && p.applied == 0);
+    CHECK(picco_stocks_snapshot_date()[0]);
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++)
+        CHECK(p.price_cents[i] > 0);
+
+    /* Fresh game: $5,000 cash, nothing held, bench == starter. */
+    picco_stocks_game_t g;
+    picco_stocks_reset(&g, &p, 1766000000);
+    CHECK(g.cash_cents == 500000);
+    CHECK(picco_stocks_total_cents(&g, &p) == 500000);
+    CHECK(picco_stocks_pnl_cents(&g, &p) == 0);
+    CHECK(picco_stocks_bench_cents(&g, &p) == 500000);
+    CHECK(picco_stocks_validate(&g));
+    CHECK(strstr(picco_stocks_coach(&g, &p), "Five grand") != NULL);
+
+    /* Buy math + average cost across two prices. */
+    int aapl = picco_stocks_index("AAPL");
+    int32_t px = p.price_cents[aapl];
+    CHECK(picco_stocks_max_buy(&g, &p, aapl) == 500000 / px);
+    CHECK(picco_stocks_buy(&g, &p, aapl, 5) == PICCO_STOCKS_OK);
+    CHECK(g.shares[aapl] == 5);
+    CHECK(g.cash_cents == 500000 - 5 * px);
+    CHECK(g.avg_cost_cents[aapl] == px);
+    CHECK(picco_stocks_total_cents(&g, &p) == 500000);
+    p.price_cents[aapl] = px + 1000;              /* +$10 */
+    CHECK(picco_stocks_buy(&g, &p, aapl, 5) == PICCO_STOCKS_OK);
+    CHECK(g.avg_cost_cents[aapl] == px + 500);    /* weighted */
+    CHECK(picco_stocks_position_pnl_cents(&g, &p, aapl) ==
+          10 * 500);
+    CHECK(g.trades == 2);
+
+    /* Insufficient funds / shares / bad args change nothing. */
+    int32_t cash = g.cash_cents;
+    CHECK(picco_stocks_buy(&g, &p, aapl, 100000) ==
+          PICCO_STOCKS_NO_CASH);
+    CHECK(g.cash_cents == cash && g.shares[aapl] == 10);
+    CHECK(picco_stocks_sell(&g, &p, aapl, 11) ==
+          PICCO_STOCKS_NO_SHARES);
+    CHECK(g.shares[aapl] == 10 && g.cash_cents == cash);
+    CHECK(picco_stocks_buy(&g, &p, -1, 1) == PICCO_STOCKS_BAD);
+    CHECK(picco_stocks_buy(&g, &p, aapl, 0) == PICCO_STOCKS_BAD);
+    CHECK(picco_stocks_sell(&g, &p, 99, 1) == PICCO_STOCKS_BAD);
+
+    /* Sell: realized P&L vs average, flat forgets the average. */
+    CHECK(picco_stocks_sell(&g, &p, aapl, 4) == PICCO_STOCKS_OK);
+    CHECK(g.realized_cents == 4 * 500);
+    CHECK(g.shares[aapl] == 6);
+    CHECK(g.avg_cost_cents[aapl] == px + 500);
+    CHECK(picco_stocks_sell(&g, &p, aapl, 6) == PICCO_STOCKS_OK);
+    CHECK(g.shares[aapl] == 0 && g.avg_cost_cents[aapl] == 0);
+    CHECK(g.realized_cents == 10 * 500);
+    CHECK(picco_stocks_pnl_cents(&g, &p) == 10 * 500);
+    CHECK(picco_stocks_validate(&g));
+
+    /* Hold counts, coach reacts to all-cash after trading. */
+    picco_stocks_hold(&g);
+    CHECK(g.holds == 1);
+    CHECK(strstr(picco_stocks_coach(&g, &p), "All cash") != NULL);
+
+    /* Benchmark moves with the basket, not with the player. */
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++)
+        p.price_cents[i] *= 2;
+    CHECK(picco_stocks_bench_cents(&g, &p) == 1000000);
+    CHECK(picco_stocks_total_cents(&g, &p) == 500000);
+    p.price_cents[0] = g.start_price_cents[0];   /* one flat name */
+    int64_t bench = picco_stocks_bench_cents(&g, &p);
+    CHECK(bench > 500000 && bench < 1000000);
+
+    /* Concentration + big-move coach lines. */
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    int shop = picco_stocks_index("SHOP");
+    int maxq = picco_stocks_max_buy(&g, &p, shop);
+    CHECK(picco_stocks_buy(&g, &p, shop, maxq) == PICCO_STOCKS_OK);
+    CHECK(strstr(picco_stocks_coach(&g, &p), "carrying") != NULL);
+    p.price_cents[shop] /= 2;                    /* crash */
+    CHECK(picco_stocks_pnl_cents(&g, &p) < -50000);
+    /* (concentration still wins the quip; sell down, then crash) */
+    CHECK(picco_stocks_sell(&g, &p, shop, maxq - 1) ==
+          PICCO_STOCKS_OK);
+    CHECK(strstr(picco_stocks_coach(&g, &p), "Down over") != NULL);
+
+    /* Cache parsing: good lines land, junk is ignored, epoch is
+     * the newest quote, snapshot fills the rest. */
+    picco_stocks_snapshot(&p);
+    int32_t snap_msft = p.price_cents[picco_stocks_index("MSFT")];
+    int applied = picco_stocks_apply_cache(&p,
+        "# fetched by apps script\n"
+        "AAPL,300.25,1766000000\n"
+        "NVDA,200,1766003600\n"
+        "ZZZZ,10.00,1766003600\n"        /* unknown symbol */
+        "TSLA,-5,1766003600\n"           /* negative price */
+        "AMZN,99999999,1766003600\n"     /* absurd price */
+        "GOOGL,315.605,1766003600\n"     /* rounds to 31561 */
+        "SHOP,168.90\n"                  /* missing epoch */
+        "RY,172.40,notanumber\n"
+        "\n"
+        " MSFT , 520.00 , 1766000000 \n" /* spaces: symbol won't match */
+        );
+    CHECK(applied == 3);
+    CHECK(p.source == PICCO_STOCKS_SRC_CACHE);
+    CHECK(p.applied == 3);
+    CHECK(p.epoch == 1766003600);
+    CHECK(p.price_cents[aapl] == 30025);
+    CHECK(p.price_cents[picco_stocks_index("NVDA")] == 20000);
+    CHECK(p.price_cents[picco_stocks_index("GOOGL")] == 31561);
+    CHECK(p.price_cents[picco_stocks_index("MSFT")] == snap_msft);
+    CHECK(picco_stocks_apply_cache(&p, "") == 0);
+    CHECK(picco_stocks_apply_cache(&p, NULL) == 0);
+    CHECK(picco_stocks_apply_cache(NULL, "AAPL,1,1\n") == 0);
+
+    /* A game reset at cached prices anchors the bench there. */
+    picco_stocks_reset(&g, &p, 1766003600);
+    CHECK(picco_stocks_bench_cents(&g, &p) == 500000);
+    CHECK(g.started_epoch == 1766003600);
+
+    /* Validate rejects torn/foreign blobs. */
+    picco_stocks_game_t bad = g;
+    bad.magic = 0;
+    CHECK(!picco_stocks_validate(&bad));
+    bad = g; bad.cash_cents = -1;
+    CHECK(!picco_stocks_validate(&bad));
+    bad = g; bad.shares[0] = -3;
+    CHECK(!picco_stocks_validate(&bad));
+    bad = g; bad.avg_cost_cents[0] = 100;   /* avg without shares */
+    CHECK(!picco_stocks_validate(&bad));
+    bad = g; bad.start_price_cents[0] = 0;
+    CHECK(!picco_stocks_validate(&bad));
+    CHECK(!picco_stocks_validate(NULL));
+
+    /* Money formatting. */
+    char buf[32];
+    picco_stocks_format_cents(500000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "$5,000.00") == 0);
+    picco_stocks_format_cents(-1230, buf, sizeof(buf));
+    CHECK(strcmp(buf, "-$12.30") == 0);
+    picco_stocks_format_cents(5, buf, sizeof(buf));
+    CHECK(strcmp(buf, "$0.05") == 0);
+    picco_stocks_format_cents(123456789, buf, sizeof(buf));
+    CHECK(strcmp(buf, "$1,234,567.89") == 0);
+    picco_stocks_format_cents(500000, buf, 4);   /* truncates safely */
+    CHECK(buf[3] == '\0');
+
+    if (failures) printf("%d failures\n", failures);
+    else printf("all stocks tests passed\n");
+    return failures ? 1 : 0;
+}

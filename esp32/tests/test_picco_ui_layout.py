@@ -920,6 +920,52 @@ class LockCardsTest(unittest.TestCase):
         self.assertIn("draw_lock_card", sleep)
 
 
+class StocksGameTest(unittest.TestCase):
+    def test_stocks_page_geometry(self):
+        lst = fn_slice("render_stocks_list")
+        # Portfolio card, coach bubble, 8 rows, footer in bounds.
+        self.assertIn("Rect card{14, 64,", lst)
+        self.assertLess(64 + 110, 182)          # card above coach
+        self.assertIn("252 + i * 54", lst)      # watchlist rows
+        self.assertLess(252 + 7 * 54 + 50, 690)  # last row above label
+        self.assertIn("Rect{14, 716, 140, 52}", lst)
+        self.assertLess(716 + 52, H)
+        trade = fn_slice("render_stocks_trade")
+        self.assertIn("422", trade)             # qty selector row
+        self.assertIn("490", trade)             # Buy/Sell/Hold row
+        self.assertLess(490 + 64, 604)          # above All stocks
+        self.assertLess(604 + 52, H)
+        # Buy/Sell/Hold + qty choices are all tappable ROW_BASE rows
+        # (qty 0..3 via the loop, then 4/5/6/7 literally).
+        self.assertIn("ACT_PICCO_ROW_BASE + q", trade)
+        for row in range(4, 8):
+            self.assertIn(f"ACT_PICCO_ROW_BASE + {row}", trade)
+
+    def test_stocks_tile_and_no_new_handlers(self):
+        self.assertIn('strlcpy(stk.name, "Stocks"', UI)
+        self.assertIn('strcmp(s_apps[i].type, "stocks") == 0', UI)
+        self.assertIn("if (s_page == HUB_STOCKS) { stocks_action(row); return; }", UI)
+        self.assertNotIn("ACT_PICCO_STOCK", UI)
+        self.assertIn("case HUB_STOCKS:     render_stocks(screen); break;", UI)
+
+    def test_stocks_prices_honest_and_offline(self):
+        # Starter snapshot labelled not-live; real prices only via
+        # the cache file; the page itself does no network work.
+        self.assertIn("Starter prices (%s) - not live - paper only", UI)
+        self.assertIn('"/sdcard/.picco_state/stocks.txt"', UI)
+        page = UI.split("static void stocks_load_prices", 1)[1] \
+                 .split("static uint8_t *s_sleep_cover", 1)[0]
+        for banned in ("http", "fetch_start", "sync_start",
+                       "install_start", "refresh_start", "heavy_gate"):
+            self.assertNotIn(banned, page, f"stocks page touches {banned}")
+        logic = (ROOT / "components/muse/picco/picco_stocks.c").read_text()
+        self.assertNotIn("http", logic.lower())
+        # $5,000 starter, reset behind a confirm view.
+        self.assertIn("PICCO_STOCKS_STARTER_CENTS = 500000",
+                      (ROOT / "components/muse/picco/picco_stocks.h").read_text())
+        self.assertIn("Yes, reset the game", UI)
+
+
 def render_home_png(path):
     """Mock render of Home from the parsed constants, for visual check.
     Not pixel-true (no FreeInk rasterizer/fonts) — layout-true."""

@@ -28,6 +28,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
 #include "picco_apicards.h"
+#include "picco_stocks.h"
 #include "picco_reader.h"
 #include "picco_library.h"
 #include "picco_formats.h"
@@ -119,6 +120,7 @@ enum HubPage {
     HUB_WORDS,     /* toddler word game with dash (Apps grid, second tile) */
     HUB_CANTONESE, /* Cantonese lessons with dash (Apps grid, third tile) */
     HUB_LOCK,      /* lock cards: dash + clock + rotating cached cards (Apps) */
+    HUB_STOCKS,    /* paper-trading game, dash coaches (Apps grid) */
 };
 
 enum KbTarget {
@@ -358,6 +360,25 @@ static int s_lock_minute = -1;       /* clock minute last drawn */
 static void open_lock(void);
 static void lock_action(int row);    /* ROW_BASE rows, page-checked */
 static void build_lock_cards(void);
+
+/* Stocks paper game: logic in picco_stocks.c; this page owns the
+ * views (watchlist / trade / reset confirm), NVS persistence and
+ * the price cache file. Prices are the labelled starter snapshot
+ * until /sdcard/.picco_state/stocks.txt (a future Apps Script /
+ * keyed fetcher) supplies real quotes — never faked live. Zero new
+ * handler ids: everything reuses ROW_BASE rows, page-checked. */
+static picco_stocks_game_t s_stk;
+static picco_stock_prices_t s_stk_prices;
+static bool s_stk_started = false;   /* game loaded from NVS */
+static int s_stk_view = 0;           /* 0 watchlist, 1 trade, 2 reset? */
+static int s_stk_sel = 0;            /* selected watchlist index */
+static int s_stk_qty_idx = 0;        /* 0..3 -> 1 / 5 / 10 / Max */
+static int64_t s_stk_blink_next_us = 0;
+static int64_t s_stk_cache_check_us = 0;
+static int64_t s_stk_cache_mtime = -1;
+static void open_stocks(void);
+static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
+static void stocks_save(void);
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -2477,9 +2498,9 @@ static bool app_json_string(const char *js, const char *key,
 
 static void scan_apps(void)
 {
-    /* Tetris, Words, Cantonese and Lock cards are firmware, not card
-     * files: synthetic first tiles, so they are always in Apps (even
-     * with no card) and can't be deleted. */
+    /* Tetris, Words, Cantonese, Lock cards and Stocks are firmware,
+     * not card files: synthetic first tiles, so they are always in
+     * Apps (even with no card) and can't be deleted. */
     s_app_count = 0;
     AppEntry &tet = s_apps[s_app_count++];
     tet.path[0] = '\0';
@@ -2497,6 +2518,10 @@ static void scan_apps(void)
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
     strlcpy(lok.type, "lock", sizeof(lok.type));
+    AppEntry &stk = s_apps[s_app_count++];
+    stk.path[0] = '\0';
+    strlcpy(stk.name, "Stocks", sizeof(stk.name));
+    strlcpy(stk.type, "stocks", sizeof(stk.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2553,6 +2578,7 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
     if (strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
     if (strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return; }
+    if (strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2631,6 +2657,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
+    if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
     return PICCO_ICON_APPS;
 }
 
@@ -3121,6 +3148,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK) { lock_action(row); return; }
+    if (s_page == HUB_STOCKS) { stocks_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -4413,6 +4441,425 @@ static void render_lock(Screen &screen)
                        Color::DarkGray);
 }
 
+/* ─── Stocks, the paper-trading game ───────────────────────────────────
+ * Harry: "Imagine you had a stock buy sell button based on real
+ * life pricing / Lets make it a game tho / Read real stocks /
+ * Buy sell hold starter cash" ($5,000). Paper only. Logic in
+ * picco_stocks.c; this page owns views, NVS and the price cache.
+ * No verified keyless quote source exists (Stooq keyed, Yahoo
+ * unofficial), so prices are the labelled starter snapshot until
+ * /sdcard/.picco_state/stocks.txt supplies real quotes
+ * ("SYMBOL,price,epoch" lines, a future Apps Script fetcher).
+ * The file is re-read on entry, on the Prices button, and when
+ * its mtime changes (checked once a minute while the page is up).
+ * No network here at all, so no heavy-gate dance. ROW_BASE rows:
+ *   watchlist: 0..7 stocks, 8 Reset, 9 Prices (re-read cache)
+ *   trade:     0..3 qty 1/5/10/Max, 4 Buy, 5 Sell, 6 Hold,
+ *              7 All stocks
+ *   reset?:    0 confirm, 1 cancel                              */
+
+static const char *STK_CACHE_PATH = "/sdcard/.picco_state/stocks.txt";
+
+static void stocks_load_prices(void)
+{
+    picco_stocks_snapshot(&s_stk_prices);
+    s_stk_cache_mtime = -1;
+    if (!picco_sd_mounted()) return;
+    struct stat st;
+    if (stat(STK_CACHE_PATH, &st) != 0) return;
+    s_stk_cache_mtime = (int64_t)st.st_mtime;
+    FILE *f = fopen(STK_CACHE_PATH, "rb");
+    if (!f) return;
+    char buf[2048];
+    size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[got] = '\0';
+    picco_stocks_apply_cache(&s_stk_prices, buf);
+}
+
+static void stocks_save(void)
+{
+    if (!s_stk_started) return;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, "stk_game", &s_stk, sizeof(s_stk));
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void stocks_load_game(void)
+{
+    bool ok = false;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(s_stk);
+        ok = nvs_get_blob(h, "stk_game", &s_stk, &len) == ESP_OK &&
+             len == sizeof(s_stk) && picco_stocks_validate(&s_stk);
+        nvs_close(h);
+    }
+    if (!ok) {
+        time_t now = time(nullptr);
+        picco_stocks_reset(&s_stk, &s_stk_prices,
+                           now > 1700000000 ? (int64_t)now : 0);
+    }
+    s_stk_started = true;
+    if (!ok) stocks_save();
+}
+
+static void open_stocks(void)
+{
+    stocks_load_prices();
+    if (!s_stk_started) stocks_load_game();
+    s_stk_view = 0;
+    if (s_stk_sel < 0 || s_stk_sel >= PICCO_STOCK_COUNT) s_stk_sel = 0;
+    s_stk_blink_next_us = esp_timer_get_time() + 2800000;
+    s_stk_cache_check_us = esp_timer_get_time() + 60000000LL;
+    enter_page(HUB_STOCKS);
+}
+
+/* Shares the qty selector means right now (Max differs by side). */
+static int stocks_qty(bool buying)
+{
+    static const int QTYS[3] = {1, 5, 10};
+    if (s_stk_qty_idx < 3) return QTYS[s_stk_qty_idx];
+    return buying ? picco_stocks_max_buy(&s_stk, &s_stk_prices, s_stk_sel)
+                  : (int)s_stk.shares[s_stk_sel];
+}
+
+static void stocks_trade(bool buying)
+{
+    int qty = stocks_qty(buying);
+    const char *sym = picco_stocks_symbol(s_stk_sel);
+    char msg[64], money[24];
+    if (qty <= 0) {
+        snprintf(msg, sizeof(msg), buying
+                     ? "No cash for even 1 %s" : "You hold no %s", sym);
+        toast(msg);
+        return;
+    }
+    int rc = buying ? picco_stocks_buy(&s_stk, &s_stk_prices, s_stk_sel, qty)
+                    : picco_stocks_sell(&s_stk, &s_stk_prices, s_stk_sel, qty);
+    if (rc == PICCO_STOCKS_OK) {
+        picco_stocks_format_cents(
+            (int64_t)s_stk_prices.price_cents[s_stk_sel] * qty,
+            money, sizeof(money));
+        snprintf(msg, sizeof(msg), "%s %d %s for %s",
+                 buying ? "Bought" : "Sold", qty, sym, money);
+        stocks_save();
+    } else if (rc == PICCO_STOCKS_NO_CASH) {
+        snprintf(msg, sizeof(msg), "Not enough cash for %d %s", qty, sym);
+    } else if (rc == PICCO_STOCKS_NO_SHARES) {
+        snprintf(msg, sizeof(msg), "You only hold %d %s",
+                 (int)s_stk.shares[s_stk_sel], sym);
+    } else {
+        strlcpy(msg, "That trade doesn't work", sizeof(msg));
+    }
+    toast(msg);
+}
+
+static void stocks_action(int row)
+{
+    if (s_page != HUB_STOCKS || !s_stk_started) return;
+    if (s_stk_view == 2) {                    /* reset confirm */
+        if (row == 0) {
+            time_t now = time(nullptr);
+            picco_stocks_reset(&s_stk, &s_stk_prices,
+                               now > 1700000000 ? (int64_t)now : 0);
+            stocks_save();
+            s_stk_view = 0;
+            toast("New game: $5,000 paper cash");
+        } else if (row == 1) {
+            s_stk_view = 0;
+        }
+        request_draw();
+        return;
+    }
+    if (s_stk_view == 1) {                    /* trade */
+        if (row >= 0 && row <= 3) s_stk_qty_idx = row;
+        else if (row == 4) stocks_trade(true);
+        else if (row == 5) stocks_trade(false);
+        else if (row == 6) {
+            picco_stocks_hold(&s_stk);
+            stocks_save();
+            char msg[64];
+            snprintf(msg, sizeof(msg), "Holding %s. Dash approves patience",
+                     picco_stocks_symbol(s_stk_sel));
+            toast(msg);
+        } else if (row == 7) s_stk_view = 0;
+        request_draw();
+        return;
+    }
+    /* Watchlist. */
+    if (row >= 0 && row < PICCO_STOCK_COUNT) {
+        s_stk_sel = row;
+        s_stk_view = 1;
+    } else if (row == 8) {
+        s_stk_view = 2;
+    } else if (row == 9) {
+        stocks_load_prices();
+        toast(s_stk_prices.source == PICCO_STOCKS_SRC_CACHE
+                  ? "Prices re-read from cache"
+                  : "No price cache yet: starter prices");
+    }
+    request_draw();
+}
+
+/* Dash blink + a once-a-minute cache-mtime check. No network. */
+static bool stocks_tick(void)
+{
+    if (!s_stk_started) return false;
+    int64_t now = esp_timer_get_time();
+    if (now >= s_stk_cache_check_us) {
+        s_stk_cache_check_us = now + 60000000LL;
+        struct stat st;
+        int64_t mtime = picco_sd_mounted() &&
+                                stat(STK_CACHE_PATH, &st) == 0
+                            ? (int64_t)st.st_mtime : -1;
+        if (mtime != s_stk_cache_mtime) {
+            stocks_load_prices();
+            return true;
+        }
+    }
+    if (now > s_stk_blink_next_us) {
+        s_stk_blink_next_us = now + 2800000;
+        s_pet_frame++;
+        return true;
+    }
+    return false;
+}
+
+static void stocks_source_label(char *out, size_t cap)
+{
+    if (s_stk_prices.source == PICCO_STOCKS_SRC_CACHE) {
+        char age[24];
+        picco_api_age_label(s_stk_prices.epoch, (int64_t)time(nullptr),
+                            age, sizeof(age));
+        snprintf(out, cap, "Prices cached %s - paper only, no real money",
+                 age);
+    } else {
+        snprintf(out, cap, "Starter prices (%s) - not live - paper only",
+                 picco_stocks_snapshot_date());
+    }
+}
+
+/* "+3.2%" of the $5,000 starter, integer tenths. */
+static void stocks_pct_label(int64_t pnl_cents, char *out, size_t cap)
+{
+    int64_t t = pnl_cents * 1000 / PICCO_STOCKS_STARTER_CENTS;
+    if (t > 99999) t = 99999;
+    if (t < -99999) t = -99999;
+    int tenths = (int)t;
+    snprintf(out, cap, "%s%d.%d%%", tenths < 0 ? "-" : "+",
+             (tenths < 0 ? -tenths : tenths) / 10,
+             (tenths < 0 ? -tenths : tenths) % 10);
+}
+
+static void stocks_coach_bubble(Screen &screen, int y)
+{
+    auto &t = screen.frame().target();
+    int64_t pnl = picco_stocks_pnl_cents(&s_stk, &s_stk_prices);
+    PetMood mood = pnl > 0 ? PET_HAPPY : pnl < -25000 ? PET_THINK
+                                                       : PET_IDLE;
+    draw_pet(screen, 16, y + 4, 6, mood);
+    Rect bubble{96, (int16_t)y, (int16_t)(g_w - 96 - 14), 62};
+    t.stroke(bubble, Paint::solid(Color::Black), 3, 16);
+    t.fill(Rect{84, (int16_t)(y + 24), 14, 10}, Paint::solid(Color::Black));
+    draw_wrapped(bubble.x + 14, bubble.y + 10, bubble.width - 28,
+                 FONT_M16, picco_stocks_coach(&s_stk, &s_stk_prices),
+                 2, 4, false);
+}
+
+static void render_stocks_list(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    draw_header(screen, "Stocks", true);
+    char total[24], cash[24], held[24], bench[24], pnl[24], pct[16];
+    int64_t pnl_c = picco_stocks_pnl_cents(&s_stk, &s_stk_prices);
+    int64_t bench_c = picco_stocks_bench_cents(&s_stk, &s_stk_prices);
+    picco_stocks_format_cents(
+        picco_stocks_total_cents(&s_stk, &s_stk_prices),
+        total, sizeof(total));
+    picco_stocks_format_cents(s_stk.cash_cents, cash, sizeof(cash));
+    picco_stocks_format_cents(
+        picco_stocks_holdings_cents(&s_stk, &s_stk_prices),
+        held, sizeof(held));
+    picco_stocks_format_cents(bench_c, bench, sizeof(bench));
+    picco_stocks_format_cents(pnl_c, pnl, sizeof(pnl));
+    stocks_pct_label(pnl_c, pct, sizeof(pct));
+
+    Rect card{14, 64, (int16_t)(g_w - 28), 110};
+    t.stroke(card, Paint::solid(Color::Black), 3, 16);
+    draw_text(card.x + 16, card.y + 10, FONT_M14, "PORTFOLIO (PAPER)",
+              Color::DarkGray);
+    char line[96];
+    snprintf(line, sizeof(line), "%s  %s", pnl, pct);
+    draw_text(g_w - 30 - text_width(FONT_M16, line), card.y + 8,
+              FONT_M16, line);
+    draw_text(card.x + 16, card.y + 32, FONT_M28, total);
+    snprintf(line, sizeof(line), "Cash %s - Stocks %s", cash, held);
+    draw_text(card.x + 16, card.y + 72, FONT_M14, line, Color::DarkGray);
+    snprintf(line, sizeof(line), "Do-nothing basket %s - you are %s",
+             bench,
+             picco_stocks_total_cents(&s_stk, &s_stk_prices) >= bench_c
+                 ? "ahead" : "behind");
+    draw_text(card.x + 16, card.y + 90, FONT_M14, line, Color::DarkGray);
+
+    stocks_coach_bubble(screen, 182);
+
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        Rect r{14, (int16_t)(252 + i * 54), (int16_t)(g_w - 28), 50};
+        t.stroke(r, Paint::solid(Color::Black), i == s_stk_sel ? 3 : 2, 12);
+        draw_text(r.x + 14, r.y + 5, FONT_M20, picco_stocks_symbol(i));
+        draw_text(r.x + 14, r.y + 29, FONT_M14, picco_stocks_name(i),
+                  Color::DarkGray);
+        char price[24];
+        picco_stocks_format_cents(s_stk_prices.price_cents[i],
+                                  price, sizeof(price));
+        draw_text(r.x + r.width - 14 - text_width(FONT_M20, price),
+                  r.y + 5, FONT_M20, price);
+        if (s_stk.shares[i] > 0) {
+            char val[24], pp[24], sub[80];
+            picco_stocks_format_cents(
+                picco_stocks_position_cents(&s_stk, &s_stk_prices, i),
+                val, sizeof(val));
+            picco_stocks_format_cents(
+                picco_stocks_position_pnl_cents(&s_stk, &s_stk_prices, i),
+                pp, sizeof(pp));
+            snprintf(sub, sizeof(sub), "%d sh - %s (%s)",
+                     (int)s_stk.shares[i], val, pp);
+            draw_text(r.x + r.width - 14 - text_width(FONT_M14, sub),
+                      r.y + 29, FONT_M14, sub);
+        } else {
+            draw_text(r.x + r.width - 14 - text_width(FONT_M14, "not held"),
+                      r.y + 29, FONT_M14, "not held", Color::DarkGray);
+        }
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+    }
+
+    char src[96];
+    stocks_source_label(src, sizeof(src));
+    draw_text_centered(g_w / 2, 690, FONT_M14, src, Color::DarkGray);
+    draw_button(screen, Rect{14, 716, 140, 52}, "Reset game",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    draw_button(screen, Rect{(int16_t)(g_w - 154), 716, 140, 52}, "Prices",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+}
+
+static void render_stocks_trade(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    int i = s_stk_sel;
+    draw_header(screen, picco_stocks_symbol(i), true);
+    char price[24], line[128];
+    picco_stocks_format_cents(s_stk_prices.price_cents[i],
+                              price, sizeof(price));
+    draw_text_centered(g_w / 2, 72, FONT_M28, picco_stocks_symbol(i));
+    draw_text_centered(g_w / 2, 110, FONT_M16, picco_stocks_name(i),
+                       Color::DarkGray);
+    draw_text_centered(g_w / 2, 136, FONT_M28, price);
+
+    Rect card{14, 188, (int16_t)(g_w - 28), 124};
+    t.stroke(card, Paint::solid(Color::Black), 3, 16);
+    char cash[24], avg[24], val[24], pp[24];
+    picco_stocks_format_cents(s_stk.cash_cents, cash, sizeof(cash));
+    picco_stocks_format_cents(s_stk.avg_cost_cents[i], avg, sizeof(avg));
+    picco_stocks_format_cents(
+        picco_stocks_position_cents(&s_stk, &s_stk_prices, i),
+        val, sizeof(val));
+    picco_stocks_format_cents(
+        picco_stocks_position_pnl_cents(&s_stk, &s_stk_prices, i),
+        pp, sizeof(pp));
+    snprintf(line, sizeof(line), "You hold %d shares", (int)s_stk.shares[i]);
+    draw_text(card.x + 16, card.y + 12, FONT_M20, line);
+    if (s_stk.shares[i] > 0)
+        snprintf(line, sizeof(line), "Avg cost %s - value %s (%s)",
+                 avg, val, pp);
+    else
+        snprintf(line, sizeof(line), "No position yet - cash %s", cash);
+    draw_text(card.x + 16, card.y + 46, FONT_M16, line, Color::DarkGray);
+    snprintf(line, sizeof(line), "Cash %s - trades %d - holds %d",
+             cash, (int)s_stk.trades, (int)s_stk.holds);
+    draw_text(card.x + 16, card.y + 76, FONT_M16, line, Color::DarkGray);
+    if (s_stk.realized_cents != 0) {
+        char rz[24];
+        picco_stocks_format_cents(s_stk.realized_cents, rz, sizeof(rz));
+        snprintf(line, sizeof(line), "Locked-in P&L so far %s", rz);
+        draw_text(card.x + 16, card.y + 100, FONT_M14, line,
+                  Color::DarkGray);
+    }
+
+    stocks_coach_bubble(screen, 324);
+
+    draw_text(14, 398, FONT_M14, "HOW MANY SHARES?", Color::DarkGray);
+    static const char *const QTY_LABELS[4] = {"1", "5", "10", "Max"};
+    const int qw = (g_w - 28 - 3 * 8) / 4;
+    for (int q = 0; q < 4; q++)
+        draw_button(screen,
+                    Rect{(int16_t)(14 + q * (qw + 8)), 422, (int16_t)qw, 52},
+                    QTY_LABELS[q],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + q),
+                    q == s_stk_qty_idx);
+
+    const int bw = (g_w - 28 - 2 * 8) / 3;
+    draw_button(screen, Rect{14, 490, (int16_t)bw, 64}, "Buy",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4), true);
+    draw_button(screen, Rect{(int16_t)(14 + bw + 8), 490, (int16_t)bw, 64},
+                "Sell", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+    draw_button(screen,
+                Rect{(int16_t)(14 + 2 * (bw + 8)), 490, (int16_t)bw, 64},
+                "Hold", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
+
+    if (s_stk_qty_idx == 3) {
+        snprintf(line, sizeof(line), "Max buy %d - max sell %d",
+                 stocks_qty(true), stocks_qty(false));
+    } else {
+        char cost[24];
+        picco_stocks_format_cents(
+            (int64_t)s_stk_prices.price_cents[i] * stocks_qty(true),
+            cost, sizeof(cost));
+        snprintf(line, sizeof(line), "%d shares = %s",
+                 stocks_qty(true), cost);
+    }
+    draw_text_centered(g_w / 2, 568, FONT_M16, line, Color::DarkGray);
+
+    draw_button(screen, Rect{14, 604, (int16_t)(g_w - 28), 52},
+                "All stocks",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
+    char src[96];
+    stocks_source_label(src, sizeof(src));
+    draw_text_centered(g_w / 2, 676, FONT_M14, src, Color::DarkGray);
+    draw_text_centered(g_w / 2, 716, FONT_M14,
+                       "Side buttons pick a stock", Color::DarkGray);
+}
+
+static void render_stocks_reset(Screen &screen)
+{
+    draw_header(screen, "Stocks", true);
+    draw_pet(screen, (g_w - 120) / 2, 110, 12, PET_THINK);
+    draw_wrapped(40, 270, g_w - 80, FONT_M20,
+                 "Start over with $5,000 paper cash? "
+                 "Your trades and P&L are wiped.",
+                 4, 6, true);
+    draw_button(screen, Rect{40, 420, (int16_t)(g_w - 80), 64},
+                "Yes, reset the game",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
+    draw_button(screen, Rect{40, 500, (int16_t)(g_w - 80), 64},
+                "Keep my portfolio",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+}
+
+static void render_stocks(Screen &screen)
+{
+    if (!s_stk_started) {           /* render before open: load once */
+        stocks_load_prices();
+        stocks_load_game();
+    }
+    if (s_stk_view == 2) render_stocks_reset(screen);
+    else if (s_stk_view == 1) render_stocks_trade(screen);
+    else render_stocks_list(screen);
+}
+
 static uint8_t *s_sleep_cover;   /* 300 x 400 BW1, made when the sleep screen is drawn */
 
 static void render_sleep(Screen &screen)
@@ -4516,6 +4963,7 @@ static void begin_sleep(void)
     }
     tetris_pause();   /* gravity never runs under the sleep screen */
     cantonese_save(); /* XP/streak survive the night */
+    stocks_save();    /* portfolio survives the night */
     save_ui_state();
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
@@ -7273,11 +7721,16 @@ static void go_back(void)
         enter_page(s_updates_return);   /* Home tile or Connect, wherever you came from */
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
+    } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
+        s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
+        request_draw();
     } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
-               s_page == HUB_CANTONESE || s_page == HUB_LOCK) {
+               s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+               s_page == HUB_STOCKS) {
         tetris_pause();
         words_save_stars();
         cantonese_save();
+        stocks_save();
         scan_apps();
         store_reload();
         enter_page(HUB_APPS);
@@ -7327,6 +7780,7 @@ static void go_home(void)
     }
     tetris_pause();
     words_save_stars();
+    stocks_save();
     refresh_counts();
     enter_page(HUB_HOME);
 }
@@ -8085,6 +8539,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
+    case HUB_STOCKS:     render_stocks(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -8259,6 +8714,21 @@ static void apply_key(int key)
         /* Side buttons cycle cards: Left/Prev, Right/Next, Select next. */
         lock_action(key == PICCO_KEY_UP ? 1 : 2);
         break;
+    case HUB_STOCKS:
+        /* Side buttons move the watchlist selection (trade view:
+         * switch stock); Select opens the trade view / holds. */
+        if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
+            int d = key == PICCO_KEY_UP ? -1 : 1;
+            s_stk_sel = (s_stk_sel + d + PICCO_STOCK_COUNT) %
+                        PICCO_STOCK_COUNT;
+            if (s_stk_view == 2) s_stk_view = 0;
+            request_draw();
+        } else if (s_stk_view == 0) {
+            stocks_action(s_stk_sel);
+        } else if (s_stk_view == 1) {
+            stocks_action(6);   /* Select = Hold, the safe default */
+        }
+        break;
     case HUB_COMICS:
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
@@ -8327,7 +8797,8 @@ static void handle_key(int key)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK) {
+    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+        s_page == HUB_STOCKS) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
         s_pending_key = 0;
@@ -8587,6 +9058,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
+    if (s_active && s_page == HUB_STOCKS && stocks_tick()) return true;
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
@@ -8936,6 +9408,9 @@ void picco_hub_on_button(unsigned btn_mask)
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) cantonese_action(0);
+    } else if (s_page == HUB_STOCKS) {
+        if (btn_mask & MUSE_BTN_UP) apply_key(PICCO_KEY_UP);
+        else if (btn_mask & MUSE_BTN_DOWN) apply_key(PICCO_KEY_DOWN);
     } else if (s_page == HUB_COMICS) {
         if (btn_mask & MUSE_BTN_UP) comic_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) comic_turn(1);
@@ -9003,6 +9478,10 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     case HUB_LOCK:
         /* Scrollable cards: swipe up/left next, down/right previous. */
         lock_action((vertical ? dy : dx) < 0 ? 2 : 1);
+        return true;
+    case HUB_STOCKS:
+        /* Swipe moves the watchlist selection, like the side buttons. */
+        apply_key((vertical ? dy : dx) < 0 ? PICCO_KEY_DOWN : PICCO_KEY_UP);
         return true;
     case HUB_FRONTLIGHT:
         if (!vertical) {   /* drag a bar: the one the swipe started on (warmth is the lower one) */
