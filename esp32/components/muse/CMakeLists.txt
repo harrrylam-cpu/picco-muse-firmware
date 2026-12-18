@@ -218,6 +218,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_sources.c" "picco/picco_logs.c" "picco/picco_newsread.c" "picco/picco_upload.c"
                              "picco/picco_briefing.c" "picco/picco_safemode.c" "picco/picco_usbdrive.c"
                              "picco/picco_library.c" "picco/picco_libindex.c"
+                             "picco/picco_mangadex.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)

@@ -1,0 +1,67 @@
+/*
+ * BOOX Picco — MangaDex native source (approved queue item 2), slice 1a:
+ * the pure, host-testable core. No allocation, no ESP-IDF dependencies.
+ * The HTTP/UI slices build on these records; nothing calls this yet, so
+ * the build ships dark.
+ *
+ * English is the default (and for v1 only) chapter language; guest
+ * access, no account. External chapters (externalUrl set, pages == 0)
+ * are listed but never downloaded.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PICCO_MD_UUID_LEN 36
+
+/* One chapter as the feed reports it, trimmed to what the UI and the
+ * downloader need. Strings are NUL-terminated and truncated to fit. */
+typedef struct {
+    char id[PICCO_MD_UUID_LEN + 1]; /* chapter UUID */
+    char volume[12];                /* "" when unknown */
+    char chapter[16];               /* "" for oneshots */
+    char title[64];                 /* chapter title, may be "" */
+    char group[48];                 /* scanlation group credit, may be "" */
+    uint16_t pages;                 /* 0 = external / not downloadable */
+    bool external;
+} picco_md_chapter_t;
+
+/* Collapse duplicate releases of the same chapter (same chapter string,
+ * volume ignored — groups disagree on volumes): keep the downloadable
+ * release with the most pages; an external release only survives when
+ * no downloadable one exists. Oneshots (chapter == "") are never
+ * collapsed. Compacts in place, preserves first-seen order of the
+ * surviving slots' chapter keys. Returns the new count. */
+size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count);
+
+/* Sort ascending by chapter number ("2" < "10" < "10.5"); oneshots and
+ * non-numeric chapters sort last, stable among themselves. */
+void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count);
+
+/* Make a series/group name safe as one FAT path component: strips
+ * / \ : * ? " < > | and control chars, collapses whitespace, trims
+ * leading/trailing dots and spaces, never returns "" or "." or ".."
+ * (falls back to "Unknown"). UTF-8 bytes pass through. Returns length. */
+size_t picco_md_safe_name(const char *in, char *out, size_t cap);
+
+/* Chapter folder name the library parser understands, e.g.
+ * "Vol.01 Ch.0001 (en) [Box]" / "Ch.0010.5 (en)" / "Oneshot (en) [Box]".
+ * Returns false (out = "") when cap is too small. */
+bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
+                             char *out, size_t cap);
+
+/* Data-saver page URL: "<base>/data-saver/<hash>/<file>". base must be
+ * https:// (the @Home node), hash/file must be single components (no
+ * '/', no ".."). Returns false on any violation or small cap. */
+bool picco_md_page_url(const char *base, const char *hash,
+                       const char *file, char *out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
