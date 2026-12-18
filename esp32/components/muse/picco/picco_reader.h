@@ -58,6 +58,9 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
 /* Entries the last picco_reader_list actually saw (before the cap):
  * UI shows "384 of N" instead of silently hiding the rest. */
 int picco_reader_last_total(void);
+/* Clear saved position/finished state for a deleted book/chapter
+ * (series folders: immediate children too). */
+void picco_reader_forget(const char *path);
 
 /* Open a text/markdown/news document into PSRAM, restoring saved byte offset. */
 esp_err_t picco_reader_open_text(const char *file_path);

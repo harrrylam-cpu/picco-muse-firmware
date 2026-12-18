@@ -5763,6 +5763,7 @@ static void delete_library_item(int idx)
         s_cont_cover_state = 0;
     }
     picco_fmt_forget(it.path);
+    picco_reader_forget(it.path);
     bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
     if (ok) picco_lib_note_deleted(it.path, it.is_dir);
     ESP_LOGI("picco.hub", "deleted %s: %s", it.path, ok ? "ok" : "failed");
@@ -13773,6 +13774,7 @@ static bool hub_tick_inner(void)
             const char *path = s_del_job.paths[s_del_job.at];
             if (s_del_job.kind != 0) {
                 picco_fmt_forget(path);
+                picco_reader_forget(path);
                 if (s_del_job.dirs[s_del_job.at] ? remove_tree(path)
                                                  : remove(path) == 0) {
                     picco_lib_note_deleted(path, s_del_job.dirs[s_del_job.at]);

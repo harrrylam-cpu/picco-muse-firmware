@@ -229,6 +229,37 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
+/* Drop saved position/finished state for a deleted book/chapter, so a
+ * later re-add of the same path does not inherit the old place or land
+ * straight in the Read lane. A directory (series folder) also forgets
+ * each immediate child, whose chapter state is keyed by child path. */
+void picco_reader_forget(const char *path)
+{
+    if (!path || !path[0]) return;
+    static const char *exts[] = {"pos", "bread", "mpos", "mread"};
+    char sp[128];
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+        state_path_ext(path, exts[i], sp, sizeof(sp));
+        remove(sp);
+    }
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.' &&
+            (e->d_name[1] == '\0' ||
+             (e->d_name[1] == '.' && e->d_name[2] == '\0'))) continue;
+        char child[320];
+        if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >=
+            (int)sizeof(child)) continue;
+        for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+            state_path_ext(child, exts[i], sp, sizeof(sp));
+            remove(sp);
+        }
+    }
+    closedir(d);
+}
+
 /* Position files: "<pos>\n<source path>\n", written via .tmp + rename so
  * power loss mid-write can't truncate the saved place away. The path line
  * makes a 32-bit hash collision detectable instead of silently sharing a

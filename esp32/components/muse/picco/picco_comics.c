@@ -296,10 +296,12 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     uint8_t *head = heap_caps_malloc(262144, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     picco_md_img_t img = PICCO_MD_IMG_UNKNOWN;
     bool gif = false, webp = false;
+    bool sniffed = false;
     if (head) {
         FILE *hf = fopen(part, "rb");
         if (hf) {
             size_t n = fread(head, 1, 262144, hf);
+            sniffed = n > 0;
             fclose(hf);
             gif = n >= 4 && memcmp(head, "GIF8", 4) == 0;
             webp = n >= 12 && memcmp(head, "RIFF", 4) == 0 &&
@@ -307,6 +309,15 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
             img = picco_md_sniff_image(head, n);
         }
         free(head);
+    }
+    if (!sniffed) {
+        /* Sniff never ran (OOM / SD read error): transient, not a
+         * format verdict — no permanent .bad entry. */
+        remove(part);
+        comics_err(err, err_cap,
+                   head ? "Can't read comic from microSD"
+                        : "Out of memory");
+        return -1;
     }
     bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG;
     if (!decodable) {
