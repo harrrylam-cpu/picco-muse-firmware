@@ -1,0 +1,121 @@
+/* Host tests for picco_story.c pure logic. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_story.c ../picco_story.c -o /tmp/t && /tmp/t
+ */
+#include "picco_story.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    /* Tables clamped, never NULL/empty. */
+    for (int i = -2; i < 10; i++) {
+        CHECK(picco_story_hero(i)[0]);
+        CHECK(picco_story_setting(i)[0]);
+        CHECK(picco_story_tone(i)[0]);
+    }
+    CHECK(strcmp(picco_story_mode_name(1), "AI Manga") == 0);
+    CHECK(strcmp(picco_story_mode_name(99), "Story") == 0);
+
+    /* Init/clamp/advance/cache name. */
+    picco_story_state_t st;
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    CHECK(st.mode == 1 && st.chapter == 1);
+    st.hero = 99; st.setting = 99; st.tone = 99; st.chapter = 0;
+    picco_story_clamp(&st);
+    CHECK(st.hero < PICCO_STORY_HEROES && st.chapter == 1);
+    picco_story_advance(&st, "Follow the star");
+    CHECK(st.chapter == 2 && strcmp(st.last_choice, "Follow the star") == 0);
+    char name[64];
+    CHECK(picco_story_cache_name(&st, name, sizeof(name)));
+    CHECK(strstr(name, "manga-") == name && strstr(name, "ch002.txt"));
+    CHECK(!picco_story_cache_name(&st, name, 8));
+    st.chapter = PICCO_STORY_CHAPTER_MAX;
+    picco_story_advance(&st, NULL);
+    CHECK(st.chapter == PICCO_STORY_CHAPTER_MAX);
+
+    /* Prompt: bounded, names setup + choice + format. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    st.hero = 3; st.setting = 0; st.tone = 2; st.chapter = 5;
+    strcpy(st.title, "Moon Tea");
+    char prompt[1200];
+    int n = picco_story_prompt(&st, "Open the red door", prompt, sizeof(prompt));
+    CHECK(n > 0 && (size_t)n == strlen(prompt));
+    CHECK(strstr(prompt, "shy dragon") && strstr(prompt, "rainy Vancouver"));
+    CHECK(strstr(prompt, "chapter 5") && strstr(prompt, "Open the red door"));
+    CHECK(strstr(prompt, "TITLE:") && strstr(prompt, "OPTIONS:"));
+    CHECK(picco_story_prompt(&st, "x", prompt, 64) == 0);
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    CHECK(picco_story_prompt(&st, "", prompt, sizeof(prompt)) > 0);
+    CHECK(strstr(prompt, "PANEL 1:") && strstr(prompt, "scene 1"));
+
+    /* Parse a well-formed story reply. */
+    picco_story_chapter_t ch;
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    const char *reply =
+        "TITLE: The Humming Star\n"
+        "Dash found the star at dawn.\n\nIt hummed.\n"
+        "OPTIONS:\n1. Follow it\n2) Pocket it\n- Ask its name\n"
+        "4. Run home\n5. Extra ignored\n";
+    CHECK(picco_story_parse(&st, reply, &ch));
+    CHECK(strcmp(ch.title, "The Humming Star") == 0);
+    CHECK(strstr(ch.body, "found the star") && !strstr(ch.body, "OPTIONS"));
+    CHECK(ch.choice_count == 4);
+    CHECK(strcmp(ch.choices[0], "Follow it") == 0);
+    CHECK(strcmp(ch.choices[2], "Ask its name") == 0);
+
+    /* Parse manga panels; body carries them for cache. */
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    const char *manga =
+        "TITLE: Star Street\n"
+        "PANEL 1: Dash wakes. \"Morning!\"\n"
+        "PANEL 2: A star falls.\n"
+        "PANEL 3: \"It knows me.\"\n"
+        "PANEL 4: A new street appears.\n"
+        "CHOICES:\n1. Go in\n2. Call a friend\n3. Hide\n";
+    CHECK(picco_story_parse(&st, manga, &ch));
+    CHECK(ch.panel_count == 4);
+    CHECK(strstr(ch.panels[0], "Morning"));
+    CHECK(strstr(ch.body, "new street"));
+    CHECK(ch.choice_count == 3);
+
+    /* Tolerant: no OPTIONS -> defaults; dupes dropped; empty fails. */
+    CHECK(picco_story_parse(&st, "Just prose, no choices.", &ch));
+    CHECK(ch.choice_count == 4 && ch.choices[0][0]);
+    CHECK(picco_story_parse(&st,
+        "Body here.\nOPTIONS:\n1. Same choice\n2. Same choice\n", &ch));
+    CHECK(ch.choice_count == 4); /* dup dropped -> defaults fill */
+    CHECK(!picco_story_parse(&st, "", &ch));
+    CHECK(!picco_story_parse(&st, NULL, &ch));
+    CHECK(!picco_story_parse(&st, "OPTIONS:\n1. Only a choice\n", &ch));
+
+    /* Oversized reply stays bounded + NUL-terminated. */
+    static char big[20000];
+    memset(big, 'a', sizeof(big) - 1);
+    memcpy(big, "TITLE: Big\n", 11);
+    CHECK(picco_story_parse(&st, big, &ch));
+    CHECK(strlen(ch.body) < sizeof(ch.body));
+    CHECK(strlen(ch.title) < sizeof(ch.title));
+
+    /* Offline: instant chapter 1 + continuation, both modes. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    st.hero = 0; st.setting = 4; st.tone = 0;
+    picco_story_offline(&st, &ch);
+    CHECK(ch.body[0] && ch.choice_count == 4 && ch.title[0]);
+    CHECK(strstr(ch.body, "tiny island library"));
+    picco_story_advance(&st, ch.choices[1]);
+    picco_story_offline(&st, &ch);
+    CHECK(strstr(ch.body, "Chapter 2") && strstr(ch.body, "Knock"));
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    picco_story_offline(&st, &ch);
+    CHECK(ch.panel_count == 4 && ch.body[0] && ch.choice_count == 4);
+    for (int i = 0; i < ch.panel_count; i++) CHECK(ch.panels[i][0]);
+
+    if (failures) { printf("%d failures\n", failures); return 1; }
+    printf("picco_story: all ok\n");
+    return 0;
+}

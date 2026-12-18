@@ -732,6 +732,50 @@ static void sd_hotplug_task(void *arg)
 
 /* ─── Battery ADC + SGM41562 Charger (@ 0x03) ───────────────────────────── */
 
+/* SGM41562 charge enable. THE bug (Harry 2026-12-18: dead battery,
+ * 0%, off the moment unplugged): the charger's POR/default mode has
+ * CEB=1 -- "by default the battery will not be charged after a
+ * reset" (datasheet, Host/Default Mode). Stock firmware clears it;
+ * this firmware never wrote the charger at all, so it never charged.
+ * Also: watchdog defaults to 160 s; on expiry registers reset to
+ * defaults (CEB=1 again) AND SYS power recycles. Disable it.
+ * Caller holds s_i2c_lock. Idempotent; safe to re-assert. */
+static void charger_ensure_locked(void)
+{
+    if (!s_dev_charger) return;
+    uint8_t id = 0, r01 = 0, r05 = 0, r06 = 0;
+    esp_err_t err = i2c_reg_read(s_dev_charger, 0x0B, &id, 1);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "charger: no answer at 0x03 (%s) - NOT charging",
+                 esp_err_to_name(err));
+        return;
+    }
+    i2c_reg_read(s_dev_charger, 0x01, &r01, 1);
+    i2c_reg_read(s_dev_charger, 0x05, &r05, 1);
+    i2c_reg_read(s_dev_charger, 0x06, &r06, 1);
+    /* REG01: clear EN_HIZ (D4, input path) + CEB (D3, charge enable).
+     * REG05: WATCHDOG[1:0]=00 (D6:5) so expiry can't re-disable
+     * charging / recycle power; keep EN_TERM + safety timer.
+     * REG06: clear FET_DIS (D5, shipping/battery disconnect). */
+    i2c_reg_update(s_dev_charger, 0x01, 0x18, 0x00);
+    i2c_reg_update(s_dev_charger, 0x05, 0x60, 0x00);
+    i2c_reg_update(s_dev_charger, 0x06, 0x20, 0x00);
+    /* REG02: ICC default is only 128 mA (dead battery = all day);
+     * 256 mA (n=31, 8+8n) with WD_RST set. Input limit stays at
+     * the 500 mA default and PPM sheds charge current before the
+     * system load, thermal regulation still guards the die. */
+    i2c_reg_write(s_dev_charger, 0x02, 0x40 | 31);
+    uint8_t v01 = 0, v05 = 0, v06 = 0;
+    i2c_reg_read(s_dev_charger, 0x01, &v01, 1);
+    i2c_reg_read(s_dev_charger, 0x05, &v05, 1);
+    i2c_reg_read(s_dev_charger, 0x06, &v06, 1);
+    ESP_LOGI(TAG, "charger: id=0x%02x REG01 %02x->%02x (CEB=%d) "
+                  "REG05 %02x->%02x REG06 %02x->%02x - charge %s",
+             id, r01, v01, (v01 >> 3) & 1, r05, v05, r06, v06,
+             ((v01 >> 3) & 1) ? "STILL DISABLED" : "enabled");
+}
+
+
 static esp_err_t read_power(muse_power_t *out)
 {
     out->usb = false;
@@ -740,34 +784,88 @@ static esp_err_t read_power(muse_power_t *out)
     out->battery_pct = -1;
     out->battery_mv = 0;
 
+    int raw = -1, adc_mv = 0, batt_mv = 0;
     if (s_adc) {
-        int raw = 0, mv = 0;
-        if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
-            if (s_adc_cali && adc_cali_raw_to_voltage(s_adc_cali, raw, &mv) == ESP_OK) {
-                out->battery_mv = (uint16_t)(mv * 2);
-            } else {
-                out->battery_mv = (uint16_t)((raw * 3300 / 4095) * 2);
+        /* Average a few samples: one noisy read must not swing the
+         * gauge (or the guardian/OTA gates that trust it). */
+        int sum = 0, n = 0;
+        for (int i = 0; i < 8; i++) {
+            int r = 0;
+            if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &r) == ESP_OK) {
+                sum += r;
+                n++;
             }
-            /* Standard 1S LiPo curve (3300 mV = 0%, 4180 mV = 100%) */
-            int pct = ((int)out->battery_mv - 3300) * 100 / (4180 - 3300);
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-            out->battery_pct = pct;
+        }
+        if (n) {
+            raw = sum / n;
+            int mv = 0;
+            if (s_adc_cali && adc_cali_raw_to_voltage(s_adc_cali, raw, &mv) == ESP_OK) {
+                adc_mv = mv;
+            } else {
+                adc_mv = raw * 3300 / 4095;
+            }
+            batt_mv = adc_mv * 2;   /* 2.0x divider on GPIO1 */
         }
     }
 
+    uint8_t status = 0, fault = 0;
+    esp_err_t chg_err = ESP_ERR_NOT_FOUND;
     if (s_dev_charger && s_i2c_lock) {
-        uint8_t status = 0;
         xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
-        esp_err_t err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
+        chg_err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
+        if (chg_err == ESP_OK) {
+            i2c_reg_read(s_dev_charger, 0x09, &fault, 1);
+            /* Watchdog/POR can restore CEB=1 behind our back: if
+             * charging got disabled again, re-enable it here. */
+            uint8_t r01 = 0;
+            if (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK &&
+                (r01 & 0x18))
+                charger_ensure_locked();
+        }
         xSemaphoreGive(s_i2c_lock);
-        if (err == ESP_OK) {
-            /* SGM41562 REG08: bit 2 = PG_STAT (USB power good), bits[4:3] = CHRG_STAT */
-            out->usb = (status & (1u << 2)) != 0;
+        if (chg_err == ESP_OK) {
+            /* SGM41562 REG08: D1 = PG_STAT (input power good),
+             * D4:3 = CHRG_STAT, D2 = PPM. (Was bit2: usb never
+             * reported, so guardian/OTA thought it was on battery.) */
+            out->usb = (status & (1u << 1)) != 0;
             uint8_t chg = (status >> 3) & 0x03;
             out->charging = out->usb && (chg == 1 || chg == 2);
             out->charge_done = out->usb && (chg == 3);
         }
+    }
+
+    /* Fail-safe gauge (Harry 2026-12-18: 0% / 2222 mV while running
+     * for hours, wall charger + other cable, earlier 4348 mV): a 1S
+     * LiPo cannot run this device at 2.2 V, so <3.0 V (or >4.5 V)
+     * is a sense-path fault, not a flat battery. Report UNKNOWN
+     * (pct -1, mv 0): the UI shows "?", and guardian/OTA/low-battery
+     * policy all treat unknown as "never block". Log raw ADC +
+     * charger state (throttled) so the next log names the fault:
+     * raw ~half of expected = divider/sense, charger err/absent =
+     * I2C, PG bit clear while plugged = VBUS not reaching charger. */
+    static int64_t s_batt_log_us;
+    static int s_batt_log_key = -1;
+    bool plausible = batt_mv >= 3000 && batt_mv <= 4500;
+    if (plausible) {
+        out->battery_mv = (uint16_t)batt_mv;
+        /* Standard 1S LiPo curve (3300 mV = 0%, 4180 mV = 100%) */
+        int pct = (batt_mv - 3300) * 100 / (4180 - 3300);
+        out->battery_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    }
+    int key = (plausible ? 0 : 100000) + (out->usb ? 10000 : 0) +
+              (out->charging ? 1000 : 0) + (chg_err == ESP_OK ? 100 : 0) +
+              fault;
+    int64_t now = esp_timer_get_time();
+    if (key != s_batt_log_key || (!plausible && now - s_batt_log_us > 60000000LL)) {
+        s_batt_log_key = key;
+        s_batt_log_us = now;
+        ESP_LOGW(TAG, "power: adc_raw=%d adc_mv=%d batt_mv=%d %s "
+                      "charger=%s reg08=0x%02x fault09=0x%02x usb=%d "
+                      "charging=%d done=%d",
+                 raw, adc_mv, batt_mv,
+                 plausible ? "ok" : "IMPLAUSIBLE->unknown",
+                 s_dev_charger ? esp_err_to_name(chg_err) : "absent",
+                 status, fault, out->usb, out->charging, out->charge_done);
     }
     return ESP_OK;
 }
@@ -992,7 +1090,9 @@ static esp_err_t init(void)
                  s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
                  esp_err_to_name(fl_err));
     }
-    i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger);
+    if (i2c_add_if_present(PICCO_I2C_ADDR_CHARGER, &s_dev_charger) != ESP_OK)
+        ESP_LOGW(TAG, "charger: SGM41562 not answering at 0x03 - NOT charging");
+    charger_ensure_locked();   /* CEB=1 by default: enable charging NOW */
     i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
     if (touch_init_locked() != ESP_OK) {
         ESP_LOGW(TAG, "TMA525C touch unavailable; physical buttons remain active");

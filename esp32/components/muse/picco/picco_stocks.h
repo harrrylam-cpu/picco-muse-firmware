@@ -48,9 +48,9 @@ enum {
 
 typedef struct {
     int32_t price_cents[PICCO_STOCK_COUNT];
-    int64_t epoch;      /* newest quote epoch (0 = snapshot) */
+    int64_t epoch;      /* stalest applied quote epoch (0 = snapshot) */
     int source;         /* PICCO_STOCKS_SRC_* */
-    int applied;        /* cache lines that landed (0 = snapshot) */
+    int applied;        /* unique symbols from cache (0 = snapshot) */
 } picco_stock_prices_t;
 
 /* Persisted as one NVS blob by the hub; magic + version + the
@@ -84,8 +84,10 @@ const char *picco_stocks_snapshot_date(void);
 
 /* Apply cache text ("SYMBOL,price,epoch" lines, '#' comments and
  * blank lines skipped, unknown symbols ignored, absurd prices
- * rejected) over the snapshot in *p. Returns lines applied; when
- * >0 the source becomes CACHE and epoch the newest quote. Pure. */
+ * rejected) over the snapshot in *p. Returns unique symbols
+ * applied (duplicate lines: last wins, counted once); when >0 the
+ * source becomes CACHE and epoch is the stalest applied quote, so
+ * a fresh symbol cannot mask a stale one. Pure. */
 int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text);
 
 /* Fresh game: $5,000 cash, nothing held, benchmark anchored at

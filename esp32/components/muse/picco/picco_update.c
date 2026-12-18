@@ -456,7 +456,9 @@ static esp_err_t do_install_target(bool quiet)
     /* Never start an install on a nearly-flat battery: a brownout mid-write
      * is the classic way to brick a device. USB power always passes. */
     muse_power_t pw = muse_state_power();
-    if (!pw.usb && pw.battery_pct >= 0 && pw.battery_pct < 30) {
+    /* Bogus gauge (pct set but mV implausible) never blocks OTA. */
+    if (!pw.usb && pw.battery_pct >= 0 && pw.battery_pct < 30 &&
+        pw.battery_mv >= 3000) {
         set_status("Update waiting for charge (30%+)");
         ESP_LOGW(TAG, "deferring update: battery %d%%", pw.battery_pct);
         return ESP_ERR_INVALID_STATE;

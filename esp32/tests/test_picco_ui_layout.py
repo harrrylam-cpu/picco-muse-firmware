@@ -852,7 +852,7 @@ class BugBundleTest(unittest.TestCase):
         # News flips stay synchronous (feed order expectations).
         self.assertIn('strncmp(path, "/sdcard/news/", 13) != 0', UI)
         # Sleep/home/back cannot abandon a half-open reader.
-        self.assertIn("s_open_busy || picco_apicards_busy()) return true", UI)
+        self.assertIn("s_open_busy || s_story_waiting", UI)
 
     def test_api_lock_cards_cached_only(self):
         # Cards join rotation only from SD cache; fetching is gated.
@@ -954,7 +954,7 @@ class StocksGameTest(unittest.TestCase):
         self.assertIn("Starter prices (%s) - not live - paper only", UI)
         self.assertIn('"/sdcard/.picco_state/stocks.txt"', UI)
         page = UI.split("static void stocks_load_prices", 1)[1] \
-                 .split("static uint8_t *s_sleep_cover", 1)[0]
+                 .split("AI Story + AI Manga generator", 1)[0]
         for banned in ("http", "fetch_start", "sync_start",
                        "install_start", "refresh_start", "heavy_gate"):
             self.assertNotIn(banned, page, f"stocks page touches {banned}")
@@ -964,6 +964,44 @@ class StocksGameTest(unittest.TestCase):
         self.assertIn("PICCO_STOCKS_STARTER_CENTS = 500000",
                       (ROOT / "components/muse/picco/picco_stocks.h").read_text())
         self.assertIn("Yes, reset the game", UI)
+
+
+class StoryGeneratorTest(unittest.TestCase):
+    def test_story_tiles_and_no_new_handlers(self):
+        self.assertIn('strlcpy(sty.name, "Story"', UI)
+        self.assertIn('strlcpy(aim.name, "AI Manga"', UI)
+        self.assertIn('strcmp(s_apps[i].type, "aimanga") == 0', UI)
+        self.assertIn("if (s_page == HUB_STORY) { story_action(row); return; }", UI)
+        self.assertNotIn("ACT_PICCO_STORY", UI)
+        self.assertIn("case HUB_STORY:      render_story(screen); break;", UI)
+
+    def test_story_fast_and_failsafe(self):
+        # Instant offline start, live dash gated, Stop, SD cache,
+        # offline fallback on timeout: never a blank/hang.
+        for needle in ("story_show_offline", "heavy_gate(\"dash\")",
+                       "picco_muse_send_text", "picco_muse_cancel",
+                       "/sdcard/stories/", "story_tick",
+                       "dash timed out - offline chapter instead"):
+            self.assertIn(needle, UI)
+        setup = fn_slice("render_story_setup")
+        self.assertIn("262", setup)
+        self.assertLess(632 + 52, H)  # mode switch above bottom
+        read = fn_slice("render_story_read")
+        self.assertIn("opt_top", read)
+        self.assertIn("PICCO_STORY_MAX_PANELS", read)
+
+    def test_battery_gauge_failsafe(self):
+        # Implausible mV never shows 0% and never blocks guardian.
+        self.assertIn('draw_text(x, 20, FONT_M14, "?")', UI)
+        self.assertIn("pw.battery_mv < 3000) return 0", UI)
+        board = (ROOT / "components/muse/boards/board_boox_picco.c").read_text()
+        self.assertIn("IMPLAUSIBLE->unknown", board)
+        self.assertIn("adc_raw=%d", board)
+        # Charging actually enabled: CEB clear, watchdog off, PG bit1.
+        self.assertIn("charger_ensure_locked", board)
+        self.assertIn("i2c_reg_update(s_dev_charger, 0x01, 0x18, 0x00)", board)
+        self.assertIn("i2c_reg_update(s_dev_charger, 0x05, 0x60, 0x00)", board)
+        self.assertIn("status & (1u << 1)", board)
 
 
 def render_home_png(path):

@@ -135,7 +135,7 @@ int main(void)
     CHECK(applied == 3);
     CHECK(p.source == PICCO_STOCKS_SRC_CACHE);
     CHECK(p.applied == 3);
-    CHECK(p.epoch == 1766003600);
+    CHECK(p.epoch == 1766000000);  /* stalest applied, not newest */
     CHECK(p.price_cents[aapl] == 30025);
     CHECK(p.price_cents[picco_stocks_index("NVDA")] == 20000);
     CHECK(p.price_cents[picco_stocks_index("GOOGL")] == 31561);
@@ -162,6 +162,34 @@ int main(void)
     bad = g; bad.start_price_cents[0] = 0;
     CHECK(!picco_stocks_validate(&bad));
     CHECK(!picco_stocks_validate(NULL));
+
+    /* Duplicate cache lines: last wins, counted once, epoch=stalest. */
+    picco_stocks_snapshot(&p);
+    applied = picco_stocks_apply_cache(&p,
+        "AAPL,100.00,1766000000\n"
+        "AAPL,110.00,1766007200\n"
+        "AAPL,120.00,1766010800\n"
+        "NVDA,200.00,1765990000\n");
+    CHECK(applied == 2 && p.applied == 2);
+    CHECK(p.price_cents[aapl] == 12000);
+    CHECK(p.epoch == 1765990000);  /* NVDA stale, not masked by AAPL */
+
+    /* Sell overflow: moonshot price rejects unchanged, no wrap. */
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    g.shares[aapl] = 100000;
+    g.avg_cost_cents[aapl] = 100;
+    g.cash_cents = 1000000000;
+    p.price_cents[aapl] = 2000000000;  /* $20M/share absurdity */
+    int32_t cash_before = g.cash_cents;
+    CHECK(picco_stocks_sell(&g, &p, aapl, 100000) == PICCO_STOCKS_BAD);
+    CHECK(g.cash_cents == cash_before && g.shares[aapl] == 100000);
+    CHECK(g.realized_cents == 0);
+    /* Coach with huge cash: cash*100 must not overflow int32. */
+    g.shares[aapl] = 1; g.avg_cost_cents[aapl] = 100;
+    p.price_cents[aapl] = 100;
+    g.cash_cents = 2000000000;
+    CHECK(picco_stocks_coach(&g, &p)[0]);
 
     /* Money formatting. */
     char buf[32];

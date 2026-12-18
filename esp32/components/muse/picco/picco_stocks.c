@@ -80,7 +80,9 @@ static int32_t parse_price_cents(const char *s, const char **end)
 int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
 {
     if (!p || !text) return 0;
-    int applied = 0;
+    int applied = 0;             /* unique symbols, duplicates don't inflate */
+    bool seen[PICCO_STOCK_COUNT] = {0};
+    int64_t epochs[PICCO_STOCK_COUNT] = {0};
     const char *line = text;
     while (*line) {
         const char *nl = strchr(line, '\n');
@@ -114,9 +116,9 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
                             edigits++;
                         }
                         if (edigits && (*q == '\0' || *q == ' ')) {
-                            p->price_cents[idx] = cents;
-                            if (epoch > p->epoch) p->epoch = epoch;
-                            applied++;
+                            p->price_cents[idx] = cents;  /* last line wins */
+                            epochs[idx] = epoch;
+                            if (!seen[idx]) { seen[idx] = true; applied++; }
                         }
                     }
                 }
@@ -128,6 +130,13 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
     if (applied > 0) {
         p->source = PICCO_STOCKS_SRC_CACHE;
         p->applied = applied;
+        /* Freshness is the STALEST applied quote, not the newest:
+         * epoch=max masked symbols that had not updated in days. */
+        int64_t oldest = 0;
+        for (int i = 0; i < PICCO_STOCK_COUNT; i++)
+            if (seen[i] && (!oldest || epochs[i] < oldest))
+                oldest = epochs[i];
+        p->epoch = oldest;
     }
     return applied;
 }
@@ -172,6 +181,7 @@ int picco_stocks_buy(picco_stocks_game_t *g,
     if (!trade_args_ok(g, p, i, qty)) return PICCO_STOCKS_BAD;
     int64_t cost = (int64_t)p->price_cents[i] * qty;
     if (cost > g->cash_cents) return PICCO_STOCKS_NO_CASH;
+    if ((int64_t)g->shares[i] + qty > 1000000) return PICCO_STOCKS_BAD;
     int64_t held = g->shares[i];
     int64_t basis = held * g->avg_cost_cents[i] + cost;
     g->shares[i] += qty;
@@ -187,11 +197,19 @@ int picco_stocks_sell(picco_stocks_game_t *g,
     if (!trade_args_ok(g, p, i, qty)) return PICCO_STOCKS_BAD;
     if (qty > g->shares[i]) return PICCO_STOCKS_NO_SHARES;
     int64_t proceeds = (int64_t)p->price_cents[i] * qty;
-    g->realized_cents +=
-        (int32_t)((int64_t)(p->price_cents[i] - g->avg_cost_cents[i]) * qty);
+    int64_t new_cash = (int64_t)g->cash_cents + proceeds;
+    int64_t new_realized = (int64_t)g->realized_cents +
+        (int64_t)(p->price_cents[i] - g->avg_cost_cents[i]) * qty;
+    /* int64 math, int32 storage: a moonshot price must not wrap
+     * cash/realized negative. Reject unchanged (validate() caps
+     * cash at 2e9, so stay inside what a reload would accept). */
+    if (new_cash > 2000000000LL || new_realized > 2000000000LL ||
+        new_realized < -2000000000LL)
+        return PICCO_STOCKS_BAD;
+    g->realized_cents = (int32_t)new_realized;
     g->shares[i] -= qty;
     if (g->shares[i] == 0) g->avg_cost_cents[i] = 0;
-    g->cash_cents += (int32_t)proceeds;
+    g->cash_cents = (int32_t)new_cash;
     g->trades++;
     return PICCO_STOCKS_OK;
 }
@@ -289,7 +307,7 @@ const char *picco_stocks_coach(const picco_stocks_game_t *g,
         return "Up over 10 percent! Dash is impressed.";
     if (pnl < -PICCO_STOCKS_STARTER_CENTS / 10)
         return "Down over 10. Paper cuts heal. No panic taps.";
-    if (g->cash_cents * 100 > total * 85)
+    if ((int64_t)g->cash_cents * 100 > total * 85)
         return "Mostly cash. Safe, but the basket may pass you.";
     if (total > picco_stocks_bench_cents(g, p))
         return "Beating the do-nothing basket. Keep it simple.";
