@@ -265,17 +265,101 @@ bool picco_md_page_url(const char *base, const char *hash,
     return true;
 }
 
+bool picco_md_chapter_path(const char *series_title,
+                           const picco_md_chapter_t *ch,
+                           char *out, size_t cap)
+{
+    if (!ch || !out || cap == 0) return false;
+    out[0] = '\0';
+    /* Series component capped: a 96-char title must not push the page
+     * paths past the reader's 192-char buffers. safe_name keeps the
+     * cut UTF-8-clean and never returns ""/"."/"..". */
+    char series[PICCO_MD_SERIES_COMPONENT_MAX + 1];
+    picco_md_safe_name(series_title, series, sizeof(series));
+    char folder[96];
+    if (!picco_md_chapter_folder(ch, folder, sizeof(folder))) return false;
+    int w = snprintf(out, cap, "/sdcard/manga/%s/%s", series, folder);
+    if (w < 0 || (size_t)w >= cap) { /* truncation is an error, not a path */
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+bool picco_md_page_ext(const char *file, char *out, size_t cap)
+{
+    if (!file || !out || cap < 5) return false;
+    out[0] = '\0';
+    if (!single_component(file)) return false;
+    const char *dot = strrchr(file, '.');
+    if (!dot || dot == file || !dot[1]) return false;
+    char ext[8];
+    size_t n = strlen(dot + 1);
+    if (n >= sizeof(ext)) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = dot[1 + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        ext[i] = c;
+    }
+    ext[n] = '\0';
+    /* Only what the manga reader actually decodes (jpg/jpeg/png). */
+    if (strcmp(ext, "jpg") != 0 && strcmp(ext, "jpeg") != 0 &&
+        strcmp(ext, "png") != 0)
+        return false;
+    if (n + 1 > cap) return false;
+    memcpy(out, ext, n + 1);
+    return true;
+}
+
+picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len)
+{
+    if (!head) return PICCO_MD_IMG_UNKNOWN;
+    static const uint8_t png_sig[8] = {0x89, 'P', 'N', 'G',
+                                       0x0D, 0x0A, 0x1A, 0x0A};
+    if (len >= 29 && memcmp(head, png_sig, 8) == 0 &&
+        memcmp(head + 12, "IHDR", 4) == 0)
+        return head[28] ? PICCO_MD_IMG_PNG_INTERLACED : PICCO_MD_IMG_PNG;
+    if (len < 4 || head[0] != 0xFF || head[1] != 0xD8)
+        return PICCO_MD_IMG_UNKNOWN;
+    /* Walk JPEG segments to the first SOF: tjpgd decodes baseline
+     * (SOF0) only, so progressive (SOF2) and friends are reported
+     * instead of saved as pages that render blank. */
+    size_t i = 2;
+    while (i + 4 <= len) {
+        if (head[i] != 0xFF) return PICCO_MD_IMG_UNKNOWN;
+        uint8_t m = head[i + 1];
+        while (m == 0xFF) { /* padding bytes before the marker */
+            if (++i + 2 > len) return PICCO_MD_IMG_UNKNOWN;
+            m = head[i + 1];
+        }
+        if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+            i += 2; /* standalone markers carry no segment */
+            continue;
+        }
+        if (m == 0xDA || m == 0xD9) break; /* SOS/EOI before any SOF */
+        size_t seg = ((size_t)head[i + 2] << 8) | head[i + 3];
+        if (seg < 2) return PICCO_MD_IMG_UNKNOWN;
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
+            return m == 0xC0 ? PICCO_MD_IMG_JPEG : PICCO_MD_IMG_JPEG_OTHER;
+        i += 2 + seg;
+    }
+    return PICCO_MD_IMG_UNKNOWN;
+}
+
 #ifdef ESP_PLATFORM
 /* Slice 1b: HTTPS search + English chapter feed. Ships dark until the
  * Catalog UI slice calls it. MangaDex requires a legitimate, non-spoofed
  * User-Agent; auth headers are never sent (guest access). */
+#include <errno.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "picco_http.h"
 
 static const char *MD_TAG = "picco.mangadex";
@@ -603,5 +687,446 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
     picco_md_sort_chapters(out, n);
     ESP_LOGI(MD_TAG, "feed: %u chapters (total %d)", (unsigned)n, total);
     return (int)n;
+}
+
+/* ─── Slice 1d: chapter download via @Home (data-saver) ─────────────── */
+
+#define MD_DL_PAGES_MAX 1024
+#define MD_DL_PAGE_MAX (16u * 1024u * 1024u) /* data-saver is ~400 KB */
+#define MD_REPORT_MAX 32
+
+typedef struct {
+    char url[384];
+    bool success;
+    bool cached;
+    size_t bytes;
+    int duration_ms;
+} md_report_t;
+
+/* @Home etiquette: report every image fetch to api.mangadex.network.
+ * Queued in PSRAM and flushed off the page path (when the queue fills
+ * and at the end of the download); best-effort — the first failed
+ * report drops the rest rather than stalling the chapter. */
+typedef struct {
+    md_report_t *items; /* PSRAM, MD_REPORT_MAX */
+    int count;
+    bool broken;
+} md_reports_t;
+
+static bool md_report_flush(md_reports_t *q)
+{
+    if (!q->items || q->broken) { q->count = 0; return false; }
+    for (int i = 0; i < q->count; i++) {
+        const md_report_t *r = &q->items[i];
+        /* url is validated quote/backslash-free before queueing. */
+        char body[512];
+        int w = snprintf(body, sizeof(body),
+                         "{\"url\":\"%s\",\"success\":%s,\"cached\":%s,"
+                         "\"bytes\":%u,\"duration\":%d}",
+                         r->url, r->success ? "true" : "false",
+                         r->cached ? "true" : "false",
+                         (unsigned)r->bytes, r->duration_ms);
+        if (w < 0 || (size_t)w >= sizeof(body)) continue;
+        esp_http_client_config_t cfg = {
+            .url = "https://api.mangadex.network/report",
+            .method = HTTP_METHOD_POST,
+            .user_agent = MD_UA,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .buffer_size = 4096,
+            .buffer_size_tx = 2048,
+            .timeout_ms = 5000,
+        };
+        esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+        bool ok = false;
+        if (cli) {
+            esp_http_client_set_header(cli, "Content-Type",
+                                       "application/json");
+            esp_http_client_set_post_field(cli, body, w);
+            ok = esp_http_client_perform(cli) == ESP_OK &&
+                 esp_http_client_get_status_code(cli) < 400;
+            esp_http_client_cleanup(cli);
+        }
+        if (!ok) { /* best-effort: never stall a chapter on reports */
+            q->broken = true;
+            q->count = 0;
+            return false;
+        }
+    }
+    q->count = 0;
+    return true;
+}
+
+static void md_report_queue(md_reports_t *q, const char *url, bool success,
+                            bool cached, size_t bytes, int duration_ms)
+{
+    if (q->broken || !url || strlen(url) >= sizeof(q->items[0].url)) return;
+    if (!q->items) {
+        q->items = heap_caps_calloc(MD_REPORT_MAX, sizeof(md_report_t),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!q->items) { q->broken = true; return; }
+    }
+    if (q->count >= MD_REPORT_MAX) md_report_flush(q);
+    if (q->broken || q->count >= MD_REPORT_MAX) return;
+    md_report_t *r = &q->items[q->count++];
+    strlcpy(r->url, url, sizeof(r->url));
+    r->success = success;
+    r->cached = cached;
+    r->bytes = bytes;
+    r->duration_ms = duration_ms;
+}
+
+/* mkdir every prefix of dir ("/sdcard/manga/<series>/<chapter>").
+ * Existing directories are fine; a file in the way is not. */
+static bool md_mkdir_p(const char *dir)
+{
+    char buf[192];
+    if (strlcpy(buf, dir, sizeof(buf)) >= sizeof(buf)) return false;
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        if (mkdir(buf, 0777) != 0 && errno != EEXIST) return false;
+        *p = '/';
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST) return false;
+    struct stat st;
+    return stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* Sniff a saved/.part page file. A JPEG whose SOF sits past the head
+ * buffer (huge EXIF) reports UNKNOWN with *jpeg_magic set, so the
+ * caller can keep it rather than skip a probably-baseline page. */
+static picco_md_img_t md_sniff_file(const char *path, uint8_t *head,
+                                    bool *jpeg_magic)
+{
+    *jpeg_magic = false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return PICCO_MD_IMG_UNKNOWN;
+    size_t n = fread(head, 1, 65536, f);
+    fclose(f);
+    *jpeg_magic = n >= 2 && head[0] == 0xFF && head[1] == 0xD8;
+    return picco_md_sniff_image(head, n);
+}
+
+static bool md_img_decodable(picco_md_img_t img, bool jpeg_magic)
+{
+    if (img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG) return true;
+    /* Unproven but plausibly baseline (SOF past the sniff head). */
+    return img == PICCO_MD_IMG_UNKNOWN && jpeg_magic;
+}
+
+enum md_page_rc {
+    MD_PAGE_OK,     /* saved (or skipped: see *skipped) */
+    MD_PAGE_FAIL,   /* abort the chapter; tap again to resume */
+    MD_PAGE_429,    /* abort now, clear status, no retry loop */
+    MD_PAGE_CANCEL,
+};
+
+/* Fetch one page to <dir>/NNN.<sniffed ext> via .part + rename. */
+static enum md_page_rc md_download_page(const char *url, const char *dir,
+                                        int page_no, const char *feed_ext,
+                                        uint8_t *io_buf, uint8_t *head_buf,
+                                        picco_md_progress_cb progress,
+                                        void *ctx, int done, int total,
+                                        md_reports_t *reports, bool *skipped,
+                                        char *err, size_t err_cap)
+{
+    *skipped = false;
+    char part[208];
+    int w = snprintf(part, sizeof(part), "%s/%03d.%s.part", dir, page_no,
+                     feed_ext);
+    if (w < 0 || (size_t)w >= sizeof(part)) {
+        md_err(err, err_cap, "Chapter path too long");
+        return MD_PAGE_FAIL;
+    }
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .user_agent = MD_UA,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+        .timeout_ms = 30000,
+        .max_redirection_count = 5,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) {
+        md_err(err, err_cap, "Out of memory");
+        return MD_PAGE_FAIL;
+    }
+    int64_t t0 = esp_timer_get_time();
+    int code = picco_http_open_follow(cli); /* https stays https */
+    char *xcache = NULL;
+    bool cached = esp_http_client_get_header(cli, "X-Cache", &xcache) ==
+                      ESP_OK &&
+                  xcache && strstr(xcache, "HIT") != NULL;
+    if (code != 200) {
+        int dur = (int)((esp_timer_get_time() - t0) / 1000);
+        md_report_queue(reports, url, false, cached, 0, dur);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        if (code == 429) {
+            md_err(err, err_cap,
+                   "MangaDex busy (429) - wait a bit, tap to resume");
+            return MD_PAGE_429;
+        }
+        if (err && err_cap) {
+            if (code <= 0)
+                snprintf(err, err_cap,
+                         "Page %d failed (check Wi-Fi) - tap to resume",
+                         page_no);
+            else
+                snprintf(err, err_cap, "Page %d failed (HTTP %d)",
+                         page_no, code);
+        }
+        return MD_PAGE_FAIL;
+    }
+    int64_t want = esp_http_client_get_content_length(cli);
+    if (want > (int64_t)MD_DL_PAGE_MAX) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        md_err(err, err_cap, "A page is implausibly large - stopped");
+        return MD_PAGE_FAIL;
+    }
+    FILE *f = fopen(part, "wb");
+    if (!f) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        md_err(err, err_cap, "Can't write to microSD");
+        return MD_PAGE_FAIL;
+    }
+    size_t got = 0;
+    int r = 0;
+    bool ok = true, cancelled = false;
+    while ((r = esp_http_client_read(cli, (char *)io_buf, 4096)) > 0) {
+        if (fwrite(io_buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
+        got += (size_t)r;
+        if (got > MD_DL_PAGE_MAX) { ok = false; break; }
+        if (progress && !progress(ctx, done, total)) {
+            cancelled = true;
+            break;
+        }
+    }
+    if (r < 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    int dur = (int)((esp_timer_get_time() - t0) / 1000);
+    md_report_queue(reports, url, ok && !cancelled, cached, got, dur);
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    if (cancelled) {
+        remove(part);
+        return MD_PAGE_CANCEL;
+    }
+    if (!ok || got == 0 || (want >= 0 && got != (size_t)want)) {
+        remove(part);
+        if (err && err_cap)
+            snprintf(err, err_cap, "Page %d interrupted - tap to resume",
+                     page_no);
+        return MD_PAGE_FAIL;
+    }
+    /* Skip what the reader cannot decode instead of saving it broken. */
+    bool jpeg_magic = false;
+    picco_md_img_t img = md_sniff_file(part, head_buf, &jpeg_magic);
+    if (!md_img_decodable(img, jpeg_magic)) {
+        remove(part);
+        *skipped = true;
+        ESP_LOGW(MD_TAG, "page %d skipped: undecodable format %d",
+                 page_no, (int)img);
+        return MD_PAGE_OK;
+    }
+    /* Name it for what it is, not what the feed claimed. */
+    const char *ext = img == PICCO_MD_IMG_PNG ? "png" : "jpg";
+    char dest[200];
+    w = snprintf(dest, sizeof(dest), "%s/%03d.%s", dir, page_no, ext);
+    if (w < 0 || (size_t)w >= sizeof(dest) ||
+        (rename(part, dest) != 0 &&
+         (remove(dest), rename(part, dest) != 0))) {
+        remove(part);
+        md_err(err, err_cap, "Can't save page to microSD");
+        return MD_PAGE_FAIL;
+    }
+    return MD_PAGE_OK;
+}
+
+int picco_md_download_chapter(const char *series_title,
+                              const picco_md_chapter_t *ch,
+                              picco_md_progress_cb progress, void *ctx,
+                              picco_md_dl_result_t *result,
+                              char *err, size_t err_cap)
+{
+    picco_md_dl_result_t res = {0};
+    if (err && err_cap) err[0] = '\0';
+    if (!ch || ch->external || ch->pages == 0 ||
+        !md_uuid_ok(ch->id)) {
+        md_err(err, err_cap, "External chapter - not downloadable");
+        if (result) *result = res;
+        return -1;
+    }
+    if (!picco_md_chapter_path(series_title, ch, res.dir, sizeof(res.dir))) {
+        md_err(err, err_cap, "Chapter path too long");
+        if (result) *result = res;
+        return -1;
+    }
+    struct stat st;
+    if (stat("/sdcard", &st) != 0 || !S_ISDIR(st.st_mode)) {
+        md_err(err, err_cap, "Insert a microSD card first");
+        if (result) *result = res;
+        return -1;
+    }
+
+    /* @Home assignment: temporary baseUrl (~15 min), never cached. */
+    char url[128];
+    snprintf(url, sizeof(url), MD_API "/at-home/server/%s", ch->id);
+    cJSON *root = md_get_json(url, err, err_cap); /* 429 reported as-is */
+    if (!root) {
+        if (err && err_cap && strcmp(err, "MangaDex HTTP 0") == 0)
+            md_err(err, err_cap, "Download failed (check Wi-Fi)");
+        if (result) *result = res;
+        return -1;
+    }
+    const cJSON *base_j = cJSON_GetObjectItemCaseSensitive(root, "baseUrl");
+    const cJSON *chap_j = cJSON_GetObjectItemCaseSensitive(root, "chapter");
+    const cJSON *hash_j =
+        cJSON_GetObjectItemCaseSensitive(chap_j, "hash");
+    const cJSON *saver_j =
+        cJSON_GetObjectItemCaseSensitive(chap_j, "dataSaver");
+    const char *base = cJSON_IsString(base_j) ? base_j->valuestring : NULL;
+    const char *hash = cJSON_IsString(hash_j) ? hash_j->valuestring : NULL;
+    bool base_ok = base && strncmp(base, "https://", 8) == 0 &&
+                   strlen(base) < 256 && !strpbrk(base, " \"\\");
+    if (!base_ok || !single_component(hash) || strlen(hash) > 128 ||
+        !cJSON_IsArray(saver_j)) {
+        md_err(err, err_cap, "Bad MangaDex @Home reply");
+        cJSON_Delete(root);
+        if (result) *result = res;
+        return -1;
+    }
+    /* dataSaver length is authoritative (the feed's pages can lag),
+     * capped so a bogus list cannot fill the card. */
+    int listed = cJSON_GetArraySize(saver_j);
+    bool truncated = listed > MD_DL_PAGES_MAX;
+    res.total = truncated ? MD_DL_PAGES_MAX : listed;
+    if (res.total <= 0) {
+        md_err(err, err_cap, "MangaDex has no pages for this chapter");
+        cJSON_Delete(root);
+        if (result) *result = res;
+        return -1;
+    }
+    if (!md_mkdir_p(res.dir)) {
+        md_err(err, err_cap, "Can't create chapter folder on microSD");
+        cJSON_Delete(root);
+        if (result) *result = res;
+        return -1;
+    }
+    uint8_t *io_buf = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM |
+                                                 MALLOC_CAP_8BIT);
+    uint8_t *head_buf = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM |
+                                                    MALLOC_CAP_8BIT);
+    if (!io_buf || !head_buf) {
+        free(io_buf);
+        free(head_buf);
+        md_err(err, err_cap, "Out of memory");
+        cJSON_Delete(root);
+        if (result) *result = res;
+        return -1;
+    }
+
+    md_reports_t reports = {0};
+    int rc = 0;
+    int done = 0;
+    if (progress && !progress(ctx, 0, res.total)) {
+        res.cancelled = true;
+        rc = 1;
+    }
+    const cJSON *file_j = saver_j->child;
+    for (int i = 0; rc == 0 && i < res.total && file_j;
+         i++, file_j = file_j->next) {
+        const char *file =
+            cJSON_IsString(file_j) ? file_j->valuestring : NULL;
+        char ext[8];
+        if (!file || !picco_md_page_ext(file, ext, sizeof(ext))) {
+            res.skipped++; /* webp/gif/traversal: reader can't show it */
+            done++;
+            if (progress && !progress(ctx, done, res.total)) {
+                res.cancelled = true;
+                rc = 1;
+            }
+            continue;
+        }
+        /* Resume: a complete page from an earlier run (any decodable
+         * extension — the sniffed name may differ from the feed's)
+         * is kept, not re-fetched. Rename-only-on-complete makes an
+         * existing non-empty page trustworthy; still sniff it so a
+         * progressive page copied by sync counts as skipped, not read. */
+        bool present = false, present_bad = false;
+        static const char *const exts[3] = {"jpg", "jpeg", "png"};
+        for (int e = 0; e < 3 && !present; e++) {
+            char dest[200];
+            int w = snprintf(dest, sizeof(dest), "%s/%03d.%s", res.dir,
+                             i + 1, exts[e]);
+            if (w < 0 || (size_t)w >= sizeof(dest)) continue;
+            if (stat(dest, &st) != 0 || st.st_size <= 0 ||
+                S_ISDIR(st.st_mode))
+                continue;
+            bool jpeg_magic = false;
+            picco_md_img_t img = md_sniff_file(dest, head_buf, &jpeg_magic);
+            present = true;
+            present_bad = !md_img_decodable(img, jpeg_magic);
+        }
+        if (present) {
+            if (present_bad) res.skipped++;
+            else res.resumed++;
+            done++;
+            if (progress && !progress(ctx, done, res.total)) {
+                res.cancelled = true;
+                rc = 1;
+            }
+            continue;
+        }
+        char page_url[448];
+        if (!picco_md_page_url(base, hash, file, page_url,
+                               sizeof(page_url))) {
+            res.skipped++;
+            done++;
+            continue;
+        }
+        bool skipped = false;
+        enum md_page_rc prc = md_download_page(
+            page_url, res.dir, i + 1, ext, io_buf, head_buf, progress, ctx,
+            done, res.total, &reports, &skipped, err, err_cap);
+        if (prc == MD_PAGE_CANCEL) {
+            res.cancelled = true;
+            rc = 1;
+            break;
+        }
+        if (prc != MD_PAGE_OK) { /* FAIL or 429: stop, resume later */
+            rc = 1;
+            break;
+        }
+        if (skipped) res.skipped++;
+        else res.saved++;
+        done++;
+        if (progress && !progress(ctx, done, res.total)) {
+            res.cancelled = true;
+            rc = 1;
+        }
+    }
+    /* Queued @Home reports, best-effort; a cancel stays prompt and
+     * drops the remainder instead of POSTing through it. */
+    if (!res.cancelled) md_report_flush(&reports);
+    free(reports.items);
+    free(io_buf);
+    free(head_buf);
+    cJSON_Delete(root);
+    if (rc == 0 && truncated) {
+        if (err && err_cap)
+            snprintf(err, err_cap,
+                     "Chapter has over %d pages - first %d saved",
+                     MD_DL_PAGES_MAX, MD_DL_PAGES_MAX);
+        rc = 1;
+    }
+    ESP_LOGI(MD_TAG, "download %s: %d saved, %d resumed, %d skipped of %d%s",
+             res.dir, res.saved, res.resumed, res.skipped, res.total,
+             res.cancelled ? " (cancelled)" : "");
+    if (result) *result = res;
+    return rc;
 }
 #endif /* ESP_PLATFORM */

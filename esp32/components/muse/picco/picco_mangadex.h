@@ -68,6 +68,33 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
 bool picco_md_page_url(const char *base, const char *hash,
                        const char *file, char *out, size_t cap);
 
+/* Slice 1d pure helpers. The series component is capped at 64 chars so
+ * "/sdcard/manga/<series>/<chapter>/NNN.jpg.part" always fits the
+ * 192-char paths the reader/UI use; the full path is built with a
+ * truncation check, never silently clipped into a different folder. */
+#define PICCO_MD_SERIES_COMPONENT_MAX 64
+bool picco_md_chapter_path(const char *series_title,
+                           const picco_md_chapter_t *ch,
+                           char *out, size_t cap);
+
+/* Real page extension from an @Home filename, lowercased ("jpg",
+ * "jpeg", "png" — the formats the manga reader decodes). Anything
+ * else (webp/gif/no extension/traversal) returns false: such a page
+ * is skipped, never saved under a lying name. */
+bool picco_md_page_ext(const char *file, char *out, size_t cap);
+
+/* What the first bytes of a page say it is. The reader's tjpgd is
+ * baseline-only and its PNG decoder rejects interlaced images, so
+ * those pages are skipped at download time instead of saved broken. */
+typedef enum {
+    PICCO_MD_IMG_UNKNOWN = 0, /* not JPEG/PNG, or header incomplete */
+    PICCO_MD_IMG_JPEG,        /* baseline (SOF0): decodable */
+    PICCO_MD_IMG_JPEG_OTHER,  /* progressive/extended SOF: not decodable */
+    PICCO_MD_IMG_PNG,         /* non-interlaced: decodable */
+    PICCO_MD_IMG_PNG_INTERLACED,
+} picco_md_img_t;
+picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len);
+
 /* One series from search. Title prefers English, then romaji, then
  * whatever localized title the API returns first. */
 typedef struct {
@@ -92,6 +119,38 @@ int picco_md_search(const char *query, picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap);
 int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap);
+
+/* Slice 1d (device only): download one chapter's data-saver pages via
+ * @Home into /sdcard/manga/<Series>/<chapter folder>/NNN.<ext>, one
+ * .part + rename per page. Existing complete pages are kept (resume);
+ * undecodable pages (progressive JPEG, interlaced PNG, unknown format)
+ * are skipped and counted, never saved. A 429 from the API or an
+ * @Home node aborts immediately with a clear err (no retry loop).
+ * The dataSaver list length is authoritative for the page count
+ * (capped at 1024), not the feed's pages field.
+ *
+ * progress (may be NULL) is called after each page settles and
+ * roughly per chunk while one is in flight; return false to cancel
+ * (the in-flight .part is removed, finished pages stay for resume).
+ *
+ * Returns 0 when every page was saved/resumed/skipped, 1 for a
+ * partial result (cancelled, or a page failed — err says why, tap
+ * again to resume), -1 when nothing could start (err set). result
+ * (may be NULL) always receives the counts and the chapter dir. */
+typedef struct {
+    int total;     /* dataSaver pages */
+    int saved;     /* downloaded this run */
+    int resumed;   /* already complete on the card */
+    int skipped;   /* undecodable format, not saved */
+    bool cancelled;
+    char dir[192]; /* chapter folder on the card */
+} picco_md_dl_result_t;
+typedef bool (*picco_md_progress_cb)(void *ctx, int done, int total);
+int picco_md_download_chapter(const char *series_title,
+                              const picco_md_chapter_t *ch,
+                              picco_md_progress_cb progress, void *ctx,
+                              picco_md_dl_result_t *result,
+                              char *err, size_t err_cap);
 
 #ifdef __cplusplus
 }

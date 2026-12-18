@@ -632,6 +632,21 @@ class MangaDexTest(unittest.TestCase):
         self.assertIn("ACT_PICCO_LIST_PREV", body)
         self.assertIn("ACT_PICCO_LIST_NEXT", body)
 
+    def test_download_wiring(self):
+        # Slice 1d: chapter tap downloads, Cancel reuses the Search
+        # slot, Back/Home cancel instead of navigating mid-write, and
+        # sleep waits for the download like it waits for sync.
+        self.assertIn("picco_md_download_chapter", UI)
+        self.assertIn('s_md_downloading ? "Cancel" : "Search"',
+                      fn_slice("render_mangadex"))
+        for fn in ("go_back", "go_home"):  # definitions, not fwd decls
+            body = UI[UI.index(f"static void {fn}(void)\n{{"):]
+            self.assertIn("md_cancel_if_downloading", body[:300])
+        blocked = UI[UI.index("picco_ui_sleep_blocked(void)\n{"):]
+        self.assertIn("s_md_busy", blocked[:400])
+        tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
+        self.assertIn("s_md_open_pending", tick[:1500])
+
 
 class ButtonOverlapTest(unittest.TestCase):
     @unittest.expectedFailure

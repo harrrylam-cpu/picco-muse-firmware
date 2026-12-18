@@ -208,11 +208,12 @@ static int s_opds_count = 0;
 static char s_opds_status[96] = "Tap a server or Search";
 static bool s_opds_busy = false;
 
-/* MangaDex (slice 1c): search results, then one series' English
- * chapters. Buffers are PSRAM, allocated lazily and kept for the app
- * lifetime; counts are published by the worker only after a fill, and
- * zeroed before spawning, so a redraw mid-fetch never renders torn
- * rows. Download is slice 1d: chapter taps only set the status. */
+/* MangaDex (slices 1c/1d): search results, then one series' English
+ * chapters; tapping a downloadable chapter downloads it (data-saver)
+ * and opens it in the manga reader. Buffers are PSRAM, allocated
+ * lazily and kept for the app lifetime; counts are published by the
+ * worker only after a fill, and zeroed before spawning, so a redraw
+ * mid-fetch never renders torn rows. */
 static const int MD_PER_PAGE = 8;
 static const int MD_SERIES_MAX = 24;
 static const int MD_CHAPTERS_MAX = 512;
@@ -226,6 +227,11 @@ static int s_md_series_offset = 0;         /* restored on Back to results */
 static char s_md_status[128] = "Tap Search and type a title";
 static char s_md_series_title[96];
 static bool s_md_busy = false;
+static volatile bool s_md_downloading = false;  /* a chapter download runs */
+static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to stop */
+static char s_md_dl_label[64];                  /* "Vol.1 Ch.2" for progress */
+static char s_md_open_dir[192];                 /* finished chapter to auto-open */
+static volatile bool s_md_open_pending = false;
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -387,6 +393,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
+static bool md_cancel_if_downloading(void);   /* MangaDex download: nav cancels */
 extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
 static void activate_setting(int row);
@@ -928,16 +935,72 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
 
 struct MdJob {
     bool chapters;          /* false: search, true: one series' feed */
+    bool download;          /* true: download job->chapter, then open it */
     char query[128];        /* search text */
     char series_id[PICCO_MD_UUID_LEN + 1];
-    char series_title[96];  /* chapters mode header */
+    char series_title[96];  /* chapters mode header / download folder */
+    picco_md_chapter_t chapter;  /* download only (copied at tap time) */
 };
+
+/* Download progress: status line "Downloading Vol.1 Ch.2 - 7/24 pages".
+ * Called per chunk (and per resumed page), so redraws are throttled:
+ * at most ~1.4/s, plus the final count. */
+static bool md_progress(void *, int done, int total)
+{
+    if (s_md_cancel) return false;
+    static int s_last_done = -1;
+    static int64_t s_last_us = 0;
+    int64_t now = esp_timer_get_time();
+    if (done == total || (done != s_last_done && now - s_last_us > 700000)) {
+        s_last_done = done;
+        s_last_us = now;
+        snprintf(s_md_status, sizeof(s_md_status),
+                 "Downloading %.40s - %d/%d pages", s_md_dl_label, done, total);
+        request_draw();
+    }
+    return true;
+}
 
 static void md_worker(void *arg)
 {
     MdJob *job = static_cast<MdJob *>(arg);
     char err[96] = {0};
-    if (job->chapters) {
+    if (job->download) {
+        picco_md_dl_result_t res = {};
+        int rc = picco_md_download_chapter(job->series_title, &job->chapter,
+                                           md_progress, nullptr, &res,
+                                           err, sizeof(err));
+        int have = res.saved + res.resumed;
+        if (rc == 0 && have > 0) {
+            if (res.skipped > 0) {
+                snprintf(s_md_status, sizeof(s_md_status),
+                         "Saved %d pages, skipped %d undecodable - opening",
+                         have, res.skipped);
+                toast(s_md_status);   /* still visible once the reader opens */
+            }
+            else
+                snprintf(s_md_status, sizeof(s_md_status),
+                         "Saved %d pages - opening", have);
+            /* The hub tick opens it (UI work stays off this task). */
+            strlcpy(s_md_open_dir, res.dir, sizeof(s_md_open_dir));
+            s_md_open_pending = true;
+        } else if (res.cancelled) {
+            snprintf(s_md_status, sizeof(s_md_status),
+                     "Cancelled - %d/%d pages saved, tap to resume",
+                     have, res.total);
+        } else if (rc == 0) {
+            snprintf(s_md_status, sizeof(s_md_status),
+                     "No readable pages (%d skipped)", res.skipped);
+        } else if (res.total > 0) {
+            snprintf(s_md_status, sizeof(s_md_status), "%.72s (%d/%d saved)",
+                     err[0] ? err : "Download stopped", have, res.total);
+        } else {
+            strlcpy(s_md_status,
+                    err[0] ? err : "Download failed (check Wi-Fi)",
+                    sizeof(s_md_status));
+        }
+        s_md_downloading = false;
+    } else if (job->chapters) {
         int n = picco_md_chapters(job->series_id, s_md_chapters,
                                   MD_CHAPTERS_MAX, err, sizeof(err));
         if (n < 0) {
@@ -948,7 +1011,7 @@ static void md_worker(void *arg)
             if (err[0]) strlcpy(s_md_status, err, sizeof(s_md_status));
             else if (n == 0) strlcpy(s_md_status, "No English chapters", sizeof(s_md_status));
             else snprintf(s_md_status, sizeof(s_md_status),
-                          "%d English chapter%s - download arrives next update",
+                          "%d English chapter%s - tap one to download + read",
                           n, n == 1 ? "" : "s");
         }
     } else {
@@ -985,20 +1048,29 @@ static void start_md_job(MdJob *job, const char *status_msg)
         s_md_chapters = (picco_md_chapter_t *)heap_caps_calloc(
             MD_CHAPTERS_MAX, sizeof(picco_md_chapter_t),
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    /* Mode + zeroed target count BEFORE spawning: a redraw mid-fetch
-     * (clock tick, tap) shows the status, never the previous list
-     * read through the other mode's array. */
-    s_md_chapters_mode = job->chapters;
-    s_md_offset = 0;
-    if (job->chapters) {
-        s_md_chapter_count = 0;
-        strlcpy(s_md_series_title, job->series_title,
-                sizeof(s_md_series_title));
+    if (job->download) {
+        /* The chapter list stays exactly as it is behind the progress
+         * status; only the cancel/download flags flip. */
+        s_md_cancel = false;
+        s_md_downloading = true;
+        s_md_open_pending = false;
     } else {
-        s_md_series_count = 0;
+        /* Mode + zeroed target count BEFORE spawning: a redraw mid-fetch
+         * (clock tick, tap) shows the status, never the previous list
+         * read through the other mode's array. */
+        s_md_chapters_mode = job->chapters;
+        s_md_offset = 0;
+        if (job->chapters) {
+            s_md_chapter_count = 0;
+            strlcpy(s_md_series_title, job->series_title,
+                    sizeof(s_md_series_title));
+        } else {
+            s_md_series_count = 0;
+        }
     }
     if (!s_md_series || !s_md_chapters) {
         delete job;
+        s_md_downloading = false;
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
         request_draw();
         return;
@@ -1009,6 +1081,7 @@ static void start_md_job(MdJob *job, const char *status_msg)
     if (!picco_task_spawn(md_worker, "picco_mangadex", 10240, job, 3)) {
         delete job;
         s_md_busy = false;
+        s_md_downloading = false;
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
         request_draw();
     }
@@ -2535,6 +2608,7 @@ static void assist_send(const char *task, const char *question)
 
 static void open_assistant(void)
 {
+    if (md_cancel_if_downloading()) return;
     if (s_page == HUB_ASSIST) return;
     s_assist_return = (s_page == HUB_BOOT || s_page == HUB_SLEEP || s_page == HUB_OPENING) ? HUB_HOME : s_page;
     s_assist_reader = s_page == HUB_TEXT_READ;
@@ -3259,7 +3333,11 @@ static void render_sleep(Screen &screen)
     }
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
-    if (sync_st.running) {
+    if (s_md_downloading) {
+        char line[96];
+        strlcpy(line, "Sleeping - ", sizeof(line)); strlcat(line, s_md_status, sizeof(line));
+        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, line);
+    } else if (sync_st.running) {
         char line[96];
         strlcpy(line, "Sleeping - ", sizeof(line)); strlcat(line, sync_st.status, sizeof(line));
         draw_text_centered(g_w / 2, g_h - 90, FONT_M16, line);
@@ -3981,7 +4059,10 @@ static void render_mangadex(Screen &screen)
     if (s_md_chapters_mode) {
         draw_button(screen, Rect{14, 68, 130, 48}, "< Results", ACT_PICCO_MD_OPEN);
         draw_wrapped(152, 76, g_w - 292, FONT_M16, s_md_series_title, 1, 0, false);
-        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
+        /* While a chapter downloads this slot is Cancel (same action,
+         * page-checked in the handler — no new handler id). */
+        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48},
+                    s_md_downloading ? "Cancel" : "Search",
                     ACT_PICCO_OPDS_SEARCH, true);
     } else {
         draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
@@ -4415,8 +4496,23 @@ static void render_keyboard(Screen &screen)
 
 /* ─── Action Handlers ───────────────────────────────────────────────────── */
 
+/* Back/Home/Cancel during a chapter download stops the download and
+ * stays on the page: navigating away would leave the worker writing
+ * status (and pages) behind another screen. Finished pages stay on
+ * the card, so tapping the chapter again resumes. */
+static bool md_cancel_if_downloading(void)
+{
+    if (!s_md_downloading) return false;
+    s_md_cancel = true;
+    strlcpy(s_md_status, "Cancelling download...", sizeof(s_md_status));
+    toast("Cancelling download");
+    request_draw();
+    return true;
+}
+
 static void go_back(void)
 {
+    if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) {
         enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
     } else if (s_page == HUB_PAIR || s_page == HUB_UPDATES) {
@@ -4456,6 +4552,7 @@ static void on_back(const freeink::ui::ActionEvent &, void *) { go_back(); }
 
 static void go_home(void)
 {
+    if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) { enter_page(HUB_SAFE); return; }
     if (s_page == HUB_TEXT_READ) {
         remember_progress();
@@ -4682,6 +4779,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_OPDS_SEARCH:
         if (s_page == HUB_MANGADEX) {
+            if (md_cancel_if_downloading()) break;   /* the Cancel slot */
             if (s_md_busy) toast("Still loading");
             else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
         } else {
@@ -4810,12 +4908,46 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         if (s_md_chapters_mode) {
             if (at >= s_md_chapter_count) return;
             const picco_md_chapter_t &c = s_md_chapters[at];
-            strlcpy(s_md_status,
-                    (c.external || c.pages == 0)
-                        ? "External chapter - not downloadable"
-                        : "Download arrives next update",
-                    sizeof(s_md_status));
-            request_draw();
+            if (c.external || c.pages == 0) {
+                strlcpy(s_md_status, "External chapter - not downloadable",
+                        sizeof(s_md_status));
+                request_draw();
+                return;
+            }
+            if (!picco_sd_mounted() ||
+                picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+                strlcpy(s_md_status,
+                        picco_usbdrive_state() != PICCO_USBDRIVE_OFF
+                            ? "USB drive is on - eject it before downloading"
+                            : "Insert a microSD card to download",
+                        sizeof(s_md_status));
+                request_draw();
+                return;
+            }
+            picco_sync_status_t sync_st = {};
+            picco_sync_get_status(&sync_st);
+            if (sync_st.running) {
+                strlcpy(s_md_status, "Sync is running - download after it",
+                        sizeof(s_md_status));
+                request_draw();
+                return;
+            }
+            auto *job = new MdJob{};
+            job->download = true;
+            job->chapter = c;   /* copy: the list may refetch later */
+            strlcpy(job->series_title, s_md_series_title,
+                    sizeof(job->series_title));
+            if (!c.chapter[0])
+                strlcpy(s_md_dl_label, "Oneshot", sizeof(s_md_dl_label));
+            else if (c.volume[0])
+                snprintf(s_md_dl_label, sizeof(s_md_dl_label),
+                         "Vol.%s Ch.%s", c.volume, c.chapter);
+            else
+                snprintf(s_md_dl_label, sizeof(s_md_dl_label),
+                         "Ch.%s", c.chapter);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Downloading %.40s...", s_md_dl_label);
+            start_md_job(job, msg);
             return;
         }
         if (at >= s_md_series_count) return;
@@ -5213,6 +5345,7 @@ static int64_t s_pending_at_us = 0;
 
 static void shortcut_now(int key)
 {
+    if (md_cancel_if_downloading()) return;
     switch (key) {
     case PICCO_KEY_UP: toast("Home"); go_home(); break;
     case PICCO_KEY_PREV_CHAPTER: toast("Favorites"); open_favorites(); break;
@@ -5238,6 +5371,7 @@ static void handle_key(int key)
         int64_t now = esp_timer_get_time();
         if (s_pending_key == key && now - s_pending_at_us < 450000) {
             s_pending_key = 0;
+            if (md_cancel_if_downloading()) return;
             toast("Search");
             open_keyboard(KB_LIBRARY_SEARCH, s_page);
             return;
@@ -5372,9 +5506,11 @@ static volatile bool s_sleeping = false;   /* the sleep screen is on its way: as
 extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
 extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
 /* The board's power_off fallback polls this: never force deep sleep over a
- * running sync (SD writes) or OTA install (flash writes). */
+ * running sync (SD writes), MangaDex download (SD writes) or OTA install
+ * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
+    if (s_md_busy) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -5421,6 +5557,28 @@ static bool hub_tick_inner(void)
         toast("Ejected: card back on the Picco");
         request_draw();
     }
+    /* A finished MangaDex download opens in the manga reader (the
+     * worker only set the flag; UI work stays on this task). If the
+     * user already left the page (sleep screen), the chapter simply
+     * waits in Manga instead of hijacking the screen. */
+    if (s_md_open_pending && !s_md_busy) {
+        s_md_open_pending = false;
+        refresh_counts();
+        if (s_page == HUB_MANGADEX) {
+            char dir[192], series_dir[192];
+            strlcpy(dir, s_md_open_dir, sizeof(dir));
+            strlcpy(series_dir, dir, sizeof(series_dir));
+            char *slash = strrchr(series_dir, '/');
+            if (slash) *slash = '\0';
+            open_library(PICCO_LIB_MANGA, series_dir);  /* Back lands here */
+            if (!open_document(dir, true, 0, true)) {
+                toast("Saved - find it in Manga");
+                enter_page(HUB_MANGADEX);
+            }
+            return true;
+        }
+        toast("Chapter saved in Manga");
+    }
     /* Any brightness change (sliders, keys) becomes the retained level. */
     {
         uint8_t bri = 0, warm = 0;
@@ -5443,10 +5601,11 @@ static bool hub_tick_inner(void)
          * until Wi-Fi has joined and the sync is done, then sleep again. */
         if (s_living_wake && quiet_sync_step()) return false;
         /* Never deep-sleep mid-sync: the sleep screen shows, syncing finishes
-         * first, however long the chapter takes. */
+         * first, however long the chapter takes. Same for a MangaDex
+         * chapter download (bounded pages, each with a timeout). */
         picco_sync_status_t sync_st = {};
         picco_sync_get_status(&sync_st);
-        if (sync_st.running) {
+        if (sync_st.running || s_md_busy) {
             static int s_sync_redraw = 0;
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;

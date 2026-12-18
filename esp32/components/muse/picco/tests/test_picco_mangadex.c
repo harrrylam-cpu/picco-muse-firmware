@@ -139,6 +139,64 @@ int main(void)
     CHECK(!picco_md_page_url("https://node.example", "abc", "a/b.jpg",
                              buf, sizeof(buf)));
 
+    /* Chapter path: series component capped at 64, truncation is an
+     * error (never a silently clipped folder). */
+    char path[192];
+    f = mk("1", "Box", 42, false);
+    snprintf(f.volume, sizeof(f.volume), "1");
+    CHECK(picco_md_chapter_path("Gantz: E", &f, path, sizeof(path)));
+    CHECK(strcmp(path,
+          "/sdcard/manga/Gantz E/Vol.01 Ch.0001 (en) [Box]") == 0);
+    char long_title[128];
+    memset(long_title, 'A', 100);
+    long_title[100] = '\0';
+    CHECK(picco_md_chapter_path(long_title, &f, path, sizeof(path)));
+    CHECK(strncmp(path, "/sdcard/manga/", 14) == 0);
+    CHECK(path[14 + 64] == '/'); /* exactly 64 series chars */
+    CHECK(strlen(path) + strlen("/1024.jpg.part") < 192);
+    CHECK(!picco_md_chapter_path("Gantz", &f, path, 20) && path[0] == '\0');
+    CHECK(picco_md_chapter_path("", &f, path, sizeof(path)));
+    CHECK(strncmp(path, "/sdcard/manga/Unknown/", 22) == 0);
+
+    /* Page extensions: real, decodable, lowercased; the rest skip. */
+    char pext[8];
+    CHECK(picco_md_page_ext("001.jpg", pext, sizeof(pext)) &&
+          strcmp(pext, "jpg") == 0);
+    CHECK(picco_md_page_ext("x1.PNG", pext, sizeof(pext)) &&
+          strcmp(pext, "png") == 0);
+    CHECK(picco_md_page_ext("p.JPEG", pext, sizeof(pext)) &&
+          strcmp(pext, "jpeg") == 0);
+    CHECK(!picco_md_page_ext("p.webp", pext, sizeof(pext)));
+    CHECK(!picco_md_page_ext("p.gif", pext, sizeof(pext)));
+    CHECK(!picco_md_page_ext("noext", pext, sizeof(pext)));
+    CHECK(!picco_md_page_ext(".jpg", pext, sizeof(pext)));
+    CHECK(!picco_md_page_ext("../p.jpg", pext, sizeof(pext)));
+    CHECK(!picco_md_page_ext("a/p.jpg", pext, sizeof(pext)));
+
+    /* Image sniff: baseline vs progressive JPEG, PNG interlace. */
+    static const unsigned char jpg_base[] = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 1, 2,       /* APP0 */
+        0xFF, 0xC0, 0x00, 0x08, 8, 0, 100, 0, 100, 1};  /* SOF0 */
+    CHECK(picco_md_sniff_image(jpg_base, sizeof(jpg_base)) ==
+          PICCO_MD_IMG_JPEG);
+    unsigned char jpg_prog[sizeof(jpg_base)];
+    memcpy(jpg_prog, jpg_base, sizeof(jpg_base));
+    jpg_prog[9] = 0xC2; /* SOF2 progressive */
+    CHECK(picco_md_sniff_image(jpg_prog, sizeof(jpg_prog)) ==
+          PICCO_MD_IMG_JPEG_OTHER);
+    static const unsigned char jpg_sos[] = {0xFF, 0xD8, 0xFF, 0xDA,
+                                            0x00, 0x08, 1, 2};
+    CHECK(picco_md_sniff_image(jpg_sos, sizeof(jpg_sos)) ==
+          PICCO_MD_IMG_UNKNOWN);
+    unsigned char png[29] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                             0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    CHECK(picco_md_sniff_image(png, sizeof(png)) == PICCO_MD_IMG_PNG);
+    png[28] = 1; /* Adam7 interlace */
+    CHECK(picco_md_sniff_image(png, sizeof(png)) ==
+          PICCO_MD_IMG_PNG_INTERLACED);
+    CHECK(picco_md_sniff_image(png, 10) == PICCO_MD_IMG_UNKNOWN);
+    CHECK(picco_md_sniff_image(NULL, 0) == PICCO_MD_IMG_UNKNOWN);
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }
