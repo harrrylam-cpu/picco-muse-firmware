@@ -1,0 +1,203 @@
+/* Lock / sleep screen cards: pure logic (see picco_lockcards.h). */
+#include "picco_lockcards.h"
+
+#include <string.h>
+
+int picco_lock_next(int cur, int count, int dir)
+{
+    if (count <= 0) return 0;
+    if (cur < 0) cur = 0;
+    if (cur >= count) cur = count - 1;
+    int step = dir < 0 ? -1 : 1;
+    int next = (cur + step) % count;
+    return next < 0 ? next + count : next;
+}
+
+/* Short, public-domain quotes that fit a card in large type. */
+static const struct { const char *text; const char *author; } QUOTES[] = {
+    {"A reader lives a thousand lives before he dies.", "George R.R. Martin"},
+    {"Until I feared I would lose it, I never loved to read.", "Harper Lee"},
+    {"Reading is essential for those who seek to rise above the ordinary.", "Jim Rohn"},
+    {"A book is a dream that you hold in your hand.", "Neil Gaiman"},
+    {"Today a reader, tomorrow a leader.", "Margaret Fuller"},
+    {"Books are a uniquely portable magic.", "Stephen King"},
+    {"I have always imagined that Paradise will be a kind of library.", "Jorge Luis Borges"},
+    {"Reading brings us unknown friends.", "Honore de Balzac"},
+    {"A room without books is like a body without a soul.", "Cicero"},
+    {"The more that you read, the more things you will know.", "Dr. Seuss"},
+    {"Once you learn to read, you will be forever free.", "Frederick Douglass"},
+    {"Books break the shackles of time.", "Carl Sagan"},
+    {"Reading is to the mind what exercise is to the body.", "Joseph Addison"},
+    {"A house without books is like a room without windows.", "Horace Mann"},
+    {"We read to know we are not alone.", "William Nicholson"},
+    {"Stories are a communal currency of humanity.", "Tahir Shah"},
+    {"Reading one book is like eating one potato chip.", "Diane Duane"},
+    {"The world belongs to those who read.", "Rick Holland"},
+    {"Books are mirrors: you only see in them what you already have inside you.", "Carlos Ruiz Zafon"},
+    {"Reading is escape, and the opposite of escape.", "Nora Ephron"},
+    {"A classic is a book that has never finished saying what it has to say.", "Italo Calvino"},
+    {"Think before you speak. Read before you think.", "Fran Lebowitz"},
+    {"Reading is an adventure that never ends.", "Lailah Gifty Akita"},
+    {"Books let you travel without moving your feet.", "Jhumpa Lahiri"},
+};
+
+static const char *const FORTUNES[] = {
+    "Dash says: one more chapter is a whole win.",
+    "Dash fortune: a great page is closer than you think.",
+    "Dash says: your next favorite story is already on the card.",
+    "Dash fortune: today reads better than yesterday.",
+    "Dash says: small reading, every day, big library.",
+    "Dash fortune: the plot twist is kind to you today.",
+    "Dash says: hydrate, then one more page.",
+    "Dash fortune: a quiet corner and a loud story await.",
+    "Dash says: you are exactly where the story needs you.",
+    "Dash fortune: luck favors the reader who bookmarks.",
+    "Dash says: today's chapter counts double. Probably.",
+    "Dash fortune: a new series will find you soon.",
+    "Dash says: the cliffhanger resolves in your favor.",
+    "Dash fortune: your streak grows stronger today.",
+    "Dash says: rereading a favorite is never wasted time.",
+    "Dash fortune: the next page holds a small delight.",
+    "Dash says: read a little, dream a lot.",
+    "Dash fortune: a borrowed book returns with good news.",
+    "Dash says: your place is saved. Dash checked twice.",
+    "Dash fortune: today is a two-chapter kind of day.",
+    "Dash says: the library believes in you.",
+    "Dash fortune: an old favorite still has surprises.",
+    "Dash says: slow pages, fast heart.",
+    "Dash fortune: the ending you want is on its way.",
+};
+
+int picco_lock_quote_count(void) { return (int)(sizeof(QUOTES) / sizeof(QUOTES[0])); }
+int picco_lock_fortune_count(void) { return (int)(sizeof(FORTUNES) / sizeof(FORTUNES[0])); }
+
+const char *picco_lock_quote(uint32_t day)
+{
+    return QUOTES[day % (uint32_t)picco_lock_quote_count()].text;
+}
+
+const char *picco_lock_quote_author(uint32_t day)
+{
+    return QUOTES[day % (uint32_t)picco_lock_quote_count()].author;
+}
+
+const char *picco_lock_fortune(uint32_t day)
+{
+    /* Offset from the quote cycle so the pair does not repeat in lockstep. */
+    return FORTUNES[(day * 7u + 3u) % (uint32_t)picco_lock_fortune_count()];
+}
+
+void picco_lock_moon(int64_t unix_time, int *illum_pct, const char **name)
+{
+    /* Known new moon: 2000-01-06 18:14 UTC = 947182440. Synodic
+     * month 29.53058867 days = 2551443 seconds (rounded). */
+    const int64_t known_new = 947182440LL;
+    const int64_t synodic_s = 2551443LL;
+    int64_t age_s = (unix_time - known_new) % synodic_s;
+    if (age_s < 0) age_s += synodic_s;
+    /* Phase fraction in thousandths, then illumination via a cosine
+     * table (no libm): illum = (1 - cos(2*pi*f)) / 2. */
+    static const int16_t COS16[17] = {
+        1000, 924, 707, 383, 0, -383, -707, -924,
+        -1000, -924, -707, -383, 0, 383, 707, 924, 1000,
+    };
+    int f1000 = (int)(age_s * 1000 / synodic_s);       /* 0..999 */
+    int idx = f1000 * 16 / 1000;                       /* 0..15 */
+    int frac = f1000 * 16 - idx * 1000;                /* 0..999 */
+    int cos1000 = COS16[idx] + (COS16[idx + 1] - COS16[idx]) * frac / 1000;
+    if (illum_pct) *illum_pct = (1000 - cos1000) * 100 / 2000;
+    if (name) {
+        static const char *const NAMES[8] = {
+            "New moon", "Waxing crescent", "First quarter", "Waxing gibbous",
+            "Full moon", "Waning gibbous", "Last quarter", "Waning crescent",
+        };
+        /* Center each name on its phase: shift by half a segment. */
+        *name = NAMES[((f1000 + 62) / 125) % 8];
+    }
+}
+
+/* Copy one line of src (up to cap-1), trimming spaces, markdown
+ * heading marks and wrapping asterisks. Returns the line length. */
+static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
+{
+    while (len && (src[0] == ' ' || src[0] == '\t' || src[0] == '#')) { src++; len--; }
+    while (len && (src[len - 1] == ' ' || src[len - 1] == '\t' ||
+                   src[len - 1] == '\r' || src[len - 1] == '*'))
+        len--;
+    while (len && src[0] == '*') { src++; len--; }
+    if (cap == 0) return 0;
+    size_t n = len < cap - 1 ? len : cap - 1;
+    memcpy(out, src, n);
+    out[n] = '\0';
+    /* A truncated headline should not end mid-word if it can help it. */
+    if (n < len) {
+        char *sp = strrchr(out, ' ');
+        if (sp && sp > out + 20) *sp = '\0';
+    }
+    return strlen(out);
+}
+
+bool picco_lock_headline(const char *briefing, char *out, size_t cap)
+{
+    if (!briefing || !out || cap < 16) return false;
+    out[0] = '\0';
+    char fallback[192] = "";
+    const char *p = briefing;
+    char prev[192] = "";
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char line[192];
+        clean_line(p, len, line, sizeof(line));
+        if (strncmp(line, "OPTIONS", 7) == 0) break;
+        bool bullet = line[0] == '-' && line[1] == ' ';
+        if (bullet && prev[0]) {
+            /* Article-per-page format: the line above the first
+             * bullet is the headline. */
+            clean_line(prev, strlen(prev), out, cap);
+            return out[0] != '\0';
+        }
+        if (!bullet && strlen(line) >= 24 && !fallback[0])
+            clean_line(line, strlen(line), fallback, sizeof(fallback));
+        if (!bullet && line[0]) {
+            size_t n = strlen(line);
+            if (n >= sizeof(prev)) n = sizeof(prev) - 1;
+            memcpy(prev, line, n);
+            prev[n] = '\0';
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (fallback[0]) {
+        clean_line(fallback, strlen(fallback), out, cap);
+        return out[0] != '\0';
+    }
+    return false;
+}
+
+bool picco_lock_news_name(const char *filename, char *out, size_t cap)
+{
+    if (!filename || !out || cap < 16) return false;
+    out[0] = '\0';
+    const char *base = strrchr(filename, '/');
+    base = base ? base + 1 : filename;
+    /* Strip a leading YYYY-MM-DD_ / YYYY-MM-DD- date prefix. */
+    if (strlen(base) > 11 && base[4] == '-' && base[7] == '-' &&
+        (base[10] == '_' || base[10] == '-' || base[10] == ' '))
+        base += 11;
+    size_t len = strlen(base);
+    const char *dot = strrchr(base, '.');
+    if (dot && dot > base && strlen(dot) <= 5) len = (size_t)(dot - base);
+    size_t n = 0;
+    bool last_space = true; /* also trims leading separators */
+    for (size_t i = 0; i < len && n < cap - 1; i++) {
+        char c = base[i];
+        if (c == '_' || c == '-') c = ' ';
+        if (c == ' ' && last_space) continue;
+        out[n++] = c;
+        last_space = c == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
+    return n >= 8;
+}

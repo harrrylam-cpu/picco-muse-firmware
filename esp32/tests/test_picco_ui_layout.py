@@ -507,7 +507,7 @@ class PageGeometryTest(unittest.TestCase):
         labels = [
             ("Connect", ["Wi-Fi and Muse", "Google Drive", "USB drive", "Updates"], "FONT_M16", W - 60),
             ("Settings", ["Dark reading", "Library order", "Device settings",
-                          "Dash (updates while asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
+                          "Dash + cards (updates asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
                           "A to Z (series in order)"], "FONT_M14", W - 60),
             ("Safe", ["Revert to previous version", "Clear safe mode & reboot",
                       "Check updates (manual)"], "FONT_M16", W - 60),
@@ -872,6 +872,40 @@ class BugBundleTest(unittest.TestCase):
         store = (ROOT / "components/muse/picco/picco_store.c").read_text()
         self.assertIn("static char s_text_url[512]", store)
         self.assertIn("strlen(url) >= sizeof(s_text_url)", store)
+
+
+class LockCardsTest(unittest.TestCase):
+    def test_lock_page_geometry_and_rotation(self):
+        lock = fn_slice("render_lock")
+        # Card box + Prev/Next buttons in bounds, tap targets >= 40.
+        self.assertIn("Rect{24, 336,", lock)
+        self.assertIn("300}", lock)  # card height: 336+300=636 < buttons
+        self.assertIn("Rect{24, 680, 140, 52}", lock)
+        self.assertLess(680 + 52, H)
+        # Dash large (u=16 -> 160px) above the card, clock + date up top.
+        self.assertIn("draw_pet(screen, (g_w - 160) / 2, 152, 16", lock)
+        self.assertLess(152 + 160, 336)
+        # 15 s rotation, manual cycle restarts the clock.
+        self.assertIn("15000000LL", UI)
+        self.assertIn("s_lock_next_us = esp_timer_get_time() + 15000000LL", UI)
+        # Zero new handler ids: ROW_BASE rows, page-checked.
+        self.assertIn("if (s_page == HUB_LOCK) { lock_action(row); return; }", UI)
+        self.assertNotIn("ACT_PICCO_LOCK", UI)
+
+    def test_lock_cards_offline_only(self):
+        # Definition, not the forward declaration fn_slice would find.
+        build = UI.split("static void build_lock_cards(void)\n{", 1)[1] \
+                  .split("\nstatic void open_lock", 1)[0]
+        # Cached/local sources only: no network or heavy-job starters.
+        for banned in ("http", "fetch_start", "sync_start", "install_start",
+                       "refresh_start", "heavy_gate"):
+            self.assertNotIn(banned, build, f"lock card build touches {banned}")
+        self.assertIn("picco_briefing_text()", build)
+        self.assertIn("picco_lock_moon", build)
+        # Sleep screen (Dash mode) shows the same card list.
+        sleep = fn_slice("render_sleep")
+        self.assertIn("build_lock_cards()", sleep)
+        self.assertIn("draw_lock_card", sleep)
 
 
 def render_home_png(path):

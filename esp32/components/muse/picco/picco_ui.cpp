@@ -26,6 +26,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_tetris.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
+#include "picco_lockcards.h"
 #include "picco_reader.h"
 #include "picco_library.h"
 #include "picco_formats.h"
@@ -116,6 +117,7 @@ enum HubPage {
     HUB_TETRIS,    /* landscape Tetris (Apps grid, first tile) */
     HUB_WORDS,     /* toddler word game with dash (Apps grid, second tile) */
     HUB_CANTONESE, /* Cantonese lessons with dash (Apps grid, third tile) */
+    HUB_LOCK,      /* lock cards: dash + clock + rotating cached cards (Apps) */
 };
 
 enum KbTarget {
@@ -340,6 +342,21 @@ static int64_t s_can_blink_next_us = 0;
 static void open_cantonese(void);
 static void cantonese_action(int row);  /* ROW_BASE rows, page-checked */
 static void cantonese_save(void);
+
+/* Lock cards: logic in picco_lockcards.c; this page owns the built
+ * card list (cached/local data only, rebuilt on entry and on each
+ * sleep-screen draw), the rotation clock and the shown minute. The
+ * same list feeds the Dash sleep screen, so what rotates awake is
+ * what the panel holds asleep. Zero new handler ids: card/buttons
+ * reuse ROW_BASE rows, page-checked in on_row. */
+static picco_lock_card_t s_lock_cards[PICCO_LOCK_MAX_CARDS];
+static int s_lock_count = 0;
+static int s_lock_idx = 0;
+static int64_t s_lock_next_us = 0;   /* next 15 s rotation (awake) */
+static int s_lock_minute = -1;       /* clock minute last drawn */
+static void open_lock(void);
+static void lock_action(int row);    /* ROW_BASE rows, page-checked */
+static void build_lock_cards(void);
 
 static char s_kb_buf[160];
 static freeink::ui::KeyboardEntry s_kb_entry;
@@ -2458,10 +2475,9 @@ static bool app_json_string(const char *js, const char *key,
 
 static void scan_apps(void)
 {
-    /* Tetris, Words and Cantonese are firmware, not card files:
-     * synthetic first
-     * tiles, so they are always in Apps (even with no card) and
-     * can't be deleted. */
+    /* Tetris, Words, Cantonese and Lock cards are firmware, not card
+     * files: synthetic first tiles, so they are always in Apps (even
+     * with no card) and can't be deleted. */
     s_app_count = 0;
     AppEntry &tet = s_apps[s_app_count++];
     tet.path[0] = '\0';
@@ -2475,6 +2491,10 @@ static void scan_apps(void)
     can.path[0] = '\0';
     strlcpy(can.name, "Cantonese", sizeof(can.name));
     strlcpy(can.type, "cantonese", sizeof(can.type));
+    AppEntry &lok = s_apps[s_app_count++];
+    lok.path[0] = '\0';
+    strlcpy(lok.name, "Lock cards", sizeof(lok.name));
+    strlcpy(lok.type, "lock", sizeof(lok.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2530,6 +2550,7 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
     if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
     if (strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
+    if (strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2607,6 +2628,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
     return PICCO_ICON_APPS;
 }
 
@@ -3096,6 +3118,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
+    if (s_page == HUB_LOCK) { lock_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
@@ -4033,7 +4056,7 @@ static const char *setting_value(int row)
     static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large"};
     static const char *const ZONES[] = {"Left / right", "Top / bottom", "Off: buttons only"};
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
-    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash (updates while asleep)"};
+    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)"};
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
     case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size & 3];
@@ -4094,6 +4117,278 @@ static void on_setting(const freeink::ui::ActionEvent &ev, void *)
     activate_setting((int)(ev.action - ACT_PICCO_SET_BASE));
 }
 
+/* ─── Lock cards: dash + clock + rotating cached cards ──────────────────
+ * Harry: dash in the lockscreen, cards rotate every 15 s, scrollable,
+ * useful offline, always updating while awake-idle. Offline-first by
+ * construction: the list is built only from cached/local data (the
+ * briefing cache, news filenames on the card, quote/fortune tables,
+ * the computed moon, streak/continue, the newest cached xkcd title,
+ * dash's note) — no network, no heavy jobs, bounded SD scans. Sources
+ * without a cache yet (stocks/gas/sports/tides/transit/weather) get
+ * no placeholder card; their fetchers come with the API slice. */
+
+static picco_lock_card_t *lock_add(picco_lock_kind_t kind, const char *title)
+{
+    if (s_lock_count >= PICCO_LOCK_MAX_CARDS) return nullptr;
+    picco_lock_card_t *c = &s_lock_cards[s_lock_count++];
+    memset(c, 0, sizeof(*c));
+    c->kind = kind;
+    strlcpy(c->title, title, sizeof(c->title));
+    return c;
+}
+
+/* One headline from the news folder, picked by day so it changes
+ * daily (the random-news card). Two bounded passes, no allocation. */
+static bool lock_news_headline(uint32_t day, char *out, size_t cap)
+{
+    int count = 0;
+    DIR *d = opendir("/sdcard/news");
+    if (!d) return false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && count < 512) {
+        size_t l = strlen(e->d_name);
+        if (e->d_name[0] != '.' && l > 4 && strcmp(e->d_name + l - 4, ".txt") == 0) count++;
+    }
+    closedir(d);
+    if (!count) return false;
+    int target = (int)(day % (uint32_t)count), seen = 0;
+    d = opendir("/sdcard/news");
+    if (!d) return false;
+    bool ok = false;
+    while ((e = readdir(d)) != NULL) {
+        size_t l = strlen(e->d_name);
+        if (e->d_name[0] == '.' || l <= 4 || strcmp(e->d_name + l - 4, ".txt") != 0) continue;
+        if (seen++ == target) { ok = picco_lock_news_name(e->d_name, out, cap); break; }
+    }
+    closedir(d);
+    return ok;
+}
+
+/* Newest cached xkcd: highest <num>.json sidecar, title from its head. */
+static bool lock_comic_title(char *out, size_t cap, int *num_out)
+{
+    DIR *d = opendir(PICCO_COMICS_DIR);
+    if (!d) return false;
+    int best = 0;
+    struct dirent *e;
+    int scanned = 0;
+    while ((e = readdir(d)) != NULL && scanned < 512) {
+        scanned++;
+        int num = 0;
+        bool is_image = false;
+        if (picco_comics_cache_name(e->d_name, &num, &is_image) && !is_image &&
+            num > best && strstr(e->d_name, ".json"))
+            best = num;
+    }
+    closedir(d);
+    if (!best) return false;
+    char path[96];
+    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.json", best);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char head[1024];
+    size_t got = fread(head, 1, sizeof(head) - 1, f);
+    fclose(f);
+    head[got] = '\0';
+    if (!app_json_string(head, "title", out, cap) || !out[0]) return false;
+    *num_out = best;
+    return true;
+}
+
+static void build_lock_cards(void)
+{
+    s_lock_count = 0;
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    bool clock_set = lt.tm_year + 1900 >= 2025;
+    uint32_t day = clock_set ? (uint32_t)(now / 86400) : 0;
+
+    char body[192];
+    if (picco_lock_headline(picco_briefing_text(), body, sizeof(body))) {
+        picco_lock_card_t *c = lock_add(PICCO_LOCK_HEADLINE, "HEADLINE");
+        if (c) {
+            strlcpy(c->body, body, sizeof(c->body));
+            strlcpy(c->sub, "From your briefing - Dash News has more", sizeof(c->sub));
+        }
+    } else if (picco_sd_mounted() && lock_news_headline(day, body, sizeof(body))) {
+        picco_lock_card_t *c = lock_add(PICCO_LOCK_HEADLINE, "HEADLINE");
+        if (c) {
+            strlcpy(c->body, body, sizeof(c->body));
+            strlcpy(c->sub, "From Today - News on the card", sizeof(c->sub));
+        }
+    }
+    if (picco_lock_card_t *c = lock_add(PICCO_LOCK_QUOTE, "QUOTE OF THE DAY")) {
+        strlcpy(c->body, picco_lock_quote(day), sizeof(c->body));
+        snprintf(c->sub, sizeof(c->sub), "- %.60s", picco_lock_quote_author(day));
+    }
+    if (picco_lock_card_t *c = lock_add(PICCO_LOCK_FORTUNE, "DASH FORTUNE"))
+        strlcpy(c->body, picco_lock_fortune(day), sizeof(c->body));
+    if (clock_set) {
+        int illum = 0;
+        const char *name = "";
+        picco_lock_moon((int64_t)now, &illum, &name);
+        if (picco_lock_card_t *c = lock_add(PICCO_LOCK_MOON, "MOON OVER VANCOUVER")) {
+            snprintf(c->body, sizeof(c->body), "%.40s, %d%% lit", name, illum);
+            strlcpy(c->sub, "Computed on the Picco - no network needed", sizeof(c->sub));
+        }
+    }
+    int streak = effective_streak();
+    if (streak > 0 || s_doc_title[0]) {
+        if (picco_lock_card_t *c = lock_add(PICCO_LOCK_STREAK, "YOUR READING")) {
+            if (streak > 1)
+                snprintf(c->body, sizeof(c->body), "%d-day reading streak. Dash is proud.", streak);
+            else if (streak == 1)
+                strlcpy(c->body, "Reading streak started today. One more page?", sizeof(c->body));
+            else
+                strlcpy(c->body, "Your place is saved, right where you left it.", sizeof(c->body));
+            if (s_doc_title[0]) {
+                char title[64];
+                name_without_ext(s_doc_title, title, sizeof(title));
+                snprintf(c->sub, sizeof(c->sub), "Continue: %.60s", title);
+            }
+        }
+    }
+    int comic_num = 0;
+    if (picco_sd_mounted() && lock_comic_title(body, sizeof(body), &comic_num)) {
+        if (picco_lock_card_t *c = lock_add(PICCO_LOCK_COMIC, "MINI COMIC")) {
+            strlcpy(c->body, body, sizeof(c->body));
+            snprintf(c->sub, sizeof(c->sub), "xkcd #%d - tap Comics to read it", comic_num);
+        }
+    }
+    if (picco_sd_mounted()) {
+        FILE *nf = fopen("/sdcard/.picco_state/note.txt", "rb");
+        if (nf) {
+            char note[160];
+            size_t got = fread(note, 1, sizeof(note) - 1, nf);
+            fclose(nf);
+            note[got] = '\0';
+            while (got && (note[got - 1] == '\n' || note[got - 1] == '\r' || note[got - 1] == ' '))
+                note[--got] = '\0';
+            if (got) {
+                if (picco_lock_card_t *c = lock_add(PICCO_LOCK_NOTE, "DASH SAYS")) {
+                    strlcpy(c->body, note, sizeof(c->body));
+                    strlcpy(c->sub, "Left for you while you were away", sizeof(c->sub));
+                }
+            }
+        }
+    }
+    if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
+    if (s_lock_idx < 0) s_lock_idx = 0;
+}
+
+static void open_lock(void)
+{
+    build_lock_cards();
+    s_lock_idx = 0;
+    s_lock_minute = -1;
+    s_lock_next_us = esp_timer_get_time() + 15000000LL;
+    enter_page(HUB_LOCK);
+}
+
+/* ROW_BASE rows on the lock page: 0 = card (next), 1 = Prev, 2 = Next.
+ * A manual cycle restarts the 15 s rotation clock. */
+static void lock_action(int row)
+{
+    if (s_lock_count <= 0) build_lock_cards();
+    int dir = row == 1 ? -1 : 1;
+    s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, dir);
+    s_pet_frame++;   /* dash reacts: form/blink advance with the card */
+    s_lock_next_us = esp_timer_get_time() + 15000000LL;
+    request_draw();
+}
+
+/* Awake-idle rotation + clock minute. Partial-refresh friendly: one
+ * redraw per card change or minute change, never per tick. Battery:
+ * the page does no network/heavy work, and the normal idle auto-sleep
+ * still takes the device down (begin_sleep via muse_state_asleep). */
+static bool lock_tick(void)
+{
+    int64_t now_us = esp_timer_get_time();
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    int minute = lt.tm_year + 1900 >= 2025 ? lt.tm_hour * 60 + lt.tm_min : -1;
+    if (now_us >= s_lock_next_us) {
+        s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, 1);
+        s_pet_frame++;
+        s_lock_next_us = now_us + 15000000LL;
+        s_lock_minute = minute;
+        return true;
+    }
+    if (minute != s_lock_minute) {
+        s_lock_minute = minute;
+        return true;
+    }
+    return false;
+}
+
+/* Entering the sleep screen (or a quiet timer wake): start from the
+ * time-slot card and arm the 15 s awake rotation from there. */
+static void lock_sleep_arm(void)
+{
+    build_lock_cards();
+    time_t now = time(nullptr);
+    s_lock_idx = s_lock_count > 0 && now > 1700000000
+                     ? (int)((now / 900) % s_lock_count) : 0;
+    s_lock_next_us = esp_timer_get_time() + 15000000LL;
+}
+
+/* One card in a rounded box; shared by the lock page and the Dash
+ * sleep screen. Geometry is the caller's; text stays inside. */
+static void draw_lock_card(Screen &screen, Rect r, const picco_lock_card_t *c, bool tappable)
+{
+    auto &t = screen.frame().target();
+    t.stroke(r, Paint::solid(Color::Black), 3, 18);
+    draw_text_centered(r.x + r.width / 2, r.y + 22, FONT_M14, c->title, Color::DarkGray);
+    draw_wrapped(r.x + 24, r.y + 64, r.width - 48, FONT_M20, c->body, 5, 8, true);
+    if (c->sub[0])
+        draw_wrapped(r.x + 24, r.y + r.height - 58, r.width - 48, FONT_M14, c->sub, 2, 4, true,
+                     Color::DarkGray);
+    if (tappable)
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+}
+
+static void render_lock(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    draw_header(screen, "Lock cards", true);
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    bool clock_set = lt.tm_year + 1900 >= 2025;
+    if (clock_set) {
+        char clk[16], date[48];
+        snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
+        strftime(date, sizeof(date), "%A, %B %d", &lt);
+        draw_text_centered(g_w / 2, 72, FONT_M28, clk);
+        draw_text_centered(g_w / 2, 116, FONT_M16, date, Color::DarkGray);
+    } else {
+        draw_text_centered(g_w / 2, 84, FONT_M20, "Dash is keeping watch");
+    }
+    /* Dash large, transforming with the card (form cycles on rotation). */
+    draw_pet(screen, (g_w - 160) / 2, 152, 16, pet_mood());
+    if (s_lock_count <= 0) build_lock_cards();
+    if (s_lock_count > 0) {
+        if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
+        draw_lock_card(screen, Rect{24, 336, (int16_t)(g_w - 48), 300},
+                       &s_lock_cards[s_lock_idx], true);
+        /* Dots: where you are in the rotation. */
+        int dots_w = s_lock_count * 18 - 6;
+        for (int i = 0; i < s_lock_count; ++i) {
+            Rect dot{(int16_t)((g_w - dots_w) / 2 + i * 18), 652, 12, 12};
+            if (i == s_lock_idx) t.fill(dot, Paint::solid(Color::Black), 6);
+            else t.stroke(dot, Paint::solid(Color::Black), 2, 6);
+        }
+    }
+    draw_button(screen, Rect{24, 680, 140, 52}, "< Prev",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+    draw_button(screen, Rect{(int16_t)(g_w - 164), 680, 140, 52}, "Next >",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+    draw_text_centered(g_w / 2, 748, FONT_M14, "Swipe or tap the card - rotates every 15s",
+                       Color::DarkGray);
+}
+
 static uint8_t *s_sleep_cover;   /* 300 x 400 BW1, made when the sleep screen is drawn */
 
 static void render_sleep(Screen &screen)
@@ -4108,7 +4403,13 @@ static void render_sleep(Screen &screen)
     bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
 
     if (s_cfg.sleep == 3) {
-        /* Dash asleep: a different dream each time the timer wakes the Picco. */
+        /* Dash asleep + lock cards: dash large, clock, date, and one
+         * rotating card from cached/local data. The card index comes
+         * from the time slot, so each quiet timer wake (30 min dream
+         * cadence) shows the next card; while the device is awake on
+         * this screen (sync/OTA wait) the tick rotates it every 15 s.
+         * Rebuilt per draw: the list is small and the reads bounded,
+         * and a just-synced briefing shows without a reboot. */
         static const char *const NOTES[] = {
             "Dash is dreaming about your next chapter",
             "Shh. Dash is saving your page",
@@ -4116,33 +4417,27 @@ static void render_sleep(Screen &screen)
             "Back soon. Your book is right where you left it",
         };
         uint32_t n = (uint32_t)(now / 1800);
-        static char ai_note[120];
-        FILE *nf = fopen("/sdcard/.picco_state/note.txt", "rb");
-        if (nf) {
-            size_t got = fread(ai_note, 1, sizeof(ai_note) - 1, nf);
-            ai_note[got] = '\0';
-            fclose(nf);
-        } else {
-            ai_note[0] = '\0';   /* note deleted: don't keep showing the stale line */
-        }
+        build_lock_cards();
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
-        draw_pet(screen, px, 230, u, PET_DREAM);
+        draw_pet(screen, px, 64, u, PET_DREAM);
         if (n % 2 == 0) {
             /* a dream bubble with a little book */
-            Rect bub{(int16_t)(px + 13 * u), 150, 96, 70};
+            Rect bub{(int16_t)(px + 13 * u), 40, 96, 70};
             t.stroke(bub, Paint::solid(Color::Black), 3, 30);
             t.fill(Rect{(int16_t)(bub.x + 30), (int16_t)(bub.y + 18), 36, 34}, Paint::solid(Color::Black), 3);
         }
-        draw_wrapped(30, 440, g_w - 60, FONT_M16, (ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
+        draw_wrapped(30, 238, g_w - 60, FONT_M16, NOTES[n % 4], 2, 6, true);
         if (clock_set) {
-            draw_text_centered(g_w / 2, 520, FONT_M28, clk);
-            draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
+            draw_text_centered(g_w / 2, 296, FONT_M28, clk);
+            draw_text_centered(g_w / 2, 344, FONT_M16, date, Color::DarkGray);
         }
-        if (clock_set && effective_streak() > 1) {
-            char st[40];
-            snprintf(st, sizeof(st), "Reading streak: %d days", effective_streak());
-            draw_text_centered(g_w / 2, 610, FONT_M14, st);
+        if (s_lock_count > 0) {
+            int idx = clock_set ? (int)((now / 900) % s_lock_count) : s_lock_idx;
+            if (s_lock_next_us && esp_timer_get_time() < s_lock_next_us)
+                idx = s_lock_idx;   /* awake rotation owns the index */
+            draw_lock_card(screen, Rect{24, 392, (int16_t)(g_w - 48), 264},
+                           &s_lock_cards[idx], false);
         }
         draw_text_centered(g_w / 2, g_h - 60, FONT_M14, "Press Power to wake", Color::DarkGray);
         return;
@@ -4206,6 +4501,7 @@ static void begin_sleep(void)
     }
     s_page = HUB_SLEEP;
     s_sleep_ticks = 0;
+    if (s_cfg.sleep == 3) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
     navigation_changed();
@@ -6941,7 +7237,7 @@ static void go_back(void)
     } else if (s_page == HUB_ASSIST) {
         enter_page(s_assist_return);
     } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
-               s_page == HUB_CANTONESE) {
+               s_page == HUB_CANTONESE || s_page == HUB_LOCK) {
         tetris_pause();
         words_save_stars();
         cantonese_save();
@@ -7634,9 +7930,10 @@ void picco_hub_setup(App &app)
     }
     if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
     if (timer_wake) {
-        s_living_wake = true;   /* the sleep timer: sync and/or Inko's next dream, then back to sleep */
+        s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
+        if (s_cfg.sleep == 3) lock_sleep_arm();
         picco_eink_force_clean_next();
         app.on(ACT_PICCO_BACK, on_back);
         return;
@@ -7750,6 +8047,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
+    case HUB_LOCK:       render_lock(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -7920,6 +8218,10 @@ static void apply_key(int key)
          * (handle_key bypasses them, like Words). */
         cantonese_action(0);
         break;
+    case HUB_LOCK:
+        /* Side buttons cycle cards: Left/Prev, Right/Next, Select next. */
+        lock_action(key == PICCO_KEY_UP ? 1 : 2);
+        break;
     case HUB_COMICS:
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
@@ -7988,7 +8290,7 @@ static void handle_key(int key)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE) {
+    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
         s_pending_key = 0;
@@ -8020,7 +8322,7 @@ static void handle_key(int key)
 bool picco_hub_power_selects(void)
 {
     if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ || s_page == HUB_SLEEP ||
-        s_page == HUB_BOOT)
+        s_page == HUB_BOOT || s_page == HUB_LOCK)
         return false;
     return s_keys_used && esp_timer_get_time() - s_last_key_us < 15000000LL;
 }
@@ -8232,6 +8534,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
+    if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
@@ -8278,6 +8581,17 @@ static bool hub_tick_inner(void)
         return true;
     }
     if (s_page == HUB_SLEEP) {
+        /* Awake on the Dash sleep screen (quiet sync / OTA wait): the
+         * lock card rotates every 15 s, partial-refresh only. The
+         * normal path deep-sleeps in ~1.5 s, long before this fires,
+         * and battery guardian already gates the quiet wake itself. */
+        if (s_cfg.sleep == 3 && s_lock_next_us &&
+            esp_timer_get_time() >= s_lock_next_us) {
+            if (s_lock_count <= 0) build_lock_cards();
+            s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, 1);
+            s_lock_next_us = esp_timer_get_time() + 15000000LL;
+            request_draw();
+        }
         /* Woke on the timer: stay up (screen untouched but for the sleep screen)
          * until Wi-Fi has joined and the sync is done, then sleep again. */
         if (s_living_wake && quiet_sync_step()) return false;
@@ -8633,6 +8947,10 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     case HUB_COMICS:
         /* Doomscroll: swipe up/left for the next older comic. */
         comic_turn((vertical ? dy : dx) < 0 ? 1 : -1);
+        return true;
+    case HUB_LOCK:
+        /* Scrollable cards: swipe up/left next, down/right previous. */
+        lock_action((vertical ? dy : dx) < 0 ? 2 : 1);
         return true;
     case HUB_FRONTLIGHT:
         if (!vertical) {   /* drag a bar: the one the swipe started on (warmth is the lower one) */

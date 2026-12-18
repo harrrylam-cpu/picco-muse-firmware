@@ -1,0 +1,123 @@
+/* Host tests for picco_lockcards.c pure logic. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_lockcards.c \
+ *      ../picco_lockcards.c -o /tmp/t && /tmp/t
+ */
+#include "picco_lockcards.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    /* Rotation wraps both ways and survives junk input. */
+    CHECK(picco_lock_next(0, 5, 1) == 1);
+    CHECK(picco_lock_next(4, 5, 1) == 0);
+    CHECK(picco_lock_next(0, 5, -1) == 4);
+    CHECK(picco_lock_next(2, 5, -1) == 1);
+    CHECK(picco_lock_next(0, 1, 1) == 0);
+    CHECK(picco_lock_next(0, 0, 1) == 0);
+    CHECK(picco_lock_next(-3, 5, 1) == 1);
+    CHECK(picco_lock_next(99, 5, 1) == 0);
+    CHECK(picco_lock_next(99, 5, -1) == 3);
+
+    /* Quote/fortune tables: populated, card-sized, stable per day,
+     * changing across days, never NULL for any day value. */
+    CHECK(picco_lock_quote_count() >= 20);
+    CHECK(picco_lock_fortune_count() >= 20);
+    for (uint32_t d = 0; d < 400; d++) {
+        const char *q = picco_lock_quote(d);
+        const char *a = picco_lock_quote_author(d);
+        const char *f = picco_lock_fortune(d);
+        CHECK(q && q[0] && strlen(q) <= 110);
+        CHECK(a && a[0] && strlen(a) <= 32);
+        CHECK(f && f[0] && strlen(f) <= 110);
+        CHECK(picco_lock_quote(d) == q);      /* stable within the day */
+        CHECK(picco_lock_fortune(d) == f);
+    }
+    CHECK(strcmp(picco_lock_quote(0), picco_lock_quote(1)) != 0);
+    CHECK(picco_lock_quote(0xffffffffu) != NULL);
+    CHECK(picco_lock_fortune(0xffffffffu) != NULL);
+
+    /* Moon: known new moon 2000-01-06 18:14 UTC, full ~14.77 d later,
+     * first quarter ~7.38 d, last quarter ~22.15 d. */
+    int illum = -1;
+    const char *name = NULL;
+    picco_lock_moon(947182440LL, &illum, &name);
+    CHECK(illum >= 0 && illum <= 2);
+    CHECK(name && strcmp(name, "New moon") == 0);
+    picco_lock_moon(947182440LL + 1275721LL, &illum, &name); /* +half synodic */
+    CHECK(illum >= 98 && illum <= 100);
+    CHECK(name && strcmp(name, "Full moon") == 0);
+    picco_lock_moon(947182440LL + 637860LL, &illum, &name);  /* +quarter */
+    CHECK(illum >= 45 && illum <= 55);
+    CHECK(name && strcmp(name, "First quarter") == 0);
+    picco_lock_moon(947182440LL + 1913582LL, &illum, &name); /* +3/4 */
+    CHECK(illum >= 45 && illum <= 55);
+    CHECK(name && strcmp(name, "Last quarter") == 0);
+    /* Before the known new moon (negative ages) still works. */
+    picco_lock_moon(0, &illum, &name);
+    CHECK(illum >= 0 && illum <= 100 && name && name[0]);
+    picco_lock_moon(1766000000LL, NULL, NULL); /* NULL outs are safe */
+
+    /* Headline extraction: article-per-page format wins. */
+    char out[192];
+    const char *briefing =
+        "Richmond council approves new library branch\n"
+        "- The branch opens next spring near Steveston\n"
+        "- Funding passed 7-2 on Monday night\n"
+        "\n"
+        "Canucks win in overtime thriller\n"
+        "- Demko made 41 saves\n"
+        "\n"
+        "OPTIONS:\n1. Read more\n2. New items\n";
+    CHECK(picco_lock_headline(briefing, out, sizeof(out)));
+    CHECK(strcmp(out, "Richmond council approves new library branch") == 0);
+
+    /* Markdown heading + bold are stripped. */
+    CHECK(picco_lock_headline("## **Storm hits the coast tonight**\n- Winds to 90 km/h\n",
+                              out, sizeof(out)));
+    CHECK(strcmp(out, "Storm hits the coast tonight") == 0);
+
+    /* Old intro+bullets format: the intro line above bullets is used,
+     * never a bullet itself and never the OPTIONS block. */
+    CHECK(picco_lock_headline("Morning Harry, here is your Friday briefing\n"
+                              "- Rain later today\n- Markets flat\nOPTIONS:\n1. More\n",
+                              out, sizeof(out)));
+    CHECK(strstr(out, "briefing") != NULL);
+
+    /* No bullets: first substantial line; short lines skipped. */
+    CHECK(picco_lock_headline("Hi\n\nA very long headline about transit funding today\nmore\n",
+                              out, sizeof(out)));
+    CHECK(strstr(out, "transit funding") != NULL);
+
+    /* Empty / junk / tiny buffers fail cleanly. */
+    CHECK(!picco_lock_headline("", out, sizeof(out)));
+    CHECK(!picco_lock_headline(NULL, out, sizeof(out)));
+    CHECK(!picco_lock_headline("- only a bullet here, quite long\n", out, sizeof(out)));
+    CHECK(!picco_lock_headline(briefing, out, 8));
+    /* Long headline truncates at a word boundary within the buffer. */
+    char small[40];
+    CHECK(picco_lock_headline(briefing, small, sizeof(small)));
+    CHECK(strlen(small) < sizeof(small));
+    CHECK(small[strlen(small) - 1] != ' ');
+
+    /* News filenames become headlines. */
+    CHECK(picco_lock_news_name("2026-12-16_Hacker_News_big_story.txt", out, sizeof(out)));
+    CHECK(strcmp(out, "Hacker News big story") == 0);
+    CHECK(picco_lock_news_name("/sdcard/news/2026-12-18_Richmond-council-votes.txt",
+                               out, sizeof(out)));
+    CHECK(strcmp(out, "Richmond council votes") == 0);
+    CHECK(picco_lock_news_name("plain_headline_here.txt", out, sizeof(out)));
+    CHECK(strcmp(out, "plain headline here") == 0);
+    CHECK(!picco_lock_news_name("2026-12-16_a.txt", out, sizeof(out)));
+    CHECK(!picco_lock_news_name("", out, sizeof(out)));
+    CHECK(!picco_lock_news_name(NULL, out, sizeof(out)));
+
+    if (failures) printf("%d failures\n", failures);
+    else printf("all lockcards tests passed\n");
+    return failures ? 1 : 0;
+}
