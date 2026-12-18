@@ -1,0 +1,85 @@
+/*
+ * BOOX Picco — Dash Says, Daily Puzzle and the drawing pad: pure
+ * logic only (no drawing, NVS, timers or files), so it host-tests
+ * as-is (tests/test_picco_play.c). The hub pages in picco_ui.cpp own
+ * rendering, persistence and the SD card.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ─── Dash Says: watch dash flash a sequence, tap it back ─────────── */
+enum { PICCO_SAYS_PADS = 4, PICCO_SAYS_MAX = 64 };
+
+typedef struct {
+    uint32_t rng;
+    uint8_t seq[PICCO_SAYS_MAX];
+    int len;        /* sequence length this level */
+    int pos;        /* how much the player has repeated */
+    int level;      /* 1-based; len == level + 2, capped */
+    int score;
+    bool over;
+} picco_says_t;
+
+void picco_says_init(picco_says_t *g, uint32_t seed);
+/* Start the next level (or the first): appends one pad. Returns the
+ * new length. At the cap the sequence just replays. */
+int picco_says_next_level(picco_says_t *g);
+/* Tap a pad while repeating. Returns 1 correct-so-far, 2 level
+ * complete, 0 wrong (game over), -1 ignored (bad pad / already over). */
+int picco_says_tap(picco_says_t *g, int pad);
+
+/* ─── Daily Puzzle: unscramble the word, same for everyone that day ── */
+enum { PICCO_PUZZLE_CHOICES = 4, PICCO_PUZZLE_WORD_MAX = 12 };
+
+typedef struct {
+    char answer[PICCO_PUZZLE_WORD_MAX + 1];
+    char scrambled[PICCO_PUZZLE_WORD_MAX + 1];
+    char choices[PICCO_PUZZLE_CHOICES][PICCO_PUZZLE_WORD_MAX + 1];
+    int answer_pos;
+    uint32_t seed;
+} picco_puzzle_t;
+
+/* Deterministic from the seed (the hub passes YYYYMMDD for the daily,
+ * a timer seed for practice): same seed, same puzzle, every boot.
+ * The scramble is never the answer itself. */
+void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed);
+bool picco_puzzle_check(const picco_puzzle_t *p, int choice);
+int picco_puzzle_word_count(void);
+
+/* ─── Drawing pad canvas: 1-bit, MSB first, set bit = ink ────────────
+ * File format (.pdr): "PDR1" + uint16le width + uint16le height +
+ * rows of (w+7)/8 bytes. Same bit order as FreeInk BW1, so a saved
+ * drawing renders as a bitmap with no conversion (photo frame). */
+enum {
+    PICCO_DRAW_W = 440,
+    PICCO_DRAW_H = 520,
+    PICCO_DRAW_STRIDE = (PICCO_DRAW_W + 7) / 8,
+    PICCO_DRAW_BYTES = PICCO_DRAW_STRIDE * PICCO_DRAW_H,
+    PICCO_DRAW_HEADER = 8,
+};
+
+void picco_draw_clear(uint8_t *bits);
+bool picco_draw_get(const uint8_t *bits, int x, int y);
+/* Stamp a round brush (radius 0..12) centred at x,y; ink=false erases. */
+void picco_draw_stamp(uint8_t *bits, int x, int y, int radius, bool ink);
+/* Brush line between two points (drag segments interpolate). */
+void picco_draw_line(uint8_t *bits, int x0, int y0, int x1, int y1,
+                     int radius, bool ink);
+int picco_draw_ink_count(const uint8_t *bits);
+/* Serialize into out (needs PICCO_DRAW_HEADER + PICCO_DRAW_BYTES).
+ * Returns bytes written, 0 if cap is too small. */
+size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap);
+/* Parse a .pdr image into bits. False on bad magic/dims/short data;
+ * bits are left untouched then. */
+bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,73 @@
+/* Host tests: Dash Says, Daily Puzzle, drawing canvas/.pdr format.
+ * cc -Wall -Wextra -Werror -I.. test_picco_play.c ../picco_play.c */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../picco_play.h"
+
+int main(void)
+{
+    /* Says: level grows, correct taps, wrong ends, cap holds. */
+    picco_says_t g;
+    picco_says_init(&g, 12345);
+    assert(picco_says_next_level(&g) == 3);
+    for (int i = 0; i < g.len; i++) {
+        int r = picco_says_tap(&g, g.seq[i]);
+        assert(r == (i == g.len - 1 ? 2 : 1));
+    }
+    assert(g.score > 0);
+    picco_says_next_level(&g);
+    assert(g.len == 4 && g.level == 2);
+    int wrong = (g.seq[0] + 1) % PICCO_SAYS_PADS;
+    assert(picco_says_tap(&g, wrong) == 0 && g.over);
+    assert(picco_says_tap(&g, g.seq[0]) == -1);
+    picco_says_init(&g, 999);
+    for (int i = 0; i < 80; i++) picco_says_next_level(&g);
+    assert(g.len <= PICCO_SAYS_MAX);
+    for (int i = 0; i < g.len; i++) assert(g.seq[i] < PICCO_SAYS_PADS);
+
+    /* Puzzle: deterministic, scramble != answer, answer once. */
+    for (uint32_t seed = 20261218; seed < 20261218 + 60; seed++) {
+        picco_puzzle_t a, b;
+        picco_puzzle_make(&a, seed);
+        picco_puzzle_make(&b, seed);
+        assert(strcmp(a.answer, b.answer) == 0);
+        assert(strcmp(a.scrambled, a.answer) != 0);
+        assert(strlen(a.scrambled) == strlen(a.answer));
+        int hits = 0;
+        for (int i = 0; i < PICCO_PUZZLE_CHOICES; i++)
+            if (strcmp(a.choices[i], a.answer) == 0) hits++;
+        assert(hits == 1);
+        assert(picco_puzzle_check(&a, a.answer_pos));
+        assert(!picco_puzzle_check(&a, (a.answer_pos + 1) % 4));
+    }
+    assert(picco_puzzle_word_count() >= 40);
+
+    /* Drawing: stamp/line/erase/ink, .pdr roundtrip + rejection. */
+    static uint8_t bits[PICCO_DRAW_BYTES];
+    static uint8_t bits2[PICCO_DRAW_BYTES];
+    static uint8_t file[PICCO_DRAW_HEADER + PICCO_DRAW_BYTES];
+    picco_draw_clear(bits);
+    assert(picco_draw_ink_count(bits) == 0);
+    picco_draw_stamp(bits, 100, 100, 3, true);
+    assert(picco_draw_get(bits, 100, 100));
+    assert(picco_draw_ink_count(bits) > 10);
+    picco_draw_line(bits, 0, 0, 439, 519, 1, true);
+    assert(picco_draw_get(bits, 220, 260) || picco_draw_get(bits, 219, 259) ||
+           picco_draw_get(bits, 221, 261));
+    picco_draw_stamp(bits, 100, 100, 3, false);
+    assert(!picco_draw_get(bits, 100, 100));
+    size_t n = picco_draw_serialize(bits, file, sizeof(file));
+    assert(n == sizeof(file));
+    assert(memcmp(file, "PDR1", 4) == 0);
+    assert(picco_draw_parse(file, n, bits2));
+    assert(memcmp(bits, bits2, PICCO_DRAW_BYTES) == 0);
+    file[0] = 'X';
+    memset(bits2, 0xA5, sizeof(bits2));
+    assert(!picco_draw_parse(file, n, bits2));
+    assert(bits2[0] == 0xA5);   /* untouched on failure */
+    assert(!picco_draw_parse(file, 10, bits2));
+    assert(picco_draw_serialize(bits, file, 10) == 0);
+    printf("picco_play: all tests pass\n");
+    return 0;
+}

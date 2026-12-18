@@ -15,7 +15,14 @@ extern "C" {
 #endif
 
 /* Frontlight (I2C @ 0x38, dual-channel warm/cool LED driver) */
+/* set(): Harry's level -- persisted to NVS (debounced commit) and
+ * restored at boot before UI, so it survives sleep, crash and safe
+ * mode. apply_temp(): hardware only, never persisted and never
+ * changes the saved level (safe-mode readability, slide-switch off,
+ * quiet wakes). flush(): commit any pending debounced save now. */
 esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct);
+esp_err_t picco_frontlight_apply_temp(uint8_t brightness_pct, uint8_t warm_pct);
+void picco_frontlight_flush(void);
 void picco_frontlight_get(uint8_t *brightness_pct, uint8_t *warm_pct);
 
 /* Physical slide switch (GPIO6, active-low = ON/down) */

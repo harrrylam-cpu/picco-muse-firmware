@@ -303,6 +303,30 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
     return ESP_OK;
 }
 
+/* Debounced NVS commit: a slider drag fires set() per step; commit
+ * once 300 ms after the last change. A crash inside that window
+ * loses only the final step, never resets to a default. */
+static esp_timer_handle_t s_fl_save_timer;
+static volatile bool s_fl_dirty;
+static void fl_save_now(void)
+{
+    if (!s_fl_dirty) return;
+    s_fl_dirty = false;
+    nvs_handle_t h;
+    if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "fl_bri", s_fl_brightness);
+        nvs_set_u8(h, "fl_warm", s_fl_warm);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", s_fl_brightness, s_fl_warm);
+    }
+}
+static void fl_save_cb(void *arg) { (void)arg; fl_save_now(); }
+void picco_frontlight_flush(void)
+{
+    if (s_fl_save_timer) esp_timer_stop(s_fl_save_timer);
+    fl_save_now();
+}
 esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
 {
     if (brightness_pct > 100) brightness_pct = 100;
@@ -310,22 +334,36 @@ esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
     bool changed = brightness_pct != s_fl_brightness || warm_pct != s_fl_warm;
     s_fl_brightness = brightness_pct;
     s_fl_warm = warm_pct;
-
-    /* Skip the NVS commit when nothing changed (boot re-apply, drag steps
-     * that land on the same level): flash wear for no benefit. */
     if (changed) {
-        nvs_handle_t h;
-        if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_u8(h, "fl_bri", s_fl_brightness);
-            nvs_set_u8(h, "fl_warm", s_fl_warm);
-            nvs_commit(h);
-            nvs_close(h);
+        s_fl_dirty = true;
+        if (!s_fl_save_timer) {
+            const esp_timer_create_args_t args = {.callback = fl_save_cb, .name = "fl_save"};
+            esp_timer_create(&args, &s_fl_save_timer);
+        }
+        if (s_fl_save_timer) {
+            esp_timer_stop(s_fl_save_timer);
+            esp_timer_start_once(s_fl_save_timer, 300000);
+        } else {
+            fl_save_now();   /* no timer: commit immediately */
         }
     }
-
     if (!s_i2c_lock) return ESP_OK;
     xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
     esp_err_t err = fl_apply_locked(s_fl_brightness, s_fl_warm);
+    xSemaphoreGive(s_i2c_lock);
+    return err;
+}
+
+/* Hardware only: safe mode / slide-switch off / quiet wake must never
+ * overwrite Harry's saved level (the old safe-mode set(50) persisted
+ * 50% over his setting after every crash loop). */
+esp_err_t picco_frontlight_apply_temp(uint8_t brightness_pct, uint8_t warm_pct)
+{
+    if (brightness_pct > 100) brightness_pct = 100;
+    if (warm_pct > 100) warm_pct = 100;
+    if (!s_i2c_lock) return ESP_OK;
+    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    esp_err_t err = fl_apply_locked(brightness_pct, warm_pct);
     xSemaphoreGive(s_i2c_lock);
     return err;
 }
@@ -930,6 +968,7 @@ void picco_sleep_set_timer(uint64_t us) { s_sleep_timer_us = us; }
 void picco_enter_deep_sleep(void)
 {
     ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)%s", s_sleep_timer_us ? "" : ", no timer wake");
+    picco_frontlight_flush();   /* debounced save lands before sleep */
 
     /* 1. Turn off frontlight & put TMA525C touch into sleep */
     if (s_i2c_lock) {
@@ -1077,8 +1116,11 @@ static esp_err_t init(void)
     } else {
         nvs_handle_t h;
         if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
-            nvs_get_u8(h, "fl_warm", &s_fl_warm);
-            nvs_get_u8(h, "fl_bri", &s_fl_brightness);   /* retain Harry's level across sleep/wake */
+            esp_err_t e1 = nvs_get_u8(h, "fl_warm", &s_fl_warm);
+            esp_err_t e2 = nvs_get_u8(h, "fl_bri", &s_fl_brightness);
+            ESP_LOGI(TAG, "frontlight restore: bri %u%% (%s) warm %u%% (%s)",
+                     s_fl_brightness, e2 == ESP_OK ? "saved" : "default, none saved",
+                     s_fl_warm, e1 == ESP_OK ? "saved" : "default");
             nvs_close(h);
         }
         /* Quiet timer wakes (hourly sync/OTA) stay dark: apply 0 but keep

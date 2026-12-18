@@ -36,6 +36,7 @@ static const char *TAG = "picco.sync";
 static char s_gas_url[256];
 static char s_gas_token[128];
 static picco_sync_status_t s_status;
+static volatile bool s_cancel;   /* Harry tapped Stop sync */
 
 static void set_status(const char *msg)
 {
@@ -344,6 +345,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
     const size_t chunk_sz = 262144;
 
     for (;;) {
+        if (s_cancel) { ok = false; break; }   /* .part kept for resume */
         char url[512];
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
                  s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
@@ -393,7 +395,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
     fclose(f);
     if (!ok) {
-        remove(part_path);
+        if (!s_cancel) remove(part_path);   /* stopped: keep .part */
         return false;
     }
     remove(local_path);
@@ -587,6 +589,7 @@ static void download_items(cJSON *items, bool news)
     }
     s_status.total += todo;
     for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
+        if (s_cancel) break;
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
         cJSON *j_size = cJSON_GetObjectItem(it, "size");
@@ -672,7 +675,13 @@ static void sync_task(void *arg)
     s_seen_failed = false;
     libidx_begin();
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
-    libidx_finish();   /* before the RSS branch: its early finish must not skip the index */
+    libidx_finish();
+    if (s_cancel) {
+        cJSON_Delete(root);
+        free(s_seen); s_seen = NULL; s_seen_len = s_seen_cap = 0;
+        finish(false, "Sync stopped - tap Sync to resume");
+        return;
+    }   /* before the RSS branch: its early finish must not skip the index */
 
     if (refresh_rss) {
         cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
@@ -693,17 +702,22 @@ static void sync_task(void *arg)
             return;
         }
     }
-    download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
+    if (!s_cancel) download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
     int items = cJSON_GetArraySize(cJSON_GetObjectItem(root, "items"));
     cJSON_Delete(root);
 
     /* Both lists came through: what Drive no longer has goes from the card too.
      * (An empty list is more likely a problem than an empty Drive: nothing goes.) */
-    int removed = (items > 0 && !s_seen_failed) ? mirror_deletions() : 0;
+    /* Never mirror deletions after a stop: the seen list is partial. */
+    int removed = (!s_cancel && items > 0 && !s_seen_failed) ? mirror_deletions() : 0;
     free(s_seen);
     s_seen = NULL;
     s_seen_len = s_seen_cap = 0;
 
+    if (s_cancel) {
+        finish(false, "Sync stopped - tap Sync to resume");
+        return;
+    }
     /* Keep the device's copy of your sources current (catalogs live on the Picco). */
     picco_sources_refresh_blocking();
 
@@ -721,6 +735,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_status.running) return ESP_ERR_INVALID_STATE;
+    s_cancel = false;
     s_status.running = true;
     s_status.automatic = automatic;
     s_status.downloaded = 0;
@@ -734,5 +749,12 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
     return ESP_OK;
 }
 
+void picco_sync_stop(void)
+{
+    if (!s_status.running) return;
+    s_cancel = true;
+    set_status("Stopping sync...");
+    ESP_LOGI(TAG, "sync stop requested");
+}
 esp_err_t picco_sync_start(bool refresh_rss_first) { return start_sync(refresh_rss_first, false); }
 esp_err_t picco_sync_start_auto(void) { return start_sync(false, true); }

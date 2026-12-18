@@ -39,8 +39,8 @@ static const char *TAG = "picco.muse";
 #define SUB_LINE_MAX 16384        /* one subscription NDJSON line, PSRAM */
 #define ACK_MAX 2048
 #define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
-#define TIMEOUT_US 120000000LL /* hard cap even with a partial reply */
-#define NO_REPLY_TIMEOUT_US 45000000LL /* nothing arrived: cached briefing wins */
+#define TIMEOUT_US 240000000LL /* hard cap even with a partial reply */
+#define NO_REPLY_TIMEOUT_US 90000000LL /* research takes a while; status+Stop+cache show */
 #define BRIEFING_CACHE "/sdcard/.picco_state/dash-briefing.txt"
 
 static picco_muse_state_t s_state;
@@ -80,6 +80,18 @@ static bool s_acked, s_retried;
 static int64_t s_retry_at_us;
 static char s_prompt_full[1024];
 static bool s_news_turn;
+/* Return-path counters (Harry re-paired 2026-12-18: turn landed in
+ * this chat, dash replied, Picco showed nothing). Logged at finish
+ * so the next log names the exact drop point. */
+static int s_ev_seen, s_ev_accepted, s_ev_dropped;
+/* Seq spaces differ: live events (delta.*, agent.status) carry the
+ * stream seq; message.* rows carry the row seq. One shared dedupe
+ * dropped the assistant final as a "duplicate" after deltas. */
+static int64_t s_last_seq_live;
+static int64_t s_last_seq_row;
+static bool s_sub_ended;
+static int s_sub_resubscribes;
+static int64_t s_sub_retry_at_us;
 
 static void ensure_lock(void)
 {
@@ -180,6 +192,9 @@ static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int6
     *cancel_sub = s_sub_id;
     *cancel_post = s_post_id;
     s_sub_id = s_post_id = 0;
+    ESP_LOGI(TAG, "turn end ok=%d events=%d accepted=%d dropped=%d resub=%d reply=%uB",
+             (int)ok, s_ev_seen, s_ev_accepted, s_ev_dropped,
+             s_sub_resubscribes, (unsigned)strlen(s_reply));
     s_gen++;
     s_state.busy = false;
     s_state.ok = ok;
@@ -210,10 +225,28 @@ static void fail_locked(const char *status, int64_t *cancel_sub, int64_t *cancel
 
 static bool related_locked(const char *msg, const char *reply_to)
 {
-    (void)msg;
     if (!s_note_id[0]) return true;   /* ack not in yet: provisional */
     if (!reply_to[0]) return true;    /* unparented live replies follow the turn */
-    return strcmp(reply_to, s_note_id) == 0 || strcmp(reply_to, s_parent_id) == 0;
+    if (strcmp(reply_to, s_note_id) == 0 || strcmp(reply_to, s_parent_id) == 0)
+        return true;
+    /* The streaming message we already accepted owns its done/final. */
+    if (msg[0] && s_delta_msg[0] && strcmp(msg, s_delta_msg) == 0) return true;
+    return false;
+}
+
+/* Parent/thread fallback: the assistant row's reply_to may name a
+ * thread/parent id the ack never gave us. While a turn is active and
+ * acked, an assistant/delta event is dash answering this turn (the
+ * subscription is this paired session's own stream) — accept it and
+ * log the mismatch instead of silently dropping the reply. */
+static bool fallback_locked(const char *event, const char *msg)
+{
+    if (!s_state.busy || !s_acked || s_have_final || !msg[0]) return false;
+    if (strcmp(msg, s_note_id) == 0) return false;   /* our own echo */
+    return strcmp(event, "delta.text_append") == 0 ||
+           strcmp(event, "delta.message_start") == 0 ||
+           strcmp(event, "delta.message_done") == 0 ||
+           strcmp(event, "message.assistant") == 0;
 }
 
 static bool seen_locked(const char *msg)
@@ -244,59 +277,149 @@ static const char *field_str(const cJSON *obj, const char *key)
     return v ? v : "";
 }
 
-/* One subscription NDJSON line: {"type":"event","seq":N,"payload":{...}}.
- * Field names mirror muse_chat_link.c's row parser. Caller holds the lock. */
+/* One subscription NDJSON line. Wire shape (muse_chat_link.c /
+ * apps harness): {"event":"delta.text_append","payload":{...},
+ * "seq":N,"type":"event"} — the event name is at the ROOT, fields
+ * inside payload. The old parser looked for the event inside the
+ * payload only, so every real reply event parsed as event="" and
+ * was silently dropped (Harry 2026-12-18, after re-pairing).
+ * Caller holds the lock. */
+static const char *field2(const cJSON *a, const cJSON *b, const char *key)
+{
+    const char *v = field_str(a, key);
+    return v[0] ? v : field_str(b, key);
+}
+
 static void parse_event_locked(const char *line)
 {
     cJSON *root = cJSON_Parse(line);
-    if (!root) return;
+    if (!root) {
+        s_ev_dropped++;
+        ESP_LOGW(TAG, "event DROPPED (bad JSON, %uB): %.120s",
+                 (unsigned)strlen(line), line);
+        return;
+    }
     const cJSON *payload = cJSON_GetObjectItem(root, "payload");
     const cJSON *p = cJSON_IsObject(payload) ? payload : root;
-    const char *event = field_str(p, "event_name");
-    if (!event[0]) event = field_str(p, "event");
-    const char *msg = field_str(p, "message_id");
-    if (!msg[0]) msg = field_str(p, "id");
-    const char *reply_to = field_str(p, "reply_to_message_id");
-    if (!reply_to[0]) reply_to = field_str(p, "parent_message_id");
-    const char *text = field_str(p, "display_text");
-    if (!text[0]) text = field_str(p, "content");
-    if (!text[0]) text = field_str(p, "text");
+    const char *event = field2(root, p, "event");
+    if (!event[0]) event = field2(root, p, "event_name");
+    const char *msg = field2(p, root, "message_id");
+    if (!msg[0]) msg = field2(p, root, "id");
+    const char *reply_to = field2(p, root, "reply_to_message_id");
+    if (!reply_to[0]) reply_to = field2(p, root, "parent_message_id");
+    if (!reply_to[0]) reply_to = field2(p, root, "thread_id");
+    const char *text = field2(p, root, "display_text");
+    if (!text[0]) text = field2(p, root, "content");
+    if (!text[0]) text = field2(p, root, "text");
     const cJSON *ready = cJSON_GetObjectItem(p, "display_text_ready");
+    if (!cJSON_IsBool(ready)) ready = cJSON_GetObjectItem(root, "display_text_ready");
     bool is_ready = !cJSON_IsBool(ready) || cJSON_IsTrue(ready);
+    const cJSON *seqj = cJSON_GetObjectItem(root, "seq");
+    int64_t seq = cJSON_IsNumber(seqj) ? (int64_t)seqj->valuedouble : 0;
+
+    s_ev_seen++;
+    bool row_space = strncmp(event, "message.", 8) == 0;
+    int64_t *last_seq = row_space ? &s_last_seq_row : &s_last_seq_live;
+    /* The assistant final is never seq-deduped: losing it loses the
+     * whole reply; a repeat final is harmless (same text wins). */
+    bool is_final = strcmp(event, "message.assistant") == 0;
+    if (!is_final && seq > 0 && seq <= *last_seq) {
+        s_ev_dropped++;
+        ESP_LOGI(TAG, "event %s DROPPED (duplicate %s seq %lld <= %lld)",
+                 event, row_space ? "row" : "live",
+                 (long long)seq, (long long)*last_seq);
+        cJSON_Delete(root);
+        return;
+    }
+    if (seq > 0 && seq > *last_seq) *last_seq = seq;
+
+    if (strcmp(event, "agent.status") == 0) {
+        /* Dash is alive and working: keep the turn open, say so. */
+        s_ev_accepted++;
+        s_last_event_us = esp_timer_get_time();
+        const char *act = field2(p, root, "activity_code");
+        ESP_LOGI(TAG, "event agent.status activity=%s (dash working)", act);
+        set_status_locked(s_state.news ? "dash is researching fresh news..."
+                                       : "dash is working...");
+        cJSON_Delete(root);
+        return;
+    }
+    if (strcmp(event, "message.user") == 0) {
+        /* Our own turn echoing back: proof the post landed. */
+        s_ev_accepted++;
+        if (msg[0] && (strcmp(msg, s_note_id) == 0 ||
+                       strcmp(msg, s_parent_id) == 0))
+            s_acked = true;
+        ESP_LOGI(TAG, "event message.user msg=%s (turn echo, acked=%d)",
+                 msg, (int)s_acked);
+        s_last_event_us = esp_timer_get_time();
+        cJSON_Delete(root);
+        return;
+    }
 
     bool related = msg[0] && related_locked(msg, reply_to);
-    if (event[0] && strcmp(event, "delta.text_append") != 0)
+    bool fallback = !related && fallback_locked(event, msg);
+    if (strcmp(event, "delta.text_append") != 0 || fallback)
         ESP_LOGI(TAG, "event %s msg=%s reply_to=%s note=%s parent=%s %s",
-                 event, msg, reply_to, s_note_id, s_parent_id,
-                 related ? "accepted" : "DROPPED (id mismatch)");
-    if (related) {
-        if (strcmp(event, "delta.text_append") == 0) {
-            if (strcmp(s_delta_msg, msg) != 0) {
-                /* A new streaming message: commit any un-finalized delta of
-                 * the previous one rather than losing it. */
-                if (s_delta[0] && s_delta_msg[0]) commit_final_locked(s_delta_msg, s_delta);
-                s_delta[0] = '\0';
-                strlcpy(s_delta_msg, msg, sizeof(s_delta_msg));
-            }
-            append_text(s_delta, REPLY_MAX, text);
-            s_last_event_us = esp_timer_get_time();
-            set_status_locked("dash is writing...");
-            rebuild_reply_locked();
-        } else if (strcmp(event, "delta.message_done") == 0 ||
-                   (strcmp(event, "message.assistant") == 0 && is_ready)) {
-            /* Final text wins; fall back to the accumulated delta. */
-            const char *final = text[0] ? text
-                                : (strcmp(s_delta_msg, msg) == 0 ? s_delta : "");
-            char *copy = NULL;
-            if (final == s_delta && s_delta[0]) {
-                copy = psram(strlen(s_delta) + 1);
-                if (copy) strcpy(copy, s_delta);
-                final = copy ? copy : "";
-            }
-            commit_final_locked(msg, final);
-            free(copy);
-            s_last_event_us = esp_timer_get_time();
+                 event[0] ? event : "(none)", msg, reply_to,
+                 s_note_id, s_parent_id,
+                 related ? "accepted" : fallback ? "accepted (parent/thread fallback)"
+                                                  : "DROPPED (id mismatch)");
+    if (!related && !fallback) {
+        s_ev_dropped++;
+        cJSON_Delete(root);
+        return;
+    }
+    s_ev_accepted++;
+    s_last_event_us = esp_timer_get_time();
+    if (strcmp(event, "delta.message_start") == 0) {
+        if (strcmp(s_delta_msg, msg) != 0) {
+            if (s_delta[0] && s_delta_msg[0])
+                commit_final_locked(s_delta_msg, s_delta);
+            s_delta[0] = '\0';
+            strlcpy(s_delta_msg, msg, sizeof(s_delta_msg));
         }
+        set_status_locked("dash is writing...");
+    } else if (strcmp(event, "delta.text_append") == 0) {
+        if (strcmp(s_delta_msg, msg) != 0) {
+            /* A new streaming message: commit any un-finalized delta
+             * of the previous one rather than losing it. */
+            if (s_delta[0] && s_delta_msg[0])
+                commit_final_locked(s_delta_msg, s_delta);
+            s_delta[0] = '\0';
+            strlcpy(s_delta_msg, msg, sizeof(s_delta_msg));
+        }
+        append_text(s_delta, REPLY_MAX, text);
+        /* Partial deltas render live: seq bump redraws the page. */
+        set_status_locked("dash is writing...");
+        rebuild_reply_locked();
+    } else if (strcmp(event, "delta.message_done") == 0 ||
+               strcmp(event, "message.assistant") == 0) {
+        if (!is_ready && strcmp(event, "message.assistant") == 0) {
+            /* Persisted row before its text is ready: keep streaming,
+             * remember the message so its final is related. */
+            if (!s_delta_msg[0]) strlcpy(s_delta_msg, msg, sizeof(s_delta_msg));
+            ESP_LOGI(TAG, "event message.assistant msg=%s not ready yet", msg);
+            set_status_locked("dash is writing...");
+            cJSON_Delete(root);
+            return;
+        }
+        /* Final text wins; fall back to the accumulated delta. */
+        const char *final = text[0] ? text
+                            : (strcmp(s_delta_msg, msg) == 0 ? s_delta : "");
+        char *copy = NULL;
+        if (final == s_delta && s_delta[0]) {
+            copy = psram(strlen(s_delta) + 1);
+            if (copy) strcpy(copy, s_delta);
+            final = copy ? copy : "";
+        }
+        if (final[0]) commit_final_locked(msg, final);
+        else ESP_LOGW(TAG, "event %s msg=%s DROPPED (empty final, no delta)",
+                      event, msg);
+        free(copy);
+    } else {
+        s_ev_dropped++;
+        ESP_LOGI(TAG, "event %s DROPPED (unhandled type)", event);
     }
     cJSON_Delete(root);
 }
@@ -318,16 +441,19 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         return;
     }
     if (status) s_sub_status = status;
-    if ((status < 0 && !s_have_final) || s_sub_status >= 400) {
+    if (s_sub_status >= 400) {
         char msg[80];
         snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below",
-                 status ? status : s_sub_status);
+                 s_sub_status);
+        ESP_LOGW(TAG, "subscribe HTTP %d - failing turn", s_sub_status);
         fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);   /* sub already ended */
         return;
     }
-    if (s_sub_status == 200) {
+    /* Parse on 200 AND on status 0 (body chunk before/without the
+     * head status latched): gating on ==200 dropped reply chunks. */
+    if (s_sub_status == 0 || s_sub_status == 200) {
         for (size_t i = 0; i < len; i++) {
             char c = (char)data[i];
             if (c == '\n') {
@@ -340,15 +466,23 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
             } else if (s_line_len + 1 < SUB_LINE_MAX) {
                 s_line[s_line_len++] = c;
             } else {
+                if (!s_line_overflow)
+                    ESP_LOGW(TAG, "event line overflow (>%dB) - skipping line",
+                             SUB_LINE_MAX);
                 s_line_overflow = true;   /* skip to the newline, keep going */
             }
         }
     }
     if ((end || status < 0) && s_state.busy && !s_have_final) {
-        fail_locked("dash went quiet - cached briefing below", &cancel_sub, &cancel_post);
-        xSemaphoreGive(s_lock);
-        cancel_both(0, cancel_post);
-        return;
+        /* The subscription stream ended mid-turn (Link recycle, DMA
+         * teardown...). Don't fail the turn: tick re-subscribes (up
+         * to twice) so dash's reply still has a way back. */
+        s_sub_id = 0;
+        s_sub_ended = true;
+        s_sub_retry_at_us = esp_timer_get_time() + 1000000LL;
+        ESP_LOGW(TAG, "subscribe ended mid-turn (status=%d end=%d) - will re-subscribe",
+                 status, (int)end);
+        set_status_locked("Reconnecting to dash...");
     }
     xSemaphoreGive(s_lock);
 }
@@ -383,17 +517,23 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         cancel_both(cancel_sub, 0);
         return;
     }
+    ESP_LOGI(TAG, "chat/stream ack (%uB): %.300s",
+             (unsigned)s_ack_len, s_ack);
     cJSON *root = cJSON_Parse(s_ack);
     const cJSON *result = root ? cJSON_GetObjectItem(root, "result") : NULL;
     const cJSON *r = cJSON_IsObject(result) ? result : root;
     strlcpy(s_note_id, r ? field_str(r, "message_id") : "", sizeof(s_note_id));
+    if (!s_note_id[0] && r) strlcpy(s_note_id, field_str(r, "id"), sizeof(s_note_id));
     strlcpy(s_parent_id, r ? field_str(r, "reply_to_message_id") : "", sizeof(s_parent_id));
+    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "parent_message_id"), sizeof(s_parent_id));
+    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "thread_id"), sizeof(s_parent_id));
+    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "chat_id"), sizeof(s_parent_id));
     cJSON_Delete(root);
     if (!s_note_id[0]) {
-        fail_locked("dash didn't take it - cached briefing below", &cancel_sub, &cancel_post);
-        xSemaphoreGive(s_lock);
-        cancel_both(cancel_sub, 0);
-        return;
+        /* HTTP 200 but no id we recognise: the turn landed (Harry saw
+         * it in chat) — keep waiting and let the parent/thread
+         * fallback accept dash's reply instead of failing here. */
+        ESP_LOGW(TAG, "ack without message id - waiting with fallback matching");
     }
     s_acked = true;
     ESP_LOGI(TAG, "turn acked note=%s parent=%s, waiting on dash", s_note_id, s_parent_id);
@@ -456,6 +596,11 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
     s_seen_count = 0;
     s_have_final = false;
+    s_ev_seen = s_ev_accepted = s_ev_dropped = 0;
+    s_last_seq_live = s_last_seq_row = 0;
+    s_sub_ended = false;
+    s_sub_resubscribes = 0;
+    s_sub_retry_at_us = 0;
     s_acked = false;
     if (!is_retry) s_retried = false;
     s_retry_at_us = 0;
@@ -598,6 +743,43 @@ void picco_muse_tick(void)
         send_turn_retry(s_prompt_full, s_news_turn, true);
         return;
     }
+    /* Re-subscribe if the reply stream ended mid-turn. */
+    bool fire_resub = false;
+    uint32_t gen = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy && s_sub_ended && s_sub_resubscribes < 2 &&
+        esp_timer_get_time() > s_sub_retry_at_us && muse_link_req_ready()) {
+        s_sub_ended = false;
+        s_sub_resubscribes++;
+        s_line_len = 0;          /* a partial line from the dead stream */
+        s_line_overflow = false; /* must not prefix the new stream */
+        gen = s_gen;
+        fire_resub = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (fire_resub) {
+        int64_t sub_id = 0;
+        bool ok = open_req(true, "/chat/subscribe", &sub_id) &&
+                  muse_link_req_send(sub_id, "{}", 2, true, 5000);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (ok && s_state.busy && gen == s_gen) {
+            s_sub_id = sub_id;
+            s_sub_status = 0;
+            ESP_LOGI(TAG, "re-subscribed (%d) - reply path reopened",
+                     s_sub_resubscribes);
+            set_status_locked(s_state.news ? "dash is researching fresh news..."
+                                           : "dash is thinking...");
+            xSemaphoreGive(s_lock);
+        } else {
+            if (s_state.busy && gen == s_gen) {
+                s_sub_ended = true;   /* tick tries again / times out */
+                s_sub_retry_at_us = esp_timer_get_time() + 3000000LL;
+            }
+            xSemaphoreGive(s_lock);
+            if (sub_id) muse_link_req_cancel(sub_id);
+        }
+        return;
+    }
     int64_t cancel_sub = 0, cancel_post = 0;
     bool done = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -613,10 +795,12 @@ void picco_muse_tick(void)
             done = true;
         } else if (now - s_started_us > TIMEOUT_US ||
                    (s_reply[0] == '\0' &&
-                    now - s_started_us > NO_REPLY_TIMEOUT_US)) {
-            /* Never a silent minute-plus (Harry): no reply in 45 s
-             * falls back to the cached briefing with a clear status;
-             * a partial reply gets up to the 2 min hard cap. */
+                    now - (s_last_event_us > s_started_us ? s_last_event_us
+                                                           : s_started_us)
+                        > NO_REPLY_TIMEOUT_US)) {
+            /* No event at all for 90 s (agent.status/deltas reset the
+             * clock, so real research isn't cut off): cached briefing
+             * with a clear status. Partial reply: 4 min hard cap. */
             bool have = s_reply[0] != '\0';
             if (have) {
                 finish_locked(true, "dash took long - here's what arrived",
@@ -626,8 +810,11 @@ void picco_muse_tick(void)
                  * Picco is likely paired to a different dash account/VM
                  * than the one Harry is watching (2026-12-18). Cached
                  * briefing shows below; re-pairing is Harry's fix. */
+                ESP_LOGW(TAG, "acked but no reply events accepted "
+                              "(seen=%d dropped=%d) - check pairing/subscribe",
+                         s_ev_seen, s_ev_dropped);
                 finish_locked(false,
-                              "dash got it, no reply - paired to another dash? cached below",
+                              "dash got it, no reply came back - cached below",
                               &cancel_sub, &cancel_post);
             } else {
                 fail_locked("dash timed out - cached briefing below",

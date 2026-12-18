@@ -643,9 +643,11 @@ class MergedPagesTest(unittest.TestCase):
         self.assertIn('"Favorites + Recent"', body)
         # Starred label in the grid, and Search keeps the stars.
         self.assertIn('s_item_fav[idx] ? "* %.60s"', UI)
+        # Search now scans ALL books+manga+news (Harry: search did
+        # nothing over just Favorites+Recent), stars stay in Fav/Recent.
         search = fn_slice("open_search_results")
-        self.assertIn("build_recent_favorites()", search)
-        self.assertIn("s_item_fav[n] = s_item_fav[i]", search)
+        self.assertIn("s_search_idx", search)
+        self.assertIn("strcasestr", search)
 
     def test_apps_installed_first_store_below(self):
         body = fn_slice("render_apps")
@@ -679,12 +681,12 @@ class LibraryButtonsTest(unittest.TestCase):
             self.assertGreaterEqual(w, MIN_HIT)
         self.assertLessEqual(H - 60 + 48, H)
         # Labels fit their 88px buttons at FONT_M16.
-        for label in ("Refresh", "Download", "Syncing"):
+        for label in ("Refresh", "Download", "Stop"):
             self.assertLessEqual(len(label) * CHAR_W["FONT_M16"], 88 - 8, label)
         body = fn_slice("draw_list_footer")
         self.assertIn('"Refresh",', body)
         self.assertIn("ACT_PICCO_LIB_REFRESH", body)
-        self.assertIn('sy.running ? "Syncing" : "Download",', body)
+        self.assertIn('sy.running ? "Stop" : "Download",', body)  # Stop sync (Harry)
         self.assertIn("ACT_PICCO_SYNC_NOW", body)
         # Manga footer: First/Prev/Refresh/Download/Next/Latest slots.
         manga_rects = [(12, 64), (82, 64), (152, 80), (238, 88),
@@ -1237,6 +1239,97 @@ class MuseRoutingTest(unittest.TestCase):
         self.assertIn('set_stage_locked("waiting"', src)
         self.assertIn("DROPPED (id mismatch)", src)
         self.assertIn("if (!s_acked && !s_retried", src)
-        self.assertIn("paired to another dash? cached below", src)
+        self.assertIn("no reply came back - cached below", src)
         # Acked turns are never reposted (would duplicate in other account).
         self.assertIn("s_acked = true;", src)
+
+    def test_reply_return_path(self):
+        # Harry re-paired: turn landed, dash replied, Picco showed
+        # nothing. Event name is at the NDJSON root, not in payload.
+        src = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
+        self.assertIn('field2(root, p, "event")', src)
+        self.assertIn("accepted (parent/thread fallback)", src)
+        self.assertIn("fallback_locked", src)
+        self.assertIn("duplicate %s seq", src)
+        self.assertIn('"agent.status"', src)
+        self.assertIn("re-subscribed", src)
+        self.assertIn("s_sub_status == 0 || s_sub_status == 200", src)
+        self.assertIn("ack without message id - waiting with fallback", src)
+        self.assertIn("turn end ok=%d events=%d accepted=%d dropped=%d", src)
+        # Partial deltas render live via seq bump + rebuild.
+        self.assertIn("rebuild_reply_locked();", src)
+
+
+class PlaySearchBrightnessLibraryTest(unittest.TestCase):
+    """Dash Says/puzzle/draw/photo-frame + Search + brightness-after-
+    crash + library visibility (Harry 2026-12-18)."""
+
+    def ui(self):
+        return (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+
+    def test_play_tiles_pages_no_new_handlers(self):
+        src = self.ui()
+        for t in ('"Dash Says"', '"Daily Puzzle"', '"Draw"',
+                  "HUB_SAYS", "HUB_PUZZLE", "HUB_DRAW",
+                  "render_says", "render_puzzle", "render_draw",
+                  "says_best", "puz_streak", "/sdcard/drawings",
+                  "picco_hub_wants_drag", "draw_dash_cute"):
+            self.assertIn(t, src)
+        cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
+        self.assertIn("picco_play.c", cmake)
+
+    def test_photo_frame_sleep_style_4(self):
+        src = self.ui()
+        self.assertIn("Photo frame (drawings)", src)
+        self.assertIn("(s_cfg.sleep + 1) % 5", src)
+        self.assertIn("s_cfg.sleep > 4", src)
+        self.assertIn("draw_photo_frame", src)
+
+    def test_search_live_all_library(self):
+        src = self.ui()
+        self.assertIn("search_build_index", src)
+        self.assertIn('search_scan_dir("/sdcard/news"', src)
+        self.assertIn("search_filter_live", src)
+        self.assertIn("Type a title first", src)
+        self.assertIn("No matches - try fewer letters", src)
+        self.assertIn("open_search_entry", src)
+
+    def test_brightness_survives_crash(self):
+        src = self.ui()
+        board = (ROOT / "boards/board_boox_picco.c").read_text() \
+            if (ROOT / "boards/board_boox_picco.c").exists() else \
+            (ROOT / "components/muse/boards/board_boox_picco.c").read_text()
+        self.assertIn("picco_frontlight_apply_temp", src)
+        self.assertNotIn("picco_frontlight_set(50, warm)", src)
+        self.assertIn("fl_save", board)
+        self.assertIn("picco_frontlight_flush", board)
+        self.assertIn("frontlight restore", board)
+
+    def test_library_visibility(self):
+        src = self.ui()
+        reader_h = (ROOT / "components/muse/picco/picco_reader.h").read_text()
+        self.assertIn("#define PICCO_LIST_MAX 384", reader_h)
+        self.assertIn("count_recursive", src)
+        self.assertIn("library counts: news=%d", src)
+        self.assertIn("Search finds all", src)
+        reader_c = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn("picco_reader_last_total", reader_c)
+        self.assertIn("CAPPED", reader_c)
+
+    def test_seq_spaces_and_resub_buffer(self):
+        src = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
+        self.assertIn("s_last_seq_live", src)
+        self.assertIn("s_last_seq_row", src)
+        self.assertIn("is_final", src)
+        self.assertIn("must not prefix the new stream", src)
+
+
+class StopSyncTest(unittest.TestCase):
+    def test_stop_sync_everywhere(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        self.assertGreaterEqual(ui.count('"Stop sync"'), 3)
+        self.assertIn("picco_sync_stop()", ui)
+        sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
+        self.assertIn("Sync stopped - tap Sync to resume", sync)
+        self.assertIn("if (!s_cancel) remove(part_path)", sync)
+        self.assertIn("!s_cancel && items > 0", sync)

@@ -12,7 +12,9 @@
 extern "C" {
 #endif
 
-#define PICCO_LIST_MAX 96
+/* 384: Harry synced 700+ items and saw 6/4/35 -- the old 96 cap plus
+ * top-level-only counts hid most of the card. Items live in PSRAM. */
+#define PICCO_LIST_MAX 384
 
 typedef enum {
     PICCO_LIB_NEWS = 0,
@@ -53,6 +55,9 @@ int picco_book_read_state(const char *book_path, int *pct);
 
 /* List items inside /sdcard/{news,books,manga,muse} (or a specific subdirectory). */
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
+/* Entries the last picco_reader_list actually saw (before the cap):
+ * UI shows "384 of N" instead of silently hiding the rest. */
+int picco_reader_last_total(void);
 
 /* Open a text/markdown/news document into PSRAM, restoring saved byte offset. */
 esp_err_t picco_reader_open_text(const char *file_path);

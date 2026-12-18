@@ -141,6 +141,8 @@ static int cmp_manga_desc(const void *a, const void *b)
     return manga_key_cmp(ib, ia);
 }
 
+static int s_list_total;
+int picco_reader_last_total(void) { return s_list_total; }
 int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
 {
     if (!dir_path || !out || max_out <= 0 || !picco_sd_mounted()) return 0;
@@ -169,6 +171,7 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     else cmp = cmp_items_asc;
 
     int count = 0;
+    int total = 0;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
@@ -176,6 +179,7 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
             size_t nl = strlen(ent->d_name);
             if (nl > 5 && strcmp(ent->d_name + nl - 5, ".part") == 0) continue;
         }
+        total++;
         picco_item_t it;
         memset(&it, 0, sizeof(it));
         strlcpy(it.name, ent->d_name, sizeof(it.name));
@@ -200,6 +204,9 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
         }
     }
     closedir(d);
+    s_list_total = total;
+    ESP_LOGI("picco.reader", "scan %s: %d entries, showing %d%s",
+             dir_path, total, count, total > count ? " (CAPPED)" : "");
     qsort(out, (size_t)count, sizeof(picco_item_t), cmp);
     return count;
 }

@@ -1,0 +1,214 @@
+/* Dash Says / Daily Puzzle / drawing canvas: pure logic. */
+#include "picco_play.h"
+
+#include <string.h>
+
+static uint32_t rng_next(uint32_t *state)
+{
+    uint32_t x = *state ? *state : 0x9E3779B9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+/* ─── Dash Says ────────────────────────────────────────────────────── */
+
+void picco_says_init(picco_says_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->rng = seed ? seed : 0x51AB3u;
+    g->level = 0;
+}
+
+int picco_says_next_level(picco_says_t *g)
+{
+    if (g->over) return g->len;
+    g->level++;
+    int want = g->level + 2;
+    if (want > PICCO_SAYS_MAX) want = PICCO_SAYS_MAX;
+    while (g->len < want)
+        g->seq[g->len++] = (uint8_t)(rng_next(&g->rng) % PICCO_SAYS_PADS);
+    g->pos = 0;
+    return g->len;
+}
+
+int picco_says_tap(picco_says_t *g, int pad)
+{
+    if (g->over || pad < 0 || pad >= PICCO_SAYS_PADS || g->pos >= g->len)
+        return -1;
+    if (g->seq[g->pos] != (uint8_t)pad) {
+        g->over = true;
+        return 0;
+    }
+    g->pos++;
+    g->score += 10;
+    if (g->pos >= g->len) {
+        g->score += g->level * 5;
+        return 2;
+    }
+    return 1;
+}
+
+/* ─── Daily Puzzle ─────────────────────────────────────────────────── */
+
+static const char *const WORDS[] = {
+    "MANGA", "PICCO", "DASH", "READER", "CHAPTER", "LIBRARY",
+    "VANCOUVER", "RICHMOND", "HARBOUR", "MOUNTAIN", "RAINCOAT",
+    "COMIC", "STORY", "PUZZLE", "GARDEN", "AQUARIUM", "STARS",
+    "TREEHOUSE", "CANTONESE", "TETRIS", "WORDS", "STOCKS",
+    "WEATHER", "BRIEFING", "NEWS", "BOOKMARK", "PAGE", "INK",
+    "PAPER", "SCREEN", "BATTERY", "CHARGER", "BUTTON", "SWIPE",
+    "DRAWING", "PHOTO", "FRAME", "MEMORY", "SEQUENCE",
+    "HERO", "QUEST", "DRAGON", "CASTLE", "FOREST",
+    "OCEAN", "ISLAND", "BRIDGE", "MARKET", "FESTIVAL", "LANTERN",
+};
+
+int picco_puzzle_word_count(void)
+{
+    return (int)(sizeof(WORDS) / sizeof(WORDS[0]));
+}
+
+void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed)
+{
+    memset(p, 0, sizeof(*p));
+    p->seed = seed;
+    uint32_t rng = seed * 2654435761u + 97u;
+    int n = picco_puzzle_word_count();
+    int idx = (int)(rng_next(&rng) % (uint32_t)n);
+    const char *word = WORDS[idx];
+    size_t len = strlen(word);
+    memcpy(p->answer, word, len + 1);
+
+    /* Scramble until it differs from the answer (bounded tries; a
+     * rotation is the guaranteed-different fallback). */
+    memcpy(p->scrambled, word, len + 1);
+    for (int tries = 0; tries < 24; tries++) {
+        for (size_t i = len; i > 1; i--) {
+            size_t j = rng_next(&rng) % i;
+            char tmp = p->scrambled[i - 1];
+            p->scrambled[i - 1] = p->scrambled[j];
+            p->scrambled[j] = tmp;
+        }
+        if (strcmp(p->scrambled, p->answer) != 0) break;
+        if (tries == 23 && len > 1) {
+            char first = p->scrambled[0];
+            memmove(p->scrambled, p->scrambled + 1, len - 1);
+            p->scrambled[len - 1] = first;
+        }
+    }
+
+    /* Choices: answer + 3 distinct other words, shuffled. */
+    int picks[PICCO_PUZZLE_CHOICES];
+    picks[0] = idx;
+    int got = 1;
+    while (got < PICCO_PUZZLE_CHOICES) {
+        int c = (int)(rng_next(&rng) % (uint32_t)n);
+        bool dup = false;
+        for (int i = 0; i < got; i++)
+            if (picks[i] == c || strcmp(WORDS[picks[i]], WORDS[c]) == 0)
+                dup = true;
+        if (!dup) picks[got++] = c;
+    }
+    for (int i = PICCO_PUZZLE_CHOICES; i > 1; i--) {
+        int j = (int)(rng_next(&rng) % (uint32_t)i);
+        int tmp = picks[i - 1];
+        picks[i - 1] = picks[j];
+        picks[j] = tmp;
+    }
+    for (int i = 0; i < PICCO_PUZZLE_CHOICES; i++) {
+        size_t wl = strlen(WORDS[picks[i]]);
+        memcpy(p->choices[i], WORDS[picks[i]], wl + 1);
+        if (picks[i] == idx) p->answer_pos = i;
+    }
+}
+
+bool picco_puzzle_check(const picco_puzzle_t *p, int choice)
+{
+    return choice >= 0 && choice < PICCO_PUZZLE_CHOICES &&
+           choice == p->answer_pos;
+}
+
+/* ─── Drawing canvas ───────────────────────────────────────────────── */
+
+void picco_draw_clear(uint8_t *bits)
+{
+    memset(bits, 0, PICCO_DRAW_BYTES);
+}
+
+bool picco_draw_get(const uint8_t *bits, int x, int y)
+{
+    if (x < 0 || y < 0 || x >= PICCO_DRAW_W || y >= PICCO_DRAW_H)
+        return false;
+    return (bits[y * PICCO_DRAW_STRIDE + x / 8] >> (7 - (x % 8))) & 1;
+}
+
+static void set_px(uint8_t *bits, int x, int y, bool ink)
+{
+    if (x < 0 || y < 0 || x >= PICCO_DRAW_W || y >= PICCO_DRAW_H) return;
+    uint8_t *b = &bits[y * PICCO_DRAW_STRIDE + x / 8];
+    uint8_t mask = (uint8_t)(1u << (7 - (x % 8)));
+    if (ink) *b |= mask;
+    else *b &= (uint8_t)~mask;
+}
+
+void picco_draw_stamp(uint8_t *bits, int x, int y, int radius, bool ink)
+{
+    if (radius < 0) radius = 0;
+    if (radius > 12) radius = 12;
+    for (int dy = -radius; dy <= radius; dy++)
+        for (int dx = -radius; dx <= radius; dx++)
+            if (dx * dx + dy * dy <= radius * radius + radius)
+                set_px(bits, x + dx, y + dy, ink);
+}
+
+void picco_draw_line(uint8_t *bits, int x0, int y0, int x1, int y1,
+                     int radius, bool ink)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    int steps = dx < 0 ? -dx : dx;
+    int ay = dy < 0 ? -dy : dy;
+    if (ay > steps) steps = ay;
+    if (steps == 0) {
+        picco_draw_stamp(bits, x0, y0, radius, ink);
+        return;
+    }
+    for (int i = 0; i <= steps; i++)
+        picco_draw_stamp(bits, x0 + dx * i / steps, y0 + dy * i / steps,
+                         radius, ink);
+}
+
+int picco_draw_ink_count(const uint8_t *bits)
+{
+    int n = 0;
+    for (int i = 0; i < PICCO_DRAW_BYTES; i++) {
+        uint8_t b = bits[i];
+        while (b) { n += b & 1; b >>= 1; }
+    }
+    return n;
+}
+
+size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap)
+{
+    size_t need = PICCO_DRAW_HEADER + PICCO_DRAW_BYTES;
+    if (cap < need) return 0;
+    memcpy(out, "PDR1", 4);
+    out[4] = (uint8_t)(PICCO_DRAW_W & 0xFF);
+    out[5] = (uint8_t)(PICCO_DRAW_W >> 8);
+    out[6] = (uint8_t)(PICCO_DRAW_H & 0xFF);
+    out[7] = (uint8_t)(PICCO_DRAW_H >> 8);
+    memcpy(out + PICCO_DRAW_HEADER, bits, PICCO_DRAW_BYTES);
+    return need;
+}
+
+bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits)
+{
+    if (len < PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) return false;
+    if (memcmp(data, "PDR1", 4) != 0) return false;
+    int w = data[4] | (data[5] << 8);
+    int h = data[6] | (data[7] << 8);
+    if (w != PICCO_DRAW_W || h != PICCO_DRAW_H) return false;
+    memcpy(bits, data + PICCO_DRAW_HEADER, PICCO_DRAW_BYTES);
+    return true;
+}

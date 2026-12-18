@@ -32,6 +32,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_story.h"
 #include "picco_btremote.h"
 #include "picco_dashworld.h"
+#include "picco_play.h"
 extern "C" {
 #include "muse_ble.h"
 }
@@ -129,6 +130,9 @@ enum HubPage {
     HUB_STOCKS,    /* paper-trading game, dash coaches (Apps grid) */
     HUB_STORY,     /* AI Story + AI Manga generator (Apps grid) */
     HUB_BTREMOTE,  /* BLE HID keyboard/media remote (Apps grid) */
+    HUB_SAYS,      /* Dash Says memory game (Apps grid) */
+    HUB_PUZZLE,    /* Daily puzzle (Apps grid) */
+    HUB_DRAW,      /* Drawing pad (Apps grid) */
 };
 
 enum KbTarget {
@@ -422,6 +426,12 @@ static int64_t s_stk_cache_check_us = 0;
 static int64_t s_stk_cache_mtime = -1;
 static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
+static void open_says(void);
+static void open_puzzle(bool daily);
+static void open_draw(void);
+static void says_action(int row);
+static void puzzle_action(int row);
+static void draw_action(int row);
 static void pet_scene_action(int row); /* scene chips, ROW_BASE page-checked */
 static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
 static void stocks_save(void);
@@ -695,24 +705,38 @@ static void enter_page(HubPage p)
     save_ui_state();
 }
 
-static int count_dir(const char *path)
+/* Counts must match the card (Harry: 700+ synced, saw 6/4/35).
+ * Top-level-only counting hid every chapter inside a series folder.
+ * News = article files, Books = book files (recursive), Manga =
+ * chapters (series subfolders + loose chapter files/folders). */
+static int count_recursive(const char *path, int depth, int budget)
 {
     DIR *d = opendir(path);
     if (!d) return 0;
     int n = 0;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] != '.') n++;
+    char child[224];
+    while ((e = readdir(d)) != NULL && budget > 0) {
+        if (e->d_name[0] == '.') continue;
+        size_t nl = strlen(e->d_name);
+        if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
+        budget--;
+        snprintf(child, sizeof(child), "%.120s/%.100s", path, e->d_name);
+        struct stat st;
+        bool is_dir = stat(child, &st) == 0 && S_ISDIR(st.st_mode);
+        if (is_dir && depth > 0) n += count_recursive(child, depth - 1, budget);
+        else n++;
     }
     closedir(d);
     return n;
 }
-
 static void refresh_counts(void)
 {
-    s_counts[0] = count_dir("/sdcard/news");
-    s_counts[1] = count_dir("/sdcard/books");
-    s_counts[2] = count_dir("/sdcard/manga");
+    s_counts[0] = count_recursive("/sdcard/news", 1, 4096);
+    s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
+    s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
+    ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
+             s_counts[0], s_counts[1], s_counts[2]);
 }
 
 /* ─── Resume: where you were, kept in NVS across deep sleep and power-off ── */
@@ -1092,10 +1116,11 @@ static void apply_light_switch(bool on)
     picco_frontlight_get(&bri, &warm);
     ESP_LOGI("picco.hub", "slide switch: light %s", on ? "on" : "off");
     if (on) {
-        picco_frontlight_set(s_fl_level ? s_fl_level : 50, warm);
+        /* Restore Harry's saved level (board NVS), not a default. */
+        picco_frontlight_apply_temp(bri ? bri : (s_fl_level ? s_fl_level : 50), warm);
     } else {
         if (bri > 0) s_fl_level = bri;
-        picco_frontlight_set(0, warm);
+        picco_frontlight_apply_temp(0, warm);   /* never persist 0 over his level */
     }
 }
 
@@ -1114,6 +1139,13 @@ static void open_library(picco_lib_t lib, const char *dir)
     s_list_offset = 0;
     s_list_focus = s_item_count > 0 ? 0 : -1;
     enter_page(HUB_LIST);
+    int total = picco_reader_last_total();
+    if (total > s_item_count) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "Showing %d of %d - Search finds all",
+                 s_item_count, total);
+        toast(msg);
+    }
 }
 
 /* Recent: newest books + manga merged by added-time, current read pinned
@@ -1215,28 +1247,112 @@ static void open_recent_favorites(void)
     enter_page(HUB_LIST);
 }
 
-/* Search books + manga by name (case-insensitive substring), over the
- * merged Favorites + Recent list so an old favorite is still findable. */
+/* Search ALL of books + manga + news (Harry: "search bar did
+ * nothing" -- it only filtered Favorites+Recent, capped at 96, with
+ * no live feedback and an empty query silently returning). The card
+ * is scanned once when Search opens into a PSRAM index; every
+ * keystroke filters it live, top matches tappable on the keyboard
+ * page, OK opens the full tappable results list. */
+#define SEARCH_INDEX_MAX 4096
+struct SearchEntry { char path[192]; char name[96]; bool is_dir; };
+static SearchEntry *s_search_idx;
+static int s_search_n;
+static int s_search_hits;          /* live match count for s_kb_buf */
+static int s_search_top[4];        /* index rows shown on keyboard */
+static void search_scan_dir(const char *dir, int depth)
+{
+    if (s_search_n >= SEARCH_INDEX_MAX) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s_search_n < SEARCH_INDEX_MAX) {
+        if (e->d_name[0] == '.') continue;
+        size_t nl = strlen(e->d_name);
+        if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
+        SearchEntry *en = &s_search_idx[s_search_n];
+        snprintf(en->path, sizeof(en->path), "%.100s/%.90s", dir, e->d_name);
+        strlcpy(en->name, e->d_name, sizeof(en->name));
+        struct stat st;
+        en->is_dir = stat(en->path, &st) == 0 && S_ISDIR(st.st_mode);
+        s_search_n++;
+        if (en->is_dir && depth > 0) search_scan_dir(en->path, depth - 1);
+    }
+    closedir(d);
+}
+static void search_build_index(void)
+{
+    if (!s_search_idx)
+        s_search_idx = (SearchEntry *)heap_caps_calloc(SEARCH_INDEX_MAX, sizeof(SearchEntry),
+                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_search_n = 0;
+    s_search_hits = 0;
+    for (int i = 0; i < 4; i++) s_search_top[i] = -1;
+    if (!s_search_idx || !picco_sd_mounted()) return;
+    search_scan_dir("/sdcard/books", 2);
+    search_scan_dir("/sdcard/manga", 2);
+    search_scan_dir("/sdcard/news", 1);
+    ESP_LOGI("picco.hub", "search index: %d entries (books+manga+news)", s_search_n);
+}
+static void search_filter_live(void)
+{
+    s_search_hits = 0;
+    for (int i = 0; i < 4; i++) s_search_top[i] = -1;
+    if (!s_kb_buf[0]) return;
+    for (int i = 0; i < s_search_n; i++) {
+        if (strcasestr(s_search_idx[i].name, s_kb_buf) ||
+            strcasestr(s_search_idx[i].path, s_kb_buf)) {
+            if (s_search_hits < 4) s_search_top[s_search_hits] = i;
+            s_search_hits++;
+        }
+    }
+}
 static void open_search_results(const char *query)
 {
     clear_thumbs();
-    build_recent_favorites();
-    strlcpy(s_list_title, "Search", sizeof(s_list_title));
+    s_cur_lib = PICCO_LIB_RECENT;   /* row-open handles dirs/files/news */
+    strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
+    memset(s_item_fav, 0, sizeof(s_item_fav));
     int n = 0;
-    for (int i = 0; i < s_item_count; ++i) {
-        if (strcasestr(s_items[i].name, query)) {
-            s_items[n] = s_items[i];
-            s_item_fav[n] = s_item_fav[i];
-            n++;
-        }
+    for (int i = 0; i < s_search_n && n < PICCO_LIST_MAX; i++) {
+        if (!strcasestr(s_search_idx[i].name, query) &&
+            !strcasestr(s_search_idx[i].path, query)) continue;
+        picco_item_t *it = &s_items[n++];
+        memset(it, 0, sizeof(*it));
+        strlcpy(it->path, s_search_idx[i].path, sizeof(it->path));
+        strlcpy(it->name, s_search_idx[i].name, sizeof(it->name));
+        it->is_dir = s_search_idx[i].is_dir;
     }
     s_item_count = n;
+    snprintf(s_list_title, sizeof(s_list_title), "Search: %.20s", query);
     s_list_offset = 0;
     s_list_focus = n > 0 ? 0 : -1;
     enter_page(HUB_LIST);
-    char msg[64];
-    snprintf(msg, sizeof(msg), "%d result%s for %.24s", n, n == 1 ? "" : "s", query);
+    char msg[80];
+    if (n == 0)
+        snprintf(msg, sizeof(msg), "No matches for %.24s - try fewer letters", query);
+    else
+        snprintf(msg, sizeof(msg), "%d result%s for %.24s%s", s_search_hits,
+                 s_search_hits == 1 ? "" : "s", query,
+                 s_search_hits > n ? " (first 384 shown)" : "");
     toast(msg);
+    ESP_LOGI("picco.hub", "search '%s': %d hits, %d listed", query, s_search_hits, n);
+}
+static void open_search_entry(int idx)
+{
+    if (idx < 0 || idx >= s_search_n) return;
+    /* Route through the results list so Back/open logic is shared. */
+    s_search_hits = 1;
+    clear_thumbs();
+    s_cur_lib = PICCO_LIB_RECENT;
+    strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
+    memset(s_item_fav, 0, sizeof(s_item_fav));
+    memset(&s_items[0], 0, sizeof(s_items[0]));
+    strlcpy(s_items[0].path, s_search_idx[idx].path, sizeof(s_items[0].path));
+    strlcpy(s_items[0].name, s_search_idx[idx].name, sizeof(s_items[0].name));
+    s_items[0].is_dir = s_search_idx[idx].is_dir;
+    s_item_count = 1;
+    strlcpy(s_list_title, "Search", sizeof(s_list_title));
+    open_list_item(0);
 }
 
 static void open_keyboard(KbTarget target, HubPage ret_page)
@@ -1245,6 +1361,7 @@ static void open_keyboard(KbTarget target, HubPage ret_page)
     s_kb_return = ret_page;
     s_kb_buf[0] = '\0';
     s_kb_entry.attach(s_kb_buf, sizeof(s_kb_buf));
+    if (target == KB_LIBRARY_SEARCH) search_build_index();
     enter_page(HUB_KEYBOARD);
 }
 
@@ -2141,9 +2258,9 @@ static void render_safe(Screen &screen)
     strlcpy(rows[3].label, "Clear safe mode & reboot", sizeof(rows[3].label));
     strlcpy(rows[3].sub, "Try a normal start again", sizeof(rows[3].sub));
     rows[3].enabled = !up.running && !sy.running;
-    strlcpy(rows[4].label, sy.running ? "Syncing..." : "Sync now", sizeof(rows[4].label));
+    strlcpy(rows[4].label, sy.running ? "Stop sync" : "Sync now", sizeof(rows[4].label));
     snprintf(rows[4].sub, sizeof(rows[4].sub), "%.90s", sy.status[0] ? sy.status : "Manual only in safe mode");
-    rows[4].enabled = !sy.running;
+    rows[4].enabled = true;   /* Stop while running */
     strlcpy(rows[5].label, "Sleep", sizeof(rows[5].label));
     strlcpy(rows[5].sub, "Wakes back into safe mode", sizeof(rows[5].sub));
     rows[5].enabled = true;
@@ -2189,10 +2306,14 @@ static void activate_safe(int row)
         toast("Clearing safe mode");
         picco_safemode_clear_and_reboot();
         break;
-    case 4:
-        if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+    case 4: {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        if (sy.running) { picco_sync_stop(); toast("Stopping sync..."); }
+        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
         else toast("Syncing");
         break;
+    }
     case 5:
         begin_sleep();
         return;
@@ -2653,6 +2774,18 @@ static void scan_apps(void)
     dw.path[0] = '\0';
     strlcpy(dw.name, "Dash World", sizeof(dw.name));
     strlcpy(dw.type, "dashworld", sizeof(dw.type));
+    AppEntry &dsy = s_apps[s_app_count++];
+    dsy.path[0] = '\0';
+    strlcpy(dsy.name, "Dash Says", sizeof(dsy.name));
+    strlcpy(dsy.type, "says", sizeof(dsy.type));
+    AppEntry &puz = s_apps[s_app_count++];
+    puz.path[0] = '\0';
+    strlcpy(puz.name, "Daily Puzzle", sizeof(puz.name));
+    strlcpy(puz.type, "puzzle", sizeof(puz.type));
+    AppEntry &drw = s_apps[s_app_count++];
+    drw.path[0] = '\0';
+    strlcpy(drw.name, "Draw", sizeof(drw.name));
+    strlcpy(drw.type, "draw", sizeof(drw.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2720,6 +2853,9 @@ static void open_app(int i)
     }
     if (strcmp(s_apps[i].type, "btremote") == 0) { open_btremote(); return; }
     if (strcmp(s_apps[i].type, "dashworld") == 0) { pet_load(); enter_page(HUB_PET); return; }
+    if (strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
+    if (strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
+    if (strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -2803,6 +2939,9 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     if (strcmp(type, "dashworld") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "says") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "puzzle") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
     return PICCO_ICON_APPS;
 }
 
@@ -3292,6 +3431,11 @@ static void assist_send(const char *task, const char *question);
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
+    if (s_page == HUB_KEYBOARD && s_kb_target == KB_LIBRARY_SEARCH) {
+        if (row >= 0 && row < 4 && s_search_top[row] >= 0)
+            open_search_entry(s_search_top[row]);
+        return;
+    }
     if (s_endcard) { endcard_action(row); return; }
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
@@ -3300,6 +3444,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_STOCKS) { stocks_action(row); return; }
     if (s_page == HUB_STORY) { story_action(row); return; }
     if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }
+    if (s_page == HUB_SAYS) { says_action(row); return; }
+    if (s_page == HUB_PUZZLE) { puzzle_action(row); return; }
+    if (s_page == HUB_DRAW) { draw_action(row); return; }
     if (s_page == HUB_PET) { pet_scene_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
@@ -4072,7 +4219,7 @@ static void load_cfg(void)
     if (s_cfg.size > 5) s_cfg.size = 1;
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
-    if (s_cfg.sleep > 3) s_cfg.sleep = 0;
+    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
     if (s_cfg.spacing > 2) s_cfg.spacing = 1;
     if (s_cfg.margins > 2) s_cfg.margins = 1;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
@@ -4104,7 +4251,7 @@ static void save_cfg(void)
     if (s_cfg.size > 5) s_cfg.size = 2;
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
-    if (s_cfg.sleep > 3) s_cfg.sleep = 0;
+    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
     if (s_cfg.spacing > 2) s_cfg.spacing = 1;
     if (s_cfg.margins > 2) s_cfg.margins = 1;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
@@ -4308,7 +4455,7 @@ static void draw_list_footer(Screen &screen, int offset, int count, int per)
         draw_button(screen, Rect{152, (int16_t)y, 80, 48}, "Refresh",
                     ACT_PICCO_LIB_REFRESH);
         draw_button(screen, Rect{238, (int16_t)y, 88, 48},
-                    sy.running ? "Syncing" : "Download",
+                    sy.running ? "Stop" : "Download",
                     ACT_PICCO_SYNC_NOW, sy.running);
         if (offset + per < count) {
             draw_button(screen, Rect{332, (int16_t)y, 64, 48}, "Next",
@@ -4327,7 +4474,7 @@ static void draw_list_footer(Screen &screen, int offset, int count, int per)
         draw_button(screen, Rect{142, (int16_t)y, 88, 48}, "Refresh",
                     ACT_PICCO_LIB_REFRESH);
         draw_button(screen, Rect{250, (int16_t)y, 88, 48},
-                    sy.running ? "Syncing" : "Download",
+                    sy.running ? "Stop" : "Download",
                     ACT_PICCO_SYNC_NOW, sy.running);
     }
     if (offset + per < count)
@@ -4584,7 +4731,7 @@ static const char *setting_value(int row)
     static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large", "Huge", "Giant (large print)"};
     static const char *const ZONES[] = {"Left / right", "Top / bottom", "Off: buttons only"};
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
-    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)"};
+    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)", "Photo frame (drawings)"};
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
     case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size > 5 ? 2 : s_cfg.size];
@@ -4594,7 +4741,7 @@ static const char *setting_value(int row)
     case SET_DARK: return s_cfg.dark ? "On: white text on black" : "Off";
     case SET_ZONES: return ZONES[s_cfg.zones];
     case SET_REFRESH: return REFRESH[s_cfg.refresh];
-    case SET_SLEEP: return SLEEP[s_cfg.sleep];
+    case SET_SLEEP: return SLEEP[s_cfg.sleep > 4 ? 0 : s_cfg.sleep];
     case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Newest in Drive first";
     default: return "Wi-Fi, Bluetooth, auto-sleep, battery";
     }
@@ -4627,7 +4774,7 @@ static void activate_setting(int row)
     case SET_DARK: s_cfg.dark = (uint8_t)!s_cfg.dark; break;
     case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + 1) % 3); break;
     case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + 1) % 5); break;
-    case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + 1) % 4); break;
+    case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + 1) % 5); break;
     case SET_ORDER:
         s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
         picco_reader_set_sort((picco_sort_t)s_sort);
@@ -5941,6 +6088,375 @@ static void render_story(Screen &screen)
 
 static uint8_t *s_sleep_cover;   /* 300 x 400 BW1, made when the sleep screen is drawn */
 
+/* ─── Dash Says + Daily Puzzle + Drawing pad (Harry approved all) ────
+ * Synthetic Apps tiles, original cute dash, zero new handler ids
+ * (ROW_BASE rows page-checked in on_row). Pure logic in picco_play.c
+ * (host-tested); here: rendering, NVS best/streak, SD drawings. */
+static picco_says_t s_says;
+static int s_says_best;
+static int s_says_flash;        /* pad lit now, -1 none */
+static int s_says_show_at;      /* next sequence index to flash */
+static int64_t s_says_next_us;
+static bool s_says_showing;
+static char s_says_msg[64] = "Watch dash, then tap it back";
+static picco_puzzle_t s_puzzle;
+static bool s_puzzle_daily;
+static int s_puzzle_picked;     /* -1 none */
+static int s_puzzle_streak;
+static uint32_t s_puzzle_done_day;
+static uint8_t *s_draw_bits;    /* PSRAM canvas */
+static int s_draw_pen = 3;      /* brush radius */
+static bool s_draw_erase;
+static bool s_draw_gallery;
+static char s_draw_names[12][64];
+static int s_draw_count;
+static int s_draw_last_x = -1, s_draw_last_y = -1;
+#define DRAW_X 20
+#define DRAW_Y 150
+
+static void play_nvs_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return;
+    int32_t v = 0;
+    if (nvs_get_i32(h, "says_best", &v) == ESP_OK) s_says_best = (int)v;
+    if (nvs_get_i32(h, "puz_streak", &v) == ESP_OK) s_puzzle_streak = (int)v;
+    uint32_t d = 0;
+    if (nvs_get_u32(h, "puz_day", &d) == ESP_OK) s_puzzle_done_day = d;
+    nvs_close(h);
+}
+static void play_nvs_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i32(h, "says_best", s_says_best);
+    nvs_set_i32(h, "puz_streak", s_puzzle_streak);
+    nvs_set_u32(h, "puz_day", s_puzzle_done_day);
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void open_says(void)
+{
+    play_nvs_load();
+    picco_says_init(&s_says, (uint32_t)esp_timer_get_time() ^ 0xDA51u);
+    picco_says_next_level(&s_says);
+    s_says_showing = true;
+    s_says_show_at = 0;
+    s_says_flash = -1;
+    s_says_next_us = esp_timer_get_time() + 700000;
+    strlcpy(s_says_msg, "Watch dash...", sizeof(s_says_msg));
+    enter_page(HUB_SAYS);
+}
+static void says_action(int row)
+{
+    if (row == 9) { open_says(); return; }          /* restart */
+    if (s_says_showing || s_says.over || row < 0 || row > 3) return;
+    int r = picco_says_tap(&s_says, row);
+    s_says_flash = row;
+    s_says_next_us = esp_timer_get_time() + 250000;
+    if (r == 0) {
+        if (s_says.score > s_says_best) { s_says_best = s_says.score; play_nvs_save(); }
+        snprintf(s_says_msg, sizeof(s_says_msg), "Oops! Level %d, score %d - tap Restart",
+                 s_says.level, s_says.score);
+    } else if (r == 2) {
+        picco_says_next_level(&s_says);
+        s_says_showing = true;
+        s_says_show_at = 0;
+        s_says_next_us = esp_timer_get_time() + 900000;
+        snprintf(s_says_msg, sizeof(s_says_msg), "Yes! Level %d - watch...", s_says.level);
+    } else {
+        snprintf(s_says_msg, sizeof(s_says_msg), "Your turn: %d of %d",
+                 s_says.pos, s_says.len);
+    }
+    request_draw();
+}
+static void render_says(Screen &screen)
+{
+    draw_header(screen, "Dash Says", true);
+    auto &t = screen.frame().target();
+    draw_dash_cute(screen, 24, 76, 7, s_says.over ? PET_SLEEPY : PET_HAPPY);
+    char lbl[80];
+    snprintf(lbl, sizeof(lbl), "Level %d   Score %d   Best %d",
+             s_says.level, s_says.score, s_says_best);
+    draw_text(130, 92, FONT_M20, lbl);
+    draw_text(130, 126, FONT_M16, s_says_msg, Color::DarkGray);
+    static const char *const POSE[4] = {"STAR", "MOON", "ROCKET", "BOOK"};
+    for (int i = 0; i < 4; i++) {
+        int x = 24 + (i % 2) * 224, y = 210 + (i / 2) * 224;
+        Rect r{(int16_t)x, (int16_t)y, 208, 208};
+        bool lit = s_says_flash == i;
+        if (lit) t.fill(r, Paint::solid(Color::Black), 24);
+        else t.stroke(r, Paint::solid(Color::Black), 3, 24);
+        draw_text_centered(x + 104, y + 88, FONT_M28, POSE[i],
+                           lit ? Color::White : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+    }
+    draw_button(screen, Rect{24, 682, 208, 60}, "Restart",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+    draw_text(248, 702, FONT_M14, "Repeat dash's sequence", Color::DarkGray);
+}
+static void open_puzzle(bool daily)
+{
+    play_nvs_load();
+    s_puzzle_daily = daily;
+    s_puzzle_picked = -1;
+    uint32_t seed = daily ? today_ymd()
+                          : (uint32_t)esp_timer_get_time() ^ 0x9E37u;
+    if (daily && s_puzzle_done_day == today_ymd() && today_ymd() != 0) {
+        /* already solved today: practice instead, honestly labelled */
+        s_puzzle_daily = false;
+        seed = (uint32_t)esp_timer_get_time() ^ 0x9E37u;
+    }
+    picco_puzzle_make(&s_puzzle, seed);
+    enter_page(HUB_PUZZLE);
+}
+static void puzzle_action(int row)
+{
+    if (row == 8) { open_puzzle(false); return; }   /* practice */
+    if (row == 9) { open_puzzle(true); return; }    /* daily */
+    if (row < 0 || row > 3 || s_puzzle_picked >= 0) return;
+    s_puzzle_picked = row;
+    if (picco_puzzle_check(&s_puzzle, row)) {
+        if (s_puzzle_daily) {
+            uint32_t today = today_ymd();
+            /* streak: yesterday counts, a gap restarts at 1 */
+            struct tm lt = {};
+            time_t now = time(nullptr) - 86400;
+            localtime_r(&now, &lt);
+            uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
+                                       (lt.tm_mon + 1) * 100 + lt.tm_mday);
+            s_puzzle_streak = (s_puzzle_done_day == yday) ? s_puzzle_streak + 1 : 1;
+            s_puzzle_done_day = today;
+            play_nvs_save();
+        }
+        toast("Yes! Dash is proud of you");
+    } else {
+        toast("Not that one - dash believes in you");
+    }
+    request_draw();
+}
+static void render_puzzle(Screen &screen)
+{
+    draw_header(screen, s_puzzle_daily ? "Daily Puzzle" : "Puzzle Practice", true);
+    auto &t = screen.frame().target();
+    draw_dash_cute(screen, 24, 76, 7,
+                   s_puzzle_picked >= 0 && picco_puzzle_check(&s_puzzle, s_puzzle_picked)
+                       ? PET_HAPPY : PET_THINK);
+    char lbl[80];
+    snprintf(lbl, sizeof(lbl), "Unscramble it!  Streak: %d day%s",
+             s_puzzle_streak, s_puzzle_streak == 1 ? "" : "s");
+    draw_text(130, 92, FONT_M16, lbl, Color::DarkGray);
+    char up[16];
+    strlcpy(up, s_puzzle.scrambled, sizeof(up));
+    for (char *p = up; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+    draw_text_centered(g_w / 2, 196, FONT_M48, up);
+    for (int i = 0; i < 4; i++) {
+        Rect r{24, (int16_t)(300 + i * 86), (int16_t)(g_w - 48), 72};
+        bool picked = s_puzzle_picked == i;
+        bool right = picco_puzzle_check(&s_puzzle, i);
+        if (s_puzzle_picked >= 0 && right) t.fill(r, Paint::solid(Color::Black), 14);
+        else t.stroke(r, Paint::solid(Color::Black), picked ? 5 : 2, 14);
+        char w[16];
+        strlcpy(w, s_puzzle.choices[i], sizeof(w));
+        for (char *p = w; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+        draw_text_centered(g_w / 2, 300 + i * 86 + 22, FONT_M28, w,
+                           (s_puzzle_picked >= 0 && right) ? Color::White : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+    }
+    draw_button(screen, Rect{24, 662, 208, 60}, "Practice",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    draw_button(screen, Rect{248, 662, 208, 60}, "Daily",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+}
+static bool draw_ensure(void)
+{
+    if (!s_draw_bits)
+        s_draw_bits = (uint8_t *)heap_caps_calloc(1, PICCO_DRAW_BYTES,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_draw_bits != nullptr;
+}
+static void draw_scan_gallery(void)
+{
+    s_draw_count = 0;
+    DIR *d = opendir("/sdcard/drawings");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s_draw_count < 12) {
+        size_t l = strlen(e->d_name);
+        if (e->d_name[0] == '.' || l < 5 || strcmp(e->d_name + l - 4, ".pdr") != 0) continue;
+        strlcpy(s_draw_names[s_draw_count++], e->d_name, 64);
+    }
+    closedir(d);
+}
+static void open_draw(void)
+{
+    if (!draw_ensure()) { toast("No memory for the drawing pad"); return; }
+    s_draw_gallery = false;
+    s_draw_last_x = -1;
+    enter_page(HUB_DRAW);
+}
+static void draw_save(void)
+{
+    if (!picco_sd_mounted()) { toast("No microSD card"); return; }
+    mkdir("/sdcard/drawings", 0777);
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    char path[128], part[140];
+    snprintf(path, sizeof(path), "/sdcard/drawings/draw-%04d%02d%02d-%02d%02d%02d.pdr",
+             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+             lt.tm_hour, lt.tm_min, lt.tm_sec);
+    snprintf(part, sizeof(part), "%s.part", path);
+    uint8_t *out = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) { toast("No memory to save"); return; }
+    size_t n = picco_draw_serialize(s_draw_bits, out, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES);
+    FILE *f = fopen(part, "wb");
+    bool ok = f && fwrite(out, 1, n, f) == n;
+    if (f) fclose(f);
+    free(out);
+    if (ok && rename(part, path) == 0) toast("Saved! Dash loves it");
+    else { remove(part); toast("Couldn't save the drawing"); }
+}
+static void draw_load(const char *name)
+{
+    char path[160];
+    snprintf(path, sizeof(path), "/sdcard/drawings/%.100s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { toast("Couldn't open that drawing"); return; }
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t got = buf ? fread(buf, 1, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES, f) : 0;
+    fclose(f);
+    if (buf && picco_draw_parse(buf, got, s_draw_bits)) {
+        s_draw_gallery = false;
+        toast("Loaded - keep drawing!");
+    } else toast("That drawing file is damaged");
+    free(buf);
+    request_draw();
+}
+static void draw_action(int row)
+{
+    if (s_draw_gallery) {
+        if (row >= 0 && row < s_draw_count) draw_load(s_draw_names[row]);
+        else if (row == 9) { s_draw_gallery = false; request_draw(); }
+        return;
+    }
+    switch (row) {
+    case 0: s_draw_pen = 1; break;
+    case 1: s_draw_pen = 3; break;
+    case 2: s_draw_pen = 7; break;
+    case 3: s_draw_erase = !s_draw_erase; break;
+    case 4: picco_draw_clear(s_draw_bits); toast("Fresh page!"); break;
+    case 5: draw_save(); break;
+    case 6: draw_scan_gallery(); s_draw_gallery = true; break;
+    default: return;
+    }
+    request_draw();
+}
+static void render_draw(Screen &screen)
+{
+    draw_header(screen, "Drawing Pad", true);
+    auto &t = screen.frame().target();
+    int ink = s_draw_bits ? picco_draw_ink_count(s_draw_bits) : 0;
+    draw_dash_cute(screen, 24, 70, 5, ink > 4000 ? PET_HAPPY : PET_IDLE);
+    draw_text(104, 84, FONT_M16,
+              ink == 0 ? "Draw something for dash!" :
+              ink < 2000 ? "Dash is watching..." :
+              ink < 8000 ? "Ooh, dash likes it!" : "A masterpiece, says dash",
+              Color::DarkGray);
+    if (s_draw_gallery) {
+        if (s_draw_count == 0)
+            draw_text_centered(g_w / 2, 300, FONT_M20, "No saved drawings yet");
+        for (int i = 0; i < s_draw_count; i++) {
+            Rect r{24, (int16_t)(170 + i * 56), (int16_t)(g_w - 48), 48};
+            t.stroke(r, Paint::solid(Color::Black), 2, 10);
+            draw_text(40, 170 + i * 56 + 14, FONT_M16, s_draw_names[i]);
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+        }
+        draw_button(screen, Rect{24, 700, 208, 56}, "Back to pad",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+        return;
+    }
+    Rect canvas{DRAW_X, DRAW_Y, PICCO_DRAW_W, PICCO_DRAW_H};
+    t.fill(canvas, Paint::solid(Color::White));
+    if (s_draw_bits) {
+        freeink::ui::BitmapRef bmp;
+        bmp.data = s_draw_bits;
+        bmp.width = PICCO_DRAW_W;
+        bmp.height = PICCO_DRAW_H;
+        bmp.format = freeink::ui::BitmapFormat::BW1;
+        bmp.progmem = false;
+        t.bitmap(canvas, bmp, freeink::ui::BitmapMode::Stretch);
+    }
+    t.stroke(canvas, Paint::solid(Color::Black), 2, 0);
+    static const char *const BTN[7] = {"Thin", "Pen", "Fat", "Erase",
+                                       "Clear", "Save", "Gallery"};
+    for (int i = 0; i < 7; i++) {
+        int bw = (g_w - 48 - 6 * 8) / 7;
+        Rect r{(int16_t)(24 + i * (bw + 8)), 692, (int16_t)bw, 56};
+        bool on = (i == 0 && s_draw_pen == 1) || (i == 1 && s_draw_pen == 3) ||
+                  (i == 2 && s_draw_pen == 7) || (i == 3 && s_draw_erase);
+        draw_button(screen, r, BTN[i],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on);
+    }
+}
+static bool hub_wants_drag_impl(void)
+{
+    return s_active && s_page == HUB_DRAW && !s_draw_gallery;
+}
+static void hub_drag_impl(int x, int y, bool down)
+{
+    if (!s_draw_bits) return;
+    int cx = x - DRAW_X, cy = y - DRAW_Y;
+    if (!down) { s_draw_last_x = -1; return; }
+    if (cx < 0 || cy < 0 || cx >= PICCO_DRAW_W || cy >= PICCO_DRAW_H) {
+        s_draw_last_x = -1;
+        return;
+    }
+    if (s_draw_last_x >= 0)
+        picco_draw_line(s_draw_bits, s_draw_last_x, s_draw_last_y, cx, cy,
+                        s_draw_pen, !s_draw_erase);
+    else
+        picco_draw_stamp(s_draw_bits, cx, cy, s_draw_pen, !s_draw_erase);
+    s_draw_last_x = cx;
+    s_draw_last_y = cy;
+    request_draw();
+}
+/* Photo-frame sleep: cycle saved drawings (then photos) by time slot
+ * so quiet wakes advance the frame. False = nothing to show. */
+static bool draw_photo_frame(Screen &screen, time_t now)
+{
+    if (!draw_ensure() || !picco_sd_mounted()) return false;
+    draw_scan_gallery();
+    if (s_draw_count == 0) return false;
+    int idx = (int)((now / 900) % s_draw_count);
+    char path[160];
+    snprintf(path, sizeof(path), "/sdcard/drawings/%.100s", s_draw_names[idx]);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t got = buf ? fread(buf, 1, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES, f) : 0;
+    fclose(f);
+    bool ok = buf && picco_draw_parse(buf, got, s_draw_bits);
+    free(buf);
+    if (!ok) return false;
+    auto &t = screen.frame().target();
+    freeink::ui::BitmapRef bmp;
+    bmp.data = s_draw_bits;
+    bmp.width = PICCO_DRAW_W;
+    bmp.height = PICCO_DRAW_H;
+    bmp.format = freeink::ui::BitmapFormat::BW1;
+    bmp.progmem = false;
+    Rect r{(int16_t)((g_w - PICCO_DRAW_W) / 2), 90, PICCO_DRAW_W, PICCO_DRAW_H};
+    t.bitmap(r, bmp, freeink::ui::BitmapMode::Stretch);
+    t.stroke(r, Paint::solid(Color::Black), 2, 0);
+    draw_dash_cute(screen, 24, 640, 6, PET_DREAM);
+    draw_text(120, 660, FONT_M16, "Your drawing, framed by dash", Color::DarkGray);
+    return true;
+}
+
 static void render_sleep(Screen &screen)
 {
     auto &t = screen.frame().target();
@@ -5952,6 +6468,11 @@ static void render_sleep(Screen &screen)
     strftime(date, sizeof(date), "%A, %B %d", &lt);
     bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
 
+    if (s_cfg.sleep == 4 && draw_photo_frame(screen, now)) {
+        if (clock_set) draw_text_centered(g_w / 2, 716, FONT_M20, clk);
+        draw_text_centered(g_w / 2, g_h - 36, FONT_M14, "Press Power to wake", Color::DarkGray);
+        return;
+    }
     if (s_cfg.sleep == 3) {
         /* Dash asleep + lock cards: dash large, clock, date, and one
          * rotating card from cached/local data. The card index comes
@@ -6055,7 +6576,7 @@ static void begin_sleep(void)
     }
     s_page = HUB_SLEEP;
     s_sleep_ticks = 0;
-    if (s_cfg.sleep == 3) lock_sleep_arm();
+    if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
     navigation_changed();
@@ -6369,6 +6890,7 @@ static bool quick_allowed(void)
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
     case HUB_TETRIS: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING:
         return false;
     default:
@@ -6410,7 +6932,7 @@ static void draw_quick_settings(Screen &screen)
     qbtn(0, 0, lbl, (freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + 0));
     picco_sync_status_t sy = {};
     picco_sync_get_status(&sy);
-    qbtn(1, 0, sy.running ? "Syncing..." : "Sync now", ACT_PICCO_SYNC_NOW,
+    qbtn(1, 0, sy.running ? "Stop sync" : "Sync now", ACT_PICCO_SYNC_NOW,
          sy.running);
     static const char *const WAKE[4] = {"Wake+sync: off", "Wake+sync: hourly",
                                         "Wake+sync: 3 h", "Wake+sync: 6 h"};
@@ -8689,7 +9211,7 @@ static void render_sync(Screen &screen)
     const char *line = st.running ? st.status : (st.status[0] ? st.status : last);
     if (!st.running && st.status[0] && st.ok) line = last;   /* a good result reads best as "when" */
     char now_title[40];
-    snprintf(now_title, sizeof(now_title), "%s", st.running ? "Syncing..." : "Sync now");
+    snprintf(now_title, sizeof(now_title), "%s", st.running ? "Stop sync" : "Sync now");
     sync_row(screen, Rect{14, 66, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 0,
              now_title, line, ACT_PICCO_SYNC_NOW, -1);
     sync_row(screen, Rect{14, 144, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 1,
@@ -8776,7 +9298,10 @@ static void activate_sync_item(int item)
 {
     s_sync_focus = item;
     if (item == 0) {
-        if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        if (sy.running) { picco_sync_stop(); toast("Stopping sync..."); }
+        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
     } else if (item == 1) {
         s_autosync = (uint8_t)((s_autosync + 1) % 4);
         save_cfg();
@@ -8980,6 +9505,26 @@ static void render_keyboard(Screen &screen)
     t.stroke(field, Paint::solid(Color::Black), 2, 12);
     draw_text(field.x + 14, field.y + 16, FONT_M20, s_kb_buf[0] ? s_kb_buf : "Type here...",
               s_kb_buf[0] ? Color::Black : Color::DarkGray);
+    if (s_kb_target == KB_LIBRARY_SEARCH) {
+        char lbl[80];
+        if (!s_kb_buf[0])
+            snprintf(lbl, sizeof(lbl), "Searching %d books, manga + news - type to filter",
+                     s_search_n);
+        else if (s_search_hits == 0)
+            snprintf(lbl, sizeof(lbl), "No matches - try fewer letters");
+        else
+            snprintf(lbl, sizeof(lbl), "%d match%s - tap one, or OK for all",
+                     s_search_hits, s_search_hits == 1 ? "" : "es");
+        draw_text(16, 152, FONT_M14, lbl, Color::DarkGray);
+        for (int i = 0; i < 4 && s_search_top[i] >= 0; i++) {
+            Rect r{16, (int16_t)(182 + i * 62), (int16_t)(g_w - 32), 54};
+            t.stroke(r, Paint::solid(Color::Black), 2, 10);
+            char nm[64];
+            snprintf(nm, sizeof(nm), "%.58s", s_search_idx[s_search_top[i]].name);
+            draw_text(30, 182 + i * 62 + 16, FONT_M16, nm);
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+        }
+    }
 
     const int kb_w = g_w - 16, kb_h = kb_w * 206 / 384, kb_y = g_h - kb_h - 8;
     freeink::ui::KeyboardProps kb;
@@ -9046,7 +9591,8 @@ static void go_back(void)
     } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
-               s_page == HUB_BTREMOTE) {
+               s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
+               s_page == HUB_DRAW || s_page == HUB_BTREMOTE) {
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
         tetris_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
@@ -9267,7 +9813,9 @@ static void library_download(void)
     picco_sync_status_t sy = {};
     picco_sync_get_status(&sy);
     if (sy.running) {
-        toast("A sync is already running");
+        picco_sync_stop();
+        toast("Stopping sync...");
+        request_draw();
         return;
     }
     if (!picco_sync_configured()) {
@@ -9555,6 +10103,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_KB_KEY: {
         bool typed = s_kb_entry.key(ev.value, ev.longPress);
+        if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
         ESP_LOGI("picco.hub", "key %d%s -> %s (%u chars)", ev.value, ev.longPress ? " (long)" : "",
                  typed ? "typed" : "nothing", (unsigned)strlen(s_kb_buf));
         request_draw();
@@ -9570,6 +10119,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_KB_DEL:
         s_kb_entry.backspace();
+        if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
         request_draw();
         break;
     case ACT_PICCO_KB_LANG:
@@ -9589,8 +10139,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             s_news_offsets[0] = 0;
             picco_muse_send_text(s_kb_buf);
             enter_page(HUB_MUSE_CHAT);
-        } else if (s_kb_target == KB_LIBRARY_SEARCH && s_kb_buf[0]) {
-            open_search_results(s_kb_buf);
+        } else if (s_kb_target == KB_LIBRARY_SEARCH) {
+            if (!s_kb_buf[0]) { toast("Type a title first"); request_draw(); }
+            else open_search_results(s_kb_buf);
         } else if (s_kb_target == KB_MANGADEX_SEARCH && s_kb_buf[0]) {
             auto *job = new MdJob{};
             job->chapters = false;
@@ -9690,6 +10241,9 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 
 }  // namespace
 
+bool picco_hub_wants_drag(void) { return hub_wants_drag_impl(); }
+void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
+
 void picco_hub_setup(App &app)
 {
     if (!s_items)
@@ -9720,7 +10274,9 @@ void picco_hub_setup(App &app)
     if (safe) {
         uint8_t bri = 0, warm = 50;
         picco_frontlight_get(&bri, &warm);
-        picco_frontlight_set(50, warm);   /* moderate, whatever was saved */
+        /* Readable in safe mode WITHOUT overwriting Harry's saved
+         * level: temp-apply only, and only if saved is too dim. */
+        if (bri < 30) picco_frontlight_apply_temp(50, warm);
     } else {
         load_ui_state();
         /* Quiet timer wakes stay dark (board init already applied 0);
@@ -9777,7 +10333,7 @@ void picco_hub_setup(App &app)
         s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
-        if (s_cfg.sleep == 3) lock_sleep_arm();
+        if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
         picco_eink_force_clean_next();
         app.on(ACT_PICCO_BACK, on_back);
         return;
@@ -9895,6 +10451,9 @@ void picco_hub_screen(Screen &screen)
     case HUB_STOCKS:     render_stocks(screen); break;
     case HUB_STORY:      render_story(screen); break;
     case HUB_BTREMOTE:   render_btremote(screen); break;
+    case HUB_SAYS:       render_says(screen); break;
+    case HUB_PUZZLE:     render_puzzle(screen); break;
+    case HUB_DRAW:       render_draw(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
@@ -10167,6 +10726,7 @@ static void handle_key(int key)
         return;
     }
     if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+        s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
@@ -10369,6 +10929,28 @@ bool picco_hub_tick(void)
         } else if (s_active) {
             handle_key(k);
             keyed = s_page != HUB_MANGA_READ;
+        }
+    }
+    /* Dash Says: flash the sequence, one pad per tick step. */
+    if (s_active && s_page == HUB_SAYS && esp_timer_get_time() >= s_says_next_us) {
+        if (s_says_showing) {
+            if (s_says_flash >= 0) {
+                s_says_flash = -1;
+                s_says_next_us = esp_timer_get_time() + 250000;
+            } else if (s_says_show_at < s_says.len) {
+                s_says_flash = s_says.seq[s_says_show_at++];
+                s_says_next_us = esp_timer_get_time() + 650000;
+            } else {
+                s_says_showing = false;
+                snprintf(s_says_msg, sizeof(s_says_msg), "Your turn: 0 of %d", s_says.len);
+            }
+            request_draw();
+            return true;
+        }
+        if (s_says_flash >= 0) {
+            s_says_flash = -1;
+            request_draw();
+            return true;
         }
     }
     return hub_tick_inner() || keyed;

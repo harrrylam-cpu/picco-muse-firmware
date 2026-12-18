@@ -47,6 +47,11 @@ void picco_sync_get_credentials(char *gas_url, size_t url_cap, char *gas_token, 
 /* Start an asynchronous delta sync task (fetches manifest, downloads new News/Books/Manga, syncs NTP). */
 esp_err_t picco_sync_start(bool refresh_rss_first);
 
+/* Stop a running sync cleanly (Harry): the current chunk finishes,
+ * the .part file is kept, no deletions are mirrored, status reads
+ * "Sync stopped - tap Sync to resume". No-op if not running. */
+void picco_sync_stop(void);
+
 /* Query current sync progress/status. */
 void picco_sync_get_status(picco_sync_status_t *out);
 

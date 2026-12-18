@@ -124,6 +124,7 @@ static ReplyBox s_read;     /* the read layout: replies on a speakerless board *
 struct TouchEvent {
     int16_t x, y;
     bool down;
+    bool move;   /* drag sample while held (drawing pad only) */
     int64_t time_us;
     uint32_t epoch;
 };
@@ -197,9 +198,20 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
     }
     /* A mic press keeps ownership until release, even if the finger moves. */
     if (!t.swallow && !t.mic && down != t.was_down) {
-        TouchEvent e = {t.x, t.y, down, esp_timer_get_time(), t.epoch};
+        TouchEvent e = {t.x, t.y, down, false, esp_timer_get_time(), t.epoch};
         if (xQueueSend(s_touch_q, &e, 0) == pdTRUE && !down && s_task) xTaskNotifyGive(s_task);
     }
+#if CONFIG_MUSE_PICCO_HUB
+    /* Drawing pad: throttled move samples while held. */
+    if (down && t.was_down && !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag()) {
+        static int16_t last_mx, last_my;
+        if (abs(nx - last_mx) >= 4 || abs(ny - last_my) >= 4) {
+            last_mx = nx; last_my = ny;
+            TouchEvent e = {nx, ny, true, true, esp_timer_get_time(), t.epoch};
+            if (xQueueSend(s_touch_q, &e, 0) == pdTRUE && s_task) xTaskNotifyGive(s_task);
+        }
+    }
+#endif
     t.was_down = down;
 }
 
@@ -950,11 +962,30 @@ static void handle_touch(void)
             down_x = e.x;
             down_y = e.y;
             down_us = e.time_us;
+#if CONFIG_MUSE_PICCO_HUB
+            if (muse_eink::picco_hub_wants_drag())
+                muse_eink::picco_hub_drag(e.x, e.y, true);
+#endif
             continue;
         }
-        if (e.down) continue;
+        if (e.down) {
+#if CONFIG_MUSE_PICCO_HUB
+            if (e.move && muse_eink::picco_hub_wants_drag()) {
+                muse_eink::picco_hub_drag(e.x, e.y, true);
+                request_draw();
+            }
+#endif
+            continue;
+        }
         if (!down) continue;   /* an orphan release cannot become a tap */
         down = false;
+#if CONFIG_MUSE_PICCO_HUB
+        if (muse_eink::picco_hub_wants_drag()) {
+            muse_eink::picco_hub_drag(e.x, e.y, false);
+            request_draw();
+            continue;   /* a drawing stroke is never a tap/swipe */
+        }
+#endif
         int dx = e.x - down_x, dy = e.y - down_y;
 #if CONFIG_MUSE_PICCO_HUB
         /* Swipe up from the bottom edge: Home, from anywhere (as on a phone). */
