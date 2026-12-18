@@ -143,18 +143,48 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
+/* Position files: "<pos>\n<source path>\n", written via .tmp + rename so
+ * power loss mid-write can't truncate the saved place away. The path line
+ * makes a 32-bit hash collision detectable instead of silently sharing a
+ * position between two books/chapters. */
+static void state_write(const char *sp, unsigned pos, const char *owner)
+{
+    mkdir("/sdcard/.picco_state", 0775);
+    char tmp[140];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", sp);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    bool ok = fprintf(f, "%u\n%s\n", pos, owner) >= 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || (rename(tmp, sp) != 0 && (remove(sp), rename(tmp, sp) != 0))) remove(tmp);
+}
+
+/* Returns the stored position, or 0 if absent/corrupt/owned by another path.
+ * Legacy one-line files (no owner line) are still accepted. */
+static unsigned state_read(const char *sp, const char *owner)
+{
+    FILE *f = fopen(sp, "rb");
+    if (!f) return 0;
+    unsigned pos = 0;
+    if (fscanf(f, "%u", &pos) != 1) pos = 0;
+    char line[256];
+    if (pos && fgets(line, sizeof(line), f)) {   /* rest of line 1 */
+        if (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (line[0] && strcmp(line, owner) != 0) pos = 0;
+        }
+    }
+    fclose(f);
+    return pos;
+}
+
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
 static void manga_save_pos(void)
 {
     if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
-    mkdir("/sdcard/.picco_state", 0775);
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    FILE *f = fopen(sp, "wb");
-    if (f) {
-        fprintf(f, "%d\n", s_manga_idx);
-        fclose(f);
-    }
+    state_write(sp, (unsigned)s_manga_idx, s_manga_src);
 }
 
 static int manga_load_pos(void)
@@ -162,12 +192,7 @@ static int manga_load_pos(void)
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    FILE *f = fopen(sp, "rb");
-    if (!f) return 0;
-    int pos = 0;
-    if (fscanf(f, "%d", &pos) != 1) pos = 0;
-    fclose(f);
-    if (pos < 0) pos = 0;
+    int pos = (int)state_read(sp, s_manga_src);
     if (pos >= s_manga_count) pos = s_manga_count - 1;   /* chapter shrank since */
     return pos;
 }
@@ -177,23 +202,14 @@ static void save_offset(void)
     if (!s_doc_path[0] || !picco_sd_mounted()) return;
     char sp[128];
     state_path_for(s_doc_path, sp, sizeof(sp));
-    FILE *f = fopen(sp, "wb");
-    if (f) {
-        fprintf(f, "%u\n", (unsigned)s_doc_offset);
-        fclose(f);
-    }
+    state_write(sp, (unsigned)s_doc_offset, s_doc_path);
 }
 
 static size_t load_offset(const char *file_path)
 {
     char sp[128];
     state_path_for(file_path, sp, sizeof(sp));
-    FILE *f = fopen(sp, "rb");
-    if (!f) return 0;
-    unsigned pos = 0;
-    if (fscanf(f, "%u", &pos) != 1) pos = 0;
-    fclose(f);
-    return (size_t)pos;
+    return (size_t)state_read(sp, file_path);
 }
 
 void picco_reader_close_text(void)

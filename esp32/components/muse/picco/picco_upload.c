@@ -123,6 +123,12 @@ static esp_err_t post_put(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name?");
         return ESP_FAIL;
     }
+    /* Chunked/length-less or empty uploads would rename an empty .part
+     * over the destination; an unbounded one can fill the card. */
+    if (req->content_len <= 0 || req->content_len > 512 * 1024 * 1024) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad length");
+        return ESP_FAIL;
+    }
     url_decode(name);
     char dest[256];
     if (!picco_sd_mounted() || !safe_dest(name, dest, sizeof(dest))) {
@@ -159,14 +165,14 @@ static esp_err_t post_put(httpd_req_t *req)
         left -= got;
     }
     free(buf);
-    fclose(f);
+    if (fclose(f) != 0) ok = false;   /* SD-full flush error at close */
     if (!ok) {
         remove(part);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "incomplete");
         return ESP_FAIL;
     }
-    remove(dest);
-    if (rename(part, dest) != 0) {
+    if (rename(part, dest) != 0 && (remove(dest), rename(part, dest) != 0)) {
+        remove(part);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "rename");
         return ESP_FAIL;
     }

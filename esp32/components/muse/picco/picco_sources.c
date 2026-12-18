@@ -44,8 +44,15 @@ static void ensure_init(void)
     }
 }
 
-void picco_sources_lock(void) { ensure_init(); xSemaphoreTake(s_lock, portMAX_DELAY); }
-void picco_sources_unlock(void) { xSemaphoreGive(s_lock); }
+void picco_sources_lock(void)
+{
+    ensure_init();
+    if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+void picco_sources_unlock(void)
+{
+    if (s_lock) xSemaphoreGive(s_lock);
+}
 int picco_sources_count(void) { return s_list ? s_count : 0; }
 const picco_source_t *picco_sources_get(int idx)
 {
@@ -81,6 +88,26 @@ static bool parse_list(const char *json)
         cJSON_Delete(root);
         return false;
     }
+    ensure_init();
+    if (!s_list) {
+        cJSON_Delete(root);
+        return false;
+    }
+    /* An ok:true answer with no usable entries must not wipe a good list
+     * (or its cache); count valid entries before touching s_list. */
+    int valid = 0;
+    cJSON *pre;
+    cJSON_ArrayForEach(pre, arr) {
+        cJSON *id = cJSON_GetObjectItem(pre, "id");
+        cJSON *nm = cJSON_GetObjectItem(pre, "name");
+        if (cJSON_IsString(id) && id->valuestring[0] &&
+            cJSON_IsString(nm) && nm->valuestring[0]) valid++;
+    }
+    if (valid == 0 && s_count > 0) {
+        set_msg("Script sent no sources");
+        cJSON_Delete(root);
+        return false;
+    }
     picco_sources_lock();
     int n = 0;
     cJSON *it;
@@ -112,10 +139,18 @@ static void save_cache(const char *json)
 {
     if (!picco_sd_mounted()) return;
     mkdir(CACHE_DIR, 0755);
-    FILE *f = fopen(CACHE_PATH, "wb");
+    /* .part + rename: power loss mid-save must not corrupt the only
+     * offline copy of the sources list. */
+    char part[80];
+    snprintf(part, sizeof(part), "%s.part", CACHE_PATH);
+    FILE *f = fopen(part, "wb");
     if (!f) return;
-    fputs(json, f);
-    fclose(f);
+    bool ok = fputs(json, f) >= 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || (rename(part, CACHE_PATH) != 0 &&
+                (remove(CACHE_PATH), rename(part, CACHE_PATH) != 0))) {
+        remove(part);
+    }
 }
 
 void picco_sources_load_cache(void)
@@ -189,12 +224,12 @@ static void sources_task(void *arg)
         ok = gas_list_call("sources", NULL, 30000);
         if (ok) set_msg("");
     } else if (job == JOB_SET) {
-        char extra[64];
+        char extra[96];
         char id[sizeof(s_arg_id) * 3 + 1];
         url_encode(s_arg_id, id, sizeof(id));
-        if (s_arg_fav) snprintf(extra, sizeof(extra), "&id=%.40s&fav=%d", id, s_arg_on ? 1 : 0);
-        else snprintf(extra, sizeof(extra), "&id=%.40s&on=%d", id, s_arg_on ? 1 : 0);
-        ok = gas_list_call("source_set", extra, 30000);
+        int wrote = s_arg_fav ? snprintf(extra, sizeof(extra), "&id=%s&fav=%d", id, s_arg_on ? 1 : 0)
+                              : snprintf(extra, sizeof(extra), "&id=%s&on=%d", id, s_arg_on ? 1 : 0);
+        if (wrote >= 0 && wrote < (int)sizeof(extra)) ok = gas_list_call("source_set", extra, 30000);
     } else {
         size_t cap = strlen(s_arg_url) * 3 + 16;
         char *extra = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

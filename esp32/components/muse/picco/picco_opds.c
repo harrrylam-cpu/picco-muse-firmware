@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -59,11 +60,14 @@ void picco_opds_init(void)
                     cJSON *it = cJSON_GetArrayItem(arr, i);
                     cJSON *nm = cJSON_GetObjectItem(it, "name");
                     cJSON *ur = cJSON_GetObjectItem(it, "url");
-                    if (cJSON_IsString(nm) && cJSON_IsString(ur)) {
+                    /* Skip URLs that don't fit rather than truncating into
+                     * a wrong host/path. */
+                    if (cJSON_IsString(nm) && cJSON_IsString(ur) &&
+                        strlen(ur->valuestring) < sizeof(s_servers[0].url)) {
                         strlcpy(s_servers[s_server_count].name, nm->valuestring, sizeof(s_servers[0].name));
                         strlcpy(s_servers[s_server_count].url, ur->valuestring, sizeof(s_servers[0].url));
                         snprintf(s_servers[s_server_count].search_tmpl,
-                                 sizeof(s_servers[0].search_tmpl), "%s/search?query={q}", ur->valuestring);
+                                 sizeof(s_servers[0].search_tmpl), "%.150s/search?query={q}", ur->valuestring);
                         s_server_count++;
                     }
                 }
@@ -288,7 +292,17 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
 {
     if (!entry || !entry->href[0] || !picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
 
-    bool is_cbz = (strstr(entry->href, ".cbz") != NULL);
+    /* .cbz as a case-insensitive suffix of the path component only: a
+     * query string mentioning .cbz must not misclassify an EPUB. */
+    bool is_cbz = false;
+    {
+        size_t hlen = strcspn(entry->href, "?#");
+        if (hlen >= 4) {
+            const char *tail = entry->href + hlen - 4;
+            is_cbz = tail[0] == '.' && (tail[1] == 'c' || tail[1] == 'C') &&
+                     (tail[2] == 'b' || tail[2] == 'B') && (tail[3] == 'z' || tail[3] == 'Z');
+        }
+    }
     char safe[64];
     size_t j = 0;
     for (size_t i = 0; entry->title[i] && j + 1 < sizeof(safe); ++i) {
@@ -330,6 +344,7 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     char part_path[200];
     strlcpy(part_path, path, sizeof(part_path));
     strlcat(part_path, ".part", sizeof(part_path));
+    mkdir(is_cbz ? "/sdcard/manga" : "/sdcard/books", 0777);   /* fresh card */
     FILE *f = fopen(part_path, "wb");
     if (!f) {
         esp_http_client_close(cli);
@@ -337,6 +352,37 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         return ESP_FAIL;
     }
     int64_t want = esp_http_client_get_content_length(cli);
+    /* A hostile/broken server must not stream until the card fills. */
+    const size_t cap = 512u * 1024u * 1024u;
+    if (want > (int64_t)cap) {
+        fclose(f);
+        remove(part_path);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return ESP_FAIL;
+    }
+    /* Same sanitized title but a different size = a different book: keep
+     * both by suffixing a short href hash instead of overwriting. */
+    struct stat st;
+    if (want > 0 && stat(path, &st) == 0 && st.st_size != (off_t)want) {
+        uint32_t h = 2166136261u;
+        for (const char *p = entry->href; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
+        char alt[192];
+        snprintf(alt, sizeof(alt), "/sdcard/%s/%s-%04lx.%s",
+                 is_cbz ? "manga" : "books", safe, (unsigned long)(h & 0xffff),
+                 is_cbz ? "cbz" : "epub");
+        fclose(f);
+        remove(part_path);
+        strlcpy(path, alt, sizeof(path));
+        strlcpy(part_path, path, sizeof(part_path));
+        strlcat(part_path, ".part", sizeof(part_path));
+        f = fopen(part_path, "wb");
+        if (!f) {
+            esp_http_client_close(cli);
+            esp_http_client_cleanup(cli);
+            return ESP_FAIL;
+        }
+    }
     uint8_t *buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     size_t total = 0;
     int r = 0;
@@ -344,6 +390,7 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     while (ok && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
         if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
         total += (size_t)r;
+        if (total > cap) { ok = false; break; }
     }
     if (r < 0) ok = false;
     free(buf);
@@ -356,8 +403,7 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         ESP_LOGW(TAG, "OPDS download failed (%u bytes): %s", (unsigned)total, path);
         return ESP_FAIL;
     }
-    remove(path);
-    if (rename(part_path, path) != 0) {
+    if (rename(part_path, path) != 0 && (remove(path), rename(part_path, path) != 0)) {
         remove(part_path);
         return ESP_FAIL;
     }
