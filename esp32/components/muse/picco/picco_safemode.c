@@ -65,12 +65,15 @@ bool picco_safemode_boot_check(void)
     /* Only crash resets count toward safe mode. Power-on, external
      * reset (USB flash / reset button) and clean software restarts
      * during testing must not punish Harry into safe mode; a real
-     * boot loop crashes (panic/watchdog/brownout) every time. */
+     * boot loop crashes (panic/watchdog) every time. Brownout is a
+     * power problem safe mode cannot fix, so it is neutral: it neither
+     * counts toward safe mode nor clears a prior crash count. */
     esp_reset_reason_t rr = esp_reset_reason();
     bool crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
-                 rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
-                 rr == ESP_RST_BROWNOUT;
-    if (crash) {
+                 rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    if (rr == ESP_RST_BROWNOUT) {
+        /* neutral */
+    } else if (crash) {
         if (s_bad < 250) s_bad++;
         bad_store(s_bad);
     } else if (s_bad > 0 && s_bad < PICCO_SAFEMODE_BAD_LIMIT) {

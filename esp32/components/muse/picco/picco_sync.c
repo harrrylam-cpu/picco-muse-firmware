@@ -1273,7 +1273,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
      * rejected start must not mutate a running sync's filter. */
     if (item_prefix) strlcpy(s_item_prefix, item_prefix, sizeof(s_item_prefix));
     else s_item_prefix[0] = '\0';
-    s_manual = !automatic;
+    s_manual = !automatic && !item_prefix;
     s_cancel = false;
     s_pause_req = false;
     s_paused = false;

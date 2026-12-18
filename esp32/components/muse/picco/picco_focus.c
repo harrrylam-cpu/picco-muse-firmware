@@ -336,8 +336,11 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
         if (end > rest) {
             const char *seg = end;
             while (seg > rest && seg[-1] != '/') seg--;
-            if ((end - seg >= 3 && memcmp(seg, "Vol", 3) == 0) ||
-                (end - seg >= 3 && memcmp(seg, "vol", 3) == 0))
+            if (end - seg >= 3 &&
+                (memcmp(seg, "Vol", 3) == 0 || memcmp(seg, "vol", 3) == 0) &&
+                (end - seg == 3 || seg[3] == '.' || seg[3] == ' ' ||
+                 seg[3] == '-' || seg[3] == '_' ||
+                 (seg[3] >= '0' && seg[3] <= '9')))
                 end = seg > rest + 1 ? seg - 1 : rest;
         }
         size_t sl = end > rest ? (size_t)(end - rest) : 0;

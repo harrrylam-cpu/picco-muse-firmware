@@ -5088,11 +5088,14 @@ static void pet_scene_action(int row)
     pet_load();
     if (row != s_dash_scene) {
         s_dash_scene = row;
-        pet_save();
-        dash_award_xp(PICCO_XP_SCENE);
-        snprintf(s_pet_say, sizeof(s_pet_say), "my %s!", picco_world_name(row));
-        s_pet_react = PET_HAPPY;
-        s_pet_react_until = esp_timer_get_time() + 3000000;
+        /* award's pet_save persists scene+xp together (one NVS commit);
+         * don't overwrite its LEVEL UP say-line. */
+        bool up = dash_award_xp(PICCO_XP_SCENE);
+        if (!up) {
+            snprintf(s_pet_say, sizeof(s_pet_say), "my %s!", picco_world_name(row));
+            s_pet_react = PET_HAPPY;
+            s_pet_react_until = esp_timer_get_time() + 3000000;
+        }
     }
     request_draw();
 }

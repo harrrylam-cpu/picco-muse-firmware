@@ -287,6 +287,9 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                 if (pc && pl0 >= 3 && (memcmp(pc, "Vol", 3) == 0 ||
                                        memcmp(pc, "vol", 3) == 0 ||
                                        memcmp(pc, "VOL", 3) == 0) &&
+                    (pl0 == 3 || pc[3] == '.' || pc[3] == ' ' ||
+                     pc[3] == '-' || pc[3] == '_' ||
+                     (pc[3] >= '0' && pc[3] <= '9')) &&
                     prev3) {
                     pc = prev3;
                     pl0 = prev3_len;

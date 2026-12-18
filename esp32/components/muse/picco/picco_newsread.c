@@ -417,9 +417,12 @@ void picco_undelete(const char *rel_path)
             else fputs(line, o);
         }
         fclose(f);
-        fclose(o);
-        if (changed) rename(tmp, files[i]);
-        else remove(tmp);
+        bool write_ok = !ferror(o) && fclose(o) == 0;
+        if (changed && write_ok) {
+            if (rename(tmp, files[i]) != 0) remove(tmp);
+        } else {
+            remove(tmp);   /* keep original list on any write failure */
+        }
         /* invalidate cached copy */
         free(s_lists[i].buf);
         s_lists[i].buf = NULL;
