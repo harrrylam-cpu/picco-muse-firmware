@@ -95,6 +95,10 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     struct dirent *ent;
     while (count < max_out && (ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
+        {   /* a half-downloaded file is not a book yet */
+            size_t nl = strlen(ent->d_name);
+            if (nl > 5 && strcmp(ent->d_name + nl - 5, ".part") == 0) continue;
+        }
         picco_item_t *it = &out[count];
         memset(it, 0, sizeof(*it));
         strlcpy(it->name, ent->d_name, sizeof(it->name));
