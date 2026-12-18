@@ -6,11 +6,17 @@ on:
   push:
     tags: ["picco-v*"]
     branches: ["main-fjunjr"]
-    paths: ["esp32/**", ".github/workflows/picco-release.yml"]
+    paths: ["esp32/**", ".github/workflows/picco-release.yml", ".github/scripts/picco_versions.py"]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# Serialize runs per ref so two branch builds can't clobber latest.json /
+# versions.json on picco-latest out of order.
+concurrency:
+  group: picco-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -61,6 +67,12 @@ jobs:
           }
           EOF
           cat dist/latest.json
+          # Versioned copy for the on-device Updates page: versions.json
+          # (built in the rolling-publish step) points at these so older
+          # builds stay downloadable for revert/pin. Branch builds only.
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            cp dist/picco-firmware.bin "dist/picco-firmware-${GITHUB_SHA::7}.bin"
+          fi
 
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
@@ -79,14 +91,65 @@ jobs:
         if: github.ref_type != 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          FILES="dist/picco-firmware.bin dist/picco-firmware.bin.sha256 dist/latest.json dist/picco-partition-table.bin dist/picco-partition-table.bin.sha256"
-          if gh release view picco-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          VERSIONED="dist/picco-firmware-${GITHUB_SHA::7}.bin"
+          FILES="dist/picco-firmware.bin dist/picco-firmware.bin.sha256 dist/latest.json dist/versions.json dist/picco-partition-table.bin dist/picco-partition-table.bin.sha256"
+          mkdir -p /tmp/picco-old
+          EXISTS=0
+          if gh release view picco-latest -R "$GITHUB_REPOSITORY" --json assets \
+               --jq '.assets[].name' > /tmp/picco-old/assets.txt 2>/dev/null; then
+            EXISTS=1
+          fi
+          if [ "$EXISTS" = 1 ] && grep -qx versions.json /tmp/picco-old/assets.txt; then
+            # History exists: it must download and parse, or we abort before
+            # clobbering anything (picco_versions.py enforces the parse).
+            gh release download picco-latest -p versions.json \
+              -D /tmp/picco-old --clobber -R "$GITHUB_REPOSITORY"
+          elif [ "$EXISTS" = 1 ]; then
+            # First versions.json: best-effort seed with the build currently
+            # published, so revert works immediately. Failures just skip it.
+            gh release download picco-latest -p latest.json \
+              -D /tmp/picco-old --clobber -R "$GITHUB_REPOSITORY" \
+              || echo "seed: latest.json download failed, skipping"
+            gh release download picco-latest -p picco-firmware.bin \
+              -D /tmp/picco-old --clobber -R "$GITHUB_REPOSITORY" \
+              || echo "seed: previous binary download failed, skipping"
+          fi
+          SHA=$(sha256sum dist/picco-firmware.bin | cut -d' ' -f1)
+          SIZE=$(stat -c %s dist/picco-firmware.bin)
+          python3 .github/scripts/picco_versions.py \
+            --version "$VERSION" --sha256 "$SHA" --size "$SIZE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --old /tmp/picco-old/versions.json \
+            --seed-latest /tmp/picco-old/latest.json \
+            --seed-bin /tmp/picco-old/picco-firmware.bin \
+            --out dist/versions.json \
+            --prune-out /tmp/picco-old/prune.txt \
+            --seed-asset-out /tmp/picco-old/seed.txt
+          cat dist/versions.json
+          # The seed binary rides along under its versioned name.
+          SEED_ASSET=$(cat /tmp/picco-old/seed.txt)
+          if [ -n "$SEED_ASSET" ]; then
+            cp /tmp/picco-old/picco-firmware.bin "dist/$SEED_ASSET"
+          fi
+          if [ "$EXISTS" = 1 ]; then
             # Only the files change (updating the release itself was refused).
+            # Versioned binaries first, so versions.json/latest.json never
+            # point at an asset that isn't there yet.
+            gh release upload picco-latest "$VERSIONED" ${SEED_ASSET:+dist/$SEED_ASSET} \
+              --clobber -R "$GITHUB_REPOSITORY"
             gh release upload picco-latest $FILES --clobber -R "$GITHUB_REPOSITORY"
+            # Prune builds that fell off the versions.json cap, now that the
+            # new list is up. A failed delete only leaves a stale asset.
+            while read -r asset; do
+              [ -n "$asset" ] || continue
+              gh release delete-asset picco-latest "$asset" --yes \
+                -R "$GITHUB_REPOSITORY" || echo "prune: could not delete $asset"
+            done < /tmp/picco-old/prune.txt
           else
-            gh release create picco-latest $FILES --prerelease --target "$GITHUB_SHA" \
+            gh release create picco-latest "$VERSIONED" $FILES --prerelease --target "$GITHUB_SHA" \
               --title "Latest branch build (testing)" \
               --notes "Rolling build for esp32/tools/picco_flash_latest.ps1 and over-the-air updates. latest.json names the commit." \
               -R "$GITHUB_REPOSITORY"
