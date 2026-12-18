@@ -5060,6 +5060,17 @@ static volatile bool s_sleep_req = false;
 static volatile bool s_sleeping = false;   /* the sleep screen is on its way: ask once */
 extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
 extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
+/* The board's power_off fallback polls this: never force deep sleep over a
+ * running sync (SD writes) or OTA install (flash writes). */
+extern "C" bool picco_ui_sleep_blocked(void)
+{
+    picco_sync_status_t sync_st = {};
+    picco_sync_get_status(&sync_st);
+    if (sync_st.running) return true;
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    return up.running;
+}
 
 bool picco_hub_tick(void)
 {
