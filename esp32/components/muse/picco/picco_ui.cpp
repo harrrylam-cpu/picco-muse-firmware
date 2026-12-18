@@ -54,6 +54,7 @@ extern "C" {
 #include "picco_safemode.h"
 #include "picco_task.h"
 #include "picco_qol.h"
+#include "picco_anim.h"
 extern "C" {
 #include "muse_wifi.h"
 }
@@ -643,7 +644,7 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 2, 0, 2, 0, 1, 1, 0};   /* text size Large: Medium read small */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_DEVICE, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DEVICE, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
@@ -730,6 +731,8 @@ enum PetMood { PET_IDLE, PET_BLINK, PET_HAPPY, PET_SLEEPY, PET_THINK, PET_DREAM 
 static PetMood pet_mood(void);
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m);
 static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m);
+static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m);
+static void draw_tile3d(Screen &screen, Rect r, bool pressed, int seed);
 static int draw_status(Screen &screen, int right);
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white);
 static void draw_icon_big(Screen &screen, int x, int y, int size, const uint8_t *icon, bool white);
@@ -737,6 +740,22 @@ static void name_without_ext(const char *name, char *out, size_t cap);
 static void run_assist(int i);
 static int s_pet_frame = 0;
 static int64_t s_pet_next_us = 0;
+/* SD animation pack (/sdcard/dash-anim/<pack>/NNN.png), streamed one
+ * frame at a time; empty name = vector dash. Own NVS key. */
+static char s_anim_pack[PICCO_ANIM_NAME_MAX];
+static char s_anim_packs[PICCO_ANIM_MAX_PACKS][PICCO_ANIM_NAME_MAX];
+static int s_anim_pack_count = -1;          /* -1 = not scanned yet */
+struct AnimFrame { int no; char name[24]; };
+static AnimFrame *s_anim_frames;            /* PSRAM, sorted, real filenames kept:
+                                               any zero-padding (0001.png) works */
+static int s_anim_frame_count = 0;
+static picco_anim_cfg_t s_anim_cfg = {2, PICCO_ANIM_LOOP};
+static char s_anim_loaded[PICCO_ANIM_NAME_MAX];
+static int64_t s_anim_start_us = 0;
+static uint8_t *s_anim_bw1;                 /* PSRAM cached frame bitmap */
+static int s_anim_bw1_frame = -1, s_anim_bw1_w = 0, s_anim_bw1_h = 0;
+static int s_anim_failed_frame = -1;        /* don't re-decode a bad frame every tick */
+static char s_anim_bw1_pack[PICCO_ANIM_NAME_MAX];
 static int s_streak = 0;        /* days in a row with reading */
 static int effective_streak(void);  /* 0 once a day has been missed */
 static void dash_award_read_day(void);  /* Dash World XP for a reading day */
@@ -2183,6 +2202,42 @@ static int draw_clock_chip(Screen &screen, int right, int y)
     return right - w - 8;
 }
 
+/* Anime/3D tile: drop shadow, bevelled edges, inner panel line and a
+ * corner sparkle that walks the grid with the pet frame, so Home and
+ * Apps read as chunky manga panels instead of flat outlines. */
+static void draw_tile3d(Screen &screen, Rect r, bool pressed, int seed)
+{
+    auto &t = screen.frame().target();
+    picco_tile3d_t plan = picco_tile3d_plan(r.width, r.height, pressed);
+    Rect shadow{(int16_t)(r.x + plan.shadow_dx), (int16_t)(r.y + plan.shadow_dy),
+                r.width, r.height};
+    t.fill(shadow, Paint::solid(pressed ? Color::DarkGray : Color::LightGray), 18);
+    if (pressed) {
+        t.fill(r, Paint::solid(Color::Black), 18);
+        return;
+    }
+    t.fill(r, Paint::solid(Color::White), 18);
+    t.stroke(r, Paint::solid(Color::Black), 3, 18);
+    /* bevel: light top/left, dark bottom/right */
+    t.fill(Rect{(int16_t)(r.x + 14), (int16_t)(r.y + 3), (int16_t)(r.width - 28), (int16_t)plan.bevel},
+           Paint::solid(Color::LightGray));
+    t.fill(Rect{(int16_t)(r.x + 3), (int16_t)(r.y + 14), (int16_t)plan.bevel, (int16_t)(r.height - 28)},
+           Paint::solid(Color::LightGray));
+    t.fill(Rect{(int16_t)(r.x + 14), (int16_t)(r.y + r.height - 3 - plan.bevel),
+                (int16_t)(r.width - 28), (int16_t)plan.bevel}, Paint::solid(Color::DarkGray));
+    t.fill(Rect{(int16_t)(r.x + r.width - 3 - plan.bevel), (int16_t)(r.y + 14),
+                (int16_t)plan.bevel, (int16_t)(r.height - 28)}, Paint::solid(Color::DarkGray));
+    Rect inner{(int16_t)(r.x + plan.inner_inset), (int16_t)(r.y + plan.inner_inset),
+               (int16_t)(r.width - 2 * plan.inner_inset),
+               (int16_t)(r.height - 2 * plan.inner_inset)};
+    t.stroke(inner, Paint::solid(Color::LightGray), 1, 14);
+    if (((seed + s_pet_frame) & 7) == 0) {   /* sparkle visits one tile at a time */
+        int sx = r.x + r.width - 20, sy = r.y + 10;
+        t.fill(Rect{(int16_t)(sx + 3), (int16_t)sy, 2, 9}, Paint::solid(Color::Black));
+        t.fill(Rect{(int16_t)sx, (int16_t)(sy + 3), 9, 2}, Paint::solid(Color::Black));
+    }
+}
+
 static void draw_header(Screen &screen, const char *title, bool show_back)
 {
     auto &t = screen.frame().target();
@@ -2230,7 +2285,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
     }
 
     if (!show_back) {
-        draw_pet(screen, 14, 9, 4, pet_mood());
+        draw_dash_hero(screen, 8, 5, 4, pet_mood());
         screen.frame().hit(Rect{4, 2, 56, 52}, ACT_PICCO_ASSIST);
         if (effective_streak() > 1) {
             char st[16];
@@ -2310,8 +2365,7 @@ static void render_home(Screen &screen)
     /* Continue card */
     Rect card{14, 66, (int16_t)(g_w - 28), 88};
     bool cf = keys && s_home_focus == HI_CONTINUE;
-    if (cf) t.fill(card, Paint::solid(Color::Black), 14);
-    else t.stroke(card, Paint::solid(Color::Black), 3, 14);
+    draw_tile3d(screen, card, cf, 0);
     Color ink = cf ? Color::White : Color::Black;
     int tx = card.x + 16;
     if (s_doc_path[0] && s_cont_cover_state == 0) {
@@ -2373,15 +2427,15 @@ static void render_home(Screen &screen)
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
             bool f = keys && s_home_focus == i;
-            if (f) t.fill(r, Paint::solid(Color::Black), 18);
-            else t.stroke(r, Paint::solid(Color::Black), 2, 18);
+            draw_tile3d(screen, r, f, k);
             if (i == HI_FACE || i == HI_DASH_NEWS) {
                 /* dash himself is the icon, animated like the header pet;
                  * Dash News gets the thinking dash, Dash the tamagotchi */
-                draw_pet(screen, r.x + tw / 2 - 20, r.y + 10, 5,
-                         i == HI_DASH_NEWS ? PET_THINK : pet_mood());
+                draw_dash_hero(screen, r.x + tw / 2 - 30, r.y + 8, 5,
+                               i == HI_DASH_NEWS ? PET_THINK : pet_mood());
             } else {
-                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12, 44, APP_ICONS[k], f);
+                int bob = ((k + s_pet_frame) & 7) == 0 ? -2 : 0;   /* pose wave */
+                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12 + bob, 44, APP_ICONS[k], f);
             }
             draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, HOME_LABELS[i],
                                f ? Color::White : Color::Black);
@@ -2422,8 +2476,7 @@ static void render_home(Screen &screen)
     {
         Rect r{14, 656, (int16_t)(g_w - 28), 52};
         bool f = keys && s_home_focus == HI_CONNECT;
-        if (f) t.fill(r, Paint::solid(Color::Black), 14);
-        else t.stroke(r, Paint::solid(Color::Black), 2, 14);
+        draw_tile3d(screen, r, f, 3);
         draw_icon(screen, r.x + 16, r.y + 10, PICCO_ICON_WIFI, f);
         draw_text(r.x + 60, r.y + 14, FONT_M16, HOME_LABELS[HI_CONNECT], f ? Color::White : Color::Black);
         draw_text(r.x + 170, r.y + 16, FONT_M14, "Wi-Fi / Drive / Updates", f ? Color::White : Color::DarkGray);
@@ -3100,6 +3153,251 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
     }
 }
 
+
+/* ─── Dash animation packs + anime hero ─────────────────────────────
+ * Harry: anime-style UI, dash as hero, longer animations stored on
+ * the SD card so they don't kill memory. A pack is
+ * /sdcard/dash-anim/<pack>/NNN.png (+ optional pack.txt fps=/loop=);
+ * frames stream one at a time into a single PSRAM bitmap. No pack
+ * (or a bad frame) falls back to the vector anime dash below, which
+ * keeps the original cute ink-drop identity: same drop, same face,
+ * plus headband, scarf, cape, speed lines and sparkles. */
+
+static void anim_scan_packs(void)
+{
+    s_anim_pack_count = 0;
+    if (!picco_sd_mounted()) return;
+    DIR *d = opendir(PICCO_ANIM_DIR);
+    if (!d) return;
+    struct dirent *e;
+    int scanned = 0;
+    while ((e = readdir(d)) != NULL && scanned < 128 &&
+           s_anim_pack_count < PICCO_ANIM_MAX_PACKS) {
+        scanned++;
+        if (!picco_anim_pack_name_ok(e->d_name)) continue;
+        char path[96];
+        snprintf(path, sizeof(path), PICCO_ANIM_DIR "/%.31s", e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        /* only offer packs that actually hold a frame */
+        DIR *pd = opendir(path);
+        if (!pd) continue;
+        bool has = false;
+        struct dirent *pe;
+        int pscan = 0;
+        while ((pe = readdir(pd)) != NULL && pscan < 512) {
+            pscan++;
+            if (picco_anim_frame_number(pe->d_name) >= 0) { has = true; break; }
+        }
+        closedir(pd);
+        if (has) strlcpy(s_anim_packs[s_anim_pack_count++], e->d_name,
+                         PICCO_ANIM_NAME_MAX);
+    }
+    closedir(d);
+    /* alphabetical, so the picker order is stable */
+    for (int i = 1; i < s_anim_pack_count; i++) {
+        char tmp[PICCO_ANIM_NAME_MAX];
+        strlcpy(tmp, s_anim_packs[i], sizeof(tmp));
+        int j = i - 1;
+        while (j >= 0 && strcmp(s_anim_packs[j], tmp) > 0) {
+            strlcpy(s_anim_packs[j + 1], s_anim_packs[j], PICCO_ANIM_NAME_MAX);
+            j--;
+        }
+        strlcpy(s_anim_packs[j + 1], tmp, PICCO_ANIM_NAME_MAX);
+    }
+}
+
+static bool anim_load_pack(void)
+{
+    if (!s_anim_pack[0] || !picco_sd_mounted()) { s_anim_frame_count = 0; return false; }
+    if (strcmp(s_anim_loaded, s_anim_pack) == 0) return s_anim_frame_count > 0;
+    strlcpy(s_anim_loaded, s_anim_pack, sizeof(s_anim_loaded));
+    s_anim_frame_count = 0;
+    s_anim_cfg = picco_anim_parse_cfg(nullptr);
+    s_anim_start_us = esp_timer_get_time();
+    s_anim_bw1_frame = -1;
+    if (!s_anim_frames)
+        s_anim_frames = (AnimFrame *)heap_caps_malloc(
+            sizeof(AnimFrame) * PICCO_ANIM_MAX_FRAMES, MALLOC_CAP_SPIRAM);
+    if (!s_anim_frames) return false;
+    char dir[96];
+    snprintf(dir, sizeof(dir), PICCO_ANIM_DIR "/%.31s", s_anim_pack);
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *e;
+    int scanned = 0;
+    while ((e = readdir(d)) != NULL && scanned < 1024) {
+        scanned++;
+        int n = picco_anim_frame_number(e->d_name);
+        if (n < 0 || strlen(e->d_name) >= sizeof(s_anim_frames[0].name)) continue;
+        /* sorted insert by number, keeping the actual filename;
+         * earliest PICCO_ANIM_MAX_FRAMES win regardless of readdir order */
+        int i = 0;
+        while (i < s_anim_frame_count && s_anim_frames[i].no < n) i++;
+        if (i < s_anim_frame_count && s_anim_frames[i].no == n) continue;
+        if (s_anim_frame_count >= PICCO_ANIM_MAX_FRAMES) {
+            if (n >= s_anim_frames[PICCO_ANIM_MAX_FRAMES - 1].no) continue;
+            s_anim_frame_count--;
+        }
+        for (int j = s_anim_frame_count; j > i; j--) s_anim_frames[j] = s_anim_frames[j - 1];
+        s_anim_frames[i].no = n;
+        strlcpy(s_anim_frames[i].name, e->d_name, sizeof(s_anim_frames[i].name));
+        s_anim_frame_count++;
+    }
+    closedir(d);
+    char cfgpath[112];
+    snprintf(cfgpath, sizeof(cfgpath), "%.80s/pack.txt", dir);
+    FILE *f = fopen(cfgpath, "rb");
+    if (f) {
+        char text[256];
+        size_t got = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        text[got] = '\0';
+        s_anim_cfg = picco_anim_parse_cfg(text);
+    }
+    ESP_LOGI("picco.anim", "pack %s: %d frames, %d fps", s_anim_pack,
+             s_anim_frame_count, s_anim_cfg.fps);
+    return s_anim_frame_count > 0;
+}
+
+/* Current pack frame as a w x h BW1 bitmap, or nullptr to fall back.
+ * One frame in memory; redecoded only when frame or size changes. */
+static const uint8_t *anim_frame_bw1(int w, int h)
+{
+    if (w < 8 || h < 8 || !anim_load_pack()) return nullptr;
+    uint32_t elapsed = (uint32_t)((esp_timer_get_time() - s_anim_start_us) / 1000);
+    int idx = picco_anim_frame_at(s_anim_frame_count, &s_anim_cfg, elapsed);
+    if (idx < 0) return nullptr;
+    int frame_no = s_anim_frames[idx].no;
+    if (frame_no == s_anim_failed_frame &&
+        strcmp(s_anim_bw1_pack, s_anim_pack) == 0) return nullptr;
+    if (s_anim_bw1 && s_anim_bw1_frame == frame_no && s_anim_bw1_w == w &&
+        s_anim_bw1_h == h && strcmp(s_anim_bw1_pack, s_anim_pack) == 0)
+        return s_anim_bw1;
+    char path[128];
+    snprintf(path, sizeof(path), PICCO_ANIM_DIR "/%.31s/%.23s",
+             s_anim_pack, s_anim_frames[idx].name);
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > 1024 * 1024) {
+        s_anim_failed_frame = frame_no;
+        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
+        return nullptr;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return nullptr;
+    uint8_t *img = (uint8_t *)heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM);
+    uint8_t *gray = (uint8_t *)heap_caps_malloc((size_t)w * h, MALLOC_CAP_SPIRAM);
+    size_t got = img ? fread(img, 1, (size_t)st.st_size, f) : 0;
+    fclose(f);
+    bool ok = img && gray && got == (size_t)st.st_size &&
+              picco_fmt_image_sized(img, got, gray, w, h) == ESP_OK;
+    free(img);
+    if (!ok) {
+        free(gray);
+        s_anim_failed_frame = frame_no;   /* vector fallback, no retry storm */
+        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
+        return nullptr;
+    }
+    size_t bytes = (size_t)((w + 7) / 8) * h;
+    uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!bw1) { free(gray); return nullptr; }
+    memset(bw1, 0, bytes);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (gray[y * w + x] < 160)
+                bw1[y * ((w + 7) / 8) + x / 8] |= (uint8_t)(0x80 >> (x & 7));
+    free(gray);
+    free(s_anim_bw1);
+    s_anim_bw1 = bw1;
+    s_anim_bw1_frame = frame_no;
+    s_anim_bw1_w = w;
+    s_anim_bw1_h = h;
+    strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
+    return s_anim_bw1;
+}
+
+/* Vector anime dash: the cute drop with headband + fluttering tails,
+ * scarf, cape, speed lines, sparkles and an 8-beat idle pose cycle
+ * (bob, blink, wave, hop, look, sparkle, settle). Footprint 12u. */
+static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
+{
+    auto &t = screen.frame().target();
+    const Paint ink = Paint::solid(Color::Black);
+    const Paint gray = Paint::solid(Color::DarkGray);
+    const Paint lgray = Paint::solid(Color::LightGray);
+    int pose = picco_anim_idle_pose((uint32_t)s_pet_frame);
+    int hop = (pose == 3) ? -u : 0;
+    int lean = (pose == 4) ? u / 2 : 0;
+    /* speed lines behind, lengths cycle with the pose */
+    for (int i = 0; i < 3; i++) {
+        int len = (2 + ((pose + i) % 3)) * u;
+        t.fill(Rect{(int16_t)(x - len), (int16_t)(y + (3 + i * 3) * u + hop),
+                    (int16_t)len, (int16_t)(u / 2 > 0 ? u / 2 : 1)}, lgray);
+    }
+    /* cape: stepped gray triangle flowing left, flutter by pose */
+    for (int i = 0; i < 5; i++) {
+        int cw = (5 - i) * u + ((pose + i) & 1) * u;
+        t.fill(Rect{(int16_t)(x + 2 * u - cw), (int16_t)(y + (5 + i) * u + hop),
+                    (int16_t)cw, (int16_t)u}, i & 1 ? lgray : gray);
+    }
+    /* the original cute drop, centre stage */
+    PetMood mood = m;
+    if (pose == 1 && m == PET_IDLE) mood = PET_BLINK;
+    if (pose == 3 && m == PET_IDLE) mood = PET_HAPPY;
+    draw_dash_cute(screen, x + u + lean, y + hop, u, mood);
+    /* headband across the tip + tails fluttering right */
+    t.fill(Rect{(int16_t)(x + 3 * u + lean), (int16_t)(y + 2 * u + hop),
+                (int16_t)(7 * u), (int16_t)u}, ink);
+    t.fill(Rect{(int16_t)(x + 6 * u + lean), (int16_t)(y + 2 * u + hop),
+                (int16_t)u, (int16_t)u}, Paint::solid(Color::White));
+    int tail = (pose & 1) ? u : 0;
+    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 2 * u + hop + tail),
+                (int16_t)(2 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, ink);
+    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 3 * u + hop - tail),
+                (int16_t)(2 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, gray);
+    /* scarf knot + wave arm on the wave beat */
+    t.fill(Rect{(int16_t)(x + 4 * u + lean), (int16_t)(y + 8 * u + hop),
+                (int16_t)(5 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, gray);
+    if (pose == 2) {
+        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 4 * u + hop),
+                    (int16_t)u, (int16_t)(3 * u)}, ink);
+        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 3 * u + hop),
+                    (int16_t)(2 * u), (int16_t)u}, ink);
+    }
+    /* sparkles on the sparkle beat, star glint otherwise */
+    if (pose == 5 || pose == 0) {
+        int sx = x + 11 * u, sy = y + u + hop;
+        t.fill(Rect{(int16_t)(sx + u / 2), (int16_t)sy, (int16_t)(u / 2 > 0 ? u / 2 : 1),
+                    (int16_t)(2 * u)}, ink);
+        t.fill(Rect{(int16_t)sx, (int16_t)(sy + u / 2), (int16_t)(2 * u),
+                    (int16_t)(u / 2 > 0 ? u / 2 : 1)}, ink);
+    }
+    /* ground shadow ellipse (stepped) */
+    t.fill(Rect{(int16_t)(x + 2 * u), (int16_t)(y + 11 * u), (int16_t)(8 * u),
+                (int16_t)(u / 2 > 0 ? u / 2 : 1)}, lgray);
+}
+
+/* Hero dash: SD pack frame when one is picked and decodes, else the
+ * vector anime dash. Footprint 12u square. */
+static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
+{
+    int w = 12 * u, h = 12 * u;
+    const uint8_t *bw1 = anim_frame_bw1(w, h);
+    if (bw1) {
+        freeink::ui::BitmapRef bmp;
+        bmp.data = bw1;
+        bmp.width = (int16_t)w;
+        bmp.height = (int16_t)h;
+        bmp.format = freeink::ui::BitmapFormat::BW1;
+        bmp.progmem = false;
+        screen.frame().target().bitmap(
+            Rect{(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h}, bmp,
+            freeink::ui::BitmapMode::Stretch);
+        return;
+    }
+    draw_dash_anime(screen, x, y, u, m);
+}
+
 static void render_opening(Screen &screen)
 {
     /* A book opening: closed cover, then pages fanning from the spine. */
@@ -3464,9 +3762,9 @@ static void render_apps(Screen &screen)
         Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                (int16_t)tw, (int16_t)th};
         bool f = s_keys_used && s_apps_focus == g;
-        if (f) t.fill(r, Paint::solid(Color::Black), 18);
-        else t.stroke(r, Paint::solid(Color::Black), 2, 18);
-        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 14, 44, app_icon_for(s_apps[g].type), f);
+        draw_tile3d(screen, r, f, g);
+        int bob = ((g + s_pet_frame) & 7) == 0 ? -2 : 0;
+        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 14 + bob, 44, app_icon_for(s_apps[g].type), f);
         char label[32];
         strlcpy(label, s_apps[g].name, sizeof(label));
         while (label[0] && text_width(FONT_M14, label) > tw - 12) {
@@ -4777,6 +5075,10 @@ static void load_cfg(void)
             s_night_start = nm;
         if (nvs_get_i16(h, "night_end", &nm) == ESP_OK && nm >= 0 && nm < 1440)
             s_night_end = nm;
+        size_t plen = sizeof(s_anim_pack);
+        if (nvs_get_str(h, "anim_pack", s_anim_pack, &plen) != ESP_OK ||
+            !picco_anim_pack_name_ok(s_anim_pack))
+            s_anim_pack[0] = '\0';
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
@@ -4828,6 +5130,7 @@ static void save_cfg(void)
     nvs_set_u8(h, "night_on", s_night_on ? 1 : 0);
     nvs_set_i16(h, "night_start", (int16_t)s_night_start);
     nvs_set_i16(h, "night_end", (int16_t)s_night_end);
+    nvs_set_str(h, "anim_pack", s_anim_pack);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -5358,7 +5661,7 @@ static void render_grid(Screen &screen, const char *title)
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
-                                                 "Device settings"};
+                                                 "Dash animation", "Device settings"};
 
 static const char *setting_value(int row)
 {
@@ -5396,6 +5699,16 @@ static const char *setting_value(int row)
         snprintf(buf, sizeof(buf), "%02d:%02d", s_night_end / 60, s_night_end % 60);
         return buf;
     }
+    case SET_ANIM: {
+        static char buf[72];
+        if (s_anim_pack[0])
+            snprintf(buf, sizeof(buf), "SD pack: %.31s", s_anim_pack);
+        else if (s_anim_pack_count > 0)
+            snprintf(buf, sizeof(buf), "Vector dash - %d pack(s) on card", s_anim_pack_count);
+        else
+            strlcpy(buf, "Vector dash - add /dash-anim/<pack>/NNN.png", sizeof(buf));
+        return buf;
+    }
     default: {
         static char buf[72];
         char ver[48];
@@ -5416,8 +5729,9 @@ static void render_settings(Screen &screen)
 {
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
+    if (s_anim_pack_count < 0) anim_scan_packs();
     for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(60 + i * 52), (int16_t)(g_w - 28), 48};   /* 14 rows fit 800 px */
+        Rect r{14, (int16_t)(58 + i * 49), (int16_t)(g_w - 28), 46};   /* 15 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
@@ -5447,6 +5761,26 @@ static void activate_setting(int row)
     case SET_NIGHT: s_night_on = !s_night_on; break;
     case SET_NIGHT_START: s_night_start = (s_night_start + 60) % 1440; break;
     case SET_NIGHT_END: s_night_end = (s_night_end + 60) % 1440; break;
+    case SET_ANIM: {
+        anim_scan_packs();
+        int cur = -1;   /* -1 = vector dash */
+        for (int i = 0; i < s_anim_pack_count; i++)
+            if (strcmp(s_anim_packs[i], s_anim_pack) == 0) cur = i;
+        int next = cur + 1;
+        if (next >= s_anim_pack_count) {
+            s_anim_pack[0] = '\0';
+            toast(s_anim_pack_count ? "Vector dash" : "No packs: /dash-anim/<pack>/NNN.png");
+        } else {
+            strlcpy(s_anim_pack, s_anim_packs[next], sizeof(s_anim_pack));
+            char msg[64];
+            snprintf(msg, sizeof(msg), "Dash pack: %.31s", s_anim_pack);
+            toast(msg);
+        }
+        s_anim_loaded[0] = '\0';   /* force reload */
+        s_anim_bw1_frame = -1;
+        s_anim_failed_frame = -1;
+        break;
+    }
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
         return;
@@ -5749,7 +6083,7 @@ static void render_lock(Screen &screen)
         draw_text_centered(g_w / 2, 84, FONT_M20, "Dash is keeping watch");
     }
     /* Dash large, transforming with the card (form cycles on rotation). */
-    draw_dash_cute(screen, (g_w - 160) / 2, 152, 16, pet_mood());
+    draw_dash_hero(screen, (g_w - 156) / 2, 148, 13, pet_mood());
     if (s_lock_count <= 0) build_lock_cards();
     if (s_lock_count > 0) {
         if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
@@ -7863,7 +8197,7 @@ static void render_sleep(Screen &screen)
         build_lock_cards();
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
-        draw_dash_cute(screen, px, 64, u, PET_DREAM);
+        draw_dash_hero(screen, px, 56, 12, PET_DREAM);
         if (n % 2 == 0) {
             /* a dream bubble with a little book */
             Rect bub{(int16_t)(px + 13 * u), 40, 96, 70};
@@ -12824,8 +13158,15 @@ static bool hub_tick_inner(void)
         s_toast[0] = '\0';
         return true;
     }
-    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST || s_page == HUB_PET) && now_us > s_pet_next_us) {
-        s_pet_next_us = now_us + (s_page == HUB_ASSIST ? 2000000 : 3000000);   /* Dash animates */
+    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST || s_page == HUB_PET ||
+                     s_page == HUB_LOCK) && now_us > s_pet_next_us) {
+        /* Longer idle animation: 8-beat pose cycle at ~1.2 s a beat
+         * (SD packs tick at their own fps). E-ink partial refresh
+         * each beat; Harry said battery is not a concern. */
+        int64_t step = s_anim_pack[0] && anim_load_pack()
+                           ? (int64_t)picco_anim_frame_ms(&s_anim_cfg) * 1000
+                           : (s_page == HUB_ASSIST ? 900000 : 1200000);
+        s_pet_next_us = now_us + step;
         s_pet_frame++;
         return true;
     }

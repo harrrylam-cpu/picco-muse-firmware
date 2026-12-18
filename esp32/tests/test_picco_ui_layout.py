@@ -419,7 +419,7 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(72 \+ i \* 104\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Connect"),
             (r"Rect r\{14, \(int16_t\)\(150 \+ i \* 78\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Updates"),
             (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
-            (r"Rect r\{14, \(int16_t\)\(60 \+ i \* 52\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
+            (r"Rect r\{14, \(int16_t\)\(58 \+ i \* 49\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(486 \+ shown \* 68\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Get-more preview"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
@@ -465,7 +465,7 @@ class PageGeometryTest(unittest.TestCase):
             ("Connect", 72, 104, 4, 94),
             ("Updates", 150, 78, 8, 70),
             ("Safe", 214, 92, 6, 82),
-            ("Settings", 60, 52, 14, 48),
+            ("Settings", 58, 49, 15, 46),
             ("Store", 94, 96, 7, 88),
             ("OPDS", 154, 78, 8, 72),
             ("Checklist", 94, 72, 9, 64),
@@ -916,7 +916,7 @@ class LockCardsTest(unittest.TestCase):
         self.assertIn("Rect{24, 680, 140, 52}", lock)
         self.assertLess(680 + 52, H)
         # Dash large (u=16 -> 160px) above the card, clock + date up top.
-        self.assertIn("draw_dash_cute(screen, (g_w - 160) / 2, 152, 16", lock)
+        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 148, 13", lock)
         self.assertLess(152 + 160, 336)
         # 15 s rotation, manual cycle restarts the clock.
         self.assertIn("15000000LL", UI)
@@ -1465,3 +1465,24 @@ class QolBatchTest(unittest.TestCase):
             self.assertIn(needle, ui)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
         self.assertIn("picco_hub_note_tap(in.touchX, in.touchY)", eink)
+
+
+class AnimeTilesAnimPackTest(unittest.TestCase):
+    def test_3d_tiles_home_and_apps(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        self.assertIn("draw_tile3d(screen, r, f, k)", ui)      # Home grid
+        self.assertIn("draw_tile3d(screen, r, f, g)", ui)      # Apps grid
+        self.assertIn("picco_tile3d_plan", ui)
+        self.assertIn("draw_dash_hero(screen, 8, 5, 4", ui)    # Home header
+        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 148, 13", ui)  # lock
+
+    def test_sd_anim_pack_streaming_and_picker(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        for needle in ("PICCO_ANIM_DIR", "anim_frame_bw1", "anim_scan_packs",
+                       '"Dash animation"', '"anim_pack"', "picco_anim_frame_at",
+                       "draw_dash_anime", "picco_anim_idle_pose"):
+            self.assertIn(needle, ui)
+        anim_h = (ROOT / "components/muse/picco/picco_anim.h").read_text()
+        self.assertIn('#define PICCO_ANIM_DIR "/sdcard/dash-anim"', anim_h)
+        cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
+        self.assertIn('"picco/picco_anim.c"', cmake)
