@@ -386,6 +386,53 @@ function collectFiles_(folder, prefix, out) {
   }
 }
 
+
+/* The manifest index: walking every Drive folder takes ~a minute with a
+ * big manga library, and the Picco sat on "Checking Drive..." for all of
+ * it. Cache the built index in Drive (.manifest-index.json in /Picco);
+ * manifest serves it instantly while fresh (<10 min), rebuilds when
+ * stale, and sync_news always rebuilds. */
+function manifestIndex_(tree, force) {
+  const CACHE = '.manifest-index.json';
+  let cacheFile = null;
+  const found = tree.root.getFilesByName(CACHE);
+  if (found.hasNext()) cacheFile = found.next();
+  if (!force && cacheFile) {
+    const age = Date.now() - cacheFile.getLastUpdated().getTime();
+    if (age < 10 * 60 * 1000) {
+      try {
+        const cached = JSON.parse(cacheFile.getBlob().getDataAsString());
+        if (cached && cached.ok && cached.items) return cached;
+      } catch (err) { /* rebuild below */ }
+    }
+  }
+  const items = [];
+  collectFiles_(tree.folders.News, 'news', items);
+  collectFiles_(tree.folders.Books, 'books', items);
+  collectFiles_(tree.folders.Manga, 'manga', items);
+  const inbox = inboxFolder_();
+  if (inbox) {
+    const seen = {};
+    items.forEach(function (it) { seen[it.id] = true; });
+    const more = [];
+    collectInbox_(inbox, '', more);
+    more.forEach(function (it) { if (!seen[it.id]) items.push(it); });
+  }
+  items.sort(function (a, b) { return b.updated - a.updated; });
+  const out = {
+    ok: true,
+    server_time: Math.floor(Date.now() / 1000),
+    count: items.length,
+    items: items,
+  };
+  try {
+    const body = JSON.stringify(out);
+    if (cacheFile) cacheFile.setContent(body);
+    else tree.root.createFile(CACHE, body, 'application/json');
+  } catch (err) { /* cache is best-effort */ }
+  return out;
+}
+
 /**
  * GET endpoint:
  *   ?action=manifest&token=...            -> JSON list of all files under /Picco/{News,Books,Manga}
@@ -411,25 +458,7 @@ function doGet(e) {
   }
 
   if (action === 'manifest' || action === 'sync_news') {
-    const items = [];
-    collectFiles_(tree.folders.News, 'news', items);
-    collectFiles_(tree.folders.Books, 'books', items);
-    collectFiles_(tree.folders.Manga, 'manga', items);
-    const inbox = inboxFolder_();
-    if (inbox) {
-      const seen = {};
-      items.forEach(function (it) { seen[it.id] = true; });
-      const more = [];
-      collectInbox_(inbox, '', more);
-      more.forEach(function (it) { if (!seen[it.id]) items.push(it); });
-    }
-    items.sort(function (a, b) { return b.updated - a.updated; });
-    return jsonResponse_({
-      ok: true,
-      server_time: Math.floor(Date.now() / 1000),
-      count: items.length,
-      items: items,
-    });
+    return jsonResponse_(manifestIndex_(tree, action === 'sync_news'));
   }
 
   if (action === 'ai') {
