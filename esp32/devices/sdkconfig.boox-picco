@@ -66,6 +66,17 @@ CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
 # Downloads still ran internal RAM to 0 (wifi "m f null", the SD card's DMA
 # buffer refused): hold fewer packets in flight. A reader doesn't need speed.
 CONFIG_ESP_WIFI_RX_BA_WIN=6
+# DMA starvation (Harry f601ee1 log: DMA 5-6K free, link.register
+# held 55 s+ needing 16K): Wi-Fi dynamic buffers are the big DMA
+# consumers and defaults (64 RX / 32 TX) are for throughput boards.
+# A reader syncs in bursts; fewer packets in flight keeps >=16K DMA
+# free for the Link session beside one heavy TLS job.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=12
+CONFIG_ESP_WIFI_TX_BA_WIN=6
+CONFIG_LWIP_TCP_WND_DEFAULT=8192
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=8192
 # BLE: one advertiser and one connection is all pairing uses (828 B per slot).
 CONFIG_BT_CTRL_BLE_MAX_ACT=2
 
@@ -87,8 +98,8 @@ CONFIG_PICCO_GAS_URL="https://script.google.com/macros/s/AKfycbwrshE--be1yzx8Pz-
 # characters and CJK manga/book titles render instead of tofu.
 CONFIG_MUSE_CJK_FONT=y
 
-# MemoMind glasses: Picco is BLE central toward the glasses HUD
-# (scan/connect/GATT client) while staying peripheral for setup/share.
-CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
-CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
-CONFIG_BT_NIMBLE_GATTC=y
+# BLE central/observer/GATTC removed with Glasses/BT Remote
+# (Harry: memory/stability, pairing BLE only).
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_GATTC=n

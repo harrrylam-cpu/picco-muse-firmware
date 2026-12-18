@@ -55,7 +55,9 @@ typedef struct {
     bool overflow;
 } picco_share_rx_t;
 void picco_share_rx_init(picco_share_rx_t *rx);
-/* Append a BLE write chunk; true when a full line (\n) arrived. */
+/* Append a BLE write chunk; true when a full line (\n) arrived.
+ * One line per write: bytes after the newline in the same chunk
+ * are dropped, and the caller resets state after each line. */
 bool picco_share_rx_feed(picco_share_rx_t *rx, const uint8_t *d, size_t n);
 /* Accept: https Maps link (google./maps.app.goo.gl/goo.gl) or a
  * plain destination (printable, 2..200 chars, no controls). */

@@ -1053,28 +1053,8 @@ void muse_glue_start(void) {
         .on_gap_event = muse_ble_gap_event,
     };
     ble_server_set_companion(&companion);
-#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
-    /* BT Remote: HID service beside phone setup, hidden until Harry
-     * opens it; then advertised as "Picco Remote" (HID UUID +
-     * appearance, so phones/TVs/laptops list an input device). */
-    ble_companion_t remote = {
-        .svcs = picco_btremote_services(),
-        .on_gap_event = btremote_gap_event,
-        .wants_advertising = btremote_wants_advertising,
-        .adv_uuid16 = btremote_adv_uuid16,
-        .adv_appearance = btremote_adv_appearance,
-        .adv_name = btremote_adv_name,
-    };
-    ble_server_set_companion(&remote);
-    if (muse_ble_remote_on()) picco_btremote_set_visible(true);
-    /* Glasses share receiver: service registered, advertises only
-     * while Harry has share mode on (no silent BLE). */
-    ble_companion_t glasses = {
-        .svcs = picco_glasses_services(),
-        .wants_advertising = picco_glasses_share_wants_adv,
-    };
-    ble_server_set_companion(&glasses);
-#endif
+    /* BT Remote + Glasses companions removed (Harry: memory/
+     * stability; pairing BLE only, no central/HID/share services). */
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS

@@ -124,9 +124,50 @@ bool picco_share_valid(const char *s)
     if (n < 2 || n > PICCO_SHARE_MAX) return false;
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)s[i] < 0x20 || s[i] == 0x7F) return false;
-    if (strncmp(s, "https://", 8) == 0)
-        return strstr(s, "google.") || strstr(s, "maps.app.goo.gl") ||
-               strstr(s, "goo.gl/maps");
+    if (strncmp(s, "https://", 8) == 0) {
+        /* Host allowlist, parsed not substring-matched: a strstr check
+         * accepted evil.example/google.x and google.evil.example. */
+        const char *h = s + 8;
+        size_t al = strcspn(h, "/?#");
+        if (memchr(h, '@', al)) return false;  /* userinfo trick */
+        size_t hl = strcspn(h, "/?#:");
+        if (!hl || hl > 253) return false;
+        char host[254];
+        for (size_t i = 0; i < hl; i++) {
+            unsigned char c = (unsigned char)h[i];
+            if (!(isalnum(c) || c == '.' || c == '-')) return false;
+            host[i] = (char)tolower(c);
+        }
+        host[hl] = '\0';
+        if (host[0] == '.' || host[0] == '-' ||
+            host[hl - 1] == '.' || host[hl - 1] == '-' ||
+            strstr(host, "..") || strstr(host, "-.") ||
+            strstr(host, ".-")) return false;
+        if (strcmp(host, "maps.app.goo.gl") == 0 ||
+            strcmp(host, "goo.gl") == 0) return true;
+        /* google.<tld> / <sub>.google.<tld> / google.co.<cc> forms:
+         * the label "google" must be registrable, i.e. followed by
+         * 1-2 short alpha labels and nothing else. */
+        const char *g = NULL;
+        if (strncmp(host, "google.", 7) == 0) g = host + 7;
+        else {
+            const char *dot = strstr(host, ".google.");
+            if (dot) g = dot + 8;
+        }
+        if (!g || !*g) return false;
+        int labels = 0;
+        for (const char *q = g;;) {
+            const char *dot = strchr(q, '.');
+            size_t ll = dot ? (size_t)(dot - q) : strlen(q);
+            if (ll < 2 || ll > 3) return false;
+            for (size_t i = 0; i < ll; i++)
+                if (!isalpha((unsigned char)q[i])) return false;
+            if (++labels > 2) return false;
+            if (!dot) break;
+            q = dot + 1;
+        }
+        return true;
+    }
     if (strchr(s, ':')) return false;     /* any scheme: no */
     return n <= 200;
 }
@@ -147,6 +188,7 @@ bool picco_share_valid(const char *s)
 
 static const char *TAG = "picco.glasses";
 static volatile bool s_busy, s_share_on;
+static picco_share_rx_t s_rx;
 static char s_status[96] = "Glasses: not tried yet";
 static uint8_t s_event = 1;
 
@@ -157,6 +199,7 @@ bool picco_glasses_share_wants_adv(void) { return s_share_on; }
 void picco_glasses_share_set(bool on)
 {
     s_share_on = on;
+    picco_share_rx_init(&s_rx);  /* no stale partial line across toggles */
     snprintf(s_status, sizeof(s_status), on
         ? "Share receiver on: send Maps link to Picco Share"
         : "Share receiver off");
@@ -165,6 +208,7 @@ void picco_glasses_share_set(bool on)
 
 bool picco_glasses_pending(char *out, size_t cap)
 {
+    if (!out || cap == 0) return false;
     FILE *f = fopen("/sdcard/maps/pending.txt", "r");
     if (!f) return false;
     size_t n = fread(out, 1, cap - 1, f);
@@ -175,29 +219,40 @@ bool picco_glasses_pending(char *out, size_t cap)
 }
 
 /* ---- share GATT service ---- */
-static picco_share_rx_t s_rx;
 static int share_access(uint16_t conn, uint16_t attr,
                         struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)conn; (void)attr; (void)arg;
     if (!s_share_on) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
-    uint8_t buf[128]; uint16_t len = 0;
+    uint8_t buf[PICCO_SHARE_MAX + 1]; uint16_t len = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof(buf), &len) != 0)
         return BLE_ATT_ERR_UNLIKELY;
     if (picco_share_rx_feed(&s_rx, buf, len)) {
         if (!s_rx.overflow && picco_share_valid(s_rx.buf)) {
             mkdir("/sdcard/maps", 0775);
             FILE *f = fopen("/sdcard/maps/pending.txt.part", "w");
+            bool saved = false;
             if (f) {
-                fprintf(f, "%s\n", s_rx.buf);
-                fclose(f);
-                rename("/sdcard/maps/pending.txt.part",
-                       "/sdcard/maps/pending.txt");
+                bool wrote = fprintf(f, "%s\n", s_rx.buf) >= 0;
+                if (fclose(f) != 0) wrote = false;
+                if (wrote) {
+                    /* FAT rename may not replace; drop dest first. */
+                    remove("/sdcard/maps/pending.txt");
+                    saved = rename("/sdcard/maps/pending.txt.part",
+                                   "/sdcard/maps/pending.txt") == 0;
+                }
+                if (!saved) remove("/sdcard/maps/pending.txt.part");
+            }
+            if (saved) {
                 snprintf(s_status, sizeof(s_status),
                          "Shared destination saved - Fetch map on Wi-Fi");
                 ESP_LOGI(TAG, "share saved (%u chars)",
                          (unsigned)strlen(s_rx.buf));
+            } else {
+                snprintf(s_status, sizeof(s_status),
+                         "Share save failed (SD card?)");
+                ESP_LOGW(TAG, "share save failed");
             }
         } else {
             snprintf(s_status, sizeof(s_status),
@@ -219,7 +274,11 @@ static const struct ble_gatt_svc_def s_svcs[] = {
     { 0 },
 };
 const struct ble_gatt_svc_def *picco_glasses_services(void) { return s_svcs; }
-void picco_glasses_gap_event(struct ble_gap_event *ev) { (void)ev; }
+void picco_glasses_gap_event(struct ble_gap_event *ev)
+{
+    if (ev && ev->type == BLE_GAP_EVENT_DISCONNECT)
+        picco_share_rx_init(&s_rx);
+}
 
 /* ---- MemoMind central ---- */
 static ble_addr_t s_peer;
@@ -304,6 +363,7 @@ static bool send_msg(uint16_t channel, const uint8_t *payload, size_t plen)
     if (!n) return false;
     uint16_t mtu = ble_att_mtu(s_conn);
     size_t max_frame = mtu > 23 ? mtu - 3 : 20;
+    if (max_frame > 512) max_frame = 512;  /* frame[512] below */
     int frames = picco_gm_frame_count(n, max_frame);
     for (int i = 0; i < frames; i++) {
         uint8_t frame[512];
@@ -379,9 +439,15 @@ static void worker(void *arg)
     vTaskDelay(pdMS_TO_TICKS(500));
     {
         uint8_t p[1024];
+        char tbuf[1000];
+        strlcpy(tbuf, text, sizeof(tbuf));
+        size_t tl = strlen(tbuf);
+        while (tl && ((unsigned char)tbuf[tl - 1] & 0xC0) == 0x80)
+            tbuf[--tl] = '\0';
+        if (tl && (unsigned char)tbuf[tl - 1] >= 0xC0) tbuf[--tl] = '\0';
         size_t pl = picco_gm_clear_payload(p, sizeof(p));
         bool ok = send_msg(PICCO_GM_CH_CLEAR, p, pl);
-        pl = picco_gm_text_payload(1, 20, 40, 560, 270, text, p, sizeof(p));
+        pl = picco_gm_text_payload(1, 20, 40, 560, 270, tbuf, p, sizeof(p));
         ok = ok && pl && send_msg(PICCO_GM_CH_TEXT, p, pl);
         for (int i = 0; i < 30 && !s_notify; i++)
             vTaskDelay(pdMS_TO_TICKS(100));

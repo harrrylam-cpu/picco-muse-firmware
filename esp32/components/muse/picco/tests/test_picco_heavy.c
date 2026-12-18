@@ -1,0 +1,28 @@
+/* Host test: heavy-job arbiter claim/transfer/release. */
+#include "../picco_heavy.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
+    assert(picco_heavy_claim(PICCO_HEAVY_SYNC));
+    assert(picco_heavy_claim(PICCO_HEAVY_SYNC));      /* re-claim ours */
+    assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* exclusive */
+    assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));
+    assert(!picco_heavy_transfer(PICCO_HEAVY_CARDS, PICCO_HEAVY_DASH));
+    assert(picco_heavy_transfer(PICCO_HEAVY_SYNC, PICCO_HEAVY_DASH));
+    assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));     /* dash owns it */
+    picco_heavy_release(PICCO_HEAVY_SYNC);            /* not ours: no-op */
+    assert(picco_heavy_owner() == PICCO_HEAVY_DASH);
+    assert(picco_heavy_transfer(PICCO_HEAVY_DASH, PICCO_HEAVY_SYNC));
+    picco_heavy_release(PICCO_HEAVY_SYNC);
+    assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
+    assert(picco_heavy_claim(PICCO_HEAVY_CARDS));
+    picco_heavy_release(PICCO_HEAVY_CARDS);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_SYNC), "Sync") == 0);
+    printf("test_picco_heavy: ok\n");
+    return 0;
+}

@@ -1,0 +1,41 @@
+/*
+ * BOOX Picco — heavy network job arbiter.
+ *
+ * Harry's f601ee1 log: cards, then sync, then a live dash turn all
+ * overlapped in effect (internal min 3K, DMA 5-6K, link.register
+ * held 55 s+). The UI heavy_gate only checked at user-triggered
+ * starts; auto-sync, briefing, cards and dash taps each had their
+ * own idea. This is the one owner slot for the TLS jobs that must
+ * never run together: sync, live dash, API cards, briefing fetch.
+ * Claim at start, release at end; dash may take the slot from a
+ * paused sync (transfer) and hands it back when the turn ends.
+ */
+#pragma once
+
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    PICCO_HEAVY_NONE = 0,
+    PICCO_HEAVY_SYNC,
+    PICCO_HEAVY_DASH,
+    PICCO_HEAVY_CARDS,
+    PICCO_HEAVY_BRIEFING,
+} picco_heavy_t;
+
+/* Claim the slot. True if free (or already ours). */
+bool picco_heavy_claim(picco_heavy_t who);
+/* Release only if we own it. */
+void picco_heavy_release(picco_heavy_t who);
+/* Hand the slot from one owner to another (paused sync -> dash and
+ * back). True only if `from` currently owns it. */
+bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to);
+picco_heavy_t picco_heavy_owner(void);
+const char *picco_heavy_name(picco_heavy_t who);
+
+#ifdef __cplusplus
+}
+#endif

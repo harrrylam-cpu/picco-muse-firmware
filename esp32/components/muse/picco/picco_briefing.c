@@ -8,6 +8,7 @@
 #include "picco_task.h"
 #include "picco_hw.h"
 #include "picco_http.h"
+#include "picco_heavy.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ static void fetch_task(void *arg)
     s_text_mtime = 0;   /* force reload on next read */
     s_seq++;
     s_busy = false;
+    picco_heavy_release(PICCO_HEAVY_BRIEFING);
     picco_task_exit();
 }
 
@@ -88,9 +90,12 @@ esp_err_t picco_briefing_refresh_start(void)
 {
     if (s_busy) return ESP_ERR_INVALID_STATE;
     if (!picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_BRIEFING))
+        return ESP_ERR_INVALID_STATE;   /* cache shows; retry later */
     s_busy = true;
     if (!picco_task_spawn(fetch_task, "picco_brief", 8192, NULL, 3)) {
         s_busy = false;
+        picco_heavy_release(PICCO_HEAVY_BRIEFING);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

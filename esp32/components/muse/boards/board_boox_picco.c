@@ -296,13 +296,14 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
     ESP_LOGI(TAG, "frontlight %u%% warm %u%%: pwm %u/%u current %u/%u", brightness_pct, warm_pct, cool_pwm, warm_pwm,
              cool_cur, warm_cur);
 
-    i2c_reg_write(s_dev_fl, 0x03, cool_pwm);
-    i2c_reg_write(s_dev_fl, 0x04, warm_pwm);
-    i2c_reg_update(s_dev_fl, 0x05, 0x1f, cool_cur);
-    i2c_reg_update(s_dev_fl, 0x06, 0x1f, warm_cur);
-    i2c_reg_update(s_dev_fl, 0x00, 0x14, cool_pwm ? 0x04 : 0x00);
-    i2c_reg_update(s_dev_fl, 0x00, 0x0b, warm_pwm ? 0x02 : 0x00);
-    return ESP_OK;
+    bool ok = i2c_reg_write(s_dev_fl, 0x03, cool_pwm) == ESP_OK;
+    ok = (i2c_reg_write(s_dev_fl, 0x04, warm_pwm) == ESP_OK) && ok;
+    ok = (i2c_reg_update(s_dev_fl, 0x05, 0x1f, cool_cur) == ESP_OK) && ok;
+    ok = (i2c_reg_update(s_dev_fl, 0x06, 0x1f, warm_cur) == ESP_OK) && ok;
+    ok = (i2c_reg_update(s_dev_fl, 0x00, 0x14, cool_pwm ? 0x04 : 0x00) == ESP_OK) && ok;
+    ok = (i2c_reg_update(s_dev_fl, 0x00, 0x0b, warm_pwm ? 0x02 : 0x00) == ESP_OK) && ok;
+    if (!ok) ESP_LOGW(TAG, "frontlight I2C write failed");
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 /* Debounced NVS commit: a slider drag fires set() per step; commit
@@ -329,6 +330,35 @@ void picco_frontlight_flush(void)
     if (s_fl_save_timer) esp_timer_stop(s_fl_save_timer);
     fl_save_now();
 }
+/* Crash-safe apply (Harry: pressing Light restarted the device):
+ * bounded I2C-lock wait (never hang the UI task behind a stuck
+ * touch/charger holder), brightness ramped in <=25% steps so a
+ * jump to full cannot brown out a weak battery, and any I2C error
+ * marks the driver unconfigured so the next press reconfigures
+ * instead of writing into a wedged chip. */
+static uint8_t s_fl_applied_bri;
+static esp_err_t fl_apply_ramped(uint8_t bri, uint8_t warm)
+{
+    if (!s_i2c_lock) return ESP_OK;
+    if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        ESP_LOGW(TAG, "frontlight: I2C busy, apply skipped");
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t err = ESP_OK;
+    int from = s_fl_applied_bri, to = bri;
+    if (to > from + 25) {
+        for (int step = from + 25; step < to && err == ESP_OK; step += 25) {
+            err = fl_apply_locked((uint8_t)step, warm);
+            if (err == ESP_OK) vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    if (err == ESP_OK) err = fl_apply_locked(bri, warm);
+    if (err == ESP_OK) s_fl_applied_bri = bri;
+    else s_fl_configured = false;   /* reconfigure next press */
+    xSemaphoreGive(s_i2c_lock);
+    return err;
+}
+
 esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
 {
     if (brightness_pct > 100) brightness_pct = 100;
@@ -349,11 +379,7 @@ esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
             fl_save_now();   /* no timer: commit immediately */
         }
     }
-    if (!s_i2c_lock) return ESP_OK;
-    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
-    esp_err_t err = fl_apply_locked(s_fl_brightness, s_fl_warm);
-    xSemaphoreGive(s_i2c_lock);
-    return err;
+    return fl_apply_ramped(s_fl_brightness, s_fl_warm);
 }
 
 /* Hardware only: safe mode / slide-switch off / quiet wake must never
@@ -363,11 +389,7 @@ esp_err_t picco_frontlight_apply_temp(uint8_t brightness_pct, uint8_t warm_pct)
 {
     if (brightness_pct > 100) brightness_pct = 100;
     if (warm_pct > 100) warm_pct = 100;
-    if (!s_i2c_lock) return ESP_OK;
-    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
-    esp_err_t err = fl_apply_locked(brightness_pct, warm_pct);
-    xSemaphoreGive(s_i2c_lock);
-    return err;
+    return fl_apply_ramped(brightness_pct, warm_pct);
 }
 
 void picco_frontlight_get(uint8_t *brightness_pct, uint8_t *warm_pct)

@@ -58,6 +58,7 @@ extern "C" {
 #include "picco_task.h"
 #include "picco_qol.h"
 #include "picco_anim.h"
+#include "picco_heavy.h"
 extern "C" {
 #include "muse_wifi.h"
 }
@@ -695,7 +696,7 @@ static const char *const NEWS_GRID[20] = {
     "Health", "Categories", "New", "Read-more", "Related",
 };
 static char s_news_headline[72];
-static char s_news_sugg[6][48];
+static char s_news_sugg[8][48];
 static int s_news_sugg_count = 0;
 static void news_grid_action(int idx);
 static int s_set_focus = 0;
@@ -735,6 +736,9 @@ static const char * heavy_busy_what(void)
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy || s_offline_comics_busy) return "Comics";
     if (picco_apicards_busy()) return "Cards";
+    if (picco_briefing_busy()) return "Briefing";
+    if (picco_heavy_owner() != PICCO_HEAVY_NONE)
+        return picco_heavy_name(picco_heavy_owner());
     if (picco_glasses_busy()) return "Glasses";
     if (muse_ble_remote_on()) return "BT Remote";
     picco_muse_state_t ms = {};
@@ -1165,6 +1169,13 @@ static void zoom_remember_series(void)
 }
 static void zoom_apply_series(const char *chapter_path)
 {
+    /* Never re-enter zoom after a crash/safe boot: a zoom crash
+     * remembered per-series looped Harry into safe mode. */
+    if (picco_safemode_active() || picco_safemode_bad_boots() > 0) {
+        s_manga_zoom = false;
+        remove("/sdcard/.picco_state/zoom.txt");
+        return;
+    }
     FILE *f = fopen("/sdcard/.picco_state/zoom.txt", "r");
     if (!f) return;
     int on = 0, used = 0;
@@ -1203,6 +1214,13 @@ static esp_err_t show_manga_page(int page)
         err = s_manga_zoom ? picco_manga_render_bw1_zoom_xy(page, s_manga_bw1, s_zoom_cx, s_zoom_cy)
                            : picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
         s_open_guard = 0;
+    }
+    if (err != ESP_OK && s_manga_zoom) {
+        /* Zoom failed: drop to fit and forget it, page still shows. */
+        s_manga_zoom = false;
+        zoom_remember_series();
+        toast("Zoom unavailable - fit page");
+        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
     }
     s_manga_bw1_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
@@ -1247,8 +1265,7 @@ static void prefetch_next_chapters(void)
     int pick[3];
     int n = picco_qol_prefetch_next(cur, dirs, s_item_count, 3, pick);
     free(dirs);
-    if (n < 3 && wifi_known() && picco_sync_configured())
-        picco_sync_start_auto();   /* running out: fetch what's new */
+    /* No awake auto-sync (Harry): quiet wake fetches what's new. */
     if (n == 0) return;
     ChPrefetch *job = (ChPrefetch *)heap_caps_calloc(1, sizeof(ChPrefetch), MALLOC_CAP_SPIRAM);
     if (!job) return;
@@ -3802,10 +3819,7 @@ static void scan_apps(void)
     aim.path[0] = '\0';
     strlcpy(aim.name, "AI Manga", sizeof(aim.name));
     strlcpy(aim.type, "aimanga", sizeof(aim.type));
-    AppEntry &btr = s_apps[s_app_count++];
-    btr.path[0] = '\0';
-    strlcpy(btr.name, "BT Remote", sizeof(btr.name));
-    strlcpy(btr.type, "btremote", sizeof(btr.type));
+    /* BT Remote removed (Harry: memory/stability, pairing BLE only) */
     AppEntry &dw = s_apps[s_app_count++];
     dw.path[0] = '\0';
     strlcpy(dw.name, "Dash World", sizeof(dw.name));
@@ -3838,10 +3852,7 @@ static void scan_apps(void)
     map.path[0] = '\0';
     strlcpy(map.name, "Maps", sizeof(map.name));
     strlcpy(map.type, "maps", sizeof(map.type));
-    AppEntry &gls = s_apps[s_app_count++];
-    gls.path[0] = '\0';
-    strlcpy(gls.name, "Glasses", sizeof(gls.name));
-    strlcpy(gls.type, "glasses", sizeof(gls.type));
+    /* Glasses removed (Harry: memory/stability, pairing BLE only) */
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -3907,7 +3918,6 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "aimanga") == 0) {
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
-    if (strcmp(s_apps[i].type, "btremote") == 0) { open_btremote(); return; }
     if (strcmp(s_apps[i].type, "dashworld") == 0) { pet_load(); enter_page(HUB_PET); return; }
     if (strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
     if (strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
@@ -3916,7 +3926,6 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
     if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
-    if (strcmp(s_apps[i].type, "glasses") == 0) { enter_page(HUB_GLASSES); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -9400,9 +9409,9 @@ static void open_dash_news(bool force)
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
     if (!st.busy && (force || !st.news || !picco_muse_reply()[0])) {
-        if (!heavy_gate("dash")) {
-            /* busy elsewhere: cached briefing shows, no second TLS */
-        } else if (picco_muse_fresh_news() != ESP_OK)
+        /* Sync pauses / cards finish first: the turn queues inside
+         * picco_muse_text instead of silently showing cache. */
+        if (picco_muse_fresh_news() != ESP_OK && !heavy_busy_what())
             picco_briefing_refresh_start();   /* fallback: cron briefing.txt */
     }
     enter_page(HUB_MUSE_CHAT);
@@ -9463,21 +9472,75 @@ static const char *news_body_and_options(const char *reply, bool done)
     return s_news_body;
 }
 
+/* Dash News grid (Harry final layout): 5 cols x 4 rows = 20 big
+ * buttons (88x58 targets). Rightmost column = 4 dynamic categories
+ * (SUGGESTIONS 1-4 for THIS article); other 16 = dynamic actions /
+ * topics (SUGGESTIONS 5-8 woven in, rest templated on the headline).
+ * Buttons 0-9 ride ROW ids, 10-19 APP_GRID ids: no new handlers. */
+static void news_grid_label(int idx, char *out, size_t cap)
+{
+    int col = idx % 5, row = idx / 5;
+    if (col == 4) {
+        static const char *const fallback[4] = {"Local", "Canada", "World", "Tech"};
+        strlcpy(out, row < s_news_sugg_count ? s_news_sugg[row]
+                                             : fallback[row], cap);
+        return;
+    }
+    int slot = row * 4 + col;
+    static const char *const acts[16] = {
+        "Read more", "Why?", "Timeline", nullptr,
+        "Who?", "What next", "Local", nullptr,
+        "Numbers", "Reactions", "History", nullptr,
+        "Explain", "Compare", "New items", nullptr,
+    };
+    if (acts[slot]) { strlcpy(out, acts[slot], cap); return; }
+    int topic = 4 + slot / 4;   /* slots 3,7,11,15 -> sugg 4..7 */
+    static const char *const topic_fallback[4] = {
+        "Background", "Angles", "Quotes", "Categories",
+    };
+    strlcpy(out, topic < s_news_sugg_count ? s_news_sugg[topic]
+                                           : topic_fallback[slot / 4], cap);
+}
+
 static void news_grid_action(int idx)
 {
-    char q[192];
-    if (idx >= 0 && idx < s_news_sugg_count)
-        snprintf(q, sizeof(q), "More about %.44s - related to: %.80s",
-                 s_news_sugg[idx], s_news_headline);
-    else if (idx == 6)
-        snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline);
-    else if (idx == 7) strlcpy(q, "New items", sizeof(q));
-    else if (idx == 8) strlcpy(q, "Categories", sizeof(q));
-    else return;
-    toast(idx < s_news_sugg_count ? s_news_sugg[idx] : q);
+    if (idx < 0 || idx >= 20) return;
+    char label[48];
+    news_grid_label(idx, label, sizeof(label));
+    char q[224];
+    int col = idx % 5, row = idx / 5;
+    if (col == 4) {
+        snprintf(q, sizeof(q), "More %.40s news - category related to: %.80s",
+                 label, s_news_headline);
+    } else {
+        int slot = row * 4 + col;
+        switch (slot) {
+        case 0: snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline); break;
+        case 1: snprintf(q, sizeof(q), "Why it matters: %.100s", s_news_headline); break;
+        case 2: snprintf(q, sizeof(q), "Timeline of: %.100s", s_news_headline); break;
+        case 4: snprintf(q, sizeof(q), "Who is affected by: %.90s", s_news_headline); break;
+        case 5: snprintf(q, sizeof(q), "What happens next: %.90s", s_news_headline); break;
+        case 6: snprintf(q, sizeof(q), "Richmond/Vancouver BC angle on: %.80s", s_news_headline); break;
+        case 8: snprintf(q, sizeof(q), "The numbers behind: %.90s", s_news_headline); break;
+        case 9: snprintf(q, sizeof(q), "Reactions to: %.100s", s_news_headline); break;
+        case 10: snprintf(q, sizeof(q), "History/background of: %.90s", s_news_headline); break;
+        case 12: snprintf(q, sizeof(q), "Explain simply: %.100s", s_news_headline); break;
+        case 13: snprintf(q, sizeof(q), "Compare views on: %.100s", s_news_headline); break;
+        case 14: strlcpy(q, "New items", sizeof(q)); break;
+        default:   /* topic slots 3,7,11,15 */
+            if (strcmp(label, "Categories") == 0)
+                strlcpy(q, "Categories", sizeof(q));
+            else
+                snprintf(q, sizeof(q), "More about %.40s - related to: %.80s",
+                         label, s_news_headline);
+            break;
+        }
+    }
+    toast(label);
     s_news_page = 0;
     s_news_append_pending = false;
     if (s_news_archive) s_news_archive[0] = '\0';
+    /* Queues/pauses sync inside picco_muse_text when TLS is busy. */
     if (picco_muse_tap_option(q) != ESP_OK) toast("dash is busy or offline");
     request_draw();
 }
@@ -9514,17 +9577,13 @@ static void render_muse_chat(Screen &screen)
     else
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
     draw_wrapped(16, 66, g_w - 120, FONT_M14, stat, 1, 0, false, Color::DarkGray);
-    if (st.busy && !live)
-        /* Small dash in the corner only (Harry: "the man is sitting
-         * in the middle of the screen" over the cached article). */
-        draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK);
 
     /* Options are big tap rows pinned above the page buttons; bullets page
      * in whatever space is left. */
     const int opt_h = 40, opt_gap = 6;
     /* Dash News: 5x4 grid of 20 small buttons (topics + per-article
      * actions) in the options area; Ask keeps big option rows. */
-    int opt_top = s_news_mode ? g_h - 56 - 64
+    int opt_top = s_news_mode ? g_h - 56 - 4 * 62
                               : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
     const int top = 96, bottom = opt_top - 8;
     if (body[0]) {
@@ -9582,7 +9641,7 @@ static void render_muse_chat(Screen &screen)
             if (sg) {
                 const char *eol = strchr(sg, '\n');
                 if (!eol || eol > art_end0) eol = art_end0;
-                while (sg < eol && s_news_sugg_count < 6) {
+                while (sg < eol && s_news_sugg_count < 8) {
                     while (sg < eol && (*sg == ' ' || *sg == '|')) sg++;
                     const char *bar = sg;
                     while (bar < eol && *bar != '|') bar++;
@@ -9600,7 +9659,7 @@ static void render_muse_chat(Screen &screen)
             if (!s_news_sugg_count) {
                 char tmp[72]; strlcpy(tmp, head, sizeof(tmp));
                 for (char *w = strtok(tmp, " ,:;()"); w &&
-                     s_news_sugg_count < 6; w = strtok(nullptr, " ,:;()")) {
+                     s_news_sugg_count < 8; w = strtok(nullptr, " ,:;()")) {
                     if (strlen(w) < 5) continue;
                     bool dup = false;
                     for (int i = 0; i < s_news_sugg_count; i++)
@@ -9637,7 +9696,7 @@ static void render_muse_chat(Screen &screen)
                 if (first && line[0] != '-') {
                     int remaining = (bottom - y) / (line_height(FONT_M28) + 6);
                     if (remaining <= 0) break;
-                    int lines = draw_wrapped(18, y, s_news_mode ? 292 : g_w - 36, FONT_M28, line,
+                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line,
                                              remaining < 3 ? remaining : 3, 6, false);
                     y += lines * (line_height(FONT_M28) + 6) + 14;
                 } else {
@@ -9647,7 +9706,7 @@ static void render_muse_chat(Screen &screen)
                     int remaining = (bottom - y) / (line_height(FONT_M20) + 3);
                     if (remaining <= 0) break;
                     draw_text(18, y, FONT_M20, "-");
-                    int lines = draw_wrapped(48, y, s_news_mode ? 262 : g_w - 66, FONT_M20, txt,
+                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt,
                                              remaining < 6 ? remaining : 6, 3, false);
                     y += lines * (line_height(FONT_M20) + 3) + 8;
                 }
@@ -9663,25 +9722,28 @@ static void render_muse_chat(Screen &screen)
     }
     if (s_news_mode) {
         auto &t = screen.frame().target();
-        draw_text(326, 72, FONT_M14, "Related", Color::DarkGray);
-        for (int i = 0; i < s_news_sugg_count && i < 6; i++) {
-            Rect r{316, (int16_t)(96 + i * 72), 150, 64};
-            t.stroke(r, Paint::solid(Color::Black), 2, 14);
-            draw_wrapped(r.x + 8, r.y + 8, r.width - 16, FONT_M14,
-                         s_news_sugg[i], 2, 2, false);
+        /* 5x4 grid: 88x58 targets, rightmost column categories. */
+        for (int idx = 0; idx < 20; idx++) {
+            int col = idx % 5, row = idx / 5;
+            Rect r{(int16_t)(10 + col * 92), (int16_t)(opt_top + row * 62), 88, 58};
+            char label[48];
+            news_grid_label(idx, label, sizeof(label));
+            if (col == 4) t.fill(r, Paint::solid(Color::Black), 12);
+            else t.stroke(r, Paint::solid(Color::Black), 2, 12);
+            draw_wrapped(r.x + 6, r.y + 8, r.width - 12, FONT_M14, label,
+                         2, 2, true, col == 4 ? Color::White : Color::Black);
             if (!st.busy)
-                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+                screen.frame().hit(r, (freeink::ui::ActionId)(
+                    idx < 10 ? ACT_PICCO_ROW_BASE + idx
+                             : ACT_PICCO_APP_GRID_BASE + (idx - 10)));
         }
-        const char *acts[3] = {"Read more", "New items", "Categories"};
-        for (int i = 0; i < 3; i++) {
-            Rect r{(int16_t)(14 + i * 154), (int16_t)opt_top, 146, 56};
-            if (i == 0) t.fill(r, Paint::solid(Color::Black), 14);
-            else t.stroke(r, Paint::solid(Color::Black), 2, 14);
-            draw_text_centered(r.x + 73, r.y + 18, FONT_M16, acts[i],
-                               i == 0 ? Color::White : Color::Black);
-            if (!st.busy)
-                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6 + i));
-        }
+        /* Dash bottom-right (Harry), overlaying the article corner
+         * clear of the grid/buttons, on a white backing disc. */
+        Rect disc{(int16_t)(g_w - 62), (int16_t)(opt_top - 58), 52, 52};
+        t.fill(disc, Paint::solid(Color::White), 26);
+        t.stroke(disc, Paint::solid(Color::Black), 2, 26);
+        draw_dash_cute(screen, g_w - 52, opt_top - 50, 4,
+                       st.busy ? PET_THINK : PET_HAPPY);
     } else {
         for (int i = 0; i < n_opt; i++) {
             Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
@@ -11623,44 +11685,11 @@ static void auto_sync_tick(int64_t now_us)
         }
         s_was_online = online;
     }
-    if (picco_safemode_active()) return;   /* crash logs yes; autosync/briefing no */
-    if (!s_living_wake && picco_sd_mounted() && wifi_online(nullptr, 0) &&
-        picco_briefing_stale(6 * 3600))
-        picco_briefing_refresh_start();
-    /* API lock cards: awake idle only, heavy gate clear, rechecked
-     * every 10 min; the fetcher itself only fetches stale caches. */
-    {
-        static int64_t s_cards_try_us;
-        if (!s_living_wake && now_us > s_cards_try_us) {
-            s_cards_try_us = now_us + 600000000LL;
-            if (s_page != HUB_SLEEP && s_page != HUB_BOOT && picco_sd_mounted() &&
-                wifi_online(nullptr, 0) && !heavy_busy_what() &&
-                !picco_briefing_busy() && picco_apicards_stale())
-                picco_apicards_refresh_start();
-        }
-    }
-    if (!s_autosync || s_living_wake || now_us < s_next_auto_us) return;
-    s_next_auto_us = now_us + 60000000LL;   /* can't now: look again in a minute */
-    if (s_page == HUB_SLEEP || s_page == HUB_BOOT) return;
-    if (!picco_sync_configured() || !picco_sd_mounted() || !wifi_known()) return;
-    picco_sync_status_t st = {};
-    picco_sync_get_status(&st);
-    if (st.running) return;
-    if (picco_apicards_busy()) return;   /* card fetch owns SD/TLS; retry in a minute */
-    int64_t interval_s = (int64_t)AUTOSYNC_MIN[s_autosync] * 60;
-    int64_t due_after_s = s_auto_first ? 15 * 60 : interval_s;
-    time_t now = time(nullptr);
-    uint32_t last = picco_sync_last_time();
-    if (now > 1700000000 && last && (uint32_t)now >= last && (int64_t)((uint32_t)now - last) < due_after_s) {
-        s_auto_first = false;
-        s_next_auto_us = now_us + (interval_s - (int64_t)((uint32_t)now - last)) * 1000000LL;
-        return;
-    }
-    if (picco_sync_start_auto() == ESP_OK) {
-        s_auto_first = false;
-        s_next_auto_us = now_us + interval_s * 1000000LL;
-        if (s_active && s_page == HUB_HOME) request_draw();   /* the sync dot */
-    }
+    /* Harry: background sync/cards/briefing/OTA ONLY on sleep/
+     * charging quiet wakes (quiet_sync_step), never while awake.
+     * Manual taps still work. Crash-log upload + NTP above stay:
+     * tiny, and the log is what explains a crash. */
+    (void)now_us;
 }
 
 /* A slider: a bar filled to the level with a knob, tapped anywhere along it
@@ -12059,24 +12088,34 @@ static void library_refresh(void)
  * (picco_sync_start also refuses, but one toast covers both causes). */
 static void library_download(void)
 {
+    /* Awake download = the tapped/focused item only (Harry), never
+     * a full library sync: a book file, or a manga series/chapter
+     * folder. Full sync lives on sleep quiet wakes + Sync page. */
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         toast("USB drive is on: eject it first");
         return;
     }
     picco_sync_status_t sy = {};
     picco_sync_get_status(&sy);
-    if (sy.running) {
+    if (sy.running) {   /* Download button is Stop while running */
         picco_sync_stop();
         toast("Stopping sync...");
         request_draw();
         return;
     }
-    if (!picco_sync_configured()) {
-        toast("Link Drive first: Connect > Google Drive");
-        return;
-    }
-    if (heavy_gate("Sync") && picco_sync_start(true) == ESP_OK) toast("Downloading: sync started");
-    else toast("Couldn't start sync");
+    if (!picco_sync_configured()) { toast("Drive not linked yet"); return; }
+    const char *path = nullptr;
+    if (s_list_focus >= 0 && s_list_focus < s_item_count)
+        path = s_items[s_list_focus].path;
+    if (!path || !path[0]) { toast("Tap a book or series first"); return; }
+    const char *rel = path;
+    if (strncmp(rel, "/sdcard/", 8) == 0) rel += 8;
+    char prefix[192];
+    strlcpy(prefix, rel, sizeof(prefix));
+    if (heavy_gate("Sync") && picco_sync_start_item(prefix) == ESP_OK)
+        toast("Downloading this item...");
+    else if (heavy_busy_what()) { /* gate already toasted */ }
+    else toast("Download already running");
     request_draw();
 }
 

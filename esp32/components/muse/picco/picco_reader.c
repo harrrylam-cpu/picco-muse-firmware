@@ -841,11 +841,21 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int 
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     esp_err_t err = (gray && e0 && e1) ? ESP_OK : ESP_ERR_NO_MEM;
+    if (err == ESP_OK && cx >= 0 && cy >= 0 &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2200000) {
+        /* Zoom needs ~1.5 MB big buffer + decode; under memory
+         * pressure (sync/dash) fall back to fit instead of OOM
+         * crashing into a safe-mode loop (Harry). */
+        ESP_LOGW(TAG, "zoom: low PSRAM (%uK), showing fit page",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+        cx = cy = -1;
+    }
     if (err == ESP_OK && cx >= 0 && cy >= 0) {
         /* Zoomed 2x, cropped centred on (cx,cy) permille, clamped. */
         uint8_t *big = (uint8_t *)heap_caps_malloc(960 * 1600, MALLOC_CAP_SPIRAM);
-        err = big ? manga_page_gray_sized(page_idx, big, 960, 1600) : ESP_ERR_NO_MEM;
-        if (err == ESP_OK) {
+        err = big ? manga_page_gray_sized(page_idx, big, 960, 1600)
+                  : manga_page_gray(page_idx, gray);   /* OOM: fit, never crash */
+        if (err == ESP_OK && big) {   /* fit fallback already in gray */
             int ox = cx * 960 / 1000 - 240, oy = cy * 1600 / 1000 - 400;
             if (ox < 0) ox = 0;
             if (ox > 480) ox = 480;

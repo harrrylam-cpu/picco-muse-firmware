@@ -1,0 +1,41 @@
+#include "picco_heavy.h"
+
+#include <stdatomic.h>
+
+static _Atomic int s_owner;   /* picco_heavy_t */
+
+bool picco_heavy_claim(picco_heavy_t who)
+{
+    int expected = PICCO_HEAVY_NONE;
+    if (atomic_compare_exchange_strong(&s_owner, &expected, (int)who))
+        return true;
+    return expected == (int)who;
+}
+
+void picco_heavy_release(picco_heavy_t who)
+{
+    int expected = (int)who;
+    atomic_compare_exchange_strong(&s_owner, &expected, PICCO_HEAVY_NONE);
+}
+
+bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to)
+{
+    int expected = (int)from;
+    return atomic_compare_exchange_strong(&s_owner, &expected, (int)to);
+}
+
+picco_heavy_t picco_heavy_owner(void)
+{
+    return (picco_heavy_t)atomic_load(&s_owner);
+}
+
+const char *picco_heavy_name(picco_heavy_t who)
+{
+    switch (who) {
+    case PICCO_HEAVY_SYNC: return "Sync";
+    case PICCO_HEAVY_DASH: return "dash";
+    case PICCO_HEAVY_CARDS: return "Cards";
+    case PICCO_HEAVY_BRIEFING: return "Briefing";
+    default: return "none";
+    }
+}

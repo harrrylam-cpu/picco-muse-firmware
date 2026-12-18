@@ -55,6 +55,24 @@ int main(void)
     assert(picco_share_valid("Richmond Centre, BC"));
     assert(!picco_share_valid("https://evil.example/x"));
     assert(!picco_share_valid("javascript:alert(1)"));
+    /* Host allowlist is parsed, not substring-matched. */
+    assert(!picco_share_valid("https://evil.example/google.x"));
+    assert(!picco_share_valid("https://evil.example/?q=maps.app.goo.gl"));
+    assert(!picco_share_valid("https://google.evil.example/"));
+    assert(!picco_share_valid("https://evilgoogle.com/"));
+    assert(!picco_share_valid("https://google.com.evil.example/"));
+    assert(!picco_share_valid("https://user@google.com@evil.example/"));
+    assert(!picco_share_valid("https://google.com:443@evil.example/"));
+    assert(picco_share_valid("https://www.google.com/maps"));
+    assert(picco_share_valid("https://google.ca/maps"));
+    assert(picco_share_valid("https://maps.google.co.uk/maps"));
+    assert(picco_share_valid("https://goo.gl/maps/abc"));
+    /* Partial line, then reset: next sender starts clean. */
+    picco_share_rx_init(&rx);
+    assert(!picco_share_rx_feed(&rx, (const uint8_t *)"junk", 4));
+    picco_share_rx_init(&rx);
+    assert(picco_share_rx_feed(&rx, (const uint8_t *)"Home\n", 5));
+    assert(strcmp(rx.buf, "Home") == 0);
     assert(!picco_share_valid("x"));
     picco_share_rx_init(&rx);
     uint8_t big[600]; memset(big, 'a', sizeof(big));

@@ -14,6 +14,8 @@
 #include "picco_sync.h"
 #include "picco_hw.h"
 #include "picco_task.h"
+#include "picco_heavy.h"
+#include "esp_timer.h"
 
 #include <sys/stat.h>
 #include <time.h>
@@ -567,6 +569,33 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
 #define API_JSON_MAX 32768   /* Lemmy/APOD/alerts are fat; PSRAM */
 
 static _Atomic bool s_busy;
+static const char *const CARD_NAMES[PICCO_API_COUNT] = {
+    "weather", "air", "markets", "stocks", "alerts",
+    "lemmy", "wiki", "nasa", "tides",
+};
+/* Per-source failure backoff (f601ee1: wiki/nasa failed every run
+ * with no name/reason and retried at the next 10-min tick forever,
+ * each retry a TLS stack against DMA). 5m -> 15m -> 1h cap. */
+static int s_fail_streak[PICCO_API_COUNT];
+static int64_t s_next_try_us[PICCO_API_COUNT];
+static int s_last_http_code;
+static size_t s_last_bytes;
+static void card_result(int i, bool ok, const char *why)
+{
+    if (ok) {
+        s_fail_streak[i] = 0;
+        s_next_try_us[i] = 0;
+        ESP_LOGI(TAG, "card %s: cached", CARD_NAMES[i]);
+        return;
+    }
+    int streak = ++s_fail_streak[i];
+    int backoff_s = streak <= 1 ? 300 : streak == 2 ? 900 : 3600;
+    s_next_try_us[i] = esp_timer_get_time() + (int64_t)backoff_s * 1000000LL;
+    ESP_LOGW(TAG, "card %s failed (%s http=%d bytes=%u streak=%d): "
+             "keeping cache, retry in %ds",
+             CARD_NAMES[i], why, s_last_http_code,
+             (unsigned)s_last_bytes, streak, backoff_s);
+}
 
 static bool cache_epoch(const char *path, int64_t *epoch)
 {
@@ -583,8 +612,9 @@ static bool cache_epoch(const char *path, int64_t *epoch)
     return true;
 }
 
-static bool src_stale(const api_src_t *src)
+static bool src_stale_idx(int idx, const api_src_t *src)
 {
+    if (esp_timer_get_time() < s_next_try_us[idx]) return false;  /* backoff */
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
     if (!src->url && !src->parse && src->path &&
@@ -603,7 +633,7 @@ static bool src_stale(const api_src_t *src)
 bool picco_apicards_stale(void)
 {
     for (int i = 0; i < PICCO_API_COUNT; i++)
-        if (src_stale(&SOURCES[i])) return true;
+        if (src_stale_idx(i, &SOURCES[i])) return true;
     return false;
 }
 
@@ -646,6 +676,8 @@ static char *fetch_json(const char *url)
     size_t total = 0;
     bool ok = false;
     int code = c ? picco_http_open_follow(c) : -1;
+    s_last_http_code = code;
+    s_last_bytes = 0;
     if (code != 200)
         ESP_LOGW(TAG, "card fetch failed HTTP %d: %.80s", code, url);
     if (c && code == 200) {
@@ -658,6 +690,7 @@ static char *fetch_json(const char *url)
         if (n < 0 || total == 0) ok = false;
     }
     if (c) esp_http_client_cleanup(c);
+    s_last_bytes = total;
     if (!ok) {
         free(buf);
         return NULL;
@@ -693,7 +726,7 @@ static void fetch_task(void *arg)
     mkdir("/sdcard/.picco_state", 0775);
     for (int i = 0; i < PICCO_API_COUNT; i++) {
         const api_src_t *src = &SOURCES[i];
-        if (!src_stale(src)) continue;
+        if (!src_stale_idx(i, src)) continue;
         if (i == PICCO_API_STOCKS) {
             /* Live quotes via Harry's Apps Script GOOGLEFINANCE.
              * Pre-deploy the action is unknown: validation fails
@@ -722,8 +755,8 @@ static void fetch_task(void *arg)
                 }
                 free(text);
             }
-            ESP_LOGI(TAG, "stocks: %s",
-                     ok ? "live quotes cached" : "failed, keeping cache");
+            card_result(i, ok, gas[0] && token[0] ? "fetch/validate"
+                                                  : "not linked");
             continue;
         }
         if (i == PICCO_API_TIDES) {
@@ -757,17 +790,18 @@ static void fetch_task(void *arg)
                 free(json);
             }
             free(st);
-            ESP_LOGI(TAG, "tides: %s", ok ? "cached" : "failed, keeping cache");
+            card_result(i, ok, "fetch/parse");
             continue;
         }
         char *json = fetch_json(src->url);
         char body[192], sub[80];
         bool ok = json && src->parse(json, body, sizeof(body), sub, sizeof(sub)) &&
                   write_cache(src->path, body, sub);
-        ESP_LOGI(TAG, "card %d: %s", i, ok ? "cached" : "failed, keeping cache");
+        card_result(i, ok, json ? "parse/write" : "fetch");
         free(json);
     }
     atomic_store(&s_busy, false);
+    picco_heavy_release(PICCO_HEAVY_CARDS);
     picco_task_exit();
 }
 
@@ -775,10 +809,16 @@ esp_err_t picco_apicards_refresh_start(void)
 {
     if (!picco_sd_mounted()) return ESP_ERR_INVALID_STATE;
     if (!picco_apicards_stale()) return ESP_ERR_INVALID_STATE;
-    /* Claim atomically: UI tick and quiet wake both call this. */
-    if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    /* Claim atomically: UI tick and quiet wake both call this.
+     * Heavy slot too: never overlap sync/dash/briefing TLS. */
+    if (!picco_heavy_claim(PICCO_HEAVY_CARDS)) return ESP_ERR_INVALID_STATE;
+    if (atomic_exchange(&s_busy, true)) {
+        picco_heavy_release(PICCO_HEAVY_CARDS);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!picco_task_spawn(fetch_task, "picco_cards", 8192, NULL, 3)) {
         atomic_store(&s_busy, false);
+        picco_heavy_release(PICCO_HEAVY_CARDS);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

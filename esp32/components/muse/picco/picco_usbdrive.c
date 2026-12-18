@@ -258,12 +258,15 @@ static esp_err_t drive_disable(void)
 esp_err_t picco_usbdrive_set(bool enable, const char **why)
 {
     if (why) *why = NULL;
-    if (enable == s_on) return ESP_OK;
+    /* Claim before the no-op check: during an in-flight transition
+     * s_on still holds the old state, so an early ESP_OK would tell
+     * the caller the drive is in a state it is leaving. */
     if (!transition_claim()) {
         if (why) *why = "USB drive is switching: one moment";
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t err = enable ? drive_enable(why) : drive_disable();
+    esp_err_t err = enable == s_on ? ESP_OK
+                    : enable ? drive_enable(why) : drive_disable();
     transition_release();
     return err;
 }

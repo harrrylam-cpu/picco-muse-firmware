@@ -10,6 +10,7 @@
 #include "picco_sources.h"
 #include "picco_libindex.h"
 #include "picco_focus.h"
+#include "picco_heavy.h"
 #include "esp_timer.h"
 
 #include <ctype.h>
@@ -39,6 +40,9 @@ static char s_gas_url[256];
 static char s_gas_token[128];
 static picco_sync_status_t s_status;
 static volatile bool s_cancel;   /* Harry tapped Stop sync */
+static volatile bool s_pause_req;    /* dash wants the heavy slot */
+static char s_item_prefix[192];      /* item-only download filter, "" = full */
+static volatile bool s_paused;       /* parked for dash, TLS closed */
 static volatile int s_last_http_code;  /* for give-up reasons */
 static bool s_dl_abort;                /* consecutive download failures */
 static int s_dl_fail_streak;
@@ -318,6 +322,28 @@ static void http_reuse_close(void)
     s_dl_body.len = s_dl_body.cap = 0;
 }
 
+/* Park for a live dash turn: close the TLS connection (frees its
+ * DMA/internal buffers for link.register) and wait between
+ * items/chunks until dash hands the heavy slot back. Stop still
+ * works while parked. */
+static void sync_pause_point(void)
+{
+    if (!s_pause_req || s_cancel) return;
+    http_reuse_close();
+    set_status("Sync paused for dash...");
+    s_paused = true;
+    while (s_pause_req && !s_cancel) vTaskDelay(pdMS_TO_TICKS(100));
+    s_paused = false;
+    if (!s_cancel) set_status("Sync resuming...");
+}
+
+void picco_sync_pause_for_dash(bool pause)
+{
+    if (s_status.running) s_pause_req = pause;
+    else if (!pause) s_pause_req = false;
+}
+bool picco_sync_paused_for_dash(void) { return s_paused; }
+
 static char *http_get_json(const char *url)
 {
     return picco_http_get(url, 20000);
@@ -351,6 +377,7 @@ uint32_t picco_sync_last_time(void)
     return t;
 }
 
+static void sizes_free(void);
 static void note_sync_time_cb(void *arg);
 static void note_sync_time(void) { picco_on_internal_stack(note_sync_time_cb, NULL); }   /* NVS = flash */
 
@@ -371,6 +398,10 @@ static void note_sync_time_cb(void *arg)
 static void finish(bool ok, const char *msg)
 {
     http_reuse_close();   /* don't hold a TLS connection between syncs */
+    s_pause_req = false;
+    s_paused = false;
+    sizes_free();
+    picco_heavy_release(PICCO_HEAVY_SYNC);
     set_status(msg);
     picco_logs_upload(ok ? "after a sync" : msg);   /* every sync leaves a log in Drive (Picco/logs) */
     if (ok) note_sync_time();
@@ -425,6 +456,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
     size_t chunk_sz = 524288;
 
     for (;;) {
+        sync_pause_point();   /* dash turn: park between chunks */
         if (s_cancel) { ok = false; break; }   /* .part kept for resume */
         char url[512];
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
@@ -643,7 +675,7 @@ static int mirror_deletions(void)
  * All storage is PSRAM, allocated per sync and freed after the write;
  * any allocation failure just skips the index for this sync. */
 #define LIBIDX_REC_CAP 4096
-#define LIBIDX_POOL_CAP (512 * 1024)
+#define LIBIDX_POOL_CAP (320 * 1024)
 #define LIBIDX_SLOT_CAP 8192
 #define LIBIDX_FILE "/sdcard/.picco_state/library.idx"
 static picco_libidx_builder_t s_libidx;
@@ -759,6 +791,132 @@ static int sync_queue_cmp(const void *pa, const void *pb)
     return a->seq - b->seq;
 }
 
+
+/* ─── Synced-sizes index: fast checking ─────────────────────────────
+ * Harry's library is 3,079 manifest items; stat()ing every one on
+ * FAT/SDMMC made "Checking" crawl and the ETA meaningless. After a
+ * full sync we record "<size>\t<path>" for every file proven on the
+ * card; the next sync trusts a size match and skips the stat (and
+ * the mtime stamp). A file deleted behind our back via USB drive
+ * mode is the trade: it re-downloads only when its Drive size
+ * changes or the state file is gone — Delete on the Picco itself
+ * still goes through was_deleted, checked before the size hit. */
+#define SIZES_FILE "/sdcard/.picco_state/synced-sizes.txt"
+static char *s_sizes_in;          /* previous state, PSRAM */
+static uint32_t *s_sizes_slots;   /* line offsets+1, hash by path */
+static size_t s_sizes_slot_cap;
+static char *s_sizes_out;         /* this sync's proven files */
+static size_t s_sizes_out_len, s_sizes_out_cap;
+static int s_sizes_hits, s_sizes_stats;
+static bool s_sizes_out_failed;
+
+static void sizes_free(void)
+{
+    if (s_sizes_hits || s_sizes_stats)
+        ESP_LOGI(TAG, "sync checking: %d size-index hits, %d stats",
+                 s_sizes_hits, s_sizes_stats);
+    free(s_sizes_in); s_sizes_in = NULL;
+    free(s_sizes_slots); s_sizes_slots = NULL;
+    s_sizes_slot_cap = 0;
+    free(s_sizes_out); s_sizes_out = NULL;
+    s_sizes_out_len = s_sizes_out_cap = 0;
+    s_sizes_hits = s_sizes_stats = 0;
+    s_sizes_out_failed = false;
+}
+
+static void sizes_load(void)
+{
+    FILE *f = fopen(SIZES_FILE, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 2 * 1024 * 1024) { fclose(f); return; }
+    s_sizes_in = (char *)heap_caps_malloc((size_t)sz + 1,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_sizes_in || fread(s_sizes_in, 1, (size_t)sz, f) != (size_t)sz) {
+        fclose(f);
+        free(s_sizes_in); s_sizes_in = NULL;
+        return;
+    }
+    fclose(f);
+    s_sizes_in[sz] = '\0';
+    size_t lines = 0;
+    for (long i = 0; i < sz; i++) if (s_sizes_in[i] == '\n') lines++;
+    size_t cap = 1024;
+    while (cap < lines * 2) cap *= 2;
+    s_sizes_slots = (uint32_t *)heap_caps_calloc(cap, sizeof(uint32_t),
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_sizes_slots) { free(s_sizes_in); s_sizes_in = NULL; return; }
+    s_sizes_slot_cap = cap;
+    for (char *line = s_sizes_in; *line;) {
+        char *tab = strchr(line, '\t');
+        char *eol = strchr(line, '\n');
+        if (!eol) break;
+        if (tab && tab < eol) {
+            size_t n = (size_t)(eol - (tab + 1));
+            size_t slot = seen_hash(tab + 1, n) & (cap - 1);
+            while (s_sizes_slots[slot]) slot = (slot + 1) & (cap - 1);
+            s_sizes_slots[slot] = (uint32_t)(line - s_sizes_in) + 1;
+        }
+        line = eol + 1;
+    }
+    ESP_LOGI(TAG, "sync size index: %u files", (unsigned)lines);
+}
+
+/* Stored size for path, or -1. */
+static int64_t sizes_lookup(const char *path)
+{
+    if (!s_sizes_slots || !s_sizes_slot_cap) return -1;
+    size_t n = strlen(path);
+    size_t slot = seen_hash(path, n) & (s_sizes_slot_cap - 1);
+    while (s_sizes_slots[slot]) {
+        const char *line = s_sizes_in + s_sizes_slots[slot] - 1;
+        const char *tab = strchr(line, '\t');
+        if (tab && strncmp(tab + 1, path, n) == 0 && tab[1 + n] == '\n')
+            return strtoll(line, NULL, 10);
+        slot = (slot + 1) & (s_sizes_slot_cap - 1);
+    }
+    return -1;
+}
+
+static void sizes_record(const char *path, int64_t size)
+{
+    if (s_sizes_out_failed || size < 0) return;
+    size_t need = strlen(path) + 24;
+    if (s_sizes_out_len + need >= s_sizes_out_cap) {
+        size_t cap = s_sizes_out_cap ? s_sizes_out_cap * 2 : 32768;
+        while (cap < s_sizes_out_len + need) cap *= 2;
+        char *nb = (char *)heap_caps_realloc(s_sizes_out, cap,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nb) { s_sizes_out_failed = true; return; }
+        s_sizes_out = nb;
+        s_sizes_out_cap = cap;
+    }
+    int w = snprintf(s_sizes_out + s_sizes_out_len,
+                     s_sizes_out_cap - s_sizes_out_len,
+                     "%lld\t%s\n", (long long)size, path);
+    if (w > 0) s_sizes_out_len += (size_t)w;
+}
+
+/* Only a full, unstopped sync replaces the index (a partial one
+ * would forget files and force stats, never wrong downloads). */
+static void sizes_write(void)
+{
+    if (!s_sizes_out || s_sizes_out_failed || !s_sizes_out_len) return;
+    mkdir("/sdcard/.picco_state", 0775);
+    char tmp[sizeof(SIZES_FILE) + 5];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", SIZES_FILE);
+    FILE *f = fopen(tmp, "wb");
+    bool ok = f && fwrite(s_sizes_out, 1, s_sizes_out_len, f) == s_sizes_out_len;
+    if (f && fclose(f) != 0) ok = false;
+    if (ok && rename(tmp, SIZES_FILE) != 0) {
+        remove(SIZES_FILE);
+        ok = rename(tmp, SIZES_FILE) == 0;
+    }
+    if (!ok) remove(tmp);
+}
+
 /* Downloads the list's news files (news = true) or everything else; files already
  * on the card at the same size are skipped (fast delta sync).
  * Non-news queue is sorted manga read-order first (series -> vol ->
@@ -820,6 +978,7 @@ static void download_items(cJSON *items, bool news)
       for (cJSON *it = queue ? queue[qi].it
                              : (cJSON_IsArray(items) ? items->child : NULL);
            it; it = queue ? NULL : it->next) {
+        sync_pause_point();
         if (s_cancel) break;
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
@@ -828,20 +987,40 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
+        if (s_item_prefix[0] &&
+            strncmp(j_path->valuestring, s_item_prefix,
+                    strlen(s_item_prefix)) != 0)
+            continue;   /* item-only: not the tapped book/series */
         seen_add(j_path->valuestring);
         done++;
-        if (done % 25 == 0) sync_progress(news ? "News" : "Checking", done, todo);
+        if (done % 100 == 0) {
+            sync_progress(news ? "News" : "Checking", done, todo);
+            vTaskDelay(pdMS_TO_TICKS(5));   /* let link/UI breathe */
+        }
         if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
 
+        /* Size-index hit: proven on the card last sync at this size,
+         * no stat, no stamp (see synced-sizes note above). */
+        int64_t stored = sizes_lookup(j_path->valuestring);
+        if (stored >= 0 && cJSON_IsNumber(j_size) &&
+            (stored == (int64_t)j_size->valuedouble ||
+             (j_size->valuedouble == 0 && stored > 0))) {
+            s_sizes_hits++;
+            sizes_record(j_path->valuestring, stored);
+            if (!news) libidx_feed(j_path->valuestring, (off_t)stored, j_added);
+            continue;
+        }
         char local_path[256];
         snprintf(local_path, sizeof(local_path), "/sdcard/%s", j_path->valuestring);
         struct stat st;
+        s_sizes_stats++;
         /* size 0 in the list means the script converts the file (WebP/GIF manga
          * page -> PNG): the card copy's size will never match, so any non-empty
          * copy counts as current. */
         if (stat(local_path, &st) == 0 && cJSON_IsNumber(j_size) &&
             (st.st_size == (off_t)j_size->valuedouble || (j_size->valuedouble == 0 && st.st_size > 0))) {
             stamp_added(local_path, &st, j_added);
+            sizes_record(j_path->valuestring, st.st_size);
             if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             continue;
         }
@@ -871,6 +1050,7 @@ static void download_items(cJSON *items, bool news)
             s_status.downloaded++;
             if (stat(local_path, &st) == 0) {
                 stamp_added(local_path, &st, j_added);
+                sizes_record(j_path->valuestring, st.st_size);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             }
         } else if (!s_cancel && ++s_dl_fail_streak >= 20) {
@@ -914,6 +1094,7 @@ static void sync_task(void *arg)
     for (int i = 0; i < 100 && !s_cancel &&
          heap_caps_get_largest_free_block(MALLOC_CAP_DMA) < 16384; i++)
         vTaskDelay(pdMS_TO_TICKS(100));
+    sizes_load();
     set_status("Checking Drive...");
     char *resp = NULL;
     for (int attempt = 0; attempt < 3 && !resp; ++attempt) {
@@ -923,6 +1104,7 @@ static void sync_task(void *arg)
             set_status(st);
             if (wait_cancel(attempt == 1 ? 3000 : 8000)) break;
         }
+        sync_pause_point();
         if (s_cancel) break;
         resp = picco_gas_get("manifest", NULL, 60000);
     }
@@ -993,7 +1175,10 @@ static void sync_task(void *arg)
     /* Both lists came through: what Drive no longer has goes from the card too.
      * (An empty list is more likely a problem than an empty Drive: nothing goes.) */
     /* Never mirror deletions after a stop: the seen list is partial. */
-    int removed = (!s_cancel && items > 0 && !s_seen_failed) ? mirror_deletions() : 0;
+    int removed = (!s_cancel && items > 0 && !s_seen_failed &&
+                   !s_item_prefix[0]) ? mirror_deletions() : 0;
+    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0])
+        sizes_write();
     free(s_seen);
     s_seen = NULL;
     s_seen_len = s_seen_cap = 0;
@@ -1060,13 +1245,22 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_status.running) return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {
+        /* dash/cards/briefing owns TLS right now; auto-sync retries
+         * in a minute, manual gets the busy toast from the UI gate. */
+        set_status("Busy: another download is running");
+        return ESP_ERR_INVALID_STATE;
+    }
     s_cancel = false;
+    s_pause_req = false;
+    s_paused = false;
     s_status.running = true;
     s_status.automatic = automatic;
     s_status.downloaded = 0;
     s_status.total = 0;
     set_status("Starting sync...");
     if (!picco_task_spawn(sync_task, "picco_sync", 10240, refresh_rss_first ? (void *)1 : NULL, 3)) {
+        picco_heavy_release(PICCO_HEAVY_SYNC);
         s_status.running = false;
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;
@@ -1081,5 +1275,21 @@ void picco_sync_stop(void)
     set_status("Stopping sync...");
     ESP_LOGI(TAG, "sync stop requested");
 }
-esp_err_t picco_sync_start(bool refresh_rss_first) { return start_sync(refresh_rss_first, false); }
-esp_err_t picco_sync_start_auto(void) { return start_sync(false, true); }
+esp_err_t picco_sync_start(bool refresh_rss_first)
+{
+    s_item_prefix[0] = '\0';
+    return start_sync(refresh_rss_first, false);
+}
+esp_err_t picco_sync_start_item(const char *rel_prefix)
+{
+    if (!rel_prefix || !rel_prefix[0]) return ESP_ERR_INVALID_ARG;
+    strlcpy(s_item_prefix, rel_prefix, sizeof(s_item_prefix));
+    esp_err_t err = start_sync(false, false);
+    if (err != ESP_OK) s_item_prefix[0] = '\0';
+    return err;
+}
+esp_err_t picco_sync_start_auto(void)
+{
+    s_item_prefix[0] = '\0';
+    return start_sync(false, true);
+}

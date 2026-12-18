@@ -50,10 +50,23 @@ void picco_sync_get_credentials(char *gas_url, size_t url_cap, char *gas_token, 
 /* Start an asynchronous delta sync task (fetches manifest, downloads new News/Books/Manga, syncs NTP). */
 esp_err_t picco_sync_start(bool refresh_rss_first);
 
+/* Download ONE tapped item only (Harry: awake sync is item-only,
+ * never the full library): manifest filtered to rel_prefix (a book
+ * file or a manga series/chapter folder, no leading slash), no
+ * news, no mirror deletions. */
+esp_err_t picco_sync_start_item(const char *rel_prefix);
+
 /* Stop a running sync cleanly (Harry): the current chunk finishes,
  * the .part file is kept, no deletions are mirrored, status reads
  * "Sync stopped - tap Sync to resume". No-op if not running. */
 void picco_sync_stop(void);
+
+/* Pause a running sync for a live dash turn (Harry log f601ee1: sync
+ * + dash together starved DMA and held link.register 55 s+). The
+ * sync task parks between items/chunks with its TLS connection
+ * closed; resume hands it back. No-op when not running. */
+void picco_sync_pause_for_dash(bool pause);
+bool picco_sync_paused_for_dash(void);   /* parked, TLS closed */
 
 /* Query current sync progress/status. */
 void picco_sync_get_status(picco_sync_status_t *out);

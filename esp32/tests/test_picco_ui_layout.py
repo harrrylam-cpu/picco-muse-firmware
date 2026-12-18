@@ -706,7 +706,8 @@ class LibraryButtonsTest(unittest.TestCase):
             self.assertIn("USB drive is on: eject it first", body, fn)
             self.assertIn("sy.running", body, fn)
         self.assertIn("picco_reader_list(s_cur_dir", fn_slice("library_refresh"))
-        self.assertIn("picco_sync_start(true)", fn_slice("library_download"))
+        # Awake download is item-only (Harry), never full sync.
+        self.assertIn("picco_sync_start_item(prefix)", fn_slice("library_download"))
         # Download stays on the shelf; sync-finish rescans it (not Search).
         self.assertIn("Download from Books/Manga", UI)
         self.assertIn('strcmp(s_list_title, "Search") != 0', UI)
@@ -1064,8 +1065,9 @@ class StoryGeneratorTest(unittest.TestCase):
 
 class BtRemoteTest(unittest.TestCase):
     def test_btremote_tile_and_no_new_handlers(self):
-        self.assertIn('strlcpy(btr.name, "BT Remote"', UI)
-        self.assertIn('strcmp(s_apps[i].type, "btremote") == 0', UI)
+        # Removed (Harry: memory/stability, pairing BLE only): no tile.
+        self.assertNotIn('strlcpy(btr.name, "BT Remote"', UI)
+        self.assertNotIn('strlcpy(gls.name, "Glasses"', UI)
         self.assertIn("if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }", UI)
         self.assertNotIn("ACT_PICCO_BT", UI)
         self.assertIn("case HUB_BTREMOTE:   render_btremote(screen); break;", UI)
@@ -1288,7 +1290,13 @@ class HarryFeedback2Test(unittest.TestCase):
         self.assertNotIn("char paths[PICCO_LIST_MAX][192];", UI)
         self.assertIn("picco_news_read_paths", UI)
     def test_dash_news_corner_and_default_font(self):
-        self.assertIn("draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK)", UI)
+        # Harry final: dash bottom-right overlay, clear of the grid;
+        # 5x4 grid, rightmost column categories, 88x58 targets.
+        self.assertIn("draw_dash_cute(screen, g_w - 52, opt_top - 50, 4,", UI)
+        self.assertNotIn("draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK)", UI)
+        self.assertIn("for (int idx = 0; idx < 20; idx++)", UI)
+        self.assertIn("Rect r{(int16_t)(10 + col * 92), (int16_t)(opt_top + row * 62), 88, 58}", UI)
+        self.assertIn("col == 4", UI)
         self.assertNotIn("draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK)", UI)
         self.assertIn('"sz3"', UI)
         self.assertIn("SPACING[3] = {0, 4, 10}", UI)

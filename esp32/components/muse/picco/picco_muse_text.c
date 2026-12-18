@@ -12,6 +12,8 @@
  */
 #include "picco_muse_text.h"
 #include "picco_hw.h"
+#include "picco_heavy.h"
+#include "picco_sync.h"
 #include "muse_link.h"
 
 #include <inttypes.h>
@@ -80,6 +82,9 @@ static bool s_acked, s_retried;
 static int64_t s_retry_at_us;
 static char s_prompt_full[4096];
 static bool s_news_turn;
+static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
+static bool s_sync_paused_by_us;   /* sync parked for this turn */
+static bool s_queued;              /* turn waiting for heavy slot/link */
 /* Return-path counters (Harry re-paired 2026-12-18: turn landed in
  * this chat, dash replied, Picco showed nothing). Logged at finish
  * so the next log names the exact drop point. */
@@ -110,6 +115,25 @@ static bool ensure_buffers(void)
     if (!s_reply) s_reply = psram(REPLY_MAX);
     if (!s_line) s_line = psram(SUB_LINE_MAX);
     return s_committed && s_delta && s_reply && s_line;
+}
+
+/* Give up the heavy slot. Caller holds s_lock. If sync parked for
+ * this turn, hand ownership back to sync BEFORE unparking it, so it
+ * can never wake while dash (or nobody) still owns the slot. Every
+ * exit path that claimed the slot must come through here. */
+static void release_heavy_locked(void)
+{
+    if (!s_heavy_held) return;
+    s_heavy_held = false;
+    if (s_sync_paused_by_us) {
+        s_sync_paused_by_us = false;
+        if (!picco_heavy_transfer(PICCO_HEAVY_DASH, PICCO_HEAVY_SYNC))
+            picco_heavy_release(PICCO_HEAVY_DASH);
+        picco_sync_pause_for_dash(false);
+        ESP_LOGI(TAG, "dash heavy slot handed back: sync resumed");
+    } else {
+        picco_heavy_release(PICCO_HEAVY_DASH);
+    }
 }
 
 /* Append whole UTF-8 characters; never split a sequence at the cap. */
@@ -151,7 +175,7 @@ static void set_stage_locked(const char *stage, const char *msg)
 
 static void save_reply_locked(void)
 {
-    if (!picco_sd_mounted() || !s_reply[0]) return;
+    if (!picco_sd_mounted() || !s_reply || !s_reply[0]) return;
     mkdir("/sdcard/muse", 0775);
     time_t now = time(NULL);
     struct tm t = {0};
@@ -217,9 +241,11 @@ static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int6
     s_sub_id = s_post_id = 0;
     ESP_LOGI(TAG, "turn end ok=%d events=%d accepted=%d dropped=%d resub=%d reply=%uB",
              (int)ok, s_ev_seen, s_ev_accepted, s_ev_dropped,
-             s_sub_resubscribes, (unsigned)strlen(s_reply));
+             s_sub_resubscribes, (unsigned)(s_reply ? strlen(s_reply) : 0));
     s_gen++;
+    release_heavy_locked();
     s_state.busy = false;
+    s_queued = false;
     s_state.ok = ok;
     if (ok) save_reply_locked();
     set_status_locked(status);
@@ -584,6 +610,51 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
 {
     if (!prompt || !prompt[0]) return ESP_ERR_INVALID_ARG;
     ensure_lock();
+    /* A second send while a turn is running must not touch anything:
+     * not the prompt, not the queued state, and above all not the
+     * heavy slot the running turn owns (releasing it mid-turn let
+     * sync/cards TLS overlap dash again). Queued turns may still be
+     * replaced / fired by tick, so only reject a running turn. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy && !s_queued) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreGive(s_lock);
+    /* Heavy slot: sync/cards/briefing TLS must never overlap a dash
+     * turn (f601ee1 DMA starvation). Sync parks for us; cards and
+     * briefing are bounded, so queue until they finish. */
+    if (!s_heavy_held) {
+        picco_heavy_t owner = picco_heavy_owner();
+        bool take = false;
+        if (owner == PICCO_HEAVY_NONE) take = picco_heavy_claim(PICCO_HEAVY_DASH);
+        else if (owner == PICCO_HEAVY_SYNC && picco_sync_paused_for_dash()) {
+            take = picco_heavy_transfer(PICCO_HEAVY_SYNC, PICCO_HEAVY_DASH);
+            if (take) s_sync_paused_by_us = true;
+        }
+        if (!take) {
+            ensure_buffers();
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (s_state.busy && !s_queued) {   /* a turn is already running */
+                xSemaphoreGive(s_lock);
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (owner == PICCO_HEAVY_SYNC) picco_sync_pause_for_dash(true);
+            strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+            s_news_turn = news; s_state.news = news;
+            if (!is_retry) s_retried = false;
+            s_retry_at_us = esp_timer_get_time() + 1000000LL;
+            s_queued = true;
+            s_state.busy = true;
+            s_started_us = esp_timer_get_time();
+            set_status_locked(owner == PICCO_HEAVY_SYNC
+                                  ? "Queued - pausing sync for dash..."
+                                  : "Queued - waiting for downloads...");
+            xSemaphoreGive(s_lock);
+            return ESP_OK;
+        }
+        s_heavy_held = true;
+    }
     if (!muse_link_req_ready() && !is_retry) {
         /* Queue until link ready (tunnel down during sync/DMA):
          * tick retries with backoff instead of failing the tap. */
@@ -591,31 +662,66 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
         s_news_turn = news; s_state.news = news; s_retried = false;
+        s_queued = true;
+        s_state.busy = true;
+        s_started_us = esp_timer_get_time();
         s_retry_at_us = esp_timer_get_time() + 5000000LL;
         set_status_locked("Queued - waiting for dash link...");
+        /* Don't squat on the heavy slot (or a parked sync) while the
+         * link is down: tick re-claims when it fires. */
+        release_heavy_locked();
         xSemaphoreGive(s_lock);
         return ESP_OK;
     }
-    if (!muse_link_req_ready()) return ESP_ERR_INVALID_STATE;
+    if (!muse_link_req_ready()) {
+        /* Retry fired but the link dropped again: re-queue with
+         * backoff and hand the slot back (sync unparks only after
+         * the transfer inside release_heavy_locked). Returning
+         * bare here leaked the slot with sync parked. */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_retry_at_us = esp_timer_get_time() + 5000000LL;
+        if (s_state.busy) s_queued = true;
+        set_status_locked("Queued - waiting for dash link...");
+        release_heavy_locked();
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
     const char *node = muse_chat_node_id();
     if (!node || !node[0]) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_state.news = news;
+        s_state.busy = false;
+        s_queued = false;
+        s_retry_at_us = 0;
         set_status_locked("dash isn't reachable yet - try again");
+        release_heavy_locked();
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_state.busy) {
+    if (s_state.busy && !s_queued) {
+        /* Defensive only: the guard at entry rejects a second send
+         * before it can claim anything. Never release the slot
+         * here — it belongs to the turn already running. */
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
     if (!ensure_buffers()) {
+        /* Hand the slot back (transferring to parked sync before
+         * unparking it) and end any queued turn, instead of
+         * leaking PICCO_HEAVY_DASH with sync parked forever. */
+        s_state.busy = false;
+        s_queued = false;
+        s_state.ok = false;
+        s_retry_at_us = 0;
+        set_status_locked("Out of memory - cached briefing below");
+        release_heavy_locked();
         xSemaphoreGive(s_lock);
         return ESP_ERR_NO_MEM;
     }
     s_gen++;
+    s_queued = false;
     s_committed[0] = s_delta[0] = s_reply[0] = '\0';
     s_line_len = 0;
     s_line_overflow = false;
@@ -747,9 +853,9 @@ esp_err_t picco_muse_fresh_news(void)
         "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
         "stocks and science. Name the source in a bullet; say so if "
         "unconfirmed. Never repeat an article or headline.\n"
-        "End EACH article with one line: SUGGESTIONS: topic | topic "
-        "| topic | topic (4 related entities/topics for THAT article, "
-        "under 24 chars each).\n"
+        "End EACH article with one line: SUGGESTIONS: t1 | t2 | t3 "
+        "| t4 | t5 | t6 | t7 | t8 (8 related categories/topics for "
+        "THAT article, under 20 chars each; first 4 are categories).\n"
         "Then a line that is exactly: OPTIONS:\n"
         "Then 4 numbered choices under 60 chars, always including "
         "'New items' and 'Categories'.");
@@ -767,7 +873,8 @@ esp_err_t picco_muse_tap_option(const char *choice)
              "bullets, blank line between, NO intro or title-only page, "
              "then OPTIONS: with 4 choices (always New items and "
              "Categories). End each article with SUGGESTIONS: a | b | "
-             "c | d (related topics for that article). Plain text "
+             "c | d | e | f | g | h (8 related categories/topics for "
+             "that article, first 4 categories). Plain text "
              "under 11000 characters. For a new "
              "batch give 25 articles. Never repeat a seen article.",
              choice);
@@ -781,7 +888,23 @@ void picco_muse_cancel(void)
     int64_t cancel_sub = 0, cancel_post = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_retry_at_us = 0;
-    if (s_state.busy) finish_locked(s_reply[0] != '\0', "Stopped", &cancel_sub, &cancel_post);
+    if (s_state.busy) {
+        /* finish_locked transfers the heavy slot back to sync
+         * BEFORE unparking it. Unparking first (the old order) let
+         * sync wake and start TLS while dash still owned the slot. */
+        bool heavy_held = s_heavy_held;
+        finish_locked(s_reply && s_reply[0] != '\0', "Stopped",
+                      &cancel_sub, &cancel_post);
+        if (!heavy_held) {
+            /* Queued turn: we never took the slot, sync still owns
+             * it, so clearing its park request now is safe. */
+            picco_sync_pause_for_dash(false);
+        }
+    } else {
+        /* No turn running: clear any stale park request and slot. */
+        release_heavy_locked();
+        picco_sync_pause_for_dash(false);
+    }
     xSemaphoreGive(s_lock);
     cancel_both(cancel_sub, cancel_post);
 }
@@ -792,8 +915,12 @@ void picco_muse_tick(void)
     /* One safe retry of a never-acked turn, once Link is back. */
     bool fire_retry = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_state.busy && s_retry_at_us && esp_timer_get_time() > s_retry_at_us
-        && muse_link_req_ready()) {
+    if ((!s_state.busy || s_queued) && s_retry_at_us && esp_timer_get_time() > s_retry_at_us
+        && muse_link_req_ready()
+        && (picco_heavy_owner() == PICCO_HEAVY_NONE ||
+            picco_heavy_owner() == PICCO_HEAVY_DASH ||
+            (picco_heavy_owner() == PICCO_HEAVY_SYNC &&
+             picco_sync_paused_for_dash()))) {
         s_retry_at_us = 0;
         fire_retry = true;
     }
@@ -843,7 +970,7 @@ void picco_muse_tick(void)
     int64_t cancel_sub = 0, cancel_post = 0;
     bool done = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_state.busy) {
+    if (s_state.busy && !s_queued) {
         int64_t now = esp_timer_get_time();
         uint32_t elapsed = (uint32_t)((now - s_started_us) / 1000000);
         if (elapsed != s_state.elapsed_s) {
