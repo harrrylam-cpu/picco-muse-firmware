@@ -31,8 +31,10 @@ curl -fsSL -o "$TMP/Montserrat-Medium.ttf" "$LVGL/Montserrat-Medium.ttf"
 curl -fsSL -o "$TMP/unscii-8.ttf" "$LVGL/unscii-8.ttf"
 curl -fsSL -o "$TMP/fa.woff" "$LVGL/FontAwesome5-Solid+Brands+Regular.woff"
 
-# Montserrat: LVGL's ASCII, plus accented Latin and Cyrillic for the keyboards.
-pyftsubset "$TMP/Montserrat-Medium.ttf" --unicodes=U+0020-007E,U+00A0-024F,U+0400-04FF,U+2022,U+2026 \
+# Montserrat: LVGL's ASCII, plus accented Latin and Cyrillic for the keyboards,
+# and book punctuation (curly quotes, dashes, euro, arrows) so titles/UI text
+# that bypass picco_textnorm normalization still render instead of tofu boxes.
+pyftsubset "$TMP/Montserrat-Medium.ttf" --unicodes=U+0020-007E,U+00A0-024F,U+0400-04FF,U+2010-2027,U+2030-203A,U+20AC,U+2122,U+2190-2199 \
     --layout-features='kern' --output-file="$OUT/montserrat.ttf"
 # unscii-8: LVGL's unscii_8 and unscii_16 (the same file at 8 and 16 px).
 pyftsubset "$TMP/unscii-8.ttf" --unicodes=U+0020-007E,U+00A0-00FF --output-file="$OUT/unscii.ttf"

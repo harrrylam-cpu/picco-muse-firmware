@@ -8,6 +8,7 @@
 #include <time.h>
 #include "picco_hw.h"
 #include "picco_formats.h"
+#include "picco_textnorm.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -503,13 +504,33 @@ esp_err_t picco_reader_open_text(const char *file_path)
     s_doc_buf[s_doc_len] = '\0';
     fclose(f);
 
+    /* No tofu boxes: rewrite glyphs the font chain can't draw (curly
+     * quotes, em dashes, CP1252 bytes, emoji...) to renderable text.
+     * Untouched books keep their buffer and exact saved offsets; on
+     * allocation failure the original opens as before. */
+    if (picco_textnorm_needed(s_doc_buf, s_doc_len)) {
+        size_t nlen = picco_textnorm_len(s_doc_buf, s_doc_len);
+        char *nbuf = (char *)heap_caps_malloc(nlen + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (nbuf) {
+            s_doc_len = picco_textnorm_utf8(s_doc_buf, s_doc_len, nbuf, nlen + 1);
+            free(s_doc_buf);
+            s_doc_buf = nbuf;
+        }
+    }
+
     strlcpy(s_doc_path, file_path, sizeof(s_doc_path));
     const char *slash = strrchr(file_path, '/');
-    strlcpy(s_doc_title, slash ? slash + 1 : file_path, sizeof(s_doc_title));
+    char raw_title[96];
+    strlcpy(raw_title, slash ? slash + 1 : file_path, sizeof(raw_title));
+    picco_textnorm_utf8(raw_title, strlen(raw_title), s_doc_title, sizeof(s_doc_title));
 
     index_chapters();
     s_doc_offset = load_offset(file_path);
     if (s_doc_offset >= s_doc_len) s_doc_offset = 0;
+    /* A pre-normalization offset can land mid-sequence; snap forward. */
+    while (s_doc_offset < s_doc_len &&
+           ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
+        s_doc_offset++;
     s_page_hist_len = 0;
     ESP_LOGI(TAG, "Opened %s (%u bytes, offset %u)", s_doc_title, (unsigned)s_doc_len, (unsigned)s_doc_offset);
     return ESP_OK;

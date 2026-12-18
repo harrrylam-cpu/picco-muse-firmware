@@ -1,0 +1,78 @@
+/* Host tests for picco_textnorm.c. Not built into the firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_textnorm.c \
+ *      ../picco_textnorm.c -o /tmp/t && /tmp/t
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "picco_textnorm.h"
+
+static void check(const char *in, const char *want)
+{
+    char out[256];
+    size_t n = picco_textnorm_utf8(in, strlen(in), out, sizeof(out));
+    assert(n == strlen(want));
+    assert(strcmp(out, want) == 0);
+    assert(picco_textnorm_len(in, strlen(in)) == strlen(want));
+}
+
+int main(void)
+{
+    /* Smart punctuation: the classic book boxes. */
+    check("\xE2\x80\x9C" "Hello,\xE2\x80\x9D she said\xE2\x80\x94" "don\xE2\x80\x99t wait\xE2\x80\xA6",
+          "\"Hello,\" she said--don't wait...");
+    check("pages 10\xE2\x80\x93" "12 \xE2\x80\x98quoted\xE2\x80\x99",
+          "pages 10-12 'quoted'");
+    check("it\xE2\x80\x99s \xE2\x80\x9C" "fine\xE2\x80\x9D", "it's \"fine\"");
+
+    /* Renderable text passes through byte-identical: accents,
+     * Cyrillic, CJK (Unifont fallback), bullet, pound, guillemets. */
+    const char *keep = "caf\xC3\xA9 na\xC3\xAFve \xC2\xA3" "5 \xC2\xAB" "oui\xC2\xBB "
+                       "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 "
+                       "\xE4\xB8\xAD\xE6\x96\x87 \xE3\x81\x82 \xE2\x80\xA2 item";
+    check(keep, keep);
+    assert(!picco_textnorm_needed(keep, strlen(keep)));
+    assert(picco_textnorm_needed("a\xE2\x80\x94" "b", 5));
+
+    /* Combining accent drops, base letter stays; NBSP/thin space. */
+    check("cafe\xCC\x81", "cafe");
+    check("a\xC2\xA0" "b\xE2\x80\x89" "c", "a b c");
+
+    /* Ligatures, symbols, arrows, euro, trademark. */
+    check("\xEF\xAC\x81sh \xEF\xAC\x82ow", "fish flow");
+    check("\xE2\x82\xAC" "5 \xE2\x84\xA2 \xE2\x86\x92 next \xE2\x98\x85",
+          "EUR5 (TM) -> next *");
+
+    /* Greek transliterates; unsupported script collapses to one '?';
+     * emoji drop entirely. */
+    check("\xCE\xB1\xCE\xB2 \xCF\x80", "ab pi");
+    check("a \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D b", "a ? b");
+    check("hi \xF0\x9F\x98\x80 there", "hi  there");
+
+    /* Windows-1252 single bytes (old .txt): curly quotes, dash,
+     * ellipsis, accented Latin-1. */
+    check("\x93Hello\x94 \x97 wait\x85 caf\xE9", "\"Hello\" -- wait... caf\xC3\xA9");
+    /* C1 codepoints (PDF WinAnsi path) map the same way. */
+    char rep[8];
+    assert(picco_textnorm_cp(0x93, rep, sizeof(rep)) == 1 && rep[0] == '"');
+    assert(picco_textnorm_cp(0x2014, rep, sizeof(rep)) == 2 && memcmp(rep, "--", 2) == 0);
+    assert(picco_textnorm_cp(0x4E2D, rep, sizeof(rep)) == 3);   /* CJK kept */
+
+    /* CRLF, controls, BOM, zero-width. */
+    check("\xEF\xBB\xBF" "a\r\nb\x01\xE2\x80\x8B" "c", "a\nbc");
+
+    /* Truncation never splits a sequence and always NUL-terminates. */
+    char small[6];
+    size_t n = picco_textnorm_utf8("caf\xC3\xA9\xE4\xB8\xADx", 9, small, sizeof(small));
+    assert(n < sizeof(small) && small[n] == '\0');
+    assert(strcmp(small, "caf\xC3\xA9") == 0);
+
+    /* Empty / NULL safety. */
+    assert(picco_textnorm_utf8("", 0, small, sizeof(small)) == 0 && small[0] == '\0');
+    assert(picco_textnorm_len(NULL, 0) == 0);
+    assert(!picco_textnorm_needed(NULL, 0));
+
+    printf("picco_textnorm OK\n");
+    return 0;
+}
