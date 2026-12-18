@@ -1243,7 +1243,8 @@ static void sync_task(void *arg)
     finish(true, done);
 }
 
-static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
+static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
+                            const char *item_prefix)
 {
     if (picco_usbmsc_active()) {   /* the computer owns the card */
         set_status("USB drive is on: eject it first");
@@ -1260,6 +1261,10 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic)
         set_status("Busy: another download is running");
         return ESP_ERR_INVALID_STATE;
     }
+    /* Apply the item filter only once this start owns the slot: a
+     * rejected start must not mutate a running sync's filter. */
+    if (item_prefix) strlcpy(s_item_prefix, item_prefix, sizeof(s_item_prefix));
+    else s_item_prefix[0] = '\0';
     s_cancel = false;
     s_pause_req = false;
     s_paused = false;
@@ -1287,19 +1292,14 @@ void picco_sync_stop(void)
 }
 esp_err_t picco_sync_start(bool refresh_rss_first)
 {
-    s_item_prefix[0] = '\0';
-    return start_sync(refresh_rss_first, false);
+    return start_sync(refresh_rss_first, false, NULL);
 }
 esp_err_t picco_sync_start_item(const char *rel_prefix)
 {
     if (!rel_prefix || !rel_prefix[0]) return ESP_ERR_INVALID_ARG;
-    strlcpy(s_item_prefix, rel_prefix, sizeof(s_item_prefix));
-    esp_err_t err = start_sync(false, false);
-    if (err != ESP_OK) s_item_prefix[0] = '\0';
-    return err;
+    return start_sync(false, false, rel_prefix);
 }
 esp_err_t picco_sync_start_auto(void)
 {
-    s_item_prefix[0] = '\0';
-    return start_sync(false, true);
+    return start_sync(false, true, NULL);
 }

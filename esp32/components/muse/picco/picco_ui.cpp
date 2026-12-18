@@ -302,6 +302,18 @@ static bool compact_view(void)
     return (s_cur_lib == PICCO_LIB_MANGA && s_manga_compact) ||
            (s_cur_lib == PICCO_LIB_BOOKS && s_books_view == 1);
 }
+/* Rows the lane view actually pages over: the longer lane, or just
+ * the unread lane when read is hidden. Render, Next/Latest and swipe
+ * must all bound s_lane_offset by this, not s_item_count. */
+static int lane_page_count(void)
+{
+    int nl = 0, nr = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
+        (s_item_read[i] == 2 ? nr : nl)++;
+    bool hide = s_cur_lib == PICCO_LIB_BOOKS ? s_books_hide_read
+                                             : s_manga_hide_read;
+    return hide ? nl : (nl > nr ? nl : nr);
+}
 /* Per-series last-opened stamp: .picco_state/seen.txt "ts path" lines,
  * newest line for a path wins. Drives the NEW chapter badge. */
 static int64_t series_seen_ts(const char *path)
@@ -5724,7 +5736,7 @@ static void render_manga_lanes(Screen &screen, const char *title)
         else left_idx[nl++] = i;
     }
     const int per = 9;
-    int lane_count = nl > nr ? nl : nr;
+    int lane_count = lane_page_count();
     if (s_lane_offset > 0 && s_lane_offset >= lane_count)
         s_lane_offset = picco_lib_page_latest(lane_count, per);
     for (int i = 0; i < 18; i++) s_lane_map[i] = -1;
@@ -12189,7 +12201,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
             if (s_md_offset + MD_PER_PAGE < md_count) s_md_offset += MD_PER_PAGE;
         } else if (lane_view() && !compact_view()) {
-            if (s_lane_offset + 9 < s_item_count) s_lane_offset += 9;
+            if (s_lane_offset + 9 < lane_page_count()) s_lane_offset += 9;
         } else {
             int per = compact_view() ? 16 : 9;
             if (s_list_offset + per < s_item_count) s_list_offset += per;
@@ -12207,7 +12219,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
             s_md_offset = picco_lib_page_latest(md_count, MD_PER_PAGE);
         } else if (lane_view() && !compact_view()) {
-            s_lane_offset = picco_lib_page_latest(s_item_count, 9);
+            s_lane_offset = picco_lib_page_latest(lane_page_count(), 9);
         } else {
             s_list_offset = picco_lib_page_latest(s_item_count,
                                                   compact_view() ? 16 : 9);
@@ -14007,9 +14019,10 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     case HUB_LIST:
         if (vertical) {
             int per = compact_view() ? 16 : 9;
-            int &off = (lane_view() && !compact_view()) ? s_lane_offset
-                                                        : s_list_offset;
-            if (dy < 0 && off + per < s_item_count) off += per;
+            bool lanes = lane_view() && !compact_view();
+            int &off = lanes ? s_lane_offset : s_list_offset;
+            int bound = lanes ? lane_page_count() : s_item_count;
+            if (dy < 0 && off + per < bound) off += per;
             else if (dy > 0) off = off >= per ? off - per : 0;
             request_draw();
         }
