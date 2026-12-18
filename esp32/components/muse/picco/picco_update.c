@@ -187,7 +187,7 @@ static char *http_get_text(const char *url, size_t max_len)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 15000,
         .max_redirection_count = 5,
-        .buffer_size = 4096,   /* GitHub's signed redirect URL overflows the default */
+        .buffer_size = 8192,   /* GitHub sends a 4.2 KB CSP header + signed redirect */
         .buffer_size_tx = 1024,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
@@ -278,7 +278,8 @@ static esp_err_t do_install(bool quiet)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 20000,
         .max_redirection_count = 5,
-        .buffer_size = 4096,
+        .buffer_size = 8192,   /* GitHub CSP header alone is 4.2 KB */
+        .buffer_size_tx = 2048,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     uint8_t *buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

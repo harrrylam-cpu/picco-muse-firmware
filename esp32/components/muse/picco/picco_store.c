@@ -51,7 +51,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 20000,
         .max_redirection_count = 5,
-        .buffer_size = 4096,
+        .buffer_size = 8192,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return ESP_ERR_NO_MEM;
