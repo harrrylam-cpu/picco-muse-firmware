@@ -350,7 +350,6 @@ function collectInbox_(folder, rel, out) {
     out.push({
       id: f.getId(),
       path: cat + '/' + (rel ? rel + '/' : '') + safeName_(piccoFileName_(f)),
-      name: f.getName(),
       size: needsConvert_(f) ? 0 : f.getSize(),
       updated: Math.floor(f.getLastUpdated().getTime() / 1000),
       added: Math.floor(f.getDateCreated().getTime() / 1000),
@@ -425,7 +424,10 @@ function manifestIndex_(tree, force) {
   if (found.hasNext()) cacheFile = found.next();
   if (!force && cacheFile) {
     const age = Date.now() - cacheFile.getLastUpdated().getTime();
-    if (age < 10 * 60 * 1000) {
+    /* Serve stale up to 6h: a rebuild walks Drive for ~a minute and
+     * the Picco manifest GET timed out at 180s twice. sync_news
+     * (force) still rebuilds, so new files land on the news sync. */
+    if (age < 6 * 60 * 60 * 1000) {
       try {
         const cached = JSON.parse(cacheFile.getBlob().getDataAsString());
         if (cached && cached.ok && cached.items) return cached;

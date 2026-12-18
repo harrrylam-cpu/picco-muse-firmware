@@ -39,6 +39,8 @@ extern "C" {
 }
 #include "picco_reader.h"
 #include "picco_library.h"
+#include "picco_libindex.h"
+#include "picco_journal.h"
 #include "picco_formats.h"
 #include "picco_sync.h"
 #include "picco_upload.h"
@@ -322,6 +324,8 @@ static void series_mark_seen(const char *path)
     FILE *f = fopen("/sdcard/.picco_state/seen.txt", "a");
     if (f) { fprintf(f, "%lld %s\n", (long long)time(nullptr), path); fclose(f); }
 }
+static bool index_load(void);
+static bool index_finished(const char *path);
 static void manga_compute_read_states(void)
 {
     for (int i = 0; i < PICCO_LIST_MAX; i++) { s_series_pct[i] = -1; s_series_new[i] = false; }
@@ -344,6 +348,15 @@ static void manga_compute_read_states(void)
             s_items[i].path, &page, &pages);
         s_item_page[i] = (int16_t)page;
         s_item_pages[i] = (int16_t)pages;
+    }
+    /* Journal read lane: finished stays finished across syncs even
+     * if the .mread/.bread marker was mirrored away. */
+    if (index_load()) {
+        for (int i = 0; i < n; i++)
+            if (s_item_read[i] != 2 && index_finished(s_items[i].path)) {
+                s_item_read[i] = 2;
+                if (s_cur_lib == PICCO_LIB_BOOKS) s_item_page[i] = 100;
+            }
     }
     /* Series shelf: progress % + NEW badge per series folder.
      * Bounded scan (chapters capped) so a huge library stays snappy. */
@@ -660,12 +673,23 @@ static bool s_muse_busy_drawn = false;
 static uint32_t s_muse_seq_drawn = 0;
 static bool s_news_mode = false;      /* Muse page is showing Fresh news */
 static int s_news_page = 0;
-static size_t s_news_offsets[24];     /* byte offset of each briefing page */
+static size_t s_news_offsets[40];     /* byte offset of each briefing page */
 static size_t s_news_next_off = 0;    /* offset after the page just drawn */
 static bool s_news_has_next = false;
+static int s_news_total = 0;
 static char s_news_options[5][96];   /* dash's tappable choices */
 static int s_news_option_count = 0;
 static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
+static char *s_news_archive;         /* PSRAM: doomscroll batches appended */
+static bool s_news_append_pending;   /* prefetch fired, append on arrival */
+static const char *const NEWS_GRID[20] = {
+    "Local", "World", "Canada", "Tech", "Manga",
+    "Anime", "Sports", "Stocks", "Science", "Weather",
+    "Comics", "Games", "Movies", "Music", "Travel",
+    "Health", "Categories", "New", "Read-more", "Related",
+};
+static char s_news_headline[72];
+static void news_grid_action(int idx);
 static int s_set_focus = 0;
 static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
 
@@ -865,11 +889,129 @@ static int count_recursive(const char *path, int depth, int budget)
     closedir(d);
     return n;
 }
+
+/* ─── Library index + journal (slices 1d/1e) ─────────────────────────
+ * library.idx is rebuilt by sync; journal.txt is the durable read
+ * state. Load once, cache by file size+mtime, merge the journal, and
+ * let counts / Fav-Recent / Search / read lanes read from it. Every
+ * consumer falls back to the old card scan when no index exists. */
+static uint8_t *s_idx_buf;                 /* PSRAM, serialized index */
+static picco_libidx_rec_t *s_idx_recs;     /* PSRAM, journal-merged */
+static picco_libidx_view_t s_idx_view;
+static size_t s_idx_n;
+static int64_t s_idx_stamp;                /* size<<32 | mtime */
+static bool s_idx_ok;
+static int s_idx_books, s_idx_manga, s_idx_finished, s_idx_fav;
+
+static bool index_load(void)
+{
+    if (!picco_sd_mounted()) { s_idx_ok = false; return false; }
+    struct stat st;
+    if (stat("/sdcard/.picco_state/library.idx", &st) != 0 ||
+        st.st_size <= 0 || st.st_size > 4 * 1024 * 1024) {
+        s_idx_ok = false;
+        return false;
+    }
+    int64_t stamp = ((int64_t)st.st_size << 32) | (uint32_t)st.st_mtime;
+    if (s_idx_ok && stamp == s_idx_stamp) return true;
+    uint8_t *buf = (uint8_t *)heap_caps_malloc((size_t)st.st_size,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { s_idx_ok = false; return false; }
+    FILE *f = fopen("/sdcard/.picco_state/library.idx", "rb");
+    bool read_ok = f && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
+    if (f) fclose(f);
+    picco_libidx_view_t view;
+    if (!read_ok || !picco_libidx_open(buf, (size_t)st.st_size, &view)) {
+        free(buf);
+        s_idx_ok = false;
+        ESP_LOGW("picco.hub", "library.idx unreadable: card-scan fallback");
+        return false;
+    }
+    picco_libidx_rec_t *recs = (picco_libidx_rec_t *)heap_caps_malloc(
+        (view.rec_count ? view.rec_count : 1) * sizeof(picco_libidx_rec_t),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!recs) { free(buf); s_idx_ok = false; return false; }
+    memcpy(recs, view.recs, view.rec_count * sizeof(picco_libidx_rec_t));
+    /* Journal merge: read lane survives sync + marker loss. */
+    size_t matched = 0;
+    struct stat jst;
+    if (stat(PICCO_JOURNAL_FILE, &jst) == 0 && jst.st_size > 0 &&
+        jst.st_size <= 1024 * 1024) {
+        char *jtext = (char *)heap_caps_malloc((size_t)jst.st_size + 1,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        picco_journal_entry_t *entries = (picco_journal_entry_t *)
+            heap_caps_malloc(4096 * sizeof(picco_journal_entry_t),
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        FILE *jf = jtext ? fopen(PICCO_JOURNAL_FILE, "rb") : nullptr;
+        if (jf && entries) {
+            size_t rd = fread(jtext, 1, (size_t)jst.st_size, jf);
+            size_t en = picco_journal_parse(jtext, rd, entries, 4096);
+            matched = picco_journal_merge(recs, view.rec_count, entries, en);
+        }
+        if (jf) fclose(jf);
+        free(jtext);
+        free(entries);
+    }
+    /* favorites.txt pins (chapter-end card) count as journal favs. */
+    {
+        FILE *ff = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+        if (ff) {
+            char line[192];
+            while (fgets(line, sizeof(line), ff)) {
+                line[strcspn(line, "\r\n")] = '\0';
+                if (strncmp(line, "/sdcard/", 8) != 0) continue;
+                uint32_t h = picco_libidx_path_hash(line + 8);
+                for (size_t i = 0; i < view.rec_count; i++)
+                    if (recs[i].path_hash == h)
+                        recs[i].flags |= PICCO_LIBIDX_F_FAV;
+            }
+            fclose(ff);
+        }
+    }
+    free(s_idx_buf);
+    free(s_idx_recs);
+    s_idx_buf = buf;
+    s_idx_recs = recs;
+    s_idx_view = view;
+    s_idx_view.recs = recs;
+    s_idx_n = view.rec_count;
+    s_idx_stamp = stamp;
+    s_idx_books = s_idx_manga = 0;
+    for (size_t i = 0; i < s_idx_n; i++) {
+        if (recs[i].kind == PICCO_LIB_KIND_BOOK) s_idx_books++;
+        else if (recs[i].kind == PICCO_LIB_KIND_MANGA) s_idx_manga++;
+    }
+    size_t fin = 0, fav = 0;
+    picco_journal_counts(recs, s_idx_n, &fin, nullptr, &fav);
+    s_idx_finished = (int)fin;
+    s_idx_fav = (int)fav;
+    s_idx_ok = true;
+    ESP_LOGI("picco.hub",
+             "library index: %u records books=%d manga=%d finished=%d fav=%d journal-matched=%u",
+             (unsigned)s_idx_n, s_idx_books, s_idx_manga, s_idx_finished,
+             s_idx_fav, (unsigned)matched);
+    return true;
+}
+
+/* Journal-finished lookup for a shelf path (two-lane persistence). */
+static bool index_finished(const char *path)
+{
+    if (!s_idx_ok || !path || strncmp(path, "/sdcard/", 8) != 0) return false;
+    const picco_libidx_rec_t *r =
+        picco_libidx_find(&s_idx_view, picco_libidx_path_hash(path + 8));
+    return r && (r->flags & PICCO_LIBIDX_F_FINISHED);
+}
+
 static void refresh_counts(void)
 {
     s_counts[0] = count_recursive("/sdcard/news", 1, 4096);
-    s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
-    s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
+    if (index_load()) {
+        s_counts[1] = s_idx_books;
+        s_counts[2] = s_idx_manga;
+    } else {
+        s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
+        s_counts[2] = count_recursive("/sdcard/manga", 1, 8192);
+    }
     ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
              s_counts[0], s_counts[1], s_counts[2]);
 }
@@ -1499,6 +1641,65 @@ static int build_recent_favorites(void)
     strlcpy(s_list_title, "Favorites + Recent", sizeof(s_list_title));
     memset(s_item_fav, 0, sizeof(s_item_fav));
     int n = 0;
+    if (index_load()) {
+        /* Index-driven Fav/Recent: journal favorites starred first,
+         * then newest by open_seq/added_ts. favorites.txt pins are
+         * merged below as before (deduped). */
+        for (int pass = 0; pass < 2 && n < PICCO_LIST_MAX; pass++) {
+            /* selection: repeatedly pick the best remaining record */
+            static uint8_t *taken;
+            if (!taken) taken = (uint8_t *)heap_caps_calloc(8192, 1, MALLOC_CAP_SPIRAM);
+            if (!taken || s_idx_n > 8192) break;
+            memset(taken, 0, s_idx_n);
+            while (n < PICCO_LIST_MAX) {
+                int best = -1;
+                for (size_t i = 0; i < s_idx_n; i++) {
+                    if (taken[i]) continue;
+                    bool fav = (s_idx_recs[i].flags & PICCO_LIBIDX_F_FAV) != 0;
+                    if ((pass == 0) != fav) continue;
+                    if (best < 0) { best = (int)i; continue; }
+                    const picco_libidx_rec_t *a = &s_idx_recs[i];
+                    const picco_libidx_rec_t *b = &s_idx_recs[best];
+                    if (a->open_seq > b->open_seq ||
+                        (a->open_seq == b->open_seq && a->added_ts > b->added_ts))
+                        best = (int)i;
+                }
+                if (best < 0) break;
+                taken[best] = 1;
+                const picco_libidx_rec_t *r = &s_idx_recs[best];
+                char path[192];
+                snprintf(path, sizeof(path), "/sdcard/%.180s",
+                         s_idx_view.pool + r->path_off);
+                bool dup = false;
+                for (int i = 0; i < n; i++)
+                    if (strcmp(s_items[i].path, path) == 0) dup = true;
+                if (dup) continue;
+                struct stat st;
+                if (stat(path, &st) != 0) continue;   /* deleted since index */
+                picco_item_t *it = &s_items[n];
+                memset(it, 0, sizeof(*it));
+                strlcpy(it->path, path, sizeof(it->path));
+                const char *title = s_idx_view.pool + r->title_off;
+                const char *series = s_idx_view.pool + r->series_off;
+                if (series[0])
+                    snprintf(it->name, sizeof(it->name), "%.40s - %.50s", series, title);
+                else
+                    strlcpy(it->name, title, sizeof(it->name));
+                it->is_dir = S_ISDIR(st.st_mode);
+                it->size = r->size;
+                it->mtime = r->added_ts ? r->added_ts : (uint32_t)st.st_mtime;
+                s_item_fav[n] = pass == 0;
+                n++;
+                if (pass == 1 && n >= 96) break;   /* Recent stays a short list */
+            }
+        }
+        if (n > 0) {
+            s_item_count = n;
+            ESP_LOGI("picco.hub", "fav/recent from index: %d rows (fav=%d finished=%d)",
+                     n, s_idx_fav, s_idx_finished);
+            return n;
+        }
+    }
     FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
     if (f) {
         char line[192];
@@ -1589,8 +1790,28 @@ static void search_build_index(void)
     s_search_hits = 0;
     for (int i = 0; i < 4; i++) s_search_top[i] = -1;
     if (!s_search_idx || !picco_sd_mounted()) return;
-    search_scan_dir("/sdcard/books", 2);
-    search_scan_dir("/sdcard/manga", 2);
+    if (index_load()) {
+        /* Books+manga from the index (series + title searchable);
+         * only news still needs a card scan. */
+        for (size_t i = 0; i < s_idx_n && s_search_n < SEARCH_INDEX_MAX; i++) {
+            const picco_libidx_rec_t *r = &s_idx_recs[i];
+            SearchEntry *en = &s_search_idx[s_search_n];
+            snprintf(en->path, sizeof(en->path), "/sdcard/%.180s",
+                     s_idx_view.pool + r->path_off);
+            const char *title = s_idx_view.pool + r->title_off;
+            const char *series = s_idx_view.pool + r->series_off;
+            if (series[0])
+                snprintf(en->name, sizeof(en->name), "%.45s - %.45s", series, title);
+            else
+                strlcpy(en->name, title, sizeof(en->name));
+            en->is_dir = r->kind == PICCO_LIB_KIND_MANGA &&
+                         (r->flags & PICCO_LIBIDX_F_PAGES);
+            s_search_n++;
+        }
+    } else {
+        search_scan_dir("/sdcard/books", 2);
+        search_scan_dir("/sdcard/manga", 2);
+    }
     search_scan_dir("/sdcard/news", 1);
     ESP_LOGI("picco.hub", "search index: %d entries (books+manga+news)", s_search_n);
 }
@@ -2258,7 +2479,13 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         /* Clock + battery pinned top on every page (Harry). */
         int bat_left = draw_battery_chip(screen, g_w - 72, 18);
         int clk_left = draw_clock_chip(screen, bat_left, 18);
-        (void)clk_left;
+        {
+            picco_sync_status_t sy = {};
+            picco_sync_get_status(&sy);
+            if (sy.running)
+                draw_text(clk_left - 24, 18, FONT_M16, LV_SYMBOL_REFRESH,
+                          Color::DarkGray);
+        }
         /* ellipsize into the span between the pet and Home: a long
          * news/book title used to run under Back/pet/Home (Harry 21:31). */
         {
@@ -2712,6 +2939,11 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
     int row = (int)(ev.action - ACT_PICCO_UPD_BASE);
     picco_update_status_t up = {};
     picco_update_get_status(&up);
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF && row != 2) {
+        toast("USB drive is on: turn it off first");
+        request_draw();
+        return;
+    }
     if (row == 0) {
         if (up.update_available && up.ota_ready) {
             if (picco_update_install_start(false) == ESP_OK) toast("Installing the update");
@@ -2808,7 +3040,9 @@ static void activate_safe(int row)
     picco_update_get_status(&up);
     switch (row) {
     case 0:
-        if (picco_update_revert_previous_start() == ESP_OK) toast("Reverting to previous build");
+        if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
+            toast("USB drive is on: turn it off first");
+        else if (picco_update_revert_previous_start() == ESP_OK) toast("Reverting to previous build");
         else toast("Can't revert right now");
         break;
     case 1:
@@ -4229,6 +4463,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             open_search_entry(s_search_top[row]);
         return;
     }
+    if (s_page == HUB_MUSE_CHAT && s_news_mode && row >= 0 && row < 10) {
+        news_grid_action(row);
+        return;
+    }
     if (s_endcard) { endcard_action(row); return; }
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
@@ -4314,6 +4552,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
+    if (s_page == HUB_MUSE_CHAT && s_news_mode) {
+        news_grid_action(10 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE));
+        return;
+    }
     if (s_page == HUB_BTREMOTE) {   /* 0 on/off, 1 Media/Keys view */
         btremote_action(10 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE));
         return;
@@ -9066,6 +9308,8 @@ static void open_dash_news(bool force)
 {
     s_news_mode = true;
     s_news_page = 0;
+    s_news_append_pending = false;
+    if (s_news_archive) s_news_archive[0] = '\0';
     s_news_offsets[0] = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
@@ -9083,7 +9327,7 @@ static void open_dash_news(bool force)
 static const char *news_body_and_options(const char *reply, bool done)
 {
     if (!s_news_body)
-        s_news_body = (char *)heap_caps_calloc(1, 6144, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_news_body = (char *)heap_caps_calloc(1, 12288, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_news_option_count = 0;
     if (!s_news_body) return reply;
     const char *opt = nullptr;
@@ -9095,7 +9339,7 @@ static const char *news_body_and_options(const char *reply, bool done)
         }
     }
     size_t body_len = opt ? (size_t)(opt - reply) : strlen(reply);
-    if (body_len > 6143) body_len = 6143;
+    if (body_len > 12287) body_len = 12287;
     memcpy(s_news_body, reply, body_len);
     s_news_body[body_len] = '\0';
     if (opt) {
@@ -9133,6 +9377,28 @@ static const char *news_body_and_options(const char *reply, bool done)
     return s_news_body;
 }
 
+static void news_grid_action(int idx)
+{
+    if (idx < 0 || idx >= 20) return;
+    char q[192];
+    if (idx == 17) strlcpy(q, "New items", sizeof(q));
+    else if (idx == 16) strlcpy(q, "Categories", sizeof(q));
+    else if (idx == 18)
+        snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline);
+    else if (idx == 19)
+        snprintf(q, sizeof(q), "Related to: %.100s", s_news_headline);
+    else
+        snprintf(q, sizeof(q),
+                 "More %s articles - 25 article doomscroll batch",
+                 NEWS_GRID[idx]);
+    toast(NEWS_GRID[idx]);
+    s_news_page = 0;
+    s_news_append_pending = false;
+    if (s_news_archive) s_news_archive[0] = '\0';
+    if (picco_muse_tap_option(q) != ESP_OK) toast("dash is busy or offline");
+    request_draw();
+}
+
 static void render_muse_chat(Screen &screen)
 {
     draw_header(screen, s_news_mode ? "Fresh news" : "Ask dash", true);
@@ -9142,8 +9408,19 @@ static void render_muse_chat(Screen &screen)
     bool live = reply[0] != '\0';
     const char *raw = live ? reply : picco_briefing_text();
     const char *body = news_body_and_options(raw, !st.busy);
+    if (s_news_append_pending && !st.busy && live && s_news_archive &&
+        s_news_archive[0]) {
+        /* Prefetched batch arrived: append, keep the reader's place. */
+        size_t used = strlen(s_news_archive);
+        if (used + strlen(body) + 3 < 32768) {
+            snprintf(s_news_archive + used, 32768 - used, "\n\n%s", body);
+        }
+        s_news_append_pending = false;
+    }
+    if (s_news_archive && s_news_archive[0] &&
+        (s_news_append_pending || strlen(s_news_archive) > strlen(body)))
+        body = s_news_archive;
     int n_opt = s_news_option_count;
-
     char stat[112];
     if (st.busy)
         snprintf(stat, sizeof(stat), "%s (%us)", st.status, (unsigned)st.elapsed_s);
@@ -9161,18 +9438,21 @@ static void render_muse_chat(Screen &screen)
 
     /* Options are big tap rows pinned above the page buttons; bullets page
      * in whatever space is left. */
-    const int opt_h = 40, opt_gap = 6;   /* Harry: smaller buttons, bigger text */
-    int opt_top = g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
+    const int opt_h = 40, opt_gap = 6;
+    /* Dash News: 5x4 grid of 20 small buttons (topics + per-article
+     * actions) in the options area; Ask keeps big option rows. */
+    int opt_top = s_news_mode ? g_h - 56 - 4 * 38
+                              : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
     const int top = 96, bottom = opt_top - 8;
     if (body[0]) {
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
          * 2-3 bullets under it, page counter so he knows where he is. */
-        const char *starts[24]; int n_art = 0;
+        const char *starts[40]; int n_art = 0;
         const char *q = body;
         while (*q == '\n' || *q == ' ') q++;
         if (*q) starts[n_art++] = q;
-        for (const char *r = body; *r && n_art < 24; r++) {
+        for (const char *r = body; *r && n_art < 40; r++) {
             if (r[0] == '\n' && r[1] == '\n') {
                 const char *t = r + 2;
                 while (*t == '\n' || *t == ' ') t++;
@@ -9184,12 +9464,41 @@ static void render_muse_chat(Screen &screen)
                 if (starts[n_art - 1][0] == '-') starts[n_art++] = r + 1;
             }
         }
+        /* No title-only page: drop leading articles with no bullets
+         * (intro lines) so page 1 starts with headline + bullets. */
+        while (n_art > 1) {
+            const char *a0 = starts[0];
+            const char *a1 = starts[1];
+            bool has_bullet = false;
+            for (const char *r = a0; r < a1; r++)
+                if (r[0] == '\n' && r[1] == '-' && r[2] == ' ') has_bullet = true;
+            if (has_bullet) break;
+            memmove(&starts[0], &starts[1], (size_t)(n_art - 1) * sizeof(starts[0]));
+            n_art--;
+        }
+        s_news_total = n_art;
         if (s_news_page < 0) s_news_page = 0;
         if (s_news_page >= n_art) s_news_page = n_art - 1;
         s_news_has_next = s_news_page + 1 < n_art;
+        /* Per-article suggestions (Harry: orcas page showed Massey
+         * options): generated from THIS article's headline. */
+        if (s_news_mode && n_art > 0) {
+            char head[72];
+            const char *a = starts[s_news_page];
+            size_t hl = strcspn(a, "\n");
+            if (hl >= sizeof(head)) hl = sizeof(head) - 1;
+            memcpy(head, a, hl); head[hl] = '\0';
+            strlcpy(s_news_headline, head, sizeof(s_news_headline));
+            snprintf(s_news_options[0], 96, "Read more: %.70s", head);
+            snprintf(s_news_options[1], 96, "Related to: %.68s", head);
+            strlcpy(s_news_options[2], "New items", 96);
+            strlcpy(s_news_options[3], "Categories", 96);
+            s_news_option_count = 4;
+            n_opt = 4;
+        }
         const char *art = starts[s_news_page];
         const char *art_end = s_news_has_next ? starts[s_news_page + 1] : body + strlen(body);
-        char buf[1200];
+        char buf[1800];
         size_t alen = (size_t)(art_end - art);
         if (alen >= sizeof(buf)) alen = sizeof(buf) - 1;
         memcpy(buf, art, alen); buf[alen] = '\0';
@@ -9231,13 +9540,34 @@ static void render_muse_chat(Screen &screen)
                      "Richmond/Vancouver, Canada, world, tech and manga right now.",
                      6, 6, true, Color::DarkGray);
     }
-    for (int i = 0; i < n_opt; i++) {
-        Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
-        auto &t = screen.frame().target();
-        t.stroke(r, Paint::solid(Color::Black), 2, 14);
-        draw_wrapped(r.x + 16, r.y + 9, r.width - 32, FONT_M14, s_news_options[i], 1, 2, false);
-        if (!st.busy)
-            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
+    if (s_news_mode) {
+        const int gw = (g_w - 28 - 4 * 6) / 5;
+        for (int i = 0; i < 20; i++) {
+            int col = i % 5, row = i / 5;
+            Rect r{(int16_t)(14 + col * (gw + 6)),
+                   (int16_t)(opt_top + row * 38), (int16_t)gw, 34};
+            auto &t = screen.frame().target();
+            bool per_article = i >= 18;
+            if (per_article) t.fill(r, Paint::solid(Color::Black), 10);
+            else t.stroke(r, Paint::solid(Color::Black), 1, 10);
+            draw_text_centered(r.x + gw / 2, r.y + 8, FONT_M14, NEWS_GRID[i],
+                               per_article ? Color::White : Color::Black);
+            if (!st.busy) {
+                freeink::ui::ActionId id = i < 10
+                    ? (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i)
+                    : (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i - 10);
+                screen.frame().hit(r, id);
+            }
+        }
+    } else {
+        for (int i = 0; i < n_opt; i++) {
+            Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
+            auto &t = screen.frame().target();
+            t.stroke(r, Paint::solid(Color::Black), 2, 14);
+            draw_wrapped(r.x + 16, r.y + 9, r.width - 32, FONT_M14, s_news_options[i], 1, 2, false);
+            if (!st.busy)
+                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
+        }
     }
     if (s_news_page > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40}, "< Prev", ACT_PICCO_NEWS_PREV);
@@ -11806,10 +12136,39 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_news_page > 0) s_news_page--;
         request_draw();
         break;
-    case ACT_PICCO_NEWS_NEXT:
-        if (s_news_has_next && s_news_page + 1 < 24) s_news_page++;
+    case ACT_PICCO_NEWS_NEXT: {
+        picco_muse_state_t ms = {};
+        picco_muse_get_state(&ms);
+        if (s_news_has_next && s_news_page + 1 < 40) {
+            s_news_page++;
+            /* Prefetch the next batch 3 from the end; it appends to
+             * the archive so scrolling never stops or resets. */
+            if (!s_news_append_pending && !ms.busy && s_news_mode &&
+                s_news_page >= s_news_total - 3 && s_news_total >= 8) {
+                if (!s_news_archive)
+                    s_news_archive = (char *)heap_caps_calloc(
+                        1, 32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (s_news_archive && s_news_body) {
+                    if (!s_news_archive[0])
+                        strlcpy(s_news_archive, s_news_body, 32768);
+                    s_news_append_pending = true;
+                    picco_muse_tap_option(
+                        "More articles - next 25 article doomscroll batch");
+                    toast("Loading more articles...");
+                }
+            }
+        } else if (!ms.busy && s_news_mode) {
+            /* Past the end: keep doomscrolling with a fresh batch. */
+            s_news_page = 0;
+            s_news_append_pending = false;
+            if (s_news_archive) s_news_archive[0] = '\0';
+            picco_muse_tap_option(
+                "More articles - next 25 article doomscroll batch");
+            toast("Loading more articles...");
+        }
         request_draw();
         break;
+    }
     case ACT_PICCO_MUSE_TYPE:
         s_news_mode = false;
         open_keyboard(KB_MUSE_PROMPT, HUB_MUSE_CHAT);
@@ -12197,6 +12556,23 @@ void picco_hub_setup(App &app)
         ACT_PICCO_KB_DEL, ACT_PICCO_KB_OK, ACT_PICCO_KB_LANG,
     };
     for (auto a : acts) app.on(a, on_action);
+    /* Handler-headroom guard: FreeInkApp silently drops registrations
+     * past MaxHandlers (the 2026-12-17 dead-buttons bug). Count every
+     * registration above plus the face (3) and Settings (33) and fail
+     * the build before headroom runs out. Keep in sync with the loops
+     * above; the runtime overflow check below catches drift. */
+    constexpr int kHubHandlers =
+        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 10 + 12 + 10 + 48 +
+        9 + 10 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 +
+        (int)(sizeof(acts) / sizeof(acts[0]));
+    constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
+    static_assert(kTotalHandlers <= 384 - 4,
+                  "handler headroom: raise FreeInkApp MaxHandlers or reuse ids");
+    if (app.handlerOverflowed())
+        ESP_LOGE("picco.hub", "HANDLER OVERFLOW: buttons will be dead (%d planned)",
+                 kTotalHandlers);
+    else
+        ESP_LOGI("picco.hub", "handlers: %d/384", kTotalHandlers);
 }
 
 void picco_hub_screen(Screen &screen)
@@ -12297,21 +12673,8 @@ void picco_hub_screen(Screen &screen)
         int bat_left = draw_battery_chip(screen, g_w - 8, 6);
         draw_clock_chip(screen, bat_left, 6);
     }
-    /* Sync ETA prominent (Harry): black banner under the header on
-     * every page while a sync runs, with series/chapter + rate/ETA
-     * from the status line. Not on sleep (its own line) or boot. */
-    {
-        picco_sync_status_t sy = {};
-        picco_sync_get_status(&sy);
-        if (sy.running && s_page != HUB_SLEEP && s_page != HUB_BOOT &&
-            !s_quick && !s_endcard) {
-            auto &t = screen.frame().target();
-            t.fill(Rect{0, 57, (int16_t)g_w, 30}, Paint::solid(Color::Black));
-            char line[112];
-            snprintf(line, sizeof(line), "Syncing: %.90s", sy.status);
-            draw_text_centered(g_w / 2, 63, FONT_M14, line, Color::White);
-        }
-    }
+    /* No sync banner (Harry): status lives on the Sync page; the
+     * header carries only a small refresh icon while sync runs. */
 }
 
 bool picco_hub_active(void) { return s_active; }
@@ -12450,7 +12813,7 @@ static void apply_key(int key)
         assist_key(key);
         break;
     case HUB_MUSE_CHAT:
-        if (key == PICCO_KEY_DOWN) { if (s_news_has_next && s_news_page + 1 < 24) s_news_page++; }
+        if (key == PICCO_KEY_DOWN) { if (s_news_has_next && s_news_page + 1 < 40) s_news_page++; }
         else if (key == PICCO_KEY_UP) { if (s_news_page > 0) s_news_page--; }
         else { go_back(); return; }
         request_draw();
@@ -13469,7 +13832,7 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         }
         return true;
     case HUB_MUSE_CHAT:
-        if ((vertical ? dy < 0 : dx < 0)) { if (s_news_has_next && s_news_page + 1 < 24) s_news_page++; }
+        if ((vertical ? dy < 0 : dx < 0)) { if (s_news_has_next && s_news_page + 1 < 40) s_news_page++; }
         else if (s_news_page > 0) s_news_page--;
         request_draw();
         return true;

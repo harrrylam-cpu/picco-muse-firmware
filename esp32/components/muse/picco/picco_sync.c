@@ -39,6 +39,17 @@ static char s_gas_url[256];
 static char s_gas_token[128];
 static picco_sync_status_t s_status;
 static volatile bool s_cancel;   /* Harry tapped Stop sync */
+static volatile int s_last_http_code;  /* for give-up reasons */
+static bool s_dl_abort;                /* consecutive download failures */
+static int s_dl_fail_streak;
+
+/* Backoff that Stop interrupts immediately (100 ms slices). */
+static bool wait_cancel(int ms)
+{
+    for (int waited = 0; waited < ms && !s_cancel; waited += 100)
+        vTaskDelay(pdMS_TO_TICKS(100));
+    return s_cancel;
+}
 
 static void set_status(const char *msg)
 {
@@ -198,6 +209,9 @@ typedef struct {
 
 static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 {
+    /* Stop aborts the transfer at the next event instead of waiting
+     * out a 90-180 s timeout (Harry: "stopping but keeps retrying"). */
+    if (s_cancel) return ESP_FAIL;
     http_buf_t *b = (http_buf_t *)evt->user_data;
     if (!b) return ESP_OK;
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0 && !picco_http_is_redirect(evt->client)) {
@@ -234,6 +248,7 @@ char *picco_http_get(const char *url, int timeout_ms)
     if (!cli) return NULL;
     esp_err_t err = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
+    s_last_http_code = code;
     esp_http_client_cleanup(cli);
     if (err != ESP_OK || code != 200) {
         ESP_LOGW(TAG, "GET failed: %s, HTTP %d", esp_err_to_name(err), code);
@@ -279,6 +294,7 @@ static char *http_get_reuse(const char *url, int timeout_ms)
     }
     esp_err_t err = esp_http_client_perform(s_dl_cli);
     int code = esp_http_client_get_status_code(s_dl_cli);
+    s_last_http_code = code;
     if (err != ESP_OK || code != 200) {
         ESP_LOGW(TAG, "chunk GET failed: %s, HTTP %d (fresh client next)",
                  esp_err_to_name(err), code);
@@ -414,11 +430,10 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
                  s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
         char *resp = http_get_reuse(url, 90000);
-        if (!resp) {   /* retry fresh, then smaller: never lose the file to one drop */
-            vTaskDelay(pdMS_TO_TICKS(1500));
-            resp = http_get_reuse(url, 90000);
+        if (!resp && !s_cancel) {   /* one fresh retry, then smaller */
+            if (!wait_cancel(1500)) resp = http_get_reuse(url, 90000);
         }
-        if (!resp && chunk_sz > 131072) {
+        if (!resp && !s_cancel && chunk_sz > 131072) {
             chunk_sz /= 2;
             ESP_LOGW(TAG, "chunk failed: retrying at %u KB", (unsigned)(chunk_sz / 1024));
             continue;
@@ -797,7 +812,7 @@ static void download_items(cJSON *items, bool news)
             ESP_LOGI(TAG, "sync queue: %d items, manga read-order first", qn);
         }
     }
-    for (int qi = 0; queue ? qi < qn : qi < 1; qi++) {
+    for (int qi = 0; !s_dl_abort && (queue ? qi < qn : qi < 1); qi++) {
       for (cJSON *it = queue ? queue[qi].it
                              : (cJSON_IsArray(items) ? items->child : NULL);
            it; it = queue ? NULL : it->next) {
@@ -846,12 +861,20 @@ static void download_items(cJSON *items, bool news)
                 sync_progress(news ? "News" : "Books", done, todo);
             }
         }
+        vTaskDelay(pdMS_TO_TICKS(20));   /* yield DMA/link between files */
         if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
+            s_dl_fail_streak = 0;
             s_status.downloaded++;
             if (stat(local_path, &st) == 0) {
                 stamp_added(local_path, &st, j_added);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             }
+        } else if (!s_cancel && ++s_dl_fail_streak >= 5) {
+            /* Bounded: a dead script/network must not retry-storm
+             * through hundreds of files. Give up with a reason. */
+            ESP_LOGW(TAG, "5 downloads failed in a row: giving up this sync");
+            s_dl_abort = true;
+            break;
         }
       }
     }
@@ -881,15 +904,30 @@ static void sync_task(void *arg)
 
     /* Books and manga first, from the quick file list; news after (fresh news
      * makes the script read every feed, which takes a while). */
+    /* Link priority: if DMA headroom is tight, give link.register
+     * (needs a 16K DMA block) up to 10 s before sync TLS grabs it. */
+    for (int i = 0; i < 100 && !s_cancel &&
+         heap_caps_get_largest_free_block(MALLOC_CAP_DMA) < 16384; i++)
+        vTaskDelay(pdMS_TO_TICKS(100));
     set_status("Checking Drive...");
-    char *resp = picco_gas_get("manifest", NULL, 180000);
-    for (int attempt = 0; !resp && attempt < 2; ++attempt) {   /* a dropped connection: try again */
-        vTaskDelay(pdMS_TO_TICKS(3000));
-        set_status("Retrying...");
-        resp = picco_gas_get("manifest", NULL, 180000);
+    char *resp = NULL;
+    for (int attempt = 0; attempt < 3 && !resp; ++attempt) {
+        if (attempt > 0) {
+            char st[64];
+            snprintf(st, sizeof(st), "Retrying (%d/2)...", attempt);
+            set_status(st);
+            if (wait_cancel(attempt == 1 ? 3000 : 8000)) break;
+        }
+        if (s_cancel) break;
+        resp = picco_gas_get("manifest", NULL, 60000);
     }
     if (!resp) {
-        finish(false, "Sync failed: no connection to the script");
+        if (s_cancel)
+            finish(false, "Sync stopped - tap Sync to resume");
+        else if (s_last_http_code == 401 || s_last_http_code == 403)
+            finish(false, "Sync failed: script refused (redeploy Code.gs, sign in again)");
+        else
+            finish(false, "Sync failed: no connection to the script (gave up after 3 tries)");
         return;
     }
     cJSON *root = cJSON_Parse(resp);
@@ -900,6 +938,8 @@ static void sync_task(void *arg)
         return;
     }
 
+    s_dl_abort = false;
+    s_dl_fail_streak = 0;
     s_status.total = 0;
     s_status.downloaded = 0;
     s_status.done = 0;
@@ -914,23 +954,24 @@ static void sync_task(void *arg)
     libidx_begin();
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
     libidx_finish();
-    if (s_cancel) {
+    if (s_cancel || s_dl_abort) {
         cJSON_Delete(root);
         free(s_seen); s_seen = NULL; s_seen_len = s_seen_cap = 0;
-        finish(false, "Sync stopped - tap Sync to resume");
+        finish(false, s_cancel ? "Sync stopped - tap Sync to resume"
+                               : "Sync paused: downloads keep failing (check Wi-Fi/script) - tap Sync to resume");
         return;
     }   /* before the RSS branch: its early finish must not skip the index */
 
     if (refresh_rss) {
         cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
         set_status("Fetching fresh news...");
-        char *fresh = picco_gas_get("sync_news", NULL, 180000);
-        if (!fresh) {
+        char *fresh = s_cancel ? NULL : picco_gas_get("sync_news", NULL, 120000);
+        if (!fresh && !s_cancel) {
             /* Reading every feed can outlast the wait (the script refreshes news on
              * its own timer anyway): take the news Drive already has. */
             ESP_LOGW(TAG, "fresh-news request failed; syncing the current news instead");
             set_status("Checking Drive...");
-            fresh = picco_gas_get("manifest", NULL, 180000);
+            fresh = picco_gas_get("manifest", NULL, 60000);
         }
         root = fresh ? cJSON_Parse(fresh) : NULL;
         free(fresh);

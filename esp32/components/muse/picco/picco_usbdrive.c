@@ -46,6 +46,20 @@ static bool s_host_init;
 static volatile bool s_on;
 static volatile bool s_eject_pending;  /* host ejected: hand the card back */
 static volatile bool s_ejected;        /* handed back: UI should toast/relist */
+static volatile bool s_eject_task;     /* an eject task is already running */
+static volatile bool s_transition;     /* enable/disable in progress (claim) */
+
+/* Claim the enable/disable transition; false if one is already
+ * running (manual toggle racing the eject task, double poll, ...).
+ * Without this both paths could uninstall TinyUSB / remount twice. */
+static bool transition_claim(void)
+{
+    return !__atomic_exchange_n(&s_transition, true, __ATOMIC_ACQ_REL);
+}
+static void transition_release(void)
+{
+    __atomic_store_n(&s_transition, false, __ATOMIC_RELEASE);
+}
 
 /* ─── TinyUSB descriptors (MSC only, from the IDF tusb_msc example) ─── */
 
@@ -158,7 +172,13 @@ static void eject_task(void *arg)
     (void)arg;
     /* Let the host finish its eject handshake before the port changes. */
     vTaskDelay(pdMS_TO_TICKS(500));
-    if (s_on && drive_disable() == ESP_OK) s_ejected = true;
+    /* Only toast "ejected" if this task actually handed the card
+     * back; a manual toggle-off in the meantime already did. */
+    if (s_on && transition_claim()) {
+        if (drive_disable() == ESP_OK) s_ejected = true;
+        transition_release();
+    }
+    s_eject_task = false;
     vTaskDelete(NULL);
 }
 
@@ -209,6 +229,7 @@ static esp_err_t drive_enable(const char **why)
     }
     s_on = true;
     s_eject_pending = false;
+    s_ejected = false;   /* no stale toast from a previous session */
     ESP_LOGI(TAG, "USB drive live: internal heap %u free",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
@@ -225,6 +246,7 @@ static esp_err_t drive_disable(void)
 {
     if (!s_on) return ESP_OK;
     s_on = false;
+    s_eject_pending = false;   /* manual off supersedes a queued eject */
     tinyusb_driver_uninstall();
     if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
     card_deinit();
@@ -237,7 +259,13 @@ esp_err_t picco_usbdrive_set(bool enable, const char **why)
 {
     if (why) *why = NULL;
     if (enable == s_on) return ESP_OK;
-    return enable ? drive_enable(why) : drive_disable();
+    if (!transition_claim()) {
+        if (why) *why = "USB drive is switching: one moment";
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = enable ? drive_enable(why) : drive_disable();
+    transition_release();
+    return err;
 }
 
 picco_usbdrive_state_t picco_usbdrive_state(void)
@@ -248,10 +276,12 @@ picco_usbdrive_state_t picco_usbdrive_state(void)
 
 bool picco_usbdrive_poll_ejected(void)
 {
-    if (s_eject_pending && s_on) {
+    if (s_eject_pending && s_on && !s_eject_task) {
         s_eject_pending = false;
+        s_eject_task = true;
         /* Internal stack: remounting FAT/SDMMC must not run on PSRAM. */
         if (xTaskCreate(eject_task, "picco_eject", 6144, NULL, 5, NULL) != pdPASS) {
+            s_eject_task = false;
             s_eject_pending = true;   /* try again next poll */
         }
         return false;

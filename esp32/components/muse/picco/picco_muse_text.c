@@ -35,7 +35,7 @@ const char *muse_chat_node_id(void);
 
 static const char *TAG = "picco.muse";
 
-#define REPLY_MAX 6144        /* committed finals + live delta, PSRAM */
+#define REPLY_MAX 12288        /* committed finals + live delta, PSRAM */
 #define SUB_LINE_MAX 16384        /* one subscription NDJSON line, PSRAM */
 #define ACK_MAX 2048
 #define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
@@ -78,7 +78,7 @@ static int64_t s_started_us, s_last_event_us;
 static char s_stage[24] = "idle";
 static bool s_acked, s_retried;
 static int64_t s_retry_at_us;
-static char s_prompt_full[1024];
+static char s_prompt_full[4096];
 static bool s_news_turn;
 /* Return-path counters (Harry re-paired 2026-12-18: turn landed in
  * this chat, dash replied, Picco showed nothing). Logged at finish
@@ -166,6 +166,29 @@ static void save_reply_locked(void)
         fclose(f);
     }
     if (s_state.news) {
+        /* Seen headlines: never repeat an article (Harry). Headline =
+         * a non-bullet line after a blank line (or at the top). */
+        {
+            FILE *sf = fopen("/sdcard/.picco_state/seen-headlines.txt", "ab");
+            if (sf) {
+                const char *p = s_reply;
+                bool line_start = true, prev_blank = true;
+                while (*p) {
+                    const char *eol = strchr(p, '\n');
+                    size_t len = eol ? (size_t)(eol - p) : strlen(p);
+                    if (line_start && prev_blank && len >= 8 && len <= 90 &&
+                        p[0] != '-' && strncmp(p, "OPTIONS:", 8) != 0) {
+                        fwrite(p, 1, len, sf);
+                        fputc('\n', sf);
+                    }
+                    prev_blank = (len == 0);
+                    line_start = true;
+                    if (!eol) break;
+                    p = eol + 1;
+                }
+                fclose(sf);
+            }
+        }
         /* The briefing cache: what Today/Dash show when live is unreachable,
          * and what the cron-published briefing.txt would otherwise supply. */
         mkdir("/sdcard/.picco_state", 0775);
@@ -673,45 +696,71 @@ esp_err_t picco_muse_send_text(const char *prompt)
     return send_turn_retry(prompt, false, false);
 }
 
+/* Seen-headline exclusion list (tail of the SD file) appended to
+ * every news prompt so batches never repeat articles. */
+static void append_seen_exclusion(char *prompt, size_t cap)
+{
+    FILE *f = fopen("/sdcard/.picco_state/seen-headlines.txt", "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    long want = sz > 2500 ? 2500 : sz;
+    fseek(f, sz - want, SEEK_SET);
+    char tail[2501];
+    size_t rd = fread(tail, 1, (size_t)want, f);
+    fclose(f);
+    tail[rd] = '\0';
+    const char *start = tail;
+    if (sz > want) {   /* drop the partial first line */
+        const char *nl = strchr(tail, '\n');
+        if (nl) start = nl + 1;
+    }
+    if (!start[0]) return;
+    size_t used = strlen(prompt);
+    snprintf(prompt + used, cap - used,
+             "\nDo NOT repeat any of these seen headlines or their "
+             "stories:\n%s", start);
+}
+
 esp_err_t picco_muse_fresh_news(void)
 {
-    /* The prompt is the product: a true agent researches NOW, in dash's
-     * voice, shaped for a 480x800 e-ink page. Keep it under the reply cap. */
-    return send_turn_retry(
-        "Fresh news for my Picco e-ink reader, please - research what is "
-        "actually new right now, don't just recap old headlines. I will "
-        "not type: this is tap-driven. Reply in EXACTLY this plain-text "
-        "format, under 4500 characters, no markdown tables/links/images:\n"
-        "One intro line in your dash voice with the date/time researched.\n"
-        "Then 6-8 articles, ONE PER PAGE on my reader, separated by a "
-        "blank line. Each article: a short headline line, then 2-3 "
-        "bullet points each starting with '- '. Cover Richmond and "
-        "Vancouver BC, Canada, the world, tech, and manga. Name your "
-        "source inline (e.g. CBC, Richmond News); say so if "
-        "unconfirmed.\n"
+    /* Doomscroll batch (Harry): 25 articles, headline + at least 5
+     * short bullets each, NO intro/title-only page, no repeats. */
+    static char prompt[4096];
+    snprintf(prompt, sizeof(prompt), "%s",
+        "Fresh news doomscroll batch for my Picco e-ink reader - "
+        "research what is actually new right now. Tap-driven, I will "
+        "not type. Reply in EXACTLY this plain-text format, under "
+        "11000 characters, no markdown tables/links/images, NO intro "
+        "line and NO title-only page - start immediately with the "
+        "first headline:\n"
+        "25 articles separated by a blank line. Each article: a short "
+        "headline line, then AT LEAST 5 short bullet points each "
+        "starting with '- ' (keep bullets tight, about 12 words, so "
+        "25 articles fit). More to read per article, not less. Cover "
+        "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
+        "stocks and science. Name the source in a bullet; say so if "
+        "unconfirmed. Never repeat an article or headline.\n"
         "Then a line that is exactly: OPTIONS:\n"
-        "Then 4 numbered tappable choices, each under 60 characters, e.g. "
-        "'1. Read more: <top story>', '2. New items', '3. Categories', "
-        "'4. More local'. Always include New items and Categories. When I "
-        "tap a choice it comes back to you as my next message - answer in "
-        "this same bullets + OPTIONS format every time (Categories means: "
-        "offer Local / Canada / World / Tech / Manga as the options).",
-        true, false);
+        "Then 4 numbered choices under 60 chars, always including "
+        "'New items' and 'Categories'.");
+    append_seen_exclusion(prompt, sizeof(prompt));
+    return send_turn_retry(prompt, true, false);
 }
 
 esp_err_t picco_muse_tap_option(const char *choice)
 {
     if (!choice || !choice[0]) return ESP_ERR_INVALID_ARG;
-    char q[640];
+    static char q[4096];
     snprintf(q, sizeof(q),
-             "[Tapped on my Picco] %.120s\nAnswer in the same format: "
-             "one article per page (headline + 2-3 bullets, blank line "
-             "between), then OPTIONS: with 4 numbered tappable choices "
-             "(always include New items and Categories). Plain text, "
-             "under 4500 characters. If I tapped New items, research "
-             "again and give DIFFERENT stories than your last reply - "
-             "never repeat the same items.",
+             "[Tapped on my Picco] %.160s\nAnswer in the same doomscroll "
+             "format: articles one per page, headline + at least 5 short "
+             "bullets, blank line between, NO intro or title-only page, "
+             "then OPTIONS: with 4 choices (always New items and "
+             "Categories). Plain text under 11000 characters. For a new "
+             "batch give 25 articles. Never repeat a seen article.",
              choice);
+    append_seen_exclusion(q, sizeof(q));
     return send_turn_retry(q, true, false);
 }
 

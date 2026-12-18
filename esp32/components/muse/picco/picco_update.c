@@ -4,6 +4,7 @@
 #include "picco_update.h"
 #include "picco_task.h"
 #include "picco_http.h"
+#include "picco_usbdrive.h"
 #include "muse_state.h"
 
 #include <stdio.h>
@@ -645,8 +646,19 @@ static void task_install_version(void *arg)
     picco_task_exit();
 }
 
+/* USB drive mode owns the card and the port: no OTA install or
+ * revert (manual or quiet) until it is off / ejected. */
+static bool usb_drive_blocks(const char *what)
+{
+    if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF) return false;
+    ESP_LOGW(TAG, "%s blocked: USB drive mode is on", what);
+    set_status("USB drive is on: turn it off first");
+    return true;
+}
+
 esp_err_t picco_update_install_version_start(int index)
 {
+    if (usb_drive_blocks("install version")) return ESP_ERR_INVALID_STATE;
     return spawn(task_install_version, "picco_upd_ver", (void *)(intptr_t)index);
 }
 
@@ -685,11 +697,16 @@ static void task_revert(void *arg)
 
 esp_err_t picco_update_revert_previous_start(void)
 {
+    if (usb_drive_blocks("revert")) return ESP_ERR_INVALID_STATE;
     return spawn(task_revert, "picco_revert", NULL);
 }
 
 esp_err_t picco_update_check_start(void) { return spawn(task_check, "picco_upd_chk", NULL); }
-esp_err_t picco_update_install_start(bool quiet) { return spawn(task_install, "picco_upd", quiet ? (void *)1 : NULL); }
+esp_err_t picco_update_install_start(bool quiet)
+{
+    if (usb_drive_blocks("install")) return ESP_ERR_INVALID_STATE;
+    return spawn(task_install, "picco_upd", quiet ? (void *)1 : NULL);
+}
 esp_err_t picco_update_download_start(void) { return picco_update_install_start(false); }
 void picco_update_get_status(picco_update_status_t *out)
 {

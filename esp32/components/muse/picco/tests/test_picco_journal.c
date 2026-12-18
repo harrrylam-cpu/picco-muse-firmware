@@ -1,0 +1,84 @@
+/* Host tests for picco_journal.c. Not built into the firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_journal.c \
+ *      ../picco_journal.c ../picco_libindex.c ../picco_library.c \
+ *      -o /tmp/t && /tmp/t
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "picco_journal.h"
+
+int main(void)
+{
+    /* Parse: last line wins, junk skipped, pct clamped, flags masked. */
+    const char *text =
+        "deadbeef 256 40 3 1000\n"
+        "not a journal line\n"
+        "00000000 256 100 9 9\n"          /* zero hash skipped */
+        "cafef00d 768 250 5 2000\n"
+        "deadbeef 256 100 7 3000\n"       /* finished, newer */
+        "12345678 4294967295 10 1 1\n";  /* flags masked to fin|fav */
+    picco_journal_entry_t entries[8];
+    size_t n = picco_journal_parse(text, strlen(text), entries, 8);
+    assert(n == 3);
+    assert(entries[0].path_hash == 0xdeadbeefu);
+    assert(entries[0].progress_pct == 100 && entries[0].open_seq == 7);
+    assert(entries[1].flags == (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV));
+    assert(entries[1].progress_pct == 100);
+    assert(entries[2].flags == (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV));
+
+    /* Cap respected. */
+    assert(picco_journal_parse(text, strlen(text), entries, 1) == 1);
+
+    /* Format round-trips through parse. */
+    picco_journal_entry_t e = {0xabc12345u, PICCO_LIBIDX_F_FAV, 55, 42, 777};
+    char line[96];
+    size_t w = picco_journal_format(&e, line, sizeof(line));
+    assert(w > 0 && line[w - 1] == '\n');
+    picco_journal_entry_t back[1];
+    assert(picco_journal_parse(line, w, back, 1) == 1);
+    assert(back[0].path_hash == e.path_hash && back[0].flags == e.flags);
+    assert(back[0].progress_pct == 55 && back[0].open_seq == 42);
+    assert(picco_journal_format(&e, line, 8) == 0);
+
+    /* Merge: finished sticks, tombstone clears, unknown ignored. */
+    picco_libidx_rec_t recs[3];
+    memset(recs, 0, sizeof(recs));
+    recs[0].path_hash = 0xdeadbeefu;
+    recs[1].path_hash = 0xcafef00du;
+    recs[1].flags = PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV;
+    recs[1].progress_pct = 100;
+    recs[2].path_hash = 0x99999999u;
+    picco_journal_entry_t merge_in[3] = {
+        {0xdeadbeefu, PICCO_LIBIDX_F_FINISHED, 100, 7, 3000},
+        {0xcafef00du, 0, 0, 8, 4000},          /* tombstone */
+        {0x11111111u, PICCO_LIBIDX_F_FAV, 0, 1, 1}, /* no record */
+    };
+    assert(picco_journal_merge(recs, 3, merge_in, 3) == 2);
+    assert(recs[0].flags & PICCO_LIBIDX_F_FINISHED);
+    assert(recs[0].progress_pct == 100 && recs[0].open_seq == 7);
+    assert(!(recs[1].flags & (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV)));
+    assert(recs[1].progress_pct == 0 && recs[1].open_seq == 8);
+    assert(recs[2].flags == 0);
+
+    size_t fin = 9, unread = 9, fav = 9;
+    picco_journal_counts(recs, 3, &fin, &unread, &fav);
+    assert(fin == 1 && unread == 2 && fav == 0);
+
+    /* Append + re-read via a temp file. */
+    const char *tmp = "/tmp/picco_journal_test.txt";
+    remove(tmp);
+    assert(picco_journal_append(tmp, &e));
+    assert(!picco_journal_append(tmp, &(picco_journal_entry_t){0}));
+    FILE *f = fopen(tmp, "rb");
+    assert(f);
+    char buf[256];
+    size_t rd = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    assert(picco_journal_parse(buf, rd, back, 1) == 1);
+    remove(tmp);
+
+    printf("all picco_journal tests passed\n");
+    return 0;
+}

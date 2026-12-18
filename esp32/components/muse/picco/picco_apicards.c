@@ -639,12 +639,16 @@ static char *fetch_json(const char *url)
         .timeout_ms = 15000,
         .max_redirection_count = 5,
         .buffer_size = 8192,   /* header buffer, like briefing/store */
+        .buffer_size_tx = 2048,  /* was default: HTTP_HEADER 20<47 on stocks */
         .user_agent = "Picco e-reader (personal device)",
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     size_t total = 0;
     bool ok = false;
-    if (c && picco_http_open_follow(c) == 200) {
+    int code = c ? picco_http_open_follow(c) : -1;
+    if (code != 200)
+        ESP_LOGW(TAG, "card fetch failed HTTP %d: %.80s", code, url);
+    if (c && code == 200) {
         int n;
         ok = true;
         while ((n = esp_http_client_read(c, buf + total, API_JSON_MAX - total)) > 0) {

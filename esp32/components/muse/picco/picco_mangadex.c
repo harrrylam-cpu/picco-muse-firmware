@@ -820,8 +820,26 @@ enum md_page_rc {
     MD_PAGE_CANCEL,
 };
 
+/* One keep-alive HTTP client reused for every page of a chapter:
+ * pages share the @Home host, so TLS handshakes (the slow, heap-
+ * hungry part) happen once instead of per page. Any transport
+ * error drops the session; the next page recreates it. */
+typedef struct {
+    esp_http_client_handle_t cli;
+} md_session_t;
+
+static void md_session_drop(md_session_t *sess)
+{
+    if (sess->cli) {
+        esp_http_client_close(sess->cli);
+        esp_http_client_cleanup(sess->cli);
+        sess->cli = NULL;
+    }
+}
+
 /* Fetch one page to <dir>/NNN.<sniffed ext> via .part + rename. */
-static enum md_page_rc md_download_page(const char *url, const char *dir,
+static enum md_page_rc md_download_page(md_session_t *sess,
+                                        const char *url, const char *dir,
                                         int page_no, const char *feed_ext,
                                         uint8_t *io_buf, uint8_t *head_buf,
                                         picco_md_progress_cb progress,
@@ -837,20 +855,28 @@ static enum md_page_rc md_download_page(const char *url, const char *dir,
         md_err(err, err_cap, "Chapter path too long");
         return MD_PAGE_FAIL;
     }
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .user_agent = MD_UA,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .buffer_size = 8192,
-        .buffer_size_tx = 2048,
-        .timeout_ms = 30000,
-        .max_redirection_count = 5,
-    };
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    if (!cli) {
-        md_err(err, err_cap, "Out of memory");
+    if (!sess->cli) {
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .user_agent = MD_UA,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .buffer_size = 8192,
+            .buffer_size_tx = 2048,
+            .timeout_ms = 30000,
+            .max_redirection_count = 5,
+            .keep_alive_enable = true,
+        };
+        sess->cli = esp_http_client_init(&cfg);
+        if (!sess->cli) {
+            md_err(err, err_cap, "Out of memory");
+            return MD_PAGE_FAIL;
+        }
+    } else if (esp_http_client_set_url(sess->cli, url) != ESP_OK) {
+        md_session_drop(sess);
+        md_err(err, err_cap, "Page fetch failed - tap to resume");
         return MD_PAGE_FAIL;
     }
+    esp_http_client_handle_t cli = sess->cli;
     int64_t t0 = esp_timer_get_time();
     int code = picco_http_open_follow(cli); /* https stays https */
     char *xcache = NULL;
@@ -860,8 +886,7 @@ static enum md_page_rc md_download_page(const char *url, const char *dir,
     if (code != 200) {
         int dur = (int)((esp_timer_get_time() - t0) / 1000);
         md_report_queue(reports, url, false, cached, 0, dur);
-        esp_http_client_close(cli);
-        esp_http_client_cleanup(cli);
+        md_session_drop(sess);
         if (code == 429) {
             md_err(err, err_cap,
                    "MangaDex busy (429) - wait a bit, tap to resume");
@@ -880,15 +905,13 @@ static enum md_page_rc md_download_page(const char *url, const char *dir,
     }
     int64_t want = esp_http_client_get_content_length(cli);
     if (want > (int64_t)MD_DL_PAGE_MAX) {
-        esp_http_client_close(cli);
-        esp_http_client_cleanup(cli);
+        md_session_drop(sess);
         md_err(err, err_cap, "A page is implausibly large - stopped");
         return MD_PAGE_FAIL;
     }
     FILE *f = fopen(part, "wb");
     if (!f) {
-        esp_http_client_close(cli);
-        esp_http_client_cleanup(cli);
+        md_session_drop(sess);
         md_err(err, err_cap, "Can't write to microSD");
         return MD_PAGE_FAIL;
     }
@@ -908,8 +931,12 @@ static enum md_page_rc md_download_page(const char *url, const char *dir,
     if (fclose(f) != 0) ok = false;
     int dur = (int)((esp_timer_get_time() - t0) / 1000);
     md_report_queue(reports, url, ok && !cancelled, cached, got, dur);
-    esp_http_client_close(cli);
-    esp_http_client_cleanup(cli);
+    /* Full body read: close keeps the TLS session for the next page.
+     * A short/failed read poisons it, so drop instead. */
+    if (ok && !cancelled && (want < 0 || got == (size_t)want))
+        esp_http_client_close(cli);
+    else
+        md_session_drop(sess);
     if (cancelled) {
         remove(part);
         return MD_PAGE_CANCEL;
@@ -973,7 +1000,9 @@ int picco_md_download_chapter(const char *series_title,
 
     /* @Home assignment: temporary baseUrl (~15 min), never cached. */
     char url[128];
-    snprintf(url, sizeof(url), MD_API "/at-home/server/%s", ch->id);
+    /* forcePort443: @Home nodes on odd ports are blocked by some
+     * networks; 443-only nodes also make TLS session reuse reliable. */
+    snprintf(url, sizeof(url), MD_API "/at-home/server/%s?forcePort443=true", ch->id);
     cJSON *root = md_get_json(url, err, err_cap); /* 429 reported as-is */
     if (!root) {
         if (err && err_cap && strcmp(err, "MangaDex HTTP 0") == 0)
@@ -1029,6 +1058,7 @@ int picco_md_download_chapter(const char *series_title,
     }
 
     md_reports_t reports = {0};
+    md_session_t sess = {0};
     int rc = 0;
     int done = 0;
     if (progress && !progress(ctx, 0, res.total)) {
@@ -1089,7 +1119,7 @@ int picco_md_download_chapter(const char *series_title,
         }
         bool skipped = false;
         enum md_page_rc prc = md_download_page(
-            page_url, res.dir, i + 1, ext, io_buf, head_buf, progress, ctx,
+            &sess, page_url, res.dir, i + 1, ext, io_buf, head_buf, progress, ctx,
             done, res.total, &reports, &skipped, err, err_cap);
         if (prc == MD_PAGE_CANCEL) {
             res.cancelled = true;
@@ -1110,6 +1140,7 @@ int picco_md_download_chapter(const char *series_title,
     }
     /* Queued @Home reports, best-effort; a cancel stays prompt and
      * drops the remainder instead of POSTing through it. */
+    md_session_drop(&sess);
     if (!res.cancelled) md_report_flush(&reports);
     free(reports.items);
     free(io_buf);

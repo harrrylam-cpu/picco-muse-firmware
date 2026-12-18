@@ -1,0 +1,119 @@
+/* BOOX Picco — library read journal (see picco_journal.h). */
+#include "picco_journal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+size_t picco_journal_parse(const char *text, size_t len,
+                           picco_journal_entry_t *out, size_t cap)
+{
+    if (!text || !out || cap == 0) return 0;
+    size_t n = 0;
+    size_t i = 0;
+    while (i < len) {
+        size_t line_end = i;
+        while (line_end < len && text[line_end] != '\n') line_end++;
+        size_t line_len = line_end - i;
+        if (line_len > 0 && line_len < 96) {
+            char line[96];
+            memcpy(line, text + i, line_len);
+            line[line_len] = '\0';
+            unsigned hash = 0, flags = 0, pct = 0, seq = 0, ts = 0;
+            int got = sscanf(line, "%8x %u %u %u %u",
+                             &hash, &flags, &pct, &seq, &ts);
+            if (got >= 2 && hash != 0) {
+                picco_journal_entry_t e = {
+                    .path_hash = hash,
+                    .flags = flags & (PICCO_LIBIDX_F_FINISHED |
+                                      PICCO_LIBIDX_F_FAV),
+                    .progress_pct = (uint8_t)(pct > 100 ? 100 : pct),
+                    .open_seq = seq,
+                    .opened_ts = ts,
+                };
+                size_t slot = n;
+                for (size_t j = 0; j < n; j++)
+                    if (out[j].path_hash == e.path_hash) { slot = j; break; }
+                if (slot == n) {
+                    if (n >= cap) { i = line_end + 1; continue; }
+                    n++;
+                }
+                out[slot] = e;   /* last line wins */
+            }
+        }
+        i = line_end + 1;
+    }
+    return n;
+}
+
+size_t picco_journal_format(const picco_journal_entry_t *e,
+                            char *out, size_t cap)
+{
+    if (!e || !out || cap == 0) return 0;
+    int w = snprintf(out, cap, "%08x %u %u %u %u\n",
+                     (unsigned)e->path_hash, (unsigned)e->flags,
+                     (unsigned)e->progress_pct, (unsigned)e->open_seq,
+                     (unsigned)e->opened_ts);
+    if (w < 0 || (size_t)w >= cap) return 0;
+    return (size_t)w;
+}
+
+bool picco_journal_append(const char *file,
+                          const picco_journal_entry_t *e)
+{
+    if (!file || !e || e->path_hash == 0) return false;
+    char line[96];
+    if (picco_journal_format(e, line, sizeof(line)) == 0) return false;
+    FILE *f = fopen(file, "ab");
+    if (!f) return false;
+    bool ok = fputs(line, f) >= 0;
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+
+size_t picco_journal_merge(picco_libidx_rec_t *recs, size_t rec_count,
+                           const picco_journal_entry_t *entries,
+                           size_t entry_count)
+{
+    if (!recs || !entries) return 0;
+    size_t matched = 0;
+    for (size_t i = 0; i < rec_count; i++) {
+        for (size_t j = 0; j < entry_count; j++) {
+            if (entries[j].path_hash != recs[i].path_hash) continue;
+            const picco_journal_entry_t *e = &entries[j];
+            if (e->flags == 0 && e->progress_pct == 0) {
+                recs[i].flags &= ~(PICCO_LIBIDX_F_FINISHED |
+                                   PICCO_LIBIDX_F_FAV);
+                recs[i].progress_pct = 0;
+            } else {
+                recs[i].flags |= e->flags;
+                if (e->progress_pct > recs[i].progress_pct)
+                    recs[i].progress_pct = e->progress_pct;
+                if (e->flags & PICCO_LIBIDX_F_FINISHED)
+                    recs[i].progress_pct = 100;
+            }
+            if (e->open_seq > recs[i].open_seq)
+                recs[i].open_seq = e->open_seq;
+            if (e->opened_ts > recs[i].opened_ts)
+                recs[i].opened_ts = e->opened_ts;
+            matched++;
+            break;
+        }
+    }
+    return matched;
+}
+
+void picco_journal_counts(const picco_libidx_rec_t *recs, size_t rec_count,
+                          size_t *finished, size_t *unread, size_t *fav)
+{
+    size_t fin = 0, fav_n = 0;
+    if (recs) {
+        for (size_t i = 0; i < rec_count; i++) {
+            if (recs[i].flags & PICCO_LIBIDX_F_FINISHED) fin++;
+            if (recs[i].flags & PICCO_LIBIDX_F_FAV) fav_n++;
+        }
+    }
+    if (finished) *finished = fin;
+    if (unread) *unread = rec_count > fin ? rec_count - fin : 0;
+    if (fav) *fav = fav_n;
+}

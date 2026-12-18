@@ -4,6 +4,8 @@
 
 #include "picco_reader.h"
 #include "picco_library.h"
+#include "picco_journal.h"
+#include <time.h>
 #include "picco_hw.h"
 #include "picco_formats.h"
 
@@ -242,6 +244,22 @@ static void state_write(const char *sp, unsigned pos, const char *owner)
     if (!ok || (rename(tmp, sp) != 0 && (remove(sp), rename(tmp, sp) != 0))) remove(tmp);
 }
 
+
+/* Journal the finish so the read lane survives sync/index rebuilds
+ * even if the .mread/.bread marker is mirrored away. Best-effort. */
+static void journal_finished(const char *path)
+{
+    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
+    picco_journal_entry_t e = {
+        .path_hash = picco_libidx_path_hash(path + 8),
+        .flags = PICCO_LIBIDX_F_FINISHED,
+        .progress_pct = 100,
+        .open_seq = 0,
+        .opened_ts = (uint32_t)time(NULL),
+    };
+    picco_journal_append(PICCO_JOURNAL_FILE, &e);
+}
+
 /* Returns the stored position, or 0 if absent/corrupt/owned by another path.
  * Legacy one-line files (no owner line) are still accepted. */
 static unsigned state_read(const char *sp, const char *owner)
@@ -272,7 +290,9 @@ static void manga_save_pos(void)
         /* Last page reached: finished. Persisted for the Read lane;
          * nothing is ever auto-deleted. Value = total pages. */
         state_path_ext(s_manga_src, "mread", sp, sizeof(sp));
+        bool first_finish = state_read(sp, s_manga_src) == 0;
         state_write(sp, (unsigned)s_manga_count, s_manga_src);
+        if (first_finish) journal_finished(s_manga_src);
     }
 }
 
@@ -518,7 +538,9 @@ void picco_reader_next_page(size_t chars_shown)
             picco_sd_mounted()) {
             char sp[128];
             state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
+            bool first_finish = state_read(sp, s_doc_path) == 0;
             state_write(sp, (unsigned)s_doc_len, s_doc_path);
+            if (first_finish) journal_finished(s_doc_path);
         }
         return;
     }

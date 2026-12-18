@@ -1486,3 +1486,64 @@ class AnimeTilesAnimPackTest(unittest.TestCase):
         self.assertIn('#define PICCO_ANIM_DIR "/sdcard/dash-anim"', anim_h)
         cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
         self.assertIn('"picco/picco_anim.c"', cmake)
+
+
+class JournalIndexUsbMangaDexTest(unittest.TestCase):
+    def test_journal_index_wiring(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        for needle in ("index_load()", "picco_journal_merge",
+                       "index_finished(s_items[i].path)",
+                       "fav/recent from index", "s_idx_books",
+                       "handler headroom", "app.handlerOverflowed()"):
+            self.assertIn(needle, ui)
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn("journal_finished(s_manga_src)", reader)
+        self.assertIn("journal_finished(s_doc_path)", reader)
+        cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
+        self.assertIn('"picco/picco_journal.c"', cmake)
+
+    def test_usb_guards_and_eject_race(self):
+        upd = (ROOT / "components/muse/picco/picco_update.c").read_text()
+        self.assertIn("usb_drive_blocks", upd)
+        self.assertEqual(upd.count("usb_drive_blocks("), 4)  # def + 3 starts
+        usb = (ROOT / "components/muse/picco/picco_usbdrive.c").read_text()
+        for needle in ("transition_claim", "s_eject_task",
+                       "manual off supersedes"):
+            self.assertIn(needle, usb)
+
+    def test_mangadex_tls_reuse_force443(self):
+        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+        self.assertIn("forcePort443=true", md)
+        self.assertIn("keep_alive_enable = true", md)
+        self.assertIn("md_session_drop(&sess)", md)
+
+
+class SyncStopBannerTest(unittest.TestCase):
+    def test_stop_and_bounded_retry(self):
+        sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
+        for needle in ("wait_cancel", "if (s_cancel) return ESP_FAIL",
+                       "Retrying (%d/2)", "gave up after 3 tries",
+                       "s_dl_fail_streak >= 5", "Sync paused: downloads keep failing"):
+            self.assertIn(needle, sync)
+
+    def test_no_sync_banner(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        self.assertNotIn('"Syncing: %.90s"', ui)
+        self.assertIn("No sync banner (Harry)", ui)
+
+
+class DashNewsDoomscrollTest(unittest.TestCase):
+    def test_prompt_25_5bullets_no_repeats(self):
+        mt = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
+        for needle in ("25 articles", "AT LEAST 5 short bullet",
+                       "NO intro", "seen-headlines.txt",
+                       "append_seen_exclusion", "Do NOT repeat"):
+            self.assertIn(needle, mt)
+
+    def test_chips_per_article_options_prefetch(self):
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        for needle in ("NEWS_GRID[20]", '"Sports", "Stocks", "Science"',
+                       "Read more: %.70s", "Related to: %.68s",
+                       "No title-only page", "s_news_append_pending",
+                       "next 25 article doomscroll batch", "news_grid_action"):
+            self.assertIn(needle, ui)
