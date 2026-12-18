@@ -2118,6 +2118,7 @@ static void opds_worker(void *arg)
         }
     }
     delete job;
+    picco_heavy_release(PICCO_HEAVY_CATALOG);
     s_opds_busy = false;
     request_draw();
     picco_task_exit();
@@ -2136,11 +2137,19 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
         request_draw();
         return;
     }
+    if (!picco_heavy_claim(PICCO_HEAVY_CATALOG)) {
+        delete job;
+        strlcpy(s_opds_status, "Busy - another download is running, try again",
+                sizeof(s_opds_status));
+        request_draw();
+        return;
+    }
     s_opds_busy = true;
     strlcpy(s_opds_status, status_msg, sizeof(s_opds_status));
     request_draw();
     if (!picco_task_spawn(opds_worker, "picco_opds", 10240, job, 3)) {   /* PSRAM stack when internal RAM is short */
         delete job;
+        picco_heavy_release(PICCO_HEAVY_CATALOG);
         s_opds_busy = false;
         strlcpy(s_opds_status, "Out of memory", sizeof(s_opds_status));
     }
@@ -2253,6 +2262,7 @@ static void md_worker(void *arg)
         }
     }
     delete job;
+    picco_heavy_release(PICCO_HEAVY_MANGADEX);
     s_md_busy = false;   /* last: handlers/renders trust count+status once clear */
     request_draw();
     picco_task_exit();
@@ -2306,11 +2316,20 @@ static void start_md_job(MdJob *job, const char *status_msg)
         request_draw();
         return;
     }
+    if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
+        delete job;
+        s_md_downloading = false;
+        strlcpy(s_md_status, "Busy - another download is running, try again",
+                sizeof(s_md_status));
+        request_draw();
+        return;
+    }
     s_md_busy = true;
     strlcpy(s_md_status, status_msg, sizeof(s_md_status));
     request_draw();
     if (!picco_task_spawn(md_worker, "picco_mangadex", 10240, job, 3)) {
         delete job;
+        picco_heavy_release(PICCO_HEAVY_MANGADEX);
         s_md_busy = false;
         s_md_downloading = false;
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
@@ -2395,6 +2414,7 @@ static void comic_worker(void *arg)
                         if (!picco_task_spawn(comic_worker, "picco_comics",
                                               10240, nj, 3)) {
                             delete nj;
+                            picco_heavy_release(PICCO_HEAVY_COMICS);
                             s_comic_busy = false;
                             strlcpy(s_comic_status,
                                     "Out of memory - try Older",
@@ -2446,6 +2466,7 @@ static void comic_worker(void *arg)
     s_comic_busy = false;
     request_draw();
     if (prefetch) picco_comics_prefetch(prefetch);
+    picco_heavy_release(PICCO_HEAVY_COMICS);
     picco_task_exit();
 }
 
@@ -2462,6 +2483,10 @@ static void start_comic_job(int num, int dir = 1, bool zoom_only = false)
                 "Comics cache on the microSD - insert it / turn USB drive off",
                 sizeof(s_comic_status));
         request_draw();
+        return;
+    }
+    if (!picco_heavy_claim(PICCO_HEAVY_COMICS)) {
+        toast("Busy: try again in a bit");
         return;
     }
     picco_comics_init();
@@ -2482,6 +2507,7 @@ static void start_comic_job(int num, int dir = 1, bool zoom_only = false)
     request_draw();
     if (!picco_task_spawn(comic_worker, "picco_comics", 10240, job, 3)) {
         delete job;
+        picco_heavy_release(PICCO_HEAVY_COMICS);
         s_comic_busy = false;
         strlcpy(s_comic_status, "Out of memory", sizeof(s_comic_status));
         request_draw();

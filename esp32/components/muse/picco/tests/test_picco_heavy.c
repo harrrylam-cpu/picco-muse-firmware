@@ -25,9 +25,21 @@ int main(void)
     assert(picco_heavy_claim(PICCO_HEAVY_REDDIT));
     assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* reddit blocks dash */
     picco_heavy_release(PICCO_HEAVY_REDDIT);
+    assert(picco_heavy_claim(PICCO_HEAVY_MANGADEX));
+    assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));     /* mangadex blocks sync */
+    picco_heavy_release(PICCO_HEAVY_MANGADEX);
+    assert(picco_heavy_claim(PICCO_HEAVY_CATALOG));
+    assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* catalog blocks dash */
+    picco_heavy_release(PICCO_HEAVY_CATALOG);
+    assert(picco_heavy_claim(PICCO_HEAVY_COMICS));
+    assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));    /* comics blocks cards */
+    picco_heavy_release(PICCO_HEAVY_COMICS);
     assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_SYNC), "Sync") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_REDDIT), "Reddit") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_MANGADEX), "MangaDex") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_CATALOG), "Catalog") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_COMICS), "Comics") == 0);
     printf("test_picco_heavy: ok\n");
     return 0;
 }

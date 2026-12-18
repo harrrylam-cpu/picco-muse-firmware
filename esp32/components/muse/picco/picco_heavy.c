@@ -37,6 +37,9 @@ const char *picco_heavy_name(picco_heavy_t who)
     case PICCO_HEAVY_CARDS: return "Cards";
     case PICCO_HEAVY_BRIEFING: return "Briefing";
     case PICCO_HEAVY_REDDIT: return "Reddit";
+    case PICCO_HEAVY_MANGADEX: return "MangaDex";
+    case PICCO_HEAVY_CATALOG: return "Catalog";
+    case PICCO_HEAVY_COMICS: return "Comics";
     default: return "none";
     }
 }
