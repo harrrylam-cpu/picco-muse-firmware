@@ -271,7 +271,7 @@ typedef struct {
     char href[160];
 } manifest_t;
 
-#define EPUB_MAX_ITEMS 400
+#define EPUB_MAX_ITEMS 2000   /* illustrated/manga EPUBs: PSRAM, ~416 KB worst case */
 
 static void path_dir(const char *path, char *out, size_t cap)
 {
@@ -300,16 +300,28 @@ static void join_path(const char *dir, const char *href, char *out, size_t cap)
         }
     }
     out[o] = '\0';
-    char *dd;
-    while ((dd = strstr(out, "/../")) != NULL) {
-        char *start = dd;
-        while (start > out && start[-1] != '/') start--;
-        if (start > out) start--; /* step onto the preceding '/' */
-        char *prev = start;
-        while (prev > out && prev[-1] != '/') prev--;
-        memmove(prev, dd + 4, strlen(dd + 4) + 1);
+    /* Collapse "." and ".." segments properly (OEBPS/pkg/../text -> OEBPS/text). */
+    char norm[400];
+    size_t no = 0;
+    norm[0] = '\0';
+    for (char *seg = out, *next; seg && *seg; seg = next) {
+        next = strchr(seg, '/');
+        size_t sl = next ? (size_t)(next - seg) : strlen(seg);
+        if (next) next++;
+        if (sl == 0 || (sl == 1 && seg[0] == '.')) continue;
+        if (sl == 2 && seg[0] == '.' && seg[1] == '.') {
+            while (no > 0 && norm[no - 1] != '/') no--;
+            if (no > 0) no--;
+            norm[no] = '\0';
+            continue;
+        }
+        if (no + sl + 2 >= sizeof(norm)) break;
+        if (no) norm[no++] = '/';
+        memcpy(norm + no, seg, sl);
+        no += sl;
+        norm[no] = '\0';
     }
-    if (strncmp(out, "../", 3) == 0) memmove(out, out + 3, strlen(out + 3) + 1);
+    strlcpy(out, norm, cap);
 }
 
 static esp_err_t epub_to_text(const char *src, const char *dst)
@@ -323,6 +335,10 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     manifest_t *man = NULL;
     FILE *out = NULL;
 
+    if (picco_zip_find(&z, "META-INF/encryption.xml") >= 0) {
+        ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", src);
+        goto done;
+    }
     int ci = picco_zip_find(&z, "META-INF/container.xml");
     if (ci < 0) { ESP_LOGW(TAG, "EPUB %s: no META-INF/container.xml", src); goto done; }
     container = picco_zip_extract(&z, ci, NULL);
@@ -371,8 +387,9 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     for (const char *p = find_tag((const char *)opf, "itemref"); p; p = find_tag(p + 1, "itemref")) {
         const char *end = strchr(p, '>');
         if (!end) break;
-        char idref[48];
+        char idref[48], linear[8] = {0};
         if (!tag_attr(p, end, "idref", idref, sizeof(idref))) continue;
+        if (tag_attr(p, end, "linear", linear, sizeof(linear)) && strcmp(linear, "no") == 0) continue;
         for (int m = 0; m < mcount; ++m) {
             if (strcmp(man[m].id, idref) != 0) continue;
             char full[256];
@@ -397,7 +414,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
     ESP_LOGI(TAG, "EPUB %s: %d manifest items, %d chapters, %u chars, %d pictures", src, mcount, chapters,
              (unsigned)t.chars, t.images);
-    err = (chapters > 0 && t.chars > 0) ? ESP_OK : ESP_FAIL;
+    err = (chapters > 0 && (t.chars > 0 || t.images > 0)) ? ESP_OK : ESP_FAIL;   /* picture-only books count */
 
 done:
     if (out) fclose(out);

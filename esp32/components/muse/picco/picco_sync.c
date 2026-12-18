@@ -200,7 +200,7 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
         if (b->len + evt->data_len + 1 > b->cap) {
             size_t new_cap = (b->cap ? b->cap * 2 : 8192);
             while (new_cap < b->len + evt->data_len + 1) new_cap *= 2;
-            if (new_cap > 512 * 1024) return ESP_ERR_NO_MEM;
+            if (new_cap > 4 * 1024 * 1024) return ESP_ERR_NO_MEM;   /* big manga libraries: ~200 B/file */
             char *nb = (char *)heap_caps_realloc(b->buf, new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!nb) return ESP_ERR_NO_MEM;
             b->buf = nb;
@@ -223,7 +223,7 @@ char *picco_http_get(const char *url, int timeout_ms)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = timeout_ms > 0 ? timeout_ms : 20000,
         .max_redirection_count = 5,
-        .buffer_size = 4096,
+        .buffer_size = 8192,
         .buffer_size_tx = 2048,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);

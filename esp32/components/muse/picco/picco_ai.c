@@ -98,7 +98,7 @@ static void ai_task(void *arg)
             .crt_bundle_attach = esp_crt_bundle_attach,
             .timeout_ms = 45000,          /* model replies can take a while */
             .max_redirection_count = 5,
-            .buffer_size = 4096,
+            .buffer_size = 8192,
             .buffer_size_tx = 8192,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);

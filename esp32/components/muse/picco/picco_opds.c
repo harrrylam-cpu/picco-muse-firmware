@@ -185,6 +185,8 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         .event_handler = opds_http_ev,
         .user_data = &body,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
         .timeout_ms = 15000,
         .max_redirection_count = 5,
     };
@@ -303,6 +305,8 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     esp_http_client_config_t cfg = {
         .url = entry->href,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
         .timeout_ms = 30000,
         .max_redirection_count = 5,
     };

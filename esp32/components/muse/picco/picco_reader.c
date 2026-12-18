@@ -253,8 +253,8 @@ esp_err_t picco_reader_open_text(const char *file_path)
         fclose(f);
         return ESP_FAIL;
     }
-    /* Cap single-document RAM load to 2 MB in 8 MB PSRAM */
-    size_t to_read = (sz > 2 * 1024 * 1024) ? (2 * 1024 * 1024) : (size_t)sz;
+    /* Cap single-document RAM load to 4 MB in 8 MB PSRAM (long novels) */
+    size_t to_read = (sz > 4 * 1024 * 1024) ? (4 * 1024 * 1024) : (size_t)sz;
     s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_doc_buf) {
         fclose(f);

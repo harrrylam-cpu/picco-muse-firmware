@@ -144,6 +144,8 @@ bool picco_logs_upload(const char *why)
         .url = url,
         .method = HTTP_METHOD_POST,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
         .timeout_ms = 20000,
         /* Apps Script runs doPost on this request, then 302s to the result.
          * Re-POSTing there fails, and the log is already stored: stop at the 302. */

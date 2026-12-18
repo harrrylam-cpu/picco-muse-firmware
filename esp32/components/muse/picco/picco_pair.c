@@ -61,6 +61,8 @@ static cJSON *get_json(const char *url)
         .event_handler = on_http,
         .user_data = &b,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
         .timeout_ms = 20000,
         .max_redirection_count = 5,
     };

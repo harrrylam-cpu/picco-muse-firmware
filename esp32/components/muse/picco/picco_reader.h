@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define PICCO_LIST_MAX 48
+#define PICCO_LIST_MAX 96
 
 typedef enum {
     PICCO_LIB_NEWS = 0,
