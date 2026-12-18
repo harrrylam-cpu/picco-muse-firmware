@@ -18,6 +18,9 @@ typedef struct {
     bool automatic;     /* started by auto-sync, not by a press */
     int downloaded;
     int total;
+    int done;          /* items checked/downloaded so far this sync */
+    int eta_s;         /* about seconds left, -1 = don't know yet */
+    int rate_x10;      /* items/sec x10 */
     uint32_t seq;       /* bumps when a sync finishes */
     char status[96];
 } picco_sync_status_t;

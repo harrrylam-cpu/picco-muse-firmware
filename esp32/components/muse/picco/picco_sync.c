@@ -9,6 +9,8 @@
 #include "picco_hw.h"
 #include "picco_sources.h"
 #include "picco_libindex.h"
+#include "picco_focus.h"
+#include "esp_timer.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -241,6 +243,65 @@ char *picco_http_get(const char *url, int timeout_ms)
     return body.buf;
 }
 
+/* Keep-alive client reused across download chunks (sync task only):
+ * a fresh TLS handshake per 256 KB chunk was the sync crawl — Apps
+ * Script redirects to googleusercontent, and reusing the handle lets
+ * esp_http_client keep that connection where the host matches.
+ * Any failure destroys the handle, so the caller's retry is fresh. */
+static esp_http_client_handle_t s_dl_cli;
+static http_buf_t s_dl_body;
+
+static char *http_get_reuse(const char *url, int timeout_ms)
+{
+    s_dl_body.len = 0;
+    if (s_dl_body.buf) s_dl_body.buf[0] = '\0';
+    if (!s_dl_cli) {
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .event_handler = http_ev_handler,
+            .user_data = &s_dl_body,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .timeout_ms = timeout_ms > 0 ? timeout_ms : 60000,
+            .max_redirection_count = 5,
+            .buffer_size = 8192,
+            .buffer_size_tx = 2048,
+            .keep_alive_enable = true,
+            .keep_alive_idle = 30,
+            .keep_alive_interval = 10,
+            .keep_alive_count = 3,
+        };
+        s_dl_cli = esp_http_client_init(&cfg);
+        if (!s_dl_cli) return NULL;
+    } else if (esp_http_client_set_url(s_dl_cli, url) != ESP_OK) {
+        esp_http_client_cleanup(s_dl_cli);
+        s_dl_cli = NULL;
+        return NULL;
+    }
+    esp_err_t err = esp_http_client_perform(s_dl_cli);
+    int code = esp_http_client_get_status_code(s_dl_cli);
+    if (err != ESP_OK || code != 200) {
+        ESP_LOGW(TAG, "chunk GET failed: %s, HTTP %d (fresh client next)",
+                 esp_err_to_name(err), code);
+        esp_http_client_cleanup(s_dl_cli);
+        s_dl_cli = NULL;
+        return NULL;
+    }
+    /* Hand the buffer to the caller; the next chunk reallocates. */
+    char *out = s_dl_body.buf;
+    s_dl_body.buf = NULL;
+    s_dl_body.len = s_dl_body.cap = 0;
+    return out;
+}
+
+static void http_reuse_close(void)
+{
+    if (s_dl_cli) esp_http_client_cleanup(s_dl_cli);
+    s_dl_cli = NULL;
+    free(s_dl_body.buf);
+    s_dl_body.buf = NULL;
+    s_dl_body.len = s_dl_body.cap = 0;
+}
+
 static char *http_get_json(const char *url)
 {
     return picco_http_get(url, 20000);
@@ -293,6 +354,7 @@ static void note_sync_time_cb(void *arg)
 /* End of a sync task: the status line, the result, then the task goes. */
 static void finish(bool ok, const char *msg)
 {
+    http_reuse_close();   /* don't hold a TLS connection between syncs */
     set_status(msg);
     picco_logs_upload(ok ? "after a sync" : msg);   /* every sync leaves a log in Drive (Picco/logs) */
     if (ok) note_sync_time();
@@ -340,57 +402,64 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
     size_t offset = 0;
     bool ok = true;
-    /* 256 KB a request: each Apps Script call is slow, and a converted page
-     * is re-converted per call, so small chunks made chapters crawl. */
-    const size_t chunk_sz = 262144;
+    /* 512 KB a request: each Apps Script call is slow, and a converted
+     * page is re-converted per call, so small chunks made chapters
+     * crawl. A failed chunk halves the size (floor 128 KB) before
+     * giving up, so a script/host limit degrades instead of failing. */
+    size_t chunk_sz = 524288;
 
     for (;;) {
         if (s_cancel) { ok = false; break; }   /* .part kept for resume */
         char url[512];
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
                  s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
-        char *resp = picco_http_get(url, 60000);
-        if (!resp) {   /* one retry: a dropped connection shouldn't lose the file */
-            vTaskDelay(pdMS_TO_TICKS(2000));
-            resp = picco_http_get(url, 60000);
+        char *resp = http_get_reuse(url, 90000);
+        if (!resp) {   /* retry fresh, then smaller: never lose the file to one drop */
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            resp = http_get_reuse(url, 90000);
+        }
+        if (!resp && chunk_sz > 131072) {
+            chunk_sz /= 2;
+            ESP_LOGW(TAG, "chunk failed: retrying at %u KB", (unsigned)(chunk_sz / 1024));
+            continue;
         }
         if (!resp) {
             ok = false;
             break;
         }
-        cJSON *root = cJSON_Parse(resp);
-        free(resp);
-        if (!root) {
+        /* No cJSON parse/copy of a ~700 KB string: locate data_b64 in
+         * place and base64-decode over the response buffer itself
+         * (output is shorter than input, so in-place is safe). */
+        char *b64 = strstr(resp, "\"data_b64\":\"");
+        bool eof = strstr(resp, "\"eof\":true") != NULL;
+        if (!b64 || strstr(resp, "\"ok\":true") == NULL) {
+            free(resp);
             ok = false;
             break;
         }
-        cJSON *j_ok = cJSON_GetObjectItem(root, "ok");
-        cJSON *j_b64 = cJSON_GetObjectItem(root, "data_b64");
-        cJSON *j_eof = cJSON_GetObjectItem(root, "eof");
-        if (!cJSON_IsTrue(j_ok) || !cJSON_IsString(j_b64)) {
-            cJSON_Delete(root);
+        b64 += strlen("\"data_b64\":\"");
+        char *b64_end = strchr(b64, '"');
+        if (!b64_end) {
+            free(resp);
             ok = false;
             break;
         }
-
-        size_t b64_len = strlen(j_b64->valuestring);
-        size_t dec_cap = (b64_len * 3) / 4 + 4;
-        uint8_t *dec = (uint8_t *)heap_caps_malloc(dec_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t b64_len = (size_t)(b64_end - b64);
         size_t dec_len = 0;
-        if (!dec || mbedtls_base64_decode(dec, dec_cap, &dec_len,
-                                          (const unsigned char *)j_b64->valuestring, b64_len) != 0) {
-            free(dec);
-            cJSON_Delete(root);
+        if (mbedtls_base64_decode((unsigned char *)b64, b64_len + 4, &dec_len,
+                                  (const unsigned char *)b64, b64_len) != 0) {
+            free(resp);
             ok = false;
             break;
         }
-        if (dec_len > 0) fwrite(dec, 1, dec_len, f);
-        free(dec);
+        if (dec_len > 0 && fwrite(b64, 1, dec_len, f) != dec_len) {
+            free(resp);
+            ok = false;
+            break;
+        }
+        free(resp);
         offset += dec_len;
-
-        bool eof = cJSON_IsTrue(j_eof) || dec_len == 0;
-        cJSON_Delete(root);
-        if (eof) break;
+        if (eof || dec_len == 0) break;
     }
 
     fclose(f);
@@ -431,10 +500,59 @@ static void seen_add(const char *rel)
     s_seen[s_seen_len] = '\0';
 }
 
+/* Hash index over s_seen lines, built once for mirror_deletions:
+ * the old seen_has strstr-scanned the whole blob per synced file —
+ * O(n^2) over a 700+ item library, seconds of the sync tail. */
+static uint32_t *s_seen_slots;   /* offsets into s_seen, 0 = empty */
+static size_t s_seen_slot_cap;
+
+static uint32_t seen_hash(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 16777619u; }
+    return h;
+}
+
+static void seen_index_build(void)
+{
+    free(s_seen_slots);
+    s_seen_slots = NULL;
+    s_seen_slot_cap = 0;
+    if (!s_seen) return;
+    size_t lines = 0;
+    for (const char *p = s_seen; *p; p++) if (*p == '\n') lines++;
+    size_t cap = 1024;
+    while (cap < lines * 2) cap *= 2;
+    s_seen_slots = (uint32_t *)heap_caps_calloc(cap, sizeof(uint32_t),
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_seen_slots) return;   /* seen_has falls back to scanning */
+    s_seen_slot_cap = cap;
+    for (const char *p = s_seen + 1; *p;) {
+        const char *eol = strchr(p, '\n');
+        if (!eol) break;
+        size_t n = (size_t)(eol - p);
+        if (n) {
+            size_t slot = seen_hash(p, n) & (cap - 1);
+            while (s_seen_slots[slot]) slot = (slot + 1) & (cap - 1);
+            s_seen_slots[slot] = (uint32_t)(p - s_seen);
+        }
+        p = eol + 1;
+    }
+}
+
 static bool seen_has(const char *rel)
 {
     if (!s_seen) return false;
     size_t n = strlen(rel);
+    if (s_seen_slots && s_seen_slot_cap) {
+        size_t slot = seen_hash(rel, n) & (s_seen_slot_cap - 1);
+        while (s_seen_slots[slot]) {
+            const char *p = s_seen + s_seen_slots[slot];
+            if (strncmp(p, rel, n) == 0 && p[n] == '\n') return true;
+            slot = (slot + 1) & (s_seen_slot_cap - 1);
+        }
+        return false;
+    }
     for (const char *p = strstr(s_seen, rel); p; p = strstr(p + 1, rel))
         if (p[-1] == '\n' && p[n] == '\n') return true;
     return false;
@@ -453,6 +571,7 @@ static void prune_dirs(char *path)
 /* Deletes what Drive no longer has, then records what it has now. */
 static int mirror_deletions(void)
 {
+    seen_index_build();
     int deleted = 0;
     FILE *f = fopen(SYNCED_FILE, "r");
     if (f && s_seen) {   /* first a count: losing most of the card at once looks like a wrong list */
@@ -576,19 +695,112 @@ static void libidx_finish(void)
     memset(&s_libidx, 0, sizeof(s_libidx));
 }
 
+static int64_t s_sync_started_us;
+static int s_sync_done_base;   /* done count before this pass (news last) */
+
+/* Progress line with rate + ETA, refreshed as items pass (skips
+ * included, so a mostly-current library still shows movement). */
+static void sync_progress(const char *what, int done, int total)
+{
+    int elapsed = (int)((esp_timer_get_time() - s_sync_started_us) / 1000000);
+    int all_done = s_sync_done_base + done;
+    s_status.done = all_done;
+    s_status.eta_s = picco_sync_eta(all_done, s_status.total, elapsed,
+                                    &s_status.rate_x10);
+    char prog[72], msg[96];
+    picco_sync_progress_text(prog, sizeof(prog), all_done,
+                             s_status.total, elapsed);
+    snprintf(msg, sizeof(msg), "%s: %s", what, prog);
+    set_status(msg);
+    (void)total;
+}
+
+/* Queue entry for read-order sync (Harry: Ch.1 before Ch.100). */
+typedef struct {
+    cJSON *it;
+    const char *path;
+    picco_manga_order_t key;
+    bool manga;
+    bool fav;    /* favorites sync first (Harry) */
+    int seq;   /* manifest order: stable tiebreak / books order */
+} sync_queue_t;
+
+static int sync_queue_cmp(const void *pa, const void *pb)
+{
+    const sync_queue_t *a = (const sync_queue_t *)pa;
+    const sync_queue_t *b = (const sync_queue_t *)pb;
+    if (a->fav != b->fav) return a->fav ? -1 : 1;   /* favorites first */
+    if (a->manga != b->manga) return a->manga ? -1 : 1;   /* manga, then books */
+    if (a->manga) {
+        int c = picco_manga_order_cmp(&a->key, &b->key);
+        if (c) return c;
+        c = strcmp(a->path, b->path);   /* pages in name order */
+        if (c) return c;
+    }
+    return a->seq - b->seq;
+}
+
 /* Downloads the list's news files (news = true) or everything else; files already
- * on the card at the same size are skipped (fast delta sync). */
+ * on the card at the same size are skipped (fast delta sync).
+ * Non-news queue is sorted manga read-order first (series -> vol ->
+ * chapter earliest), then books/inbox in manifest order; news last
+ * (separate pass). Manifest order no longer decides what lands first. */
 static void download_items(cJSON *items, bool news)
 {
-    /* Walk the child list directly: cJSON_GetArrayItem is O(n) per call,
-     * so indexing a big manga manifest was O(n^2) twice per sync. */
     int todo = 0, done = 0;
     for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
         if (cJSON_IsString(j_path) && (strncmp(j_path->valuestring, "news/", 5) == 0) == news) todo++;
     }
     s_status.total += todo;
-    for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
+    sync_queue_t *queue = NULL;
+    int qn = 0;
+    if (!news && todo > 0) {
+        queue = (sync_queue_t *)heap_caps_calloc((size_t)todo, sizeof(*queue),
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (queue) {
+            /* Favorites first: read the pin list once, match by
+             * series/book path prefix. */
+            static char favs[32][160];
+            int nfav = 0;
+            FILE *ff = fopen("/sdcard/.picco_state/favorites.txt", "r");
+            if (ff) {
+                char line[192];
+                while (nfav < 32 && fgets(line, sizeof(line), ff)) {
+                    line[strcspn(line, "\r\n")] = '\0';
+                    const char *rel = line;
+                    if (strncmp(rel, "/sdcard/", 8) == 0) rel += 8;
+                    if (rel[0]) strlcpy(favs[nfav++], rel, 160);
+                }
+                fclose(ff);
+            }
+            int seq = 0;
+            for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
+                cJSON *j_path = cJSON_GetObjectItem(it, "path");
+                if (!cJSON_IsString(j_path)) continue;
+                if (strncmp(j_path->valuestring, "news/", 5) == 0) continue;
+                sync_queue_t *q = &queue[qn++];
+                q->it = it;
+                q->path = j_path->valuestring;
+                q->seq = seq++;
+                q->manga = picco_manga_order_key(q->path, &q->key);
+                q->fav = false;
+                for (int fi = 0; fi < nfav; fi++) {
+                    size_t fn = strlen(favs[fi]);
+                    if (fn && strncmp(q->path, favs[fi], fn) == 0) {
+                        q->fav = true;
+                        break;
+                    }
+                }
+            }
+            qsort(queue, (size_t)qn, sizeof(*queue), sync_queue_cmp);
+            ESP_LOGI(TAG, "sync queue: %d items, manga read-order first", qn);
+        }
+    }
+    for (int qi = 0; queue ? qi < qn : qi < 1; qi++) {
+      for (cJSON *it = queue ? queue[qi].it
+                             : (cJSON_IsArray(items) ? items->child : NULL);
+           it; it = queue ? NULL : it->next) {
         if (s_cancel) break;
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
@@ -599,6 +811,7 @@ static void download_items(cJSON *items, bool news)
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
         seen_add(j_path->valuestring);
         done++;
+        if (done % 25 == 0) sync_progress(news ? "News" : "Checking", done, todo);
         if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
 
         char local_path[256];
@@ -614,9 +827,25 @@ static void download_items(cJSON *items, bool news)
             continue;
         }
 
-        char msg[96];
-        snprintf(msg, sizeof(msg), "%s %d of %d...", news ? "News" : "Books and manga", done, todo);
-        set_status(msg);
+        {
+            /* Progress names the series/chapter landing now. */
+            char label[72];
+            picco_manga_order_t key;
+            if (!news && picco_manga_order_key(j_path->valuestring, &key)) {
+                if (key.chap_x100 >= 0 && key.chap_x100 % 100 == 0)
+                    snprintf(label, sizeof(label), "%.40s Ch.%d",
+                             key.series, key.chap_x100 / 100);
+                else if (key.chap_x100 >= 0)
+                    snprintf(label, sizeof(label), "%.40s Ch.%d.%02d",
+                             key.series, key.chap_x100 / 100,
+                             key.chap_x100 % 100);
+                else
+                    snprintf(label, sizeof(label), "%.60s", key.series);
+                sync_progress(label, done, todo);
+            } else {
+                sync_progress(news ? "News" : "Books", done, todo);
+            }
+        }
         if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
             s_status.downloaded++;
             if (stat(local_path, &st) == 0) {
@@ -624,7 +853,11 @@ static void download_items(cJSON *items, bool news)
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             }
         }
+      }
     }
+    free(queue);
+    s_sync_done_base += done;   /* news pass continues the count */
+    sync_progress(news ? "News" : "Books and manga", 0, todo);
 }
 
 static void sync_task(void *arg)
@@ -669,6 +902,11 @@ static void sync_task(void *arg)
 
     s_status.total = 0;
     s_status.downloaded = 0;
+    s_status.done = 0;
+    s_status.eta_s = -1;
+    s_status.rate_x10 = 0;
+    s_sync_done_base = 0;
+    s_sync_started_us = esp_timer_get_time();
     free(s_seen);
     s_seen = NULL;
     s_seen_len = s_seen_cap = 0;
@@ -717,6 +955,47 @@ static void sync_task(void *arg)
     if (s_cancel) {
         finish(false, "Sync stopped - tap Sync to resume");
         return;
+    }
+    /* Highlights export: POST the card copy to Drive Picco/highlights.txt
+     * (Code.gs action=highlights; an old script 302s the same way, so
+     * this silently no-ops until Harry redeploys). Bounded, fail-soft:
+     * highlights must never fail a sync. */
+    {
+        FILE *hf = fopen("/sdcard/.picco_state/highlights.txt", "rb");
+        if (hf) {
+            fseek(hf, 0, SEEK_END);
+            long hsz = ftell(hf);
+            fseek(hf, 0, SEEK_SET);
+            if (hsz > 0 && hsz <= 256 * 1024) {
+                char *hbuf = (char *)heap_caps_malloc((size_t)hsz + 1,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (hbuf && fread(hbuf, 1, (size_t)hsz, hf) == (size_t)hsz) {
+                    hbuf[hsz] = '\0';
+                    char url[512];
+                    snprintf(url, sizeof(url), "%s?action=highlights&token=%s",
+                             s_gas_url, s_gas_token);
+                    esp_http_client_config_t cfg = {
+                        .url = url,
+                        .method = HTTP_METHOD_POST,
+                        .crt_bundle_attach = esp_crt_bundle_attach,
+                        .buffer_size = 8192,
+                        .buffer_size_tx = 2048,
+                        .timeout_ms = 30000,
+                        .disable_auto_redirect = true,
+                    };
+                    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+                    if (c) {
+                        esp_http_client_set_header(c, "Content-Type",
+                                                   "text/plain; charset=utf-8");
+                        esp_http_client_set_post_field(c, hbuf, (int)hsz);
+                        esp_http_client_perform(c);
+                        esp_http_client_cleanup(c);
+                    }
+                }
+                free(hbuf);
+            }
+            fclose(hf);
+        }
     }
     /* Keep the device's copy of your sources current (catalogs live on the Picco). */
     picco_sources_refresh_blocking();

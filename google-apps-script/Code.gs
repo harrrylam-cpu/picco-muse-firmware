@@ -24,7 +24,7 @@
  */
 
 const ROOT_FOLDER_NAME = 'Picco';
-const SUBFOLDERS = ['News', 'Books', 'Manga', '.state'];
+const SUBFOLDERS = ['News', 'Books', 'Manga', 'Maps', '.state'];
 const MAX_NEWS_AGE_DAYS = 7;
 const MAX_ARTICLES_PER_FEED = 8;
 
@@ -392,6 +392,32 @@ function collectFiles_(folder, prefix, out) {
  * it. Cache the built index in Drive (.manifest-index.json in /Picco);
  * manifest serves it instantly while fresh (<10 min), rebuilds when
  * stale, and sync_news always rebuilds. */
+function manifestOrder_(a, b) {
+  function rank(p) {
+    return p.indexOf('manga/') === 0 ? 0 : p.indexOf('news/') === 0 ? 2 : 1;
+  }
+  var ra = rank(a.path), rb = rank(b.path);
+  if (ra !== rb) return ra - rb;
+  if (ra === 2) return b.updated - a.updated;   // news newest first
+  if (ra === 1) return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  function key(f) {
+    var parts = f.path.split('/');
+    var series = parts.length > 2 ? parts[1] : parts[parts.length - 1];
+    var comp = parts.length > 2 ? parts[parts.length - 2] : parts[parts.length - 1];
+    var vol = matchNum_(comp, /(?:vol\.?|volume)\s*(\d+(?:\.\d+)?)/i);
+    var ch = matchNum_(comp, /(?:chapter|ch\.?)\s*(\d+(?:\.\d+)?)/i);
+    var special = /extra|omake|special|bonus/i.test(comp) ? 1 : 0;
+    return { series: series.toLowerCase(), vol: vol === null ? 1e9 : vol,
+             ch: ch === null ? 1e9 : ch, special: special };
+  }
+  var ka = key(a), kb = key(b);
+  if (ka.series !== kb.series) return ka.series < kb.series ? -1 : 1;
+  if (ka.special !== kb.special) return ka.special - kb.special;
+  if (ka.vol !== kb.vol) return ka.vol - kb.vol;
+  if (ka.ch !== kb.ch) return ka.ch - kb.ch;
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
 function manifestIndex_(tree, force) {
   const CACHE = '.manifest-index.json';
   let cacheFile = null;
@@ -410,6 +436,11 @@ function manifestIndex_(tree, force) {
   collectFiles_(tree.folders.News, 'news', items);
   collectFiles_(tree.folders.Books, 'books', items);
   collectFiles_(tree.folders.Manga, 'manga', items);
+  // Maps packs (send-from-app): Picco/Maps/<name>.png + <name>.txt
+  // (static map image + directions steps). Companion app / share
+  // sheet route: save the pair into Drive Picco/Maps (or POST via
+  // the upload action), sync pulls them to /sdcard/maps/.
+  if (tree.folders.Maps) collectFiles_(tree.folders.Maps, 'maps', items);
   const inbox = inboxFolder_();
   if (inbox) {
     const seen = {};
@@ -418,7 +449,11 @@ function manifestIndex_(tree, force) {
     collectInbox_(inbox, '', more);
     more.forEach(function (it) { if (!seen[it.id]) items.push(it); });
   }
-  items.sort(function (a, b) { return b.updated - a.updated; });
+  // Read-order manifest (Harry: Ch.1 lands before Ch.100): manga by
+  // series -> vol -> chapter earliest first, then books, then news
+  // newest. Firmware re-sorts its queue the same way, so an old
+  // cached manifest still syncs in order.
+  items.sort(manifestOrder_);
   const out = {
     ok: true,
     server_time: Math.floor(Date.now() / 1000),
@@ -530,6 +565,15 @@ function doPost(e) {
     } else {
       stateFolder.createFile('progress.json', body, MimeType.PLAIN_TEXT);
     }
+    return jsonResponse_({ ok: true });
+  }
+  if (action === 'highlights') {
+    // Picco highlights export: whole file replaces Drive Picco/highlights.txt
+    const root = getOrCreateRoot_().root;
+    const body = (e.postData && e.postData.contents) ? e.postData.contents : '';
+    const existing = root.getFilesByName('highlights.txt');
+    if (existing.hasNext()) existing.next().setContent(body);
+    else root.createFile('highlights.txt', body, MimeType.PLAIN_TEXT);
     return jsonResponse_({ ok: true });
   }
   if (action === 'log') return jsonResponse_(saveLog_(e));

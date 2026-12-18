@@ -7,6 +7,7 @@
 #include "picco_newsread.h"
 #include "picco_hw.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,12 +181,74 @@ int picco_news_purge(const char *keep_path)
     return deleted;
 }
 
+/* Trash pruning: >30 days old or beyond newest 100 files go.
+ * Age from the deletion epoch in the name when present. */
+static void trash_prune(void)
+{
+    DIR *d = opendir("/sdcard/trash");
+    if (!d) return;
+    char (*names)[128] = (char (*)[128])heap_caps_malloc(160 * 128, MALLOC_CAP_SPIRAM);
+    long *when = (long *)heap_caps_malloc(160 * sizeof(long), MALLOC_CAP_SPIRAM);
+    if (!names || !when) { free(names); free(when); closedir(d); return; }
+    int n = 0;
+    struct dirent *e;
+    time_t now = time(NULL);
+    while ((e = readdir(d)) != NULL && n < 160) {
+        if (e->d_name[0] == '.') continue;
+        long t = 0;
+        const char *dash = strchr(e->d_name, '-');
+        if (dash) t = strtol(dash + 1, NULL, 10);
+        if (t <= 1700000000L) {
+            char full[256];
+            snprintf(full, sizeof(full), "/sdcard/trash/%.120s", e->d_name);
+            struct stat st;
+            t = stat(full, &st) == 0 ? (long)st.st_mtime : (long)now;
+        }
+        strlcpy(names[n], e->d_name, 128);
+        when[n] = t;
+        n++;
+    }
+    closedir(d);
+    /* newest first (insertion sort, n small) */
+    for (int i = 1; i < n; i++) {
+        char nm[128]; long w = when[i];
+        strlcpy(nm, names[i], 128);
+        int j = i - 1;
+        while (j >= 0 && when[j] < w) {
+            when[j + 1] = when[j];
+            strlcpy(names[j + 1], names[j], 128);
+            j--;
+        }
+        when[j + 1] = w;
+        strlcpy(names[j + 1], nm, 128);
+    }
+    for (int i = 0; i < n; i++) {
+        if (i >= 100 || (now > 1700000000 && when[i] < (long)now - 30L * 86400)) {
+            char full[256];
+            snprintf(full, sizeof(full), "/sdcard/trash/%.120s", names[i]);
+            remove(full);
+        }
+    }
+    free(names);
+    free(when);
+}
+
 void picco_news_delete_now(const char *path)
 {
     if (!is_news(path)) return;
     lock();
     load();
-    if (remove(path) != 0 && errno != ENOENT) {
+    /* Undo delete: move to /sdcard/trash/news-<name> (Stats restores).
+     * Fall back to remove if the move fails. */
+    mkdir("/sdcard/trash", 0777);
+    const char *base = strrchr(path, '/');
+    char trash[256];
+    /* Deletion epoch in the name: restore picks newest deleted,
+     * not newest article. Prune below keeps trash bounded. */
+    snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%s",
+             (long)time(NULL), base ? base + 1 : path);
+    remove(trash);
+    if (rename(path, trash) != 0 && remove(path) != 0 && errno != ENOENT) {
         ESP_LOGW(TAG, "trash failed, keeping listed: %s", path + 13);
         unlock();
         return;
@@ -200,6 +263,7 @@ void picco_news_delete_now(const char *path)
     bool listed = w != s_n;
     s_n = w;
     note_gone(path);
+    trash_prune();
     if (listed) save();
     unlock();
 }
@@ -318,4 +382,48 @@ bool picco_was_deleted(const char *rel_path)
     }
     unlock();
     return found;
+}
+
+void picco_undelete(const char *rel_path)
+{
+    if (!rel_path || !rel_path[0]) return;
+    lock();
+    const char *files[2] = {GONE_FILE, LIB_GONE_FILE};
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(files[i], "r");
+        if (!f) continue;
+        /* stream-rewrite via tmp, dropping exact + folder matches */
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", files[i]);
+        FILE *o = fopen(tmp, "w");
+        if (!o) { fclose(f); continue; }
+        char line[256];
+        bool changed = false;
+        size_t rel_len = strlen(rel_path);
+        while (fgets(line, sizeof(line), f)) {
+            char clean[256];
+            strlcpy(clean, line, sizeof(clean));
+            clean[strcspn(clean, "\r\n")] = '\0';
+            size_t len = strlen(clean);
+            bool drop = false;
+            if (len) {
+                if (strcmp(clean, rel_path) == 0) drop = true;
+                else if (clean[len - 1] == '/' &&
+                         strncmp(rel_path, clean, len) == 0) drop = true;
+                else if (rel_len && rel_path[rel_len - 1] == '/' &&
+                         strncmp(clean, rel_path, rel_len) == 0) drop = true;
+            }
+            if (drop) changed = true;
+            else fputs(line, o);
+        }
+        fclose(f);
+        fclose(o);
+        if (changed) rename(tmp, files[i]);
+        else remove(tmp);
+        /* invalidate cached copy */
+        free(s_lists[i].buf);
+        s_lists[i].buf = NULL;
+        s_lists[i].size = -1;
+    }
+    unlock();
 }

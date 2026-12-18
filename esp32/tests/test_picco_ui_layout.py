@@ -419,7 +419,7 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(72 \+ i \* 104\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Connect"),
             (r"Rect r\{14, \(int16_t\)\(150 \+ i \* 78\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Updates"),
             (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
-            (r"Rect r\{14, \(int16_t\)\(60 \+ i \* 66\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
+            (r"Rect r\{14, \(int16_t\)\(60 \+ i \* 52\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(486 \+ shown \* 68\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Get-more preview"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
@@ -465,7 +465,7 @@ class PageGeometryTest(unittest.TestCase):
             ("Connect", 72, 104, 4, 94),
             ("Updates", 150, 78, 8, 70),
             ("Safe", 214, 92, 6, 82),
-            ("Settings", 64, 72, 10, 66),
+            ("Settings", 60, 52, 14, 48),
             ("Store", 94, 96, 7, 88),
             ("OPDS", 154, 78, 8, 72),
             ("Checklist", 94, 72, 9, 64),
@@ -507,7 +507,7 @@ class PageGeometryTest(unittest.TestCase):
         labels = [
             ("Connect", ["Wi-Fi and Muse", "Google Drive", "USB drive", "Updates"], "FONT_M16", W - 60),
             ("Settings", ["Dark reading", "Library order", "Device settings",
-                          "Dash + cards (updates asleep)", "Wi-Fi, Bluetooth, auto-sleep, battery",
+                          "Dash + cards (updates asleep)", "Night schedule",
                           "A to Z (series in order)"], "FONT_M14", W - 60),
             ("Safe", ["Revert to previous version", "Clear safe mode & reboot",
                       "Check updates (manual)"], "FONT_M16", W - 60),
@@ -1146,6 +1146,105 @@ def render_home_png(path):
     d.text((W // 2 - len(hint) * 3, H - 36), hint, fill=90)
     img.save(path)
     return path
+
+
+
+class FocusSliceTest(unittest.TestCase):
+    """Sync/highlights/night/pomodoro + riders (2026-12-18 slice)."""
+
+    def test_tiles_and_pages(self):
+        for tile in ['"Pomodoro"', '"Highlights"', '"Stats"', '"Maps"']:
+            self.assertIn(tile, UI)
+        for page in ["HUB_POMO", "HUB_HIGHLIGHTS", "HUB_STATS", "HUB_MAPS"]:
+            self.assertIn(page, UI)
+
+    def test_night_settings_rows(self):
+        for label in ['"Night schedule"', '"Night starts"', '"Night ends"']:
+            self.assertIn(label, UI)
+        self.assertIn("night_blocks_quiet", UI)
+        self.assertIn("PET_SLEEPY", UI)
+
+    def test_battery_clock_pinned(self):
+        self.assertIn("draw_battery_chip", UI)
+        self.assertIn("draw_clock_chip", UI)
+        self.assertIn("LV_SYMBOL_CHARGE", UI)
+        self.assertIn("Syncing:", UI)   # ETA banner
+
+    def test_version_datetime_and_tz(self):
+        self.assertIn("picco_version_label", UI)
+        board = (ROOT / "components/muse/boards/board_boox_picco.c").read_text()
+        self.assertIn('"PCT7"', board)          # BC fixed UTC-7, no DST
+        self.assertIn("picco_ntp_last_sync", UI)
+
+    def test_focus_logic_host(self):
+        import subprocess, tempfile, os
+        src = ROOT / "components/muse/picco/picco_focus.c"
+        hdr = ROOT / "components/muse/picco/picco_focus.h"
+        main = r"""
+#include "picco_focus.h"
+#include <assert.h>
+#include <string.h>
+#include <stdio.h>
+int main(void) {
+    /* night wrap */
+    assert(picco_night_active(true, 22*60, 7*60, 23*60));
+    assert(picco_night_active(true, 22*60, 7*60, 3*60));
+    assert(!picco_night_active(true, 22*60, 7*60, 12*60));
+    assert(!picco_night_active(false, 22*60, 7*60, 23*60));
+    assert(!picco_night_active(true, 60, 60, 60));
+    assert(picco_night_brightness(80) == 15);
+    assert(picco_night_brightness(10) == 10);
+    assert(picco_night_brightness(0) == 0);
+    /* pomodoro */
+    picco_pomo_t p; picco_pomo_init(&p);
+    assert(p.phase == PICCO_POMO_IDLE);
+    picco_pomo_toggle(&p);
+    assert(p.phase == PICCO_POMO_FOCUS && p.remaining_s == 25*60);
+    int tr = picco_pomo_tick(&p, 25*60);
+    assert(tr == 1 && p.phase == PICCO_POMO_BREAK && p.cycles == 1);
+    assert(picco_pomo_xp(1) == 10);
+    tr = picco_pomo_tick(&p, 5*60);
+    assert(tr == 2 && p.phase == PICCO_POMO_FOCUS);
+    /* highlights */
+    char out[128];
+    picco_highlight_clean("  hello\n\n  world   this is a test  ", out, sizeof(out));
+    assert(strcmp(out, "hello world this is a test") == 0);
+    char line[160];
+    picco_highlight_format("Book", 42, "quote here", line, sizeof(line));
+    assert(strstr(line, "Book") && strstr(line, "42%"));
+    /* sync ETA */
+    int rate = 0;
+    int eta = picco_sync_eta(100, 700, 50, &rate);
+    assert(rate == 20 && eta == 300);
+    char prog[96];
+    picco_sync_progress_text(prog, sizeof(prog), 100, 700, 50);
+    assert(strstr(prog, "100"));
+    /* version */
+    char name[32], hash[32];
+    picco_version_label("2026-12-18-951+abc1234", name, sizeof(name), hash, sizeof(hash));
+    assert(strcmp(name, "2026-12-18-951") == 0);
+    assert(strcmp(hash, "abc1234") == 0);
+    /* manga order: Ch.1 before Ch.100, series first */
+    picco_manga_order_t a, b;
+    assert(picco_manga_order_key("manga/Gantz/Vol.01 Ch.0001/003.jpg", &a));
+    assert(picco_manga_order_key("manga/Gantz/Vol.01 Ch.0100/003.jpg", &b));
+    assert(picco_manga_order_cmp(&a, &b) < 0);
+    assert(!picco_manga_order_key("books/Novel.epub", &a));
+    puts("focus ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            m = os.path.join(td, "main.c")
+            Path(m).write_text(main)
+            exe = os.path.join(td, "t")
+            r = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra",
+                                "-I", str(hdr.parent), m, str(src), "-o", exe],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = subprocess.run([exe], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("focus ok", r.stdout)
 
 
 if __name__ == "__main__":

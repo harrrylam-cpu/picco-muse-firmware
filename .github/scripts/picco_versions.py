@@ -36,8 +36,9 @@ ASSET_RE = re.compile(r"^picco-firmware-[0-9a-f]{7}\.bin$")
 
 
 def asset_for(version):
-    """picco-firmware-<sha7>.bin from a 0.0.0-dev.<sha7> version, else None."""
-    suffix = version.rsplit(".", 1)[-1]
+    """picco-firmware-<sha7>.bin from 2026-12-18-951+<sha7> (or old
+    0.0.0-dev.<sha7>), else None."""
+    suffix = version.rsplit("+", 1)[-1] if "+" in version else version.rsplit(".", 1)[-1]
     name = "picco-firmware-%s.bin" % suffix
     return name if ASSET_RE.match(name) else None
 
@@ -57,7 +58,11 @@ def entry_ok(e):
 
 
 def clean(e):
-    return {k: e[k] for k in ("version", "url", "sha256", "size", "board")}
+    out = {k: e[k] for k in ("version", "url", "sha256", "size", "board")}
+    for k in ("name", "commit"):
+        if isinstance(e.get(k), str) and e[k]:
+            out[k] = e[k]
+    return out
 
 
 def seed_entry(args):
@@ -96,6 +101,8 @@ def seed_entry(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--version", required=True)
+    p.add_argument("--name", default="")
+    p.add_argument("--commit", default="")
     p.add_argument("--sha256", required=True)
     p.add_argument("--size", required=True, type=int)
     p.add_argument("--repo", required=True)
@@ -112,6 +119,8 @@ def main():
         sys.exit("version %r has no sha7 suffix; cannot name asset" % args.version)
     new = {
         "version": args.version,
+        "name": args.name or args.version.split("+")[0],
+        "commit": args.commit or (args.version.rsplit("+", 1)[-1] if "+" in args.version else ""),
         "url": "https://github.com/%s/releases/download/picco-latest/%s"
                % (args.repo, asset),
         "sha256": args.sha256,

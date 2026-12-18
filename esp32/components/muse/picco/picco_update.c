@@ -245,10 +245,18 @@ static bool ota_ready(void)
     return next && run && next != run && next->size >= 3 * 1024 * 1024;
 }
 
-/* Same build? CI versions end in ".<sha7>", builds from a PC in "+g<sha>". */
+/* Same build? Date-time versions end in "+<sha7>", old CI in
+ * ".<sha7>", builds from a PC in "+g<sha>". */
 static bool same_build(const char *latest, const char *running)
 {
     if (strcmp(latest, running) == 0) return true;
+    const char *plus = strchr(latest, '+');
+    if (plus && strlen(plus + 1) >= 7) {
+        char sha7[8];
+        strlcpy(sha7, plus + 1, sizeof(sha7));
+        if (sha7[0] == 'g') memmove(sha7, sha7 + 1, strlen(sha7));
+        return strstr(running, sha7) != NULL;
+    }
     const char *dot = strrchr(latest, '.');
     if (dot && strlen(dot + 1) >= 7) {
         char sha7[8];
@@ -329,6 +337,18 @@ static void fetch_versions(void)
                          s_ver_dl[n].sha, &s_ver_dl[n].size))
             continue;
         strlcpy(s_st.versions[n].version, ver, sizeof(s_st.versions[n].version));
+        {
+            const cJSON *nm = cJSON_GetObjectItem(e, "name");
+            const cJSON *cm = cJSON_GetObjectItem(e, "commit");
+            s_st.versions[n].name[0] = '\0';
+            s_st.versions[n].commit[0] = '\0';
+            if (cJSON_IsString(nm))
+                strlcpy(s_st.versions[n].name, nm->valuestring,
+                        sizeof(s_st.versions[n].name));
+            if (cJSON_IsString(cm))
+                strlcpy(s_st.versions[n].commit, cm->valuestring,
+                        sizeof(s_st.versions[n].commit));
+        }
         s_st.versions[n].is_running = same_build(ver, esp_app_get_description()->version);
         s_st.versions[n].is_pinned = s_st.pin_version[0] && same_build(ver, s_st.pin_version);
         n++;

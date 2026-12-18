@@ -90,6 +90,7 @@ esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1);
 /* The same, zoomed: one quarter (0..3: top right, top left, bottom right, bottom
  * left) of the page at twice the size; quarter < 0 is the whole page. */
 esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter);
+esp_err_t picco_manga_render_bw1_zoom_xy(int page_idx, uint8_t *bw1, int cx, int cy);
 /* Render a page without making it current (next/prev prefetch). */
 esp_err_t picco_manga_prefetch_bw1(int page_idx, uint8_t *bw1);
 

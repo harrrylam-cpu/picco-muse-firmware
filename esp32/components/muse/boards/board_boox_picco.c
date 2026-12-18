@@ -15,6 +15,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -97,6 +98,7 @@ static sdmmc_card_t *s_sd_card;
 static SemaphoreHandle_t s_sd_lock;
 static bool s_usbmsc_mode;
 static bool s_sntp_started;
+static int64_t s_ntp_last_sync;   /* epoch of last NTP sync, 0 = never this boot */
 
 /* ─── Shared I2C helpers ────────────────────────────────────────────────── */
 
@@ -634,6 +636,16 @@ static void sntp_sync_cb(struct timeval *tv)
 {
     (void)tv;
     time_t now = time(NULL);
+    /* Drift correction: NTP just stepped the system clock; measure
+     * RTC-vs-NTP before overwriting the RTC, log it, then write the
+     * corrected UTC into the PCF8563 (RTC always holds UTC). */
+    struct tm rtc_tm = {0};
+    if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
+        int64_t drift = (int64_t)now - (int64_t)timegm(&rtc_tm);
+        if (drift > 2 || drift < -2)
+            ESP_LOGI(TAG, "RTC drift %lld s corrected by NTP", (long long)drift);
+    }
+    s_ntp_last_sync = (int64_t)now;
     struct tm utc = {0};
     gmtime_r(&now, &utc);
     if (utc.tm_year >= 125) {
@@ -642,6 +654,8 @@ static void sntp_sync_cb(struct timeval *tv)
                  utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min);
     }
 }
+
+int64_t picco_ntp_last_sync(void) { return s_ntp_last_sync; }
 
 void picco_ntp_sync_now(void)
 {
@@ -1146,6 +1160,9 @@ static esp_err_t init(void)
                 fl += (size_t)snprintf(found + fl, sizeof(found) - fl, " 0x%02x", a);
         }
         ESP_LOGI(TAG, "i2c scan ACK:%s", found[0] ? found : " (none)");
+        /* Accelerometer check: no IMU in the Picco board files (BMI270
+         * 0x68/0x69 belongs to EchoEar/CoreMatrix). If 0x68/0x69/0x19/
+         * 0x1D ever ACKs above, there is one to wire up. */
         static const uint8_t cand[] = {0x03, 0x6B, 0x49};
         for (size_t i = 0; i < sizeof(cand) && !s_dev_charger; i++) {
             i2c_master_dev_handle_t dev = NULL;
@@ -1169,11 +1186,20 @@ static esp_err_t init(void)
     }
     xSemaphoreGive(s_i2c_lock);
 
-    /* Restore system wall clock from PCF8563 RTC at boot */
+    /* Timezone: BC Pacific Time (PCT), UTC-7 all year — BC made its
+     * last clock change 2026-03-08 and does not fall back (verified
+     * against BC gov releases 2026-12-18). Fixed offset, no DST rule;
+     * NTP/RTC stay UTC. A picco_config ntp_tz can still override. */
+    setenv("TZ", "PCT7", 1);
+    tzset();
+    /* Restore system wall clock from PCF8563 RTC at boot. The RTC
+     * holds UTC (NTP writes gmtime), so timegm, not mktime — mktime
+     * shifted the clock by the UTC offset every boot. */
     struct tm rtc_tm = {0};
     if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
-        struct timeval tv = {.tv_sec = mktime(&rtc_tm), .tv_usec = 0};
+        struct timeval tv = {.tv_sec = timegm(&rtc_tm), .tv_usec = 0};
         settimeofday(&tv, NULL);
+        ESP_LOGI(TAG, "clock restored from RTC (UTC), TZ PCT UTC-7 fixed");
     }
 
     /* 5. Mount 4-bit SDMMC microSD & start hotplug monitor */

@@ -33,6 +33,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_btremote.h"
 #include "picco_dashworld.h"
 #include "picco_play.h"
+#include "picco_focus.h"
 extern "C" {
 #include "muse_ble.h"
 }
@@ -65,6 +66,7 @@ extern "C" {
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -133,6 +135,10 @@ enum HubPage {
     HUB_SAYS,      /* Dash Says memory game (Apps grid) */
     HUB_PUZZLE,    /* Daily puzzle (Apps grid) */
     HUB_DRAW,      /* Drawing pad (Apps grid) */
+    HUB_POMO,      /* Pomodoro focus timer with dash (Apps grid) */
+    HUB_HIGHLIGHTS,/* saved highlights / quote shelf (Apps grid) */
+    HUB_STATS,     /* reading stats + battery ETA + undo delete (Apps) */
+    HUB_MAPS,      /* cached map packs from /sdcard/maps (Apps) */
 };
 
 enum KbTarget {
@@ -244,6 +250,7 @@ static bool s_quick = false;            /* quick-settings overlay (swipe down / 
 static bool s_endcard = false;          /* chapter-end card overlay */
 static bool s_endcard_manga = false;
 static int s_endcard_stars = 0;
+static int64_t s_endcard_until_us = 0;  /* auto-next countdown (manga) */
 static int s_lane_map[18];              /* split-lane row -> item index */
 static int s_lane_offset = 0;           /* shared lane page offset */
 static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
@@ -429,9 +436,22 @@ static void pet_load(void);            /* Dash World page (HUB_PET) */
 static void open_says(void);
 static void open_puzzle(bool daily);
 static void open_draw(void);
+static void open_pomo(void);
+static void open_highlights(void);
+static void open_stats(void);
+static void stats_action(int row);
+static void note_page_turn(void);
 static void says_action(int row);
 static void puzzle_action(int row);
 static void draw_action(int row);
+static void pomo_action(int row);
+static void highlights_action(int row);
+static bool pomo_tick(void);
+static void highlight_current_page(void);
+static void render_stats(Screen &screen);
+static void render_maps(Screen &screen);
+static void open_maps(void);
+static void maps_action(int row);
 static void pet_scene_action(int row); /* scene chips, ROW_BASE page-checked */
 static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
 static void stocks_save(void);
@@ -546,9 +566,15 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 2, 0, 2, 0, 1, 1, 0};   /* text size Large: Medium read small */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_DEVICE, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_DEVICE, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
+/* Night schedule (own NVS keys): quiet hours dim the light and skip
+ * quiet-wake sync/OTA unless charging. Default 22:00-07:00, off. */
+static bool s_night_on = false;
+static int s_night_start = 22 * 60;
+static int s_night_end = 7 * 60;
+static bool s_night_dimmed = false;   /* we applied the dim (restore after) */
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
@@ -586,6 +612,7 @@ static int64_t s_toast_until_us = 0;
  * needs, Apps tap rebooted in the catalog refresh). One at a time:
  * user starts get a "busy" toast instead of a concurrent TLS. */
 static void toast(const char *msg);
+static volatile bool s_offline_comics_busy = false;
 static const char * heavy_busy_what(void)
 {
     picco_sync_status_t sy = {};
@@ -596,7 +623,7 @@ static const char * heavy_busy_what(void)
     if (st.busy) return "Store";
     if (s_md_busy || s_md_downloading) return "MangaDex";
     if (s_opds_busy) return "Catalog";
-    if (s_comic_busy) return "Comics";
+    if (s_comic_busy || s_offline_comics_busy) return "Comics";
     if (picco_apicards_busy()) return "Cards";
     if (muse_ble_remote_on()) return "BT Remote";
     picco_muse_state_t ms = {};
@@ -800,7 +827,8 @@ static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int 
 static uint8_t *s_manga_bw1;       /* the page on screen, 480x800 BW1 (PSRAM) */
 static bool s_manga_bw1_ok = false;
 static bool s_manga_zoom = false;  /* twice the size, a quarter at a time */
-static int s_zoom_q = 0;           /* 0 top right, 1 top left, 2 bottom right, 3 bottom left */
+static int s_zoom_q = 0;           /* legacy quarter (pan order) */
+static int s_zoom_cx = 500, s_zoom_cy = 500;  /* zoom centre, permille */
 static bool s_rmenu = false;       /* the in-book menu (swipe down from the top) */
 
 /* Horizontal reading lives only on the text reader page (books and
@@ -834,6 +862,40 @@ static void manga_prefetch_task(void *arg)
     vTaskDelete(NULL);
 }
 
+
+/* Zoom remembered per series: .picco_state/zoom.txt "on series-path".
+ * Applied when a chapter opens (open_document manga branch). */
+static void zoom_remember_series(void)
+{
+    if (!s_doc_path[0]) return;
+    char series[192];
+    strlcpy(series, s_doc_path, sizeof(series));
+    char *slash = strrchr(series, '/');
+    if (slash) *slash = '\0';
+    mkdir("/sdcard/.picco_state", 0777);
+    FILE *f = fopen("/sdcard/.picco_state/zoom.txt", "w");
+    if (f) { fprintf(f, "%d %s\n", s_manga_zoom ? 1 : 0, series); fclose(f); }
+}
+static void zoom_apply_series(const char *chapter_path)
+{
+    FILE *f = fopen("/sdcard/.picco_state/zoom.txt", "r");
+    if (!f) return;
+    int on = 0, used = 0;
+    char line[224];
+    if (fgets(line, sizeof(line), f) &&
+        sscanf(line, "%d %n", &on, &used) == 1 && used > 0) {
+        char *series = line + used;
+        series[strcspn(series, "\r\n")] = '\0';
+        size_t n = strlen(series);
+        if (n && strncmp(chapter_path, series, n) == 0 &&
+            chapter_path[n] == '/') {
+            s_manga_zoom = on != 0;
+            s_zoom_q = 0;
+            s_zoom_cx = 750; s_zoom_cy = 250;
+        }
+    }
+    fclose(f);
+}
 static esp_err_t show_manga_page(int page)
 {
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
@@ -851,7 +913,8 @@ static esp_err_t show_manga_page(int page)
     }
     if (err != ESP_OK) {
         s_open_guard = OPEN_GUARD_MAGIC;
-        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, s_manga_zoom ? s_zoom_q : -1);
+        err = s_manga_zoom ? picco_manga_render_bw1_zoom_xy(page, s_manga_bw1, s_zoom_cx, s_zoom_cy)
+                           : picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
         s_open_guard = 0;
     }
     s_manga_bw1_ok = err == ESP_OK;
@@ -929,6 +992,58 @@ static bool open_document(const char *path, bool manga_dir, int manga_page, bool
     return ok;
 }
 
+
+/* Font memory per book: /sdcard/.picco_state/fontmap.txt lines
+ * "size font path". Applied on open, saved on reader-menu A-/A+. */
+static void fontmap_apply(const char *path)
+{
+    FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        int sz = -1, fo = -1, used = 0;
+        if (sscanf(line, "%d %d %n", &sz, &fo, &used) == 2 && used > 0) {
+            char *lp = line + used;
+            lp[strcspn(lp, "\r\n")] = '\0';
+            if (strcmp(lp, path) == 0 && sz >= 0 && sz <= 5 && fo >= 0 && fo <= 1) {
+                s_cfg.size = (uint8_t)sz;
+                s_cfg.font = (uint8_t)fo;
+                break;
+            }
+        }
+    }
+    fclose(f);
+}
+static void fontmap_save(const char *path)
+{
+    if (!path || !path[0]) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    /* rewrite without this path, then append (bounded: 128 lines) */
+    char (*keep)[256] = (char (*)[256])heap_caps_malloc(128 * 256, MALLOC_CAP_SPIRAM);
+    if (!keep) return;
+    int n = 0;
+    FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
+    if (f) {
+        char line[256];
+        while (n < 127 && fgets(line, sizeof(line), f)) {
+            int sz, fo, used = 0;
+            if (sscanf(line, "%d %d %n", &sz, &fo, &used) == 2 && used > 0) {
+                char lp[256];
+                strlcpy(lp, line + used, sizeof(lp));
+                lp[strcspn(lp, "\r\n")] = '\0';
+                if (strcmp(lp, path) == 0) continue;
+            }
+            strlcpy(keep[n++], line, 256);
+        }
+        fclose(f);
+    }
+    f = fopen("/sdcard/.picco_state/fontmap.txt", "w");
+    if (!f) return;
+    for (int i = 0; i < n; i++) fputs(keep[i], f);
+    fprintf(f, "%d %d %s\n", s_cfg.size, s_cfg.font, path);
+    fclose(f);
+    free(keep);
+}
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
     const char *slash = strrchr(path, '/');
@@ -957,6 +1072,8 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     }
     if (ok) {
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
+        if (!manga_dir) fontmap_apply(s_doc_path);   /* per-book font memory */
+        else zoom_apply_series(s_doc_path);          /* per-series zoom */
         s_feed_pos = s_feed_count = 0;
         picco_news_mark_read(s_doc_path);   /* news only: deleted a minute after you leave it */
         s_rmenu = false;
@@ -1753,6 +1870,59 @@ static void comic_turn(int dir)
     start_comic_job(target, dir);
 }
 
+/* Battery % always at top (Harry): compact chip, bolt when plugged
+ * in/charging, "?" when the gauge is implausible (never fake 0%).
+ * Drawn right-aligned ending at `right`; returns its left edge. */
+static int draw_battery_chip(Screen &screen, int right, int y)
+{
+    auto &t = screen.frame().target();
+    muse_power_t pw = muse_state_power();
+    char bat[16];
+    if (pw.battery_pct < 0) strlcpy(bat, "?", sizeof(bat));
+    else snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct);
+    bool bolt = pw.usb || pw.charging;
+    int tw = text_width(FONT_M14, bat);
+    int x = right - tw;
+    draw_text(x, y + 2, FONT_M14, bat);
+    x -= 32;
+    Rect b{(int16_t)x, (int16_t)(y + 4), 24, 14};
+    t.fill(Rect{(int16_t)(x - 2), (int16_t)(y + 2), 32, 18},
+           Paint::solid(Color::White));
+    t.stroke(b, Paint::solid(Color::Black), 2, 2);
+    t.fill(Rect{(int16_t)(x + 24), (int16_t)(y + 8), 3, 6},
+           Paint::solid(Color::Black));
+    if (pw.battery_pct > 0) {
+        int fillw = 20 * (pw.battery_pct > 100 ? 100 : pw.battery_pct) / 100;
+        if (fillw > 0)
+            t.fill(Rect{(int16_t)(x + 2), (int16_t)(y + 6),
+                        (int16_t)fillw, 10}, Paint::solid(Color::Black));
+    }
+    if (bolt) draw_text(x + 6, y, FONT_M14, LV_SYMBOL_CHARGE, Color::White);
+    return x - 6;
+}
+
+/* Clock pinned beside the battery (Harry): HH:MM Vancouver time,
+ * "~HH:MM" when NTP is stale (>48 h / never this boot, RTC only),
+ * "--:--" before the clock is ever set. Right-aligned at `right`. */
+static int draw_clock_chip(Screen &screen, int right, int y)
+{
+    char clk[16];
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    if (lt.tm_year + 1900 < 2025) {
+        strlcpy(clk, "--:--", sizeof(clk));
+    } else {
+        int64_t last = picco_ntp_last_sync();
+        bool stale = last == 0 || (int64_t)now - last > 48 * 3600;
+        snprintf(clk, sizeof(clk), "%s%02d:%02d", stale ? "~" : "",
+                 lt.tm_hour, lt.tm_min);
+    }
+    int w = text_width(FONT_M14, clk);
+    draw_text(right - w, y + 2, FONT_M14, clk);
+    return right - w - 8;
+}
+
 static void draw_header(Screen &screen, const char *title, bool show_back)
 {
     auto &t = screen.frame().target();
@@ -1766,14 +1936,18 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);   /* bigger than the drawn button */
         draw_pet(screen, 96, 12, 3, PET_IDLE);
         screen.frame().hit(Rect{90, 4, 44, 48}, ACT_PICCO_ASSIST);
-        Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
+        Rect home_r{(int16_t)(g_w - 64), 6, 56, 44};
         t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
         draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
-        screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
+        screen.frame().hit(Rect{(int16_t)(g_w - 72), 0, 72, 60}, ACT_PICCO_HOME);
+        /* Clock + battery pinned top on every page (Harry). */
+        int bat_left = draw_battery_chip(screen, g_w - 72, 18);
+        int clk_left = draw_clock_chip(screen, bat_left, 18);
+        (void)clk_left;
         /* ellipsize into the span between the pet and Home: a long
          * news/book title used to run under Back/pet/Home (Harry 21:31). */
         {
-            const int span_l = 140, span_r = g_w - 116, span_w = span_r - span_l;
+            const int span_l = 140, span_r = g_w - 208, span_w = span_r - span_l;
             char tbuf[96];
             strlcpy(tbuf, title ? title : "", sizeof(tbuf));
             if (text_width(FONT_M20, tbuf) > span_w) {
@@ -1790,7 +1964,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         }
         /* Header tap: quick settings (id 7, page-checked in
          * on_reader_menu; swipe down from the top does the same). */
-        screen.frame().hit(Rect{140, 0, (int16_t)(g_w - 256), 60},
+        screen.frame().hit(Rect{140, 0, (int16_t)(g_w - 348), 60},
                            (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 7));
         return;
     }
@@ -1848,6 +2022,24 @@ static const char *const HOME_LABELS[HI_COUNT] = {
     "Settings", "Sync", "Light", "Sleep",
     "Connect",
 };
+
+/* Version display (Harry): date-time name primary
+ * ("2026-12-18-951"), commit hash small beside it for support. */
+static void version_display(const char *version, char *out, size_t cap)
+{
+    char name[32], hash[16];
+    picco_version_label(version, name, sizeof(name), hash, sizeof(hash));
+    if (hash[0] && strcmp(name, version) != 0)
+        snprintf(out, cap, "%.24s  (%.12s)", name, hash);
+    else if (hash[0])
+        snprintf(out, cap, "%.31s", name);   /* old format already shows hash */
+    else
+        snprintf(out, cap, "%.31s", name);
+}
+static void current_version_display(char *out, size_t cap)
+{
+    version_display(esp_app_get_description()->version, out, cap);
+}
 
 static void render_home(Screen &screen)
 {
@@ -1978,6 +2170,11 @@ static void render_home(Screen &screen)
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_CONNECT));
     }
 
+    {
+        char ver[48];
+        current_version_display(ver, sizeof(ver));
+        draw_text_centered(g_w / 2, g_h - 64, FONT_M14, ver, Color::DarkGray);
+    }
     draw_text_centered(g_w / 2, g_h - 36, FONT_M14,
                        picco_sd_mounted() ? "Side: pages - hold: Fav/Recent / Continue" : "Insert a microSD card", Color::DarkGray);
 }
@@ -2007,6 +2204,11 @@ static void render_boot(Screen &screen)
     }
     if (f >= 3) draw_text_centered(cx, cy + ph / 2 + 40, FONT_M20, s_waking ? "Welcome back" : "PICCO");
     if (f >= 4) draw_text_centered(cx, cy + ph / 2 + 80, FONT_M14, s_waking ? "Picking up where you left off" : "Muse reader", Color::DarkGray);
+    if (f >= 4) {
+        char ver[48];
+        current_version_display(ver, sizeof(ver));
+        draw_text_centered(cx, cy + ph / 2 + 108, FONT_M14, ver, Color::DarkGray);
+    }
     for (int d = 0; d < s_boot_frames; ++d) {
         Rect dot{(int16_t)(cx - s_boot_frames * 10 + d * 20), (int16_t)(g_h - 120), 10, 10};
         if (d <= f) t.fill(dot, Paint::solid(Color::Black), 5);
@@ -2066,9 +2268,12 @@ static void render_connect(Screen &screen)
     }
     if (up.running && up.progress > 0)
         snprintf(status[3], sizeof(status[3]), "Installing... %d%%", up.progress);
-    else
-        snprintf(status[3], sizeof(status[3]), "v%.20s  %.60s", esp_app_get_description()->version,
+    else {
+        char ver[48];
+        current_version_display(ver, sizeof(ver));
+        snprintf(status[3], sizeof(status[3]), "%.24s  %.40s", ver,
                  up.status[0] ? up.status : "Press to check");
+    }
     for (int i = 0; i < 4; ++i) {
         Rect r{14, (int16_t)(72 + i * 104), (int16_t)(g_w - 28), 94};
         bool f = s_keys_used && s_connect_focus == i;
@@ -2127,10 +2332,12 @@ static void render_updates(Screen &screen)
     picco_update_status_t up = {};
     picco_update_get_status(&up);
     char line[128];
-    snprintf(line, sizeof(line), "Running %.36s", esp_app_get_description()->version);
+    { char ver[48]; current_version_display(ver, sizeof(ver));
+      snprintf(line, sizeof(line), "Running %s", ver); }
     draw_text(16, 66, FONT_M16, line, Color::Black);
     if (up.pin_version[0]) {
-        snprintf(line, sizeof(line), "Pinned: %.36s (auto-update held)", up.pin_version);
+        char ver[48]; version_display(up.pin_version, ver, sizeof(ver));
+        snprintf(line, sizeof(line), "Pinned: %s (auto-update held)", ver);
         draw_text(16, 92, FONT_M14, line, Color::DarkGray);
     }
     struct Row { char label[64]; char sub[96]; bool enabled; };
@@ -2142,13 +2349,14 @@ static void render_updates(Screen &screen)
         strlcpy(rows[n].label, "Install update", sizeof(rows[n].label));
     else
         strlcpy(rows[n].label, "Check for updates", sizeof(rows[n].label));
-    snprintf(rows[n].sub, sizeof(rows[n].sub), "Latest %.30s  %.50s",
-             up.latest_version[0] ? up.latest_version : "?", up.status);
+    { char ver[48]; version_display(up.latest_version[0] ? up.latest_version : "?", ver, sizeof(ver));
+      snprintf(rows[n].sub, sizeof(rows[n].sub), "Latest %.24s  %.30s", ver, up.status); }
     rows[n].enabled = !up.running;
     n++;
     strlcpy(rows[n].label, "Revert to previous", sizeof(rows[n].label));
     if (up.prev_available)
-        snprintf(rows[n].sub, sizeof(rows[n].sub), "%.36s is in the other slot. No download; pins to it", up.prev_version);
+        { char ver[48]; version_display(up.prev_version, ver, sizeof(ver));
+          snprintf(rows[n].sub, sizeof(rows[n].sub), "%.24s is in the other slot. No download; pins to it", ver); }
     else
         strlcpy(rows[n].sub, "No previous build in the other slot", sizeof(rows[n].sub));
     rows[n].enabled = up.prev_available && !up.running;
@@ -2163,7 +2371,8 @@ static void render_updates(Screen &screen)
     rows[n].enabled = !up.running;
     n++;
     for (int i = 0; i < up.version_count && n < 8; ++i) {
-        snprintf(rows[n].label, sizeof(rows[n].label), "%.36s%s%s", up.versions[i].version,
+        char ver[48]; version_display(up.versions[i].version, ver, sizeof(ver));
+        snprintf(rows[n].label, sizeof(rows[n].label), "%.30s%s%s", ver,
                  up.versions[i].is_running ? "  (running)" : "",
                  up.versions[i].is_pinned ? "  (pinned)" : "");
         strlcpy(rows[n].sub, up.versions[i].is_running ? "This build" : "Tap to install and pin", sizeof(rows[n].sub));
@@ -2235,7 +2444,8 @@ static void render_safe(Screen &screen)
     char line[128];
     snprintf(line, sizeof(line), "%s", picco_safemode_reason());
     draw_text_centered(g_w / 2, 136, FONT_M16, line, Color::DarkGray);
-    snprintf(line, sizeof(line), "Running %.36s", esp_app_get_description()->version);
+    { char ver[48]; current_version_display(ver, sizeof(ver));
+      snprintf(line, sizeof(line), "Running %s", ver); }
     draw_text_centered(g_w / 2, 160, FONT_M14, line, Color::DarkGray);
     draw_text_centered(g_w / 2, 182, FONT_M14,
                        "Auto-sync, auto-update and apps are off.", Color::DarkGray);
@@ -2243,7 +2453,8 @@ static void render_safe(Screen &screen)
     Row rows[SAFE_ROWS];
     strlcpy(rows[0].label, "Revert to previous version", sizeof(rows[0].label));
     if (up.prev_available)
-        snprintf(rows[0].sub, sizeof(rows[0].sub), "%.36s, no download; pins to it", up.prev_version);
+        { char ver[48]; version_display(up.prev_version, ver, sizeof(ver));
+          snprintf(rows[0].sub, sizeof(rows[0].sub), "%s, no download; pins to it", ver); }
     else
         strlcpy(rows[0].sub, "No previous build in the other slot", sizeof(rows[0].sub));
     rows[0].enabled = up.prev_available && !up.running;
@@ -2252,8 +2463,8 @@ static void render_safe(Screen &screen)
     strlcpy(rows[1].sub, "Auto-update held until unpinned", sizeof(rows[1].sub));
     rows[1].enabled = !up.running && !up.pin_version[0];
     strlcpy(rows[2].label, up.running ? "Checking..." : "Check updates (manual)", sizeof(rows[2].label));
-    snprintf(rows[2].sub, sizeof(rows[2].sub), "Latest %.30s  %.50s",
-             up.latest_version[0] ? up.latest_version : "?", up.status);
+    { char ver[48]; version_display(up.latest_version[0] ? up.latest_version : "?", ver, sizeof(ver));
+      snprintf(rows[2].sub, sizeof(rows[2].sub), "Latest %.24s  %.30s", ver, up.status); }
     rows[2].enabled = !up.running;
     strlcpy(rows[3].label, "Clear safe mode & reboot", sizeof(rows[3].label));
     strlcpy(rows[3].sub, "Try a normal start again", sizeof(rows[3].sub));
@@ -2370,7 +2581,7 @@ static int draw_status(Screen &screen, int right)
         Rect b{(int16_t)x, 20, 24, 14};
         t.stroke(b, Paint::solid(Color::Black), 2, 2);
         t.fill(Rect{(int16_t)(x + 24), 24, 3, 6}, Paint::solid(Color::Black));
-        if (pw.usb) draw_text(x + 6, 16, FONT_M14, LV_SYMBOL_CHARGE);
+        if (pw.usb || pw.charging) draw_text(x + 6, 16, FONT_M14, LV_SYMBOL_CHARGE);
         x -= 8;
     } else {
         snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct);
@@ -2384,7 +2595,7 @@ static int draw_status(Screen &screen, int right)
         t.fill(Rect{(int16_t)(x + 24), 24, 3, 6}, Paint::solid(Color::Black));
         int fillw = 20 * (pw.battery_pct > 100 ? 100 : pw.battery_pct) / 100;
         if (fillw > 0) t.fill(Rect{(int16_t)(x + 2), 22, (int16_t)fillw, 10}, Paint::solid(Color::Black));
-        if (pw.usb) draw_text(x + 6, 16, FONT_M14, LV_SYMBOL_CHARGE, Color::White);
+        if (pw.usb || pw.charging) draw_text(x + 6, 16, FONT_M14, LV_SYMBOL_CHARGE, Color::White);
         x -= 8;
     }
     if (wifi_online(nullptr, 0)) {
@@ -2463,11 +2674,14 @@ static void note_reading_today(void)
     dash_award_read_day();   /* dash grows by reading: +XP once a day */
 }
 
+static bool night_active_now(void);   /* night schedule, below */
+
 static PetMood pet_mood(void)
 {
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.busy) return PET_THINK;
+    if (night_active_now()) return PET_SLEEPY;   /* moon dash at night */
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
@@ -2786,6 +3000,22 @@ static void scan_apps(void)
     drw.path[0] = '\0';
     strlcpy(drw.name, "Draw", sizeof(drw.name));
     strlcpy(drw.type, "draw", sizeof(drw.type));
+    AppEntry &pom = s_apps[s_app_count++];
+    pom.path[0] = '\0';
+    strlcpy(pom.name, "Pomodoro", sizeof(pom.name));
+    strlcpy(pom.type, "pomodoro", sizeof(pom.type));
+    AppEntry &hil = s_apps[s_app_count++];
+    hil.path[0] = '\0';
+    strlcpy(hil.name, "Highlights", sizeof(hil.name));
+    strlcpy(hil.type, "highlights", sizeof(hil.type));
+    AppEntry &sta = s_apps[s_app_count++];
+    sta.path[0] = '\0';
+    strlcpy(sta.name, "Stats", sizeof(sta.name));
+    strlcpy(sta.type, "stats", sizeof(sta.type));
+    AppEntry &map = s_apps[s_app_count++];
+    map.path[0] = '\0';
+    strlcpy(map.name, "Maps", sizeof(map.name));
+    strlcpy(map.type, "maps", sizeof(map.type));
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
@@ -2856,6 +3086,10 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
     if (strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
     if (strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
+    if (strcmp(s_apps[i].type, "pomodoro") == 0) { open_pomo(); return; }
+    if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
+    if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
+    if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
     if (s_app) cJSON_Delete(s_app);
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     s_app = js ? cJSON_Parse(js) : nullptr;
@@ -3447,6 +3681,37 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_SAYS) { says_action(row); return; }
     if (s_page == HUB_PUZZLE) { puzzle_action(row); return; }
     if (s_page == HUB_DRAW) { draw_action(row); return; }
+    if (s_page == HUB_POMO) { pomo_action(row); return; }
+    if (s_page == HUB_HIGHLIGHTS) { highlights_action(row); return; }
+    if (s_page == HUB_STATS) { stats_action(row); return; }
+    if (s_page == HUB_MAPS) { maps_action(row); return; }
+    if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
+        /* Double-tap middle on manga: zoom in/out centred (Harry).
+         * Tap coordinates aren't in the action system, so the centre
+         * starts top-right (manga order) and taps pan from there. */
+        static int64_t s_mid_tap_us = 0;
+        int64_t now_us = esp_timer_get_time();
+        if (s_page == HUB_MANGA_READ && now_us - s_mid_tap_us < 700000) {
+            s_mid_tap_us = 0;
+            s_manga_zoom = !s_manga_zoom;
+            s_zoom_q = 0;
+            s_zoom_cx = 750; s_zoom_cy = 250;
+            zoom_remember_series();
+            show_manga_page(picco_manga_current_page());
+            toast(s_manga_zoom ? "Zoom 2x - taps pan, double-tap out" : "Fit page");
+            return;
+        }
+        s_mid_tap_us = now_us;
+        s_rmenu = true;   /* middle-third tap: reader menu */
+        apply_orientation();
+        request_draw();
+        return;
+    }
+    if (s_page == HUB_TEXT_READ && s_rmenu) {   /* reader menu extra row */
+        if (row == 0) highlight_current_page();
+        else if (row == 1) open_highlights();
+        return;
+    }
     if (s_page == HUB_PET) { pet_scene_action(row); return; }
     if (s_page == HUB_ASSIST) {
         int n;
@@ -4124,7 +4389,20 @@ static void save_ai_app(const char *text)
     free(js);
 }
 
-static void on_assist(const freeink::ui::ActionEvent &, void *) { open_assistant(); }
+static void open_dash_news(bool force);
+static void on_assist(const freeink::ui::ActionEvent &, void *)
+{
+    /* Double-tap dash = fresh news (Harry); single tap = Ask. */
+    static int64_t s_last_dash_tap_us = 0;
+    int64_t now = esp_timer_get_time();
+    if (now - s_last_dash_tap_us < 700000) {
+        s_last_dash_tap_us = 0;
+        open_dash_news(false);
+        return;
+    }
+    s_last_dash_tap_us = now;
+    open_assistant();
+}
 
 /* ─── Google sign-in ───────────────────────────────────────────────────── */
 
@@ -4213,6 +4491,13 @@ static void load_cfg(void)
         if (nvs_get_u8(h, "sort", &so) == ESP_OK && so < PICCO_SORT_COUNT) s_sort = so;
         uint8_t ls = 0;
         if (nvs_get_u8(h, "landscape", &ls) == ESP_OK) s_landscape_read = ls != 0;
+        uint8_t no = 0;
+        if (nvs_get_u8(h, "night_on", &no) == ESP_OK) s_night_on = no != 0;
+        int16_t nm = 0;
+        if (nvs_get_i16(h, "night_start", &nm) == ESP_OK && nm >= 0 && nm < 1440)
+            s_night_start = nm;
+        if (nvs_get_i16(h, "night_end", &nm) == ESP_OK && nm >= 0 && nm < 1440)
+            s_night_end = nm;
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
@@ -4261,8 +4546,51 @@ static void save_cfg(void)
     nvs_set_u8(h, "autosync", s_autosync);
     nvs_set_u8(h, "sort", s_sort);
     nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0);
+    nvs_set_u8(h, "night_on", s_night_on ? 1 : 0);
+    nvs_set_i16(h, "night_start", (int16_t)s_night_start);
+    nvs_set_i16(h, "night_end", (int16_t)s_night_end);
     nvs_commit(h);
     nvs_close(h);
+}
+
+/* Night schedule: inside quiet hours (and the clock is set) dash
+ * goes moon, the light dims via apply_temp (Harry's saved level is
+ * never overwritten), and quiet wakes skip sync/OTA unless charging. */
+static bool night_active_now(void)
+{
+    if (!s_night_on) return false;
+    time_t now = time(nullptr);
+    if (now < 1700000000) return false;   /* clock unset: never guess */
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    return picco_night_active(true, s_night_start, s_night_end,
+                              lt.tm_hour * 60 + lt.tm_min);
+}
+static bool night_blocks_quiet(void)
+{
+    if (!night_active_now()) return false;
+    muse_power_t pw = muse_state_power();
+    return !pw.usb && !pw.charging;   /* charging: sync/OTA as usual */
+}
+/* Apply/restore the night dim. Called from the tick (cheap check)
+ * and after settings changes. Only touches the light when the
+ * state flips, and only if the slide switch has it on. */
+static void night_apply(void)
+{
+    bool active = night_active_now();
+    if (active == s_night_dimmed) return;
+    uint8_t bri = 0, warm = 0;
+    picco_frontlight_get(&bri, &warm);
+    if (active) {
+        if (bri > 0)
+            picco_frontlight_apply_temp(
+                (uint8_t)picco_night_brightness(bri), warm);
+        s_night_dimmed = true;
+    } else {
+        if (bri > 0 && s_fl_level > 0)
+            picco_frontlight_apply_temp(s_fl_level, warm);
+        s_night_dimmed = false;
+    }
 }
 
 /* Tap zones over a reading page: prev/next by halves (left third / right two
@@ -4272,8 +4600,11 @@ static void add_reader_zones(Screen &screen, int top, int bottom)
     if (s_cfg.zones == 2) return;
     int h = bottom - top;
     if (s_cfg.zones == 0) {
+        /* Big tap thirds (Harry): left prev, middle menu, right next. */
         screen.frame().hit(Rect{0, (int16_t)top, (int16_t)(g_w / 3), (int16_t)h}, ACT_PICCO_READ_PREV);
-        screen.frame().hit(Rect{(int16_t)(g_w / 3), (int16_t)top, (int16_t)(g_w - g_w / 3), (int16_t)h}, ACT_PICCO_READ_NEXT);
+        screen.frame().hit(Rect{(int16_t)(g_w / 3), (int16_t)top, (int16_t)(g_w / 3), (int16_t)h},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+        screen.frame().hit(Rect{(int16_t)(2 * g_w / 3), (int16_t)top, (int16_t)(g_w - 2 * g_w / 3), (int16_t)h}, ACT_PICCO_READ_NEXT);
     } else {
         screen.frame().hit(Rect{0, (int16_t)top, (int16_t)g_w, (int16_t)(h / 2)}, ACT_PICCO_READ_PREV);
         screen.frame().hit(Rect{0, (int16_t)(top + h / 2), (int16_t)g_w, (int16_t)(h - h / 2)}, ACT_PICCO_READ_NEXT);
@@ -4723,7 +5054,8 @@ static void render_grid(Screen &screen, const char *title)
 
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
-                                                 "Library order", "Device settings"};
+                                                 "Library order", "Night schedule", "Night starts", "Night ends",
+                                                 "Device settings"};
 
 static const char *setting_value(int row)
 {
@@ -4743,7 +5075,37 @@ static const char *setting_value(int row)
     case SET_REFRESH: return REFRESH[s_cfg.refresh];
     case SET_SLEEP: return SLEEP[s_cfg.sleep > 4 ? 0 : s_cfg.sleep];
     case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Newest in Drive first";
-    default: return "Wi-Fi, Bluetooth, auto-sleep, battery";
+    case SET_NIGHT: {
+        static char buf[64];
+        if (!s_night_on) return "Off";
+        snprintf(buf, sizeof(buf), "On: dim + quiet %02d:%02d-%02d:%02d",
+                 s_night_start / 60, s_night_start % 60,
+                 s_night_end / 60, s_night_end % 60);
+        return buf;
+    }
+    case SET_NIGHT_START: {
+        static char buf[16];
+        snprintf(buf, sizeof(buf), "%02d:%02d", s_night_start / 60, s_night_start % 60);
+        return buf;
+    }
+    case SET_NIGHT_END: {
+        static char buf[16];
+        snprintf(buf, sizeof(buf), "%02d:%02d", s_night_end / 60, s_night_end % 60);
+        return buf;
+    }
+    default: {
+        static char buf[72];
+        char ver[48];
+        current_version_display(ver, sizeof(ver));
+        struct statvfs vfs;
+        if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks) {
+            double free_gb = (double)vfs.f_bfree * vfs.f_frsize / 1073741824.0;
+            snprintf(buf, sizeof(buf), "%s - %.1f GB free on card", ver, free_gb);
+        } else {
+            snprintf(buf, sizeof(buf), "%s - Wi-Fi, battery", ver);
+        }
+        return buf;
+    }
     }
 }
 
@@ -4752,12 +5114,12 @@ static void render_settings(Screen &screen)
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
     for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(60 + i * 66), (int16_t)(g_w - 28), 60};   /* 11 rows fit 800 px */
+        Rect r{14, (int16_t)(60 + i * 52), (int16_t)(g_w - 28), 48};   /* 14 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
-        draw_text(r.x + 16, r.y + 10, FONT_M16, SET_LABELS[i], f ? Color::White : Color::Black);
-        draw_text(r.x + 16, r.y + 36, FONT_M14, setting_value(i), f ? Color::White : Color::DarkGray);
+        draw_text(r.x + 16, r.y + 4, FONT_M16, SET_LABELS[i], f ? Color::White : Color::Black);
+        draw_text(r.x + 16, r.y + 26, FONT_M14, setting_value(i), f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i));
     }
 }
@@ -4779,6 +5141,9 @@ static void activate_setting(int row)
         s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
         picco_reader_set_sort((picco_sort_t)s_sort);
         break;
+    case SET_NIGHT: s_night_on = !s_night_on; break;
+    case SET_NIGHT_START: s_night_start = (s_night_start + 60) % 1440; break;
+    case SET_NIGHT_END: s_night_end = (s_night_end + 60) % 1440; break;
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
         return;
@@ -4786,6 +5151,7 @@ static void activate_setting(int row)
     }
     save_cfg();
     apply_cfg();
+    night_apply();
     toast("Saved");
 }
 
@@ -4989,6 +5355,15 @@ static void open_lock(void)
  * A manual cycle restarts the 15 s rotation clock. */
 static void lock_action(int row)
 {
+    if (row == 3) {   /* lock-screen Continue: straight back to the book */
+        if (s_doc_path[0]) {
+            char path[192];
+            strlcpy(path, s_doc_path, sizeof(path));
+            if (!open_document(path, s_doc_manga, -1, true))
+                toast("Couldn't reopen that book");
+        } else toast("Nothing to continue yet");
+        return;
+    }
     if (s_lock_count <= 0) build_lock_cards();
     int dir = row == 1 ? -1 : 1;
     s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, dir);
@@ -5084,8 +5459,16 @@ static void render_lock(Screen &screen)
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
     draw_button(screen, Rect{(int16_t)(g_w - 164), 680, 140, 52}, "Next >",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+    if (s_doc_path[0]) {
+        char cont[72], nm[48];
+        name_without_ext(s_doc_title, nm, sizeof(nm));
+        snprintf(cont, sizeof(cont), "Continue: %.40s", nm);
+        draw_button(screen, Rect{24, 740, (int16_t)(g_w - 48), 48}, cont,
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
+    } else {
     draw_text_centered(g_w / 2, 748, FONT_M14, "Swipe or tap the card - rotates every 15s",
                        Color::DarkGray);
+    }
 }
 
 
@@ -6457,6 +6840,634 @@ static bool draw_photo_frame(Screen &screen, time_t now)
     return true;
 }
 
+/* ─── Pomodoro: 25/5 focus timer with cute dash ─────────────────────
+ * Logic in picco_focus.c; this page owns rendering, the tick, XP and
+ * the day streak (NVS). Side buttons pause/resume (handle_key
+ * bypass, like the games). ROW_BASE rows, zero new handler ids. */
+static picco_pomo_t s_pomo;
+static bool s_pomo_loaded = false;
+static int s_pomo_streak = 0;
+static uint32_t s_pomo_last_day = 0;
+static int64_t s_pomo_last_us = 0;
+static int s_pomo_shown_s = -1;
+
+static void pomo_load(void)
+{
+    if (s_pomo_loaded) return;
+    s_pomo_loaded = true;
+    picco_pomo_init(&s_pomo);
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        int32_t v = 0;
+        if (nvs_get_i32(h, "pomo_streak", &v) == ESP_OK) s_pomo_streak = (int)v;
+        nvs_get_u32(h, "pomo_day", &s_pomo_last_day);
+        nvs_close(h);
+    }
+}
+static void pomo_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i32(h, "pomo_streak", s_pomo_streak);
+    nvs_set_u32(h, "pomo_day", s_pomo_last_day);
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void open_pomo(void)
+{
+    pomo_load();
+    s_pomo_last_us = esp_timer_get_time();
+    s_pomo_shown_s = -1;
+    enter_page(HUB_POMO);
+}
+static void pomo_action(int row)
+{
+    pomo_load();
+    if (row == 0) {
+        bool running = picco_pomo_toggle(&s_pomo);
+        s_pomo_last_us = esp_timer_get_time();
+        toast(running ? (s_pomo.phase == PICCO_POMO_BREAK
+                             ? "Break time - dash stretches"
+                             : "Focus! Dash is with you")
+                      : "Paused - dash waits");
+    } else if (row == 1) {
+        picco_pomo_reset(&s_pomo);
+        toast("Reset - fresh tomato");
+    }
+    request_draw();
+}
+static bool pomo_tick(void)
+{
+    if (!s_pomo.running) return false;
+    int64_t now = esp_timer_get_time();
+    int elapsed = (int)((now - s_pomo_last_us) / 1000000);
+    if (elapsed <= 0) return false;
+    s_pomo_last_us += (int64_t)elapsed * 1000000;
+    int ev = picco_pomo_tick(&s_pomo, elapsed);
+    if (ev == 1) {   /* focus done: XP + streak */
+        dash_award_xp(picco_pomo_xp(s_pomo.cycles));
+        uint32_t today = today_ymd();
+        if (today && today != s_pomo_last_day) {
+            struct tm lt = {};
+            time_t t = time(nullptr) - 86400;
+            localtime_r(&t, &lt);
+            uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
+                                       (lt.tm_mon + 1) * 100 + lt.tm_mday);
+            s_pomo_streak = (s_pomo_last_day == yday) ? s_pomo_streak + 1 : 1;
+            s_pomo_last_day = today;
+            pomo_save();
+        }
+        toast("Focus done! Break with dash");
+    } else if (ev == 2) {
+        toast("Break over - focus again?");
+    }
+    if (s_pomo.remaining_s != s_pomo_shown_s) {
+        s_pomo_shown_s = s_pomo.remaining_s;
+        request_draw();
+        return true;
+    }
+    return ev != 0;
+}
+static void render_pomo(Screen &screen)
+{
+    pomo_load();
+    draw_header(screen, "Pomodoro", true);
+    auto &t = screen.frame().target();
+    bool focus = s_pomo.phase == PICCO_POMO_FOCUS;
+    bool brk = s_pomo.phase == PICCO_POMO_BREAK;
+    draw_dash_cute(screen, g_w / 2 - 60, 92, 12,
+                   brk ? PET_HAPPY : focus && s_pomo.running ? PET_THINK
+                                                             : PET_IDLE);
+    draw_text_centered(g_w / 2, 252, FONT_M28,
+                       brk ? "Break" : focus ? "Focus" : "Ready?");
+    char clock[16];
+    snprintf(clock, sizeof(clock), "%d:%02d", s_pomo.remaining_s / 60,
+             s_pomo.remaining_s % 60);
+    draw_text_centered(g_w / 2, 300, FONT_M48, clock);
+    /* Progress bar for this phase. */
+    int total = brk ? (s_pomo.cycles % 4 == 0 && s_pomo.cycles > 0
+                           ? PICCO_POMO_LONG_BREAK_S : PICCO_POMO_BREAK_S)
+                    : PICCO_POMO_FOCUS_S;
+    int done = total - s_pomo.remaining_s;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    Rect bar{40, 384, (int16_t)(g_w - 80), 18};
+    t.stroke(bar, Paint::solid(Color::Black), 2, 9);
+    if (done > 0)
+        t.fill(Rect{bar.x, bar.y, (int16_t)(bar.width * done / total), 18},
+               Paint::solid(Color::Black), 9);
+    char line[80];
+    snprintf(line, sizeof(line), "Tomatoes: %d   Streak: %d day%s",
+             s_pomo.cycles, s_pomo_streak, s_pomo_streak == 1 ? "" : "s");
+    draw_text_centered(g_w / 2, 424, FONT_M16, line, Color::DarkGray);
+    draw_text_centered(g_w / 2, 452, FONT_M14,
+                       "25 focus / 5 break - side buttons pause",
+                       Color::DarkGray);
+    draw_button(screen, Rect{24, 520, (int16_t)(g_w - 48), 72},
+                s_pomo.phase == PICCO_POMO_IDLE ? "Start focus"
+                : s_pomo.running ? "Pause" : "Resume",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
+    draw_button(screen, Rect{24, 608, (int16_t)(g_w - 48), 60}, "Reset",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+}
+
+/* ─── Highlights: quote shelf ───────────────────────────────────────
+ * Reader menu "* Highlight page" saves this page's opening lines to
+ * /sdcard/.picco_state/highlights.txt (and a USB-visible copy at
+ * /sdcard/Highlights.txt); sync POSTs it to Drive Picco/highlights.txt.
+ * This page lists them newest first, tap deletes (two-tap). */
+#define HIGHLIGHTS_FILE "/sdcard/.picco_state/highlights.txt"
+static char s_hl_lines[10][192];
+static int s_hl_count = 0;
+static int s_hl_total = 0;
+static int s_hl_offset = 0;    /* from the newest */
+static int s_hl_del_arm = -1;  /* row armed for delete */
+
+static void highlight_current_page(void)
+{
+    if (!picco_sd_mounted()) { toast("No microSD card"); return; }
+    size_t off = 0, total = 0;
+    const char *txt = picco_reader_page_text(&off, &total);
+    char quote[280];
+    if (!txt || picco_highlight_clean(txt, quote, sizeof(quote)) < 12) {
+        toast("Nothing to highlight on this page");
+        return;
+    }
+    char title[64];
+    name_without_ext(picco_reader_title(), title, sizeof(title));
+    int pct = total > 0 ? (int)(off * 100 / total) : -1;
+    char rec[400];
+    if (!picco_highlight_format(title, pct, quote, rec, sizeof(rec))) {
+        toast("Couldn't save highlight");
+        return;
+    }
+    mkdir("/sdcard/.picco_state", 0775);
+    bool ok = false;
+    const char *paths[2] = {HIGHLIGHTS_FILE, "/sdcard/Highlights.txt"};
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(paths[i], "ab");
+        if (f) {
+            if (fprintf(f, "%s\n", rec) >= 0 && i == 0) ok = true;
+            fclose(f);
+        }
+    }
+    s_rmenu = false;
+    toast(ok ? "Highlighted! In Apps > Highlights" : "Couldn't save highlight");
+    request_draw();
+}
+
+/* Load a window of highlights, newest first. */
+static void highlights_load(void)
+{
+    s_hl_count = 0;
+    s_hl_total = 0;
+    s_hl_del_arm = -1;
+    FILE *f = fopen(HIGHLIGHTS_FILE, "rb");
+    if (!f) return;
+    /* Count, then read the window [total-offset-10, total-offset). */
+    char line[400];
+    while (fgets(line, sizeof(line), f)) if (line[0] && line[0] != '\n') s_hl_total++;
+    if (s_hl_offset >= s_hl_total) s_hl_offset = 0;
+    int want_from = s_hl_total - s_hl_offset - 10;
+    if (want_from < 0) want_from = 0;
+    rewind(f);
+    int idx = 0;
+    char keep[10][192];
+    int kept = 0;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        if (idx >= want_from && kept < 10)
+            strlcpy(keep[kept++], line, sizeof(keep[0]));
+        idx++;
+        if (idx >= s_hl_total - s_hl_offset) break;
+    }
+    fclose(f);
+    for (int i = 0; i < kept; i++)
+        strlcpy(s_hl_lines[i], keep[kept - 1 - i], sizeof(s_hl_lines[0]));
+    s_hl_count = kept;
+}
+
+/* ─── Reading stats + battery ETA + undo delete (Harry QOL) ─────── */
+static uint32_t s_pages_today = 0, s_pages_total = 0;
+static int32_t s_pages_day = 0;
+static void stats_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_stats", NVS_READONLY, &h) != ESP_OK) return;
+    nvs_get_u32(h, "today", &s_pages_today);
+    nvs_get_u32(h, "total", &s_pages_total);
+    nvs_get_i32(h, "day", &s_pages_day);
+    nvs_close(h);
+    int32_t today = (int32_t)(time(nullptr) / 86400);
+    if (s_pages_day != today) { s_pages_today = 0; s_pages_day = today; }
+}
+static void stats_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_stats", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u32(h, "today", s_pages_today);
+    nvs_set_u32(h, "total", s_pages_total);
+    nvs_set_i32(h, "day", s_pages_day);
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void note_page_turn(void)
+{
+    static bool loaded = false;
+    if (!loaded) { stats_load(); loaded = true; }
+    int32_t today = (int32_t)(time(nullptr) / 86400);
+    if (s_pages_day != today) { s_pages_today = 0; s_pages_day = today; }
+    s_pages_today++;
+    s_pages_total++;
+    if (s_pages_total % 10 == 0) stats_save();   /* NVS wear: every 10 */
+    /* Crash recovery same page: resume state refreshed on turns too,
+     * throttled to 30 s (reader .pos/.mpos save every turn already). */
+    static int64_t s_state_us = 0;
+    int64_t now = esp_timer_get_time();
+    if (now - s_state_us > 30000000LL) { s_state_us = now; save_ui_state(); }
+}
+static char s_stats_note[256] = "";
+static void stats_action(int row)
+{
+    if (row == 0) {   /* undo delete: restore newest trash file */
+        DIR *d = opendir("/sdcard/trash");
+        struct dirent *e;
+        char newest[128] = "";
+        long best = 0;
+        if (d) {
+            while ((e = readdir(d)) != NULL) {
+                if (e->d_name[0] == '.') continue;
+                /* newest by deletion epoch in the name
+                 * (<lib>-<epoch>-<name>), not article mtime */
+                long t = 0;
+                const char *d1 = strchr(e->d_name, '-');
+                if (d1) t = strtol(d1 + 1, NULL, 10);
+                if (t <= 1700000000L) {
+                    char full[256];
+                    snprintf(full, sizeof(full), "/sdcard/trash/%.120s", e->d_name);
+                    struct stat st;
+                    t = stat(full, &st) == 0 ? (long)st.st_mtime : 0;
+                }
+                if (t >= best) {
+                    best = t;
+                    strlcpy(newest, e->d_name, sizeof(newest));
+                }
+            }
+            closedir(d);
+        }
+        if (!newest[0]) { toast("Trash is empty"); return; }
+        /* trash names are <lib>-<name>; restore into that library */
+        const char *dash = strchr(newest, '-');
+        char lib[16] = "news";
+        if (dash && dash - newest < 15) {
+            memcpy(lib, newest, (size_t)(dash - newest));
+            lib[dash - newest] = '\0';
+        }
+        /* strip <lib>-<epoch>- prefix when present */
+        const char *rest = dash ? dash + 1 : newest;
+        char *endp = nullptr;
+        long epoch = strtol(rest, &endp, 10);
+        if (epoch > 1700000000L && endp && *endp == '-') rest = endp + 1;
+        char from[256], to[256], rel[256];
+        snprintf(from, sizeof(from), "/sdcard/trash/%s", newest);
+        snprintf(to, sizeof(to), "/sdcard/%s/%s", lib, rest);
+        snprintf(rel, sizeof(rel), "%s/%s", lib, rest);
+        if (rename(from, to) == 0) {
+            picco_undelete(rel);   /* else sync re-deletes it */
+            toast("Restored from trash");
+        }
+        else toast("Restore failed (name clash?)");
+        request_draw();
+    } else if (row == 1) {   /* duplicate + broken finder (bounded scan) */
+        /* Duplicate chapters: same parsed series+vol+chapter twice.
+         * Broken: zero-byte or .part leftovers. Books/manga only,
+         * first 384 files, names only — report, never auto-delete. */
+        char (*paths)[160] = (char (*)[160])heap_caps_malloc(384 * 160, MALLOC_CAP_SPIRAM);
+        if (!paths) { toast("Out of memory"); return; }
+        int n = 0;
+        const char *roots[2] = {"/sdcard/manga", "/sdcard/books"};
+        for (int r = 0; r < 2 && n < 384; r++) {
+            DIR *d = opendir(roots[r]);
+            if (!d) continue;
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL && n < 384) {
+                if (e->d_name[0] == '.') continue;
+                snprintf(paths[n], 160, "%s/%.120s", roots[r], e->d_name);
+                n++;
+            }
+            closedir(d);
+        }
+        int dup = 0, broken = 0;
+        char first_dup[64] = "", first_bad[64] = "";
+        for (int i = 0; i < n; i++) {
+            struct stat st;
+            const char *base = strrchr(paths[i], '/');
+            base = base ? base + 1 : paths[i];
+            size_t ln = strlen(base);
+            if ((stat(paths[i], &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0) ||
+                (ln > 5 && strcmp(base + ln - 5, ".part") == 0)) {
+                broken++;
+                if (!first_bad[0]) strlcpy(first_bad, base, sizeof(first_bad));
+            }
+            picco_manga_order_t a;
+            picco_manga_order_key(paths[i], &a);
+            if (a.chap_x100 < 0) continue;
+            for (int j = i + 1; j < n; j++) {
+                picco_manga_order_t b;
+                picco_manga_order_key(paths[j], &b);
+                if (a.chap_x100 == b.chap_x100 &&
+                    a.vol_x100 == b.vol_x100 &&
+                    strcasecmp(a.series, b.series) == 0) {
+                    dup++;
+                    if (!first_dup[0]) strlcpy(first_dup, base, sizeof(first_dup));
+                    break;
+                }
+            }
+        }
+        free(paths);
+        snprintf(s_stats_note, sizeof(s_stats_note),
+                 "Scanned %d top-level items. Duplicates: %d%s%s. Broken/empty/.part: %d%s%s. Nothing deleted.",
+                 n, dup, dup ? " e.g. " : "", first_dup,
+                 broken, broken ? " e.g. " : "", first_bad);
+        request_draw();
+    }
+}
+static void open_stats(void)
+{
+    stats_load();
+    s_stats_note[0] = '\0';
+    enter_page(HUB_STATS);
+}
+static void render_stats(Screen &screen)
+{
+    draw_header(screen, "Reading stats", true);
+    draw_dash_cute(screen, 24, 84, 6, pet_mood());
+    char line[96];
+    int y = 96;
+    snprintf(line, sizeof(line), "Pages today: %u", (unsigned)s_pages_today);
+    draw_text(140, y, FONT_M20, line); y += 36;
+    snprintf(line, sizeof(line), "Pages all time: %u", (unsigned)s_pages_total);
+    draw_text(140, y, FONT_M20, line); y += 36;
+    snprintf(line, sizeof(line), "Streak: %d day%s", effective_streak(),
+             effective_streak() == 1 ? "" : "s");
+    draw_text(140, y, FONT_M20, line); y += 48;
+    if (s_doc_path[0]) {
+        char nm[48];
+        name_without_ext(s_doc_title, nm, sizeof(nm));
+        snprintf(line, sizeof(line), "Now: %.36s - %d%%", nm, s_doc_pct);
+        draw_wrapped(24, y, g_w - 48, FONT_M16, line, 2, 4, false); y += 52;
+        if (s_doc_left_chars > 0) {
+            int mins = s_doc_left_chars / 900;   /* ~900 chars/min */
+            snprintf(line, sizeof(line), "About %dh %02dm left in this book",
+                     mins / 60, mins % 60);
+            draw_text(24, y, FONT_M16, line, Color::DarkGray); y += 36;
+        }
+    }
+    muse_power_t pw = muse_state_power();
+    int pct = pw.battery_pct;
+    if (pct >= 0) {
+        /* Rough ETA at a typical 12%/day reading drain; labelled. */
+        snprintf(line, sizeof(line), "Battery %d%% - roughly %.1f days of reading",
+                 pct, pct / 12.0);
+        draw_wrapped(24, y, g_w - 48, FONT_M16, line, 2, 4, false); y += 52;
+    }
+    /* Storage meter */
+    struct statvfs vfs;
+    if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks) {
+        uint64_t total = (uint64_t)vfs.f_blocks * vfs.f_frsize;
+        uint64_t freeb = (uint64_t)vfs.f_bfree * vfs.f_frsize;
+        int used_pct = (int)((total - freeb) * 100 / total);
+        snprintf(line, sizeof(line), "microSD: %.1f GB free of %.1f GB (%d%% used)",
+                 freeb / 1073741824.0, total / 1073741824.0, used_pct);
+        draw_wrapped(24, y, g_w - 48, FONT_M16, line, 2, 4, false); y += 40;
+        auto &t = screen.frame().target();
+        t.stroke(Rect{24, (int16_t)y, (int16_t)(g_w - 48), 18},
+                 Paint::solid(Color::Black), 2, 8);
+        t.fill(Rect{26, (int16_t)(y + 2),
+                    (int16_t)((g_w - 52) * used_pct / 100), 14},
+               Paint::solid(Color::Black), 6);
+        y += 40;
+    }
+    draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
+                "Undo delete (restore from trash)",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+    y += 68;
+    draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
+                "Find duplicates + broken files",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+    y += 68;
+    if (s_stats_note[0])
+        draw_wrapped(24, y, g_w - 48, FONT_M14, s_stats_note, 5, 4, false,
+                     Color::DarkGray);
+}
+
+
+/* ─── Maps packs (Harry: Google Maps via send-from-app) ───────────
+ * /sdcard/maps/<name>.txt directions + <name>.png/.jpg static map,
+ * synced from Drive Picco/Maps. Companion route documented in
+ * Code.gs. No transit (Harry). */
+static char s_map_names[24][64];
+static int s_map_count = 0, s_map_at = -1;
+static uint8_t *s_map_bw1 = nullptr;
+static bool s_map_img_ok = false;
+static void maps_scan(void)
+{
+    s_map_count = 0;
+    DIR *d = opendir("/sdcard/maps");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s_map_count < 24) {
+        size_t n = strlen(e->d_name);
+        if (n > 4 && strcasecmp(e->d_name + n - 4, ".txt") == 0) {
+            strlcpy(s_map_names[s_map_count], e->d_name, 64);
+            s_map_names[s_map_count][n - 4] = '\0';
+            s_map_count++;
+        }
+    }
+    closedir(d);
+}
+static void maps_show(int at)
+{
+    s_map_at = at;
+    s_map_img_ok = false;
+    if (at < 0 || at >= s_map_count) return;
+    if (!s_map_bw1)
+        s_map_bw1 = (uint8_t *)heap_caps_malloc(60 * 500, MALLOC_CAP_SPIRAM);
+    if (!s_map_bw1) return;
+    const char *exts[3] = {".png", ".jpg", ".jpeg"};
+    for (int i = 0; i < 3 && !s_map_img_ok; i++) {
+        char path[160];
+        snprintf(path, sizeof(path), "/sdcard/maps/%s%s",
+                 s_map_names[at], exts[i]);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        s_map_img_ok =
+            picco_comics_render_bw1(path, s_map_bw1, 480, 500) ==
+            PICCO_COMIC_RENDER_OK;
+    }
+}
+static void open_maps(void)
+{
+    maps_scan();
+    maps_show(s_map_count ? 0 : -1);
+    enter_page(HUB_MAPS);
+}
+static void maps_action(int row)
+{
+    if (row < 20 && row < s_map_count) maps_show(row);
+    else if (row == 20 && s_map_at > 0) maps_show(s_map_at - 1);
+    else if (row == 21 && s_map_at + 1 < s_map_count) maps_show(s_map_at + 1);
+    request_draw();
+}
+static void render_maps(Screen &screen)
+{
+    draw_header(screen, "Maps", true);
+    if (s_map_count == 0) {
+        draw_dash_cute(screen, g_w / 2 - 50, 180, 10, PET_IDLE);
+        draw_wrapped(30, 360, g_w - 60, FONT_M16,
+                     "No map packs yet. Send one from the app: it lands "
+                     "in Drive Picco/Maps as a map image + directions, "
+                     "and sync brings it here for offline use.",
+                     6, 6, true, Color::DarkGray);
+        return;
+    }
+    int y = 66;
+    for (int i = 0; i < s_map_count && i < 4; i++) {
+        draw_button(screen, Rect{14, (int16_t)y, (int16_t)(g_w - 28), 44},
+                    s_map_names[i],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
+                    i == s_map_at);
+        y += 52;
+    }
+    if (s_map_img_ok && s_map_bw1) {
+        auto &t = screen.frame().target();
+        freeink::ui::BitmapRef bmp;
+        bmp.data = s_map_bw1;
+        bmp.width = 480;
+        bmp.height = 500;
+        bmp.format = freeink::ui::BitmapFormat::BW1;
+        bmp.progmem = false;
+        int mh = g_h - y - 240;
+        if (mh > 500) mh = 500;
+        if (mh < 120) mh = 120;
+        t.bitmap(Rect{0, (int16_t)y, 480, (int16_t)mh}, bmp,
+                 freeink::ui::BitmapMode::Stretch);
+        y += mh;
+    }
+    /* Directions steps (first ~1200 chars) */
+    char path[160];
+    snprintf(path, sizeof(path), "/sdcard/maps/%s.txt",
+             s_map_names[s_map_at]);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        static char steps[1200];
+        size_t n = fread(steps, 1, sizeof(steps) - 1, f);
+        steps[n] = '\0';
+        fclose(f);
+        int room = g_h - y - 70;
+        if (room > 40)
+            draw_wrapped(20, y + 8, g_w - 40, FONT_M14, steps,
+                         room / 20, 4, false);
+    }
+    draw_button(screen, Rect{14, (int16_t)(g_h - 60), 140, 48}, "< Prev",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20));
+    draw_button(screen, Rect{(int16_t)(g_w - 154), (int16_t)(g_h - 60), 140, 48},
+                "Next >", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 21));
+}
+
+static void open_highlights(void)
+{
+    s_hl_offset = 0;
+    highlights_load();
+    enter_page(HUB_HIGHLIGHTS);
+}
+static void highlights_delete(int row)
+{
+    /* Rewrite without the tapped record (newest-first row -> file idx). */
+    int file_idx = s_hl_total - s_hl_offset - 1 - row;
+    FILE *in = fopen(HIGHLIGHTS_FILE, "rb");
+    if (!in) return;
+    char tmp_path[64];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", HIGHLIGHTS_FILE);
+    FILE *out = fopen(tmp_path, "wb");
+    if (!out) { fclose(in); return; }
+    char line[400];
+    int idx = 0;
+    while (fgets(line, sizeof(line), in)) {
+        if (!line[0] || line[0] == '\n') continue;
+        if (idx++ == file_idx) continue;
+        fputs(line, out);
+        if (!strchr(line, '\n')) fputc('\n', out);
+    }
+    fclose(in);
+    fclose(out);
+    remove(HIGHLIGHTS_FILE);
+    rename(tmp_path, HIGHLIGHTS_FILE);
+    /* Refresh the USB-visible copy from the primary. */
+    FILE *src = fopen(HIGHLIGHTS_FILE, "rb");
+    FILE *dst = fopen("/sdcard/Highlights.txt", "wb");
+    if (src && dst) {
+        char buf[512];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), src)) > 0) fwrite(buf, 1, n, dst);
+    }
+    if (src) fclose(src);
+    if (dst) fclose(dst);
+    toast("Highlight deleted");
+    highlights_load();
+}
+static void highlights_action(int row)
+{
+    if (row == 8) {   /* Older */
+        if (s_hl_offset + 10 < s_hl_total) s_hl_offset += 10;
+        highlights_load();
+    } else if (row == 9) {   /* Newer */
+        s_hl_offset = s_hl_offset >= 10 ? s_hl_offset - 10 : 0;
+        highlights_load();
+    } else if (row >= 0 && row < s_hl_count) {
+        if (s_hl_del_arm == row) highlights_delete(row);
+        else {
+            s_hl_del_arm = row;
+            toast("Tap again to delete this highlight");
+        }
+    }
+    request_draw();
+}
+static void render_highlights(Screen &screen)
+{
+    draw_header(screen, "Highlights", true);
+    auto &t = screen.frame().target();
+    draw_dash_cute(screen, 24, 70, 5, PET_HAPPY);
+    char line[80];
+    snprintf(line, sizeof(line), "%d saved - syncs to Drive highlights.txt",
+             s_hl_total);
+    draw_text(96, 86, FONT_M14, line, Color::DarkGray);
+    if (s_hl_count == 0) {
+        draw_wrapped(24, 220, g_w - 48, FONT_M16,
+                     "No highlights yet. In a book, swipe down for the "
+                     "menu and tap \"* Highlight page\".",
+                     4, 6, true, Color::DarkGray);
+        return;
+    }
+    for (int i = 0; i < s_hl_count; i++) {
+        Rect r{14, (int16_t)(140 + i * 56), (int16_t)(g_w - 28), 50};
+        bool armed = s_hl_del_arm == i;
+        if (armed) t.fill(r, Paint::solid(Color::Black), 10);
+        else t.stroke(r, Paint::solid(Color::Black), 2, 10);
+        draw_wrapped(r.x + 12, r.y + 6, r.width - 24, FONT_M14,
+                     s_hl_lines[i], 2, 2, false,
+                     armed ? Color::White : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+    }
+    if (s_hl_offset + 10 < s_hl_total)
+        draw_button(screen, Rect{14, 716, 140, 52}, "Older",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    if (s_hl_offset > 0)
+        draw_button(screen, Rect{(int16_t)(g_w - 154), 716, 140, 52}, "Newer",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+}
+
 static void render_sleep(Screen &screen)
 {
     auto &t = screen.frame().target();
@@ -6711,7 +7722,8 @@ static void draw_trash_button(Screen &screen)
 /* A page turn; in News, turning past the end (or before the start) moves to the next article. */
 static void reader_turn(int dir)
 {
-    note_reading_today();   /* every turn counts: keys, swipes, side buttons */
+    note_reading_today();
+    note_page_turn();   /* every turn counts: keys, swipes, side buttons */
     if (doc_is_news()) {
         size_t off = 0, total = 0;
         picco_reader_page_text(&off, &total);
@@ -6806,8 +7818,8 @@ static const char *reader_help(bool manga)
     if (s_cfg.zones == 1)
         return manga ? "Tap the bottom half: next page. Top half: back. Hold: chapter."
                      : "Tap the bottom half: next page. Top half: back. Hold: next or previous chapter.";
-    return manga ? "Tap the right side: next page. Left side: back. Hold: chapter."
-                 : "Tap the right side: next page. Left side: back. Hold: next or previous chapter.";
+    return manga ? "Tap right third: next. Left third: back. Middle: menu."
+                 : "Tap right third: next. Left third: back. Middle: menu. Hold: chapter.";
 }
 
 static void draw_reader_hint(Screen &screen, bool manga)
@@ -6833,7 +7845,7 @@ static void reader_menu_button(Screen &screen, int col, int row, const char *lab
 static void draw_reader_menu(Screen &screen, bool manga)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 60 + 4 * 62 + 150;
+    const int panel_h = 60 + (manga ? 4 : 5) * 62 + 150;
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
     char title[64];
@@ -6860,6 +7872,18 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 0, 3, s_cfg.dark ? "Dark: on" : "Dark: off", 6);
         reader_menu_button(screen, 1, 3,
                            s_landscape_read ? "Sideways: on" : "Sideways: off", 9);
+        /* Highlights: ROW_BASE ids, page-checked in on_row (zero new
+         * handler ids). Save this page's opening as a quote. */
+        {
+            const int w = (g_w - 44) / 2, h = 52;
+            Rect r0{14, (int16_t)(60 + 4 * 62), (int16_t)w, (int16_t)h};
+            Rect r1{(int16_t)(14 + w + 16), (int16_t)(60 + 4 * 62),
+                    (int16_t)w, (int16_t)h};
+            draw_button(screen, r0, "* Highlight page",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
+            draw_button(screen, r1, "Highlights",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+        }
     }
     {
         uint8_t bri = 0, warm = 0;
@@ -6891,6 +7915,7 @@ static bool quick_allowed(void)
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
     case HUB_TETRIS: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
+    case HUB_POMO: case HUB_HIGHLIGHTS: case HUB_STATS: case HUB_MAPS:
     case HUB_OPENING:
         return false;
     default:
@@ -6960,6 +7985,7 @@ static void endcard_show(bool manga)
     s_endcard = true;
     s_endcard_manga = manga;
     s_endcard_stars = 0;
+    s_endcard_until_us = manga ? esp_timer_get_time() + 15000000LL : 0;
     s_rmenu = false;
     s_quick = false;
     apply_orientation();
@@ -7003,6 +8029,7 @@ static void endcard_rate(int stars)
 }
 static void endcard_action(int row)
 {
+    if (row != 0) s_endcard_until_us = 0;   /* any tap cancels auto-next */
     switch (row) {
     case 0:   /* Next chapter */
         s_endcard = false;
@@ -7037,6 +8064,10 @@ static void endcard_action(int row)
     case 7:
         s_endcard = false;
         go_home();
+        break;
+    case 9:   /* sleep timer after chapter: sleep now */
+        s_endcard = false;
+        begin_sleep();
         break;
     default:   /* Keep reading */
         s_endcard = false;
@@ -7079,17 +8110,44 @@ static void draw_end_card(Screen &screen)
     }
     ebtn(2, "* Add to favorites", 6);
     ebtn(3, "Home", 7);
-    ebtn(4, "Keep reading", 8);
+    /* Keep reading + Sleep after chapter, side by side */
+    draw_button(screen, Rect{28, (int16_t)(330 + 4 * (bh + 12)),
+                             (int16_t)((bw - 12) / 2), (int16_t)bh},
+                "Keep reading", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    draw_button(screen, Rect{(int16_t)(28 + (bw + 12) / 2),
+                             (int16_t)(330 + 4 * (bh + 12)),
+                             (int16_t)((bw - 12) / 2), (int16_t)bh},
+                "Sleep now", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+    if (s_endcard_until_us) {
+        int left = (int)((s_endcard_until_us - esp_timer_get_time()) / 1000000);
+        if (left < 0) left = 0;
+        char cd[64];
+        snprintf(cd, sizeof(cd), "Next chapter in %ds - tap anything to stay", left);
+        draw_text_centered(g_w / 2, 330 + 5 * (bh + 12) + 4, FONT_M14, cd,
+                           Color::DarkGray);
+    }
 }
 
 /* A manga page turn; zoomed, the next quarter first (manga order), then the next page. */
 static void manga_turn(int dir)
 {
-    note_reading_today();   /* manga swipes/side buttons count too */
+    note_reading_today();
+    note_page_turn();   /* manga swipes/side buttons count too */
     int p = picco_manga_current_page();
     if (s_manga_zoom) {
-        if (dir > 0 && s_zoom_q < 3) { s_zoom_q++; show_manga_page(p); return; }
-        if (dir < 0 && s_zoom_q > 0) { s_zoom_q--; show_manga_page(p); return; }
+        /* Pan in manga order: right-top -> left-top -> right-bottom
+         * -> left-bottom, then turn. Drag-pan approximation: taps. */
+        static const int pan[4][2] = {{750,250},{250,250},{750,750},{250,750}};
+        if (dir > 0 && s_zoom_q < 3) {
+            s_zoom_q++;
+            s_zoom_cx = pan[s_zoom_q][0]; s_zoom_cy = pan[s_zoom_q][1];
+            show_manga_page(p); return;
+        }
+        if (dir < 0 && s_zoom_q > 0) {
+            s_zoom_q--;
+            s_zoom_cx = pan[s_zoom_q][0]; s_zoom_cy = pan[s_zoom_q][1];
+            show_manga_page(p); return;
+        }
     }
     int np = p + dir;
     if (np < 0 || np >= picco_manga_page_count()) {
@@ -7098,6 +8156,10 @@ static void manga_turn(int dir)
         return;
     }
     s_zoom_q = dir > 0 ? 0 : 3;
+    if (s_manga_zoom) {
+        static const int pan[4][2] = {{750,250},{250,250},{750,750},{250,750}};
+        s_zoom_cx = pan[s_zoom_q][0]; s_zoom_cy = pan[s_zoom_q][1];
+    }
     show_manga_page(np);
     s_manga_page_saved = np;
 }
@@ -7154,8 +8216,8 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     if (id == 8 && s_quick) { s_quick = false; apply_orientation(); request_draw(); return; }
     bool manga = s_page == HUB_MANGA_READ;
     switch (id) {
-    case 0: if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
-    case 1: if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); break;
+    case 0: if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
+    case 1: if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
     case 2: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg(); break;
     case 3: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg(); break;
     case 4: case 5:
@@ -7166,6 +8228,8 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
         if (manga) {
             s_manga_zoom = !s_manga_zoom;
             s_zoom_q = 0;
+            s_zoom_cx = 750; s_zoom_cy = 250;
+            zoom_remember_series();
             s_rmenu = false;
             show_manga_page(picco_manga_current_page());
             return;
@@ -9371,6 +10435,19 @@ static void auto_sync_tick(int64_t now_us)
         s_crash_try_us = now_us + 120000000LL;
         picco_logs_upload_async("after a crash");
     }
+    {   /* NTP: on Wi-Fi join, then daily. RTC drift is corrected in
+         * the sync callback; header "~" marks a stale clock. */
+        static bool s_was_online = false;
+        static int64_t s_ntp_try_us = 0;
+        bool online = wifi_online(nullptr, 0);
+        int64_t last = picco_ntp_last_sync();
+        bool due = last == 0 || (int64_t)time(nullptr) - last > 24 * 3600;
+        if (online && (!s_was_online || due) && now_us > s_ntp_try_us) {
+            s_ntp_try_us = now_us + 300000000LL;   /* retry at most 5-minutely */
+            picco_ntp_sync_now();
+        }
+        s_was_online = online;
+    }
     if (picco_safemode_active()) return;   /* crash logs yes; autosync/briefing no */
     if (!s_living_wake && picco_sd_mounted() && wifi_online(nullptr, 0) &&
         picco_briefing_stale(6 * 3600))
@@ -10246,6 +11323,12 @@ void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
 
 void picco_hub_setup(App &app)
 {
+    {
+        char ver[48];
+        current_version_display(ver, sizeof(ver));
+        ESP_LOGI("picco.hub", "Picco version %s (full %s)", ver,
+                 esp_app_get_description()->version);
+    }
     if (!s_items)
         s_items = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t), MALLOC_CAP_SPIRAM);
     if (!s_opds_entries)
@@ -10454,12 +11537,41 @@ void picco_hub_screen(Screen &screen)
     case HUB_SAYS:       render_says(screen); break;
     case HUB_PUZZLE:     render_puzzle(screen); break;
     case HUB_DRAW:       render_draw(screen); break;
+    case HUB_POMO:       render_pomo(screen); break;
+    case HUB_HIGHLIGHTS: render_highlights(screen); break;
+    case HUB_STATS:      render_stats(screen); break;
+    case HUB_MAPS:       render_maps(screen); break;
     case HUB_SYNC:       render_sync(screen); break;
     case HUB_FRONTLIGHT: render_frontlight(screen); break;
     case HUB_KEYBOARD:   render_keyboard(screen); break;
     }
     if (s_endcard) draw_end_card(screen);
     else if (s_quick) draw_quick_settings(screen);
+    /* Clock + battery pinned on pages without the standard header
+     * (games, manga, sleep/boot excluded: sleep screen is the clock). */
+    if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+        s_page == HUB_CANTONESE || s_page == HUB_MANGA_READ) {
+        auto &t = screen.frame().target();
+        t.fill(Rect{(int16_t)(g_w - 150), 0, 150, 30},
+               Paint::solid(Color::White));
+        int bat_left = draw_battery_chip(screen, g_w - 8, 6);
+        draw_clock_chip(screen, bat_left, 6);
+    }
+    /* Sync ETA prominent (Harry): black banner under the header on
+     * every page while a sync runs, with series/chapter + rate/ETA
+     * from the status line. Not on sleep (its own line) or boot. */
+    {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        if (sy.running && s_page != HUB_SLEEP && s_page != HUB_BOOT &&
+            !s_quick && !s_endcard) {
+            auto &t = screen.frame().target();
+            t.fill(Rect{0, 57, (int16_t)g_w, 30}, Paint::solid(Color::Black));
+            char line[112];
+            snprintf(line, sizeof(line), "Syncing: %.90s", sy.status);
+            draw_text_centered(g_w / 2, 63, FONT_M14, line, Color::White);
+        }
+    }
 }
 
 bool picco_hub_active(void) { return s_active; }
@@ -10657,6 +11769,15 @@ static void apply_key(int key)
         else if (s_story_view == 1 && key == PICCO_KEY_DOWN) story_action(6);
         else request_draw();
         break;
+    case HUB_POMO:
+        /* Side buttons pause/resume; Select too. */
+        pomo_action(0);
+        break;
+    case HUB_HIGHLIGHTS:
+        if (key == PICCO_KEY_DOWN) highlights_action(8);
+        else if (key == PICCO_KEY_UP) highlights_action(9);
+        else { go_back(); return; }
+        break;
     case HUB_COMICS:
         /* Side buttons: Left/Newer, Right/Older (doomscroll). */
         if (key == PICCO_KEY_UP) comic_turn(-1);
@@ -10727,6 +11848,7 @@ static void handle_key(int key)
     }
     if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
+        s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
         /* Toddler-proof: no double-press Search, no long-press
          * shortcuts; every side press is just the next card. */
@@ -10808,6 +11930,18 @@ static void arm_sleep_timer(void)
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
+    if (night_blocks_quiet()) {
+        /* Sleep through quiet hours: wake at night end (+2 min) for
+         * the morning sync instead of hourly dark wakes. */
+        time_t now = time(nullptr);
+        struct tm lt = {};
+        localtime_r(&now, &lt);
+        int now_min = lt.tm_hour * 60 + lt.tm_min;
+        int until = s_night_end - now_min;
+        if (until <= 0) until += 1440;
+        uint64_t night_us = (uint64_t)(until + 2) * 60 * 1000000ULL;
+        if (!next_us || night_us > next_us) next_us = night_us;
+    }
     int guard = battery_guard_level();
     if (guard == 2) next_us = 0;   /* critical: Power/USB plug-in still wakes */
     else if (guard == 1 && next_us && next_us < 6ULL * 3600 * 1000000)
@@ -10816,6 +11950,34 @@ static void arm_sleep_timer(void)
 }
 
 /* Timer wake: join Wi-Fi (up to 40 s), sync (up to 4 min). True while busy. */
+
+/* Offline pack (Harry): quiet wake caches briefing + news/manga
+ * (sync, manga read-order so next chapters land first) + comics,
+ * ~2 h of reading, then sleeps. Comics run on their own task;
+ * quiet_sync_step joins it before cards/OTA. */
+static void offline_comics_task(void *arg)
+{
+    (void)arg;
+    picco_comic_t meta;
+    char path[96], err[64];
+    if (picco_comics_load(0, &meta, path, sizeof(path), err, sizeof(err)) >= 0) {
+        for (int i = 1; i <= 5 && meta.num - i > 0; i++)
+            picco_comics_prefetch(meta.num - i);
+    }
+    s_offline_comics_busy = false;
+    picco_task_exit();
+}
+static bool offline_comics_start(void)
+{
+    if (s_offline_comics_busy || heavy_busy_what()) return false;
+    s_offline_comics_busy = true;
+    if (xTaskCreatePinnedToCore(offline_comics_task, "offline_comics",
+                                8192, nullptr, 3, nullptr, 1) != pdPASS) {
+        s_offline_comics_busy = false;
+        return false;
+    }
+    return true;
+}
 static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
@@ -10826,6 +11988,13 @@ static bool quiet_sync_step(void)
         /* Low battery: skip the quiet sync/briefing/OTA and go straight
          * back to sleep. Not a sync — no healthy mark, no timestamps. */
         ESP_LOGI("picco.hub", "battery guardian: quiet wake skipped, battery low");
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 0 && night_blocks_quiet()) {
+        /* Night schedule: no quiet-wake sync/OTA in quiet hours
+         * unless charging (night_blocks_quiet exempts USB/charging). */
+        ESP_LOGI("picco.hub", "night schedule: quiet wake skipped");
         s_state = 2;
         return false;
     }
@@ -10852,6 +12021,7 @@ static bool quiet_sync_step(void)
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
+        if (offline_comics_start()) { s_state = 5; return true; }
         /* Cached API cards, while Wi-Fi is already up. State 4 waits
          * for the fetch to finish before OTA: TLS/SD writes must
          * never overlap flash writes. Each GET has a 15 s timeout,
@@ -10862,6 +12032,17 @@ static bool quiet_sync_step(void)
             return true;
         }
         /* Then a new build, if there is one: it installs and comes back asleep. */
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 5) {
+        if (s_offline_comics_busy || picco_briefing_busy()) return true;
+        if (!heavy_busy_what() &&
+            picco_apicards_refresh_start() == ESP_OK) {
+            s_state = 4;
+            return true;
+        }
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
         return false;
@@ -10977,6 +12158,7 @@ static bool finish_async_open(void)
         return true;
     }
     strlcpy(s_doc_path, s_open_path, sizeof(s_doc_path));
+    fontmap_apply(s_doc_path);
     s_feed_pos = s_feed_count = 0;
     picco_news_mark_read(s_doc_path);
     s_rmenu = false;
@@ -11007,6 +12189,21 @@ static bool finish_async_open(void)
 
 static bool hub_tick_inner(void)
 {
+    {   /* night dim flips at the schedule edges (checked ~1/min) */
+        static int64_t s_night_check_us = 0;
+        int64_t now_us = esp_timer_get_time();
+        if (now_us >= s_night_check_us) {
+            s_night_check_us = now_us + 60000000LL;
+            if (s_page != HUB_SLEEP && s_page != HUB_BOOT) night_apply();
+        }
+    }
+    if (s_endcard && s_endcard_until_us) {
+        static int s_cd_seen = -1;
+        int left = (int)((s_endcard_until_us - esp_timer_get_time()) / 1000000);
+        if (left <= 0) { s_endcard_until_us = 0; endcard_action(0); return true; }
+        if (left != s_cd_seen) { s_cd_seen = left; request_draw(); return true; }
+    }
+    if (s_active && s_page == HUB_POMO && pomo_tick()) return true;
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;

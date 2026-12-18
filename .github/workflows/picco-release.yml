@@ -28,9 +28,18 @@ jobs:
       - name: Version from the tag
         id: ver
         run: |
+          # Harry's version name: date-time in his local MST,
+          # YYYY-MM-DD-HMM (e.g. 2026-12-18-951), hash small after +.
+          NAME="$(TZ=America/Whitehorse date +'%Y-%m-%d-%-H%M')"
           VERSION="${GITHUB_REF_NAME#picco-v}"
-          [ "$GITHUB_REF_TYPE" = "tag" ] || VERSION="0.0.0-dev.${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            VERSION="${NAME}+${GITHUB_SHA::7}"
+          else
+            NAME="$VERSION"
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Build (ESP-IDF v6.0.3, esp32s3)
         uses: espressif/esp-idf-ci-action@v1
@@ -49,6 +58,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
+          NAME="${{ steps.ver.outputs.name }}"
+          COMMIT="${{ steps.ver.outputs.commit }}"
           mkdir -p dist
           cp esp32/build-boox-picco/muse-gadget.bin dist/picco-firmware.bin
           cp esp32/build-boox-picco/partition_table/partition-table.bin dist/picco-partition-table.bin
@@ -61,6 +72,8 @@ jobs:
           {
             "board": "boox-picco",
             "version": "${VERSION}",
+            "name": "${NAME}",
+            "commit": "${COMMIT}",
             "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${REL}/picco-firmware.bin",
             "sha256": "${SHA}",
             "size": ${SIZE}
@@ -92,6 +105,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.ver.outputs.version }}
+          NAME: ${{ steps.ver.outputs.name }}
+          COMMIT: ${{ steps.ver.outputs.commit }}
         run: |
           set -euo pipefail
           VERSIONED="dist/picco-firmware-${GITHUB_SHA::7}.bin"
@@ -120,7 +135,8 @@ jobs:
           SHA=$(sha256sum dist/picco-firmware.bin | cut -d' ' -f1)
           SIZE=$(stat -c %s dist/picco-firmware.bin)
           python3 .github/scripts/picco_versions.py \
-            --version "$VERSION" --sha256 "$SHA" --size "$SIZE" \
+            --version "$VERSION" --name "$NAME" --commit "$COMMIT" \
+            --sha256 "$SHA" --size "$SIZE" \
             --repo "$GITHUB_REPOSITORY" \
             --old /tmp/picco-old/versions.json \
             --seed-latest /tmp/picco-old/latest.json \

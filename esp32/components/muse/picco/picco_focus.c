@@ -1,0 +1,354 @@
+/*
+ * BOOX Picco — night schedule, Pomodoro, highlights, sync ETA.
+ * Pure logic; see picco_focus.h.
+ */
+
+#include "picco_focus.h"
+
+#include <stdio.h>
+#include <string.h>
+
+bool picco_night_active(bool enabled, int start_min, int end_min,
+                        int now_min)
+{
+    if (!enabled) return false;
+    start_min %= 1440; if (start_min < 0) start_min += 1440;
+    end_min %= 1440;   if (end_min < 0) end_min += 1440;
+    now_min %= 1440;   if (now_min < 0) now_min += 1440;
+    if (start_min == end_min) return false;      /* half-set: never */
+    if (start_min < end_min)                     /* same-day window */
+        return now_min >= start_min && now_min < end_min;
+    return now_min >= start_min || now_min < end_min;   /* wraps */
+}
+
+int picco_night_brightness(int saved_pct)
+{
+    if (saved_pct <= 0) return 0;        /* light was off: stay off */
+    if (saved_pct < 15) return saved_pct;
+    return 15;                           /* dim, still readable */
+}
+
+void picco_pomo_init(picco_pomo_t *p)
+{
+    if (!p) return;
+    p->phase = PICCO_POMO_IDLE;
+    p->remaining_s = PICCO_POMO_FOCUS_S;
+    p->cycles = 0;
+    p->running = false;
+}
+
+bool picco_pomo_toggle(picco_pomo_t *p)
+{
+    if (!p) return false;
+    if (p->phase == PICCO_POMO_IDLE) {
+        p->phase = PICCO_POMO_FOCUS;
+        p->remaining_s = PICCO_POMO_FOCUS_S;
+        p->running = true;
+    } else {
+        p->running = !p->running;
+    }
+    return p->running;
+}
+
+void picco_pomo_reset(picco_pomo_t *p)
+{
+    if (!p) return;
+    int cycles = p->cycles;   /* the sitting's count survives a reset */
+    picco_pomo_init(p);
+    p->cycles = cycles;
+}
+
+int picco_pomo_tick(picco_pomo_t *p, int elapsed_s)
+{
+    if (!p || !p->running || elapsed_s <= 0 ||
+        p->phase == PICCO_POMO_IDLE)
+        return 0;
+    if (elapsed_s < p->remaining_s) {
+        p->remaining_s -= elapsed_s;
+        return 0;
+    }
+    int leftover = elapsed_s - p->remaining_s;
+    if (p->phase == PICCO_POMO_FOCUS) {
+        p->cycles++;
+        p->phase = PICCO_POMO_BREAK;
+        p->remaining_s = (p->cycles % 4 == 0)
+                             ? PICCO_POMO_LONG_BREAK_S
+                             : PICCO_POMO_BREAK_S;
+        if (leftover < p->remaining_s) p->remaining_s -= leftover;
+        else p->remaining_s = 1;   /* one transition per call */
+        return 1;
+    }
+    p->phase = PICCO_POMO_FOCUS;
+    p->remaining_s = PICCO_POMO_FOCUS_S;
+    if (leftover < p->remaining_s) p->remaining_s -= leftover;
+    else p->remaining_s = 1;
+    return 2;
+}
+
+int picco_pomo_xp(int cycles_done)
+{
+    if (cycles_done <= 0) return 0;
+    return cycles_done % 4 == 0 ? 25 : 10;   /* set of four pays more */
+}
+
+size_t picco_highlight_clean(const char *in, char *out, size_t cap)
+{
+    if (!in || !out || cap < 8) return 0;
+    size_t o = 0;
+    bool pending_space = false;
+    for (const char *p = in; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == 0x01) {   /* \x01IMG <path>: skip to end of line */
+            while (*p && *p != '\n') p++;
+            if (!*p) break;
+            pending_space = o > 0;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            pending_space = o > 0;
+            continue;
+        }
+        if (c < 0x20) continue;   /* other control bytes */
+        if (pending_space) {
+            if (o + 1 >= cap - 4) break;
+            out[o++] = ' ';
+            pending_space = false;
+        }
+        if (o + 1 >= cap - 4) break;
+        out[o++] = (char)c;
+    }
+    /* Truncated mid-text: back off to a word boundary, add "...". */
+    bool truncated = false;
+    {
+        const char *p = in;
+        size_t seen = 0;
+        /* Cheap check: is there quotable text past what we kept? */
+        while (*p && seen <= o + 8) {
+            if ((unsigned char)*p >= 0x20) seen++;
+            p++;
+        }
+        truncated = *p != '\0' && o >= cap - 8;
+    }
+    if (truncated) {
+        while (o > 0 && out[o - 1] != ' ') o--;
+        if (o > 0) o--;   /* the space itself */
+        if (o + 4 < cap) {
+            memcpy(out + o, "...", 3);
+            o += 3;
+        }
+    }
+    out[o] = '\0';
+    return o;
+}
+
+size_t picco_highlight_format(const char *book, int pct,
+                              const char *quote, char *out, size_t cap)
+{
+    if (!book || !book[0] || !quote || !quote[0] || !out || cap < 16)
+        return 0;
+    int n;
+    if (pct >= 0 && pct <= 100)
+        n = snprintf(out, cap, "%s | %d%% | %s", book, pct, quote);
+    else
+        n = snprintf(out, cap, "%s | %s", book, quote);
+    if (n < 0) return 0;
+    return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+int picco_sync_eta(int done, int total, int elapsed_s, int *rate_x10)
+{
+    if (rate_x10) *rate_x10 = 0;
+    if (done <= 0 || total <= 0 || elapsed_s <= 0) return -1;
+    if (done >= total) {
+        if (rate_x10) *rate_x10 = done * 10 / elapsed_s;
+        return 0;
+    }
+    if (rate_x10) *rate_x10 = done * 10 / elapsed_s;
+    /* ETA from the average rate; downloads are bursty (skips fly,
+     * pages crawl) so this is "about", and the text says so. */
+    long eta = (long)(total - done) * elapsed_s / done;
+    return eta > 86400 ? 86400 : (int)eta;
+}
+
+size_t picco_sync_progress_text(char *out, size_t cap, int done,
+                                int total, int elapsed_s)
+{
+    if (!out || cap < 16) return 0;
+    int rate_x10 = 0;
+    int eta = picco_sync_eta(done, total, elapsed_s, &rate_x10);
+    int n;
+    if (eta < 0) {
+        n = snprintf(out, cap, "%d of %d items...", done, total);
+    } else if (eta == 0) {
+        n = snprintf(out, cap, "%d of %d items - done", done, total);
+    } else if (eta < 90) {
+        n = snprintf(out, cap, "%d of %d - %d.%d/s, about %d s left",
+                     done, total, rate_x10 / 10, rate_x10 % 10, eta);
+    } else {
+        n = snprintf(out, cap, "%d of %d - %d.%d/s, about %d min left",
+                     done, total, rate_x10 / 10, rate_x10 % 10,
+                     (eta + 30) / 60);
+    }
+    if (n < 0) return 0;
+    return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+void picco_version_label(const char *version, char *name, size_t name_cap,
+                         char *hash, size_t hash_cap)
+{
+    if (name && name_cap) name[0] = '\0';
+    if (hash && hash_cap) hash[0] = '\0';
+    if (!version || !version[0]) {
+        if (name && name_cap) snprintf(name, name_cap, "?");
+        return;
+    }
+    const char *plus = strchr(version, '+');
+    if (plus && plus != version) {
+        size_t n = (size_t)(plus - version);
+        if (name && name_cap) {
+            if (n >= name_cap) n = name_cap - 1;
+            memcpy(name, version, n);
+            name[n] = '\0';
+        }
+        if (hash && hash_cap) snprintf(hash, hash_cap, "%s", plus + 1);
+        return;
+    }
+    /* Old CI: 0.0.0-dev.<sha7> — name stays, hash is the suffix. */
+    const char *dot = strrchr(version, '.');
+    if (name && name_cap) snprintf(name, name_cap, "%s", version);
+    if (hash && hash_cap && dot && strlen(dot + 1) >= 7)
+        snprintf(hash, hash_cap, "%s", dot + 1);
+}
+
+/* Find "vol"/"ch" style number in a name, x100, -1 if absent. */
+static int order_num(const char *s, const char *kw1, const char *kw2)
+{
+    for (const char *p = s; *p; p++) {
+        const char *kws[2] = {kw1, kw2};
+        for (int k = 0; k < 2; k++) {
+            const char *kw = kws[k];
+            if (!kw) continue;
+            size_t kl = strlen(kw);
+            bool match = true;
+            for (size_t i = 0; i < kl; i++) {
+                char a = p[i], b = kw[i];
+                if (a >= 'A' && a <= 'Z') a += 32;
+                if (a != b) { match = false; break; }
+            }
+            if (!match) continue;
+            /* word-ish boundary before, digit (after . / space) after */
+            if (p != s) {
+                char prev = p[-1];
+                if ((prev >= 'a' && prev <= 'z') ||
+                    (prev >= 'A' && prev <= 'Z'))
+                    continue;
+            }
+            const char *q = p + kl;
+            while (*q == '.' || *q == ' ' || *q == '_' || *q == '-') q++;
+            if (*q < '0' || *q > '9') continue;
+            int whole = 0;
+            while (*q >= '0' && *q <= '9') whole = whole * 10 + (*q++ - '0');
+            int frac = 0;
+            if (*q == '.' && q[1] >= '0' && q[1] <= '9') {
+                q++;
+                frac = (*q++ - '0') * 10;
+                if (*q >= '0' && *q <= '9') frac += *q - '0';
+            }
+            return whole * 100 + frac;
+        }
+    }
+    return -1;
+}
+
+static bool order_contains_ci(const char *s, const char *needle)
+{
+    size_t nl = strlen(needle);
+    for (const char *p = s; *p; p++) {
+        bool m = true;
+        for (size_t i = 0; i < nl; i++) {
+            char a = p[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (a != needle[i]) { m = false; break; }
+        }
+        if (m) return true;
+    }
+    return false;
+}
+
+bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
+{
+    if (!path || !out) return false;
+    memset(out, 0, sizeof(*out));
+    out->vol_x100 = -1;
+    out->chap_x100 = -1;
+    if (strncmp(path, "manga/", 6) != 0) return false;
+    const char *rest = path + 6;
+    const char *slash = strchr(rest, '/');
+    size_t sl = slash ? (size_t)(slash - rest) : strlen(rest);
+    if (sl >= sizeof(out->series)) sl = sizeof(out->series) - 1;
+    memcpy(out->series, rest, sl);
+    out->series[sl] = '\0';
+    /* Chapter component: parent folder of a page file, else the file. */
+    const char *last = strrchr(path, '/');
+    const char *comp = last ? last + 1 : path;
+    char parent[128] = "";
+    if (last && last != path) {
+        const char *prev = last - 1;
+        while (prev > path && *prev != '/') prev--;
+        const char *start = (*prev == '/') ? prev + 1 : prev;
+        size_t pl = (size_t)(last - start);
+        if (pl >= sizeof(parent)) pl = sizeof(parent) - 1;
+        memcpy(parent, start, pl);
+        parent[pl] = '\0';
+    }
+    /* Prefer the component that actually carries Vol/Ch. */
+    const char *src = parent;
+    if (order_num(parent, "ch", "chapter") < 0 &&
+        order_num(comp, "ch", "chapter") >= 0)
+        src = comp;
+    if (!src[0]) src = comp;
+    out->vol_x100 = order_num(src, "vol", "volume");
+    out->chap_x100 = order_num(src, "chapter", "ch");
+    if (out->chap_x100 < 0) {
+        /* Bare trailing number: "Series 001" / "001.cbz" (not a page
+         * number: only when src is the file itself). */
+        if (src == comp) {
+            const char *p = comp;
+            while (*p && (*p < '0' || *p > '9')) p++;
+            if (*p) {
+                int whole = 0;
+                while (*p >= '0' && *p <= '9')
+                    whole = whole * 10 + (*p++ - '0');
+                out->chap_x100 = whole * 100;
+            }
+        }
+    }
+    out->special = (order_contains_ci(src, "extra") ||
+                    order_contains_ci(src, "omake") ||
+                    order_contains_ci(src, "special") ||
+                    order_contains_ci(src, "bonus")) ? 1 : 0;
+    return true;
+}
+
+int picco_manga_order_cmp(const picco_manga_order_t *a,
+                          const picco_manga_order_t *b)
+{
+    int c = 0;
+    const char *x = a->series, *y = b->series;
+    while (*x && *y && !c) {
+        char ca = *x++, cb = *y++;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        c = (int)ca - (int)cb;
+    }
+    if (!c) c = (int)*x - (int)*y;
+    if (c) return c;
+    if (a->special != b->special) return a->special - b->special;
+    int av = a->vol_x100 < 0 ? 100000000 : a->vol_x100;
+    int bv = b->vol_x100 < 0 ? 100000000 : b->vol_x100;
+    if (av != bv) return av < bv ? -1 : 1;
+    int ac = a->chap_x100 < 0 ? 100000000 : a->chap_x100;
+    int bc = b->chap_x100 < 0 ? 100000000 : b->chap_x100;
+    if (ac != bc) return ac < bc ? -1 : 1;
+    return 0;
+}

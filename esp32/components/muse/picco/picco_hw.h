@@ -32,6 +32,9 @@ bool picco_slide_switch_on(void);
 esp_err_t picco_rtc_read(struct tm *out_tm);
 esp_err_t picco_rtc_write(const struct tm *in_tm);
 void picco_ntp_sync_now(void);
+/* Epoch of the last NTP sync this boot (0 = never; clock may still be
+ * RTC-restored). Header shows "~" when stale (>48 h or never). */
+int64_t picco_ntp_last_sync(void);
 
 /* microSD card (4-bit SDMMC mounted at /sdcard) */
 bool picco_sd_mounted(void);

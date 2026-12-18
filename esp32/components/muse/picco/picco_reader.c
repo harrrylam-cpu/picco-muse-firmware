@@ -729,6 +729,20 @@ esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1) { return picco_mang
 
 static SemaphoreHandle_t s_render_mu;
 static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter);
+static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int cy);
+
+/* Zoom centred on a point: cx/cy permille of the page (0..1000),
+ * 2x render cropped around it, clamped to the page. -1 = fit. */
+esp_err_t picco_manga_render_bw1_zoom_xy(int page_idx, uint8_t *bw1, int cx, int cy)
+{
+    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
+    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    int prev = s_manga_idx;
+    esp_err_t err = manga_render_locked_xy(page_idx, bw1, cx, cy);
+    if (err == ESP_OK && prev != page_idx) manga_save_pos();
+    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    return err;
+}
 
 esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
 {
@@ -758,19 +772,31 @@ esp_err_t picco_manga_prefetch_bw1(int page_idx, uint8_t *bw1)
 
 static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter)
 {
+    if (quarter < 0 || quarter >= 4)
+        return manga_render_locked_xy(page_idx, bw1, -1, -1);
+    int cx = (quarter == 0 || quarter == 2) ? 750 : 250;
+    int cy = quarter >= 2 ? 750 : 250;
+    return manga_render_locked_xy(page_idx, bw1, cx, cy);
+}
+
+static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int cy)
+{
     if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
     s_manga_idx = page_idx;
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     esp_err_t err = (gray && e0 && e1) ? ESP_OK : ESP_ERR_NO_MEM;
-    if (err == ESP_OK && quarter >= 0 && quarter < 4) {
-        /* Zoomed: the page at twice the size, and one quarter of it on screen, in
-         * manga order (top right, top left, bottom right, bottom left). */
+    if (err == ESP_OK && cx >= 0 && cy >= 0) {
+        /* Zoomed 2x, cropped centred on (cx,cy) permille, clamped. */
         uint8_t *big = (uint8_t *)heap_caps_malloc(960 * 1600, MALLOC_CAP_SPIRAM);
         err = big ? manga_page_gray_sized(page_idx, big, 960, 1600) : ESP_ERR_NO_MEM;
         if (err == ESP_OK) {
-            int ox = (quarter == 0 || quarter == 2) ? 480 : 0, oy = quarter >= 2 ? 800 : 0;
+            int ox = cx * 960 / 1000 - 240, oy = cy * 1600 / 1000 - 400;
+            if (ox < 0) ox = 0;
+            if (ox > 480) ox = 480;
+            if (oy < 0) oy = 0;
+            if (oy > 800) oy = 800;
             for (int y = 0; y < 800; ++y) memcpy(gray + y * 480, big + (size_t)(oy + y) * 960 + ox, 480);
         }
         free(big);

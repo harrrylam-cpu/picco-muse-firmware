@@ -25,7 +25,9 @@ extern "C" {
 #define PICCO_UPDATE_VERSIONS_MAX 8
 
 typedef struct {
-    char version[40];
+    char version[40];   /* full: "2026-12-18-951+abc1234" */
+    char name[24];      /* date-time name "2026-12-18-951" ("" = derive) */
+    char commit[16];    /* sha7, small for support */
     bool is_running;
     bool is_pinned;
 } picco_update_version_t;
