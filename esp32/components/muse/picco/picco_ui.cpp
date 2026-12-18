@@ -5007,6 +5007,27 @@ bool picco_hub_key(int key)
     return true;
 }
 
+/* Battery guardian: 0 normal, 1 low (skip quiet work, wake rarely),
+ * 2 critical (no timer wake). mV first — honest even on the linear pct
+ * curve; unknown readings never block sync (a dead ADC must not brick
+ * hands-off updates). USB/charging always normal. Manual sync/OTA are
+ * never gated: Harry present = Harry decides. */
+static int battery_guard_level(void)
+{
+    muse_power_t pw = muse_state_power();
+    if (pw.usb || pw.charging) return 0;
+    if (pw.battery_mv > 0) {
+        if (pw.battery_mv < 3500) return 2;
+        if (pw.battery_mv < 3650) return 1;
+        return 0;
+    }
+    if (pw.battery_pct >= 0) {
+        if (pw.battery_pct < 8) return 2;
+        if (pw.battery_pct < 15) return 1;
+    }
+    return 0;
+}
+
 /* While asleep the Picco wakes on a timer: every auto-sync interval (to sync)
  * and, with the Inko sleep screen, every 30 min (a new dream). "Keep the page"
  * isn't woken: redrawing would replace the page it keeps. */
@@ -5019,6 +5040,10 @@ static void arm_sleep_timer(void)
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
+    int guard = battery_guard_level();
+    if (guard == 2) next_us = 0;   /* critical: Power/USB plug-in still wakes */
+    else if (guard == 1 && next_us && next_us < 6ULL * 3600 * 1000000)
+        next_us = 6ULL * 3600 * 1000000;   /* low: check in rarely; a charge restores cadence */
     picco_sleep_set_timer(next_us);   /* 0: no timer wake (the board clears light sleep's) */
 }
 
@@ -5029,6 +5054,13 @@ static bool quiet_sync_step(void)
     static int64_t s_deadline = 0;
     if (s_state == 2) return false;
     if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
+    if (s_state == 0 && battery_guard_level() > 0) {
+        /* Low battery: skip the quiet sync/briefing/OTA and go straight
+         * back to sleep. Not a sync — no healthy mark, no timestamps. */
+        ESP_LOGI("picco.hub", "battery guardian: quiet wake skipped, battery low");
+        s_state = 2;
+        return false;
+    }
     int64_t now = esp_timer_get_time();
     if (s_state == 0) {
         if (!s_deadline) s_deadline = now + 40000000LL;
