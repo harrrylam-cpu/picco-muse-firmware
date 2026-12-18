@@ -338,6 +338,7 @@ static void run_assist(int i);
 static int s_pet_frame = 0;
 static int64_t s_pet_next_us = 0;
 static int s_streak = 0;        /* days in a row with reading */
+static int effective_streak(void);  /* 0 once a day has been missed */
 static uint32_t s_last_read_day = 0;
 static bool s_pair_face = false;   /* the face is up for a pairing prompt */
 static HubPage s_open_target = HUB_TEXT_READ;
@@ -924,9 +925,9 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
     if (!show_back) {
         draw_pet(screen, 14, 9, 4, pet_mood());
         screen.frame().hit(Rect{4, 2, 56, 52}, ACT_PICCO_ASSIST);
-        if (s_streak > 1) {
+        if (effective_streak() > 1) {
             char st[16];
-            snprintf(st, sizeof(st), "%d days", s_streak);
+            snprintf(st, sizeof(st), "%d days", effective_streak());
             draw_text(64, 20, FONT_M14, st, Color::DarkGray);
         }
         int left = draw_status(screen, g_w - 14);
@@ -1527,12 +1528,36 @@ static uint32_t today_ymd(void)
     return (uint32_t)((lt.tm_year + 1900) * 10000 + (lt.tm_mon + 1) * 100 + lt.tm_mday);
 }
 
+/* Days since civil 1970-01-01 for a YYYYMMDD int (Hinnant's algorithm), so
+ * month/year boundaries compare correctly (Dec 31 -> Jan 1 is one day). */
+static int32_t ymd_day_number(uint32_t ymd)
+{
+    int32_t y = (int32_t)(ymd / 10000);
+    uint32_t m = (ymd / 100) % 100, d = ymd % 100;
+    y -= m <= 2;
+    int32_t era = (y >= 0 ? y : y - 399) / 400;
+    uint32_t yoe = (uint32_t)(y - era * 400);
+    uint32_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    uint32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int32_t)doe - 719468;
+}
+
+/* The streak to show: the stored value only while it is still alive (read
+ * today or yesterday). Clock unset keeps showing the stored value. */
+static int effective_streak(void)
+{
+    uint32_t d = today_ymd();
+    if (!d || !s_last_read_day) return s_streak;
+    return ymd_day_number(d) - ymd_day_number(s_last_read_day) <= 1 ? s_streak : 0;
+}
+
 static void note_reading_today(void)
 {
     uint32_t d = today_ymd();
     if (!d || d == s_last_read_day) return;
-    /* yesterday? (good enough: same month, previous day, or the 1st after any day) */
-    bool consecutive = s_last_read_day && (d - s_last_read_day == 1 || (d % 100 == 1 && d - s_last_read_day < 100));
+    if (s_last_read_day && d < s_last_read_day) return;   /* clock stepped back */
+    bool consecutive = s_last_read_day &&
+                       ymd_day_number(d) - ymd_day_number(s_last_read_day) == 1;
     s_streak = consecutive ? s_streak + 1 : 1;
     s_last_read_day = d;
     nvs_handle_t h;
@@ -2408,7 +2433,7 @@ static void open_assistant(void)
                      total ? (int)(off * 100 / total) : 0, txt);
         } else {
             snprintf(s_assist_ctx, 1400, "Reading now: %s. Library: %d books, %d manga, %d news items. Reading streak: %d days.",
-                     title[0] ? title : "nothing yet", s_counts[1], s_counts[2], s_counts[0], s_streak);
+                     title[0] ? title : "nothing yet", s_counts[1], s_counts[2], s_counts[0], effective_streak());
         }
     }
     s_assist_focus = 0;
@@ -3077,9 +3102,9 @@ static void render_sleep(Screen &screen)
         draw_wrapped(30, 440, g_w - 60, FONT_M16, (nf && ai_note[0] && n % 2) ? ai_note : NOTES[n % 4], 2, 6, true);
         draw_text_centered(g_w / 2, 520, FONT_M28, clk);
         draw_text_centered(g_w / 2, 570, FONT_M16, date, Color::DarkGray);
-        if (s_streak > 1) {
+        if (effective_streak() > 1) {
             char st[40];
-            snprintf(st, sizeof(st), "Reading streak: %d days", s_streak);
+            snprintf(st, sizeof(st), "Reading streak: %d days", effective_streak());
             draw_text_centered(g_w / 2, 610, FONT_M14, st);
         }
         draw_text_centered(g_w / 2, g_h - 60, FONT_M14, "Press Power to wake", Color::DarkGray);
@@ -3272,6 +3297,7 @@ static void draw_trash_button(Screen &screen)
 /* A page turn; in News, turning past the end (or before the start) moves to the next article. */
 static void reader_turn(int dir)
 {
+    note_reading_today();   /* every turn counts: keys, swipes, side buttons */
     if (doc_is_news()) {
         size_t off = 0, total = 0;
         picco_reader_page_text(&off, &total);
@@ -3430,6 +3456,7 @@ static void draw_reader_menu(Screen &screen, bool manga)
 /* A manga page turn; zoomed, the next quarter first (manga order), then the next page. */
 static void manga_turn(int dir)
 {
+    note_reading_today();   /* manga swipes/side buttons count too */
     int p = picco_manga_current_page();
     if (s_manga_zoom) {
         if (dir > 0 && s_zoom_q < 3) { s_zoom_q++; show_manga_page(p); return; }
