@@ -464,7 +464,7 @@ static int s_md_series_offset = 0;         /* restored on Back to results */
 static char s_md_status[128] = "Tap a chip - no typing needed";
 /* MangaDex tap chips: order/tag browse, or a preset title search
  * (Gantz). Genre tag UUIDs from api.mangadex.org/manga/tag. */
-struct MdPreset { const char *label; const char *order; const char *tag; const char *query; };
+struct MdPreset { const char *label; const char *order; const char *tag; const char *query; bool follows = false; };
 static const MdPreset MD_PRESETS[15] = {
     {"Popular", "followedCount", nullptr, nullptr},
     {"Latest", "latestUploadedChapter", nullptr, nullptr},
@@ -480,7 +480,7 @@ static const MdPreset MD_PRESETS[15] = {
     {"Isekai", "followedCount", "ace04997-f6bd-436e-b261-779182193d3d", nullptr},
     {"Adventure", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},
     {"Mystery", "followedCount", "ee968100-4191-4968-93d3-f82d72be7e46", nullptr},
-    {"Drama", "followedCount", "b9af3a63-f058-46de-a9a0-e0c13906197a", nullptr},
+    {"Follows", nullptr, nullptr, nullptr, true},
 };
 static char s_md_series_title[96];
 static bool s_md_busy = false;
@@ -2152,6 +2152,7 @@ struct MdJob {
     char query[128];        /* search text */
     char browse_order[24];  /* preset browse order, "" = search */
     char browse_tag[PICCO_MD_UUID_LEN + 1];
+    bool follows;
     char series_id[PICCO_MD_UUID_LEN + 1];
     char series_title[96];  /* chapters mode header / download folder */
     picco_md_chapter_t chapter;  /* download only (copied at tap time) */
@@ -2230,7 +2231,9 @@ static void md_worker(void *arg)
                           n, n == 1 ? "" : "s");
         }
     } else {
-        int n = job->browse_order[0]
+        int n = job->follows
+                    ? picco_md_follows(s_md_series, MD_SERIES_MAX, err, sizeof(err))
+                    : job->browse_order[0]
                     ? picco_md_browse(job->browse_order,
                                       job->browse_tag[0] ? job->browse_tag
                                                          : nullptr,
@@ -4907,6 +4910,7 @@ static void md_preset_tap(int i)
     if (i < 0 || i >= 15 || s_md_busy || s_md_chapters_mode) return;
     const MdPreset &pr = MD_PRESETS[i];
     auto *job = new MdJob{};
+    job->follows = pr.follows;
     if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
     else {
         strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));

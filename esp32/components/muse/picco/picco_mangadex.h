@@ -125,6 +125,16 @@ int picco_md_browse(const char *order, const char *tag,
                     char *err, size_t err_cap);
 int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap);
+/* Device-side auth: credentials from SD
+ * /sdcard/.picco_state/mangadex.txt, four lines in order:
+ * client_id, client_secret, username, password (key=value also
+ * accepted). Never logged. Token cached in RAM only. When the file
+ * is absent, guest access; when present but auth fails, an error is
+ * returned (no silent guest fallback). Follows returns followed
+ * series with latest English chapters, newest first, deduped. */
+bool picco_md_has_creds(void);
+int picco_md_follows(picco_md_series_t *out, size_t max_out,
+                     char *err, size_t err_cap);
 
 /* Slice 1d (device only): download one chapter's data-saver pages via
  * @Home into /sdcard/manga/<Series>/<chapter folder>/NNN.<ext>, one
