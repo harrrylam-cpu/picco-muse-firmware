@@ -42,6 +42,7 @@ extern "C" {
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -109,6 +110,7 @@ enum KbTarget {
     KB_AI_FOLLOW,   /* a follow-up to the last answer */
     KB_AI_APP,
     KB_SOURCE_URL,   /* a feed or catalog link for Sources */
+    KB_LIBRARY_SEARCH,   /* filter books + manga by name */
 };
 
 /* Action IDs (200+ so they never collide with Face <100 or Settings 100..199) */
@@ -162,6 +164,10 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_PET_PLAY = 631,
     ACT_PICCO_PET_NAP = 632,
     ACT_PICCO_PET_TAP = 633,
+    ACT_PICCO_SRC_FAV_BASE = 640,   /* SRC_PER_PAGE star toggles */
+    ACT_PICCO_APP_GRID_BASE = 650,  /* 16 Apps grid tiles */
+    ACT_PICCO_APPS_PREV = 666,
+    ACT_PICCO_APPS_NEXT = 667,
 };
 
 static bool s_active = true;
@@ -196,10 +202,14 @@ static int s_list_focus = 0;
 static bool s_keys_used = false;   /* show the focus once a physical key has been used */
 static QueueHandle_t s_key_q = nullptr;
 
-/* Home items, in focus order: the Continue card, six rows, then the bottom bar. */
+/* Home items, in focus order: Continue widget, 4x4 app-icon grid, Connect strip. */
 enum HomeItem {
-    HI_CONTINUE = 0, HI_TODAY, HI_BOOKS, HI_MANGA, HI_ASK, HI_CATALOG, HI_APPS, HI_FACE,
-    HI_CONNECT, HI_SYNC, HI_LIGHT, HI_SETTINGS, HI_SLEEP, HI_COUNT
+    HI_CONTINUE = 0,
+    HI_TODAY, HI_BOOKS, HI_MANGA, HI_RECENT,
+    HI_ASK, HI_CATALOG, HI_APPS, HI_STORE,
+    HI_FACE, HI_FAVORITES, HI_SEARCH, HI_COMICS,
+    HI_SETTINGS, HI_SYNC, HI_LIGHT, HI_SLEEP,
+    HI_CONNECT, HI_COUNT
 };
 
 /* The open (or last) document, for resume and the Continue card. */
@@ -219,9 +229,9 @@ static int s_counts[3] = {0, 0, 0};     /* news, books, manga */
 static int s_connect_focus = 0;
 
 /* Apps and the Store */
-struct AppEntry { char path[96]; char name[48]; };
-static AppEntry s_apps[16];
-static int s_app_count = 0, s_apps_focus = 0, s_store_focus = 0, s_store_count = 0;
+struct AppEntry { char path[96]; char name[48]; char type[16]; };
+static AppEntry s_apps[48];
+static int s_app_count = 0, s_apps_focus = 0, s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
 static cJSON *s_app;                        /* the running app's JSON */
@@ -301,6 +311,7 @@ static PetMood pet_mood(void);
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m);
 static int draw_status(Screen &screen, int right);
 static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool white);
+static void draw_icon_big(Screen &screen, int x, int y, int size, const uint8_t *icon, bool white);
 static void name_without_ext(const char *name, char *out, size_t cap);
 static void run_assist(int i);
 static int s_pet_frame = 0;
@@ -707,6 +718,102 @@ static void open_library(picco_lib_t lib, const char *dir)
     enter_page(HUB_LIST);
 }
 
+/* Recent: newest books + manga merged by added-time, current read pinned
+ * first. Interim view until the library index slice lands. */
+static void open_recent(void)
+{
+    s_cur_lib = PICCO_LIB_RECENT;
+    strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
+    clear_thumbs();
+    int n = picco_reader_list("/sdcard/books", s_items, PICCO_LIST_MAX);
+    picco_item_t *tmp = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t),
+                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tmp) {
+        int m = picco_reader_list("/sdcard/manga", tmp, PICCO_LIST_MAX);
+        for (int i = 0; i < m; ++i) {
+            if (n < PICCO_LIST_MAX) s_items[n++] = tmp[i];
+            else {   /* keep the newest PICCO_LIST_MAX */
+                int oldest = 0;
+                for (int j = 1; j < n; ++j) if (s_items[j].mtime < s_items[oldest].mtime) oldest = j;
+                if (tmp[i].mtime > s_items[oldest].mtime) s_items[oldest] = tmp[i];
+            }
+        }
+        free(tmp);
+    }
+    for (int i = 1; i < n; ++i) {   /* insertion sort, newest first */
+        picco_item_t v = s_items[i];
+        int j = i - 1;
+        while (j >= 0 && s_items[j].mtime < v.mtime) { s_items[j + 1] = s_items[j]; --j; }
+        s_items[j + 1] = v;
+    }
+    if (s_doc_path[0]) {   /* pin what Harry is reading to the top */
+        for (int i = 1; i < n; ++i) {
+            if (strcmp(s_items[i].path, s_doc_path) == 0) {
+                picco_item_t v = s_items[i];
+                memmove(&s_items[1], &s_items[0], (size_t)i * sizeof(picco_item_t));
+                s_items[0] = v;
+                break;
+            }
+        }
+    }
+    s_item_count = n;
+    s_list_offset = 0;
+    s_list_focus = n > 0 ? 0 : -1;
+    enter_page(HUB_LIST);
+}
+
+/* Favorites: paths pinned in /sdcard/.picco_state/favorites.txt (one per
+ * line; library-index slice will add pinning UI). Empty = toast + Recent. */
+static void open_favorites(void)
+{
+    FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+    int n = 0;
+    if (f) {
+        char line[192];
+        while (n < PICCO_LIST_MAX && fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            struct stat st;
+            if (!line[0] || stat(line, &st) != 0) continue;
+            picco_item_t *it = &s_items[n++];
+            memset(it, 0, sizeof(*it));
+            strlcpy(it->path, line, sizeof(it->path));
+            const char *slash = strrchr(line, '/');
+            strlcpy(it->name, slash ? slash + 1 : line, sizeof(it->name));
+            it->is_dir = S_ISDIR(st.st_mode);
+            it->size = (size_t)st.st_size;
+            it->mtime = (uint32_t)st.st_mtime;
+        }
+        fclose(f);
+    }
+    if (n == 0) {
+        toast("No favorites yet - showing Recent");
+        open_recent();
+        return;
+    }
+    s_cur_lib = PICCO_LIB_RECENT;
+    strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
+    clear_thumbs();
+    s_item_count = n;
+    s_list_offset = 0;
+    s_list_focus = 0;
+    enter_page(HUB_LIST);
+}
+
+/* Search books + manga by name (case-insensitive substring). */
+static void open_search_results(const char *query)
+{
+    open_recent();   /* merged newest list, then filter in place */
+    int n = 0;
+    for (int i = 0; i < s_item_count; ++i) {
+        if (strcasestr(s_items[i].name, query)) s_items[n++] = s_items[i];
+    }
+    s_item_count = n;
+    s_list_focus = n > 0 ? 0 : -1;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%d result%s for %.24s", n, n == 1 ? "" : "s", query);
+    toast(msg);
+}
+
 static void open_keyboard(KbTarget target, HubPage ret_page)
 {
     s_kb_target = target;
@@ -837,8 +944,12 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
 /* ─── Screens ───────────────────────────────────────────────────────────── */
 
 static const char *const HOME_LABELS[HI_COUNT] = {
-    "Continue", "Today", "Books", "Manga", "Ask", "Catalog", "Apps", "Muse face",
-    "Connect", "Sync", "Light", "Settings", "Sleep",
+    "Continue",
+    "Today", "Books", "Manga", "Recent",
+    "Ask", "Catalog", "Apps", "Store",
+    "Dash", "Favorites", "Search", "Comics",
+    "Settings", "Sync", "Light", "Sleep",
+    "Connect",
 };
 
 static void render_home(Screen &screen)
@@ -848,7 +959,7 @@ static void render_home(Screen &screen)
     const bool keys = s_keys_used;
 
     /* Continue card */
-    Rect card{14, 68, (int16_t)(g_w - 28), 112};
+    Rect card{14, 66, (int16_t)(g_w - 28), 88};
     bool cf = keys && s_home_focus == HI_CONTINUE;
     if (cf) t.fill(card, Paint::solid(Color::Black), 14);
     else t.stroke(card, Paint::solid(Color::Black), 3, 14);
@@ -867,10 +978,10 @@ static void render_home(Screen &screen)
         bmp.height = 96;
         bmp.format = freeink::ui::BitmapFormat::BW1;
         bmp.progmem = false;
-        Rect cr{(int16_t)(card.x + 10), (int16_t)(card.y + 8), 72, 96};
+        Rect cr{(int16_t)(card.x + 10), (int16_t)(card.y + 8), 54, 72};
         if (cf) t.fill(cr, Paint::solid(Color::White));
         t.bitmap(cr, bmp, freeink::ui::BitmapMode::Stretch);
-        tx = card.x + 96;
+        tx = card.x + 78;
     }
     char sub[48];
     if (s_doc_path[0] && s_doc_left_chars > 0 && !s_doc_manga) {
@@ -880,44 +991,60 @@ static void render_home(Screen &screen)
     } else {
         strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
     }
-    draw_text(tx, card.y + 12, FONT_M14, sub, cf ? Color::White : Color::DarkGray);
+    draw_text(tx, card.y + 8, FONT_M14, sub, cf ? Color::White : Color::DarkGray);
     char line[80];
     char nm[64];
     name_without_ext(s_doc_title[0] ? s_doc_title : "Open a book from Books", nm, sizeof(nm));
     snprintf(line, sizeof(line), "%.30s", nm);
-    draw_text(tx, card.y + 40, FONT_M20, line, ink);
+    draw_text(tx, card.y + 30, FONT_M20, line, ink);
     if (s_doc_path[0] && s_doc_pct >= 0) {
-        Rect bar{(int16_t)tx, (int16_t)(card.y + 82), (int16_t)(card.x + card.width - tx - 74), 12};
+        Rect bar{(int16_t)tx, (int16_t)(card.y + 64), (int16_t)(card.x + card.width - tx - 74), 12};
         t.stroke(bar, Paint::solid(cf ? Color::White : Color::Black), 2, 6);
         Rect fill{bar.x, bar.y, (int16_t)(bar.width * (s_doc_pct > 100 ? 100 : s_doc_pct) / 100), bar.height};
         if (fill.width > 0) t.fill(fill, Paint::solid(cf ? Color::White : Color::Black), 6);
         snprintf(line, sizeof(line), "%d%%", s_doc_pct);
-        draw_text(card.x + card.width - 62, card.y + 78, FONT_M14, line, ink);
+        draw_text(card.x + card.width - 62, card.y + 60, FONT_M14, line, ink);
     }
     screen.frame().hit(card, (freeink::ui::ActionId)((int)ACT_PICCO_TILE_BASE + (int)HI_CONTINUE));
 
-    /* Rows */
-    const int row_top = 190, row_h = 58, row_gap = 6;
-    for (int i = HI_TODAY; i <= HI_FACE; ++i) {
-        Rect r{14, (int16_t)(row_top + (i - HI_TODAY) * (row_h + row_gap)), (int16_t)(g_w - 28), (int16_t)row_h};
-        bool f = keys && s_home_focus == i;
-        if (f) t.fill(r, Paint::solid(Color::Black), 12);
-        else t.stroke(r, Paint::solid(Color::Black), 2, 12);
-        Color c = f ? Color::White : Color::Black;
-        static const uint8_t *const ROW_ICONS[7] = {PICCO_ICON_NEWS, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_MUSE,
-                                                     PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_FACE};
-        draw_icon(screen, r.x + 14, r.y + (r.height - PICCO_ICON_SIZE) / 2, ROW_ICONS[i - HI_TODAY], f);
-        draw_text(r.x + 60, r.y + (r.height - line_height(FONT_M16)) / 2, FONT_M16, HOME_LABELS[i], c);
-        const char *right = nullptr;
-        char cnt[16];
-        if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA) {
-            snprintf(cnt, sizeof(cnt), "%d", s_counts[i - HI_TODAY]);
-            right = cnt;
-        } else if (i == HI_ASK) {
-            right = ">";
+    /* App-icon grid, phone home-screen style: 4 columns x 4 rows of
+     * rounded tiles, glyph over label, count badge top-right. */
+    {
+        static const uint8_t *const APP_ICONS[16] = {
+            PICCO_ICON_NEWS, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_RECENT,
+            PICCO_ICON_MUSE, PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_STORE,
+            PICCO_ICON_FACE, PICCO_ICON_STAR, PICCO_ICON_SEARCH, PICCO_ICON_COMICS,
+            PICCO_ICON_GEAR, PICCO_ICON_SYNC, PICCO_ICON_LIGHT, PICCO_ICON_MOON,
+        };
+        const int cols = 4, gap = 8, top = 164;
+        const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
+        const int th = 108;
+        for (int k = 0; k < 16; ++k) {
+            int i = HI_TODAY + k;
+            Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
+                   (int16_t)tw, (int16_t)th};
+            bool f = keys && s_home_focus == i;
+            if (f) t.fill(r, Paint::solid(Color::Black), 18);
+            else t.stroke(r, Paint::solid(Color::Black), 2, 18);
+            if (i == HI_FACE) {
+                /* dash himself is the icon, animated like the header pet */
+                draw_pet(screen, r.x + tw / 2 - 20, r.y + 10, 5, pet_mood());
+            } else {
+                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12, 44, APP_ICONS[k], f);
+            }
+            draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, HOME_LABELS[i],
+                               f ? Color::White : Color::Black);
+            if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA) {
+                char cnt[16];
+                snprintf(cnt, sizeof(cnt), "%d", s_counts[i - HI_TODAY]);
+                int bw2 = text_width(FONT_M14, cnt) + 12;
+                Rect badge{(int16_t)(r.x + tw - bw2 - 6), (int16_t)(r.y + 6), (int16_t)bw2, 22};
+                t.fill(badge, Paint::solid(f ? Color::White : Color::Black), 11);
+                draw_text_centered(badge.x + bw2 / 2, badge.y + 2, FONT_M14, cnt,
+                                   f ? Color::Black : Color::White);
+            }
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
         }
-        if (right) draw_text(r.x + r.width - 56, r.y + (r.height - line_height(FONT_M14)) / 2, FONT_M14, right, f ? Color::White : Color::DarkGray);
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
     }
 
     /* dash's daily note, rotating by day */
@@ -937,28 +1064,23 @@ static void render_home(Screen &screen)
         time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
-        draw_text_centered(g_w / 2, 646, FONT_M14, NOTES[tmv.tm_yday % 10], Color::DarkGray);
+        draw_text_centered(g_w / 2, 630, FONT_M14, NOTES[tmv.tm_yday % 10], Color::DarkGray);
     }
 
-    /* Bottom bar */
-    const int bar_y = g_h - 118;
-    t.fill(Rect{0, (int16_t)(bar_y - 10), (int16_t)g_w, 2}, Paint::solid(Color::Black));
-    const int n = HI_COUNT - HI_CONNECT;
-    const int bw = (g_w - 28 - (n - 1) * 6) / n;
-    for (int k = 0; k < n; ++k) {
-        int i = HI_CONNECT + k;
-        Rect r{(int16_t)(14 + k * (bw + 6)), (int16_t)bar_y, (int16_t)bw, 64};
-        bool f = keys && s_home_focus == i;
-        if (f) t.fill(r, Paint::solid(Color::Black), 10);
-        else t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        static const uint8_t *const BAR_ICONS[5] = {PICCO_ICON_WIFI, PICCO_ICON_SYNC, PICCO_ICON_LIGHT, PICCO_ICON_GEAR, PICCO_ICON_MOON};
-        draw_icon(screen, r.x + (r.width - PICCO_ICON_SIZE) / 2, r.y + 4, BAR_ICONS[k], f);
-        draw_text_centered(r.x + r.width / 2, r.y + 40, FONT_M14, HOME_LABELS[i], f ? Color::White : Color::Black);
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
+    /* Connect strip (the dock merged into the grid; Connect stays one tap) */
+    {
+        Rect r{14, 656, (int16_t)(g_w - 28), 52};
+        bool f = keys && s_home_focus == HI_CONNECT;
+        if (f) t.fill(r, Paint::solid(Color::Black), 14);
+        else t.stroke(r, Paint::solid(Color::Black), 2, 14);
+        draw_icon(screen, r.x + 16, r.y + 10, PICCO_ICON_WIFI, f);
+        draw_text(r.x + 60, r.y + 14, FONT_M16, HOME_LABELS[HI_CONNECT], f ? Color::White : Color::Black);
+        draw_text(r.x + 170, r.y + 16, FONT_M14, "Wi-Fi / Drive / Updates", f ? Color::White : Color::DarkGray);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_CONNECT));
     }
 
     draw_text_centered(g_w / 2, g_h - 36, FONT_M14,
-                       picco_sd_mounted() ? "Up/Down move   Power opens" : "Insert a microSD card", Color::DarkGray);
+                       picco_sd_mounted() ? "Side: Home / Recent - hold: Favorites / Continue" : "Insert a microSD card", Color::DarkGray);
 }
 
 /* Original boot art: three pages fan open, then the name settles in. */
@@ -1092,6 +1214,20 @@ static void draw_icon(Screen &screen, int x, int y, const uint8_t *icon, bool wh
     bmp.format = freeink::ui::BitmapFormat::BW1;
     bmp.progmem = false;
     screen.frame().target().bitmap(Rect{(int16_t)x, (int16_t)y, PICCO_ICON_SIZE, PICCO_ICON_SIZE}, bmp,
+                                   freeink::ui::BitmapMode::Stretch,
+                                   Paint::solid(white ? Color::White : Color::Black));
+}
+
+/* App-icon glyph at a larger size (nearest-neighbour stretch of the 32px art). */
+static void draw_icon_big(Screen &screen, int x, int y, int size, const uint8_t *icon, bool white)
+{
+    freeink::ui::BitmapRef bmp;
+    bmp.data = icon;
+    bmp.width = PICCO_ICON_SIZE;
+    bmp.height = PICCO_ICON_SIZE;
+    bmp.format = freeink::ui::BitmapFormat::BW1;
+    bmp.progmem = false;
+    screen.frame().target().bitmap(Rect{(int16_t)x, (int16_t)y, (int16_t)size, (int16_t)size}, bmp,
                                    freeink::ui::BitmapMode::Stretch,
                                    Paint::solid(white ? Color::White : Color::Black));
 }
@@ -1384,7 +1520,7 @@ static void scan_apps(void)
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && s_app_count < 16) {
+    while ((e = readdir(d)) != NULL && s_app_count < 48) {
         size_t l = strlen(e->d_name);
         if (e->d_name[0] == '.' || l < 6 || strcmp(e->d_name + l - 5, ".json") != 0) continue;
         AppEntry &a = s_apps[s_app_count];
@@ -1397,6 +1533,8 @@ static void scan_apps(void)
             cJSON *r = cJSON_Parse(js);
             const cJSON *nm = r ? cJSON_GetObjectItem(r, "name") : nullptr;
             if (cJSON_IsString(nm)) strlcpy(a.name, nm->valuestring, sizeof(a.name));
+            const cJSON *tp = r ? cJSON_GetObjectItem(r, "type") : nullptr;
+            strlcpy(a.type, cJSON_IsString(tp) ? tp->valuestring : "", sizeof(a.type));
             cJSON_Delete(r);
             free(js);
         }
@@ -1489,17 +1627,57 @@ static void row_box(Screen &screen, Rect r, bool focused, const char *title, con
     if (hit_row >= 0) screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
 }
 
+static const uint8_t *app_icon_for(const char *type)
+{
+    if (strcmp(type, "timer") == 0 || strcmp(type, "stopwatch") == 0 || strcmp(type, "countdown") == 0)
+        return PICCO_ICON_RECENT;
+    if (strcmp(type, "checklist") == 0) return PICCO_ICON_BOOK;
+    if (strcmp(type, "quotes") == 0) return PICCO_ICON_MUSE;
+    if (strcmp(type, "flashcards") == 0) return PICCO_ICON_CATALOG;
+    if (strcmp(type, "weather") == 0) return PICCO_ICON_LIGHT;
+    if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
+    return PICCO_ICON_APPS;
+}
+
+/* Apps as a 4x4 app-icon grid like Home; slot 0 is Get apps (the Store),
+ * then installed mini-apps, 16 slots a page with Prev/Next + swipe paging. */
 static void render_apps(Screen &screen)
 {
     draw_header(screen, "Apps", true);
-    row_box(screen, Rect{14, 70, (int16_t)(g_w - 28), 66}, s_keys_used && s_apps_focus == 0,
-            "Get apps", "Browse the Picco Store", 0);
-    for (int i = 0; i < s_app_count && i < 8; ++i) {
-        row_box(screen, Rect{14, (int16_t)(146 + i * 74), (int16_t)(g_w - 28), 66}, s_keys_used && s_apps_focus == i + 1,
-                s_apps[i].name, "", i + 1);
+    auto &t = screen.frame().target();
+    const int slots = s_app_count + 1;
+    const int pages = (slots + 15) / 16;
+    if (s_apps_page >= pages) s_apps_page = pages - 1;
+    if (s_apps_page < 0) s_apps_page = 0;
+    const int cols = 4, gap = 8, top = 76;
+    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
+    const int th = 118;
+    for (int k = 0; k < 16; ++k) {
+        int g = s_apps_page * 16 + k;   /* global slot: 0 = Get apps */
+        if (g >= slots) break;
+        Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
+               (int16_t)tw, (int16_t)th};
+        bool f = s_keys_used && s_apps_focus == g;
+        if (f) t.fill(r, Paint::solid(Color::Black), 18);
+        else t.stroke(r, Paint::solid(Color::Black), 2, 18);
+        const uint8_t *icon = g == 0 ? PICCO_ICON_STORE : app_icon_for(s_apps[g - 1].type);
+        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 14, 44, icon, f);
+        char label[32];
+        strlcpy(label, g == 0 ? "Get apps" : s_apps[g - 1].name, sizeof(label));
+        while (label[0] && text_width(FONT_M14, label) > tw - 12) label[strlen(label) - 1] = '\0';
+        draw_text_centered(r.x + tw / 2, r.y + th - 32, FONT_M14, label, f ? Color::White : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
     if (s_app_count == 0)
-        draw_wrapped(30, 190, g_w - 60, FONT_M14, "No apps yet. Get some from the Store, or ask Muse to make one.", 3, 4, true, Color::DarkGray);
+        draw_wrapped(30, 220, g_w - 60, FONT_M14, "No apps yet. Get some from the Store, or ask Muse to make one.", 3, 4, true, Color::DarkGray);
+    if (pages > 1) {
+        char pg[32];
+        snprintf(pg, sizeof(pg), "Page %d of %d", s_apps_page + 1, pages);
+        draw_button(screen, Rect{14, 596, 140, 52}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
+        draw_text_centered(g_w / 2, 612, FONT_M14, pg, Color::DarkGray);
+        draw_button(screen, Rect{(int16_t)(g_w - 154), 596, 140, 52}, "Next >",
+                    ACT_PICCO_APPS_NEXT, s_apps_page + 1 < pages);
+    }
 }
 
 static void render_store(Screen &screen)
@@ -1779,8 +1957,8 @@ static void render_app(Screen &screen)
 static void apps_key(int key)
 {
     if (s_page == HUB_APPS) {
-        if (key == PICCO_KEY_UP) { if (s_apps_focus > 0) s_apps_focus--; }
-        else if (key == PICCO_KEY_DOWN) { if (s_apps_focus < s_app_count) s_apps_focus++; }
+        if (key == PICCO_KEY_UP) { if (s_apps_focus >= 4) s_apps_focus -= 4; }
+        else if (key == PICCO_KEY_DOWN) { if (s_apps_focus + 4 <= s_app_count) s_apps_focus += 4; }
         else if (s_apps_focus == 0) {
             store_reload();
             s_store_focus = 0;
@@ -1791,6 +1969,7 @@ static void apps_key(int key)
             open_app(s_apps_focus - 1);
             return;
         }
+        s_apps_page = s_apps_focus / 16;
         request_draw();
         return;
     }
@@ -1886,6 +2065,13 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_APPS) s_apps_focus = row;
     else if (s_page == HUB_STORE) s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
     else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) s_app_idx = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
+    apps_key(PICCO_KEY_SELECT);
+}
+
+static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
+{
+    if (s_page != HUB_APPS) return;
+    s_apps_focus = s_apps_page * 16 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
     apps_key(PICCO_KEY_SELECT);
 }
 
@@ -2852,7 +3038,7 @@ static void reader_turn(int dir)
 static void render_list(Screen &screen)
 {
     if (s_cur_lib != PICCO_LIB_NEWS) {
-        render_grid(screen, s_cur_lib == PICCO_LIB_BOOKS ? "Books" : "Manga");
+        render_grid(screen, s_cur_lib == PICCO_LIB_BOOKS ? "Books" : s_cur_lib == PICCO_LIB_RECENT ? "Recent" : "Manga");
         return;
     }
     draw_header(screen, "Today - News", true);
@@ -2910,7 +3096,7 @@ static void render_list(Screen &screen)
 /* How to get around a book, for the hint and the menu. */
 static const char *reader_help(bool manga)
 {
-    if (s_cfg.zones == 2) return manga ? "Prev / Next buttons, or Up / Down. Hold: chapter." : "Prev / Next buttons, or Up / Down. Hold: next or previous chapter.";
+    if (s_cfg.zones == 2) return "Prev / Next buttons turn pages. Hold: chapter.";
     if (s_cfg.zones == 1)
         return manga ? "Tap the bottom half: next page. Top half: back. Hold: chapter."
                      : "Tap the bottom half: next page. Top half: back. Hold: next or previous chapter.";
@@ -3342,8 +3528,13 @@ static void render_sync(Screen &screen)
         }
         const picco_source_t *src = picco_sources_get(k);
         char title[64];
-        snprintf(title, sizeof(title), "%s%s", src->name, strcmp(src->kind, "catalog") == 0 ? "  (catalog)" : "");
+        snprintf(title, sizeof(title), "%s%s%s", src->fav ? "* " : "", src->name,
+                 strcmp(src->kind, "catalog") == 0 ? "  (catalog)" : "");
         sync_row(screen, r, f, title, src->note[0] ? src->note : src->url, act, src->on ? 1 : 0);
+        /* Star toggle on the right edge; registered after the row so it wins. */
+        Rect star{(int16_t)(r.x + r.width - 56), r.y, 56, (int16_t)r.height};
+        draw_text(star.x + 18, r.y + 18, FONT_M16, src->fav ? "*" : "+", Color::DarkGray);
+        screen.frame().hit(star, (freeink::ui::ActionId)(ACT_PICCO_SRC_FAV_BASE + i));
     }
     picco_sources_unlock();
     if (n == 0 && !ss.busy && ss.seq == 0) {
@@ -3414,6 +3605,19 @@ static void on_sync_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int i = (int)(ev.action - ACT_PICCO_SRC_BASE);
     activate_sync_item(2 + s_src_offset + i);
+}
+
+static void on_sync_fav(const freeink::ui::ActionEvent &ev, void *)
+{
+    int k = s_src_offset + (int)(ev.action - ACT_PICCO_SRC_FAV_BASE);
+    picco_sources_lock();
+    const picco_source_t *src = picco_sources_get(k);
+    char id[24] = "";
+    bool fav = false;
+    if (src) { strlcpy(id, src->id, sizeof(id)); fav = src->fav; }
+    picco_sources_unlock();
+    if (id[0] && picco_sources_fav_start(id, !fav) != ESP_OK) toast("One moment: still saving");
+    request_draw();
 }
 
 /* Auto-sync: on start-up or wake (if it's been 15 minutes), then every interval, on Wi-Fi. */
@@ -3534,7 +3738,7 @@ static void render_frontlight(Screen &screen)
 
 static void render_keyboard(Screen &screen)
 {
-    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : "OPDS SEARCH";
+    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : "OPDS SEARCH";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
@@ -3634,6 +3838,7 @@ static void activate_tile(int idx)
     case HI_TODAY: open_library(PICCO_LIB_NEWS, "/sdcard/news"); break;
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
+    case HI_RECENT: open_recent(); break;
     case HI_ASK:
         open_assistant();   /* Gemini through your Apps Script; it says what to set up if it isn't */
         break;
@@ -3650,11 +3855,24 @@ static void activate_tile(int idx)
     case HI_APPS:
         scan_apps();
         s_apps_focus = 0;
+        s_apps_page = 0;
         enter_page(HUB_APPS);
+        break;
+    case HI_STORE:
+        store_reload();
+        s_store_focus = 0;
+        picco_store_refresh_start();
+        enter_page(HUB_STORE);
         break;
     case HI_FACE:
         pet_load();
         enter_page(HUB_PET);
+        break;
+    case HI_FAVORITES: open_favorites(); break;
+    case HI_SEARCH: open_keyboard(KB_LIBRARY_SEARCH, HUB_HOME); break;
+    case HI_COMICS:
+        open_library(PICCO_LIB_NEWS, "/sdcard/news");   /* daily comics land in Today */
+        toast("Daily comics in Today");
         break;
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
@@ -3672,6 +3890,13 @@ static void open_list_item(int idx)
     if (idx < 0 || idx >= s_item_count) return;
     s_list_focus = idx;
     const picco_item_t &it = s_items[idx];
+    if (it.is_dir && s_cur_lib == PICCO_LIB_RECENT) {
+        char path[192];
+        strlcpy(path, it.path, sizeof(path));
+        if (open_document(path, true, 0, true)) return;   /* a chapter folder */
+        open_library(strncmp(path, "/sdcard/manga", 13) == 0 ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS, path);
+        return;
+    }
     if (it.is_dir && s_cur_lib != PICCO_LIB_MANGA) {
         open_library(s_cur_lib, it.path);
         return;
@@ -3760,6 +3985,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_OPDS_SEARCH:
         open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
         break;
+    case ACT_PICCO_APPS_PREV:
+        if (s_apps_page > 0) { s_apps_page--; request_draw(); }
+        break;
+    case ACT_PICCO_APPS_NEXT:
+        if ((s_apps_page + 1) * 16 < s_app_count + 1) { s_apps_page++; request_draw(); }
+        break;
     case ACT_PICCO_SYNC_NOW:
         activate_sync_item(0);
         break;
@@ -3839,6 +4070,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         } else if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
             picco_muse_send_text(s_kb_buf);
             enter_page(HUB_MUSE_CHAT);
+        } else if (s_kb_target == KB_LIBRARY_SEARCH && s_kb_buf[0]) {
+            open_search_results(s_kb_buf);
         } else if (s_kb_target == KB_OPDS_SEARCH && s_kb_buf[0]) {
             auto *job = new OpdsJob{};
             job->is_search = true;
@@ -3944,6 +4177,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 4; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + i), on_connect);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
+    for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
@@ -3955,6 +4189,7 @@ void picco_hub_setup(App &app)
     }
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
+    for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_FAV_BASE + i), on_sync_fav);
     for (int i = 0; i < 40; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i), on_manga_slider);
 
     const freeink::ui::ActionId acts[] = {
@@ -3964,7 +4199,7 @@ void picco_hub_setup(App &app)
         ACT_PICCO_SYNC_NOW, ACT_PICCO_SYNC_RSS, ACT_PICCO_SYNC_AUTO, ACT_PICCO_UPLOAD, ACT_PICCO_SRC_SIGNIN,
         ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
         ACT_PICCO_FL_BRI_DEC, ACT_PICCO_FL_BRI_INC, ACT_PICCO_FL_WARM_DEC, ACT_PICCO_FL_WARM_INC,
-        ACT_PICCO_KB_KEY, ACT_PICCO_KB_SHIFT, ACT_PICCO_KB_MODE,
+        ACT_PICCO_KB_KEY, ACT_PICCO_KB_SHIFT, ACT_PICCO_KB_MODE, ACT_PICCO_APPS_PREV, ACT_PICCO_APPS_NEXT,
         ACT_PICCO_KB_DEL, ACT_PICCO_KB_OK, ACT_PICCO_KB_LANG,
     };
     for (auto a : acts) app.on(a, on_action);
@@ -4163,11 +4398,54 @@ static void apply_key(int key)
 
 static volatile int64_t s_last_key_us = -100000000LL;
 
+/* Side buttons are shortcuts ONLY (Harry's call): taps turn pages.
+ *   Left (Up)        Home        long Left    Favorites
+ *   Right (Down)     Recent      long Right   Continue
+ *   double-press either          Search
+ * Every press toasts what it did. Tap zones, manga footer buttons and
+ * reader-menu chapter buttons call apply_key() directly, so page turns and
+ * chapter jumps are untouched. Short presses wait 450 ms so a double-press
+ * can become Search instead of firing Home/Recent first. */
+static int s_pending_key = 0;
+static int64_t s_pending_at_us = 0;
+
+static void shortcut_now(int key)
+{
+    switch (key) {
+    case PICCO_KEY_UP: toast("Home"); go_home(); break;
+    case PICCO_KEY_PREV_CHAPTER: toast("Favorites"); open_favorites(); break;
+    case PICCO_KEY_DOWN: toast("Recent"); open_recent(); break;
+    case PICCO_KEY_NEXT_CHAPTER: toast("Continue"); activate_tile(HI_CONTINUE); break;
+    default: break;
+    }
+}
+
 static void handle_key(int key)
 {
-    s_keys_used = true;
     s_last_key_us = esp_timer_get_time();
-    apply_key(key);
+    if (s_page == HUB_BOOT || s_page == HUB_OPENING || s_page == HUB_SLEEP) {
+        apply_key(key);   /* skip animation / wake behaviour unchanged */
+        return;
+    }
+    if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
+        int64_t now = esp_timer_get_time();
+        if (s_pending_key == key && now - s_pending_at_us < 450000) {
+            s_pending_key = 0;
+            toast("Search");
+            open_keyboard(KB_LIBRARY_SEARCH, s_page);
+            return;
+        }
+        if (s_pending_key) shortcut_now(s_pending_key);   /* other side: fire it now */
+        s_pending_key = key;
+        s_pending_at_us = now;
+        return;
+    }
+    if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
+        s_pending_key = 0;
+        shortcut_now(key);
+        return;
+    }
+    apply_key(key);   /* Select/Home unchanged */
 }
 
 bool picco_hub_power_selects(void)
@@ -4362,8 +4640,14 @@ static bool hub_tick_inner(void)
         s_net_hint_at_us = 0;
         if (!wifi_online(nullptr, 0) && s_active && s_page != HUB_SLEEP) toast("No Wi-Fi: Connect > Wi-Fi and Muse");
     }
-    /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */
     int64_t now_us = esp_timer_get_time();
+    if (s_pending_key && now_us - s_pending_at_us >= 450000) {
+        int k = s_pending_key;
+        s_pending_key = 0;
+        shortcut_now(k);
+        return true;
+    }
+    /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */
     if (s_toast[0] && now_us > s_toast_until_us) {
         s_toast[0] = '\0';
         return true;
@@ -4558,6 +4842,11 @@ bool picco_hub_swipe(int dx, int dy, int y0)
             }
             request_draw();
         }
+        return true;
+    case HUB_APPS:
+        if ((s_apps_page + 1) * 16 < s_app_count + 1 && (vertical ? dy < 0 : dx < 0)) s_apps_page++;
+        else if (s_apps_page > 0 && (vertical ? dy > 0 : dx > 0)) s_apps_page--;
+        request_draw();
         return true;
     case HUB_LIST:
         if (vertical) {

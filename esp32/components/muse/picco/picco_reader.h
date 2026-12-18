@@ -19,6 +19,7 @@ typedef enum {
     PICCO_LIB_BOOKS,
     PICCO_LIB_MANGA,
     PICCO_LIB_MUSE,
+    PICCO_LIB_RECENT,   /* merged newest books + manga (UI-only view) */
 } picco_lib_t;
 
 typedef struct {

@@ -32,6 +32,7 @@ static picco_sources_status_t s_status;
 /* What the background task does next. */
 static char s_arg_id[24];
 static bool s_arg_on;
+static bool s_arg_fav;   /* JOB_SET: favorite toggle instead of on/off */
 static char *s_arg_url;
 
 static void ensure_init(void)
@@ -94,6 +95,7 @@ static bool parse_list(const char *json)
         copy_str(it, "url", s->url, sizeof(s->url));
         copy_str(it, "search", s->search, sizeof(s->search));
         s->on = cJSON_IsTrue(cJSON_GetObjectItem(it, "on"));
+        s->fav = cJSON_IsTrue(cJSON_GetObjectItem(it, "fav"));
         s->custom = cJSON_IsTrue(cJSON_GetObjectItem(it, "custom"));
         if (s->id[0] && s->name[0]) n++;
     }
@@ -190,7 +192,8 @@ static void sources_task(void *arg)
         char extra[64];
         char id[sizeof(s_arg_id) * 3 + 1];
         url_encode(s_arg_id, id, sizeof(id));
-        snprintf(extra, sizeof(extra), "&id=%.40s&on=%d", id, s_arg_on ? 1 : 0);
+        if (s_arg_fav) snprintf(extra, sizeof(extra), "&id=%.40s&fav=%d", id, s_arg_on ? 1 : 0);
+        else snprintf(extra, sizeof(extra), "&id=%.40s&on=%d", id, s_arg_on ? 1 : 0);
         ok = gas_list_call("source_set", extra, 30000);
     } else {
         size_t cap = strlen(s_arg_url) * 3 + 16;
@@ -236,6 +239,7 @@ esp_err_t picco_sources_set_start(const char *id, bool on)
     if (!id || s_status.busy) return ESP_ERR_INVALID_STATE;
     strlcpy(s_arg_id, id, sizeof(s_arg_id));
     s_arg_on = on;
+    s_arg_fav = false;
     /* Show the change at once; the script's answer replaces it. */
     picco_sources_lock();
     for (int i = 0; i < s_count; ++i) {
@@ -243,6 +247,20 @@ esp_err_t picco_sources_set_start(const char *id, bool on)
     }
     picco_sources_unlock();
     return start_job(JOB_SET, on ? "Adding..." : "Removing...");
+}
+
+esp_err_t picco_sources_fav_start(const char *id, bool fav)
+{
+    if (!id || s_status.busy) return ESP_ERR_INVALID_STATE;
+    strlcpy(s_arg_id, id, sizeof(s_arg_id));
+    s_arg_on = fav;
+    s_arg_fav = true;
+    picco_sources_lock();
+    for (int i = 0; i < s_count; ++i) {
+        if (strcmp(s_list[i].id, id) == 0) s_list[i].fav = fav;
+    }
+    picco_sources_unlock();
+    return start_job(JOB_SET, fav ? "Favoriting..." : "Unfavoriting...");
 }
 
 esp_err_t picco_sources_add_start(const char *url)

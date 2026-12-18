@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define PICCO_SOURCES_MAX 32
+#define PICCO_SOURCES_MAX 48
 
 typedef struct {
     char id[24];
@@ -24,6 +24,7 @@ typedef struct {
     char url[192];
     char search[192];   /* catalogs: search URL with {q}, may be empty */
     bool on;
+    bool fav;           /* starred: shown first */
     bool custom;        /* added by you, not a suggestion */
 } picco_source_t;
 
@@ -43,6 +44,7 @@ bool picco_sources_refresh_blocking(void);
 /* In the background: fetch the list; switch one on or off; add a feed or catalog by URL. */
 esp_err_t picco_sources_refresh_start(void);
 esp_err_t picco_sources_set_start(const char *id, bool on);
+esp_err_t picco_sources_fav_start(const char *id, bool fav);
 esp_err_t picco_sources_add_start(const char *url);
 
 void picco_sources_get_status(picco_sources_status_t *out);
