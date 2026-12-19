@@ -12,6 +12,7 @@
 #include "picco_focus.h"
 #include "picco_heavy.h"
 #include "picco_sync_parse.h"
+#include "picco_fav.h"
 #include "esp_timer.h"
 
 #include <ctype.h>
@@ -1120,35 +1121,53 @@ static void download_items(cJSON *items, bool news)
             /* Favorites first: read the pin list once, match by
              * series/book path prefix. PSRAM, not a static: 5 KB of
              * internal BSS for a list read once per sync. */
-            char (*favs)[160] = heap_caps_calloc(
-                32, sizeof(*favs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            /* 128 pins in PSRAM (was 32: later favorites silently
+             * lost sync priority). */
+            char (*favs)[192] = heap_caps_calloc(
+                128, sizeof(*favs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             int nfav = 0;
             FILE *ff = favs ? fopen("/sdcard/.picco_state/favorites.txt", "r")
                             : NULL;
             if (ff) {
                 char line[192];
-                while (nfav < 32 && fgets(line, sizeof(line), ff)) {
+                while (nfav < 128 && fgets(line, sizeof(line), ff)) {
                     size_t ln = strlen(line);
                     if (ln && line[ln - 1] != '\n' && !feof(ff)) {
-                        int c;   /* over-long: skip its tail too */
-                        while ((c = fgetc(ff)) != EOF && c != '\n') { }
-                        continue;
+                        int c = fgetc(ff);   /* exact fit is valid */
+                        if (c != EOF && c != '\n') {
+                            while ((c = fgetc(ff)) != EOF && c != '\n') { }
+                            continue;   /* over-long: skip its tail too */
+                        }
                     }
-                    line[strcspn(line, "\r\n")] = '\0';
-                    const char *rel = line;
-                    if (strncmp(rel, "/sdcard/", 8) == 0) rel += 8;
-                    /* A truncated prefix would favorite the wrong
-                     * series (prefix match): skip what doesn't fit. */
-                    if (rel[0] && strlen(rel) < 160)
-                        strlcpy(favs[nfav++], rel, 160);
+                    picco_fav_line_clean(line);
+                    if (!picco_fav_path_valid(line)) continue;
+                    const char *rel = line + 8;
+                    /* Buffer fits any valid pin whole (a truncated
+                     * prefix would favorite the wrong series).
+                     * Duplicates don't burn pin slots. */
+                    bool dup = false;
+                    for (int fi = 0; fi < nfav; fi++)
+                        if (strcmp(favs[fi], rel) == 0) dup = true;
+                    if (!dup) strlcpy(favs[nfav++], rel, 192);
                 }
                 fclose(ff);
             }
             int seq = 0;
             for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
+                /* Same filter as the todo count that sized the queue:
+                 * anything looser (bad id, traversal path, off-prefix
+                 * item) wrote past the allocation. */
+                if (qn >= todo) break;
+                cJSON *j_id = cJSON_GetObjectItem(it, "id");
                 cJSON *j_path = cJSON_GetObjectItem(it, "path");
-                if (!cJSON_IsString(j_path)) continue;
+                if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path))
+                    continue;
+                if (!sync_rel_path_ok(j_path->valuestring)) continue;
                 if (strncmp(j_path->valuestring, "news/", 5) == 0) continue;
+                if (s_item_prefix[0] &&
+                    strncmp(j_path->valuestring, s_item_prefix,
+                            strlen(s_item_prefix)) != 0)
+                    continue;
                 sync_queue_t *q = &queue[qn++];
                 q->it = it;
                 q->path = j_path->valuestring;
@@ -1156,8 +1175,7 @@ static void download_items(cJSON *items, bool news)
                 q->manga = picco_manga_order_key(q->path, &q->key);
                 q->fav = false;
                 for (int fi = 0; fi < nfav; fi++) {
-                    size_t fn = strlen(favs[fi]);
-                    if (fn && strncmp(q->path, favs[fi], fn) == 0) {
+                    if (picco_fav_rel_match(favs[fi], q->path)) {
                         q->fav = true;
                         break;
                     }

@@ -32,6 +32,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_lockcards.h"
 #include "picco_stats.h"
 #include "picco_keyboard.h"
+#include "picco_fav.h"
 #include "picco_apicards.h"
 #include "picco_stocks.h"
 #include "picco_story.h"
@@ -282,6 +283,7 @@ static bool s_quick = false;            /* quick-settings overlay (swipe down / 
 static bool s_endcard = false;          /* chapter-end card overlay */
 static bool s_endcard_manga = false;
 static int s_endcard_stars = 0;
+static bool s_endcard_fav = false;   /* doc already pinned */
 static int64_t s_endcard_until_us = 0;  /* auto-next countdown (manga) */
 static int s_lane_map[18];              /* split-lane row -> item index */
 static int s_news_map[14];              /* news split slot (col*7+row) -> item index */
@@ -1648,12 +1650,18 @@ static bool fav_line_read(FILE *f, char *buf, size_t cap)
     if (!fgets(buf, (int)cap, f)) return false;
     size_t n = strlen(buf);
     if (n && buf[n - 1] != '\n' && !feof(f)) {
-        int c;
-        while ((c = fgetc(f)) != EOF && c != '\n') {}
-        buf[0] = '\0';
-        return true;
+        /* Buffer filled exactly: a 191-char pin + newline is valid,
+         * only a longer line is over-long. Peek one char instead of
+         * discarding the exact-fit pin (which then re-appended as a
+         * duplicate on every end-card tap). */
+        int c = fgetc(f);
+        if (c != EOF && c != '\n') {
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            buf[0] = '\0';
+            return true;
+        }
     }
-    buf[strcspn(buf, "\r\n")] = '\0';
+    picco_fav_line_clean(buf);   /* BOM / blanks / CRLF from USB edits */
     return true;
 }
 
@@ -1759,11 +1767,17 @@ static bool index_load(void)
         if (ff) {
             char line[192];
             while (fav_line_read(ff, line, sizeof(line))) {
-                if (strncmp(line, "/sdcard/", 8) != 0) continue;
+                if (!picco_fav_path_valid(line)) continue;
                 uint32_t h = picco_libidx_path_hash(line + 8);
-                for (size_t i = 0; i < view.rec_count; i++)
-                    if (recs[i].path_hash == h)
+                for (size_t i = 0; i < view.rec_count; i++) {
+                    /* Hash is only a filter: a collision (or duplicate
+                     * hash) must not star a different book. */
+                    if (recs[i].path_hash == h &&
+                        strcmp(view.pool + recs[i].path_off, line + 8) == 0) {
                         recs[i].flags |= PICCO_LIBIDX_F_FAV;
+                        break;
+                    }
+                }
             }
             fclose(ff);
         }
@@ -2651,11 +2665,21 @@ static int build_recent_favorites(void)
         /* Index-driven Fav/Recent: journal favorites starred first,
          * then newest by open_seq/added_ts. favorites.txt pins are
          * merged below as before (deduped). */
+        /* Selection scratch sized to the index: a fixed 8192 cap
+         * silently dropped to the card scan (losing journal favs)
+         * once the library passed 8192 records. */
+        static uint8_t *taken;
+        static size_t taken_cap;
+        if (taken_cap < s_idx_n) {
+            free(taken);
+            taken = (uint8_t *)heap_caps_calloc(s_idx_n ? s_idx_n : 1, 1,
+                                                MALLOC_CAP_SPIRAM);
+            taken_cap = taken ? s_idx_n : 0;
+        }
+        int recent_n = 0;
         for (int pass = 0; pass < 2 && n < PICCO_LIST_MAX; pass++) {
             /* selection: repeatedly pick the best remaining record */
-            static uint8_t *taken;
-            if (!taken) taken = (uint8_t *)heap_caps_calloc(8192, 1, MALLOC_CAP_SPIRAM);
-            if (!taken || s_idx_n > 8192) break;
+            if (!taken) break;
             memset(taken, 0, s_idx_n);
             while (n < PICCO_LIST_MAX) {
                 int best = -1;
@@ -2701,7 +2725,54 @@ static int build_recent_favorites(void)
                 it->mtime = r->added_ts ? r->added_ts : (uint32_t)st.st_mtime;
                 s_item_fav[n] = pass == 0;
                 n++;
-                if (pass == 1 && n >= 96) break;   /* Recent stays a short list */
+                /* Recent stays a short list: 96 recent rows, not 96
+                 * total (90 favorites used to leave only 6 recent). */
+                if (pass == 1 && ++recent_n >= 96) break;
+            }
+        }
+        /* Pins the index doesn't know (pinned chapter folder, book
+         * added since sync) must still show: insert them after the
+         * starred block instead of returning without them. */
+        {
+            FILE *pf = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+            if (pf) {
+                char line[192];
+                int fav_end = 0;
+                while (fav_end < n && s_item_fav[fav_end]) fav_end++;
+                while (fav_line_read(pf, line, sizeof(line))) {
+                    if (!picco_fav_path_valid(line)) continue;
+                    /* Trailing slash: same folder, one row. */
+                    size_t ln = strlen(line);
+                    while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
+                    bool dup = false;
+                    for (int i = 0; i < n; i++)
+                        if (strcmp(s_items[i].path, line) == 0) dup = true;
+                    if (dup) continue;
+                    struct stat st;
+                    if (stat(line, &st) != 0) continue;
+                    if (n >= PICCO_LIST_MAX) {
+                        if (fav_end >= n) continue;  /* all favs: keep them */
+                        n--;   /* drop the oldest recent row for the pin */
+                    }
+                    memmove(&s_items[fav_end + 1], &s_items[fav_end],
+                            (size_t)(n - fav_end) * sizeof(picco_item_t));
+                    memmove(&s_item_fav[fav_end + 1], &s_item_fav[fav_end],
+                            (size_t)(n - fav_end) * sizeof(bool));
+                    picco_item_t *it = &s_items[fav_end];
+                    memset(it, 0, sizeof(*it));
+                    strlcpy(it->path, line, sizeof(it->path));
+                    const char *slash = strrchr(line, '/');
+                    strlcpy(it->name, slash ? slash + 1 : line,
+                            sizeof(it->name));
+                    trim_utf8_tail(it->name);
+                    it->is_dir = S_ISDIR(st.st_mode);
+                    it->size = (size_t)st.st_size;
+                    it->mtime = (uint32_t)st.st_mtime;
+                    s_item_fav[fav_end] = true;
+                    fav_end++;
+                    n++;
+                }
+                fclose(pf);
             }
         }
         if (n > 0) {
@@ -2716,7 +2787,10 @@ static int build_recent_favorites(void)
         char line[192];
         while (n < PICCO_LIST_MAX && fav_line_read(f, line, sizeof(line))) {
             struct stat st;
-            if (!line[0] || stat(line, &st) != 0) continue;
+            if (!picco_fav_path_valid(line)) continue;
+            size_t ln = strlen(line);
+            while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
+            if (stat(line, &st) != 0) continue;
             bool dup = false;
             for (int i = 0; i < n; ++i) if (strcmp(s_items[i].path, line) == 0) dup = true;
             if (dup) continue;
@@ -8110,8 +8184,15 @@ static void render_grid(Screen &screen, const char *title)
         draw_list_footer(screen, s_list_offset, visible, 9);
     };
     if (s_item_count == 0) {
-        draw_text_centered(g_w / 2, 260, FONT_M20, "Nothing here yet");
-        draw_text_centered(g_w / 2, 300, FONT_M14, "Sync Drive, use the Catalog, or copy files over USB", Color::DarkGray);
+        if (s_cur_lib == PICCO_LIB_RECENT) {
+            draw_text_centered(g_w / 2, 260, FONT_M20, "No favorites yet");
+            draw_text_centered(g_w / 2, 300, FONT_M14,
+                               "Finish a book or chapter, then tap * Add to favorites",
+                               Color::DarkGray);
+        } else {
+            draw_text_centered(g_w / 2, 260, FONT_M20, "Nothing here yet");
+            draw_text_centered(g_w / 2, 300, FONT_M14, "Sync Drive, use the Catalog, or copy files over USB", Color::DarkGray);
+        }
         draw_grid_footer();   /* Download is exactly what an empty shelf needs */
         return;
     }
@@ -12049,35 +12130,55 @@ static void draw_quick_settings(Screen &screen)
                        (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 8));
 }
 
+static bool endcard_is_favorite(void)
+{
+    if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
+        return false;
+    FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+    if (!f) return false;
+    char line[192];
+    bool found = false;
+    while (fav_line_read(f, line, sizeof(line))) {
+        size_t ln = strlen(line);
+        while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
+        if (strcmp(line, s_doc_path) == 0) { found = true; break; }
+    }
+    fclose(f);
+    return found;
+}
 static void endcard_show(bool manga)
 {
     s_endcard = true;
     s_endcard_manga = manga;
     s_endcard_stars = 0;
+    s_endcard_fav = endcard_is_favorite();
     s_endcard_until_us = manga ? esp_timer_get_time() + 15000000LL : 0;
     s_rmenu = false;
     s_quick = false;
     apply_orientation();
     request_draw();
 }
-/* Append path to favorites.txt once (the Fav/Recent pin list). */
-static bool endcard_favorite(void)
+/* Append path to favorites.txt once (the Fav/Recent pin list).
+ * 0 = failed, 1 = added, 2 = already pinned (honest toast). */
+static int endcard_favorite(void)
 {
-    if (!s_doc_path[0] || !picco_sd_mounted()) return false;
-    FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
-    if (f) {
-        char line[192];
-        while (fav_line_read(f, line, sizeof(line))) {
-            if (strcmp(line, s_doc_path) == 0) { fclose(f); return true; }
-        }
-        fclose(f);
-    }
+    if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
+        return 0;
+    if (endcard_is_favorite()) return 2;
     mkdir("/sdcard/.picco_state", 0775);
-    f = fopen("/sdcard/.picco_state/favorites.txt", "ab");
-    if (!f) return false;
-    bool ok = fprintf(f, "%s\n", s_doc_path) >= 0;
+    /* A torn last line (crash mid-append, USB edit without final
+     * newline) would merge with the new pin and corrupt both. */
+    bool need_nl = false;
+    FILE *rf = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+    if (rf) {
+        if (fseek(rf, -1, SEEK_END) == 0) need_nl = fgetc(rf) != '\n';
+        fclose(rf);
+    }
+    FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "ab");
+    if (!f) return 0;
+    bool ok = fprintf(f, "%s%s\n", need_nl ? "\n" : "", s_doc_path) >= 0;
     if (fclose(f) != 0) ok = false;
-    return ok;
+    return ok ? 1 : 0;
 }
 static void endcard_rate(int stars)
 {
@@ -12128,8 +12229,13 @@ static void endcard_action(int row)
         endcard_rate(row);
         break;
     case 6:
-        toast(endcard_favorite() ? "Added to favorites"
-                                 : "Couldn't save favorite");
+        {
+            int fav_rc = endcard_favorite();
+            if (fav_rc) s_endcard_fav = true;
+            toast(fav_rc == 1 ? "Added to favorites"
+                  : fav_rc == 2 ? "Already in favorites"
+                                : "Couldn't save favorite");
+        }
         request_draw();
         break;
     case 7:
@@ -12184,7 +12290,8 @@ static void draw_end_card(Screen &screen)
                            on ? Color::White : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
     }
-    ebtn(2, "* Add to favorites", 6);
+    ebtn(2, s_endcard_fav ? "* In favorites" : "* Add to favorites", 6,
+         s_endcard_fav);
     ebtn(3, "Home", 7);
     /* Keep reading + Sleep after chapter, side by side */
     draw_button(screen, Rect{28, (int16_t)(330 + 4 * (bh + 12)),
