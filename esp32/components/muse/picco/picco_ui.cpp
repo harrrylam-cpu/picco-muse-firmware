@@ -6460,7 +6460,7 @@ static bool open_app(int i)
         if (s_app_idx > 0 && s_app_idx <= 180) s_timer_min = s_app_idx;   /* the last one you set */
     }
     if (strcmp(app_type(), "weather") == 0) {   /* through your Apps Script (it asks Open-Meteo) */
-        picco_store_load_cached_text("weather");
+        bool have_saved = picco_store_load_cached_text("weather");
         char gas[256] = {0}, token[128] = {0};
         picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));
         const cJSON *la = app_list("lat"), *lo = app_list("lon"), *city = app_list("city");
@@ -6509,7 +6509,8 @@ static bool open_app(int i)
             } else if (heavy_gate("Weather") &&
                        picco_store_fetch_text_start_as(s_weather_url, "weather") != ESP_OK)
                 toast("Couldn't start weather - check Connect/SD");
-        } else {
+        } else if (!have_saved) {
+            /* Saved weather on screen needs no nag every open. */
             toast("Weather needs Drive sync linked (Connect)");
         }
     }
@@ -7094,7 +7095,8 @@ static void apps_key(int key)
             s_app_idx = (s_app_idx + (key == PICCO_KEY_UP ? n - 1 : 1)) % n;
         } else s_app_idx = 0;
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
-        if (key == PICCO_KEY_SELECT && heavy_gate("Weather")) {
+        if (key == PICCO_KEY_SELECT &&
+            heavy_gate(strcmp(type, "weather") == 0 ? "Weather" : "Dashboard")) {
             if (strcmp(type, "weather") == 0) {
                 if (!s_weather_url[0])
                     toast("Weather needs Drive sync linked (Connect)");
@@ -9508,12 +9510,13 @@ static void build_lock_cards(void)
      * (quiet sync / awake idle), never here. */
     if (picco_sd_mounted()) {
         /* max_age_s: date-bound cards drop when too old to be
-         * today's - an old tide table or alert reads as current
-         * at a glance, age label or not. 0 = keep, labelled. */
+         * today's - an old tide table, alert, or (after a week
+         * asleep at <=50%) temperature reads as current at a
+         * glance, age label or not. 0 = keep, labelled. */
         static const struct { picco_api_kind_t api; picco_lock_kind_t kind;
                               const char *title; int64_t max_age_s; } API_CARDS[] = {
-            {PICCO_API_WEATHER, PICCO_LOCK_WEATHER, "VANCOUVER WEATHER", 0},
-            {PICCO_API_AIR, PICCO_LOCK_AIR, "AIR OVER VANCOUVER", 0},
+            {PICCO_API_WEATHER, PICCO_LOCK_WEATHER, "VANCOUVER WEATHER", 48 * 3600},
+            {PICCO_API_AIR, PICCO_LOCK_AIR, "AIR OVER VANCOUVER", 48 * 3600},
             {PICCO_API_MARKETS, PICCO_LOCK_MARKETS, "MARKETS", 0},
             {PICCO_API_ALERTS, PICCO_LOCK_ALERTS, "WEATHER ALERTS", 48 * 3600},
             {PICCO_API_TIDES, PICCO_LOCK_TIDES, "VANCOUVER TIDES", 36 * 3600},

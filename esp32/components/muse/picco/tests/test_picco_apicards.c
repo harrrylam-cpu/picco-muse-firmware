@@ -353,6 +353,78 @@ int main(void)
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "10 km") != NULL);
 
+    /* Alerts: ended alerts are not live warnings, and an
+     * all-ended reply is "no alerts", not a failure that keeps
+     * the old warning cached. */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":[{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"ended\","
+        "\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "No weather alerts") != NULL);
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"ended\","
+        "\"feature_name_en\":\"Metro Vancouver\"}},"
+        "{\"properties\":{\"alert_name_en\":\"special weather statement\","
+        "\"alert_type\":\"statement\",\"status_en\":\"active\","
+        "\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "statement") != NULL);
+    CHECK(strstr(sub, "+more") == NULL);   /* ended one doesn't count */
+    /* Same alert for two areas is one alert, not "(+more)". */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"rainfall warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"active\","
+        "\"feature_name_en\":\"Metro Vancouver - northeast\"}},"
+        "{\"properties\":{\"alert_name_en\":\"rainfall warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"active\","
+        "\"feature_name_en\":\"Metro Vancouver - southeast\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "+more") == NULL);
+    /* Unknown alert_type falls back to the name's severity. */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"special weather statement\","
+        "\"alert_type\":\"statement\",\"feature_name_en\":\"Metro Vancouver\"}},"
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"alert\",\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind warning") != NULL);
+    /* Weather stamp: impossible date / junk suffix drops the
+     * stamp (and the daily row), never labels the card. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-02-31T04:15\",\"temperature_2m\":8,"
+        "\"weather_code\":61},\"daily\":{\"time\":[\"2026-02-31\"],"
+        "\"temperature_2m_max\":[20],\"temperature_2m_min\":[15],"
+        "\"precipitation_probability_max\":[90]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "4:15") == NULL);
+    CHECK(strstr(sub, "High") == NULL);
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-12-19T04:15junk\",\"temperature_2m\":8,"
+        "\"weather_code\":61}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "4:15") == NULL);
+    /* Air: AQI over 300 is hazardous, not merely very unhealthy. */
+    CHECK(picco_api_parse_air(
+        "{\"current\":{\"us_aqi\":350,\"pm2_5\":200}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "hazardous") != NULL);
+    /* Tides: duplicate hilo point is one tide; station scan
+     * skips another station listed first. */
+    CHECK(!picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-18T21:33:00Z\",\"value\":4.57},"
+        "{\"eventDate\":\"2026-12-18T21:33:00Z\",\"value\":4.57}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(picco_api_parse_tide_station(
+        "[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaa\",\"code\":\"99999\"},"
+        "{\"id\":\"5cebf1e43d0f4a073c4bc44d\",\"code\":\"07735\"}]",
+        tid, sizeof(tid)));
+    CHECK(strcmp(tid, "5cebf1e43d0f4a073c4bc44d") == 0);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

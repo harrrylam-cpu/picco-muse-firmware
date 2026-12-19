@@ -86,12 +86,29 @@ static bool weather_stamp(const cJSON *cur, char date[11], char at[16])
         if (i == 4 || i == 7 || i == 10 || i == 13) continue;
         if (t->valuestring[i] < '0' || t->valuestring[i] > '9') return false;
     }
+    int yr = (t->valuestring[0] - '0') * 1000 + (t->valuestring[1] - '0') * 100 +
+             (t->valuestring[2] - '0') * 10 + t->valuestring[3] - '0';
     int mo = (t->valuestring[5] - '0') * 10 + t->valuestring[6] - '0';
     int dy = (t->valuestring[8] - '0') * 10 + t->valuestring[9] - '0';
     int hh = (t->valuestring[11] - '0') * 10 + t->valuestring[12] - '0';
     int mm = (t->valuestring[14] - '0') * 10 + t->valuestring[15] - '0';
-    if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hh > 23 || mm > 59)
+    /* A real date, and nothing but optional :SS after the minutes:
+     * "2026-02-31T04:15junk" used to stamp the card (and pick no
+     * daily row, silently dropping the high/low). */
+    static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
+    if (mo == 2 && yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0)) dmax = 29;
+    if (yr < 2020 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > dmax ||
+        hh > 23 || mm > 59)
         return false;
+    if (t->valuestring[16] == ':') {
+        if (t->valuestring[17] < '0' || t->valuestring[17] > '9' ||
+            t->valuestring[18] < '0' || t->valuestring[18] > '9' ||
+            t->valuestring[19] != '\0')
+            return false;
+    } else if (t->valuestring[16] != '\0') {
+        return false;
+    }
     memcpy(date, t->valuestring, 10);
     date[10] = '\0';
     int h12 = hh % 12;
@@ -187,7 +204,8 @@ bool picco_api_parse_air(const char *json, char *body, size_t body_cap,
     if (ok) {
         const char *band = aqi <= 50 ? "good" : aqi <= 100 ? "moderate" :
                            aqi <= 150 ? "unhealthy for some" :
-                           aqi <= 200 ? "unhealthy" : "very unhealthy";
+                           aqi <= 200 ? "unhealthy" :
+                           aqi <= 300 ? "very unhealthy" : "hazardous";
         if (!num_field(cur, "uv_index", &uv) || uv < 0 || uv > 20) uv = -1;
         if (uv >= 0)
             snprintf(body, body_cap, "Vancouver air %d (%s). PM2.5 %d, UV %d.",
@@ -331,6 +349,8 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
          * malformed feature must not hide either. */
         ok = false;
         int best_score = -1;
+        int usable = 0;          /* distinct active alerts, for "(+more)" */
+        char first_name[128] = "";
         char best_body[192] = "", best_type[32] = "";
         const cJSON *feat;
         cJSON_ArrayForEach(feat, feats) {
@@ -338,16 +358,51 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
                 cJSON_GetObjectItemCaseSensitive(feat, "properties");
             const char *name = str_field(props, "alert_name_en");
             if (!name) continue;
+            /* The collection keeps ended alerts (status_en
+             * "ended"): one listed first read as a live warning
+             * on the lock card, and ate a limit=3 slot. */
+            const char *status = str_field(props, "status_en");
+            if (status) {
+                char sclean[32];
+                card_text(sclean, sizeof(sclean), status);
+                for (char *q = sclean; *q; q++)
+                    if (*q >= 'A' && *q <= 'Z') *q = (char)(*q + 32);
+                if (strcmp(sclean, "ended") == 0 ||
+                    strcmp(sclean, "cancelled") == 0 ||
+                    strcmp(sclean, "canceled") == 0 ||
+                    strcmp(sclean, "expired") == 0)
+                    continue;
+            }
             char clean[128];
             card_text(clean, sizeof(clean), name);
             if (!clean[0]) continue;
+            /* Same alert issued for several areas counts once:
+             * only "is there a second distinct alert" matters
+             * for the "(+more nearby)" label. */
+            if (!first_name[0]) {
+                snprintf(first_name, sizeof(first_name), "%s", clean);
+                usable = 1;
+            } else if (strcmp(first_name, clean) != 0) {
+                usable = 2;
+            }
             const char *area = str_field(props, "feature_name_en");
             const char *type = str_field(props, "alert_type");
             char aclean[64] = {0}, tclean[32] = {0};
             if (area) card_text(aclean, sizeof(aclean), area);
             if (type) card_text(tclean, sizeof(tclean), type);
-            /* Severity from type, else the name itself. */
-            const char *sev = tclean[0] ? tclean : clean;
+            /* Severity from a known type; an unknown/missing
+             * type falls back to the name itself (a generic
+             * type must not bury a "wind warning" at score 0
+             * under an earlier statement). */
+            char tlow[32];
+            snprintf(tlow, sizeof(tlow), "%s", tclean);
+            for (char *q = tlow; *q; q++)
+                if (*q >= 'A' && *q <= 'Z') *q = (char)(*q + 32);
+            bool known_type = strcmp(tlow, "warning") == 0 ||
+                              strcmp(tlow, "watch") == 0 ||
+                              strcmp(tlow, "advisory") == 0 ||
+                              strcmp(tlow, "statement") == 0;
+            const char *sev = known_type ? tclean : clean;
             int score = 0;
             for (const char *s = sev; *s; s++) {
                 char w[10];
@@ -373,11 +428,28 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
             ok = true;
         }
         if (ok) {
-            int n = cJSON_GetArraySize(feats);
             snprintf(body, body_cap, "%s", best_body);
             snprintf(sub, sub_cap, "Environment Canada %.20s%s",
                      best_type[0] ? best_type : "alert",
-                     n > 1 ? " (+more nearby)" : "");
+                     usable > 1 ? " (+more nearby)" : "");
+        } else {
+            /* Features existed but every one was ended/unusable:
+             * that is "no alerts", not a parse failure that keeps
+             * yesterday's warning cached as current. Only a reply
+             * with no readable name at all stays a failure. */
+            bool any_name = false;
+            const cJSON *feat2;
+            cJSON_ArrayForEach(feat2, feats) {
+                const cJSON *props =
+                    cJSON_GetObjectItemCaseSensitive(feat2, "properties");
+                if (str_field(props, "alert_name_en")) any_name = true;
+            }
+            if (any_name) {
+                snprintf(body, body_cap,
+                         "No weather alerts for Metro Vancouver.");
+                snprintf(sub, sub_cap, "Environment Canada");
+                ok = true;
+            }
         }
     }
     cJSON_Delete(root);
@@ -592,7 +664,17 @@ bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
     id[0] = '\0';
     cJSON *root = cJSON_Parse(json);
     if (!root) return false;
-    const cJSON *row = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : root;
+    /* Scan for the Vancouver row: a reply listing another
+     * station first must not fail (or worse, be taken) whole. */
+    const cJSON *row = root;
+    if (cJSON_IsArray(root)) {
+        row = NULL;
+        const cJSON *cand;
+        cJSON_ArrayForEach(cand, root) {
+            const char *cc = str_field(cand, "code");
+            if (!cc || strcmp(cc, "07735") == 0) { row = cand; break; }
+        }
+    }
     const char *v = str_field(row, "id");
     const char *code = str_field(row, "code");
     bool ok = v && strlen(v) < id_cap && strlen(v) >= 8 &&
@@ -681,6 +763,9 @@ bool picco_api_parse_tides(const char *json, int64_t now_epoch,
                 v < -2 || v > 20 || !iso_utc_epoch(date, &ep))
                 continue;
             if (ep < now_epoch - 1800) continue;   /* just past: skip */
+            bool dup = false;
+            for (int k = 0; k < n; k++) if (when[k] == ep) dup = true;
+            if (dup) continue;   /* same hilo point twice is one tide */
             /* Keep the 8 earliest, sorted: feed order is not a
              * promise, and "next tide" must be the soonest one. */
             int at = n;

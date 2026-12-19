@@ -2,6 +2,7 @@
  * BOOX Picco — the Picco Store client.
  */
 #include "picco_store.h"
+#include "picco_store_text.h"
 #include "picco_heavy.h"
 #include "picco_task.h"
 #include "picco_hw.h"
@@ -57,8 +58,11 @@ static void set_status_for(const char *kind, const char *msg)
 
 static void set_status(const char *msg) { set_status_for("store", msg); }
 
-/* GET url into path; with sha (64 hex) the file must match it, else it's removed. */
-static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max)
+/* GET url into path; with sha (64 hex) the file must match it, else it's removed.
+ * valid (optional) judges the downloaded .part before it may replace
+ * path: an HTTP-200 error body must not evict the previous good copy. */
+static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max,
+                               bool (*valid)(const char *tmp_path))
 {
     if (strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
     esp_http_client_config_t cfg = {
@@ -118,6 +122,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     } else if (sha && sha[0]) {
         err = ESP_FAIL;
     }
+    if (err == ESP_OK && valid && !valid(tmp)) err = ESP_FAIL;
     if (err != ESP_OK) {
         remove(tmp);
         return err;
@@ -256,7 +261,7 @@ static void refresh_task(void *arg)
         snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json", i);
         remove(stale);
     }
-    esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024);
+    esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024, NULL);
     int sources = 1;
     FILE *sf = fopen(STORE_SOURCES, "rb");
     if (sf) {
@@ -272,7 +277,7 @@ static void refresh_task(void *arg)
             if (!cJSON_IsString(u)) continue;
             char path[64];
             snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
-            if (fetch_to_file(u->valuestring, path, NULL, 128 * 1024) == ESP_OK) sources++;
+            if (fetch_to_file(u->valuestring, path, NULL, 128 * 1024, NULL) == ESP_OK) sources++;
         }
         if (root) cJSON_Delete(root);
     }
@@ -299,7 +304,7 @@ static void install_task(void *arg)
     item_dest(it, dest, sizeof(dest));
     snprintf(msg, sizeof(msg), "Installing %.40s...", it->name);
     set_status(msg);
-    esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES);
+    esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES, NULL);
     if (e == ESP_OK) snprintf(msg, sizeof(msg), "Installed %.40s", it->name);
     else if (e == ESP_ERR_INVALID_CRC) snprintf(msg, sizeof(msg), "%.40s failed its checksum", it->name);
     else snprintf(msg, sizeof(msg), "Couldn't download %.40s", it->name);
@@ -321,10 +326,26 @@ static bool load_text_file(const char *path, const char *kind)
         return false;
     }
     size_t got = 0;
+    bool found = false;
     FILE *f = fopen(path, "rb");
     if (f) {
+        found = true;
         got = fread(tmp, 1, 4096, f);
         fclose(f);
+    }
+    if (got == 0) {
+        /* Crash mid-swap parks the only saved copy in .bak (and an
+         * empty canonical is no copy at all): read it instead of
+         * showing "no saved weather" until the next fetch. */
+        char bak[80];
+        if (snprintf(bak, sizeof(bak), "%s.bak", path) < (int)sizeof(bak)) {
+            FILE *bf = fopen(bak, "rb");
+            if (bf) {
+                got = fread(tmp, 1, 4096, bf);
+                fclose(bf);
+                if (got) found = true;
+            }
+        }
     }
     tmp[got] = '\0';
     if (!s_text) s_text = (char *)calloc(1, 4097);
@@ -336,7 +357,30 @@ static bool load_text_file(const char *path, const char *kind)
     memcpy(s_text, tmp, got + 1);
     strlcpy(s_text_kind, kind, sizeof(s_text_kind));
     free(tmp);
-    return f != NULL;
+    return found;
+}
+
+/* Weather replies are judged before they may replace the saved
+ * copy: the script answers 200 with error text when Open-Meteo
+ * (or the token) fails. Dashboard text is the app author's own,
+ * so it is not second-guessed. */
+static bool weather_file_ok(const char *tmp_path)
+{
+    FILE *f = fopen(tmp_path, "rb");
+    if (!f) return false;
+    /* Heap, not stack: this runs nested inside fetch_to_file on
+     * the store task's 8 KB stack. */
+    char *buf = (char *)calloc(1, 4097);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+    size_t got = fread(buf, 1, 4096, f);
+    fclose(f);
+    buf[got] = '\0';
+    bool ok = picco_store_weather_text_ok(buf);
+    free(buf);
+    return ok;
 }
 
 static void text_task(void *arg)
@@ -349,7 +393,8 @@ static void text_task(void *arg)
     ensure_dirs();
     /* Cached fallback for THIS app shows instantly / offline. */
     if (strcmp(s_text_kind, kind) != 0) load_text_file(path, kind);
-    esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096);
+    esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096,
+                                strcmp(kind, "weather") == 0 ? weather_file_ok : NULL);
     if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
     set_status_for(kind, e == ESP_OK ? "Updated"
                : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])
@@ -458,13 +503,16 @@ bool picco_store_load_cached_text(const char *kind)
 
 void picco_store_get_status(picco_store_status_t *out)
 {
-    if (out) *out = s_st;
+    if (!out) return;
+    *out = s_st;
+    picco_store_status_sane(out->status, sizeof(out->status));
 }
 
 void picco_store_get_status_for(const char *kind, picco_store_status_t *out)
 {
     if (!out) return;
     *out = s_st;
+    picco_store_status_sane(out->status, sizeof(out->status));
     if (!kind || strcmp(s_status_kind, kind) != 0) {
         /* Another job's progress is not this app's: blank status,
          * and not "busy" either (the page offers tap-to-refresh,
