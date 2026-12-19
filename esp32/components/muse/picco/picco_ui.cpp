@@ -25,6 +25,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_comics.h"
 #include "picco_reddit.h"
 #include "picco_manga_seek.h"
+#include "picco_search_match.h"
 #include "picco_tetris.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -2494,8 +2495,8 @@ static void search_filter_live(void)
     for (int i = 0; i < 4; i++) s_search_top[i] = -1;
     if (!s_kb_buf[0]) return;
     for (int i = 0; i < s_search_n; i++) {
-        if (strcasestr(s_search_idx[i].name, s_kb_buf) ||
-            strcasestr(s_search_idx[i].path, s_kb_buf)) {
+        if (picco_search_match(s_search_idx[i].name, s_search_idx[i].path,
+                               s_kb_buf)) {
             if (s_search_hits < 4) s_search_top[s_search_hits] = i;
             s_search_hits++;
         }
@@ -2509,8 +2510,8 @@ static void open_search_results(const char *query)
     memset(s_item_fav, 0, sizeof(s_item_fav));
     int n = 0;
     for (int i = 0; i < s_search_n && n < PICCO_LIST_MAX; i++) {
-        if (!strcasestr(s_search_idx[i].name, query) &&
-            !strcasestr(s_search_idx[i].path, query)) continue;
+        if (!picco_search_match(s_search_idx[i].name, s_search_idx[i].path,
+                                query)) continue;
         picco_item_t *it = &s_items[n++];
         memset(it, 0, sizeof(*it));
         strlcpy(it->path, s_search_idx[i].path, sizeof(it->path));
@@ -4999,15 +5000,16 @@ static char *read_small_file(const char *path, size_t max)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return nullptr;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    long sz = -1;
+    if (fseek(f, 0, SEEK_END) == 0) sz = ftell(f);
+    if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return nullptr; }
     char *b = nullptr;
-    if (sz > 0 && (size_t)sz <= max) {
+    if ((size_t)sz <= max) {
         b = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (b) {
             size_t got = fread(b, 1, (size_t)sz, f);
-            b[got] = '\0';
+            if (got != (size_t)sz) { free(b); b = nullptr; }  /* torn read */
+            else b[got] = '\0';
         }
     }
     fclose(f);
@@ -5035,13 +5037,21 @@ static bool app_json_string(const char *js, const char *key,
     if (*p != '"') return false;
     p++;
     size_t n = 0;
-    while (*p && *p != '"' && n + 1 < cap) {
-        if (*p == '\\' && p[1]) {
+    while (*p && *p != '"') {
+        if (n + 1 >= cap) return false;  /* truncated name/type: filename wins */
+        if ((unsigned char)*p < 0x20) return false;  /* raw control: not JSON */
+        if (*p == '\\') {
             p++;
+            if (!*p) return false;
             if (*p == 'u') {          /* \uXXXX: not worth decoding */
+                for (int i = 1; i <= 4; i++) {
+                    char h = p[i];
+                    bool hex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') ||
+                               (h >= 'A' && h <= 'F');
+                    if (!hex) return false;  /* quote inside: don't skip past it */
+                }
                 out[n++] = '?';
-                p++;
-                for (int i = 0; i < 4 && *p; i++) p++;
+                p += 5;
                 continue;
             }
             out[n++] = *p == 'n' ? ' ' : *p;
@@ -5050,6 +5060,7 @@ static bool app_json_string(const char *js, const char *key,
             out[n++] = *p++;
         }
     }
+    if (*p != '"') return false;   /* unterminated in the head we read */
     out[n] = '\0';
     return n > 0;
 }
@@ -5157,8 +5168,11 @@ static void scan_apps(void)
             strcmp(e->d_name, "focus-timer.json") == 0) continue; /* in Timer hub */
         AppEntry &a = s_apps[s_app_count];
         memset(&a, 0, sizeof(a));   /* never stale name/type from a prior scan */
-        snprintf(a.path, sizeof(a.path), PICCO_APPS_DIR "/%.80s", e->d_name);
+        if (snprintf(a.path, sizeof(a.path), PICCO_APPS_DIR "/%s", e->d_name) >=
+            (int)sizeof(a.path))
+            continue;   /* truncated path would open a different app */
         strlcpy(a.name, e->d_name, sizeof(a.name));
+        trim_utf8_tail(a.name);
         char *dot = strrchr(a.name, '.');
         if (dot) *dot = '\0';
         /* Head only (2 KB): name/type live at the top of every app
@@ -5190,14 +5204,37 @@ static const char *app_type(void)
 }
 
 static const cJSON *app_list(const char *key) { return s_app ? cJSON_GetObjectItem(s_app, key) : nullptr; }
+/* cJSON_GetArraySize also counts object children; app lists must be
+ * real arrays or a malformed app renders its object's values. */
+static int app_array_size(const char *key)
+{
+    const cJSON *a = app_list(key);
+    return cJSON_IsArray(a) ? cJSON_GetArraySize(a) : 0;
+}
 
 static void save_app_state(void)
 {
-    FILE *f = fopen(s_app_state_path, "wb");
-    if (f) {
-        fprintf(f, "%lu %d\n", (unsigned long)s_app_checks, s_app_idx);
-        fclose(f);
+    if (!s_app_state_path[0]) return;
+    /* tmp + .bak swap: truncating in place lost the only copy of the
+     * checklist/index on a power cut mid-write (FAT rename doesn't
+     * overwrite, so the old file moves aside first, restored on fail). */
+    char tmp[120], bak[120];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", s_app_state_path) >= (int)sizeof(tmp) ||
+        snprintf(bak, sizeof(bak), "%s.bak", s_app_state_path) >= (int)sizeof(bak))
+        return;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    bool ok = fprintf(f, "%lu %d\n", (unsigned long)s_app_checks, s_app_idx) > 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); return; }
+    remove(bak);
+    bool had = rename(s_app_state_path, bak) == 0;
+    if (rename(tmp, s_app_state_path) != 0) {
+        if (had) rename(bak, s_app_state_path);
+        remove(tmp);
+        return;
     }
+    if (had) remove(bak);
 }
 
 static void open_app(int i)
@@ -5256,13 +5293,15 @@ static void open_app(int i)
         toast("That app's file is damaged");
         return;
     }
-    snprintf(s_app_state_path, sizeof(s_app_state_path), "%.100s.st", s_apps[i].path);
+    if (snprintf(s_app_state_path, sizeof(s_app_state_path), "%s.st",
+                 s_apps[i].path) >= (int)sizeof(s_app_state_path))
+        s_app_state_path[0] = '\0';   /* no state rather than a shared one */
     s_app_idx = 0;
     s_app_flag = false;
     s_app_checks = 0;
     s_timer_end_us = 0;
     s_timer_left_drawn = -1;
-    FILE *f = fopen(s_app_state_path, "rb");
+    FILE *f = s_app_state_path[0] ? fopen(s_app_state_path, "rb") : nullptr;
     if (f) {
         unsigned long c = 0;
         int idx = 0;
@@ -5273,7 +5312,7 @@ static void open_app(int i)
         fclose(f);
     }
     if (strcmp(app_type(), "quotes") == 0) {
-        int n = cJSON_GetArraySize(app_list("lines"));
+        int n = app_array_size("lines");
         if (n > 0) s_app_idx = (int)((uint32_t)time(nullptr) / 86400u % (uint32_t)n);   /* one a day */
     }
     if (strcmp(app_type(), "dashboard") == 0) {
@@ -5282,7 +5321,7 @@ static void open_app(int i)
     }
     if (strcmp(app_type(), "timer") == 0) {
         const cJSON *mins = app_list("minutes");
-        if (cJSON_GetArraySize(mins) > 0) {
+        if (cJSON_IsArray(mins) && cJSON_GetArraySize(mins) > 0) {
             int m0 = cJSON_GetArrayItem(mins, 0)->valueint;
             s_timer_min = m0 < 1 ? 1 : (m0 > 180 ? 180 : m0);
         }
@@ -5465,8 +5504,12 @@ static void store_activate(int idx)
     if (!it.installed) { if (heavy_gate("Store")) picco_store_install_start(idx); }
     else if (strcmp(it.kind, "app") == 0) {
         scan_apps();
-        for (int i = 0; i < s_app_count; ++i)
-            if (strstr(s_apps[i].path, it.id)) { open_app(i); return; }
+        char want[48];
+        snprintf(want, sizeof(want), "%s.json", it.id);
+        for (int i = 0; i < s_app_count; ++i) {
+            const char *base = strrchr(s_apps[i].path, '/');
+            if (base && strcmp(base + 1, want) == 0) { open_app(i); return; }
+        }
     } else toast("Already installed");
 }
 
@@ -5478,7 +5521,6 @@ static const BuiltinApp BUILTIN_APPS[] = {
     {"weather.json", "{\"type\":\"weather\",\"name\":\"Vancouver weather\",\"city\":\"Vancouver\",\"lat\":49.28,\"lon\":-123.12}"},
     {"focus-timer.json", "{\"type\":\"timer\",\"name\":\"Focus timer\",\"minutes\":[25,5,15,45]}"},
     {"morning-routine.json", "{\"type\":\"checklist\",\"name\":\"Morning routine\",\"items\":[\"Glass of water\",\"Stretch for 5 minutes\",\"Make the bed\",\"Plan the top 3 tasks\",\"Read 10 pages\"]}"},
-    {"inko-notes.json", "{\"type\":\"quotes\",\"name\":\"Inko's notes\",\"lines\":[\"One more page is still a page.\",\"Slow reading counts as reading.\",\"Inko saved your place. Take a breath.\",\"Ink dries, stories stay.\",\"Today's chapter can be a short one.\",\"You came back. That's the habit.\",\"Every book starts with one quiet minute.\"]}"},
     {"spanish-verbs.json", "{\"type\":\"flashcards\",\"name\":\"Spanish verbs\",\"cards\":[[\"ser\",\"to be (permanent)\"],[\"estar\",\"to be (state, place)\"],[\"tener\",\"to have\"],[\"hacer\",\"to do, to make\"],[\"ir\",\"to go\"],[\"poder\",\"to be able to\"],[\"decir\",\"to say\"],[\"querer\",\"to want\"],[\"saber\",\"to know (facts)\"],[\"ver\",\"to see\"],[\"dar\",\"to give\"],[\"venir\",\"to come\"]]}"},
     {"dash-notes.json", "{\"type\":\"quotes\",\"name\":\"Dash notes\",\"lines\":[\"Briefing first, doomscroll never.\",\"One chapter is a whole win.\",\"Dash saved your place.\",\"News can wait until the page is done.\",\"Small screen, big library.\",\"Transform: drop, book, rocket, moon.\",\"Read a little, every day.\"]}"},
     {"french-basics.json", "{\"type\":\"flashcards\",\"name\":\"French basics\",\"cards\":[[\"bonjour\",\"hello\"],[\"merci\",\"thank you\"],[\"s'il vous plait\",\"please\"],[\"oui / non\",\"yes / no\"],[\"au revoir\",\"goodbye\"],[\"excusez-moi\",\"excuse me\"],[\"combien\",\"how much\"],[\"ou sont les toilettes\",\"where is the bathroom\"],[\"je ne comprends pas\",\"I do not understand\"],[\"a demain\",\"see you tomorrow\"]]}"},
@@ -5496,17 +5538,29 @@ static void ensure_builtin_apps(void)
     nvs_get_u8(h, "apps_v", &v);
     if (v < BUILTIN_APPS_VERSION) {
         mkdir(PICCO_APPS_DIR, 0775);
+        bool all = true;
         for (const BuiltinApp &a : BUILTIN_APPS) {
-            char path[96];
+            char path[96], tmp[104];
             snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s", a.file);
             struct stat st;
-            if (stat(path, &st) == 0) continue;   /* there already (from the Store, say) */
-            FILE *f = fopen(path, "wb");
-            if (f) { fputs(a.json, f); fclose(f); }
+            if (stat(path, &st) == 0 && st.st_size > 0) continue;
+            /* tmp+rename, checked: a partial builtin used to count as
+             * installed forever, and the version bumped even when the
+             * card write failed outright. */
+            snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+            FILE *f = fopen(tmp, "wb");
+            bool ok = f && fputs(a.json, f) >= 0;
+            if (f && fclose(f) != 0) ok = false;
+            if (ok) { remove(path); ok = rename(tmp, path) == 0; }
+            if (!ok) { remove(tmp); all = false; }
         }
-        nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION);
-        nvs_commit(h);
-        ESP_LOGI("picco.hub", "built-in apps put on the card");
+        if (all) {
+            nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION);
+            nvs_commit(h);
+            ESP_LOGI("picco.hub", "built-in apps put on the card");
+        } else {
+            ESP_LOGW("picco.hub", "built-in apps incomplete; retry next boot");
+        }
     }
     nvs_close(h);
 }
@@ -5575,11 +5629,12 @@ static void render_app(Screen &screen)
 
     if (strcmp(type, "checklist") == 0) {
         const cJSON *items = app_list("items");
-        int n = cJSON_GetArraySize(items), done = 0;
+        int n = app_array_size("items"), done = 0;
         for (int i = 0; i < n && i < 32; ++i) if (s_app_checks & (1u << i)) done++;
         char prog[32];
         snprintf(prog, sizeof(prog), "%d of %d done", done, n);
         draw_text(18, 66, FONT_M14, prog, Color::DarkGray);
+        if (s_app_idx < 0) s_app_idx = 0;
         int first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
         if (s_app_idx >= n && n > 0) s_app_idx = n - 1;
         first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
@@ -5602,7 +5657,7 @@ static void render_app(Screen &screen)
         if (n > 0 && done == n) draw_pet(screen, g_w - 90, g_h - 110, 6, PET_HAPPY);
     } else if (strcmp(type, "flashcards") == 0) {
         const cJSON *cards = app_list("cards");
-        int n = cJSON_GetArraySize(cards);
+        int n = app_array_size("cards");
         if (n == 0) return;
         if (s_app_idx >= n || s_app_idx < 0) s_app_idx = 0;
         const cJSON *card = cJSON_GetArrayItem(cards, s_app_idx);
@@ -5650,7 +5705,7 @@ static void render_app(Screen &screen)
         draw_text(g_w - x0 - 30, y + 66, FONT_M14, "120", Color::DarkGray);
         /* presets */
         const cJSON *mins = app_list("minutes");
-        int n = cJSON_GetArraySize(mins);
+        int n = app_array_size("minutes");
         if (n > 6) n = 6;
         const int pw = (g_w - 28 - 5 * 8) / 6;
         for (int i = 0; i < n; ++i) {
@@ -5687,7 +5742,7 @@ static void render_app(Screen &screen)
         }
     } else if (strcmp(type, "quotes") == 0) {
         const cJSON *lines = app_list("lines");
-        int n = cJSON_GetArraySize(lines);
+        int n = app_array_size("lines");
         if (n == 0) return;
         s_app_idx = ((s_app_idx % n) + n) % n;
         const cJSON *l = cJSON_GetArrayItem(lines, s_app_idx);
@@ -5697,8 +5752,13 @@ static void render_app(Screen &screen)
     } else if (strcmp(type, "countdown") == 0) {
         const cJSON *date = app_list("date"), *label = app_list("label");
         int y = 0, m = 0, d = 0;
-        if (cJSON_IsString(date) && sscanf(date->valuestring, "%d-%d-%d", &y, &m, &d) == 3 &&
-            y >= 1970 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        char extra = 0;
+        static const int dim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+        bool date_ok = cJSON_IsString(date) &&
+            sscanf(date->valuestring, "%4d-%2d-%2d%c", &y, &m, &d, &extra) == 3 &&
+            y >= 1970 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 &&
+            d <= dim[m - 1] + (m == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 1 : 0);
+        if (date_ok) {
             struct tm target = {};
             target.tm_year = y - 1900;
             target.tm_mon = m - 1;
@@ -5727,6 +5787,8 @@ static void render_app(Screen &screen)
 static void apps_key(int key)
 {
     if (s_page == HUB_APPS) {
+        if (s_apps_focus < 0 || s_apps_focus >= s_app_count)
+            s_apps_focus = s_app_count > 0 ? 0 : -1;
         if (key == PICCO_KEY_UP) { if (s_apps_focus >= 4) s_apps_focus -= 4; }
         else if (key == PICCO_KEY_DOWN) { if (s_apps_focus + 4 < s_app_count) s_apps_focus += 4; }
         else if (s_apps_focus < s_app_count) {
@@ -5747,10 +5809,10 @@ static void apps_key(int key)
     /* HUB_APP */
     const char *type = app_type();
     if (strcmp(type, "checklist") == 0) {
-        int n = cJSON_GetArraySize(app_list("items"));
+        int n = app_array_size("items");
         if (key == PICCO_KEY_UP) { if (s_app_idx > 0) s_app_idx--; }
         else if (key == PICCO_KEY_DOWN) { if (s_app_idx + 1 < n) s_app_idx++; }
-        else if (s_app_idx >= 0 && s_app_idx < 32) {
+        else if (s_app_idx >= 0 && s_app_idx < n && s_app_idx < 32) {
             s_app_checks ^= 1u << s_app_idx;
             int done = 0;
             for (int i = 0; i < n && i < 32; ++i) if (s_app_checks & (1u << i)) done++;
@@ -5758,9 +5820,10 @@ static void apps_key(int key)
         }
         save_app_state();
     } else if (strcmp(type, "flashcards") == 0) {
-        int n = cJSON_GetArraySize(app_list("cards"));
+        int n = app_array_size("cards");
         if (key == PICCO_KEY_SELECT) s_app_flag = !s_app_flag;
         else if (n > 0) {
+            s_app_idx = ((s_app_idx % n) + n) % n;
             s_app_idx = (s_app_idx + (key == PICCO_KEY_UP ? n - 1 : 1)) % n;
             s_app_flag = false;
         }
@@ -5976,7 +6039,11 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         }
         s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
     }
-    else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) s_app_idx = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
+    else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) {
+        int at = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
+        if (row < 0 || at >= app_array_size("items")) return;
+        s_app_idx = at;
+    }
     apps_key(PICCO_KEY_SELECT);
 }
 
@@ -14499,15 +14566,38 @@ static void render_frontlight(Screen &screen)
 
 static void render_keyboard(Screen &screen)
 {
-    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" : (s_kb_target == KB_REDDIT_SUB) ? "SUBREDDIT NAME" : (s_kb_target == KB_REDDIT_SEARCH) ? "SEARCH SUBREDDITS" : "OPDS SEARCH";
+    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" :
+        (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" :
+        (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" :
+        (s_kb_target == KB_REDDIT_SUB) ? "SUBREDDIT NAME" :
+        (s_kb_target == KB_REDDIT_SEARCH) ? "SEARCH SUBREDDITS" :
+        (s_kb_target == KB_AI_ASK) ? "ASK DASH" :
+        (s_kb_target == KB_AI_FOLLOW) ? "FOLLOW-UP" :
+        (s_kb_target == KB_AI_APP) ? "MAKE AN APP" :
+        (s_kb_target == KB_SOURCE_URL) ? "ADD A FEED LINK" : "CATALOG SEARCH";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
     Rect field{16, 86, (int16_t)(g_w - 32), 54};
     t.stroke(field, Paint::solid(Color::Black), 2, 12);
-    char field_text[160];
-    ellipsize_to(field_text, sizeof(field_text), FONT_M20,
-                 s_kb_buf[0] ? s_kb_buf : "Type here...", field.width - 28);
+    char field_text[176];
+    if (!s_kb_buf[0]) {
+        strlcpy(field_text, "Type here...", sizeof(field_text));
+    } else if (text_width(FONT_M20, s_kb_buf) <= field.width - 28) {
+        strlcpy(field_text, s_kb_buf, sizeof(field_text));
+    } else {
+        /* Long input: show the tail being typed, not the start
+         * ellipsized away. Advance whole UTF-8 characters. */
+        const char *tail = s_kb_buf;
+        char probe[176];
+        while (*tail) {
+            snprintf(probe, sizeof(probe), "..%s", tail);
+            if (text_width(FONT_M20, probe) <= field.width - 28) break;
+            tail++;
+            while ((*tail & 0xC0) == 0x80) tail++;
+        }
+        snprintf(field_text, sizeof(field_text), "..%s", tail);
+    }
     draw_text(field.x + 14, field.y + 16, FONT_M20, field_text,
               s_kb_buf[0] ? Color::Black : Color::DarkGray);
     if (s_kb_target == KB_LIBRARY_SEARCH) {
@@ -15158,10 +15248,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         break;
     case ACT_PICCO_APPS_PREV:
-        if (s_apps_page > 0) { s_apps_page--; request_draw(); }
+        if (s_apps_page > 0) { s_apps_page--; s_apps_focus = s_apps_page * APPS_PER_PAGE; request_draw(); }
         break;
     case ACT_PICCO_APPS_NEXT:
-        if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count) { s_apps_page++; request_draw(); }
+        if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count) { s_apps_page++; s_apps_focus = s_apps_page * APPS_PER_PAGE; request_draw(); }
         break;
     case ACT_PICCO_SYNC_NOW:   /* Sync page row, or Download on Books/Manga */
         if (s_page == HUB_LIST) library_download();
@@ -16872,6 +16962,8 @@ bool picco_hub_swipe(int dx, int dy, int y0)
     case HUB_APPS:
         if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count && (vertical ? dy < 0 : dx < 0)) s_apps_page++;
         else if (s_apps_page > 0 && (vertical ? dy > 0 : dx > 0)) s_apps_page--;
+        if (s_apps_focus / APPS_PER_PAGE != s_apps_page)
+            s_apps_focus = s_apps_page * APPS_PER_PAGE;
         request_draw();
         return true;
     case HUB_LIST:
