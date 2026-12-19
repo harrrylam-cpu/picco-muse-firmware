@@ -120,8 +120,10 @@ static size_t utf8_trim_partial(const char *s, size_t o)
     while (back > 0 && o - back < 3 &&
            ((unsigned char)s[back - 1] & 0xC0) == 0x80)
         back--;
-    if (back == 0) return o;
+    if (back == 0) return 0;   /* nothing but continuation bytes */
     unsigned char lead = (unsigned char)s[back - 1];
+    if (lead >= 0x80 && lead < 0xC2) return back - 1;  /* invalid lead */
+    if (lead > 0xF4) return back - 1;
     size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
                   : lead >= 0xC0 ? 2 : 1;
     return o - (back - 1) < need ? back - 1 : o;
@@ -144,14 +146,44 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
             pending_space = o > 0;
             continue;
         }
-        if (c < 0x20) continue;   /* other control bytes */
+        if (c < 0x20 || c == 0x7F) continue;   /* other control bytes */
+        /* Copy whole valid UTF-8 sequences; a torn/invalid byte
+         * becomes one '?' (a run collapses) instead of tofu bytes
+         * landing in highlights.txt and the Drive export. */
+        size_t seq = 1;
+        bool valid = true;
+        if (c >= 0xC2 && c <= 0xDF) seq = 2;
+        else if (c >= 0xE0 && c <= 0xEF) seq = 3;
+        else if (c >= 0xF0 && c <= 0xF4) seq = 4;
+        else if (c >= 0x80) valid = false;
+        if (valid && seq > 1) {
+            for (size_t k = 1; k < seq; k++) {
+                unsigned char cc = (unsigned char)p[k];
+                if ((cc & 0xC0) != 0x80) { valid = false; break; }
+            }
+            unsigned char c1 = (unsigned char)p[1];
+            if (valid && ((c == 0xE0 && c1 < 0xA0) ||   /* overlong */
+                          (c == 0xED && c1 > 0x9F) ||   /* surrogate */
+                          (c == 0xF0 && c1 < 0x90) ||   /* overlong */
+                          (c == 0xF4 && c1 > 0x8F)))    /* > U+10FFFF */
+                valid = false;
+        }
         if (pending_space) {
             if (o + 1 >= cap - 4) break;
             out[o++] = ' ';
             pending_space = false;
         }
-        if (o + 1 >= cap - 4) break;
-        out[o++] = (char)c;
+        if (!valid) {
+            if (o == 0 || out[o - 1] != '?') {
+                if (o + 1 >= cap - 4) break;
+                out[o++] = '?';
+            }
+            continue;
+        }
+        if (o + seq >= cap - 4) break;
+        memcpy(out + o, p, seq);
+        o += seq;
+        p += seq - 1;
     }
     /* Truncated mid-text: back off to a word boundary, add "...". */
     bool truncated = false;
@@ -181,18 +213,44 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
     return o;
 }
 
+/* One record field: '|' (the separator), newlines and controls
+ * become spaces, runs collapse, ends trim, UTF-8 tail stays whole.
+ * A title like "A | B\nC" used to break the record's own format. */
+static size_t highlight_field(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    bool pending_space = false;
+    for (const char *p = in; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '|' || c < 0x20 || c == 0x7F) c = ' ';
+        if (c == ' ') { pending_space = o > 0; continue; }
+        if (pending_space && o + 1 < cap) out[o++] = ' ';
+        pending_space = false;
+        if (o + 1 >= cap) break;
+        out[o++] = (char)c;
+    }
+    o = utf8_trim_partial(out, o);
+    out[o] = '\0';
+    return o;
+}
+
 size_t picco_highlight_format(const char *book, int pct,
                               const char *quote, char *out, size_t cap)
 {
-    if (!book || !book[0] || !quote || !quote[0] || !out || cap < 16)
+    if (!book || !quote || !out || cap < 16) return 0;
+    char b[96], q[320];
+    if (!highlight_field(book, b, sizeof(b)) ||
+        !highlight_field(quote, q, sizeof(q)))
         return 0;
     int n;
     if (pct >= 0 && pct <= 100)
-        n = snprintf(out, cap, "%s | %d%% | %s", book, pct, quote);
+        n = snprintf(out, cap, "%s | %d%% | %s", b, pct, q);
     else
-        n = snprintf(out, cap, "%s | %s", book, quote);
-    if (n < 0) return 0;
-    return (size_t)n < cap ? (size_t)n : cap - 1;
+        n = snprintf(out, cap, "%s | %s", b, q);
+    /* Truncated record = a clipped quote saved as if whole: fail
+     * instead, so the caller toasts honestly. */
+    if (n < 0 || (size_t)n >= cap) return 0;
+    return (size_t)n;
 }
 
 int picco_sync_eta(int done, int total, int elapsed_s, int *rate_x10)

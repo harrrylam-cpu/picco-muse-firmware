@@ -1403,10 +1403,14 @@ static void sync_task(void *arg)
     {
         FILE *hf = fopen("/sdcard/.picco_state/highlights.txt", "rb");
         if (hf) {
-            fseek(hf, 0, SEEK_END);
-            long hsz = ftell(hf);
-            fseek(hf, 0, SEEK_SET);
-            if (hsz > 0 && hsz <= 256 * 1024) {
+            long hsz = -1;
+            if (fseek(hf, 0, SEEK_END) == 0) hsz = ftell(hf);
+            if (fseek(hf, 0, SEEK_SET) != 0) hsz = -1;
+            /* 1 MB, not 256 KB: past the old cap the export silently
+             * stopped forever and Drive kept a stale copy. */
+            if (hsz > 1024 * 1024)
+                ESP_LOGW(TAG, "highlights.txt %ld bytes: too big to export", hsz);
+            if (hsz > 0 && hsz <= 1024 * 1024) {
                 char *hbuf = (char *)heap_caps_malloc((size_t)hsz + 1,
                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                 if (hbuf && fread(hbuf, 1, (size_t)hsz, hf) == (size_t)hsz) {
@@ -1426,7 +1430,14 @@ static void sync_task(void *arg)
                         esp_http_client_set_header(c, "Content-Type",
                                                    "text/plain; charset=utf-8");
                         esp_http_client_set_post_field(c, hbuf, (int)hsz);
-                        esp_http_client_perform(c);
+                        /* Apps Script answers 302 after running doPost;
+                         * that (or 200) is success, anything else is
+                         * logged instead of silently believed. */
+                        esp_err_t he = esp_http_client_perform(c);
+                        int hcode = esp_http_client_get_status_code(c);
+                        if (he != ESP_OK || (hcode != 200 && hcode != 302))
+                            ESP_LOGW(TAG, "highlights export: %s http %d",
+                                     esp_err_to_name(he), hcode);
                         esp_http_client_cleanup(c);
                     }
                     free(url);

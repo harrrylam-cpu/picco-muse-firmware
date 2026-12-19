@@ -10563,6 +10563,7 @@ static int s_hl_count = 0;
 static int s_hl_total = 0;
 static int s_hl_offset = 0;    /* from the newest */
 static int s_hl_del_arm = -1;  /* row armed for delete */
+static int64_t s_hl_del_arm_until_us = 0;
 
 static void highlight_current_page(void)
 {
@@ -10583,18 +10584,70 @@ static void highlight_current_page(void)
         return;
     }
     mkdir("/sdcard/.picco_state", 0775);
-    bool ok = false;
-    const char *paths[2] = {HIGHLIGHTS_FILE, "/sdcard/Highlights.txt"};
-    for (int i = 0; i < 2; i++) {
-        FILE *f = fopen(paths[i], "ab");
+    /* Same page tapped twice used to append the same record twice. */
+    {
+        FILE *f = fopen(HIGHLIGHTS_FILE, "rb");
+        char line[400];
+        bool dup = false;
         if (f) {
-            if (fprintf(f, "%s\n", rec) >= 0 && i == 0) ok = true;
+            while (fgets(line, sizeof(line), f)) {
+                line[strcspn(line, "\r\n")] = '\0';
+                if (strcmp(line, rec) == 0) { dup = true; break; }
+            }
             fclose(f);
+        }
+        if (dup) {
+            s_rmenu = false;
+            toast("Already highlighted");
+            request_draw();
+            return;
+        }
+    }
+    /* Checked append: buffered fprintf + unchecked fclose claimed
+     * success on a full card and left a truncated record behind. */
+    bool ok = false;
+    FILE *f = fopen(HIGHLIGHTS_FILE, "ab");
+    if (f) {
+        ok = fprintf(f, "%s\n", rec) >= 0;
+        if (fclose(f) != 0) ok = false;
+    }
+    if (ok) {   /* USB-visible copy, best effort */
+        FILE *u = fopen("/sdcard/Highlights.txt", "ab");
+        if (u) {
+            if (fprintf(u, "%s\n", rec) < 0) { /* primary is authoritative */ }
+            fclose(u);
         }
     }
     s_rmenu = false;
     toast(ok ? "Highlighted! In Apps > Highlights" : "Couldn't save highlight");
     request_draw();
+}
+
+/* One logical line into buf (newline stripped). An over-long line
+ * is consumed whole and reported truncated, so its tail can never
+ * parse as a second record (count/delete indices stay aligned).
+ * Returns false at EOF with nothing read. */
+static bool hl_read_line(FILE *f, char *buf, size_t cap, bool *truncated)
+{
+    *truncated = false;
+    if (!fgets(buf, (int)cap, f)) return false;
+    size_t len = strlen(buf);
+    if (len && buf[len - 1] == '\n') {
+        buf[--len] = '\0';
+        if (len && buf[len - 1] == '\r') buf[--len] = '\0';
+        return true;
+    }
+    if (feof(f)) return true;   /* last line, no newline */
+    *truncated = true;
+    int ch;
+    while ((ch = fgetc(f)) != EOF && ch != '\n') { }
+    return true;
+}
+static bool hl_blank(const char *line)
+{
+    for (; *line; line++)
+        if (*line != ' ' && *line != '\t' && *line != '\r') return false;
+    return true;
 }
 
 /* Load a window of highlights, newest first. */
@@ -10603,23 +10656,35 @@ static void highlights_load(void)
     s_hl_count = 0;
     s_hl_total = 0;
     s_hl_del_arm = -1;
+    s_hl_del_arm_until_us = 0;
     FILE *f = fopen(HIGHLIGHTS_FILE, "rb");
     if (!f) return;
     /* Count, then read the window [total-offset-10, total-offset). */
     char line[400];
-    while (fgets(line, sizeof(line), f)) if (line[0] && line[0] != '\n') s_hl_total++;
-    if (s_hl_offset >= s_hl_total) s_hl_offset = 0;
+    bool trunc;
+    while (hl_read_line(f, line, sizeof(line), &trunc))
+        if (!hl_blank(line)) s_hl_total++;
+    /* Clamp to the last page (deleting its last row used to bounce
+     * back to the newest page). */
+    if (s_hl_total == 0) s_hl_offset = 0;
+    else if (s_hl_offset >= s_hl_total)
+        s_hl_offset = (s_hl_total - 1) / 10 * 10;
+    if (s_hl_offset < 0) s_hl_offset = 0;
     int want_from = s_hl_total - s_hl_offset - 10;
     if (want_from < 0) want_from = 0;
     rewind(f);
     int idx = 0;
     char keep[10][192];
     int kept = 0;
-    while (fgets(line, sizeof(line), f)) {
-        line[strcspn(line, "\r\n")] = '\0';
-        if (!line[0]) continue;
-        if (idx >= want_from && kept < 10)
-            strlcpy(keep[kept++], line, sizeof(keep[0]));
+    while (hl_read_line(f, line, sizeof(line), &trunc)) {
+        if (hl_blank(line)) continue;
+        if (idx >= want_from && kept < 10) {
+            /* Display copy: ellipsize by width, UTF-8-safe, instead
+             * of a byte chop that split CJK into tofu. */
+            ellipsize_to(keep[kept], sizeof(keep[0]), FONT_M14, line,
+                         (g_w - 28 - 24) * 2);   /* rows wrap to 2 lines */
+            kept++;
+        }
         idx++;
         if (idx >= s_hl_total - s_hl_offset) break;
     }
@@ -11016,36 +11081,81 @@ static void open_highlights(void)
 }
 static void highlights_delete(int row)
 {
-    /* Rewrite without the tapped record (newest-first row -> file idx). */
+    /* Rewrite without the tapped record (newest-first row -> file idx).
+     * tmp + .bak swap with checked writes: remove-then-rename lost
+     * every highlight when the rename failed, and the toast claimed
+     * success either way. */
     int file_idx = s_hl_total - s_hl_offset - 1 - row;
+    if (file_idx < 0 || file_idx >= s_hl_total) return;
     FILE *in = fopen(HIGHLIGHTS_FILE, "rb");
-    if (!in) return;
-    char tmp_path[64];
+    if (!in) { toast("Couldn't delete highlight"); return; }
+    char tmp_path[64], bak_path[64];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", HIGHLIGHTS_FILE);
+    snprintf(bak_path, sizeof(bak_path), "%s.bak", HIGHLIGHTS_FILE);
     FILE *out = fopen(tmp_path, "wb");
-    if (!out) { fclose(in); return; }
+    if (!out) { fclose(in); toast("Couldn't delete highlight"); return; }
     char line[400];
+    bool trunc;
     int idx = 0;
-    while (fgets(line, sizeof(line), in)) {
-        if (!line[0] || line[0] == '\n') continue;
+    bool ok = true;
+    while (hl_read_line(in, line, sizeof(line), &trunc)) {
+        if (hl_blank(line)) continue;
         if (idx++ == file_idx) continue;
-        fputs(line, out);
-        if (!strchr(line, '\n')) fputc('\n', out);
+        /* Over-long lines were consumed whole; their kept prefix is
+         * what the shelf showed, so that is what survives. */
+        if (fprintf(out, "%s\n", line) < 0) { ok = false; break; }
     }
+    if (ferror(in)) ok = false;
     fclose(in);
-    fclose(out);
-    remove(HIGHLIGHTS_FILE);
-    rename(tmp_path, HIGHLIGHTS_FILE);
-    /* Refresh the USB-visible copy from the primary. */
-    FILE *src = fopen(HIGHLIGHTS_FILE, "rb");
-    FILE *dst = fopen("/sdcard/Highlights.txt", "wb");
-    if (src && dst) {
-        char buf[512];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), src)) > 0) fwrite(buf, 1, n, dst);
+    if (fclose(out) != 0) ok = false;
+    if (!ok) {
+        remove(tmp_path);
+        toast("Couldn't delete highlight");
+        highlights_load();
+        return;
     }
-    if (src) fclose(src);
-    if (dst) fclose(dst);
+    remove(bak_path);
+    bool parked = rename(HIGHLIGHTS_FILE, bak_path) == 0;
+    if (rename(tmp_path, HIGHLIGHTS_FILE) != 0) {
+        remove(tmp_path);
+        if (parked) rename(bak_path, HIGHLIGHTS_FILE);
+        toast("Couldn't delete highlight");
+        highlights_load();
+        return;
+    }
+    if (parked) remove(bak_path);
+    /* Refresh the USB-visible copy from the primary, via the same
+     * swap; the old code truncated it even when the source was
+     * missing, wiping the copy. */
+    {
+        FILE *src = fopen(HIGHLIGHTS_FILE, "rb");
+        if (src) {
+            char utmp[64], ubak[64];
+            snprintf(utmp, sizeof(utmp), "/sdcard/Highlights.txt.tmp");
+            snprintf(ubak, sizeof(ubak), "/sdcard/Highlights.txt.bak");
+            FILE *dst = fopen(utmp, "wb");
+            bool cok = dst != nullptr;
+            if (dst) {
+                char buf[512];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+                    if (fwrite(buf, 1, n, dst) != n) { cok = false; break; }
+                if (ferror(src)) cok = false;
+                if (fclose(dst) != 0) cok = false;
+            }
+            fclose(src);
+            if (cok) {
+                remove(ubak);
+                bool uparked = rename("/sdcard/Highlights.txt", ubak) == 0;
+                if (rename(utmp, "/sdcard/Highlights.txt") == 0) {
+                    if (uparked) remove(ubak);
+                } else {
+                    remove(utmp);
+                    if (uparked) rename(ubak, "/sdcard/Highlights.txt");
+                }
+            } else remove(utmp);
+        }
+    }
     toast("Highlight deleted");
     highlights_load();
 }
@@ -11058,9 +11168,12 @@ static void highlights_action(int row)
         s_hl_offset = s_hl_offset >= 10 ? s_hl_offset - 10 : 0;
         highlights_load();
     } else if (row >= 0 && row < s_hl_count) {
-        if (s_hl_del_arm == row) highlights_delete(row);
+        int64_t now = esp_timer_get_time();
+        if (s_hl_del_arm == row && now < s_hl_del_arm_until_us)
+            highlights_delete(row);
         else {
             s_hl_del_arm = row;
+            s_hl_del_arm_until_us = now + 4000000;   /* 4 s, like the rest */
             toast("Tap again to delete this highlight");
         }
     }
@@ -11071,20 +11184,26 @@ static void render_highlights(Screen &screen)
     draw_header(screen, "Highlights", true);
     auto &t = screen.frame().target();
     draw_dash_cute(screen, 24, 70, 5, PET_HAPPY);
-    char line[80];
-    snprintf(line, sizeof(line), "%d saved - syncs to Drive highlights.txt",
-             s_hl_total);
+    char line[96];
+    if (s_hl_total > 0)
+        snprintf(line, sizeof(line), "%d-%d of %d saved - tap one twice to delete",
+                 s_hl_offset + 1, s_hl_offset + s_hl_count, s_hl_total);
+    else
+        snprintf(line, sizeof(line), "Syncs to Drive highlights.txt");
     draw_text(96, 86, FONT_M14, line, Color::DarkGray);
     if (s_hl_count == 0) {
         draw_wrapped(24, 220, g_w - 48, FONT_M16,
-                     "No highlights yet. In a book, swipe down for the "
-                     "menu and tap \"* Highlight page\".",
+                     picco_sd_mounted()
+                         ? "No highlights yet. In a book, swipe down for the "
+                           "menu and tap \"* Highlight page\"."
+                         : "No microSD card - highlights live on the card.",
                      4, 6, true, Color::DarkGray);
         return;
     }
     for (int i = 0; i < s_hl_count; i++) {
         Rect r{14, (int16_t)(140 + i * 56), (int16_t)(g_w - 28), 50};
-        bool armed = s_hl_del_arm == i;
+        bool armed = s_hl_del_arm == i &&
+                     esp_timer_get_time() < s_hl_del_arm_until_us;
         if (armed) t.fill(r, Paint::solid(Color::Black), 10);
         else t.stroke(r, Paint::solid(Color::Black), 2, 10);
         draw_wrapped(r.x + 12, r.y + 6, r.width - 24, FONT_M14,
@@ -18034,8 +18153,17 @@ static bool hub_tick_inner(void)
             if (!suggestions && !ai.busy && ai.ok) {
                 if (strcmp(ai.task, "app") == 0) save_ai_app(picco_ai_text());
                 if (strcmp(ai.task, "note") == 0 && picco_sd_mounted()) {   /* dash's next sleep-screen line */
-                    FILE *f = fopen("/sdcard/.picco_state/note.txt", "wb");
-                    if (f) { fputs(picco_ai_text(), f); fclose(f); }
+                    /* Clean to the one line the lock card shows, then
+                     * tmp + .bak swap: truncate-in-place lost the old
+                     * note on a torn write, and a missing state dir
+                     * silently dropped the new one. */
+                    char clean[160];
+                    if (picco_lock_clean_note(picco_ai_text(), clean,
+                                              sizeof(clean))) {
+                        mkdir("/sdcard/.picco_state", 0775);
+                        story_write_file("/sdcard/.picco_state/note.txt",
+                                         clean, strlen(clean));
+                    }
                 }
             }
             if (s_active && s_page == HUB_ASSIST) return true;

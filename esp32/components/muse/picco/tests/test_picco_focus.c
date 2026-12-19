@@ -76,6 +76,33 @@ int main(void)
         CHECK(strcmp(out, "the quick brown...") == 0);
     }
 
+    /* Highlight format: separator/newlines in fields can't break
+     * the record; truncation fails instead of clipping the quote. */
+    {
+        char out[128];
+        size_t n = picco_highlight_format("A | B\nC", 42,
+                                          "quote\nwith\tlines", out,
+                                          sizeof(out));
+        CHECK(n == strlen(out));
+        CHECK(strcmp(out, "A B C | 42% | quote with lines") == 0);
+        CHECK(picco_highlight_format("Book", 42,
+                                     "a very long quote that will not fit",
+                                     out, 24) == 0);
+        CHECK(picco_highlight_format(" | ", 42, "quote", out,
+                                     sizeof(out)) == 0);
+        n = picco_highlight_format("Book", -1, "quote", out, sizeof(out));
+        CHECK(strcmp(out, "Book | quote") == 0);
+    }
+    /* Highlight clean: DEL and invalid UTF-8 don't reach the file. */
+    {
+        char out[64];
+        picco_highlight_clean("ab\x7f\xff\xfe cd \xe3\x81", out,
+                              sizeof(out));
+        CHECK(strcmp(out, "ab? cd ?") == 0);
+        picco_highlight_clean("valid \xe3\x81\x82 text", out, sizeof(out));
+        CHECK(strcmp(out, "valid \xe3\x81\x82 text") == 0);
+    }
+
     /* Pomodoro: corrupt state sanitizes instead of running wild. */
     {
         picco_pomo_t p = {99, -50, -3, true};
