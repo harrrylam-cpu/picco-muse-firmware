@@ -4210,15 +4210,21 @@ static void render_connect(Screen &screen)
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
         draw_text(r.x + 16, r.y + 14, FONT_M16, CONNECT_LABELS[i], f ? Color::White : Color::Black);
-        draw_wrapped(r.x + 16, r.y + 44, r.width - 32, FONT_M14, status[i], 2, 4, false);
+        draw_wrapped(r.x + 16, r.y + 44, r.width - 32, FONT_M14, status[i], 2, 4, false,
+                     f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_CONN_BASE + i));
     }
 }
 
 static void activate_connect(int idx)
 {
+    if (idx < 0 || idx > 3) return;
+    s_connect_focus = idx;
     switch (idx) {
-    case 0: if (s_open_settings_cb) s_open_settings_cb(); break;
+    case 0:
+        if (s_open_settings_cb) s_open_settings_cb();
+        else toast("Wi-Fi settings unavailable");
+        break;
     case 1:
         picco_pair_start();
         enter_page(HUB_PAIR);
@@ -4422,7 +4428,8 @@ static void render_safe(Screen &screen)
         else t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray), 2, 12);
         draw_text(r.x + 16, r.y + 12, FONT_M16, rows[i].label,
                   f ? Color::White : rows[i].enabled ? Color::Black : Color::DarkGray);
-        draw_wrapped(r.x + 16, r.y + 42, r.width - 32, FONT_M14, rows[i].sub, 1, 4, false);
+        draw_wrapped(r.x + 16, r.y + 42, r.width - 32, FONT_M14, rows[i].sub, 1, 4, false,
+                     f ? Color::White : Color::DarkGray);
         if (rows[i].enabled)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i));
     }
@@ -7059,7 +7066,7 @@ static FontId reader_font(void)
     static const FontId SIZES[6] = {FONT_M14, FONT_M16, FONT_M20,
                                     FONT_M28, FONT_M36, FONT_M48};
     return s_cfg.font == 1 ? FONT_UNSCII16
-                           : SIZES[s_cfg.size > 5 ? 2 : s_cfg.size];
+                           : SIZES[s_cfg.size > 5 ? 3 : s_cfg.size];
 }
 
 static const int REFRESH_PAGES[5] = {1, 5, 10, 20, 0};
@@ -7068,6 +7075,25 @@ static void apply_cfg(void)
 {
     int pages = REFRESH_PAGES[s_cfg.refresh % 5];
     picco_eink_set_clean_interval(pages > 0 ? pages : 1000000);   /* 0 = never: effectively off */
+}
+
+/* One sanitizer for load/save/activate: a corrupt blob or RAM value
+ * falls back to Harry's defaults (Extra large, tight, narrow), never
+ * to a size/font the reader then has to guess at. */
+static void sanitize_cfg(void)
+{
+    if (s_cfg.font > 1) s_cfg.font = 0;
+    if (s_cfg.size > 5) s_cfg.size = 3;
+    if (s_cfg.zones > 2) s_cfg.zones = 0;
+    if (s_cfg.refresh > 4) s_cfg.refresh = 2;
+    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
+    if (s_cfg.spacing > 2) s_cfg.spacing = 0;
+    if (s_cfg.margins > 2) s_cfg.margins = 0;
+    if (s_cfg.dark > 1) s_cfg.dark = 0;
+    if (s_autosync > 3) s_autosync = 1;
+    if (s_sort >= PICCO_SORT_COUNT) s_sort = PICCO_SORT_NEWEST;
+    if (s_night_start < 0 || s_night_start >= 1440) s_night_start = 22 * 60;
+    if (s_night_end < 0 || s_night_end >= 1440) s_night_end = 7 * 60;
 }
 
 static void load_cfg(void)
@@ -7098,14 +7124,7 @@ static void load_cfg(void)
             s_anim_pack[0] = '\0';
         nvs_close(h);
     }
-    if (s_cfg.font > 1) s_cfg.font = 0;
-    if (s_cfg.size > 5) s_cfg.size = 3;   /* corrupt blob: Harry's default */
-    if (s_cfg.zones > 2) s_cfg.zones = 0;
-    if (s_cfg.refresh > 4) s_cfg.refresh = 2;
-    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
-    if (s_cfg.spacing > 2) s_cfg.spacing = 1;
-    if (s_cfg.margins > 2) s_cfg.margins = 1;
-    if (s_cfg.dark > 1) s_cfg.dark = 0;
+    sanitize_cfg();
     {   /* once: Harry wants way bigger + tighter by default:
          * Extra large (28), tight spacing, narrow margins. Smaller
          * options stay in Settings/reader menu. */
@@ -7116,9 +7135,9 @@ static void load_cfg(void)
                 if (s_cfg.size < 3) s_cfg.size = 3;
                 s_cfg.spacing = 0;
                 s_cfg.margins = 0;
-                nvs_set_blob(h2, "cfg", &s_cfg, sizeof(s_cfg));
-                nvs_set_u8(h2, "sz3", 1);
-                nvs_commit(h2);
+                if (nvs_set_blob(h2, "cfg", &s_cfg, sizeof(s_cfg)) == ESP_OK &&
+                    nvs_set_u8(h2, "sz3", 1) == ESP_OK)
+                    nvs_commit(h2);   /* else retry next boot */
             }
             nvs_close(h2);
         }
@@ -7126,31 +7145,27 @@ static void load_cfg(void)
     picco_reader_set_sort((picco_sort_t)s_sort);
 }
 
-static void save_cfg(void)
+static bool save_cfg(void)
 {
     /* Persist only valid values (font switch crash-proofing): a bad
-     * blob must never come back at boot. */
-    if (s_cfg.font > 1) s_cfg.font = 0;
-    if (s_cfg.size > 5) s_cfg.size = 2;
-    if (s_cfg.zones > 2) s_cfg.zones = 0;
-    if (s_cfg.refresh > 4) s_cfg.refresh = 2;
-    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
-    if (s_cfg.spacing > 2) s_cfg.spacing = 1;
-    if (s_cfg.margins > 2) s_cfg.margins = 1;
-    if (s_cfg.dark > 1) s_cfg.dark = 0;
+     * blob must never come back at boot. Returns false on any NVS
+     * failure so callers don't toast "Saved" over a lost setting. */
+    sanitize_cfg();
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg));
-    nvs_set_u8(h, "autosync", s_autosync);
-    nvs_set_u8(h, "sort", s_sort);
-    nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0);
-    nvs_set_u8(h, "night_on", s_night_on ? 1 : 0);
-    nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0);
-    nvs_set_i16(h, "night_start", (int16_t)s_night_start);
-    nvs_set_i16(h, "night_end", (int16_t)s_night_end);
-    nvs_set_str(h, "anim_pack", s_anim_pack);
-    nvs_commit(h);
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg)) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "autosync", s_autosync) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "sort", s_sort) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "night_on", s_night_on ? 1 : 0) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0) == ESP_OK;
+    ok = ok && nvs_set_i16(h, "night_start", (int16_t)s_night_start) == ESP_OK;
+    ok = ok && nvs_set_i16(h, "night_end", (int16_t)s_night_end) == ESP_OK;
+    ok = ok && nvs_set_str(h, "anim_pack", s_anim_pack) == ESP_OK;
+    ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    if (!ok) ESP_LOGW("picco.cfg", "settings save failed");
+    return ok;
 }
 
 /* Night schedule: inside quiet hours (and the clock is set) dash
@@ -7706,7 +7721,7 @@ static const char *setting_value(int row)
     static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)", "Photo frame (drawings)"};
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
-    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size > 5 ? 2 : s_cfg.size];
+    case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size > 5 ? 3 : s_cfg.size];
     case SET_LANDSCAPE: return s_landscape_read ? "On: hold sideways to read" : "Off: upright";
     case SET_SPACING: { static const char *const V[] = {"Tight", "Normal", "Relaxed"}; return V[s_cfg.spacing % 3]; }
     case SET_MARGINS: { static const char *const V[] = {"Narrow", "Normal", "Wide"}; return V[s_cfg.margins % 3]; }
@@ -7718,19 +7733,21 @@ static const char *setting_value(int row)
     case SET_NIGHT: {
         static char buf[64];
         if (!s_night_on) return "Off";
+        if (s_night_start == s_night_end)
+            return "On, but start = end: never dims";
         snprintf(buf, sizeof(buf), "On: dim + quiet %02d:%02d-%02d:%02d",
                  s_night_start / 60, s_night_start % 60,
                  s_night_end / 60, s_night_end % 60);
         return buf;
     }
     case SET_NIGHT_START: {
-        static char buf[16];
-        snprintf(buf, sizeof(buf), "%02d:%02d", s_night_start / 60, s_night_start % 60);
+        static char buf[32];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap: +1 hour)", s_night_start / 60, s_night_start % 60);
         return buf;
     }
     case SET_NIGHT_END: {
-        static char buf[16];
-        snprintf(buf, sizeof(buf), "%02d:%02d", s_night_end / 60, s_night_end % 60);
+        static char buf[32];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap: +1 hour)", s_night_end / 60, s_night_end % 60);
         return buf;
     }
     case SET_DIAG:
@@ -7767,6 +7784,7 @@ static void render_settings(Screen &screen)
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
     if (s_anim_pack_count < 0) anim_scan_packs();
+    if (s_set_focus < 0 || s_set_focus >= SET_ROWS) s_set_focus = 0;
     for (int i = 0; i < SET_ROWS; ++i) {
         Rect r{14, (int16_t)(58 + i * 46), (int16_t)(g_w - 28), 43};   /* 16 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
@@ -7783,10 +7801,16 @@ static void render_settings(Screen &screen)
 
 static void activate_setting(int row)
 {
+    if (row < 0 || row >= SET_ROWS) return;
+    sanitize_cfg();   /* corrupt RAM can't wedge a toggle (font 7 + size) */
     s_set_focus = row;
+    bool own_toast = false;   /* row already said what happened */
     switch (row) {
     case SET_FONT: s_cfg.font = (uint8_t)((s_cfg.font + 1) % 2); break;
-    case SET_SIZE: if (s_cfg.font == 0) s_cfg.size = (uint8_t)((s_cfg.size + 1) % 6); break;
+    case SET_SIZE:
+        if (s_cfg.font == 1) { toast("Pixel font is fixed size"); return; }
+        s_cfg.size = (uint8_t)((s_cfg.size + 1) % 6);
+        break;
     case SET_LANDSCAPE: s_landscape_read = !s_landscape_read; break;
     case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); break;
     case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); break;
@@ -7817,6 +7841,7 @@ static void activate_setting(int row)
             snprintf(msg, sizeof(msg), "Dash pack: %.31s", s_anim_pack);
             toast(msg);
         }
+        own_toast = true;
         s_anim_loaded[0] = '\0';   /* force reload */
         s_anim_bw1_frame = -1;
         s_anim_failed_frame = -1;
@@ -7824,13 +7849,15 @@ static void activate_setting(int row)
     }
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
+        else toast("Device settings unavailable");
         return;
     default: return;
     }
-    save_cfg();
+    bool saved = save_cfg();
     apply_cfg();
     night_apply();
-    toast("Saved");
+    if (!saved) toast("Couldn't save - try again");
+    else if (!own_toast) toast("Saved");
 }
 
 static void on_setting(const freeink::ui::ActionEvent &ev, void *)
@@ -10900,7 +10927,7 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 0, 1, "< Chapter", 4);
         reader_menu_button(screen, 1, 1, "Chapter >", 5);
     } else {
-        snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size > 5 ? 2 : s_cfg.size]);
+        snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size > 5 ? 3 : s_cfg.size]);
         reader_menu_button(screen, 0, 0, a, 0);
         reader_menu_button(screen, 1, 0, "A+   Bigger", 1);
         snprintf(a, sizeof(a), "Spacing: %s", SPC[s_cfg.spacing % 3]);
@@ -11016,7 +11043,8 @@ static void draw_quick_settings(Screen &screen)
          (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SLEEP));
     static const char *const SIZES[6] = {"Small", "Medium", "Large",
                                          "Extra large", "Huge", "Giant"};
-    snprintf(lbl, sizeof(lbl), "Text: %s", SIZES[s_cfg.size > 5 ? 2 : s_cfg.size]);
+    if (s_cfg.font == 1) strlcpy(lbl, "Text: pixel (fixed)", sizeof(lbl));
+    else snprintf(lbl, sizeof(lbl), "Text: %s", SIZES[s_cfg.size > 5 ? 3 : s_cfg.size]);
     qbtn(0, 2, lbl, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_SIZE));
     qbtn(1, 2, s_landscape_read ? "Sideways: on" : "Sideways: off",
          (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_LANDSCAPE),
@@ -11318,8 +11346,8 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     if (id == 10) { request_draw(); return; }   /* overlay tap-blocker gap */
     bool manga = s_page == HUB_MANGA_READ;
     switch (id) {
-    case 0: if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
-    case 1: if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
+    case 0: sanitize_cfg(); if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
+    case 1: sanitize_cfg(); if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
     case 2: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg(); break;
     case 3: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg(); break;
     case 4: case 5:
@@ -14930,8 +14958,12 @@ static void on_slider(const freeink::ui::ActionEvent &ev, void *)
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
     int a = (int)ev.action;
-    if (a >= ACT_PICCO_FL_WARM_BASE) warm = (uint8_t)((a - ACT_PICCO_FL_WARM_BASE) * 5);
-    else bri = (uint8_t)((a - ACT_PICCO_FL_BRI_BASE) * 5);
+    int step = a >= ACT_PICCO_FL_WARM_BASE ? a - ACT_PICCO_FL_WARM_BASE
+                                           : a - ACT_PICCO_FL_BRI_BASE;
+    if (step < 0) step = 0;
+    if (step > 20) step = 20;
+    if (a >= ACT_PICCO_FL_WARM_BASE) warm = (uint8_t)(step * 5);
+    else bri = (uint8_t)(step * 5);
     picco_frontlight_set(bri, warm);
     request_draw();
 }
