@@ -51,6 +51,28 @@ typedef struct {
  * count <= 0 returns 0; an out-of-range cur is clamped first. */
 int picco_lock_next(int cur, int count, int dir);
 
+/* Time-slot index in [0, count): which card/drawing a 15- or
+ * 30-minute slot shows. Safe for unset/negative clocks (0) and
+ * junk slot/count values, so a pre-NTP wake can never index
+ * out of bounds. */
+int picco_lock_slot_index(int64_t unix_time, int64_t slot_s, int count);
+
+/* Local calendar day number for quote/fortune/news rotation:
+ * days since epoch of local midnight, so the daily cards flip at
+ * Harry's midnight, not UTC's (4 p.m. in Vancouver). h/m/s are
+ * the local time of day; junk values clamp. */
+uint32_t picco_lock_local_day(int64_t unix_time, int hour, int min, int sec);
+
+/* Drop a split/invalid UTF-8 tail in place (a strlcpy/snprintf cut
+ * through a multi-byte char would otherwise draw tofu). Complete
+ * text is untouched. NULL-safe. */
+void picco_lock_utf8_trim(char *s);
+
+/* Dash's note.txt as one card line: leading/trailing blanks and
+ * control characters (incl. newlines) become single spaces, the
+ * copy is UTF-8-safe at the cap. False when nothing readable. */
+bool picco_lock_clean_note(const char *src, char *out, size_t cap);
+
 /* Quote / fortune for a day number (days since epoch; any uint32).
  * Stable within a day, different across days. Never NULL. */
 const char *picco_lock_quote(uint32_t day);

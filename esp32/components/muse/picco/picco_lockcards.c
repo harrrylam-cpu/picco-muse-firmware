@@ -4,6 +4,65 @@
 #include <string.h>
 #include <strings.h>
 
+int picco_lock_slot_index(int64_t unix_time, int64_t slot_s, int count)
+{
+    if (count <= 0 || slot_s <= 0 || unix_time <= 0) return 0;
+    return (int)((unix_time / slot_s) % count);
+}
+
+uint32_t picco_lock_local_day(int64_t unix_time, int hour, int min, int sec)
+{
+    if (unix_time <= 0) return 0;
+    if (hour < 0) hour = 0;
+    if (hour > 23) hour = 23;
+    if (min < 0) min = 0;
+    if (min > 59) min = 59;
+    if (sec < 0) sec = 0;
+    if (sec > 59) sec = 59;
+    int64_t midnight = unix_time - (hour * 3600LL + min * 60LL + sec);
+    return midnight > 0 ? (uint32_t)(midnight / 86400) : 0;
+}
+
+void picco_lock_utf8_trim(char *s)
+{
+    if (!s) return;
+    size_t i = 0;
+    while (s[i]) {
+        unsigned char lead = (unsigned char)s[i];
+        if (lead < 0x80) { i++; continue; }
+        size_t need = lead >= 0xF0 && lead <= 0xF4 ? 4 :
+                      lead >= 0xE0 && lead <= 0xEF ? 3 :
+                      lead >= 0xC2 && lead <= 0xDF ? 2 : 0;
+        if (!need) break;                 /* stray continuation */
+        bool ok = true;
+        for (size_t k = 1; k < need; k++)
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80) { ok = false; break; }
+        if (!ok) break;                   /* split at the cut */
+        i += need;
+    }
+    s[i] = '\0';
+}
+
+bool picco_lock_clean_note(const char *src, char *out, size_t cap)
+{
+    if (!src || !out || cap < 8) return false;
+    size_t n = 0;
+    bool last_space = true;               /* trims leading blanks */
+    for (const unsigned char *p = (const unsigned char *)src; *p && n < cap - 1; p++) {
+        unsigned char ch = *p;
+        if (ch < 0x20 || ch == 0x7f) ch = ' ';
+        if (ch == ' ' && last_space) continue;
+        out[n++] = (char)ch;
+        last_space = ch == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
+    picco_lock_utf8_trim(out);
+    n = strlen(out);
+    while (n && out[n - 1] == ' ') out[--n] = '\0';
+    return n > 0;
+}
+
 int picco_lock_next(int cur, int count, int dir)
 {
     if (count <= 0) return 0;

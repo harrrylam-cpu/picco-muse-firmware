@@ -146,6 +146,59 @@ int main(void)
     picco_lock_moon(9223372036854775807LL, &illum, &name);
     CHECK(illum >= 0 && illum <= 100 && name && name[0]);
 
+    /* Slot index: unset/negative clocks and junk inputs stay in range. */
+    CHECK(picco_lock_slot_index(0, 900, 5) == 0);
+    CHECK(picco_lock_slot_index(-5000, 900, 5) == 0);
+    CHECK(picco_lock_slot_index(900 * 7, 900, 5) == 2);
+    CHECK(picco_lock_slot_index(900 * 7, 0, 5) == 0);
+    CHECK(picco_lock_slot_index(900 * 7, 900, 0) == 0);
+    CHECK(picco_lock_slot_index(9223372036854775807LL, 900, 18) >= 0);
+    CHECK(picco_lock_slot_index(9223372036854775807LL, 900, 18) < 18);
+
+    /* Local day flips at local midnight, not UTC: 2026-12-19
+     * 01:00 UTC is still Dec 18 evening in Vancouver (UTC-7). */
+    {
+        int64_t utc_midnight = 1797638400LL; /* 2026-12-19 00:00 UTC */
+        uint32_t utc_day = (uint32_t)(utc_midnight / 86400);
+        CHECK(picco_lock_local_day(utc_midnight + 3600, 18, 0, 0) == utc_day - 1);
+        CHECK(picco_lock_local_day(utc_midnight + 7 * 3600, 0, 0, 0) == utc_day);
+        CHECK(picco_lock_local_day(0, 12, 0, 0) == 0);
+        CHECK(picco_lock_local_day(-99, 99, 99, 99) == 0);
+    }
+
+    /* UTF-8 trim: complete text untouched, split tails dropped. */
+    {
+        char t[32];
+        strcpy(t, "caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87");
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87") == 0);
+        strcpy(t, "caf\xc3");            /* split e-acute */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "caf") == 0);
+        strcpy(t, "abc\xe4\xb8");       /* split CJK */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        strcpy(t, "abc\x80\x80");       /* stray continuations */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        strcpy(t, "abc\xc0\xaf");       /* overlong lead */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        picco_lock_utf8_trim(NULL);       /* safe */
+    }
+
+    /* Note cleaning: blanks/controls collapse, truncation is safe. */
+    CHECK(picco_lock_clean_note("\n\n  Sleep well,\r\n Harry \t ", out, sizeof(out)));
+    CHECK(strcmp(out, "Sleep well, Harry") == 0);
+    CHECK(!picco_lock_clean_note("  \n\t ", out, sizeof(out)));
+    CHECK(!picco_lock_clean_note(NULL, out, sizeof(out)));
+    {
+        char tiny[12];
+        CHECK(picco_lock_clean_note("abcdefghij\xc3\xa9klm", tiny, sizeof(tiny)));
+        CHECK(strlen(tiny) < sizeof(tiny));
+        CHECK(((unsigned char)tiny[strlen(tiny) - 1] & 0xC0) != 0xC0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
     return failures ? 1 : 0;

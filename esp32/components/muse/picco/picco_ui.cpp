@@ -1175,6 +1175,8 @@ static int64_t s_next_auto_us = 15000000;   /* first look ~15 s after start: Wi-
 static uint32_t s_sync_seq_seen = 0;
 static uint32_t s_src_seq_seen = 0;
 static int s_sleep_ticks = 0;
+static volatile bool s_sleep_req = false;
+static volatile bool s_sleeping = false;   /* sleep screen on its way: ask once */
 static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per sleep attempt */
 
 /* Toast: a short message at the bottom of any Hub page. */
@@ -7972,7 +7974,7 @@ static bool lock_news_headline(uint32_t day, char *out, size_t cap)
     struct dirent *e;
     while ((e = readdir(d)) != NULL && count < 512) {
         size_t l = strlen(e->d_name);
-        if (e->d_name[0] != '.' && l > 4 && strcmp(e->d_name + l - 4, ".txt") == 0) count++;
+        if (e->d_name[0] != '.' && l > 4 && strcasecmp(e->d_name + l - 4, ".txt") == 0) count++;
     }
     closedir(d);
     if (!count) return false;
@@ -7980,10 +7982,12 @@ static bool lock_news_headline(uint32_t day, char *out, size_t cap)
     d = opendir("/sdcard/news");
     if (!d) return false;
     bool ok = false;
-    while ((e = readdir(d)) != NULL) {
+    /* From the day's pick onward, take the first name that actually
+     * reads as a headline - a lone "a.txt" must not blank the card. */
+    while ((e = readdir(d)) != NULL && !ok) {
         size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || l <= 4 || strcmp(e->d_name + l - 4, ".txt") != 0) continue;
-        if (seen++ == target) { ok = picco_lock_news_name(e->d_name, out, cap); break; }
+        if (e->d_name[0] == '.' || l <= 4 || strcasecmp(e->d_name + l - 4, ".txt") != 0) continue;
+        if (seen++ >= target) ok = picco_lock_news_name(e->d_name, out, cap);
     }
     closedir(d);
     return ok;
@@ -7997,7 +8001,7 @@ static bool lock_comic_title(char *out, size_t cap, int *num_out)
     int best = 0;
     struct dirent *e;
     int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 512) {
+    while ((e = readdir(d)) != NULL && scanned < 4096) {
         scanned++;
         int num = 0;
         bool is_image = false;
@@ -8027,7 +8031,8 @@ static void build_lock_cards(void)
     struct tm lt = {};
     localtime_r(&now, &lt);
     bool clock_set = lt.tm_year + 1900 >= 2025;
-    uint32_t day = clock_set ? (uint32_t)(now / 86400) : 0;
+    uint32_t day = clock_set ? picco_lock_local_day((int64_t)now, lt.tm_hour,
+                                                    lt.tm_min, lt.tm_sec) : 0;
 
     char body[192];
     if (picco_lock_headline(picco_briefing_text(), body, sizeof(body))) {
@@ -8067,7 +8072,9 @@ static void build_lock_cards(void)
             char age[24];
             picco_api_age_label(epoch, (int64_t)now, age, sizeof(age));
             strlcpy(c->body, body, sizeof(c->body));
+            picco_lock_utf8_trim(c->body);   /* cache text may cut mid-char */
             snprintf(c->sub, sizeof(c->sub), "%.48s - %.20s", sub, age);
+            picco_lock_utf8_trim(c->sub);
         }
     }
     if (picco_lock_card_t *c = lock_add(PICCO_LOCK_QUOTE, "QUOTE OF THE DAY")) {
@@ -8098,6 +8105,7 @@ static void build_lock_cards(void)
                 char title[64];
                 name_without_ext(s_doc_title, title, sizeof(title));
                 snprintf(c->sub, sizeof(c->sub), "Continue: %.60s", title);
+                picco_lock_utf8_trim(c->sub);
             }
         }
     }
@@ -8105,6 +8113,7 @@ static void build_lock_cards(void)
     if (picco_sd_mounted() && lock_comic_title(body, sizeof(body), &comic_num)) {
         if (picco_lock_card_t *c = lock_add(PICCO_LOCK_COMIC, "MINI COMIC")) {
             strlcpy(c->body, body, sizeof(c->body));
+            picco_lock_utf8_trim(c->body);
             snprintf(c->sub, sizeof(c->sub), "xkcd #%d - tap Comics to read it", comic_num);
         }
     }
@@ -8115,11 +8124,10 @@ static void build_lock_cards(void)
             size_t got = fread(note, 1, sizeof(note) - 1, nf);
             fclose(nf);
             note[got] = '\0';
-            while (got && (note[got - 1] == '\n' || note[got - 1] == '\r' || note[got - 1] == ' '))
-                note[--got] = '\0';
-            if (got) {
+            char clean[160];
+            if (picco_lock_clean_note(note, clean, sizeof(clean))) {
                 if (picco_lock_card_t *c = lock_add(PICCO_LOCK_NOTE, "DASH SAYS")) {
-                    strlcpy(c->body, note, sizeof(c->body));
+                    strlcpy(c->body, clean, sizeof(c->body));
                     strlcpy(c->sub, "Left for you while you were away", sizeof(c->sub));
                 }
             }
@@ -8190,8 +8198,8 @@ static void lock_sleep_arm(void)
 {
     build_lock_cards();
     time_t now = time(nullptr);
-    s_lock_idx = s_lock_count > 0 && now > 1700000000
-                     ? (int)((now / 900) % s_lock_count) : 0;
+    s_lock_idx = now > 1700000000
+                     ? picco_lock_slot_index((int64_t)now, 900, s_lock_count) : 0;
     s_lock_next_us = esp_timer_get_time() + 15000000LL;
 }
 
@@ -8201,7 +8209,9 @@ static void draw_lock_card(Screen &screen, Rect r, const picco_lock_card_t *c, b
 {
     auto &t = screen.frame().target();
     t.stroke(r, Paint::solid(Color::Black), 3, 18);
-    draw_text_centered(r.x + r.width / 2, r.y + 22, FONT_M14, c->title, Color::DarkGray);
+    char title_fit[48];
+    ellipsize_to(title_fit, sizeof(title_fit), FONT_M14, c->title, r.width - 48);
+    draw_text_centered(r.x + r.width / 2, r.y + 22, FONT_M14, title_fit, Color::DarkGray);
     draw_wrapped(r.x + 24, r.y + 64, r.width - 48, FONT_M20, c->body, 5, 8, true);
     if (c->sub[0])
         draw_wrapped(r.x + 24, r.y + r.height - 58, r.width - 48, FONT_M14, c->sub, 2, 4, true,
@@ -8231,7 +8241,7 @@ static void render_lock(Screen &screen)
     draw_dash_hero(screen, (g_w - 156) / 2, 148, 13, pet_mood());
     if (s_lock_count <= 0) build_lock_cards();
     if (s_lock_count > 0) {
-        if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
+        if (s_lock_idx < 0 || s_lock_idx >= s_lock_count) s_lock_idx = 0;
         draw_lock_card(screen, Rect{24, 336, (int16_t)(g_w - 48), 300},
                        &s_lock_cards[s_lock_idx], true);
         /* Dots: where you are in the rotation. */
@@ -8248,9 +8258,11 @@ static void render_lock(Screen &screen)
     draw_button(screen, Rect{(int16_t)(g_w - 164), 680, 140, 52}, "Next >",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
     if (s_doc_path[0]) {
-        char cont[72], nm[48];
+        char cont[96], nm[64], fit[96];
         name_without_ext(s_doc_title, nm, sizeof(nm));
-        snprintf(cont, sizeof(cont), "Continue: %.40s", nm);
+        snprintf(cont, sizeof(cont), "Continue: %s", nm);
+        ellipsize_to(fit, sizeof(fit), FONT_M16, cont, g_w - 80);
+        strlcpy(cont, fit, sizeof(cont));
         draw_button(screen, Rect{24, 740, (int16_t)(g_w - 48), 48}, cont,
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
     } else {
@@ -9545,7 +9557,8 @@ static void draw_scan_gallery(void)
     struct dirent *e;
     while ((e = readdir(d)) != NULL && s_draw_count < 12) {
         size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || l < 5 || strcmp(e->d_name + l - 4, ".pdr") != 0) continue;
+        if (e->d_name[0] == '.' || l < 5 || l >= 64 ||
+            strcasecmp(e->d_name + l - 4, ".pdr") != 0) continue;   /* no truncated paths */
         strlcpy(s_draw_names[s_draw_count++], e->d_name, 64);
     }
     closedir(d);
@@ -9745,7 +9758,7 @@ static bool draw_photo_frame(Screen &screen, time_t now)
     if (!draw_ensure() || !picco_sd_mounted()) return false;
     draw_scan_gallery();
     if (s_draw_count == 0) return false;
-    int idx = (int)((now / 900) % s_draw_count);
+    int idx = picco_lock_slot_index((int64_t)now, 900, s_draw_count);
     char path[160];
     snprintf(path, sizeof(path), "/sdcard/drawings/%.100s", s_draw_names[idx]);
     FILE *f = fopen(path, "rb");
@@ -10612,7 +10625,7 @@ static void render_sleep(Screen &screen)
             "Dash counts pages instead of sheep",
             "Back soon. Your book is right where you left it",
         };
-        uint32_t n = (uint32_t)(now / 1800);
+        uint32_t n = now > 0 ? (uint32_t)(now / 1800) : 0;
         build_lock_cards();
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
@@ -10629,7 +10642,8 @@ static void render_sleep(Screen &screen)
             draw_text_centered(g_w / 2, 344, FONT_M16, date, Color::DarkGray);
         }
         if (s_lock_count > 0) {
-            int idx = clock_set ? (int)((now / 900) % s_lock_count) : s_lock_idx;
+            int idx = clock_set ? picco_lock_slot_index((int64_t)now, 900, s_lock_count)
+                            : s_lock_idx;
             if (s_lock_next_us && esp_timer_get_time() < s_lock_next_us)
                 idx = s_lock_idx;   /* awake rotation owns the index */
             /* Cards rebuild per draw: the list may have shrunk under
@@ -10638,7 +10652,15 @@ static void render_sleep(Screen &screen)
             draw_lock_card(screen, Rect{24, 392, (int16_t)(g_w - 48), 264},
                            &s_lock_cards[idx], false);
         }
-        draw_text_centered(g_w / 2, g_h - 60, FONT_M14, "Press Power to wake", Color::DarkGray);
+        muse_power_t pw = muse_state_power();
+        char foot[64];
+        if (pw.battery_pct >= 0)
+            snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
+                     pw.battery_pct > 100 ? 100 : pw.battery_pct,
+                     pw.charging ? " charging" : "");
+        else
+            strlcpy(foot, "Press Power to wake", sizeof(foot));
+        draw_text_centered(g_w / 2, g_h - 60, FONT_M14, foot, Color::DarkGray);
         return;
     }
     bool drew_cover = false;
@@ -10684,6 +10706,9 @@ static void render_sleep(Screen &screen)
 static void begin_sleep(void)
 {
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        /* Refused: clear the latch, or every later power-off request
+         * this boot would be ignored and the panel left frozen. */
+        s_sleeping = false;
         toast("USB drive is on: eject before sleeping");
         return;
     }
@@ -16713,6 +16738,7 @@ static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
     static int64_t s_deadline = 0;
+    static bool s_stop_sent = false;   /* 1 h cap stop, once per sync */
     if (s_state == 2) return false;
     if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
     if (s_state == 0 && battery_guard_level() > 0) {
@@ -16742,7 +16768,7 @@ static bool quiet_sync_step(void)
             time_t t = time(nullptr);
             /* synced in the last 10 minutes (say, just before sleeping): skip */
             if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) { s_state = 2; return false; }
-            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_deadline = now + 3600000000LL; }   /* sync everything: 1 h safety cap */
+            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_stop_sent = false; s_deadline = now + 3600000000LL; }   /* sync everything: 1 h safety cap */
             else s_state = 2;
         } else if (now > s_deadline) {
             s_state = 2;
@@ -16758,9 +16784,8 @@ static bool quiet_sync_step(void)
              * started briefing/cards/OTA flash writes on top of a
              * still-running sync's SD writes. */
             if (now > s_deadline) {
-                static bool stop_sent = false;
-                if (!stop_sent) {
-                    stop_sent = true;
+                if (!s_stop_sent) {
+                    s_stop_sent = true;
                     ESP_LOGW("picco.hub", "quiet sync past 1 h cap: stopping it");
                     picco_sync_stop();
                 }
@@ -16771,13 +16796,18 @@ static bool quiet_sync_step(void)
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
-        if (offline_comics_start()) { s_state = 5; return true; }
+        /* Wait out comics AND the briefing just started: falling
+         * through when comics couldn't start (briefing holds the
+         * heavy slot) used to start OTA flash writes on top of the
+         * briefing's TLS/SD writes. */
+        bool comics = offline_comics_start();
+        if (comics || picco_briefing_busy()) { s_state = 5; s_deadline = now + 600000000LL; return true; }
         /* Cached API cards, while Wi-Fi is already up. State 4 waits
          * for the fetch to finish before OTA: TLS/SD writes must
          * never overlap flash writes. Each GET has a 15 s timeout,
          * so the wait is bounded by construction. */
-        if (!heavy_busy_what() && !picco_briefing_busy() &&
-            picco_apicards_refresh_start() == ESP_OK) {
+        if (heavy_busy_what()) { s_state = 5; s_deadline = now + 600000000LL; return true; }   /* join, then cards/OTA */
+        if (picco_apicards_refresh_start() == ESP_OK) {
             s_state = 4;
             return true;
         }
@@ -16788,8 +16818,15 @@ static bool quiet_sync_step(void)
     }
     if (s_state == 5) {
         if (s_offline_comics_busy || picco_briefing_busy()) return true;
-        if (!heavy_busy_what() &&
-            picco_apicards_refresh_start() == ESP_OK) {
+        /* Never OTA over a writer; cap the join so a non-writer
+         * heavy holder (dash/BT) can't pin the wake awake - past
+         * the cap, skip cards/OTA and go back to sleep. */
+        if (heavy_busy_what()) {
+            if (now <= s_deadline) return true;
+            s_state = 2;
+            return false;
+        }
+        if (picco_apicards_refresh_start() == ESP_OK) {
             s_state = 4;
             return true;
         }
@@ -16815,8 +16852,6 @@ static bool hub_tick_inner(void);
 
 /* Any power-off (menu, Settings, low battery, the board's power_off) asks for
  * the sleep screen first, so the panel never freezes on whatever page was up. */
-static volatile bool s_sleep_req = false;
-static volatile bool s_sleeping = false;   /* the sleep screen is on its way: ask once */
 extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
 extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
 /* The board's power_off fallback polls this: never force deep sleep over a
@@ -16824,8 +16859,9 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
-    if (s_del_job.active || s_md_busy || s_comic_busy || s_open_busy || s_story_waiting ||
-        picco_apicards_busy()) return true;
+    if (s_del_job.active || s_md_busy || s_comic_busy || s_offline_comics_busy ||
+        s_open_busy || s_story_waiting || picco_apicards_busy() ||
+        picco_briefing_busy()) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -17074,7 +17110,13 @@ static bool hub_tick_inner(void)
          * chapter download (bounded pages, each with a timeout). */
         picco_sync_status_t sync_st = {};
         picco_sync_get_status(&sync_st);
-        if (sync_st.running || s_md_busy || s_open_busy) {
+        if (sync_st.running || s_md_busy || s_open_busy || s_del_job.active ||
+            s_comic_busy || s_offline_comics_busy || s_story_waiting ||
+            picco_apicards_busy() || picco_briefing_busy()) {
+            /* SD/flash writers finish first: deep sleep mid-write
+             * (delete job, comics, cards, briefing, story reply)
+             * could tear the file it was writing. All are bounded
+             * by their own timeouts. */
             static int s_sync_redraw = 0;
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;
