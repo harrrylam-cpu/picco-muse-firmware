@@ -264,6 +264,46 @@ int main(void)
     CHECK(bb.rec_count == 2);
     CHECK(bb_recs[0].pages == 2);
 
+    /* Cover art any case/name/depth never becomes a series chapter;
+     * manga .zip chapters and mobi/azw3/fb2 books index like the
+     * shelf lists them; a books-shelf .zip does not. */
+    picco_libidx_rec_t cc_recs[8];
+    char cc_pool[2048];
+    uint32_t cc_slots[16];
+    picco_libidx_builder_t cb;
+    picco_libidx_builder_init(&cb, cc_recs, 8, cc_pool, sizeof(cc_pool),
+                              cc_slots, 16);
+    const char *cc_paths[8] = {
+        "manga/Series/Cover.jpg",
+        "manga/Series/COVER-1.png",
+        "manga/Cat/Series/folder.jpg",
+        "manga/Series/poster.jpg",
+        "manga/Series/Series - 007.zip",
+        "books/Old Book.mobi",
+        "books/New Book.azw3",
+        "books/Stray Archive.zip",
+    };
+    for (int i = 0; i < 8; ++i) {
+        picco_libidx_entry_t ce = { cc_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&cb, &ce));
+    }
+    CHECK(cb.rec_count == 3);
+
+    /* Recent order: open_seq, then added_ts, stable by index. */
+    picco_libidx_rec_t rr[5];
+    memset(rr, 0, sizeof(rr));
+    rr[0].open_seq = 1; rr[0].added_ts = 100;
+    rr[1].open_seq = 3; rr[1].added_ts = 50;
+    rr[2].open_seq = 3; rr[2].added_ts = 90;
+    rr[3].open_seq = 3; rr[3].added_ts = 90;
+    rr[4].open_seq = 0; rr[4].added_ts = 999;
+    uint32_t order[5];
+    picco_libidx_recent_order(rr, 5, order);
+    CHECK(order[0] == 2 && order[1] == 3 && order[2] == 1 &&
+          order[3] == 0 && order[4] == 4);
+    picco_libidx_recent_order(NULL, 5, order);   /* no crash */
+    picco_libidx_recent_order(rr, 0, order);
+
     if (failures)
         printf("%d failures\n", failures);
     else

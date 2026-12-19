@@ -1,6 +1,7 @@
 /* Unified library index records — see picco_libindex.h. Pure C. */
 #include "picco_libindex.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(picco_libidx_rec_t) == 64, "record must stay 64 B");
@@ -121,10 +122,46 @@ static bool is_page_image(const char *name, size_t len)
            has_ext(name, len, ".bmp") || has_ext(name, len, ".raw");
 }
 
-static bool is_book_file(const char *name, size_t len)
+static bool is_book_file(const char *name, size_t len, bool manga)
 {
+    /* Every format the shelf lists/opens must index, or search,
+     * counts and Fav/Recent silently miss it. ".md" stays out
+     * (notes, by design); ".zip" is a chapter archive only on the
+     * manga shelf (reader counts it there), a stray archive among
+     * books is not a book. */
     return has_ext(name, len, ".epub") || has_ext(name, len, ".pdf") ||
-           has_ext(name, len, ".cbz") || has_ext(name, len, ".txt");
+           has_ext(name, len, ".cbz") || has_ext(name, len, ".txt") ||
+           has_ext(name, len, ".mobi") || has_ext(name, len, ".azw3") ||
+           has_ext(name, len, ".azw") || has_ext(name, len, ".fb2") ||
+           (manga && has_ext(name, len, ".zip"));
+}
+
+/* Series cover art by name, any case/depth: "Cover.jpg", "COVER-1",
+ * "folder.jpg", "poster.png" in a series folder used to become a
+ * chapter record for the series folder itself (search/counts/
+ * Fav-Recent showed the series as a chapter). "coverage.jpg" is a
+ * page, not cover art: the stem must end at a separator/digit/dot. */
+static bool is_cover_art(const char *name, size_t len)
+{
+    static const char *const stems[] = { "cover", "folder", "poster" };
+    for (size_t s = 0; s < sizeof(stems) / sizeof(stems[0]); s++) {
+        size_t sl = strlen(stems[s]);
+        if (len <= sl)
+            continue;
+        bool same = true;
+        for (size_t i = 0; i < sl; i++) {
+            char c = name[i];
+            if (c >= 'A' && c <= 'Z')
+                c = (char)(c - 'A' + 'a');
+            if (c != stems[s][i])
+                same = false;
+        }
+        char next = name[sl];
+        if (same && (next == '.' || next == '-' || next == '_' ||
+                     next == ' ' || (next >= '0' && next <= '9')))
+            return true;
+    }
+    return false;
 }
 
 /* Find-or-create the record for a unit path. NULL when out of room. */
@@ -304,10 +341,7 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
     bool created = false;
     picco_libidx_rec_t *r = NULL;
 
-    bool series_cover = ncomp == 3 && last_len > 5 &&
-                        memcmp(last, "cover", 5) == 0 &&
-                        (last[5] == '.' || last[5] == '-' || last[5] == '_');
-    if (manga && ncomp >= 3 && !series_cover &&
+    if (manga && ncomp >= 3 && !is_cover_art(last, last_len) &&
         is_page_image(last, last_len)) {
         /* manga/<series>/<chapter>/<page>, or a loose chapter directly
          * on the shelf manga/<chapter>/<page>: unit is the chapter
@@ -357,7 +391,7 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         }
         if (r->pages < UINT16_MAX)
             r->pages++;
-    } else if (is_book_file(last, last_len)) {
+    } else if (is_book_file(last, last_len, manga)) {
         /* A book file, or a .cbz chapter on either shelf. */
         size_t pool_snap = b->pool_len;
         r = unit_rec(b, path, len, &created);
@@ -443,6 +477,34 @@ void picco_libidx_sort(picco_libidx_builder_t *b)
         b->recs[j] = tmp;
     }
     s_sort_b = NULL;
+}
+
+static const picco_libidx_rec_t *s_recent_recs;
+
+static int recent_cmp(const void *pa, const void *pb)
+{
+    uint32_t ia = *(const uint32_t *)pa, ib = *(const uint32_t *)pb;
+    const picco_libidx_rec_t *a = &s_recent_recs[ia];
+    const picco_libidx_rec_t *c = &s_recent_recs[ib];
+    if (a->open_seq != c->open_seq)
+        return a->open_seq > c->open_seq ? -1 : 1;
+    if (a->added_ts != c->added_ts)
+        return a->added_ts > c->added_ts ? -1 : 1;
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+}
+
+void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
+                               uint32_t *order)
+{
+    if (!recs || !order)
+        return;
+    for (size_t i = 0; i < n; i++)
+        order[i] = (uint32_t)i;
+    s_recent_recs = recs;
+    /* qsort is fine here: comparator is pure field compares (no
+     * name parsing), unlike the browsing sort above. */
+    qsort(order, n, sizeof(*order), recent_cmp);
+    s_recent_recs = NULL;
 }
 
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b)

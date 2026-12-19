@@ -144,7 +144,21 @@ static int32_t extract_marker(char *s, const char *const *words, size_t nwords)
             int32_t val;
             size_t used = parse_number_x100(s + j, &val);
             if (!used) continue;
-            blank_span(s, i, j + used);
+            size_t end = j + used;
+            /* Range bundle "Ch 1-3" / "Vol.1-2": blank the tail too,
+             * or "-3" stayed in the series text and the bundle
+             * grouped apart from its own series. A dash followed by
+             * a title ("Ch 1 - Dawn") is not a range. */
+            size_t k = end;
+            while (s[k] == ' ') k++;
+            if (s[k] == '-') {
+                size_t m = k + 1;
+                while (s[m] == ' ') m++;
+                int32_t tail;
+                size_t tail_used = parse_number_x100(s + m, &tail);
+                if (tail_used) end = m + tail_used;
+            }
+            blank_span(s, i, end);
             return val;
         }
     }
@@ -366,8 +380,15 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
             size_t used = parse_number_x100(hash + 1, &val);
             if (used) {
                 out->chapter_x100 = val;
-                blank_span(work, (size_t)(hash - work),
-                           (size_t)(hash - work) + 1 + used);
+                size_t end = (size_t)(hash - work) + 1 + used;
+                /* "#1-3" range bundle: same tail blanking as markers. */
+                if (work[end] == '-') {
+                    int32_t tail;
+                    size_t tail_used =
+                        parse_number_x100(work + end + 1, &tail);
+                    if (tail_used) end += 1 + tail_used;
+                }
+                blank_span(work, (size_t)(hash - work), end);
             }
         }
     }
@@ -650,6 +671,7 @@ bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap)
 bool picco_lib_listable(const char *name, bool is_dir)
 {
     if (!name || !name[0]) return false;
+    if (name[0] == '.') return false;   /* hidden / AppleDouble "._x" */
     if (is_dir) return true;
     static const char *const junk_names[] = {
         "thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db",

@@ -1896,20 +1896,25 @@ static bool index_load(void)
         char *jtext = (char *)heap_caps_malloc((size_t)jst.st_size + 1,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         picco_journal_entry_t *entries = (picco_journal_entry_t *)
-            heap_caps_malloc(4096 * sizeof(picco_journal_entry_t),
+            heap_caps_malloc(8192 * sizeof(picco_journal_entry_t),
                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         FILE *jf = jtext ? fopen(PICCO_JOURNAL_FILE, "rb") : nullptr;
         if (jf && entries) {
             size_t rd = fread(jtext, 1, (size_t)jst.st_size, jf);
-            size_t en = picco_journal_parse(jtext, rd, entries, 4096);
+            size_t en = picco_journal_parse(jtext, rd, entries, 8192);
             matched = picco_journal_merge(recs, view.rec_count, entries, en);
             /* Compaction: journal is append-only (every open/finish);
              * past 256 KB rewrite one accumulated line per entry so
              * it never hits the parse cap and loses all read state.
-             * en==4096 may be truncated by the entry cap: skip then.
-             * Original stays put unless the rewrite fully succeeds. */
+             * en==8192 may be truncated by the entry cap: skip then
+             * -- unless the file passes 1 MB, where never compacting
+             * was a deadlock: it grew to the 4 MB read cap and ALL
+             * read state vanished. Past 1 MB, keeping the 8192
+             * accumulated entries beats losing everything; the
+             * unseen tail is already not merging. Original stays
+             * put unless the rewrite fully succeeds. */
             if (rd == (size_t)jst.st_size && jst.st_size > 256 * 1024 &&
-                en > 0 && en < 4096) {
+                en > 0 && (en < 8192 || jst.st_size > 1024 * 1024)) {
                 FILE *tf = fopen(PICCO_JOURNAL_FILE ".tmp", "wb");
                 bool wok = tf != nullptr;
                 for (size_t k = 0; wok && k < en; k++) {
@@ -2997,38 +3002,28 @@ static int build_recent_favorites(void)
         /* Index-driven Fav/Recent: journal favorites starred first,
          * then newest by open_seq/added_ts. favorites.txt pins are
          * merged below as before (deduped). */
-        /* Selection scratch sized to the index: a fixed 8192 cap
-         * silently dropped to the card scan (losing journal favs)
-         * once the library passed 8192 records. */
-        static uint8_t *taken;
-        static size_t taken_cap;
-        if (taken_cap < s_idx_n) {
-            free(taken);
-            taken = (uint8_t *)heap_caps_calloc(s_idx_n ? s_idx_n : 1, 1,
-                                                MALLOC_CAP_SPIRAM);
-            taken_cap = taken ? s_idx_n : 0;
+        /* Order scratch sized to the index: a fixed cap silently
+         * dropped to the card scan (losing journal favs) once the
+         * library passed it. Sorting indices once replaces the
+         * repeated best-remaining scan (O(picks x records), a
+         * freeze when many index rows were deleted since sync). */
+        static uint32_t *order;
+        static size_t order_cap;
+        if (order_cap < s_idx_n) {
+            free(order);
+            order = (uint32_t *)heap_caps_malloc(
+                (s_idx_n ? s_idx_n : 1) * sizeof(uint32_t),
+                MALLOC_CAP_SPIRAM);
+            order_cap = order ? s_idx_n : 0;
         }
+        if (order) picco_libidx_recent_order(s_idx_recs, s_idx_n, order);
         int recent_n = 0;
         for (int pass = 0; pass < 2 && n < PICCO_LIST_MAX; pass++) {
-            /* selection: repeatedly pick the best remaining record */
-            if (!taken) break;
-            memset(taken, 0, s_idx_n);
-            while (n < PICCO_LIST_MAX) {
-                int best = -1;
-                for (size_t i = 0; i < s_idx_n; i++) {
-                    if (taken[i]) continue;
-                    bool fav = (s_idx_recs[i].flags & PICCO_LIBIDX_F_FAV) != 0;
-                    if ((pass == 0) != fav) continue;
-                    if (best < 0) { best = (int)i; continue; }
-                    const picco_libidx_rec_t *a = &s_idx_recs[i];
-                    const picco_libidx_rec_t *b = &s_idx_recs[best];
-                    if (a->open_seq > b->open_seq ||
-                        (a->open_seq == b->open_seq && a->added_ts > b->added_ts))
-                        best = (int)i;
-                }
-                if (best < 0) break;
-                taken[best] = 1;
-                const picco_libidx_rec_t *r = &s_idx_recs[best];
+            if (!order) break;
+            for (size_t oi = 0; oi < s_idx_n && n < PICCO_LIST_MAX; oi++) {
+                const picco_libidx_rec_t *r = &s_idx_recs[order[oi]];
+                bool fav = (r->flags & PICCO_LIBIDX_F_FAV) != 0;
+                if ((pass == 0) != fav) continue;
                 char path[192];
                 /* A clipped path stats/opens the wrong item: skip
                  * records that don't fit whole. */
@@ -13920,12 +13915,58 @@ static bool endcard_is_favorite(void)
     char line[192];
     bool found = false;
     while (fav_line_read(f, line, sizeof(line))) {
-        size_t ln = strlen(line);
-        while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
-        if (strcmp(line, s_doc_path) == 0) { found = true; break; }
+        if (picco_fav_line_matches(line, s_doc_path)) {
+            found = true;
+            break;
+        }
     }
     fclose(f);
     return found;
+}
+/* Remove this doc's pin (tap "* In favorites" again): favorites
+ * could be added on-device but never removed, so a finished series
+ * starred Fav/Recent forever unless Harry edited the file over
+ * USB. Rewrite via tmp+bak swap, other pins preserved; any failure
+ * leaves the original file untouched. */
+static bool endcard_unfavorite(void)
+{
+    if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
+        return false;
+    FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+    if (!f) return false;
+    FILE *t = fopen("/sdcard/.picco_state/favorites.txt.tmp", "wb");
+    bool ok = t != nullptr;
+    bool removed = false;
+    char line[192];
+    while (ok && fav_line_read(f, line, sizeof(line))) {
+        if (!line[0]) continue;   /* blank / over-long junk line */
+        if (picco_fav_line_matches(line, s_doc_path)) {
+            removed = true;
+            continue;
+        }
+        ok = fprintf(t, "%s\n", line) >= 0;
+    }
+    fclose(f);
+    if (t && fclose(t) != 0) ok = false;
+    if (!ok || !removed) {
+        remove("/sdcard/.picco_state/favorites.txt.tmp");
+        return false;
+    }
+    remove("/sdcard/.picco_state/favorites.txt.bak");
+    if (rename("/sdcard/.picco_state/favorites.txt",
+               "/sdcard/.picco_state/favorites.txt.bak") != 0) {
+        remove("/sdcard/.picco_state/favorites.txt.tmp");
+        return false;
+    }
+    if (rename("/sdcard/.picco_state/favorites.txt.tmp",
+               "/sdcard/.picco_state/favorites.txt") != 0) {
+        rename("/sdcard/.picco_state/favorites.txt.bak",
+               "/sdcard/.picco_state/favorites.txt");
+        remove("/sdcard/.picco_state/favorites.txt.tmp");
+        return false;
+    }
+    remove("/sdcard/.picco_state/favorites.txt.bak");
+    return true;
 }
 static void endcard_show(bool manga)
 {
@@ -14010,7 +14051,15 @@ static void endcard_action(int row)
         endcard_rate(row);
         break;
     case 6:
-        {
+        if (s_endcard_fav) {
+            /* Toggle: tapping "* In favorites" unpins. */
+            if (endcard_unfavorite()) {
+                s_endcard_fav = false;
+                toast("Removed from favorites");
+            } else {
+                toast("Couldn't remove favorite");
+            }
+        } else {
             int fav_rc = endcard_favorite();
             if (fav_rc) s_endcard_fav = true;
             toast(fav_rc == 1 ? "Added to favorites"

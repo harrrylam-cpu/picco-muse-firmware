@@ -100,6 +100,14 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
  * series items of the same kind. Call once after all adds. */
 void picco_libidx_sort(picco_libidx_builder_t *b);
 
+/* Fav/Recent order: fill order[0..n) with record indices, newest
+ * first (open_seq, then added_ts, then index for stability).
+ * Sorting once replaces the UI's repeated best-remaining scan,
+ * which was O(picks x records) and froze on a big index with many
+ * deleted-since-sync ghosts to skip. Caller storage, n entries. */
+void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
+                               uint32_t *order);
+
 /* Distinct series_id != 0 count. */
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
 

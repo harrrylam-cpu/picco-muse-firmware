@@ -52,6 +52,20 @@ static inline bool picco_fav_path_valid(const char *path)
     return true;
 }
 
+/* Same pin? Trailing slashes are spelling, not identity: a hand
+ * pin "/sdcard/manga/One Piece/Ch 1/" must match the doc path
+ * without the slash (and vice versa), or the end card showed
+ * "Add" for an already-pinned chapter and unpin missed it. */
+static inline bool picco_fav_line_matches(const char *line,
+                                          const char *path)
+{
+    if (!line || !path || !line[0] || !path[0]) return false;
+    size_t a = strlen(line), b = strlen(path);
+    while (a > 1 && line[a - 1] == '/') a--;
+    while (b > 1 && path[b - 1] == '/') b--;
+    return a == b && strncmp(line, path, a) == 0;
+}
+
 /* Sync priority match: rel pin (no /sdcard prefix, optional
  * trailing slash) covers exactly itself and paths under it — a
  * "manga/One" pin must not favorite "manga/One Piece/..." or

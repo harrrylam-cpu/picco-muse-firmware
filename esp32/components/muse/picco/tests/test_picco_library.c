@@ -196,6 +196,16 @@ int main(void)
     CHECK(picco_lib_page_latest(500, 8) == 496);
     CHECK(picco_lib_page_latest(500, 0) == 0);
 
+    /* Range bundles group with their series; dash-title survives. */
+    check("Series Ch 1-3.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
+    check("Series Vol.1-2.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", 100, -1);
+    check("Series #1-3.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
+    check("Series Ch 1 - Dawn.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series - Dawn", "", "", "", -1, 100);
+
     /* Listable rows: junk never lists, books always do. */
     CHECK(!picco_lib_listable("cover.jpg", false));
     CHECK(!picco_lib_listable("COVER.PNG", false));
@@ -210,6 +220,8 @@ int main(void)
     CHECK(picco_lib_listable("notes.md", false));
     CHECK(picco_lib_listable("Chapter 001", false)); /* extensionless */
     CHECK(picco_lib_listable("Vol.01", false));
+    CHECK(!picco_lib_listable(".hidden.epub", false));
+    CHECK(!picco_lib_listable("._Dune.epub", false));  /* AppleDouble */
     CHECK(!picco_lib_listable("", false));
     CHECK(!picco_lib_listable(NULL, false));
 

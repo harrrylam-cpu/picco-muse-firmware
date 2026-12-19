@@ -45,6 +45,16 @@ int main(void)
     big[14 + 178] = '\0';               /* 192 total */
     assert(!picco_fav_path_valid(big));
 
+    /* Pin identity ignores trailing-slash spelling both ways. */
+    assert(picco_fav_line_matches("/sdcard/manga/One/Ch 1/",
+                                  "/sdcard/manga/One/Ch 1"));
+    assert(picco_fav_line_matches("/sdcard/manga/One/Ch 1",
+                                  "/sdcard/manga/One/Ch 1//"));
+    assert(!picco_fav_line_matches("/sdcard/manga/One/Ch 1",
+                                   "/sdcard/manga/One/Ch 10"));
+    assert(!picco_fav_line_matches("", "/sdcard/manga/One/Ch 1"));
+    assert(!picco_fav_line_matches("/sdcard/manga/One/Ch 1", NULL));
+
     /* Sync match is component-boundary, not raw prefix. */
     assert(picco_fav_rel_match("manga/One", "manga/One"));
     assert(picco_fav_rel_match("manga/One", "manga/One/Ch1/01.jpg"));
