@@ -13275,7 +13275,10 @@ static void reader_turn(int dir)
         picco_reader_page_text(&off, &total);
         picco_reader_next_page(s_last_page_chars);   /* marks finished */
         if (total > 0 && off + s_last_page_chars >= total) {
-            endcard_show(false);
+            if (picco_reader_truncated())
+                toast("End of the first 4 MB - the rest isn't loaded");
+            else
+                endcard_show(false);
             return;
         }
     } else picco_reader_prev_page(s_last_page_chars);
@@ -13788,7 +13791,10 @@ static void manga_turn(int dir)
     if (np < 0 || np >= picco_manga_page_count()) {
         if (dir > 0 && picco_manga_page_count() > 0) {
             note_page_turn();   /* turned past the last page: finished */
-            endcard_show(true);
+            if (picco_manga_truncated())
+                toast("More pages than fit here - not finished yet");
+            else
+                endcard_show(true);
         }
         else toast(picco_manga_page_count() > 0 ? "First page"
                                                 : "No pages in this chapter");
@@ -13888,9 +13894,10 @@ static void draw_manga_footer(Screen &screen)
             (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
     }
     char stats[40];
-    snprintf(stats, sizeof(stats), "%spg %d/%d %d%%",
+    snprintf(stats, sizeof(stats), "%spg %d/%d%s %d%%",
              s_manga_zoom ? "2x " : "",
              count > 0 ? page + 1 : 0, count,
+             picco_manga_truncated() ? "+" : "",
              picco_manga_pct(page, count));
     int stats_w = text_width(FONT_M14, stats);
     char name[96], name_fit[96];
@@ -14093,7 +14100,8 @@ static void render_text_reader(Screen &screen)
         return;
     }
     if (s_cfg.zones == 2) {
-        draw_text_centered(g_w / 2, g_h - 42, FONT_M14, foot, Color::DarkGray);
+        draw_text_centered(g_w / 2, g_h - 42, FONT_M14, foot,
+                           s_cfg.dark ? Color::White : Color::DarkGray);
         draw_button(screen, Rect{14, (int16_t)(g_h - 58), 110, 46}, "< Prev", ACT_PICCO_READ_PREV);
         draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)(g_h - 58), 110, 46}, "Next >", ACT_PICCO_READ_NEXT);
     } else {

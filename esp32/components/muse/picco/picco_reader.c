@@ -45,6 +45,7 @@ static picco_item_t *s_manga_pages;   /* PSRAM, allocated on first manga folder 
 static int s_manga_count;
 static int s_manga_idx;
 static bool s_cbz_mode;
+static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
 static char s_manga_src[192];
 
 /* One manga chapter state, two tasks: the UI turns/opens pages while
@@ -186,6 +187,7 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
 
     int count = 0;
     int total = 0;
+    int worst = -1;   /* cached worst kept row (topk helper) */
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
@@ -219,16 +221,11 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
         it.is_dir = is_dir;
         it.size = (size_t)st.st_size;
         it.mtime = (uint32_t)st.st_mtime;
-        if (count < max_out) {
-            out[count++] = it;
-        } else {
-            /* Full: keep the item only if it belongs before the
-             * current last-in-order, evicting that one. */
-            int worst = 0;
-            for (int i = 1; i < count; i++)
-                if (cmp(&out[i], &out[worst]) > 0) worst = i;
-            if (cmp(&it, &out[worst]) < 0) out[worst] = it;
-        }
+        /* Keep the first max_out in display order; the worst-row
+         * cache keeps a thousands-entry shelf from rescanning the
+         * kept 384 (manga cmp parses names) per overflow entry. */
+        picco_reader_topk_offer(out, &count, max_out, sizeof(it), &it,
+                                cmp, &worst);
     }
     closedir(d);
     s_list_total = total;
@@ -427,9 +424,10 @@ static void manga_save_pos(void)
         strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
         s_mpag_count = s_manga_count;
     }
-    if (s_manga_idx >= s_manga_count - 1) {
+    if (s_manga_idx >= s_manga_count - 1 && !s_manga_truncated) {
         /* Last page reached: finished. Persisted for the Read lane;
-         * nothing is ever auto-deleted. Value = total pages. */
+         * nothing is ever auto-deleted. Value = total pages. A
+         * truncated chapter's last KEPT page is not its end. */
         state_path_ext(s_manga_src, "mread", sp, sizeof(sp));
         bool first_finish = state_read(sp, s_manga_src) == 0;
         state_write(sp, (unsigned)s_manga_count, s_manga_src);
@@ -547,6 +545,9 @@ int picco_book_read_state(const char *book_path, int *pct)
 {
     if (pct) *pct = -1;
     if (!book_path || !book_path[0] || !picco_sd_mounted()) return 0;
+    /* Same guard as manga state: a path that doesn't fit the item
+     * record would read another book's state / lie on percent. */
+    if (strlen(book_path) >= 192) return 0;
     char sp[128];
     state_path_ext(book_path, "bread", sp, sizeof(sp));
     if (state_read(sp, book_path) > 0) {
@@ -623,8 +624,11 @@ bool picco_reader_chapter(int dir)
         return false;   /* first/last chapter: UI says so */
     while (target < s_doc_len && (s_doc_buf[target] == '\n' || s_doc_buf[target] == ' ')) target++;
     if (target >= s_doc_len || target == s_doc_offset) return false;
+    /* Prev returns to where the jump left from, not ~a page before
+     * the chapter start (clearing history did that). */
+    picco_reader_history_push(s_page_history, &s_page_hist_len, 64,
+                              s_doc_offset);
     s_doc_offset = target;
-    s_page_hist_len = 0;
     save_offset();
     return true;
 }
@@ -754,7 +758,11 @@ void picco_reader_next_page(size_t chars_shown)
          * Books Read lane; nothing is ever auto-deleted. News is
          * excluded by the caller never paging it past the end here
          * for a book path check anyway. */
-        if (s_doc_path[0] && strncmp(s_doc_path, "/sdcard/news/", 13) != 0 &&
+        /* A >4 MB book only loaded its first part: turning past
+         * that is not finishing the book, and must not land it in
+         * the Read deletion queue. */
+        if (s_doc_path[0] && !s_doc_truncated &&
+            strncmp(s_doc_path, "/sdcard/news/", 13) != 0 &&
             picco_sd_mounted()) {
             char sp[128];
             state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
@@ -798,12 +806,14 @@ static esp_err_t manga_open_cbz_locked(const char *cbz_path)
         /* No stale chapter behind a failed open: the footer/turn
          * paths must not act on the previous chapter's count. */
         s_cbz_mode = false;
+        s_manga_truncated = false;
         s_manga_count = 0;
         s_manga_idx = 0;
         s_manga_src[0] = '\0';
         return err;
     }
     s_cbz_mode = true;
+    s_manga_truncated = false;
     strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
     {   /* key normalization: trailing slash must not split .mpos */
         size_t n = strlen(s_manga_src);
@@ -849,6 +859,13 @@ static void manga_scan(const char *dir_path, int depth)
         if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path) ||
             strlen(nm) >= sizeof(s_manga_pages[0].name)) {
             s_manga_skipped++;   /* path/name too long to hold whole */
+            const char *ldot = strrchr(nm, '.');
+            if (ldot && (!strcasecmp(ldot, ".jpg") ||
+                         !strcasecmp(ldot, ".jpeg") ||
+                         !strcasecmp(ldot, ".png") ||
+                         !strcasecmp(ldot, ".bmp") ||
+                         !strcasecmp(ldot, ".raw")))
+                s_manga_truncated = true;   /* a real page is missing */
             continue;
         }
         char path[192];
@@ -885,8 +902,10 @@ static void manga_scan(const char *dir_path, int depth)
             if (natural_cmp(cand.path, s_manga_pages[s_manga_worst].path) < 0) {
                 s_manga_pages[s_manga_worst] = cand;
                 s_manga_worst = -1;
+                s_manga_truncated = true;   /* evicted page is past cap */
             } else {
                 s_manga_skipped++;
+                s_manga_truncated = true;   /* past the 1024 cap */
             }
         }
     }
@@ -922,6 +941,7 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
     s_manga_count = 0;
     s_manga_skipped = 0;
     s_manga_worst = -1;
+    s_manga_truncated = false;
     manga_scan(dir_path, 0);
     if (s_manga_count == 0) {
         /* Empty/unreadable chapter: clear, don't leave the previous
@@ -946,6 +966,7 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
 }
 
 int picco_manga_page_count(void) { return s_manga_count; }
+bool picco_manga_truncated(void) { return s_manga_truncated; }
 int picco_manga_current_page(void) { return s_manga_idx; }
 void picco_manga_set_current(int page_idx)
 {

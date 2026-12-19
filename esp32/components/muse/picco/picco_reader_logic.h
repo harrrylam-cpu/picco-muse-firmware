@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -166,6 +167,45 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
     int64_t stride = (((int64_t)w * (bpp / 8)) + 3) & ~3;
     if (file_size <= 0) return false;
     return (int64_t)data_off + stride <= file_size;
+}
+
+/* Offer one item to a capped, display-ordered list: keep the first
+ * max_out in cmp order, evicting the current worst for a better
+ * arrival. *worst caches the worst index across offers (-1 =
+ * unknown): a shelf of thousands used to rescan all 384 kept rows
+ * for EVERY overflow entry -- with the manga comparator parsing
+ * both names per compare, opening a big shelf took seconds. The
+ * cache stays valid while offers are refused (the kept set does
+ * not change) and is dropped on any insert/evict. */
+typedef int (*picco_reader_cmp_fn)(const void *, const void *);
+static inline bool picco_reader_topk_offer(void *items, int *count,
+                                           int max_out, size_t item_size,
+                                           const void *item,
+                                           picco_reader_cmp_fn cmp,
+                                           int *worst)
+{
+    if (!items || !count || !item || !cmp || !worst || item_size == 0 ||
+        max_out <= 0 || *count < 0)
+        return false;
+    char *base = (char *)items;
+    if (*count < max_out) {
+        memcpy(base + (size_t)(*count) * item_size, item, item_size);
+        (*count)++;
+        *worst = -1;
+        return true;
+    }
+    if (*worst < 0 || *worst >= *count) {
+        *worst = 0;
+        for (int i = 1; i < *count; i++)
+            if (cmp(base + (size_t)i * item_size,
+                    base + (size_t)(*worst) * item_size) > 0)
+                *worst = i;
+    }
+    if (cmp(item, base + (size_t)(*worst) * item_size) >= 0)
+        return false;   /* cache still names the worst kept row */
+    memcpy(base + (size_t)(*worst) * item_size, item, item_size);
+    *worst = -1;
+    return true;
 }
 
 #ifdef __cplusplus

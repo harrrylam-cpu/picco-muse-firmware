@@ -87,6 +87,10 @@ esp_err_t picco_manga_open_dir(const char *dir_path);
 /* Open a .cbz comic archive (JPEG pages) in the same viewer. */
 esp_err_t picco_manga_open_cbz(const char *cbz_path);
 int picco_manga_page_count(void);
+/* The chapter folder held more pages than the viewer keeps (1024):
+ * the last kept page is not the chapter end, so it never marks
+ * finished / lands in the Read deletion queue. */
+bool picco_manga_truncated(void);
 int picco_manga_current_page(void);
 void picco_manga_set_current(int page_idx);
 const char *picco_manga_page_name(void);   /* file name of the current page */

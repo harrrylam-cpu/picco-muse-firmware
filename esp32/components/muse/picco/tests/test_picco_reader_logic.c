@@ -5,6 +5,14 @@
 #include <stdint.h>
 #include "../picco_reader_logic.h"
 
+static int cmp_calls;
+static int cmp_int(const void *a, const void *b)
+{
+    cmp_calls++;
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
 int main(void)
 {
     const uint32_t chaps[] = {0, 1000, 2500, 4000};
@@ -118,6 +126,50 @@ int main(void)
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 12, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 53, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 54, -1));
+
+    /* Top-K offer: keeps first K in order, evicts worst, and the
+     * worst cache means refused offers cost ONE compare, not a
+     * rescan of every kept row (big-shelf open used to crawl). */
+    {
+        int kept[4] = {0, 0, 0, 0};
+        int n = 0, worst = -1;
+        const int in[] = {50, 10, 40, 20, 30, 5, 60, 15, 15, 1};
+        for (size_t i = 0; i < sizeof(in) / sizeof(in[0]); i++)
+            picco_reader_topk_offer(kept, &n, 4, sizeof(int), &in[i],
+                                    cmp_int, &worst);
+        assert(n == 4);
+        int sum = kept[0] + kept[1] + kept[2] + kept[3];
+        assert(sum == 1 + 5 + 10 + 15);   /* 15 kept once, dup refused */
+        /* Cache proof: fill, prime the cache with one refusal,
+         * then 1000 worse offers = 1000 compares, not 1000 x K. */
+        int big[384];
+        n = 0; worst = -1;
+        for (int i = 0; i < 384; i++)
+            picco_reader_topk_offer(big, &n, 384, sizeof(int), &i,
+                                    cmp_int, &worst);
+        int worse = 9999;
+        assert(!picco_reader_topk_offer(big, &n, 384, sizeof(int),
+                                        &worse, cmp_int, &worst));
+        cmp_calls = 0;
+        for (int i = 0; i < 1000; i++)
+            assert(!picco_reader_topk_offer(big, &n, 384, sizeof(int),
+                                            &worse, cmp_int, &worst));
+        assert(cmp_calls == 1000);
+        /* A better offer still evicts the true worst. */
+        int better = -1;
+        assert(picco_reader_topk_offer(big, &n, 384, sizeof(int),
+                                       &better, cmp_int, &worst));
+        int mx = big[0];
+        for (int i = 1; i < n; i++) if (big[i] > mx) mx = big[i];
+        assert(mx == 382);
+        /* Guards. */
+        assert(!picco_reader_topk_offer(NULL, &n, 4, sizeof(int),
+                                        &better, cmp_int, &worst));
+        assert(!picco_reader_topk_offer(big, &n, 0, sizeof(int),
+                                        &better, cmp_int, &worst));
+        assert(!picco_reader_topk_offer(big, &n, 4, 0, &better,
+                                        cmp_int, &worst));
+    }
 
     printf("all reader_logic tests passed\n");
     return 0;
