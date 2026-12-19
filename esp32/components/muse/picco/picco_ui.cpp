@@ -1311,7 +1311,9 @@ static int count_manga_chapters(const char *path, int depth, int *budget)
         size_t nl = strlen(e->d_name);
         if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
         (*budget)--;
-        snprintf(child, sizeof(child), "%.120s/%.100s", path, e->d_name);
+        if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >=
+            (int)sizeof(child))
+            continue;   /* truncated path would stat/count the wrong entry */
         struct stat st;
         if (stat(child, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
@@ -1326,19 +1328,25 @@ static int count_manga_chapters(const char *path, int depth, int *budget)
     closedir(d);
     return n;
 }
-static int count_recursive(const char *path, int depth, int budget)
+/* Budget is shared across the whole walk (pointer, like
+ * count_manga_chapters): by value, every subfolder got a fresh
+ * 4096 and a many-folder library could scan for a very long time
+ * on the UI task. */
+static int count_recursive(const char *path, int depth, int *budget)
 {
     DIR *d = opendir(path);
     if (!d) return 0;
     int n = 0;
     struct dirent *e;
     char child[224];
-    while ((e = readdir(d)) != NULL && budget > 0) {
+    while ((e = readdir(d)) != NULL && *budget > 0) {
         if (e->d_name[0] == '.') continue;
         size_t nl = strlen(e->d_name);
         if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
-        budget--;
-        snprintf(child, sizeof(child), "%.120s/%.100s", path, e->d_name);
+        (*budget)--;
+        if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >=
+            (int)sizeof(child))
+            continue;   /* truncated path would stat/count the wrong entry */
         struct stat st;
         bool is_dir = stat(child, &st) == 0 && S_ISDIR(st.st_mode);
         if (is_dir && depth > 0) n += count_recursive(child, depth - 1, budget);
@@ -1430,6 +1438,10 @@ static bool index_load(void)
                     wok = w > 0 && fwrite(line, 1, w, tf) == w;
                 }
                 if (tf && fclose(tf) != 0) wok = false;
+                /* A stale .bak from a crashed compaction would make
+                 * the FAT rename fail every time, so the journal
+                 * would never compact again. */
+                if (wok) remove(PICCO_JOURNAL_FILE ".bak");
                 if (wok && rename(PICCO_JOURNAL_FILE,
                                   PICCO_JOURNAL_FILE ".bak") == 0) {
                     if (rename(PICCO_JOURNAL_FILE ".tmp",
@@ -1445,7 +1457,7 @@ static bool index_load(void)
                         rename(PICCO_JOURNAL_FILE ".bak", PICCO_JOURNAL_FILE);
                         remove(PICCO_JOURNAL_FILE ".tmp");
                     }
-                } else if (wok) {
+                } else {
                     remove(PICCO_JOURNAL_FILE ".tmp");
                 }
             }
@@ -1527,14 +1539,14 @@ static void books_recent_sort(void)
 
 static void refresh_counts(void)
 {
-    s_counts[0] = count_recursive("/sdcard/news", 1, 4096);
+    { int b = 4096; s_counts[0] = count_recursive("/sdcard/news", 1, &b); }
     if (index_load() && (s_idx_books || s_idx_manga)) {
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
-        if (!s_counts[1]) s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
+        if (!s_counts[1]) { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 2, &b); }
         if (!s_counts[2]) { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
     } else {
-        s_counts[1] = count_recursive("/sdcard/books", 2, 4096);
+        { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 2, &b); }
         { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
     }
     ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
@@ -2335,6 +2347,21 @@ static SearchEntry *s_search_idx;
 static int s_search_n;
 static int s_search_hits;          /* live match count for s_kb_buf */
 static int s_search_top[4];        /* index rows shown on keyboard */
+/* Drop a trailing partial UTF-8 sequence left by a byte-wise cut. */
+static void trim_utf8_tail(char *s)
+{
+    size_t n = strlen(s);
+    /* Walk back over continuations to the final lead byte; cut only
+     * when fewer bytes remain than that lead needs. */
+    size_t i = n;
+    while (i > 0 && n - i < 3 && ((unsigned char)s[i - 1] & 0xC0) == 0x80)
+        i--;
+    if (i == 0) return;
+    unsigned char c = (unsigned char)s[i - 1];
+    if (c < 0xC2) return;               /* ASCII or stray continuation */
+    size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+    if (n - (i - 1) < need) s[i - 1] = '\0';
+}
 static void search_scan_dir(const char *dir, int depth)
 {
     if (s_search_n >= SEARCH_INDEX_MAX) return;
@@ -2346,8 +2373,13 @@ static void search_scan_dir(const char *dir, int depth)
         size_t nl = strlen(e->d_name);
         if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
         SearchEntry *en = &s_search_idx[s_search_n];
-        snprintf(en->path, sizeof(en->path), "%.100s/%.90s", dir, e->d_name);
+        /* A truncated path opens the wrong file (or nothing): skip
+         * entries that don't fit whole instead of storing a cut one. */
+        if (snprintf(en->path, sizeof(en->path), "%s/%s", dir, e->d_name) >=
+            (int)sizeof(en->path))
+            continue;
         strlcpy(en->name, e->d_name, sizeof(en->name));
+        trim_utf8_tail(en->name);
         struct stat st;
         en->is_dir = stat(en->path, &st) == 0 && S_ISDIR(st.st_mode);
         s_search_n++;
@@ -2370,14 +2402,17 @@ static void search_build_index(void)
         for (size_t i = 0; i < s_idx_n && s_search_n < SEARCH_INDEX_MAX; i++) {
             const picco_libidx_rec_t *r = &s_idx_recs[i];
             SearchEntry *en = &s_search_idx[s_search_n];
-            snprintf(en->path, sizeof(en->path), "/sdcard/%.180s",
-                     s_idx_view.pool + r->path_off);
+            if (snprintf(en->path, sizeof(en->path), "/sdcard/%s",
+                         s_idx_view.pool + r->path_off) >=
+                (int)sizeof(en->path))
+                continue;   /* truncated path would open the wrong file */
             const char *title = s_idx_view.pool + r->title_off;
             const char *series = s_idx_view.pool + r->series_off;
             if (series[0])
                 snprintf(en->name, sizeof(en->name), "%.45s - %.45s", series, title);
             else
                 strlcpy(en->name, title, sizeof(en->name));
+            trim_utf8_tail(en->name);
             en->is_dir = r->kind == PICCO_LIB_KIND_MANGA &&
                          (r->flags & PICCO_LIBIDX_F_PAGES);
             s_search_n++;
@@ -2420,6 +2455,7 @@ static void open_search_results(const char *query)
     }
     s_item_count = n;
     snprintf(s_list_title, sizeof(s_list_title), "Search: %.20s", query);
+    trim_utf8_tail(s_list_title);
     s_list_offset = 0;
     s_list_focus = n > 0 ? 0 : -1;
     enter_page(HUB_LIST);
@@ -2430,6 +2466,7 @@ static void open_search_results(const char *query)
         snprintf(msg, sizeof(msg), "%d result%s for %.24s%s", s_search_hits,
                  s_search_hits == 1 ? "" : "s", query,
                  s_search_hits > n ? " (first 384 shown)" : "");
+    trim_utf8_tail(msg);
     toast(msg);
     ESP_LOGI("picco.hub", "search '%s': %d hits, %d listed", query, s_search_hits, n);
 }
@@ -14371,7 +14408,10 @@ static void render_keyboard(Screen &screen)
     auto &t = screen.frame().target();
     Rect field{16, 86, (int16_t)(g_w - 32), 54};
     t.stroke(field, Paint::solid(Color::Black), 2, 12);
-    draw_text(field.x + 14, field.y + 16, FONT_M20, s_kb_buf[0] ? s_kb_buf : "Type here...",
+    char field_text[160];
+    ellipsize_to(field_text, sizeof(field_text), FONT_M20,
+                 s_kb_buf[0] ? s_kb_buf : "Type here...", field.width - 28);
+    draw_text(field.x + 14, field.y + 16, FONT_M20, field_text,
               s_kb_buf[0] ? Color::Black : Color::DarkGray);
     if (s_kb_target == KB_LIBRARY_SEARCH) {
         char lbl[80];
@@ -14387,8 +14427,9 @@ static void render_keyboard(Screen &screen)
         for (int i = 0; i < 4 && s_search_top[i] >= 0; i++) {
             Rect r{16, (int16_t)(182 + i * 62), (int16_t)(g_w - 32), 54};
             t.stroke(r, Paint::solid(Color::Black), 2, 10);
-            char nm[64];
-            snprintf(nm, sizeof(nm), "%.58s", s_search_idx[s_search_top[i]].name);
+            char nm[96];
+            ellipsize_to(nm, sizeof(nm), FONT_M16,
+                         s_search_idx[s_search_top[i]].name, r.width - 28);
             draw_text(30, 182 + i * 62 + 16, FONT_M16, nm);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
         }

@@ -64,6 +64,8 @@ static void set_status(const char *msg)
     ESP_LOGI(TAG, "sync: %s", s_status.status);
 }
 
+static bool swap_in(const char *tmp, const char *dest);   /* defined below */
+
 /* A copy of the sync key on the card: a Muse setup reset wipes the owner's data in
  * NVS (Wi-Fi, and the key with it), and the card brings the key back. */
 #define KEY_BACKUP "/sdcard/.picco_state/sync_key.json"
@@ -80,20 +82,28 @@ static void key_backup_restore(void)
     cJSON *r = buf[0] ? cJSON_Parse(buf) : NULL;
     const cJSON *u = r ? cJSON_GetObjectItem(r, "gas_url") : NULL;
     const cJSON *t = r ? cJSON_GetObjectItem(r, "gas_token") : NULL;
-    bool have = cJSON_IsString(u) && cJSON_IsString(t) && t->valuestring[0];
+    /* Over-long values would truncate into a wrong URL/token on
+     * restore: treat them as no backup instead of half a key. */
+    bool have = cJSON_IsString(u) && cJSON_IsString(t) && t->valuestring[0] &&
+                strlen(u->valuestring) < sizeof(s_gas_url) &&
+                strlen(t->valuestring) < sizeof(s_gas_token);
     if (s_gas_url[0] && s_gas_token[0]) {
-        /* Keep the copy current. */
+        /* Keep the copy current. tmp+swap, never truncate in place:
+         * a crash mid-write must not lose the only key backup. */
         if (!have || strcmp(u->valuestring, s_gas_url) != 0 || strcmp(t->valuestring, s_gas_token) != 0) {
             mkdir("/sdcard/.picco_state", 0775);
-            f = fopen(KEY_BACKUP, "wb");
+            f = fopen(KEY_BACKUP ".tmp", "wb");
             if (f) {
                 cJSON *o = cJSON_CreateObject();
                 cJSON_AddStringToObject(o, "gas_url", s_gas_url);
                 cJSON_AddStringToObject(o, "gas_token", s_gas_token);
                 char *js = cJSON_PrintUnformatted(o);
-                if (js) { fputs(js, f); cJSON_free(js); }
+                bool ok = js && fputs(js, f) >= 0;
+                if (js) cJSON_free(js);
                 cJSON_Delete(o);
-                fclose(f);
+                if (fclose(f) != 0) ok = false;
+                if (ok) swap_in(KEY_BACKUP ".tmp", KEY_BACKUP);
+                else remove(KEY_BACKUP ".tmp");
             }
         }
     } else if (have) {
@@ -162,13 +172,16 @@ void picco_sync_load_config(void)
                     cJSON *u = cJSON_GetObjectItem(root, "gas_url");
                     cJSON *t = cJSON_GetObjectItem(root, "gas_token");
                     cJSON *tz = cJSON_GetObjectItem(root, "ntp_tz");
-                    if (cJSON_IsString(u) && u->valuestring[0]) {
+                    if (cJSON_IsString(u) && u->valuestring[0] &&
+                        strlen(u->valuestring) < sizeof(s_gas_url)) {
                         strlcpy(s_gas_url, u->valuestring, sizeof(s_gas_url));
                     }
-                    if (cJSON_IsString(t) && t->valuestring[0]) {
+                    if (cJSON_IsString(t) && t->valuestring[0] &&
+                        strlen(t->valuestring) < sizeof(s_gas_token)) {
                         strlcpy(s_gas_token, t->valuestring, sizeof(s_gas_token));
                     }
-                    if (cJSON_IsString(tz) && tz->valuestring[0]) {
+                    if (cJSON_IsString(tz) && tz->valuestring[0] &&
+                        strlen(tz->valuestring) < 64) {
                         setenv("TZ", tz->valuestring, 1);
                         tzset();
                     }
@@ -184,6 +197,11 @@ void picco_sync_load_config(void)
 
 esp_err_t picco_sync_set_credentials(const char *gas_url, const char *gas_token)
 {
+    /* Reject rather than store a truncated URL/token that can never
+     * authenticate and looks like a server refusal. */
+    if ((gas_url && strlen(gas_url) >= sizeof(s_gas_url)) ||
+        (gas_token && strlen(gas_token) >= sizeof(s_gas_token)))
+        return ESP_ERR_INVALID_ARG;
     if (gas_url) strlcpy(s_gas_url, gas_url, sizeof(s_gas_url));
     if (gas_token) strlcpy(s_gas_token, gas_token, sizeof(s_gas_token));
     nvs_handle_t h;
@@ -481,7 +499,11 @@ static bool sync_rel_path_ok(const char *rel)
     }
 }
 
-static bool download_drive_file(const char *file_id, const char *rel_path)
+/* expected > 0 is the manifest size: the finished .part must match
+ * it exactly before swapping over the card copy (0 = server-converted
+ * file, size unknowable; only the hard cap below applies). */
+static bool download_drive_file(const char *file_id, const char *rel_path,
+                                int64_t expected)
 {
     if (!sync_rel_path_ok(rel_path)) {
         ESP_LOGW(TAG, "skipping unsafe sync path: %.80s", rel_path ? rel_path : "(null)");
@@ -510,8 +532,13 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
         sync_pause_point();   /* dash turn: park between chunks */
         if (s_cancel) { ok = false; break; }
         char url[512];
-        snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
-                 s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
+        if (snprintf(url, sizeof(url),
+                     "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
+                     s_gas_url, file_id, (unsigned)offset,
+                     (unsigned)chunk_sz, s_gas_token) >= (int)sizeof(url)) {
+            ok = false;   /* truncated id/token would fetch the wrong thing */
+            break;
+        }
         char *resp = http_get_reuse(url, 90000);
         if (!resp && !s_cancel) {   /* one fresh retry, then smaller */
             if (!wait_cancel(1500)) resp = http_get_reuse(url, 90000);
@@ -557,8 +584,19 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
         }
         free(resp);
         offset += dec_len;
-        if (eof || dec_len == 0) break;
+        /* An empty non-EOF chunk is a stalled/broken reply, not a
+         * finished file: swapping it in would replace a good copy
+         * with a truncated one. Overshooting the manifest size (or
+         * a sane hard cap for converted files) is likewise fatal. */
+        if ((dec_len == 0 && !eof) ||
+            (expected > 0 && (int64_t)offset > expected) ||
+            offset > 128u * 1024u * 1024u) {
+            ok = false;
+            break;
+        }
+        if (eof) break;
     }
+    if (ok && expected > 0 && (int64_t)offset != expected) ok = false;
 
     fclose(f);
     if (!ok) {
@@ -684,6 +722,23 @@ static void prune_dirs(char *path)
     }
 }
 
+/* One synced.txt line, or false at EOF. An over-long line (torn or
+ * corrupt file) comes back empty with its remainder consumed: the
+ * tail fragment must never be read as a path of its own and deleted. */
+static bool next_synced_line(FILE *f, char *line, size_t cap)
+{
+    if (!fgets(line, (int)cap, f)) return false;
+    size_t n = strlen(line);
+    if (n && line[n - 1] != '\n' && !feof(f)) {
+        int c;
+        while ((c = fgetc(f)) != EOF && c != '\n') { }
+        line[0] = '\0';
+        return true;
+    }
+    line[strcspn(line, "\r\n")] = '\0';
+    return true;
+}
+
 /* Deletes what Drive no longer has, then records what it has now. */
 static int mirror_deletions(void)
 {
@@ -693,8 +748,7 @@ static int mirror_deletions(void)
     if (f && s_seen) {   /* first a count: losing most of the card at once looks like a wrong list */
         int listed = 0, missing = 0;
         char line[300];
-        while (fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\r\n")] = '\0';
+        while (next_synced_line(f, line, sizeof(line))) {
             if (!line[0]) continue;
             listed++;
             if (!seen_has(line)) missing++;
@@ -708,8 +762,7 @@ static int mirror_deletions(void)
     }
     if (f && s_seen) {
         char line[300];
-        while (fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\r\n")] = '\0';
+        while (next_synced_line(f, line, sizeof(line))) {
             if (!line[0] || seen_has(line)) continue;
             /* Never mirror-delete books/manga (Harry): right lane is
              * the manual deletion queue; Drive gaps must not wipe. */
@@ -1022,17 +1075,29 @@ static void download_items(cJSON *items, bool news)
                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (queue) {
             /* Favorites first: read the pin list once, match by
-             * series/book path prefix. */
-            static char favs[32][160];
+             * series/book path prefix. PSRAM, not a static: 5 KB of
+             * internal BSS for a list read once per sync. */
+            char (*favs)[160] = heap_caps_calloc(
+                32, sizeof(*favs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             int nfav = 0;
-            FILE *ff = fopen("/sdcard/.picco_state/favorites.txt", "r");
+            FILE *ff = favs ? fopen("/sdcard/.picco_state/favorites.txt", "r")
+                            : NULL;
             if (ff) {
                 char line[192];
                 while (nfav < 32 && fgets(line, sizeof(line), ff)) {
+                    size_t ln = strlen(line);
+                    if (ln && line[ln - 1] != '\n' && !feof(ff)) {
+                        int c;   /* over-long: skip its tail too */
+                        while ((c = fgetc(ff)) != EOF && c != '\n') { }
+                        continue;
+                    }
                     line[strcspn(line, "\r\n")] = '\0';
                     const char *rel = line;
                     if (strncmp(rel, "/sdcard/", 8) == 0) rel += 8;
-                    if (rel[0]) strlcpy(favs[nfav++], rel, 160);
+                    /* A truncated prefix would favorite the wrong
+                     * series (prefix match): skip what doesn't fit. */
+                    if (rel[0] && strlen(rel) < 160)
+                        strlcpy(favs[nfav++], rel, 160);
                 }
                 fclose(ff);
             }
@@ -1056,6 +1121,7 @@ static void download_items(cJSON *items, bool news)
                 }
             }
             qsort(queue, (size_t)qn, sizeof(*queue), sync_queue_cmp);
+            free(favs);   /* fav flags are copied into the queue */
             ESP_LOGI(TAG, "sync queue: %d items, manga read-order first", qn);
         }
     }
@@ -1131,7 +1197,10 @@ static void download_items(cJSON *items, bool news)
             }
         }
         vTaskDelay(pdMS_TO_TICKS(20));   /* yield DMA/link between files */
-        if (download_drive_file(j_id->valuestring, j_path->valuestring)) {
+        if (download_drive_file(j_id->valuestring, j_path->valuestring,
+                                cJSON_IsNumber(j_size) &&
+                                j_size->valuedouble > 0
+                                    ? (int64_t)j_size->valuedouble : 0)) {
             s_dl_fail_streak = 0;
             s_status.downloaded++;
             if (stat(local_path, &st) == 0) {
@@ -1386,7 +1455,9 @@ esp_err_t picco_sync_start(bool refresh_rss_first)
 }
 esp_err_t picco_sync_start_item(const char *rel_prefix)
 {
-    if (!rel_prefix || !rel_prefix[0]) return ESP_ERR_INVALID_ARG;
+    if (!rel_prefix || !rel_prefix[0] ||
+        strlen(rel_prefix) >= sizeof(s_item_prefix))
+        return ESP_ERR_INVALID_ARG;   /* truncated filter matches wrong items */
     return start_sync(false, false, rel_prefix);
 }
 esp_err_t picco_sync_start_auto(void)
