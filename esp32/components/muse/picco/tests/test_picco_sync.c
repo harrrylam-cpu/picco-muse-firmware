@@ -95,6 +95,7 @@ int main(void)
     /* GAS URL: https only, no fragment swallowing the query. */
     CHECK(picco_sync_gas_url_ok("https://script.google.com/macros/s/X/exec"));
     CHECK(picco_sync_gas_url_ok("https://example.com/exec?usp=sharing"));
+    CHECK(picco_sync_gas_url_ok("HTTPS://script.google.com/macros/s/X/exec"));
     CHECK(!picco_sync_gas_url_ok("http://script.google.com/macros/s/X/exec"));
     CHECK(!picco_sync_gas_url_ok("https://example.com/exec#frag"));
     CHECK(!picco_sync_gas_url_ok("https://"));

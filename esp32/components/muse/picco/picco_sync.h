@@ -28,7 +28,7 @@ typedef struct {
 /* GAS URL and a key are both set. */
 bool picco_sync_configured(void);
 
-/* Like picco_sync_start(false), but marked as automatic (no screen of its own). */
+/* Like picco_sync_start(), but marked as automatic (no screen of its own). */
 esp_err_t picco_sync_start_auto(void);
 
 /* Unix time of the last good sync, 0 if never (or the clock wasn't set then). */
@@ -47,8 +47,10 @@ void picco_sync_load_config(void);
 esp_err_t picco_sync_set_credentials(const char *gas_url, const char *gas_token);
 void picco_sync_get_credentials(char *gas_url, size_t url_cap, char *gas_token, size_t tok_cap);
 
-/* Start an asynchronous delta sync task (fetches manifest, downloads new News/Books/Manga, syncs NTP). */
-esp_err_t picco_sync_start(bool refresh_rss_first);
+/* Start an asynchronous delta sync task (fetches manifest, downloads
+ * new Books/Manga/saved news files, syncs NTP). Never fetches RSS
+ * feeds: retired 2026-12-19, Dash News replaces them. */
+esp_err_t picco_sync_start(void);
 
 /* Download ONE tapped item only (Harry: awake sync is item-only,
  * never the full library): manifest filtered to rel_prefix (a book

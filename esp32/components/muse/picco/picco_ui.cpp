@@ -1547,7 +1547,7 @@ static void start_sync_toast(const char *ok_msg)
         return;
     }
     if (!heavy_gate("Sync")) return;   /* gate toasted who is busy */
-    esp_err_t err = picco_sync_start(true);
+    esp_err_t err = picco_sync_start();
     toast(err == ESP_OK ? ok_msg
           : err == ESP_ERR_NO_MEM ? "Out of memory - try again in a bit"
                                   : "A sync is already running");

@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 
 #include "picco_sd.h"
 
@@ -116,7 +117,7 @@ static inline bool picco_sync_action_ok(const char *action)
  * in plaintext on the first hop, so it is refused like Ask's. */
 static inline bool picco_sync_gas_url_ok(const char *url)
 {
-    if (!url || strncmp(url, "https://", 8) != 0) return false;
+    if (!url || strncasecmp(url, "https://", 8) != 0) return false;
     const char *host = url + 8;
     if (!*host || *host == '/' || *host == '?' || *host == '#') return false;
     for (const char *q = url; *q; ++q) {

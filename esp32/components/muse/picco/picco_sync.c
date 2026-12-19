@@ -1,5 +1,7 @@
 /*
- * BOOX Picco — Google Drive & RSS Sync Client (via Google Apps Script Web App).
+ * BOOX Picco — Google Drive sync client (via Google Apps Script Web App).
+ * RSS retired 2026-12-19 (Harry: Dash News replaces it): sync never
+ * asks the script to fetch feeds; it only downloads Drive files.
  */
 
 #include "picco_sync.h"
@@ -328,6 +330,9 @@ char *picco_http_get(const char *url, int timeout_ms)
         free(body.buf);
         return NULL;
     }
+    if (!body.buf) {   /* 200 with no body is an answer, not a failure */
+        body.buf = (char *)heap_caps_calloc(1, 1, MALLOC_CAP_SPIRAM);
+    }
     return body.buf;
 }
 
@@ -376,6 +381,8 @@ static char *http_get_reuse(const char *url, int timeout_ms)
         s_dl_cli = NULL;
         return NULL;
     }
+    if (!s_dl_body.buf)   /* empty 200: parse fails the file, no smaller retry */
+        s_dl_body.buf = (char *)heap_caps_calloc(1, 1, MALLOC_CAP_SPIRAM);
     /* Hand the buffer to the caller; the next chunk reallocates. */
     char *out = s_dl_body.buf;
     s_dl_body.buf = NULL;
@@ -1315,7 +1322,7 @@ static void download_items(cJSON *items, bool news)
         seen_add(j_path->valuestring);
         done++;
         if (done % 100 == 0) {
-            sync_progress(news ? "News" : "Checking", done, todo);
+            sync_progress(news ? "Saved news" : "Checking", done, todo);
             vTaskDelay(pdMS_TO_TICKS(5));   /* let link/UI breathe */
         }
         if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
@@ -1364,7 +1371,7 @@ static void download_items(cJSON *items, bool news)
                     snprintf(label, sizeof(label), "%.60s", key.series);
                 sync_progress(label, done, todo);
             } else {
-                sync_progress(news ? "News" : "Books", done, todo);
+                sync_progress(news ? "Saved news" : "Books", done, todo);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(20));   /* yield DMA/link between files */
@@ -1389,12 +1396,12 @@ static void download_items(cJSON *items, bool news)
     }
     free(queue);
     s_sync_done_base += done;   /* news pass continues the count */
-    sync_progress(news ? "News" : "Books and manga", 0, todo);
+    sync_progress(news ? "Saved news" : "Books and manga", 0, todo);
 }
 
 static void sync_task(void *arg)
 {
-    bool refresh_rss = (arg != NULL);
+    (void)arg;
     /* NVS reads touch flash too, and flash access switches the cache (and a
      * PSRAM stack) off: run it on an internal stack. */
     (void)picco_on_internal_stack(load_config_cb, NULL);   /* skipped = in-RAM/default config */
@@ -1418,8 +1425,8 @@ static void sync_task(void *arg)
     /* Opportunistically sync hardware RTC via NTP while Wi-Fi is active */
     picco_ntp_sync_now();
 
-    /* Books and manga first, from the quick file list; news after (fresh news
-     * makes the script read every feed, which takes a while). */
+    /* Books and manga first; saved news files after. No feed fetch:
+     * RSS is retired, Dash News is the news now. */
     /* Link priority: if DMA headroom is tight, give link.register
      * (needs a 16K DMA block) up to 10 s before sync TLS grabs it. */
     for (int i = 0; i < 100 && !s_cancel &&
@@ -1496,29 +1503,8 @@ static void sync_task(void *arg)
         finish(false, s_cancel ? "Sync stopped - tap Sync to resume"
                                : "Sync paused: downloads failing - redeploy Code.gs / check Wi-Fi, tap Sync to resume");
         return;
-    }   /* before the RSS branch: its early finish must not skip the index */
-
-    if (refresh_rss) {
-        cJSON_Delete(root);   /* one list in memory at a time (cJSON nodes use internal RAM) */
-        set_status("Fetching fresh news...");
-        char *fresh = s_cancel ? NULL : picco_gas_get("sync_news", NULL, 120000);
-        if (!fresh && !s_cancel) {
-            /* Reading every feed can outlast the wait (the script refreshes news on
-             * its own timer anyway): take the news Drive already has. */
-            ESP_LOGW(TAG, "fresh-news request failed; syncing the current news instead");
-            set_status("Checking Drive...");
-            fresh = picco_gas_get("manifest", NULL, 60000);
-        }
-        root = fresh ? cJSON_Parse(fresh) : NULL;
-        free(fresh);
-        if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok")) ||
-            !cJSON_IsArray(cJSON_GetObjectItem(root, "items"))) {
-            if (root) cJSON_Delete(root);
-            s_status.total = s_status.done;   /* news never ran */
-            finish(true, "Books and manga synced; news will come next time");
-            return;
-        }
     }
+
     if (!s_cancel) download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
     cJSON *items_arr = cJSON_GetObjectItem(root, "items");
     int items = cJSON_IsArray(items_arr) ? cJSON_GetArraySize(items_arr) : 0;
@@ -1608,7 +1594,7 @@ static void sync_task(void *arg)
     finish(true, done);
 }
 
-static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
+static esp_err_t start_sync(bool automatic,
                             const char *item_prefix)
 {
     /* Busy-exchange first: the heavy claim is re-entrant for its owner,
@@ -1646,7 +1632,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
     s_status.eta_s = -1;
     s_status.rate_x10 = 0;
     set_status("Starting sync...");
-    if (!picco_task_spawn(sync_task, "picco_sync", 10240, refresh_rss_first ? (void *)1 : NULL, 3)) {
+    if (!picco_task_spawn(sync_task, "picco_sync", 10240, NULL, 3)) {
         picco_heavy_release(PICCO_HEAVY_SYNC);
         atomic_store(&s_start_busy, false);
         s_status.running = false;
@@ -1663,18 +1649,18 @@ void picco_sync_stop(void)
     set_status("Stopping sync...");
     ESP_LOGI(TAG, "sync stop requested");
 }
-esp_err_t picco_sync_start(bool refresh_rss_first)
+esp_err_t picco_sync_start(void)
 {
-    return start_sync(refresh_rss_first, false, NULL);
+    return start_sync(false, NULL);
 }
 esp_err_t picco_sync_start_item(const char *rel_prefix)
 {
     if (!rel_prefix || !rel_prefix[0] ||
         strlen(rel_prefix) >= sizeof(s_item_prefix))
         return ESP_ERR_INVALID_ARG;   /* truncated filter matches wrong items */
-    return start_sync(false, false, rel_prefix);
+    return start_sync(false, rel_prefix);
 }
 esp_err_t picco_sync_start_auto(void)
 {
-    return start_sync(false, true, NULL);
+    return start_sync(true, NULL);
 }
