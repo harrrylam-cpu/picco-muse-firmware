@@ -24,6 +24,7 @@ typedef struct {
     char task[12];
     char status[64];
     uint32_t sugg_seq;     /* bumps when new suggestions arrive */
+    uint32_t elapsed_s;    /* seconds thinking, while busy (not quiet) */
 } picco_ai_status_t;
 void picco_ai_get_status(picco_ai_status_t *out);
 const char *picco_ai_text(void);   /* the last answer ("" if none) */

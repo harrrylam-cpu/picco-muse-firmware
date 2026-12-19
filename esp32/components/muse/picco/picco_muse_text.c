@@ -102,8 +102,12 @@ void picco_muse_set_prefs(const char *prefs)
 {
     ensure_lock();
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (prefs) strlcpy(s_prefs, prefs, sizeof(s_prefs));
-    else s_prefs[0] = '\0';
+    if (prefs) {
+        /* Whole UTF-8: a byte cut sent a split topic to dash. */
+        size_t n = picco_news_utf8_fit(prefs, sizeof(s_prefs) - 1);
+        memcpy(s_prefs, prefs, n);
+        s_prefs[n] = '\0';
+    } else s_prefs[0] = '\0';
     xSemaphoreGive(s_lock);
 }
 
@@ -113,13 +117,28 @@ static void append_prefs(char *prompt, size_t cap)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_prefs[0]) {
         size_t used = strlen(prompt);
-        if (used + 1 >= cap) { xSemaphoreGive(s_lock); return; }
-        snprintf(prompt + used, cap - used,
-                 "\nHarry's topic preferences (thumbs up/down): %.*s",
-                 (int)picco_news_utf8_fit(s_prefs, 400), s_prefs);
+        const char *hdr =
+            "\nHarry's topic preferences (thumbs up/down): ";
+        size_t room = cap > used + 1 ? cap - used - 1 : 0;
+        if (room <= strlen(hdr)) { xSemaphoreGive(s_lock); return; }
+        /* Fit prefs to the room actually left: snprintf's byte cut
+         * could split a UTF-8 topic at the prompt cap. */
+        size_t fit = room - strlen(hdr);
+        if (fit > 400) fit = 400;
+        snprintf(prompt + used, cap - used, "%s%.*s", hdr,
+                 (int)picco_news_utf8_fit(s_prefs, fit), s_prefs);
     }
     xSemaphoreGive(s_lock);
 }
+/* Whole-UTF-8 prompt copy: strlcpy's byte cut left a split
+ * sequence in the saved prompt, and Retry re-sent the tofu. */
+static void copy_prompt_full(const char *prompt)
+{
+    size_t n = picco_news_utf8_fit(prompt, sizeof(s_prompt_full) - 1);
+    memcpy(s_prompt_full, prompt, n);
+    s_prompt_full[n] = '\0';
+}
+
 static bool s_news_turn;
 static bool s_briefing_turn;   /* Fresh news only: themed batches must
                                 * not overwrite the briefing cache or
@@ -906,7 +925,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
             }
             if (owner == PICCO_HEAVY_SYNC) picco_sync_pause_for_dash(true);
             if (prompt != s_prompt_full)
-                strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+                copy_prompt_full(prompt);
             s_news_turn = news; s_state.news = news;
             s_briefing_turn = briefing;
             if (!is_retry) { s_retried = false; s_timeout_retried = false; }
@@ -930,7 +949,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
         ensure_buffers();
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (prompt != s_prompt_full)
-            strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+            copy_prompt_full(prompt);
         s_news_turn = news; s_state.news = news; s_retried = false;
         s_briefing_turn = briefing;
         s_timeout_retried = false; s_state.failed = false;
@@ -1018,7 +1037,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
     if (!is_retry) { s_retried = false; s_timeout_retried = false; }
     s_retry_at_us = 0;
     if (prompt != s_prompt_full)
-        strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+        copy_prompt_full(prompt);
     s_news_turn = news;
     s_briefing_turn = briefing;
     ESP_LOGI(TAG, "turn start node=%s link_ready=%d dma_free=%u dma_largest=%u internal_free=%u%s",
@@ -1230,8 +1249,11 @@ void picco_muse_cancel(void)
          * BEFORE unparking it. Unparking first (the old order) let
          * sync wake and start TLS while dash still owned the slot. */
         bool heavy_held = s_heavy_held;
-        finish_locked(picco_muse_has_content(s_reply), false, "Stopped",
-                      &cancel_sub, &cancel_post);
+        /* Queued news turn: s_reply is still the PREVIOUS batch.
+         * Counting it as this turn's salvage re-saved the old
+         * reply (and its seen headlines) as a new archive file. */
+        finish_locked(!s_queued && picco_muse_has_content(s_reply),
+                      false, "Stopped", &cancel_sub, &cancel_post);
         if (!heavy_held) {
             /* Queued turn: we never took the slot, sync still owns
              * it, so clearing its park request now is safe. */
@@ -1380,7 +1402,10 @@ void picco_muse_tick(void)
             s_state.seq++;   /* the status line's clock */
         }
         if (s_have_final && now - s_last_event_us > SETTLE_US) {
-            finish_locked(true, true, "Fresh from dash", &cancel_sub, &cancel_post);
+            finish_locked(true, true,
+                              s_state.news ? "Fresh from dash"
+                                           : "dash replied",
+                              &cancel_sub, &cancel_post);
             done = true;
         } else if (now - s_started_us > TIMEOUT_ABS_US ||
                    (now - s_started_us > TIMEOUT_US &&

@@ -107,6 +107,18 @@ static inline size_t picco_news_utf8_fit(const char *s, size_t max)
     return (i - 1) + want > len ? i - 1 : len;
 }
 
+/* A tappable OPTIONS line: 2+ chars, or a single letter/digit
+ * (quiz choices "A"/"B"/"C" were dropped, leaving default
+ * follow-ups under a quiz). Punctuation-only lines stay dropped. */
+static inline bool picco_news_option_ok(const char *t, size_t len)
+{
+    if (!t || len == 0) return false;
+    if (len >= 2) return true;
+    unsigned char c = (unsigned char)t[0];
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9');
+}
+
 /* Orphaned-reply rescue: a finished, successful live reply whose body
  * is neither the archive on screen nor a body already consumed must
  * be adopted, even if the expect/append flags were cleared by an

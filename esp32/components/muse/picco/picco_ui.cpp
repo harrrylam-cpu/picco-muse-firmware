@@ -7740,6 +7740,7 @@ static bool assist_send(const char *task, const char *question)
                            question ? question : "");
         s_assist_pend = true;
         s_assist_scroll = 0;
+        s_assist_next = 0;   /* stale page offset into the old answer */
         s_assist_hist_n = 0;
         s_assist_answering = true;
         s_ask_prompts_set = false;
@@ -7752,6 +7753,7 @@ static bool assist_send(const char *task, const char *question)
      * the previous answer on screen as this question's reply. */
     if (!assist_send_now(task, question)) return false;
     s_assist_scroll = 0;
+    s_assist_next = 0;
     s_assist_hist_n = 0;
     s_assist_answering = true;
     s_ask_prompts_set = false;   /* follow-up chips after the answer */
@@ -7795,6 +7797,7 @@ static bool open_assistant(void)
                     s_assist_pend;
     if (!inflight) {
         s_assist_scroll = 0;
+        s_assist_next = 0;   /* stale page offset into the old answer */
         s_assist_hist_n = 0;
         s_assist_answering = false;
         ask_shuffle_prompts(false);   /* random tap prompts, instant */
@@ -8392,8 +8395,16 @@ static void render_assist(Screen &screen)
     t.fill(Rect{14, (int16_t)top, (int16_t)(g_w - 28), 2}, Paint::solid(Color::Black));
     if (st.busy || s_assist_pend) {
         draw_pet(screen, g_w / 2 - 50, top + 60, 10, PET_THINK);
-        draw_text_centered(g_w / 2, top + 190, FONT_M16,
-                           s_assist_pend && !st.busy ? "Queued..." : "Thinking...",
+        char think[40];
+        if (s_assist_pend && !st.busy)
+            strlcpy(think, "Queued...", sizeof(think));
+        else if (st.elapsed_s >= 5) {
+            char el[16];
+            fmt_elapsed(el, sizeof(el), st.elapsed_s);
+            snprintf(think, sizeof(think), "Thinking... %s", el);
+        } else
+            strlcpy(think, "Thinking...", sizeof(think));
+        draw_text_centered(g_w / 2, top + 190, FONT_M16, think,
                            Color::DarkGray);
         const char *q = s_assist_pend ? s_assist_pend_q : s_last_q;
         if (q[0]) {
@@ -8433,7 +8444,7 @@ static void render_assist(Screen &screen)
                      4, 4, true, Color::DarkGray);
         return;
     }
-    if (s_assist_scroll >= strlen(ans)) { s_assist_scroll = 0; s_assist_hist_n = 0; }
+    if (s_assist_scroll >= strlen(ans)) { s_assist_scroll = 0; s_assist_next = 0; s_assist_hist_n = 0; }
     const char *from = ans + s_assist_scroll;
     /* Reserve bottom for 4 follow-up chips + refresh (tap-only). */
     const int chips_top = g_h - 4 * 52 - 56;
@@ -15339,7 +15350,7 @@ static const char *news_body_and_options(const char *reply, bool done,
             while (*t == ' ' || *t == '\t') t++;
             size_t tlen = (size_t)((p + len) - t);
             while (tlen && (t[tlen - 1] == ' ' || t[tlen - 1] == '\r')) tlen--;
-            if (tlen >= 2) {   /* "AI" / "BC" are real choices */
+            if (picco_news_option_ok(t, tlen)) {
                 if (tlen > 95) tlen = picco_news_utf8_fit(t, 95);
                 memcpy(s_news_options[s_news_option_count], t, tlen);
                 s_news_options[s_news_option_count][tlen] = '\0';
@@ -21920,6 +21931,7 @@ static bool hub_tick_inner(void)
     if (s_assist_pend && !picco_ai_busy()) {
         s_assist_pend = false;
         s_assist_scroll = 0;
+        s_assist_next = 0;   /* stale page offset into the old answer */
         s_assist_hist_n = 0;
         s_ask_prompts_set = false;
         /* Reopening Ask shows its answer only if it really sent. */

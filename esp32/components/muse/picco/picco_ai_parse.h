@@ -83,6 +83,17 @@ static inline void picco_ai_copy_answer(char *dst, size_t cap, const char *src)
     *w = '\0';
 }
 
+/* Real answer content, not just bytes: a whitespace/control-only
+ * "ok" reply used to settle as Done and show a blank answer page
+ * with follow-up chips. UTF-8 bytes >= 0x80 are content. */
+static inline bool picco_ai_has_content(const char *text)
+{
+    if (!text) return false;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++)
+        if (*p > ' ' && *p != 0x7F) return true;
+    return false;
+}
+
 /* Status line: one line of printable text (script error strings can
  * carry newlines/controls that render as tofu). UTF-8 safe cut. */
 static inline void picco_ai_copy_status(char *dst, size_t cap, const char *src)

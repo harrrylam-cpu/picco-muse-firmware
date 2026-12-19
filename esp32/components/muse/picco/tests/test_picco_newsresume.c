@@ -288,6 +288,16 @@ int main(void)
                    PICCO_NEWS_TOPIC_ALL) == -1);
     }
 
+    /* OPTIONS lines: single-letter quiz choices count,
+     * punctuation-only lines do not. */
+    assert(picco_news_option_ok("A", 1));
+    assert(picco_news_option_ok("7", 1));
+    assert(picco_news_option_ok("AI", 2));
+    assert(!picco_news_option_ok(".", 1));
+    assert(!picco_news_option_ok("-", 1));
+    assert(!picco_news_option_ok("", 0));
+    assert(!picco_news_option_ok(NULL, 1));
+
     puts("newsresume ok");
     return 0;
 }

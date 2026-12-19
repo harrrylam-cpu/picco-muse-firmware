@@ -86,6 +86,13 @@ int main(void)
     CHECK(strstr(m, "500") != NULL);
     picco_ai_http_message(500, NULL, 0);   /* no crash */
 
+    /* Whitespace-only ok reply is not an answer. */
+    CHECK(!picco_ai_has_content(NULL));
+    CHECK(!picco_ai_has_content(""));
+    CHECK(!picco_ai_has_content("  \n\t\r\x7f "));
+    CHECK(picco_ai_has_content(" x "));
+    CHECK(picco_ai_has_content("\xe4\xb8\xad"));
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_ai: all ok\n");
     return 0;

@@ -17,6 +17,7 @@
 #include "esp_http_client.h"
 #include "picco_http.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -36,6 +37,7 @@ static char *s_text[2];        /* PSRAM double buffer: worker writes the
 static int s_text_cur;         /* index the UI reads (atomic) */
 static char *s_sugg;           /* PSRAM: suggested questions, one per line */
 static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
+static int64_t s_started_us;   /* Thinking clock (non-quiet jobs) */
 
 static void url_encode(const char *in, char *out, size_t cap)
 {
@@ -147,15 +149,20 @@ static void ai_task(void *arg)
             const cJSON *ok = r ? cJSON_GetObjectItem(r, "ok") : NULL;
             const cJSON *text = r ? cJSON_GetObjectItem(r, "text") : NULL;
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
-            if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text) &&
-                text->valuestring[0]) {
-                if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                if (s_sugg) {
-                    picco_ai_copy_answer(s_sugg, 512, text->valuestring);
-                    quiet_ok = true;
+            if (quiet) {
+                /* A quiet job must never touch the answer on screen:
+                 * falling through on a blank reply (or sugg OOM)
+                 * swapped s_text under Harry's answer. */
+                if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
+                    picco_ai_has_content(text->valuestring)) {
+                    if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
+                    if (s_sugg) {
+                        picco_ai_copy_answer(s_sugg, 512, text->valuestring);
+                        quiet_ok = true;
+                    }
                 }
             } else if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
-                       text->valuestring[0]) {
+                       picco_ai_has_content(text->valuestring)) {
                 int next = 1 - __atomic_load_n(&s_text_cur, __ATOMIC_ACQUIRE);
                 if (!s_text[next])
                     s_text[next] = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
@@ -243,6 +250,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     if (question) picco_ai_copy_utf8(s_q, AI_Q_MAX + 1, question);
     if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     s_st.busy = true;
+    s_started_us = esp_timer_get_time();
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
         free(s_q); free(s_ctx); s_q = s_ctx = NULL;
@@ -296,6 +304,11 @@ void picco_ai_get_status(picco_ai_status_t *out)
 {
     if (!out) return;
     *out = s_st;   /* may be torn mid-write: sanitize the copy */
+    out->elapsed_s = 0;
+    if (out->busy && s_started_us) {
+        int64_t us = esp_timer_get_time() - s_started_us;
+        if (us > 0) out->elapsed_s = (uint32_t)(us / 1000000);
+    }
     picco_ai_status_sane(out->task, sizeof(out->task),
                          out->status, sizeof(out->status));
 }
