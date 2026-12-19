@@ -20,10 +20,13 @@
  * embedded in the app.
  *
  * Each slot chains faces as LVGL's fonts do: Montserrat, then the FontAwesome
- * symbols LVGL builds into it (LV_SYMBOL_*); unscii. With CONFIG_MUSE_CJK_FONT
- * both end in the LVGL UI's CJK fallback, GNU Unifont's 16 px bitmaps
- * (fonts/muse_font_cjk_16.c), as is. Sizes are em sizes, as lv_font_conv's
- * are. Text is thresholded to 1 bit, which a fast refresh shows crisply.
+ * symbols LVGL builds into it (LV_SYMBOL_*); unscii, then Montserrat/symbols
+ * for what the pixel face lacks (accented Latin beyond Latin-1, Cyrillic,
+ * icons) instead of tofu. With CONFIG_MUSE_CJK_FONT both end in the LVGL
+ * UI's CJK fallback, GNU Unifont's 16 px bitmaps (fonts/muse_font_cjk_16.c),
+ * scaled nearest-neighbour to the slot's size. Sizes are em sizes, as
+ * lv_font_conv's are. Text is thresholded to 1 bit, which a fast refresh
+ * shows crisply.
  */
 
 #include <FreeInkUIRasterFont.h>
@@ -32,6 +35,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
+#include "muse_eink_font_scale.h"
 #include "muse_eink_priv.h"
 #if CONFIG_MUSE_CJK_FONT
 #include "lvgl_font/lvgl.h"
@@ -55,33 +59,59 @@ using freeink::font::TtfFont;
 
 static const char *TAG = "muse_eink";
 
-#define ARENA_BYTES (96 * 1024)     /* each face's glyph cache, in PSRAM */
+/* Glyph-cache arenas in PSRAM, same 288 KB total as three equal
+ * shares: Montserrat does the reader's work (at 36/48 px a page of
+ * distinct glyphs overflowed 96 KB and flushed mid-page), while
+ * symbols (61 icons) and unscii (8x16 cells) never needed theirs. */
+#define ARENA_MONTSERRAT (224 * 1024)
+#define ARENA_SMALL (32 * 1024)
 #define INK_THRESHOLD 64     /* coverage that counts as ink: lower is bolder; 128 drew Montserrat too thin */
 
 #if CONFIG_MUSE_CJK_FONT
 /* The LVGL UI's CJK font, a 1 bpp lv_font_conv font whose ranges are all
- * FORMAT0_TINY, at its own 16 px whatever the slot's size. */
+ * FORMAT0_TINY. Its bitmaps are 16 px; scale them (and the advance and
+ * bearings) to the slot's size, so CJK in the 28/36/48 px reader sizes
+ * matches the Latin around it and the 8 px pixel slot isn't overflowed.
+ * The old fixed size also dropped the three 17x17 glyphs (U+115F,
+ * U+1160, U+3164) on a 16x17 buffer. */
 class CjkFont final : public RasterFont {
  public:
     bool hasGlyph(uint32_t cp) const override { return id(cp) != 0; }
-    int16_t advance(uint32_t cp, uint16_t, uint8_t) override
+    int16_t advance(uint32_t cp, uint16_t px, uint8_t) override
     {
         int g = id(cp);
-        return g ? (int16_t)((dsc()->glyph_dsc[g].adv_w + 8) / 16) : 0;
+        return g ? (int16_t)picco_cjk_scaled_advance(dsc()->glyph_dsc[g].adv_w, px) : 0;
     }
-    int16_t lineHeight(uint16_t) override { return (int16_t)muse_font_cjk_16.line_height; }
-    int16_t ascent(uint16_t) override { return (int16_t)(muse_font_cjk_16.line_height - muse_font_cjk_16.base_line); }
-    const GlyphBitmap *rasterize(uint32_t cp, uint16_t) override
+    int16_t lineHeight(uint16_t px) override
+    {
+        return (int16_t)picco_cjk_scaled_dim(muse_font_cjk_16.line_height, px);
+    }
+    int16_t ascent(uint16_t px) override
+    {
+        return (int16_t)picco_cjk_scaled_dim(
+            muse_font_cjk_16.line_height - muse_font_cjk_16.base_line, px);
+    }
+    const GlyphBitmap *rasterize(uint32_t cp, uint16_t px) override
     {
         int g = id(cp);
         if (!g) return nullptr;
         const lv_font_fmt_txt_glyph_dsc_t &d = dsc()->glyph_dsc[g];
-        int n = d.box_w * d.box_h;
-        if (n > (int)sizeof(px_)) return nullptr;
+        int w = picco_cjk_scaled_dim(d.box_w, px);
+        int h = picco_cjk_scaled_dim(d.box_h, px);
+        if (w * h > (int)sizeof(px_)) return nullptr;
         const uint8_t *bits = dsc()->glyph_bitmap + d.bitmap_index;
-        for (int i = 0; i < n; i++) px_[i] = (bits[i >> 3] >> (7 - (i & 7))) & 1 ? 255 : 0;
-        out_ = GlyphBitmap{px_, d.box_w, d.box_h, d.ofs_x, (int16_t)-(d.ofs_y + d.box_h),
-                           (int16_t)((d.adv_w + 8) / 16)};
+        for (int y = 0; y < h; y++) {
+            int sy = picco_cjk_src_index(y, d.box_h, h);
+            for (int x = 0; x < w; x++) {
+                int sx = picco_cjk_src_index(x, d.box_w, w);
+                int i = sy * d.box_w + sx;
+                px_[y * w + x] = (bits[i >> 3] >> (7 - (i & 7))) & 1 ? 255 : 0;
+            }
+        }
+        out_ = GlyphBitmap{px_, (uint16_t)w, (uint16_t)h,
+                           (int16_t)picco_cjk_scaled_offset(d.ofs_x, px),
+                           (int16_t)picco_cjk_scaled_offset(-(d.ofs_y + d.box_h), px),
+                           (int16_t)picco_cjk_scaled_advance(d.adv_w, px)};
         return &out_;
     }
 
@@ -100,7 +130,7 @@ class CjkFont final : public RasterFont {
         }
         return 0;
     }
-    uint8_t px_[16 * 17];
+    uint8_t px_[52 * 52];   /* widest glyph 17x17 at the 48 px slot: 51x51 */
     GlyphBitmap out_{};
 };
 static CjkFont s_cjk;
@@ -111,14 +141,15 @@ static Arena s_arenas[3];
 static FontChain s_text, s_mono;
 static freeink::ui::RasterGlyphSource s_text_src(s_text, INK_THRESHOLD), s_mono_src(s_mono, INK_THRESHOLD);
 
-static bool load(TtfFont &font, Arena &arena, const uint8_t *start, const uint8_t *end, const char *name)
+static bool load(TtfFont &font, Arena &arena, size_t arena_bytes,
+                 const uint8_t *start, const uint8_t *end, const char *name)
 {
-    void *mem = heap_caps_malloc(ARENA_BYTES, MALLOC_CAP_SPIRAM);
+    void *mem = heap_caps_malloc(arena_bytes, MALLOC_CAP_SPIRAM);
     if (!mem) {
         ESP_LOGE(TAG, "font %s: no memory", name);
         return false;
     }
-    arena.init(mem, ARENA_BYTES);
+    arena.init(mem, arena_bytes);
     font.setEmSizing(true);
     if (!font.init(start, (uint32_t)(end - start), arena)) {
         ESP_LOGE(TAG, "font %s: not a font", name);
@@ -129,17 +160,29 @@ static bool load(TtfFont &font, Arena &arena, const uint8_t *start, const uint8_
 
 bool fonts_init(freeink::ui::DisplayTarget &target)
 {
-    bool ok = load(s_montserrat, s_arenas[0], montserrat_ttf_start, montserrat_ttf_end, "montserrat") &
-              load(s_symbols, s_arenas[1], symbols_ttf_start, symbols_ttf_end, "symbols") &
-              load(s_unscii, s_arenas[2], unscii_ttf_start, unscii_ttf_end, "unscii");
-    if (!ok) return false;
-    s_text.add(&s_montserrat);
-    s_text.add(&s_symbols);
-    s_mono.add(&s_unscii);
+    /* Faces, arenas and chains once: a second call used to leak the
+     * arenas (288 KB PSRAM) and duplicate every chain entry. Slots
+     * below are (re)pointed at the target on every call. */
+    static bool loaded = false;
+    if (!loaded) {
+        bool ok = load(s_montserrat, s_arenas[0], ARENA_MONTSERRAT,
+                       montserrat_ttf_start, montserrat_ttf_end, "montserrat") &
+                  load(s_symbols, s_arenas[1], ARENA_SMALL,
+                       symbols_ttf_start, symbols_ttf_end, "symbols") &
+                  load(s_unscii, s_arenas[2], ARENA_SMALL,
+                       unscii_ttf_start, unscii_ttf_end, "unscii");
+        if (!ok) return false;
+        s_text.add(&s_montserrat);
+        s_text.add(&s_symbols);
+        s_mono.add(&s_unscii);
+        s_mono.add(&s_montserrat);   /* pixel face is Latin-1 only */
+        s_mono.add(&s_symbols);
 #if CONFIG_MUSE_CJK_FONT
-    s_text.add(&s_cjk);
-    s_mono.add(&s_cjk);
+        s_text.add(&s_cjk);
+        s_mono.add(&s_cjk);
 #endif
+        loaded = true;
+    }
 
     struct Slot {
         FontId id;

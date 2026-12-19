@@ -11,15 +11,27 @@ static const uint16_t k_cp1252[32] = {
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0,      0x017E, 0x0178,
 };
 
-/* Codepoints the font chain can actually draw: Montserrat subset
- * (ASCII, 00A0-024F, 0400-04FF, bullet) plus the Unifont CJK ranges
- * (fonts/muse_font_cjk_16.c). Ellipsis is in the subset too but is
- * normalized to "..." with the rest of the smart punctuation. */
+/* Codepoints the font chain can actually draw: the Montserrat
+ * subset's real cmap (eink/fonts/montserrat.ttf — NOT the whole
+ * 00A0-024F / 0400-04FF blocks the subsetter was asked for: it only
+ * keeps glyphs the face has, so e.g. U+0180, U+0193 and U+0460 were
+ * kept here and drew as tofu) plus the Unifont CJK ranges
+ * (fonts/muse_font_cjk_16.c). Book punctuation the face now carries
+ * (curly quotes, dashes, euro, arrows) is still normalized to ASCII
+ * below; those glyphs serve titles/UI text that bypass this. */
 static int renderable(uint32_t cp)
 {
+    static const uint16_t latin_cyrillic[][2] = {
+        {0xA1, 0x17F}, {0x18F, 0x18F}, {0x192, 0x192}, {0x1A0, 0x1A1},
+        {0x1AF, 0x1B0}, {0x1B7, 0x1B7}, {0x1C4, 0x1CE}, {0x1D3, 0x1D4},
+        {0x1E4, 0x1EB}, {0x1EE, 0x1EF}, {0x1FA, 0x21B}, {0x21E, 0x21F},
+        {0x22A, 0x22D}, {0x230, 0x233}, {0x237, 0x237},
+        {0x400, 0x45F}, {0x462, 0x463}, {0x46A, 0x46B}, {0x472, 0x475},
+        {0x48A, 0x4C4}, {0x4C6, 0x4FF},
+    };
     if (cp >= 0x20 && cp < 0x7F) return 1;
-    if (cp >= 0xA1 && cp <= 0x24F && cp != 0xAD) return 1;   /* Latin; NBSP/soft hyphen mapped */
-    if (cp >= 0x400 && cp <= 0x4FF) return 1;                  /* Cyrillic */
+    for (size_t i = 0; i < sizeof(latin_cyrillic) / sizeof(latin_cyrillic[0]); i++)
+        if (cp >= latin_cyrillic[i][0] && cp <= latin_cyrillic[i][1]) return 1;
     if (cp == 0x2022) return 1;                                /* bullet */
     if (cp >= 0x1100 && cp <= 0x11FF) return 1;                /* Hangul Jamo */
     if (cp >= 0x3000 && cp <= 0x30FF) return 1;                /* CJK punct/kana (3000 mapped) */
@@ -169,6 +181,8 @@ size_t picco_textnorm_cp(uint32_t cp, char *out, size_t cap)
     case 0x2010: case 0x2011: case 0x2012: case 0x2013:
     case 0x2212: case 0x2043: case 0xFE58: case 0xFE63:
         return put_str(out, cap, "-");
+    case 0x2027: return 0;                                      /* hyphenation point */
+    case 0x2017: return put_str(out, cap, "=");                 /* double low line */
     case 0x2026: return put_str(out, cap, "...");
     case 0x2025: return put_str(out, cap, "..");
     case 0x2024: return put_str(out, cap, ".");

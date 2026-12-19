@@ -1,8 +1,9 @@
 /*
  * BOOX Picco — book-text normalization (no tofu boxes).
  *
- * The reader's Montserrat subset covers ASCII, Latin-1/Extended-A,
- * Cyrillic, bullet and ellipsis only (tools/muse/gen_eink_fonts.sh);
+ * The reader's Montserrat subset covers ASCII, most of Latin-1/
+ * Extended-A/B and Cyrillic, bullet, book punctuation and arrows
+ * (tools/muse/gen_eink_fonts.sh; renderable() matches its real cmap);
  * the Unifont fallback covers CJK ranges only. Everything else in a
  * book — curly quotes, em dashes, the euro sign, Greek, emoji,
  * combining accents, Windows-1252 bytes in .txt/PDF text — drew as a

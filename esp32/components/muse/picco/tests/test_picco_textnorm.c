@@ -103,6 +103,20 @@ int main(void)
     check("Ti\xE1\xBA\xBFng Vi\xE1\xBB\x87t", "Tieng Viet");
     check("\xE1\xB8\xA4" "asan \xE1\xBA\x9E" " \xE1\xBB\xBA", "Hasan SS LL");
 
+    /* Gaps in the Montserrat subset's real cmap (asked for the whole
+     * blocks, face lacks these): must not pass through to tofu.
+     * U+0180/U+0193 Latin Extended-B, U+0460/U+04C5 Cyrillic. */
+    check("a\xC6\x80" "b", "a?b");
+    check("a\xC6\x93" "b", "a?b");
+    check("a\xD1\xA0" "b", "a?b");
+    check("a\xD3\x85" "b", "a?b");
+    /* Neighbours the face does carry stay byte-identical:
+     * U+018F, U+01A0, U+021B, U+045F, U+04C6. */
+    const char *edges = "\xC6\x8F\xC6\xA0\xC8\x9B\xD1\x9F\xD3\x86";
+    check(edges, edges);
+    /* Hyphenation point drops; double low line reads as =. */
+    check("hy\xE2\x80\xA7phen a\xE2\x80\x97" "b", "hyphen a=b");
+
     printf("picco_textnorm OK\n");
     return 0;
 }

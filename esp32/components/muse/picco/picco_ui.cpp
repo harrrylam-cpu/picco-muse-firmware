@@ -13300,19 +13300,19 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     bool manga = s_page == HUB_MANGA_READ;
     switch (id) {
     case 0:
+    case 1: {
         sanitize_cfg();
-        if (s_cfg.font != 1 && s_cfg.size == 0) { toast("Smallest text"); break; }
-        if (s_cfg.size > 0) s_cfg.size--;
+        /* Leaving the fixed 16 px pixel font: step from Medium (its
+         * size), not from whatever sans size was stored before it --
+         * A+ used to jump pixel 16 straight to Huge 36. */
+        if (s_cfg.font == 1) s_cfg.size = 1;
+        if (id == 0 && s_cfg.size == 0) { toast("Smallest text"); break; }
+        if (id == 1 && s_cfg.size >= 5) { toast("Largest text"); break; }
+        s_cfg.size = (uint8_t)(s_cfg.size + (id == 0 ? -1 : 1));
         s_cfg.font = 0;
         save_cfg_toast(); fontmap_save(s_doc_path);
         break;
-    case 1:
-        sanitize_cfg();
-        if (s_cfg.font != 1 && s_cfg.size >= 5) { toast("Largest text"); break; }
-        if (s_cfg.size < 5) s_cfg.size++;
-        s_cfg.font = 0;
-        save_cfg_toast(); fontmap_save(s_doc_path);
-        break;
+    }
     case 2: sanitize_cfg(); s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg_toast(); break;
     case 3: sanitize_cfg(); s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg_toast(); break;
     case 4: case 5:
