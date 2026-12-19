@@ -242,7 +242,10 @@ static bool single_component(const char *s)
     if (!s || !*s) return false;
     if (strcmp(s, ".") == 0 || strcmp(s, "..") == 0) return false;
     for (const char *p = s; *p; p++) {
-        if (*p == '/' || *p == '\\' || *p == '?' || *p == '#') return false;
+        /* Quote/space/angle would break the @Home report JSON body
+         * (url is interpolated unescaped) and the request line. */
+        if (*p == '/' || *p == '\\' || *p == '?' || *p == '#' ||
+            *p == '"' || *p == ' ' || *p == '<' || *p == '>') return false;
         if ((unsigned char)*p < 0x20) return false;
     }
     return true;
@@ -441,19 +444,32 @@ static int md_read_creds(char cid[160], char secret[160],
     static const char *keys[4] = {"client_id","client_secret","username","password"};
     char line[224];
     int got = 0;
-    while (got < 4 && fgets(line, sizeof(line), f)) {
+    bool seen[4] = {0};
+    while (fgets(line, sizeof(line), f)) {
+        /* A line filling the buffer with no newline is over-long:
+         * its tail would otherwise be read as the next credential. */
+        size_t ll = strlen(line);
+        if (ll == sizeof(line) - 1 && line[ll - 1] != '\n' && !feof(f)) {
+            fclose(f);
+            return -1;
+        }
         md_trim(line);
         if (!line[0] || line[0] == '#') continue;
         char *v = line;
+        int slot = -1; /* plain lines fill in order below */
         char *eq = strchr(line, '=');
         if (eq && (size_t)(eq-line) < 20) {
             *eq = '\0'; md_trim(line); v = eq+1; md_trim(v);
-            bool known = false;
-            for (int k = 0; k < 4; k++) if (!strcmp(line, keys[k])) known = true;
-            if (!known) continue;
+            for (int k = 0; k < 4; k++)
+                if (!strcmp(line, keys[k])) slot = k;
+            if (slot < 0) continue; /* unknown key: ignore line */
+        } else {
+            for (int k = 0; k < 4; k++) if (!seen[k]) { slot = k; break; }
         }
-        if (!v[0] || strlen(v) >= cap[got]) { fclose(f); return -1; }
-        strlcpy(dst[got], v, cap[got]);
+        if (slot < 0 || seen[slot] || !v[0] ||
+            strlen(v) >= cap[slot]) { fclose(f); return -1; }
+        strlcpy(dst[slot], v, cap[slot]);
+        seen[slot] = true;
         got++;
     }
     fclose(f);
@@ -536,14 +552,22 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     free(body.buf);
     const cJSON *tok = root ? cJSON_GetObjectItemCaseSensitive(root,"access_token") : NULL;
     const cJSON *exp = root ? cJSON_GetObjectItemCaseSensitive(root,"expires_in") : NULL;
-    if (!cJSON_IsString(tok) || !tok->valuestring[0] ||
-        strlen(tok->valuestring) >= sizeof(s_md_token)) {
+    bool tok_ok = cJSON_IsString(tok) && tok->valuestring[0] &&
+                  strlen(tok->valuestring) < sizeof(s_md_token);
+    if (tok_ok) /* header value: no spaces/controls/quotes */
+        for (const char *q = tok->valuestring; *q; q++)
+            if ((unsigned char)*q <= ' ' || *q == '"' || *q == 0x7f)
+                tok_ok = false;
+    if (!tok_ok) {
         if (root) cJSON_Delete(root);
         md_err(err, err_cap, "MangaDex login bad reply");
         return NULL;
     }
     strlcpy(s_md_token, tok->valuestring, sizeof(s_md_token));
-    int secs = cJSON_IsNumber(exp) && exp->valueint > 120 ? exp->valueint : 900;
+    int secs = 900;
+    if (cJSON_IsNumber(exp) && exp->valuedouble > 120 &&
+        exp->valuedouble < 86400)
+        secs = (int)exp->valuedouble;
     s_md_token_exp_us = esp_timer_get_time() + (int64_t)(secs - 60) * 1000000;
     cJSON_Delete(root);
     ESP_LOGI(MD_TAG, "auth ok, token cached RAM");
@@ -1239,12 +1263,24 @@ static enum md_page_rc md_download_page(md_session_t *sess,
     const char *ext = img == PICCO_MD_IMG_PNG ? "png" : "jpg";
     char dest[200];
     w = snprintf(dest, sizeof(dest), "%s/%03d.%s", dir, page_no, ext);
-    if (w < 0 || (size_t)w >= sizeof(dest) ||
-        (rename(part, dest) != 0 &&
-         (remove(dest), rename(part, dest) != 0))) {
+    if (w < 0 || (size_t)w >= sizeof(dest)) {
         remove(part);
         md_err(err, err_cap, "Can't save page to microSD");
         return MD_PAGE_FAIL;
+    }
+    if (rename(part, dest) != 0) {
+        /* FAT rename-over-existing can fail: swap via .bak so a
+         * failed second rename restores the old page, not deletes. */
+        char bak[208];
+        snprintf(bak, sizeof(bak), "%s.bak", dest);
+        remove(bak);
+        if (rename(dest, bak) != 0 || rename(part, dest) != 0) {
+            rename(bak, dest);
+            remove(part);
+            md_err(err, err_cap, "Can't save page to microSD");
+            return MD_PAGE_FAIL;
+        }
+        remove(bak);
     }
     return MD_PAGE_OK;
 }
@@ -1362,7 +1398,7 @@ int picco_md_download_chapter(const char *series_title,
          * is kept, not re-fetched. Rename-only-on-complete makes an
          * existing non-empty page trustworthy; still sniff it so a
          * progressive page copied by sync counts as skipped, not read. */
-        bool present = false, present_bad = false;
+        bool present = false;
         static const char *const exts[3] = {"jpg", "jpeg", "png"};
         for (int e = 0; e < 3 && !present; e++) {
             char dest[200];
@@ -1374,12 +1410,19 @@ int picco_md_download_chapter(const char *series_title,
                 continue;
             bool jpeg_magic = false;
             picco_md_img_t img = md_sniff_file(dest, head_buf, &jpeg_magic);
-            present = true;
-            present_bad = !md_img_decodable(img, jpeg_magic);
+            if (md_img_decodable(img, jpeg_magic)) {
+                present = true;
+            } else {
+                /* Undecodable copy (e.g. progressive page from sync):
+                 * delete it and fetch fresh below instead of counting
+                 * it skipped on every resume forever. */
+                ESP_LOGW(MD_TAG, "page %d present but undecodable, refetch",
+                         i + 1);
+                remove(dest);
+            }
         }
         if (present) {
-            if (present_bad) res.skipped++;
-            else res.resumed++;
+            res.resumed++;
             done++;
             if (progress && !progress(ctx, done, res.total)) {
                 res.cancelled = true;

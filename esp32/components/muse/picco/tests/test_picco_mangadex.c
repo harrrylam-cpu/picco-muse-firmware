@@ -138,6 +138,11 @@ int main(void)
                              buf, sizeof(buf)));
     CHECK(!picco_md_page_url("https://node.example", "abc", "a/b.jpg",
                              buf, sizeof(buf)));
+    /* Quote/space would break the @Home report JSON / request line. */
+    CHECK(!picco_md_page_url("https://node.example", "abc", "1\".jpg",
+                             buf, sizeof(buf)));
+    CHECK(!picco_md_page_url("https://node.example", "a b", "1.jpg",
+                             buf, sizeof(buf)));
 
     /* Chapter path: series component capped at 64, truncation is an
      * error (never a silently clipped folder). */

@@ -281,11 +281,12 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
     return ESP_OK;
 }
 
-static void url_encode(const char *src, char *dst, size_t cap)
+static bool url_encode(const char *src, char *dst, size_t cap)
 {
     static const char hex[] = "0123456789ABCDEF";
     size_t j = 0;
-    for (size_t i = 0; src[i] && j + 4 < cap; ++i) {
+    for (size_t i = 0; src[i]; ++i) {
+        if (j + 4 >= cap) { dst[j] = '\0'; return false; }
         unsigned char c = (unsigned char)src[i];
         if (isalnum(c) || c == '-' || c == '_' || c == '.') {
             dst[j++] = (char)c;
@@ -298,6 +299,7 @@ static void url_encode(const char *src, char *dst, size_t cap)
         }
     }
     dst[j] = '\0';
+    return true;
 }
 
 esp_err_t picco_opds_search(int server_idx, const char *query,
@@ -306,15 +308,15 @@ esp_err_t picco_opds_search(int server_idx, const char *query,
     const picco_opds_server_t *srv = picco_opds_get_server(server_idx);
     if (!srv || !query) return ESP_ERR_INVALID_ARG;
     char enc[128];
-    url_encode(query, enc, sizeof(enc));
+    if (!url_encode(query, enc, sizeof(enc))) return ESP_ERR_INVALID_ARG;
 
     char url[320];
     const char *ph = strstr(srv->search_tmpl, "{q}");
-    if (ph) {
-        snprintf(url, sizeof(url), "%.*s%s%s", (int)(ph - srv->search_tmpl), srv->search_tmpl, enc, ph + 3);
-    } else {
-        snprintf(url, sizeof(url), "%s?query=%s", srv->url, enc);
-    }
+    int w = ph ? snprintf(url, sizeof(url), "%.*s%s%s",
+                          (int)(ph - srv->search_tmpl), srv->search_tmpl,
+                          enc, ph + 3)
+               : snprintf(url, sizeof(url), "%s?query=%s", srv->url, enc);
+    if (w < 0 || (size_t)w >= sizeof(url)) return ESP_ERR_INVALID_ARG;
     return picco_opds_fetch(url, out, max_out, out_count);
 }
 
@@ -418,6 +420,12 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     int r = 0;
     bool ok = buf != NULL;
     while (ok && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
+        /* EPUB/CBZ are zip containers: an HTML error page served
+         * with HTTP 200 must not be saved as a broken book. */
+        if (total == 0 && (r < 2 || buf[0] != 'P' || buf[1] != 'K')) {
+            ok = false;
+            break;
+        }
         if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
         total += (size_t)r;
         if (total > cap) { ok = false; break; }
@@ -433,9 +441,17 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         ESP_LOGW(TAG, "OPDS download failed (%u bytes): %s", (unsigned)total, path);
         return ESP_FAIL;
     }
-    if (rename(part_path, path) != 0 && (remove(path), rename(part_path, path) != 0)) {
-        remove(part_path);
-        return ESP_FAIL;
+    if (rename(part_path, path) != 0) {
+        /* .bak swap: never delete the good same-title copy first. */
+        char bak[208];
+        snprintf(bak, sizeof(bak), "%s.bak", path);
+        remove(bak);
+        if (rename(path, bak) != 0 || rename(part_path, path) != 0) {
+            rename(bak, path);
+            remove(part_path);
+            return ESP_FAIL;
+        }
+        remove(bak);
     }
     if (saved_path && path_cap) strlcpy(saved_path, path, path_cap);
     ESP_LOGI(TAG, "Downloaded OPDS item -> %s", path);

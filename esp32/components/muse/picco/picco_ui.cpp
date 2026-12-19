@@ -11889,8 +11889,10 @@ static void render_mangadex(Screen &screen)
             snprintf(st, sizeof(st), "%.110s - earliest first", s_md_status);
         else
             strlcpy(st, s_md_status, sizeof(st));
-        draw_wrapped(16, s_md_chapters_mode ? 124 : 272, g_w - 32,
-                     FONT_M14, st, 1, 0, false, Color::DarkGray);
+        char st_fit[160];
+        ellipsize_to(st_fit, sizeof(st_fit), FONT_M14, st, g_w - 32);
+        draw_text(16, s_md_chapters_mode ? 124 : 272, FONT_M14, st_fit,
+                  Color::DarkGray);
     }
 
     const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
@@ -11932,9 +11934,12 @@ static void render_mangadex(Screen &screen)
             snprintf(line2, sizeof(line2), "%s%s%s",
                      m.status[0] ? m.status : "series", year, last);
         }
-        draw_text(r.x + 12, r.y + 10, FONT_M16, line1,
+        char fit1[96], fit2[96];
+        ellipsize_to(fit1, sizeof(fit1), FONT_M16, line1, r.width - 24);
+        ellipsize_to(fit2, sizeof(fit2), FONT_M14, line2, r.width - 24);
+        draw_text(r.x + 12, r.y + 10, FONT_M16, fit1,
                   grey ? Color::DarkGray : Color::Black);
-        draw_text(r.x + 12, r.y + 38, FONT_M14, line2, Color::DarkGray);
+        draw_text(r.x + 12, r.y + 38, FONT_M14, fit2, Color::DarkGray);
         /* Rows reuse the OPDS row actions; on_opds_row page-checks.
          * External chapters are greyed and not tappable. */
         if (!grey)
