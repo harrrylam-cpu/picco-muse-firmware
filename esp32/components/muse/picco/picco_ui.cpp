@@ -1163,6 +1163,7 @@ static char s_news_headline[72];
 static char s_news_sugg[8][48];
 static int s_news_sugg_count = 0;
 static void news_grid_action(int idx);
+static const char *news_body_and_options(const char *reply, bool done);
 static int s_set_focus = 0;
 static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
 
@@ -11712,8 +11713,13 @@ static void news_load_state(void)
 {
     if (s_news_state_loaded) return;
     if (!picco_sd_mounted() || !news_ensure_archive()) return;
-    s_news_state_loaded = true;
-    if (s_news_archive[0]) return;   /* live batch already in memory */
+    /* Don't latch "loaded" yet: SD out (USB drive mode) or a torn
+     * save must retry on remount, else a later save_state removes
+     * the saved archive/history it never read. */
+    if (s_news_archive[0]) {   /* live batch already in memory */
+        s_news_state_loaded = true;
+        return;
+    }
     char *arch = news_read_file("/sdcard/.picco_state/dash-news-archive.txt");
     if (!arch) return;
     char *pos = news_read_file("/sdcard/.picco_state/dash-news-pos.txt");
@@ -11766,6 +11772,7 @@ static void news_load_state(void)
         free(pos);
         return;
     }
+    s_news_state_loaded = true;
     strlcpy(s_news_archive, arch, NEWS_ARCHIVE_MAX);
     free(arch);
     free(pos);
@@ -11775,7 +11782,7 @@ static void news_load_state(void)
         char path[96];
         news_hist_path(i, path, sizeof(path));
         char *body = news_read_file(path);
-        if (!body) break;
+        if (!body) continue;   /* one torn hist file, keep the rest */
         s_news_hist[s_news_hist_count].body = body;
         s_news_hist[s_news_hist_count].page = hist_pages[i];
         s_news_hist_count++;
@@ -11860,6 +11867,8 @@ static void news_next_action(void)
         } else {
             s_news_page++;
         }
+    } else if (ms.busy && s_news_mode) {
+        toast("dash is fetching - one moment");
     } else if (!ms.busy && s_news_mode && !s_news_append_pending) {
         news_begin_new_batch();
         if (picco_muse_tap_option(
@@ -11883,9 +11892,16 @@ static bool news_go_back(void)
                                top.page == s_news_resume_page &&
                                !s_news_expect_new;
         s_news_hist_count--;
-        if (same_as_current) { free(top.body); continue; }
+        if (same_as_current || !top.body || !top.body[0]) {
+            free(top.body);
+            continue;
+        }
         if (s_news_expect_new || s_news_adopting || s_news_append_pending) {
             picco_muse_cancel();
+            const char *partial =
+                news_body_and_options(picco_muse_reply(), false);
+            if (partial[0])
+                s_news_live_seen_hash = picco_news_hash(partial);
             s_news_expect_new = false;
             s_news_adopting = false;
             s_news_append_pending = false;
@@ -11917,6 +11933,12 @@ static void news_prefs_publish(void)
         char *dst = s_news_prefs[i].score > 0 ? more
                     : s_news_prefs[i].score < 0 ? less : nullptr;
         if (!dst) continue;
+        /* Whole topics only: a byte-truncated tail topic (or split
+         * UTF-8) in the prompt teaches dash a topic Harry never
+         * thumbed. */
+        size_t need = strlen(dst) + (dst[0] ? 2 : 0) +
+                      strlen(s_news_prefs[i].topic);
+        if (need >= 256) continue;
         if (dst[0]) strlcat(dst, ", ", 256);
         strlcat(dst, s_news_prefs[i].topic, 256);
     }
@@ -11930,8 +11952,11 @@ static void news_prefs_publish(void)
 static void news_prefs_load(void)
 {
     if (s_news_prefs_loaded) return;
-    s_news_prefs_loaded = true;
     if (picco_sd_mounted()) {
+        /* Latch only with the card in: SD-out load published empty
+         * prefs and a later thumb overwrote the file with just
+         * the in-memory subset. */
+        s_news_prefs_loaded = true;
         FILE *f = fopen("/sdcard/.picco_state/dash-news-prefs.txt", "rb");
         if (f) {
             char line[96];
@@ -11981,6 +12006,10 @@ static void news_prefs_load(void)
 static void news_thumb(int delta)
 {
     news_prefs_load();
+    if (!s_news_prefs_loaded) {
+        toast("SD card out - topic not saved");
+        return;
+    }
     const char *topic = s_news_sugg_count > 0 ? s_news_sugg[0]
                                               : s_news_headline;
     if (!topic[0]) { toast("No topic yet"); return; }
@@ -12015,8 +12044,10 @@ static void news_thumb(int delta)
     }
     news_prefs_publish();
     char msg[80];
-    snprintf(msg, sizeof(msg), "%s %.40s",
-             delta > 0 ? "More" : "Less", s_news_prefs[idx].topic);
+    snprintf(msg, sizeof(msg), "%s %.*s",
+             delta > 0 ? "More" : "Less",
+             (int)picco_news_utf8_fit(s_news_prefs[idx].topic, 40),
+             s_news_prefs[idx].topic);
     toast(msg);
     request_draw();
 }
@@ -12192,22 +12223,22 @@ static void news_grid_action(int idx)
     news_grid_label(idx, label, sizeof(label));
     char q[224];
     switch (idx) {
-    case 0: snprintf(q, sizeof(q), "Read more: %.100s", s_news_headline); break;
-    case 1: snprintf(q, sizeof(q), "Timeline of: %.100s", s_news_headline); break;
-    case 2: snprintf(q, sizeof(q), "Why it matters: %.100s", s_news_headline); break;
-    case 3: snprintf(q, sizeof(q), "Who is affected by: %.90s", s_news_headline); break;
-    case 4: snprintf(q, sizeof(q), "What happens next: %.90s", s_news_headline); break;
-    case 5: snprintf(q, sizeof(q), "Explain simply: %.100s", s_news_headline); break;
-    case 6: snprintf(q, sizeof(q), "Other opinions on: %.90s", s_news_headline); break;
+    case 0: snprintf(q, sizeof(q), "Read more: %s", s_news_headline); break;
+    case 1: snprintf(q, sizeof(q), "Timeline of: %s", s_news_headline); break;
+    case 2: snprintf(q, sizeof(q), "Why it matters: %s", s_news_headline); break;
+    case 3: snprintf(q, sizeof(q), "Who is affected by: %s", s_news_headline); break;
+    case 4: snprintf(q, sizeof(q), "What happens next: %s", s_news_headline); break;
+    case 5: snprintf(q, sizeof(q), "Explain simply: %s", s_news_headline); break;
+    case 6: snprintf(q, sizeof(q), "Other opinions on: %s", s_news_headline); break;
     case 7: snprintf(q, sizeof(q),
-                     "Richmond/Vancouver BC local angle on: %.70s",
+                     "Richmond/Vancouver BC local angle on: %s",
                      s_news_headline); break;
     default:
         if (strcmp(label, "Categories") == 0)
             strlcpy(q, "Categories", sizeof(q));
         else
             snprintf(q, sizeof(q),
-                     "More %.40s news - category related to: %.80s",
+                     "More %s news - category related to: %s",
                      label, s_news_headline);
         break;
     }
@@ -12291,9 +12322,13 @@ static void render_muse_chat(Screen &screen)
                        picco_news_hash(body) == s_news_old_hash)))
             s_news_expect_new = false;   /* failed/dup: keep old batch */
         if (!st.busy && !live) s_news_adopting = false;
-        if (!st.busy && s_news_append_pending && live && body[0] &&
-            picco_news_hash(body) == s_news_old_hash)
-            s_news_append_pending = false;   /* duplicate batch: skip */
+        if (!st.busy && s_news_append_pending &&
+            (!live || (body[0] &&
+                       picco_news_hash(body) == s_news_old_hash)))
+            /* Failed prefetch (no reply) or duplicate batch: clear,
+             * else prefetch never fires again and Next at the end
+             * dead-ends instead of loading more. */
+            s_news_append_pending = false;
         if (s_news_archive[0]) body = s_news_archive;
     }
     int n_opt = s_news_option_count;
@@ -12338,7 +12373,8 @@ static void render_muse_chat(Screen &screen)
                 if (nl) {
                     const char *t = nl + 1;
                     while (*t == '\n' || *t == '\r' || *t == ' ') t++;
-                    if (*t && n_art && t != starts[n_art - 1] &&
+                    if (*t && n_art && n_art < 80 &&
+                        t != starts[n_art - 1] &&
                         !news_marker_len(t, "SUGGESTIONS"))
                         starts[n_art++] = t;
                 }
@@ -12352,12 +12388,14 @@ static void render_muse_chat(Screen &screen)
             if (blank) {
                 const char *t = blank;
                 while (*t == '\n' || *t == '\r' || *t == ' ') t++;
-                if (*t && t != starts[n_art - 1]) starts[n_art++] = t;
+                if (*t && n_art < 80 && t != starts[n_art - 1])
+                    starts[n_art++] = t;
             } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
                 /* Old format only: an article that itself starts with a
                  * bullet; headline+bullets stays one page. */
-                if (starts[n_art - 1][0] == '-') starts[n_art++] = r + 1;
+                if (n_art < 80 && starts[n_art - 1][0] == '-')
+                    starts[n_art++] = r + 1;
             }
         }
         /* No title-only page: drop leading articles with no bullets
@@ -12407,9 +12445,15 @@ static void render_muse_chat(Screen &screen)
                         tl--;
                     if (tl >= 2) {   /* BC / AI are real topics */
                         if (tl > 47) tl = picco_news_utf8_fit(sg, 47);
-                        memcpy(s_news_sugg[s_news_sugg_count], sg, tl);
-                        s_news_sugg[s_news_sugg_count][tl] = '\0';
-                        s_news_sugg_count++;
+                        bool dup = false;
+                        for (int i = 0; i < s_news_sugg_count && !dup; i++)
+                            dup = strlen(s_news_sugg[i]) == tl &&
+                                  strncasecmp(s_news_sugg[i], sg, tl) == 0;
+                        if (!dup) {
+                            memcpy(s_news_sugg[s_news_sugg_count], sg, tl);
+                            s_news_sugg[s_news_sugg_count][tl] = '\0';
+                            s_news_sugg_count++;
+                        }
                     }
                     sg = bar;
                 }
@@ -12425,8 +12469,10 @@ static void render_muse_chat(Screen &screen)
                     if (!dup) strlcpy(s_news_sugg[s_news_sugg_count++], w, 48);
                 }
             }
-            snprintf(s_news_options[0], 96, "Read more: %.70s", head);
-            snprintf(s_news_options[1], 96, "Related to: %.68s", head);
+            snprintf(s_news_options[0], 96, "Read more: %.*s",
+                     (int)picco_news_utf8_fit(head, 70), head);
+            snprintf(s_news_options[1], 96, "Related to: %.*s",
+                     (int)picco_news_utf8_fit(head, 68), head);
             strlcpy(s_news_options[2], "New items", 96);
             strlcpy(s_news_options[3], "Categories", 96);
             s_news_option_count = 4;
@@ -12434,7 +12480,8 @@ static void render_muse_chat(Screen &screen)
         }
         const char *art = starts[s_news_page];
         const char *art_end = s_news_has_next ? starts[s_news_page + 1] : body + strlen(body);
-        char buf[1800];
+        static EXT_RAM_BSS_ATTR char buf[4096];   /* long articles
+            * lost their last bullets at 1800; PSRAM, render-only */
         size_t alen = (size_t)(art_end - art);
         if (alen >= sizeof(buf))
             alen = picco_news_utf8_fit(art, sizeof(buf) - 1);
@@ -12454,7 +12501,7 @@ static void render_muse_chat(Screen &screen)
             }
         }
         {   /* accented names -> no tofu (Mathias with accent) */
-            static EXT_RAM_BSS_ATTR char norm[1800];   /* not internal BSS */
+            static EXT_RAM_BSS_ATTR char norm[4096];   /* not internal BSS */
             picco_textnorm_utf8(buf, alen, norm, sizeof(norm));
             strlcpy(buf, norm, sizeof(buf));
         }
@@ -12548,7 +12595,10 @@ static void render_muse_chat(Screen &screen)
             Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
             auto &t = screen.frame().target();
             t.stroke(r, Paint::solid(Color::Black), 2, 14);
-            draw_wrapped(r.x + 16, r.y + 9, r.width - 32, FONT_M14, s_news_options[i], 1, 2, false);
+            char opt_fit[96];
+            ellipsize_to(opt_fit, sizeof(opt_fit), FONT_M14,
+                         s_news_options[i], r.width - 32);
+            draw_text(r.x + 16, r.y + 9, FONT_M14, opt_fit);
             if (!st.busy)
                 screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
         }
@@ -15683,7 +15733,16 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         picco_muse_get_state(&ms);
         if (ms.busy) {   /* the busy button is Stop now */
             picco_muse_cancel();
-            toast("Stopped - cached briefing below");
+            if (s_news_mode) {
+                const char *partial =
+                    news_body_and_options(picco_muse_reply(), false);
+                if (partial[0])
+                    s_news_live_seen_hash = picco_news_hash(partial);
+                s_news_expect_new = false;
+                s_news_adopting = false;
+                s_news_append_pending = false;
+            }
+            toast("Stopped - articles below");
         } else if (ms.failed) {   /* Retry: same prompt, no typing */
             if (s_news_mode) news_begin_new_batch();
             if (picco_muse_retry_last() != ESP_OK) {

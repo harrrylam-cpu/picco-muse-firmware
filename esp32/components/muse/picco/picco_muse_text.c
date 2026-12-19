@@ -14,6 +14,7 @@
 #include "picco_hw.h"
 #include "picco_heavy.h"
 #include "picco_sync.h"
+#include "picco_newsresume.h"
 #include "muse_link.h"
 
 #include <inttypes.h>
@@ -77,7 +78,9 @@ static int s_sub_status, s_post_status;
 static uint32_t s_gen;        /* bumped per turn; stale frames dropped */
 static char s_note_id[80], s_parent_id[80];
 static char s_delta_msg[80];
-static char s_seen[4][80];    /* final message ids already committed */
+static char s_seen[16][80];   /* final message ids already committed
+                               * (interim finals can exceed 4; a repeat
+                               * final past the cap appended twice) */
 static int s_seen_count;
 static bool s_have_final;
 static int64_t s_started_us, s_last_event_us;
@@ -191,8 +194,9 @@ static void append_text(char *out, size_t cap, const char *text)
     size_t used = strlen(out), n = strlen(text);
     if (used + 1 >= cap) return;
     if (n >= cap - used) {
-        n = cap - used - 1;
-        while (n && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+        /* Whole characters only: walking back over continuations
+         * alone kept the lead byte of a split sequence (tofu). */
+        n = picco_news_utf8_fit(text, cap - used - 1);
     }
     memcpy(out + used, text, n);
     out[used + n] = '\0';
@@ -242,13 +246,16 @@ static void save_reply_locked(void)
                  t.tm_min, t.tm_sec, seq);
     FILE *f = fopen(path, "wb");
     if (f) {
-        fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n",
-                s_state.prompt, s_reply);
-        fclose(f);
+        if (fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n",
+                    s_state.prompt, s_reply) < 0)
+            ESP_LOGW(TAG, "saved reply write failed: %s", path);
+        if (fclose(f) != 0)
+            ESP_LOGW(TAG, "saved reply close failed: %s", path);
     }
     if (s_state.news) {
         /* Seen headlines: never repeat an article (Harry). Headline =
          * a non-bullet line after a blank line (or at the top). */
+        mkdir("/sdcard/.picco_state", 0775);   /* before seen file */
         {
             FILE *sf = fopen("/sdcard/.picco_state/seen-headlines.txt", "ab");
             if (sf) {
@@ -272,18 +279,28 @@ static void save_reply_locked(void)
         }
         /* The briefing cache: what Today/Dash show when live is unreachable,
          * and what the cron-published briefing.txt would otherwise supply. */
-        mkdir("/sdcard/.picco_state", 0775);
-        char tmp[160];
+        char tmp[160], bak[160];
         snprintf(tmp, sizeof(tmp), "%s.part", BRIEFING_CACHE);
+        snprintf(bak, sizeof(bak), "%s.bak", BRIEFING_CACHE);
         f = fopen(tmp, "wb");
         if (f) {
-            fprintf(f, "dash briefing - %04d-%02d-%02d %02d:%02d\n\n%s\n",
-                    t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, s_reply);
-            if (fclose(f) == 0) {
-                remove(BRIEFING_CACHE);
-                rename(tmp, BRIEFING_CACHE);
+            bool ok = fprintf(f, "dash briefing - %04d-%02d-%02d %02d:%02d\n\n%s\n",
+                              t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                              t.tm_hour, t.tm_min, s_reply) >= 0;
+            if (fclose(f) != 0) ok = false;
+            if (!ok) {
+                remove(tmp);   /* truncated cache never replaces good */
             } else {
-                remove(tmp);
+                /* .bak swap: FAT rename won't overwrite, and
+                 * remove-first lost the only cache on failure. */
+                remove(bak);
+                bool parked = rename(BRIEFING_CACHE, bak) == 0;
+                if (rename(tmp, BRIEFING_CACHE) == 0) {
+                    if (parked) remove(bak);
+                } else {
+                    if (parked) rename(bak, BRIEFING_CACHE);
+                    remove(tmp);
+                }
             }
         }
     }
@@ -369,7 +386,7 @@ static bool seen_locked(const char *msg)
 static void commit_final_locked(const char *msg, const char *text)
 {
     if (!text[0] || seen_locked(msg)) return;
-    if (s_seen_count < 4) strlcpy(s_seen[s_seen_count++], msg, sizeof(s_seen[0]));
+    if (s_seen_count < 16) strlcpy(s_seen[s_seen_count++], msg, sizeof(s_seen[0]));
     if (s_committed[0]) append_text(s_committed, REPLY_MAX, "\n\n");
     append_text(s_committed, REPLY_MAX, text);
     if (strcmp(s_delta_msg, msg) == 0) {
@@ -425,7 +442,9 @@ static void parse_event_locked(const char *line)
     if (!cJSON_IsBool(ready)) ready = cJSON_GetObjectItem(root, "display_text_ready");
     bool is_ready = !cJSON_IsBool(ready) || cJSON_IsTrue(ready);
     const cJSON *seqj = cJSON_GetObjectItem(root, "seq");
-    int64_t seq = cJSON_IsNumber(seqj) ? (int64_t)seqj->valuedouble : 0;
+    double seqd = cJSON_IsNumber(seqj) ? seqj->valuedouble : 0;
+    /* A huge/NaN seq cast to int64 is UB; junk seq = no dedupe. */
+    int64_t seq = (seqd > 0 && seqd < 9.0e18) ? (int64_t)seqd : 0;
 
     s_ev_seen++;
     bool row_space = strncmp(event, "message.", 8) == 0;
@@ -705,7 +724,8 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
                 return ESP_ERR_INVALID_STATE;
             }
             if (owner == PICCO_HEAVY_SYNC) picco_sync_pause_for_dash(true);
-            strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+            if (prompt != s_prompt_full)
+                strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
             s_news_turn = news; s_state.news = news;
             if (!is_retry) { s_retried = false; s_timeout_retried = false; }
             s_retry_at_us = esp_timer_get_time() + 1000000LL;
@@ -725,7 +745,8 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
          * tick retries with backoff instead of failing the tap. */
         ensure_buffers();
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+        if (prompt != s_prompt_full)
+            strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
         s_news_turn = news; s_state.news = news; s_retried = false;
         s_timeout_retried = false; s_state.failed = false;
         s_queued = true;
@@ -805,7 +826,8 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     s_acked = false;
     if (!is_retry) { s_retried = false; s_timeout_retried = false; }
     s_retry_at_us = 0;
-    strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
+    if (prompt != s_prompt_full)
+        strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
     s_news_turn = news;
     ESP_LOGI(TAG, "turn start node=%s link_ready=%d dma_free=%u dma_largest=%u internal_free=%u%s",
              node, (int)muse_link_req_ready(),
@@ -908,8 +930,20 @@ static void append_seen_exclusion(char *prompt, size_t cap)
             bool ok = fwrite(start, 1, n, wf) == n;
             if (fclose(wf) != 0) ok = false;
             if (ok) {
-                remove("/sdcard/.picco_state/seen-headlines.txt");
-                rename(tmp, "/sdcard/.picco_state/seen-headlines.txt");
+                const char *bak =
+                    "/sdcard/.picco_state/seen-headlines.txt.bak";
+                remove(bak);
+                bool parked = rename(
+                    "/sdcard/.picco_state/seen-headlines.txt", bak) == 0;
+                if (rename(tmp,
+                           "/sdcard/.picco_state/seen-headlines.txt") == 0) {
+                    if (parked) remove(bak);
+                } else {
+                    if (parked)
+                        rename(bak,
+                               "/sdcard/.picco_state/seen-headlines.txt");
+                    remove(tmp);
+                }
             } else {
                 remove(tmp);
             }
