@@ -25,6 +25,31 @@ static inline bool picco_store_weather_text_ok(const char *text)
     return now_line && today_line;
 }
 
+/* Dashboard text is the app author's own, so it is not
+ * second-guessed - except an HTML page (sign-in wall, captive
+ * portal, 200-error page) or a blank reply, either of which
+ * replaced the saved dashboard and was labelled "Updated",
+ * exactly the weather bug above. Plain text starting with
+ * "<3" and friends still passes. */
+static inline bool picco_store_dashboard_text_ok(const char *text)
+{
+    if (!text) return false;
+    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n')
+        text++;
+    if (!*text) return false;
+    static const char *const HTML[] = {
+        "<!doctype", "<html", "<head", "<body",
+    };
+    for (size_t i = 0; i < sizeof(HTML) / sizeof(HTML[0]); i++) {
+        size_t n = strlen(HTML[i]);
+        size_t k = 0;
+        while (k < n && text[k] &&
+               (text[k] | 0x20) == HTML[i][k]) k++;
+        if (k == n) return false;
+    }
+    return true;
+}
+
 /* The UI copies the store status while the fetch task writes it:
  * a torn copy could carry no NUL inside the buffer (the page
  * then reads past it) or control bytes from a half-written

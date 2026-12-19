@@ -433,6 +433,39 @@ int main(void)
         tid, sizeof(tid)));
     CHECK(strcmp(tid, "5cebf1e43d0f4a073c4bc44d") == 0);
 
+    /* Cards3/weather4: air stamp, FX real date, Lemmy plurals,
+     * tide offset applied (not read as UTC), no -0.0m. */
+    CHECK(picco_api_parse_air(
+        "{\"current\":{\"time\":\"2026-12-19T16:15\",\"us_aqi\":32,"
+        "\"pm2_5\":6.4,\"uv_index\":1.2}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "4:15 pm") != NULL);
+    CHECK(picco_api_parse_fx(
+        "[{\"date\":\"2026-02-31\",\"base\":\"CAD\",\"quote\":\"USD\",\"rate\":0.69}]",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "2026-02-31") == NULL);
+    CHECK(picco_api_parse_fx(
+        "[{\"date\":\"2028-02-29\",\"base\":\"CAD\",\"quote\":\"USD\",\"rate\":0.69}]",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "2028-02-29") != NULL);
+    CHECK(picco_api_parse_lemmy(
+        "{\"posts\":[{\"post\":{\"name\":\"One point wonder\"},"
+        "\"counts\":{\"score\":1,\"comments\":1}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "1 point, 1 comment") != NULL);
+    /* 13:33 at -08:00 is 21:33Z: the high tide, not past. */
+    CHECK(picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-18T13:33:00-08:00\",\"value\":4.57},"
+        "{\"eventDate\":\"2026-12-18T19:49:00.000-08:00\",\"value\":-0.04}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "high tide 4.6m") != NULL);
+    CHECK(strstr(body, "-0.0") == NULL);
+    /* Absurd offset is not a tide time. */
+    CHECK(!picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-18T21:33:00+99:00\",\"value\":4.57},"
+        "{\"eventDate\":\"2026-12-19T03:49:00Z\",\"value\":2.12}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

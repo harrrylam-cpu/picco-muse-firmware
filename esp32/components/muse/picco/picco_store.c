@@ -360,11 +360,11 @@ static bool load_text_file(const char *path, const char *kind)
     return found;
 }
 
-/* Weather replies are judged before they may replace the saved
- * copy: the script answers 200 with error text when Open-Meteo
- * (or the token) fails. Dashboard text is the app author's own,
- * so it is not second-guessed. */
-static bool weather_file_ok(const char *tmp_path)
+/* Weather/dashboard replies are judged before they may replace
+ * the saved copy: the script answers 200 with error text when
+ * Open-Meteo (or the token) fails, and a dashboard URL can
+ * answer 200 with a sign-in HTML page or a blank body. */
+static bool text_file_judge(const char *tmp_path, bool weather)
 {
     FILE *f = fopen(tmp_path, "rb");
     if (!f) return false;
@@ -378,9 +378,20 @@ static bool weather_file_ok(const char *tmp_path)
     size_t got = fread(buf, 1, 4096, f);
     fclose(f);
     buf[got] = '\0';
-    bool ok = picco_store_weather_text_ok(buf);
+    bool ok = weather ? picco_store_weather_text_ok(buf)
+                      : picco_store_dashboard_text_ok(buf);
     free(buf);
     return ok;
+}
+
+static bool weather_file_ok(const char *tmp_path)
+{
+    return text_file_judge(tmp_path, true);
+}
+
+static bool dashboard_file_ok(const char *tmp_path)
+{
+    return text_file_judge(tmp_path, false);
 }
 
 static void text_task(void *arg)
@@ -394,7 +405,8 @@ static void text_task(void *arg)
     /* Cached fallback for THIS app shows instantly / offline. */
     if (strcmp(s_text_kind, kind) != 0) load_text_file(path, kind);
     esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096,
-                                strcmp(kind, "weather") == 0 ? weather_file_ok : NULL);
+                                strcmp(kind, "weather") == 0 ? weather_file_ok
+                                                              : dashboard_file_ok);
     if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
     set_status_for(kind, e == ESP_OK ? "Updated"
                : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])

@@ -32,6 +32,17 @@ int main(void)
     CHECK(!picco_store_weather_text_ok("Vancouver\n\nNow: 8C, light rain"));
     CHECK(!picco_store_weather_text_ok("Today: 10C / 5C, rain 70%"));
 
+    /* Dashboard: author's text passes, HTML/blank does not
+     * replace the saved copy. */
+    CHECK(picco_store_dashboard_text_ok("Ferry: 3 sailings today"));
+    CHECK(picco_store_dashboard_text_ok("<3 dash"));
+    CHECK(!picco_store_dashboard_text_ok(
+        "<!DOCTYPE html><html><body>Sign in</body></html>"));
+    CHECK(!picco_store_dashboard_text_ok("  \n<HTML lang=en>wall"));
+    CHECK(!picco_store_dashboard_text_ok("   \n\t "));
+    CHECK(!picco_store_dashboard_text_ok(""));
+    CHECK(!picco_store_dashboard_text_ok(NULL));
+
     /* Torn status copy: forced NUL, controls blanked. */
     char st[8];
     memset(st, 'x', sizeof(st));

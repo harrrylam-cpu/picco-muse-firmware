@@ -213,7 +213,11 @@ bool picco_api_parse_air(const char *json, char *body, size_t body_cap,
         else
             snprintf(body, body_cap, "Vancouver air %d (%s). PM2.5 %d.",
                      (int)lround(aqi), band, (int)lround(pm));
-        snprintf(sub, sub_cap, "US AQI, Open-Meteo model");
+        char date[11], at[16];
+        if (weather_stamp(cur, date, at))
+            snprintf(sub, sub_cap, "US AQI, Open-Meteo model, %s", at);
+        else
+            snprintf(sub, sub_cap, "US AQI, Open-Meteo model");
     }
     cJSON_Delete(root);
     return ok;
@@ -244,9 +248,15 @@ bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
                 if (i != 4 && i != 7 && (ds[i] < '0' || ds[i] > '9'))
                     date_ok = false;
         if (date_ok) {
+            int yr = (ds[0] - '0') * 1000 + (ds[1] - '0') * 100 +
+                     (ds[2] - '0') * 10 + ds[3] - '0';
             int mo = (ds[5] - '0') * 10 + ds[6] - '0';
             int dy = (ds[8] - '0') * 10 + ds[9] - '0';
-            date_ok = mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31;
+            static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+            int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
+            if (mo == 2 && yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0))
+                dmax = 29;
+            date_ok = yr >= 2020 && yr <= 2100 && dy >= 1 && dy <= dmax;
         }
         if (date_ok)
             snprintf(sub, sub_cap, "Reference rate %.10s - Frankfurter", ds);
@@ -489,8 +499,9 @@ bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
             num_field(counts, "comments", &comments) &&
             score > -100000000 && score < 100000000 &&
             comments >= 0 && comments < 100000000)
-            snprintf(sub, sub_cap, "AskLemmy - %d points, %d comments",
-                     (int)score, (int)comments);
+            snprintf(sub, sub_cap, "AskLemmy - %d point%s, %d comment%s",
+                     (int)score, (int)score == 1 ? "" : "s",
+                     (int)comments, (int)comments == 1 ? "" : "s");
         else
             snprintf(sub, sub_cap, "AskLemmy, lemmy.world");
         ok = body[0] != '\0';
@@ -711,16 +722,44 @@ static bool iso_utc_epoch(const char *s, int64_t *out)
     d = (s[8]-'0')*10 + s[9]-'0';
     h = (s[11]-'0')*10 + s[12]-'0';
     mi = (s[14]-'0')*10 + s[15]-'0';
+    const char *suf = s + 16;
     if (s[16] == ':') {
         if (s[17] < '0' || s[17] > '9' || s[18] < '0' || s[18] > '9')
             return false;
         sec = (s[17]-'0')*10 + s[18]-'0';
-        if (s[19] && s[19] != 'Z' && s[19] != '.' &&
-            s[19] != '+' && s[19] != '-')
-            return false;
-    } else if (s[16] && s[16] != 'Z') {
-        return false;
+        suf = s + 19;
     }
+    /* Suffix: optional fractional seconds, then Z or a numeric
+     * offset. The offset must be applied, not ignored: a
+     * "-08:00" hilo time read as UTC is 8 hours wrong. */
+    int64_t offset_s = 0;
+    if (*suf == '.') {
+        suf++;
+        if (*suf < '0' || *suf > '9') return false;
+        while (*suf >= '0' && *suf <= '9') suf++;
+    }
+    if (*suf == 'Z') {
+        suf++;
+    } else if (*suf == '+' || *suf == '-') {
+        int sign = *suf++ == '-' ? -1 : 1;
+        if (suf[0] < '0' || suf[0] > '9' || suf[1] < '0' || suf[1] > '9')
+            return false;
+        int oh = (suf[0]-'0')*10 + suf[1]-'0';
+        suf += 2;
+        int om = 0;
+        bool colon = *suf == ':';
+        if (colon) suf++;
+        if (colon && !*suf) return false;
+        if (*suf) {
+            if (suf[0] < '0' || suf[0] > '9' || suf[1] < '0' || suf[1] > '9')
+                return false;
+            om = (suf[0]-'0')*10 + suf[1]-'0';
+            suf += 2;
+        }
+        if (oh > 14 || om > 59 || (oh == 14 && om > 0)) return false;
+        offset_s = sign * (oh * 3600LL + om * 60LL);
+    }
+    if (*suf != '\0') return false;
     static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
     int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
     if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) dmax = 29;
@@ -735,7 +774,7 @@ static bool iso_utc_epoch(const char *s, int64_t *out)
         if (mm == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) days += 1;
     }
     days += d - 1;
-    *out = days * 86400 + h * 3600 + mi * 60 + sec;
+    *out = days * 86400 + h * 3600 + mi * 60 + sec - offset_s;
     return true;
 }
 
@@ -788,9 +827,11 @@ bool picco_api_parse_tides(const char *json, int64_t now_epoch,
             int64_t in2 = when[1] - now_epoch;
             snprintf(body, body_cap,
                      "Vancouver: %s tide %.1fm %s, then %s %.1fm %s.",
-                     first_high ? "high" : "low", val[0],
+                     first_high ? "high" : "low",
+                     val[0] > -0.05 && val[0] < 0 ? 0.0 : val[0],
                      in1 <= 1800 ? "about now" : "coming up",
-                     first_high ? "low" : "high", val[1],
+                     first_high ? "low" : "high",
+                     val[1] > -0.05 && val[1] < 0 ? 0.0 : val[1],
                      in2 <= 1800 ? "about now" : "after that");
             /* Relative hours in sub: no timezone conversion to get wrong. */
             snprintf(sub, sub_cap, "CHS station 07735 - next in ~%dh, then ~%dh",
@@ -962,8 +1003,11 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
     },
     [PICCO_API_LEMMY] = {
         "/sdcard/.picco_state/card-lemmy.txt",
+        /* limit=3, not 1: the parser skips an unusable (CJK-only)
+         * top post for the next clean one, which a limit=1 reply
+         * never carried. */
         "https://lemmy.world/api/v3/post/list"
-        "?community_name=asklemmy&sort=Hot&limit=1",
+        "?community_name=asklemmy&sort=Hot&limit=3",
         6 * 3600, picco_api_parse_lemmy,
     },
     [PICCO_API_WIKI] = {
@@ -1220,7 +1264,17 @@ static void fetch_task(void *arg)
 {
     (void)arg;
     mkdir("/sdcard/.picco_state", 0775);
-    for (int i = 0; i < PICCO_API_COUNT; i++) {
+    /* Date-bound cards first: a wake cut short (battery cap,
+     * writer wait) must not spend its minutes on wiki/nasa
+     * (kept, age-labelled) while alerts/tides/weather - the
+     * cards that drop when stale - never got fetched. */
+    static const int ORDER[PICCO_API_COUNT] = {
+        PICCO_API_WEATHER, PICCO_API_ALERTS, PICCO_API_TIDES,
+        PICCO_API_AIR, PICCO_API_MARKETS, PICCO_API_STOCKS,
+        PICCO_API_LEMMY, PICCO_API_WIKI, PICCO_API_NASA,
+    };
+    for (int oi = 0; oi < PICCO_API_COUNT; oi++) {
+        int i = ORDER[oi];
         const api_src_t *src = &SOURCES[i];
         if (!src_stale_idx(i, src)) continue;
         if (i == PICCO_API_STOCKS) {
