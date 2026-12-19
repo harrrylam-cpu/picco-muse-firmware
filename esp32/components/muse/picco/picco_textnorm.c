@@ -90,6 +90,40 @@ static const char *greek(uint32_t cp)
     }
 }
 
+/* Latin Extended Additional (1E00-1EFF): dotted/toned Latin the
+ * Montserrat subset (to 024F) lacks — Vietnamese above all, which
+ * otherwise collapsed to one '?' per word. Pairs are upper/lower;
+ * the base letter per pair, verified against the Unicode names. */
+static size_t latin_ext_additional(uint32_t cp, char *out, size_t cap)
+{
+    static const char base1[] =
+        "ABBBCDDDDDEEEEEFGHHHHHIIKKKLLLLMMMNNNNOOOOPPRRRRSSSSSTTTTUUUUUVVWWWWWXXYZZZ";
+    static const char base2[] =
+        "AAAAAAAAAAAAEEEEEEEEIIOOOOOOOOOOOOUUUUUUUYYYY";
+    char buf[3] = {0, 0, 0};
+    if (cp >= 0x1E00 && cp <= 0x1E95) {
+        buf[0] = base1[(cp - 0x1E00) / 2];
+        if (cp & 1) buf[0] += 'a' - 'A';
+    } else if (cp >= 0x1E96 && cp <= 0x1E9D) {
+        buf[0] = "htwyasss"[cp - 0x1E96];       /* small-only letters */
+    } else if (cp == 0x1E9E) {
+        buf[0] = 'S'; buf[1] = 'S';             /* capital sharp s */
+    } else if (cp == 0x1E9F) {
+        buf[0] = 'd';                           /* small delta */
+    } else if (cp >= 0x1EA0 && cp <= 0x1EF9) {
+        buf[0] = base2[(cp - 0x1EA0) / 2];
+        if (cp & 1) buf[0] += 'a' - 'A';
+    } else if (cp == 0x1EFA || cp == 0x1EFB) {
+        buf[0] = buf[1] = (cp & 1) ? 'l' : 'L'; /* Welsh ll */
+    } else if (cp >= 0x1EFC && cp <= 0x1EFF) {
+        buf[0] = cp < 0x1EFE ? 'V' : 'Y';
+        if (cp & 1) buf[0] += 'a' - 'A';
+    } else {
+        return 0;
+    }
+    return put_str(out, cap, buf);
+}
+
 size_t picco_textnorm_cp(uint32_t cp, char *out, size_t cap)
 {
     if (!out || cap == 0) return 0;
@@ -100,6 +134,7 @@ size_t picco_textnorm_cp(uint32_t cp, char *out, size_t cap)
         cp = mapped;
     }
     if (cp == '\n' || cp == '\t' || cp == '\f') return put_cp(out, cap, cp);
+    if (cp == 0x2028 || cp == 0x2029) return put_str(out, cap, "\n");
     if (cp == '\r') return 0;                    /* CRLF: the \n remains */
     if (cp < 0x20 || cp == 0x7F) return 0;       /* other controls */
     if (cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F ||
@@ -108,10 +143,17 @@ size_t picco_textnorm_cp(uint32_t cp, char *out, size_t cap)
     if (cp == 0xAD) return put_str(out, cap, "-");            /* soft hyphen */
     if (cp >= 0x300 && cp <= 0x36F) return 0;                 /* combining accent: base stays */
     if (cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF ||
-        (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF))
-        return 0;                                             /* ZWSP/ZWNJ/ZWJ/BOM/VS */
+        cp == 0x061C || cp == 0x180E || (cp >= 0x2060 && cp <= 0x2064) ||
+        (cp >= 0x206A && cp <= 0x206F) || (cp >= 0x20D0 && cp <= 0x20F0) ||
+        (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFFF9 && cp <= 0xFFFB) ||
+        cp == 0xE0001 || (cp >= 0xE0020 && cp <= 0xE007F) ||
+        (cp >= 0xE0100 && cp <= 0xE01EF))
+        return 0;   /* ZWSP/ZWNJ/ZWJ/BOM/VS, word joiner, keycap and
+                     * other enclosing marks, tag chars (flag emoji) */
     if (renderable(cp)) return put_cp(out, cap, cp);
 
+    size_t lat = latin_ext_additional(cp, out, cap);
+    if (lat) return lat;
     const char *g = greek(cp);
     if (g) return put_str(out, cap, g);
 
@@ -189,7 +231,7 @@ size_t picco_textnorm_decode(const char *in, size_t len, uint32_t *cp)
     unsigned char c = p[0];
     if (c < 0x80) { if (cp) *cp = c; return 1; }
     int need = (c >= 0xF0 && c <= 0xF4) ? 4 : (c >= 0xE0 && c <= 0xEF) ? 3 :
-               (c >= 0xC2 && c <= 0xDF) ? 2 : 0;
+               (c >= 0xC0 && c <= 0xDF) ? 2 : 0;
     if (need) {
         /* All available continuation bytes valid? Then this is UTF-8
          * (possibly corrupt/truncated), not CP1252: consume the whole
@@ -200,6 +242,17 @@ size_t picco_textnorm_decode(const char *in, size_t len, uint32_t *cp)
         int cont_ok = avail > 1;
         for (size_t i = 1; i < avail; i++)
             if ((p[i] & 0xC0) != 0x80) cont_ok = 0;
+        if (!cont_ok && len > 1 && (p[1] & 0xC0) == 0x80) {
+            /* Lead + valid continuation(s), then junk: a corrupt
+             * sequence, not CP1252 — consume lead + continuations
+             * as one '?' (E4 B8 'A' was expanding to garbage). */
+            size_t used = 1;
+            while (used < len && used < (size_t)need &&
+                   (p[used] & 0xC0) == 0x80)
+                used++;
+            if (cp) *cp = 0xFFFD;
+            return used;
+        }
         if (cont_ok && (size_t)need <= len) {
             uint32_t v = c & (need == 2 ? 0x1F : need == 3 ? 0x0F : 0x07);
             for (int i = 1; i < need; i++)
@@ -226,7 +279,7 @@ size_t picco_textnorm_decode(const char *in, size_t len, uint32_t *cp)
 static size_t walk(const char *in, size_t len, char *out, size_t cap)
 {
     size_t i = 0, o = 0;
-    int prev_question = 0;
+    int prev_question = 0;   /* 1 = generated '?', 2 = literal '?' */
     while (i < len) {
         uint32_t cp;
         size_t used = picco_textnorm_decode(in + i, len - i, &cp);
@@ -234,9 +287,14 @@ static size_t walk(const char *in, size_t len, char *out, size_t cap)
         i += used;
         char rep[8];
         size_t n = picco_textnorm_cp(cp, rep, sizeof(rep));
-        int is_question = (n == 1 && rep[0] == '?' && cp != '?');
-        if (is_question && prev_question) continue;
-        if (n > 0) prev_question = is_question;  /* dropped chars keep run */
+        int is_question = (n == 1 && rep[0] == '?');
+        /* Collapse a generated-'?' run, and don't double it against a
+         * neighbouring literal '?'; literal "??" in the text stays. */
+        if (is_question && prev_question &&
+            (cp != '?' || prev_question == 1))
+            continue;
+        if (n > 0)   /* dropped chars keep the run */
+            prev_question = is_question ? (cp == '?' ? 2 : 1) : 0;
         if (out) {
             if (o + n >= cap) break;      /* keep room for NUL, never split */
             memcpy(out + o, rep, n);

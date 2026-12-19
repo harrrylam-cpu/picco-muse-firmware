@@ -1952,45 +1952,104 @@ static bool open_document(const char *path, bool manga_dir, int manga_page, bool
 
 /* Font memory per book: /sdcard/.picco_state/fontmap.txt lines
  * "size font path". Applied on open, saved on reader-menu A-/A+. */
+/* Strict line parse: sscanf %d overflowed on a torn digit run, and a
+ * truncated path could match a different book. */
+static bool fontmap_parse(char *line, int *sz, int *fo, const char **path_out)
+{
+    const char *p = line;
+    int v[2];
+    for (int k = 0; k < 2; k++) {
+        if (*p < '0' || *p > '9') return false;
+        int val = 0;
+        while (*p >= '0' && *p <= '9') {
+            val = val * 10 + (*p++ - '0');
+            if (val > 99) return false;
+        }
+        v[k] = val;
+        if (*p != ' ' && *p != '\t') return false;
+        while (*p == ' ' || *p == '\t') p++;
+    }
+    if (v[0] > 5 || v[1] > 1 || !*p) return false;
+    *sz = v[0];
+    *fo = v[1];
+    *path_out = p;
+    return true;
+}
+/* One line, CRLF stripped; over-long lines are consumed whole and
+ * flagged (their tail must never parse as a second entry). */
+static bool fontmap_read_line(FILE *f, char *line, size_t cap, bool *overlong)
+{
+    *overlong = false;
+    if (!fgets(line, (int)cap, f)) return false;
+    size_t n = strlen(line);
+    if (n == cap - 1 && n > 0 && line[n - 1] != '\n') {
+        int c = fgetc(f);
+        if (c != EOF && c != '\n') {
+            *overlong = true;
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            return true;
+        }
+    }
+    line[strcspn(line, "\r\n")] = '\0';
+    return true;
+}
 static void fontmap_apply(const char *path)
 {
+    if (!path || !path[0]) return;
     FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
     if (!f) return;
     char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        int sz = -1, fo = -1, used = 0;
-        if (sscanf(line, "%d %d %n", &sz, &fo, &used) == 2 && used > 0) {
-            char *lp = line + used;
-            lp[strcspn(lp, "\r\n")] = '\0';
-            if (strcmp(lp, path) == 0 && sz >= 0 && sz <= 5 && fo >= 0 && fo <= 1) {
-                s_cfg.size = (uint8_t)sz;
-                s_cfg.font = (uint8_t)fo;
-                break;
-            }
+    bool overlong;
+    for (int scanned = 0; scanned < 8192 &&
+         fontmap_read_line(f, line, sizeof(line), &overlong); scanned++) {
+        int sz, fo;
+        const char *lp;
+        if (!overlong && fontmap_parse(line, &sz, &fo, &lp) &&
+            strcmp(lp, path) == 0) {
+            s_cfg.size = (uint8_t)sz;
+            s_cfg.font = (uint8_t)fo;
+            break;
         }
     }
     fclose(f);
 }
 static void fontmap_save(const char *path)
 {
-    if (!path || !path[0]) return;
+    /* A path that cannot fit a line whole would never match on apply
+     * and its tail could parse as another book's entry. */
+    if (!path || !path[0] || strlen(path) > 240) return;
     mkdir("/sdcard/.picco_state", 0777);
-    /* rewrite without this path, then append (bounded: 128 lines) */
+    /* rewrite without this path, then append (bounded: 128 lines,
+     * newest kept — the old code kept the first 127 and dropped the
+     * rest, and kept malformed/duplicate lines forever) */
     char (*keep)[256] = (char (*)[256])heap_caps_malloc(128 * 256, MALLOC_CAP_SPIRAM);
     if (!keep) return;
     int n = 0;
     FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
     if (f) {
         char line[256];
-        while (n < 127 && fgets(line, sizeof(line), f)) {
-            int sz, fo, used = 0;
-            if (sscanf(line, "%d %d %n", &sz, &fo, &used) == 2 && used > 0) {
-                char lp[256];
-                strlcpy(lp, line + used, sizeof(lp));
-                lp[strcspn(lp, "\r\n")] = '\0';
-                if (strcmp(lp, path) == 0) continue;
+        bool overlong;
+        for (int scanned = 0; scanned < 8192 &&
+             fontmap_read_line(f, line, sizeof(line), &overlong); scanned++) {
+            int sz, fo;
+            const char *lp;
+            if (overlong || !fontmap_parse(line, &sz, &fo, &lp)) continue;
+            if (strcmp(lp, path) == 0) continue;
+            for (int i = 0; i < n; i++) {   /* dedupe: newest wins */
+                int s2, f2;
+                const char *p2;
+                if (fontmap_parse(keep[i], &s2, &f2, &p2) &&
+                    strcmp(p2, lp) == 0) {
+                    memmove(keep[i], keep[i + 1], (size_t)(n - i - 1) * 256);
+                    n--;
+                    break;
+                }
             }
-            strlcpy(keep[n++], line, 256);
+            if (n == 127) {
+                memmove(keep[0], keep[1], 126 * 256);
+                n = 126;
+            }
+            if (snprintf(keep[n], 256, "%d %d %s", sz, fo, lp) < 256) n++;
         }
         fclose(f);
     }
@@ -1999,7 +2058,8 @@ static void fontmap_save(const char *path)
     f = fopen("/sdcard/.picco_state/fontmap.txt.tmp", "w");
     if (!f) { free(keep); return; }
     bool ok = true;
-    for (int i = 0; i < n && ok; i++) ok = fputs(keep[i], f) >= 0;
+    for (int i = 0; i < n && ok; i++)
+        ok = fprintf(f, "%s\n", keep[i]) >= 0;
     if (ok) ok = fprintf(f, "%d %d %s\n", s_cfg.size, s_cfg.font, path) >= 0;
     if (fclose(f) != 0) ok = false;
     free(keep);
@@ -3724,15 +3784,37 @@ static void draw_tile3d(Screen &screen, Rect r, bool pressed, int seed)
  * to run under neighbouring header buttons / past button edges. */
 static void ellipsize_to(char *buf, size_t cap, int font, const char *src, int max_w)
 {
+    if (!buf || cap == 0) return;
     strlcpy(buf, src ? src : "", cap);
-    if (max_w <= 0 || text_width(font, buf) <= max_w) return;
+    /* strlcpy may have cut mid-codepoint: drop a split tail sequence
+     * instead of drawing it as tofu when the rest happens to fit. */
     size_t n = strlen(buf);
+    size_t i = n;
+    while (i > 0 && ((unsigned char)buf[i - 1] & 0xC0) == 0x80) i--;
+    if (i < n) {
+        if (i == 0) buf[0] = '\0';
+        else {
+            unsigned char lead = (unsigned char)buf[i - 1];
+            size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+            if (n - (i - 1) < need) buf[i - 1] = '\0';
+        }
+    } else if (n > 0 && (unsigned char)buf[n - 1] >= 0xC0) {
+        buf[n - 1] = '\0';   /* lone lead byte at the cut */
+    }
+    if (max_w <= 0 || text_width(font, buf) <= max_w) return;
+    int dots_w = text_width(font, "...");
+    if (dots_w > max_w) { buf[0] = '\0'; return; }
+    n = strlen(buf);
     while (n > 0) {
         do n--; while (n > 0 && ((unsigned char)buf[n] & 0xC0) == 0x80);
         buf[n] = '\0';
-        char probe[128];
-        snprintf(probe, sizeof(probe), "%s...", buf);
-        if (text_width(font, probe) <= max_w) { strlcpy(buf, probe, cap); return; }
+        /* Width-check in place: the old 128-byte probe truncated
+         * longer buffers (possibly mid-codepoint) and copied the
+         * truncation back as if it were the ellipsized text. */
+        if (n + 4 <= cap && text_width(font, buf) + dots_w <= max_w) {
+            memcpy(buf + n, "...", 4);
+            return;
+        }
     }
     strlcpy(buf, "...", cap);
 }
@@ -6993,7 +7075,7 @@ static void load_cfg(void)
         nvs_close(h);
     }
     if (s_cfg.font > 1) s_cfg.font = 0;
-    if (s_cfg.size > 5) s_cfg.size = 1;
+    if (s_cfg.size > 5) s_cfg.size = 3;   /* corrupt blob: Harry's default */
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
     if (s_cfg.sleep > 4) s_cfg.sleep = 0;
@@ -12188,7 +12270,7 @@ static void render_muse_chat(Screen &screen)
             }
         }
         {   /* accented names -> no tofu (Mathias with accent) */
-            static char norm[1800];
+            static EXT_RAM_BSS_ATTR char norm[1800];   /* not internal BSS */
             picco_textnorm_utf8(buf, alen, norm, sizeof(norm));
             strlcpy(buf, norm, sizeof(buf));
         }

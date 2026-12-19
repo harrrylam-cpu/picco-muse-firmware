@@ -82,6 +82,26 @@ int main(void)
     check("\x93x\x94", "\"x\"");               /* lone CP1252 quotes */
     /* '?' run survives dropped emoji between unsupported chars. */
     check("\xD7\xA9\xF0\x9F\x98\x80\xD7\xA9", "?");
+    /* A literal '?' joins the run instead of doubling it. */
+    check("what?\xD7\xA9\xD7\x9C", "what?");
+    check("\xD7\xA9?", "?");
+
+    /* Corrupt sequence (lead + continuation, then junk) is one '?',
+     * not CP1252 garbage; overlong C0 pair likewise, lone C0 kept. */
+    check("a\xE4\xB8" "Ab", "a?Ab");
+    check("a\xC0\xAF" "b", "a?b");
+    check("\xC0 la", "\xC3\x80 la");
+
+    /* Line/paragraph separators break lines; word joiner, keycap
+     * mark and tag chars (subdivision flags) drop invisibly. */
+    check("a\xE2\x80\xA8" "b\xE2\x80\xA9" "c", "a\nb\nc");
+    check("a\xE2\x81\xA0" "b 1\xEF\xB8\x8F\xE2\x83\xA3"
+          "\xF3\xA0\x81\xA7\xF3\xA0\x81\xA2\xF3\xA0\x81\xBF", "ab 1");
+
+    /* Latin Extended Additional folds to the base letter, case kept:
+     * Vietnamese tones, dotted transliteration, Welsh ll. */
+    check("Ti\xE1\xBA\xBFng Vi\xE1\xBB\x87t", "Tieng Viet");
+    check("\xE1\xB8\xA4" "asan \xE1\xBA\x9E" " \xE1\xBB\xBA", "Hasan SS LL");
 
     printf("picco_textnorm OK\n");
     return 0;
