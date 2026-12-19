@@ -1258,6 +1258,12 @@ static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
 static bool s_muse_busy_drawn = false;
 static uint32_t s_muse_seq_drawn = 0;
 static bool s_news_mode = false;      /* Muse page is showing Fresh news */
+/* Doomscroll theme: Fresh news, or a Trivia/Adventure/History tile.
+ * The prompt is kept so Refresh/prefetch stay on-theme instead of
+ * silently switching back to news. Empty prompt = Fresh news. */
+static char s_news_theme[16] = "Fresh news";
+static char s_news_theme_prompt[160];
+static bool news_themed(void) { return s_news_theme_prompt[0] != '\0'; }
 static int s_news_page = 0;
 static size_t s_news_offsets[40];     /* byte offset of each briefing page */
 static bool s_news_has_next = false;
@@ -5427,7 +5433,7 @@ static bool app_json_string(const char *js, const char *key,
     return n > 0;
 }
 
-static void open_dash_prompt(const char *choice);
+static void open_dash_prompt(const char *title, const char *choice);
 static void scan_apps(void)
 {
     /* Tetris, Words, Cantonese, Lock cards, Stocks and Story are firmware,
@@ -5604,45 +5610,49 @@ static void open_app(int i)
     if (i < 0 || i >= s_app_count) return;
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
-    if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
-    if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
-    if (strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
-    if (strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return; }
-    if (strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return; }
-    if (strcmp(s_apps[i].type, "story") == 0) {
+    /* Builtin tiles have no file; a JSON app that happens to use a
+     * builtin type name (trivia/story/...) must open its own file,
+     * not be hijacked by the tile dispatch below. */
+    bool builtin = s_apps[i].path[0] == '\0';
+    if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
+    if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
+    if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
+    if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return; }
+    if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return; }
+    if (builtin && strcmp(s_apps[i].type, "story") == 0) {
         open_story(PICCO_STORY_MODE_STORY); return;
     }
-    if (strcmp(s_apps[i].type, "aimanga") == 0) {
+    if (builtin && strcmp(s_apps[i].type, "aimanga") == 0) {
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
-    if (strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return; }
-    if (strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
-    if (strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
-    if (strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
-    if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
-    if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
-    if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
-    if (strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
-    if (strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
-    if (strcmp(s_apps[i].type, "reddit") == 0) {
+    if (builtin && strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return; }
+    if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
+    if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
+    if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
+    if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
+    if (builtin && strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
+    if (builtin && strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
+    if (builtin && strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
+    if (builtin && strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
+    if (builtin && strcmp(s_apps[i].type, "reddit") == 0) {
         s_reddit_return = HUB_APPS;
         s_reddit_pick = true; enter_page(HUB_REDDIT); return;
     }
-    if (strcmp(s_apps[i].type, "trivia") == 0) {
-        open_dash_prompt("Trivia topics doomscroll - each article is "
+    if (builtin && strcmp(s_apps[i].type, "trivia") == 0) {
+        open_dash_prompt("Trivia", "Trivia topics doomscroll - each article is "
                          "one trivia question as the headline, bullets "
                          "are clues, the answer is the last bullet");
         return;
     }
-    if (strcmp(s_apps[i].type, "adventure") == 0) {
-        open_dash_prompt("Choose your adventure - each article is one "
+    if (builtin && strcmp(s_apps[i].type, "adventure") == 0) {
+        open_dash_prompt("Adventure", "Choose your adventure - each article is one "
                          "story scene, bullets tell the scene, "
                          "SUGGESTIONS are the choices for what dash "
                          "does next");
         return;
     }
-    if (strcmp(s_apps[i].type, "history") == 0) {
-        open_dash_prompt("History doomscroll - fascinating true "
+    if (builtin && strcmp(s_apps[i].type, "history") == 0) {
+        open_dash_prompt("History", "History doomscroll - fascinating true "
                          "history stories, each article one event or "
                          "person, exact dates in the bullets");
         return;
@@ -7385,7 +7395,7 @@ static void save_ai_app(const char *text)
 }
 
 static void open_dash_news(bool force);
-static void open_dash_prompt(const char *choice);
+static void open_dash_prompt(const char *title, const char *choice);
 static void on_assist(const freeink::ui::ActionEvent &, void *)
 {
     /* Double-tap dash = fresh news (Harry); single tap = Ask. */
@@ -12219,6 +12229,20 @@ static void news_begin_new_batch(void)
     news_save_state();
 }
 
+/* Next-batch prompt, on-theme: a Trivia/Adventure/History batch
+ * must not prefetch (or end-load) into Fresh news. */
+static void news_more_prompt(char *out, size_t cap)
+{
+    if (news_themed())
+        snprintf(out, cap,
+                 "More %s - next 25 article doomscroll batch, same "
+                 "theme and format, do not switch to news",
+                 s_news_theme);
+    else
+        strlcpy(out, "More articles - next 25 article doomscroll batch",
+                cap);
+}
+
 /* Early prefetch after any page advance (button/swipe/side). */
 static void news_maybe_prefetch(void)
 {
@@ -12230,8 +12254,9 @@ static void news_maybe_prefetch(void)
         return;
     s_news_old_hash = picco_news_hash(s_news_body);
     s_news_append_pending = true;
-    if (picco_muse_tap_option(
-            "More articles - next 25 article doomscroll batch") != ESP_OK)
+    char more[160];
+    news_more_prompt(more, sizeof(more));
+    if (picco_muse_tap_option(more) != ESP_OK)
         s_news_append_pending = false;
     else
         toast("Loading more articles...");
@@ -12254,9 +12279,9 @@ static void news_next_action(void)
         toast("dash is fetching - one moment");
     } else if (!ms.busy && s_news_mode && !s_news_append_pending) {
         news_begin_new_batch();
-        if (picco_muse_tap_option(
-                "More articles - next 25 article doomscroll batch")
-                != ESP_OK)
+        char more[160];
+        news_more_prompt(more, sizeof(more));
+        if (picco_muse_tap_option(more) != ESP_OK)
             s_news_expect_new = false;
         toast("Loading more articles...");
     }
@@ -12438,6 +12463,8 @@ static void news_thumb(int delta)
 static void open_dash_news(bool force)
 {
     s_news_mode = true;
+    strlcpy(s_news_theme, "Fresh news", sizeof(s_news_theme));
+    s_news_theme_prompt[0] = '\0';
     news_load_state();
     news_prefs_load();
     s_news_offsets[0] = 0;
@@ -12458,10 +12485,17 @@ static void open_dash_news(bool force)
 /* Trivia / Adventure / History tiles: a Muse doomscroll batch on
  * that theme, in the Dash News page (resume/Back/prefetch apply;
  * Back returns to the batch Harry was reading before). */
-static void open_dash_prompt(const char *choice)
+static void open_dash_prompt(const char *title, const char *choice)
 {
     s_news_mode = true;
+    if (title != s_news_theme)
+        strlcpy(s_news_theme, title, sizeof(s_news_theme));
+    if (choice != s_news_theme_prompt)
+        strlcpy(s_news_theme_prompt, choice,
+                sizeof(s_news_theme_prompt));
     news_load_state();
+    news_prefs_load();   /* thumbs prefs feed themed batches too */
+    s_news_offsets[0] = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
     if (st.busy) { toast("dash is busy"); enter_page(HUB_MUSE_CHAT); return; }
@@ -12562,19 +12596,59 @@ static const char *const NEWS_FIXED[8] = {
     "Read more", "Timeline", "Why?", "Who?",
     "What next", "Explain", "Other opinions", "Local angle",
 };
+/* Themed tiles get their own first row: "Timeline / Local angle"
+ * on a trivia question or adventure scene only confused. */
+static const char *const TRIVIA_FIXED[8] = {
+    "More clues", "Answer", "Why?", "Who?",
+    "Next question", "Explain", "Harder", "Easier",
+};
+static const char *const ADVENTURE_FIXED[8] = {
+    "Look closer", "Map", "Why?", "Who is here?",
+    "What next", "Explain", "Other path", "Rest",
+};
+static const char *const HISTORY_FIXED[8] = {
+    "Read more", "Timeline", "Why?", "Who?",
+    "What next", "Explain", "Other view", "BC link",
+};
+static const char *const *news_fixed_labels(void)
+{
+    if (strcmp(s_news_theme, "Trivia") == 0) return TRIVIA_FIXED;
+    if (strcmp(s_news_theme, "Adventure") == 0) return ADVENTURE_FIXED;
+    if (strcmp(s_news_theme, "History") == 0) return HISTORY_FIXED;
+    return NEWS_FIXED;
+}
 static void news_dyn_label(int k, char *out, size_t cap)
 {
     if (k < s_news_sugg_count) {
         strlcpy(out, s_news_sugg[k], cap);
         return;
     }
-    static const char *const pool[] = {
+    static const char *const news_pool[] = {
         "Local", "Canada", "World", "Tech", "Manga", "Anime",
         "Sports", "Stocks", "Science", "Weather", "Comics",
         "Games", "Movies", "Music", "Travel", "Health",
     };
+    static const char *const trivia_pool[] = {
+        "Science", "Movies", "Music", "Sports", "Geography",
+        "Animals", "Space", "Food", "Books", "Games", "Canada",
+        "World", "Tech", "Nature", "Art", "History",
+    };
+    static const char *const adventure_pool[] = {
+        "Forest", "Cave", "Castle", "Ocean", "Dragon", "Treasure",
+        "Village", "Mountain", "Magic", "Robot", "Space", "Island",
+        "Desert", "River", "Secret door", "Old map",
+    };
+    static const char *const history_pool[] = {
+        "Ancient", "Rome", "Egypt", "Vikings", "WW2", "Canada",
+        "BC", "Explorers", "Inventions", "Kings", "Queens", "Ships",
+        "Gold rush", "Space race", "Medieval", "Dinosaurs",
+    };
+    const char *const *pool = news_pool;
+    if (strcmp(s_news_theme, "Trivia") == 0) pool = trivia_pool;
+    else if (strcmp(s_news_theme, "Adventure") == 0) pool = adventure_pool;
+    else if (strcmp(s_news_theme, "History") == 0) pool = history_pool;
     int want = k - s_news_sugg_count;
-    for (size_t i = 0; i < sizeof(pool) / sizeof(pool[0]); i++) {
+    for (size_t i = 0; i < 16; i++) {
         bool dup = false;
         for (int j = 0; j < s_news_sugg_count; j++)
             if (!strcasecmp(s_news_sugg[j], pool[i])) dup = true;
@@ -12586,7 +12660,7 @@ static void news_dyn_label(int k, char *out, size_t cap)
 
 static void news_grid_label(int idx, char *out, size_t cap)
 {
-    if (idx < 8) { strlcpy(out, NEWS_FIXED[idx], cap); return; }
+    if (idx < 8) { strlcpy(out, news_fixed_labels()[idx], cap); return; }
     news_dyn_label(idx - 8, out, cap);
 }
 
@@ -12605,7 +12679,12 @@ static void news_grid_action(int idx)
     char label[48];
     news_grid_label(idx, label, sizeof(label));
     char q[224];
-    switch (idx) {
+    if (news_themed() && idx < 8) {
+        /* e.g. "Trivia - Answer: <question>", "Adventure - Other
+         * path: <scene>" - dash keeps the theme and format. */
+        snprintf(q, sizeof(q), "%s - %s: %s", s_news_theme, label,
+                 s_news_headline);
+    } else switch (idx) {
     case 0: snprintf(q, sizeof(q), "Read more: %s", s_news_headline); break;
     case 1: snprintf(q, sizeof(q), "Timeline of: %s", s_news_headline); break;
     case 2: snprintf(q, sizeof(q), "Why it matters: %s", s_news_headline); break;
@@ -12619,6 +12698,14 @@ static void news_grid_action(int idx)
     default:
         if (strcmp(label, "Categories") == 0)
             strlcpy(q, "Categories", sizeof(q));
+        else if (strcmp(s_news_theme, "Adventure") == 0)
+            /* Adventure suggestions are choices, not categories. */
+            snprintf(q, sizeof(q),
+                     "I choose: %s - continue the adventure from: %s",
+                     label, s_news_headline);
+        else if (news_themed())
+            snprintf(q, sizeof(q), "More %s about %s - related to: %s",
+                     s_news_theme, label, s_news_headline);
         else
             snprintf(q, sizeof(q),
                      "More %s news - category related to: %s",
@@ -12637,7 +12724,7 @@ static void news_grid_action(int idx)
 
 static void render_muse_chat(Screen &screen)
 {
-    draw_header(screen, s_news_mode ? "Fresh news" : "Ask dash", true);
+    draw_header(screen, s_news_mode ? s_news_theme : "Ask dash", true);
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
     const char *reply = picco_muse_reply();
@@ -12722,8 +12809,11 @@ static void render_muse_chat(Screen &screen)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "From dash");
     else if (body[0])
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
+    else if (st.status[0])
+        snprintf(stat, sizeof(stat), "%s", st.status);
     else
-        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
+        snprintf(stat, sizeof(stat), "Tap %s",
+                 s_news_mode ? s_news_theme : "Fresh news");
     {
         char stat_fit[112];
         ellipsize_to(stat_fit, sizeof(stat_fit), FONT_M14, stat,
@@ -12920,9 +13010,17 @@ static void render_muse_chat(Screen &screen)
             line = nl ? nl + 1 : NULL;
         }
     } else if (!st.busy) {
-        draw_wrapped(30, 200, g_w - 60, FONT_M16,
-                     "No briefing yet. Fresh news asks dash to research "
-                     "Richmond/Vancouver, Canada, world, tech and manga right now.",
+        char empty_msg[192];
+        if (s_news_mode && news_themed())
+            snprintf(empty_msg, sizeof(empty_msg),
+                     "No %s yet. Tap %s below and dash will fetch a "
+                     "fresh batch.", s_news_theme, s_news_theme);
+        else
+            strlcpy(empty_msg,
+                    "No briefing yet. Fresh news asks dash to research "
+                    "Richmond/Vancouver, Canada, world, tech and manga "
+                    "right now.", sizeof(empty_msg));
+        draw_wrapped(30, 200, g_w - 60, FONT_M16, empty_msg,
                      6, 6, true, Color::DarkGray);
     }
     if (s_news_mode && st.busy) {
@@ -13000,7 +13098,8 @@ static void render_muse_chat(Screen &screen)
         else if (st.failed)
             strlcpy(lbl, "Retry", sizeof(lbl));
         else
-            strlcpy(lbl, "Fresh news", sizeof(lbl));
+            strlcpy(lbl, s_news_mode ? s_news_theme : "Fresh news",
+                    sizeof(lbl));
         draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 48), 140, 40},
                     lbl, ACT_PICCO_NEWS_REFRESH, true);
     }
@@ -16160,10 +16259,17 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             if (s_news_mode) news_begin_new_batch();
             if (picco_muse_retry_last() != ESP_OK) {
                 s_news_expect_new = false;
-                open_dash_news(true);
+                if (news_themed())
+                    open_dash_prompt(s_news_theme, s_news_theme_prompt);
+                else
+                    open_dash_news(true);
             } else {
                 toast("Retrying...");
             }
+        } else if (news_themed()) {
+            /* Refresh a Trivia/Adventure/History batch on-theme,
+             * not a silent switch to Fresh news. */
+            open_dash_prompt(s_news_theme, s_news_theme_prompt);
         } else {
             open_dash_news(true);
         }
