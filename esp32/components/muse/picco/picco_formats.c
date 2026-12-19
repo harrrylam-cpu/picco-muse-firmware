@@ -12,6 +12,7 @@
 #include "picco_img_scale.h"
 #include "picco_textnorm.h"
 #include "picco_natural.h"
+#include "picco_formats_parse.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -133,6 +134,7 @@ static bool tag_attr(const char *tag, const char *end, const char *name, char *o
         }
         memcpy(out, v, len);
         out[len] = '\0';
+        picco_fmt_attr_unescape(out);   /* href="ch&amp;1.xhtml" names ch&1.xhtml */
         return true;
     }
     return false;
@@ -214,9 +216,8 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
     }
     *consumed = (size_t)(semi - p) + 1;
     if (p[1] == '#') {
-        uint32_t v = (p[2] == 'x' || p[2] == 'X') ? (uint32_t)strtoul(p + 3, NULL, 16)
-                                                  : (uint32_t)strtoul(p + 2, NULL, 10);
-        return (v && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF)) ? v : '?';
+        uint32_t v = 0;
+        return picco_fmt_numeric_entity(p + 1, (size_t)(semi - p - 1), &v) ? v : '?';
     }
     /* HTML4 named entities (Latin-1, Greek, symbols): EPUBs use
      * &eacute; &mdash; &rsquo; etc. Unknown names stay '?'. */
@@ -295,8 +296,9 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
 
 static bool is_block_tag(const char *name)
 {
-    static const char *blocks[] = {"p", "div", "br", "h1", "h2", "h3", "h4", "h5", "h6",
-                                   "li", "tr", "blockquote", "section", "title"};
+    static const char *blocks[] = {"p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+                                   "li", "ul", "ol", "tr", "td", "th", "table", "blockquote",
+                                   "section", "header", "footer", "figure", "figcaption", "title"};
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
         if (strcasecmp(name, blocks[i]) == 0) return true;
     }
@@ -325,7 +327,7 @@ static void html_to_text(const char *html, txt_t *t)
             name[i] = '\0';
 
             if (!closing && (strcasecmp(name, "script") == 0 || strcasecmp(name, "style") == 0)) {
-                char close_tag[16];
+                char close_tag[24];   /* "</" + name[15] + NUL, no truncation warning */
                 snprintf(close_tag, sizeof(close_tag), "</%s", name);
                 const char *c = ci_find(end, close_tag);
                 if (!c) break;
@@ -373,6 +375,7 @@ static void html_to_text(const char *html, txt_t *t)
 typedef struct {
     char id[48];
     char href[160];
+    char type[32];
 } manifest_t;
 
 #define EPUB_MAX_ITEMS 2000   /* illustrated/manga EPUBs: PSRAM, ~416 KB worst case */
@@ -443,9 +446,17 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     FILE *out = NULL;
     char part[160] = {0};
 
-    if (picco_zip_find(&z, "META-INF/encryption.xml") >= 0) {
-        ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", src);
-        goto done;
+    int ei = picco_zip_find(&z, "META-INF/encryption.xml");
+    if (ei >= 0) {
+        /* Font obfuscation also writes encryption.xml but leaves the
+         * text readable; only real content encryption is DRM. */
+        uint8_t *enc = picco_zip_extract(&z, ei, NULL);
+        bool font_only = enc && picco_fmt_encryption_font_only((const char *)enc);
+        free(enc);
+        if (!font_only) {
+            ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", src);
+            goto done;
+        }
     }
     int ci = picco_zip_find(&z, "META-INF/container.xml");
     if (ci < 0) { ESP_LOGW(TAG, "EPUB %s: no META-INF/container.xml", src); goto done; }
@@ -457,6 +468,11 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     if (!rf || !tag_attr(rf, strchr(rf, '>') ? strchr(rf, '>') : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
         { ESP_LOGW(TAG, "EPUB %s: no <rootfile full-path> in container.xml", src); goto done; }
 
+    {   /* full-path may be percent-encoded ("OEBPS/my%20book.opf") */
+        char decoded[200];
+        join_path("", opf_path, decoded, sizeof(decoded));
+        strlcpy(opf_path, decoded, sizeof(opf_path));
+    }
     ESP_LOGI(TAG, "EPUB package: %s", opf_path);
     int oi = picco_zip_find(&z, opf_path);
     if (oi < 0) { ESP_LOGW(TAG, "EPUB %s: the package file named in container.xml isn't in the book", src); goto done; }
@@ -475,6 +491,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
         if (!end) break;
         if (tag_attr(p, end, "id", man[mcount].id, sizeof(man[mcount].id)) &&
             tag_attr(p, end, "href", man[mcount].href, sizeof(man[mcount].href))) {
+            tag_attr(p, end, "media-type", man[mcount].type, sizeof(man[mcount].type));
             mcount++;
         }
     }
@@ -506,6 +523,19 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
         if (tag_attr(p, end, "linear", linear, sizeof(linear)) && strcmp(linear, "no") == 0) continue;
         for (int m = 0; m < mcount; ++m) {
             if (strcmp(man[m].id, idref) != 0) continue;
+            if (strncasecmp(man[m].type, "image/", 6) == 0 ||
+                has_ext(man[m].href, ".jpg") || has_ext(man[m].href, ".jpeg") ||
+                has_ext(man[m].href, ".png")) {
+                /* Fixed-layout (manga) EPUB: the spine item IS the page.
+                 * Running it through html_to_text turned JPEG bytes into
+                 * a chapter of garbage. */
+                strlcpy(t.chap_dir, opf_dir, sizeof(t.chap_dir));
+                int before = t.images;
+                fputc('\f', out);
+                epub_picture(&t, man[m].href);
+                if (t.images > before) chapters++;
+                break;
+            }
             char full[256];
             join_path(opf_dir, man[m].href, full, sizeof(full));
             int hi = picco_zip_find(&z, full);
@@ -638,8 +668,10 @@ static void epub_picture(txt_t *t, const char *src)
     int dw = PICTURE_MAX_W, dh = gh * PICTURE_MAX_W / gw;
     if (dh > PICTURE_MAX_H) { dh = PICTURE_MAX_H; dw = gw * PICTURE_MAX_H / gh; }
     if (dw > gw * 2) { dw = gw * 2; dh = gh * 2; }
-    if (dw < 8) dw = 8;
-    if (dh < 8) dh = 8;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;   /* extreme strip: the fit above can round to 0 */
+    if (dw < 8 && gw >= 8) dw = 8;
+    if (dh < 8 && gh >= 8) dh = 8;
     size_t bytes = (size_t)((dw + 7) / 8) * dh;
     uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     if (bw1) {
@@ -668,6 +700,7 @@ static void epub_picture(txt_t *t, const char *src)
 
 bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h)
 {
+    if (!path || !bw1 || !w || !h) return false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     uint8_t hdr[8];
@@ -709,7 +742,46 @@ static void pdf_stream_text(const char *s, size_t len, txt_t *t)
     for (size_t i = 0; i < len; ++i) {
         if ((i & 0xFFFF) == 0 && i && txt_expired(t)) return;
         char c = s[i];
-        if (c == '(' && in_bt) {
+        if (c == '<' && in_bt && i + 1 < len && s[i + 1] != '<') {
+            /* Hex string <48656C6C6F> Tj: plenty of PDFs write all
+             * their text this way, and it extracted as nothing. */
+            size_t j = i + 1;
+            while (j < len && s[j] != '>') j++;
+            if (j < len) {
+                uint8_t bytes[512];
+                bool first = true, utf16 = false;
+                for (size_t off = i + 1; off < j; off += 1024) {
+                    size_t seg = j - off > 1024 ? 1024 : j - off;
+                    int nb = picco_pdf_hex_decode(s + off, seg, bytes, sizeof(bytes));
+                    if (nb < 0) break;
+                    size_t b = 0;
+                    /* UTF-16BE (BOM) stays UTF-16 across segments;
+                     * segment byte counts are even, pairs never split. */
+                    if (first && nb >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+                        utf16 = true;
+                        b = 2;
+                    }
+                    if (utf16) {
+                        for (; b + 1 < (size_t)nb; b += 2) {
+                            uint32_t cp = ((uint32_t)bytes[b] << 8) | bytes[b + 1];
+                            if (cp >= 0xD800 && cp <= 0xDBFF && b + 3 < (size_t)nb) {
+                                uint32_t lo = ((uint32_t)bytes[b + 2] << 8) | bytes[b + 3];
+                                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                    b += 2;
+                                }
+                            }
+                            if (cp >= 32) txt_char(t, cp);
+                        }
+                    } else {
+                        for (; b < (size_t)nb; ++b)
+                            if (bytes[b] >= 32) txt_char(t, bytes[b]);
+                    }
+                    first = false;
+                }
+                i = j;
+            }
+        } else if (c == '(' && in_bt) {
             int depth = 1;
             for (++i; i < len && depth > 0; ++i) {
                 if ((i & 0xFFFF) == 0 && i && txt_expired(t)) return;
@@ -869,7 +941,7 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
     cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, out_path, cap);
 
     struct stat cs;
-    if (stat(out_path, &cs) == 0 && cs.st_size > 0) return ESP_OK; /* cache hit */
+    if (stat(out_path, &cs) == 0 && S_ISREG(cs.st_mode) && cs.st_size > 0) return ESP_OK; /* cache hit */
 
     if (picco_fmt_is_epub(src_path)) return epub_to_text(src_path, out_path);
     if (picco_fmt_is_pdf(src_path)) return pdf_to_text(src_path, out_path);
@@ -884,12 +956,17 @@ void picco_fmt_forget(const char *src_path)
     char cache[96];
     cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, cache, sizeof(cache));
     remove(cache);
+    char extra[112];
+    snprintf(extra, sizeof(extra), "%s.part", cache);
+    remove(extra);
+    snprintf(extra, sizeof(extra), "%s.bak", cache);
+    remove(extra);
     char *dot = strrchr(cache, '.');
     if (dot) *dot = '\0';
     for (int i = 0; i < PICTURES_MAX; ++i) {
         char pim[112];
         snprintf(pim, sizeof(pim), "%s_%d.pim", cache, i);
-        if (remove(pim) != 0) break;
+        remove(pim);   /* no break: a gap must not orphan the rest */
     }
 }
 
@@ -1095,6 +1172,10 @@ typedef struct {
     size_t rowbytes;
     const uint8_t *pal;                      /* PLTE, 3 bytes an entry */
     int npal;
+    const uint8_t *pal_alpha;                /* tRNS palette alpha, may be NULL */
+    int npal_alpha;
+    uint16_t trns[3];                        /* tRNS transparent sample(s), sample domain */
+    bool has_trns;
     uint8_t *cur, *prev;                     /* filter byte + row */
     size_t filled;                           /* bytes of the current row so far */
     int y;                                   /* rows done */
@@ -1166,13 +1247,19 @@ static void png_row_done(png_t *g)
         int v, a = 255;
         if (g->ctype == 3) {
             int idx = png_sample(g, row, x, 0);
-            const uint8_t *c = (g->pal && idx < g->npal) ? g->pal + idx * 3 : (const uint8_t *)"\0\0\0";
+            /* Out-of-palette index is corrupt data: white, not a black
+             * block smeared across the page. */
+            const uint8_t *c = (g->pal && idx < g->npal) ? g->pal + idx * 3 : (const uint8_t *)"\xFF\xFF\xFF";
             v = (c[0] * 77 + c[1] * 150 + c[2] * 29) >> 8;
+            if (g->pal_alpha && idx < g->npal_alpha) a = g->pal_alpha[idx];
         } else if (g->ctype == 2 || g->ctype == 6) {
-            v = (png_sample(g, row, x, 0) * 77 + png_sample(g, row, x, 1) * 150 + png_sample(g, row, x, 2) * 29) >> 8;
+            int r = png_sample(g, row, x, 0), gg = png_sample(g, row, x, 1), b = png_sample(g, row, x, 2);
+            v = (r * 77 + gg * 150 + b * 29) >> 8;
             if (g->ctype == 6) a = png_sample(g, row, x, 3);
+            else if (g->has_trns && r == g->trns[0] && gg == g->trns[1] && b == g->trns[2]) a = 0;
         } else {
             v = png_sample(g, row, x, 0);
+            if (g->ctype == 0 && g->has_trns && v == g->trns[0]) a = 0;
             if (g->depth < 8) v = v * 255 / ((1 << g->depth) - 1);
             if (g->ctype == 4) a = png_sample(g, row, x, 1);
         }
@@ -1240,9 +1327,23 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     size_t zlen = 0;
     for (size_t p = 8; p + 12 <= len;) {
         uint32_t n = be32(png + p);
-        if (p + 12 + n > len) break;
+        if (!picco_fmt_chunk_fits(len, p, n)) break;
         if (!memcmp(png + p + 4, "IDAT", 4)) zlen += n;
         if (!memcmp(png + p + 4, "PLTE", 4)) { g.pal = png + p + 8; g.npal = (int)(n / 3); }
+        if (!memcmp(png + p + 4, "tRNS", 4)) {
+            if (g.ctype == 3) { g.pal_alpha = png + p + 8; g.npal_alpha = (int)n; }
+            else if (g.ctype == 0 && n >= 2) {
+                uint16_t v = (uint16_t)((png[p + 8] << 8) | png[p + 9]);
+                g.trns[0] = g.depth == 16 ? (uint16_t)(v >> 8) : v;
+                g.has_trns = true;
+            } else if (g.ctype == 2 && n >= 6) {
+                for (int k = 0; k < 3; ++k) {
+                    uint16_t v = (uint16_t)((png[p + 8 + 2 * k] << 8) | png[p + 9 + 2 * k]);
+                    g.trns[k] = g.depth == 16 ? (uint16_t)(v >> 8) : v;
+                }
+                g.has_trns = true;
+            }
+        }
         if (!memcmp(png + p + 4, "IEND", 4)) break;
         p += 12 + n;
     }
@@ -1251,7 +1352,7 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     size_t zo = 0;
     for (size_t p = 8; p + 12 <= len;) {
         uint32_t n = be32(png + p);
-        if (p + 12 + n > len) break;
+        if (!picco_fmt_chunk_fits(len, p, n)) break;
         if (!memcmp(png + p + 4, "IDAT", 4)) { memcpy(z + zo, png + p + 8, n); zo += n; }
         if (!memcmp(png + p + 4, "IEND", 4)) break;
         p += 12 + n;
@@ -1381,6 +1482,7 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
     uint8_t *pal = NULL;
+    uint8_t *pal_alpha = NULL;
     uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
     uint8_t *inbuf = (uint8_t *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
     tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
@@ -1412,11 +1514,36 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
             uint32_t n = be32(ch);
             if (!memcmp(ch + 4, "IEND", 4)) break;
             if (!memcmp(ch + 4, "PLTE", 4) && n <= 768) {
+                free(pal);   /* a second PLTE must not leak the first */
                 pal = (uint8_t *)heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM);
+                g.pal = NULL;
+                g.npal = 0;
                 if (pal && fread(pal, 1, n, f) == n) {
                     g.pal = pal;
                     g.npal = (int)(n / 3);
                 } else break;
+            } else if (!memcmp(ch + 4, "tRNS", 4) && n <= 768) {
+                uint8_t tr[768];
+                if (fread(tr, 1, n, f) != n) break;
+                if (g.ctype == 3) {
+                    free(pal_alpha);
+                    pal_alpha = (uint8_t *)heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM);
+                    if (pal_alpha) {
+                        memcpy(pal_alpha, tr, n);
+                        g.pal_alpha = pal_alpha;
+                        g.npal_alpha = (int)n;
+                    }
+                } else if (g.ctype == 0 && n >= 2) {
+                    uint16_t v = (uint16_t)((tr[0] << 8) | tr[1]);
+                    g.trns[0] = g.depth == 16 ? (uint16_t)(v >> 8) : v;
+                    g.has_trns = true;
+                } else if (g.ctype == 2 && n >= 6) {
+                    for (int k = 0; k < 3; ++k) {
+                        uint16_t v = (uint16_t)((tr[2 * k] << 8) | tr[2 * k + 1]);
+                        g.trns[k] = g.depth == 16 ? (uint16_t)(v >> 8) : v;
+                    }
+                    g.has_trns = true;
+                }
             } else if (!memcmp(ch + 4, "IDAT", 4)) {
                 uint32_t rem = n;
                 while (rem > 0 && !done) {
@@ -1474,7 +1601,7 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
                      g.total_rows);
     }
     fclose(f);
-    free(pal); free(d); free(dict); free(inbuf);
+    free(pal); free(pal_alpha); free(d); free(dict); free(inbuf);
     free(g.cur); free(g.prev); free(g.grow); free(g.acc);
     free(g.acc2); free(g.cnt2);
     if (!ok) {
@@ -1585,6 +1712,11 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
     const char *rf = find_tag((const char *)container, "rootfile");
     const char *rfe = rf ? strchr(rf, '>') : NULL;
     if (!rf || !rfe || !tag_attr(rf, rfe, "full-path", opf_path, sizeof(opf_path))) goto done;
+    {
+        char decoded[200];
+        join_path("", opf_path, decoded, sizeof(decoded));
+        strlcpy(opf_path, decoded, sizeof(opf_path));
+    }
     int oi = picco_zip_find(&z, opf_path);
     if (oi < 0 || !(opf = picco_zip_extract(&z, oi, NULL))) goto done;
     char opf_dir[200];
@@ -1659,9 +1791,12 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
         }
         s_sort_zip = &z;
         qsort(idx, (size_t)n, sizeof(int), sort_zip_cmp);
-        if (n > 0 && (has_ext(z.ents[idx[0]].name, ".jpg") || has_ext(z.ents[idx[0]].name, ".jpeg") ||
-                      has_ext(z.ents[idx[0]].name, ".png")))
-            img = picco_zip_extract(&z, idx[0], out_len);
+        for (int i = 0; i < n && !img; ++i) {
+            /* A WebP/BMP first page must not hide a JPEG cover behind it. */
+            if (has_ext(z.ents[idx[i]].name, ".jpg") || has_ext(z.ents[idx[i]].name, ".jpeg") ||
+                has_ext(z.ents[idx[i]].name, ".png"))
+                img = picco_zip_extract(&z, idx[i], out_len);
+        }
         free(idx);
     }
     picco_zip_close(&z);

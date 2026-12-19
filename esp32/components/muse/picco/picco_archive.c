@@ -6,6 +6,7 @@
  */
 
 #include "picco_archive.h"
+#include "picco_formats_parse.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -76,6 +77,7 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     if ((uint64_t)cd_off > (uint64_t)fsz || (uint64_t)cd_size > (uint64_t)fsz - cd_off) goto fail;
 
     uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    total = picco_zip_cd_cap(total, cd_size);   /* EOCD count can lie huge */
     z->ents = (picco_zip_entry_t *)heap_caps_calloc((size_t)total, sizeof(picco_zip_entry_t),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!cd || !z->ents) {
@@ -92,6 +94,7 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     int n = 0;
     while (n < total && pos + 46 <= cd_size && rd32(cd + pos) == 0x02014b50u) {
         picco_zip_entry_t *e = &z->ents[n];
+        e->flags = rd16(cd + pos + 8);
         e->method = rd16(cd + pos + 10);
         e->csize = rd32(cd + pos + 20);
         e->usize = rd32(cd + pos + 24);
@@ -143,6 +146,7 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     if (!z || !z->f || idx < 0 || idx >= z->count) return NULL;
     const picco_zip_entry_t *e = &z->ents[idx];
     if (e->usize > PICCO_ZIP_MAX_ENTRY_BYTES || e->csize > PICCO_ZIP_MAX_ENTRY_BYTES) return NULL;
+    if (e->flags & 0x1) return NULL;   /* encrypted: bytes are not the file */
     if (e->method != 0 && e->method != 8) return NULL;
     if (e->method == 0 && e->csize != e->usize) return NULL;   /* stored: sizes must agree */
     if (fseek(z->f, 0, SEEK_END) != 0) return NULL;
@@ -178,8 +182,10 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     }
     size_t got = picco_inflate_mem(out, e->usize, comp, e->csize, 0);
     free(comp);
-    if (got == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
-        ESP_LOGW(TAG, "inflate failed: %s", e->name);
+    if (got != e->usize) {
+        /* Short inflate = truncated/corrupt entry: serving it as the
+         * whole chapter/page hid the damage. (FAILED is SIZE_MAX.) */
+        ESP_LOGW(TAG, "inflate short: %s (%u of %u)", e->name, (unsigned)got, (unsigned)e->usize);
         free(out);
         return NULL;
     }

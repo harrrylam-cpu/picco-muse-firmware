@@ -21,6 +21,7 @@ typedef struct {
     uint32_t csize;
     uint32_t usize;
     uint16_t method;
+    uint16_t flags;   /* general-purpose: bit 0 = encrypted */
 } picco_zip_entry_t;
 
 typedef struct {
