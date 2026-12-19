@@ -6,6 +6,7 @@ static _Atomic int s_owner;   /* picco_heavy_t */
 
 bool picco_heavy_claim(picco_heavy_t who)
 {
+    if (who == PICCO_HEAVY_NONE) return false;   /* NONE is not an owner */
     int expected = PICCO_HEAVY_NONE;
     if (atomic_compare_exchange_strong(&s_owner, &expected, (int)who))
         return true;
@@ -14,12 +15,14 @@ bool picco_heavy_claim(picco_heavy_t who)
 
 void picco_heavy_release(picco_heavy_t who)
 {
+    if (who == PICCO_HEAVY_NONE) return;
     int expected = (int)who;
     atomic_compare_exchange_strong(&s_owner, &expected, PICCO_HEAVY_NONE);
 }
 
 bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to)
 {
+    if (from == PICCO_HEAVY_NONE || to == PICCO_HEAVY_NONE) return false;
     int expected = (int)from;
     return atomic_compare_exchange_strong(&s_owner, &expected, (int)to);
 }

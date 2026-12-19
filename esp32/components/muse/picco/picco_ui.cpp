@@ -13888,7 +13888,12 @@ static void sync_row(Screen &screen, Rect r, bool focus, const char *title, cons
         if (check) t.fill(Rect{(int16_t)(b.x + 6), (int16_t)(b.y + 6), 14, 14}, Paint::solid(fg), 2);
         tx = r.x + 50;
     }
-    draw_text(tx, r.y + 8, FONT_M16, title, fg);
+    {
+        char tbuf[96];
+        ellipsize_to(tbuf, sizeof(tbuf), FONT_M16, title,
+                     r.x + r.width - tx - (check >= 0 ? 64 : 12));
+        draw_text(tx, r.y + 8, FONT_M16, tbuf, fg);
+    }
     if (line && line[0]) draw_wrapped(tx, r.y + 34, r.x + r.width - tx - 12, FONT_M14, line, 1, 0, false,
                                       focus ? Color::White : Color::DarkGray);
     screen.frame().hit(r, act);
@@ -13935,8 +13940,10 @@ static void render_sync(Screen &screen)
     picco_sources_get_status(&ss);
     draw_text(16, 304, FONT_M14, "NEWS AND CATALOGS", Color::DarkGray);
     if (ss.msg[0]) {
-        int w = text_width(FONT_M14, ss.msg);
-        draw_text(g_w - 16 - (w < g_w - 220 ? w : g_w - 220), 304, FONT_M14, ss.msg, Color::DarkGray);
+        char mbuf[96];
+        ellipsize_to(mbuf, sizeof(mbuf), FONT_M14, ss.msg, g_w - 220);
+        int w = text_width(FONT_M14, mbuf);
+        draw_text(g_w - 16 - w, 304, FONT_M14, mbuf, Color::DarkGray);
     }
 
     const int top = 330, row_h = 60, gap = 6;

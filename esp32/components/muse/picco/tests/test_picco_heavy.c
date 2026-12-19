@@ -35,6 +35,13 @@ int main(void)
     assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));    /* comics blocks cards */
     picco_heavy_release(PICCO_HEAVY_COMICS);
     assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
+    assert(!picco_heavy_claim(PICCO_HEAVY_NONE));     /* NONE never owns */
+    assert(!picco_heavy_transfer(PICCO_HEAVY_NONE, PICCO_HEAVY_SYNC));
+    assert(picco_heavy_claim(PICCO_HEAVY_SYNC));
+    assert(!picco_heavy_transfer(PICCO_HEAVY_SYNC, PICCO_HEAVY_NONE));
+    picco_heavy_release(PICCO_HEAVY_NONE);            /* no-op, still ours */
+    assert(picco_heavy_owner() == PICCO_HEAVY_SYNC);
+    picco_heavy_release(PICCO_HEAVY_SYNC);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_SYNC), "Sync") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_REDDIT), "Reddit") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_MANGADEX), "MangaDex") == 0);

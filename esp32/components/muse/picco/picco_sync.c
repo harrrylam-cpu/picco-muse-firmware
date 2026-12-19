@@ -417,6 +417,28 @@ static void finish(bool ok, const char *msg)
     picco_task_exit();
 }
 
+/* Swap a fully-written tmp file onto dest via .bak: rename over an
+ * existing FAT file can fail, and remove-then-rename loses the old
+ * copy if the rename then fails on an SD error. On failure dest is
+ * restored and tmp removed. */
+static bool swap_in(const char *tmp, const char *dest)
+{
+    char bak[288];
+    if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak)) {
+        remove(tmp);
+        return false;
+    }
+    remove(bak);
+    bool had_old = rename(dest, bak) == 0;
+    if (rename(tmp, dest) != 0) {
+        if (had_old) rename(bak, dest);
+        remove(tmp);
+        return false;
+    }
+    if (had_old) remove(bak);
+    return true;
+}
+
 static void ensure_parent_dirs(const char *full_path)
 {
     char tmp[256];
@@ -706,10 +728,16 @@ static int mirror_deletions(void)
     if (f) fclose(f);
     if (!s_seen) return deleted;
     mkdir("/sdcard/.picco_state", 0775);
-    f = fopen(SYNCED_FILE, "w");
-    if (f) {
-        fputs(s_seen + 1, f);
-        fclose(f);
+    /* tmp+swap, never truncate in place: a crash mid-write would
+     * leave a torn synced list driving mirror deletions. */
+    {
+        char tmp[sizeof(SYNCED_FILE) + 5];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", SYNCED_FILE);
+        f = fopen(tmp, "w");
+        bool ok = f && fputs(s_seen + 1, f) >= 0;
+        if (f && fclose(f) != 0) ok = false;
+        if (ok) swap_in(tmp, SYNCED_FILE);
+        else remove(tmp);
     }
     return deleted;
 }
@@ -790,8 +818,8 @@ static void libidx_finish(bool complete)
         if (f) {
             bool ok = fwrite(out, 1, n, f) == n;
             if (fclose(f) != 0) ok = false;
-            if (ok) wrote = rename(tmp, LIBIDX_FILE) == 0;
-            if (!wrote) remove(tmp);
+            if (ok) wrote = swap_in(tmp, LIBIDX_FILE);
+            else remove(tmp);
         }
     }
     ESP_LOGI(TAG, "library index: %u records, %u series, %u dropped, %u bytes%s",
@@ -970,11 +998,8 @@ static void sizes_write(void)
     FILE *f = fopen(tmp, "wb");
     bool ok = f && fwrite(s_sizes_out, 1, s_sizes_out_len, f) == s_sizes_out_len;
     if (f && fclose(f) != 0) ok = false;
-    if (ok && rename(tmp, SIZES_FILE) != 0) {
-        remove(SIZES_FILE);
-        ok = rename(tmp, SIZES_FILE) == 0;
-    }
-    if (!ok) remove(tmp);
+    if (ok) ok = swap_in(tmp, SIZES_FILE);
+    else remove(tmp);
 }
 
 /* Downloads the list's news files (news = true) or everything else; files already

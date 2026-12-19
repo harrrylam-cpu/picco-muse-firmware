@@ -11,6 +11,8 @@
  * Toggle off (or eject on the computer) to get the COM port back.
  */
 #include "picco_usbdrive.h"
+#include "picco_ai.h"
+#include "picco_heavy.h"
 #include "picco_hw.h"
 #include "picco_sync.h"
 #include "picco_upload.h"
@@ -194,6 +196,19 @@ static esp_err_t drive_enable(const char **why)
     picco_update_get_status(&up);
     if (up.running) { if (why) *why = "An update is running: wait for it"; return ESP_ERR_INVALID_STATE; }
     if (!picco_sd_mounted()) { if (why) *why = "No microSD card"; return ESP_ERR_INVALID_STATE; }
+    if (picco_ai_busy()) { if (why) *why = "Ask dash is running: wait for it"; return ESP_ERR_INVALID_STATE; }
+    /* Claim the heavy slot for the transition: unmounting /sdcard
+     * under a Reddit/Catalog/Comics/MangaDex/dash job (all SD
+     * writers the checks above miss) corrupts its files, and a job
+     * starting between the checks and the unmount would do the
+     * same. Holding the slot blocks every heavy starter; released
+     * once s_on makes the USB guards authoritative. */
+    if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {
+        ESP_LOGW(TAG, "drive mode refused: %s owns the heavy slot",
+                 picco_heavy_name(picco_heavy_owner()));
+        if (why) *why = "A download is running: wait for it";
+        return ESP_ERR_INVALID_STATE;
+    }
 
     ESP_LOGI(TAG, "drive mode on: internal heap %u free",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -228,12 +243,14 @@ static esp_err_t drive_enable(const char **why)
         if (err != ESP_OK) goto fail;
     }
     s_on = true;
+    picco_heavy_release(PICCO_HEAVY_SYNC);
     s_eject_pending = false;
     s_ejected = false;   /* no stale toast from a previous session */
     ESP_LOGI(TAG, "USB drive live: internal heap %u free",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
 fail:
+    picco_heavy_release(PICCO_HEAVY_SYNC);
     ESP_LOGE(TAG, "drive mode failed: %s", esp_err_to_name(err));
     if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
     card_deinit();
