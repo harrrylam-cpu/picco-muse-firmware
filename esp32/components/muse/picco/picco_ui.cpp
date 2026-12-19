@@ -30,6 +30,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
+#include "picco_stats.h"
 #include "picco_apicards.h"
 #include "picco_stocks.h"
 #include "picco_story.h"
@@ -1442,6 +1443,7 @@ static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
 }
 
 static void save_ui_state(void);
+static void stats_flush_if_dirty(void);
 
 /* Online = the station has an IP. Asking the driver for the AP while it isn't
  * associated logs a warning each time, so only ask once there's an address. */
@@ -1811,6 +1813,7 @@ static void remember_progress(void)
 
 static void save_ui_state(void)
 {
+    stats_flush_if_dirty();   /* sleep/crash path: keep page counts */
     remember_progress();
     HubPage p = s_page;
     if (!picco_qol_resume_page((int)p)) p = HUB_HOME;
@@ -10726,35 +10729,68 @@ static void highlights_load(void)
 /* ─── Reading stats + battery ETA + undo delete (Harry QOL) ─────── */
 static uint32_t s_pages_today = 0, s_pages_total = 0;
 static int32_t s_pages_day = 0;
+static bool s_stats_loaded = false, s_stats_dirty = false;
+/* Local calendar day (Harry's midnight, not UTC's 4 p.m. flip);
+ * 0 while the clock is unset. */
+static int32_t stats_today_day(void)
+{
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    if (lt.tm_year + 1900 < 2025) return 0;
+    return (int32_t)picco_lock_local_day((int64_t)now, lt.tm_hour,
+                                         lt.tm_min, lt.tm_sec);
+}
+static void stats_roll_day(void)
+{
+    int32_t today = stats_today_day();
+    if (picco_stats_roll_day(s_pages_day, today, today > 0)) {
+        s_pages_today = 0;
+        s_pages_day = today;
+        s_stats_dirty = true;
+    }
+}
 static void stats_load(void)
 {
+    if (s_stats_loaded) return;   /* reopening Stats must not reload
+                                   * stale NVS over unsaved turns */
+    s_stats_loaded = true;
     nvs_handle_t h;
-    if (nvs_open("picco_stats", NVS_READONLY, &h) != ESP_OK) return;
-    nvs_get_u32(h, "today", &s_pages_today);
-    nvs_get_u32(h, "total", &s_pages_total);
-    nvs_get_i32(h, "day", &s_pages_day);
-    nvs_close(h);
-    int32_t today = (int32_t)(time(nullptr) / 86400);
-    if (s_pages_day != today) { s_pages_today = 0; s_pages_day = today; }
+    if (nvs_open("picco_stats", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, "today", &s_pages_today);
+        nvs_get_u32(h, "total", &s_pages_total);
+        nvs_get_i32(h, "day", &s_pages_day);
+        nvs_close(h);
+    }
+    picco_stats_sanitize(&s_pages_today, &s_pages_total);
+    stats_roll_day();
 }
 static void stats_save(void)
 {
     nvs_handle_t h;
-    if (nvs_open("picco_stats", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u32(h, "today", s_pages_today);
-    nvs_set_u32(h, "total", s_pages_total);
-    nvs_set_i32(h, "day", s_pages_day);
-    nvs_commit(h);
+    if (nvs_open("picco_stats", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW("picco.hub", "stats save failed (open)");
+        return;
+    }
+    bool ok = nvs_set_u32(h, "today", s_pages_today) == ESP_OK;
+    ok = ok && nvs_set_u32(h, "total", s_pages_total) == ESP_OK;
+    ok = ok && nvs_set_i32(h, "day", s_pages_day) == ESP_OK;
+    ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    if (ok) s_stats_dirty = false;
+    else ESP_LOGW("picco.hub", "stats save failed");
+}
+static void stats_flush_if_dirty(void)
+{
+    if (s_stats_loaded && s_stats_dirty) stats_save();
 }
 static void note_page_turn(void)
 {
-    static bool loaded = false;
-    if (!loaded) { stats_load(); loaded = true; }
-    int32_t today = (int32_t)(time(nullptr) / 86400);
-    if (s_pages_day != today) { s_pages_today = 0; s_pages_day = today; }
-    s_pages_today++;
-    s_pages_total++;
+    stats_load();
+    stats_roll_day();   /* crossed local midnight mid-book */
+    s_pages_today = picco_stats_bump(s_pages_today);
+    s_pages_total = picco_stats_bump(s_pages_total);
+    s_stats_dirty = true;
     if (s_pages_total % 10 == 0) stats_save();   /* NVS wear: every 10 */
     /* Crash recovery same page: resume state refreshed on turns too,
      * throttled to 30 s (reader .pos/.mpos save every turn already). */
@@ -10765,74 +10801,96 @@ static void note_page_turn(void)
 static char s_stats_note[256] = "";
 static void stats_action(int row)
 {
+    if (!picco_sd_mounted()) { toast("SD card is out"); return; }
     if (row == 0) {   /* undo delete: restore newest trash file */
         DIR *d = opendir("/sdcard/trash");
         struct dirent *e;
-        char newest[128] = "";
-        long best = 0;
+        char newest[256] = "";
+        int64_t best = 0;
         if (d) {
             while ((e = readdir(d)) != NULL) {
                 if (e->d_name[0] == '.') continue;
-                /* newest by deletion epoch in the name
-                 * (<lib>-<epoch>-<name>), not article mtime */
-                long t = 0;
-                const char *d1 = strchr(e->d_name, '-');
-                if (d1) t = strtol(d1 + 1, NULL, 10);
-                if (t <= 1700000000L) {
-                    char full[256];
-                    snprintf(full, sizeof(full), "/sdcard/trash/%.120s", e->d_name);
-                    struct stat st;
-                    t = stat(full, &st) == 0 ? (long)st.st_mtime : 0;
-                }
-                if (t >= best) {
-                    best = t;
+                /* Only names we wrote restore: a foreign file in
+                 * trash must never land in a library, and a name
+                 * too long to hold whole would rename the wrong
+                 * file. Newest by deletion epoch in the name. */
+                if (strlen(e->d_name) >= sizeof(newest)) continue;
+                char lib[16];
+                const char *rest = nullptr;
+                int64_t epoch = 0;
+                if (!picco_stats_trash_parse(e->d_name, lib, sizeof(lib),
+                                             &rest, &epoch))
+                    continue;
+                if (epoch > best) {
+                    best = epoch;
                     strlcpy(newest, e->d_name, sizeof(newest));
                 }
             }
             closedir(d);
         }
         if (!newest[0]) { toast("Trash is empty"); return; }
-        /* trash names are <lib>-<name>; restore into that library */
-        const char *dash = strchr(newest, '-');
-        char lib[16] = "news";
-        if (dash && dash - newest < 15) {
-            memcpy(lib, newest, (size_t)(dash - newest));
-            lib[dash - newest] = '\0';
+        char lib[16];
+        const char *rest = nullptr;
+        if (!picco_stats_trash_parse(newest, lib, sizeof(lib), &rest, nullptr)) {
+            toast("Trash is empty");
+            return;
         }
-        /* strip <lib>-<epoch>- prefix when present */
-        const char *rest = dash ? dash + 1 : newest;
-        char *endp = nullptr;
-        long epoch = strtol(rest, &endp, 10);
-        if (epoch > 1700000000L && endp && *endp == '-') rest = endp + 1;
-        char from[256], to[256], rel[256];
-        snprintf(from, sizeof(from), "/sdcard/trash/%s", newest);
-        snprintf(to, sizeof(to), "/sdcard/%s/%s", lib, rest);
-        snprintf(rel, sizeof(rel), "%s/%s", lib, rest);
+        char from[320], to[320], rel[320], dir[64];
+        if (snprintf(from, sizeof(from), "/sdcard/trash/%s", newest) >= (int)sizeof(from) ||
+            snprintf(to, sizeof(to), "/sdcard/%s/%s", lib, rest) >= (int)sizeof(to) ||
+            snprintf(rel, sizeof(rel), "%s/%s", lib, rest) >= (int)sizeof(rel)) {
+            toast("Name too long to restore");
+            return;
+        }
+        struct stat st;
+        if (stat(to, &st) == 0) {
+            toast("Already there - not restored");
+            return;
+        }
+        snprintf(dir, sizeof(dir), "/sdcard/%s", lib);
+        mkdir(dir, 0777);   /* library folder may have been removed */
         if (rename(from, to) == 0) {
             picco_undelete(rel);   /* else sync re-deletes it */
-            toast("Restored from trash");
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Restored %.100s", rest);
+            trim_utf8_tail(msg);
+            toast(msg);
         }
-        else toast("Restore failed (name clash?)");
+        else toast("Restore failed");
         request_draw();
     } else if (row == 1) {   /* duplicate + broken finder (bounded scan) */
         /* Duplicate chapters: same parsed series+vol+chapter twice.
          * Broken: zero-byte or .part leftovers. Books/manga only,
          * first 384 files, names only — report, never auto-delete. */
         char (*paths)[160] = (char (*)[160])heap_caps_malloc(384 * 160, MALLOC_CAP_SPIRAM);
-        if (!paths) { toast("Out of memory"); return; }
-        int n = 0;
+        picco_manga_order_t *keys = (picco_manga_order_t *)heap_caps_malloc(
+            384 * sizeof(picco_manga_order_t), MALLOC_CAP_SPIRAM);
+        if (!paths || !keys) {
+            free(paths); free(keys);
+            toast("Out of memory");
+            return;
+        }
+        int n = 0, skipped = 0;
+        bool capped = false;
         const char *roots[2] = {"/sdcard/manga", "/sdcard/books"};
-        for (int r = 0; r < 2 && n < 384; r++) {
+        for (int r = 0; r < 2; r++) {
             DIR *d = opendir(roots[r]);
             if (!d) continue;
             struct dirent *e;
-            while ((e = readdir(d)) != NULL && n < 384) {
+            while ((e = readdir(d)) != NULL) {
                 if (e->d_name[0] == '.') continue;
-                snprintf(paths[n], 160, "%s/%.120s", roots[r], e->d_name);
+                if (n >= 384) { capped = true; break; }
+                /* Whole path or skip: a clipped path stats/keys
+                 * the wrong item. */
+                if (snprintf(paths[n], 160, "%s/%s", roots[r], e->d_name) >= 160) {
+                    skipped++;
+                    continue;
+                }
                 n++;
             }
             closedir(d);
         }
+        for (int i = 0; i < n; i++) picco_manga_order_key(paths[i], &keys[i]);
         int dup = 0, broken = 0;
         char first_dup[64] = "", first_bad[64] = "";
         for (int i = 0; i < n; i++) {
@@ -10840,37 +10898,43 @@ static void stats_action(int row)
             const char *base = strrchr(paths[i], '/');
             base = base ? base + 1 : paths[i];
             size_t ln = strlen(base);
-            if ((stat(paths[i], &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0) ||
-                (ln > 5 && strcmp(base + ln - 5, ".part") == 0)) {
+            bool is_part = ln > 5 && strcasecmp(base + ln - 5, ".part") == 0;
+            if (stat(paths[i], &st) == 0 && S_ISREG(st.st_mode) &&
+                (st.st_size == 0 || is_part)) {
                 broken++;
-                if (!first_bad[0]) strlcpy(first_bad, base, sizeof(first_bad));
+                if (!first_bad[0]) {
+                    strlcpy(first_bad, base, sizeof(first_bad));
+                    trim_utf8_tail(first_bad);
+                }
             }
-            picco_manga_order_t a;
-            picco_manga_order_key(paths[i], &a);
-            if (a.chap_x100 < 0) continue;
+            if (keys[i].chap_x100 < 0 || !keys[i].series[0]) continue;
             for (int j = i + 1; j < n; j++) {
-                picco_manga_order_t b;
-                picco_manga_order_key(paths[j], &b);
-                if (a.chap_x100 == b.chap_x100 &&
-                    a.vol_x100 == b.vol_x100 &&
-                    strcasecmp(a.series, b.series) == 0) {
+                if (keys[i].chap_x100 == keys[j].chap_x100 &&
+                    keys[i].vol_x100 == keys[j].vol_x100 &&
+                    strcasecmp(keys[i].series, keys[j].series) == 0) {
                     dup++;
-                    if (!first_dup[0]) strlcpy(first_dup, base, sizeof(first_dup));
+                    if (!first_dup[0]) {
+                        strlcpy(first_dup, base, sizeof(first_dup));
+                        trim_utf8_tail(first_dup);
+                    }
                     break;
                 }
             }
         }
         free(paths);
+        free(keys);
         snprintf(s_stats_note, sizeof(s_stats_note),
-                 "Scanned %d top-level items. Duplicates: %d%s%s. Broken/empty/.part: %d%s%s. Nothing deleted.",
-                 n, dup, dup ? " e.g. " : "", first_dup,
-                 broken, broken ? " e.g. " : "", first_bad);
+                 "Scanned %d%s top-level items. Duplicates: %d%s%s. Broken/empty/.part: %d%s%s.%s Nothing deleted.",
+                 n, capped ? " (first 384)" : "", dup, dup ? " e.g. " : "",
+                 first_dup, broken, broken ? " e.g. " : "", first_bad,
+                 skipped ? " Long names skipped." : "");
         request_draw();
     }
 }
 static void open_stats(void)
 {
     stats_load();
+    stats_roll_day();   /* opened after local midnight: today is new */
     s_stats_note[0] = '\0';
     enter_page(HUB_STATS);
 }
@@ -10890,26 +10954,37 @@ static void render_stats(Screen &screen)
     if (s_doc_path[0]) {
         char nm[48];
         name_without_ext(s_doc_title, nm, sizeof(nm));
-        snprintf(line, sizeof(line), "Now: %.36s - %d%%", nm, s_doc_pct);
+        trim_utf8_tail(nm);   /* byte cut must not split CJK */
+        if (s_doc_pct >= 0)
+            snprintf(line, sizeof(line), "Now: %s - %d%%", nm,
+                     s_doc_pct > 100 ? 100 : s_doc_pct);
+        else
+            snprintf(line, sizeof(line), "Now: %s", nm);
         draw_wrapped(24, y, g_w - 48, FONT_M16, line, 2, 4, false); y += 52;
-        if (s_doc_left_chars > 0) {
-            int mins = s_doc_left_chars / 900;   /* ~900 chars/min */
-            snprintf(line, sizeof(line), "About %dh %02dm left in this book",
-                     mins / 60, mins % 60);
+        if (s_doc_left_chars > 0 && !s_doc_manga) {
+            int mins = (s_doc_left_chars + 899) / 900;   /* ~900 chars/min */
+            if (mins < 60)
+                snprintf(line, sizeof(line), "About %dm left in this book", mins);
+            else
+                snprintf(line, sizeof(line), "About %dh %02dm left in this book",
+                         mins / 60, mins % 60);
             draw_text(24, y, FONT_M16, line, Color::DarkGray); y += 36;
         }
     }
     muse_power_t pw = muse_state_power();
     int pct = pw.battery_pct > 100 ? 100 : pw.battery_pct;
     if (pct >= 0) {
-        /* Rough ETA at a typical 12%/day reading drain; labelled. */
-        snprintf(line, sizeof(line), "Battery %d%% - roughly %.1f days of reading",
-                 pct, pct / 12.0);
+        if (pw.usb || pw.charging)
+            snprintf(line, sizeof(line), "Battery %d%% - charging", pct);
+        else
+            /* Rough ETA at a typical 12%/day reading drain; labelled. */
+            snprintf(line, sizeof(line), "Battery %d%% - roughly %.1f days of reading",
+                     pct, pct / 12.0);
         draw_wrapped(24, y, g_w - 48, FONT_M16, line, 2, 4, false); y += 52;
     }
     /* Storage meter */
     struct statvfs vfs;
-    if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks) {
+    if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks && vfs.f_frsize) {
         uint64_t total = (uint64_t)vfs.f_blocks * vfs.f_frsize;
         uint64_t freeb = (uint64_t)vfs.f_bfree * vfs.f_frsize;
         if (freeb > total) freeb = total;   /* corrupt vfs: no negative meter */

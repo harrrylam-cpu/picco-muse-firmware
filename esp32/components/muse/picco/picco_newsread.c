@@ -331,7 +331,7 @@ void picco_news_delete_now(const char *path)
     for (int k = 2; k < 20; k++) {
         struct stat tst;
         if (stat(trash, &tst) != 0) break;
-        snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%d-%.176s",
+        snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-dup%d-%.173s",
                  (long)time(NULL), k, base ? base + 1 : path);
     }
     if (rename(path, trash) != 0 && remove(path) != 0 && errno != ENOENT) {
