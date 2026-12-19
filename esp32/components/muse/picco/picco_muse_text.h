@@ -41,8 +41,10 @@ typedef struct {
 esp_err_t picco_muse_send_text(const char *prompt);
 /* Harry's "Fresh news": dash researches and writes a briefing, live. */
 esp_err_t picco_muse_fresh_news(void);
-/* Tap-driven follow-up: Harry tapped one of dash's OPTIONS choices. */
-esp_err_t picco_muse_tap_option(const char *choice);
+/* Tap-driven follow-up: Harry tapped one of dash's OPTIONS choices.
+ * briefing=true only for Fresh news: themed Trivia/Adventure/History
+ * batches must not overwrite the briefing cache / seen headlines. */
+esp_err_t picco_muse_tap_option(const char *choice, bool briefing);
 void picco_muse_cancel(void);
 /* Re-send the last prompt verbatim (Retry tap after a failure). */
 esp_err_t picco_muse_retry_last(void);

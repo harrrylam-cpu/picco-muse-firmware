@@ -15,12 +15,14 @@
 #include "picco_heavy.h"
 #include "picco_sync.h"
 #include "picco_newsresume.h"
+#include "picco_muse_seen.h"
 #include "muse_link.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -78,10 +80,7 @@ static int s_sub_status, s_post_status;
 static uint32_t s_gen;        /* bumped per turn; stale frames dropped */
 static char s_note_id[80], s_parent_id[80];
 static char s_delta_msg[80];
-static char s_seen[16][80];   /* final message ids already committed
-                               * (interim finals can exceed 4; a repeat
-                               * final past the cap appended twice) */
-static int s_seen_count;
+static picco_muse_seen_t s_seen;   /* final ids already committed (ring) */
 static bool s_have_final;
 static int64_t s_started_us, s_last_event_us;
 /* Diagnosis + one safe retry (Harry 2026-12-18: turn landed in his OTHER
@@ -115,12 +114,15 @@ static void append_prefs(char *prompt, size_t cap)
     if (s_prefs[0]) {
         size_t used = strlen(prompt);
         snprintf(prompt + used, cap - used,
-                 "\nHarry's topic preferences (thumbs up/down): %.400s",
-                 s_prefs);
+                 "\nHarry's topic preferences (thumbs up/down): %.*s",
+                 (int)picco_news_utf8_fit(s_prefs, 400), s_prefs);
     }
     xSemaphoreGive(s_lock);
 }
 static bool s_news_turn;
+static bool s_briefing_turn;   /* Fresh news only: themed batches must
+                                * not overwrite the briefing cache or
+                                * pollute the seen-headlines list */
 static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
 static bool s_sync_paused_by_us;   /* sync parked for this turn */
 static bool s_queued;              /* turn waiting for heavy slot/link */
@@ -226,7 +228,16 @@ static void set_stage_locked(const char *stage, const char *msg)
     set_status_locked(msg);
 }
 
-static void save_reply_locked(void)
+/* What is actually below the status line depends on the turn:
+ * "cached briefing below" on a story/typed turn was just wrong. */
+static const char *below_locked(void)
+{
+    if (s_state.news && s_briefing_turn) return "cached briefing below";
+    if (s_state.news) return "articles below";
+    return "tap Retry";
+}
+
+static void save_reply_locked(bool complete)
 {
     if (!picco_sd_mounted() || !s_reply || !s_reply[0]) return;
     mkdir("/sdcard/muse", 0775);
@@ -252,13 +263,18 @@ static void save_reply_locked(void)
         if (fclose(f) != 0)
             ESP_LOGW(TAG, "saved reply close failed: %s", path);
     }
-    if (s_state.news) {
+    if (s_state.news && s_briefing_turn) {
         /* Seen headlines: never repeat an article (Harry). Headline =
          * a non-bullet line after a blank line (or at the top). */
         mkdir("/sdcard/.picco_state", 0775);   /* before seen file */
         {
             FILE *sf = fopen("/sdcard/.picco_state/seen-headlines.txt", "ab");
             if (sf) {
+                /* Dedupe within the batch: a repeated headline (or a
+                 * cancel-then-retry of the same batch) appended
+                 * duplicates that burned the exclusion budget. */
+                static EXT_RAM_BSS_ATTR char batch[40][96];
+                int batch_n = 0;
                 const char *p = s_reply;
                 bool line_start = true, prev_blank = true;
                 while (*p) {
@@ -268,8 +284,16 @@ static void save_reply_locked(void)
                     if (line_start && prev_blank &&
                         picco_news_seen_headline(p, len, head,
                                                  sizeof(head))) {
-                        fputs(head, sf);
-                        fputc('\n', sf);
+                        bool dup = false;
+                        for (int i = 0; i < batch_n && !dup; i++)
+                            dup = strcasecmp(batch[i], head) == 0;
+                        if (!dup) {
+                            if (batch_n < 40)
+                                strlcpy(batch[batch_n++], head,
+                                        sizeof(batch[0]));
+                            fputs(head, sf);
+                            fputc('\n', sf);
+                        }
                     }
                     /* CRLF blank line is "\r", not empty: without
                      * this every CRLF headline was missed. */
@@ -281,8 +305,12 @@ static void save_reply_locked(void)
                 fclose(sf);
             }
         }
-        /* The briefing cache: what Today/Dash show when live is unreachable,
-         * and what the cron-published briefing.txt would otherwise supply. */
+        /* The briefing cache: what Today/Dash show when live is
+         * unreachable. Only a settled, complete batch may replace
+         * it: Stop/timeout partials (2 articles in) used to wipe
+         * the good cached briefing. Seen headlines above still
+         * record partials — Harry saw those articles. */
+        if (!complete) return;
         char tmp[160], bak[160];
         snprintf(tmp, sizeof(tmp), "%s.part", BRIEFING_CACHE);
         snprintf(bak, sizeof(bak), "%s.bak", BRIEFING_CACHE);
@@ -312,7 +340,8 @@ static void save_reply_locked(void)
 
 /* End the turn. Caller holds the lock; requests are cancelled outside it
  * (cancel may wait on Link's session task, which calls our callbacks). */
-static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int64_t *cancel_post)
+static void finish_locked(bool ok, bool complete, const char *status,
+                          int64_t *cancel_sub, int64_t *cancel_post)
 {
     *cancel_sub = s_sub_id;
     *cancel_post = s_post_id;
@@ -326,7 +355,7 @@ static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int6
     s_queued = false;
     s_state.ok = ok;
     s_state.failed = !ok && !s_retry_at_us;   /* not while auto-retry waits */
-    if (ok) save_reply_locked();
+    if (ok) save_reply_locked(complete);
     set_status_locked(status);
 }
 
@@ -345,10 +374,10 @@ static void fail_locked(const char *status, int64_t *cancel_sub, int64_t *cancel
         s_retry_at_us = esp_timer_get_time() + 3000000LL;
         char msg[80];
         snprintf(msg, sizeof(msg), "%s failed - retrying once...", s_stage);
-        finish_locked(false, msg, cancel_sub, cancel_post);
+        finish_locked(false, false, msg, cancel_sub, cancel_post);
         return;
     }
-    finish_locked(false, status, cancel_sub, cancel_post);
+    finish_locked(false, false, status, cancel_sub, cancel_post);
 }
 
 static bool related_locked(const char *msg, const char *reply_to)
@@ -382,15 +411,13 @@ static bool fallback_locked(const char *event, const char *msg)
 
 static bool seen_locked(const char *msg)
 {
-    for (int i = 0; i < s_seen_count; i++)
-        if (strcmp(s_seen[i], msg) == 0) return true;
-    return false;
+    return picco_muse_seen_contains(&s_seen, msg);
 }
 
 static void commit_final_locked(const char *msg, const char *text)
 {
     if (!text[0] || seen_locked(msg)) return;
-    if (s_seen_count < 16) strlcpy(s_seen[s_seen_count++], msg, sizeof(s_seen[0]));
+    picco_muse_seen_add(&s_seen, msg);
     if (s_committed[0]) append_text(s_committed, REPLY_MAX, "\n\n");
     append_text(s_committed, REPLY_MAX, text);
     if (strcmp(s_delta_msg, msg) == 0) {
@@ -505,7 +532,13 @@ static void parse_event_locked(const char *line)
     }
     s_ev_accepted++;
     s_last_event_us = esp_timer_get_time();
-    if (strcmp(event, "delta.message_start") == 0) {
+    if ((strcmp(event, "delta.message_start") == 0 ||
+         strcmp(event, "delta.text_append") == 0) && seen_locked(msg)) {
+        /* Repeat stream of a final already committed: appending it
+         * again showed the same text twice (committed + delta). */
+        ESP_LOGI(TAG, "event %s msg=%s DROPPED (final already committed)",
+                 event, msg);
+    } else if (strcmp(event, "delta.message_start") == 0) {
         if (strcmp(s_delta_msg, msg) != 0) {
             if (s_delta[0] && s_delta_msg[0])
                 commit_final_locked(s_delta_msg, s_delta);
@@ -576,8 +609,8 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
     if (status) s_sub_status = status;
     if (s_sub_status >= 400) {
         char msg[80];
-        snprintf(msg, sizeof(msg), "dash reply failed (%d) - cached briefing below",
-                 s_sub_status);
+        snprintf(msg, sizeof(msg), "dash reply failed (%d) - %s",
+                 s_sub_status, below_locked());
         ESP_LOGW(TAG, "subscribe HTTP %d - failing turn", s_sub_status);
         fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
@@ -647,8 +680,8 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     s_post_id = 0;
     if (s_post_status != 200) {
         char msg[80];
-        snprintf(msg, sizeof(msg), "dash didn't take it (%d) - cached briefing below",
-                 s_post_status);
+        snprintf(msg, sizeof(msg), "dash didn't take it (%d) - %s",
+                 s_post_status, below_locked());
         fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(cancel_sub, 0);
@@ -694,7 +727,8 @@ static bool open_req(bool sub, const char *path, int64_t *out_id)
     return *out_id != 0;
 }
 
-static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
+static esp_err_t send_turn_retry(const char *prompt, bool news,
+                                 bool briefing, bool is_retry)
 {
     if (!prompt || !prompt[0]) return ESP_ERR_INVALID_ARG;
     ensure_lock();
@@ -731,10 +765,13 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
             if (prompt != s_prompt_full)
                 strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
             s_news_turn = news; s_state.news = news;
+            s_briefing_turn = briefing;
             if (!is_retry) { s_retried = false; s_timeout_retried = false; }
             s_retry_at_us = esp_timer_get_time() + 1000000LL;
             s_queued = true;
             s_state.busy = true;
+            s_state.elapsed_s = 0;   /* not the last turn's clock */
+            if (!news && s_reply) s_reply[0] = '\0';
             s_started_us = esp_timer_get_time();
             set_status_locked(owner == PICCO_HEAVY_SYNC
                                   ? "Queued - pausing sync for dash..."
@@ -752,9 +789,12 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
         if (prompt != s_prompt_full)
             strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
         s_news_turn = news; s_state.news = news; s_retried = false;
+        s_briefing_turn = briefing;
         s_timeout_retried = false; s_state.failed = false;
         s_queued = true;
         s_state.busy = true;
+        s_state.elapsed_s = 0;
+        if (!news && s_reply) s_reply[0] = '\0';
         s_started_us = esp_timer_get_time();
         s_retry_at_us = esp_timer_get_time() + 5000000LL;
         set_status_locked("Queued - waiting for dash link...");
@@ -781,6 +821,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     if (!node || !node[0]) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_state.news = news;
+        s_briefing_turn = briefing;
         s_state.busy = false;
         s_queued = false;
         s_retry_at_us = 0;
@@ -806,7 +847,10 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
         s_queued = false;
         s_state.ok = false;
         s_retry_at_us = 0;
-        set_status_locked("Out of memory - cached briefing below");
+        s_briefing_turn = briefing;
+        char oom[80];
+        snprintf(oom, sizeof(oom), "Out of memory - %s", below_locked());
+        set_status_locked(oom);
         release_heavy_locked();
         xSemaphoreGive(s_lock);
         return ESP_ERR_NO_MEM;
@@ -820,7 +864,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     s_ack[0] = '\0';
     s_sub_status = s_post_status = 0;
     s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
-    s_seen_count = 0;
+    picco_muse_seen_clear(&s_seen);
     s_have_final = false;
     s_ev_seen = s_ev_accepted = s_ev_dropped = 0;
     s_last_seq_live = s_last_seq_row = 0;
@@ -833,6 +877,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     if (prompt != s_prompt_full)
         strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
     s_news_turn = news;
+    s_briefing_turn = briefing;
     ESP_LOGI(TAG, "turn start node=%s link_ready=%d dma_free=%u dma_largest=%u internal_free=%u%s",
              node, (int)muse_link_req_ready(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
@@ -840,7 +885,11 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              is_retry ? " (retry)" : "");
     s_started_us = s_last_event_us = esp_timer_get_time();
-    strlcpy(s_state.prompt, prompt, sizeof(s_state.prompt));
+    s_state.elapsed_s = 0;
+    /* Whole UTF-8: a byte cut left tofu in the saved prompt. */
+    size_t pn = picco_news_utf8_fit(prompt, sizeof(s_state.prompt) - 1);
+    memcpy(s_state.prompt, prompt, pn);
+    s_state.prompt[pn] = '\0';
     s_state.busy = true;
     s_state.ok = false;
     s_state.failed = false;
@@ -885,8 +934,12 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     if (!ok) {
         int64_t cancel_sub = 0, cancel_post = 0;
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (s_state.busy) fail_locked("Couldn't reach dash - cached briefing below",
-                                      &cancel_sub, &cancel_post);
+        if (s_state.busy) {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "Couldn't reach dash - %s",
+                     below_locked());
+            fail_locked(msg, &cancel_sub, &cancel_post);
+        }
         xSemaphoreGive(s_lock);
         cancel_both(sub_id ? sub_id : cancel_sub, post_id ? post_id : cancel_post);
         return ESP_FAIL;
@@ -898,7 +951,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
 
 esp_err_t picco_muse_send_text(const char *prompt)
 {
-    return send_turn_retry(prompt, false, false);
+    return send_turn_retry(prompt, false, false, false);
 }
 
 /* Seen-headline exclusion list (tail of the SD file) appended to
@@ -955,9 +1008,16 @@ static void append_seen_exclusion(char *prompt, size_t cap)
     }
     if (!start[0]) return;
     size_t used = strlen(prompt);
-    snprintf(prompt + used, cap - used,
-             "\nDo NOT repeat any of these seen headlines or their "
-             "stories:\n%s", start);
+    const char *hdr = "\nDo NOT repeat any of these seen headlines or "
+                      "their stories:\n";
+    size_t room = cap > used + strlen(hdr) + 1
+                      ? cap - used - strlen(hdr) - 1 : 0;
+    /* Whole headlines/UTF-8 only: a byte-truncated tail sent invalid
+     * UTF-8 to dash and half a headline excludes nothing. */
+    size_t fit = picco_news_utf8_fit(start, room);
+    while (fit && start[fit - 1] != '\n') fit--;
+    if (fit) snprintf(prompt + used, cap - used, "%s%.*s", hdr,
+                      (int)fit, start);
 }
 
 esp_err_t picco_muse_fresh_news(void)
@@ -987,15 +1047,15 @@ esp_err_t picco_muse_fresh_news(void)
         "'New items' and 'Categories'.");
     append_prefs(prompt, sizeof(prompt));
     append_seen_exclusion(prompt, sizeof(prompt));
-    return send_turn_retry(prompt, true, false);
+    return send_turn_retry(prompt, true, true, false);
 }
 
-esp_err_t picco_muse_tap_option(const char *choice)
+esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
 {
     if (!choice || !choice[0]) return ESP_ERR_INVALID_ARG;
     static char q[4096];
     snprintf(q, sizeof(q),
-             "[Tapped on my Picco] %.160s\nAnswer in the same doomscroll "
+             "[Tapped on my Picco] %.*s\nAnswer in the same doomscroll "
              "format: articles one per page, headline + at least 5 short "
              "bullets, blank line between, NO intro or title-only page, "
              "then OPTIONS: with 4 choices (always New items and "
@@ -1004,10 +1064,12 @@ esp_err_t picco_muse_tap_option(const char *choice)
              "that article, first 4 categories). Plain text "
              "under 11000 characters. For a new "
              "batch give 25 articles. Never repeat a seen article.",
-             choice);
+             (int)picco_news_utf8_fit(choice, 160), choice);
     append_prefs(q, sizeof(q));
-    append_seen_exclusion(q, sizeof(q));
-    return send_turn_retry(q, true, false);
+    /* Seen headlines are news-only: appending them to a Trivia/
+     * Adventure prompt wasted budget and confused the theme. */
+    if (briefing) append_seen_exclusion(q, sizeof(q));
+    return send_turn_retry(q, true, briefing, false);
 }
 
 void picco_muse_cancel(void)
@@ -1021,7 +1083,7 @@ void picco_muse_cancel(void)
          * BEFORE unparking it. Unparking first (the old order) let
          * sync wake and start TLS while dash still owned the slot. */
         bool heavy_held = s_heavy_held;
-        finish_locked(s_reply && s_reply[0] != '\0', "Stopped",
+        finish_locked(s_reply && s_reply[0] != '\0', false, "Stopped",
                       &cancel_sub, &cancel_post);
         if (!heavy_held) {
             /* Queued turn: we never took the slot, sync still owns
@@ -1041,7 +1103,7 @@ esp_err_t picco_muse_retry_last(void)
 {
     ensure_lock();
     static char prompt[4096];   /* not 4k of UI stack */
-    bool news;
+    bool news, briefing;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_state.busy || !s_prompt_full[0]) {
         xSemaphoreGive(s_lock);
@@ -1049,10 +1111,11 @@ esp_err_t picco_muse_retry_last(void)
     }
     strlcpy(prompt, s_prompt_full, sizeof(prompt));
     news = s_news_turn;
+    briefing = s_briefing_turn;
     s_timeout_retried = false;   /* Harry's tap re-arms the auto-retry */
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "retry-last tap: re-sending prompt verbatim");
-    return send_turn_retry(prompt, news, false);
+    return send_turn_retry(prompt, news, briefing, false);
 }
 
 void picco_muse_tick(void)
@@ -1073,7 +1136,7 @@ void picco_muse_tick(void)
     xSemaphoreGive(s_lock);
     if (fire_retry) {
         ESP_LOGI(TAG, "auto-retrying turn once (same prompt)");
-        send_turn_retry(s_prompt_full, s_news_turn, true);
+        send_turn_retry(s_prompt_full, s_news_turn, s_briefing_turn, true);
         return;
     }
     /* Re-subscribe if the reply stream ended mid-turn. */
@@ -1116,6 +1179,28 @@ void picco_muse_tick(void)
     int64_t cancel_sub = 0, cancel_post = 0;
     bool done = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy && s_queued) {
+        /* Queued clock ticks too (it showed the last turn's elapsed
+         * forever), and a queue that never fires (link down, heavy
+         * owner wedged) must not hold the device awake all night:
+         * same 10-minute cap as a running turn. */
+        int64_t now = esp_timer_get_time();
+        uint32_t elapsed = (uint32_t)((now - s_started_us) / 1000000);
+        if (elapsed != s_state.elapsed_s) {
+            s_state.elapsed_s = elapsed;
+            s_state.seq++;
+        }
+        if (now - s_started_us > TIMEOUT_ABS_US) {
+            bool heavy_held = s_heavy_held;
+            s_retry_at_us = 0;
+            char msg[80];
+            snprintf(msg, sizeof(msg), "dash queued too long - %s",
+                     below_locked());
+            finish_locked(false, false, msg, &cancel_sub, &cancel_post);
+            if (!heavy_held) picco_sync_pause_for_dash(false);
+            done = true;
+        }
+    }
     if (s_state.busy && !s_queued) {
         int64_t now = esp_timer_get_time();
         uint32_t elapsed = (uint32_t)((now - s_started_us) / 1000000);
@@ -1124,7 +1209,7 @@ void picco_muse_tick(void)
             s_state.seq++;   /* the status line's clock */
         }
         if (s_have_final && now - s_last_event_us > SETTLE_US) {
-            finish_locked(true, "Fresh from dash", &cancel_sub, &cancel_post);
+            finish_locked(true, true, "Fresh from dash", &cancel_sub, &cancel_post);
             done = true;
         } else if (now - s_started_us > TIMEOUT_ABS_US ||
                    (now - s_started_us > TIMEOUT_US &&
@@ -1144,7 +1229,7 @@ void picco_muse_tick(void)
                      (unsigned)strlen(s_reply));
             bool have = s_reply[0] != '\0';
             if (have) {
-                finish_locked(true, "dash took long - here's what arrived",
+                finish_locked(true, false, "dash took long - here's what arrived",
                               &cancel_sub, &cancel_post);
             } else if (s_acked) {
                 /* Dash took the turn but no reply event arrived: the
@@ -1161,16 +1246,18 @@ void picco_muse_tick(void)
                      * by the fallback matcher. */
                     s_timeout_retried = true;
                     s_retry_at_us = now + 3000000LL;
-                    finish_locked(false, "dash took long - retrying once...",
+                    finish_locked(false, false, "dash took long - retrying once...",
                                   &cancel_sub, &cancel_post);
                 } else {
-                    finish_locked(false,
+                    finish_locked(false, false,
                                   "dash got it, no reply - tap Retry",
                                   &cancel_sub, &cancel_post);
                 }
             } else {
-                fail_locked("dash timed out - cached briefing below",
-                            &cancel_sub, &cancel_post);
+                char msg[80];
+                snprintf(msg, sizeof(msg), "dash timed out - %s",
+                         below_locked());
+                fail_locked(msg, &cancel_sub, &cancel_post);
             }
             done = true;
         }

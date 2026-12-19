@@ -13621,7 +13621,7 @@ static void news_maybe_prefetch(void)
     s_news_append_pending = true;
     char more[160];
     news_more_prompt(more, sizeof(more));
-    if (picco_muse_tap_option(more) != ESP_OK)
+    if (picco_muse_tap_option(more, !news_themed()) != ESP_OK)
         s_news_append_pending = false;
     else
         toast("Loading more articles...");
@@ -13646,7 +13646,7 @@ static void news_next_action(void)
         news_begin_new_batch();
         char more[160];
         news_more_prompt(more, sizeof(more));
-        if (picco_muse_tap_option(more) != ESP_OK)
+        if (picco_muse_tap_option(more, !news_themed()) != ESP_OK)
             s_news_expect_new = false;
         toast("Loading more articles...");
     }
@@ -13873,7 +13873,7 @@ static void open_dash_prompt(const char *title, const char *choice)
     picco_muse_get_state(&st);
     if (st.busy) { toast("dash is busy"); enter_page(HUB_MUSE_CHAT); return; }
     news_begin_new_batch();
-    if (picco_muse_tap_option(choice) != ESP_OK) {
+    if (picco_muse_tap_option(choice, !news_themed()) != ESP_OK) {
         s_news_expect_new = false;
         toast("dash is busy or offline");
     }
@@ -14088,7 +14088,7 @@ static void news_grid_action(int idx)
     toast(label);
     news_begin_new_batch();
     /* Queues/pauses sync inside picco_muse_text when TLS is busy. */
-    if (picco_muse_tap_option(q) != ESP_OK) {
+    if (picco_muse_tap_option(q, !news_themed()) != ESP_OK) {
         s_news_expect_new = false;
         toast("dash is busy or offline");
     }
@@ -14102,7 +14102,11 @@ static void render_muse_chat(Screen &screen)
     picco_muse_get_state(&st);
     const char *reply = picco_muse_reply();
     bool live = reply[0] != '\0';
-    const char *raw = live ? reply : picco_briefing_text();
+    /* Ask mode: the cached briefing is not dash's answer to a typed
+     * question — showing it under "Ask dash" while fetching (or
+     * after a failure) read as a reply Harry never asked for. */
+    const char *raw = live ? reply
+                      : s_news_mode ? picco_briefing_text() : "";
     const char *body = news_body_and_options(raw, !st.busy);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
@@ -14374,7 +14378,8 @@ static void render_muse_chat(Screen &screen)
             char counter[32];
             snprintf(counter, sizeof(counter), "%d / %d",
                      s_news_page + 1, n_art);
-            draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
+            draw_text(s_news_mode ? g_w - 70 : g_w - 190, 66,
+                      FONT_M14, counter, Color::DarkGray);
         }
         int y = top;
         if (!picco_news_has_text(buf))
@@ -14417,7 +14422,12 @@ static void render_muse_chat(Screen &screen)
             s_news_sugg_count = 0;
         }
         char empty_msg[192];
-        if (s_news_mode && news_themed())
+        if (!s_news_mode)
+            strlcpy(empty_msg,
+                    "No answer yet. Tap Type below to ask dash, or "
+                    "Fresh news for a live briefing.",
+                    sizeof(empty_msg));
+        else if (news_themed())
             snprintf(empty_msg, sizeof(empty_msg),
                      "No %s yet. Tap %s below and dash will fetch a "
                      "fresh batch.", s_news_theme, s_news_theme);
@@ -14429,6 +14439,11 @@ static void render_muse_chat(Screen &screen)
         draw_wrapped(30, 200, g_w - 60, FONT_M16, empty_msg,
                      6, 6, true, Color::DarkGray);
     }
+    if (!s_news_mode)
+        /* Ask had a keyboard target + handler but no button ever
+         * rendered it: typed questions were unreachable from here. */
+        draw_button(screen, Rect{(int16_t)(g_w - 114), 58, 100, 36},
+                    "Type", ACT_PICCO_MUSE_TYPE);
     if (s_news_mode && st.busy) {
         /* Loading: cute dash + small text only (Harry: no owl). */
         draw_dash_cute(screen, 14, bottom + 4, 3, PET_THINK);
@@ -17726,7 +17741,10 @@ static void kb_submit(void)
         s_news_page = 0;
         s_news_offsets[0] = 0;
         if (picco_muse_send_text(s_kb_buf) == ESP_OK) kb_clear_draft();
-        else kb_save_draft();   /* reopen Type to resend, not retype */
+        else {
+            kb_save_draft();   /* reopen Type to resend, not retype */
+            toast("dash is busy - question kept, tap Type to resend");
+        }
         enter_page(HUB_MUSE_CHAT);
         break;
     }
@@ -18017,7 +18035,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 if (s_news_mode) news_begin_new_batch();
                 else s_news_page = 0;
                 s_news_offsets[0] = 0;
-                if (picco_muse_tap_option(s_news_options[i]) != ESP_OK) {
+                if (picco_muse_tap_option(s_news_options[i], !news_themed()) != ESP_OK) {
                     s_news_expect_new = false;
                     toast("dash is busy or offline");
                 }
@@ -18054,9 +18072,16 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_MUSE_QUICK2: {
         char q[192];
-        snprintf(q, sizeof(q), "Briefly summarize '%s' without major spoilers.",
-                 picco_reader_is_open() ? picco_reader_title() : "my latest reading list");
-        picco_muse_send_text(q);
+        const char *title = picco_reader_is_open()
+                                ? picco_reader_title()
+                                : "my latest reading list";
+        snprintf(q, sizeof(q),
+                 "Briefly summarize '%.*s' without major spoilers.",
+                 (int)picco_news_utf8_fit(title, 120), title);
+        if (picco_muse_send_text(q) != ESP_OK)
+            toast("dash is busy - try again in a bit");
+        else
+            s_news_mode = false;
         request_draw();
         break;
     }
