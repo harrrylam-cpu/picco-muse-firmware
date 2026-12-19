@@ -3,6 +3,7 @@
  */
 
 #include "picco_opds.h"
+#include "picco_opds_parse.h"
 #include "picco_hw.h"
 
 #include <ctype.h>
@@ -85,6 +86,9 @@ void picco_opds_init(void)
 bool picco_opds_add_server(const char *name, const char *url, const char *search_tmpl)
 {
     if (!name || !url || !url[0] || s_server_count >= PICCO_OPDS_MAX_SERVERS) return false;
+    /* Skip over-long URLs rather than truncating into a wrong host/path. */
+    if (strlen(url) >= sizeof(s_servers[0].url)) return false;
+    if (search_tmpl && strlen(search_tmpl) >= sizeof(s_servers[0].search_tmpl)) return false;
     for (int i = 0; i < s_server_count; ++i) {
         if (strcmp(s_servers[i].url, url) == 0) return false;   /* already there */
     }
@@ -142,43 +146,45 @@ static void extract_tag(const char *start, const char *end, const char *open_tag
     a++;
     const char *b = strstr(a, close_tag);
     if (!b || b > end) return;
+    if (strncmp(a, "<![CDATA[", 9) == 0) {
+        a += 9;
+        const char *cd = strstr(a, "]]>");
+        if (cd && cd < b) b = cd;
+    }
     size_t n = (size_t)(b - a);
     if (n >= cap) n = cap - 1;
     memcpy(out, a, n);
     out[n] = '\0';
+    picco_opds_trim_utf8(out);
+    picco_opds_xml_decode(out);
 }
 
-static void extract_attr(const char *tag_start, const char *tag_end, const char *attr, char *out, size_t cap)
+/* Returns false if the value would truncate (caller skips the link:
+ * a truncated signed href fetches the wrong thing). */
+static bool extract_attr(const char *tag_start, const char *tag_end, const char *attr, char *out, size_t cap)
 {
     out[0] = '\0';
-    const char *p = strstr(tag_start, attr);
-    if (!p || p >= tag_end) return;
-    p += strlen(attr);
+    size_t alen = strlen(attr);
+    const char *p = tag_start;
+    while ((p = strstr(p, attr)) != NULL && p < tag_end) {
+        /* Require a word boundary so data-href= / values containing
+         * href= don't match. */
+        if (p > tag_start && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n')) break;
+        p += alen;
+    }
+    if (!p || p >= tag_end) return true;
+    p += alen;
     char q = *p;
-    if (q != '"' && q != '\'') return;
+    if (q != '"' && q != '\'') return true;
     p++;
     const char *e = strchr(p, q);
-    if (!e || e > tag_end) return;
+    if (!e || e > tag_end) return true;
     size_t n = (size_t)(e - p);
-    if (n >= cap) n = cap - 1;
+    if (n >= cap) return false;
     memcpy(out, p, n);
     out[n] = '\0';
-}
-
-static void resolve_url(const char *base, const char *href, char *out, size_t cap)
-{
-    if (strncmp(href, "http://", 7) == 0 || strncmp(href, "https://", 8) == 0) {
-        strlcpy(out, href, cap);
-        return;
-    }
-    const char *scheme_end = strstr(base, "://");
-    const char *host_end = scheme_end ? strchr(scheme_end + 3, '/') : NULL;
-    size_t origin_len = host_end ? (size_t)(host_end - base) : strlen(base);
-    if (href[0] == '/') {
-        snprintf(out, cap, "%.*s%s", (int)origin_len, base, href);
-    } else {
-        snprintf(out, cap, "%.*s/%s", (int)origin_len, base, href);
-    }
+    picco_opds_xml_decode(out);
+    return true;
 }
 
 esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out, int *out_count)
@@ -232,26 +238,34 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         extract_tag(p, end, "<title", "</title>", e->title, sizeof(e->title));
         extract_tag(p, end, "<name", "</name>", e->author, sizeof(e->author));
 
-        /* Prefer epub/cbz acquisition link; fall back to subsection link */
+        /* Prefer epub/cbz acquisition; a PDF/other acquisition link is
+         * only a fallback (keep scanning for epub/cbz), then sub-feed. */
         const char *lp = p;
         char fallback_href[224] = {0};
+        char acq_href[224] = {0};
         while ((lp = strstr(lp, "<link")) != NULL && lp < end) {
             const char *le = strchr(lp, '>');
             if (!le || le > end) break;
             char href[224], type[96], rel[96];
-            extract_attr(lp, le, "href=", href, sizeof(href));
+            bool fits = extract_attr(lp, le, "href=", href, sizeof(href));
             extract_attr(lp, le, "type=", type, sizeof(type));
             extract_attr(lp, le, "rel=", rel, sizeof(rel));
-            if (href[0]) {
-                if (strstr(type, "epub") || strstr(type, "cbz") || strstr(rel, "acquisition")) {
-                    resolve_url(url, href, e->href, sizeof(e->href));
-                    e->is_download = true;
+            if (fits && href[0]) {
+                if (strstr(type, "epub") || strstr(type, "cbz")) {
+                    if (picco_opds_resolve(url, href, e->href, sizeof(e->href)))
+                        e->is_download = true;
                     break;
+                } else if (!acq_href[0] && strstr(rel, "acquisition")) {
+                    picco_opds_resolve(url, href, acq_href, sizeof(acq_href));
                 } else if (!fallback_href[0] && strstr(type, "atom+xml")) {
-                    resolve_url(url, href, fallback_href, sizeof(fallback_href));
+                    picco_opds_resolve(url, href, fallback_href, sizeof(fallback_href));
                 }
             }
             lp = le + 1;
+        }
+        if (!e->href[0] && acq_href[0]) {
+            strlcpy(e->href, acq_href, sizeof(e->href));
+            e->is_download = true;
         }
         if (!e->href[0] && fallback_href[0]) {
             strlcpy(e->href, fallback_href, sizeof(e->href));

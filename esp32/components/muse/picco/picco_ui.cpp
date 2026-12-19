@@ -11789,7 +11789,11 @@ static void render_opds(Screen &screen)
         for (int i = 0; i < 15; i++) labels[i] = OPDS_PRESETS[i].label;
         draw_preset_chips(screen, labels, 124);
     }
-    draw_text(16, 272, FONT_M14, s_opds_status, Color::DarkGray);
+    {
+        char st[128];
+        ellipsize_to(st, sizeof(st), FONT_M14, s_opds_status, g_w - 32);
+        draw_text(16, 272, FONT_M14, st, Color::DarkGray);
+    }
 
     const int top = 298;
     const int row_h = 64;
@@ -11798,10 +11802,15 @@ static void render_opds(Screen &screen)
         Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
         auto &t = screen.frame().target();
         t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char line1[64];
-        snprintf(line1, sizeof(line1), "%s%.56s", e.is_download ? "[DL] " : "> ", e.title);
+        char raw[96], line1[96];
+        snprintf(raw, sizeof(raw), "%s%s", e.is_download ? "[DL] " : "> ", e.title);
+        ellipsize_to(line1, sizeof(line1), FONT_M16, raw, r.width - 24);
         draw_text(r.x + 12, r.y + 12, FONT_M16, line1);
-        if (e.author[0]) draw_text(r.x + 12, r.y + 40, FONT_M14, e.author, Color::DarkGray);
+        if (e.author[0]) {
+            char auth[80];
+            ellipsize_to(auth, sizeof(auth), FONT_M14, e.author, r.width - 24);
+            draw_text(r.x + 12, r.y + 40, FONT_M14, auth, Color::DarkGray);
+        }
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
     }
     if (s_opds_count > OPDS_PER_PAGE) {
