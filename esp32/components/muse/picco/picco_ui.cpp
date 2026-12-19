@@ -4005,7 +4005,7 @@ static void render_updates(Screen &screen)
     else
         strlcpy(rows[n].label, "Check for updates", sizeof(rows[n].label));
     { char ver[48]; version_display(up.latest_version[0] ? up.latest_version : "?", ver, sizeof(ver));
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Latest %.24s  %.30s", ver, up.status); }
+      snprintf(rows[n].sub, sizeof(rows[n].sub), "Latest %.24s  %.60s", ver, up.status); }
     rows[n].enabled = !up.running;
     n++;
     strlcpy(rows[n].label, "Revert to previous", sizeof(rows[n].label));
@@ -4042,8 +4042,11 @@ static void render_updates(Screen &screen)
         Rect r{14, (int16_t)(150 + i * 78), (int16_t)(g_w - 28), 70};
         if (r.y + r.height > g_h - 8) break;
         t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray), 2, 12);
-        draw_text(r.x + 16, r.y + 10, FONT_M16, rows[i].label, rows[i].enabled ? Color::Black : Color::DarkGray);
-        draw_wrapped(r.x + 16, r.y + 38, r.width - 32, FONT_M14, rows[i].sub, 1, 4, false);
+        char lab[64], sub[96];
+        ellipsize_to(lab, sizeof(lab), FONT_M16, rows[i].label, r.width - 32);
+        ellipsize_to(sub, sizeof(sub), FONT_M14, rows[i].sub, r.width - 32);
+        draw_text(r.x + 16, r.y + 10, FONT_M16, lab, rows[i].enabled ? Color::Black : Color::DarkGray);
+        draw_text(r.x + 16, r.y + 42, FONT_M14, sub, rows[i].enabled ? Color::Black : Color::DarkGray);
         if (rows[i].enabled)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i));
     }

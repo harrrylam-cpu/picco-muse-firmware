@@ -218,8 +218,18 @@ void picco_update_boot_check(void)
     if (boots > TRIAL_MAX_BOOTS) {
         const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prev);
         ESP_LOGE(TAG, "new firmware failed %d start-ups: going back to %s", TRIAL_MAX_BOOTS, prev[0] ? prev : "?");
-        nvs_trial_set(0, NULL);
-        if (p && p != esp_ota_get_running_partition() && esp_ota_set_boot_partition(p) == ESP_OK) esp_restart();
+        /* Clear the trial record only once the boot switch has actually
+         * succeeded: clearing first (old code) meant a missing/corrupt
+         * prev label stranded the device on the bad build with no retry.
+         * Keeping it re-attempts next boot; mark_healthy (60 s up) still
+         * clears it if this build proves itself after all. */
+        if (p && p != esp_ota_get_running_partition() &&
+            esp_ota_set_boot_partition(p) == ESP_OK) {
+            nvs_trial_set(0, NULL);
+            esp_restart();
+        }
+        ESP_LOGE(TAG, "rollback target '%s' unusable; staying on trial", prev[0] ? prev : "?");
+        s_on_trial = true;
         return;
     }
     nvs_trial_set((uint8_t)(boots + 1), NULL);
@@ -256,7 +266,20 @@ static void load_repo(void)
 
 esp_err_t picco_update_set_repo(const char *owner_repo)
 {
-    if (!owner_repo || !strchr(owner_repo, '/')) return ESP_ERR_INVALID_ARG;
+    /* Strict owner/repo: this string is interpolated into download URLs,
+     * so no truncation, spaces, extra slashes or dot segments. */
+    if (!owner_repo || strlen(owner_repo) >= sizeof(s_repo)) return ESP_ERR_INVALID_ARG;
+    const char *slash = strchr(owner_repo, '/');
+    if (!slash || slash == owner_repo || !slash[1] || strchr(slash + 1, '/') ||
+        strstr(owner_repo, ".."))
+        return ESP_ERR_INVALID_ARG;
+    for (const char *c = owner_repo; *c; ++c) {
+        char ch = *c;
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                  ch == '.' || ch == '/';
+        if (!ok) return ESP_ERR_INVALID_ARG;
+    }
     strlcpy(s_repo, owner_repo, sizeof(s_repo));
     nvs_handle_t h;
     esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
@@ -313,7 +336,15 @@ static char *http_get_text(const char *url, size_t max_len)
         if (out) {
             int n = esp_http_client_read_response(c, out, (int)max_len);
             if (n <= 0) { free(out); out = NULL; }
-            else out[n] = '\0';
+            else if ((size_t)n == max_len) {
+                /* Full buffer: probe for one more byte. A truncated
+                 * manifest/pin must never be parsed as if complete. */
+                char extra;
+                if (esp_http_client_read(c, &extra, 1) > 0) {
+                    ESP_LOGW(TAG, "text fetch over %u bytes; discarded", (unsigned)max_len);
+                    free(out); out = NULL;
+                } else out[n] = '\0';
+            } else out[n] = '\0';
         }
     }
     esp_http_client_cleanup(c);
@@ -336,8 +367,19 @@ static bool manifest_ok(const cJSON *j, char *ver, size_t ver_cap, char *url, si
     if (!cJSON_IsString(v) || !cJSON_IsString(u) || !cJSON_IsString(sh) || !cJSON_IsNumber(sz) ||
         !cJSON_IsString(bd) || strcmp(bd->valuestring, "boox-picco") != 0 ||
         strlen(sh->valuestring) != 64 || sz->valuedouble <= 0 || sz->valuedouble > MAX_IMAGE_BYTES ||
+        sz->valuedouble != (double)(size_t)sz->valuedouble ||
+        !v->valuestring[0] || strlen(v->valuestring) >= ver_cap ||
+        strlen(u->valuestring) >= url_cap ||
         strncmp(u->valuestring, "https://github.com/", 19) != 0)
         return false;
+    /* Reject rather than truncate (old strlcpy silently shortened the
+     * URL/version), and require a real hex digest. */
+    for (int i = 0; i < 64; ++i) {
+        char ch = sh->valuestring[i];
+        bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                   (ch >= 'A' && ch <= 'F');
+        if (!hex) return false;
+    }
     strlcpy(ver, v->valuestring, ver_cap);
     strlcpy(url, u->valuestring, url_cap);
     strlcpy(sha, sh->valuestring, 65);
@@ -399,9 +441,17 @@ static void fetch_remote_pin(void)
     if (!body) return;   /* no pin file: the normal case */
     char want[40] = {0};
     size_t k = 0;
-    for (const char *c = body; *c && *c != '\n' && *c != '\r' && k + 1 < sizeof(want); ++c)
-        if (*c != ' ' && *c != '\t') want[k++] = *c;
+    bool overlong = false;
+    for (const char *c = body; *c && *c != '\n' && *c != '\r'; ++c) {
+        if (*c == ' ' || *c == '\t') continue;
+        if (k + 1 >= sizeof(want)) { overlong = true; break; }
+        want[k++] = *c;
+    }
     free(body);
+    if (overlong) {   /* a truncated pin could same_build-match by sha */
+        ESP_LOGW(TAG, "remote pin line too long; ignored");
+        return;
+    }
     if (!want[0]) return;
     if (strcmp(want, "latest") == 0) {
         if (s_st.pin_version[0]) picco_update_set_pin(NULL);
@@ -502,7 +552,13 @@ static esp_err_t do_install(bool quiet)
 
 static esp_err_t do_install_target(bool quiet)
 {
-    if (!s_st.ota_ready) return ESP_ERR_NOT_SUPPORTED;
+    /* Re-check here, not only at spawn: covers the blocking entry point
+     * and USB drive mode starting while a check was in flight. */
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        set_status("USB drive is on: turn it off first");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_st.ota_ready || !s_url[0] || s_size == 0) return ESP_ERR_NOT_SUPPORTED;
     /* Never start an install on a nearly-flat battery: a brownout mid-write
      * is the classic way to brick a device. USB power always passes. */
     muse_power_t pw = muse_state_power();
@@ -516,6 +572,10 @@ static esp_err_t do_install_target(bool quiet)
 
     const esp_partition_t *run = esp_ota_get_running_partition();
     ota_call_t oc = {.part = esp_ota_get_next_update_partition(NULL)};
+    if (!run || !oc.part || oc.part == run) {
+        set_status("No spare slot for the update");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     if (s_size > oc.part->size) {
         set_status("Update is too big for the slot");
         return ESP_ERR_INVALID_SIZE;
