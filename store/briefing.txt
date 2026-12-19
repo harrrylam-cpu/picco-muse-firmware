@@ -1,11 +1,12 @@
-dash briefing - Sat Dec 19, 2026, 2:08 a.m. MST
+dash briefing - Sat Dec 19, 2026, 2:53 a.m. MST
 
-Hey Harry - dash here, early Saturday
+Hey Harry - dash here, Saturday
 refresh. Champions! The Whitecaps won
 their first MLS Cup 1-0, parade today at
 2 p.m. Carney says a U.S. tariff deal is
-"almost there," and Naruto is coming
-back in 2027.
+"almost there," and Jump Festa dropped
+big My Hero Academia and Jujutsu
+Kaisen news.
 
 - VANCOUVER: The Whitecaps are MLS Cup
   champions for the first time, beating
@@ -83,33 +84,37 @@ back in 2027.
   approved sharply higher defence
   spending (Bank of Japan). India's coal
   mine blast toll reached 42 (One Turn).
-- TECH: The EU fined TikTok about 1.91
-  billion euros over addictive design
-  and ordered infinite scroll switched
-  off; TikTok says it will appeal
-  (European Commission). The U.S. added
-  47 entities to its trade blacklist
-  over AI chip flows to China (One
-  Turn). Google launched its cheaper
-  Gemini Helium model on Dec. 18 (CNBC
-  Tech). VPN providers Windscribe and
-  Proton VPN are pulling back from
-  Canada over Bill C-22 (Canadian Press,
-  TechRadar).
-- MANGA: New at Jump Festa '27: Masashi
-  Kishimoto's Naruto Shadow Rising
-  launches in 2027 as a weekly series in
-  Weekly Shonen Jump, expected to run
-  about half a year, set before Naruto
-  becomes Hokage with Team 7 together
-  (Anime News Network, Famitsu). Mangamo
-  shuts down Dec. 31: no new coins,
-  subscriptions or renewals, and library
-  content may be inaccessible after that
-  date (Comics Beat, Anime News
-  Network). Gou Tanabe apologized Dec.
-  18 for using AI in his web series
-  Jellyman (AUTOMATON WEST).
+- TECH: OpenAI launched GPT-Live-1.2 on
+  Dec. 18: ChatGPT voice can now listen,
+  speak and watch your camera or shared
+  screen at once, default for paid plans
+  on iOS and Android (OpenAI, TechCrunch).
+  The EU fined TikTok about 1.91 billion
+  euros over addictive design and ordered
+  infinite scroll switched off; TikTok
+  says it will appeal (European
+  Commission). The U.S. added 47 entities
+  to its trade blacklist over AI chip
+  flows to China (One Turn). Google
+  launched its cheaper Gemini Helium
+  model on Dec. 18 (CNBC Tech).
+- MANGA: Jump Festa '27 dropped more:
+  a fifth My Hero Academia film is in
+  production, original story by Kohei
+  Horikoshi, who is chief executive
+  producer for the first time; it shows
+  One For All's last embers vanishing
+  from Deku, no date yet (Anime News
+  Network). Jujutsu Kaisen Season 4,
+  The Culling Game Part 2, premieres
+  October 2027 with a new trailer; Ami
+  Koshimizu voices Hana Kurusu and
+  Miyuki Sawashiro voices Angel (Anime
+  News Network). Masashi Kishimoto's
+  Naruto Shadow Rising launches in 2027
+  in Weekly Shonen Jump (Anime News
+  Network, Famitsu). Mangamo shuts down
+  Dec. 31.
 
 That's early Saturday so far, Harry. Tap
 a branch and I'll dig in.
@@ -119,4 +124,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Whitecaps parade today: route and timing
-4. Naruto Shadow Rising: what was revealed
+4. Jump Festa: My Hero, Jujutsu Kaisen, Naruto
