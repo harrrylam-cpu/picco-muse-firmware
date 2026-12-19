@@ -64,6 +64,28 @@ int main(void)
     picco_ai_copy_answer(ans, 6, "ab\xE2\x98\x83zz");
     CHECK(strcmp(ans, "ab\xE2\x98\x83") == 0);
 
+    /* Torn status copy: forced NULs, controls blanked. */
+    char task[12], status[64];
+    memset(task, 'a', sizeof(task));
+    memset(status, 'b', sizeof(status));
+    task[3] = '\n'; status[5] = '\x01'; status[63] = 'x';
+    picco_ai_status_sane(task, sizeof(task), status, sizeof(status));
+    CHECK(task[11] == '\0' && task[3] == ' ');
+    CHECK(status[63] == '\0' && status[5] == ' ');
+    picco_ai_status_sane(NULL, 0, NULL, 0);   /* no crash */
+
+    /* HTTP failures name the code, not just Wi-Fi. */
+    char m[64];
+    picco_ai_http_message(0, m, sizeof(m));
+    CHECK(strstr(m, "Wi-Fi") != NULL);
+    picco_ai_http_message(403, m, sizeof(m));
+    CHECK(strstr(m, "403") != NULL && strstr(m, "Connect") != NULL);
+    picco_ai_http_message(404, m, sizeof(m));
+    CHECK(strstr(m, "404") != NULL);
+    picco_ai_http_message(500, m, sizeof(m));
+    CHECK(strstr(m, "500") != NULL);
+    picco_ai_http_message(500, NULL, 0);   /* no crash */
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_ai: all ok\n");
     return 0;

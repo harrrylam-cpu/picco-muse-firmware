@@ -1456,7 +1456,8 @@ static char s_news_headline[72];
 static char s_news_sugg[8][48];
 static int s_news_sugg_count = 0;
 static void news_grid_action(int idx);
-static const char *news_body_and_options(const char *reply, bool done);
+static const char *news_body_and_options(const char *reply, bool done,
+                                         bool ask_defaults = false);
 static int s_set_focus = 0;
 static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
 
@@ -7122,7 +7123,7 @@ static const AssistAction *assist_actions(int *n);
 static int assist_suggestions(char out[4][72]);
 static void ask_shuffle_prompts(bool followup);
 static bool s_assist_answering = false;
-static void assist_send(const char *task, const char *question);
+static bool assist_send(const char *task, const char *question);
 static void translate_page(bool to_cantonese);
 
 
@@ -7279,7 +7280,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
-        if (row >= n && picco_ai_busy() && !picco_ai_suggest_pending()) {
+        if (picco_ai_busy() && !picco_ai_suggest_pending()) {
+            /* Action rows too: a tap mid-think used to flip to the
+             * old answer as if it replied to the new question. */
             toast("One moment: still thinking");
             return;
         }
@@ -7525,7 +7528,7 @@ static char s_assist_pend_task[12];
 static char s_assist_pend_q[400];
 static bool s_assist_pend = false;
 
-static void assist_send_now(const char *task, const char *question)
+static bool assist_send_now(const char *task, const char *question)
 {
     /* Remember the question only once it is really sent: a dropped
      * tap (busy / no memory) must not rewrite the follow-up context
@@ -7548,10 +7551,12 @@ static void assist_send_now(const char *task, const char *question)
         }
         else if (e == ESP_ERR_NO_MEM)
             toast("Out of memory - try again");
-        return;
+        else if (!picco_ai_configured())
+            toast("Set up your Apps Script first (Connect)");
+        return e == ESP_OK;
     }
     char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
-    if (!ctx) { toast("Out of memory - try again"); return; }
+    if (!ctx) { toast("Out of memory - try again"); return false; }
     /* Piecewise UTF-8-safe cuts: %.650s could split a character in
      * the answer and send tofu back as the follow-up context. */
     size_t len = (size_t)snprintf(ctx, 1300, "Earlier question: ");
@@ -7580,25 +7585,34 @@ static void assist_send_now(const char *task, const char *question)
         } else toast("Couldn't send - try again");
     }
     free(ctx);
+    return e == ESP_OK;
 }
 
 /* Sends a question; a follow-up carries the last question and answer. */
-static void assist_send(const char *task, const char *question)
+static bool assist_send(const char *task, const char *question)
 {
-    s_assist_scroll = 0;
-    s_assist_hist_n = 0;
-    s_assist_answering = true;
-    s_ask_prompts_set = false;   /* follow-up chips after the answer */
     if (picco_ai_suggest_pending()) {
         strlcpy(s_assist_pend_task, task, sizeof(s_assist_pend_task));
         picco_ai_copy_utf8(s_assist_pend_q, sizeof(s_assist_pend_q),
                            question ? question : "");
         s_assist_pend = true;
+        s_assist_scroll = 0;
+        s_assist_hist_n = 0;
+        s_assist_answering = true;
+        s_ask_prompts_set = false;
         toast("One moment: queued");
         request_draw();
-        return;
+        return true;
     }
-    assist_send_now(task, question);
+    /* Only flip to the answer view once the question is really
+     * sent: a refused send (heavy busy / OOM / unconfigured) left
+     * the previous answer on screen as this question's reply. */
+    if (!assist_send_now(task, question)) return false;
+    s_assist_scroll = 0;
+    s_assist_hist_n = 0;
+    s_assist_answering = true;
+    s_ask_prompts_set = false;   /* follow-up chips after the answer */
+    return true;
 }
 
 static bool open_assistant(void)
@@ -7614,8 +7628,15 @@ static bool open_assistant(void)
         if (s_assist_reader) {
             size_t off = 0, total = 0;
             const char *txt = picco_reader_page_text(&off, &total);
-            snprintf(s_assist_ctx, 1400, "Book: %s (%d%% read)\nPage:\n%.1150s", title,
-                     total ? (int)(off * 100 / total) : 0, txt);
+            /* Piecewise UTF-8-safe: %.1150s split CJK page text
+             * into tofu sent as the question context. */
+            size_t len = (size_t)snprintf(s_assist_ctx, 1400,
+                                          "Book: %s (%d%% read)\nPage:\n",
+                                          title,
+                                          total ? (int)(off * 100 / total) : 0);
+            if (len < 1399)
+                picco_ai_copy_utf8(s_assist_ctx + len, 1400 - len,
+                                   txt ? txt : "");
         } else {
             snprintf(s_assist_ctx, 1400, "Reading now: %s. Library: %d books, %d manga, %d news items. Reading streak: %d days.",
                      title[0] ? title : "nothing yet", s_counts[1], s_counts[2], s_counts[0], effective_streak());
@@ -7625,7 +7646,10 @@ static bool open_assistant(void)
     /* Reopening while a question is still in flight (or queued) goes
      * back to Thinking/its answer, not fresh prompts that would hide
      * the reply when it lands. */
-    bool inflight = picco_ai_busy() || s_assist_pend;
+    /* A quiet suggestions fetch is not a question in flight:
+     * treating it as one hid the prompts behind a stale answer. */
+    bool inflight = (picco_ai_busy() && !picco_ai_suggest_pending()) ||
+                    s_assist_pend;
     if (!inflight) {
         s_assist_scroll = 0;
         s_assist_hist_n = 0;
@@ -8177,9 +8201,11 @@ static void render_assist(Screen &screen)
     const int top = 66 + n * 60 + 10;
     auto &t = screen.frame().target();
     t.fill(Rect{14, (int16_t)top, (int16_t)(g_w - 28), 2}, Paint::solid(Color::Black));
-    if (st.busy) {
+    if (st.busy || s_assist_pend) {
         draw_pet(screen, g_w / 2 - 50, top + 60, 10, PET_THINK);
-        draw_text_centered(g_w / 2, top + 190, FONT_M16, "Thinking...", Color::DarkGray);
+        draw_text_centered(g_w / 2, top + 190, FONT_M16,
+                           s_assist_pend && !st.busy ? "Queued..." : "Thinking...",
+                           Color::DarkGray);
         const char *q = s_assist_pend ? s_assist_pend_q : s_last_q;
         if (q[0]) {
             char fit[96];
@@ -8254,14 +8280,20 @@ static void assist_key(int key)
         else if (s_assist_scroll > 0) s_assist_scroll = 0;
         else if (s_assist_focus > 0) s_assist_focus--;
     } else if (key == PICCO_KEY_DOWN) {
-        if (s_assist_focus < n - 1) s_assist_focus++;
-        else if (ans[0] && s_assist_next > s_assist_scroll &&
-                 s_assist_next < strlen(ans) && ans[s_assist_next]) {
+        /* "Down: more" must page the answer first: it used to walk
+         * the action focus (invisible until a key press) and only
+         * page once focus reached the last action. */
+        if (s_assist_answering && ans[0] &&
+            s_assist_next > s_assist_scroll &&
+            s_assist_next < strlen(ans) && ans[s_assist_next]) {
             if (s_assist_hist_n < 16) s_assist_hist[s_assist_hist_n++] = s_assist_scroll;
             s_assist_scroll = s_assist_next;
-        }
+        } else if (s_assist_focus < n - 1) s_assist_focus++;
     } else {
-        run_assist(s_assist_focus);
+        if (picco_ai_busy() && !picco_ai_suggest_pending())
+            toast("One moment: still thinking");
+        else
+            run_assist(s_assist_focus);
         return;
     }
     request_draw();
@@ -14699,7 +14731,8 @@ static size_t news_marker_len(const char *p, const char *word)
 
 /* Split reply into body (bullets) + options. Tolerant: OPTIONS:/Options:
  * header, "1." / "1)" / "- " items. No block + turn done = default choices. */
-static const char *news_body_and_options(const char *reply, bool done)
+static const char *news_body_and_options(const char *reply, bool done,
+                                         bool ask_defaults)
 {
     if (!s_news_body)
         s_news_body = (char *)heap_caps_calloc(1, 16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -14748,7 +14781,12 @@ static const char *news_body_and_options(const char *reply, bool done)
         }
     }
     if (!s_news_option_count && done && reply[0]) {
-        const char *def[3] = {"New items", "Categories", "Read more: top story"};
+        /* Ask mode defaults are follow-ups, not news actions:
+         * "New items / Categories" under a typed answer sent
+         * Harry into a briefing he never asked for. */
+        const char *def[3] = {ask_defaults ? "Tell me more about that" : "New items",
+                              ask_defaults ? "Explain it more simply" : "Categories",
+                              ask_defaults ? "Give me an example" : "Read more: top story"};
         for (int i = 0; i < 3; i++)
             strlcpy(s_news_options[s_news_option_count++], def[i], 96);
     }
@@ -14912,7 +14950,7 @@ static void render_muse_chat(Screen &screen)
      * after a failure) read as a reply Harry never asked for. */
     const char *raw = live ? reply
                       : s_news_mode ? picco_briefing_text() : "";
-    const char *body = news_body_and_options(raw, !st.busy);
+    const char *body = news_body_and_options(raw, !st.busy, !s_news_mode);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
         if (s_news_prepend_pending && !st.busy && live &&
@@ -18647,10 +18685,16 @@ static void kb_submit(void)
             request_draw();
             return;
         }
-        assist_send(s_kb_target == KB_AI_APP ? "app" :
-                    s_kb_target == KB_AI_FOLLOW ? "follow" : "ask", s_kb_buf);
-        if (picco_ai_configured()) kb_clear_draft();
-        else kb_save_draft();   /* setup first, question kept */
+        if (!assist_send(s_kb_target == KB_AI_APP ? "app" :
+                         s_kb_target == KB_AI_FOLLOW ? "follow" : "ask",
+                         s_kb_buf)) {
+            /* Refused (heavy busy / OOM / unconfigured): keep the
+             * typed question and stay here to retry with OK. */
+            kb_save_draft();
+            request_draw();
+            return;
+        }
+        kb_clear_draft();
         enter_page(HUB_ASSIST);
         break;
     case KB_SOURCE_URL:
@@ -20871,11 +20915,12 @@ static bool hub_tick_inner(void)
     }
     if (s_assist_pend && !picco_ai_busy()) {
         s_assist_pend = false;
-        s_assist_answering = true;   /* reopening Ask shows its answer */
         s_assist_scroll = 0;
         s_assist_hist_n = 0;
         s_ask_prompts_set = false;
-        assist_send_now(s_assist_pend_task, s_assist_pend_q);
+        /* Reopening Ask shows its answer only if it really sent. */
+        s_assist_answering =
+            assist_send_now(s_assist_pend_task, s_assist_pend_q);
         if (s_active && s_page == HUB_ASSIST) return true;
     }
     {

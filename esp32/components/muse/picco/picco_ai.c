@@ -30,7 +30,10 @@ static picco_ai_status_t s_st;
 static bool s_busy;   /* claimed/released with __atomic builtins */
 static char s_task[12];
 static char *s_q, *s_ctx;      /* PSRAM copies for the worker */
-static char *s_text;           /* PSRAM */
+static char *s_text[2];        /* PSRAM double buffer: worker writes the
+                                  inactive one, then swaps, so the UI
+                                  never renders a half-written answer */
+static int s_text_cur;         /* index the UI reads (atomic) */
 static char *s_sugg;           /* PSRAM: suggested questions, one per line */
 static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
 
@@ -69,6 +72,7 @@ static void ai_task(void *arg)
     size_t body_len = 0;
     bool too_big = false;
     const bool quiet = s_quiet;
+    bool quiet_ok = false;
     picco_ai_status_t keep = s_st;   /* restored after quiet work */
     if (!quiet) s_st.ok = false;   /* quiet: Follow stays visible */
     if (!url || !eq || !ec || !etok || !body_buf) {
@@ -132,26 +136,41 @@ static void ai_task(void *arg)
         if (!read_ok) {
             ESP_LOGW(TAG, "ai request: HTTP %d, body %u B%s", code,
                      (unsigned)body_len, too_big ? " (too big)" : "");
-            set_status(too_big ? "Reply too long for the Picco"
-                               : "Couldn't reach your Apps Script (Wi-Fi?)");
+            if (too_big) set_status("Reply too long for the Picco");
+            else {
+                char m[64];
+                picco_ai_http_message(code, m, sizeof(m));
+                set_status(m);
+            }
         } else {
             cJSON *r = cJSON_Parse(body_buf);
             const cJSON *ok = r ? cJSON_GetObjectItem(r, "ok") : NULL;
             const cJSON *text = r ? cJSON_GetObjectItem(r, "text") : NULL;
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
-            if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text)) {
+            if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text) &&
+                text->valuestring[0]) {
                 if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                if (s_sugg) picco_ai_copy_answer(s_sugg, 512, text->valuestring);
+                if (s_sugg) {
+                    picco_ai_copy_answer(s_sugg, 512, text->valuestring);
+                    quiet_ok = true;
+                }
             } else if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
                        text->valuestring[0]) {
-                if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
-                if (s_text) {
-                    picco_ai_copy_answer(s_text, AI_REPLY_MAX, text->valuestring);
+                int next = 1 - __atomic_load_n(&s_text_cur, __ATOMIC_ACQUIRE);
+                if (!s_text[next])
+                    s_text[next] = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
+                if (s_text[next]) {
+                    picco_ai_copy_answer(s_text[next], AI_REPLY_MAX, text->valuestring);
+                    __atomic_store_n(&s_text_cur, next, __ATOMIC_RELEASE);
                     s_st.ok = true;
                     set_status("Done");
                 } else {
                     set_status("Out of memory");
                 }
+            } else if (cJSON_IsTrue(ok)) {
+                /* ok with no/empty/non-string text is not a web page
+                 * or a mystery: say the answer came back empty. */
+                set_status("dash sent an empty answer - try again");
             } else {
                 char m[64];
                 if (cJSON_IsString(e) && e->valuestring[0]) {
@@ -176,7 +195,7 @@ done:
         uint32_t seq = s_st.seq;
         s_st = keep;
         s_st.seq = seq;
-        s_st.sugg_seq++;
+        if (quiet_ok) s_st.sugg_seq++;   /* failed fetch: no new suggestions */
     }
     s_quiet = false;
     picco_heavy_release(PICCO_HEAVY_AI);   /* before busy clears: no second job under us */
@@ -256,7 +275,8 @@ esp_err_t picco_ai_suggest_start(const char *context)
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
     if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     strlcpy(s_task, "suggest", sizeof(s_task));
-    if (s_sugg) s_sugg[0] = '\0';   /* stale suggestions from last time aren't fresh ones */
+    /* Keep the last suggestions until fresh ones land: clearing
+     * here meant a failed quiet fetch erased them for nothing. */
     s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
         free(s_q); free(s_ctx); s_q = s_ctx = NULL;
@@ -272,5 +292,15 @@ const char *picco_ai_suggestions(void) { return s_sugg ? s_sugg : ""; }
 bool picco_ai_busy(void) { return __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE); }
 bool picco_ai_suggest_pending(void) { return picco_ai_busy() && s_quiet; }
 
-void picco_ai_get_status(picco_ai_status_t *out) { if (out) *out = s_st; }
-const char *picco_ai_text(void) { return s_text ? s_text : ""; }
+void picco_ai_get_status(picco_ai_status_t *out)
+{
+    if (!out) return;
+    *out = s_st;   /* may be torn mid-write: sanitize the copy */
+    picco_ai_status_sane(out->task, sizeof(out->task),
+                         out->status, sizeof(out->status));
+}
+const char *picco_ai_text(void)
+{
+    char *t = s_text[__atomic_load_n(&s_text_cur, __ATOMIC_ACQUIRE)];
+    return t ? t : "";
+}

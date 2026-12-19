@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Task names go into the request URL unencoded: plain lowercase only,
@@ -90,4 +91,40 @@ static inline void picco_ai_copy_status(char *dst, size_t cap, const char *src)
     picco_ai_copy_utf8(dst, cap, src ? src : "");
     for (char *p = dst; *p; p++)
         if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7F) *p = ' ';
+}
+
+/* A status copy taken while the worker writes it can be torn: force
+ * NUL termination and blank controls in both strings. */
+static inline void picco_ai_status_sane(char *task, size_t task_cap,
+                                        char *status, size_t status_cap)
+{
+    if (task && task_cap) {
+        task[task_cap - 1] = '\0';
+        for (char *q = task; *q; q++)
+            if ((unsigned char)*q < 0x20 || (unsigned char)*q == 0x7F)
+                *q = ' ';
+    }
+    if (status && status_cap) {
+        status[status_cap - 1] = '\0';
+        for (char *q = status; *q; q++)
+            if ((unsigned char)*q < 0x20 || (unsigned char)*q == 0x7F)
+                *q = ' ';
+    }
+}
+
+/* Non-200 from the script is not "Wi-Fi?": name the code so a
+ * redeploy/auth problem doesn't send Harry checking his router.
+ * Code 0 means no HTTP answer at all. */
+static inline void picco_ai_http_message(int code, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    if (code <= 0)
+        snprintf(out, cap, "Couldn't reach your Apps Script (Wi-Fi?)");
+    else if (code == 401 || code == 403)
+        snprintf(out, cap, "Apps Script refused (HTTP %d) - check Connect",
+                 code);
+    else if (code == 404)
+        snprintf(out, cap, "Apps Script not found (HTTP 404) - check Connect");
+    else
+        snprintf(out, cap, "Apps Script error (HTTP %d) - try again", code);
 }
