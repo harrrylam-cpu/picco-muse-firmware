@@ -105,6 +105,33 @@ int main(void)
     CHECK(strlen(small) < sizeof(small));
     CHECK(small[strlen(small) - 1] != ' ');
 
+    /* Wrapped store briefing: header skipped, intro paragraph
+     * joined whole - never the fragment above the first bullet. */
+    CHECK(picco_lock_headline(
+        "dash briefing - Sat Dec 19, 2026, 8:38 a.m. MST\n\n"
+        "Hey Harry - dash here, early Saturday\n"
+        "refresh. Champions! Whitecaps won\n"
+        "their first MLS Cup 1-0, parade today\n\n"
+        "- VANCOUVER: The Whitecaps are MLS Cup\n"
+        "  champions for the first time\n",
+        out, sizeof(out)));
+    CHECK(strstr(out, "Hey Harry") != NULL);
+    CHECK(strstr(out, "Whitecaps won their first") != NULL);
+    /* Bullets first: continuations never become the headline. */
+    CHECK(!picco_lock_headline(
+        "- VANCOUVER: a long bullet line here today\n"
+        "  continuation of that bullet wraps on\n"
+        "- RICHMOND: another long bullet line here\n",
+        out, sizeof(out)));
+    /* No bullets: first paragraph whole, not its first fragment. */
+    CHECK(picco_lock_headline(
+        "dash briefing - Sat Dec 19, 2026\n\n"
+        "A very long headline about transit\n"
+        "funding today in Richmond council\n\n"
+        "Second paragraph should not win here\n",
+        out, sizeof(out)));
+    CHECK(strstr(out, "transit funding today") != NULL);
+
     /* News filenames become headlines. */
     CHECK(picco_lock_news_name("2026-12-16_Hacker_News_big_story.txt", out, sizeof(out)));
     CHECK(strcmp(out, "Hacker News big story") == 0);
@@ -182,6 +209,15 @@ int main(void)
         picco_lock_utf8_trim(t);
         CHECK(strcmp(t, "abc") == 0);
         strcpy(t, "abc\xc0\xaf");       /* overlong lead */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        strcpy(t, "abc\xed\xa0\x80x");  /* surrogate: not text */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        strcpy(t, "abc\xe0\x80\x80x");  /* overlong 3-byte */
+        picco_lock_utf8_trim(t);
+        CHECK(strcmp(t, "abc") == 0);
+        strcpy(t, "abc\xf4\x90\x80\x80x"); /* past U+10FFFF */
         picco_lock_utf8_trim(t);
         CHECK(strcmp(t, "abc") == 0);
         picco_lock_utf8_trim(NULL);       /* safe */

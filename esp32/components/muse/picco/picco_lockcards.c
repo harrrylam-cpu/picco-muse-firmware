@@ -37,6 +37,15 @@ void picco_lock_utf8_trim(char *s)
         bool ok = true;
         for (size_t k = 1; k < need; k++)
             if (((unsigned char)s[i + k] & 0xC0) != 0x80) { ok = false; break; }
+        /* Lead-specific second-byte ranges: overlong forms,
+         * surrogates and > U+10FFFF are not text, however complete
+         * they look - they draw tofu on the card. */
+        if (ok && need >= 3) {
+            unsigned char b2 = (unsigned char)s[i + 1];
+            if ((lead == 0xE0 && b2 < 0xA0) || (lead == 0xED && b2 > 0x9F) ||
+                (lead == 0xF0 && b2 < 0x90) || (lead == 0xF4 && b2 > 0x8F))
+                ok = false;
+        }
         if (!ok) break;                   /* split at the cut */
         i += need;
     }
@@ -226,10 +235,14 @@ bool picco_lock_headline(const char *briefing, char *out, size_t cap)
     out[0] = '\0';
     char fallback[192] = "";
     const char *p = briefing;
-    char prev[192] = "";
+    /* The paragraph above the first bullet, wrapped lines joined:
+     * the briefing wraps its intro at ~40 cols, so the single line
+     * above the bullet is a sentence fragment ("na Naruto..."). */
+    char para[192] = "";
     while (*p) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        bool continuation = len && (p[0] == ' ' || p[0] == '\t');
         char line[192];
         clean_line(p, len, line, sizeof(line));
         /* Only the marker itself ends the scan: a headline like
@@ -238,24 +251,43 @@ bool picco_lock_headline(const char *briefing, char *out, size_t cap)
             (line[7] == '\0' || line[7] == ':' ||
              (line[7] == ' ' && line[8] >= '0' && line[8] <= '9')))
             break;
+        /* The store briefing's own header is not a headline. */
+        bool header = strncasecmp(line, "dash briefing", 13) == 0 &&
+                      (line[13] == '\0' || line[13] == ' ' || line[13] == '-');
         bool bullet = line[0] == '-' && line[1] == ' ';
-        if (bullet && prev[0]) {
-            /* Article-per-page format: the line above the first
-             * bullet is the headline. */
-            clean_line(prev, strlen(prev), out, cap);
+        if (bullet && para[0]) {
+            clean_line(para, strlen(para), out, cap);
             return out[0] != '\0';
         }
-        if (!bullet && strlen(line) >= 24 && !fallback[0])
-            clean_line(line, strlen(line), fallback, sizeof(fallback));
-        if (!bullet && line[0]) {
-            size_t n = strlen(line);
-            if (n >= sizeof(prev)) n = sizeof(prev) - 1;
-            memcpy(prev, line, n);
-            prev[n] = '\0';
+        if (!line[0]) {
+            /* Blank line ends the paragraph; remember the first
+             * substantial one whole (wrapped lines joined) as the
+             * no-bullets fallback, not its first wrapped fragment. */
+            if (!fallback[0] && strlen(para) >= 24)
+                clean_line(para, strlen(para), fallback, sizeof(fallback));
+            para[0] = '\0';
+        } else if (!bullet && !continuation && !header) {
+            size_t used = strlen(para), add = strlen(line);
+            if (used && used + 1 < sizeof(para)) {
+                para[used++] = ' ';
+                para[used] = '\0';
+            }
+            if (add > sizeof(para) - 1 - used) add = sizeof(para) - 1 - used;
+            memcpy(para + used, line, add);
+            para[used + add] = '\0';
+            if (used + add == sizeof(para) - 1) {
+                size_t n = utf8_fit_len(para, used + add);
+                para[n] = '\0';
+            }
         }
+        /* Bullet continuations (indented) and bullets themselves
+         * never become the paragraph: a briefing that starts with
+         * bullets has no headline above them. */
         if (!nl) break;
         p = nl + 1;
     }
+    if (!fallback[0] && strlen(para) >= 24)
+        clean_line(para, strlen(para), fallback, sizeof(fallback));
     if (fallback[0]) {
         clean_line(fallback, strlen(fallback), out, cap);
         return out[0] != '\0';

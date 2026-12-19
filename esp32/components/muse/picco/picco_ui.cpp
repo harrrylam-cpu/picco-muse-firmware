@@ -1067,6 +1067,7 @@ static int s_lock_count = 0;
 static int s_lock_idx = 0;
 static int64_t s_lock_next_us = 0;   /* next 15 s rotation (awake) */
 static int s_lock_minute = -1;       /* clock minute last drawn */
+static int64_t s_lock_built_us = 0;  /* last build_lock_cards (SD scans) */
 static void open_lock(void);
 static void lock_action(int row);    /* ROW_BASE rows, page-checked */
 static void build_lock_cards(void);
@@ -9013,13 +9014,21 @@ static bool lock_news_headline(uint32_t day, char *out, size_t cap)
     if (!d) return false;
     bool ok = false;
     /* From the day's pick onward, take the first name that actually
-     * reads as a headline - a lone "a.txt" must not blank the card. */
+     * reads as a headline - a lone "a.txt" must not blank the card.
+     * Wrap to the first usable name when the pick lands past the
+     * last readable one, instead of dropping the card that day. */
+    char first[192] = "";
     while ((e = readdir(d)) != NULL && !ok) {
         size_t l = strlen(e->d_name);
         if (e->d_name[0] == '.' || l <= 4 || strcasecmp(e->d_name + l - 4, ".txt") != 0) continue;
         if (seen++ >= target) ok = picco_lock_news_name(e->d_name, out, cap);
+        else if (!first[0]) picco_lock_news_name(e->d_name, first, sizeof(first));
     }
     closedir(d);
+    if (!ok && first[0]) {
+        strlcpy(out, first, cap);
+        ok = true;
+    }
     return ok;
 }
 
@@ -9082,20 +9091,28 @@ static void build_lock_cards(void)
      * exists, staleness in the sub line. Fetching happens elsewhere
      * (quiet sync / awake idle), never here. */
     if (picco_sd_mounted()) {
-        static const struct { picco_api_kind_t api; picco_lock_kind_t kind; const char *title; } API_CARDS[] = {
-            {PICCO_API_WEATHER, PICCO_LOCK_WEATHER, "VANCOUVER WEATHER"},
-            {PICCO_API_AIR, PICCO_LOCK_AIR, "AIR OVER VANCOUVER"},
-            {PICCO_API_MARKETS, PICCO_LOCK_MARKETS, "MARKETS"},
-            {PICCO_API_ALERTS, PICCO_LOCK_ALERTS, "WEATHER ALERTS"},
-            {PICCO_API_TIDES, PICCO_LOCK_TIDES, "VANCOUVER TIDES"},
-            {PICCO_API_LEMMY, PICCO_LOCK_LEMMY, "ASKLEMMY"},
-            {PICCO_API_WIKI, PICCO_LOCK_WIKI, "WIKIPEDIA"},
-            {PICCO_API_NASA, PICCO_LOCK_NASA, "NASA TODAY"},
+        /* max_age_s: date-bound cards drop when too old to be
+         * today's - an old tide table or alert reads as current
+         * at a glance, age label or not. 0 = keep, labelled. */
+        static const struct { picco_api_kind_t api; picco_lock_kind_t kind;
+                              const char *title; int64_t max_age_s; } API_CARDS[] = {
+            {PICCO_API_WEATHER, PICCO_LOCK_WEATHER, "VANCOUVER WEATHER", 0},
+            {PICCO_API_AIR, PICCO_LOCK_AIR, "AIR OVER VANCOUVER", 0},
+            {PICCO_API_MARKETS, PICCO_LOCK_MARKETS, "MARKETS", 0},
+            {PICCO_API_ALERTS, PICCO_LOCK_ALERTS, "WEATHER ALERTS", 48 * 3600},
+            {PICCO_API_TIDES, PICCO_LOCK_TIDES, "VANCOUVER TIDES", 36 * 3600},
+            {PICCO_API_LEMMY, PICCO_LOCK_LEMMY, "ASKLEMMY", 0},
+            {PICCO_API_WIKI, PICCO_LOCK_WIKI, "WIKIPEDIA", 0},
+            {PICCO_API_NASA, PICCO_LOCK_NASA, "NASA TODAY", 0},
         };
         for (const auto &ac : API_CARDS) {
             char sub[80];
             int64_t epoch = 0;
             if (!picco_apicards_read(ac.api, body, sizeof(body), sub, sizeof(sub), &epoch))
+                continue;
+            if (ac.max_age_s && now > 1700000000 &&
+                (epoch > (int64_t)now + 300 ||
+                 (int64_t)now - epoch > ac.max_age_s))
                 continue;
             picco_lock_card_t *c = lock_add(ac.kind, ac.title);
             if (!c) break;
@@ -9165,6 +9182,7 @@ static void build_lock_cards(void)
     }
     if (s_lock_idx >= s_lock_count) s_lock_idx = 0;
     if (s_lock_idx < 0) s_lock_idx = 0;
+    s_lock_built_us = esp_timer_get_time();
 }
 
 static void open_lock(void)
@@ -9217,6 +9235,16 @@ static bool lock_tick(void)
     }
     if (minute != s_lock_minute) {
         s_lock_minute = minute;
+        /* Once a minute, pick up what changed under the page (a
+         * synced briefing, a new note, midnight's quote) - the
+         * list used to freeze at open for as long as it stayed up.
+         * Keep showing the same kind of card across the rebuild. */
+        picco_lock_kind_t kind = s_lock_count > 0 &&
+            s_lock_idx >= 0 && s_lock_idx < s_lock_count
+            ? s_lock_cards[s_lock_idx].kind : PICCO_LOCK_QUOTE;
+        build_lock_cards();
+        for (int i = 0; i < s_lock_count; i++)
+            if (s_lock_cards[i].kind == kind) { s_lock_idx = i; break; }
         return true;
     }
     return false;
@@ -9242,7 +9270,13 @@ static void draw_lock_card(Screen &screen, Rect r, const picco_lock_card_t *c, b
     char title_fit[48];
     ellipsize_to(title_fit, sizeof(title_fit), FONT_M14, c->title, r.width - 48);
     draw_text_centered(r.x + r.width / 2, r.y + 22, FONT_M14, title_fit, Color::DarkGray);
-    draw_wrapped(r.x + 24, r.y + 64, r.width - 48, FONT_M20, c->body, 5, 8, true);
+    /* Body lines that fit above the sub line: the sleep card is
+     * shorter, and 5 lines there drew over the sub text. */
+    int body_lines = (r.height - 58 - 64) / (line_height(FONT_M20) + 8);
+    if (body_lines > 5) body_lines = 5;
+    if (body_lines < 1) body_lines = 1;
+    draw_wrapped(r.x + 24, r.y + 64, r.width - 48, FONT_M20, c->body,
+                 body_lines, 8, true);
     if (c->sub[0])
         draw_wrapped(r.x + 24, r.y + r.height - 58, r.width - 48, FONT_M14, c->sub, 2, 4, true,
                      Color::DarkGray);
@@ -11016,17 +11050,27 @@ static void hub_drag_impl(int x, int y, bool down)
 static bool draw_photo_frame(Screen &screen, time_t now)
 {
     if (!picco_sd_mounted()) return false;
-    draw_scan_gallery();
-    if (s_draw_count == 0) return false;
+    /* The sleep screen redraws every ~10 s while sync/OTA runs:
+     * rescanning the folder (a stat per drawing) and re-reading
+     * the framed file each time fought the sync for the card.
+     * Scan at most once a minute; keep the framed pixels. */
+    static int64_t scan_us = 0;
+    static char framed_name[64] = "";
+    if (s_draw_count == 0 || esp_timer_get_time() - scan_us >= 60000000LL) {
+        draw_scan_gallery();
+        scan_us = esp_timer_get_time();
+    }
+    if (s_draw_count == 0) { framed_name[0] = '\0'; return false; }
     /* Its own canvas: parsing into s_draw_bits used to destroy an
      * unsaved drawing in RAM every time the sleep frame showed. */
     static uint8_t *frame_bits;
     if (!frame_bits)
         frame_bits = (uint8_t *)heap_caps_calloc(
             1, PICCO_DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!frame_bits) return false;
+    if (!frame_bits) { framed_name[0] = '\0'; return false; }
     int idx = picco_lock_slot_index((int64_t)now, 900, s_draw_count);
-    bool ok = false;
+    bool ok = framed_name[0] &&
+              strcmp(framed_name, s_draw_names[idx]) == 0;
     /* One damaged file must not blank the frame: try the rest. */
     for (int k = 0; k < s_draw_count && !ok; k++) {
         const char *name = s_draw_names[(idx + k) % s_draw_count];
@@ -11044,9 +11088,10 @@ static bool draw_photo_frame(Screen &screen, time_t now)
         bool read_ok = buf && !ferror(f);
         fclose(f);
         ok = read_ok && picco_draw_parse(buf, got, frame_bits);
+        if (ok) strlcpy(framed_name, name, sizeof(framed_name));
         free(buf);
     }
-    if (!ok) return false;
+    if (!ok) { framed_name[0] = '\0'; return false; }
     auto &t = screen.frame().target();
     freeink::ui::BitmapRef bmp;
     bmp.data = frame_bits;
@@ -12074,7 +12119,15 @@ static void render_sleep(Screen &screen)
 
     if (s_cfg.sleep == 4 && draw_photo_frame(screen, now)) {
         if (clock_set) draw_text_centered(g_w / 2, 716, FONT_M20, clk);
-        draw_text_centered(g_w / 2, g_h - 36, FONT_M14, "Press Power to wake", Color::DarkGray);
+        muse_power_t pw = muse_state_power();
+        char foot[64];
+        if (pw.battery_pct >= 0)
+            snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
+                     pw.battery_pct > 100 ? 100 : pw.battery_pct,
+                     pw.charging ? " charging" : "");
+        else
+            strlcpy(foot, "Press Power to wake", sizeof(foot));
+        draw_text_centered(g_w / 2, g_h - 36, FONT_M14, foot, Color::DarkGray);
         return;
     }
     if (s_cfg.sleep == 3) {
@@ -12083,8 +12136,9 @@ static void render_sleep(Screen &screen)
          * from the time slot, so each quiet timer wake (30 min dream
          * cadence) shows the next card; while the device is awake on
          * this screen (sync/OTA wait) the tick rotates it every 15 s.
-         * Rebuilt per draw: the list is small and the reads bounded,
-         * and a just-synced briefing shows without a reboot. */
+         * Rebuilt at most once a minute (below): a just-synced
+         * briefing shows without a reboot, without rescanning the
+         * card on every progress redraw. */
         static const char *const NOTES[] = {
             "Dash is dreaming about your next chapter",
             "Shh. Dash is saving your page",
@@ -12092,7 +12146,13 @@ static void render_sleep(Screen &screen)
             "Back soon. Your book is right where you left it",
         };
         uint32_t n = now > 0 ? (uint32_t)(now / 1800) : 0;
-        build_lock_cards();
+        /* Rebuilt at most once a minute: every redraw scanned the
+         * news/comics folders and re-read 8 cache files, fighting
+         * the quiet sync for the card. A just-synced briefing
+         * still lands within the minute. */
+        if (s_lock_count <= 0 ||
+            esp_timer_get_time() - s_lock_built_us >= 60000000LL)
+            build_lock_cards();
         int u = 14;
         int px = (g_w - 12 * u) / 2 + (int)(n % 3) * 16 - 16;
         draw_dash_hero(screen, px, 56, 12, PET_DREAM);
@@ -12166,7 +12226,17 @@ static void render_sleep(Screen &screen)
     } else {
         draw_text_centered(g_w / 2, g_h - 90, FONT_M16, "Sleeping");
     }
-    draw_text_centered(g_w / 2, g_h - 60, FONT_M14, "Press Power to wake", Color::DarkGray);
+    {
+        muse_power_t pw = muse_state_power();
+        char foot[64];
+        if (pw.battery_pct >= 0)
+            snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
+                     pw.battery_pct > 100 ? 100 : pw.battery_pct,
+                     pw.charging ? " charging" : "");
+        else
+            strlcpy(foot, "Press Power to wake", sizeof(foot));
+        draw_text_centered(g_w / 2, g_h - 60, FONT_M14, foot, Color::DarkGray);
+    }
 }
 
 static void begin_sleep(void)
@@ -18847,7 +18917,10 @@ static void arm_sleep_timer(void)
 {
     uint64_t next_us = 0;
     if (picco_safemode_active()) { picco_sleep_set_timer(0); return; }   /* no timer wakes in safe mode */
-    if (s_cfg.sleep == 3) next_us = 30ULL * 60 * 1000000;
+    /* Dash cards and the photo frame both advance by time slot:
+     * without the wake, the frame only changed when autosync
+     * happened to run. */
+    if (s_cfg.sleep == 3 || s_cfg.sleep == 4) next_us = 30ULL * 60 * 1000000;
     if (s_autosync && s_autosync <= 3 && s_cfg.sleep != 2 && picco_sync_configured()) {
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
