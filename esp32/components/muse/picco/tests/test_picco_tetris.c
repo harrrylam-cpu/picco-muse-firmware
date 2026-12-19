@@ -181,6 +181,38 @@ int main(void)
     CHECK(!picco_tetris_fits(&g, 0, 2000000000, 0));
     picco_tetris_cells(0, 0, NULL);
 
+    /* More full rows than a lock can make: points/cheer index cap
+     * at 4 instead of reading past the table, lines count honestly. */
+    picco_tetris_init(&g, 7);
+    for (int y = PICCO_TET_H - 6; y < PICCO_TET_H; y++)
+        for (int x = 0; x < PICCO_TET_W; x++) g.board[y][x] = 2;
+    place(&g, 1, 0, 4, PICCO_TET_H - 8);   /* O resting on the stack */
+    ev = picco_tetris_step(&g);
+    CHECK(ev & PICCO_TET_EV_LINES);
+    CHECK(g.last_clear == 4 && g.lines == 6);
+    CHECK(g.score == 800);
+
+    /* Corrupt state: wild fields sanitise instead of overflowing
+     * (rot+1, x+dx, y+1, bag[bag_pos]) or indexing out of range. */
+    picco_tetris_init(&g, 7);
+    g.bag_pos = -100;
+    for (int i = 0; i < PICCO_TET_PIECES; i++) g.bag[i] = 200;
+    g.piece = -3;
+    g.next = 200;
+    g.rot = 2000000000;
+    g.x = 2000000000;
+    g.y = -2000000000;
+    g.score = -5;
+    g.lines = -5;
+    g.last_clear = 99;
+    picco_tetris_move(&g, -1);
+    CHECK(g.score >= 0 && g.lines >= 0 && g.level >= 1);
+    CHECK(g.last_clear >= 0 && g.last_clear <= 4);
+    picco_tetris_step(&g);
+    CHECK(g.piece >= 0 && g.piece < PICCO_TET_PIECES);
+    CHECK(g.next >= 0 && g.next < PICCO_TET_PIECES);
+    CHECK(g.rot >= 0 && g.rot <= 3);
+
     if (failures) {
         printf("%d tetris test failure(s)\n", failures);
         return 1;

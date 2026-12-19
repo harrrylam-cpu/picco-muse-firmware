@@ -981,6 +981,7 @@ static int s_tet_best = 0;
 static int64_t s_tet_next_us = 0;    /* next gravity step */
 static char s_tet_cheer[24];         /* dash on a line clear */
 static int64_t s_tet_cheer_until_us = 0;
+static int64_t s_tet_new_armed_until_us = 0;  /* NEW two-tap confirm */
 static void open_tetris(void);
 static void tetris_pause(void);
 static void tetris_action(int row);  /* ROW_BASE rows, page-checked */
@@ -1098,7 +1099,7 @@ static void reddit_comment_range(int page, int *start, int *end)
 static void reddit_turn(int dir);
 static void manga_seek_to(int page);
 static void open_apps_store(void);
-static void open_says(void);
+static void open_says(bool restart);
 static void open_puzzle(bool daily);
 static void open_draw(void);
 static void open_pomo(void);
@@ -5626,7 +5627,7 @@ static void open_app(int i)
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
     if (builtin && strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return; }
-    if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
+    if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(false); return; }
     if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
     if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
     if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
@@ -9756,8 +9757,10 @@ static void play_nvs_load(void)
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return;
     int32_t v = 0;
-    if (nvs_get_i32(h, "says_best", &v) == ESP_OK)
-        s_says_best = v < 0 ? 0 : (v > 1000000 ? 1000000 : (int)v);
+    if (nvs_get_i32(h, "says_best", &v) == ESP_OK) {
+        int best = v < 0 ? 0 : (v > 100000000 ? 100000000 : (int)v);
+        if (best > s_says_best) s_says_best = best;
+    }
     if (nvs_get_i32(h, "puz_streak", &v) == ESP_OK)
         s_puzzle_streak = v < 0 ? 0 : (v > 36500 ? 36500 : (int)v);
     uint32_t d = 0;
@@ -9766,31 +9769,50 @@ static void play_nvs_load(void)
 }
 static void play_nvs_save(void)
 {
+    if (s_says_best < 0) s_says_best = 0;
+    if (s_says_best > 100000000) s_says_best = 100000000;
+    if (s_puzzle_streak < 0) s_puzzle_streak = 0;
+    if (s_puzzle_streak > 36500) s_puzzle_streak = 36500;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, "says_best", s_says_best);
-    nvs_set_i32(h, "puz_streak", s_puzzle_streak);
-    nvs_set_u32(h, "puz_day", s_puzzle_done_day);
-    nvs_commit(h);
-    nvs_close(h);
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        /* Short-circuit: a partial save never commits. */
+        err = nvs_set_i32(h, "says_best", s_says_best);
+        if (err == ESP_OK) err = nvs_set_i32(h, "puz_streak", s_puzzle_streak);
+        if (err == ESP_OK) err = nvs_set_u32(h, "puz_day", s_puzzle_done_day);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "play save failed: %s", esp_err_to_name(err));
 }
-static void open_says(void)
+static void open_says(bool restart)
 {
     play_nvs_load();
-    picco_says_init(&s_says, (uint32_t)esp_timer_get_time() ^ 0xDA51u);
-    picco_says_next_level(&s_says);
+    /* Backing out mid-game (or sleep) used to throw the run away:
+     * reopening resumes it, replaying the sequence from the top.
+     * Only the Restart button (or a finished game) starts fresh. */
+    bool resume = !restart && s_says.len > 0 && !s_says.over;
+    if (resume) {
+        s_says.pos = 0;
+        strlcpy(s_says_msg, "Watch again...", sizeof(s_says_msg));
+    } else {
+        picco_says_init(&s_says, (uint32_t)esp_timer_get_time() ^ 0xDA51u);
+        picco_says_next_level(&s_says);
+        strlcpy(s_says_msg, "Watch dash...", sizeof(s_says_msg));
+    }
     s_says_showing = true;
     s_says_show_at = 0;
     s_says_flash = -1;
     s_says_next_us = esp_timer_get_time() + 700000;
-    strlcpy(s_says_msg, "Watch dash...", sizeof(s_says_msg));
     enter_page(HUB_SAYS);
 }
 static void says_action(int row)
 {
-    if (row == 9) { open_says(); return; }          /* restart */
+    if (row == 9) { open_says(true); return; }      /* restart */
     if (s_says_showing || s_says.over || row < 0 || row > 3) return;
     int r = picco_says_tap(&s_says, row);
+    if (r < 0) return;
     s_says_flash = row;
     s_says_next_us = esp_timer_get_time() + 250000;
     if (r == 0) {
@@ -9798,6 +9820,7 @@ static void says_action(int row)
         snprintf(s_says_msg, sizeof(s_says_msg), "Oops! Level %d, score %d - tap Restart",
                  s_says.level, s_says.score);
     } else if (r == 2) {
+        if (s_says.score > s_says_best) { s_says_best = s_says.score; play_nvs_save(); }
         picco_says_next_level(&s_says);
         s_says_showing = true;
         s_says_show_at = 0;
@@ -9814,11 +9837,13 @@ static void render_says(Screen &screen)
     draw_header(screen, "Dash Says", true);
     auto &t = screen.frame().target();
     draw_dash_cute(screen, 24, 76, 7, s_says.over ? PET_SLEEPY : PET_HAPPY);
-    char lbl[80];
+    char lbl[80], msg[80];
     snprintf(lbl, sizeof(lbl), "Level %d   Score %d   Best %d",
              s_says.level, s_says.score, s_says_best);
+    ellipsize_to(lbl, sizeof(lbl), FONT_M20, lbl, g_w - 130 - 24);
     draw_text(130, 92, FONT_M20, lbl);
-    draw_text(130, 126, FONT_M16, s_says_msg, Color::DarkGray);
+    ellipsize_to(msg, sizeof(msg), FONT_M16, s_says_msg, g_w - 130 - 24);
+    draw_text(130, 126, FONT_M16, msg, Color::DarkGray);
     static const char *const POSE[4] = {"STAR", "MOON", "ROCKET", "BOOK"};
     for (int i = 0; i < 4; i++) {
         int x = 24 + (i % 2) * 224, y = 210 + (i / 2) * 224;
@@ -9841,8 +9866,8 @@ static void open_puzzle(bool daily)
     s_puzzle_picked = -1;
     uint32_t seed = daily ? today_ymd()
                           : (uint32_t)esp_timer_get_time() ^ 0x9E37u;
-    if (daily && s_puzzle_done_day == today_ymd() && today_ymd() != 0) {
-        /* already solved today: practice instead, honestly labelled */
+    if (daily && (today_ymd() == 0 || s_puzzle_done_day == today_ymd())) {
+        /* solved today (or clock unset): practice, honestly labelled */
         s_puzzle_daily = false;
         seed = (uint32_t)esp_timer_get_time() ^ 0x9E37u;
     }
@@ -9856,7 +9881,8 @@ static void puzzle_action(int row)
     if (row < 0 || row > 3 || s_puzzle_picked >= 0) return;
     s_puzzle_picked = row;
     if (picco_puzzle_check(&s_puzzle, row)) {
-        if (s_puzzle_daily) {
+        if (s_puzzle_daily && today_ymd() != 0 &&
+            s_puzzle_done_day != today_ymd()) {
             uint32_t today = today_ymd();
             /* streak: yesterday counts, a gap restarts at 1 */
             struct tm lt = {};
@@ -9864,7 +9890,9 @@ static void puzzle_action(int row)
             localtime_r(&now, &lt);
             uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
                                        (lt.tm_mon + 1) * 100 + lt.tm_mday);
-            s_puzzle_streak = (s_puzzle_done_day == yday && s_puzzle_streak < 36500) ? s_puzzle_streak + 1 : 1;
+            s_puzzle_streak = s_puzzle_done_day == yday
+                ? (s_puzzle_streak < 36500 ? s_puzzle_streak + 1 : 36500)
+                : 1;
             s_puzzle_done_day = today;
             play_nvs_save();
         }
@@ -9884,6 +9912,7 @@ static void render_puzzle(Screen &screen)
     char lbl[80];
     snprintf(lbl, sizeof(lbl), "Unscramble it!  Streak: %d day%s",
              s_puzzle_streak, s_puzzle_streak == 1 ? "" : "s");
+    ellipsize_to(lbl, sizeof(lbl), FONT_M16, lbl, g_w - 130 - 24);
     draw_text(130, 92, FONT_M16, lbl, Color::DarkGray);
     char up[16];
     strlcpy(up, s_puzzle.scrambled, sizeof(up));
@@ -14120,11 +14149,15 @@ static void tet_save_best(void)
     if (!s_tet_started || s_tet.score <= s_tet_best) return;
     s_tet_best = s_tet.score;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_i32(h, "tetris_hi", s_tet_best);
-        nvs_commit(h);
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_i32(h, "tetris_hi", s_tet_best);
+        if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "tetris best save failed: %s",
+                 esp_err_to_name(err));
 }
 
 static void tetris_pause(void)
@@ -14140,6 +14173,7 @@ static void tet_new_game(void)
     picco_tetris_init(&s_tet, seed);
     s_tet_started = true;
     s_tet_paused = false;
+    s_tet_new_armed_until_us = 0;
     s_tet_cheer[0] = '\0';
     s_tet_next_us = esp_timer_get_time() +
                     (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
@@ -14151,8 +14185,10 @@ static void open_tetris(void)
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
         int32_t hi = 0;
-        if (nvs_get_i32(h, "tetris_hi", &hi) == ESP_OK && hi > 0)
-            s_tet_best = (int)hi;
+        if (nvs_get_i32(h, "tetris_hi", &hi) == ESP_OK && hi > 0) {
+            int best = hi > 100000000 ? 100000000 : (int)hi;
+            if (best > s_tet_best) s_tet_best = best;
+        }
         nvs_close(h);
     }
     if (!s_tet_started)
@@ -14168,7 +14204,9 @@ static void tet_after(int ev)
             "", "DASH: NICE!", "DASH: GREAT!", "DASH: WOW!",
             "DASH: TETRIS!!",
         };
-        strlcpy(s_tet_cheer, CHEERS[s_tet.last_clear], sizeof(s_tet_cheer));
+        int ci = s_tet.last_clear < 0 ? 0
+                 : s_tet.last_clear > 4 ? 4 : s_tet.last_clear;
+        strlcpy(s_tet_cheer, CHEERS[ci], sizeof(s_tet_cheer));
         s_tet_cheer_until_us = esp_timer_get_time() + 2500000;
     }
     if (ev & PICCO_TET_EV_LOCKED)
@@ -14182,7 +14220,19 @@ static void tetris_action(int row)
 {
     if (s_page != HUB_TETRIS) return;
     if (row == 6) { go_back(); return; }          /* Exit -> Apps */
-    if (row == 5) { tet_new_game(); return; }     /* New */
+    if (row == 5) {                               /* New */
+        /* One stray tap used to throw a scored game away. */
+        if (s_tet_started && !s_tet.over && s_tet.score > 0 &&
+            esp_timer_get_time() >= s_tet_new_armed_until_us) {
+            s_tet_new_armed_until_us = esp_timer_get_time() + 4000000;
+            strlcpy(s_tet_cheer, "NEW AGAIN?", sizeof(s_tet_cheer));
+            s_tet_cheer_until_us = s_tet_new_armed_until_us;
+            request_draw();
+            return;
+        }
+        tet_new_game();
+        return;
+    }
     if (row == 4) {                               /* Start/Pause/Resume */
         if (!s_tet_started || s_tet.over) { tet_new_game(); return; }
         s_tet_paused = !s_tet_paused;
@@ -14196,7 +14246,15 @@ static void tetris_action(int row)
         if (row == 2 || row == 3) tet_new_game();
         return;
     }
-    if (s_tet_paused) return;
+    if (s_tet_paused) {
+        /* A play tap (board included) resumes; it does not also
+         * move/rotate/drop the piece Harry hasn't seen move yet. */
+        s_tet_paused = false;
+        s_tet_next_us = esp_timer_get_time() +
+                        (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+        request_draw();
+        return;
+    }
     switch (row) {
     case 0: picco_tetris_move(&s_tet, -1); request_draw(); break;
     case 1: picco_tetris_move(&s_tet, 1); request_draw(); break;
@@ -14327,7 +14385,10 @@ static void render_tetris(Screen &screen)
     tet_button(screen, 530, 294, 118, 76,
                !s_tet_started || s_tet.over ? "START"
                : s_tet_paused ? "RESUME" : "PAUSE", 4);
-    tet_button(screen, 658, 294, 118, 76, "NEW", 5);
+    tet_button(screen, 658, 294, 118, 76,
+               esp_timer_get_time() < s_tet_new_armed_until_us
+                   ? "SURE?" : "NEW", 5,
+               esp_timer_get_time() < s_tet_new_armed_until_us);
     tet_text_centered(screen, 653, 396, 2, "TAP BOARD TURNS");
 
     /* Ready / paused / game-over card over the board. */
@@ -17819,12 +17880,17 @@ bool picco_hub_tick(void)
     /* Dash Says: flash the sequence, one pad per tick step. */
     if (s_active && s_page == HUB_SAYS && esp_timer_get_time() >= s_says_next_us) {
         if (s_says_showing) {
+            if (s_says.len < 0) s_says.len = 0;
+            if (s_says.len > PICCO_SAYS_MAX) s_says.len = PICCO_SAYS_MAX;
+            if (s_says_show_at < 0) s_says_show_at = 0;
+            int on_ms = s_says.len > 20 ? 350 : s_says.len > 10 ? 450 : 650;
+            int gap_ms = s_says.len > 10 ? 180 : 250;
             if (s_says_flash >= 0) {
                 s_says_flash = -1;
-                s_says_next_us = esp_timer_get_time() + 250000;
+                s_says_next_us = esp_timer_get_time() + (int64_t)gap_ms * 1000;
             } else if (s_says_show_at < s_says.len) {
-                s_says_flash = s_says.seq[s_says_show_at++];
-                s_says_next_us = esp_timer_get_time() + 650000;
+                s_says_flash = s_says.seq[s_says_show_at++] % PICCO_SAYS_PADS;
+                s_says_next_us = esp_timer_get_time() + (int64_t)on_ms * 1000;
             } else {
                 s_says_showing = false;
                 snprintf(s_says_msg, sizeof(s_says_msg), "Your turn: 0 of %d", s_says.len);

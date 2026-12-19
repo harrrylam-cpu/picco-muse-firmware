@@ -23,11 +23,31 @@ void picco_says_init(picco_says_t *g, uint32_t seed)
     g->level = 0;
 }
 
+/* Restore the invariants the hub tick and tap path rely on: a
+ * corrupt level/len/pos or a sequence entry past the pads would
+ * otherwise wedge the game on "Your turn: 0 of 0" or flash a pad
+ * that can never be tapped back. */
+static void says_sanitize(picco_says_t *g)
+{
+    if (g->len < 0) g->len = 0;
+    if (g->len > PICCO_SAYS_MAX) g->len = PICCO_SAYS_MAX;
+    if (g->level < 0) g->level = 0;
+    if (g->level > 100000) g->level = 100000;
+    if (g->len < PICCO_SAYS_MAX && g->level < g->len - 2)
+        g->level = g->len - 2 > 0 ? g->len - 2 : 0;
+    if (g->pos < 0) g->pos = 0;
+    if (g->pos > g->len) g->pos = g->len;
+    if (g->score < 0) g->score = 0;
+    if (g->score > 100000000) g->score = 100000000;
+    for (int i = 0; i < g->len; i++)
+        if (g->seq[i] >= PICCO_SAYS_PADS)
+            g->seq[i] = (uint8_t)(g->seq[i] % PICCO_SAYS_PADS);
+}
+
 int picco_says_next_level(picco_says_t *g)
 {
     if (!g) return 0;
-    if (g->len < 0) g->len = 0;
-    if (g->len > PICCO_SAYS_MAX) g->len = PICCO_SAYS_MAX;
+    says_sanitize(g);
     if (g->over) return g->len;
     if (g->len > 0 && g->pos < g->len) return g->len;  /* double-call guard */
     if (g->level < 100000) g->level++;
@@ -41,9 +61,9 @@ int picco_says_next_level(picco_says_t *g)
 
 int picco_says_tap(picco_says_t *g, int pad)
 {
-    if (!g || g->over || pad < 0 || pad >= PICCO_SAYS_PADS ||
-        g->pos < 0 || g->pos >= g->len || g->len > PICCO_SAYS_MAX)
-        return -1;
+    if (!g || pad < 0 || pad >= PICCO_SAYS_PADS) return -1;
+    says_sanitize(g);
+    if (g->over || g->pos >= g->len) return -1;
     if (g->seq[g->pos] != (uint8_t)pad) {
         g->over = true;
         return 0;
@@ -51,7 +71,9 @@ int picco_says_tap(picco_says_t *g, int pad)
     g->pos++;
     if (g->score < 100000000) g->score += 10;
     if (g->pos >= g->len) {
-        if (g->score < 100000000) g->score += g->level * 5;
+        int bonus = g->level * 5;
+        g->score = g->score > 100000000 - bonus ? 100000000
+                                                 : g->score + bonus;
         return 2;
     }
     return 1;
@@ -106,18 +128,60 @@ void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed)
         }
     }
 
-    /* Choices: answer + 3 distinct other words, shuffled. */
+    /* Choices: answer + 3 distinct other words, shuffled. Decoys
+     * prefer the answer's length (then nearest): the scramble's
+     * length alone used to give the answer away whenever the
+     * random decoys were all shorter. An anagram decoy is skipped
+     * too — its spelling could be exactly what the scramble shows. */
+    int order[64];
+    int m = 0;
+    for (int i = 0; i < n && m < (int)(sizeof(order) / sizeof(order[0])); i++)
+        if (i != idx) order[m++] = i;
+    for (int i = m; i > 1; i--) {
+        int j = (int)(rng_next(&rng) % (uint32_t)i);
+        int tmp = order[i - 1];
+        order[i - 1] = order[j];
+        order[j] = tmp;
+    }
+    /* Stable insertion sort by length distance from the answer. */
+    for (int i = 1; i < m; i++) {
+        int v = order[i];
+        int dv = (int)strlen(WORDS[v]) - (int)len;
+        if (dv < 0) dv = -dv;
+        int j = i - 1;
+        while (j >= 0) {
+            int dj = (int)strlen(WORDS[order[j]]) - (int)len;
+            if (dj < 0) dj = -dj;
+            if (dj <= dv) break;
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = v;
+    }
     int picks[PICCO_PUZZLE_CHOICES];
     picks[0] = idx;
     int got = 1;
-    while (got < PICCO_PUZZLE_CHOICES) {
-        int c = (int)(rng_next(&rng) % (uint32_t)n);
+    for (int i = 0; i < m && got < PICCO_PUZZLE_CHOICES; i++) {
+        int c = order[i];
         bool dup = false;
-        for (int i = 0; i < got; i++)
-            if (picks[i] == c || strcmp(WORDS[picks[i]], WORDS[c]) == 0)
-                dup = true;
+        for (int k = 0; k < got; k++)
+            if (strcmp(WORDS[picks[k]], WORDS[c]) == 0) dup = true;
+        if (!dup && strlen(WORDS[c]) == len) {
+            /* Same letters as the answer? Then it is an anagram. */
+            int counts[26] = {0};
+            for (size_t k = 0; k < len; k++) {
+                counts[word[k] - 'A']++;
+                counts[WORDS[c][k] - 'A']--;
+            }
+            dup = true;
+            for (int k = 0; k < 26; k++)
+                if (counts[k]) dup = false;
+        }
         if (!dup) picks[got++] = c;
     }
+    /* Word list is far larger than the choice count, so got is
+     * full here; pad defensively rather than read uninitialised. */
+    while (got < PICCO_PUZZLE_CHOICES) picks[got++] = idx;
     for (int i = PICCO_PUZZLE_CHOICES; i > 1; i--) {
         int j = (int)(rng_next(&rng) % (uint32_t)i);
         int tmp = picks[i - 1];

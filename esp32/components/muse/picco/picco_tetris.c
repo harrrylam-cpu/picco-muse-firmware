@@ -24,8 +24,35 @@ static uint32_t rng_next(picco_tetris_t *g)
     return s;
 }
 
+/* The struct is RAM-only, but a wild field must never become an
+ * out-of-bounds index or signed overflow in the entry points below
+ * (rot+1, x+dx, y+1, bag[bag_pos]). Restore every invariant the
+ * logic relies on; a sane game passes through untouched. */
+static void sanitize(picco_tetris_t *g)
+{
+    if (g->piece < 0 || g->piece >= PICCO_TET_PIECES) g->piece = 0;
+    if (g->next < 0 || g->next >= PICCO_TET_PIECES) g->next = 0;
+    g->rot = ((g->rot % 4) + 4) % 4;
+    if (g->x < -2) g->x = -2;
+    if (g->x > PICCO_TET_W + 1) g->x = PICCO_TET_W + 1;
+    if (g->y < -2) g->y = -2;
+    if (g->y > PICCO_TET_H) g->y = PICCO_TET_H;
+    if (g->score < 0) g->score = 0;
+    if (g->score > 100000000) g->score = 100000000;
+    if (g->lines < 0) g->lines = 0;
+    if (g->lines > 1000000) g->lines = 1000000;
+    g->level = g->lines / 10 + 1;
+    if (g->last_clear < 0) g->last_clear = 0;
+    if (g->last_clear > 4) g->last_clear = 4;
+    if (g->bag_pos < 0) g->bag_pos = 0;
+    if (g->bag_pos > PICCO_TET_PIECES) g->bag_pos = PICCO_TET_PIECES;
+    for (int i = 0; i < PICCO_TET_PIECES; i++)
+        if (g->bag[i] >= PICCO_TET_PIECES) g->bag[i] = 0;
+}
+
 static int deal(picco_tetris_t *g)
 {
+    if (g->bag_pos < 0) g->bag_pos = 0;
     if (g->bag_pos >= PICCO_TET_PIECES) {
         for (int i = 0; i < PICCO_TET_PIECES; i++) g->bag[i] = (uint8_t)i;
         for (int i = PICCO_TET_PIECES - 1; i > 0; i--) {
@@ -36,7 +63,8 @@ static int deal(picco_tetris_t *g)
         }
         g->bag_pos = 0;
     }
-    return g->bag[g->bag_pos++];
+    int piece = g->bag[g->bag_pos++];
+    return piece >= 0 && piece < PICCO_TET_PIECES ? piece : 0;
 }
 
 void picco_tetris_cells(int piece, int rot, int out[4][2])
@@ -106,8 +134,9 @@ int picco_tetris_ghost_y(const picco_tetris_t *g)
 
 bool picco_tetris_move(picco_tetris_t *g, int dx)
 {
-    if (dx < -PICCO_TET_W || dx > PICCO_TET_W) return false;
-    if (!g || g->over || !picco_tetris_fits(g, g->x + dx, g->y, g->rot))
+    if (!g || dx < -PICCO_TET_W || dx > PICCO_TET_W) return false;
+    sanitize(g);
+    if (g->over || !picco_tetris_fits(g, g->x + dx, g->y, g->rot))
         return false;
     g->x += dx;
     return true;
@@ -115,7 +144,9 @@ bool picco_tetris_move(picco_tetris_t *g, int dx)
 
 bool picco_tetris_rotate(picco_tetris_t *g)
 {
-    if (!g || g->over) return false;
+    if (!g) return false;
+    sanitize(g);
+    if (g->over) return false;
     /* Forgiving kicks: nudge sideways (the I needs two at a wall),
      * then up off the floor/stack. No SRS: slow gravity, big cells. */
     static const int8_t KICKS[][2] = {
@@ -136,6 +167,7 @@ bool picco_tetris_rotate(picco_tetris_t *g)
 
 static int lock_piece(picco_tetris_t *g)
 {
+    sanitize(g);
     int cells[4][2];
     picco_tetris_cells(g->piece, g->rot, cells);
     bool topped_out = false;
@@ -159,14 +191,18 @@ static int lock_piece(picco_tetris_t *g)
         memset(&g->board[0][0], 0, PICCO_TET_W);
         y++;   /* the row that fell into this slot may be full too */
     }
-    g->last_clear = cleared;
+    /* A sane board clears at most 4 rows per lock, but a board that
+     * somehow holds more full rows must not index past POINTS (or
+     * the hub's cheer table, which reads last_clear). */
+    g->last_clear = cleared > 4 ? 4 : cleared;
     if (cleared) {
         static const int POINTS[5] = {0, 100, 300, 500, 800};
-        if (g->level < 1) g->level = 1;
-        if (g->score < 100000000)
-            g->score += POINTS[cleared] * (g->level > 100 ? 100
-                                                           : g->level);
-        if (g->lines < 1000000) g->lines += cleared;
+        int add = POINTS[g->last_clear] *
+                  (g->level > 100 ? 100 : g->level);
+        g->score = g->score > 100000000 - add ? 100000000
+                                               : g->score + add;
+        g->lines = g->lines > 1000000 - cleared ? 1000000
+                                                 : g->lines + cleared;
         g->level = g->lines / 10 + 1;
     }
 
@@ -182,7 +218,9 @@ static int lock_piece(picco_tetris_t *g)
 
 int picco_tetris_step(picco_tetris_t *g)
 {
-    if (!g || g->over) return PICCO_TET_EV_OVER;
+    if (!g) return PICCO_TET_EV_OVER;
+    sanitize(g);
+    if (g->over) return PICCO_TET_EV_OVER;
     g->last_clear = 0;
     if (picco_tetris_fits(g, g->x, g->y + 1, g->rot)) {
         g->y++;
@@ -193,7 +231,9 @@ int picco_tetris_step(picco_tetris_t *g)
 
 int picco_tetris_soft_drop(picco_tetris_t *g)
 {
-    if (!g || g->over) return PICCO_TET_EV_OVER;
+    if (!g) return PICCO_TET_EV_OVER;
+    sanitize(g);
+    if (g->over) return PICCO_TET_EV_OVER;
     g->last_clear = 0;
     if (picco_tetris_fits(g, g->x, g->y + 1, g->rot)) {
         g->y++;
@@ -205,7 +245,9 @@ int picco_tetris_soft_drop(picco_tetris_t *g)
 
 int picco_tetris_hard_drop(picco_tetris_t *g)
 {
-    if (!g || g->over) return PICCO_TET_EV_OVER;
+    if (!g) return PICCO_TET_EV_OVER;
+    sanitize(g);
+    if (g->over) return PICCO_TET_EV_OVER;
     g->last_clear = 0;
     int gy = picco_tetris_ghost_y(g);
     if (gy > g->y && g->score < 100000000) g->score += 2 * (gy - g->y);

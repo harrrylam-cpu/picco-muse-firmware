@@ -42,6 +42,32 @@ int main(void)
         assert(!picco_puzzle_check(&a, (a.answer_pos + 1) % 4));
     }
     assert(picco_puzzle_word_count() >= 40);
+    /* Decoys hug the answer's length: the scramble's length alone
+     * must not give the answer away. */
+    for (uint32_t seed = 1; seed < 400; seed++) {
+        picco_puzzle_t a;
+        picco_puzzle_make(&a, seed * 7919u);
+        int alen = (int)strlen(a.answer);
+        for (int i = 0; i < PICCO_PUZZLE_CHOICES; i++) {
+            int d = (int)strlen(a.choices[i]) - alen;
+            assert(d >= -1 && d <= 1);
+            for (int k = i + 1; k < PICCO_PUZZLE_CHOICES; k++)
+                assert(strcmp(a.choices[i], a.choices[k]) != 0);
+        }
+    }
+    /* Corrupt Says state recovers instead of wedging at 0 of 0. */
+    picco_says_init(&g, 42);
+    g.level = -10;
+    g.len = 0;
+    g.pos = 99;
+    g.score = -50;
+    assert(picco_says_next_level(&g) == 3 && g.level == 1);
+    assert(g.pos == 0 && g.score == 0);
+    g.seq[0] = 200;                     /* past the pads: 200 % 4 == 0 */
+    assert(picco_says_tap(&g, 0) == 1);
+    g.level = 2000000000;
+    g.len = 999;
+    assert(picco_says_next_level(&g) <= PICCO_SAYS_MAX);
 
     /* Drawing: stamp/line/erase/ink, .pdr roundtrip + rejection. */
     static uint8_t bits[PICCO_DRAW_BYTES];
