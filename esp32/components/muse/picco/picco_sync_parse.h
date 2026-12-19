@@ -174,3 +174,149 @@ static inline int64_t picco_sync_sizes_size(const char *line, size_t len)
     }
     return v;
 }
+
+/* Mirror deletion eligibility: only files sync itself manages
+ * outside the book/manga lanes (Harry: those are a manual deletion
+ * queue, Drive gaps must never wipe them). The wrong-list guard
+ * counts these only — a renamed manga series used to count as
+ * hundreds of "missing" files and block news cleanup forever. */
+static inline bool picco_sync_mirror_eligible(const char *rel)
+{
+    if (!rel) return false;
+    if (strncmp(rel, "books/", 6) == 0 ||
+        strncmp(rel, "manga/", 6) == 0) return false;
+    return picco_sync_rel_path_ok(rel);
+}
+
+/* One download chunk reply's own bookkeeping (Code.gs sends
+ * total/offset/length/eof beside data_b64). The client used to
+ * trust only eof and the decoded length, so a file changed in
+ * Drive mid-download spliced two versions into one card copy, and
+ * a reply that ignored offset/limit could loop a sync for hours. */
+typedef struct {
+    int64_t total;
+    int64_t offset;
+    int64_t length;
+    bool eof;
+} picco_sync_chunk_t;
+
+static inline const char *picco_sync_field_(const char *resp,
+                                            const char *end,
+                                            const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = resp; p + n <= end; p++)
+        if (memcmp(p, name, n) == 0) return p + n;
+    return NULL;
+}
+
+static inline bool picco_sync_field_int_(const char *p, const char *end,
+                                         int64_t *out)
+{
+    while (p < end && *p == ' ') p++;
+    if (p >= end || *p < '0' || *p > '9') return false;
+    int64_t v = 0;
+    while (p < end && *p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        if (v > 512LL * 1024 * 1024) return false;
+        p++;
+    }
+    if (p < end && *p != ',' && *p != '}' && *p != ' ') return false;
+    *out = v;
+    return true;
+}
+
+/* 1 = all four fields present and well-formed, 0 = none present
+ * (an old script: legacy eof-only handling), -1 = partial or
+ * malformed (never guess). Fields are read only before data_b64,
+ * whose alphabet cannot contain them. */
+static inline int picco_sync_chunk_parse(const char *resp,
+                                         picco_sync_chunk_t *out)
+{
+    if (!resp || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    const char *data = strstr(resp, "\"data_b64\"");
+    const char *end = data ? data : resp + strlen(resp);
+    const char *tp = picco_sync_field_(resp, end, "\"total\":");
+    const char *op = picco_sync_field_(resp, end, "\"offset\":");
+    const char *lp = picco_sync_field_(resp, end, "\"length\":");
+    const char *ep = picco_sync_field_(resp, end, "\"eof\":");
+    int have = (tp != NULL) + (op != NULL) + (lp != NULL) + (ep != NULL);
+    if (have == 0) return 0;
+    if (have != 4) return -1;
+    if (!picco_sync_field_int_(tp, end, &out->total) ||
+        !picco_sync_field_int_(op, end, &out->offset) ||
+        !picco_sync_field_int_(lp, end, &out->length))
+        return -1;
+    while (ep < end && *ep == ' ') ep++;
+    if (ep + 4 <= end && memcmp(ep, "true", 4) == 0 &&
+        (ep + 4 == end || ep[4] == ',' || ep[4] == '}' || ep[4] == ' '))
+        out->eof = true;
+    else if (ep + 5 <= end && memcmp(ep, "false", 5) == 0 &&
+             (ep + 5 == end || ep[5] == ',' || ep[5] == '}' || ep[5] == ' '))
+        out->eof = false;
+    else
+        return -1;
+    return 1;
+}
+
+/* A chunk the client may write: it answers the offset asked, stays
+ * within the limit asked, agrees with the total every earlier chunk
+ * named (known_total, -1 = none yet), and eof means exactly the
+ * end. A changed-in-Drive file still downloads whole: its total
+ * simply differs from the manifest size, consistently. */
+static inline bool picco_sync_chunk_ok(int parse_rc,
+                                       const picco_sync_chunk_t *c,
+                                       int64_t req_offset, int64_t limit,
+                                       int64_t dec_len, bool legacy_eof,
+                                       int64_t known_total,
+                                       int64_t *total_out)
+{
+    if (total_out) *total_out = known_total;
+    if (dec_len < 0 || limit <= 0 || dec_len > limit) return false;
+    if (parse_rc < 0) return false;
+    if (parse_rc == 0) {
+        /* Legacy reply after a bookkeeping one is a different
+         * script mid-file: refuse the splice. */
+        if (known_total >= 0) return false;
+        return legacy_eof || dec_len > 0;
+    }
+    if (!c) return false;
+    if (c->offset != req_offset || c->length != dec_len) return false;
+    if (c->total < req_offset + dec_len) return false;
+    if (known_total >= 0 && c->total != known_total) return false;
+    if (c->eof != (req_offset + dec_len == c->total)) return false;
+    if (dec_len == 0 && !c->eof) return false;
+    if (total_out) *total_out = c->total;
+    return true;
+}
+
+/* A status copy the UI may print: the sync task writes the struct
+ * while the UI copies it, so a torn copy must still be NUL-ended,
+ * control-free, and carry counts a progress bar can divide by. */
+static inline void picco_sync_status_sane(int *downloaded, int *total,
+                                          int *done, int *eta_s,
+                                          int *rate_x10,
+                                          char *status, size_t cap)
+{
+    if (downloaded && (*downloaded < 0 || *downloaded > 1000000))
+        *downloaded = *downloaded < 0 ? 0 : 1000000;
+    if (total && (*total < 0 || *total > 1000000))
+        *total = *total < 0 ? 0 : 1000000;
+    if (done) {
+        if (*done < 0) *done = 0;
+        if (total && *total > 0 && *done > *total) *done = *total;
+        if (*done > 1000000) *done = 1000000;
+    }
+    if (eta_s && *eta_s < -1) *eta_s = -1;
+    if (eta_s && *eta_s > 86400) *eta_s = 86400;
+    if (rate_x10 && (*rate_x10 < 0 || *rate_x10 > 100000))
+        *rate_x10 = *rate_x10 < 0 ? 0 : 100000;
+    if (status && cap) {
+        status[cap - 1] = '\0';
+        for (size_t i = 0; status[i]; i++) {
+            unsigned char ch = (unsigned char)status[i];
+            if (ch < ' ' || ch == 0x7f) status[i] = ' ';
+        }
+    }
+}

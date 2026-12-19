@@ -135,6 +135,86 @@ int main(void)
     CHECK(picco_sync_sizes_size("", 0) == -1);
     CHECK(picco_sync_sizes_size(NULL, 0) == -1);
 
+    /* Mirror eligibility: news/maps/comics yes, books/manga never. */
+    CHECK(picco_sync_mirror_eligible("news/2026-12-19.txt"));
+    CHECK(picco_sync_mirror_eligible("comics/xkcd/1.png"));
+    CHECK(!picco_sync_mirror_eligible("books/Dune.epub"));
+    CHECK(!picco_sync_mirror_eligible("manga/One/Ch.1/001.jpg"));
+    CHECK(!picco_sync_mirror_eligible("../news/x.txt"));
+    CHECK(!picco_sync_mirror_eligible(NULL));
+
+    /* Chunk bookkeeping: full, legacy, partial, malformed. */
+    {
+        picco_sync_chunk_t c;
+        int64_t total = -1;
+        const char *full = "{\"ok\":true,\"total\":1000,\"offset\":0,"
+                           "\"length\":400,\"eof\":false,\"data_b64\":\"AA==\"}";
+        CHECK(picco_sync_chunk_parse(full, &c) == 1);
+        CHECK(c.total == 1000 && c.offset == 0 && c.length == 400 && !c.eof);
+        CHECK(picco_sync_chunk_ok(1, &c, 0, 524288, 400, false, -1, &total));
+        CHECK(total == 1000);
+        /* Same total next chunk, landing exactly on eof. */
+        const char *last = "{\"ok\":true,\"total\":1000,\"offset\":400,"
+                           "\"length\":600,\"eof\":true,\"data_b64\":\"AA==\"}";
+        CHECK(picco_sync_chunk_parse(last, &c) == 1);
+        CHECK(picco_sync_chunk_ok(1, &c, 400, 524288, 600, true, 1000, &total));
+        /* Total moved mid-file (changed in Drive): splice refused. */
+        const char *moved = "{\"ok\":true,\"total\":1200,\"offset\":400,"
+                            "\"length\":600,\"eof\":false,\"data_b64\":\"AA==\"}";
+        CHECK(picco_sync_chunk_parse(moved, &c) == 1);
+        CHECK(!picco_sync_chunk_ok(1, &c, 400, 524288, 600, false, 1000, &total));
+        /* Wrong offset, over-limit, length mismatch, lying eof. */
+        CHECK(!picco_sync_chunk_ok(1, &c, 0, 524288, 600, false, -1, &total));
+        CHECK(picco_sync_chunk_parse(full, &c) == 1);
+        CHECK(!picco_sync_chunk_ok(1, &c, 0, 100, 400, false, -1, &total));
+        CHECK(!picco_sync_chunk_ok(1, &c, 0, 524288, 399, false, -1, &total));
+        const char *lie = "{\"ok\":true,\"total\":1000,\"offset\":0,"
+                          "\"length\":400,\"eof\":true,\"data_b64\":\"AA==\"}";
+        CHECK(picco_sync_chunk_parse(lie, &c) == 1);
+        CHECK(!picco_sync_chunk_ok(1, &c, 0, 524288, 400, true, -1, &total));
+        /* Empty non-eof chunk is a stall, empty eof is a 0-byte file. */
+        const char *stall = "{\"ok\":true,\"total\":1000,\"offset\":0,"
+                            "\"length\":0,\"eof\":false,\"data_b64\":\"\"}";
+        CHECK(picco_sync_chunk_parse(stall, &c) == 1);
+        CHECK(!picco_sync_chunk_ok(1, &c, 0, 524288, 0, false, -1, &total));
+        const char *empty = "{\"ok\":true,\"total\":0,\"offset\":0,"
+                            "\"length\":0,\"eof\":true,\"data_b64\":\"\"}";
+        CHECK(picco_sync_chunk_parse(empty, &c) == 1);
+        CHECK(picco_sync_chunk_ok(1, &c, 0, 524288, 0, true, -1, &total));
+        CHECK(total == 0);
+        /* Legacy reply: no fields, eof-only; never after bookkeeping. */
+        const char *legacy = "{\"ok\":true,\"data_b64\":\"AA==\"}";
+        CHECK(picco_sync_chunk_parse(legacy, &c) == 0);
+        CHECK(picco_sync_chunk_ok(0, &c, 0, 524288, 10, false, -1, &total));
+        CHECK(!picco_sync_chunk_ok(0, &c, 0, 524288, 0, false, -1, &total));
+        CHECK(picco_sync_chunk_ok(0, &c, 0, 524288, 0, true, -1, &total));
+        CHECK(!picco_sync_chunk_ok(0, &c, 400, 524288, 10, false, 1000, &total));
+        /* Partial/malformed bookkeeping is refused whole. */
+        CHECK(picco_sync_chunk_parse("{\"total\":1000,\"data_b64\":\"\"}", &c) == -1);
+        CHECK(picco_sync_chunk_parse(
+            "{\"total\":1.5,\"offset\":0,\"length\":1,\"eof\":true,"
+            "\"data_b64\":\"\"}", &c) == -1);
+        CHECK(picco_sync_chunk_parse(
+            "{\"total\":-5,\"offset\":0,\"length\":1,\"eof\":true,"
+            "\"data_b64\":\"\"}", &c) == -1);
+        CHECK(picco_sync_chunk_parse(NULL, &c) == -1);
+        CHECK(!picco_sync_chunk_ok(-1, &c, 0, 524288, 10, true, -1, &total));
+    }
+
+    /* Torn status copy: NUL-ended, control-free, counts clamped. */
+    {
+        int downloaded = -3, total = 50, done = 999, eta = 999999, rate = -1;
+        char status[16];
+        memset(status, 'x', sizeof(status));   /* no NUL at all */
+        status[3] = '\n';
+        picco_sync_status_sane(&downloaded, &total, &done, &eta, &rate,
+                               status, sizeof(status));
+        CHECK(downloaded == 0 && total == 50 && done == 50);
+        CHECK(eta == 86400 && rate == 0);
+        CHECK(status[15] == '\0' && status[3] == ' ');
+        CHECK(strlen(status) == 15);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

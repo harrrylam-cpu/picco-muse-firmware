@@ -70,12 +70,28 @@ static void set_status(const char *msg)
 
 static bool swap_in(const char *tmp, const char *dest);   /* defined below */
 
+/* Crash mid-swap parks the only copy in .bak (main renamed aside,
+ * tmp never landed): put it back before reading, or the state it
+ * carried — sync key, synced list, size index — is silently lost
+ * and the next write overwrites the evidence. */
+static void state_restore_bak(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+    char bak[288];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return;
+    if (rename(bak, path) == 0)
+        ESP_LOGW(TAG, "restored %s from its .bak (crash mid-swap?)", path);
+}
+
 /* A copy of the sync key on the card: a Muse setup reset wipes the owner's data in
  * NVS (Wi-Fi, and the key with it), and the card brings the key back. */
 #define KEY_BACKUP "/sdcard/.picco_state/sync_key.json"
 static void key_backup_restore(void)
 {
     if (!picco_sd_mounted()) return;
+    state_restore_bak(KEY_BACKUP);
     char *buf = (char *)heap_caps_calloc(1, 1024, MALLOC_CAP_SPIRAM);
     if (!buf) return;
     FILE *f = fopen(KEY_BACKUP, "rb");
@@ -244,7 +260,13 @@ void picco_sync_get_credentials(char *gas_url, size_t url_cap, char *gas_token, 
 
 void picco_sync_get_status(picco_sync_status_t *out)
 {
-    if (out) *out = s_status;
+    if (!out) return;
+    *out = s_status;
+    /* The sync task writes this while the UI copies it: a torn
+     * copy must still print and divide safely. */
+    picco_sync_status_sane(&out->downloaded, &out->total, &out->done,
+                           &out->eta_s, &out->rate_x10,
+                           out->status, sizeof(out->status));
 }
 
 typedef struct {
@@ -282,6 +304,7 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 
 char *picco_http_get(const char *url, int timeout_ms)
 {
+    s_last_http_code = 0;   /* a failure reason must be this fetch's */
     if (!url || !url[0]) return NULL;
     http_buf_t body = {0};
     esp_http_client_config_t cfg = {
@@ -318,6 +341,7 @@ static http_buf_t s_dl_body;
 
 static char *http_get_reuse(const char *url, int timeout_ms)
 {
+    s_last_http_code = 0;
     s_dl_body.len = 0;
     if (s_dl_body.buf) s_dl_body.buf[0] = '\0';
     if (!s_dl_cli) {
@@ -542,9 +566,13 @@ static bool sync_rel_path_ok(const char *rel)
     return picco_sync_rel_path_ok(rel);
 }
 
-/* expected > 0 is the manifest size: the finished .part must match
- * it exactly before swapping over the card copy (0 = server-converted
- * file, size unknowable; only the hard cap below applies). */
+/* expected > 0 is the manifest size (0 = server-converted file).
+ * Each chunk reply names its own total/offset/length: those must
+ * agree chunk to chunk before anything is written, so a file
+ * changed in Drive downloads whole (its new total, recorded by
+ * the caller) instead of splicing two versions or failing against
+ * a stale manifest size until the cache rebuilt. A legacy reply
+ * with no bookkeeping still must match expected exactly. */
 static bool download_drive_file(const char *file_id, const char *rel_path,
                                 int64_t expected)
 {
@@ -570,6 +598,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
      * crawl. A failed chunk halves the size (floor 128 KB) before
      * giving up, so a script/host limit degrades instead of failing. */
     size_t chunk_sz = 524288;
+    int64_t known_total = -1;   /* total the chunk replies agree on */
 
     for (;;) {
         sync_pause_point();   /* dash turn: park between chunks */
@@ -592,6 +621,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         if (!resp && !s_cancel && chunk_sz > 131072) {
             chunk_sz /= 2;
             ESP_LOGW(TAG, "chunk failed: retrying at %u KB", (unsigned)(chunk_sz / 1024));
+            set_status("A file is slow - retrying smaller...");
             continue;
         }
         if (!resp) {
@@ -602,7 +632,9 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
          * place and base64-decode over the response buffer itself
          * (output is shorter than input, so in-place is safe). */
         char *b64 = strstr(resp, "\"data_b64\":\"");
-        bool eof = strstr(resp, "\"eof\":true") != NULL;
+        bool legacy_eof = strstr(resp, "\"eof\":true") != NULL;
+        picco_sync_chunk_t chunk;
+        int chunk_rc = picco_sync_chunk_parse(resp, &chunk);
         if (!b64 || strstr(resp, "\"ok\":true") == NULL) {
             free(resp);
             ok = false;
@@ -623,6 +655,27 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
             ok = false;
             break;
         }
+        /* Validate before writing: wrong offset, over-limit, a
+         * total that moved mid-file, or eof that isn't the end all
+         * mean this chunk is not the next piece of one file. */
+        int64_t total = known_total;
+        bool eof = chunk_rc == 1 ? chunk.eof : legacy_eof;
+        if (!picco_sync_chunk_ok(chunk_rc, &chunk, (int64_t)offset,
+                                 (int64_t)chunk_sz, (int64_t)dec_len,
+                                 legacy_eof, known_total, &total) ||
+            (chunk_rc == 0 && expected > 0 &&
+             (int64_t)(offset + dec_len) > expected) ||
+            offset + dec_len > 128u * 1024u * 1024u) {
+            ESP_LOGW(TAG, "chunk reply disagrees (rc=%d off=%u dec=%u "
+                          "total=%lld known=%lld): failing the file",
+                     chunk_rc, (unsigned)offset, (unsigned)dec_len,
+                     (long long)(chunk_rc == 1 ? chunk.total : -1),
+                     (long long)known_total);
+            free(resp);
+            ok = false;
+            break;
+        }
+        known_total = total;
         if (dec_len > 0 && fwrite(b64, 1, dec_len, f) != dec_len) {
             free(resp);
             ok = false;
@@ -630,19 +683,14 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         }
         free(resp);
         offset += dec_len;
-        /* An empty non-EOF chunk is a stalled/broken reply, not a
-         * finished file: swapping it in would replace a good copy
-         * with a truncated one. Overshooting the manifest size (or
-         * a sane hard cap for converted files) is likewise fatal. */
-        if ((dec_len == 0 && !eof) ||
-            (expected > 0 && (int64_t)offset > expected) ||
-            offset > 128u * 1024u * 1024u) {
-            ok = false;
-            break;
-        }
         if (eof) break;
     }
-    if (ok && expected > 0 && (int64_t)offset != expected) ok = false;
+    /* Bookkeeping replies already proved offset == total at eof;
+     * legacy ones must still land exactly on the manifest size. */
+    if (ok && known_total < 0 && expected > 0 &&
+        (int64_t)offset != expected) ok = false;
+    if (ok && known_total >= 0 && (int64_t)offset != known_total)
+        ok = false;
 
     /* Buffered writes can fail at the final flush (card full): an
      * unchecked fclose would swap a truncated .part over the good
@@ -805,13 +853,18 @@ static bool next_synced_line(FILE *f, char *line, size_t cap)
 static int mirror_deletions(void)
 {
     seen_index_build();
+    state_restore_bak(SYNCED_FILE);
     int deleted = 0;
     FILE *f = fopen(SYNCED_FILE, "r");
     if (f && s_seen) {   /* first a count: losing most of the card at once looks like a wrong list */
         int listed = 0, missing = 0;
         char line[300];
         while (next_synced_line(f, line, sizeof(line))) {
-            if (!line[0]) continue;
+            /* Only mirror-eligible files count: books/manga are
+             * never mirror-deleted, so a renamed series must not
+             * trip the wrong-list guard and block news cleanup
+             * (and the synced-list rewrite) forever. */
+            if (!picco_sync_mirror_eligible(line)) continue;
             listed++;
             if (!seen_has(line)) missing++;
         }
@@ -827,10 +880,9 @@ static int mirror_deletions(void)
         while (next_synced_line(f, line, sizeof(line))) {
             if (!line[0] || seen_has(line)) continue;
             /* Never mirror-delete books/manga (Harry): right lane is
-             * the manual deletion queue; Drive gaps must not wipe. */
-            if (strncmp(line, "books/", 6) == 0 ||
-                strncmp(line, "manga/", 6) == 0) continue;
-            if (!sync_rel_path_ok(line)) continue;   /* never delete outside /sdcard */
+             * the manual deletion queue; Drive gaps must not wipe.
+             * Eligibility also keeps deletes inside /sdcard. */
+            if (!picco_sync_mirror_eligible(line)) continue;
             char path[320];
             snprintf(path, sizeof(path), "/sdcard/%s", line);
             if (remove(path) == 0) {
@@ -951,6 +1003,7 @@ static void libidx_finish(bool complete)
 
 static int64_t s_sync_started_us;
 static int s_sync_done_base;   /* done count before this pass (news last) */
+static int s_sync_news_expected;   /* news items in the first manifest */
 
 /* Progress line with rate + ETA, refreshed as items pass (skips
  * included, so a mostly-current library still shows movement). */
@@ -1029,6 +1082,7 @@ static void sizes_free(void)
 
 static void sizes_load(void)
 {
+    state_restore_bak(SIZES_FILE);
     FILE *f = fopen(SIZES_FILE, "rb");
     if (!f) return;
     fseek(f, 0, SEEK_END);
@@ -1137,14 +1191,10 @@ static bool item_filter_ok(const char *path)
     return !s_item_prefix[0] || picco_sync_item_match(s_item_prefix, path);
 }
 
-/* Downloads the list's news files (news = true) or everything else; files already
- * on the card at the same size are skipped (fast delta sync).
- * Non-news queue is sorted manga read-order first (series -> vol ->
- * chapter earliest), then books/inbox in manifest order; news last
- * (separate pass). Manifest order no longer decides what lands first. */
-static void download_items(cJSON *items, bool news)
+/* Items a pass will check, same filters as the pass itself. */
+static int count_items(cJSON *items, bool news)
 {
-    int todo = 0, done = 0;
+    int todo = 0;
     for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL; it; it = it->next) {
         cJSON *j_id = cJSON_GetObjectItem(it, "id");
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
@@ -1154,7 +1204,27 @@ static void download_items(cJSON *items, bool news)
         if (!item_filter_ok(j_path->valuestring)) continue;
         todo++;
     }
-    s_status.total += todo;
+    return todo;
+}
+
+/* Downloads the list's news files (news = true) or everything else; files already
+ * on the card at the same size are skipped (fast delta sync).
+ * Non-news queue is sorted manga read-order first (series -> vol ->
+ * chapter earliest), then books/inbox in manifest order; news last
+ * (separate pass). Manifest order no longer decides what lands first. */
+static void download_items(cJSON *items, bool news)
+{
+    int todo = count_items(items, news), done = 0;
+    if (news) {
+        /* Total was counted upfront from the first manifest so the
+         * bar/ETA included news from the start (they used to hit
+         * "done" at the end of books, then jump back). A refreshed
+         * second manifest may list a different news count: adjust
+         * by the difference, once. */
+        s_status.total += todo - s_sync_news_expected;
+        if (s_status.total < 0) s_status.total = 0;
+        s_sync_news_expected = todo;
+    }
     sync_queue_t *queue = NULL;
     int qn = 0;
     if (!news && todo > 0) {
@@ -1409,6 +1479,10 @@ static void sync_task(void *arg)
     s_status.eta_s = -1;
     s_status.rate_x10 = 0;
     s_sync_done_base = 0;
+    /* Both passes counted now: progress/ETA cover news too. */
+    s_sync_news_expected = count_items(cJSON_GetObjectItem(root, "items"), true);
+    s_status.total = count_items(cJSON_GetObjectItem(root, "items"), false) +
+                     s_sync_news_expected;
     s_sync_started_us = esp_timer_get_time();
     seen_free();
     s_seen_failed = false;
@@ -1440,6 +1514,7 @@ static void sync_task(void *arg)
         if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok")) ||
             !cJSON_IsArray(cJSON_GetObjectItem(root, "items"))) {
             if (root) cJSON_Delete(root);
+            s_status.total = s_status.done;   /* news never ran */
             finish(true, "Books and manga synced; news will come next time");
             return;
         }
@@ -1524,7 +1599,9 @@ static void sync_task(void *arg)
 
     char done[96];
     if (s_status.total == 0 && !s_status.downloaded && !removed)
-        snprintf(done, sizeof(done), "Script listed no files - nothing synced");
+        snprintf(done, sizeof(done), "%s", s_item_prefix[0]
+                     ? "That item isn't in Drive - nothing downloaded"
+                     : "Script listed no files - nothing synced");
     else if (s_status.downloaded || removed)
         snprintf(done, sizeof(done), "%d new, %d removed, %d files in all", s_status.downloaded, removed, s_status.total);
     else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
@@ -1534,14 +1611,17 @@ static void sync_task(void *arg)
 static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
                             const char *item_prefix)
 {
+    /* Busy-exchange first: the heavy claim is re-entrant for its owner,
+     * so claim-then-check would let a second starter spawn a second
+     * sync_task (and free the slot under the first on spawn failure).
+     * The USB check comes after it too: a rejected start must not
+     * overwrite a running sync's status line. */
+    if (atomic_exchange(&s_start_busy, true)) return ESP_ERR_INVALID_STATE;
     if (picco_usbmsc_active()) {   /* the computer owns the card */
+        atomic_store(&s_start_busy, false);
         set_status("USB drive is on: eject it first");
         return ESP_ERR_INVALID_STATE;
     }
-    /* Busy-exchange first: the heavy claim is re-entrant for its owner,
-     * so claim-then-check would let a second starter spawn a second
-     * sync_task (and free the slot under the first on spawn failure). */
-    if (atomic_exchange(&s_start_busy, true)) return ESP_ERR_INVALID_STATE;
     if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {
         /* dash/cards/briefing owns TLS right now; auto-sync retries
          * in a minute, manual gets the busy toast from the UI gate. */

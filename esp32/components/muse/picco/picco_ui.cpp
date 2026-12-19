@@ -1798,9 +1798,15 @@ static bool fav_line_read(FILE *f, char *buf, size_t cap)
 static bool index_load(void)
 {
     if (!picco_sd_mounted()) { s_idx_ok = false; return false; }
+    /* Crash mid-swap parks the index in .bak: read that instead of
+     * degrading to a card scan until the next sync. */
+    const char *idx_path = "/sdcard/.picco_state/library.idx";
     struct stat st;
-    if (stat("/sdcard/.picco_state/library.idx", &st) != 0 ||
-        st.st_size <= 0 || st.st_size > 4 * 1024 * 1024) {
+    if (stat(idx_path, &st) != 0) {
+        idx_path = "/sdcard/.picco_state/library.idx.bak";
+        if (stat(idx_path, &st) != 0) { s_idx_ok = false; return false; }
+    }
+    if (st.st_size <= 0 || st.st_size > 4 * 1024 * 1024) {
         s_idx_ok = false;
         return false;
     }
@@ -1817,7 +1823,7 @@ static bool index_load(void)
     uint8_t *buf = (uint8_t *)heap_caps_malloc((size_t)st.st_size,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { s_idx_ok = false; return false; }
-    FILE *f = fopen("/sdcard/.picco_state/library.idx", "rb");
+    FILE *f = fopen(idx_path, "rb");
     bool read_ok = f && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
     if (f) fclose(f);
     picco_libidx_view_t view;
