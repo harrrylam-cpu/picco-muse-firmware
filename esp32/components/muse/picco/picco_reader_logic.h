@@ -96,6 +96,36 @@ static inline size_t picco_reader_prev_snap(const char *buf, size_t offset,
     return t;
 }
 
+/* Manga chapter read state from its saved markers. mread_total is
+ * the page count when the chapter was finished; actual_pages is the
+ * count now (0 = unknown). A chapter that GREW after finishing
+ * (pages added by a later sync) is in progress again, not Read --
+ * the old code trusted .mread forever and the new pages sat in the
+ * deletion queue. Page reported is 1-based. Returns 0 unread,
+ * 1 in progress, 2 read. */
+static inline int picco_manga_state_decide(unsigned mread_total,
+                                           bool mpos_present,
+                                           unsigned mpos,
+                                           int actual_pages,
+                                           int *page, int *pages)
+{
+    if (page) *page = 0;
+    if (pages) *pages = 0;
+    if (actual_pages < 0) actual_pages = 0;
+    if (mread_total > 0 && actual_pages <= (int)mread_total) {
+        if (page) *page = (int)mread_total;
+        if (pages) *pages = (int)mread_total;
+        return 2;
+    }
+    if (mread_total == 0 && !mpos_present) return 0;
+    int pg = mpos_present ? (int)mpos + 1 : (int)mread_total;
+    if (pg < 1) pg = 1;
+    if (actual_pages > 0 && pg > actual_pages) pg = actual_pages;
+    if (page) *page = pg;
+    if (pages) *pages = actual_pages;
+    return 1;
+}
+
 /* Fit w x h into W x H keeping shape (upscaling small pages too:
  * a 240x400 BMP used to sit in the top-left corner), centred. */
 static inline void picco_bmp_fit_dims(int w, int h, int W, int H,

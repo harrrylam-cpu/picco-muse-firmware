@@ -77,6 +77,31 @@ int main(void)
     picco_bmp_fit_dims(0, 0, 480, 800, &dw, &dh, &ox, &oy);
     assert(dw == 480 && dh == 800);
 
+    /* Manga read state: unread / in progress / read / grown. */
+    {
+        int pg = -1, pgs = -1;
+        assert(picco_manga_state_decide(0, false, 0, 48, &pg, &pgs) == 0);
+        assert(pg == 0 && pgs == 0);
+        assert(picco_manga_state_decide(0, true, 0, 48, &pg, &pgs) == 1);
+        assert(pg == 1 && pgs == 48);            /* page 1 counts */
+        assert(picco_manga_state_decide(0, true, 11, 48, &pg, &pgs) == 1);
+        assert(pg == 12 && pgs == 48);
+        assert(picco_manga_state_decide(0, true, 11, 0, &pg, &pgs) == 1);
+        assert(pg == 12 && pgs == 0);            /* cbz, total unknown */
+        assert(picco_manga_state_decide(48, true, 47, 48, &pg, &pgs) == 2);
+        assert(pg == 48 && pgs == 48);
+        assert(picco_manga_state_decide(48, true, 47, 0, &pg, &pgs) == 2);
+        /* Grew after finishing: in progress again at the old end. */
+        assert(picco_manga_state_decide(48, true, 47, 60, &pg, &pgs) == 1);
+        assert(pg == 48 && pgs == 60);
+        assert(picco_manga_state_decide(48, false, 0, 60, &pg, &pgs) == 1);
+        assert(pg == 48 && pgs == 60);
+        /* Position past a shrunk chapter clamps. */
+        assert(picco_manga_state_decide(0, true, 99, 48, &pg, &pgs) == 1);
+        assert(pg == 48 && pgs == 48);
+        assert(picco_manga_state_decide(48, true, 47, -3, NULL, NULL) == 2);
+    }
+
     printf("all reader_logic tests passed\n");
     return 0;
 }

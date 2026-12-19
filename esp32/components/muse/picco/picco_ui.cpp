@@ -26,6 +26,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_comics.h"
 #include "picco_reddit.h"
 #include "picco_manga_seek.h"
+#include "picco_natural.h"
 #include "picco_search_match.h"
 #include "picco_tetris.h"
 #include "picco_words.h"
@@ -558,6 +559,7 @@ static void manga_compute_read_states(void)
             DIR *d = opendir(s_items[i].path);
             if (!d) continue;
             int total = 0, read = 0, cp = 0, cpg = 0;
+            char cp_name[96] = "";
             int64_t newest = 0;
             struct dirent *e;
             char child[224];
@@ -579,7 +581,14 @@ static void manga_compute_read_states(void)
                 int pg = 0, pgs = 0;
                 int rs = picco_manga_read_state(child, &pg, &pgs);
                 if (rs == 2) read++;
-                else if (rs == 1 && cp == 0) { cp = pg; cpg = pgs; }
+                /* Earliest in-progress chapter feeds the %, not
+                 * whichever readdir happened to return first. */
+                else if (rs == 1 &&
+                         (!cp_name[0] ||
+                          picco_natural_cmp(e->d_name, cp_name) < 0)) {
+                    cp = pg; cpg = pgs;
+                    strlcpy(cp_name, e->d_name, sizeof(cp_name));
+                }
             }
             closedir(d);
             s_series_pct[i] = (int16_t)picco_qol_series_pct(read, total, cp, cpg);
@@ -8601,7 +8610,7 @@ static void draw_manga_menu(Screen &screen)
 {
     const int y = 60, h = 44;
     draw_button(screen, Rect{8, (int16_t)y, 88, (int16_t)h},
-                picco_reader_manga_latest() ? "Latest" : "Earliest",
+                picco_reader_manga_latest() ? "New first" : "Old first",
                 ACT_PICCO_MANGA_SORT, true);
     draw_button(screen, Rect{102, (int16_t)y, 60, (int16_t)h}, "First",
                 ACT_PICCO_LIST_FIRST);
@@ -12562,7 +12571,9 @@ static int manga_sibling(int dir)
         strlcpy(path, s_items[i].path, sizeof(path));
         bool is_dir = s_items[i].is_dir;
         tried = true;
-        if (open_document(path, is_dir, 0, true)) {
+        /* Resume, never page 0: explicit 0 rendered (and saved)
+         * page 1, wiping a partially-read next chapter's place. */
+        if (open_document(path, is_dir, -1, true)) {
             s_list_focus = i;
             return 1;
         }

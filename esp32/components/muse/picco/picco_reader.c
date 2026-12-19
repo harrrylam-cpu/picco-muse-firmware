@@ -266,6 +266,14 @@ static void reader_forget_depth(const char *path, int depth)
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         state_path_ext(path, exts[i], sp, sizeof(sp));
         remove(sp);
+        /* The .bak a crash mid-swap parked (readers fall back to it)
+         * and any torn .tmp must die too, or a re-added chapter
+         * resurrects the deleted one's place/read lane. */
+        char alt[140];
+        snprintf(alt, sizeof(alt), "%s.bak", sp);
+        remove(alt);
+        snprintf(alt, sizeof(alt), "%s.tmp", sp);
+        remove(alt);
     }
     if (depth >= 3) return;
     DIR *d = opendir(path);
@@ -331,43 +339,18 @@ static void journal_finished(const char *path)
     picco_journal_append(PICCO_JOURNAL_FILE, &e);
 }
 
-/* Returns the stored position, or 0 if absent/corrupt/owned by another path.
+/* One state file: true when it holds a valid record for owner
+ * (a saved 0 counts -- page 1 / offset 0 is still in progress).
  * Legacy one-line files (no owner line) are still accepted. */
-static unsigned state_read(const char *sp, const char *owner)
-{
-    FILE *f = fopen(sp, "rb");
-    if (!f) return 0;
-    unsigned pos = 0;
-    /* %u would wrap a corrupt "-1" to ~4 billion: reject signs and
-     * values no real book/chapter can hold (doc cap is 4 MB). */
-    char num[32];
-    if (fscanf(f, "%31s", num) == 1 && num[0] >= '0' && num[0] <= '9') {
-        char *end = NULL;
-        unsigned long v = strtoul(num, &end, 10);
-        if (end && !*end && v <= 64ul * 1024 * 1024) pos = (unsigned)v;
-    }
-    char line[256];
-    if (pos && fgets(line, sizeof(line), f)) {   /* rest of line 1 */
-        if (fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\r\n")] = '\0';
-            if (line[0] && strcmp(line, owner) != 0) pos = 0;
-        }
-    }
-    fclose(f);
-    return pos;
-}
-
-/* Like state_read, but distinguishes "no record" from a saved 0:
- * page 1 of a chapter / offset 0 of a book is still in progress,
- * and the shelf used to call both Unread. One open: the shelf calls
- * this per item, and a triple-open version tripled that SD traffic. */
-static bool state_read_present(const char *sp, const char *owner,
-                               unsigned *out)
+static bool state_read_file(const char *sp, const char *owner,
+                            unsigned *out)
 {
     if (out) *out = 0;
     FILE *f = fopen(sp, "rb");
     if (!f) return false;
     char num[32];
+    /* %u would wrap a corrupt "-1" to ~4 billion: reject signs and
+     * values no real book/chapter can hold (doc cap is 4 MB). */
     bool ok = fscanf(f, "%31s", num) == 1 &&
               num[0] >= '0' && num[0] <= '9';
     unsigned pos = 0;
@@ -389,6 +372,27 @@ static bool state_read_present(const char *sp, const char *owner,
     return ok;
 }
 
+/* Like state_read_file, but falls back to the .bak copy: a crash
+ * mid-swap parks the only saved position there, and every other
+ * .bak-swapped file on the Picco already reads it back. */
+static bool state_read_present(const char *sp, const char *owner,
+                               unsigned *out)
+{
+    if (state_read_file(sp, owner, out)) return true;
+    char bak[140];
+    snprintf(bak, sizeof(bak), "%s.bak", sp);
+    return state_read_file(bak, owner, out);
+}
+
+/* Returns the stored position, or 0 if absent/corrupt/owned by
+ * another path. */
+static unsigned state_read(const char *sp, const char *owner)
+{
+    unsigned pos = 0;
+    state_read_present(sp, owner, &pos);
+    return pos;
+}
+
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
 static char s_mpag_src[192];
 static int s_mpag_count;
@@ -406,6 +410,20 @@ static void manga_save_pos(void)
         s_mpag_count != s_manga_count) {
         state_path_ext(s_manga_src, "mpag", sp, sizeof(sp));
         state_write(sp, (unsigned)s_manga_count, s_manga_src);
+        /* Chapter grew past its finished count: drop the stale
+         * .mread so it leaves the Read lane until the new last
+         * page. Checked only on chapter/total change, not per turn. */
+        if (s_manga_idx < s_manga_count - 1) {
+            char rsp[128];
+            state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
+            unsigned done = state_read(rsp, s_manga_src);
+            if (done > 0 && done < (unsigned)s_manga_count) {
+                remove(rsp);
+                char bak[140];
+                snprintf(bak, sizeof(bak), "%s.bak", rsp);
+                remove(bak);
+            }
+        }
         strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
         s_mpag_count = s_manga_count;
     }
@@ -484,25 +502,34 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     state_path_ext(chapter_path, "mread", sp, sizeof(sp));
     unsigned total = state_read(sp, chapter_path);
     if (total > 100000) total = 0;   /* torn .mread: no chapter is this long */
-    if (total > 0) {
-        if (page) *page = (int)total;
-        if (pages) *pages = (int)total;
-        return 2;
-    }
     state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
     unsigned pos = 0;
-    if (!state_read_present(sp, chapter_path, &pos)) return 0;
-    if (pos > 100000) return 0;   /* torn .mpos, same sanity cap */
-    if (page) *page = (int)pos + 1;   /* page 1 counts: it was opened */
-    if (pages) {
-        *pages = manga_chapter_pages(chapter_path);
-        if (*pages <= 0) {   /* .cbz: total saved beside the position */
+    bool have_pos = state_read_present(sp, chapter_path, &pos);
+    if (pos > 100000) { have_pos = false; pos = 0; }  /* torn .mpos */
+    /* Actual page count now, so a chapter that grew after finishing
+     * reads in-progress again. Counting a folder per shelf row is
+     * real SD work, so a finished chapter untouched since its
+     * .mread was written skips the scan (mtime gate). */
+    int actual = 0;
+    bool need_actual = have_pos;
+    if (total > 0) {
+        char rsp[128];
+        state_path_ext(chapter_path, "mread", rsp, sizeof(rsp));
+        struct stat cst, rst;
+        need_actual = stat(chapter_path, &cst) != 0 ||
+                      stat(rsp, &rst) != 0 ||
+                      cst.st_mtime > rst.st_mtime;
+    }
+    if (need_actual) {
+        actual = manga_chapter_pages(chapter_path);
+        if (actual <= 0) {   /* .cbz: total saved beside the position */
             state_path_ext(chapter_path, "mpag", sp, sizeof(sp));
-            unsigned total = state_read(sp, chapter_path);
-            if (total <= 100000) *pages = (int)total;
+            unsigned saved = state_read(sp, chapter_path);
+            if (saved <= 100000) actual = (int)saved;
         }
     }
-    return 1;
+    return picco_manga_state_decide(total, have_pos, pos, actual,
+                                    page, pages);
 }
 
 static void save_offset(void)
