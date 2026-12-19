@@ -87,6 +87,7 @@ extern "C" {
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "nvs.h"
@@ -647,6 +648,109 @@ static int s_reddit_sub = 0;   /* Ask: 0 question, 1.. top comments */
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
+static void toast(const char *msg);
+/* Two-lane Reddit (Harry): left = endless unread doomscroll,
+ * right column = read posts. Read state persisted on SD. */
+struct RedditRead { char key[24]; char title[64]; };
+static EXT_RAM_BSS_ATTR RedditRead s_reddit_read[128];
+static int s_reddit_read_count = 0;
+static bool s_reddit_read_loaded = false;
+static char s_reddit_after[24] = "";   /* endless pagination cursor */
+static int s_reddit_sort = 0;          /* 0 Top today, 1 Recent, 2 Hot */
+static bool s_reddit_sort_loaded = false;
+
+static void reddit_post_key(const picco_reddit_post_t &post, char *out,
+                            size_t cap)
+{
+    if (post.rid[0]) { strlcpy(out, post.rid, cap); return; }
+    uint32_t h = 2166136261u;
+    for (const char *c = post.title; *c; c++) {
+        h ^= (uint8_t)*c;
+        h *= 16777619u;
+    }
+    snprintf(out, cap, "h%08lx", (unsigned long)h);
+}
+static void reddit_read_load(void)
+{
+    if (s_reddit_read_loaded) return;
+    s_reddit_read_loaded = true;
+    if (!s_reddit_sort_loaded) {
+        s_reddit_sort_loaded = true;
+        nvs_handle_t h;
+        if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+            uint8_t v = 0;
+            if (nvs_get_u8(h, "reddit_sort", &v) == ESP_OK && v <= 2)
+                s_reddit_sort = v;
+            nvs_close(h);
+        }
+        picco_reddit_set_sort(s_reddit_sort);
+    }
+    if (!picco_sd_mounted()) return;
+    FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "rb");
+    if (!f) return;
+    char line[112];
+    while (s_reddit_read_count < 128 && fgets(line, sizeof(line), f)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = '\0';
+        char *title = tab + 1;
+        title[strcspn(title, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        strlcpy(s_reddit_read[s_reddit_read_count].key, line, 24);
+        strlcpy(s_reddit_read[s_reddit_read_count].title, title, 64);
+        s_reddit_read_count++;
+    }
+    fclose(f);
+}
+static bool reddit_is_read(const picco_reddit_post_t &post)
+{
+    reddit_read_load();
+    char key[24];
+    reddit_post_key(post, key, sizeof(key));
+    for (int i = 0; i < s_reddit_read_count; i++)
+        if (strcmp(s_reddit_read[i].key, key) == 0) return true;
+    return false;
+}
+static void reddit_mark_read(const picco_reddit_post_t &post)
+{
+    reddit_read_load();
+    if (reddit_is_read(post)) return;
+    if (s_reddit_read_count >= 128) {
+        memmove(&s_reddit_read[0], &s_reddit_read[1],
+                127 * sizeof(RedditRead));
+        s_reddit_read_count = 127;
+    }
+    RedditRead &r = s_reddit_read[s_reddit_read_count++];
+    reddit_post_key(post, r.key, sizeof(r.key));
+    strlcpy(r.title, post.title, sizeof(r.title));
+    for (char *c = r.title; *c; c++)
+        if (*c == '\t' || *c == '\n' || *c == '\r') *c = ' ';
+    if (picco_sd_mounted()) {
+        mkdir("/sdcard/.picco_state", 0777);
+        FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "ab");
+        if (f) {
+            fprintf(f, "%s\t%s\n", r.key, r.title);
+            fclose(f);
+        }
+    }
+}
+static void reddit_clear_read(void)
+{
+    reddit_read_load();
+    s_reddit_read_count = 0;
+    if (picco_sd_mounted())
+        remove("/sdcard/.picco_state/reddit-read.txt");
+    toast("Read column cleared");
+    request_draw();
+}
+/* Drop read posts from a fetched batch; returns new count. */
+static int reddit_filter_read(picco_reddit_post_t *posts, int n)
+{
+    int w = 0;
+    for (int i = 0; i < n; i++)
+        if (!reddit_is_read(posts[i])) posts[w++] = posts[i];
+    return w;
+}
 static uint8_t *s_reddit_bw1;      /* PSRAM, 60 x COMIC_H */
 static bool s_reddit_img_ok = false;
 static int s_comic_shown_s = -1;
@@ -874,6 +978,11 @@ static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_a
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static int s_store_preview[2] = {-1, -1};   /* store indices shown in Apps & Store's Get-more rows */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
+/* Back = one level up, Home = home grid (Harry: they did the same).
+ * Pages reachable from both Home and Apps remember where they came from. */
+static HubPage s_reddit_return = HUB_APPS;
+static HubPage s_pet_return = HUB_HOME;
+static HubPage s_app_return = HUB_APPS;
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
 static cJSON *s_app;                        /* the running app's JSON */
@@ -2833,24 +2942,72 @@ static void comic_turn(int dir)
 /* Reddit doomscroll worker: one job at a time (heavy-gated start),
  * fetch list (or reuse it) then, for r/pics, download + decode the
  * shown image. Turning pages within the list never refetches it. */
-struct RedditJob { int mode; bool fetch_list; };
+struct RedditJob { int mode; bool fetch_list; bool append; };
 static void reddit_worker(void *arg)
 {
     RedditJob *job = static_cast<RedditJob *>(arg);
     int mode = job->mode;
     bool fetch_list = job->fetch_list;
+    bool append = job->append;
     delete job;
     char err[128] = {0};
     ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
              (int)fetch_list);
-    if (fetch_list) {
-        strlcpy(s_reddit_status, "Loading posts (top of day)...",
+    if (fetch_list && append) {
+        /* Endless: next page appended, read/dupes never repeat. */
+        static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
+        bool from_reddit = false;
+        char next_after[24] = "";
+        int n = picco_reddit_fetch_page(mode, more, 20, err,
+                                        sizeof(err), &from_reddit,
+                                        s_reddit_after, next_after,
+                                        sizeof(next_after));
+        strlcpy(s_reddit_after, next_after, sizeof(s_reddit_after));
+        if (n > 0) {
+            if (s_reddit_count > 40) {   /* slide window, keep place */
+                int drop = 30;
+                memmove(&s_reddit_posts[0], &s_reddit_posts[drop],
+                        (s_reddit_count - drop) *
+                            sizeof(picco_reddit_post_t));
+                s_reddit_count -= drop;
+                s_reddit_at -= drop;
+                if (s_reddit_at < 0) s_reddit_at = 0;
+            }
+            for (int i = 0; i < n &&
+                            s_reddit_count < PICCO_REDDIT_MAX_POSTS; i++) {
+                if (reddit_is_read(more[i])) continue;
+                bool dup = false;
+                char k1[24], k2[24];
+                reddit_post_key(more[i], k1, sizeof(k1));
+                for (int j = 0; j < s_reddit_count && !dup; j++) {
+                    reddit_post_key(s_reddit_posts[j], k2, sizeof(k2));
+                    dup = strcmp(k1, k2) == 0;
+                }
+                if (!dup) s_reddit_posts[s_reddit_count++] = more[i];
+            }
+            s_reddit_from_reddit = from_reddit;
+            err[0] = '\0';
+        }
+    } else if (fetch_list) {
+        strlcpy(s_reddit_status, "Loading posts...",
                 sizeof(s_reddit_status));
         request_draw();
+        s_reddit_after[0] = '\0';
         bool from_reddit = false;
-        int n = picco_reddit_fetch(mode, s_reddit_posts,
-                                   PICCO_REDDIT_MAX_POSTS,
-                                   err, sizeof(err), &from_reddit);
+        int n = 0;
+        for (int page = 0; page < 3; page++) {
+            char next_after[24] = "";
+            n = picco_reddit_fetch_page(
+                mode, s_reddit_posts, 20, err, sizeof(err),
+                &from_reddit, s_reddit_after, next_after,
+                sizeof(next_after));
+            strlcpy(s_reddit_after, next_after,
+                    sizeof(s_reddit_after));
+            if (n <= 0) break;
+            n = reddit_filter_read(s_reddit_posts, n);
+            if (n >= 5 || !s_reddit_after[0]) break;
+            /* mostly read already: pull the next page at once */
+        }
         if (n > 0) s_reddit_from_reddit = from_reddit;
         if (n > 0) {
             s_reddit_count = n;
@@ -2917,7 +3074,7 @@ static void reddit_worker(void *arg)
     picco_task_exit();
 }
 
-static void start_reddit_job(bool fetch_list)
+static void start_reddit_job(bool fetch_list, bool append = false)
 {
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (!heavy_gate("Reddit")) return;
@@ -2933,7 +3090,7 @@ static void start_reddit_job(bool fetch_list)
         toast("Busy: try again in a bit");
         return;
     }
-    auto *job = new RedditJob{s_reddit_mode, fetch_list};
+    auto *job = new RedditJob{s_reddit_mode, fetch_list, append};
     s_reddit_busy = true;
     strlcpy(s_reddit_status, fetch_list ? "Loading posts..."
                                         : "Loading image...",
@@ -2950,6 +3107,8 @@ static void start_reddit_job(bool fetch_list)
 
 static void open_reddit(int mode)
 {
+    if (s_page != HUB_REDDIT && s_page != HUB_KEYBOARD)
+        s_reddit_return = s_page;   /* Back from picker returns here */
     bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
     s_reddit_mode = mode;
     s_reddit_pick = false;
@@ -3069,12 +3228,23 @@ static void reddit_turn(int dir)
             request_draw();
             return;
         }
+        reddit_mark_read(s_reddit_posts[s_reddit_at]);
         if (s_reddit_at + 1 >= s_reddit_count) {
-            toast("End of the list - Refresh for more");
+            if (s_reddit_after[0]) {
+                toast("Loading more posts...");
+                start_reddit_job(true, true);
+            } else {
+                toast("End of the list - Refresh for more");
+            }
             return;
         }
         s_reddit_at++;
         s_reddit_sub = 0;
+        if (s_reddit_count - s_reddit_at <= 4 && s_reddit_after[0] &&
+            !s_reddit_busy) {
+            start_reddit_job(true, true);   /* endless prefetch */
+            return;
+        }
     } else {
         if (ask && s_reddit_sub > 0) {
             s_reddit_sub--;
@@ -4564,10 +4734,11 @@ static void scan_apps(void)
     strlcpy(aim.name, "AI Manga", sizeof(aim.name));
     strlcpy(aim.type, "aimanga", sizeof(aim.type));
     /* BT Remote removed (Harry: memory/stability, pairing BLE only) */
+    /* Timer hub replaces Dash World (Harry): Timer/Stopwatch/Focus tabs */
     AppEntry &dw = s_apps[s_app_count++];
     dw.path[0] = '\0';
-    strlcpy(dw.name, "Dash World", sizeof(dw.name));
-    strlcpy(dw.type, "dashworld", sizeof(dw.type));
+    strlcpy(dw.name, "Timer", sizeof(dw.name));
+    strlcpy(dw.type, "timerhub", sizeof(dw.type));
     AppEntry &dsy = s_apps[s_app_count++];
     dsy.path[0] = '\0';
     strlcpy(dsy.name, "Dash Says", sizeof(dsy.name));
@@ -4580,10 +4751,6 @@ static void scan_apps(void)
     drw.path[0] = '\0';
     strlcpy(drw.name, "Draw", sizeof(drw.name));
     strlcpy(drw.type, "draw", sizeof(drw.type));
-    AppEntry &pom = s_apps[s_app_count++];
-    pom.path[0] = '\0';
-    strlcpy(pom.name, "Pomodoro", sizeof(pom.name));
-    strlcpy(pom.type, "pomodoro", sizeof(pom.type));
     AppEntry &hil = s_apps[s_app_count++];
     hil.path[0] = '\0';
     strlcpy(hil.name, "Highlights", sizeof(hil.name));
@@ -4629,6 +4796,9 @@ static void scan_apps(void)
     while ((e = readdir(d)) != NULL && s_app_count < 48) {
         size_t l = strlen(e->d_name);
         if (e->d_name[0] == '.' || l < 6 || strcmp(e->d_name + l - 5, ".json") != 0) continue;
+        if (strcmp(e->d_name, "timer.json") == 0 ||
+            strcmp(e->d_name, "stopwatch.json") == 0 ||
+            strcmp(e->d_name, "focus-timer.json") == 0) continue; /* in Timer hub */
         AppEntry &a = s_apps[s_app_count];
         memset(&a, 0, sizeof(a));   /* never stale name/type from a prior scan */
         snprintf(a.path, sizeof(a.path), PICCO_APPS_DIR "/%.80s", e->d_name);
@@ -4677,6 +4847,7 @@ static void save_app_state(void)
 static void open_app(int i)
 {
     if (i < 0 || i >= s_app_count) return;
+    if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
     if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
@@ -4689,17 +4860,17 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "aimanga") == 0) {
         open_story(PICCO_STORY_MODE_MANGA); return;
     }
-    if (strcmp(s_apps[i].type, "dashworld") == 0) { pet_load(); enter_page(HUB_PET); return; }
+    if (strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return; }
     if (strcmp(s_apps[i].type, "says") == 0) { open_says(); return; }
     if (strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
     if (strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
-    if (strcmp(s_apps[i].type, "pomodoro") == 0) { open_pomo(); return; }
     if (strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
     if (strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
     if (strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
     if (strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
     if (strcmp(s_apps[i].type, "reddit") == 0) {
+        s_reddit_return = HUB_APPS;
         s_reddit_pick = true; enter_page(HUB_REDDIT); return;
     }
     if (strcmp(s_apps[i].type, "trivia") == 0) {
@@ -4803,7 +4974,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "story") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
-    if (strcmp(type, "dashworld") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "timerhub") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "says") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "puzzle") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
@@ -5249,6 +5420,8 @@ static void apps_key(int key)
 struct AssistAction;
 static const AssistAction *assist_actions(int *n);
 static int assist_suggestions(char out[4][72]);
+static void ask_shuffle_prompts(bool followup);
+static bool s_assist_answering = false;
 static void assist_send(const char *task, const char *question);
 static void translate_page(bool to_cantonese);
 
@@ -5332,7 +5505,19 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             s_sugg_cat = row; s_sugg_page = 0;
             s_reddit_show_results = false;
             request_draw();
-        } else if (row == 0 && !s_reddit_pick) open_reddit(s_reddit_mode);
+        } else if (!s_reddit_pick && row == 0) open_reddit(s_reddit_mode);
+        else if (!s_reddit_pick && row == 1) reddit_clear_read();
+        else if (!s_reddit_pick && row >= 2 && row <= 4) {
+            s_reddit_sort = row - 2;
+            picco_reddit_set_sort(s_reddit_sort);
+            nvs_handle_t h;
+            if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_u8(h, "reddit_sort", (uint8_t)s_reddit_sort);
+                nvs_commit(h);
+                nvs_close(h);
+            }
+            open_reddit(s_reddit_mode);   /* refetch in new sort */
+        }
         return;
     }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
@@ -5371,11 +5556,16 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
-        if (row >= n) {   /* a suggested question */
+        if (row == n + 4) {   /* Refresh: new random set */
+            ask_shuffle_prompts(s_assist_answering);
+            request_draw();
+            return;
+        }
+        if (row >= n) {   /* a prompt / follow-up chip */
             char sugg[4][72];
             int k = assist_suggestions(sugg);
             if (row - n < k) {
-                assist_send("ask", sugg[row - n]);
+                assist_send(s_assist_answering ? "follow" : "ask", sugg[row - n]);
                 request_draw();
             }
             return;
@@ -5470,58 +5660,118 @@ static const AssistAction READER_ACTIONS[] = {
     {"Explain this page", "explain", false},
     {"Recap the story so far", "recap", false},
     {"Define the hard words", "define", false},
-    {"Ask about this book...", "ask", true},
+    {"Quiz me on this book", "ask", false},
 };
 static const AssistAction GENERAL_ACTIONS[] = {
-    {"Ask anything...", "ask", true},
     {"Today's news, briefly", "news", false},
     {"What should I read next?", "next", false},
-    {"Make me an app...", "app", true},
+    {"Surprise me", "ask", false},
+    {"Tell me a short story", "ask", false},
 };
-static const AssistAction FOLLOW_ACTION = {"Follow up on that...", "follow", true};
 static char s_last_q[160];   /* the last question asked, for a follow-up */
-static bool s_assist_answering = false;   /* asked something since Ask opened: show the answer, not suggestions */
 static uint32_t s_sugg_seen = 0;
 
-/* Local fallbacks: shown instantly and kept if Gemini is slow/fails, so
- * Ask never sits on "Finding things to ask..." (Harry 21:27). */
-static const char *const FALLBACK_SUGG_READER[4] = {
-    "What just happened in this chapter?",
-    "Who are the main characters so far?",
-    "Explain the hardest idea on this page",
-    "What should I watch for next?",
-};
-static const char *const FALLBACK_SUGG_GENERAL[4] = {
+/* Random tap-only prompts (Harry: all random, no typing). Refresh
+ * shuffles a new set; they also rotate every 15 s on the Ask page.
+ * After an answer the same slots become follow-up chips. */
+static const char *const ASK_PROMPTS[] = {
     "What's the news in Richmond today?",
     "What manga should I read next?",
     "Tell me something interesting",
     "Plan a cozy reading evening",
+    "Explain quantum computing simply",
+    "What's a good book for a rainy day?",
+    "Tell me a weird history fact",
+    "How do airplanes stay up?",
+    "What's happening in Vancouver this week?",
+    "Recommend a manga like Gantz",
+    "Why is the sky blue, really?",
+    "Teach me a Cantonese phrase",
+    "What's the best way to focus?",
+    "Tell me about black holes",
+    "What should I cook tonight?",
+    "How does the stock market work?",
+    "Give me a 5-minute workout",
+    "What's a fun fact about octopuses?",
+    "Explain AI like I'm five",
+    "What book changed people's lives?",
+    "How do I sleep better?",
+    "Tell me about ancient Rome",
+    "What's new in space this year?",
+    "Give me a riddle to solve",
+    "Why do we dream?",
+    "What's the tallest mountain story?",
+    "Recommend a short story collection",
+    "How does coffee actually work?",
+    "Tell me about the deep ocean",
+    "What's a good habit to start?",
+    "Explain how GPS knows where I am",
+    "What manga has the best art?",
 };
+static const char *const ASK_PROMPTS_READER[] = {
+    "What just happened in this chapter?",
+    "Who are the main characters so far?",
+    "Explain the hardest idea on this page",
+    "What should I watch for next?",
+    "Summarize this page in 3 lines",
+    "Why did the character do that?",
+    "What does this scene mean?",
+    "Quiz me on what I read",
+    "Define the hard words here",
+    "What might happen next chapter?",
+    "Who is the most interesting character?",
+    "Explain this like I'm five",
+};
+static const char *const ASK_FOLLOWUPS[] = {
+    "Tell me more about that",
+    "Why does that matter?",
+    "Give me an example",
+    "What happens next?",
+    "Explain it more simply",
+    "What's the other side?",
+    "How does that affect me?",
+    "Give me the short version",
+    "What should I do with that?",
+    "Tell me a story about it",
+    "What are the pros and cons?",
+    "Quiz me on that answer",
+    "Go deeper on the details",
+    "Connect it to Vancouver",
+    "What would dash do?",
+    "Surprise me with a related fact",
+};
+static char s_ask_prompts[4][72];
+static bool s_ask_prompts_set = false;
+static int64_t s_ask_rotate_us = 0;
 
-/* The suggested questions, split into lines (at most 4, trimmed). */
+static void ask_shuffle_prompts(bool followup)
+{
+    const char *const *pool = followup ? ASK_FOLLOWUPS
+        : s_assist_reader ? ASK_PROMPTS_READER : ASK_PROMPTS;
+    int n = followup ? (int)(sizeof(ASK_FOLLOWUPS) / sizeof(char *))
+        : s_assist_reader ? (int)(sizeof(ASK_PROMPTS_READER) / sizeof(char *))
+                          : (int)(sizeof(ASK_PROMPTS) / sizeof(char *));
+    int picked[4] = {-1, -1, -1, -1};
+    for (int i = 0; i < 4; i++) {
+        int idx;
+        bool dup;
+        do {
+            idx = (int)(esp_random() % (uint32_t)n);
+            dup = false;
+            for (int j = 0; j < i; j++) if (picked[j] == idx) dup = true;
+        } while (dup);
+        picked[i] = idx;
+        strlcpy(s_ask_prompts[i], pool[idx], 72);
+    }
+    s_ask_prompts_set = true;
+    s_ask_rotate_us = esp_timer_get_time();
+}
+
 static int assist_suggestions(char out[4][72])
 {
-    const char *p = picco_ai_suggestions();
-    int k = 0;
-    while (*p && k < 4) {
-        const char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        while (len && (p[0] == ' ' || p[0] == '-' || p[0] == '*')) { p++; len--; }
-        while (len && (p[len - 1] == ' ' || p[len - 1] == '\r')) len--;
-        if (len > 3) {
-            if (len > 71) len = 71;
-            memcpy(out[k], p, len);
-            out[k][len] = '\0';
-            k++;
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    if (k == 0 && picco_ai_configured()) {   /* nothing (yet) from Gemini: local, tappable now */
-        const char *const *fb = s_assist_reader ? FALLBACK_SUGG_READER : FALLBACK_SUGG_GENERAL;
-        for (; k < 4; ++k) strlcpy(out[k], fb[k], 72);
-    }
-    return k;
+    if (!s_ask_prompts_set) ask_shuffle_prompts(s_assist_answering);
+    for (int i = 0; i < 4; i++) strlcpy(out[i], s_ask_prompts[i], 72);
+    return 4;
 }
 
 /* The actions, with "Follow up" first once there's an answer to follow up on. */
@@ -5532,7 +5782,7 @@ static const AssistAction *assist_actions(int *n)
     picco_ai_status_t st = {};
     picco_ai_get_status(&st);
     int k = 0;
-    if (st.ok && !st.busy && picco_ai_text()[0] && strcmp(st.task, "app") != 0) list[k++] = FOLLOW_ACTION;
+    (void)st;
     for (int i = 0; i < 4; ++i) list[k++] = base[i];
     *n = k;
     return list;
@@ -5566,6 +5816,7 @@ static void assist_send(const char *task, const char *question)
 {
     s_assist_scroll = 0;
     s_assist_answering = true;
+    s_ask_prompts_set = false;   /* follow-up chips after the answer */
     if (picco_ai_suggest_pending()) {
         strlcpy(s_assist_pend_task, task, sizeof(s_assist_pend_task));
         strlcpy(s_assist_pend_q, question ? question : "", sizeof(s_assist_pend_q));
@@ -5600,7 +5851,7 @@ static void open_assistant(void)
     s_assist_focus = 0;
     s_assist_scroll = 0;
     s_assist_answering = false;
-    picco_ai_suggest_start(s_assist_ctx);   /* quietly: they appear when they come */
+    ask_shuffle_prompts(false);   /* random tap prompts, instant */
     enter_page(HUB_ASSIST);
 }
 
@@ -5630,7 +5881,14 @@ static void run_assist(int i)
         open_keyboard(kt, HUB_ASSIST);
         return;
     }
-    assist_send(acts[i].task, "");
+    const char *q = "";
+    if (strcmp(acts[i].label, "Surprise me") == 0)
+        q = "Surprise me with one interesting thing I probably don't know. Short.";
+    else if (strcmp(acts[i].label, "Tell me a short story") == 0)
+        q = "Tell me a short original story, about 200 words, with dash the ink drop in it.";
+    else if (strcmp(acts[i].label, "Quiz me on this book") == 0)
+        q = "Quiz me on this book so far: ask one question, wait for my tap choices.";
+    assist_send(acts[i].task, q);
     request_draw();
 }
 
@@ -6028,15 +6286,15 @@ static void render_assist(Screen &screen)
     if (!s_assist_answering) {   /* just opened: questions to tap, written for now */
         char sugg[4][72];
         int k = assist_suggestions(sugg);
-        draw_text(22, top + 12, FONT_M14,
-                  picco_ai_configured() ? (picco_ai_suggest_pending() ? "Try asking (more coming...)" : "Try asking") : "",
-                  Color::DarkGray);
+        draw_text(22, top + 12, FONT_M14, "Try asking - tap one", Color::DarkGray);
         for (int i = 0; i < k; ++i) {
             Rect r{14, (int16_t)(top + 38 + i * 56), (int16_t)(g_w - 28), 48};
             t.stroke(r, Paint::solid(Color::Black), 1, 24);
             draw_wrapped(r.x + 18, r.y + 15, r.width - 36, FONT_M14, sugg[i], 1, 0, false);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
         }
+        draw_button(screen, Rect{14, (int16_t)(top + 38 + k * 56), (int16_t)(g_w - 28), 48},
+                    "Refresh prompts", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 4), true);
         if (k) return;
         if (!picco_ai_configured()) {
             draw_wrapped(30, top + 40, g_w - 60, FONT_M14,
@@ -6054,9 +6312,22 @@ static void render_assist(Screen &screen)
     }
     if (s_assist_scroll >= strlen(ans)) s_assist_scroll = 0;
     const char *from = ans + s_assist_scroll;
-    const char *end = draw_page(22, top + 16, g_w - 44, FONT_M16, from, (g_h - top - 60) / (line_height(FONT_M16) + 6), 6);
+    /* Reserve bottom for 4 follow-up chips + refresh (tap-only). */
+    const int chips_top = g_h - 4 * 52 - 56;
+    const char *end = draw_page(22, top + 16, g_w - 44, FONT_M16, from,
+                                (chips_top - top - 40) / (line_height(FONT_M16) + 6), 6);
     s_assist_next = (size_t)(end - ans);
-    if (*end) draw_text_centered(g_w / 2, g_h - 34, FONT_M14, "Down: more", Color::DarkGray);
+    if (*end) draw_text_centered(g_w / 2, chips_top - 26, FONT_M14, "Down: more", Color::DarkGray);
+    char sugg[4][72];
+    int k = assist_suggestions(sugg);
+    for (int i = 0; i < k; ++i) {
+        Rect r{14, (int16_t)(chips_top + i * 52), (int16_t)(g_w - 28), 46};
+        t.fill(r, Paint::solid(Color::Black), 23);
+        draw_wrapped(r.x + 18, r.y + 14, r.width - 36, FONT_M14, sugg[i], 1, 0, false, Color::White);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
+    }
+    draw_button(screen, Rect{14, (int16_t)(chips_top + 4 * 52), (int16_t)(g_w - 28), 48},
+                "Refresh follow-ups", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 4));
 }
 
 static void assist_key(int key)
@@ -8710,6 +8981,7 @@ static bool draw_photo_frame(Screen &screen, time_t now)
  * the day streak (NVS). Side buttons pause/resume (handle_key
  * bypass, like the games). ROW_BASE rows, zero new handler ids. */
 static picco_pomo_t s_pomo;
+static int s_timer_mode = 0;   /* Timer hub tabs: 0 Timer, 1 Stopwatch, 2 Focus */
 static bool s_pomo_loaded = false;
 static int s_pomo_streak = 0;
 static uint32_t s_pomo_last_day = 0;
@@ -8748,16 +9020,39 @@ static void open_pomo(void)
 static void pomo_action(int row)
 {
     pomo_load();
-    if (row == 0) {
-        bool running = picco_pomo_toggle(&s_pomo);
-        s_pomo_last_us = esp_timer_get_time();
-        toast(running ? (s_pomo.phase == PICCO_POMO_BREAK
-                             ? "Break time - dash stretches"
-                             : "Focus! Dash is with you")
-                      : "Paused - dash waits");
-    } else if (row == 1) {
-        picco_pomo_reset(&s_pomo);
-        toast("Reset - fresh tomato");
+    if (row >= 0 && row <= 2) { s_timer_mode = row; request_draw(); return; }
+    if (s_timer_mode == 0) {   /* Timer */
+        static const int PRESETS[6] = {5, 10, 15, 25, 45, 60};
+        if (row >= 5 && row <= 10) s_timer_min = PRESETS[row - 5];
+        else if (row == 3) {
+            if (s_timer_end_us) s_timer_end_us = 0;
+            else s_timer_end_us = esp_timer_get_time() +
+                                  (int64_t)s_timer_min * 60 * 1000000;
+            s_timer_left_drawn = -1;
+        } else if (row == 4) { s_timer_end_us = 0; s_timer_left_drawn = -1; }
+    } else if (s_timer_mode == 1) {   /* Stopwatch */
+        if (row == 3) {
+            if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
+            else s_sw_start_us = esp_timer_get_time();
+        } else if (row == 4) {
+            if (stopwatch_us() > 0 && s_sw_lap_n < 6)
+                s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+        } else if (row == 5) {
+            s_sw_start_us = 0; s_sw_accum_us = 0; s_sw_lap_n = 0;
+        }
+        s_timer_left_drawn = -1;
+    } else {   /* Focus (Pomodoro) */
+        if (row == 3) {
+            bool running = picco_pomo_toggle(&s_pomo);
+            s_pomo_last_us = esp_timer_get_time();
+            toast(running ? (s_pomo.phase == PICCO_POMO_BREAK
+                                 ? "Break time - dash stretches"
+                                 : "Focus! Dash is with you")
+                          : "Paused - dash waits");
+        } else if (row == 4) {
+            picco_pomo_reset(&s_pomo);
+            toast("Reset - fresh tomato");
+        }
     }
     request_draw();
 }
@@ -8796,19 +9091,96 @@ static bool pomo_tick(void)
 static void render_pomo(Screen &screen)
 {
     pomo_load();
-    draw_header(screen, "Pomodoro", true);
+    /* Running timer/stopwatch: full-screen sideways clock, tap stops. */
+    if (s_timer_mode == 0 && s_timer_end_us) {
+        int64_t left = (s_timer_end_us - esp_timer_get_time()) / 1000000;
+        screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+                                     Paint::solid(Color::White));
+        draw_fullscreen_time(screen, (int)(left > 0 ? left : 0), "Tap to stop");
+        screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
+        return;
+    }
+    if (s_timer_mode == 1 && s_sw_start_us) {
+        screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+                                     Paint::solid(Color::White));
+        draw_fullscreen_time(screen, (int)(stopwatch_us() / 1000000),
+                             "Tap to pause");
+        screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
+        return;
+    }
+    draw_header(screen, "Timer", true);
     auto &t = screen.frame().target();
+    {
+        static const char *TABS[3] = {"Timer", "Stopwatch", "Focus"};
+        const int tw = (g_w - 28 - 16) / 3;
+        for (int i = 0; i < 3; i++)
+            draw_button(screen, Rect{(int16_t)(14 + i * (tw + 8)), 66,
+                                     (int16_t)tw, 52},
+                        TABS[i], (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
+                        s_timer_mode == i);
+    }
+    if (s_timer_mode == 0) {
+        char big[16];
+        snprintf(big, sizeof(big), "%d:00", s_timer_min);
+        draw_text_centered(g_w / 2, 170, FONT_M48, big);
+        draw_text_centered(g_w / 2, 240, FONT_M16, "minutes", Color::DarkGray);
+        static const int PRESETS[6] = {5, 10, 15, 25, 45, 60};
+        const int pw = (g_w - 28 - 5 * 8) / 6;
+        for (int i = 0; i < 6; i++) {
+            char lbl[8];
+            snprintf(lbl, sizeof(lbl), "%d", PRESETS[i]);
+            draw_button(screen, Rect{(int16_t)(14 + i * (pw + 8)), 300,
+                                     (int16_t)pw, 56}, lbl,
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5 + i),
+                        s_timer_min == PRESETS[i]);
+        }
+        draw_button(screen, Rect{24, 400, (int16_t)(g_w - 48), 72}, "Start",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
+        draw_dash_cute(screen, g_w / 2 - 50, 520, 10, PET_IDLE);
+        draw_text_centered(g_w / 2, g_h - 40, FONT_M14,
+                           "Hold the Picco sideways while it runs",
+                           Color::DarkGray);
+        return;
+    }
+    if (s_timer_mode == 1) {
+        int64_t us = stopwatch_us();
+        int secs = (int)(us / 1000000);
+        char big[24];
+        snprintf(big, sizeof(big), "%d:%02d:%02d.%d", secs / 3600,
+                 (secs / 60) % 60, secs % 60, (int)(us / 100000 % 10));
+        draw_text_centered(g_w / 2, 180, FONT_M48, big);
+        const int bw = (g_w - 28 - 16) / 3;
+        draw_button(screen, Rect{14, 290, (int16_t)bw, 64},
+                    us ? "Resume" : "Start",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
+        draw_button(screen, Rect{(int16_t)(14 + bw + 8), 290, (int16_t)bw, 64},
+                    "Lap", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4));
+        draw_button(screen, Rect{(int16_t)(14 + 2 * (bw + 8)), 290,
+                                 (int16_t)bw, 64}, "Reset",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+        for (int i = 0; i < s_sw_lap_n; ++i) {
+            int ls = (int)(s_sw_laps[i] / 1000000);
+            char lap[40];
+            snprintf(lap, sizeof(lap), "Lap %d    %d:%02d:%02d.%d", i + 1,
+                     ls / 3600, (ls / 60) % 60, ls % 60,
+                     (int)(s_sw_laps[i] / 100000 % 10));
+            draw_text(40, 400 + i * 44, FONT_M20, lap);
+        }
+        return;
+    }
     bool focus = s_pomo.phase == PICCO_POMO_FOCUS;
     bool brk = s_pomo.phase == PICCO_POMO_BREAK;
-    draw_dash_cute(screen, g_w / 2 - 60, 92, 12,
+    draw_dash_cute(screen, g_w / 2 - 60, 140, 10,
                    brk ? PET_HAPPY : focus && s_pomo.running ? PET_THINK
                                                              : PET_IDLE);
-    draw_text_centered(g_w / 2, 252, FONT_M28,
+    draw_text_centered(g_w / 2, 286, FONT_M28,
                        brk ? "Break" : focus ? "Focus" : "Ready?");
     char clock[16];
     snprintf(clock, sizeof(clock), "%d:%02d", s_pomo.remaining_s / 60,
              s_pomo.remaining_s % 60);
-    draw_text_centered(g_w / 2, 300, FONT_M48, clock);
+    draw_text_centered(g_w / 2, 330, FONT_M48, clock);
     /* Progress bar for this phase. */
     int total = brk ? (s_pomo.cycles % 4 == 0 && s_pomo.cycles > 0
                            ? PICCO_POMO_LONG_BREAK_S : PICCO_POMO_BREAK_S)
@@ -8816,7 +9188,7 @@ static void render_pomo(Screen &screen)
     int done = total - s_pomo.remaining_s;
     if (done < 0) done = 0;
     if (done > total) done = total;
-    Rect bar{40, 384, (int16_t)(g_w - 80), 18};
+    Rect bar{40, 412, (int16_t)(g_w - 80), 18};
     t.stroke(bar, Paint::solid(Color::Black), 2, 9);
     if (done > 0)
         t.fill(Rect{bar.x, bar.y, (int16_t)(bar.width * done / total), 18},
@@ -8824,16 +9196,16 @@ static void render_pomo(Screen &screen)
     char line[80];
     snprintf(line, sizeof(line), "Tomatoes: %d   Streak: %d day%s",
              s_pomo.cycles, s_pomo_streak, s_pomo_streak == 1 ? "" : "s");
-    draw_text_centered(g_w / 2, 424, FONT_M16, line, Color::DarkGray);
-    draw_text_centered(g_w / 2, 452, FONT_M14,
+    draw_text_centered(g_w / 2, 448, FONT_M16, line, Color::DarkGray);
+    draw_text_centered(g_w / 2, 476, FONT_M14,
                        "25 focus / 5 break - side buttons pause",
                        Color::DarkGray);
-    draw_button(screen, Rect{24, 520, (int16_t)(g_w - 48), 72},
+    draw_button(screen, Rect{24, 530, (int16_t)(g_w - 48), 72},
                 s_pomo.phase == PICCO_POMO_IDLE ? "Start focus"
                 : s_pomo.running ? "Pause" : "Resume",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
-    draw_button(screen, Rect{24, 608, (int16_t)(g_w - 48), 60}, "Reset",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
+    draw_button(screen, Rect{24, 618, (int16_t)(g_w - 48), 60}, "Reset",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4));
 }
 
 /* ─── Highlights: quote shelf ───────────────────────────────────────
@@ -11389,7 +11761,45 @@ static void render_reddit(Screen &screen)
                 ACT_PICCO_APP_GRID_BASE + i));
         }
     }
-    int y = 112;
+    /* Sort chips: Top today / Recent / Hot (remembered). */
+    {
+        static const char *SORTS[3] = {"Top today", "Recent", "Hot"};
+        auto &t = screen.frame().target();
+        for (int i = 0; i < 3; i++) {
+            Rect chip{(int16_t)(14 + i * 100), 106, 94, 38};
+            bool on = i == s_reddit_sort;
+            t.fill(chip, Paint::solid(on ? Color::Black : Color::White), 10);
+            t.stroke(chip, Paint::solid(Color::Black), 2, 10);
+            draw_text_centered(chip.x + 47, 116, FONT_M14, SORTS[i],
+                               on ? Color::White : Color::Black);
+            screen.frame().hit(chip, (freeink::ui::ActionId)(
+                ACT_PICCO_ROW_BASE + 2 + i));
+        }
+        draw_text(322, 116, FONT_M14, "READ", Color::DarkGray);
+    }
+    /* Right lane: read posts (Harry), newest first + Clear. */
+    {
+        reddit_read_load();
+        auto &t = screen.frame().target();
+        t.fill(Rect{308, 106, 2, (int16_t)(g_h - 240)},
+               Paint::solid(Color::Black));
+        int shown = s_reddit_read_count < 8 ? s_reddit_read_count : 8;
+        for (int i = 0; i < shown; i++) {
+            const RedditRead &r =
+                s_reddit_read[s_reddit_read_count - 1 - i];
+            draw_wrapped(318, 146 + i * 62, g_w - 332, FONT_M14,
+                         r.title, 3, 2, false, Color::DarkGray);
+        }
+        if (s_reddit_read_count == 0)
+            draw_wrapped(318, 146, g_w - 332, FONT_M14,
+                         "Read posts land here", 3, 2, false,
+                         Color::DarkGray);
+        draw_button(screen, Rect{318, (int16_t)(g_h - 196),
+                                 (int16_t)(g_w - 332), 48},
+                    "Clear read",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+    }
+    int y = 152;
     if (s_reddit_count > 0 && s_reddit_at < s_reddit_count) {
         const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
         if (pics && s_reddit_img_ok && s_reddit_bw1) {
@@ -11400,13 +11810,13 @@ static void render_reddit(Screen &screen)
             bmp.format = freeink::ui::BitmapFormat::BW1;
             bmp.progmem = false;
             screen.frame().target().bitmap(
-                Rect{0, (int16_t)106, (int16_t)COMIC_W, (int16_t)COMIC_H},
+                Rect{0, (int16_t)150, 300, 312},
                 bmp, freeink::ui::BitmapMode::Stretch);
-            y = 106 + COMIC_H + 8;
-            draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 3, 0, false);
+            y = 150 + 312 + 8;
+            draw_wrapped(14, y, 272, FONT_M20, post.title, 3, 0, false);
         } else if (!pics && s_reddit_sub > 0 &&
                    s_reddit_sub <= reddit_comment_pages(post)) {
-            draw_wrapped(14, y, g_w - 28, FONT_M14, post.title, 2, 2,
+            draw_wrapped(14, y, 272, FONT_M14, post.title, 2, 2,
                          false, Color::DarkGray);
             y += 52;
             int cstart = 0, cend = 0;
@@ -11421,13 +11831,13 @@ static void render_reddit(Screen &screen)
                          ci + 1, post.top_count, cm.upvotes,
                          cm.downvotes, cm.author[0] ? " - u/" : "",
                          cm.author);
-                draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0,
+                draw_wrapped(14, y, 272, FONT_M14, head, 1, 0,
                              false, Color::DarkGray);
                 y += 26;
                 int max_lines = (area_end - y) /
                                 (line_height(FONT_M20) + 4);
                 if (max_lines < 1) max_lines = 1;
-                int drawn = draw_wrapped(14, y, g_w - 28, FONT_M20,
+                int drawn = draw_wrapped(14, y, 272, FONT_M20,
                                          cm.text, max_lines, 4,
                                          false);
                 if (drawn < 1) drawn = 1;
@@ -11435,19 +11845,19 @@ static void render_reddit(Screen &screen)
             }
         } else {
             if (pics) {
-                draw_pet(screen, g_w / 2 - 40, y + 120, 10,
+                draw_pet(screen, 110, y + 80, 10,
                          s_reddit_busy ? PET_THINK : PET_IDLE);
-                draw_text_centered(g_w / 2, y + 230, FONT_M16,
+                draw_text_centered(150, y + 190, FONT_M16,
                                    s_reddit_busy
                                        ? "dash is fetching your pic..."
                                        : "No pic to show - Next >",
                                    Color::DarkGray);
                 y += 290;
             }
-            draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 8, 4, false);
+            draw_wrapped(14, y, 272, FONT_M20, post.title, 8, 4, false);
             y += 8 * 30 + 12;
             if (post.body[0])
-                draw_wrapped(14, y, g_w - 28, FONT_M16, post.body, 8, 3,
+                draw_wrapped(14, y, 272, FONT_M16, post.body, 8, 3,
                              false, Color::DarkGray);
         }
         char meta[96];
@@ -13509,7 +13919,10 @@ static void go_back(void)
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
-               s_page == HUB_DRAW || s_page == HUB_BTREMOTE) {
+               s_page == HUB_DRAW || s_page == HUB_BTREMOTE ||
+               s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS ||
+               s_page == HUB_STATS || s_page == HUB_MAPS ||
+               s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
         tetris_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
@@ -13523,6 +13936,10 @@ static void go_back(void)
         enter_page(HUB_APPS);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
+        if (s_page == HUB_APP && s_app_return == HUB_HOME) {
+            enter_page(HUB_HOME);   /* Weather tile: Back = Home */
+            return;
+        }
         scan_apps();   /* a just-installed app shows in the grid at once */
         store_reload();
         enter_page(HUB_APPS);
@@ -13546,6 +13963,24 @@ static void go_back(void)
     } else if (s_page == HUB_MANGA_READ) {
         remember_progress();
         enter_page(HUB_LIST);
+    } else if (s_page == HUB_MUSE_CHAT && s_news_mode) {
+        /* Dash News Back = previous batch/article, never Home
+         * (Harry: Back and Home did the same). Home exits. */
+        if (news_go_back()) return;
+        if (s_news_page > 0) {
+            news_set_page(s_news_page - 1);
+            request_draw();
+            return;
+        }
+        toast("No previous articles - Home exits");
+        request_draw();
+    } else if (s_page == HUB_REDDIT && !s_reddit_pick) {
+        s_reddit_pick = true;   /* post view: Back = Suggested Subs */
+        request_draw();
+    } else if (s_page == HUB_REDDIT) {
+        enter_page(s_reddit_return);
+    } else if (s_page == HUB_PET) {
+        enter_page(s_pet_return);
     } else {
         refresh_counts();
         enter_page(HUB_HOME);
@@ -13625,6 +14060,7 @@ static void activate_tile(int idx)
         enter_page(HUB_UPDATES);
         break;
     case HI_FACE:
+        s_pet_return = HUB_HOME;
         pet_load();
         enter_page(HUB_PET);
         break;
@@ -13633,6 +14069,7 @@ static void activate_tile(int idx)
         open_comics();   /* standalone xkcd doomscroll */
         break;
     case HI_REDDIT:
+        s_reddit_return = HUB_HOME;
         s_reddit_pick = true;
         enter_page(HUB_REDDIT);
         break;
@@ -14730,8 +15167,8 @@ static void apply_key(int key)
         else request_draw();
         break;
     case HUB_POMO:
-        /* Side buttons pause/resume; Select too. */
-        pomo_action(0);
+        /* Side buttons: primary control of the current Timer tab. */
+        pomo_action(3);
         break;
     case HUB_HIGHLIGHTS:
         if (key == PICCO_KEY_DOWN) highlights_action(8);
@@ -15405,6 +15842,11 @@ static bool hub_tick_inner(void)
             if (ps.url[0]) make_qr(ps.url);
             return true;
         }
+    }
+    if (s_active && s_page == HUB_ASSIST && !picco_ai_busy() &&
+        s_ask_rotate_us && now_us - s_ask_rotate_us > 15000000LL) {
+        ask_shuffle_prompts(s_assist_answering);   /* rotating prompts */
+        return true;
     }
     if (s_assist_pend && !picco_ai_busy()) {
         s_assist_pend = false;

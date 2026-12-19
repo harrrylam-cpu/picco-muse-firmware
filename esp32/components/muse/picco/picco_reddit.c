@@ -144,6 +144,58 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     dst[w] = '\0';
 }
 
+
+/* Strip URLs / markdown links / images from comment text (Harry:
+ * skip images and links). [text](url) keeps text; bare URLs and
+ * ![alt](url) vanish. Returns false if nothing readable remains
+ * (link/image-only comment -> skipped). */
+static bool strip_links(char *text)
+{
+    char out[640];
+    size_t o = 0;
+    const char *p = text;
+    while (*p && o + 1 < sizeof(out)) {
+        if ((p[0] == '!' && p[1] == '[') || p[0] == '[') {
+            bool img = p[0] == '!';
+            const char *close = strstr(p, "](");
+            if (close) {
+                const char *end = strchr(close, ')');
+                if (end) {
+                    if (!img) {
+                        const char *t = p + 1;
+                        while (t < close && o + 1 < sizeof(out))
+                            out[o++] = *t++;
+                    }
+                    p = end + 1;
+                    continue;
+                }
+            }
+        }
+        if (strncmp(p, "http://", 7) == 0 ||
+            strncmp(p, "https://", 8) == 0 ||
+            strncmp(p, "www.", 4) == 0) {
+            while (*p && *p != ' ' && *p != '\n' && *p != '\t' &&
+                   *p != ')' && *p != ']')
+                p++;
+            continue;
+        }
+        out[o++] = *p++;
+    }
+    out[o] = '\0';
+    size_t w = o;
+    while (w && (out[w - 1] == ' ' || out[w - 1] == '\n')) w--;
+    out[w] = '\0';
+    int readable = 0;
+    for (size_t i = 0; out[i]; i++)
+        if ((out[i] >= 'a' && out[i] <= 'z') ||
+            (out[i] >= 'A' && out[i] <= 'Z') ||
+            (out[i] >= '0' && out[i] <= '9'))
+            readable++;
+    if (readable < 3) return false;
+    strlcpy(text, out, 640);
+    return true;
+}
+
 int picco_reddit_parse_comments(const char *json,
                                 picco_reddit_comment_t *out,
                                 int max_comments)
@@ -171,6 +223,7 @@ int picco_reddit_parse_comments(const char *json,
             picco_reddit_comment_t *o = &out[n];
             memset(o, 0, sizeof(*o));
             exact_copy(o->text, sizeof(o->text), content);
+            if (!strip_links(o->text)) continue;
             if (!o->text[0]) continue;
             const cJSON *creator =
                 cJSON_GetObjectItemCaseSensitive(item, "creator");
@@ -261,7 +314,7 @@ int picco_reddit_parse_gas_comments(const char *json,
                 picco_reddit_comment_t *o = &out[n];
                 memset(o, 0, sizeof(*o));
                 exact_copy(o->text, sizeof(o->text), text);
-                if (!o->text[0]) continue;
+                if (!o->text[0] || !strip_links(o->text)) continue;
                 const char *author = str_field(item, "author");
                 if (author)
                     clean_copy(o->author, sizeof(o->author), author);
@@ -390,30 +443,62 @@ void picco_reddit_set_sub(const char *sub)
     s_reddit_sub[i] = '\0';
 }
 
+static int s_reddit_sort = 0;   /* 0 top, 1 new, 2 hot */
+void picco_reddit_set_sort(int sort)
+{
+    s_reddit_sort = sort < 0 ? 0 : sort > 2 ? 2 : sort;
+}
+
 int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                        char *err, size_t err_cap, bool *from_reddit)
 {
+    return picco_reddit_fetch_page(mode, out, max_posts, err, err_cap,
+                                   from_reddit, NULL, NULL, 0);
+}
+
+int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
+                            int max_posts, char *err, size_t err_cap,
+                            bool *from_reddit, const char *after_in,
+                            char *after_out, size_t after_cap)
+{
     if (mode < 0 || mode > 1) mode = 0;
     if (from_reddit) *from_reddit = false;
+    const char *gas_why = "no reply from Code.gs";
     {
         /* Real Reddit first via Code.gs (Harry's installed app,
          * client ID in Script Properties); Lemmy is the fallback. */
-        char extra[40];
+        char extra[96];
         const char *action = "reddit_ask";
-        const char *ex = NULL;
-        if (s_reddit_sub[0]) {
-            action = "reddit_sub";
-            snprintf(extra, sizeof(extra), "&sub=%s", s_reddit_sub);
-            ex = extra;
-        } else if (mode == PICCO_REDDIT_PICS) {
-            action = "reddit_pics";
-        }
+        if (s_reddit_sub[0]) action = "reddit_sub";
+        else if (mode == PICCO_REDDIT_PICS) action = "reddit_pics";
+        snprintf(extra, sizeof(extra), "%s%s&sort=%s%s%s",
+                 s_reddit_sub[0] ? "&sub=" : "",
+                 s_reddit_sub[0] ? s_reddit_sub : "",
+                 s_reddit_sort == 1 ? "new"
+                 : s_reddit_sort == 2 ? "hot" : "top",
+                 after_in && after_in[0] ? "&after=" : "",
+                 after_in && after_in[0] ? after_in : "");
+        const char *ex = extra;
+        if (after_out && after_cap) after_out[0] = '\0';
         ESP_LOGI(TAG, "fetch %s sub=%s mode=%d", action,
                  s_reddit_sub, mode);
         char *gas = picco_gas_get(action, ex, 25000);
+        if (gas) gas_why = "reply had no posts";
         ESP_LOGI(TAG, "gas %s: %s", action,
                  gas ? "reply" : "no reply");
         int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
+        if (gas && after_out && after_cap) {
+            const char *a = strstr(gas, "\"after\":\"");
+            if (a) {
+                a += 9;
+                size_t i = 0;
+                while (a[i] && a[i] != '"' && i + 1 < after_cap) {
+                    after_out[i] = a[i];
+                    i++;
+                }
+                after_out[i] = '\0';
+            }
+        }
         if (gn > 0 && mode == PICCO_REDDIT_PICS) {
             /* Keep only decodable image posts, like Lemmy pics. */
             int w = 0;
@@ -441,7 +526,18 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                     strcmp(s_reddit_sub, "AskReddit") == 0 ||
                     strcmp(s_reddit_sub, "pics") == 0;
     ESP_LOGI(TAG, "lemmy fallback mode=%d ok=%d", mode, (int)lemmy_ok);
-    char *json = lemmy_ok ? picco_http_get(URLS[mode], 15000) : NULL;
+    char lemmy_url[192];
+    snprintf(lemmy_url, sizeof(lemmy_url), "%s%s", URLS[mode],
+             "");   /* base carries TopDay; swap below for new/hot */
+    if (s_reddit_sort != 0) {
+        char *td = strstr(lemmy_url, "TopDay");
+        if (td) memcpy(td, s_reddit_sort == 1 ? "New   " : "Hot   ", 6);
+        /* trim spaces introduced by the in-place swap */
+        char *sp = strchr(lemmy_url, ' ');
+        if (sp) memmove(sp, sp + 3, strlen(sp + 3) + 1);
+    }
+    char *json = lemmy_ok && !(after_in && after_in[0])
+                     ? picco_http_get(lemmy_url, 15000) : NULL;
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
                  : 0;
@@ -479,7 +575,10 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
         }
     }
     if (err && err_cap)
-        snprintf(err, err_cap, "Couldn't fetch posts (check Wi-Fi)");
+        snprintf(err, err_cap, "Couldn't fetch r/%s: %s - redeploy Code.gs?",
+                 s_reddit_sub[0] ? s_reddit_sub
+                 : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit",
+                 gas_why);
     ESP_LOGW(TAG, "fetch mode %d: no network, no cache", mode);
     return 0;
 }

@@ -900,8 +900,9 @@ class BugBundleTest(unittest.TestCase):
         self.assertNotIn("strchr(p, ';')", fmt)   # was O(n^2) on '&'-heavy chapters
 
     def test_ask_fallback_and_queue(self):
-        self.assertIn("FALLBACK_SUGG_GENERAL", UI)
-        self.assertIn("FALLBACK_SUGG_READER", UI)
+        self.assertIn("ASK_PROMPTS", UI)
+        self.assertIn("ASK_FOLLOWUPS", UI)
+        self.assertIn("Refresh prompts", UI)
         self.assertIn("s_assist_pend = true", UI)
         ai = (ROOT / "components/muse/picco/picco_ai.c").read_text()
         self.assertIn("quiet ? 12000 : 45000", ai)
@@ -1010,8 +1011,9 @@ class DashWorldTest(unittest.TestCase):
         self.assertNotIn("ACT_PICCO_DASHWORLD", UI)
 
     def test_dash_world_tile_and_scenes(self):
-        self.assertIn('strlcpy(dw.name, "Dash World"', UI)
-        self.assertIn('strcmp(s_apps[i].type, "dashworld") == 0', UI)
+        # Dash World tile replaced by Timer hub (Harry); scenes stay
+        self.assertIn('strlcpy(dw.name, "Timer"', UI)
+        self.assertIn('strcmp(s_apps[i].type, "timerhub") == 0', UI)
         scene = fn_slice("draw_world_scene")
         for name in ("PICCO_WORLD_GARDEN", "PICCO_WORLD_AQUARIUM",
                      "PICCO_WORLD_STARS", "PICCO_WORLD_SHELF"):

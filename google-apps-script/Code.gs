@@ -495,9 +495,9 @@ function doGet(e) {
   }
 
   const action = (e.parameter && e.parameter.action) ? String(e.parameter.action) : 'manifest';
-  if (action === 'reddit_ask') return jsonResponse_(redditAsk_());
-  if (action === 'reddit_pics') return jsonResponse_(redditSub_('pics'));
-  if (action === 'reddit_sub') return jsonResponse_(redditSub_(e.parameter.sub));
+  if (action === 'reddit_ask') return jsonResponse_(redditAsk_(e.parameter));
+  if (action === 'reddit_pics') return jsonResponse_(redditSub_('pics', e.parameter));
+  if (action === 'reddit_sub') return jsonResponse_(redditSub_(e.parameter.sub, e.parameter));
   if (action === 'reddit_sub_search') return jsonResponse_(redditSubSearch_(e.parameter.q));
   if (action === 'mangadex_follows') return jsonResponse_(mangadexFollows_());
   if (action === 'reddit_comments') return jsonResponse_(redditComments_(e.parameter));
@@ -680,14 +680,23 @@ function redditGet_(path) {
 }
 
 /* ?action=reddit_ask -> AskReddit top-of-day posts with votes. */
-function redditAsk_() {
+function redditSortPath_(params) {
+  const sort = params && params.sort;
+  let path = sort === 'new' ? '/new?limit=25'
+           : sort === 'hot' ? '/hot?limit=25'
+           : '/top?t=day&limit=25';
+  const after = params && String(params.after || '');
+  if (/^t3_[a-z0-9]+$/i.test(after)) path += '&after=' + after;
+  return path + '&raw_json=1';
+}
+function redditAsk_(params) {
   if (!PropertiesService.getScriptProperties()
         .getProperty('REDDIT_CLIENT_ID')) {
     return { ok: false, error: 'reddit_not_configured',
              setup: 'Run setupReddit() after adding REDDIT_CLIENT_ID ' +
                     'to Script Properties.' };
   }
-  const data = redditGet_('/r/AskReddit/top?t=day&limit=25&raw_json=1');
+  const data = redditGet_('/r/AskReddit' + redditSortPath_(params));
   const children = data && data.data && data.data.children;
   if (!children) return { ok: false, error: 'reddit_fetch_failed' };
   const posts = [];
@@ -704,13 +713,13 @@ function redditAsk_() {
       comments: d.num_comments | 0,
     });
   });
-  return { ok: posts.length > 0, source: 'reddit', posts: posts };
+  return { ok: posts.length > 0, source: 'reddit', posts: posts, after: String((data.data && data.data.after) || '') };
 }
 
 /* ?action=reddit_pics / reddit_sub&sub=<name> -> top-of-day posts with
  * votes + image URL. Any subreddit (Harry): name strictly validated
  * [A-Za-z0-9_]{2,21} (optional r/ prefix), NSFW/stickied filtered. */
-function redditSub_(sub) {
+function redditSub_(sub, params) {
   sub = String(sub || '').replace(/^r\//i, '');
   if (!/^[A-Za-z0-9_]{2,21}$/.test(sub)) {
     return { ok: false, error: 'sub_not_allowed' };
@@ -719,7 +728,7 @@ function redditSub_(sub) {
         .getProperty('REDDIT_CLIENT_ID')) {
     return { ok: false, error: 'reddit_not_configured' };
   }
-  const data = redditGet_('/r/' + sub + '/top?t=day&limit=25&raw_json=1');
+  const data = redditGet_('/r/' + sub + redditSortPath_(params));
   const children = data && data.data && data.data.children;
   if (!children) return { ok: false, error: 'reddit_fetch_failed' };
   const posts = [];
@@ -761,7 +770,8 @@ function redditSub_(sub) {
     });
   });
   return { ok: posts.length > 0, source: 'reddit', sub: sub,
-           posts: posts };
+           posts: posts,
+           after: String((data.data && data.data.after) || '') };
 }
 
 /* ?action=reddit_sub_search&q=<query> -> subreddit search. */

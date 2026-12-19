@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PICCO_REDDIT_MAX_POSTS 20
+#define PICCO_REDDIT_MAX_POSTS 60   /* endless doomscroll buffer */
 enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
 
 #define PICCO_REDDIT_MAX_COMMENTS 8
@@ -90,9 +90,17 @@ int picco_reddit_parse_gas_subs(const char *json,
  * NULL/"" = AskReddit/pics by mode. Lemmy fallback only covers
  * AskReddit + pics. */
 void picco_reddit_set_sub(const char *sub);
+/* Sort: 0 Top today (default), 1 Recent (new), 2 Hot. */
+void picco_reddit_set_sort(int sort);
 
 int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                        char *err, size_t err_cap, bool *from_reddit);
+/* Endless pagination: after_in cursor ("" first page), after_out
+ * receives next cursor ("" when exhausted / Lemmy fallback). */
+int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
+                            int max_posts, char *err, size_t err_cap,
+                            bool *from_reddit, const char *after_in,
+                            char *after_out, size_t after_cap);
 /* Download a post image to the card cache (or reuse it).
  * Returns true with img_path set. Worker-task only. */
 bool picco_reddit_image(const picco_reddit_post_t *post,
