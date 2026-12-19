@@ -32,6 +32,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_lockcards.h"
 #include "picco_stats.h"
 #include "picco_keyboard.h"
+#include "picco_home.h"
 #include "picco_fav.h"
 #include "picco_apicards.h"
 #include "picco_stocks.h"
@@ -1310,6 +1311,16 @@ static bool s_night_dimmed = false;   /* we applied the dim (restore after) */
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
+/* Forget the Continue document whole: path/title alone left the old
+ * book's % bar and minutes-left on the next book's card. */
+static void forget_continue_doc(void)
+{
+    s_doc_path[0] = '\0';
+    s_doc_title[0] = '\0';
+    s_doc_pct = -1;
+    s_doc_left_chars = -1;
+    s_cont_cover_state = 0;
+}
 static bool s_muse_busy_drawn = false;
 static uint32_t s_muse_seq_drawn = 0;
 static bool s_news_mode = false;      /* Muse page is showing Fresh news */
@@ -2385,6 +2396,12 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
         }
     }
     if (ok) {
+        if (strcmp(path, s_doc_path) != 0) {
+            /* A different book: the old one's %/minutes must not ride
+             * onto its Continue card if we sleep before go_home. */
+            s_doc_pct = -1;
+            s_doc_left_chars = -1;
+        }
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
         if (!s_doc_manga) fontmap_apply(s_doc_path);   /* per-book font memory */
         s_feed_pos = s_feed_count = 0;
@@ -2477,8 +2494,7 @@ static void load_ui_state(void)
     if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
         s_open_guard = 0;
         ESP_LOGW("picco.hub", "opening %s crashed last time: not reopening it", s_doc_path);
-        s_doc_path[0] = '\0';
-        s_doc_title[0] = '\0';
+        forget_continue_doc();
         if (page == HUB_TEXT_READ || page == HUB_MANGA_READ) page = HUB_LIST;
     }
     if ((page == HUB_TEXT_READ || page == HUB_MANGA_READ) && s_doc_path[0]) {
@@ -4272,12 +4288,16 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         time_t now = time(nullptr);
         struct tm lt = {};
         localtime_r(&now, &lt);
-        if (lt.tm_year + 1900 >= 2025) {   /* pre-NTP: no 1970-derived clock */
+        {
             char clk[16];
-            int64_t last = picco_ntp_last_sync();
-            bool stale = last == 0 || (int64_t)now - last > 48 * 3600;
-            snprintf(clk, sizeof(clk), "%s%02d:%02d", stale ? "~" : "",
-                     lt.tm_hour, lt.tm_min);
+            if (lt.tm_year + 1900 >= 2025) {   /* pre-NTP: no 1970 clock */
+                int64_t last = picco_ntp_last_sync();
+                bool stale = last == 0 || (int64_t)now - last > 48 * 3600;
+                snprintf(clk, sizeof(clk), "%s%02d:%02d", stale ? "~" : "",
+                         lt.tm_hour, lt.tm_min);
+            } else {
+                strlcpy(clk, "--:--", sizeof(clk));   /* same as other pages */
+            }
             draw_text(left - text_width(FONT_M16, clk) - 4, 18, FONT_M16, clk);
         }
     }
@@ -4352,8 +4372,33 @@ static void render_home(Screen &screen)
     if (s_doc_path[0] && s_cont_cover_state == 0) {
         if (!s_cont_cover) s_cont_cover = (uint8_t *)heap_caps_malloc((size_t)(72 / 8) * 96, MALLOC_CAP_SPIRAM);
         struct stat st;
-        bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-        s_cont_cover_state = (s_cont_cover && guarded_cover(s_doc_path, is_dir, s_cont_cover, 72, 96) == ESP_OK) ? 1 : 2;
+        bool exists = stat(s_doc_path, &st) == 0;
+        /* Only forget when the parent folder is there but the book
+         * isn't: a swapped-in card missing the whole series mustn't
+         * erase Harry's place on the card that has it. */
+        bool parent_there = false;
+        if (!exists) {
+            char parent[192];
+            strlcpy(parent, s_doc_path, sizeof(parent));
+            char *sl = strrchr(parent, '/');
+            if (sl && sl != parent) {
+                *sl = '\0';
+                struct stat pst;
+                parent_there = stat(parent, &pst) == 0 && S_ISDIR(pst.st_mode);
+            }
+        }
+        if (picco_home_doc_gone(true, picco_sd_mounted() && parent_there,
+                                exists)) {
+            /* Deleted over USB / mirror-synced away / read-news
+             * cleanup: the card kept offering a book that isn't
+             * there, and tapping it silently landed in Books. */
+            ESP_LOGW("picco.hub", "continue doc gone: %s", s_doc_path);
+            forget_continue_doc();
+            save_ui_state();
+        } else {
+            bool is_dir = exists && S_ISDIR(st.st_mode);
+            s_cont_cover_state = (s_cont_cover && guarded_cover(s_doc_path, is_dir, s_cont_cover, 72, 96) == ESP_OK) ? 1 : 2;
+        }
     }
     if (s_doc_path[0] && s_cont_cover_state == 1) {
         freeink::ui::BitmapRef bmp;
@@ -4368,10 +4413,12 @@ static void render_home(Screen &screen)
         tx = card.x + 78;
     }
     char sub[48];
-    if (s_doc_path[0] && s_doc_left_chars > 0 && !s_doc_manga) {
-        int mins = s_doc_left_chars / 1000 + 1;   /* ~200 words a minute */
-        if (mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", mins / 60);
-        else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", mins);
+    int cont_mins = s_doc_manga ? 0 : picco_home_continue_mins(s_doc_left_chars);
+    if (s_doc_path[0] && s_doc_pct >= 100) {
+        strlcpy(sub, "Last page  ·  pick what's next", sizeof(sub));
+    } else if (s_doc_path[0] && cont_mins > 0) {
+        if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", cont_mins / 60);
+        else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", cont_mins);
     } else {
         strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
     }
@@ -4390,7 +4437,9 @@ static void render_home(Screen &screen)
         snprintf(line, sizeof(line), "%d%%", s_doc_pct > 100 ? 100 : s_doc_pct);
         draw_text(card.x + card.width - 62, card.y + 60, FONT_M14, line, ink);
     }
-    screen.frame().hit(card, (freeink::ui::ActionId)((int)ACT_PICCO_TILE_BASE + (int)HI_CONTINUE));
+    screen.frame().hit(Rect{(int16_t)(card.x - 4), (int16_t)(card.y - 5),
+                            (int16_t)(card.width + 8), (int16_t)(card.height + 10)},
+                       (freeink::ui::ActionId)((int)ACT_PICCO_TILE_BASE + (int)HI_CONTINUE));
 
     /* App-icon grid, phone home-screen style: 4 columns x 4 rows of
      * rounded tiles, glyph over label, count badge top-right. */
@@ -4398,8 +4447,8 @@ static void render_home(Screen &screen)
         static const uint8_t *const APP_ICONS[16] = {
             PICCO_ICON_NEWS, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
             PICCO_ICON_FACE, PICCO_ICON_MUSE, PICCO_ICON_FACE, PICCO_ICON_COMICS,
-            PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_MUSE,
-            PICCO_ICON_NEWS, PICCO_ICON_COMICS, PICCO_ICON_LIGHT, PICCO_ICON_LIGHT,
+            PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_REDDIT,
+            PICCO_ICON_ASKREDDIT, PICCO_ICON_PICS, PICCO_ICON_LIGHT, PICCO_ICON_WEATHER,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
@@ -4425,14 +4474,18 @@ static void render_home(Screen &screen)
                                f ? Color::White : Color::Black);
             if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA) {
                 char cnt[16];
-                snprintf(cnt, sizeof(cnt), "%d", s_counts[i - HI_TODAY]);
+                picco_home_badge(cnt, sizeof(cnt), s_counts[i - HI_TODAY]);
                 int bw2 = text_width(FONT_M14, cnt) + 12;
                 Rect badge{(int16_t)(r.x + tw - bw2 - 6), (int16_t)(r.y + 6), (int16_t)bw2, 22};
                 t.fill(badge, Paint::solid(f ? Color::White : Color::Black), 11);
                 draw_text_centered(badge.x + bw2 / 2, badge.y + 2, FONT_M14, cnt,
                                    f ? Color::Black : Color::White);
             }
-            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
+            /* Tap target grows 3 px into the 8 px gaps: gap taps
+             * used to land on nothing between tiles. */
+            screen.frame().hit(Rect{(int16_t)(r.x - 3), (int16_t)(r.y - 3),
+                                    (int16_t)(r.width + 6), (int16_t)(r.height + 6)},
+                               (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
         }
     }
 
@@ -4453,7 +4506,13 @@ static void render_home(Screen &screen)
         time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
-        draw_text_centered(g_w / 2, 630, FONT_M14, NOTES[((tmv.tm_yday % 10) + 10) % 10], Color::DarkGray);
+        /* Pre-NTP the RTC sits in 1970: its day-of-year rotated the
+         * note by a meaningless date. Pin the first note instead. */
+        int note = tmv.tm_year + 1900 >= 2025
+                       ? ((tmv.tm_yday % 10) + 10) % 10 : 0;
+        char nbuf[64];
+        ellipsize_to(nbuf, sizeof(nbuf), FONT_M14, NOTES[note], g_w - 28);
+        draw_text_centered(g_w / 2, 630, FONT_M14, nbuf, Color::DarkGray);
     }
 
     /* Bottom strip (Harry): Connect Settings Sync Updates Sleep,
@@ -4482,7 +4541,9 @@ static void render_home(Screen &screen)
             draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
                                f ? Color::White : Color::Black);
             screen.frame().hit(
-                r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
+                Rect{(int16_t)(r.x - 2), (int16_t)(r.y - 4),
+                     (int16_t)(r.width + 4), (int16_t)(r.height + 8)},
+                (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
         }
     }
 
@@ -5921,7 +5982,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "checklist") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "quotes") == 0) return PICCO_ICON_MUSE;
     if (strcmp(type, "flashcards") == 0) return PICCO_ICON_CATALOG;
-    if (strcmp(type, "weather") == 0) return PICCO_ICON_LIGHT;
+    if (strcmp(type, "weather") == 0) return PICCO_ICON_WEATHER;
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
@@ -5935,9 +5996,9 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "says") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "puzzle") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
-    if (strcmp(type, "askreddit") == 0) return PICCO_ICON_NEWS;
-    if (strcmp(type, "rpics") == 0) return PICCO_ICON_COMICS;
-    if (strcmp(type, "reddit") == 0) return PICCO_ICON_NEWS;
+    if (strcmp(type, "askreddit") == 0) return PICCO_ICON_ASKREDDIT;
+    if (strcmp(type, "rpics") == 0) return PICCO_ICON_PICS;
+    if (strcmp(type, "reddit") == 0) return PICCO_ICON_REDDIT;
     if (strcmp(type, "trivia") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "adventure") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "history") == 0) return PICCO_ICON_CATALOG;
@@ -7851,11 +7912,8 @@ static void delete_library_item(int idx)
     picco_item_t it = s_items[idx];   /* a copy: the list is rebuilt below */
     /* The Continue card mustn't point at it (or into it). */
     size_t pl = strlen(it.path);
-    if (s_doc_path[0] && strncmp(s_doc_path, it.path, pl) == 0 && (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/')) {
-        s_doc_path[0] = '\0';
-        s_doc_title[0] = '\0';
-        s_cont_cover_state = 0;
-    }
+    if (s_doc_path[0] && strncmp(s_doc_path, it.path, pl) == 0 && (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/'))
+        forget_continue_doc();
     picco_fmt_forget(it.path);
     picco_reader_forget(it.path);
     bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
@@ -16579,6 +16637,10 @@ static void activate_tile(int idx)
     s_home_focus = idx;
     switch (idx) {
     case HI_CONTINUE:
+        if (s_doc_path[0] && !picco_sd_mounted()) {
+            toast("Insert a microSD card to keep reading");
+            break;
+        }
         if (s_doc_path[0]) {
             struct stat st;
             bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
@@ -16957,9 +17019,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 size_t pl = strlen(s_del_job.paths[i]);
                 if (strncmp(s_doc_path, s_del_job.paths[i], pl) == 0 &&
                     (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/')) {
-                    s_doc_path[0] = '\0';
-                    s_doc_title[0] = '\0';
-                    s_cont_cover_state = 0;
+                    forget_continue_doc();
                     save_ui_state();
                     break;
                 }
@@ -18407,6 +18467,10 @@ static bool finish_async_open(void)
         request_draw();
         return true;
     }
+    if (strcmp(s_open_path, s_doc_path) != 0) {
+        s_doc_pct = -1;
+        s_doc_left_chars = -1;
+    }
     strlcpy(s_doc_path, s_open_path, sizeof(s_doc_path));
     fontmap_apply(s_doc_path);
     s_feed_pos = s_feed_count = 0;
@@ -18511,6 +18575,7 @@ static bool hub_tick_inner(void)
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
         refresh_counts();
+        s_cont_cover_state = 0;   /* re-check the Continue doc/cover */
         toast("Ejected: card back on the Picco");
         request_draw();
     }
@@ -18828,8 +18893,10 @@ static bool hub_tick_inner(void)
         picco_sync_get_status(&st);
         if (st.seq != s_sync_seq_seen && !st.running) {   /* a sync just finished */
             s_sync_seq_seen = st.seq;
+            /* Counts too when nothing downloaded: a mirror pass that
+             * only deleted left Home's badges counting ghosts. */
+            refresh_counts();
             if (st.downloaded > 0) {
-                refresh_counts();
                 bool reading = s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ;
                 if (s_active && !reading && (st.automatic || s_page == HUB_LIST)) {
                     char msg[48];
