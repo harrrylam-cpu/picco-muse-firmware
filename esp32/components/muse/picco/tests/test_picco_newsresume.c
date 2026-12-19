@@ -114,6 +114,20 @@ int main(void)
                                     head, sizeof(head)));
     assert(strchr(head, '\t') == NULL);
 
+    /* Seen dedupe vs the file: whole lines only, case/CRLF tolerant */
+    const char *seen = "Orcas return to Richmond\r\n"
+                       "Canada wins gold\n"
+                       "Partial torn headl";
+    assert(picco_news_seen_contains(seen, "Orcas return to Richmond"));
+    assert(picco_news_seen_contains(seen, "canada WINS gold"));
+    assert(!picco_news_seen_contains(seen, "Canada wins"));
+    assert(!picco_news_seen_contains(seen, "wins gold"));
+    assert(!picco_news_seen_contains(seen, "New headline here"));
+    assert(picco_news_seen_contains(seen, "Partial torn headl"));
+    assert(!picco_news_seen_contains(NULL, "x headline"));
+    assert(!picco_news_seen_contains(seen, ""));
+    assert(!picco_news_seen_contains("", "x headline"));
+
     puts("newsresume ok");
     return 0;
 }

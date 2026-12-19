@@ -274,11 +274,42 @@ static void save_reply_locked(bool complete)
          * a non-bullet line after a blank line (or at the top). */
         mkdir("/sdcard/.picco_state", 0775);   /* before seen file */
         {
+            /* Existing tail, for dedupe against the file itself:
+             * a cancel/partial save records seen headlines, then
+             * the retry of the same batch appended them all again,
+             * burning the ~25-headline exclusion tail on repeats. */
+            static EXT_RAM_BSS_ATTR char seen_tail[8192];
+            seen_tail[0] = '\0';
+            bool seen_torn_line = false;
+            FILE *rf = fopen("/sdcard/.picco_state/seen-headlines.txt", "rb");
+            if (rf) {
+                if (fseek(rf, 0, SEEK_END) == 0) {
+                    long sz = ftell(rf);
+                    long want = sz > (long)sizeof(seen_tail) - 1
+                                    ? (long)sizeof(seen_tail) - 1 : sz;
+                    if (sz > 0 && want > 0 &&
+                        fseek(rf, sz - want, SEEK_SET) == 0) {
+                        size_t rd = fread(seen_tail, 1, (size_t)want, rf);
+                        seen_tail[rd] = '\0';
+                        seen_torn_line = rd > 0 && seen_tail[rd - 1] != '\n';
+                        if (sz > want) {
+                            /* Drop the partial first line: it could
+                             * false-match a shorter headline. */
+                            char *nl = strchr(seen_tail, '\n');
+                            if (nl) memmove(seen_tail, nl + 1,
+                                            strlen(nl + 1) + 1);
+                            else seen_tail[0] = '\0';
+                        }
+                    }
+                }
+                fclose(rf);
+            }
             FILE *sf = fopen("/sdcard/.picco_state/seen-headlines.txt", "ab");
             if (sf) {
-                /* Dedupe within the batch: a repeated headline (or a
-                 * cancel-then-retry of the same batch) appended
-                 * duplicates that burned the exclusion budget. */
+                /* A torn last line (crash mid-append) would glue the
+                 * next headline onto it, losing both exclusions. */
+                if (seen_torn_line) fputc('\n', sf);
+                /* Dedupe within the batch too. */
                 static EXT_RAM_BSS_ATTR char batch[40][96];
                 int batch_n = 0;
                 const char *p = s_reply;
@@ -290,7 +321,8 @@ static void save_reply_locked(bool complete)
                     if (line_start && prev_blank &&
                         picco_news_seen_headline(p, len, head,
                                                  sizeof(head))) {
-                        bool dup = false;
+                        bool dup = picco_news_seen_contains(seen_tail,
+                                                            head);
                         for (int i = 0; i < batch_n && !dup; i++)
                             dup = strcasecmp(batch[i], head) == 0;
                         if (!dup) {

@@ -13583,20 +13583,28 @@ static void news_save_state(void)
     if (s_news_archive && s_news_archive[0])
         news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
                         s_news_archive);
-    else
+    else {
+        /* Remove the .bak too: news_read_file falls back to it,
+         * so a crash-parked copy would resurrect a cleared batch. */
         remove("/sdcard/.picco_state/dash-news-archive.txt");
+        remove("/sdcard/.picco_state/dash-news-archive.txt.bak");
+    }
     for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
         if (i < s_news_hist_count && s_news_hist[i].body)
             news_write_file(path, s_news_hist[i].body);
-        else
+        else {
             remove(path);
+            char bak[104];
+            snprintf(bak, sizeof(bak), "%s.bak", path);
+            remove(bak);
+        }
     }
     news_save_pos();
 }
 
-static char *news_read_file(const char *path)
+static char *news_read_one(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return nullptr;
@@ -13617,6 +13625,18 @@ static char *news_read_file(const char *path)
     if (rd != (size_t)sz) { free(buf); return nullptr; }
     buf[rd] = '\0';
     return buf;
+}
+
+/* Crash mid-swap parks the only copy in .bak (main renamed away,
+ * .part not yet in): fall back to it instead of losing the
+ * archive/history/position/prefs until the next batch. */
+static char *news_read_file(const char *path)
+{
+    char *buf = news_read_one(path);
+    if (buf) return buf;
+    char bak[128];
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    return news_read_one(bak);
 }
 
 /* Once per boot: restore archive + page + history from SD so
@@ -13679,10 +13699,14 @@ static void news_load_state(void)
     }
     if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
         saved_page < 0) {
-        /* Torn/mismatched save: don't resume into the wrong batch. */
-        free(arch);
-        free(pos);
-        return;
+        /* Torn/mismatched position (crash between the archive and
+         * pos writes in save_state): the archive itself is whole
+         * (.part swap), so salvage it at page 1 and probe the
+         * history files instead of discarding the batch — the
+         * next save_state then overwrote what was never read. */
+        saved_page = 0;
+        hist_count = NEWS_HISTORY_MAX;
+        for (int i = 0; i < NEWS_HISTORY_MAX; i++) hist_pages[i] = 0;
     }
     s_news_state_loaded = true;
     strlcpy(s_news_archive, arch, NEWS_ARCHIVE_MAX);
@@ -13885,6 +13909,8 @@ static void news_prefs_load(void)
          * the in-memory subset. */
         s_news_prefs_loaded = true;
         FILE *f = fopen("/sdcard/.picco_state/dash-news-prefs.txt", "rb");
+        if (!f)   /* crash mid-swap parked the only copy in .bak */
+            f = fopen("/sdcard/.picco_state/dash-news-prefs.txt.bak", "rb");
         if (f) {
             char line[96];
             while (s_news_pref_count < NEWS_PREF_MAX &&
@@ -13945,8 +13971,14 @@ static void news_thumb(int delta)
     strlcpy(topic_buf, raw_topic, sizeof(topic_buf));
     for (char *c = topic_buf; *c; c++)
         if ((unsigned char)*c < ' ') *c = ' ';
-    const char *topic = topic_buf;
+    char *topic = topic_buf;
     while (*topic == ' ') topic++;
+    /* Stored topics cap at 47: truncate BEFORE the lookup, else a
+     * long headline never matched its stored copy and every thumb
+     * added a duplicate entry, splitting the score. */
+    topic[picco_news_utf8_fit(topic, 47)] = '\0';
+    size_t tn = strlen(topic);
+    while (tn && topic[tn - 1] == ' ') topic[--tn] = '\0';
     if (!topic[0]) { toast("No topic yet"); return; }
     int idx = -1;
     for (int i = 0; i < s_news_pref_count; i++)
@@ -14435,6 +14467,20 @@ static void render_muse_chat(Screen &screen)
             if (hl >= sizeof(head))
                 hl = picco_news_utf8_fit(a, sizeof(head) - 1);
             memcpy(head, a, hl); head[hl] = '\0';
+            /* Briefing articles start "- VANCOUVER: ...", dash
+             * sometimes bolds/headings the headline: the grid
+             * prompts read "Read more: - **VANCOUVER..." verbatim. */
+            {
+                char *h = head;
+                while (*h == ' ' || *h == '#') h++;
+                if (h[0] == '-' && h[1] == ' ') h += 2;
+                while (*h == ' ') h++;
+                if (h[0] == '*' && h[1] == '*') h += 2;
+                size_t hn = strlen(h);
+                if (hn >= 2 && h[hn - 2] == '*' && h[hn - 1] == '*')
+                    h[hn - 2] = '\0';
+                if (h != head) memmove(head, h, strlen(h) + 1);
+            }
             strlcpy(s_news_headline, head, sizeof(s_news_headline));
             s_news_sugg_count = 0;
             const char *art_end0 = s_news_page + 1 < n_art
@@ -14461,6 +14507,12 @@ static void render_muse_chat(Screen &screen)
                         for (int i = 0; i < s_news_sugg_count && !dup; i++)
                             dup = strlen(s_news_sugg[i]) == tl &&
                                   strncasecmp(s_news_sugg[i], sg, tl) == 0;
+                        /* A suggestion equal to a fixed grid button
+                         * ("Timeline") showed the same button twice. */
+                        for (int i = 0; i < 8 && !dup; i++)
+                            dup = strlen(news_fixed_labels()[i]) == tl &&
+                                  strncasecmp(news_fixed_labels()[i],
+                                              sg, tl) == 0;
                         if (!dup) {
                             memcpy(s_news_sugg[s_news_sugg_count], sg, tl);
                             s_news_sugg[s_news_sugg_count][tl] = '\0';
@@ -18178,7 +18230,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             int i = (int)(ev.action - ACT_PICCO_NEWS_OPT_BASE);
             if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(10 + i); break; }
             if (s_page == HUB_OPDS) { opds_preset_tap(10 + i); break; }
-            if (i < s_news_option_count) {
+            if (s_page == HUB_MUSE_CHAT && i < s_news_option_count) {
                 picco_muse_state_t ms = {};
                 picco_muse_get_state(&ms);
                 if (ms.busy) {   /* don't orphan the in-flight reply */
@@ -18189,7 +18241,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 if (s_news_mode) news_begin_new_batch();
                 else s_news_page = 0;
                 s_news_offsets[0] = 0;
-                if (picco_muse_tap_option(s_news_options[i], !news_themed()) != ESP_OK) {
+                /* Ask-mode option taps are not briefing turns: with
+                 * no theme set they passed briefing=true and the
+                 * answer overwrote the cached briefing + seen list. */
+                if (picco_muse_tap_option(s_news_options[i],
+                                          s_news_mode && !news_themed()) != ESP_OK) {
                     s_news_expect_new = false;
                     toast("dash is busy or offline");
                 }

@@ -185,6 +185,38 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     return true;
 }
 
+/* Is headline already a whole line in the seen-headlines text?
+ * Cancel/partial saves record seen headlines, then the retry of
+ * the same batch saved them again: duplicates burned the tail
+ * exclusion budget (~25 headlines) with repeats. Case-insensitive,
+ * CRLF-tolerant; a headline that is only a substring of a longer
+ * line does not count. */
+static inline bool picco_news_seen_contains(const char *text,
+                                            const char *headline)
+{
+    if (!text || !headline || !headline[0]) return false;
+    size_t hl = 0;
+    while (headline[hl]) hl++;
+    for (const char *line = text; *line;) {
+        const char *nl = line;
+        while (*nl && *nl != '\n') nl++;
+        size_t len = (size_t)(nl - line);
+        if (len && line[len - 1] == '\r') len--;
+        if (len == hl) {
+            bool same = true;
+            for (size_t i = 0; i < hl; i++) {
+                char a = line[i], b = headline[i];
+                if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+                if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+                if (a != b) { same = false; break; }
+            }
+            if (same) return true;
+        }
+        line = *nl ? nl + 1 : nl;
+    }
+    return false;
+}
+
 #ifdef __cplusplus
 }
 #endif

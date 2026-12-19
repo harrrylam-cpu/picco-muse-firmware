@@ -123,10 +123,23 @@ esp_err_t picco_briefing_refresh_start(void)
 bool picco_briefing_busy(void) { return atomic_load(&s_busy); }
 uint32_t picco_briefing_seq(void) { return s_seq; }
 
+/* Crash mid-swap parks the only briefing in .bak (both the fetch
+ * above and the live-turn cache save swap the same way): read it
+ * instead of showing no briefing until the next fetch lands. */
+static const char *briefing_path(struct stat *st)
+{
+    if (stat(PICCO_BRIEFING_PATH, st) == 0) return PICCO_BRIEFING_PATH;
+    static char bak[160];
+    snprintf(bak, sizeof(bak), "%s.bak", PICCO_BRIEFING_PATH);
+    if (stat(bak, st) == 0) return bak;
+    return NULL;
+}
+
 const char *picco_briefing_text(void)
 {
     struct stat st;
-    if (stat(PICCO_BRIEFING_PATH, &st) != 0) {
+    const char *path = briefing_path(&st);
+    if (!path) {
         /* Deleted on the card (USB): don't serve the stale cache
          * until reboot. SD out / transient error: keep it. */
         if (errno == ENOENT && picco_sd_mounted() && s_text) {
@@ -142,7 +155,7 @@ const char *picco_briefing_text(void)
         s_text = (char *)heap_caps_calloc(1, BRIEFING_MAX + 1,
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_text) return "";
-    FILE *f = fopen(PICCO_BRIEFING_PATH, "rb");
+    FILE *f = fopen(path, "rb");
     if (!f) return s_text[0] ? s_text : "";   /* transient SD error: keep cache */
     size_t got = fread(s_text, 1, BRIEFING_MAX, f);
     fclose(f);
@@ -166,7 +179,7 @@ const char *picco_briefing_text(void)
 bool picco_briefing_stale(uint32_t max_age_s)
 {
     struct stat st;
-    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return true;
+    if (!briefing_path(&st)) return true;
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
     if (st.st_mtime > now + 300) return true;   /* written under a fast clock: refresh */
