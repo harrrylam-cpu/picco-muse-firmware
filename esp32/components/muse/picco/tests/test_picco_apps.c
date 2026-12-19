@@ -1,0 +1,117 @@
+/* Host tests: Apps-grid helpers.
+ * cc -Wall -Wextra -Werror test_picco_apps.c */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../picco_apps.h"
+
+int main(void)
+{
+    /* filenames */
+    assert(picco_app_file_name("weather.json"));
+    assert(picco_app_file_name("Weather.JSON"));
+    assert(picco_app_file_name("a.Json"));
+    assert(!picco_app_file_name(".hidden.json"));
+    assert(!picco_app_file_name(".json"));
+    assert(!picco_app_file_name("weather.json.bak"));
+    assert(!picco_app_file_name("weatherjson"));
+    assert(!picco_app_file_name("timer.json"));
+    assert(!picco_app_file_name("Timer.JSON"));
+    assert(!picco_app_file_name("stopwatch.json"));
+    assert(!picco_app_file_name("focus-timer.json"));
+    assert(picco_app_file_name("my-timer.json"));
+    assert(!picco_app_file_name(NULL));
+    assert(!picco_app_file_name(""));
+
+    /* tile order */
+    assert(picco_app_name_cmp("apple", "Banana") < 0);
+    assert(picco_app_name_cmp("Banana", "apple") > 0);
+    assert(picco_app_name_cmp("app", "apple") < 0);
+    assert(picco_app_name_cmp("same", "same") == 0);
+    assert(picco_app_name_cmp("Same", "same") != 0);   /* total order */
+    assert(picco_app_name_cmp(NULL, "a") < 0);
+
+    /* top-level string extraction */
+    char out[48];
+    assert(picco_app_json_string(
+        "{\"type\":\"checklist\",\"name\":\"Morning\"}",
+        "name", out, sizeof(out)) && strcmp(out, "Morning") == 0);
+    /* a "name" inside a string value must not impersonate the key */
+    assert(picco_app_json_string(
+        "{\"desc\":\"the \\\"name\\\": \\\"Fake\\\" field\","
+        "\"name\":\"Real\"}",
+        "name", out, sizeof(out)) && strcmp(out, "Real") == 0);
+    /* nor one in a nested object */
+    assert(picco_app_json_string(
+        "{\"meta\":{\"name\":\"Nested\"},\"name\":\"Top\"}",
+        "name", out, sizeof(out)) && strcmp(out, "Top") == 0);
+    /* key as a value, then the real key */
+    assert(picco_app_json_string(
+        "{\"type\":\"name\",\"name\":\"After\"}",
+        "name", out, sizeof(out)) && strcmp(out, "After") == 0);
+    /* escapes: newline/tab become spaces, quote/backslash/slash real */
+    assert(picco_app_json_string(
+        "{\"name\":\"a\\nb\\tc\\\"d\\\\e\\/f\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "a b c\"d\\e/f") == 0);
+    /* \u decoding, incl. CJK and a surrogate pair */
+    assert(picco_app_json_string(
+        "{\"name\":\"caf\\u00e9 \\u65e5\\u672c \\ud83d\\ude00\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "caf\xc3\xa9 \xe6\x97\xa5\xe6\x9c\xac "
+                    "\xf0\x9f\x98\x80") == 0);
+    /* lone surrogate becomes ?, not invalid UTF-8 */
+    assert(picco_app_json_string("{\"name\":\"x\\ud83dy\"}",
+                                 "name", out, sizeof(out)) &&
+           strcmp(out, "x?y") == 0);
+    /* BOM before the object is skipped over */
+    assert(picco_app_json_string("\xef\xbb\xbf{\"name\":\"BOM\"}",
+                                 "name", out, sizeof(out)) &&
+           strcmp(out, "BOM") == 0);
+
+    /* failures leave out untouched */
+    strcpy(out, "keep");
+    assert(!picco_app_json_string("{\"name\":\"\"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"name\":\"   \"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"name\":42}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"name\":\"unterminated}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"name\":\"bad\\xescape\"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"name\":\"bad\\u12\"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{\"other\":\"x\"}",
+                                  "name", out, sizeof(out)));
+    assert(strcmp(out, "keep") == 0);
+    /* whole-or-nothing on size: exact fit ok, one over refused */
+    char small[6];
+    assert(picco_app_json_string("{\"type\":\"timer\"}",
+                                 "type", small, sizeof(small)) &&
+           strcmp(small, "timer") == 0);
+    strcpy(small, "keep");
+    assert(!picco_app_json_string("{\"type\":\"timers\"}",
+                                  "type", small, sizeof(small)) &&
+           strcmp(small, "keep") == 0);
+    assert(!picco_app_json_string(NULL, "name", out, sizeof(out)));
+    assert(!picco_app_json_string("{}", NULL, out, sizeof(out)));
+
+    /* checklist marks past the old 32 cap */
+    uint64_t checks = (1ull << 0) | (1ull << 32) | (1ull << 63);
+    assert(picco_app_checks_done(checks, 64) == 3);
+    assert(picco_app_checks_done(checks, 32) == 1);
+    assert(picco_app_checks_done(checks, 200) == 3);   /* capped */
+    assert(picco_app_checks_done(0, 10) == 0);
+    assert(picco_app_checks_done(~0ull, 0) == 0);
+
+    /* quote of the day */
+    assert(picco_app_quote_idx(0, 7) == 0);
+    assert(picco_app_quote_idx(8, 7) == 1);
+    assert(picco_app_quote_idx(12345, 0) == 0);
+    assert(picco_app_quote_idx(12345, -3) == 0);
+
+    printf("all apps tests passed\n");
+    return 0;
+}

@@ -34,6 +34,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_keyboard.h"
 #include "picco_home.h"
 #include "picco_fav.h"
+#include "picco_apps.h"
 #include "picco_apicards.h"
 #include "picco_stocks.h"
 #include "picco_story.h"
@@ -1057,7 +1058,7 @@ static bool s_stk_cache_exists = false; /* file there, even if
 static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
 static void scan_apps(void);
-static void open_app(int i);
+static bool open_app(int i);
 static void open_comics(void);
 static void open_reddit(int mode);
 static void start_reddit_search(const char *query);
@@ -1244,8 +1245,10 @@ static int s_connect_focus = 0;
 
 /* Apps and the Store */
 struct AppEntry { char path[96]; char name[48]; char type[16]; };
-static EXT_RAM_BSS_ATTR AppEntry s_apps[48];
+#define PICCO_APP_MAX 64
+static EXT_RAM_BSS_ATTR AppEntry s_apps[PICCO_APP_MAX];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
+static int s_apps_hidden = 0;   /* valid app files past the grid cap */
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
 /* Back = one level up, Home = home grid (Harry: they did the same).
@@ -1259,7 +1262,7 @@ static cJSON *s_app;                        /* the running app's JSON */
 static char s_app_state_path[112];
 static int s_app_idx = 0;                   /* card / item / quote / preset */
 static bool s_app_flag = false;             /* card flipped, timer running */
-static uint32_t s_app_checks = 0;           /* checklist marks */
+static uint64_t s_app_checks = 0;           /* checklist marks, 64 items */
 static int64_t s_timer_end_us = 0;
 static int s_timer_min = 25;            /* the timer's length, minutes (slider, presets, Up/Down) */
 static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped) */
@@ -2514,8 +2517,7 @@ static void load_ui_state(void)
             if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
                 strcmp(s_apps[i].type, s_resume_app) == 0) {
                 s_apps_focus = i;
-                open_app(i);
-                opened = true;
+                opened = open_app(i);
                 break;
             }
         }
@@ -5584,55 +5586,6 @@ static char *read_small_file(const char *path, size_t max)
     return b;
 }
 
-/* Extract a top-level string field ("name"/"type") from an app JSON
- * head without a full cJSON parse: Apps opening used to parse every
- * the apps folder JSON files (up to 64 KB each) on the UI task, which with
- * internal RAM already squeezed by Wi-Fi/link is the prime suspect
- * for the Apps-tap reboot on 1f22d67. Bounded, allocation-free,
- * filename fallback stays. */
-static bool app_json_string(const char *js, const char *key,
-                            char *out, size_t cap)
-{
-    char pat[24];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(js, pat);
-    if (!p) return false;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != ':') return false;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != '"') return false;
-    p++;
-    size_t n = 0;
-    while (*p && *p != '"') {
-        if (n + 1 >= cap) return false;  /* truncated name/type: filename wins */
-        if ((unsigned char)*p < 0x20) return false;  /* raw control: not JSON */
-        if (*p == '\\') {
-            p++;
-            if (!*p) return false;
-            if (*p == 'u') {          /* \uXXXX: not worth decoding */
-                for (int i = 1; i <= 4; i++) {
-                    char h = p[i];
-                    bool hex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') ||
-                               (h >= 'A' && h <= 'F');
-                    if (!hex) return false;  /* quote inside: don't skip past it */
-                }
-                out[n++] = '?';
-                p += 5;
-                continue;
-            }
-            out[n++] = *p == 'n' ? ' ' : *p;
-            p++;
-        } else {
-            out[n++] = *p++;
-        }
-    }
-    if (*p != '"') return false;   /* unterminated in the head we read */
-    out[n] = '\0';
-    return n > 0;
-}
-
 static void open_dash_prompt(const char *title, const char *choice);
 static void scan_apps(void)
 {
@@ -5725,20 +5678,24 @@ static void scan_apps(void)
     strlcpy(his.name, "History", sizeof(his.name));
     strlcpy(his.type, "history", sizeof(his.type));
     /* Glasses removed (Harry: memory/stability, pairing BLE only) */
+    const int builtins = s_app_count;
+    s_apps_hidden = 0;
     DIR *d = opendir(PICCO_APPS_DIR);
     if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && s_app_count < 48) {
-        size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || l < 6 || strcmp(e->d_name + l - 5, ".json") != 0) continue;
-        if (strcmp(e->d_name, "timer.json") == 0 ||
-            strcmp(e->d_name, "stopwatch.json") == 0 ||
-            strcmp(e->d_name, "focus-timer.json") == 0) continue; /* in Timer hub */
+    while ((e = readdir(d)) != NULL) {
+        if (!picco_app_file_name(e->d_name)) continue;
+        if (s_app_count >= PICCO_APP_MAX) { s_apps_hidden++; continue; }
         AppEntry &a = s_apps[s_app_count];
         memset(&a, 0, sizeof(a));   /* never stale name/type from a prior scan */
         if (snprintf(a.path, sizeof(a.path), PICCO_APPS_DIR "/%s", e->d_name) >=
-            (int)sizeof(a.path))
-            continue;   /* truncated path would open a different app */
+            (int)sizeof(a.path)) {
+            s_apps_hidden++;   /* truncated path would open a different app */
+            continue;
+        }
+        struct stat st;
+        if (stat(a.path, &st) != 0 || !S_ISREG(st.st_mode))
+            continue;   /* a folder named x.json is not an app */
         strlcpy(a.name, e->d_name, sizeof(a.name));
         trim_utf8_tail(a.name);
         char *dot = strrchr(a.name, '.');
@@ -5755,14 +5712,72 @@ static void scan_apps(void)
             fclose(f);
             head[got] = '\0';
             char buf[48];
-            if (app_json_string(head, "name", buf, sizeof(buf)))
+            if (picco_app_json_string(head, "name", buf, sizeof(buf)))
                 strlcpy(a.name, buf, sizeof(a.name));
-            if (app_json_string(head, "type", buf, sizeof(buf)))
-                strlcpy(a.type, buf, sizeof(a.type));
+            /* Straight into the 16-byte field: an over-long type is
+             * refused whole instead of truncating into a lookalike. */
+            picco_app_json_string(head, "type", a.type, sizeof(a.type));
         }
         s_app_count++;
     }
     closedir(d);
+    /* Stable tile order (builtins keep their fixed front spots):
+     * readdir order made tiles jump between scans, so the focus
+     * ring and pages pointed at different apps after Back. */
+    for (int i = builtins + 1; i < s_app_count; i++) {
+        AppEntry tmp = s_apps[i];
+        int j = i - 1;
+        while (j >= builtins &&
+               (picco_app_name_cmp(s_apps[j].name, tmp.name) > 0 ||
+                (picco_app_name_cmp(s_apps[j].name, tmp.name) == 0 &&
+                 strcmp(s_apps[j].path, tmp.path) > 0))) {
+            s_apps[j + 1] = s_apps[j];
+            j--;
+        }
+        s_apps[j + 1] = tmp;
+    }
+    /* Identical tile names are indistinguishable: number the later
+     * ones (they sort adjacent) so Harry can tell them apart. */
+    char base[48] = "";
+    for (int i = builtins, run = 1; i < s_app_count; i++) {
+        if (i > builtins && picco_app_name_cmp(s_apps[i].name, base) == 0)
+            run++;
+        else {
+            run = 1;
+            strlcpy(base, s_apps[i].name, sizeof(base));
+        }
+        if (run > 1) {
+            char suffix[16];
+            snprintf(suffix, sizeof(suffix), " %d", run);
+            size_t nl = strlen(s_apps[i].name), sl = strlen(suffix);
+            if (nl + sl < sizeof(s_apps[i].name))
+                memcpy(s_apps[i].name + nl, suffix, sl + 1);
+        }
+    }
+}
+
+/* Rescan without losing Harry's place: keep the focus ring on the
+ * same app (by path, or builtin type) even if a new app sorted in
+ * before it, and keep the page that app is on. */
+static void scan_apps_preserving(void)
+{
+    char keep[96] = "";
+    if (s_apps_focus >= 0 && s_apps_focus < s_app_count)
+        strlcpy(keep, s_apps[s_apps_focus].path[0]
+                          ? s_apps[s_apps_focus].path
+                          : s_apps[s_apps_focus].type,
+                sizeof(keep));
+    scan_apps();
+    if (keep[0]) {
+        for (int i = 0; i < s_app_count; i++) {
+            const char *id = s_apps[i].path[0] ? s_apps[i].path
+                                               : s_apps[i].type;
+            if (strcmp(id, keep) == 0) { s_apps_focus = i; break; }
+        }
+    }
+    if (s_apps_focus >= s_app_count)
+        s_apps_focus = s_app_count > 0 ? s_app_count - 1 : -1;
+    if (s_apps_focus >= 0) s_apps_page = s_apps_focus / APPS_PER_PAGE;
 }
 
 static const char *app_type(void)
@@ -5792,7 +5807,7 @@ static void save_app_state(void)
         return;
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
-    bool ok = fprintf(f, "%lu %d\n", (unsigned long)s_app_checks, s_app_idx) > 0;
+    bool ok = fprintf(f, "%llu %d\n", (unsigned long long)s_app_checks, s_app_idx) > 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return; }
     remove(bak);
@@ -5805,65 +5820,71 @@ static void save_app_state(void)
     if (had) remove(bak);
 }
 
-static void open_app(int i)
+static bool open_app(int i)
 {
-    if (i < 0 || i >= s_app_count) return;
+    if (i < 0 || i >= s_app_count) return false;
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     /* Builtin tiles have no file; a JSON app that happens to use a
      * builtin type name (trivia/story/...) must open its own file,
      * not be hijacked by the tile dispatch below. */
     bool builtin = s_apps[i].path[0] == '\0';
-    if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
-    if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
-    if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }
-    if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return; }
-    if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return; }
+    if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return true; }
     if (builtin && strcmp(s_apps[i].type, "story") == 0) {
-        open_story(PICCO_STORY_MODE_STORY); return;
+        open_story(PICCO_STORY_MODE_STORY); return true;
     }
     if (builtin && strcmp(s_apps[i].type, "aimanga") == 0) {
-        open_story(PICCO_STORY_MODE_MANGA); return;
+        open_story(PICCO_STORY_MODE_MANGA); return true;
     }
-    if (builtin && strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return; }
-    if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(false); return; }
-    if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return; }
-    if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return; }
-    if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return; }
-    if (builtin && strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return; }
-    if (builtin && strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
-    if (builtin && strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
-    if (builtin && strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
+    if (builtin && strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(false); return true; }
+    if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return true; }
+    if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return true; }
+    if (builtin && strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return true; }
     if (builtin && strcmp(s_apps[i].type, "reddit") == 0) {
         s_reddit_return = HUB_APPS;
-        s_reddit_pick = true; enter_page(HUB_REDDIT); return;
+        s_reddit_pick = true; enter_page(HUB_REDDIT); return true;
     }
     if (builtin && strcmp(s_apps[i].type, "trivia") == 0) {
         open_dash_prompt("Trivia", "Trivia topics doomscroll - each article is "
                          "one trivia question as the headline, bullets "
                          "are clues, the answer is the last bullet");
-        return;
+        return true;
     }
     if (builtin && strcmp(s_apps[i].type, "adventure") == 0) {
         open_dash_prompt("Adventure", "Choose your adventure - each article is one "
                          "story scene, bullets tell the scene, "
                          "SUGGESTIONS are the choices for what dash "
                          "does next");
-        return;
+        return true;
     }
     if (builtin && strcmp(s_apps[i].type, "history") == 0) {
         open_dash_prompt("History", "History doomscroll - fascinating true "
                          "history stories, each article one event or "
                          "person, exact dates in the bullets");
-        return;
+        return true;
     }
-    if (s_app) cJSON_Delete(s_app);
+    if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
-    s_app = js ? cJSON_Parse(js) : nullptr;
+    /* A BOM from a Windows editor is not damage. */
+    const char *body = js;
+    if (body && (unsigned char)body[0] == 0xEF &&
+        (unsigned char)body[1] == 0xBB && (unsigned char)body[2] == 0xBF)
+        body += 3;
+    s_app = body ? cJSON_Parse(body) : nullptr;
     free(js);
-    if (!s_app) {
+    if (!s_app || !cJSON_IsObject(s_app)) {
+        if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
         toast("That app's file is damaged");
-        return;
+        return false;
     }
     if (snprintf(s_app_state_path, sizeof(s_app_state_path), "%s.st",
                  s_apps[i].path) >= (int)sizeof(s_app_state_path))
@@ -5873,19 +5894,37 @@ static void open_app(int i)
     s_app_checks = 0;
     s_timer_end_us = 0;
     s_timer_left_drawn = -1;
-    FILE *f = s_app_state_path[0] ? fopen(s_app_state_path, "rb") : nullptr;
-    if (f) {
-        unsigned long c = 0;
-        int idx = 0;
-        if (fscanf(f, "%lu %d", &c, &idx) == 2) {
-            s_app_checks = (uint32_t)c;
-            s_app_idx = idx < 0 ? 0 : (idx > 100000 ? 100000 : idx);
-        }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        char spath[120];
+        if (!s_app_state_path[0]) break;
+        if (snprintf(spath, sizeof(spath), "%s%s", s_app_state_path,
+                     attempt ? ".bak" : "") >= (int)sizeof(spath))
+            break;
+        FILE *f = fopen(spath, "rb");
+        if (!f) continue;
+        char line[64] = "";
+        bool got = fgets(line, sizeof(line), f) != nullptr;
         fclose(f);
+        if (!got) continue;
+        char *end = nullptr;
+        unsigned long long c = strtoull(line, &end, 10);
+        if (end == line) continue;
+        long idx = strtol(end, &end, 10);
+        /* Old state files hold 32-bit marks; they parse the same. */
+        s_app_checks = (uint64_t)c;
+        s_app_idx = idx < 0 ? 0 : (idx > 100000 ? 100000 : (int)idx);
+        break;
     }
     if (strcmp(app_type(), "quotes") == 0) {
         int n = app_array_size("lines");
-        if (n > 0) s_app_idx = (int)((uint32_t)time(nullptr) / 86400u % (uint32_t)n);   /* one a day */
+        time_t now = time(nullptr);
+        struct tm lt = {};
+        localtime_r(&now, &lt);
+        if (n > 0 && lt.tm_year + 1900 >= 2025)
+            /* One a day, Harry's day: UTC flipped the quote at 4 pm. */
+            s_app_idx = picco_app_quote_idx(
+                picco_lock_local_day((int64_t)now, lt.tm_hour,
+                                     lt.tm_min, lt.tm_sec), n);
     }
     if (strcmp(app_type(), "dashboard") == 0) {
         picco_store_load_cached_text("dashboard");
@@ -5957,6 +5996,7 @@ static void open_app(int i)
         }
     }
     enter_page(HUB_APP);
+    return true;
 }
 
 static void row_box(Screen &screen, Rect r, bool focused, const char *title, const char *sub, int hit_row)
@@ -6011,7 +6051,7 @@ static void render_apps(Screen &screen)
 {
     draw_header(screen, "Apps", true);
     if (s_app_count < 0) s_app_count = 0;
-    if (s_app_count > 48) s_app_count = 48;
+    if (s_app_count > PICCO_APP_MAX) s_app_count = PICCO_APP_MAX;
     const int pages = s_app_count > 0 ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE : 1;
     if (s_apps_page >= pages) s_apps_page = pages - 1;
     if (s_apps_page < 0) s_apps_page = 0;
@@ -6036,8 +6076,12 @@ static void render_apps(Screen &screen)
     if (s_app_count == 0)
         draw_wrapped(30, 220, g_w - 60, FONT_M14, "No apps yet. Ask Muse to make one.", 3, 4, true, Color::DarkGray);
     if (pages > 1) {
-        char pg[24];
-        snprintf(pg, sizeof(pg), "%d / %d", s_apps_page + 1, pages);
+        char pg[48];
+        if (s_apps_hidden > 0)
+            snprintf(pg, sizeof(pg), "%d / %d  (+%d more on card)",
+                     s_apps_page + 1, pages, s_apps_hidden);
+        else
+            snprintf(pg, sizeof(pg), "%d / %d", s_apps_page + 1, pages);
         draw_button(screen, Rect{14, 714, 130, 54}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
         draw_text_centered(g_w / 2, 732, FONT_M16, pg, Color::DarkGray);
         draw_button(screen, Rect{(int16_t)(g_w - 144), 714, 130, 54}, "Next >",
@@ -6081,9 +6125,11 @@ static void store_reload(void)
 
 static void open_apps_store(void)
 {
-    scan_apps();
-    s_apps_focus = 0;
-    s_apps_page = 0;
+    scan_apps_preserving();   /* reopen where Harry left the grid */
+    if (s_apps_focus < 0 && s_app_count > 0) {
+        s_apps_focus = 0;
+        s_apps_page = 0;
+    }
     enter_page(HUB_APPS);
 }
 
@@ -6135,7 +6181,17 @@ static void ensure_builtin_apps(void)
             char path[96], tmp[104];
             snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s", a.file);
             struct stat st;
-            if (stat(path, &st) == 0 && st.st_size > 0) continue;
+            if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                st.st_size > 0) {
+                /* Installed - unless it is torn (not JSON at all), in
+                 * which case it would list as a damaged tile forever.
+                 * A user-edited builtin still starts with { (or BOM)
+                 * and is left alone. */
+                FILE *chk = fopen(path, "rb");
+                int c0 = chk ? fgetc(chk) : EOF;
+                if (chk) fclose(chk);
+                if (c0 == '{' || c0 == 0xEF) continue;
+            }
             /* tmp+rename, checked: a partial builtin used to count as
              * installed forever, and the version bumped even when the
              * card write failed outright. */
@@ -6146,9 +6202,8 @@ static void ensure_builtin_apps(void)
             if (ok) { remove(path); ok = rename(tmp, path) == 0; }
             if (!ok) { remove(tmp); all = false; }
         }
-        if (all) {
-            nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION);
-            nvs_commit(h);
+        if (all && nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION) == ESP_OK &&
+            nvs_commit(h) == ESP_OK) {
             ESP_LOGI("picco.hub", "built-in apps put on the card");
         } else {
             ESP_LOGW("picco.hub", "built-in apps incomplete; retry next boot");
@@ -6240,15 +6295,23 @@ static void render_app(Screen &screen)
 
     if (strcmp(type, "checklist") == 0) {
         const cJSON *items = app_list("items");
-        int n = app_array_size("items"), done = 0;
-        for (int i = 0; i < n && i < 32; ++i) if (s_app_checks & (1u << i)) done++;
-        char prog[32];
-        snprintf(prog, sizeof(prog), "%d of %d done", done, n);
+        int n = app_array_size("items");
+        int done = picco_app_checks_done(s_app_checks, n);
+        char prog[64];
+        if (n > PICCO_APP_CHECK_MAX)
+            snprintf(prog, sizeof(prog), "%d of %d done (first %d checkable)",
+                     done, n, PICCO_APP_CHECK_MAX);
+        else
+            snprintf(prog, sizeof(prog), "%d of %d done", done, n);
         draw_text(18, 66, FONT_M14, prog, Color::DarkGray);
         if (s_app_idx < 0) s_app_idx = 0;
         int first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
         if (s_app_idx >= n && n > 0) s_app_idx = n - 1;
         first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
+        if (n == 0)
+            draw_wrapped(30, 220, g_w - 60, FONT_M16,
+                         "This checklist has no items yet.", 3, 6, true,
+                         Color::DarkGray);
         for (int k = 0; k < 9 && first + k < n; ++k) {
             int i = first + k;
             const cJSON *it = cJSON_GetArrayItem(items, i);
@@ -6259,17 +6322,23 @@ static void render_app(Screen &screen)
             Color c = f ? Color::White : Color::Black;
             Rect box{(int16_t)(r.x + 14), (int16_t)(r.y + 18), 28, 28};
             t.stroke(box, Paint::solid(c), 3, 4);
-            if (i < 32 && (s_app_checks & (1u << i))) t.fill(Rect{(int16_t)(box.x + 6), (int16_t)(box.y + 6), 16, 16}, Paint::solid(c), 2);
+            if (i < PICCO_APP_CHECK_MAX && (s_app_checks & (1ull << i))) t.fill(Rect{(int16_t)(box.x + 6), (int16_t)(box.y + 6), 16, 16}, Paint::solid(c), 2);
             char ibuf[96];
             ellipsize_to(ibuf, sizeof(ibuf), FONT_M16, cJSON_IsString(it) ? it->valuestring : "", r.width - 74);
             draw_text(r.x + 58, r.y + 20, FONT_M16, ibuf, c);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + k));
         }
-        if (n > 0 && done == n) draw_pet(screen, g_w - 90, g_h - 110, 6, PET_HAPPY);
+        if (n > 0 && n <= PICCO_APP_CHECK_MAX && done == n)
+            draw_pet(screen, g_w - 90, g_h - 110, 6, PET_HAPPY);
     } else if (strcmp(type, "flashcards") == 0) {
         const cJSON *cards = app_list("cards");
         int n = app_array_size("cards");
-        if (n == 0) return;
+        if (n == 0) {
+            draw_wrapped(30, 220, g_w - 60, FONT_M16,
+                         "This flashcard deck has no cards yet.", 3, 6,
+                         true, Color::DarkGray);
+            return;
+        }
         if (s_app_idx >= n || s_app_idx < 0) s_app_idx = 0;
         const cJSON *card = cJSON_GetArrayItem(cards, s_app_idx);
         const cJSON *front = cJSON_GetArrayItem(card, 0), *back = cJSON_GetArrayItem(card, 1);
@@ -6278,7 +6347,9 @@ static void render_app(Screen &screen)
         draw_text_centered(g_w / 2, 70, FONT_M14, pos, Color::DarkGray);
         Rect cr{24, 110, (int16_t)(g_w - 48), 520};
         t.stroke(cr, Paint::solid(Color::Black), 3, 18);
-        draw_wrapped(cr.x + 20, cr.y + 120, cr.width - 40, FONT_M28, cJSON_IsString(front) ? front->valuestring : "", 4, 8, true);
+        const char *front_s = cJSON_IsString(front) && front->valuestring[0]
+                                  ? front->valuestring : "(blank card)";
+        draw_wrapped(cr.x + 20, cr.y + 120, cr.width - 40, FONT_M28, front_s, 4, 8, true);
         if (s_app_flag) {
             t.fill(Rect{(int16_t)(cr.x + 40), (int16_t)(cr.y + 300), (int16_t)(cr.width - 80), 2}, Paint::solid(Color::Black));
             draw_wrapped(cr.x + 20, cr.y + 330, cr.width - 40, FONT_M20, cJSON_IsString(back) ? back->valuestring : "", 5, 6, true);
@@ -6353,7 +6424,12 @@ static void render_app(Screen &screen)
     } else if (strcmp(type, "quotes") == 0) {
         const cJSON *lines = app_list("lines");
         int n = app_array_size("lines");
-        if (n == 0) return;
+        if (n == 0) {
+            draw_wrapped(30, 220, g_w - 60, FONT_M16,
+                         "This quote app has no lines yet.", 3, 6, true,
+                         Color::DarkGray);
+            return;
+        }
         s_app_idx = ((s_app_idx % n) + n) % n;
         const cJSON *l = cJSON_GetArrayItem(lines, s_app_idx);
         draw_wrapped(40, 220, g_w - 80, FONT_M20, cJSON_IsString(l) ? l->valuestring : "", 9, 10, true);
@@ -6380,6 +6456,10 @@ static void render_app(Screen &screen)
             draw_text_centered(g_w / 2, 230, FONT_M28, big);
             draw_text_centered(g_w / 2, 290, FONT_M20, days == 1 ? "day to go" : "days to go");
         }
+        if (!date_ok)
+            draw_wrapped(30, 220, g_w - 60, FONT_M16,
+                         "This countdown's date isn't readable "
+                         "(want YYYY-MM-DD).", 3, 6, true, Color::DarkGray);
         if (cJSON_IsString(label)) draw_wrapped(30, 360, g_w - 60, FONT_M20, label->valuestring, 3, 6, true);
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         picco_store_status_t st = {};
@@ -6429,11 +6509,14 @@ static void apps_key(int key)
         int n = app_array_size("items");
         if (key == PICCO_KEY_UP) { if (s_app_idx > 0) s_app_idx--; }
         else if (key == PICCO_KEY_DOWN) { if (s_app_idx + 1 < n) s_app_idx++; }
-        else if (s_app_idx >= 0 && s_app_idx < n && s_app_idx < 32) {
-            s_app_checks ^= 1u << s_app_idx;
-            int done = 0;
-            for (int i = 0; i < n && i < 32; ++i) if (s_app_checks & (1u << i)) done++;
-            if (done == n && n > 0) toast("All done! dash is proud of you");
+        else if (s_app_idx >= 0 && s_app_idx < n &&
+                 s_app_idx < PICCO_APP_CHECK_MAX) {
+            s_app_checks ^= 1ull << s_app_idx;
+            if (n <= PICCO_APP_CHECK_MAX &&
+                picco_app_checks_done(s_app_checks, n) == n && n > 0)
+                toast("All done! dash is proud of you");
+        } else if (s_app_idx >= PICCO_APP_CHECK_MAX) {
+            toast("Only the first 64 items can be checked");
         }
         save_app_state();
     } else if (strcmp(type, "flashcards") == 0) {
@@ -7570,6 +7653,35 @@ static void save_ai_app(const char *text)
     if (cJSON_IsString(type))
         for (const char *k : KNOWN)
             if (strcmp(type->valuestring, k) == 0) known = true;
+    if (known) {
+        /* The fields the renderer needs, or the tile opens blank. */
+        const char *t = type->valuestring;
+        auto str_array = [&](const char *key) {
+            const cJSON *a = cJSON_GetObjectItem(r, key);
+            if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) == 0)
+                return false;
+            for (int i = 0; i < cJSON_GetArraySize(a); i++)
+                if (cJSON_IsString(cJSON_GetArrayItem(a, i)))
+                    return true;
+            return false;
+        };
+        if (strcmp(t, "checklist") == 0) known = str_array("items");
+        else if (strcmp(t, "quotes") == 0) known = str_array("lines");
+        else if (strcmp(t, "flashcards") == 0) {
+            const cJSON *a = cJSON_GetObjectItem(r, "cards");
+            known = false;
+            if (cJSON_IsArray(a))
+                for (int i = 0; i < cJSON_GetArraySize(a) && !known; i++) {
+                    const cJSON *c = cJSON_GetArrayItem(a, i);
+                    known = cJSON_IsArray(c) &&
+                            cJSON_IsString(cJSON_GetArrayItem(c, 0)) &&
+                            cJSON_IsString(cJSON_GetArrayItem(c, 1));
+                }
+        } else if (strcmp(t, "countdown") == 0)
+            known = cJSON_IsString(cJSON_GetObjectItem(r, "date"));
+        else if (strcmp(t, "dashboard") == 0)
+            known = cJSON_IsString(cJSON_GetObjectItem(r, "url"));
+    }
     if (known && picco_sd_mounted()) {
         mkdir(PICCO_APPS_DIR, 0775);
         char path[96], part[112];
@@ -8584,7 +8696,7 @@ static bool lock_comic_title(char *out, size_t cap, int *num_out)
     size_t got = fread(head, 1, sizeof(head) - 1, f);
     fclose(f);
     head[got] = '\0';
-    if (!app_json_string(head, "title", out, cap) || !out[0]) return false;
+    if (!picco_app_json_string(head, "title", out, cap) || !out[0]) return false;
     *num_out = best;
     return true;
 }
@@ -16554,7 +16666,7 @@ static void go_back(void)
             enter_page(HUB_HOME);   /* Weather tile: Back = Home */
             return;
         }
-        scan_apps();   /* a just-installed app shows in the grid at once */
+        scan_apps_preserving();   /* a just-installed app shows at once */
         store_reload();
         enter_page(HUB_APPS);
     } else if (s_page == HUB_MANGADEX && s_md_chapters_mode) {
@@ -16705,15 +16817,20 @@ static void activate_tile(int idx)
         /* Vancouver weather app (built-in weather.json, GAS ->
          * Open-Meteo, cached fallback in store text). */
         scan_apps();
-        bool opened = false;
-        for (int i = 0; i < s_app_count; i++)
-            if (strcmp(s_apps[i].type, "weather") == 0) {
-                open_app(i);
-                opened = true;
+        int want = -1;
+        for (int i = 0; i < s_app_count; i++) {
+            const char *base = strrchr(s_apps[i].path, '/');
+            if (base && strcmp(base + 1, "weather.json") == 0) {
+                want = i;
                 break;
             }
-        if (!opened)
+            if (want < 0 && strcmp(s_apps[i].type, "weather") == 0)
+                want = i;
+        }
+        if (want < 0)
             toast("Weather app missing - open Apps once");
+        else
+            open_app(want);   /* damaged toasts for itself */
         break;
     }
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
@@ -18822,7 +18939,7 @@ static bool hub_tick_inner(void)
             s_store_seq_drawn = st.seq;
             if (!st.busy) {
                 store_reload();
-                if (s_page == HUB_APPS) scan_apps();
+                if (s_page == HUB_APPS) scan_apps_preserving();
             }
             return true;
         }

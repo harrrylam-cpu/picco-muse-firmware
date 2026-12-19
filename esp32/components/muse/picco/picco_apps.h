@@ -1,0 +1,218 @@
+/* Apps-grid pure helpers, host-tested (tests/test_picco_apps.c).
+ * The scan reads only the head of each app JSON (no full parse on the
+ * UI task), so these have to be right on partial, hand-edited files. */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* A file in /sdcard/apps that should list as a tile: a real .json
+ * name (any case - FAT is case-insensitive, so "Weather.JSON" copied
+ * from a PC must not vanish), not a dotfile, with a stem. The three
+ * timer files live in the Timer hub instead of the grid. */
+static inline bool picco_app_file_name(const char *name)
+{
+    if (!name || name[0] == '.' || name[0] == '\0') return false;
+    size_t l = strlen(name);
+    if (l < 6) return false;                 /* at least "a.json" */
+    const char *ext = name + l - 5;
+    const char *want = ".json";
+    for (int i = 0; i < 5; i++) {
+        char a = ext[i], b = want[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (a != b) return false;
+    }
+    static const char *const HUB[] = {
+        "timer.json", "stopwatch.json", "focus-timer.json",
+    };
+    for (size_t i = 0; i < sizeof(HUB) / sizeof(HUB[0]); i++) {
+        const char *a = name, *b = HUB[i];
+        while (*a && *b) {
+            char ca = *a, cb = *b;
+            if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (*a == '\0' && *b == '\0') return false;
+    }
+    return true;
+}
+
+/* Case-insensitive tile order (then exact, so it is total): the grid
+ * used raw readdir order, so tiles jumped around between scans and
+ * the focus ring landed on a different app after Back. */
+static inline int picco_app_name_cmp(const char *a, const char *b)
+{
+    if (!a) a = "";
+    if (!b) b = "";
+    const unsigned char *x = (const unsigned char *)a;
+    const unsigned char *y = (const unsigned char *)b;
+    while (*x && *y) {
+        int ca = *x, cb = *y;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return ca - cb;
+        x++; y++;
+    }
+    if (*x != *y) return (int)*x - (int)*y;
+    return strcmp(a, b);
+}
+
+static inline int picco_app_hex(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Decode one JSON string body starting just past the opening quote.
+ * With out NULL it only measures. Returns bytes the decoded text
+ * needs (excluding NUL), or -1 when the string is not valid JSON
+ * (raw control, bad escape, unterminated in the head we read).
+ * *end_out lands just past the closing quote. Whitespace escapes
+ * become a space: tile names are one line. */
+static inline long picco_app_json_str(const char *p, char *out, size_t cap,
+                                      const char **end_out)
+{
+    long n = 0;
+    bool any_nonspace = false;
+    while (*p && *p != '"') {
+        unsigned char ch = (unsigned char)*p;
+        char buf[4];
+        int blen = 0;
+        if (ch < 0x20) return -1;
+        if (ch != '\\') {
+            buf[blen++] = (char)ch;
+            p++;
+        } else {
+            p++;
+            switch (*p) {
+            case '"': buf[blen++] = '"'; p++; break;
+            case '\\': buf[blen++] = '\\'; p++; break;
+            case '/': buf[blen++] = '/'; p++; break;
+            case 'b': case 'f': case 'n': case 'r': case 't':
+                buf[blen++] = ' '; p++; break;
+            case 'u': {
+                uint32_t cp = 0;
+                for (int i = 1; i <= 4; i++) {
+                    int h = picco_app_hex(p[i]);
+                    if (h < 0) return -1;
+                    cp = cp * 16u + (uint32_t)h;
+                }
+                p += 5;
+                if (cp >= 0xD800 && cp <= 0xDBFF &&
+                    p[0] == '\\' && p[1] == 'u') {
+                    uint32_t lo = 0;
+                    bool ok = true;
+                    for (int i = 2; i <= 5; i++) {
+                        int h = picco_app_hex(p[i]);
+                        if (h < 0) { ok = false; break; }
+                        lo = lo * 16u + (uint32_t)h;
+                    }
+                    if (ok && lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) +
+                             (lo - 0xDC00u);
+                        p += 6;
+                    } else {
+                        cp = '?';   /* lone surrogate */
+                    }
+                } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                    cp = '?';
+                }
+                if (cp == 0) return -1;      /* NUL in a name/type */
+                if (cp < 0x20) {
+                    buf[blen++] = ' ';
+                } else if (cp < 0x80) {
+                    buf[blen++] = (char)cp;
+                } else if (cp < 0x800) {
+                    buf[blen++] = (char)(0xC0 | (cp >> 6));
+                    buf[blen++] = (char)(0x80 | (cp & 0x3F));
+                } else if (cp < 0x10000) {
+                    buf[blen++] = (char)(0xE0 | (cp >> 12));
+                    buf[blen++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    buf[blen++] = (char)(0x80 | (cp & 0x3F));
+                } else {
+                    buf[blen++] = (char)(0xF0 | (cp >> 18));
+                    buf[blen++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                    buf[blen++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    buf[blen++] = (char)(0x80 | (cp & 0x3F));
+                }
+                break;
+            }
+            default:
+                return -1;                    /* not a JSON escape */
+            }
+        }
+        for (int i = 0; i < blen; i++) {
+            if (buf[i] != ' ') any_nonspace = true;
+            if (out && (size_t)n + 1 < cap) out[n] = buf[i];
+            n++;
+        }
+    }
+    if (*p != '"') return -1;
+    if (end_out) *end_out = p + 1;
+    if (!any_nonspace) return -1;   /* "" or "   ": filename wins */
+    if (out) {
+        if ((size_t)n + 1 > cap) return -1;   /* whole or nothing */
+        out[n] = '\0';
+    }
+    return n;
+}
+
+/* Extract a top-level string field ("name"/"type"/"title") from a
+ * JSON head. Only depth-1 keys count, and strings are skipped
+ * properly, so a "name" inside a description or a nested object
+ * can't impersonate the app's name (the old strstr search could).
+ * On false, out is untouched. */
+static inline bool picco_app_json_string(const char *js, const char *key,
+                                         char *out, size_t cap)
+{
+    if (!js || !key || !out || cap < 2) return false;
+    size_t klen = strlen(key);
+    int depth = 0;
+    const char *p = js;
+    while (*p) {
+        if (*p == '{' || *p == '[') { depth++; p++; continue; }
+        if (*p == '}' || *p == ']') { if (depth > 0) depth--; p++; continue; }
+        if (*p != '"') { p++; continue; }
+        /* A string token: is it our key, at the top level? */
+        char kbuf[24];
+        const char *end = NULL;
+        long kn = picco_app_json_str(p + 1, kbuf, sizeof(kbuf), &end);
+        if (!end) return false;       /* torn head: stop, don't guess */
+        bool is_key = depth == 1 && kn == (long)klen &&
+                      memcmp(kbuf, key, klen) == 0;
+        p = end;
+        if (!is_key) continue;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (*p != ':') continue;
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (*p != '"') return false;  /* name/type must be a string */
+        long vn = picco_app_json_str(p + 1, NULL, 0, NULL);
+        if (vn < 0 || (size_t)vn + 1 > cap) return false;
+        return picco_app_json_str(p + 1, out, cap, NULL) >= 0;
+    }
+    return false;
+}
+
+/* Checklist marks: one bit per item, 64 items (was 32, so item 33+
+ * could never be checked and "all done" never fired). */
+#define PICCO_APP_CHECK_MAX 64
+static inline int picco_app_checks_done(uint64_t checks, int n)
+{
+    if (n > PICCO_APP_CHECK_MAX) n = PICCO_APP_CHECK_MAX;
+    int done = 0;
+    for (int i = 0; i < n; i++)
+        if (checks & (1ull << i)) done++;
+    return done;
+}
+
+/* Quote of the day from the local day number; n<=0 has no quote. */
+static inline int picco_app_quote_idx(uint32_t local_day, int n)
+{
+    if (n <= 0) return 0;
+    return (int)(local_day % (uint32_t)n);
+}
