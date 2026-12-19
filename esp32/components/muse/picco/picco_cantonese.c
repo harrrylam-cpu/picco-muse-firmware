@@ -408,7 +408,9 @@ void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
     }
     /* Clock unset or stepped back: same bucket, nothing resets. */
     if (p->xp_today < 10000000) p->xp_today += xp;
+    if (p->xp_today > 10000000) p->xp_today = 10000000;
     if (p->xp_total < 100000000) p->xp_total += xp;
+    if (p->xp_total > 100000000) p->xp_total = 100000000;
 }
 
 void picco_cantonese_complete_lesson(picco_cantonese_progress_t *p,

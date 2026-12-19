@@ -270,6 +270,10 @@ int main(void)
         CHECK(picco_cantonese_xp_today(&p, 20261219) == 10000000);
         picco_cantonese_add_xp(&p, 50, 20261219);
         CHECK(p.xp_today == 10000000);
+        /* Near-cap XP clamps after the add, never overshoots. */
+        p.xp_today = 9999990; p.xp_total = 99999990; p.xp_day = 20261219;
+        picco_cantonese_add_xp(&p, 50, 20261219);
+        CHECK(p.xp_today == 10000000 && p.xp_total == 100000000);
         p.streak = 2000000000; p.lessons_done = 2000000000;
         p.last_day = 20261218;
         picco_cantonese_complete_lesson(&p, 20261219);

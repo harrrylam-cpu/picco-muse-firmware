@@ -238,6 +238,7 @@ int picco_tetris_soft_drop(picco_tetris_t *g)
     if (picco_tetris_fits(g, g->x, g->y + 1, g->rot)) {
         g->y++;
         if (g->score < 100000000) g->score += 1;
+        if (g->score > 100000000) g->score = 100000000;
         return 0;
     }
     return lock_piece(g);
@@ -251,6 +252,7 @@ int picco_tetris_hard_drop(picco_tetris_t *g)
     g->last_clear = 0;
     int gy = picco_tetris_ghost_y(g);
     if (gy > g->y && g->score < 100000000) g->score += 2 * (gy - g->y);
+    if (g->score > 100000000) g->score = 100000000;
     g->y = gy;
     return lock_piece(g);
 }

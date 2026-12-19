@@ -1055,6 +1055,9 @@ static picco_tetris_t s_tet;
 static bool s_tet_started = false;   /* a game exists (ready screen if not) */
 static bool s_tet_paused = true;
 static int s_tet_best = 0;
+static bool s_tet_no_save = false;   /* best load hiccup: don't
+                                      * overwrite a stored best */
+static bool s_tet_best_dirty = false; /* RAM best not yet in NVS */
 static bool s_tet_new_best = false;  /* this game beat the old best */
 static int64_t s_tet_next_us = 0;    /* next gravity step */
 static char s_tet_cheer[24];         /* dash on a line clear */
@@ -1068,6 +1071,8 @@ static void tetris_action(int row);  /* ROW_BASE rows, page-checked */
  * celebrate/wiggle animation clock and the persisted star total. */
 static picco_words_t s_words;
 static bool s_words_started = false;
+static bool s_words_no_save = false; /* stars load hiccup */
+static int s_words_saved_stars = 0;  /* last stars value in NVS */
 static int s_words_anim = 0;         /* 0 none, 1 celebrate, 2 wiggle */
 static int s_words_anim_frame = 0;
 static int s_words_wiggle_pos = -1;  /* quiz slot that wiggles */
@@ -1083,6 +1088,12 @@ static void words_save_stars(void);
 static picco_cantonese_t s_can;
 static picco_cantonese_progress_t s_can_prog;
 static bool s_can_started = false;   /* progress loaded from NVS */
+static bool s_can_no_save = false;   /* progress load hiccup */
+static bool s_can_dirty = false;     /* unsaved progress changes */
+static int s_can_resume_start = -1;  /* in-progress lesson start,
+                                      * persisted: reboot mid-lesson
+                                      * can't re-farm its XP */
+static int s_can_resume_xp = 0;      /* XP already awarded for it */
 static bool s_can_in_lesson = false; /* a session exists in s_can */
 static int s_can_view = 0;           /* 0 home, 1 lesson, 2 tone guide */
 static int s_can_anim_frame = 0;
@@ -7835,6 +7846,10 @@ static void run_assist(int i)
 typedef struct { uint8_t hunger, happy, energy; int64_t last; } PetStats;  /* hunger = fullness */
 static PetStats s_pet = {70, 70, 80, 0};
 static bool s_pet_loaded = false;
+static bool s_pet_no_save = false;   /* load hiccup: RAM stand-in,
+                                      * never overwrite stored pet */
+static int64_t s_pet_retry_us = 0;   /* next load retry (render
+                                      * calls pet_load every frame) */
 static char s_pet_say[64] = "hi Harry!";
 static PetMood s_pet_react = PET_IDLE;
 static int64_t s_pet_react_until = 0;
@@ -7855,6 +7870,9 @@ static int64_t s_pet_saved_us = 0;
 
 static void pet_save(void)
 {
+    if (s_pet_no_save) { s_pet_dirty = true;
+                         s_pet_saved_us = esp_timer_get_time();
+                         return; }
     /* Persist only sane values, and say so in the log when NVS
      * refuses: a silent failure used to lose stats/XP/scene at the
      * next reboot with no trace. Short-circuit so a partial save
@@ -7870,6 +7888,7 @@ static void pet_save(void)
     nvs_handle_t h;
     if (nvs_open("picco_pet", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW("picco.pet", "pet save: NVS open failed");
+        s_pet_dirty = true;   /* flush retries later */
         return;
     }
     bool ok = nvs_set_blob(h, "stats", &s_pet, sizeof(s_pet)) == ESP_OK;
@@ -7877,7 +7896,8 @@ static void pet_save(void)
     ok = ok && nvs_set_u8(h, "scene", (uint8_t)s_dash_scene) == ESP_OK;
     ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
-    if (!ok) { ESP_LOGW("picco.pet", "pet save failed"); return; }
+    if (!ok) { ESP_LOGW("picco.pet", "pet save failed");
+               s_pet_dirty = true; return; }
     s_pet_dirty = false;
     s_pet_saved_us = esp_timer_get_time();
 }
@@ -7893,26 +7913,63 @@ static void pet_flush_due(void)
 }
 static void pet_load(void)
 {
-    if (!s_pet_loaded) {
-    s_pet_loaded = true;
-    nvs_handle_t h;
-    if (nvs_open("picco_pet", NVS_READONLY, &h) == ESP_OK) {
-        size_t len = sizeof(s_pet);
+    /* Load once; a transient NVS error (anything but NOT_FOUND,
+     * which is a fresh pet) leaves defaults in RAM as a stand-in
+     * with saving blocked, and retries at most every 30 s — the
+     * old code marked loaded before opening, so one hiccup let
+     * the decay save overwrite stored stats/XP/scene with
+     * defaults. On a successful retry the stored pet wins; XP
+     * earned meanwhile (RAM XP started from 0) is added back. */
+    if (!s_pet_loaded ||
+        (s_pet_no_save && esp_timer_get_time() >= s_pet_retry_us)) {
+        bool retrying = s_pet_loaded && s_pet_no_save;
+        int32_t ram_xp = retrying ? s_dash_xp : 0;
         PetStats loaded = s_pet;
-        if (nvs_get_blob(h, "stats", &loaded, &len) == ESP_OK && len == sizeof(s_pet))
-            s_pet = loaded;
-        if (s_pet.hunger > 100) s_pet.hunger = 100;
-        if (s_pet.happy > 100) s_pet.happy = 100;
-        if (s_pet.energy > 100) s_pet.energy = 100;
-        if (s_pet.last < 0) s_pet.last = 0;
+        bool have_stats = false, have_xp = false, have_scene = false;
         int32_t xp = 0;
-        if (nvs_get_i32(h, "xp", &xp) == ESP_OK && xp > 0)
-            s_dash_xp = xp > PICCO_DASH_XP_MAX ? PICCO_DASH_XP_MAX : xp;
         uint8_t scene = 0;
-        if (nvs_get_u8(h, "scene", &scene) == ESP_OK)
-            s_dash_scene = picco_world_clamp(scene);
-        nvs_close(h);
-    }
+        bool ok = true;
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_pet", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            size_t len = sizeof(loaded);
+            err = nvs_get_blob(h, "stats", &loaded, &len);
+            if (err == ESP_OK && len == sizeof(loaded))
+                have_stats = true;
+            else if (err != ESP_ERR_NVS_NOT_FOUND)
+                ok = false;
+            err = nvs_get_i32(h, "xp", &xp);
+            if (err == ESP_OK) have_xp = true;
+            else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+            err = nvs_get_u8(h, "scene", &scene);
+            if (err == ESP_OK) have_scene = true;
+            else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+            nvs_close(h);
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ok = false;
+        }
+        s_pet_loaded = true;
+        if (ok) {
+            if (have_stats) s_pet = loaded;
+            if (s_pet.hunger > 100) s_pet.hunger = 100;
+            if (s_pet.happy > 100) s_pet.happy = 100;
+            if (s_pet.energy > 100) s_pet.energy = 100;
+            if (s_pet.last < 0) s_pet.last = 0;
+            int64_t total = (have_xp && xp > 0 ? xp : 0) + ram_xp;
+            if (have_xp || retrying)
+                s_dash_xp = total > PICCO_DASH_XP_MAX
+                                ? PICCO_DASH_XP_MAX : (int32_t)total;
+            if (have_scene) s_dash_scene = picco_world_clamp(scene);
+            s_pet_no_save = false;
+            if (ram_xp > 0) { s_pet_dirty = true;
+                              s_pet_saved_us = 0; }
+        } else {
+            if (!s_pet_no_save)
+                ESP_LOGW("picco.pet", "pet load error: not saving "
+                         "over the stored pet");
+            s_pet_no_save = true;
+            s_pet_retry_us = esp_timer_get_time() + 30000000LL;
+        }
     }
     /* Decay runs on every peek, not just the first load per boot:
      * a Picco left awake (or living-wake cycling) for a day used to
@@ -16861,9 +16918,15 @@ static void tet_cell(Screen &screen, int bu, int bv, int cx, int cy,
 
 static void tet_save_best(void)
 {
-    if (!s_tet_started || s_tet.score <= s_tet_best) return;
-    s_tet_best = s_tet.score;
-    s_tet_new_best = true;
+    if (s_tet_started && s_tet.score > s_tet_best) {
+        s_tet_best = s_tet.score;
+        s_tet_new_best = true;
+        s_tet_best_dirty = true;
+    }
+    /* A load hiccup may hide a higher stored best: keep the RAM
+     * best dirty and write it only after a load succeeds and
+     * confirms it really is the best (open_tetris). */
+    if (!s_tet_best_dirty || s_tet_no_save) return;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -16874,6 +16937,8 @@ static void tet_save_best(void)
     if (err != ESP_OK)
         ESP_LOGW("picco.hub", "tetris best save failed: %s",
                  esp_err_to_name(err));
+    else
+        s_tet_best_dirty = false;
 }
 
 static void tetris_pause(void)
@@ -16884,6 +16949,7 @@ static void tetris_pause(void)
 
 static void tet_new_game(void)
 {
+    tet_save_best();   /* bank a mid-game best before discarding it */
     uint32_t seed = (uint32_t)esp_timer_get_time() ^
                     ((uint32_t)time(nullptr) << 16) ^ 0x7E7u;
     picco_tetris_init(&s_tet, seed);
@@ -16899,14 +16965,37 @@ static void tet_new_game(void)
 
 static void open_tetris(void)
 {
+    /* Retry the best load on every entry: NOT_FOUND is a fresh
+     * best (saveable), any other error blocks saving so a lower
+     * RAM best can't overwrite the stored one. */
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
         int32_t hi = 0;
-        if (nvs_get_i32(h, "tetris_hi", &hi) == ESP_OK && hi > 0) {
-            int best = hi > 100000000 ? 100000000 : (int)hi;
-            if (best > s_tet_best) s_tet_best = best;
-        }
+        err = nvs_get_i32(h, "tetris_hi", &hi);
         nvs_close(h);
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
+            int best = hi > 100000000 ? 100000000
+                       : hi > 0 ? (int)hi : 0;
+            s_tet_no_save = false;
+            if (best >= s_tet_best) {
+                s_tet_best = best;
+                s_tet_best_dirty = false;   /* stored already wins */
+            } else if (s_tet_best_dirty) {
+                tet_save_best();   /* RAM best confirmed higher */
+            }
+        } else if (!s_tet_no_save) {
+            s_tet_no_save = true;
+            ESP_LOGW("picco.hub", "tetris best load error: not "
+                     "saving over the stored best");
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_tet_no_save = false;   /* fresh namespace, saveable */
+        if (s_tet_best_dirty) tet_save_best();
+    } else if (!s_tet_no_save) {
+        s_tet_no_save = true;
+        ESP_LOGW("picco.hub", "tetris best load error: not "
+                 "saving over the stored best");
     }
     if (!s_tet_started)
         picco_tetris_init(&s_tet, 0x7E7u);   /* ready screen backdrop */
@@ -17550,7 +17639,8 @@ static void draw_word_pic(Screen &screen, int pic, int x, int y, int s)
 
 static void words_save_stars(void)
 {
-    if (!s_words_started) return;
+    if (!s_words_started || s_words_no_save) return;
+    if (s_words.stars == s_words_saved_stars) return;  /* dirty only */
     nvs_handle_t h;
     bool ok = nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK;
     if (ok) {
@@ -17559,23 +17649,50 @@ static void words_save_stars(void)
         nvs_close(h);
     }
     if (!ok) ESP_LOGW("picco.hub", "words stars save failed");
+    else s_words_saved_stars = s_words.stars;
 }
 
 static void open_words(void)
 {
-    if (!s_words_started) {
+    /* Load once, retrying on re-entry after a hiccup: NOT_FOUND
+     * is fresh (saveable), any other error blocks saving so the
+     * session's stars can't overwrite the stored total. Stars
+     * earned during the hiccup are added to the stored total
+     * when the retry lands. */
+    if (!s_words_started || s_words_no_save) {
         int stars = 0;
+        bool ok = true;
         nvs_handle_t h;
-        if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+        if (err == ESP_OK) {
             int32_t v = 0;
-            if (nvs_get_i32(h, "words_stars", &v) == ESP_OK && v > 0)
-                stars = (int)v;
+            err = nvs_get_i32(h, "words_stars", &v);
+            if (err == ESP_OK && v > 0) stars = (int)v;
+            else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+                ok = false;
             nvs_close(h);
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ok = false;
         }
-        uint32_t seed = (uint32_t)esp_timer_get_time() ^
-                        ((uint32_t)time(nullptr) << 16) ^ 0xC47u;
-        picco_words_init(&s_words, seed, stars);
-        s_words_started = true;
+        if (!s_words_started) {
+            uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                            ((uint32_t)time(nullptr) << 16) ^ 0xC47u;
+            picco_words_init(&s_words, seed, ok ? stars : 0);
+            s_words_started = true;
+            if (ok) s_words_saved_stars = s_words.stars;
+        } else if (ok) {
+            int total = s_words.stars + stars;
+            s_words.stars = total > 1000000 ? 1000000 : total;
+            s_words_saved_stars = stars > 1000000 ? 1000000 : stars;
+        }
+        if (ok) {
+            s_words_no_save = false;
+            words_save_stars();   /* persist merged session stars */
+        } else if (!s_words_no_save) {
+            s_words_no_save = true;
+            ESP_LOGW("picco.hub", "words stars load error: not "
+                     "saving over the stored stars");
+        }
     }
     /* Left mid-celebrate: the done card would strand (taps ignored,
      * tick only runs on-page). Deal the next card on re-entry. */
@@ -17598,13 +17715,14 @@ static void words_start_anim(int anim, int pos)
 static void words_action(int row)
 {
     if (s_page != HUB_WORDS || !s_words_started) return;
-    if (s_words_anim == 1) return;   /* celebrating: taps wait */
-    if (row == 9) {                  /* parent next-card (side keys) */
+    if (row == 9) {                  /* parent next-card (side keys):
+                                      * works mid-celebrate too */
         s_words_anim = 0;
         picco_words_next(&s_words);
         request_draw();
         return;
     }
+    if (s_words_anim == 1) return;   /* celebrating: other taps wait */
     if (s_words.mode == PICCO_WORDS_LEARN) {
         if (picco_words_tap_learn(&s_words)) {
             if (s_words.stars % 10 == 0) words_save_stars();
@@ -17811,7 +17929,7 @@ static bool s_can_counted = false; /* lesson completion recorded */
 
 static void cantonese_save(void)
 {
-    if (!s_can_started) return;
+    if (!s_can_started || s_can_no_save || !s_can_dirty) return;
     nvs_handle_t h;
     bool ok = nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK;
     if (ok) {
@@ -17823,35 +17941,120 @@ static void cantonese_save(void)
              nvs_set_i32(h, "can_lessons",
                          s_can_prog.lessons_done) == ESP_OK &&
              nvs_set_i32(h, "can_next", s_can_prog.next_start) == ESP_OK &&
+             nvs_set_i32(h, "can_lstart", s_can_resume_start) == ESP_OK &&
+             nvs_set_i32(h, "can_lxp", s_can_resume_xp) == ESP_OK &&
              nvs_commit(h) == ESP_OK;
         nvs_close(h);
     }
     if (!ok) ESP_LOGW("picco.hub", "cantonese progress save failed");
+    else s_can_dirty = false;
 }
 
 static void cantonese_load(void)
 {
-    memset(&s_can_prog, 0, sizeof(s_can_prog));
+    /* Load into a temp first: NOT_FOUND is fresh progress
+     * (saveable), any other error blocks saving so a zeroed RAM
+     * stand-in can't overwrite stored XP/streak/lessons, and the
+     * next open retries. XP/lessons earned during the hiccup
+     * (RAM started from zero) merge into the stored progress
+     * when the retry lands. */
+    picco_cantonese_progress_t prog;
+    memset(&prog, 0, sizeof(prog));
+    int resume_start = -1, resume_xp = 0;
+    bool ok = true;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
         int32_t v = 0;
         uint32_t u = 0;
-        if (nvs_get_i32(h, "can_xp", &v) == ESP_OK && v > 0)
-            s_can_prog.xp_total = v > 100000000 ? 100000000 : (int)v;
-        if (nvs_get_i32(h, "can_xpd", &v) == ESP_OK && v > 0)
-            s_can_prog.xp_today = v > 10000000 ? 10000000 : (int)v;
-        if (nvs_get_u32(h, "can_xpday", &u) == ESP_OK)
-            s_can_prog.xp_day = u;
-        if (nvs_get_i32(h, "can_streak", &v) == ESP_OK && v > 0)
-            s_can_prog.streak = v > 36500 ? 36500 : (int)v;
-        if (nvs_get_u32(h, "can_last", &u) == ESP_OK)
-            s_can_prog.last_day = u;
-        if (nvs_get_i32(h, "can_lessons", &v) == ESP_OK && v > 0)
-            s_can_prog.lessons_done = v > 1000000 ? 1000000 : (int)v;
-        if (nvs_get_i32(h, "can_next", &v) == ESP_OK && v > 0 &&
-            v < picco_cantonese_count())
-            s_can_prog.next_start = (int)v;
+        err = nvs_get_i32(h, "can_xp", &v);
+        if (err == ESP_OK && v > 0)
+            prog.xp_total = v > 100000000 ? 100000000 : (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_i32(h, "can_xpd", &v);
+        if (err == ESP_OK && v > 0)
+            prog.xp_today = v > 10000000 ? 10000000 : (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_u32(h, "can_xpday", &u);
+        if (err == ESP_OK) prog.xp_day = u;
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_i32(h, "can_streak", &v);
+        if (err == ESP_OK && v > 0)
+            prog.streak = v > 36500 ? 36500 : (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_u32(h, "can_last", &u);
+        if (err == ESP_OK) prog.last_day = u;
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_i32(h, "can_lessons", &v);
+        if (err == ESP_OK && v > 0)
+            prog.lessons_done = v > 1000000 ? 1000000 : (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_i32(h, "can_next", &v);
+        if (err == ESP_OK && v > 0 && v < picco_cantonese_count())
+            prog.next_start = (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_i32(h, "can_lstart", &v);
+        if (err == ESP_OK && v >= 0 && v < picco_cantonese_count())
+            resume_start = (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_i32(h, "can_lxp", &v);
+        if (err == ESP_OK && v > 0)
+            resume_xp = v > 100000 ? 100000 : (int)v;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
         nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    if (ok) {
+        if (s_can_started &&
+            (s_can_prog.xp_total > 0 || s_can_prog.lessons_done > 0 ||
+             s_can_in_lesson)) {
+            /* Session progress on top of the stored progress. */
+            int64_t total = (int64_t)prog.xp_total +
+                            s_can_prog.xp_total;
+            prog.xp_total = total > 100000000 ? 100000000
+                                              : (int)total;
+            if (s_can_prog.xp_day > prog.xp_day) {
+                prog.xp_day = s_can_prog.xp_day;
+                prog.xp_today = s_can_prog.xp_today;
+            } else if (s_can_prog.xp_day == prog.xp_day &&
+                       s_can_prog.xp_day != 0) {
+                int64_t today = (int64_t)prog.xp_today +
+                                s_can_prog.xp_today;
+                prog.xp_today = today > 10000000 ? 10000000
+                                                 : (int)today;
+            }
+            int lessons = prog.lessons_done +
+                          s_can_prog.lessons_done;
+            prog.lessons_done = lessons > 1000000 ? 1000000
+                                                  : lessons;
+            if (s_can_prog.streak > prog.streak)
+                prog.streak = s_can_prog.streak;
+            if (s_can_prog.last_day > prog.last_day)
+                prog.last_day = s_can_prog.last_day;
+            if (s_can_prog.lessons_done > 0)
+                prog.next_start = s_can_prog.next_start;
+            if (s_can_in_lesson) {
+                resume_start = s_can_resume_start;
+                resume_xp = s_can_resume_xp;
+            }
+            s_can_dirty = true;   /* merged values not in NVS yet */
+        }
+        s_can_prog = prog;
+        s_can_resume_start = resume_start;
+        s_can_resume_xp = resume_xp;
+        s_can_no_save = false;
+    } else if (!s_can_no_save) {
+        s_can_no_save = true;
+        ESP_LOGW("picco.hub", "cantonese load error: not saving "
+                 "over the stored progress");
     }
     s_can_started = true;
 }
@@ -17863,7 +18066,19 @@ static void cantonese_start_lesson(void)
     picco_cantonese_init(&s_can, seed, s_can_prog.next_start);
     s_can_in_lesson = true;
     s_can_counted = false;
-    s_can_xp_awarded = 0;
+    /* Same lesson as the persisted in-progress one (abandoned
+     * mid-lesson, then reboot): XP already awarded for it stays
+     * awarded, so redoing the cards can't farm it twice. A new
+     * lesson records itself as in-progress at once. */
+    if (s_can_resume_start == s_can_prog.next_start) {
+        s_can_xp_awarded = s_can_resume_xp;
+    } else {
+        s_can_resume_start = s_can_prog.next_start;
+        s_can_resume_xp = 0;
+        s_can_xp_awarded = 0;
+        s_can_dirty = true;
+        cantonese_save();
+    }
     s_can_view = 1;
     s_can_anim_frame = 0;
     s_can_anim_next_us = esp_timer_get_time() + 380000;
@@ -17876,12 +18091,17 @@ static void cantonese_award(void)
     if (delta <= 0) return;
     s_can_xp_awarded = s_can.xp;
     picco_cantonese_add_xp(&s_can_prog, delta, today_ymd());
+    s_can_resume_xp = s_can_xp_awarded;
+    s_can_dirty = true;
     cantonese_save();
 }
 
 static void open_cantonese(void)
 {
-    if (!s_can_started) cantonese_load();
+    if (!s_can_started || s_can_no_save) {
+        cantonese_load();
+        cantonese_save();   /* persist merged session progress */
+    }
     if (!s_can_in_lesson) s_can_view = 0;
     s_can_blink_next_us = esp_timer_get_time() + 2800000;
     enter_page(HUB_CANTONESE);
@@ -17924,6 +18144,9 @@ static void cantonese_action(int row)
             s_can_counted = true;
             picco_cantonese_complete_lesson(&s_can_prog, today_ymd());
             s_can_prog.next_start = picco_cantonese_next_start(&s_can);
+            s_can_resume_start = -1;   /* lesson done, nothing to redo */
+            s_can_resume_xp = 0;
+            s_can_dirty = true;
             cantonese_save();
             s_can_anim_frame = 0;
             s_can_anim_next_us = esp_timer_get_time() + 380000;

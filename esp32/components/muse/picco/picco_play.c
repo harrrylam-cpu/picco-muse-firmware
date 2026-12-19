@@ -70,6 +70,7 @@ int picco_says_tap(picco_says_t *g, int pad)
     }
     g->pos++;
     if (g->score < 100000000) g->score += 10;
+    if (g->score > 100000000) g->score = 100000000;
     if (g->pos >= g->len) {
         int bonus = g->level * 5;
         g->score = g->score > 100000000 - bonus ? 100000000

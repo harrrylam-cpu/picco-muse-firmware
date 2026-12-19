@@ -105,6 +105,14 @@ int main(void)
     place(&g, 1, 0, 4, 1);
     CHECK(picco_tetris_step(&g) == 0 && g.y == 2);
     CHECK(picco_tetris_soft_drop(&g) == 0 && g.y == 3 && g.score == 1);
+    /* Score cap clamps after the add, never overshoots. */
+    g.score = 99999999;
+    CHECK(picco_tetris_soft_drop(&g) == 0 && g.score == 100000000);
+    picco_tetris_init(&g, 7);
+    place(&g, 1, 0, 4, 1);
+    g.score = 99999990;
+    picco_tetris_hard_drop(&g);
+    CHECK(g.score == 100000000);
     place(&g, 1, 0, 4, PICCO_TET_H - 2);
     CHECK(picco_tetris_step(&g) & PICCO_TET_EV_LOCKED);
 
