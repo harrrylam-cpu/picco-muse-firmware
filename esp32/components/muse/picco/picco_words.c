@@ -73,7 +73,8 @@ static void sanitize(picco_words_t *g)
     if (g->stars < 0) g->stars = 0;
     if (g->stars > 1000000) g->stars = 1000000;
     if (g->round < 0 || g->round >= WORDS_ROUND_CYCLE) g->round = 0;
-    g->word = g->word < 0 || g->word >= PICCO_WORD_COUNT ? 0 : g->word;
+    /* -1 is the no-card-yet sentinel init deals from. */
+    if (g->word < -1 || g->word >= PICCO_WORD_COUNT) g->word = -1;
 }
 
 int picco_words_count(void) { return PICCO_WORD_COUNT; }
@@ -91,14 +92,16 @@ const char *picco_words_category_name(int cat)
     return (cat < 0 || cat >= PICCO_WORD_CATS) ? "" : CAT_NAMES[cat];
 }
 
-/* A learn word: anything except the one just learned, so the same
- * card never comes up twice in a row. */
+/* A learn word: anything except the one just learned and the card
+ * on screen now, so the same card never comes up twice in a row —
+ * including when a parent skips a learn card untapped (last_learn
+ * never saw it, and the repeat looked like Next did nothing). */
 static int pick_learn(picco_words_t *g)
 {
     int w;
     do {
         w = rng_below(g, PICCO_WORD_COUNT);
-    } while (w == g->last_learn);
+    } while (w == g->last_learn || w == g->word);
     return w;
 }
 
@@ -166,6 +169,7 @@ void picco_words_init(picco_words_t *g, uint32_t seed, int stars)
     g->rng = seed ? seed : 0xC47u;
     g->stars = stars > 0 ? (stars > 1000000 ? 1000000 : stars) : 0;
     g->round = 0;
+    g->word = -1;
     g->recent[0] = g->recent[1] = -1;
     g->last_learn = -1;
     deal(g);

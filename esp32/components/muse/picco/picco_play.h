@@ -52,6 +52,12 @@ typedef struct {
 void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed);
 bool picco_puzzle_check(const picco_puzzle_t *p, int choice);
 int picco_puzzle_word_count(void);
+/* Daily streak credit: only a first-try solve counts. The hub
+ * records the day of a wrong daily guess (try_day); retrying the
+ * same puzzle after the answer was revealed still solves it, but
+ * earns no streak. today/done_day/try_day are YYYYMMDD, 0 = unset. */
+bool picco_puzzle_streak_credit(bool daily, uint32_t today,
+                                uint32_t done_day, uint32_t try_day);
 
 /* ─── Drawing pad canvas: 1-bit, MSB first, set bit = ink ────────────
  * File format (.pdr): "PDR1" + uint16le width + uint16le height +

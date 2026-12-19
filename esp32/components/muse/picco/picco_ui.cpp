@@ -1050,6 +1050,7 @@ static picco_tetris_t s_tet;
 static bool s_tet_started = false;   /* a game exists (ready screen if not) */
 static bool s_tet_paused = true;
 static int s_tet_best = 0;
+static bool s_tet_new_best = false;  /* this game beat the old best */
 static int64_t s_tet_next_us = 0;    /* next gravity step */
 static char s_tet_cheer[24];         /* dash on a line clear */
 static int64_t s_tet_cheer_until_us = 0;
@@ -10885,6 +10886,8 @@ static bool s_puzzle_daily;
 static int s_puzzle_picked;     /* -1 none */
 static int s_puzzle_streak;
 static uint32_t s_puzzle_done_day;
+static uint32_t s_puzzle_try_day;   /* day of a wrong daily guess */
+static bool s_play_loaded;          /* RAM mirrors NVS; saves are safe */
 static uint8_t *s_draw_bits;    /* PSRAM canvas */
 static int s_draw_pen = 3;      /* brush radius */
 static bool s_draw_erase;
@@ -10912,7 +10915,9 @@ static void play_nvs_load(void)
         s_puzzle_streak = v < 0 ? 0 : (v > 36500 ? 36500 : (int)v);
     uint32_t d = 0;
     if (nvs_get_u32(h, "puz_day", &d) == ESP_OK) s_puzzle_done_day = d;
+    if (nvs_get_u32(h, "puz_try", &d) == ESP_OK) s_puzzle_try_day = d;
     nvs_close(h);
+    s_play_loaded = true;
 }
 static void play_nvs_save(void)
 {
@@ -10927,15 +10932,28 @@ static void play_nvs_save(void)
         err = nvs_set_i32(h, "says_best", s_says_best);
         if (err == ESP_OK) err = nvs_set_i32(h, "puz_streak", s_puzzle_streak);
         if (err == ESP_OK) err = nvs_set_u32(h, "puz_day", s_puzzle_done_day);
+        if (err == ESP_OK) err = nvs_set_u32(h, "puz_try", s_puzzle_try_day);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
     if (err != ESP_OK)
         ESP_LOGW("picco.hub", "play save failed: %s", esp_err_to_name(err));
 }
+/* Bank a mid-level best before it can be thrown away (Restart,
+ * Back/Home, sleep): the level-complete/game-over saves never ran
+ * for a run abandoned while ahead. No write unless it is a best,
+ * and never save over a puzzle streak this boot hasn't loaded. */
+static void says_save_best(void)
+{
+    if (s_says.score <= s_says_best) return;
+    if (!s_play_loaded) play_nvs_load();
+    s_says_best = s_says.score;
+    if (s_play_loaded) play_nvs_save();
+}
 static void open_says(bool restart)
 {
     play_nvs_load();
+    if (restart) says_save_best();
     /* Backing out mid-game (or sleep) used to throw the run away:
      * reopening resumes it, replaying the sequence from the top.
      * Only the Restart button (or a finished game) starts fresh. */
@@ -11004,7 +11022,10 @@ static void render_says(Screen &screen)
     }
     draw_button(screen, Rect{24, 682, 208, 60}, "Restart",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
-    draw_text(248, 702, FONT_M14, "Repeat dash's sequence", Color::DarkGray);
+    draw_text(248, 702, FONT_M14,
+              s_says_showing || s_says.over ? "Repeat dash's sequence"
+                                            : "Side keys replay it",
+              Color::DarkGray);
 }
 static void open_puzzle(bool daily)
 {
@@ -11028,24 +11049,42 @@ static void puzzle_action(int row)
     if (row < 0 || row > 3 || s_puzzle_picked >= 0) return;
     s_puzzle_picked = row;
     if (picco_puzzle_check(&s_puzzle, row)) {
+        bool credit = picco_puzzle_streak_credit(
+            s_puzzle_daily, today_ymd(), s_puzzle_done_day,
+            s_puzzle_try_day);
         if (s_puzzle_daily && today_ymd() != 0 &&
             s_puzzle_done_day != today_ymd()) {
             uint32_t today = today_ymd();
-            /* streak: yesterday counts, a gap restarts at 1 */
-            struct tm lt = {};
-            time_t now = time(nullptr) - 86400;
-            localtime_r(&now, &lt);
-            uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
-                                       (lt.tm_mon + 1) * 100 + lt.tm_mday);
-            s_puzzle_streak = s_puzzle_done_day == yday
-                ? (s_puzzle_streak < 36500 ? s_puzzle_streak + 1 : 36500)
-                : 1;
+            if (credit) {
+                /* streak: yesterday counts, a gap restarts at 1 */
+                struct tm lt = {};
+                time_t now = time(nullptr) - 86400;
+                localtime_r(&now, &lt);
+                uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
+                                           (lt.tm_mon + 1) * 100 + lt.tm_mday);
+                s_puzzle_streak = s_puzzle_done_day == yday
+                    ? (s_puzzle_streak < 36500 ? s_puzzle_streak + 1 : 36500)
+                    : 1;
+            }
             s_puzzle_done_day = today;
             play_nvs_save();
         }
-        toast("Yes! Dash is proud of you");
+        toast(s_puzzle_daily && !credit && s_puzzle_try_day == today_ymd()
+                  ? "Yes! Streak needs a first try"
+                  : "Yes! Dash is proud of you");
     } else {
-        toast("Not that one - dash believes in you");
+        /* A wrong daily guess breaks the streak and is remembered:
+         * tapping Daily again re-deals the same puzzle with the
+         * answer revealed, so a retry solve must not earn it back. */
+        if (s_puzzle_daily && today_ymd() != 0 &&
+            s_puzzle_try_day != today_ymd()) {
+            s_puzzle_try_day = today_ymd();
+            s_puzzle_streak = 0;
+            play_nvs_save();
+            toast("Not that one - streak needs a first try");
+        } else {
+            toast("Not that one - dash believes in you");
+        }
     }
     request_draw();
 }
@@ -12628,6 +12667,8 @@ static void begin_sleep(void)
     s_endcard = false;
     tetris_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
+    words_save_stars();  /* stars since the last multiple of 10 */
+    says_save_best();    /* a mid-level best survives the night */
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
     pet_flush();      /* throttled tap XP survives the night */
@@ -15704,6 +15745,7 @@ static void tet_save_best(void)
 {
     if (!s_tet_started || s_tet.score <= s_tet_best) return;
     s_tet_best = s_tet.score;
+    s_tet_new_best = true;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -15728,6 +15770,7 @@ static void tet_new_game(void)
                     ((uint32_t)time(nullptr) << 16) ^ 0x7E7u;
     picco_tetris_init(&s_tet, seed);
     s_tet_started = true;
+    s_tet_new_best = false;
     s_tet_paused = false;
     s_tet_new_armed_until_us = 0;
     s_tet_cheer[0] = '\0';
@@ -15816,7 +15859,16 @@ static void tetris_action(int row)
     case 1: picco_tetris_move(&s_tet, 1); request_draw(); break;
     case 2: picco_tetris_rotate(&s_tet); request_draw(); break;
     case 3: tet_after(picco_tetris_hard_drop(&s_tet)); break;
-    case 7: tet_after(picco_tetris_soft_drop(&s_tet)); break;
+    case 7: {
+        int ev = picco_tetris_soft_drop(&s_tet);
+        /* A soft step just before the gravity deadline used to
+         * double-step (and lock) a beat later: restart the clock. */
+        if (!ev)
+            s_tet_next_us = esp_timer_get_time() +
+                            (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+        tet_after(ev);
+        break;
+    }
     default: break;
     }
 }
@@ -15826,12 +15878,13 @@ static void tetris_action(int row)
 static bool tetris_tick(void)
 {
     int64_t now = esp_timer_get_time();
+    bool cheer_gone = false;
     if (s_tet_cheer[0] && now > s_tet_cheer_until_us) {
         s_tet_cheer[0] = '\0';
-        return true;
+        cheer_gone = true;   /* expiry must not delay a gravity step */
     }
-    if (!s_tet_started || s_tet_paused || s_tet.over) return false;
-    if (now < s_tet_next_us) return false;
+    if (!s_tet_started || s_tet_paused || s_tet.over) return cheer_gone;
+    if (now < s_tet_next_us) return cheer_gone;
     int ev = picco_tetris_step(&s_tet);
     s_tet_next_us = now +
                     (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
@@ -15961,8 +16014,7 @@ static void render_tetris(Screen &screen)
             snprintf(num, sizeof(num), "SCORE %d", s_tet.score);
             tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
             tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
-                              s_tet.score >= s_tet_best && s_tet.score > 0
-                                  ? "NEW BEST!" : "TAP NEW");
+                              s_tet_new_best ? "NEW BEST!" : "TAP NEW");
         } else {
             tet_text_centered(screen, bu + bw / 2, cv + 58, 2,
                               s_tet_started ? "TAP RESUME" : "TAP START");
@@ -17738,6 +17790,7 @@ static void go_back(void)
         tetris_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
+        says_save_best();
         cantonese_save();
         stocks_save();
         /* No scan_apps/store_reload here: the grid is unchanged by a
@@ -17820,6 +17873,7 @@ static void go_home(void)
     if (s_page == HUB_KEYBOARD) kb_save_draft();
     tetris_pause();
     words_save_stars();
+    says_save_best();
     cantonese_save();
     stocks_save();
     pet_flush();
@@ -19361,6 +19415,23 @@ static void apply_key(int key)
         request_draw();
         break;
     }
+    case HUB_SAYS:
+        /* Side buttons replay the sequence (missed a flash?);
+         * Select still backs out. Pos resets, like reopening. */
+        if ((key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) &&
+            !s_says_showing && !s_says.over && s_says.len > 0) {
+            s_says.pos = 0;
+            s_says_showing = true;
+            s_says_show_at = 0;
+            s_says_flash = -1;
+            s_says_next_us = esp_timer_get_time() + 400000;
+            strlcpy(s_says_msg, "Watch again...", sizeof(s_says_msg));
+            request_draw();
+        } else if (key == PICCO_KEY_SELECT) {
+            go_back();
+            return;
+        }
+        break;
     case HUB_PET:
         /* Side buttons cycle worlds, Select taps dash (was: dead). */
         if (key == PICCO_KEY_UP)

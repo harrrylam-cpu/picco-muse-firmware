@@ -189,6 +189,21 @@ int main(void)
         CHECK(g.stars == 1000000);
     }
 
+    /* Parent-skipped learn cards never repeat immediately either:
+     * last_learn only sees tapped cards, so the deal must also
+     * avoid the card on screen. */
+    for (uint32_t seed = 1; seed < 200; seed++) {
+        picco_words_t g;
+        picco_words_init(&g, seed * 2654435761u, 0);
+        int first = g.word;
+        picco_words_next(&g);          /* skipped, untapped */
+        CHECK(g.mode == PICCO_WORDS_LEARN && g.word != first);
+        picco_words_next(&g);          /* quiz */
+        int quiz_word = g.word;
+        picco_words_next(&g);          /* learn again */
+        CHECK(g.mode == PICCO_WORDS_LEARN && g.word != quiz_word);
+    }
+
     if (failures) {
         printf("%d FAILURES\n", failures);
         return 1;

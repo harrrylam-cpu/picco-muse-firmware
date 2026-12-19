@@ -201,6 +201,12 @@ bool picco_puzzle_check(const picco_puzzle_t *p, int choice)
            choice == p->answer_pos;
 }
 
+bool picco_puzzle_streak_credit(bool daily, uint32_t today,
+                                uint32_t done_day, uint32_t try_day)
+{
+    return daily && today != 0 && done_day != today && try_day != today;
+}
+
 /* ─── Drawing canvas ───────────────────────────────────────────────── */
 
 void picco_draw_clear(uint8_t *bits)

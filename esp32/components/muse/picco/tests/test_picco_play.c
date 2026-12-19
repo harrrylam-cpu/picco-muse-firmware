@@ -42,6 +42,15 @@ int main(void)
         assert(!picco_puzzle_check(&a, (a.answer_pos + 1) % 4));
     }
     assert(picco_puzzle_word_count() >= 40);
+    /* Daily streak credit is first-try only: a wrong guess today
+     * (try_day) or an already-solved today earns nothing, practice
+     * and an unset clock never count. */
+    assert(picco_puzzle_streak_credit(true, 20261219, 20261218, 20261218));
+    assert(picco_puzzle_streak_credit(true, 20261219, 0, 0));
+    assert(!picco_puzzle_streak_credit(true, 20261219, 0, 20261219));
+    assert(!picco_puzzle_streak_credit(true, 20261219, 20261219, 0));
+    assert(!picco_puzzle_streak_credit(false, 20261219, 0, 0));
+    assert(!picco_puzzle_streak_credit(true, 0, 0, 0));
     /* Decoys hug the answer's length: the scramble's length alone
      * must not give the answer away. */
     for (uint32_t seed = 1; seed < 400; seed++) {
