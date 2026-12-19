@@ -31,6 +31,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
 #include "picco_stats.h"
+#include "picco_keyboard.h"
 #include "picco_apicards.h"
 #include "picco_stocks.h"
 #include "picco_story.h"
@@ -1145,9 +1146,54 @@ static bool btremote_tick(void);
 static void story_action(int row);  /* ROW_BASE rows, page-checked */
 static bool story_tick(void);
 
-static char s_kb_buf[160];
+/* 256: a feed link or a real question outgrew the old 160 and the
+ * extra keys were silently refused. Per-target limits below match
+ * the downstream buffers, so nothing is truncated after OK either
+ * (Reddit search kept 47 of 159 typed chars, MangaDex 127). */
+static char s_kb_buf[256];
 static freeink::ui::KeyboardEntry s_kb_entry;
 static const freeink::ui::KeyboardLayout *s_kb_layout = nullptr;
+/* One unsubmitted draft: Back/Home used to throw typed text away,
+ * and reopening the same keyboard started blank. Saved on the way
+ * out, restored on reopen, cleared by a successful OK. */
+static char s_kb_draft[256];
+static KbTarget s_kb_draft_target = KB_NONE;
+static bool s_kb_draft_restored = false;
+
+static size_t kb_limit(KbTarget target)
+{
+    switch (target) {
+    case KB_REDDIT_SUB: return 23;      /* "r/" + 21 */
+    case KB_REDDIT_SEARCH: return 47;   /* s_reddit_search_query[48] */
+    case KB_MANGADEX_SEARCH: return 127;/* MdJob.query[128] */
+    case KB_LIBRARY_SEARCH: return 127;
+    default: return sizeof(s_kb_buf) - 1;
+    }
+}
+static void kb_save_draft(void)
+{
+    if (picco_kb_blank(s_kb_buf)) {
+        s_kb_draft[0] = '\0';
+        s_kb_draft_target = KB_NONE;
+        return;
+    }
+    strlcpy(s_kb_draft, s_kb_buf, sizeof(s_kb_draft));
+    s_kb_draft_target = s_kb_target;
+}
+static void kb_clear_draft(void)
+{
+    s_kb_draft[0] = '\0';
+    s_kb_draft_target = KB_NONE;
+    s_kb_draft_restored = false;
+}
+/* Re-sync the entry after editing s_kb_buf behind its back (trim,
+ * side-button space), keeping the shift/symbols layers. */
+static void kb_reattach(void)
+{
+    bool shifted = s_kb_entry.shifted, symbols = s_kb_entry.symbols;
+    s_kb_entry.attach(s_kb_buf, kb_limit(s_kb_target) + 1, shifted);
+    s_kb_entry.symbols = symbols;
+}
 
 static bool s_last_slide_sw = false;
 
@@ -2870,11 +2916,21 @@ static void open_search_entry(int idx)
 
 static void open_keyboard(KbTarget target, HubPage ret_page)
 {
+    if (s_page == HUB_KEYBOARD) kb_save_draft();  /* never wipe in place */
     s_kb_target = target;
     s_kb_return = ret_page;
-    s_kb_buf[0] = '\0';
-    s_kb_entry.attach(s_kb_buf, sizeof(s_kb_buf));
-    if (target == KB_LIBRARY_SEARCH) search_build_index();
+    s_kb_draft_restored = s_kb_draft_target == target && s_kb_draft[0];
+    strlcpy(s_kb_buf, s_kb_draft_restored ? s_kb_draft : "",
+            sizeof(s_kb_buf));
+    /* Questions start capitalised; searches and links don't. */
+    bool sentence = target == KB_MUSE_PROMPT || target == KB_AI_ASK ||
+                    target == KB_AI_FOLLOW || target == KB_AI_APP;
+    s_kb_entry.attach(s_kb_buf, kb_limit(target) + 1,
+                      sentence && !s_kb_buf[0]);
+    if (target == KB_LIBRARY_SEARCH) {
+        search_build_index();
+        search_filter_live();   /* a restored draft filters at once */
+    }
     enter_page(HUB_KEYBOARD);
 }
 
@@ -16054,16 +16110,24 @@ static void render_keyboard(Screen &screen)
     auto &t = screen.frame().target();
     Rect field{16, 86, (int16_t)(g_w - 32), 54};
     t.stroke(field, Paint::solid(Color::Black), 2, 12);
-    char field_text[176];
+    char field_text[272];
     if (!s_kb_buf[0]) {
-        strlcpy(field_text, "Type here...", sizeof(field_text));
+        const char *ph = (s_kb_target == KB_SOURCE_URL) ? "https://... feed or catalog link" :
+            (s_kb_target == KB_REDDIT_SUB) ? "e.g. pics or r/pics" :
+            (s_kb_target == KB_LIBRARY_SEARCH) ? "Title words..." :
+            (s_kb_target == KB_MANGADEX_SEARCH) ? "Manga title..." :
+            (s_kb_target == KB_REDDIT_SEARCH) ? "Topic or name..." :
+            (s_kb_target == KB_AI_APP) ? "Describe the app..." :
+            (s_kb_target == KB_OPDS_SEARCH) ? "Book title or author..." :
+                                               "Type here...";
+        strlcpy(field_text, ph, sizeof(field_text));
     } else if (text_width(FONT_M20, s_kb_buf) <= field.width - 28) {
         strlcpy(field_text, s_kb_buf, sizeof(field_text));
     } else {
         /* Long input: show the tail being typed, not the start
          * ellipsized away. Advance whole UTF-8 characters. */
         const char *tail = s_kb_buf;
-        char probe[176];
+        char probe[272];
         while (*tail) {
             snprintf(probe, sizeof(probe), "..%s", tail);
             if (text_width(FONT_M20, probe) <= field.width - 28) break;
@@ -16074,6 +16138,24 @@ static void render_keyboard(Screen &screen)
     }
     draw_text(field.x + 14, field.y + 16, FONT_M20, field_text,
               s_kb_buf[0] ? Color::Black : Color::DarkGray);
+    {
+        char cnt[24];
+        snprintf(cnt, sizeof(cnt), "%u/%u", (unsigned)strlen(s_kb_buf),
+                 (unsigned)kb_limit(s_kb_target));
+        draw_text(g_w - 16 - text_width(FONT_M14, cnt), 152, FONT_M14, cnt,
+                  strlen(s_kb_buf) >= kb_limit(s_kb_target) ? Color::Black
+                                                            : Color::DarkGray);
+    }
+    if (s_kb_target != KB_LIBRARY_SEARCH) {
+        const char *hint = s_kb_draft_restored ? "Draft restored - OK sends it" :
+            (s_kb_target == KB_SOURCE_URL) ? "Paste-free: type the whole link, no spaces" :
+            (s_kb_target == KB_REDDIT_SUB) ? "Letters, numbers and _ (2-21)" :
+            "Long-press a key for its corner symbol";
+        draw_text(16, 152, FONT_M14, hint, Color::DarkGray);
+        draw_text(16, 182, FONT_M14,
+                  "Side buttons: Left deletes, Right space, Select = OK",
+                  Color::DarkGray);
+    }
     if (s_kb_target == KB_LIBRARY_SEARCH) {
         char lbl[80];
         if (!s_kb_buf[0])
@@ -16199,6 +16281,7 @@ static void go_back(void)
     } else if (s_page == HUB_MANGADEX) {
         enter_page(HUB_OPDS);
     } else if (s_page == HUB_KEYBOARD) {
+        kb_save_draft();   /* Back is not "throw it away" */
         enter_page(s_kb_return);
     } else if (s_page == HUB_TEXT_READ) {
         remember_progress();
@@ -16249,6 +16332,7 @@ static void go_home(void)
     } else if (s_page == HUB_MANGA_READ) {
         remember_progress();
     }
+    if (s_page == HUB_KEYBOARD) kb_save_draft();
     tetris_pause();
     words_save_stars();
     cantonese_save();
@@ -16477,6 +16561,122 @@ static void library_download(void)
     else if (heavy_busy_what()) { /* gate already toasted */ }
     else toast("Download already running");
     request_draw();
+}
+
+/* OK on the keyboard (tap or side-button Select). Trim once, refuse
+ * blank/invalid input in place with a reason -- empty OK used to
+ * silently leave the page for most targets, spaces-only text was
+ * sent as a question/search, and a busy downstream dropped the
+ * typed text without a word. The draft clears only on success. */
+static void kb_submit(void)
+{
+    picco_kb_trim(s_kb_buf);
+    kb_reattach();
+    if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
+    if (picco_kb_blank(s_kb_buf)) {
+        toast(s_kb_target == KB_LIBRARY_SEARCH ? "Type a title first" :
+              s_kb_target == KB_SOURCE_URL ? "Type the link first" :
+              s_kb_target == KB_REDDIT_SUB ? "Type a subreddit first" :
+              (s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP ||
+               s_kb_target == KB_AI_FOLLOW || s_kb_target == KB_MUSE_PROMPT)
+                  ? "Type a question first" : "Type something first");
+        request_draw();
+        return;
+    }
+    switch (s_kb_target) {
+    case KB_AI_ASK: case KB_AI_APP: case KB_AI_FOLLOW:
+        /* A real question already thinking would drop this one
+         * (the quiet suggestions job queues instead, in
+         * assist_send): stay and keep the text. */
+        if (picco_ai_busy() && !picco_ai_suggest_pending()) {
+            toast("One moment: still thinking");
+            request_draw();
+            return;
+        }
+        assist_send(s_kb_target == KB_AI_APP ? "app" :
+                    s_kb_target == KB_AI_FOLLOW ? "follow" : "ask", s_kb_buf);
+        if (picco_ai_configured()) kb_clear_draft();
+        else kb_save_draft();   /* setup first, question kept */
+        enter_page(HUB_ASSIST);
+        break;
+    case KB_SOURCE_URL:
+        if (picco_kb_has_space(s_kb_buf)) {
+            toast("Links have no spaces - check it");
+            request_draw();
+            return;
+        }
+        if (picco_sources_add_start(s_kb_buf) != ESP_OK) {
+            kb_save_draft();
+            toast("Busy - your link is kept, try OK again");
+            request_draw();
+            return;
+        }
+        kb_clear_draft();
+        enter_page(HUB_SYNC);
+        break;
+    case KB_MUSE_PROMPT: {
+        s_news_mode = false;
+        s_news_page = 0;
+        s_news_offsets[0] = 0;
+        if (picco_muse_send_text(s_kb_buf) == ESP_OK) kb_clear_draft();
+        else kb_save_draft();   /* reopen Type to resend, not retype */
+        enter_page(HUB_MUSE_CHAT);
+        break;
+    }
+    case KB_LIBRARY_SEARCH:
+        kb_clear_draft();
+        open_search_results(s_kb_buf);
+        break;
+    case KB_MANGADEX_SEARCH: {
+        if (s_md_busy) { toast("Still loading"); request_draw(); return; }
+        auto *job = new MdJob{};
+        job->chapters = false;
+        strlcpy(job->query, s_kb_buf, sizeof(job->query));
+        kb_clear_draft();
+        enter_page(HUB_MANGADEX);
+        start_md_job(job, "Searching MangaDex...");
+        break;
+    }
+    case KB_REDDIT_SUB: {
+        char nm[24];
+        if (!picco_kb_subreddit(s_kb_buf, nm, sizeof(nm))) {
+            toast("Letters, numbers, _ only (2-21)");
+            request_draw();
+            return;
+        }
+        strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
+        s_reddit_cat = REDDIT_CAT_CUSTOM;
+        s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+        s_reddit_detail = false; s_reddit_list_page = 0;
+        kb_clear_draft();
+        open_reddit(PICCO_REDDIT_ASK);
+        break;
+    }
+    case KB_REDDIT_SEARCH:
+        if (s_reddit_busy) { toast("Still loading"); request_draw(); return; }
+        strlcpy(s_reddit_search_query, s_kb_buf,
+                sizeof(s_reddit_search_query));
+        s_reddit_pick = true;
+        s_reddit_show_results = true;
+        kb_clear_draft();
+        enter_page(HUB_REDDIT);
+        start_reddit_search(s_reddit_search_query);
+        break;
+    case KB_OPDS_SEARCH: {
+        if (s_opds_busy) { toast("Still loading"); request_draw(); return; }
+        auto *job = new OpdsJob{};
+        job->is_search = true;
+        job->srv_idx = s_opds_srv;
+        strlcpy(job->query, s_kb_buf, sizeof(job->query));
+        kb_clear_draft();
+        enter_page(HUB_OPDS);
+        start_opds_job(job, "Searching catalog...");
+        break;
+    }
+    default:
+        enter_page(s_kb_return);
+        break;
+    }
 }
 
 static void on_action(const freeink::ui::ActionEvent &ev, void *)
@@ -16830,6 +17030,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_KB_KEY: {
         bool typed = s_kb_entry.key(ev.value, ev.longPress);
+        if (!typed && strlen(s_kb_buf) >= kb_limit(s_kb_target))
+            toast("Full - OK to send, or delete some");
         if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
         ESP_LOGI("picco.hub", "key %d%s -> %s (%u chars)", ev.value, ev.longPress ? " (long)" : "",
                  typed ? "typed" : "nothing", (unsigned)strlen(s_kb_buf));
@@ -16850,71 +17052,14 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_KB_LANG:
+        /* Only the English layout is wired up: say so instead of a
+         * dead key that looks broken. */
         s_kb_entry.layout = freeink::ui::KeyboardLayoutId::QwertyEn;
+        toast("English keyboard");
         request_draw();
         break;
     case ACT_PICCO_KB_OK:
-        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) &&
-            !s_kb_buf[strspn(s_kb_buf, " \t")]) {
-            toast("Type a question first");
-            request_draw();
-        } else if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) && s_kb_buf[0]) {
-            assist_send(s_kb_target == KB_AI_APP ? "app" : s_kb_target == KB_AI_FOLLOW ? "follow" : "ask", s_kb_buf);
-            enter_page(HUB_ASSIST);
-        } else if (s_kb_target == KB_SOURCE_URL && s_kb_buf[0]) {
-            picco_sources_add_start(s_kb_buf);
-            enter_page(HUB_SYNC);
-        } else if (s_kb_target == KB_MUSE_PROMPT && s_kb_buf[0]) {
-            s_news_mode = false;
-            s_news_page = 0;
-            s_news_offsets[0] = 0;
-            picco_muse_send_text(s_kb_buf);
-            enter_page(HUB_MUSE_CHAT);
-        } else if (s_kb_target == KB_LIBRARY_SEARCH) {
-            if (!s_kb_buf[0]) { toast("Type a title first"); request_draw(); }
-            else open_search_results(s_kb_buf);
-        } else if (s_kb_target == KB_MANGADEX_SEARCH && s_kb_buf[0]) {
-            auto *job = new MdJob{};
-            job->chapters = false;
-            strlcpy(job->query, s_kb_buf, sizeof(job->query));
-            enter_page(HUB_MANGADEX);
-            start_md_job(job, "Searching MangaDex...");
-        } else if (s_kb_target == KB_REDDIT_SUB && s_kb_buf[0]) {
-            /* Validate: optional r/ prefix, then [A-Za-z0-9_]{2,21}. */
-            const char *nm = s_kb_buf;
-            if ((nm[0] == 'r' || nm[0] == 'R') && nm[1] == '/') nm += 2;
-            size_t ln = strlen(nm);
-            bool ok = ln >= 2 && ln <= 21;
-            for (size_t i = 0; ok && i < ln; i++) {
-                char c = nm[i];
-                ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                     (c >= '0' && c <= '9') || c == '_';
-            }
-            if (!ok) { toast("Letters, numbers, _ only"); request_draw(); }
-            else {
-                strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
-                s_reddit_cat = REDDIT_CAT_CUSTOM;
-                s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
-                s_reddit_detail = false; s_reddit_list_page = 0;
-                open_reddit(PICCO_REDDIT_ASK);
-            }
-        } else if (s_kb_target == KB_REDDIT_SEARCH && s_kb_buf[0]) {
-            strlcpy(s_reddit_search_query, s_kb_buf,
-                    sizeof(s_reddit_search_query));
-            s_reddit_pick = true;
-            s_reddit_show_results = true;
-            enter_page(HUB_REDDIT);
-            start_reddit_search(s_reddit_search_query);
-        } else if (s_kb_target == KB_OPDS_SEARCH && s_kb_buf[0]) {
-            auto *job = new OpdsJob{};
-            job->is_search = true;
-            job->srv_idx = s_opds_srv;
-            strlcpy(job->query, s_kb_buf, sizeof(job->query));
-            enter_page(HUB_OPDS);
-            start_opds_job(job, "Searching catalog...");
-        } else {
-            enter_page(s_kb_return);
-        }
+        kb_submit();
         break;
     }
 }
@@ -17579,6 +17724,28 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_DOWN) reddit_turn(1);
         else { go_back(); return; }
         break;
+    case HUB_KEYBOARD:
+        /* Side buttons edit instead of navigating away: Left
+         * deletes, Right is space, Select is OK. (Select used to
+         * Back out and discard the text.) */
+        if (key == PICCO_KEY_UP || key == PICCO_KEY_PREV_CHAPTER) {
+            s_kb_entry.backspace();
+            if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
+        } else if (key == PICCO_KEY_DOWN || key == PICCO_KEY_NEXT_CHAPTER) {
+            size_t n = strlen(s_kb_buf);
+            if (n < kb_limit(s_kb_target) && n > 0 &&
+                s_kb_buf[n - 1] != ' ') {
+                s_kb_buf[n] = ' ';
+                s_kb_buf[n + 1] = '\0';
+                kb_reattach();
+                if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
+            }
+        } else if (key == PICCO_KEY_SELECT) {
+            kb_submit();
+            return;
+        }
+        request_draw();
+        break;
     case HUB_MANGADEX: {
         int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
         if (key == PICCO_KEY_UP)
@@ -17636,6 +17803,14 @@ static void handle_key(int key)
     }
     if (s_page == HUB_BOOT || s_page == HUB_OPENING || s_page == HUB_SLEEP) {
         apply_key(key);   /* skip animation / wake behaviour unchanged */
+        return;
+    }
+    if (s_page == HUB_KEYBOARD) {
+        /* No double-press Search / long-press shortcuts in here:
+         * double-press used to reopen Search over the keyboard,
+         * wiping the typed text and pointing Back at itself. */
+        s_pending_key = 0;
+        apply_key(key);
         return;
     }
     if (s_page == HUB_TETRIS) {
