@@ -2498,10 +2498,12 @@ static void start_md_job(MdJob *job, const char *status_msg)
 }
 
 /* Comics worker: load (cache or live xkcd) + decode off the UI task.
- * Publishes by flipping s_comic_slot after the inactive slot is whole;
- * s_comic_busy clears before the best-effort prefetch of the next
- * older comic, so doomscrolling never waits on the warm-up (the
- * module mutex keeps .part writes from colliding). */
+ * Publishes by flipping s_comic_slot after the inactive slot is whole.
+ * s_comic_busy stays set through the best-effort prefetch of the next
+ * older comic and clears only after the heavy slot is released:
+ * clearing it early let a tap spawn a second worker (heavy_gate's
+ * "Comics" self-match + re-entrant claim), and whichever finished
+ * first released the slot while the other still ran TLS. */
 struct ComicJob { int num; int dir; int skips; int src; bool zoom_only; };  /* xkcd num 0 = latest; SMBC num = index */
 
 static void comic_worker(void *arg)
@@ -2565,9 +2567,7 @@ static void comic_worker(void *arg)
                         snprintf(note, sizeof(note),
                                  "xkcd #%d didn't decode - showing #%d",
                                  meta.num, next);
-                        s_comic_busy = false;
                         auto *nj = new ComicJob{next, dir, skips + 1, src, false};
-                        s_comic_busy = true;
                         s_comic_started_us = esp_timer_get_time();
                         strlcpy(s_comic_status, note, sizeof(s_comic_status));
                         request_draw();
@@ -2623,10 +2623,11 @@ static void comic_worker(void *arg)
                 err[0] ? err : "Comic failed (check Wi-Fi)",
                 sizeof(s_comic_status));
     }
-    s_comic_busy = false;
     request_draw();
     if (prefetch) picco_comics_prefetch(prefetch);
     picco_heavy_release(PICCO_HEAVY_COMICS);
+    s_comic_busy = false;
+    request_draw();
     picco_task_exit();
 }
 
@@ -2636,7 +2637,9 @@ static void start_comic_job(int num, int dir = 1, bool zoom_only = false)
         toast("Still loading the comic");
         return;
     }
-    if (!heavy_gate("Comics")) return;
+    /* No self-match: busy is checked above, so a "Comics" busy report
+     * here means another comics job (e.g. offline prefetch) owns it. */
+    if (!heavy_gate(nullptr)) return;
     if (!picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         strlcpy(s_comic_status,
