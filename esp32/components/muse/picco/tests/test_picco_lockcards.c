@@ -226,6 +226,11 @@ int main(void)
     /* Note cleaning: blanks/controls collapse, truncation is safe. */
     CHECK(picco_lock_clean_note("\n\n  Sleep well,\r\n Harry \t ", out, sizeof(out)));
     CHECK(strcmp(out, "Sleep well, Harry") == 0);
+    /* Torn API cache body: controls collapse, never tofu. */
+    CHECK(picco_lock_clean_note("12\x01" "C and \x7f" "sunny\t today",
+                                out, sizeof(out)));
+    CHECK(strcmp(out, "12 C and sunny today") == 0);
+    CHECK(!picco_lock_clean_note("\x01\x02\x7f", out, sizeof(out)));
     CHECK(!picco_lock_clean_note("  \n\t ", out, sizeof(out)));
     CHECK(!picco_lock_clean_note(NULL, out, sizeof(out)));
     {

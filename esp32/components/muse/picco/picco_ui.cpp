@@ -1502,6 +1502,7 @@ static int s_sleep_ticks = 0;
 static volatile bool s_sleep_req = false;
 static volatile bool s_sleeping = false;   /* sleep screen on its way: ask once */
 static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per sleep attempt */
+static int64_t s_writer_wait_since = 0;   /* HUB_SLEEP writer wait cap; per attempt */
 
 /* Toast: a short message at the bottom of any Hub page. */
 static char s_toast[64];
@@ -9625,8 +9626,18 @@ static bool lock_news_headline(uint32_t day, char *out, size_t cap)
     while ((e = readdir(d)) != NULL && !ok) {
         size_t l = strlen(e->d_name);
         if (e->d_name[0] == '.' || l <= 4 || strcasecmp(e->d_name + l - 4, ".txt") != 0) continue;
-        if (seen++ >= target) ok = picco_lock_news_name(e->d_name, out, cap);
-        else if (!first[0]) picco_lock_news_name(e->d_name, first, sizeof(first));
+        int at = seen++;
+        if (at < target && first[0]) continue;
+        /* A folder named *.txt or an empty torn file is not a
+         * headline: stat only the candidates we'd actually show. */
+        char path[192];
+        struct stat st;
+        if (snprintf(path, sizeof(path), "/sdcard/news/%s", e->d_name) >=
+                (int)sizeof(path) ||
+            stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+            continue;
+        if (at >= target) ok = picco_lock_news_name(e->d_name, out, cap);
+        else picco_lock_news_name(e->d_name, first, sizeof(first));
     }
     closedir(d);
     if (!ok && first[0]) {
@@ -9763,13 +9774,23 @@ static void build_lock_cards(void)
                 continue;
             if (!picco_lock_card_fresh(epoch, (int64_t)now, ac.max_age_s))
                 continue;   /* incl. clock unset: old tides/alerts drop */
+            /* Cache text is SD data: control bytes / split UTF-8 in
+             * a torn cache drew tofu. Clean like dash's note; a
+             * body that cleans to nothing is no card at all. */
+            char clean_body[192], clean_sub[80];
+            if (!picco_lock_clean_note(body, clean_body, sizeof(clean_body)))
+                continue;
+            if (!picco_lock_clean_note(sub, clean_sub, sizeof(clean_sub)))
+                clean_sub[0] = '\0';
             picco_lock_card_t *c = lock_add(ac.kind, ac.title);
             if (!c) break;
             char age[24];
             picco_api_age_label(epoch, (int64_t)now, age, sizeof(age));
-            strlcpy(c->body, body, sizeof(c->body));
-            picco_lock_utf8_trim(c->body);   /* cache text may cut mid-char */
-            snprintf(c->sub, sizeof(c->sub), "%.48s - %.20s", sub, age);
+            strlcpy(c->body, clean_body, sizeof(c->body));
+            if (clean_sub[0])
+                snprintf(c->sub, sizeof(c->sub), "%.48s - %.20s", clean_sub, age);
+            else
+                strlcpy(c->sub, age, sizeof(c->sub));
             picco_lock_utf8_trim(c->sub);
         }
     }
@@ -13046,8 +13067,32 @@ static void render_sleep(Screen &screen)
         const int cw = 300, ch = 400;
         if (!s_sleep_cover) s_sleep_cover = (uint8_t *)heap_caps_malloc((size_t)((cw + 7) / 8) * ch, MALLOC_CAP_SPIRAM);
         struct stat st;
-        bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-        if (s_sleep_cover && guarded_cover(s_doc_path, is_dir, s_sleep_cover, cw, ch) == ESP_OK) {
+        bool have_stat = stat(s_doc_path, &st) == 0;
+        bool is_dir = have_stat && S_ISDIR(st.st_mode);
+        /* Cache the decoded cover: the sleep screen redraws every
+         * ~10 s while sync/OTA runs, and re-decoding an EPUB cover
+         * each time fought the sync for the card (the photo frame
+         * already caches this way). Keyed by path+mtime+size, so a
+         * synced replacement re-decodes; failures retry after a
+         * minute instead of on every redraw. */
+        static char cover_key[192] = "";
+        static int64_t cover_mtime = 0, cover_size = -1, cover_try_us = 0;
+        static bool cover_ok = false;
+        bool same = have_stat && strcmp(cover_key, s_doc_path) == 0 &&
+                    cover_mtime == (int64_t)st.st_mtime &&
+                    cover_size == (int64_t)st.st_size;
+        if (s_sleep_cover && have_stat &&
+            (!same || (!cover_ok && cover_try_us &&
+                       esp_timer_get_time() - cover_try_us >= 60000000LL))) {
+            cover_try_us = esp_timer_get_time();
+            cover_ok = guarded_cover(s_doc_path, is_dir, s_sleep_cover,
+                                     cw, ch) == ESP_OK;
+            strlcpy(cover_key, s_doc_path, sizeof(cover_key));
+            cover_mtime = (int64_t)st.st_mtime;
+            cover_size = (int64_t)st.st_size;
+            same = true;   /* the pixels (or the failure) are this doc's */
+        }
+        if (s_sleep_cover && same && cover_ok) {
             freeink::ui::BitmapRef bmp;
             bmp.data = s_sleep_cover;
             bmp.width = cw;
@@ -13066,6 +13111,11 @@ static void render_sleep(Screen &screen)
     if (!drew_cover && clock_set) {
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 220 : 280, FONT_M28, clk);
         draw_text_centered(g_w / 2, s_doc_path[0] && s_cfg.sleep == 0 ? 270 : 330, FONT_M16, date, Color::DarkGray);
+    } else if (!drew_cover) {
+        /* Clock unset (pre-NTP): dash keeps watch instead of a
+         * bare "Sleeping" on an otherwise empty screen. */
+        draw_dash_hero(screen, (g_w - 156) / 2, 110, 13, PET_DREAM);
+        draw_text_centered(g_w / 2, 292, FONT_M20, "Dash is keeping watch");
     }
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
@@ -13121,6 +13171,7 @@ static void begin_sleep(void)
     s_sleep_ticks = 0;
     if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
+    s_writer_wait_since = 0;   /* fresh writer cap too */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
     navigation_changed();
     request_draw();
@@ -21690,7 +21741,6 @@ static bool hub_tick_inner(void)
              * after stopping sync): a wedged writer must not keep
              * the device awake until the battery dies - that is
              * exactly how a night in "sleep" drains it. */
-            static int64_t s_writer_wait_since = 0;
             if (!s_writer_wait_since) s_writer_wait_since = esp_timer_get_time();
             muse_power_t pw = muse_state_power();
             int64_t cap_us = (int64_t)picco_sleep_quiet_cap_s(pw.usb || pw.charging) * 1000000LL;
@@ -21706,6 +21756,7 @@ static bool hub_tick_inner(void)
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;
         }
+        s_writer_wait_since = 0;   /* writers done: next attempt starts fresh */
         /* Never deep-sleep mid-OTA either (flash writes), but cap the wait:
          * a stuck up.running must not pin the device awake. */
         picco_update_status_t up = {};
