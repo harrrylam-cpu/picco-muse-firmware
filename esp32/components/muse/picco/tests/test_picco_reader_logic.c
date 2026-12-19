@@ -32,6 +32,22 @@ int main(void)
     assert(!picco_reader_chapter_target(chaps, 4, 5000, 1, 5000, &out));
     assert(!picco_reader_chapter_target(chaps, 4, 0, 1, 0, &out));
 
+    /* Page history: full stack drops the oldest, never freezes --
+     * Prev after 100 turns must land on page 99, not page 64. */
+    {
+        size_t hist[64];
+        int hlen = 0;
+        for (size_t i = 0; i < 100; i++)
+            picco_reader_history_push(hist, &hlen, 64, i * 650);
+        assert(hlen == 64);
+        assert(hist[hlen - 1] == 99 * 650);
+        assert(hist[0] == 36 * 650);
+        picco_reader_history_push(NULL, &hlen, 64, 1);
+        picco_reader_history_push(hist, NULL, 64, 1);
+        picco_reader_history_push(hist, &hlen, 0, 1);
+        assert(hlen == 64 && hist[hlen - 1] == 99 * 650);
+    }
+
     /* Prev-page snap: word boundary, start, long token, CJK. */
     const char *txt = "alpha beta gamma delta epsilon zeta eta theta";
     size_t off = strlen(txt);

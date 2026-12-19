@@ -49,6 +49,7 @@ extern "C" {
 #include "muse_ble.h"
 }
 #include "picco_reader.h"
+#include "picco_reader_logic.h"
 #include "picco_library.h"
 #include "picco_libindex.h"
 #include "picco_journal.h"
@@ -312,6 +313,10 @@ static char s_list_title[32] = "Books";   /* grid header: Books/Manga/Favorites 
 static int s_item_count = 0;
 static int s_list_offset = 0;
 static size_t s_last_page_chars = 650;
+/* s_last_page_chars is only meaningful for the page/layout last
+ * rendered: turning with a previous book's (or a smaller font's)
+ * count skips unseen text. Invalid until render_text_reader runs. */
+static bool s_last_page_valid = false;
 static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its folder, 1-based */
 
 static void open_list_item(int idx);
@@ -2501,6 +2506,7 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
         }
     }
     if (ok) {
+        s_last_page_valid = false;
         if (strcmp(path, s_doc_path) != 0) {
             /* A different book: the old one's %/minutes must not ride
              * onto its Continue card if we sleep before go_home. */
@@ -9043,16 +9049,17 @@ static void activate_setting(int row, bool reverse)
     s_set_focus = row;
     bool own_toast = false;   /* row already said what happened */
     switch (row) {
-    case SET_FONT: s_cfg.font = (uint8_t)((s_cfg.font + 1) % 2); break;
+    case SET_FONT: s_cfg.font = (uint8_t)((s_cfg.font + 1) % 2); s_last_page_valid = false; break;
     case SET_SIZE:
         if (s_cfg.font == 1) { toast("Pixel font is fixed size"); return; }
         s_cfg.size = (uint8_t)((s_cfg.size + (reverse ? 5 : 1)) % 6);
+        s_last_page_valid = false;
         break;
-    case SET_LANDSCAPE: s_landscape_read = !s_landscape_read; break;
-    case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + (reverse ? 2 : 1)) % 3); break;
-    case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + (reverse ? 2 : 1)) % 3); break;
+    case SET_LANDSCAPE: s_landscape_read = !s_landscape_read; s_last_page_valid = false; break;
+    case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + (reverse ? 2 : 1)) % 3); s_last_page_valid = false; break;
+    case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + (reverse ? 2 : 1)) % 3); s_last_page_valid = false; break;
     case SET_DARK: s_cfg.dark = (uint8_t)!s_cfg.dark; break;
-    case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + (reverse ? 2 : 1)) % 3); break;
+    case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + (reverse ? 2 : 1)) % 3); s_last_page_valid = false; break;
     case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + (reverse ? 4 : 1)) % 5); break;
     case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + (reverse ? 4 : 1)) % 5); break;
     case SET_ORDER:
@@ -12654,18 +12661,26 @@ static void draw_trash_button(Screen &screen)
 static void reader_turn(int dir)
 {
     note_reading_today();
+    if (!picco_reader_is_open()) { toast("No book open"); return; }
+    if (!s_last_page_valid) { request_draw(); return; }   /* render first */
     if (dir < 0 && !doc_is_news()) {
         size_t off = 0, total = 0;
         picco_reader_page_text(&off, &total);
         if (off == 0) { toast("First page"); return; }   /* no phantom turn */
     }
-    note_page_turn();   /* every turn counts: keys, swipes, side buttons */
     if (doc_is_news()) {
         size_t off = 0, total = 0;
         picco_reader_page_text(&off, &total);
-        if (dir > 0 && off + s_last_page_chars >= total) { open_neighbor_article(1); return; }
-        if (dir < 0 && off == 0) { open_neighbor_article(-1); return; }
+        if (dir > 0 && off + s_last_page_chars >= total) {
+            if (open_neighbor_article(1)) note_page_turn();
+            return;
+        }
+        if (dir < 0 && off == 0) {
+            if (open_neighbor_article(-1)) note_page_turn();
+            return;
+        }
     }
+    note_page_turn();   /* actual turns only: keys, swipes, side buttons */
     if (dir > 0) {
         size_t off = 0, total = 0;
         picco_reader_page_text(&off, &total);
@@ -12809,7 +12824,7 @@ static void reader_menu_button(Screen &screen, int col, int row, const char *lab
 static void draw_reader_menu(Screen &screen, bool manga)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 60 + (manga ? 4 : 6) * 62 + 150;
+    const int panel_h = 60 + (manga ? 2 : 6) * 62 + 150;   /* manga: 2 button rows, not 4 rows of air */
     screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h},
                        (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 10));   /* blocker: gaps don't turn pages */
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
@@ -13162,7 +13177,8 @@ static void draw_end_card(Screen &screen)
 static void manga_turn(int dir)
 {
     note_reading_today();
-    note_page_turn();   /* manga swipes/side buttons count too */
+    /* Stats count page turns, not zoom pans or first/last-page
+     * bumps: note_page_turn fires on the paths that move. */
     int p = picco_manga_current_page();
     if (s_manga_zoom) {
         /* Pan in manga order: right-top -> left-top -> right-bottom
@@ -13181,10 +13197,15 @@ static void manga_turn(int dir)
     }
     int np = p + dir;
     if (np < 0 || np >= picco_manga_page_count()) {
-        if (dir > 0 && picco_manga_page_count() > 0) endcard_show(true);
-        else toast("First page");
+        if (dir > 0 && picco_manga_page_count() > 0) {
+            note_page_turn();   /* turned past the last page: finished */
+            endcard_show(true);
+        }
+        else toast(picco_manga_page_count() > 0 ? "First page"
+                                                : "No pages in this chapter");
         return;
     }
+    note_page_turn();
     s_zoom_q = dir > 0 ? 0 : 3;
     if (s_manga_zoom) {
         static const int pan[4][2] = {{750,250},{250,250},{750,750},{250,750}};
@@ -13310,11 +13331,12 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
         if (id == 1 && s_cfg.size >= 5) { toast("Largest text"); break; }
         s_cfg.size = (uint8_t)(s_cfg.size + (id == 0 ? -1 : 1));
         s_cfg.font = 0;
+        s_last_page_valid = false;
         save_cfg_toast(); fontmap_save(s_doc_path);
         break;
     }
-    case 2: sanitize_cfg(); s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg_toast(); break;
-    case 3: sanitize_cfg(); s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg_toast(); break;
+    case 2: sanitize_cfg(); s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); s_last_page_valid = false; save_cfg_toast(); break;
+    case 3: sanitize_cfg(); s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); s_last_page_valid = false; save_cfg_toast(); break;
     case 4: case 5:
         s_rmenu = false;
         apply_key(id == 5 ? PICCO_KEY_NEXT_CHAPTER : PICCO_KEY_PREV_CHAPTER);
@@ -13335,6 +13357,7 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
         break;
     case 9: {   /* horizontal reading on/off; menu closes into it */
         s_landscape_read = !s_landscape_read;
+        s_last_page_valid = false;
         bool saved = save_cfg();
         s_rmenu = false;
         apply_orientation();
@@ -13400,11 +13423,24 @@ static void render_text_reader(Screen &screen)
         static uint8_t *s_pic;
         static int s_pic_w, s_pic_h;
         static char s_pic_path[96];
-        if (strcmp(s_pic_path, ipath) != 0) {
+        static int64_t s_pic_mtime;
+        static int64_t s_pic_size;
+        /* Key by mtime+size too: reconverting a book rewrites the
+         * same .pim path, and the cached bitmap showed the old
+         * picture until a different one replaced it. */
+        struct stat pst;
+        bool have_stat = stat(ipath, &pst) == 0;
+        if (strcmp(s_pic_path, ipath) != 0 || !have_stat ||
+            (int64_t)pst.st_mtime != s_pic_mtime ||
+            (int64_t)pst.st_size != s_pic_size) {
             free(s_pic);
             s_pic = nullptr;
             s_pic_path[0] = '\0';
-            if (picco_fmt_load_picture(ipath, &s_pic, &s_pic_w, &s_pic_h)) strlcpy(s_pic_path, ipath, sizeof(s_pic_path));
+            if (picco_fmt_load_picture(ipath, &s_pic, &s_pic_w, &s_pic_h)) {
+                strlcpy(s_pic_path, ipath, sizeof(s_pic_path));
+                s_pic_mtime = have_stat ? (int64_t)pst.st_mtime : 0;
+                s_pic_size = have_stat ? (int64_t)pst.st_size : 0;
+            }
         }
         if (s_pic) {
             freeink::ui::BitmapRef bmp;
@@ -13413,8 +13449,13 @@ static void render_text_reader(Screen &screen)
             bmp.height = (uint16_t)s_pic_h;
             bmp.format = freeink::ui::BitmapFormat::BW1;
             bmp.progmem = false;
-            Rect pr{(int16_t)((g_w - s_pic_w) / 2), (int16_t)(body_y + (body_h - s_pic_h) / 2), (int16_t)s_pic_w,
-                    (int16_t)s_pic_h};
+            /* Fit the body area: sideways the frame is 800x480 and
+             * a 660 px picture overflowed header and footer. */
+            int dw, dh, ox, oy;
+            picco_bmp_fit_dims(s_pic_w, s_pic_h, g_w - 2 * mx, body_h,
+                               &dw, &dh, &ox, &oy);
+            Rect pr{(int16_t)(mx + ox), (int16_t)(body_y + oy),
+                    (int16_t)dw, (int16_t)dh};
             screen.frame().target().fill(pr, Paint::solid(Color::White));
             screen.frame().target().bitmap(pr, bmp, freeink::ui::BitmapMode::Stretch);
         } else {
@@ -13423,6 +13464,7 @@ static void render_text_reader(Screen &screen)
         const char *end = nl ? nl + 1 : lead + strlen(lead);
         while (*end == '\n') end++;
         s_last_page_chars = (size_t)(end - txt);
+        s_last_page_valid = true;
     } else {
         /* Text stops before the next picture: it starts a page of its own. */
         char *pic = nullptr;
@@ -13434,6 +13476,7 @@ static void render_text_reader(Screen &screen)
         const char *end = draw_page(mx, body_y, g_w - 2 * mx, font, txt, max_lines, line_sp, ink);
         if (pic) *pic = saved;
         s_last_page_chars = end > txt ? (size_t)(end - txt) : 1;
+        s_last_page_valid = true;
     }
 
     int pct = (total > 0) ? (int)((off * 100) / total) : 100;
@@ -13446,6 +13489,9 @@ static void render_text_reader(Screen &screen)
             snprintf(foot, sizeof(foot), "%d of %d  -  %d%%", s_feed_pos, s_feed_count, pct);
         else
             snprintf(foot, sizeof(foot), "%d%%", pct);
+    } else if (picco_reader_truncated()) {
+        /* % of the loaded first 4 MB, not of the whole book. */
+        snprintf(foot, sizeof(foot), "%d%% of first 4 MB", pct);
     } else {
         snprintf(foot, sizeof(foot), "%d%%", pct);
     }
@@ -18834,7 +18880,12 @@ static void apply_key(int key)
     }
     case HUB_TEXT_READ:
         note_reading_today();
-        if (s_rmenu) { s_rmenu = false; apply_orientation(); request_draw(); return; }
+        if (s_rmenu && key != PICCO_KEY_PREV_CHAPTER &&
+            key != PICCO_KEY_NEXT_CHAPTER) {
+            s_rmenu = false; apply_orientation(); request_draw(); return;
+        }
+        s_rmenu = false;   /* chapter jump leaves the menu behind */
+        apply_orientation();   /* sideways reading resumes (menu is upright) */
         if (key == PICCO_KEY_UP) { reader_turn(-1); return; }
         else if (key == PICCO_KEY_DOWN) { reader_turn(1); return; }
         else if (doc_is_news() && (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER)) {
@@ -18843,9 +18894,11 @@ static void apply_key(int key)
         }
         else if (key == PICCO_KEY_PREV_CHAPTER) {
             if (!picco_reader_chapter(-1)) toast("No previous chapter");
+            else s_last_page_valid = false;
         }
         else if (key == PICCO_KEY_NEXT_CHAPTER) {
             if (!picco_reader_chapter(1)) toast("No next chapter");
+            else s_last_page_valid = false;
         }
         else { go_back(); return; }
         request_draw();
@@ -18854,6 +18907,8 @@ static void apply_key(int key)
         int p = picco_manga_current_page();
         note_reading_today();
         if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
+            s_rmenu = false;   /* menu chapter buttons already closed it;
+                                * a side long-press left it over the new chapter */
             int dir = key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1;
             if (picco_manga_is_cbz()) {
                 show_manga_page(picco_manga_chapter_target(dir));
@@ -19534,6 +19589,7 @@ static bool finish_async_open(void)
         s_doc_left_chars = -1;
     }
     strlcpy(s_doc_path, s_open_path, sizeof(s_doc_path));
+    s_last_page_valid = false;
     fontmap_apply(s_doc_path);
     s_feed_pos = s_feed_count = 0;
     picco_news_mark_read(s_doc_path);

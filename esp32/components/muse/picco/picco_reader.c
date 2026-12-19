@@ -32,6 +32,7 @@ static char s_doc_path[192];
 static char s_doc_title[96];
 static char *s_doc_buf;
 static size_t s_doc_len;
+static bool s_doc_truncated;   /* file longer than the 4 MB RAM cap */
 static size_t s_doc_offset;
 static size_t s_page_history[64];
 static int s_page_hist_len;
@@ -260,7 +261,7 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
  * down, so recurse a bounded depth. */
 static void reader_forget_depth(const char *path, int depth)
 {
-    static const char *exts[] = {"pos", "bread", "mpos", "mread"};
+    static const char *exts[] = {"pos", "bread", "mpos", "mread", "mpag"};
     char sp[128];
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         state_path_ext(path, exts[i], sp, sizeof(sp));
@@ -356,13 +357,58 @@ static unsigned state_read(const char *sp, const char *owner)
     return pos;
 }
 
+/* Like state_read, but distinguishes "no record" from a saved 0:
+ * page 1 of a chapter / offset 0 of a book is still in progress,
+ * and the shelf used to call both Unread. One open: the shelf calls
+ * this per item, and a triple-open version tripled that SD traffic. */
+static bool state_read_present(const char *sp, const char *owner,
+                               unsigned *out)
+{
+    if (out) *out = 0;
+    FILE *f = fopen(sp, "rb");
+    if (!f) return false;
+    char num[32];
+    bool ok = fscanf(f, "%31s", num) == 1 &&
+              num[0] >= '0' && num[0] <= '9';
+    unsigned pos = 0;
+    if (ok) {
+        char *end = NULL;
+        unsigned long v = strtoul(num, &end, 10);
+        if (!end || *end || v > 64ul * 1024 * 1024) ok = false;
+        else pos = (unsigned)v;
+    }
+    char line[256];
+    if (ok && fgets(line, sizeof(line), f)) {   /* rest of line 1 */
+        if (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (line[0] && strcmp(line, owner) != 0) ok = false;
+        }
+    }
+    fclose(f);
+    if (ok && out) *out = pos;
+    return ok;
+}
+
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
+static char s_mpag_src[192];
+static int s_mpag_count;
 static void manga_save_pos(void)
 {
     if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     state_write(sp, (unsigned)s_manga_idx, s_manga_src);
+    /* Total pages beside the position: a .cbz cannot be counted
+     * from the shelf without opening it (disturbing the chapter
+     * being read), so its label read "p. 12" with no denominator.
+     * Written only when the chapter/total changes, not per turn. */
+    if (strcmp(s_mpag_src, s_manga_src) != 0 ||
+        s_mpag_count != s_manga_count) {
+        state_path_ext(s_manga_src, "mpag", sp, sizeof(sp));
+        state_write(sp, (unsigned)s_manga_count, s_manga_src);
+        strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
+        s_mpag_count = s_manga_count;
+    }
     if (s_manga_idx >= s_manga_count - 1) {
         /* Last page reached: finished. Persisted for the Read lane;
          * nothing is ever auto-deleted. Value = total pages. */
@@ -444,14 +490,19 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
         return 2;
     }
     state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
-    unsigned pos = state_read(sp, chapter_path);
-    if (pos > 100000) pos = 0;   /* torn .mpos, same sanity cap */
-    if (pos > 0) {
-        if (page) *page = (int)pos + 1;
-        if (pages) *pages = manga_chapter_pages(chapter_path);
-        return 1;
+    unsigned pos = 0;
+    if (!state_read_present(sp, chapter_path, &pos)) return 0;
+    if (pos > 100000) return 0;   /* torn .mpos, same sanity cap */
+    if (page) *page = (int)pos + 1;   /* page 1 counts: it was opened */
+    if (pages) {
+        *pages = manga_chapter_pages(chapter_path);
+        if (*pages <= 0) {   /* .cbz: total saved beside the position */
+            state_path_ext(chapter_path, "mpag", sp, sizeof(sp));
+            unsigned total = state_read(sp, chapter_path);
+            if (total <= 100000) *pages = (int)total;
+        }
     }
-    return 0;
+    return 1;
 }
 
 static void save_offset(void)
@@ -473,8 +524,8 @@ int picco_book_read_state(const char *book_path, int *pct)
         return 2;
     }
     state_path_for(book_path, sp, sizeof(sp));
-    unsigned pos = state_read(sp, book_path);
-    if (pos == 0) return 0;
+    unsigned pos = 0;
+    if (!state_read_present(sp, book_path, &pos)) return 0;
     /* Percent only when the file itself is the text (txt/md): an
      * EPUB/PDF offset counts converted-cache chars, not file bytes,
      * so a shelf percent would be a lie. */
@@ -501,6 +552,7 @@ void picco_reader_close_text(void)
     free(s_doc_buf);
     s_doc_buf = NULL;
     s_doc_len = 0;
+    s_doc_truncated = false;
     s_doc_offset = 0;
     s_page_hist_len = 0;
     s_doc_path[0] = '\0';
@@ -575,6 +627,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
     }
     /* Cap single-document RAM load to 4 MB in 8 MB PSRAM (long novels) */
     size_t to_read = (sz > 4 * 1024 * 1024) ? (4 * 1024 * 1024) : (size_t)sz;
+    s_doc_truncated = to_read < (size_t)sz;
     s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_doc_buf) {
         fclose(f);
@@ -591,6 +644,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
         free(s_doc_buf);
         s_doc_buf = NULL;
         s_doc_len = 0;
+        s_doc_truncated = false;
         return ESP_FAIL;
     }
     s_doc_buf[s_doc_len] = '\0';
@@ -640,6 +694,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
 }
 
 bool picco_reader_is_open(void) { return s_doc_buf != NULL; }
+bool picco_reader_truncated(void) { return s_doc_buf && s_doc_truncated; }
 const char *picco_reader_path(void) { return s_doc_path; }
 const char *picco_manga_source(void) { return s_manga_src; }
 
@@ -679,7 +734,8 @@ void picco_reader_next_page(size_t chars_shown)
         }
         return;
     }
-    if (s_page_hist_len < 64) s_page_history[s_page_hist_len++] = s_doc_offset;
+    picco_reader_history_push(s_page_history, &s_page_hist_len, 64,
+                              s_doc_offset);
     s_doc_offset += chars_shown;
     while (s_doc_offset < s_doc_len && (s_doc_buf[s_doc_offset] == ' ' || s_doc_buf[s_doc_offset] == '\r')) {
         s_doc_offset++;

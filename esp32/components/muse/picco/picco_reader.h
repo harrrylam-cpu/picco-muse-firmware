@@ -66,6 +66,9 @@ void picco_reader_forget(const char *path);
 esp_err_t picco_reader_open_text(const char *file_path);
 void picco_reader_close_text(void);
 bool picco_reader_is_open(void);
+/* The open document was longer than the 4 MB RAM cap: only its
+ * first part is loaded, so % / finished describe that part. */
+bool picco_reader_truncated(void);
 const char *picco_reader_path(void);   /* the open document's original path ("" if none) */
 const char *picco_manga_source(void);  /* the open manga folder or .cbz */
 bool picco_manga_is_cbz(void);

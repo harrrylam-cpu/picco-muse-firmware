@@ -62,6 +62,21 @@ static inline bool picco_reader_chapter_target(const uint32_t *chaps, int n,
     return true;
 }
 
+/* Push a page offset onto the bounded history, dropping the oldest
+ * entry when full. The old "stop pushing at 64" left the top of the
+ * stack at page 64, so Prev on page 100 jumped back 36 pages. */
+static inline void picco_reader_history_push(size_t *hist, int *len,
+                                             int cap, size_t offset)
+{
+    if (!hist || !len || cap <= 0) return;
+    if (*len < 0) *len = 0;
+    if (*len >= cap) {
+        for (int i = 1; i < cap; ++i) hist[i - 1] = hist[i];
+        *len = cap - 1;
+    }
+    hist[(*len)++] = offset;
+}
+
 /* Previous-page start when there is no page history (just resumed):
  * step back roughly one page, then snap to a word boundary so the
  * page does not start mid-word. CJK/long-token text with no nearby
