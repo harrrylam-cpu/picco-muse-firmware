@@ -45,6 +45,44 @@ static const char *str_field(const cJSON *obj, const char *key)
     return cJSON_IsString(v) && v->valuestring[0] ? v->valuestring : NULL;
 }
 
+/* Remote numbers are unbounded doubles: casting 1e30 (or inf from
+ * 1e999) straight to int is UB and garbles the vote meta line.
+ * Clamp to a sane vote range; counts never go negative. */
+static int clamp_num(double d, bool nonneg)
+{
+    if (!(d == d)) return 0;            /* NaN */
+    if (d > 10000000.0) d = 10000000.0;
+    if (d < (nonneg ? 0.0 : -10000000.0)) d = nonneg ? 0.0 : -10000000.0;
+    return (int)d;
+}
+/* Subscriber counts run past the vote cap (big subs ~60M). */
+static int clamp_subs(double d)
+{
+    if (!(d == d) || d < 0) return 0;
+    return d > 500000000.0 ? 500000000 : (int)d;
+}
+static int num_field(const cJSON *obj, const char *key, bool nonneg)
+{
+    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                         : NULL;
+    return cJSON_IsNumber(v) ? clamp_num(v->valuedouble, nonneg) : 0;
+}
+/* Ids / sub names go into query strings and cache filenames, and a
+ * truncated one silently targets the wrong post/sub: only accept
+ * whole, plain [A-Za-z0-9_] values that fit. */
+static bool id_fits(const char *s, size_t cap)
+{
+    size_t n = strlen(s);
+    if (!n || n >= cap) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_'))
+            return false;
+    }
+    return true;
+}
+
 int picco_reddit_parse(const char *json, bool want_images,
                        picco_reddit_post_t *out, int max_posts)
 {
@@ -89,25 +127,11 @@ int picco_reddit_parse(const char *json, bool want_images,
             if (want_images && !o->img[0]) continue;
             const cJSON *counts =
                 cJSON_GetObjectItemCaseSensitive(item, "counts");
-            const cJSON *score =
-                counts ? cJSON_GetObjectItemCaseSensitive(counts, "score")
-                       : NULL;
-            const cJSON *comments =
-                counts ? cJSON_GetObjectItemCaseSensitive(counts, "comments")
-                       : NULL;
-            const cJSON *pid =
-                cJSON_GetObjectItemCaseSensitive(post, "id");
-            o->id = cJSON_IsNumber(pid) ? (int)pid->valuedouble : 0;
-            o->score = cJSON_IsNumber(score) ? (int)score->valuedouble : 0;
-            const cJSON *up = counts ? cJSON_GetObjectItemCaseSensitive(
-                                           counts, "upvotes") : NULL;
-            const cJSON *down = counts ? cJSON_GetObjectItemCaseSensitive(
-                                             counts, "downvotes") : NULL;
-            o->upvotes = cJSON_IsNumber(up) ? (int)up->valuedouble : 0;
-            o->downvotes =
-                cJSON_IsNumber(down) ? (int)down->valuedouble : 0;
-            o->comments =
-                cJSON_IsNumber(comments) ? (int)comments->valuedouble : 0;
+            o->id = num_field(post, "id", true);
+            o->score = num_field(counts, "score", false);
+            o->upvotes = num_field(counts, "upvotes", true);
+            o->downvotes = num_field(counts, "downvotes", true);
+            o->comments = num_field(counts, "comments", true);
             n++;
         }
     }
@@ -185,14 +209,19 @@ static bool strip_links(char *text)
     size_t w = o;
     while (w && (out[w - 1] == ' ' || out[w - 1] == '\n')) w--;
     out[w] = '\0';
+    size_t lead = 0;
+    while (out[lead] == ' ' || out[lead] == '\n') lead++;
     int readable = 0;
-    for (size_t i = 0; out[i]; i++)
-        if ((out[i] >= 'a' && out[i] <= 'z') ||
-            (out[i] >= 'A' && out[i] <= 'Z') ||
-            (out[i] >= '0' && out[i] <= '9'))
+    for (size_t i = lead; out[i]; i++) {
+        unsigned char c = (unsigned char)out[i];
+        /* UTF-8 lead bytes count too: a CJK-only comment is real
+         * text, not a link-only husk to drop. */
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c >= 0xC0)
             readable++;
+    }
     if (readable < 3) return false;
-    strlcpy(text, out, 640);
+    strlcpy(text, out + lead, 640);
     return true;
 }
 
@@ -231,16 +260,9 @@ int picco_reddit_parse_comments(const char *json,
             if (name) clean_copy(o->author, sizeof(o->author), name);
             const cJSON *counts =
                 cJSON_GetObjectItemCaseSensitive(item, "counts");
-            const cJSON *score = counts ? cJSON_GetObjectItemCaseSensitive(
-                                              counts, "score") : NULL;
-            const cJSON *up = counts ? cJSON_GetObjectItemCaseSensitive(
-                                           counts, "upvotes") : NULL;
-            const cJSON *down = counts ? cJSON_GetObjectItemCaseSensitive(
-                                             counts, "downvotes") : NULL;
-            o->score = cJSON_IsNumber(score) ? (int)score->valuedouble : 0;
-            o->upvotes = cJSON_IsNumber(up) ? (int)up->valuedouble : 0;
-            o->downvotes =
-                cJSON_IsNumber(down) ? (int)down->valuedouble : 0;
+            o->score = num_field(counts, "score", false);
+            o->upvotes = num_field(counts, "upvotes", true);
+            o->downvotes = num_field(counts, "downvotes", true);
             n++;
         }
     }
@@ -251,9 +273,11 @@ int picco_reddit_parse_comments(const char *json,
 
 static int json_int(const cJSON *obj, const char *key)
 {
-    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
-                         : NULL;
-    return cJSON_IsNumber(v) ? (int)v->valuedouble : 0;
+    return num_field(obj, key, false);
+}
+static int json_count(const cJSON *obj, const char *key)
+{
+    return num_field(obj, key, true);
 }
 
 int picco_reddit_parse_gas(const char *json,
@@ -272,20 +296,26 @@ int picco_reddit_parse_gas(const char *json,
                 if (n >= max_posts) break;
                 const char *title = str_field(item, "title");
                 const char *rid = str_field(item, "id");
-                if (!title || !rid) continue;
+                if (!title || !rid || !id_fits(rid, sizeof(out[0].rid)))
+                    continue;
                 picco_reddit_post_t *o = &out[n];
                 memset(o, 0, sizeof(*o));
                 clean_copy(o->title, sizeof(o->title), title);
                 if (!o->title[0]) continue;
-                clean_copy(o->rid, sizeof(o->rid), rid);
+                memcpy(o->rid, rid, strlen(rid) + 1);
                 const char *body = str_field(item, "body");
                 if (body) clean_copy(o->body, sizeof(o->body), body);
                 const char *image = str_field(item, "image");
-                if (image) clean_copy(o->img, sizeof(o->img), image);
+                /* Whole URL or none: a truncated one fetches the
+                 * wrong thing, and whitespace/controls break the
+                 * proxy + request line. */
+                if (image && strlen(image) < sizeof(o->img) &&
+                    !strpbrk(image, " \t\r\n\"<>"))
+                    memcpy(o->img, image, strlen(image) + 1);
                 o->score = json_int(item, "score");
-                o->upvotes = json_int(item, "upvotes");
-                o->downvotes = json_int(item, "downvotes");
-                o->comments = json_int(item, "comments");
+                o->upvotes = json_count(item, "upvotes");
+                o->downvotes = json_count(item, "downvotes");
+                o->comments = json_count(item, "comments");
                 n++;
             }
         }
@@ -319,8 +349,8 @@ int picco_reddit_parse_gas_comments(const char *json,
                 if (author)
                     clean_copy(o->author, sizeof(o->author), author);
                 o->score = json_int(item, "score");
-                o->upvotes = json_int(item, "upvotes");
-                o->downvotes = json_int(item, "downvotes");
+                o->upvotes = json_count(item, "upvotes");
+                o->downvotes = json_count(item, "downvotes");
                 n++;
             }
         }
@@ -343,14 +373,20 @@ int picco_reddit_parse_gas_subs(const char *json,
             cJSON_ArrayForEach(item, subs) {
                 if (n >= max_subs) break;
                 const char *name = str_field(item, "name");
-                if (!name) continue;
+                if (!name || !id_fits(name, sizeof(out[0].name)))
+                    continue;
                 picco_reddit_sub_t *o = &out[n];
                 memset(o, 0, sizeof(*o));
-                clean_copy(o->name, sizeof(o->name), name);
-                if (!o->name[0]) continue;
+                memcpy(o->name, name, strlen(name) + 1);
                 const char *desc = str_field(item, "desc");
                 if (desc) clean_copy(o->desc, sizeof(o->desc), desc);
-                o->subscribers = json_int(item, "subscribers");
+                {
+                    const cJSON *sv = cJSON_GetObjectItemCaseSensitive(
+                        item, "subscribers");
+                    o->subscribers = cJSON_IsNumber(sv)
+                                         ? clamp_subs(sv->valuedouble)
+                                         : 0;
+                }
                 n++;
             }
         }
@@ -366,11 +402,41 @@ int picco_reddit_comment_page_end(const int *heights, int n,
     int used = 0, end = start;
     while (end < n) {
         int h = heights[end] > 0 ? heights[end] : 1;
-        if (end > start && used + h > budget_px) break;
+        if (h > 100000) h = 100000;   /* used+h must not overflow */
+        if (end > start && h > budget_px - used) break;
         used += h;
         end++;
     }
     return end;
+}
+
+/* Pagination cursor / more flag, parsed properly: a strstr scan
+ * could match look-alike text inside a post and missed spaced
+ * JSON ("more": true). Cursor must be a plain fullname id. */
+bool picco_reddit_parse_gas_after(const char *json, char *out,
+                                  size_t cap)
+{
+    if (!out || !cap) return false;
+    out[0] = '\0';
+    if (!json) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    const char *after = str_field(root, "after");
+    bool ok = after && id_fits(after, cap);
+    if (ok) memcpy(out, after, strlen(after) + 1);
+    cJSON_Delete(root);
+    return ok;
+}
+
+bool picco_reddit_parse_gas_more(const char *json)
+{
+    if (!json) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    bool more = cJSON_IsTrue(
+        cJSON_GetObjectItemCaseSensitive(root, "more"));
+    cJSON_Delete(root);
+    return more;
 }
 
 #ifdef ESP_PLATFORM
@@ -404,36 +470,55 @@ static char *read_cache(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 512 * 1024) { fclose(f); return NULL; }
+    if (sz <= 0 || sz > 512 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
     char *buf = heap_caps_malloc((size_t)sz + 1,
                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { fclose(f); return NULL; }
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if (got != (size_t)sz) { free(buf); return NULL; }  /* torn read */
     buf[got] = '\0';
-    return got ? buf : (free(buf), NULL);
+    return buf;
 }
 
 static void write_cache(const char *path, const char *json)
 {
     mkdir("/sdcard/.picco_state", 0775);
-    char tmp[96];
-    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    char tmp[96], bak[96];
+    if (snprintf(tmp, sizeof(tmp), "%s.part", path) >=
+            (int)sizeof(tmp) ||
+        snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return;
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     size_t len = strlen(json);
     bool ok = fwrite(json, 1, len, f) == len;
     if (fclose(f) != 0) ok = false;
-    if (!ok || rename(tmp, path) != 0) remove(tmp);
+    if (!ok) { remove(tmp); return; }
+    /* FAT rename does not overwrite: a plain rename onto the old
+     * cache failed forever after the first write, pinning stale
+     * posts. Swap via .bak, restore on failure. */
+    remove(bak);
+    bool had_old = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        if (had_old) rename(bak, path);
+        return;
+    }
+    if (had_old) remove(bak);
 }
 
 static char s_reddit_sub[24];
 void picco_reddit_set_sub(const char *sub)
 {
     if (!sub) sub = "";
+    /* Over-long names must not truncate into a different sub. */
+    if (strlen(sub) >= sizeof(s_reddit_sub)) sub = "";
     size_t i = 0;
     for (; sub[i] && i + 1 < sizeof(s_reddit_sub); i++) {
         char c = sub[i];
@@ -472,13 +557,16 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         const char *action = "reddit_ask";
         if (s_reddit_sub[0]) action = "reddit_sub";
         else if (mode == PICCO_REDDIT_PICS) action = "reddit_pics";
+        /* Cursor goes into the query unencoded: plain id only. */
+        bool after_ok = after_in && after_in[0] &&
+                        id_fits(after_in, 24);
         snprintf(extra, sizeof(extra), "%s%s&sort=%s%s%s",
                  s_reddit_sub[0] ? "&sub=" : "",
                  s_reddit_sub[0] ? s_reddit_sub : "",
                  s_reddit_sort == 1 ? "new"
                  : s_reddit_sort == 2 ? "hot" : "top",
-                 after_in && after_in[0] ? "&after=" : "",
-                 after_in && after_in[0] ? after_in : "");
+                 after_ok ? "&after=" : "",
+                 after_ok ? after_in : "");
         const char *ex = extra;
         if (after_out && after_cap) after_out[0] = '\0';
         ESP_LOGI(TAG, "fetch %s sub=%s mode=%d", action,
@@ -488,18 +576,8 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         ESP_LOGI(TAG, "gas %s: %s", action,
                  gas ? "reply" : "no reply");
         int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
-        if (gas && after_out && after_cap) {
-            const char *a = strstr(gas, "\"after\":\"");
-            if (a) {
-                a += 9;
-                size_t i = 0;
-                while (a[i] && a[i] != '"' && i + 1 < after_cap) {
-                    after_out[i] = a[i];
-                    i++;
-                }
-                after_out[i] = '\0';
-            }
-        }
+        if (gas && after_out && after_cap)
+            picco_reddit_parse_gas_after(gas, after_out, after_cap);
         if (gn > 0 && mode == PICCO_REDDIT_PICS) {
             /* Keep only decodable image posts, like Lemmy pics. */
             int w = 0;
@@ -849,7 +927,7 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
         int gn = picco_reddit_parse_gas_comments(gas, out, max_comments);
         /* Code.gs reports whether more exist past this batch. */
         if (more && gn >= max_comments &&
-            strstr(gas, "\"more\":true")) *more = true;
+            picco_reddit_parse_gas_more(gas)) *more = true;
         else if (more && gn >= max_comments && offset == 0 &&
                  !strstr(gas, "\"more\""))
             *more = true;   /* old Code.gs: full batch, assume more */
@@ -937,7 +1015,8 @@ int picco_reddit_search_subs(const char *query,
     size_t w = 0;
     const char *pre = "&q=";
     while (*pre && w + 1 < sizeof(extra)) extra[w++] = *pre++;
-    for (const char *p = query; *p && w + 4 < sizeof(extra); p++) {
+    const char *p = query;
+    for (; *p && w + 4 < sizeof(extra); p++) {
         unsigned char c = (unsigned char)*p;
         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                   (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -949,6 +1028,9 @@ int picco_reddit_search_subs(const char *query,
         }
     }
     extra[w] = '\0';
+    /* Encoded query did not fit whole: searching a prefix would
+     * return subs for a different query. */
+    if (*p) return 0;
     char *gas = picco_gas_get("reddit_sub_search", extra, 25000);
     int n = gas ? picco_reddit_parse_gas_subs(gas, out, max_subs) : 0;
     free(gas);

@@ -663,6 +663,7 @@ static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
 static void toast(const char *msg);
+static void trim_utf8_tail(char *s);
 /* Two-lane Reddit (Harry): left = endless unread doomscroll,
  * right column = read posts. Read state persisted on SD. */
 struct RedditRead { char key[24]; char title[64]; };
@@ -684,6 +685,33 @@ static void reddit_post_key(const picco_reddit_post_t &post, char *out,
     }
     snprintf(out, cap, "h%08lx", (unsigned long)h);
 }
+/* Rewrite the read file from RAM (.bak swap: FAT rename does not
+ * overwrite), so evictions/compaction actually persist. */
+static void reddit_read_rewrite(void)
+{
+    if (!picco_sd_mounted()) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    const char *path = "/sdcard/.picco_state/reddit-read.txt";
+    char tmp[80], bak[80];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    bool ok = true;
+    for (int i = 0; i < s_reddit_read_count && ok; i++)
+        ok = fprintf(f, "%s\t%s\n", s_reddit_read[i].key,
+                     s_reddit_read[i].title) > 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); return; }
+    remove(bak);
+    bool had_old = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        if (had_old) rename(bak, path);
+        return;
+    }
+    if (had_old) remove(bak);
+}
 static void reddit_read_load(void)
 {
     if (s_reddit_read_loaded) return;
@@ -703,18 +731,51 @@ static void reddit_read_load(void)
     FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "rb");
     if (!f) return;
     char line[112];
-    while (s_reddit_read_count < 128 && fgets(line, sizeof(line), f)) {
+    bool compact = false;
+    int scanned = 0;
+    while (fgets(line, sizeof(line), f) && scanned < 8192) {
+        scanned++;
+        size_t len = strlen(line);
+        if (len && line[len - 1] != '\n' && !feof(f)) {
+            /* Over-long line: consume its tail whole so the tail
+             * never parses as a second read entry. */
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            compact = true;
+            continue;
+        }
         char *tab = strchr(line, '\t');
         if (!tab) continue;
         *tab = '\0';
         char *title = tab + 1;
         title[strcspn(title, "\r\n")] = '\0';
-        if (!line[0]) continue;
+        if (!line[0] || strlen(line) >= 24) { compact = true; continue; }
+        /* Dedupe: newest occurrence wins, at the newest slot. */
+        for (int i = 0; i < s_reddit_read_count; i++) {
+            if (strcmp(s_reddit_read[i].key, line) == 0) {
+                memmove(&s_reddit_read[i], &s_reddit_read[i + 1],
+                        (s_reddit_read_count - i - 1) *
+                            sizeof(RedditRead));
+                s_reddit_read_count--;
+                compact = true;
+                break;
+            }
+        }
+        if (s_reddit_read_count >= 128) {
+            /* Keep the newest 128: loading only the first 128
+             * resurrected every later read post after reboot. */
+            memmove(&s_reddit_read[0], &s_reddit_read[1],
+                    127 * sizeof(RedditRead));
+            s_reddit_read_count = 127;
+            compact = true;
+        }
         strlcpy(s_reddit_read[s_reddit_read_count].key, line, 24);
         strlcpy(s_reddit_read[s_reddit_read_count].title, title, 64);
+        trim_utf8_tail(s_reddit_read[s_reddit_read_count].title);
         s_reddit_read_count++;
     }
     fclose(f);
+    if (compact) reddit_read_rewrite();
 }
 static bool reddit_is_read(const picco_reddit_post_t &post)
 {
@@ -729,7 +790,8 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
 {
     reddit_read_load();
     if (reddit_is_read(post)) return;
-    if (s_reddit_read_count >= 128) {
+    bool evicted = s_reddit_read_count >= 128;
+    if (evicted) {
         memmove(&s_reddit_read[0], &s_reddit_read[1],
                 127 * sizeof(RedditRead));
         s_reddit_read_count = 127;
@@ -737,8 +799,10 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
     RedditRead &r = s_reddit_read[s_reddit_read_count++];
     reddit_post_key(post, r.key, sizeof(r.key));
     strlcpy(r.title, post.title, sizeof(r.title));
+    trim_utf8_tail(r.title);
     for (char *c = r.title; *c; c++)
         if (*c == '\t' || *c == '\n' || *c == '\r') *c = ' ';
+    if (evicted) { reddit_read_rewrite(); return; }
     if (picco_sd_mounted()) {
         mkdir("/sdcard/.picco_state", 0777);
         FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "ab");
@@ -3036,6 +3100,7 @@ static void reddit_worker(void *arg)
     int comments_offset = job->comments_offset;
     delete job;
     char err[128] = {0};
+    static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
     ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
              (int)fetch_list);
     if (comments_offset >= 0 && s_reddit_at < s_reddit_count &&
@@ -3080,14 +3145,14 @@ static void reddit_worker(void *arg)
         }
     } else if (fetch_list && append) {
         /* Endless: next page appended, read/dupes never repeat. */
-        static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
         bool from_reddit = false;
         char next_after[24] = "";
         int n = picco_reddit_fetch_page(mode, more, 20, err,
                                         sizeof(err), &from_reddit,
                                         s_reddit_after, next_after,
                                         sizeof(next_after));
-        strlcpy(s_reddit_after, next_after, sizeof(s_reddit_after));
+        if (n > 0)   /* a failed page must not lose the cursor */
+            strlcpy(s_reddit_after, next_after, sizeof(s_reddit_after));
         if (n > 0) {
             if (s_reddit_count > 40) {   /* slide window, keep place */
                 int drop = 30;
@@ -3098,7 +3163,7 @@ static void reddit_worker(void *arg)
                 s_reddit_at -= drop;
                 if (s_reddit_at < 0) s_reddit_at = 0;
                 s_reddit_detail_at -= drop;
-                if (s_reddit_detail_at < 0) s_reddit_detail_at = 0;
+                if (s_reddit_detail_at < 0) s_reddit_detail_at = -1;
             }
             for (int i = 0; i < n &&
                             s_reddit_count < PICCO_REDDIT_MAX_POSTS; i++) {
@@ -3122,16 +3187,21 @@ static void reddit_worker(void *arg)
         s_reddit_after[0] = '\0';
         bool from_reddit = false;
         int n = 0;
-        for (int page = 0; page < 3; page++) {
+        for (int page = 0; page < 3 && n < 20; page++) {
             char next_after[24] = "";
-            n = picco_reddit_fetch_page(
-                mode, s_reddit_posts, 20, err, sizeof(err),
+            /* Accumulate unread across pages: fetching page 2 over
+             * page 1 threw its unread headlines away. */
+            int got = picco_reddit_fetch_page(
+                mode, more, 20, err, sizeof(err),
                 &from_reddit, s_reddit_after, next_after,
                 sizeof(next_after));
+            if (got <= 0) break;
             strlcpy(s_reddit_after, next_after,
                     sizeof(s_reddit_after));
-            if (n <= 0) break;
-            n = reddit_filter_read(s_reddit_posts, n);
+            err[0] = '\0';
+            for (int i = 0; i < got && n < 20; i++)
+                if (!reddit_is_read(more[i]))
+                    s_reddit_posts[n++] = more[i];
             if (n >= 5 || !s_reddit_after[0]) break;
             /* mostly read already: pull the next page at once */
         }
@@ -3209,10 +3279,11 @@ static void reddit_worker(void *arg)
     }
     if (comments_offset < 0 && !err[0] && s_reddit_count > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
-                 "%s via %s - %d/%d, tap a headline",
-                 mode == PICCO_REDDIT_PICS ? "r/pics" : "AskReddit",
+                 "r/%.23s via %s - %d/%d%s",
+                 reddit_sub_name(),
                  s_reddit_from_reddit ? "Reddit" : "Lemmy",
-                 s_reddit_at + 1, s_reddit_count);
+                 s_reddit_at + 1, s_reddit_count,
+                 s_reddit_detail ? "" : ", tap a headline");
     picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;
     request_draw();
@@ -3290,18 +3361,22 @@ static void reddit_open_detail(int idx)
     s_reddit_detail_at = idx;
     s_reddit_detail_count = 0;
     s_reddit_detail_more = false;
+    s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
         if (post.top_loaded && post.top_count > 0) {
-            for (int i = 0; i < post.top_count; i++)
+            int c = post.top_count;
+            if (c > PICCO_REDDIT_MAX_COMMENTS)
+                c = PICCO_REDDIT_MAX_COMMENTS;
+            for (int i = 0; i < c; i++)
                 s_reddit_detail_comments[i] = post.top[i];
-            s_reddit_detail_count = post.top_count;
+            s_reddit_detail_count = c;
             s_reddit_detail_more =
-                post.top_count >= PICCO_REDDIT_MAX_COMMENTS;
+                c >= PICCO_REDDIT_MAX_COMMENTS;
         } else {
             start_reddit_job(false, false, 0);
         }
-    } else if (!s_reddit_img_ok) {
+    } else {
         start_reddit_job(false);   /* fetch/decode the pic */
     }
     request_draw();
@@ -3479,6 +3554,11 @@ static void reddit_turn(int dir)
             return;
         }
         /* Next post: read -> right column, stay full screen. */
+        if (s_reddit_at < 0 || s_reddit_at >= s_reddit_count) {
+            s_reddit_detail = false;
+            request_draw();
+            return;
+        }
         reddit_mark_read(s_reddit_posts[s_reddit_at]);
         int next = s_reddit_at + 1;
         while (next < s_reddit_count &&
@@ -12114,7 +12194,7 @@ static void render_reddit_detail(Screen &screen)
 {
     bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
     auto &t = screen.frame().target();
-    if (s_reddit_at >= s_reddit_count) {
+    if (s_reddit_at < 0 || s_reddit_at >= s_reddit_count) {
         draw_text_centered(g_w / 2, 300, FONT_M16, "No post",
                            Color::DarkGray);
         return;
@@ -12123,8 +12203,11 @@ static void render_reddit_detail(Screen &screen)
     int pages = pics ? 0 : reddit_comment_pages();
     bool end_prompt = !pics && s_reddit_sub > pages;
     int y = 66;
+    int title_lines = wrapped_lines(g_w - 28, FONT_M20, post.title);
+    if (title_lines < 1) title_lines = 1;
+    if (title_lines > 3) title_lines = 3;
     draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 3, 4, false);
-    y += 96;
+    y += title_lines * (line_height(FONT_M20) + 4) + 8;
     char meta[96];
     snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
              post.upvotes, post.downvotes, post.comments);
@@ -12192,7 +12275,10 @@ static void render_reddit_detail(Screen &screen)
                      "Comment %d/%d - +%d / -%d%s%s", ci + 1,
                      s_reddit_detail_count, cm.upvotes, cm.downvotes,
                      cm.author[0] ? " - u/" : "", cm.author);
-            draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0,
+            char head_fit[96];
+            ellipsize_to(head_fit, sizeof(head_fit), FONT_M14, head,
+                         g_w - 28);
+            draw_wrapped(14, y, g_w - 28, FONT_M14, head_fit, 1, 0,
                          false, Color::DarkGray);
             y += 26;
             int max_lines = (area_end - y) /
@@ -12274,8 +12360,11 @@ static void render_reddit(Screen &screen)
                     else
                         snprintf(line, sizeof(line), "r/%.23s - %.90s",
                                  r.name, r.desc);
+                    char line_fit[160];
+                    ellipsize_to(line_fit, sizeof(line_fit), FONT_M16,
+                                 line, g_w - 48);
                     draw_wrapped(row.x + 10, row.y + 16, g_w - 48,
-                                 FONT_M16, line, 1, 0, false);
+                                 FONT_M16, line_fit, 1, 0, false);
                     screen.frame().hit(
                         row, (freeink::ui::ActionId)(
                                  ACT_PICCO_APP_GRID_BASE + k));
@@ -12312,10 +12401,12 @@ static void render_reddit(Screen &screen)
             draw_wrapped(r.x + 6, r.y + 34, tw - 12, FONT_M16, e.label,
                          2, 0, true,
                          recent ? Color::White : Color::Black);
-            char sub[32];
+            char sub[32], sub_fit[32];
             snprintf(sub, sizeof(sub), "r/%.23s", e.sub);
-            draw_wrapped(r.x + 6, r.y + th - 34, tw - 12, FONT_M14, sub,
-                         1, 0, true,
+            ellipsize_to(sub_fit, sizeof(sub_fit), FONT_M14, sub,
+                         tw - 12);
+            draw_wrapped(r.x + 6, r.y + th - 34, tw - 12, FONT_M14,
+                         sub_fit, 1, 0, true,
                          recent ? Color::White : Color::DarkGray);
             screen.frame().hit(r, (freeink::ui::ActionId)(
                 ACT_PICCO_APP_GRID_BASE + k));
@@ -12427,10 +12518,12 @@ static void render_reddit(Screen &screen)
                          262);
             draw_wrapped(row.x + 10, row.y + 8, 262, FONT_M16,
                          title, 2, 2, false);
-            char meta[64];
+            char meta[64], meta_fit[64];
             snprintf(meta, sizeof(meta), "+%d votes - %d comments",
                      post.upvotes, post.comments);
-            draw_text(row.x + 10, row.y + 56, FONT_M14, meta,
+            ellipsize_to(meta_fit, sizeof(meta_fit), FONT_M14, meta,
+                         262);
+            draw_text(row.x + 10, row.y + 56, FONT_M14, meta_fit,
                       Color::DarkGray);
             if (!s_reddit_busy)
                 screen.frame().hit(

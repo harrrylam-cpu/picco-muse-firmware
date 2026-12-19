@@ -82,6 +82,12 @@ typedef struct {
 int picco_reddit_parse_gas_subs(const char *json,
                                 picco_reddit_sub_t *out, int max_subs);
 
+/* Pure parsers (host-tested): Code.gs pagination cursor (validated
+ * fullname id, "" when absent/exhausted) and comments more flag. */
+bool picco_reddit_parse_gas_after(const char *json, char *out,
+                                  size_t cap);
+bool picco_reddit_parse_gas_more(const char *json);
+
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
  * failure parse the last cached JSON. Returns post count, 0 with

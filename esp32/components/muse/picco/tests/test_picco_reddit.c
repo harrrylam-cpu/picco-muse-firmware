@@ -136,6 +136,78 @@ int main(void)
         CHECK(picco_reddit_comment_page_end(h, 5, 5, 500) == 5);
     }
 
+    /* Guards: unbounded numbers clamp, truncated/non-id rid and
+     * sub names are skipped whole, CJK comments are readable. */
+    {
+        static const char *BAD =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"abc123\",\"title\":\"Huge votes\","
+            "\"score\":1e30,\"upvotes\":1e30,\"downvotes\":-5,"
+            "\"comments\":1e30,"
+            "\"image\":\"https://i.example/a b.jpg\"},"
+            "{\"id\":\"waytoolongpostid123\",\"title\":\"Truncated id\"},"
+            "{\"id\":\"bad id!\",\"title\":\"Bad id\"},"
+            "{\"id\":\"ok42\",\"title\":\"Long image\","
+            "\"image\":\"https://i.example/"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg\"}"
+            "]}";
+        n = picco_reddit_parse_gas(BAD, posts, 20);
+        CHECK(n == 2);
+        CHECK(posts[0].score == 10000000);
+        CHECK(posts[0].upvotes == 10000000);
+        CHECK(posts[0].downvotes == 0);
+        CHECK(posts[0].comments == 10000000);
+        CHECK(posts[0].img[0] == '\0');   /* space in URL dropped */
+        CHECK(strcmp(posts[1].rid, "ok42") == 0);
+        CHECK(posts[1].img[0] == '\0');   /* over-long URL dropped */
+    }
+    {
+        static const char *BADSUB =
+            "{\"ok\":true,\"subs\":["
+            "{\"name\":\"averyverylongsubredditname\",\"subscribers\":5},"
+            "{\"name\":\"bad name\",\"subscribers\":5},"
+            "{\"name\":\"manga\",\"subscribers\":60000000}]}";
+        picco_reddit_sub_t subs2[PICCO_REDDIT_MAX_SUBS];
+        int sn2 = picco_reddit_parse_gas_subs(BADSUB, subs2, 12);
+        CHECK(sn2 == 1);
+        CHECK(strcmp(subs2[0].name, "manga") == 0);
+        CHECK(subs2[0].subscribers == 60000000);
+    }
+    {
+        /* CJK-only comment must survive strip_links. */
+        static const char *CJK =
+            "{\"ok\":true,\"comments\":[{\"text\":\""
+            "\xe4\xbd\xa0\xe5\xa5\xbd\xe4\xb8\x96\xe7\x95\x8c"
+            "\xe8\xbf\x99\xe6\x98\xaf\xe8\xaf\x84\xe8\xae\xba\","
+            "\"author\":\"mei\",\"score\":3}]}";
+        cn = picco_reddit_parse_gas_comments(CJK, top, 8);
+        CHECK(cn == 1);
+    }
+    {
+        char after[24];
+        CHECK(picco_reddit_parse_gas_after(
+            "{\"ok\":true,\"after\":\"t3_abc123\",\"posts\":[]}",
+            after, sizeof(after)));
+        CHECK(strcmp(after, "t3_abc123") == 0);
+        CHECK(!picco_reddit_parse_gas_after(
+            "{\"ok\":true,\"after\":\"\",\"posts\":[]}",
+            after, sizeof(after)));
+        CHECK(after[0] == '\0');
+        CHECK(!picco_reddit_parse_gas_after(
+            "{\"ok\":true,\"after\":\"t3_x&sort=new\"}",
+            after, sizeof(after)));
+        CHECK(picco_reddit_parse_gas_more(
+            "{\"ok\":true,\"more\": true,\"comments\":[]}"));
+        CHECK(!picco_reddit_parse_gas_more(
+            "{\"ok\":true,\"more\":false,\"comments\":[]}"));
+        int huge[2] = {2000000000, 50};
+        CHECK(picco_reddit_comment_page_end(huge, 2, 0, 500) == 1);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
