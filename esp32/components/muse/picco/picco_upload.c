@@ -106,6 +106,12 @@ static bool safe_dest(const char *name, char *out, size_t cap)
     if (!name[0] || name[0] == '/' || strstr(name, "..")) return false;
     for (const char *p = name; *p; ++p)
         if ((unsigned char)*p < 0x20 || *p == '\\' || *p == ':') return false;
+    /* Names FAT can't store verbatim (* ? " < > |, trailing dot or
+     * space, CON/AUX/...) used to fail deep in fopen as a bare 500;
+     * hidden components (.foo/...) uploaded fine but never showed
+     * in the library. Reject both up front. */
+    if (!picco_fat_rel_path_ok(name)) return false;
+    if (name[0] == '.' || strstr(name, "/.")) return false;
     const char *dot = strrchr(name, '.');
     bool book = dot && (!strcasecmp(dot, ".epub") || !strcasecmp(dot, ".pdf") || !strcasecmp(dot, ".txt") ||
                         !strcasecmp(dot, ".cbz") || !strcasecmp(dot, ".zip"));

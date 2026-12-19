@@ -104,6 +104,11 @@ int main(void)
     CHECK(strcmp(buf, "Dune") == 0);
     picco_md_safe_name("", buf, sizeof(buf));
     CHECK(strcmp(buf, "Unknown") == 0);
+    /* Reserved Windows device names get a suffix, not a broken folder. */
+    picco_md_safe_name("Aux", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Aux_") == 0);
+    picco_md_safe_name("CON", buf, sizeof(buf));
+    CHECK(strcmp(buf, "CON_") == 0);
 
     /* Chapter folders match the library parser's shape. */
     picco_md_chapter_t f = mk("1", "Box", 42, false);

@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "picco_sd.h"
+
 /* Manifest/synced.txt paths are joined under /sdcard/ into 256-byte
  * buffers: reject anything that could escape the card root, truncate
  * (two long paths truncating onto one file would collide), land in
@@ -33,9 +35,14 @@ static inline bool picco_sync_rel_path_ok(const char *rel)
         if (n == 0) return false;                    /* "//" or trailing "/" */
         if ((n == 1 && p[0] == '.') ||
             (n == 2 && p[0] == '.' && p[1] == '.')) return false;
-        if (!slash) return true;
+        if (!slash) break;
         p = slash + 1;
     }
+    /* Names FAT can't store verbatim (illegal chars, trailing
+     * dot/space, CON/AUX/...): the download would fail or land
+     * under a stripped name the synced list never matches, so the
+     * item re-downloads every sync forever. Skip it whole. */
+    return picco_fat_rel_path_ok(rel);
 }
 
 /* A manifest "size" as an exact byte count, or -1 when it isn't one

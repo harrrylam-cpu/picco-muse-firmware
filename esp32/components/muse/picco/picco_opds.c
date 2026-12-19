@@ -427,6 +427,10 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         snprintf(safe, sizeof(safe), "download-%04lx",
                  (unsigned long)(h & 0xffff));
     }
+    /* A book titled "CON"/"Aux" must not land as CON.epub, which
+     * Windows can't create or show over USB drive mode. */
+    if (picco_fat_reserved_base(safe, strlen(safe)))
+        strlcat(safe, "_", sizeof(safe));
 
     char path[192];
     snprintf(path, sizeof(path), "/sdcard/%s/%s.%s",

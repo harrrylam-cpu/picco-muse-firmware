@@ -1,5 +1,6 @@
 /* MangaDex slice 1a pure core — see picco_mangadex.h. */
 #include "picco_mangadex.h"
+#include "picco_sd.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -190,6 +191,12 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
         if (fl >= cap) fl = cap - 1;
         memcpy(out, fallback, fl);
         n = fl;
+    }
+    /* A series literally called "Aux"/"CON" would make a folder
+     * Windows can't create or show over USB drive mode. */
+    if (picco_fat_reserved_base(out, n)) {
+        if (n + 1 < cap) out[n++] = '_';
+        else if (n > 0) out[n - 1] = '_';
     }
     out[n] = '\0';
     return n;

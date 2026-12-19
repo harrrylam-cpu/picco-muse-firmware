@@ -102,6 +102,7 @@ static uint8_t s_fl_warm = 50;
 static sdmmc_card_t *s_sd_card;
 static SemaphoreHandle_t s_sd_lock;
 static bool s_usbmsc_mode;
+static bool s_sd_mount_failed;   /* inserted card FatFs refused (exFAT...) */
 static int s_sntp_state;          /* 0 off, 1 starting, 2 running */
 static portMUX_TYPE s_sntp_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_ntp_last_sync;   /* epoch of last NTP sync, 0 = never this boot */
@@ -742,11 +743,20 @@ void picco_ntp_sync_now(void)
 
 static void ensure_sd_dirs(void)
 {
-    mkdir("/sdcard/news", 0755);
-    mkdir("/sdcard/books", 0755);
-    mkdir("/sdcard/manga", 0755);
-    mkdir("/sdcard/muse", 0755);
-    mkdir("/sdcard/.picco_state", 0755);
+    static const char *const dirs[] = {
+        "/sdcard/news", "/sdcard/books", "/sdcard/manga",
+        "/sdcard/muse", "/sdcard/.picco_state",
+    };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (mkdir(dirs[i], 0755) == 0) continue;
+        /* EEXIST is only fine when it's a folder: a stray file named
+         * "books" (copied over USB) silently breaks every book path
+         * under it, so name the blocker in the log. */
+        struct stat st;
+        if (stat(dirs[i], &st) != 0 || !S_ISDIR(st.st_mode))
+            ESP_LOGW(TAG, "%s is not a folder - rename it on a computer",
+                     dirs[i]);
+    }
 }
 
 static esp_err_t sd_mount_locked(void)
@@ -774,18 +784,41 @@ static esp_err_t sd_mount_locked(void)
     };
     esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &cfg, &s_sd_card);
     if (err == ESP_OK) {
+        s_sd_mount_failed = false;
         ESP_LOGI(TAG, "microSD mounted at /sdcard (%.1f GB)",
                  (double)s_sd_card->csd.capacity * s_sd_card->csd.sector_size / (1024.0 * 1024.0 * 1024.0));
         ensure_sd_dirs();
     } else {
         s_sd_card = NULL;
+        /* Remember the card is there but unreadable: the UI can say
+         * "needs FAT32" instead of "insert a card" (the 250 GB
+         * exFAT card read exactly like an empty slot). */
+        s_sd_mount_failed = true;
+        ESP_LOGW(TAG, "microSD mount failed: %s (card needs FAT32)",
+                 esp_err_to_name(err));
     }
     return err;
+}
+
+/* Caller holds s_sd_lock. */
+static void sd_unmount_locked(void)
+{
+    if (s_sd_card) {
+        esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
+        s_sd_card = NULL;
+    }
 }
 
 bool picco_sd_mounted(void)
 {
     return s_sd_card != NULL;
+}
+
+picco_sd_state_t picco_sd_state_now(void)
+{
+    bool inserted = gpio_get_level(PICCO_GPIO_SD_CD) == 0;
+    return picco_sd_state(inserted, s_sd_card != NULL, s_usbmsc_mode,
+                          s_sd_mount_failed);
 }
 
 esp_err_t picco_sd_remount(void)
@@ -801,10 +834,7 @@ esp_err_t picco_sd_unmount(void)
 {
     if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_sd_lock, portMAX_DELAY);
-    if (s_sd_card) {
-        esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
-        s_sd_card = NULL;
-    }
+    sd_unmount_locked();
     xSemaphoreGive(s_sd_lock);
     return ESP_OK;
 }
@@ -813,34 +843,70 @@ bool picco_usbmsc_active(void) { return s_usbmsc_mode; }
 
 esp_err_t picco_usbmsc_set(bool enable)
 {
-    if (enable == s_usbmsc_mode) return ESP_OK;
-    if (enable) {
-        picco_sd_unmount();
-        s_usbmsc_mode = true;
-        ESP_LOGI(TAG, "USB-MSC mode armed: /sdcard unmounted for host access");
-    } else {
-        s_usbmsc_mode = false;
-        picco_sd_remount();
-        ESP_LOGI(TAG, "USB-MSC mode exited: /sdcard remounted");
+    if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
+    /* Flag and mount change under one lock hold: the old order
+     * (unmount, then set the flag) left a window where the hotplug
+     * task remounted /sdcard and USB then handed the same card to
+     * the computer — two FAT owners. Disable likewise returns the
+     * real remount result instead of always claiming success. */
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    if (enable != s_usbmsc_mode) {
+        if (enable) {
+            s_usbmsc_mode = true;
+            sd_unmount_locked();
+            ESP_LOGI(TAG, "USB-MSC mode armed: /sdcard unmounted for host access");
+        } else {
+            s_usbmsc_mode = false;
+            err = sd_mount_locked();
+            ESP_LOGI(TAG, "USB-MSC mode exited: /sdcard %s",
+                     err == ESP_OK ? "remounted" : "NOT remounted");
+        }
     }
-    return ESP_OK;
+    xSemaphoreGive(s_sd_lock);
+    return err;
 }
 
 static void sd_hotplug_task(void *arg)
 {
     (void)arg;
     int64_t retry_at = 0;
+    int mount_fails = 0;
+    int absent_samples = 0;
     for (;;) {
-        if (!s_usbmsc_mode && s_sd_lock) {
+        if (s_sd_lock) {
             xSemaphoreTake(s_sd_lock, portMAX_DELAY);
-            bool inserted = (gpio_get_level(PICCO_GPIO_SD_CD) == 0);
-            if (!inserted && s_sd_card) {
-                esp_vfs_fat_sdcard_unmount("/sdcard", s_sd_card);
-                s_sd_card = NULL;
-                ESP_LOGI(TAG, "microSD removed");
-            } else if (inserted && !s_sd_card && esp_timer_get_time() >= retry_at) {
-                if (sd_mount_locked() != ESP_OK) {
-                    retry_at = esp_timer_get_time() + 5000000;
+            /* Re-check under the lock: USB mode may have armed while
+             * this task waited, and the card is the computer's then. */
+            if (!s_usbmsc_mode) {
+                bool inserted = (gpio_get_level(PICCO_GPIO_SD_CD) == 0);
+                if (!inserted) {
+                    /* Debounce removal: one bounced CD sample used
+                     * to unmount under open files; require two
+                     * consecutive absent samples (1 s apart). */
+                    if (++absent_samples >= 2 && s_sd_card) {
+                        sd_unmount_locked();
+                        ESP_LOGI(TAG, "microSD removed");
+                    }
+                    if (absent_samples >= 2) {
+                        s_sd_mount_failed = false;
+                        mount_fails = 0;
+                        retry_at = 0;
+                    }
+                } else {
+                    absent_samples = 0;
+                    if (!s_sd_card && esp_timer_get_time() >= retry_at) {
+                        if (sd_mount_locked() == ESP_OK) {
+                            mount_fails = 0;
+                        } else {
+                            /* Back off: an exFAT card never mounts,
+                             * and re-probing it every 5 s forever
+                             * burns power and spams the log. */
+                            mount_fails++;
+                            retry_at = esp_timer_get_time() +
+                                (int64_t)picco_sd_retry_delay_s(mount_fails) * 1000000;
+                        }
+                    }
                 }
             }
             xSemaphoreGive(s_sd_lock);

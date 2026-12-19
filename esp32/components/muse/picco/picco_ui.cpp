@@ -8984,8 +8984,14 @@ static const char *setting_value(int row)
         if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks) {
             double free_gb = (double)vfs.f_bfree * vfs.f_frsize / 1073741824.0;
             snprintf(buf, sizeof(buf), "%s - %.1f GB free on card", ver, free_gb);
+        } else if (picco_sd_state_now() == PICCO_SD_UNMOUNTABLE) {
+            snprintf(buf, sizeof(buf), "%.40s - microSD needs FAT32", ver);
+        } else if (picco_sd_state_now() == PICCO_SD_USB_DRIVE) {
+            snprintf(buf, sizeof(buf), "%.40s - microSD is a USB drive", ver);
+        } else if (picco_sd_state_now() == PICCO_SD_MOUNTING) {
+            snprintf(buf, sizeof(buf), "%.40s - microSD mounting...", ver);
         } else {
-            snprintf(buf, sizeof(buf), "%s - Wi-Fi, battery", ver);
+            snprintf(buf, sizeof(buf), "%.40s - no microSD card", ver);
         }
         return buf;
     }
@@ -10944,7 +10950,7 @@ static void draw_save(void)
         toast("Draw something first");
         return;
     }
-    if (!picco_sd_mounted()) { toast("No microSD card"); return; }
+    if (!picco_sd_mounted()) { toast(picco_sd_unavailable_toast(picco_sd_state_now())); return; }
     mkdir("/sdcard/drawings", 0777);
     time_t now = time(nullptr);
     struct tm lt = {};
@@ -11559,7 +11565,7 @@ static int64_t s_hl_del_arm_until_us = 0;
 
 static void highlight_current_page(void)
 {
-    if (!picco_sd_mounted()) { toast("No microSD card"); return; }
+    if (!picco_sd_mounted()) { toast(picco_sd_unavailable_toast(picco_sd_state_now())); return; }
     size_t off = 0, total = 0;
     const char *txt = picco_reader_page_text(&off, &total);
     char quote[280];
@@ -11960,6 +11966,11 @@ static void render_stats(Screen &screen)
                     (int16_t)((g_w - 52) * used_pct / 100), 14},
                Paint::solid(Color::Black), 6);
         y += 40;
+    } else if (const char *sd_line = picco_sd_state_line(picco_sd_state_now())) {
+        /* No meter: say why (empty slot vs exFAT card vs USB drive)
+         * instead of silently omitting storage. */
+        draw_wrapped(24, y, g_w - 48, FONT_M16, sd_line, 2, 4, false);
+        y += 52;
     }
     draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
                 "Undo delete (restore from trash)",

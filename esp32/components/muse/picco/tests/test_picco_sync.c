@@ -32,6 +32,14 @@ int main(void)
     CHECK(!picco_sync_rel_path_ok(NULL));
     CHECK(!picco_sync_rel_path_ok(""));
 
+    /* Names FAT can't store verbatim would re-download forever. */
+    CHECK(!picco_sync_rel_path_ok("books/CON.epub"));
+    CHECK(!picco_sync_rel_path_ok("manga/Aux/001.jpg"));
+    CHECK(!picco_sync_rel_path_ok("news/what?.txt"));
+    CHECK(!picco_sync_rel_path_ok("books/Dune.epub "));
+    CHECK(!picco_sync_rel_path_ok("books/Dune."));
+    CHECK(picco_sync_rel_path_ok("books/Console.epub"));
+
     /* Download swap suffixes would collide with a real file. */
     CHECK(!picco_sync_rel_path_ok("manga/S/001.jpg.part"));
     CHECK(!picco_sync_rel_path_ok("books/x.epub.bak"));

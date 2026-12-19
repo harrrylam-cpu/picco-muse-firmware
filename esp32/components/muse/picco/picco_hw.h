@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "esp_err.h"
+#include "picco_sd.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +39,10 @@ int64_t picco_ntp_last_sync(void);
 
 /* microSD card (4-bit SDMMC mounted at /sdcard) */
 bool picco_sd_mounted(void);
+/* Why the card is/isn't usable: empty slot vs inserted-but-exFAT vs
+ * USB drive mode, so the UI never tells Harry to insert a card that
+ * is already in the slot. */
+picco_sd_state_t picco_sd_state_now(void);
 esp_err_t picco_sd_remount(void);
 esp_err_t picco_sd_unmount(void);
 
