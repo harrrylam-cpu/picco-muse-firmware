@@ -203,7 +203,7 @@ function installNewsTrigger() {
   let newsMade = false, briefMade = false;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      if (!newsMade) { ScriptApp.newTrigger('syncRssFeeds').timeBased().everyMinutes(30).create(); newsMade = true; }
+      if (!newsMade) { ScriptApp.newTrigger('syncRssFeeds').timeBased().everyHours(1).create(); newsMade = true; }
       if (!briefMade) { ScriptApp.newTrigger('briefTrigger').timeBased().everyHours(6).create(); briefMade = true; }
       Logger.log('News will be fetched every 30 minutes; briefing every 6 hours.');
       return true;
