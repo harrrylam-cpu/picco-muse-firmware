@@ -823,14 +823,6 @@ static void reddit_clear_read(void)
     toast("Read column cleared");
     request_draw();
 }
-/* Drop read posts from a fetched batch; returns new count. */
-static int reddit_filter_read(picco_reddit_post_t *posts, int n)
-{
-    int w = 0;
-    for (int i = 0; i < n; i++)
-        if (!reddit_is_read(posts[i])) posts[w++] = posts[i];
-    return w;
-}
 static uint8_t *s_reddit_bw1;      /* PSRAM, 60 x COMIC_H */
 static bool s_reddit_img_ok = false;
 static int s_comic_shown_s = -1;
@@ -1002,7 +994,6 @@ static void open_story(int mode);
 static int s_bt_view = 0;   /* 0 media, 1 keys */
 static int s_bt_status_seen = -1;
 static int64_t s_bt_poll_us = 0;
-static void open_btremote(void);
 static void btremote_action(int row);
 static bool btremote_tick(void);
 static void story_action(int row);  /* ROW_BASE rows, page-checked */
@@ -1056,7 +1047,6 @@ struct AppEntry { char path[96]; char name[48]; char type[16]; };
 static EXT_RAM_BSS_ATTR AppEntry s_apps[48];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
-static int s_store_preview[2] = {-1, -1};   /* store indices shown in Apps & Store's Get-more rows */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
 /* Back = one level up, Home = home grid (Harry: they did the same).
  * Pages reachable from both Home and Apps remember where they came from. */
@@ -1076,7 +1066,7 @@ static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped)
 static int64_t s_sw_accum_us = 0;       /* stopwatch: time before the last start */
 static int64_t s_sw_laps[6];
 static int s_sw_lap_n = 0;
-static char s_weather_url[512];
+static char s_weather_url[768];
 
 /* The assistant */
 static HubPage s_assist_return = HUB_HOME;
@@ -1124,7 +1114,6 @@ static uint32_t s_muse_seq_drawn = 0;
 static bool s_news_mode = false;      /* Muse page is showing Fresh news */
 static int s_news_page = 0;
 static size_t s_news_offsets[40];     /* byte offset of each briefing page */
-static size_t s_news_next_off = 0;    /* offset after the page just drawn */
 static bool s_news_has_next = false;
 static int s_news_total = 0;
 static char s_news_options[5][96];   /* dash's tappable choices */
@@ -1162,7 +1151,6 @@ static int s_sync_focus = 0;        /* -1 Back, 0 Sync now, 1 Auto-sync, 2.. the
 static int s_src_offset = 0;        /* first source row on the page */
 static uint8_t s_autosync = 1;      /* 0 off, 1 hourly (default), 2 every 3 h, 3 every 6 h */
 static int64_t s_next_auto_us = 15000000;   /* first look ~15 s after start: Wi-Fi joins first */
-static bool s_auto_first = true;    /* the first auto-sync after a boot or wake */
 static uint32_t s_sync_seq_seen = 0;
 static uint32_t s_src_seq_seen = 0;
 static int s_sleep_ticks = 0;
@@ -4537,58 +4525,6 @@ static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m)
     s_dash_cute_only = false;
 }
 
-/* Loading dance: Picco pixel owl mascot (Harry's reference:
- * ear tufts, big eyes, striped scarf, tiny book, music notes),
- * 4 vector poses. Memory-safe: rects only, no bitmaps. */
-static void draw_owl_dance(Screen &screen, int cx, int cy, int u,
-                           int frame)
-{
-    auto &t = screen.frame().target();
-    const Paint ink = Paint::solid(Color::Black);
-    const Paint paper = Paint::solid(Color::White);
-    int pose = frame & 3;
-    int lean = (pose == 0) ? -u : (pose == 2) ? u : 0;
-    int hop = (pose == 1 || pose == 3) ? -u : 0;
-    int x = cx - 5 * u + lean, y = cy - 6 * u + hop;
-    auto box = [&](int dx, int dy, int w, int h, Paint c, int r = 0) {
-        t.fill(Rect{(int16_t)(x + dx * u), (int16_t)(y + dy * u),
-                    (int16_t)(w * u), (int16_t)(h * u)}, c,
-               (uint8_t)(r * u));
-    };
-    draw_text(cx + ((pose & 1) ? 7 * u : -10 * u), cy - 8 * u,
-              FONT_M28, "\xE2\x99\xAA");
-    draw_text(cx + ((pose & 1) ? -10 * u : 7 * u), cy - 4 * u,
-              FONT_M20, "\xE2\x99\xA5");
-    box(0, 0, 3, 2, ink); box(7, 0, 3, 2, ink);   /* ear tufts */
-    box(0, 1, 10, 11, ink, 3);                    /* body */
-    box(1, 2, 8, 5, paper, 2);                    /* face */
-    box(2, 8, 6, 4, paper, 2);                    /* belly */
-    for (int i = 0; i < 3; i++) box(3 + i * 2, 9 + (i & 1), 1, 1, ink);
-    for (int e = 0; e < 2; e++) {                 /* big eyes, wink pose 3 */
-        int ex = 2 + e * 4;
-        if (pose == 3 && e == 1) { box(ex, 4, 2, 1, ink); continue; }
-        box(ex, 3, 2, 3, ink, 1);
-        box(ex, 3, 1, 1, paper);
-    }
-    box(4, 5, 2, 1, ink);                         /* beak */
-    if (pose & 1) box(4, 6, 2, 1, ink, 1);
-    box(1, 6, 1, 1, ink); box(8, 6, 1, 1, ink);   /* cheeks */
-    box(0, 7, 10, 1, ink);                        /* striped scarf */
-    for (int i = 0; i < 5; i++) box(1 + i * 2, 7, 1, 1, paper);
-    int tail = (pose & 1) ? -3 : -2;
-    box(tail, 8, 3, 1, ink); box(tail + 1, 8, 1, 1, paper);
-    if (pose & 1) { box(-2, 4, 2, 4, ink, 1); box(10, 6, 2, 4, ink, 1); }
-    else { box(-2, 6, 2, 4, ink, 1); box(10, 3, 2, 5, ink, 1); }
-    int by = 9 + ((pose & 1) ? 0 : 1);            /* tiny book */
-    box(3, by, 4, 3, paper);
-    t.stroke(Rect{(int16_t)(x + 3 * u), (int16_t)(y + by * u),
-                  (int16_t)(4 * u), (int16_t)(3 * u)}, ink, 2, 2);
-    box(5, by, 1, 3, ink);
-    box(2, 12, 2, 1, ink);                        /* feet / kick */
-    if (pose & 1) box(9, 11, 3, 1, ink);
-    else box(6, 12, 2, 1, ink);
-}
-
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 {
     auto &t = screen.frame().target();
@@ -5347,7 +5283,18 @@ static void open_app(int i)
                 else { snprintf(city_q+ci, sizeof(city_q)-ci, "%%%02X", ch); ci += 3; }
             }
             city_q[ci] = '\0';
-            int wn = snprintf(s_weather_url, sizeof(s_weather_url), "%s?action=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, token,
+            /* Token encoded too: a raw & or # in it would split the
+             * query and the script would see a different token. */
+            char token_q[128 * 3]; size_t ti = 0;
+            for (const char *q = token; *q && ti + 4 < sizeof(token_q); q++) {
+                unsigned char ch = (unsigned char)*q;
+                if ((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||
+                    ch=='-'||ch=='_'||ch=='.'||ch=='~')
+                    token_q[ti++] = (char)ch;
+                else { snprintf(token_q+ti, sizeof(token_q)-ti, "%%%02X", ch); ti += 3; }
+            }
+            token_q[ti] = '\0';
+            int wn = snprintf(s_weather_url, sizeof(s_weather_url), "%s%saction=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, strchr(gas, '?') ? "&" : "?", token_q,
                      lat, lon, city_q);
             if (wn < 0 || wn >= (int)sizeof(s_weather_url)) { toast("Weather link too long"); }
             else if (heavy_gate("Weather")) picco_store_fetch_text_start(s_weather_url);
@@ -5475,17 +5422,6 @@ static void store_reload(void)
     if (s_store_count < 0) s_store_count = 0;
     if (s_store_count > PICCO_STORE_MAX) s_store_count = PICCO_STORE_MAX;
     if (s_store_focus >= s_store_count) s_store_focus = s_store_count ? s_store_count - 1 : 0;
-}
-
-/* The full Store catalog, from Apps & Store's Get-more section. */
-static void open_store_page(void)
-{
-    store_reload();
-    s_store_focus = 0;
-    /* Cached catalog only: auto-starting the catalog TLS refresh here
-     * is what rebooted the Picco on Apps tap (1f22d67 log). Refresh
-     * is explicit: the Refresh catalog button below. */
-    enter_page(HUB_STORE);
 }
 
 static void open_apps_store(void)
@@ -8091,14 +8027,6 @@ static int btremote_status_code(void)
     return 1;   /* advertising / starting */
 }
 
-static void open_btremote(void)
-{
-    s_bt_view = 0;
-    s_bt_status_seen = -1;
-    s_bt_poll_us = 0;
-    enter_page(HUB_BTREMOTE);
-}
-
 static void btremote_action(int row)
 {
     if (s_page != HUB_BTREMOTE) return;
@@ -8463,14 +8391,20 @@ static void render_stocks_list(Screen &screen)
     snprintf(line, sizeof(line), "%s  %s", pnl, pct);
     draw_text(g_w - 30 - text_width(FONT_M16, line), card.y + 8,
               FONT_M16, line);
-    draw_text(card.x + 16, card.y + 32, FONT_M28, total);
+    { char fit[64];
+      ellipsize_to(fit, sizeof(fit), FONT_M28, total, card.width - 32);
+      draw_text(card.x + 16, card.y + 32, FONT_M28, fit); }
     snprintf(line, sizeof(line), "Cash %s - Stocks %s", cash, held);
-    draw_text(card.x + 16, card.y + 72, FONT_M14, line, Color::DarkGray);
+    { char fit[128];
+      ellipsize_to(fit, sizeof(fit), FONT_M14, line, card.width - 32);
+      draw_text(card.x + 16, card.y + 72, FONT_M14, fit, Color::DarkGray); }
     snprintf(line, sizeof(line), "Do-nothing basket %s - you are %s",
              bench,
              picco_stocks_total_cents(&s_stk, &s_stk_prices) >= bench_c
                  ? "ahead" : "behind");
-    draw_text(card.x + 16, card.y + 90, FONT_M14, line, Color::DarkGray);
+    { char fit[128];
+      ellipsize_to(fit, sizeof(fit), FONT_M14, line, card.width - 32);
+      draw_text(card.x + 16, card.y + 90, FONT_M14, fit, Color::DarkGray); }
 
     stocks_coach_bubble(screen, 182);
 
@@ -8506,7 +8440,9 @@ static void render_stocks_list(Screen &screen)
 
     char src[96];
     stocks_source_label(src, sizeof(src));
-    draw_text_centered(g_w / 2, 690, FONT_M14, src, Color::DarkGray);
+    { char fit[128];
+       ellipsize_to(fit, sizeof(fit), FONT_M14, src, g_w - 28);
+       draw_text_centered(g_w / 2, 690, FONT_M14, fit, Color::DarkGray); }
     draw_button(screen, Rect{14, 716, 140, 52}, "Reset game",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
     draw_button(screen, Rect{(int16_t)(g_w - 154), 716, 140, 52}, "Prices",
@@ -8538,21 +8474,29 @@ static void render_stocks_trade(Screen &screen)
         picco_stocks_position_pnl_cents(&s_stk, &s_stk_prices, i),
         pp, sizeof(pp));
     snprintf(line, sizeof(line), "You hold %d shares", (int)s_stk.shares[i]);
-    draw_text(card.x + 16, card.y + 12, FONT_M20, line);
+    { char fit[128];
+      ellipsize_to(fit, sizeof(fit), FONT_M20, line, card.width - 32);
+      draw_text(card.x + 16, card.y + 12, FONT_M20, fit); }
     if (s_stk.shares[i] > 0)
         snprintf(line, sizeof(line), "Avg cost %s - value %s (%s)",
                  avg, val, pp);
     else
         snprintf(line, sizeof(line), "No position yet - cash %s", cash);
-    draw_text(card.x + 16, card.y + 46, FONT_M16, line, Color::DarkGray);
+    { char fit[128];
+      ellipsize_to(fit, sizeof(fit), FONT_M16, line, card.width - 32);
+      draw_text(card.x + 16, card.y + 46, FONT_M16, fit, Color::DarkGray); }
     snprintf(line, sizeof(line), "Cash %s - trades %d - holds %d",
              cash, (int)s_stk.trades, (int)s_stk.holds);
-    draw_text(card.x + 16, card.y + 76, FONT_M16, line, Color::DarkGray);
+    { char fit[128];
+      ellipsize_to(fit, sizeof(fit), FONT_M16, line, card.width - 32);
+      draw_text(card.x + 16, card.y + 76, FONT_M16, fit, Color::DarkGray); }
     if (s_stk.realized_cents != 0) {
         char rz[24];
         picco_stocks_format_cents(s_stk.realized_cents, rz, sizeof(rz));
         snprintf(line, sizeof(line), "Locked-in P&L so far %s", rz);
-        draw_text(card.x + 16, card.y + 100, FONT_M14, line,
+        char fit[128];
+        ellipsize_to(fit, sizeof(fit), FONT_M14, line, card.width - 32);
+        draw_text(card.x + 16, card.y + 100, FONT_M14, fit,
                   Color::DarkGray);
     }
 
@@ -8595,7 +8539,9 @@ static void render_stocks_trade(Screen &screen)
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
     char src[96];
     stocks_source_label(src, sizeof(src));
-    draw_text_centered(g_w / 2, 676, FONT_M14, src, Color::DarkGray);
+    { char fit[128];
+       ellipsize_to(fit, sizeof(fit), FONT_M14, src, g_w - 28);
+       draw_text_centered(g_w / 2, 676, FONT_M14, fit, Color::DarkGray); }
     draw_text_centered(g_w / 2, 716, FONT_M14,
                        "Side buttons pick a stock", Color::DarkGray);
 }

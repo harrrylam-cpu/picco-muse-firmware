@@ -198,6 +198,72 @@ int main(void)
     CHECK(!picco_api_parse_tides("[]", 0, body, sizeof(body), sub, sizeof(sub)));
 
 
+    /* Feels-like absurdity falls back to temp (no lround UB). */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"apparent_temperature\":1e30,"
+        "\"weather_code\":0}}", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Feels 8C") != NULL);
+    CHECK(!picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":61.5}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    /* FX: wrong base / junk date not labelled CAD/USD reference. */
+    CHECK(!picco_api_parse_fx(
+        "[{\"date\":\"2026-12-18\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":0.69}]",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(picco_api_parse_fx(
+        "[{\"date\":\"2026-13-99\",\"base\":\"CAD\",\"quote\":\"USD\",\"rate\":0.69}]",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "2026-13") == NULL);
+    /* Alerts: malformed first feature doesn't hide the warning;
+     * type is sanitized to one line. */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":[{\"properties\":{}},"
+        "{\"properties\":{\"alert_name_en\":\"rain warning\","
+        "\"alert_type\":\"warn\\ning\","
+        "\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "rain warning") != NULL);
+    CHECK(strchr(sub, '\n') == NULL);
+    /* Accented text transliterates instead of losing letters. */
+    CHECK(picco_api_parse_wiki(
+        "{\"title\":\"Montr\\u00e9al\","
+        "\"extract\":\"A caf\\u00e9 city \u2014 really.\"}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Montreal:") != NULL);
+    CHECK(strstr(body, "cafe") != NULL);
+    /* Cache CRLF + absurd epoch + age floor. */
+    CHECK(picco_api_parse_cache("1766000000\r\nBody line\r\nSub\r\n",
+                                &epoch, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strcmp(body, "Body line") == 0);
+    CHECK(picco_api_parse_cache("1766000000\nBody line\r\nSub line\r\n",
+                                &epoch, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strcmp(body, "Body line") == 0);
+    CHECK(!picco_api_parse_cache("99999999999\nBody\nSub\n", &epoch,
+                                 body, sizeof(body), sub, sizeof(sub)));
+    picco_api_age_label(0, 1766000000LL, age, sizeof(age));
+    CHECK(strcmp(age, "cached") == 0);
+    /* Stocks validator: duplicates / hex price / future epoch. */
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.40,1766000000\nAAPL,271.40,1766000000\n"
+        "AAPL,271.40,1766000000\nAAPL,271.40,1766000000\n"));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,0x10,1766000000\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.40,99999999999\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+    /* Tides out of order: soonest first; junk ISO rejected. */
+    CHECK(picco_api_parse_tides(
+        "[{\"eventDate\":\"2026-12-19T03:49:00Z\",\"value\":2.12},"
+        "{\"eventDate\":\"2026-12-18T21:33:00Z\",\"value\":4.57}]",
+        1797616800LL, body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "high tide 4.6m") != NULL);
+    CHECK(!picco_api_parse_tide_station("[{\"id\":\"--------\"}]",
+                                        tid, sizeof(tid)));
+    CHECK(!picco_api_parse_tide_station(
+        "[{\"id\":\"5cebf1e43d0f4a073c4bc44d\",\"code\":\"99999\"}]",
+        tid, sizeof(tid)));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

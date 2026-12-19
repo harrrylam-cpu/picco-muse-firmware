@@ -62,9 +62,11 @@ bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
     double temp = 0, feels = 0, wind = 0, code = -1;
     bool ok = num_field(cur, "temperature_2m", &temp) &&
               num_field(cur, "weather_code", &code) &&
-              code >= 0 && code <= 99 && temp > -60 && temp < 60;
+              code >= 0 && code <= 99 && code == (int)code &&
+              temp > -60 && temp < 60;
     if (ok) {
-        if (!num_field(cur, "apparent_temperature", &feels)) feels = temp;
+        if (!num_field(cur, "apparent_temperature", &feels) ||
+            feels <= -60 || feels >= 60) feels = temp;
         if (!num_field(cur, "wind_speed_10m", &wind) || wind < 0 || wind > 300) wind = 0;
         snprintf(body, body_cap, "Vancouver %dC, %s. Feels %dC, wind %d km/h.",
                  (int)lround(temp), weather_text((int)code),
@@ -129,15 +131,28 @@ bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
     /* Frankfurter v2 /rates: [{"date":..,"base":"CAD","quote":"USD","rate":..}] */
     const cJSON *row = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : NULL;
     double rate = 0;
+    const cJSON *base = row ? cJSON_GetObjectItemCaseSensitive(row, "base") : NULL;
     const cJSON *quote = row ? cJSON_GetObjectItemCaseSensitive(row, "quote") : NULL;
     const cJSON *date = row ? cJSON_GetObjectItemCaseSensitive(row, "date") : NULL;
     bool ok = row && num_field(row, "rate", &rate) && rate > 0.1 && rate < 10 &&
+              cJSON_IsString(base) && strcmp(base->valuestring, "CAD") == 0 &&
               cJSON_IsString(quote) && strcmp(quote->valuestring, "USD") == 0;
     if (ok) {
         snprintf(body, body_cap, "CAD/USD %.4f. One loonie buys %.1f US cents.",
                  rate, rate * 100.0);
-        if (cJSON_IsString(date) && strlen(date->valuestring) == 10)
-            snprintf(sub, sub_cap, "Reference rate %.10s - Frankfurter", date->valuestring);
+        const char *ds = cJSON_IsString(date) ? date->valuestring : NULL;
+        bool date_ok = ds && strlen(ds) == 10 && ds[4] == '-' && ds[7] == '-';
+        if (date_ok)
+            for (int i = 0; i < 10; i++)
+                if (i != 4 && i != 7 && (ds[i] < '0' || ds[i] > '9'))
+                    date_ok = false;
+        if (date_ok) {
+            int mo = (ds[5] - '0') * 10 + ds[6] - '0';
+            int dy = (ds[8] - '0') * 10 + ds[9] - '0';
+            date_ok = mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31;
+        }
+        if (date_ok)
+            snprintf(sub, sub_cap, "Reference rate %.10s - Frankfurter", ds);
         else
             snprintf(sub, sub_cap, "Daily reference rate - Frankfurter");
     }
@@ -158,7 +173,40 @@ static void card_text(char *dst, size_t cap, const char *src)
     bool space = true;   /* also trims leading space */
     for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
         unsigned char c = *p;
-        if (c >= 0x80) continue;              /* UTF-8 byte: skip */
+        if (c >= 0x80) {
+            /* Transliterate common Latin-1 / punctuation instead of
+             * dropping letters ("Montreal" kept its e, smart quotes
+             * become plain ones); other UTF-8 is skipped whole. */
+            char rep = 0;
+            if (c == 0xC3 && p[1] >= 0x80 && p[1] <= 0xBF) {
+                int cp = 0xC0 + (p[1] & 0x3F);   /* U+00C0..U+00FF */
+                if ((cp >= 0xC0 && cp <= 0xC6) ||
+                    (cp >= 0xE0 && cp <= 0xE6)) rep = 'a';
+                else if (cp == 0xC7 || cp == 0xE7) rep = 'c';
+                else if ((cp >= 0xC8 && cp <= 0xCB) ||
+                         (cp >= 0xE8 && cp <= 0xEB)) rep = 'e';
+                else if ((cp >= 0xCC && cp <= 0xCF) ||
+                         (cp >= 0xEC && cp <= 0xEF)) rep = 'i';
+                else if (cp == 0xD1 || cp == 0xF1) rep = 'n';
+                else if ((cp >= 0xD2 && cp <= 0xD6) || cp == 0xD8 ||
+                         (cp >= 0xF2 && cp <= 0xF6) || cp == 0xF8) rep = 'o';
+                else if ((cp >= 0xD9 && cp <= 0xDC) ||
+                         (cp >= 0xF9 && cp <= 0xFC)) rep = 'u';
+                else if (cp == 0xDD || cp == 0xFD || cp == 0xFF) rep = 'y';
+                else if (cp == 0xDF) rep = 's';
+                p++;
+            } else if (c == 0xE2 && p[1] == 0x80 && p[2]) {
+                if (p[2] == 0x98 || p[2] == 0x99) rep = '\'';
+                else if (p[2] == 0x9C || p[2] == 0x9D) rep = '"';
+                else if (p[2] == 0x93 || p[2] == 0x94) rep = '-';
+                else if (p[2] == 0xA6) rep = '.';
+                p += 2;
+            } else {
+                while ((p[1] & 0xC0) == 0x80) p++;
+            }
+            if (!rep) continue;
+            c = (unsigned char)rep;
+        }
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
         if (c < 0x20) continue;
         if (c == ' ' && space) continue;
@@ -192,25 +240,33 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
         snprintf(body, body_cap, "No weather alerts for Metro Vancouver.");
         snprintf(sub, sub_cap, "Environment Canada");
     } else if (ok) {
-        const cJSON *f0 = cJSON_GetArrayItem(feats, 0);
-        const cJSON *props = f0 ? cJSON_GetObjectItemCaseSensitive(f0, "properties") : NULL;
-        const char *name = str_field(props, "alert_name_en");
-        const char *area = str_field(props, "feature_name_en");
-        const char *type = str_field(props, "alert_type");
-        ok = name != NULL;
-        if (ok) {
+        /* First feature with a usable name wins: one malformed
+         * feature must not hide a real warning behind it. */
+        ok = false;
+        const cJSON *feat;
+        cJSON_ArrayForEach(feat, feats) {
+            const cJSON *props =
+                cJSON_GetObjectItemCaseSensitive(feat, "properties");
+            const char *name = str_field(props, "alert_name_en");
+            if (!name) continue;
             char clean[128];
             card_text(clean, sizeof(clean), name);
-            if (area) {
-                char aclean[64];
-                card_text(aclean, sizeof(aclean), area);
+            if (!clean[0]) continue;
+            const char *area = str_field(props, "feature_name_en");
+            const char *type = str_field(props, "alert_type");
+            char aclean[64] = {0}, tclean[32] = {0};
+            if (area) card_text(aclean, sizeof(aclean), area);
+            if (type) card_text(tclean, sizeof(tclean), type);
+            if (aclean[0])
                 snprintf(body, body_cap, "%.90s - %.60s", clean, aclean);
-            } else {
+            else
                 snprintf(body, body_cap, "%.150s", clean);
-            }
             int n = cJSON_GetArraySize(feats);
             snprintf(sub, sub_cap, "Environment Canada %.20s%s",
-                     type ? type : "alert", n > 1 ? " (+more nearby)" : "");
+                     tclean[0] ? tclean : "alert",
+                     n > 1 ? " (+more nearby)" : "");
+            ok = true;
+            break;
         }
     }
     cJSON_Delete(root);
@@ -347,12 +403,17 @@ bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
     if (!root) return false;
     const cJSON *row = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : root;
     const char *v = str_field(row, "id");
-    bool ok = v && strlen(v) < id_cap && strlen(v) >= 8;
+    const char *code = str_field(row, "code");
+    bool ok = v && strlen(v) < id_cap && strlen(v) >= 8 &&
+              (!code || strcmp(code, "07735") == 0);
+    bool hex = false;
     if (ok) {
-        for (const char *p = v; *p; p++)
-            if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
-                  (*p >= 'A' && *p <= 'F') || *p == '-'))
-                ok = false;
+        for (const char *p = v; *p; p++) {
+            if ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
+                (*p >= 'A' && *p <= 'F')) hex = true;
+            else if (*p != '-') ok = false;
+        }
+        ok = ok && hex;   /* "--------" is not a station id */
     }
     if (ok) snprintf(id, id_cap, "%s", v);
     cJSON_Delete(root);
@@ -363,9 +424,30 @@ bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
 static bool iso_utc_epoch(const char *s, int64_t *out)
 {
     int y, mo, d, h, mi, sec = 0;
-    if (!s || strlen(s) < 16 ||
-        sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) < 5)
+    /* Strict digit positions: sscanf %d on a 20-digit year is UB,
+     * and "2026-2-3T4:5" is not the feed's shape. */
+    if (!s || strlen(s) < 16 || s[4] != '-' || s[7] != '-' ||
+        s[10] != 'T' || s[13] != ':')
         return false;
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 7 || i == 10 || i == 13) continue;
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    y = (s[0]-'0')*1000 + (s[1]-'0')*100 + (s[2]-'0')*10 + s[3]-'0';
+    mo = (s[5]-'0')*10 + s[6]-'0';
+    d = (s[8]-'0')*10 + s[9]-'0';
+    h = (s[11]-'0')*10 + s[12]-'0';
+    mi = (s[14]-'0')*10 + s[15]-'0';
+    if (s[16] == ':') {
+        if (s[17] < '0' || s[17] > '9' || s[18] < '0' || s[18] > '9')
+            return false;
+        sec = (s[17]-'0')*10 + s[18]-'0';
+        if (s[19] && s[19] != 'Z' && s[19] != '.' &&
+            s[19] != '+' && s[19] != '-')
+            return false;
+    } else if (s[16] && s[16] != 'Z') {
+        return false;
+    }
     static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
     int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
     if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) dmax = 29;
@@ -401,7 +483,6 @@ bool picco_api_parse_tides(const char *json, int64_t now_epoch,
         int n = 0;
         const cJSON *row;
         cJSON_ArrayForEach(row, root) {
-            if (n >= 8) break;
             const char *date = str_field(row, "eventDate");
             double v = 0;
             int64_t ep = 0;
@@ -409,9 +490,20 @@ bool picco_api_parse_tides(const char *json, int64_t now_epoch,
                 v < -2 || v > 20 || !iso_utc_epoch(date, &ep))
                 continue;
             if (ep < now_epoch - 1800) continue;   /* just past: skip */
-            when[n] = ep;
-            val[n] = v;
-            n++;
+            /* Keep the 8 earliest, sorted: feed order is not a
+             * promise, and "next tide" must be the soonest one. */
+            int at = n;
+            while (at > 0 && when[at - 1] > ep) at--;
+            if (at < 8 && (n < 8 || at < n)) {
+                int top = n < 8 ? n : 7;
+                for (int j = top; j > at; j--) {
+                    when[j] = when[j - 1];
+                    val[j] = val[j - 1];
+                }
+                when[at] = ep;
+                val[at] = v;
+                if (n < 8) n++;
+            }
         }
         if (n >= 2) {
             /* High vs low by neighbour comparison (hilo alternates). */
@@ -440,13 +532,18 @@ bool picco_api_parse_cache(const char *text, int64_t *epoch,
                            char *sub, size_t sub_cap)
 {
     if (!text || !epoch || !body || !sub || body_cap < 8 || sub_cap < 8) return false;
+    if (text[0] < '0' || text[0] > '9') return false;
     char *end = NULL;
     long long ep = strtoll(text, &end, 10);
-    if (end == text || !end || *end != '\n' || ep < 1700000000LL) return false;
+    if (end && *end == '\r') end++;   /* CRLF cache file */
+    if (end == text || !end || *end != '\n' || ep < 1700000000LL ||
+        ep > 4102444800LL) return false;
     const char *b = end + 1;
     const char *nl = strchr(b, '\n');
     if (!nl || nl == b) return false;
     size_t blen = (size_t)(nl - b);
+    if (blen && b[blen - 1] == '\r') blen--;   /* CRLF cache file */
+    if (!blen) return false;
     if (blen >= body_cap) return false;
     memcpy(body, b, blen);
     body[blen] = '\0';
@@ -462,7 +559,8 @@ bool picco_api_parse_cache(const char *text, int64_t *epoch,
 void picco_api_age_label(int64_t epoch, int64_t now, char *out, size_t cap)
 {
     if (!out || cap < 8) return;
-    if (now < 1700000000LL || epoch > now + 300) {
+    if (now < 1700000000LL || epoch < 1700000000LL ||
+        epoch > now + 300) {
         snprintf(out, cap, "cached");
         return;
     }
@@ -479,6 +577,8 @@ bool picco_api_parse_stocks(const char *text)
 {
     if (!text) return false;
     int good = 0;
+    char seen[16][9];
+    int nseen = 0;
     const char *p = text;
     while (*p) {
         const char *nl = strchr(p, '\n');
@@ -492,9 +592,15 @@ bool picco_api_parse_stocks(const char *text)
             if (c1 && c2 && c1 > line && c1 - line <= 8) {
                 char *end = NULL;
                 double price = strtod(c1 + 1, &end);
-                bool price_ok = end == c2;   /* "1abc" is not a price */
+                /* Plain decimal only: strtod also eats hex floats
+                 * ("0x10") and exponents GOOGLEFINANCE never sends. */
+                bool price_ok = end == c2 && c1[1] >= '0' && c1[1] <= '9';
+                for (char *q = c1 + 1; q < c2; q++)
+                    if (!((*q >= '0' && *q <= '9') || *q == '.'))
+                        price_ok = false;
                 long long epoch = strtoll(c2 + 1, &end, 10);
-                bool epoch_ok = end > c2 + 1 &&
+                bool epoch_ok = c2[1] >= '0' && c2[1] <= '9' &&
+                    end > c2 + 1 && epoch <= 4102444800LL &&
                     (*end == '\0' || (*end == '\r' && end[1] == '\0'));
                 bool sym_ok = true;
                 for (char *q = line; q < c1; q++)
@@ -502,8 +608,22 @@ bool picco_api_parse_stocks(const char *text)
                         sym_ok = false;
                 if (sym_ok && price_ok && epoch_ok &&
                     price > 0.01 && price < 100000.0 &&
-                    epoch > 1700000000LL)
-                    good++;
+                    epoch > 1700000000LL) {
+                    /* Unique symbols only: 4 copies of AAPL must not
+                     * replace a full cache with a 1-symbol one. */
+                    char sym[9];
+                    size_t sl = (size_t)(c1 - line);
+                    memcpy(sym, line, sl);
+                    sym[sl] = '\0';
+                    bool dup = false;
+                    for (int i = 0; i < nseen; i++)
+                        if (strcmp(seen[i], sym) == 0) dup = true;
+                    if (!dup && nseen < 16) {
+                        memcpy(seen[nseen], sym, sl + 1);
+                        nseen++;
+                        good++;
+                    }
+                }
             }
         }
         if (!nl) break;
@@ -623,7 +743,9 @@ static bool cache_epoch(const char *path, int64_t *epoch)
     long long ep = strtoll(head, &end, 10);
     /* Same shape parse_cache requires: "1700000000junk" is corrupt,
      * not fresh — else the card never refreshes. */
-    if (end == head || !end || *end != '\n' || ep < 1700000000LL)
+    if (end && *end == '\r') end++;
+    if (end == head || !end || *end != '\n' || ep < 1700000000LL ||
+        ep > 4102444800LL)
         return false;
     *epoch = (int64_t)ep;
     return true;
@@ -747,9 +869,20 @@ static bool write_cache(const char *path, const char *body, const char *sub)
     snprintf(tmp, sizeof(tmp), "%.100s.part", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return false;
+    /* One line each, whatever a parser let through: a stray
+     * newline would shift the cache format's lines. */
+    char clean_body[192], clean_sub[80];
+    snprintf(clean_body, sizeof(clean_body), "%.180s", body);
+    snprintf(clean_sub, sizeof(clean_sub), "%.70s", sub);
+    for (char *p = clean_body; *p; p++)
+        if (*p == '\n' || *p == '\r') *p = ' ';
+    for (char *p = clean_sub; *p; p++)
+        if (*p == '\n' || *p == '\r') *p = ' ';
     long long now = (long long)time(NULL);
-    int expect = snprintf(NULL, 0, "%lld\n%.180s\n%.70s\n", now, body, sub);
-    int wrote = fprintf(f, "%lld\n%.180s\n%.70s\n", now, body, sub);
+    int expect = snprintf(NULL, 0, "%lld\n%s\n%s\n", now,
+                          clean_body, clean_sub);
+    int wrote = fprintf(f, "%lld\n%s\n%s\n", now,
+                        clean_body, clean_sub);
     /* Short write (SD full mid-line) must not cache as fresh. */
     bool ok = expect > 0 && wrote == expect && !ferror(f);
     if (fclose(f) != 0) ok = false;
@@ -794,8 +927,9 @@ static void fetch_task(void *arg)
                 char url[512], etok[128 * 3 + 1];
                 url_encode_tok(token, etok, sizeof(etok));
                 /* Reject (don't truncate) an over-long GAS URL. */
-                if (snprintf(url, sizeof(url), "%s?action=stocks&token=%s",
-                             gas, etok) >= (int)sizeof(url))
+                if (snprintf(url, sizeof(url), "%s%saction=stocks&token=%s",
+                             gas, strchr(gas, '?') ? "&" : "?", etok) >=
+                    (int)sizeof(url))
                     url[0] = '\0';
                 char *text = url[0] ? fetch_json(url) : NULL;
                 if (text && picco_api_parse_stocks(text)) {

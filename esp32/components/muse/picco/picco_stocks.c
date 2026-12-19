@@ -39,6 +39,7 @@ int picco_stocks_index(const char *symbol)
 
 void picco_stocks_snapshot(picco_stock_prices_t *out)
 {
+    if (!out) return;
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < PICCO_STOCK_COUNT; i++)
         out->price_cents[i] = SNAPSHOT_CENTS[i];
@@ -115,7 +116,9 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
                             q++;
                             edigits++;
                         }
-                        if (edigits && (*q == '\0' || *q == ' ')) {
+                        while (*q == ' ' || *q == '\t') q++;
+                        if (edigits && *q == '\0' &&
+                            epoch >= 1700000000LL) {
                             p->price_cents[idx] = cents;  /* last line wins */
                             epochs[idx] = epoch;
                             if (!seen[idx]) { seen[idx] = true; applied++; }
@@ -144,12 +147,18 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
 void picco_stocks_reset(picco_stocks_game_t *g,
                         const picco_stock_prices_t *p, int64_t now_epoch)
 {
+    if (!g) return;
     memset(g, 0, sizeof(*g));
     g->magic = PICCO_STOCKS_MAGIC;
     g->version = 1;
     g->cash_cents = PICCO_STOCKS_STARTER_CENTS;
-    for (int i = 0; i < PICCO_STOCK_COUNT; i++)
-        g->start_price_cents[i] = p ? p->price_cents[i] : SNAPSHOT_CENTS[i];
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        int32_t px = p ? p->price_cents[i] : SNAPSHOT_CENTS[i];
+        /* A zero/absurd anchor would fail validate() on reload and
+         * wipe the new game; fall back to the snapshot price. */
+        g->start_price_cents[i] =
+            px > 0 && px <= 100000000 ? px : SNAPSHOT_CENTS[i];
+    }
     g->started_epoch = now_epoch > 0 ? now_epoch : 0;
 }
 
@@ -160,12 +169,17 @@ bool picco_stocks_validate(const picco_stocks_game_t *g)
     if (g->cash_cents < 0 || g->cash_cents > 2000000000) return false;
     if (g->realized_cents < -2000000000LL || g->realized_cents > 2000000000LL)
         return false;
-    if (g->trades < 0 || g->holds < 0) return false;
+    if (g->trades < 0 || g->trades > 1000000000 ||
+        g->holds < 0 || g->holds > 1000000000) return false;
+    if (g->started_epoch != 0 &&
+        (g->started_epoch < 1700000000LL ||
+         g->started_epoch > 4102444800LL)) return false;
     for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
         if (g->shares[i] < 0 || g->shares[i] > 1000000) return false;
         if (g->avg_cost_cents[i] < 0 || g->avg_cost_cents[i] > 100000000) return false;
         if (g->shares[i] == 0 && g->avg_cost_cents[i] != 0) return false;
-        if (g->start_price_cents[i] <= 0) return false;
+        if (g->start_price_cents[i] <= 0 ||
+            g->start_price_cents[i] > 100000000) return false;
     }
     return true;
 }
@@ -189,7 +203,7 @@ int picco_stocks_buy(picco_stocks_game_t *g,
     g->shares[i] += qty;
     g->avg_cost_cents[i] = (int32_t)(basis / g->shares[i]);
     g->cash_cents -= (int32_t)cost;
-    g->trades++;
+    if (g->trades < 1000000000) g->trades++;
     return PICCO_STOCKS_OK;
 }
 
@@ -201,7 +215,7 @@ int picco_stocks_sell(picco_stocks_game_t *g,
     int64_t proceeds = (int64_t)p->price_cents[i] * qty;
     int64_t new_cash = (int64_t)g->cash_cents + proceeds;
     int64_t new_realized = (int64_t)g->realized_cents +
-        (int64_t)(p->price_cents[i] - g->avg_cost_cents[i]) * qty;
+        ((int64_t)p->price_cents[i] - g->avg_cost_cents[i]) * qty;
     /* int64 math, int32 storage: a moonshot price must not wrap
      * cash/realized negative. Reject unchanged (validate() caps
      * cash at 2e9, so stay inside what a reload would accept). */
@@ -212,20 +226,20 @@ int picco_stocks_sell(picco_stocks_game_t *g,
     g->shares[i] -= qty;
     if (g->shares[i] == 0) g->avg_cost_cents[i] = 0;
     g->cash_cents = (int32_t)new_cash;
-    g->trades++;
+    if (g->trades < 1000000000) g->trades++;
     return PICCO_STOCKS_OK;
 }
 
 void picco_stocks_hold(picco_stocks_game_t *g)
 {
-    if (g) g->holds++;
+    if (g && g->holds < 1000000000) g->holds++;
 }
 
 int picco_stocks_max_buy(const picco_stocks_game_t *g,
                          const picco_stock_prices_t *p, int i)
 {
     if (!g || !p || i < 0 || i >= PICCO_STOCK_COUNT ||
-        p->price_cents[i] <= 0)
+        p->price_cents[i] <= 0 || g->cash_cents <= 0)
         return 0;
     return g->cash_cents / p->price_cents[i];
 }
@@ -276,7 +290,11 @@ int64_t picco_stocks_bench_cents(const picco_stocks_game_t *g,
     for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
         int32_t start = g->start_price_cents[i];
         if (start <= 0) start = SNAPSHOT_CENTS[i];
-        ppm += (int64_t)p->price_cents[i] * 1000000 / start;
+        if (p->price_cents[i] <= 0) continue;
+        /* Cap each name at 100x: an absurd price/start pair must
+         * not overflow the starter*ppm product below. */
+        int64_t one = (int64_t)p->price_cents[i] * 1000000 / start;
+        ppm += one > 100000000LL ? 100000000LL : one;
     }
     return (int64_t)PICCO_STOCKS_STARTER_CENTS * ppm /
            (1000000LL * PICCO_STOCK_COUNT);
@@ -313,14 +331,14 @@ const char *picco_stocks_coach(const picco_stocks_game_t *g,
         return "Mostly cash. Safe, but the basket may pass you.";
     if (total > picco_stocks_bench_cents(g, p))
         return "Beating the do-nothing basket. Keep it simple.";
-    return CALM[(g->trades + g->holds) % 4];
+    return CALM[((int64_t)g->trades + g->holds) % 4];
 }
 
 void picco_stocks_format_cents(int64_t cents, char *out, size_t cap)
 {
     if (!out || cap == 0) return;
     bool neg = cents < 0;
-    uint64_t v = neg ? (uint64_t)(-cents) : (uint64_t)cents;
+    uint64_t v = neg ? (uint64_t)(-(cents + 1)) + 1 : (uint64_t)cents;
     uint64_t dollars = v / 100;
     unsigned rem = (unsigned)(v % 100);
     /* Dollar digits with thousands commas, built right to left. */

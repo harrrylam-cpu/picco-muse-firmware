@@ -204,6 +204,38 @@ int main(void)
     picco_stocks_format_cents(500000, buf, 4);   /* truncates safely */
     CHECK(buf[3] == '\0');
 
+    /* Old-epoch / trailing-junk cache lines are ignored. */
+    picco_stocks_snapshot(&p);
+    applied = picco_stocks_apply_cache(&p,
+        "AAPL,100.00,123\n"
+        "NVDA,200.00,1766000000 junk\n"
+        "MSFT,300.00,1766000000 \n");
+    CHECK(applied == 1);
+    CHECK(p.price_cents[picco_stocks_index("MSFT")] == 30000);
+    /* Reset with a zero anchor falls back, still validates. */
+    picco_stocks_snapshot(&p);
+    p.price_cents[0] = 0;
+    picco_stocks_reset(&g, &p, 0);
+    CHECK(picco_stocks_validate(&g));
+    CHECK(g.start_price_cents[0] > 0);
+    /* Bench cap: absurd price cannot overflow. */
+    p.price_cents[0] = 2000000000;
+    CHECK(picco_stocks_bench_cents(&g, &p) > 0);
+    /* Counter saturation + max_buy with no cash. */
+    g.trades = 1000000000; g.holds = 1000000000;
+    picco_stocks_hold(&g);
+    CHECK(g.holds == 1000000000);
+    CHECK(picco_stocks_coach(&g, &p)[0]);
+    g.cash_cents = 0;
+    CHECK(picco_stocks_max_buy(&g, &p, aapl) == 0);
+    bad = g; bad.trades = 2000000000;
+    CHECK(!picco_stocks_validate(&bad));
+    bad = g; bad.started_epoch = 123;
+    CHECK(!picco_stocks_validate(&bad));
+    /* INT64_MIN formatting does not UB. */
+    picco_stocks_format_cents(-9223372036854775807LL - 1, buf, sizeof(buf));
+    CHECK(buf[0] == '-');
+
     if (failures) printf("%d failures\n", failures);
     else printf("all stocks tests passed\n");
     return failures ? 1 : 0;
