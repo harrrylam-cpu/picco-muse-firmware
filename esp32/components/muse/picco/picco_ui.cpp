@@ -7952,11 +7952,14 @@ static void stocks_save(void)
 {
     if (!s_stk_started) return;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "stk_game", &s_stk, sizeof(s_stk));
-        nvs_commit(h);
+    esp_err_t e = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "stk_game", &s_stk, sizeof(s_stk));
+        if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
+    if (e != ESP_OK)
+        ESP_LOGW("picco.ui", "stocks save failed: %s", esp_err_to_name(e));
 }
 
 static void stocks_load_game(void)
@@ -8106,8 +8109,13 @@ static void stocks_source_label(char *out, size_t cap)
         char age[24];
         picco_api_age_label(s_stk_prices.epoch, (int64_t)time(nullptr),
                             age, sizeof(age));
-        snprintf(out, cap, "Live prices, updated %s - paper only",
-                 age);
+        if (s_stk_prices.applied > 0 &&
+            s_stk_prices.applied < PICCO_STOCK_COUNT)
+            snprintf(out, cap, "%d/%d live, updated %s - paper only",
+                     s_stk_prices.applied, PICCO_STOCK_COUNT, age);
+        else
+            snprintf(out, cap, "Live prices, updated %s - paper only",
+                     age);
     } else {
         snprintf(out, cap, "Starter prices (%s) - not live - paper only",
                  picco_stocks_snapshot_date());

@@ -158,10 +158,12 @@ bool picco_stocks_validate(const picco_stocks_game_t *g)
     if (!g || g->magic != PICCO_STOCKS_MAGIC || g->version != 1)
         return false;
     if (g->cash_cents < 0 || g->cash_cents > 2000000000) return false;
+    if (g->realized_cents < -2000000000LL || g->realized_cents > 2000000000LL)
+        return false;
     if (g->trades < 0 || g->holds < 0) return false;
     for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
         if (g->shares[i] < 0 || g->shares[i] > 1000000) return false;
-        if (g->avg_cost_cents[i] < 0) return false;
+        if (g->avg_cost_cents[i] < 0 || g->avg_cost_cents[i] > 100000000) return false;
         if (g->shares[i] == 0 && g->avg_cost_cents[i] != 0) return false;
         if (g->start_price_cents[i] <= 0) return false;
     }

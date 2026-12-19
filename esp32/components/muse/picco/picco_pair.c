@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 
 static const char *TAG = "picco.pair";
 
@@ -26,6 +27,7 @@ static volatile bool s_busy, s_cancel;
 static bool s_psram_task;              /* stack in PSRAM: must not write flash itself */
 static char s_pending_token[128];      /* saved to NVS by the UI task (internal stack) */
 static char s_pending_gas[256];
+static volatile bool s_pending_ready;  /* set only after both copies complete */
 
 static bool wifi_up(void)
 {
@@ -71,7 +73,7 @@ static cJSON *get_json(const char *url)
     int code = c ? esp_http_client_get_status_code(c) : 0;
     if (c) esp_http_client_cleanup(c);
     cJSON *r = (err == ESP_OK && code == 200) ? cJSON_Parse(buf) : NULL;
-    if (!r) ESP_LOGW(TAG, "GET failed: %s, HTTP %d", esp_err_to_name(err), code);
+    if (!r) ESP_LOGW(TAG, "GET failed: %s, HTTP %d, body %u B", esp_err_to_name(err), code, (unsigned)b.len);
     free(buf);
     return r;
 }
@@ -101,7 +103,8 @@ static void pair_task(void *arg)
     cJSON *r = get_json(url);
     const cJSON *code = r ? cJSON_GetObjectItem(r, "code") : NULL;
     const cJSON *page = r ? cJSON_GetObjectItem(r, "url") : NULL;
-    if (!cJSON_IsString(code)) {
+    if (!cJSON_IsString(code) || !code->valuestring[0] ||
+        strlen(code->valuestring) >= sizeof(s_st.code)) {
         cJSON_Delete(r);
         set_status("Couldn't reach your Apps Script (Wi-Fi?)");
         goto done;
@@ -113,29 +116,49 @@ static void pair_task(void *arg)
                            : "Set PAIR_PAGE_URL in the script, then try again");
     if (!s_st.url[0]) goto done;
 
-    /* Poll for up to 10 minutes. */
-    for (int i = 0; i < 150 && !s_cancel; ++i) {
+    /* Poll for up to 10 minutes of wall time (not iterations: a slow
+     * request must not stretch this to an hour holding s_busy). */
+    int64_t deadline = esp_timer_get_time() + 600LL * 1000000;
+    int net_fails = 0, expired = 0;
+    while (!s_cancel && esp_timer_get_time() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(4000));
         snprintf(url, sizeof(url), "%s?action=pair_poll&code=%s", gas, s_st.code);
         cJSON *p = get_json(url);
-        if (!p) continue;
+        if (!p) {
+            if (++net_fails == 3)
+                set_status("Connection lost, retrying...");
+            continue;
+        }
+        net_fails = 0;
         const cJSON *ok = cJSON_GetObjectItem(p, "ok"), *st = cJSON_GetObjectItem(p, "status"),
                     *t = cJSON_GetObjectItem(p, "token");
         if (!cJSON_IsTrue(ok)) {
             cJSON_Delete(p);
-            set_status("The code expired. Open sign-in again");
-            goto done;
+            if (++expired >= 3) {  /* one transient error must not kill pairing */
+                set_status("The code expired. Open sign-in again");
+                goto done;
+            }
+            continue;
         }
-        if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0 && cJSON_IsString(t)) {
+        expired = 0;
+        if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0 &&
+            cJSON_IsString(t) && t->valuestring[0] &&
+            strlen(t->valuestring) < sizeof(s_pending_token)) {
             if (s_psram_task) {   /* NVS writes need an internal stack: hand it to the UI task */
                 strlcpy(s_pending_gas, gas, sizeof(s_pending_gas));
                 strlcpy(s_pending_token, t->valuestring, sizeof(s_pending_token));
+                s_pending_ready = true;  /* gate opens only after both copies */
             } else {
                 picco_sync_set_credentials(gas, t->valuestring);
             }
             s_st.linked = true;
             cJSON_Delete(p);
             set_status("Linked. Drive sync and AI are on");
+            goto done;
+        }
+        if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0) {
+            cJSON_Delete(p);
+            set_status("Sign-in token invalid. Open sign-in again");
             goto done;
         }
         cJSON_Delete(p);
@@ -172,12 +195,17 @@ esp_err_t picco_pair_start(void)
     return ESP_ERR_NO_MEM;
 }
 
-void picco_pair_cancel(void) { s_cancel = true; }
+void picco_pair_cancel(void)
+{
+    s_cancel = true;
+    if (s_busy) set_status("Cancelling...");
+}
 
 void picco_pair_get_status(picco_pair_status_t *out)
 {
     if (!out) return;
-    if (s_pending_token[0]) {   /* UI task: safe to write NVS here */
+    if (s_pending_ready) {   /* UI task: safe to write NVS here */
+        s_pending_ready = false;
         picco_sync_set_credentials(s_pending_gas, s_pending_token);
         s_pending_token[0] = '\0';
     }

@@ -25,6 +25,7 @@ void picco_says_init(picco_says_t *g, uint32_t seed)
 int picco_says_next_level(picco_says_t *g)
 {
     if (g->over) return g->len;
+    if (g->len > 0 && g->pos < g->len) return g->len;  /* double-call guard */
     g->level++;
     int want = g->level + 2;
     if (want > PICCO_SAYS_MAX) want = PICCO_SAYS_MAX;
