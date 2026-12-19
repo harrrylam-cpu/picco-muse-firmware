@@ -37,6 +37,12 @@ int main(void)
                                 ext, sizeof(ext)));
     CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/comics/a.png\"x",
                                 ext, sizeof(ext)));
+    /* Uppercase scheme is still https, not an unshowable format;
+     * userinfo disguising the real host is refused. */
+    CHECK(picco_comics_img_ext("HTTPS://imgs.xkcd.com/comics/a.png",
+                               ext, sizeof(ext)) && strcmp(ext, "png") == 0);
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com@evil.example/a.png",
+                                ext, sizeof(ext)));
     {
         char buf[8];
         picco_comics_copy_utf8(buf, sizeof(buf), "caf\xc3\xa9x");
@@ -49,6 +55,9 @@ int main(void)
         CHECK(buf[0] == '\0');
         picco_comics_copy_utf8(buf, 1, "abc");
         CHECK(buf[0] == '\0');
+        /* BOM from a Windows-written sidecar is not title text. */
+        picco_comics_copy_utf8(buf, sizeof(buf), "\xef\xbb\xbfHi");
+        CHECK(strcmp(buf, "Hi") == 0);
     }
 
     int num = 0;
@@ -67,6 +76,9 @@ int main(void)
     CHECK(!picco_comics_cache_name("3338.gif", &num, &is_image));
     CHECK(!picco_comics_cache_name("3338", &num, &is_image));
     CHECK(!picco_comics_cache_name("", &num, &is_image));
+    /* Leading zeros never match the canonical probe/delete names. */
+    CHECK(!picco_comics_cache_name("03338.png", &num, &is_image));
+    CHECK(!picco_comics_cache_name("01.json", &num, &is_image));
 
     /* Tri-state render: only UNDECODABLE may be negative-cached, so
      * the three outcomes must stay distinct (OOM/short-read retry). */
@@ -110,6 +122,9 @@ int main(void)
         CHECK(!picco_comics_smbc_name(NULL, &img, NULL, NULL, NULL));
         CHECK(!picco_comics_smbc_name("2026", &img, NULL, NULL, NULL));
         CHECK(!picco_comics_smbc_name("20260230-brain.png", &img, NULL, NULL, NULL));
+        /* Exactly one dot: dotted stems double-count a strip. */
+        CHECK(!picco_comics_smbc_name("20261217-brain.v2.png", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20261217-brain.png.txt", &img, NULL, NULL, NULL));
         CHECK(picco_comics_smbc_name("20280229-brain.png", &img, NULL, NULL, NULL));
         /* String sort = chronological (newest-first listing relies on it). */
         CHECK(strcmp("20261217-b.png", "20261216-z.png") > 0);
@@ -135,6 +150,17 @@ int main(void)
         picco_comics_copy_utf8(buf, sizeof(buf), "a\rb\tc\x7f d\ne");
         CHECK(strcmp(buf, "ab c d\ne") == 0);
     }
+
+    /* Prefetch follows the scroll direction, skips #404, and
+     * never speculates past the known latest. */
+    CHECK(picco_comics_prefetch_num(3000, 1, 3338) == 2999);
+    CHECK(picco_comics_prefetch_num(3000, -1, 3338) == 3001);
+    CHECK(picco_comics_prefetch_num(3338, -1, 3338) == 0);
+    CHECK(picco_comics_prefetch_num(3338, -1, 0) == 0);
+    CHECK(picco_comics_prefetch_num(405, 1, 3338) == 403);
+    CHECK(picco_comics_prefetch_num(403, -1, 3338) == 405);
+    CHECK(picco_comics_prefetch_num(1, 1, 3338) == 0);
+    CHECK(picco_comics_prefetch_num(0, 1, 3338) == 0);
 
     if (failures) {
         printf("%d failures\n", failures);

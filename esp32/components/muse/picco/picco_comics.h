@@ -30,7 +30,8 @@ extern "C" {
 #define PICCO_SMBC_DIR "/sdcard/comics/smbc"
 
 typedef struct {
-    int num;              /* xkcd number, > 0 */
+    int num;              /* xkcd number, > 0; SMBC index + 1 */
+    int total;            /* SMBC strips on card; 0 = unknown (xkcd) */
     int year, month, day; /* 0 when unknown */
     char title[96];
     char alt[320];        /* the hover text */
@@ -64,6 +65,12 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
 /* Same SMBC strip under two extensions ("...-brain.png" vs
  * "...-brain.jpg"): stems equal, extensions differ. Pure. */
 bool picco_comics_smbc_same_stem(const char *a, const char *b);
+
+/* Next comic to warm in the scroll direction (dir > 0 older,
+ * dir < 0 newer), or 0 for none: newer only when a newer comic is
+ * known to exist (latest > num, so no speculative 404), and the
+ * missing #404 is skipped both ways. Pure, host-tested. */
+int picco_comics_prefetch_num(int num, int dir, int latest);
 
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */
@@ -118,6 +125,14 @@ int picco_smbc_load(int index, picco_comic_t *out,
                     char *img_path, size_t img_cap,
                     char *err, size_t err_cap);
 int picco_smbc_count(void);
+
+/* Current newest-first index of a strip filename, or -1 when it is
+ * no longer listed. SMBC positions are folder indices, so a sync
+ * that adds a newer strip shifts every index: resolve the shown
+ * strip by name before stepping, or Older reloads the same strip
+ * and Newer dead-ends. May return >= PICCO_COMICS_CACHE_KEEP for a
+ * strip pushed past the loadable window. */
+int picco_smbc_index_of(const char *name);
 
 /* 2x zoom render centred at cx/cy permille of the fitted comic
  * (double-tap finger centre, like manga). Same tri-state. */

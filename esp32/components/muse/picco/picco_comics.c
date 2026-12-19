@@ -8,9 +8,20 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
 {
     if (!url || !out || cap < 5) return false;
     out[0] = '\0';
-    if (strncmp(url, "https://", 8) != 0) return false;
+    /* Scheme is case-insensitive: an "HTTPS://" img URL must not
+     * negative-cache the comic as an unshowable format. */
+    static const char scheme[] = "https://";
+    for (int i = 0; i < 8; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != scheme[i]) return false;
+    }
     if (url[8] == '\0' || url[8] == '/' || url[8] == '?' || url[8] == '#')
         return false;   /* no host */
+    /* No userinfo: "https://imgs.xkcd.com@evil.example/a.png"
+     * reads as xkcd but downloads from the other host. */
+    for (const char *p = url + 8; *p && *p != '/' && *p != '?' && *p != '#'; p++)
+        if (*p == '@') return false;
     for (const char *p = url; *p; p++)
         if ((unsigned char)*p <= ' ' || *p == '"' || *p == '\\' ||
             *p == '<' || *p == '>')
@@ -45,6 +56,10 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
     if (!out || cap == 0) return;
     out[0] = '\0';
     if (!src) return;
+    /* A BOM (Windows-written SMBC sidecar) is not title text. */
+    if ((unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB &&
+        (unsigned char)src[2] == 0xBF)
+        src += 3;
     size_t n = strlen(src);
     if (n >= cap) n = cap - 1;
     /* Back off a split multi-byte tail: count trailing continuations,
@@ -77,7 +92,10 @@ bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
     if (!name || !num || !is_image) return false;
     long v = 0;
     const char *p = name;
-    if (*p < '0' || *p > '9') return false;
+    /* No leading zeros: "03338.png" counted in the prune scan but
+     * every probe/delete uses the canonical name, so it could
+     * never be shown or pruned. */
+    if (*p < '1' || *p > '9') return false;
     while (*p >= '0' && *p <= '9') {
         v = v * 10 + (*p - '0');
         if (v > 1000000) return false;
@@ -119,7 +137,14 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
     const char *slug = name + 9;
     const char *dot = NULL;
     for (const char *p = slug; *p; p++) {
-        if (*p == '.') { dot = p; continue; }
+        if (*p == '.') {
+            /* Exactly one dot: "brain.v2.png" / "brain.png.txt"
+             * are not synced names, and listing them double-counts
+             * a strip under a stem its sidecar never matches. */
+            if (dot) return false;
+            dot = p;
+            continue;
+        }
         if (dot) continue;   /* extension checked below */
         bool ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
                   *p == '-' || *p == '_';
@@ -149,6 +174,18 @@ bool picco_comics_smbc_same_stem(const char *a, const char *b)
     const char *da = strrchr(a, '.'), *db = strrchr(b, '.');
     return da && db && (da - a) == (db - b) &&
            strncmp(a, b, (size_t)(da - a)) == 0;
+}
+
+int picco_comics_prefetch_num(int num, int dir, int latest)
+{
+    if (num <= 0) return 0;
+    int next = dir < 0 ? num + 1 : num - 1;
+    if (next == 404) next += dir < 0 ? 1 : -1;   /* the missing one */
+    if (next < 1) return 0;
+    /* Newer only when known to exist: prefetching past the latest
+     * is a speculative 404 on every turn at the newest comic. */
+    if (dir < 0 && latest <= num) return 0;
+    return next;
 }
 
 #ifdef ESP_PLATFORM
@@ -224,6 +261,20 @@ static bool rename_swap(const char *part, const char *dest)
     }
     if (had) rename(bak, dest);
     return false;
+}
+
+/* Crash mid-swap parks the previous copy in .bak with the
+ * canonical name missing: put it back before reading, or a torn
+ * sidecar/image/.bad forces a re-download (and fails offline).
+ * No-op when the canonical file exists (a stale .bak beside it is
+ * prune's job). Caller holds the comics mutex where one applies. */
+static void restore_bak(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+    char bak[160];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) < (int)sizeof(bak))
+        rename(bak, path);
 }
 
 /* --- HTTP ------------------------------------------------------------ */
@@ -510,6 +561,7 @@ static bool read_sidecar(int num, picco_comic_t *out)
 {
     char path[96];
     sidecar_path(num, path, sizeof(path));
+    restore_bak(path);
     long size = 0;
     if (!file_size(path, &size) || size <= 0 || size > COMICS_JSON_MAX)
         return false;
@@ -567,6 +619,7 @@ static bool read_bad(int num, char *err, size_t err_cap)
 {
     char path[96];
     snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    restore_bak(path);
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     char line[96] = {0};
@@ -615,6 +668,7 @@ static bool cached_image(int num, char *out, size_t cap)
     for (int i = 0; i < 3; i++) {
         snprintf(paths[i], sizeof(paths[i]),
                  PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
+        restore_bak(paths[i]);
         struct stat st;
         if (stat(paths[i], &st) != 0 || !S_ISREG(st.st_mode) ||
             st.st_size <= 0)
@@ -632,7 +686,7 @@ static bool cached_image(int num, char *out, size_t cap)
     return true;
 }
 
-static int newest_cached(void)
+static int newest_cached_below(int limit)
 {
     DIR *d = opendir(PICCO_COMICS_DIR);
     if (!d) return 0;
@@ -642,11 +696,29 @@ static int newest_cached(void)
         int num;
         bool is_image;
         if (picco_comics_cache_name(e->d_name, &num, &is_image) && is_image &&
-            num > best)
+            num < limit && num > best)
             best = num;
     }
     closedir(d);
     return best;
+}
+
+/* Newest saved comic that actually loads (sidecar + image),
+ * stepping past a torn sidecar instead of failing the offline
+ * open on the newest image alone. Bounded attempts. */
+static bool load_newest_cached(picco_comic_t *out,
+                               char *img_path, size_t img_cap)
+{
+    int limit = 1000001;
+    for (int tries = 0; tries < 16; tries++) {
+        int cached = newest_cached_below(limit);
+        if (cached <= 0) return false;
+        if (read_sidecar(cached, out) &&
+            cached_image(cached, img_path, img_cap))
+            return true;
+        limit = cached;
+    }
+    return false;
 }
 
 /* Cache cap, counted over every cached comic (image and/or sidecar
@@ -764,6 +836,19 @@ static void prune_cache(int keep_num, bool latest_fetch)
 
 /* --- Load ------------------------------------------------------------ */
 
+/* Latest fetch failed: the newest saved comic beats an error
+ * screen, with the reason kept in the status line. */
+static bool latest_fallback(picco_comic_t *out,
+                            char *img_path, size_t img_cap,
+                            char *err, size_t err_cap, const char *why)
+{
+    if (!load_newest_cached(out, img_path, img_cap)) return false;
+    if (err && err_cap)
+        snprintf(err, err_cap, "%.70s - newest saved comic", why);
+    prune_cache(out->num, true);
+    return true;
+}
+
 static int load_locked(int num, picco_comic_t *out,
                        char *img_path, size_t img_cap,
                        char *err, size_t err_cap)
@@ -808,15 +893,14 @@ static int load_locked(int num, picco_comic_t *out,
             return 2;
         }
         if (code != 200 || !json) {
-            /* Offline open: the newest saved comic beats an error. */
             if (num == 0) {
-                int cached = newest_cached();
-                if (cached > 0 && read_sidecar(cached, out) &&
-                    cached_image(cached, img_path, img_cap)) {
-                    comics_err(err, err_cap,
-                               "Offline - newest saved comic");
+                char why[96];
+                snprintf(why, sizeof(why), "%s",
+                         err && err[0] ? err : "Offline");
+                if (latest_fallback(out, img_path, img_cap,
+                                    err, err_cap, why))
                     return 0;
-                }
+                comics_err(err, err_cap, why);
             }
             return -1;
         }
@@ -824,6 +908,10 @@ static int load_locked(int num, picco_comic_t *out,
         if (ok) write_sidecar(out->num, json);
         free(json);
         if (!ok) {
+            if (num == 0 && latest_fallback(out, img_path, img_cap,
+                                            err, err_cap,
+                                            "Bad xkcd reply"))
+                return 0;
             comics_err(err, err_cap, "Bad xkcd reply");
             return -1;
         }
@@ -850,6 +938,16 @@ static int load_locked(int num, picco_comic_t *out,
     if (rc == 0 && strlcpy(img_path, dest, img_cap) >= img_cap) rc = -1;
     if (rc == 1) write_bad(out->num, err);
     if (rc >= 0) prune_cache(out->num, num == 0);
+    if (rc == -1 && num == 0) {
+        /* Today's image failed transiently: newest saved beats an
+         * error screen (its sidecar is already written for retry). */
+        char why[96];
+        snprintf(why, sizeof(why), "%s",
+                 err && err[0] ? err : "Comic download failed");
+        if (latest_fallback(out, img_path, img_cap, err, err_cap, why))
+            return 0;
+        comics_err(err, err_cap, why);
+    }
     return rc;
 }
 
@@ -1032,6 +1130,18 @@ int picco_smbc_count(void)
     return n < 0 ? 0 : n;
 }
 
+int picco_smbc_index_of(const char *name)
+{
+    if (!name || !name[0]) return -1;
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int n = smbc_list(&names);
+    int idx = -1;
+    for (int i = 0; i < n; i++)
+        if (strcmp(names[i], name) == 0) { idx = i; break; }
+    free(names);
+    return idx;
+}
+
 static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
 {
     for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
@@ -1042,9 +1152,13 @@ static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
          * via its same-stem spare. */
         char *dot = strrchr(path, '.');
         if (!dot) { remove(path); continue; }
-        static const char *const exts[4] = {".png", ".jpg", ".jpeg",
-                                            ".txt"};
-        for (int k = 0; k < 4; k++) {
+        /* Swap leftovers too, or a .bak resurrects the pruned
+         * strip's title/image on a later read. */
+        static const char *const exts[10] = {
+            ".png", ".jpg", ".jpeg", ".txt",
+            ".png.bak", ".jpg.bak", ".jpeg.bak", ".txt.bak",
+            ".png.part", ".txt.part"};
+        for (int k = 0; k < 10; k++) {
             strlcpy(dot, exts[k], sizeof(path) - (size_t)(dot - path));
             remove(path);
         }
@@ -1067,6 +1181,7 @@ int picco_smbc_load(int index, picco_comic_t *out,
     }
     smbc_prune(names, n);
     if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    out->total = n;
     if (index >= n) {
         free(names);
         comics_err(err, err_cap, n == 0
@@ -1089,7 +1204,13 @@ int picco_smbc_load(int index, picco_comic_t *out,
     if (strlcpy(side, img_path, sizeof(side)) >= sizeof(side)) side[0] = '\0';
     char *dot = strrchr(side, '.');
     if (dot) strlcpy(dot, ".txt", sizeof(side) - (size_t)(dot - side));
-    FILE *f = fopen(side, "rb");
+    FILE *f = side[0] ? fopen(side, "rb") : NULL;
+    if (!f && side[0]) {
+        /* Crash mid-sync-swap parks the sidecar in .txt.bak. */
+        char bak[168];
+        if (snprintf(bak, sizeof(bak), "%s.bak", side) < (int)sizeof(bak))
+            f = fopen(bak, "rb");
+    }
     if (f) {
         char text[512];
         size_t got = fread(text, 1, sizeof(text) - 1, f);
@@ -1099,14 +1220,25 @@ int picco_smbc_load(int index, picco_comic_t *out,
         if (nl) {
             *nl = '\0';
             picco_comics_copy_utf8(out->alt, sizeof(out->alt), nl + 1);
+            /* Blank separator lines / trailing whitespace would
+             * waste the alt's four display lines. */
+            char *start = out->alt;
+            while (*start == '\n' || *start == '\r' || *start == ' ')
+                start++;
+            if (start != out->alt)
+                memmove(out->alt, start, strlen(start) + 1);
             char *end = out->alt + strlen(out->alt);
-            while (end > out->alt && (end[-1] == '\n' || end[-1] == '\r'))
+            while (end > out->alt &&
+                   (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' '))
                 *--end = '\0';
         }
         size_t tl = strlen(text);
-        while (tl > 0 && (text[tl - 1] == '\r' || text[tl - 1] == '\n'))
+        while (tl > 0 && (text[tl - 1] == '\r' || text[tl - 1] == '\n' ||
+                          text[tl - 1] == ' '))
             text[--tl] = '\0';   /* CRLF sidecar: no stray \r in title */
-        picco_comics_copy_utf8(out->title, sizeof(out->title), text);
+        const char *title = text;
+        while (*title == ' ') title++;
+        picco_comics_copy_utf8(out->title, sizeof(out->title), title);
     }
     if (!out->title[0]) {
         const char *slug = name + 9;

@@ -697,6 +697,7 @@ static volatile bool s_comic_busy = false;
 static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC (synced folder) */
 static bool s_comic_src_loaded = false;
 static int s_smbc_at = 0;              /* SMBC index, 0 = newest */
+static char s_smbc_name[96] = {0};    /* shown strip filename: indices shift on sync */
 static bool s_comic_zoom = false;
 static int s_comic_zoom_cx = 500, s_comic_zoom_cy = 500;  /* permille */
 static char s_comic_img_path[160] = {0};  /* published strip, for zoom */
@@ -3613,8 +3614,18 @@ static void comic_worker(void *arg)
         s_comic_meta[slot] = meta;
         s_comic_img_ok[slot] = img_ok;
         if (img_ok) strlcpy(s_comic_img_path, img_path, sizeof(s_comic_img_path));
+        else if (!zoom_only)
+            /* Placeholder comic: the previous strip's path must not
+             * be zoomable under this comic's title. A failed zoom
+             * render keeps its path so double-tap can retry fit. */
+            s_comic_img_path[0] = '\0';
         if (src == 1) {
-            if (!zoom_only) s_smbc_at = target;
+            if (!zoom_only) {
+                s_smbc_at = target;
+                const char *base = strrchr(img_path, '/');
+                strlcpy(s_smbc_name, base ? base + 1 : img_path,
+                        sizeof(s_smbc_name));
+            }
         } else {
             s_comic_prev_at = s_comic_at;
             s_comic_at = meta.num;
@@ -3634,6 +3645,10 @@ static void comic_worker(void *arg)
                         ? "Zoom 2x - drag to pan, double-tap out"
                         : "Fit comic - double-tap to zoom",
                     sizeof(s_comic_status));
+        else if (src == 1 && meta.total > 0)
+            snprintf(s_comic_status, sizeof(s_comic_status),
+                     "SMBC %d of %d - Older to doomscroll",
+                     target + 1, meta.total);
         else if (src == 1)
             snprintf(s_comic_status, sizeof(s_comic_status),
                      "SMBC - Older to doomscroll");
@@ -3641,7 +3656,13 @@ static void comic_worker(void *arg)
                       "xkcd #%d - Older to doomscroll", meta.num);
         s_comic_have = true;
         s_comic_slot = slot;   /* publish last */
-        prefetch = (src == 0 && !zoom_only && meta.num > 1) ? meta.num - 1 : 0;
+        /* Warm the direction Harry is scrolling: prefetching the
+         * older comic while he taps Newer held busy+heavy for a
+         * strip he wasn't heading to. */
+        prefetch = (src == 0 && !zoom_only)
+                       ? picco_comics_prefetch_num(meta.num, dir,
+                                                   s_comic_latest)
+                       : 0;
     } else {
         /* Missing (404) or failed: keep the previous comic on screen,
          * but step from the attempted number so Older/Newer escape. */
@@ -3706,6 +3727,16 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
     return true;
 }
 
+/* SMBC positions are folder indices: a sync adding a newer strip
+ * shifts them all, so re-resolve the shown strip by name or Older
+ * reloads the same strip and Newer dead-ends at a stale 0. */
+static void resolve_smbc_at(void)
+{
+    if (s_comic_src != 1 || !s_smbc_name[0] || s_comic_busy) return;
+    int idx = picco_smbc_index_of(s_smbc_name);
+    if (idx >= 0) s_smbc_at = idx;
+}
+
 static void open_comics(void)
 {
     enter_page(HUB_COMICS);
@@ -3721,6 +3752,7 @@ static void open_comics(void)
     }
     /* First thing seen is a comic: latest xkcd / newest SMBC.
      * Re-entering keeps the doomscroll spot. */
+    resolve_smbc_at();
     if (!s_comic_have && !s_comic_busy)
         start_comic_job(s_comic_src == 1 ? s_smbc_at : 0);
 }
@@ -3746,6 +3778,7 @@ static void comics_action(int row)
         toast(saved ? (s_comic_src == 1 ? "SMBC" : "xkcd")
                     : (s_comic_src == 1 ? "SMBC (not remembered)"
                                          : "xkcd (not remembered)"));
+        resolve_smbc_at();
         start_comic_job(s_comic_src == 1 ? s_smbc_at : 0);
         return;
     }
@@ -3757,7 +3790,14 @@ static void comics_action(int row)
             return;
         }
         s_strip_tap_us = 0;
-        if (!s_comic_have || !s_comic_img_path[0]) return;
+        if (!s_comic_have) return;
+        if (!s_comic_img_path[0]) {
+            /* Placeholder (undecodable/transient): double-tap retries
+             * the shown comic instead of doing nothing. */
+            s_comic_zoom = false;
+            start_comic_job(s_comic_src == 1 ? s_smbc_at : s_comic_at);
+            return;
+        }
         s_comic_zoom = !s_comic_zoom;
         if (s_comic_zoom)
             picco_qol_zoom_centre(s_last_tap_x, s_last_tap_y - 62,
@@ -3781,9 +3821,16 @@ static void comic_turn(int dir)
      * zoom while the zoomed strip stays on screen. */
     bool was_zoom = s_comic_zoom;
     if (s_comic_src == 1) {
+        resolve_smbc_at();
         int target = s_smbc_at + dir;
         if (target < 0) {
             toast("That's the newest SMBC");
+            return;
+        }
+        if (dir > 0 && s_smbc_at >= PICCO_COMICS_CACHE_KEEP) {
+            /* Shown strip was pushed past the loadable window by
+             * newer syncs: Older is a dead end, Newer steps back in. */
+            toast("That's the oldest SMBC on the card");
             return;
         }
         s_comic_zoom = false;   /* a new strip starts fitted */
@@ -9349,35 +9396,62 @@ static bool lock_news_headline(uint32_t day, char *out, size_t cap)
     return ok;
 }
 
-/* Newest cached xkcd: highest <num>.json sidecar, title from its head. */
+/* Newest cached xkcd that can actually be shown: highest
+ * <num>.json sidecar with a decodable image beside it (a .bad /
+ * sidecar-only newest promoted a comic Comics can't display),
+ * stepping down past torn sidecars. Title from safe_title: it
+ * sits before the transcript in xkcd's JSON, while "title" sits
+ * after it and fell outside the head read on long transcripts. */
 static bool lock_comic_title(char *out, size_t cap, int *num_out)
 {
-    DIR *d = opendir(PICCO_COMICS_DIR);
-    if (!d) return false;
-    int best = 0;
-    struct dirent *e;
-    int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 4096) {
-        scanned++;
-        int num = 0;
-        bool is_image = false;
-        if (picco_comics_cache_name(e->d_name, &num, &is_image) && !is_image &&
-            num > best && strstr(e->d_name, ".json"))
-            best = num;
+    int limit = 1000001;
+    for (int tries = 0; tries < 8; tries++) {
+        DIR *d = opendir(PICCO_COMICS_DIR);
+        if (!d) return false;
+        int best = 0;
+        struct dirent *e;
+        int scanned = 0;
+        while ((e = readdir(d)) != NULL && scanned < 4096) {
+            scanned++;
+            int num = 0;
+            bool is_image = false;
+            if (picco_comics_cache_name(e->d_name, &num, &is_image) &&
+                !is_image && num < limit && num > best &&
+                strstr(e->d_name, ".json"))
+                best = num;
+        }
+        closedir(d);
+        if (!best) return false;
+        limit = best;
+        bool have_img = false;
+        static const char *const exts[3] = {"png", "jpg", "jpeg"};
+        for (int i = 0; i < 3 && !have_img; i++) {
+            char ipath[96];
+            snprintf(ipath, sizeof(ipath), PICCO_COMICS_DIR "/%d.%s",
+                     best, exts[i]);
+            struct stat st;
+            have_img = stat(ipath, &st) == 0 && S_ISREG(st.st_mode) &&
+                       st.st_size > 0;
+        }
+        if (!have_img) continue;
+        char path[96];
+        snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.json", best);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        char head[1024];
+        size_t got = fread(head, 1, sizeof(head) - 1, f);
+        fclose(f);
+        head[got] = '\0';
+        if ((!picco_app_json_string(head, "safe_title", out, cap) ||
+             !out[0]) &&
+            (!picco_app_json_string(head, "title", out, cap) || !out[0]))
+            continue;
+        for (char *c = out; *c; c++)
+            if ((unsigned char)*c < 0x20 || *c == 0x7f) *c = ' ';
+        *num_out = best;
+        return true;
     }
-    closedir(d);
-    if (!best) return false;
-    char path[96];
-    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.json", best);
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    char head[1024];
-    size_t got = fread(head, 1, sizeof(head) - 1, f);
-    fclose(f);
-    head[got] = '\0';
-    if (!picco_app_json_string(head, "title", out, cap) || !out[0]) return false;
-    *num_out = best;
-    return true;
+    return false;
 }
 
 static void build_lock_cards(void)
@@ -15556,13 +15630,20 @@ static void render_comics(Screen &screen)
                                 (int16_t)COMIC_H},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
     } else {
-        /* Loading dash, or an undecodable comic's placeholder. */
+        /* Loading dash, or an undecodable comic's placeholder.
+         * The placeholder keeps the strip hit rect: after a failed
+         * zoom render the double-tap back to fit must still land. */
         draw_pet(screen, g_w / 2 - 40, img_y + 150, 10,
                  s_comic_busy ? PET_THINK : PET_IDLE);
         draw_text_centered(g_w / 2, img_y + 260, FONT_M16,
                            s_comic_busy ? "dash is fetching your comic..."
-                                        : "No comic to show yet",
+                           : s_comic_have
+                               ? "This comic's image can't show - title below"
+                               : "No comic to show yet",
                            Color::DarkGray);
+        screen.frame().hit(Rect{0, (int16_t)img_y, (int16_t)COMIC_W,
+                                (int16_t)COMIC_H},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
     }
     int y = img_y + COMIC_H + 8;
     if (s_comic_have) {
@@ -19639,17 +19720,24 @@ static void offline_comics_task(void *arg)
     char path[96], err[64];
     if (picco_comics_load(0, &meta, path, sizeof(path), err, sizeof(err)) >= 0) {
         for (int i = 1; i <= 5 && meta.num - i > 0; i++)
-            picco_comics_prefetch(meta.num - i);
+            if (meta.num - i != 404)   /* the missing one */
+                picco_comics_prefetch(meta.num - i);
     }
+    picco_heavy_release(PICCO_HEAVY_COMICS);
     s_offline_comics_busy = false;
     picco_task_exit();
 }
 static bool offline_comics_start(void)
 {
     if (s_offline_comics_busy || heavy_busy_what()) return false;
+    /* Claim the slot, not just the busy flag: direct-claim starters
+     * (briefing/cards/logs/AI) never consult heavy_busy_what, so an
+     * unclaimed comics TLS could overlap theirs. */
+    if (!picco_heavy_claim(PICCO_HEAVY_COMICS)) return false;
     s_offline_comics_busy = true;
     if (xTaskCreatePinnedToCore(offline_comics_task, "offline_comics",
                                 8192, nullptr, 3, nullptr, 1) != pdPASS) {
+        picco_heavy_release(PICCO_HEAVY_COMICS);
         s_offline_comics_busy = false;
         return false;
     }
@@ -19658,6 +19746,7 @@ static bool offline_comics_start(void)
 static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
+    static bool s_quiet_comics_done = false;   /* attempted this wake */
     static int64_t s_deadline = 0;
     static int64_t s_quiet_start_us = 0;
     static bool s_stop_sent = false;   /* sync cap stop, once per sync */
@@ -19775,6 +19864,7 @@ static bool quiet_sync_step(void)
          * heavy slot) used to start OTA flash writes on top of the
          * briefing's TLS/SD writes. */
         bool comics = offline_comics_start();
+        if (comics) s_quiet_comics_done = true;
         if (comics || picco_briefing_busy()) { s_state = 5; s_deadline = now + 600000000LL; return true; }
         /* Cached API cards, while Wi-Fi is already up. State 4 waits
          * for the fetch to finish before OTA: TLS/SD writes must
@@ -19792,6 +19882,13 @@ static bool quiet_sync_step(void)
     }
     if (s_state == 5) {
         if (s_offline_comics_busy || picco_briefing_busy()) return true;
+        /* Briefing held the slot when comics first tried: retry
+         * once it frees, or a stale briefing starved the comics
+         * warm-up on every wake it refreshed. */
+        if (!s_quiet_comics_done) {
+            s_quiet_comics_done = true;
+            if (offline_comics_start()) return true;
+        }
         /* Never OTA over a writer; cap the join so a non-writer
          * heavy holder (dash/BT) can't pin the wake awake - past
          * the cap, skip cards/OTA and go back to sleep. */
