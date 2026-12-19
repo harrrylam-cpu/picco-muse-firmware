@@ -778,7 +778,7 @@ static void reddit_recent_push(const char *name, int mode)
     if (!name || !name[0]) return;
     int at = -1;
     for (int i = 0; i < s_reddit_recent_count; i++)
-        if (strcmp(s_reddit_recent[i].name, name) == 0) at = i;
+        if (strcasecmp(s_reddit_recent[i].name, name) == 0) at = i;
     if (at < 0) {
         at = s_reddit_recent_count < 4 ? s_reddit_recent_count++ : 3;
     }
@@ -789,7 +789,7 @@ static void reddit_recent_push(const char *name, int mode)
 static bool sugg_is_recent(const char *sub)
 {
     for (int i = 0; i < s_reddit_recent_count; i++)
-        if (strcmp(s_reddit_recent[i].name, sub) == 0) return true;
+        if (strcasecmp(s_reddit_recent[i].name, sub) == 0) return true;
     return false;
 }
 static int sugg_count(void)
@@ -7334,7 +7334,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
     }
     if (s_page == HUB_REDDIT) {
         int idx = (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
-        if (s_reddit_busy) return;
+        if (s_reddit_busy) { toast("Still loading posts"); return; }
         if (!s_reddit_pick) {  /* top row: first 5 subs + Subs picker */
             if (idx == 5) { s_reddit_pick = true; request_draw(); return; }
             if (idx < 0 || idx > 4) return;
@@ -7347,11 +7347,12 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             } else if (idx >= 0 && idx < s_reddit_sub_result_count &&
                        idx < 10) {
                 const char *name = s_reddit_sub_results[idx].name;
-                int mode = (strcmp(name, "pics") == 0 ||
-                            strcmp(name, "aww") == 0 ||
-                            strcmp(name, "funny") == 0)
-                               ? PICCO_REDDIT_PICS
-                               : PICCO_REDDIT_ASK;
+                int mode = PICCO_REDDIT_ASK;
+                for (auto &e : REDDIT_SUGG)
+                    if (strcasecmp(name, e.sub) == 0) {
+                        mode = e.mode;
+                        break;
+                    }
                 strlcpy(s_reddit_custom, name, sizeof(s_reddit_custom));
                 s_reddit_cat = REDDIT_CAT_CUSTOM;
                 s_reddit_show_results = false;
@@ -15832,7 +15833,7 @@ static void render_reddit_detail(Screen &screen)
     draw_button(screen, Rect{132, (int16_t)(g_h - 68), 104, 54},
                 "Headlines",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
-    if (!pics && s_reddit_detail_more)
+    if (!pics && s_reddit_detail_more && !end_prompt)
         draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
                     "More",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
@@ -15947,8 +15948,11 @@ static void render_reddit(Screen &screen)
                           s_sugg_page * 16 + k < s_reddit_recent_count;
             t.fill(r, Paint::solid(recent ? Color::Black : Color::White), 12);
             t.stroke(r, Paint::solid(Color::Black), 2, 12);
-            draw_wrapped(r.x + 6, r.y + 34, tw - 12, FONT_M16, e.label,
-                         2, 0, true,
+            char label_fit[48];
+            ellipsize_to(label_fit, sizeof(label_fit), FONT_M16,
+                         e.label, (tw - 12) * 2 - 16);
+            draw_wrapped(r.x + 6, r.y + 34, tw - 12, FONT_M16,
+                         label_fit, 2, 0, true,
                          recent ? Color::White : Color::Black);
             char sub[32], sub_fit[32];
             snprintf(sub, sizeof(sub), "r/%.23s", e.sub);
@@ -20201,7 +20205,19 @@ static void arm_sleep_timer(void)
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
-    if (next_us && night_blocks_quiet()) {
+    /* Articles update every hour (Harry): a Dash News refresh wake
+     * at least hourly, independent of the auto-sync cadence (off /
+     * 3 h / 6 h / unconfigured included), plugged or >50% only -
+     * picco_sleep_news_wake_minutes enforces preservation below.
+     * Keep-page sleep stays unwoken, as with auto-sync. */
+    bool news_hourly = s_cfg.sleep != 2 &&
+        picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv) &&
+        (plugged || pw.battery_pct > 50);
+    if (news_hourly) {
+        uint64_t a = 60ULL * 60 * 1000000;
+        if (!next_us || a < next_us) next_us = a;
+    }
+    if (next_us && !news_hourly && night_blocks_quiet()) {
         /* Sleep through quiet hours: stretch an already-scheduled
          * wake to night end (+2 min) for the morning sync instead
          * of hourly dark wakes. With nothing scheduled (autosync
@@ -20219,11 +20235,16 @@ static void arm_sleep_timer(void)
     /* Harry's 50% rule (picco_sleep_policy.h): above 50% sleep
      * wakes may spend battery on sync/OTA; at/below 50% no timer
      * wake at all unless plugged in - Power still wakes, and a
-     * week in a drawer ends at >=50%. 51-55% stretches to 6 h. */
+     * week in a drawer ends at >=50%. With the hourly news
+     * candidate armed, 51-55% still wakes hourly (news only);
+     * without it the band stretches full wakes to 6 h. */
     if (next_us) {
         int mins = (int)(next_us / 60000000ULL);
-        int want = picco_sleep_wake_minutes(plugged, pw.battery_pct,
-                                            pw.battery_mv, mins);
+        int want = news_hourly
+            ? picco_sleep_news_wake_minutes(plugged, pw.battery_pct,
+                                            pw.battery_mv, mins)
+            : picco_sleep_wake_minutes(plugged, pw.battery_pct,
+                                       pw.battery_mv, mins);
         next_us = (uint64_t)want * 60 * 1000000;
     }
     ESP_LOGI("picco.hub", "sleep: battery %d%% %dmV %s, next timer wake %s",
@@ -20299,12 +20320,13 @@ static bool quiet_sync_step(void)
     static int64_t s_deadline = 0;
     static int64_t s_quiet_start_us = 0;
     static bool s_stop_sent = false;   /* sync cap stop, once per sync */
-    /* Last quiet-work epoch across deep sleeps: a dream/photo wake
-     * between autosync slots must not rerun the whole sync +
-     * briefing + cards + OTA sequence (it used to, every 30 min). */
+    static bool s_quiet_news_only = false;   /* hourly news, no full sequence */
+    static bool s_quiet_decided = false;
+    /* Last full quiet-work epoch across deep sleeps: a dream/photo
+     * or hourly-news wake between autosync slots must not rerun
+     * the whole sync + briefing + cards + OTA sequence. */
     static RTC_NOINIT_ATTR uint32_t s_last_quiet_magic, s_last_quiet_epoch;
     if (s_state == 2) return false;
-    if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
     muse_power_t pw = muse_state_power();
     bool plugged = pw.usb || pw.charging;
     if (!s_quiet_start_us) {
@@ -20321,15 +20343,46 @@ static bool quiet_sync_step(void)
         s_state = 2;
         return false;
     }
-    if (s_state == 0 && !plugged && s_last_quiet_magic == 0x51EED001u) {
-        time_t now_t = time(nullptr);
-        int interval_s = AUTOSYNC_MIN[s_autosync <= 3 ? s_autosync : 1] * 60;
-        if (now_t > 1700000000 && s_last_quiet_epoch &&
-            (uint32_t)now_t >= s_last_quiet_epoch &&
-            (uint32_t)now_t - s_last_quiet_epoch < (uint32_t)interval_s - 300) {
-            ESP_LOGI("picco.hub", "quiet wake: dream/photo only, work not due");
-            s_state = 2;
-            return false;
+    if (s_state == 0 && !s_quiet_decided) {
+        s_quiet_decided = true;
+        /* Full sequence only when auto-sync is on/configured, the
+         * autosync interval has elapsed, night quiet isn't in
+         * force, and unplugged charge is above the 51-55% band.
+         * Otherwise this wake is the hourly Dash News refresh
+         * (Harry: articles update every hour, plugged or >50%) -
+         * news only, so a 6 h autosync / night / band wake never
+         * drags sync+OTA along hourly. */
+        bool full = s_autosync && s_autosync <= 3 &&
+                    picco_sync_configured() && picco_sd_mounted() &&
+                    !night_blocks_quiet() &&
+                    (plugged || pw.battery_pct < 0 || pw.battery_pct > 55);
+        if (full && !plugged && s_last_quiet_magic == 0x51EED001u) {
+            time_t now_t = time(nullptr);
+            int interval_s = AUTOSYNC_MIN[s_autosync] * 60;
+            if (now_t > 1700000000 && s_last_quiet_epoch &&
+                (uint32_t)now_t >= s_last_quiet_epoch &&
+                (uint32_t)now_t - s_last_quiet_epoch <
+                    (uint32_t)interval_s - 300)
+                full = false;   /* autosync slot not due yet */
+        }
+        if (!full) {
+            if (!picco_sd_mounted() || !news_preload_due()) {
+                ESP_LOGI("picco.hub",
+                         "quiet wake: nothing due (news fresh/full not due)");
+                s_state = 2;
+                return false;
+            }
+            s_quiet_news_only = true;
+            ESP_LOGI("picco.hub", "quiet wake: hourly Dash News refresh only");
+        } else {
+            /* Record the full attempt (not just a started sync): a
+             * wake that fails Wi-Fi/sync-start must not retry the
+             * full sequence at the next hourly news wake. */
+            time_t now_t = time(nullptr);
+            if (now_t > 1700000000) {
+                s_last_quiet_magic = 0x51EED001u;
+                s_last_quiet_epoch = (uint32_t)now_t;
+            }
         }
     }
     /* Hard cap on the whole quiet wake (OTA install state excluded:
@@ -20348,24 +20401,26 @@ static bool quiet_sync_step(void)
         s_state = 2;
         return false;
     }
-    if (s_state == 0 && night_blocks_quiet()) {
-        /* Night schedule: no quiet-wake sync/OTA in quiet hours
-         * unless charging (night_blocks_quiet exempts USB/charging). */
-        ESP_LOGI("picco.hub", "night schedule: quiet wake skipped");
-        s_state = 2;
-        return false;
-    }
-    if (s_state == 0) {
-        /* Record the attempt (not just a started sync): a wake that
-         * fails Wi-Fi/sync-start must not retry the full sequence
-         * at the next dream wake. */
-        time_t now_t = time(nullptr);
-        if (now_t > 1700000000) {
-            s_last_quiet_magic = 0x51EED001u;
-            s_last_quiet_epoch = (uint32_t)now_t;
-        }
-    }
     int64_t now = esp_timer_get_time();
+    if (s_state == 0 && s_quiet_news_only) {
+        /* Hourly news wake: wait for Wi-Fi, prompt dash, sleep.
+         * No sync/briefing/cards/OTA (state 6 skips OTA too). */
+        if (!s_deadline) s_deadline = now + 40000000LL;
+        if (!picco_sleep_quiet_work_ok(plugged, pw.battery_pct,
+                                       pw.battery_mv) ||
+            !news_preload_due()) {
+            s_state = 2;
+            return false;
+        }
+        if (wifi_online(nullptr, 0) && quiet_news_start(plugged)) {
+            s_state = 6;
+            s_quiet_news_batches = 0;
+            s_quiet_news_deadline = now + 300000000LL;
+            return true;
+        }
+        if (now > s_deadline) { s_state = 2; return false; }
+        return true;   /* Wi-Fi joining / heavy slot freeing */
+    }
     if (s_state == 0) {
         if (!s_deadline) s_deadline = now + 40000000LL;
         if (wifi_online(nullptr, 0) && !wifi_known()) {
@@ -20519,7 +20574,10 @@ static bool quiet_sync_step(void)
                 return true;
             }
         }
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        /* Hourly news-only wake ends here: OTA waits for a full
+         * autosync wake (or plugged full sequence). */
+        if (!s_quiet_news_only &&
+            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -21173,6 +21231,25 @@ static bool hub_tick_inner(void)
     }
     picco_muse_tick();   /* settle/timeout for a live dash turn */
     if (story_tick()) return true;   /* land/fall back a story chapter */
+    /* Articles update every hour (Harry), awake too: Dash News
+     * left open past the archive's hour prepends a fresh batch in
+     * the background (page shifts, current article stays). Open
+     * already refreshes stale; this covers staying on the page.
+     * Attempts throttled so an offline dash isn't hammered. */
+    if (s_active && s_page == HUB_MUSE_CHAT && s_news_mode &&
+        !news_themed() && s_news_archive && s_news_archive[0] &&
+        !s_news_prepend_pending && !s_news_append_pending &&
+        picco_news_stale((int64_t)time(nullptr),
+                         s_news_archive_epoch, 3600)) {
+        static int64_t s_news_hourly_try_us = 0;
+        int64_t now_us = esp_timer_get_time();
+        picco_muse_state_t ms = {};
+        picco_muse_get_state(&ms);
+        if (!ms.busy && now_us - s_news_hourly_try_us > 600000000LL) {
+            s_news_hourly_try_us = now_us;
+            news_start_prepend(false);
+        }
+    }
     if (s_active && s_page == HUB_MUSE_CHAT) {
         picco_muse_state_t st = {};
         picco_muse_get_state(&st);

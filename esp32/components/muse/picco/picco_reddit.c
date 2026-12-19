@@ -26,8 +26,12 @@ static bool entity_decode(const char *p, uint32_t *cp, size_t *len)
         {"raquo", 0xBB},
     };
     if (p[0] != '&') return false;
-    const char *semi = strchr(p, ';');
-    if (!semi || semi == p + 1 || semi - p > 12) return false;
+    /* Bounded scan: strchr over a huge post body for every '&'
+     * with no ';' nearby made clean_copy quadratic. */
+    const char *semi = NULL;
+    for (int i = 1; i <= 12 && p[i]; i++)
+        if (p[i] == ';') { semi = p + i; break; }
+    if (!semi || semi == p + 1) return false;
     size_t n = (size_t)(semi - p - 1);
     if (p[1] == '#') {
         bool hex = p[2] == 'x' || p[2] == 'X';
@@ -80,12 +84,68 @@ static size_t utf8_encode(char *dst, uint32_t cp)
     return 4;
 }
 
+/* Length of the valid UTF-8 sequence at p, 0 when invalid
+ * (stray continuation, overlong, surrogate, past U+10FFFF).
+ * Remote JSON can carry raw invalid bytes; passing them through
+ * rendered tofu and could split in the ellipsizer. */
+static size_t utf8_seq_len(const unsigned char *p)
+{
+    if (p[0] < 0x80) return 1;
+    if (p[0] >= 0xC2 && p[0] <= 0xDF)
+        return (p[1] & 0xC0) == 0x80 ? 2 : 0;
+    if (p[0] >= 0xE0 && p[0] <= 0xEF) {
+        if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return 0;
+        if (p[0] == 0xE0 && p[1] < 0xA0) return 0;   /* overlong */
+        if (p[0] == 0xED && p[1] >= 0xA0) return 0;  /* surrogate */
+        return 3;
+    }
+    if (p[0] >= 0xF0 && p[0] <= 0xF4) {
+        if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 ||
+            (p[3] & 0xC0) != 0x80) return 0;
+        if (p[0] == 0xF0 && p[1] < 0x90) return 0;   /* overlong */
+        if (p[0] == 0xF4 && p[1] >= 0x90) return 0;  /* > U+10FFFF */
+        return 4;
+    }
+    return 0;
+}
+/* Drop a partial UTF-8 tail, then mark truncation with an
+ * ellipsis so a capped title/body/comment never reads as whole. */
+static size_t finish_copy(char *dst, size_t cap, size_t w,
+                          bool truncated)
+{
+    size_t i = w;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i > 0) {
+        unsigned char lead = (unsigned char)dst[i - 1];
+        size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                      : lead >= 0xC0 ? 2 : 1;
+        if (lead >= 0xF8 || w - (i - 1) < want) w = i - 1;
+    }
+    if (truncated && cap >= 5) {
+        while (w > 0 && w + 3 >= cap) w--;
+        /* Re-trim in case the back-off split a sequence. */
+        i = w;
+        while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+        if (i > 0 && (unsigned char)dst[i - 1] >= 0xC0) {
+            unsigned char lead = (unsigned char)dst[i - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (w - (i - 1) < want) w = i - 1;
+        }
+        while (w > 0 && dst[w - 1] == ' ') w--;
+        memcpy(dst + w, "\xe2\x80\xa6", 3);
+        w += 3;
+    }
+    dst[w] = '\0';
+    return w;
+}
+
 static void clean_copy(char *dst, size_t cap, const char *src)
 {
     if (!cap) return;
     size_t w = 0;
-    bool space = false;
-    for (const char *p = src; *p && w + 1 < cap; p++) {
+    bool space = false, truncated = false;
+    const char *p = src;
+    for (; *p && w + 1 < cap; p++) {
         uint32_t cp;
         size_t elen;
         if (*p == '&' && entity_decode(p, &cp, &elen)) {
@@ -97,11 +157,11 @@ static void clean_copy(char *dst, size_t cap, const char *src)
             if (space) {
                 dst[w++] = ' ';
                 space = false;
-                if (w + 1 >= cap) break;
+                if (w + 1 >= cap) { truncated = true; break; }
             }
             char enc[4];
             size_t en = utf8_encode(enc, cp);
-            if (w + en >= cap) break;
+            if (w + en >= cap) { truncated = true; break; }
             memcpy(dst + w, enc, en);
             w += en;
             continue;
@@ -115,21 +175,28 @@ static void clean_copy(char *dst, size_t cap, const char *src)
         if (space) {
             dst[w++] = ' ';
             space = false;
-            if (w + 1 >= cap) break;
+            if (w + 1 >= cap) { truncated = true; break; }
+        }
+        if (c >= 0x80) {
+            size_t len = utf8_seq_len((const unsigned char *)p);
+            if (!len) { dst[w++] = '?'; continue; }
+            if (w + len >= cap) { truncated = true; break; }
+            memcpy(dst + w, p, len);
+            w += len;
+            p += len - 1;
+            continue;
         }
         dst[w++] = (char)c;
     }
-    /* A cap cut can split a UTF-8 sequence; drop the partial tail so
-     * the renderer never sees a broken lead byte. */
-    size_t i = w;
-    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
-    if (i > 0) {
-        unsigned char lead = (unsigned char)dst[i - 1];
-        size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
-                      : lead >= 0xC0 ? 2 : 1;
-        if (lead >= 0xF8 || w - (i - 1) < want) w = i - 1;
+    if (!truncated && *p) {
+        /* Cap reached with source left: only real content counts,
+         * trailing spaces/controls do not earn an ellipsis. */
+        for (const char *q = p; *q && q - p < 4096; q++)
+            if (*q != ' ' && *q != '\n' && *q != '\r' &&
+                *q != '\t' && (unsigned char)*q >= 0x20 &&
+                (unsigned char)*q != 0x7F) { truncated = true; break; }
     }
-    dst[w] = '\0';
+    finish_copy(dst, cap, w, truncated);
 }
 
 static const char *str_field(const cJSON *obj, const char *key)
@@ -263,7 +330,9 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     if (!cap) return;
     size_t w = 0;
     int newlines = 0;
-    for (const char *p = src; *p && w + 1 < cap; p++) {
+    bool truncated = false;
+    const char *p = src;
+    for (; *p && w + 1 < cap; p++) {
         uint32_t cp;
         size_t elen;
         if (*p == '&' && entity_decode(p, &cp, &elen)) {
@@ -279,7 +348,7 @@ static void exact_copy(char *dst, size_t cap, const char *src)
             newlines = 0;
             char enc[4];
             size_t en = utf8_encode(enc, cp == 0xA0 ? ' ' : cp);
-            if (w + en >= cap) break;
+            if (w + en >= cap) { truncated = true; break; }
             memcpy(dst + w, enc, en);
             w += en;
             continue;
@@ -290,24 +359,30 @@ static void exact_copy(char *dst, size_t cap, const char *src)
         if ((unsigned char)*p == 0x7F) continue;
         if (*p == '\n') {
             if (++newlines > 2) continue;
-        } else {
-            newlines = 0;
+            dst[w++] = '\n';
+            continue;
+        }
+        newlines = 0;
+        if ((unsigned char)*p >= 0x80) {
+            size_t len = utf8_seq_len((const unsigned char *)p);
+            if (!len) { dst[w++] = '?'; continue; }
+            if (w + len >= cap) { truncated = true; break; }
+            memcpy(dst + w, p, len);
+            w += len;
+            p += len - 1;
+            continue;
         }
         dst[w++] = *p;
     }
-    while (w && (dst[w - 1] == '\n' || dst[w - 1] == ' ')) w--;
-    /* Never split a UTF-8 sequence at the cap. */
-    size_t i = w;
-    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
-    if (i > 0) {
-        unsigned char lead = (unsigned char)dst[i - 1];
-        size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
-                      : lead >= 0xC0 ? 2 : 1;
-        if (lead >= 0xF8 || w - (i - 1) < want) w = i - 1;
+    if (!truncated && *p) {
+        for (const char *q = p; *q && q - p < 4096; q++)
+            if (*q != ' ' && *q != '\n' && *q != '\r' &&
+                *q != '\t' && (unsigned char)*q >= 0x20 &&
+                (unsigned char)*q != 0x7F) { truncated = true; break; }
     }
-    dst[w] = '\0';
+    while (w && (dst[w - 1] == '\n' || dst[w - 1] == ' ')) w--;
+    finish_copy(dst, cap, w, truncated);
 }
-
 
 /* Strip URLs / markdown links / images from comment text (Harry:
  * skip images and links). [text](url) keeps text; bare URLs and
@@ -338,13 +413,15 @@ static bool strip_links(char *text)
         /* Bare URLs only at a word boundary: "awww." / "xhttps://"
          * in ordinary text is not a link to eat. */
         bool boundary = p == text || p[-1] == ' ' || p[-1] == '\n' ||
-                        p[-1] == '\t' || p[-1] == '(';
+                        p[-1] == '\t' || p[-1] == '(' ||
+                        p[-1] == '"' || p[-1] == '\'' || p[-1] == '<';
         if (boundary &&
             (strncmp(p, "http://", 7) == 0 ||
              strncmp(p, "https://", 8) == 0 ||
              strncmp(p, "www.", 4) == 0)) {
             while (*p && *p != ' ' && *p != '\n' && *p != '\t' &&
-                   *p != ')' && *p != ']')
+                   *p != ')' && *p != ']' && *p != '>' &&
+                   *p != '"' && *p != '\'')
                 p++;
             continue;
         }
@@ -452,13 +529,16 @@ int picco_reddit_parse_gas(const char *json,
                 const char *body = str_field(item, "body");
                 if (body) clean_copy(o->body, sizeof(o->body), body);
                 const char *image = str_field(item, "image");
-                /* Whole URL or none: a truncated one fetches the
-                 * wrong thing, and whitespace/controls break the
-                 * proxy + request line. */
+                /* Whole decodable URL or none: a truncated one
+                 * fetches the wrong thing, whitespace/controls
+                 * break the proxy + request line, and a gif/mp4/
+                 * extensionless URL can never decode on device
+                 * (it filled pics lists, then auto-skipped).
+                 * picco_comics_img_ext enforces https + host +
+                 * jpg/jpeg/png, matching Code.gs. */
+                char iext[8];
                 if (image && strlen(image) < sizeof(o->img) &&
-                    strncmp(image, "https://", 8) == 0 &&
-                    image[8] && image[8] != '/' &&
-                    !strpbrk(image, " \t\r\n\"<>\\"))
+                    picco_comics_img_ext(image, iext, sizeof(iext)))
                     memcpy(o->img, image, strlen(image) + 1);
                 o->score = json_int(item, "score");
                 o->upvotes = json_count(item, "upvotes");
@@ -632,6 +712,48 @@ bool picco_reddit_gas_reply_ok(const char *json)
     }
     cJSON_Delete(root);
     return ok;
+}
+
+bool picco_reddit_proxy_url(const char *img, char *out, size_t cap)
+{
+    if (!img || !out || !cap) return false;
+    out[0] = '\0';
+    const char *src = img;
+    if (strncmp(src, "https://", 8) == 0) src += 8;
+    else if (strncmp(src, "http://", 7) == 0) src += 7;
+    else return false;
+    if (!*src) return false;
+    static const char pre[] = "https://images.weserv.nl/?url=";
+    static const char suf[] = "&w=240&output=jpg&q=55&gray=1";
+    static const char hex[] = "0123456789ABCDEF";
+    size_t need = sizeof(pre) - 1 + sizeof(suf) - 1 + 1;
+    for (const char *p = src; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                    c == '_' || c == '/' || c == '~';
+        need += keep ? 1 : 3;
+        if (need > cap) return false;   /* whole or none */
+    }
+    size_t w = 0;
+    memcpy(out, pre, sizeof(pre) - 1);
+    w += sizeof(pre) - 1;
+    for (const char *p = src; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                    c == '_' || c == '/' || c == '~';
+        if (keep) out[w++] = (char)c;
+        else {
+            out[w++] = '%';
+            out[w++] = hex[c >> 4];
+            out[w++] = hex[c & 15];
+        }
+    }
+    memcpy(out + w, suf, sizeof(suf) - 1);
+    w += sizeof(suf) - 1;
+    out[w] = '\0';
+    return true;
 }
 
 #ifdef ESP_PLATFORM
@@ -818,8 +940,10 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
     /* Lemmy fallback only matches AskReddit/pics; other subs get
      * their own cached Reddit JSON below, never the wrong feed. */
     bool lemmy_ok = !s_reddit_sub[0] ||
-                    strcmp(s_reddit_sub, "AskReddit") == 0 ||
-                    strcmp(s_reddit_sub, "pics") == 0;
+                    (mode == PICCO_REDDIT_ASK &&
+                     strcmp(s_reddit_sub, "AskReddit") == 0) ||
+                    (mode == PICCO_REDDIT_PICS &&
+                     strcmp(s_reddit_sub, "pics") == 0);
     ESP_LOGI(TAG, "lemmy fallback mode=%d ok=%d", mode, (int)lemmy_ok);
     char lemmy_url[192];
     snprintf(lemmy_url, sizeof(lemmy_url), "%s%s", URLS[mode],
@@ -1078,32 +1202,8 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
      * Firmware-side so it works before any Code.gs redeploy and
      * with huge original URLs. Direct is the fallback. */
     char proxy[768];
-    {
-        const char *src = post->img;
-        if (strncmp(src, "https://", 8) == 0) src += 8;
-        else if (strncmp(src, "http://", 7) == 0) src += 7;
-        size_t w = 0;
-        const char *pre = "https://images.weserv.nl/?url=";
-        while (*pre && w + 1 < sizeof(proxy)) proxy[w++] = *pre++;
-        static const char hex[] = "0123456789ABCDEF";
-        for (const char *p = src; *p && w + 4 < sizeof(proxy); p++) {
-            unsigned char c = (unsigned char)*p;
-            bool keep = (c >= 'a' && c <= 'z') ||
-                        (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || c == '.' ||
-                        c == '-' || c == '_' || c == '/' ||
-                        c == '~';
-            if (keep) proxy[w++] = (char)c;
-            else {
-                proxy[w++] = '%';
-                proxy[w++] = hex[c >> 4];
-                proxy[w++] = hex[c & 15];
-            }
-        }
-        const char *suf = "&w=240&output=jpg&q=55&gray=1";
-        while (*suf && w + 1 < sizeof(proxy)) proxy[w++] = *suf++;
-        proxy[w] = '\0';
-    }
+    bool have_proxy = picco_reddit_proxy_url(post->img, proxy,
+                                             sizeof(proxy));
     /* Proxy then direct share one 16 s budget (the worker's
      * 20 s auto-skip budget must not be blown by one post), and
      * an undecodable proxy result (progressive/interlaced)
@@ -1116,6 +1216,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         int budget = (int)(16000 - spent_ms);
         if (budget > 8000) budget = 8000;
         if (budget < 2000) break;
+        if (attempt == 0 && !have_proxy) continue;
         ok = image_attempt(attempt == 0 ? proxy : post->img, tmp,
                            attempt == 0 ? "proxy240" : "direct",
                            budget);

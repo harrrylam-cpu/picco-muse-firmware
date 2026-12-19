@@ -221,7 +221,7 @@ int main(void)
         n = picco_reddit_parse_gas(DUP, posts, 20);
         CHECK(n == 3);
         CHECK(posts[1].img[0] == '\0');   /* http downgrade dropped */
-        CHECK(strcmp(posts[2].img, "https://i.example/a.gif") == 0);
+        CHECK(posts[2].img[0] == '\0');   /* gif can't decode */
         static const char *DUPC =
             "{\"ok\":true,\"comments\":["
             "{\"text\":\"No\",\"author\":\"amy\"},"
@@ -296,6 +296,78 @@ int main(void)
     CHECK(picco_reddit_gas_array_count("{}", "comments") == -1);
     CHECK(picco_reddit_gas_array_count("nope", "comments") == -1);
     CHECK(picco_reddit_gas_array_count(NULL, "comments") == -1);
+
+    /* reddit6: image ext gate, proxy fit, invalid UTF-8,
+     * truncation ellipsis, quoted/autolink URL stripping. */
+    {
+        static const char *IMG =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"img1\",\"title\":\"Video\","
+            "\"image\":\"https://v.example/a.mp4\"},"
+            "{\"id\":\"img2\",\"title\":\"No ext\","
+            "\"image\":\"https://preview.example/abc?width=480\"},"
+            "{\"id\":\"img3\",\"title\":\"Preview\","
+            "\"image\":\"https://preview.example/abc.jpg?width=480\"},"
+            "{\"id\":\"img4\",\"title\":\"Userinfo\","
+            "\"image\":\"https://i.example@evil.example/a.jpg\"}"
+            "]}";
+        n = picco_reddit_parse_gas(IMG, posts, 20);
+        CHECK(n == 4);
+        CHECK(posts[0].img[0] == '\0');
+        CHECK(posts[1].img[0] == '\0');
+        CHECK(strcmp(posts[2].img,
+                     "https://preview.example/abc.jpg?width=480") == 0);
+        CHECK(posts[3].img[0] == '\0');
+        char proxy[768];
+        CHECK(picco_reddit_proxy_url(
+            "https://i.example/a b.jpg?x=1&y=2", proxy, sizeof(proxy)));
+        CHECK(strstr(proxy, "i.example/a%20b.jpg%3Fx%3D1%26y%3D2"
+                            "&w=240&output=jpg&q=55&gray=1") != NULL);
+        CHECK(!picco_reddit_proxy_url("https://i.example/a.jpg",
+                                      proxy, 40));
+        CHECK(proxy[0] == '\0');
+        CHECK(!picco_reddit_proxy_url("ftp://i.example/a.jpg",
+                                      proxy, sizeof(proxy)));
+        /* Invalid UTF-8 bytes become '?', valid CJK untouched. */
+        static const char *BADUTF =
+            "{\"ok\":true,\"posts\":[{\"id\":\"utf1\","
+            "\"title\":\"a\xff" "b\x80" "c "
+            "\xe4\xbd\xa0\xe5\xa5\xbd\"}]}";
+        n = picco_reddit_parse_gas(BADUTF, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].title,
+                     "a?b?c \xe4\xbd\xa0\xe5\xa5\xbd") == 0);
+        /* Long title/body/comment end with an ellipsis. */
+        char big[1200];
+        strcpy(big, "{\"ok\":true,\"posts\":[{\"id\":\"big1\","
+                    "\"title\":\"");
+        for (int i = 0; i < 200; i++) strcat(big, "word ");
+        strcat(big, "\"}]}");
+        n = picco_reddit_parse_gas(big, posts, 20);
+        CHECK(n == 1);
+        size_t tl = strlen(posts[0].title);
+        CHECK(tl > 3 && strcmp(posts[0].title + tl - 3,
+                               "\xe2\x80\xa6") == 0);
+        strcpy(big, "{\"ok\":true,\"comments\":[{\"text\":\"");
+        for (int i = 0; i < 200; i++) strcat(big, "word ");
+        strcat(big, "\",\"author\":\"amy\"}]}");
+        cn = picco_reddit_parse_gas_comments(big, top, 8);
+        CHECK(cn == 1);
+        tl = strlen(top[0].text);
+        CHECK(tl > 3 && strcmp(top[0].text + tl - 3,
+                               "\xe2\x80\xa6") == 0);
+        /* Quoted and autolink URLs strip like bare ones. */
+        static const char *QUOTED =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"see \\\"https://x.example/a\\\" ok\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"see <https://x.example/b> ok\","
+            "\"author\":\"ben\"}]}";
+        cn = picco_reddit_parse_gas_comments(QUOTED, top, 8);
+        CHECK(cn == 2);
+        CHECK(strstr(top[0].text, "http") == NULL);
+        CHECK(strstr(top[1].text, "http") == NULL);
+    }
 
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");

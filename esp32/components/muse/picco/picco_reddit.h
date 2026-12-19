@@ -98,6 +98,10 @@ bool picco_reddit_gas_reply_ok(const char *json);
  * paging can advance past a batch that parsed to fewer. -1 when
  * the field is absent / not an array. */
 int picco_reddit_gas_array_count(const char *json, const char *key);
+/* Pure (host-tested): wsrv.nl 240px grayscale proxy URL for an
+ * image URL. False when it would not fit whole (a truncated
+ * suffix silently fetches the full-size original instead). */
+bool picco_reddit_proxy_url(const char *img, char *out, size_t cap);
 
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any

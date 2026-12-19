@@ -4,9 +4,12 @@
  * Above 50% the battery may be spent on sleep sync/briefing/OTA wakes;
  * at/below 50% preservation: no non-essential timer wakes unless
  * plugged in (Power button still wakes). Plugged in = full activity.
- * 51-55% is the hysteresis band: wakes stretch to 6 h so the cadence
- * eases off instead of flapping at the threshold, and the last few
- * percent above 50 are spent slowly. */
+ * 51-55% is the hysteresis band: full quiet wakes stretch to 6 h so
+ * the cadence eases off instead of flapping at the threshold, and
+ * the last few percent above 50 are spent slowly. Exception (Harry
+ * 2026-12-19, "articles update every hour"): Dash News preload wakes
+ * hourly whenever plugged in or above 50% - in the band that wake
+ * does news only, no sync/briefing/cards/OTA. */
 #pragma once
 
 #include <stdbool.h>
@@ -35,6 +38,31 @@ static inline int picco_sleep_wake_minutes(bool plugged, int pct, int mv,
     if (mv >= 3000 && mv < 3650)   /* pct high but voltage sagging */
         return base_minutes < 360 ? 360 : base_minutes;
     return base_minutes;
+}
+
+/* Minutes until the next timer wake when a Dash News hourly
+ * refresh is among the candidates (base = soonest candidate).
+ * Plugged or >50%: never longer than an hour, whatever the
+ * auto-sync setting says. At/below 50%: preservation, no wake.
+ * A sagging/unknown gauge keeps the rare 6 h check-in instead of
+ * hourly wakes it cannot justify. */
+static inline int picco_sleep_news_wake_minutes(bool plugged, int pct,
+                                                int mv, int base_minutes)
+{
+    if (base_minutes <= 0) return 0;
+    if (plugged) return base_minutes < 60 ? base_minutes : 60;
+    if (mv >= 3000 && mv < 3500) return 0;
+    if (mv >= 3000 && mv < 3650)   /* voltage sagging: no quiet work */
+        return base_minutes < 360 ? 360 : base_minutes;
+    if (pct >= 0) {
+        if (pct <= 50) return 0;
+        return base_minutes < 60 ? base_minutes : 60;
+    }
+    if (mv >= 3000) {              /* no pct: voltage estimate >50% */
+        if (mv <= 3780) return 0;
+        return base_minutes < 60 ? base_minutes : 60;
+    }
+    return base_minutes < 360 ? 360 : base_minutes;   /* unknown gauge */
 }
 
 /* May a timer wake do quiet work (sync/briefing/cards/comics/OTA)? */

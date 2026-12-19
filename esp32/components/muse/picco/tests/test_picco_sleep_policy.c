@@ -34,6 +34,26 @@ int main(void)
     assert(picco_sleep_wake_minutes(false, -1, 2222, 60) == 360); /* bogus mV */
     assert(picco_sleep_quiet_work_ok(false, -1, 0));
     assert(!picco_sleep_quiet_work_ok(false, -1, 3700));
+    /* Hourly news (Harry): plugged or >50% wakes at least hourly,
+     * whatever autosync says; band included; <=50% preservation. */
+    assert(picco_sleep_news_wake_minutes(true, 5, 3400, 360) == 60);
+    assert(picco_sleep_news_wake_minutes(true, 100, 4200, 30) == 30);
+    assert(picco_sleep_news_wake_minutes(false, 100, 4100, 360) == 60);
+    assert(picco_sleep_news_wake_minutes(false, 56, 3850, 180) == 60);
+    assert(picco_sleep_news_wake_minutes(false, 55, 3800, 360) == 60);
+    assert(picco_sleep_news_wake_minutes(false, 51, 3780, 60) == 60);
+    assert(picco_sleep_news_wake_minutes(false, 51, 3780, 30) == 30);
+    assert(picco_sleep_news_wake_minutes(false, 50, 3760, 60) == 0);
+    assert(picco_sleep_news_wake_minutes(false, 20, 3650, 60) == 0);
+    /* Lying/sagging gauge: no hourly wakes it cannot justify. */
+    assert(picco_sleep_news_wake_minutes(false, 90, 3450, 60) == 0);
+    assert(picco_sleep_news_wake_minutes(false, 90, 3600, 60) == 360);
+    /* No pct: voltage estimate above 50% is hourly, below is not. */
+    assert(picco_sleep_news_wake_minutes(false, -1, 4000, 360) == 60);
+    assert(picco_sleep_news_wake_minutes(false, -1, 3820, 360) == 60);
+    assert(picco_sleep_news_wake_minutes(false, -1, 3700, 60) == 0);
+    assert(picco_sleep_news_wake_minutes(false, -1, 0, 60) == 360);
+    assert(picco_sleep_news_wake_minutes(false, 100, 4100, 0) == 0);
     /* No wake wanted stays no wake. */
     assert(picco_sleep_wake_minutes(false, 100, 4100, 0) == 0);
     assert(picco_sleep_wake_minutes(true, 100, 4100, 0) == 0);
