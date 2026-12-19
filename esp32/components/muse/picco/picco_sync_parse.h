@@ -102,3 +102,68 @@ static inline bool picco_sync_action_ok(const char *action)
             return false;
     return true;
 }
+
+/* The stored Apps Script URL: https with a host, no fragment (the
+ * query would land after '#' and never reach the script), no
+ * spaces/controls/backslash. An http URL would send the sync token
+ * in plaintext on the first hop, so it is refused like Ask's. */
+static inline bool picco_sync_gas_url_ok(const char *url)
+{
+    if (!url || strncmp(url, "https://", 8) != 0) return false;
+    const char *host = url + 8;
+    if (!*host || *host == '/' || *host == '?' || *host == '#') return false;
+    for (const char *q = url; *q; ++q) {
+        unsigned char c = (unsigned char)*q;
+        if (c <= ' ' || c == '#' || c == '"' || c == '<' || c == '>' ||
+            c == '\\' || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+/* Item-only download filter: the tapped book file itself, or files
+ * under the tapped series/chapter folder. A raw prefix also matched
+ * "manga/One Piece" for a "manga/One" tap (and "Dune.epub2" for
+ * "Dune.epub"), downloading a neighbour Harry never asked for. */
+static inline bool picco_sync_item_match(const char *prefix, const char *path)
+{
+    if (!prefix || !prefix[0] || !path) return false;
+    size_t n = strlen(prefix);
+    while (n > 1 && prefix[n - 1] == '/') n--;   /* folder tap may carry one */
+    return strncmp(path, prefix, n) == 0 &&
+           (path[n] == '\0' || path[n] == '/');
+}
+
+/* Mirror-delete folder pruning may only remove folders BELOW a
+ * library folder: "/sdcard/comics" itself (14 chars, longer than
+ * "/sdcard/manga") used to be rmdir'd when its last synced file
+ * went, because the old guard compared lengths, not depth. */
+static inline bool picco_sync_prune_ok(const char *dir)
+{
+    if (!dir || strncmp(dir, "/sdcard/", 8) != 0) return false;
+    const char *rest = dir + 8;
+    const char *slash = strchr(rest, '/');
+    return slash && slash != rest && slash[1] != '\0';
+}
+
+/* One synced-sizes line "<size>\t<path>" (len excludes the newline):
+ * the size, or -1 when the line is not exactly that shape. A corrupt
+ * line used to strtoll to 0, and a converted file (manifest size 0)
+ * then "matched" a copy that was never on the card. */
+static inline int64_t picco_sync_sizes_size(const char *line, size_t len)
+{
+    if (!line || len < 3) return -1;
+    size_t i = 0;
+    int64_t v = 0;
+    while (i < len && line[i] >= '0' && line[i] <= '9') {
+        v = v * 10 + (line[i] - '0');
+        if (v > 2147483647LL) return -1;
+        i++;
+    }
+    if (i == 0 || i >= len || line[i] != '\t' || i + 1 >= len) return -1;
+    for (size_t j = i + 1; j < len; j++) {
+        unsigned char c = (unsigned char)line[j];
+        if (c < ' ' || c == 0x7f) return -1;
+    }
+    return v;
+}

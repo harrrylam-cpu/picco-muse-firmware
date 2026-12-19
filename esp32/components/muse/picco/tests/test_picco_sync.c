@@ -84,6 +84,49 @@ int main(void)
     CHECK(!picco_sync_action_ok(""));
     CHECK(!picco_sync_action_ok(NULL));
 
+    /* GAS URL: https only, no fragment swallowing the query. */
+    CHECK(picco_sync_gas_url_ok("https://script.google.com/macros/s/X/exec"));
+    CHECK(picco_sync_gas_url_ok("https://example.com/exec?usp=sharing"));
+    CHECK(!picco_sync_gas_url_ok("http://script.google.com/macros/s/X/exec"));
+    CHECK(!picco_sync_gas_url_ok("https://example.com/exec#frag"));
+    CHECK(!picco_sync_gas_url_ok("https://"));
+    CHECK(!picco_sync_gas_url_ok("https:///exec"));
+    CHECK(!picco_sync_gas_url_ok("https://exa mple.com/exec"));
+    CHECK(!picco_sync_gas_url_ok(""));
+    CHECK(!picco_sync_gas_url_ok(NULL));
+
+    /* Item-only filter: folder boundary, not raw prefix. */
+    CHECK(picco_sync_item_match("manga/One", "manga/One/Ch.1/001.jpg"));
+    CHECK(picco_sync_item_match("manga/One/", "manga/One/Ch.1/001.jpg"));
+    CHECK(picco_sync_item_match("books/Dune.epub", "books/Dune.epub"));
+    CHECK(!picco_sync_item_match("manga/One", "manga/One Piece/Ch.1/001.jpg"));
+    CHECK(!picco_sync_item_match("manga/One", "manga/OneX/Ch.1/001.jpg"));
+    CHECK(!picco_sync_item_match("books/Dune.epub", "books/Dune.epub2"));
+    CHECK(!picco_sync_item_match("", "books/Dune.epub"));
+    CHECK(!picco_sync_item_match("books/Dune.epub", NULL));
+
+    /* Prune: below a library folder only, whatever its name length. */
+    CHECK(picco_sync_prune_ok("/sdcard/manga/One Piece"));
+    CHECK(picco_sync_prune_ok("/sdcard/comics/2026"));
+    CHECK(!picco_sync_prune_ok("/sdcard/comics"));
+    CHECK(!picco_sync_prune_ok("/sdcard/manga"));
+    CHECK(!picco_sync_prune_ok("/sdcard/news"));
+    CHECK(!picco_sync_prune_ok("/sdcard/"));
+    CHECK(!picco_sync_prune_ok("/sdcard"));
+    CHECK(!picco_sync_prune_ok(NULL));
+
+    /* Synced-sizes lines: exact shape or no index entry. */
+    CHECK(picco_sync_sizes_size("123\tbooks/a.epub", 16) == 123);
+    CHECK(picco_sync_sizes_size("0\tmanga/S/001.png", 17) == 0);
+    CHECK(picco_sync_sizes_size("x\tbooks/a.epub", 14) == -1);
+    CHECK(picco_sync_sizes_size("-5\tbooks/a.epub", 15) == -1);
+    CHECK(picco_sync_sizes_size("12x\tbooks/a.epub", 16) == -1);
+    CHECK(picco_sync_sizes_size("99999999999\tbooks/a.epub", 24) == -1);
+    CHECK(picco_sync_sizes_size("123 books/a.epub", 16) == -1);
+    CHECK(picco_sync_sizes_size("123\t", 4) == -1);
+    CHECK(picco_sync_sizes_size("", 0) == -1);
+    CHECK(picco_sync_sizes_size(NULL, 0) == -1);
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

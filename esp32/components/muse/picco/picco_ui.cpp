@@ -1423,6 +1423,23 @@ static bool heavy_gate(const char *self)
     return false;
 }
 
+/* Start a full sync from a tap, saying why not when it refuses:
+ * the old if/else toasted "Syncing" over the busy toast when the
+ * heavy gate said no, and called every refusal "already running"
+ * (USB drive on and out-of-memory included). */
+static void start_sync_toast(const char *ok_msg)
+{
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject it first");
+        return;
+    }
+    if (!heavy_gate("Sync")) return;   /* gate toasted who is busy */
+    esp_err_t err = picco_sync_start(true);
+    toast(err == ESP_OK ? ok_msg
+          : err == ESP_ERR_NO_MEM ? "Out of memory - try again in a bit"
+                                  : "A sync is already running");
+}
+
 static void toast(const char *msg)
 {
     strlcpy(s_toast, msg, sizeof(s_toast));
@@ -4931,8 +4948,7 @@ static void activate_safe(int row)
         picco_sync_status_t sy = {};
         picco_sync_get_status(&sy);
         if (sy.running) { picco_sync_stop(); toast("Stopping sync..."); }
-        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
-        else toast("Syncing");
+        else start_sync_toast("Syncing");
         break;
     }
     case 5:
@@ -11536,9 +11552,7 @@ static void glasses_action(int row)
         char pend[256];
         if (!picco_glasses_pending(pend, sizeof(pend)))
             toast("No shared destination yet");
-        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK)
-            toast("Sync already running");
-        else toast("Fetching map pack on Wi-Fi");
+        else start_sync_toast("Fetching map pack on Wi-Fi");
     }
     request_draw();
 }
@@ -16059,7 +16073,8 @@ static void last_sync_text(char *out, size_t cap)
     if (d < 120) strlcpy(out, "Synced just now", cap);
     else if (d < 3600) snprintf(out, cap, "Synced %u min ago", (unsigned)(d / 60));
     else if (d < 86400) snprintf(out, cap, "Synced %u h ago", (unsigned)(d / 3600));
-    else snprintf(out, cap, "Synced %u days ago", (unsigned)(d / 86400));
+    else snprintf(out, cap, "Synced %u day%s ago", (unsigned)(d / 86400),
+                      d / 86400 == 1 ? "" : "s");
 }
 
 /* One row: a box, a title and a grey line; black when it has the key focus. */
@@ -16107,8 +16122,14 @@ static void render_sync(Screen &screen)
     picco_sync_get_status(&st);
     char last[48];
     last_sync_text(last, sizeof(last));
+    char line_buf[160];
     const char *line = st.running ? st.status : (st.status[0] ? st.status : last);
-    if (!st.running && st.status[0] && st.ok) line = last;   /* a good result reads best as "when" */
+    if (!st.running && st.status[0] && st.ok) {
+        /* Result and when, both: "12 new, 3 removed, 3079 files in
+         * all - Synced just now" (the row ellipsizes). */
+        snprintf(line_buf, sizeof(line_buf), "%s - %s", st.status, last);
+        line = line_buf;
+    }
     char now_title[40];
     snprintf(now_title, sizeof(now_title), "%s", st.running ? "Stop sync" : "Sync now");
     sync_row(screen, Rect{14, 66, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 0,
@@ -16252,7 +16273,7 @@ static void activate_sync_item(int item)
         picco_sync_status_t sy = {};
         picco_sync_get_status(&sy);
         if (sy.running) { picco_sync_stop(); toast("Stopping sync..."); }
-        else if (heavy_gate("Sync") && picco_sync_start(true) != ESP_OK) toast("A sync is already running");
+        else start_sync_toast("Syncing");
     } else if (item == 1) {
         s_autosync = (uint8_t)((s_autosync + 1) % 4);
         save_cfg();

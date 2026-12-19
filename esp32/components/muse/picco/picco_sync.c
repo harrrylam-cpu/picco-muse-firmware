@@ -45,6 +45,7 @@ static picco_sync_status_t s_status;
 static bool s_manual;   /* tapped Sync: manifest must be realtime */
 static _Atomic bool s_start_busy; /* one starter at a time (UI tick + quiet wake) */
 static volatile bool s_cancel;   /* Harry tapped Stop sync */
+static volatile bool s_finishing; /* in finish(): Stop no longer applies */
 static volatile bool s_pause_req;    /* dash wants the heavy slot */
 static char s_item_prefix[192];      /* item-only download filter, "" = full */
 static volatile bool s_paused;       /* parked for dash, TLS closed */
@@ -167,7 +168,8 @@ void picco_sync_load_config(void)
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (sz > 0 && sz < 16384) {
-        char *buf = (char *)malloc((size_t)sz + 1);
+        char *buf = (char *)heap_caps_malloc((size_t)sz + 1,
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (buf) {
             if (fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
                 buf[sz] = '\0';
@@ -243,8 +245,11 @@ typedef struct {
 static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 {
     /* Stop aborts the transfer at the next event instead of waiting
-     * out a 90-180 s timeout (Harry: "stopping but keeps retrying"). */
-    if (s_cancel) return ESP_FAIL;
+     * out a 90-180 s timeout (Harry: "stopping but keeps retrying").
+     * Only while this sync runs: s_cancel used to stay set after a
+     * stopped sync and abort every later Reddit/sources fetch (they
+     * share picco_http_get) until the next sync started. */
+    if (s_cancel && s_status.running) return ESP_FAIL;
     http_buf_t *b = (http_buf_t *)evt->user_data;
     if (!b) return ESP_OK;
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0 && !picco_http_is_redirect(evt->client)) {
@@ -385,7 +390,7 @@ static char *http_get_json(const char *url)
  * second '?' would split the query and refuse every request. */
 static char *gas_url_build(const char *action, const char *extra)
 {
-    if (!s_gas_url[0] || !s_gas_token[0] ||
+    if (!picco_sync_gas_url_ok(s_gas_url) || !s_gas_token[0] ||
         !picco_sync_action_ok(action))
         return NULL;
     char enc[sizeof(s_gas_token) * 3];
@@ -410,7 +415,7 @@ char *picco_gas_get(const char *action, const char *extra, int timeout_ms)
 
 bool picco_sync_configured(void)
 {
-    return s_gas_url[0] && s_gas_token[0];
+    return picco_sync_gas_url_ok(s_gas_url) && s_gas_token[0];
 }
 
 uint32_t picco_sync_last_time(void)
@@ -446,6 +451,7 @@ static void seen_free(void);   /* defined with the mirror list below */
 /* End of a sync task: the status line, the result, then the task goes. */
 static void finish(bool ok, const char *msg)
 {
+    s_finishing = true;   /* a Stop tap now must not overwrite the result */
     http_reuse_close();   /* don't hold a TLS connection between syncs */
     s_pause_req = false;
     s_paused = false;
@@ -458,6 +464,7 @@ static void finish(bool ok, const char *msg)
     if (ok) note_sync_time();
     s_status.ok = ok;
     s_status.seq++;
+    s_cancel = false;   /* never poison the next job's fetches */
     s_status.running = false;
     picco_heavy_release(PICCO_HEAVY_SYNC);
     atomic_store(&s_start_busy, false);
@@ -753,7 +760,7 @@ static void prune_dirs(char *path)
 {
     for (char *slash = strrchr(path, '/'); slash; slash = strrchr(path, '/')) {
         *slash = '\0';
-        if (strlen(path) <= strlen("/sdcard/manga")) break;   /* /sdcard/news, /books, /manga stay */
+        if (!picco_sync_prune_ok(path)) break;   /* library folders stay, any name length */
         if (rmdir(path) != 0) break;                          /* not empty: done */
     }
 }
@@ -1030,10 +1037,23 @@ static void sizes_load(void)
         char *tab = strchr(line, '\t');
         char *eol = strchr(line, '\n');
         if (!eol) break;
-        if (tab && tab < eol) {
+        /* Only well-formed lines index: a corrupt size strtoll'd to
+         * 0 and matched converted files that were never downloaded. */
+        if (tab && tab < eol &&
+            picco_sync_sizes_size(line, (size_t)(eol - line)) >= 0) {
             size_t n = (size_t)(eol - (tab + 1));
             size_t slot = seen_hash(tab + 1, n) & (cap - 1);
-            while (s_sizes_slots[slot]) slot = (slot + 1) & (cap - 1);
+            while (s_sizes_slots[slot]) {
+                /* A duplicate path: the later line wins, not whichever
+                 * the probe happened to reach first. */
+                const char *old = s_sizes_in + s_sizes_slots[slot] - 1;
+                const char *otab = strchr(old, '\t');
+                const char *oeol = otab ? strchr(otab, '\n') : NULL;
+                if (otab && oeol && (size_t)(oeol - (otab + 1)) == n &&
+                    strncmp(otab + 1, tab + 1, n) == 0)
+                    break;
+                slot = (slot + 1) & (cap - 1);
+            }
             s_sizes_slots[slot] = (uint32_t)(line - s_sizes_in) + 1;
         }
         line = eol + 1;
@@ -1050,8 +1070,9 @@ static int64_t sizes_lookup(const char *path)
     while (s_sizes_slots[slot]) {
         const char *line = s_sizes_in + s_sizes_slots[slot] - 1;
         const char *tab = strchr(line, '\t');
-        if (tab && strncmp(tab + 1, path, n) == 0 && tab[1 + n] == '\n')
-            return strtoll(line, NULL, 10);
+        const char *eol = tab ? strchr(tab, '\n') : NULL;
+        if (tab && eol && strncmp(tab + 1, path, n) == 0 && tab[1 + n] == '\n')
+            return picco_sync_sizes_size(line, (size_t)(eol - line));
         slot = (slot + 1) & (s_sizes_slot_cap - 1);
     }
     return -1;
@@ -1091,6 +1112,12 @@ static void sizes_write(void)
     else remove(tmp);
 }
 
+/* Item-only filter with a folder boundary (see picco_sync_item_match). */
+static bool item_filter_ok(const char *path)
+{
+    return !s_item_prefix[0] || picco_sync_item_match(s_item_prefix, path);
+}
+
 /* Downloads the list's news files (news = true) or everything else; files already
  * on the card at the same size are skipped (fast delta sync).
  * Non-news queue is sorted manga read-order first (series -> vol ->
@@ -1105,10 +1132,7 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if (!sync_rel_path_ok(j_path->valuestring)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
-        if (s_item_prefix[0] &&
-            strncmp(j_path->valuestring, s_item_prefix,
-                    strlen(s_item_prefix)) != 0)
-            continue;
+        if (!item_filter_ok(j_path->valuestring)) continue;
         todo++;
     }
     s_status.total += todo;
@@ -1164,10 +1188,7 @@ static void download_items(cJSON *items, bool news)
                     continue;
                 if (!sync_rel_path_ok(j_path->valuestring)) continue;
                 if (strncmp(j_path->valuestring, "news/", 5) == 0) continue;
-                if (s_item_prefix[0] &&
-                    strncmp(j_path->valuestring, s_item_prefix,
-                            strlen(s_item_prefix)) != 0)
-                    continue;
+                if (!item_filter_ok(j_path->valuestring)) continue;
                 sync_queue_t *q = &queue[qn++];
                 q->it = it;
                 q->path = j_path->valuestring;
@@ -1200,9 +1221,7 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if (!sync_rel_path_ok(j_path->valuestring)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
-        if (s_item_prefix[0] &&
-            strncmp(j_path->valuestring, s_item_prefix,
-                    strlen(s_item_prefix)) != 0)
+        if (!item_filter_ok(j_path->valuestring))
             continue;   /* item-only: not the tapped book/series */
         seen_add(j_path->valuestring);
         done++;
@@ -1299,6 +1318,13 @@ static void sync_task(void *arg)
         finish(false, "Not linked: sign in with Google first");
         return;
     }
+    if (!picco_sync_gas_url_ok(s_gas_url)) {
+        /* http or a fragment: the token would go in plaintext, or the
+         * query would never reach the script. Say which, not "no
+         * connection" after three retries. */
+        finish(false, "Sync link looks wrong: sign in again (https link)");
+        return;
+    }
 
     /* Opportunistically sync hardware RTC via NTP while Wi-Fi is active */
     picco_ntp_sync_now();
@@ -1347,6 +1373,14 @@ static void sync_task(void *arg)
         finish(false, "Sync failed: the script said no (sign in again?)");
         return;
     }
+    if (!cJSON_IsArray(cJSON_GetObjectItem(root, "items"))) {
+        /* ok:true with no file list is a script/version mismatch, not
+         * an up-to-date library: it used to report "Up to date, 0
+         * files" and stamp a good sync time. */
+        cJSON_Delete(root);
+        finish(false, "Sync failed: script reply had no file list (redeploy Code.gs?)");
+        return;
+    }
 
     s_dl_abort = false;
     s_dl_fail_streak = 0;
@@ -1384,7 +1418,8 @@ static void sync_task(void *arg)
         }
         root = fresh ? cJSON_Parse(fresh) : NULL;
         free(fresh);
-        if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok"))) {
+        if (!root || !cJSON_IsTrue(cJSON_GetObjectItem(root, "ok")) ||
+            !cJSON_IsArray(cJSON_GetObjectItem(root, "items"))) {
             if (root) cJSON_Delete(root);
             finish(true, "Books and manga synced; news will come next time");
             return;
@@ -1469,7 +1504,9 @@ static void sync_task(void *arg)
     picco_sources_refresh_blocking();
 
     char done[96];
-    if (s_status.downloaded || removed)
+    if (s_status.total == 0 && !s_status.downloaded && !removed)
+        snprintf(done, sizeof(done), "Script listed no files - nothing synced");
+    else if (s_status.downloaded || removed)
         snprintf(done, sizeof(done), "%d new, %d removed, %d files in all", s_status.downloaded, removed, s_status.total);
     else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
     finish(true, done);
@@ -1499,6 +1536,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
     else s_item_prefix[0] = '\0';
     s_manual = !automatic && !item_prefix;
     s_cancel = false;
+    s_finishing = false;
     s_pause_req = false;
     s_paused = false;
     s_status.running = true;
@@ -1521,7 +1559,7 @@ static esp_err_t start_sync(bool refresh_rss_first, bool automatic,
 
 void picco_sync_stop(void)
 {
-    if (!s_status.running) return;
+    if (!s_status.running || s_finishing) return;
     s_cancel = true;
     set_status("Stopping sync...");
     ESP_LOGI(TAG, "sync stop requested");
