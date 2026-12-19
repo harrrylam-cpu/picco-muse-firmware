@@ -748,10 +748,25 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
     uint8_t hdr[54] = {0};
     size_t got = fread(hdr, 1, sizeof(hdr), f);
     esp_err_t err = ESP_OK;
-    if ((got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) || (got >= 8 && hdr[0] == 0x89 && hdr[1] == 'P')) {
-        /* JPEG or PNG (what Drive sync brings): decode and fit the page. */
+    if (got >= 8 && hdr[0] == 0x89 && hdr[1] == 'P') {
+        /* PNG streamed from SD: big pages OOMed as a whole-file
+         * copy beside the decode buffers (Harry: 19.png). */
+        fclose(f);
+        err = picco_fmt_png_file_sized(s_manga_pages[page_idx].path,
+                                       gray, W, H);
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "page %s: PNG didn't decode (%s)",
+                     s_manga_pages[page_idx].name,
+                     esp_err_to_name(err));
+        return err;
+    }
+    if (got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
+        /* JPEG: decode and fit the page. */
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
+        if (sz > 8 * 1024 * 1024)
+            ESP_LOGW(TAG, "page %s: JPEG %ld bytes over cap",
+                     s_manga_pages[page_idx].name, sz);
         uint8_t *img = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
         err = ESP_ERR_NO_MEM;
         if (img) {

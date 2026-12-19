@@ -56,6 +56,7 @@ extern "C" {
 #include "picco_newsresume.h"
 #include "picco_briefing.h"
 #include "picco_logs.h"
+#include "picco_textnorm.h"
 #include "picco_safemode.h"
 #include "picco_task.h"
 #include "picco_qol.h"
@@ -729,6 +730,52 @@ static void open_app(int i);
 static void open_comics(void);
 static void open_reddit(int mode);
 static void start_reddit_search(const char *query);
+/* AskReddit comment pages pack several exact top comments to fill
+ * the screen (Harry): s_reddit_sub is a packed page number
+ * (0 = question, 1..pages), not a single comment index. */
+static int reddit_comment_budget(void)
+{
+    int b = (g_h - 130) - (112 + 52);
+    return b > 120 ? b : 120;
+}
+static int reddit_comment_height(const picco_reddit_comment_t &cm)
+{
+    int lines = wrapped_lines(g_w - 28, FONT_M20, cm.text);
+    if (lines < 1) lines = 1;
+    return 26 + lines * (line_height(FONT_M20) + 4) + 16;
+}
+static int reddit_comment_pages(const picco_reddit_post_t &post)
+{
+    if (post.top_count <= 0) return 0;
+    int heights[PICCO_REDDIT_MAX_COMMENTS];
+    for (int i = 0; i < post.top_count; i++)
+        heights[i] = reddit_comment_height(post.top[i]);
+    int pages = 0, at = 0;
+    while (at < post.top_count) {
+        at = picco_reddit_comment_page_end(heights, post.top_count,
+                                           at,
+                                           reddit_comment_budget());
+        pages++;
+    }
+    return pages;
+}
+static void reddit_comment_range(const picco_reddit_post_t &post,
+                                 int page, int *start, int *end)
+{
+    int heights[PICCO_REDDIT_MAX_COMMENTS];
+    for (int i = 0; i < post.top_count; i++)
+        heights[i] = reddit_comment_height(post.top[i]);
+    int at = 0;
+    for (int pg = 1; pg < page && at < post.top_count; pg++)
+        at = picco_reddit_comment_page_end(heights, post.top_count,
+                                           at,
+                                           reddit_comment_budget());
+    *start = at;
+    *end = picco_reddit_comment_page_end(heights, post.top_count,
+                                         at,
+                                         reddit_comment_budget());
+}
+
 static void reddit_turn(int dir);
 static void open_apps_store(void);
 static void open_says(void);
@@ -797,9 +844,11 @@ enum HomeItem {
     HI_CONTINUE = 0,
     HI_TODAY, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
     HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
-    HI_CATALOG, HI_APPS_STORE, HI_SEARCH, HI_UPDATES,
-    HI_SETTINGS, HI_SYNC, HI_LIGHT, HI_SLEEP,
-    HI_CONNECT, HI_COUNT
+    HI_CATALOG, HI_APPS_STORE, HI_SEARCH, HI_REDDIT,
+    HI_ASKREDDIT, HI_RPICS, HI_LIGHT, HI_WEATHER,
+    /* Bottom strip (Harry): Connect Settings Sync Updates Sleep */
+    HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_UPDATES, HI_SLEEP,
+    HI_COUNT
 };
 
 /* The open (or last) document, for resume and the Continue card. */
@@ -867,13 +916,14 @@ struct PiccoCfg {
     uint8_t margins;   /* 0 narrow, 1 normal, 2 wide */
     uint8_t dark;      /* reader in white on black */
 };
-static PiccoCfg s_cfg = {0, 2, 0, 2, 0, 1, 1, 0};   /* text size Large: Medium read small */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DEVICE, SET_ROWS };
+static PiccoCfg s_cfg = {0, 3, 0, 2, 0, 0, 0, 0};   /* Harry: Extra large, tight, narrow (locked default) */
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
  * quiet-wake sync/OTA unless charging. Default 22:00-07:00, off. */
 static bool s_night_on = false;
+static bool s_diag_on = true;   /* Harry: crash diagnostics auto-sent to dash */
 static int s_night_start = 22 * 60;
 static int s_night_end = 7 * 60;
 static bool s_night_dimmed = false;   /* we applied the dim (restore after) */
@@ -1541,12 +1591,16 @@ static esp_err_t show_manga_page(int page)
         err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
     }
     s_manga_bw1_ok = err == ESP_OK;
-    if (err != ESP_OK) ESP_LOGW("picco.hub", "manga page %d: %s", page, esp_err_to_name(err));
+    ESP_LOGI("picco.hub", "manga page %d %s psram %uK int %uK",
+             page, esp_err_to_name(err),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     /* Partial refresh per turn; the area-weighted clean budget handles ghosting. */
     request_draw();
-    if (!s_manga_zoom && !s_manga_prefetch_busy) {
+    if (!s_manga_zoom && !s_manga_prefetch_busy &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 1500000) {
         s_manga_prefetch_busy = true;
-        if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 8192, (void *)(intptr_t)page, 2))
+        if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
             s_manga_prefetch_busy = false;
     }
     return err;
@@ -1590,7 +1644,7 @@ static void prefetch_next_chapters(void)
     job->n = n;
     for (int i = 0; i < n; i++) strlcpy(job->paths[i], s_items[pick[i]].path, 192);
     s_ch_prefetch_busy = true;
-    if (!picco_task_spawn(chapter_prefetch_task, "picco_ch_pf", 8192, job, 2)) {
+    if (!picco_task_spawn(chapter_prefetch_task, "picco_ch_pf", 12288, job, 2)) {
         s_ch_prefetch_busy = false;
         free(job);
     }
@@ -1704,7 +1758,7 @@ static void fontmap_save(const char *path)
         fclose(f);
     }
     f = fopen("/sdcard/.picco_state/fontmap.txt", "w");
-    if (!f) return;
+    if (!f) { free(keep); return; }
     for (int i = 0; i < n; i++) fputs(keep[i], f);
     fprintf(f, "%d %d %s\n", s_cfg.size, s_cfg.font, path);
     fclose(f);
@@ -2787,7 +2841,12 @@ static void reddit_worker(void *arg)
     bool fetch_list = job->fetch_list;
     delete job;
     char err[128] = {0};
+    ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
+             (int)fetch_list);
     if (fetch_list) {
+        strlcpy(s_reddit_status, "Loading posts (top of day)...",
+                sizeof(s_reddit_status));
+        request_draw();
         bool from_reddit = false;
         int n = picco_reddit_fetch(mode, s_reddit_posts,
                                    PICCO_REDDIT_MAX_POSTS,
@@ -2810,27 +2869,47 @@ static void reddit_worker(void *arg)
                     sizeof(err));
     }
     if (mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
-        char img_path[160] = {0};
-        if (picco_reddit_image(&s_reddit_posts[s_reddit_at],
-                               img_path, sizeof(img_path))) {
-            if (!s_reddit_bw1)
-                s_reddit_bw1 = (uint8_t *)heap_caps_malloc(
-                    60 * COMIC_H, MALLOC_CAP_SPIRAM);
-            s_reddit_img_ok = s_reddit_bw1 &&
-                picco_comics_render_bw1(img_path, s_reddit_bw1,
-                                        COMIC_W, COMIC_H) ==
-                    PICCO_COMIC_RENDER_OK;
+        /* First image fast: skip slow/huge/progressive/undecodable
+         * posts (up to 10 tries) instead of hanging on one. */
+        for (int tries = 0; tries < 10 && !s_reddit_img_ok &&
+                            s_reddit_at < s_reddit_count; tries++) {
+            snprintf(s_reddit_status, sizeof(s_reddit_status),
+                     "Loading image %d/%d...", s_reddit_at + 1,
+                     s_reddit_count);
+            request_draw();
+            char img_path[160] = {0};
+            bool dl = picco_reddit_image(
+                &s_reddit_posts[s_reddit_at], img_path,
+                sizeof(img_path));
+            ESP_LOGI("picco.reddit", "pics at=%d download=%d",
+                     s_reddit_at, (int)dl);
+            if (dl) {
+                if (!s_reddit_bw1)
+                    s_reddit_bw1 = (uint8_t *)heap_caps_malloc(
+                        60 * COMIC_H, MALLOC_CAP_SPIRAM);
+                int rc = s_reddit_bw1
+                    ? picco_comics_render_bw1(img_path, s_reddit_bw1,
+                                              COMIC_W, COMIC_H)
+                    : -1;
+                ESP_LOGI("picco.reddit", "pics decode rc=%d", rc);
+                s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
+            }
+            if (!s_reddit_img_ok &&
+                s_reddit_at + 1 < s_reddit_count)
+                s_reddit_at++;
+            else
+                break;
         }
         if (!s_reddit_img_ok && !err[0])
-            strlcpy(s_reddit_status, "That image didn't load - Next >",
+            strlcpy(s_reddit_status,
+                    "Images didn't load - Next > or Refresh",
                     sizeof(s_reddit_status));
     }
     if (!err[0] && s_reddit_count > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
                  "%s via %s - %d/%d, swipe or Next to doomscroll",
                  mode == PICCO_REDDIT_PICS ? "r/pics" : "AskReddit",
-                 mode == PICCO_REDDIT_ASK && s_reddit_from_reddit
-                     ? "Reddit" : "Lemmy",
+                 s_reddit_from_reddit ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count);
     picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;
@@ -2981,10 +3060,11 @@ static void reddit_turn(int dir)
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
     bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
     if (dir > 0) {
-        /* One page at a time: question, then each exact top
-         * comment, then the next thread. */
+        /* One page at a time: question, then packed exact top
+         * comment pages (short ones share a page), then next. */
         if (ask && s_reddit_sub <
-                       s_reddit_posts[s_reddit_at].top_count) {
+                       reddit_comment_pages(
+                           s_reddit_posts[s_reddit_at])) {
             s_reddit_sub++;
             request_draw();
             return;
@@ -3003,7 +3083,7 @@ static void reddit_turn(int dir)
         }
         if (s_reddit_at <= 0) { toast("That's the top post"); return; }
         s_reddit_at--;
-        s_reddit_sub = ask ? s_reddit_posts[s_reddit_at].top_count : 0;
+        s_reddit_sub = ask ? reddit_comment_pages(s_reddit_posts[s_reddit_at]) : 0;
     }
     if (!ask || !s_reddit_posts[s_reddit_at].top_loaded)
         start_reddit_job(false);
@@ -3134,7 +3214,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         /* ellipsize into the span between the pet and Home: a long
          * news/book title used to run under Back/pet/Home (Harry 21:31). */
         {
-            const int span_l = 140, span_r = g_w - 208, span_w = span_r - span_l;
+            const int span_l = 140, span_r = g_w - 248, span_w = span_r - span_l;
             char tbuf[96];
             strlcpy(tbuf, title ? title : "", sizeof(tbuf));
             if (text_width(FONT_M20, tbuf) > span_w) {
@@ -3205,9 +3285,9 @@ static const char *const HOME_LABELS[HI_COUNT] = {
     "Continue",
     "Today", "Books", "Manga", "Fav/Recent",
     "Dash News", "Ask", "Dash", "Comics",
-    "Catalog", "Apps", "Search", "Updates",
-    "Settings", "Sync", "Light", "Sleep",
-    "Connect",
+    "Catalog", "Apps", "Search", "Reddit",
+    "AskReddit", "r/pics", "Light", "Weather",
+    "Connect", "Settings", "Sync", "Updates", "Sleep",
 };
 
 /* Version display (Harry): date-time name primary
@@ -3288,8 +3368,8 @@ static void render_home(Screen &screen)
         static const uint8_t *const APP_ICONS[16] = {
             PICCO_ICON_NEWS, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
             PICCO_ICON_FACE, PICCO_ICON_MUSE, PICCO_ICON_FACE, PICCO_ICON_COMICS,
-            PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_WIFI,
-            PICCO_ICON_GEAR, PICCO_ICON_SYNC, PICCO_ICON_LIGHT, PICCO_ICON_MOON,
+            PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_MUSE,
+            PICCO_ICON_NEWS, PICCO_ICON_COMICS, PICCO_ICON_LIGHT, PICCO_ICON_LIGHT,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
@@ -3344,15 +3424,30 @@ static void render_home(Screen &screen)
         draw_text_centered(g_w / 2, 630, FONT_M14, NOTES[tmv.tm_yday % 10], Color::DarkGray);
     }
 
-    /* Connect strip (the dock merged into the grid; Connect stays one tap) */
+    /* Bottom strip (Harry): Connect Settings Sync Updates Sleep,
+     * five compact tappable buttons; freed grid spots went to
+     * Reddit / AskReddit / r/pics / Weather. */
     {
-        Rect r{14, 656, (int16_t)(g_w - 28), 52};
-        bool f = keys && s_home_focus == HI_CONNECT;
-        draw_tile3d(screen, r, f, 3);
-        draw_icon(screen, r.x + 16, r.y + 10, PICCO_ICON_WIFI, f);
-        draw_text(r.x + 60, r.y + 14, FONT_M16, HOME_LABELS[HI_CONNECT], f ? Color::White : Color::Black);
-        draw_text(r.x + 170, r.y + 16, FONT_M14, "Wi-Fi / Drive / Updates", f ? Color::White : Color::DarkGray);
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_CONNECT));
+        static const uint8_t *const STRIP_ICONS[5] = {
+            PICCO_ICON_WIFI, PICCO_ICON_GEAR, PICCO_ICON_SYNC,
+            PICCO_ICON_RECENT, PICCO_ICON_MOON,
+        };
+        const int gap = 6;
+        const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
+        for (int k = 0; k < 5; k++) {
+            int i = HI_CONNECT + k;
+            Rect r{(int16_t)(14 + k * (bw + gap)), 656,
+                   (int16_t)bw, 56};
+            bool f = keys && s_home_focus == i;
+            draw_tile3d(screen, r, f, k + 3);
+            draw_icon(screen, r.x + (bw - 32) / 2, r.y + 4,
+                      STRIP_ICONS[k], f);
+            draw_text_centered(r.x + bw / 2, r.y + 38, FONT_M14,
+                               HOME_LABELS[i],
+                               f ? Color::White : Color::Black);
+            screen.frame().hit(
+                r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
+        }
     }
 
     {
@@ -6116,6 +6211,8 @@ static void load_cfg(void)
         if (nvs_get_u8(h, "landscape", &ls) == ESP_OK) s_landscape_read = ls != 0;
         uint8_t no = 0;
         if (nvs_get_u8(h, "night_on", &no) == ESP_OK) s_night_on = no != 0;
+        uint8_t dg = 1;
+        if (nvs_get_u8(h, "diag_on", &dg) == ESP_OK) s_diag_on = dg != 0;
         int16_t nm = 0;
         if (nvs_get_i16(h, "night_start", &nm) == ESP_OK && nm >= 0 && nm < 1440)
             s_night_start = nm;
@@ -6174,6 +6271,7 @@ static void save_cfg(void)
     nvs_set_u8(h, "sort", s_sort);
     nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0);
     nvs_set_u8(h, "night_on", s_night_on ? 1 : 0);
+    nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0);
     nvs_set_i16(h, "night_start", (int16_t)s_night_start);
     nvs_set_i16(h, "night_end", (int16_t)s_night_end);
     nvs_set_str(h, "anim_pack", s_anim_pack);
@@ -6722,7 +6820,7 @@ static void render_grid(Screen &screen, const char *title)
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
-                                                 "Dash animation", "Device settings"};
+                                                 "Dash animation", "Diagnostics to dash", "Device settings"};
 
 static const char *setting_value(int row)
 {
@@ -6760,6 +6858,9 @@ static const char *setting_value(int row)
         snprintf(buf, sizeof(buf), "%02d:%02d", s_night_end / 60, s_night_end % 60);
         return buf;
     }
+    case SET_DIAG:
+        return s_diag_on ? "On: crash log auto-sent to dash"
+                         : "Off";
     case SET_ANIM: {
         static char buf[72];
         if (s_anim_pack[0])
@@ -6792,7 +6893,7 @@ static void render_settings(Screen &screen)
     auto &t = screen.frame().target();
     if (s_anim_pack_count < 0) anim_scan_packs();
     for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(58 + i * 49), (int16_t)(g_w - 28), 46};   /* 15 rows fit 800 px */
+        Rect r{14, (int16_t)(58 + i * 46), (int16_t)(g_w - 28), 43};   /* 16 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
@@ -6820,6 +6921,7 @@ static void activate_setting(int row)
         picco_reader_set_sort((picco_sort_t)s_sort);
         break;
     case SET_NIGHT: s_night_on = !s_night_on; break;
+    case SET_DIAG: s_diag_on = !s_diag_on; break;
     case SET_NIGHT_START: s_night_start = (s_night_start + 60) % 1440; break;
     case SET_NIGHT_END: s_night_end = (s_night_end + 60) % 1440; break;
     case SET_ANIM: {
@@ -9521,7 +9623,7 @@ static void trash_article(void)
 static void draw_trash_button(Screen &screen)
 {
     auto &t = screen.frame().target();
-    Rect r{(int16_t)(g_w - 110 - 72), 6, 64, 44};   /* clear of Home's bigger touch area */
+    Rect r{(int16_t)(g_w - 242), 6, 42, 44};   /* clear of clock/battery/Home */
     t.stroke(r, Paint::solid(Color::Black), 2, 10);
     int cx = r.x + r.width / 2;
     t.fill(Rect{(int16_t)(cx - 4), 11, 8, 3}, Paint::solid(Color::Black));      /* handle */
@@ -9637,11 +9739,11 @@ static void draw_reader_hint(Screen &screen, bool manga)
 {
     if (!s_hint_until_us) return;
     auto &t = screen.frame().target();
-    Rect r{16, (int16_t)(g_h - 190), (int16_t)(g_w - 32), 150};
+    Rect r{16, (int16_t)(g_h - 240), (int16_t)(g_w - 32), 170};
     t.fill(r, Paint::solid(Color::White), 14);
     t.stroke(r, Paint::solid(Color::Black), 3, 14);
     draw_wrapped(r.x + 18, r.y + 16, r.width - 36, FONT_M16, reader_help(manga), 3, 4, false);
-    draw_text(r.x + 18, r.y + 112, FONT_M14, "Swipe down from the top: menu", Color::DarkGray);
+    draw_text(r.x + 18, r.y + 134, FONT_M14, "Swipe down from the top: menu", Color::DarkGray);
 }
 
 static void draw_slider(Screen &screen, int y, int level, int act_base, const char *lo, const char *hi);
@@ -10083,6 +10185,21 @@ static void render_text_reader(Screen &screen)
     const FontId font = reader_font();
     size_t off = 0, total = 0;
     const char *txt = picco_reader_page_text(&off, &total);
+    if (doc_is_news() && txt) {   /* no links on the Picco (Harry) */
+        char *m = (char *)txt;
+        for (size_t i = 0; m[i] && i < 16384; i++) {
+            if (i == 0 || m[i - 1] == '\n') {
+                const char *l = m + i;
+                while (*l == ' ') l++;
+                if (!strncmp(l, "http://", 7) ||
+                    !strncmp(l, "https://", 8) ||
+                    !strncmp(l, "www.", 4)) {
+                    for (char *q = m + i; *q && *q != '\n'; q++)
+                        *q = ' ';
+                }
+            }
+        }
+    }
     static const int SPACING[3] = {0, 4, 10}, MARGIN[3] = {8, 14, 28};
     const int body_y = 68, line_sp = SPACING[s_cfg.spacing % 3], mx = MARGIN[s_cfg.margins % 3];
     const int foot_h = s_cfg.zones == 2 ? 68 : 34;
@@ -10750,7 +10867,7 @@ static void render_muse_chat(Screen &screen)
      * actions) in the options area; Ask keeps big option rows. */
     int opt_top = s_news_mode ? g_h - 56 - 4 * 62
                               : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
-    const int top = 96, bottom = opt_top - 8;
+    const int top = 96, bottom = s_news_mode ? opt_top - 62 : opt_top - 8;   /* thumbs row reserved */
     if (body[0]) {
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
@@ -10760,6 +10877,19 @@ static void render_muse_chat(Screen &screen)
         while (*q == '\n' || *q == ' ') q++;
         if (*q) starts[n_art++] = q;
         for (const char *r = body; *r && n_art < 80; r++) {
+            if ((r == body || r[-1] == '\n') &&
+                strncmp(r, "SUGGESTIONS:", 12) == 0) {
+                /* Next headline after SUGGESTIONS starts an article
+                 * even without a blank line (batch showed 18/25). */
+                const char *nl = strchr(r, '\n');
+                if (nl) {
+                    const char *t = nl + 1;
+                    while (*t == '\n' || *t == ' ') t++;
+                    if (*t && n_art && t != starts[n_art - 1] &&
+                        strncmp(t, "SUGGESTIONS:", 12) != 0)
+                        starts[n_art++] = t;
+                }
+            }
             if (r[0] == '\n' && r[1] == '\n') {
                 const char *t = r + 2;
                 while (*t == '\n' || *t == ' ') t++;
@@ -10848,6 +10978,11 @@ static void render_muse_chat(Screen &screen)
         while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == ' ')) buf[--alen] = '\0';
         char *sgline = strstr(buf, "\nSUGGESTIONS:");
         if (sgline) { *sgline = '\0'; alen = strlen(buf); }
+        {   /* accented names -> no tofu (Mathias with accent) */
+            static char norm[1800];
+            picco_textnorm_utf8(buf, alen, norm, sizeof(norm));
+            strlcpy(buf, norm, sizeof(buf));
+        }
         char counter[32];
         snprintf(counter, sizeof(counter), "%d / %d", s_news_page + 1, n_art);
         draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
@@ -10886,18 +11021,10 @@ static void render_muse_chat(Screen &screen)
                      6, 6, true, Color::DarkGray);
     }
     if (s_news_mode && st.busy) {
-        /* Funny loading dance over the article area. */
-        auto &t = screen.frame().target();
-        int cy = (top + bottom) / 2;
-        Rect disc{(int16_t)(g_w / 2 - 110), (int16_t)(cy - 110),
-                  220, 220};
-        t.fill(disc, Paint::solid(Color::White), 110);
-        t.stroke(disc, Paint::solid(Color::Black), 3, 110);
-        draw_owl_dance(screen, g_w / 2, cy - 10, 9,
-                        (int)st.elapsed_s);
-        draw_text_centered(g_w / 2, cy + 82, FONT_M14,
-                           "Picco owl is dancing up more articles...",
-                           Color::DarkGray);
+        /* Loading: cute dash + small text only (Harry: no owl). */
+        draw_dash_cute(screen, 14, bottom + 4, 3, PET_THINK);
+        draw_text(58, bottom + 16, FONT_M14, "dash is fetching...",
+                  Color::DarkGray);
     }
     if (s_news_mode) {
         auto &t = screen.frame().target();
@@ -10910,8 +11037,20 @@ static void render_muse_chat(Screen &screen)
             bool dyn = idx >= 8;   /* dynamic categories: black */
             if (dyn) t.fill(r, Paint::solid(Color::Black), 12);
             else t.stroke(r, Paint::solid(Color::Black), 2, 12);
-            draw_wrapped(r.x + 6, r.y + 8, r.width - 12, FONT_M14, label,
-                         2, 2, true, dyn ? Color::White : Color::Black);
+            if (text_width(FONT_M14, label) > r.width - 12 &&
+                !strchr(label, ' ')) {
+                while (label[0] &&
+                       text_width(FONT_M14, label) > r.width - 20)
+                    label[strlen(label) - 1] = '\0';
+                strlcat(label, "..", sizeof(label));
+                draw_text_centered(r.x + r.width / 2, r.y + 18,
+                                   FONT_M14, label,
+                                   dyn ? Color::White : Color::Black);
+            } else {
+                draw_wrapped(r.x + 6, r.y + 8, r.width - 12, FONT_M14,
+                             label, 2, 2, true,
+                             dyn ? Color::White : Color::Black);
+            }
             if (!st.busy)
                 screen.frame().hit(r, (freeink::ui::ActionId)(
                     idx < 10 ? ACT_PICCO_ROW_BASE + idx
@@ -11264,22 +11403,36 @@ static void render_reddit(Screen &screen)
                 Rect{0, (int16_t)106, (int16_t)COMIC_W, (int16_t)COMIC_H},
                 bmp, freeink::ui::BitmapMode::Stretch);
             y = 106 + COMIC_H + 8;
-            draw_wrapped(14, y, g_w - 28, FONT_M16, post.title, 3, 2, false);
+            draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 3, 0, false);
         } else if (!pics && s_reddit_sub > 0 &&
-                   s_reddit_sub <= post.top_count) {
-            const picco_reddit_comment_t &cm = post.top[s_reddit_sub - 1];
+                   s_reddit_sub <= reddit_comment_pages(post)) {
             draw_wrapped(14, y, g_w - 28, FONT_M14, post.title, 2, 2,
                          false, Color::DarkGray);
             y += 52;
-            char head[96];
-            snprintf(head, sizeof(head), "Top comment %d/%d - +%d / -%d%s%s",
-                     s_reddit_sub, post.top_count, cm.upvotes,
-                     cm.downvotes, cm.author[0] ? " - u/" : "",
-                     cm.author);
-            draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0, false);
-            y += 30;
-            draw_wrapped(14, y, g_w - 28, FONT_M20, cm.text, 16, 4,
-                         false);
+            int cstart = 0, cend = 0;
+            reddit_comment_range(post, s_reddit_sub, &cstart, &cend);
+            int area_end = g_h - 130;
+            for (int ci = cstart; ci < cend && y + 40 < area_end;
+                 ci++) {
+                const picco_reddit_comment_t &cm = post.top[ci];
+                char head[96];
+                snprintf(head, sizeof(head),
+                         "Top comment %d/%d - +%d / -%d%s%s",
+                         ci + 1, post.top_count, cm.upvotes,
+                         cm.downvotes, cm.author[0] ? " - u/" : "",
+                         cm.author);
+                draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0,
+                             false, Color::DarkGray);
+                y += 26;
+                int max_lines = (area_end - y) /
+                                (line_height(FONT_M20) + 4);
+                if (max_lines < 1) max_lines = 1;
+                int drawn = draw_wrapped(14, y, g_w - 28, FONT_M20,
+                                         cm.text, max_lines, 4,
+                                         false);
+                if (drawn < 1) drawn = 1;
+                y += drawn * (line_height(FONT_M20) + 4) + 16;
+            }
         } else {
             if (pics) {
                 draw_pet(screen, g_w / 2 - 40, y + 120, 10,
@@ -13098,6 +13251,63 @@ static void auto_sync_tick(int64_t now_us)
         s_crash_try_us = now_us + 120000000LL;
         picco_logs_upload_async("after a crash");
     }
+    {   /* Diagnostics to dash (Harry: auto-send only, no button):
+         * once per boot after a crash / safe boot, when Wi-Fi and
+         * the live link are up and nothing heavy is running. */
+        static bool s_diag_sent = false;
+        static int64_t s_diag_try_us = 0;
+        if (!s_diag_sent && s_diag_on && now_us > s_diag_try_us &&
+            (picco_logs_crash_pending() || picco_safemode_active()) &&
+            wifi_online(nullptr, 0)) {
+            picco_muse_state_t ms = {};
+            picco_muse_get_state(&ms);
+            const char *busy = heavy_busy_what();
+            if (ms.connected && !ms.busy && !busy) {
+                static char payload[4000];
+                muse_power_t pw = muse_state_power();
+                char ver[48];
+                current_version_display(ver, sizeof(ver));
+                const char *tail = picco_logs_crash_tail();
+                size_t tl = strlen(tail);
+                if (tl > 2400) tail += tl - 2400;
+                snprintf(payload, sizeof(payload),
+                         "Picco diagnostics (auto-sent after crash/"
+                         "safe boot). Please note it for Harry; "
+                         "short reply ok.\n"
+                         "version: %s\nreset: %s\nbad boots: %d "
+                         "safe: %d %s\npage: %d\n"
+                         "heap int free %u min %u, DMA free %u, "
+                         "PSRAM free %u\n"
+                         "battery %d%% usb %d charging %d\n"
+                         "library news %d books %d manga %d\n"
+                         "--- log tail ---\n%s",
+                         ver, picco_logs_reset_reason(),
+                         picco_safemode_bad_boots(),
+                         (int)picco_safemode_active(),
+                         picco_safemode_reason(), (int)s_page,
+                         (unsigned)heap_caps_get_free_size(
+                             MALLOC_CAP_INTERNAL),
+                         (unsigned)heap_caps_get_minimum_free_size(
+                             MALLOC_CAP_INTERNAL),
+                         (unsigned)heap_caps_get_free_size(
+                             MALLOC_CAP_DMA),
+                         (unsigned)heap_caps_get_free_size(
+                             MALLOC_CAP_SPIRAM),
+                         pw.battery_pct, (int)pw.usb,
+                         (int)pw.charging,
+                         s_counts[0], s_counts[1], s_counts[2],
+                         tail);
+                if (picco_muse_send_text(payload) == ESP_OK) {
+                    s_diag_sent = true;
+                    ESP_LOGI("picco.hub", "diagnostics sent to dash");
+                } else {
+                    s_diag_try_us = now_us + 120000000LL;
+                }
+            } else {
+                s_diag_try_us = now_us + 30000000LL;
+            }
+        }
+    }
     {   /* NTP: on Wi-Fi join, then daily. RTC drift is corrected in
          * the sync callback; header "~" marks a stale clock. */
         static bool s_was_online = false;
@@ -13422,6 +13632,27 @@ static void activate_tile(int idx)
     case HI_COMICS:
         open_comics();   /* standalone xkcd doomscroll */
         break;
+    case HI_REDDIT:
+        s_reddit_pick = true;
+        enter_page(HUB_REDDIT);
+        break;
+    case HI_ASKREDDIT: open_reddit(PICCO_REDDIT_ASK); break;
+    case HI_RPICS: open_reddit(PICCO_REDDIT_PICS); break;
+    case HI_WEATHER: {
+        /* Vancouver weather app (built-in weather.json, GAS ->
+         * Open-Meteo, cached fallback in store text). */
+        scan_apps();
+        bool opened = false;
+        for (int i = 0; i < s_app_count; i++)
+            if (strcmp(s_apps[i].type, "weather") == 0) {
+                open_app(i);
+                opened = true;
+                break;
+            }
+        if (!opened)
+            toast("Weather app missing - open Apps once");
+        break;
+    }
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
@@ -14175,13 +14406,13 @@ void picco_hub_setup(App &app)
         9 + 10 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 +
         (int)(sizeof(acts) / sizeof(acts[0]));
     constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
-    static_assert(kTotalHandlers <= 384 - 4,
+    static_assert(kTotalHandlers <= 416 - 4,
                   "handler headroom: raise FreeInkApp MaxHandlers or reuse ids");
     if (app.handlerOverflowed())
         ESP_LOGE("picco.hub", "HANDLER OVERFLOW: buttons will be dead (%d planned)",
                  kTotalHandlers);
     else
-        ESP_LOGI("picco.hub", "handlers: %d/384", kTotalHandlers);
+        ESP_LOGI("picco.hub", "handlers: %d/416", kTotalHandlers);
 }
 
 void picco_hub_screen(Screen &screen)
@@ -14223,7 +14454,16 @@ void picco_hub_screen(Screen &screen)
             screen.frame().target().bitmap(Rect{0, 0, 480, 800}, bmp, freeink::ui::BitmapMode::Stretch);
         } else {
             draw_header(screen, "Manga", true);
-            draw_text_centered(g_w / 2, g_h / 2, FONT_M16, "Couldn't show this page", Color::DarkGray);
+            draw_text_centered(g_w / 2, g_h / 2 - 60, FONT_M20,
+                               "Couldn't show this page");
+            draw_text_centered(g_w / 2, g_h / 2 - 20, FONT_M16,
+                               picco_manga_page_name(), Color::DarkGray);
+            draw_wrapped(40, g_h / 2 + 20, g_w - 80, FONT_M14,
+                         "Progressive JPEG, interlaced/huge PNG, WebP "
+                         "or a damaged file. Diagnostics were logged; "
+                         "Next > skips it. Re-syncing through Drive "
+                         "converts most formats.",
+                         4, 4, true, Color::DarkGray);
         }
         if (s_rmenu) {
             draw_reader_menu(screen, true);
@@ -14277,7 +14517,8 @@ void picco_hub_screen(Screen &screen)
     /* Clock + battery pinned on pages without the standard header
      * (games, manga, sleep/boot excluded: sleep screen is the clock). */
     if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
-        s_page == HUB_CANTONESE || s_page == HUB_MANGA_READ) {
+        s_page == HUB_CANTONESE ||
+        (s_page == HUB_MANGA_READ && s_manga_bw1_ok)) {
         auto &t = screen.frame().target();
         t.fill(Rect{(int16_t)(g_w - 150), 0, 150, 30},
                Paint::solid(Color::White));

@@ -122,6 +122,20 @@ int main(void)
               "{\"ok\":false,\"error\":\"unknown_action\"}",
               subs, 12) == 0);
 
+    /* Comment packing: short ones share a page to fill the screen,
+     * a long one gets its own page, never zero progress. */
+    {
+        int h[5] = {80, 90, 400, 70, 60};
+        CHECK(picco_reddit_comment_page_end(h, 5, 0, 500) == 2);
+        CHECK(picco_reddit_comment_page_end(h, 5, 2, 500) == 4); /* long + short fills */
+        CHECK(picco_reddit_comment_page_end(h, 5, 4, 500) == 5);
+        int big[2] = {900, 50};
+        CHECK(picco_reddit_comment_page_end(big, 2, 0, 500) == 1);
+        CHECK(picco_reddit_comment_page_end(big, 2, 1, 500) == 2);
+        CHECK(picco_reddit_comment_page_end(NULL, 0, 0, 500) == 0);
+        CHECK(picco_reddit_comment_page_end(h, 5, 5, 500) == 5);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

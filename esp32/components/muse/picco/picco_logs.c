@@ -283,6 +283,8 @@ bool picco_logs_upload(const char *why)
 }
 
 bool picco_logs_crash_pending(void) { return s_prev != NULL; }
+const char *picco_logs_crash_tail(void) { return s_prev ? s_prev : ""; }
+const char *picco_logs_reset_reason(void) { return reason_text(s_reason); }
 
 static void upload_task(void *arg)
 {

@@ -183,18 +183,22 @@ class HomeGridTest(unittest.TestCase):
     def test_labels_fit_tiles(self):
         _, _, _, tw, _, _ = home_grid()
         labels = home_labels()
-        # Continue + 16 grid apps + Connect.
-        self.assertEqual(len(labels), 18, labels)
+        # Continue + 16 grid apps + 5 bottom-strip buttons.
+        self.assertEqual(len(labels), 22, labels)
         for label in labels[1:17]:
             self.assertLessEqual(len(label) * CHAR_W_M14, tw - 8,
                                  f"label {label!r} too wide for {tw}px tile")
-        # Harry 2026-12-17 grid: Dash News own icon, Favorites+Recent and
-        # Apps+Store merged, Ask stays, freed slot = Updates.
+        # Harry 2026-12-18: Settings/Sync/Updates/Sleep moved to the
+        # bottom strip beside Connect; freed grid spots = Reddit,
+        # AskReddit, r/pics, Weather.
         self.assertEqual(labels[1:17],
                          ["Today", "Books", "Manga", "Fav/Recent",
                           "Dash News", "Ask", "Dash", "Comics",
-                          "Catalog", "Apps+Store", "Search", "Updates",
-                          "Settings", "Sync", "Light", "Sleep"])
+                          "Catalog", "Apps", "Search", "Reddit",
+                          "AskReddit", "r/pics", "Light", "Weather"])
+        self.assertEqual(labels[17:],
+                         ["Connect", "Settings", "Sync", "Updates",
+                          "Sleep"])
 
     def test_badges_inside_tiles(self):
         # Badge: bw = text + 12, at (x + tw - bw - 6, y + 6), height 22.

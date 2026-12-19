@@ -679,7 +679,7 @@ function redditGet_(path) {
   return null;
 }
 
-/* ?action=reddit_ask -> AskReddit hot posts with votes. */
+/* ?action=reddit_ask -> AskReddit top-of-day posts with votes. */
 function redditAsk_() {
   if (!PropertiesService.getScriptProperties()
         .getProperty('REDDIT_CLIENT_ID')) {
@@ -687,7 +687,7 @@ function redditAsk_() {
              setup: 'Run setupReddit() after adding REDDIT_CLIENT_ID ' +
                     'to Script Properties.' };
   }
-  const data = redditGet_('/r/AskReddit/hot?limit=25&raw_json=1');
+  const data = redditGet_('/r/AskReddit/top?t=day&limit=25&raw_json=1');
   const children = data && data.data && data.data.children;
   if (!children) return { ok: false, error: 'reddit_fetch_failed' };
   const posts = [];
@@ -707,7 +707,7 @@ function redditAsk_() {
   return { ok: posts.length > 0, source: 'reddit', posts: posts };
 }
 
-/* ?action=reddit_pics / reddit_sub&sub=<name> -> hot posts with
+/* ?action=reddit_pics / reddit_sub&sub=<name> -> top-of-day posts with
  * votes + image URL. Any subreddit (Harry): name strictly validated
  * [A-Za-z0-9_]{2,21} (optional r/ prefix), NSFW/stickied filtered. */
 function redditSub_(sub) {
@@ -719,16 +719,35 @@ function redditSub_(sub) {
         .getProperty('REDDIT_CLIENT_ID')) {
     return { ok: false, error: 'reddit_not_configured' };
   }
-  const data = redditGet_('/r/' + sub + '/hot?limit=25&raw_json=1');
+  const data = redditGet_('/r/' + sub + '/top?t=day&limit=25&raw_json=1');
   const children = data && data.data && data.data.children;
   if (!children) return { ok: false, error: 'reddit_fetch_failed' };
   const posts = [];
   children.forEach(function (child) {
     const d = child && child.data;
     if (!d || d.stickied || d.over_18 || posts.length >= 20) return;
-    let img = String(d.url_overridden_by_dest || d.url || '');
-    if (!/^https:\/\/[^\s]+\.(jpg|jpeg|png)(\?[^\s]*)?$/i.test(img)) {
-      img = '';
+    /* Prefer a ~640-960px preview over the multi-MB i.redd.it
+     * original (Picco decode/download budget); skip galleries,
+     * videos and external links outright. */
+    let img = '';
+    if (!d.is_video && !d.is_gallery &&
+        String(d.post_hint || '') !== 'hosted:video') {
+      const prev = d.preview && d.preview.images &&
+                   d.preview.images[0];
+      const res = (prev && prev.resolutions) || [];
+      let best = null;
+      res.forEach(function (r) {
+        if (r && r.url && r.width >= 640 &&
+            (!best || r.width < best.width)) best = r;
+      });
+      if (!best && res.length) best = res[res.length - 1];
+      img = String((best && best.url) ||
+                   (prev && prev.source && prev.source.url) ||
+                   d.url_overridden_by_dest || d.url || '')
+              .replace(/&amp;/g, '&');
+      if (!/^https:\/\/[^\s]+\.(jpg|jpeg|png)(\?[^\s]*)?$/i.test(img)) {
+        img = '';
+      }
     }
     posts.push({
       id: String(d.id || ''),
@@ -782,7 +801,7 @@ function redditComments_(params) {
     return { ok: false, error: 'reddit_not_configured' };
   }
   const data = redditGet_('/comments/' + id +
-    '?sort=top&limit=10&depth=1&raw_json=1');
+    '?sort=top&limit=30&depth=1&raw_json=1');
   const listing = Array.isArray(data) && data[1] && data[1].data &&
                   data[1].data.children;
   if (!listing) return { ok: false, error: 'reddit_fetch_failed' };
@@ -790,7 +809,7 @@ function redditComments_(params) {
   listing.forEach(function (child) {
     const d = child && child.data;
     if (!d || child.kind !== 't1' || d.stickied ||
-        comments.length >= 3) return;
+        comments.length >= 8) return;
     const body = String(d.body || '');
     if (!body || body === '[deleted]' || body === '[removed]') return;
     comments.push({

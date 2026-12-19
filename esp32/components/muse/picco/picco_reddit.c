@@ -306,6 +306,20 @@ int picco_reddit_parse_gas_subs(const char *json,
     return n;
 }
 
+int picco_reddit_comment_page_end(const int *heights, int n,
+                                  int start, int budget_px)
+{
+    if (!heights || n <= 0 || start < 0 || start >= n) return start;
+    int used = 0, end = start;
+    while (end < n) {
+        int h = heights[end] > 0 ? heights[end] : 1;
+        if (end > start && used + h > budget_px) break;
+        used += h;
+        end++;
+    }
+    return end;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -317,14 +331,15 @@ int picco_reddit_parse_gas_subs(const char *json,
 #include "esp_log.h"
 #include "picco_http.h"
 #include "picco_sync.h"   /* picco_http_get */
+#include "picco_mangadex.h" /* picco_md_sniff_image */
 
 static const char *TAG = "picco.reddit";
 
 static const char *const URLS[2] = {
     "https://lemmy.world/api/v3/post/list"
-    "?community_name=asklemmy&sort=Hot&limit=20",
+    "?community_name=asklemmy&sort=TopDay&limit=20",
     "https://lemmy.world/api/v3/post/list"
-    "?community_name=pics&sort=Hot&limit=20",
+    "?community_name=pics&sort=TopDay&limit=20",
 };
 static const char *const CACHE[2] = {
     "/sdcard/.picco_state/reddit-ask.json",
@@ -388,12 +403,16 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
         const char *ex = NULL;
         if (s_reddit_sub[0]) {
             action = "reddit_sub";
-            snprintf(extra, sizeof(extra), "sub=%s", s_reddit_sub);
+            snprintf(extra, sizeof(extra), "&sub=%s", s_reddit_sub);
             ex = extra;
         } else if (mode == PICCO_REDDIT_PICS) {
             action = "reddit_pics";
         }
-        char *gas = picco_gas_get(action, ex, 60000);
+        ESP_LOGI(TAG, "fetch %s sub=%s mode=%d", action,
+                 s_reddit_sub, mode);
+        char *gas = picco_gas_get(action, ex, 25000);
+        ESP_LOGI(TAG, "gas %s: %s", action,
+                 gas ? "reply" : "no reply");
         int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
         if (gn > 0 && mode == PICCO_REDDIT_PICS) {
             /* Keep only decodable image posts, like Lemmy pics. */
@@ -403,6 +422,7 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
             gn = w;
         }
         if (gn > 0) {
+            ESP_LOGI(TAG, "reddit posts: %d", gn);
             char cpath[80];
             snprintf(cpath, sizeof(cpath),
                      "/sdcard/.picco_state/reddit-%.24s-gas.json",
@@ -420,7 +440,8 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
     bool lemmy_ok = !s_reddit_sub[0] ||
                     strcmp(s_reddit_sub, "AskReddit") == 0 ||
                     strcmp(s_reddit_sub, "pics") == 0;
-    char *json = lemmy_ok ? picco_http_get(URLS[mode], 30000) : NULL;
+    ESP_LOGI(TAG, "lemmy fallback mode=%d ok=%d", mode, (int)lemmy_ok);
+    char *json = lemmy_ok ? picco_http_get(URLS[mode], 15000) : NULL;
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
                  : 0;
@@ -529,7 +550,20 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.%s",
              (unsigned long)h, ext);
     struct stat st;
-    if (stat(img_path, &st) == 0 && st.st_size > 0) return true;
+    if (stat(img_path, &st) == 0 && st.st_size > 0) {
+        FILE *sf = fopen(img_path, "rb");
+        uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
+        size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
+        if (sf) fclose(sf);
+        picco_md_img_t kind = picco_md_sniff_image(head, hn);
+        free(head);
+        if (kind != PICCO_MD_IMG_JPEG_OTHER &&
+            kind != PICCO_MD_IMG_PNG_INTERLACED)
+            return true;
+        ESP_LOGW(TAG, "cached image undecodable kind=%d", (int)kind);
+        remove(img_path);
+        return false;
+    }
 
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.part", img_path);
@@ -538,17 +572,31 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     esp_http_client_config_t cfg = {
         .url = post->img,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 30000,
+        .timeout_ms = 15000,
         .max_redirection_count = 5,
         .buffer_size = 8192,
         .buffer_size_tx = 2048,
     };
+    {
+        const char *host = strstr(post->img, "://");
+        host = host ? host + 3 : post->img;
+        ESP_LOGI(TAG, "image %.40s ext=%s", host, ext);
+    }
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     bool ok = false;
     if (cli) {
         int status = picco_http_open_follow(cli);
+        ESP_LOGI(TAG, "image http %d", status);
         if (status == 200) {
             int64_t want = esp_http_client_get_content_length(cli);
+            ESP_LOGI(TAG, "image want %lld", (long long)want);
+            if (want > 3 * 1024 * 1024) {
+                ESP_LOGW(TAG, "image too big, skipping");
+                esp_http_client_cleanup(cli);
+                fclose(f);
+                remove(tmp);
+                return false;
+            }
             char *buf = heap_caps_malloc(8192,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             unsigned char head[8];
@@ -566,7 +614,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
                     head_len += take;
                 }
                 total += (size_t)r;
-                if (total > 8 * 1024 * 1024 ||
+                if (total > 3 * 1024 * 1024 ||
                     fwrite(buf, 1, (size_t)r, f) != (size_t)r)
                     ok = false;
             }
@@ -592,6 +640,25 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         remove(tmp);
         return false;
     }
+    /* Progressive JPEG (SOF2) / interlaced PNG render blank with
+     * tjpgd: sniff, drop the cache file, let the UI skip on. */
+    {
+        FILE *sf = fopen(img_path, "rb");
+        uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
+        size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
+        if (sf) fclose(sf);
+        picco_md_img_t kind = picco_md_sniff_image(head, hn);
+        free(head);
+        ESP_LOGI(TAG, "image sniff kind=%d", (int)kind);
+        if (kind == PICCO_MD_IMG_JPEG_OTHER ||
+            kind == PICCO_MD_IMG_PNG_INTERLACED) {
+            ESP_LOGW(TAG, "image undecodable kind=%d, skipping",
+                     (int)kind);
+            remove(img_path);
+            return false;
+        }
+    }
+    ESP_LOGI(TAG, "image saved %s", img_path);
     prune_image_cache(img_path);
     return true;
 }
@@ -616,7 +683,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
         }
         char extra[48];
         snprintf(extra, sizeof(extra), "&id=%.15s", post->rid);
-        char *gas = picco_gas_get("reddit_comments", extra, 60000);
+        char *gas = picco_gas_get("reddit_comments", extra, 25000);
         if (!gas) {
             /* Transport failure: leave top_loaded false so revisiting
              * the post retries (UI fetches on navigation, not a timer). */
@@ -634,9 +701,9 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
     char url[160];
     snprintf(url, sizeof(url),
              "https://lemmy.world/api/v3/comment/list"
-             "?post_id=%d&sort=Hot&limit=%d&type_=All",
+             "?post_id=%d&sort=Top&limit=%d&type_=All",
              post->id, PICCO_REDDIT_MAX_COMMENTS);
-    char *json = picco_http_get(url, 30000);
+    char *json = picco_http_get(url, 15000);
     if (!json) {
         /* Transport failure: leave top_loaded false so revisiting the
          * post retries (UI fetches on navigation, not a timer). */
@@ -660,7 +727,7 @@ int picco_reddit_search_subs(const char *query,
     if (!query || !query[0] || !out || max_subs <= 0) return 0;
     char extra[192];
     size_t w = 0;
-    const char *pre = "q=";
+    const char *pre = "&q=";
     while (*pre && w + 1 < sizeof(extra)) extra[w++] = *pre++;
     for (const char *p = query; *p && w + 4 < sizeof(extra); p++) {
         unsigned char c = (unsigned char)*p;
@@ -674,7 +741,7 @@ int picco_reddit_search_subs(const char *query,
         }
     }
     extra[w] = '\0';
-    char *gas = picco_gas_get("reddit_sub_search", extra, 60000);
+    char *gas = picco_gas_get("reddit_sub_search", extra, 25000);
     int n = gas ? picco_reddit_parse_gas_subs(gas, out, max_subs) : 0;
     free(gas);
     return n;

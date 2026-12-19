@@ -19,7 +19,7 @@ extern "C" {
 #define PICCO_REDDIT_MAX_POSTS 20
 enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
 
-#define PICCO_REDDIT_MAX_COMMENTS 3
+#define PICCO_REDDIT_MAX_COMMENTS 8
 typedef struct {
     char text[640];   /* exact comment text (wording untouched) */
     char author[48];
@@ -56,6 +56,14 @@ int picco_reddit_parse_comments(const char *json,
                                 picco_reddit_comment_t *out,
                                 int max_comments);
 
+/* Pure packing (host-tested): heights[] are per-comment pixel
+ * heights, budget_px the page area. Returns end index (exclusive)
+ * of the page starting at start: always at least one comment (a
+ * long one gets its own page, drawn truncated to fit), then more
+ * while they fit, so short comments fill the screen. */
+int picco_reddit_comment_page_end(const int *heights, int n,
+                                  int start, int budget_px);
+
 /* Pure parsers (host-tested): Code.gs Reddit shapes
  * (action=reddit_ask / reddit_comments). 0 when not configured. */
 int picco_reddit_parse_gas(const char *json,
@@ -89,7 +97,8 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
  * Returns true with img_path set. Worker-task only. */
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap);
-/* Fetch exact top comments for one Ask thread (Hot, limit 3).
+/* Fetch exact top comments for one Ask thread (top sort, up to 8;
+ * UI packs several short ones per page to fill the screen).
  * Returns count. Worker-task only (TLS). */
 int picco_reddit_fetch_comments(picco_reddit_post_t *post);
 /* Search subreddits via Code.gs. 0 if not redeployed/configured. */

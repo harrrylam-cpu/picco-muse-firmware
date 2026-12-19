@@ -1024,7 +1024,8 @@ static void fit_to_page(const uint8_t *src, int sw, int sh, uint8_t *dst) { fit_
 /* ─── PNG ──────────────────────────────────────────────────────────────────
  * Decoded a row at a time (inflate into a 32 KB window, unfilter, to gray) and
  * box-averaged down by a whole factor while it still covers min_w x min_h, so a
- * big page never needs its full size in memory. Not interlaced (Adam7) PNGs. */
+ * big page never needs its full size in memory. Adam7 interlaced PNGs
+ * scatter into the same box-average accumulator (Harry: 19.png). */
 
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 
@@ -1041,7 +1042,31 @@ typedef struct {
     int acc_rows;
     uint8_t *out;
     uint8_t *grow;                           /* one row in gray, full width */
+    int interlace, pass, pass_w, pass_h, pass_y, total_rows;
+    uint32_t *acc2;                          /* interlaced: ow*oh sums */
+    uint16_t *cnt2;                          /* interlaced: ow*oh counts */
 } png_t;
+static const int PNG_X0[7] = {0, 4, 0, 2, 0, 1, 0};
+static const int PNG_Y0[7] = {0, 0, 4, 0, 2, 0, 1};
+static const int PNG_XS[7] = {8, 8, 4, 4, 2, 2, 1};
+static const int PNG_YS[7] = {8, 8, 8, 4, 4, 2, 2};
+static void png_pass_setup(png_t *g)
+{
+    while (g->pass < 7) {
+        int pw = g->w > PNG_X0[g->pass]
+            ? (g->w - PNG_X0[g->pass] + PNG_XS[g->pass] - 1) / PNG_XS[g->pass] : 0;
+        int ph = g->h > PNG_Y0[g->pass]
+            ? (g->h - PNG_Y0[g->pass] + PNG_YS[g->pass] - 1) / PNG_YS[g->pass] : 0;
+        if (pw > 0 && ph > 0) {
+            g->pass_w = pw; g->pass_h = ph; g->pass_y = 0;
+            g->rowbytes = ((size_t)pw * g->channels * g->depth + 7) / 8;
+            memset(g->prev, 0, g->rowbytes + 1);
+            return;
+        }
+        g->pass++;
+    }
+    g->pass_w = g->pass_h = 0;
+}
 
 static inline uint8_t paeth(int a, int b, int c)
 {
@@ -1075,7 +1100,8 @@ static void png_row_done(png_t *g)
         break;
     default: break;
     }
-    for (int x = 0; x < g->w; ++x) {   /* to gray, on white where there's alpha */
+    int row_w = g->interlace ? g->pass_w : g->w;
+    for (int x = 0; x < row_w; ++x) {   /* to gray, on white where there's alpha */
         int v, a = 255;
         if (g->ctype == 3) {
             int idx = png_sample(g, row, x, 0);
@@ -1091,7 +1117,18 @@ static void png_row_done(png_t *g)
         }
         g->grow[x] = (uint8_t)((v * a + 255 * (255 - a)) / 255);
     }
-    if (g->y < g->oh * g->f) {   /* box-average into the output */
+    if (g->interlace) {
+        int yy = PNG_Y0[g->pass] + g->pass_y * PNG_YS[g->pass];
+        for (int px = 0; px < g->pass_w; ++px) {
+            int xx = PNG_X0[g->pass] + px * PNG_XS[g->pass];
+            size_t oi = (size_t)(yy / g->f) * g->ow + (xx / g->f);
+            if (oi < (size_t)g->ow * g->oh) {
+                g->acc2[oi] += g->grow[px];
+                g->cnt2[oi]++;
+            }
+        }
+        if (++g->pass_y >= g->pass_h) { g->pass++; png_pass_setup(g); }
+    } else if (g->y < g->oh * g->f) {   /* box-average into the output */
         for (int ox = 0; ox < g->ow; ++ox) {
             uint32_t sum = 0;
             for (int k = 0; k < g->f; ++k) sum += g->grow[ox * g->f + k];
@@ -1124,16 +1161,19 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
                     g.ctype == 4 || g.ctype == 6;
     if (g.ctype != 0 && g.ctype != 3 && g.depth < 8) depth_ok = false;
     if (g.ctype == 3 && g.depth > 8) depth_ok = false;
-    if (png[28] != 0 || g.w <= 0 || g.h <= 0 || g.w > 16384 ||
+    g.interlace = png[28] == 1;
+    if (png[28] > 1 || g.w <= 0 || g.h <= 0 || g.w > 16384 ||
         g.h > 16384 || !depth_ok || !ctype_ok) {
         ESP_LOGW(TAG, "PNG %dx%d depth %d type %d %s: not supported",
                  g.w, g.h, g.depth, g.ctype,
-                 png[28] ? "interlaced" : "");
+                 png[28] ? "bad interlace" : "");
         return NULL;
     }
     g.channels = g.ctype == 2 ? 3 : g.ctype == 4 ? 2 : g.ctype == 6 ? 4 : 1;
     g.bpp = (g.channels * g.depth + 7) / 8;
     g.rowbytes = ((size_t)g.w * g.channels * g.depth + 7) / 8;
+    ESP_LOGI(TAG, "PNG %dx%d depth %d type %d interlace %d",
+             g.w, g.h, g.depth, g.ctype, g.interlace);
 
     /* The compressed stream: every IDAT, in order, joined; and the palette. */
     size_t zlen = 0;
@@ -1164,10 +1204,26 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     g.grow = (uint8_t *)heap_caps_malloc((size_t)g.w, MALLOC_CAP_SPIRAM);
     g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
+    if (g.interlace) {
+        g.acc2 = (uint32_t *)heap_caps_calloc((size_t)g.ow * g.oh, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        g.cnt2 = (uint16_t *)heap_caps_calloc((size_t)g.ow * g.oh, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        g.pass = 0;
+        /* cur/prev sized for the full row; passes only shrink. */
+        png_pass_setup(&g);
+        g.total_rows = 0;
+        for (int i = 0; i < 7; i++) {
+            int pw = g.w > PNG_X0[i] ? (g.w - PNG_X0[i] + PNG_XS[i] - 1) / PNG_XS[i] : 0;
+            int ph = g.h > PNG_Y0[i] ? (g.h - PNG_Y0[i] + PNG_YS[i] - 1) / PNG_YS[i] : 0;
+            if (pw > 0) g.total_rows += ph;
+        }
+    } else {
+        g.total_rows = g.h;
+    }
     uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
     tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
     bool ok = false;
-    if (g.cur && g.prev && g.grow && g.acc && g.out && dict && d) {
+    if (g.cur && g.prev && g.grow && g.acc && g.out && dict && d &&
+        (!g.interlace || (g.acc2 && g.cnt2))) {
         memset(g.out, 0xFF, (size_t)g.ow * g.oh);
         tinfl_init(d);
         const uint8_t *in = z;
@@ -1178,19 +1234,23 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
                                                TINFL_FLAG_PARSE_ZLIB_HEADER);
             in += in_bytes;
             in_left -= in_bytes;
-            for (size_t i = 0; i < out_bytes && g.y < g.h; ++i) {   /* rows out of the window */
+            for (size_t i = 0; i < out_bytes && g.y < g.total_rows; ++i) {   /* rows out of the window */
                 g.cur[g.filled++] = dict[dict_ofs + i];
                 if (g.filled == g.rowbytes + 1) png_row_done(&g);
             }
             dict_ofs = (dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
             if (in_bytes == 0 && out_bytes == 0) break;  /* no progress: fail, don't spin */
-            if (st == TINFL_STATUS_DONE || g.y >= g.h) { ok = g.y >= g.h; break; }
+            if (st == TINFL_STATUS_DONE || g.y >= g.total_rows) { ok = g.y >= g.total_rows; break; }
             if (st != TINFL_STATUS_HAS_MORE_OUTPUT) break;   /* an error, or the data ran out */
         }
     }
+    if (ok && g.interlace)
+        for (size_t i = 0; i < (size_t)g.ow * g.oh; i++)
+            g.out[i] = g.cnt2[i] ? (uint8_t)(g.acc2[i] / g.cnt2[i]) : 0xFF;
     free(d); free(dict); free(z); free(g.cur); free(g.prev); free(g.grow); free(g.acc);
+    free(g.acc2); free(g.cnt2);
     if (!ok) {
-        ESP_LOGW(TAG, "PNG %dx%d didn't decode (%d of %d rows)", g.w, g.h, g.y, g.h);
+        ESP_LOGW(TAG, "PNG %dx%d depth %d type %d interlace %d didn't decode (%d of %d rows)", g.w, g.h, g.depth, g.ctype, g.interlace, g.y, g.total_rows);
         free(g.out);
         return NULL;
     }
@@ -1214,6 +1274,154 @@ esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
     if (!tmp) return ESP_FAIL;
     fit_to_page(tmp, w, h, gray);
     free(tmp);
+    return ESP_OK;
+}
+
+
+esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    uint8_t hdr[33];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+        memcmp(hdr, "\x89PNG\r\n\x1a\n", 8) != 0 ||
+        memcmp(hdr + 12, "IHDR", 4) != 0) {
+        fclose(f);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    png_t g = {0};
+    g.w = (int)be32(hdr + 16);
+    g.h = (int)be32(hdr + 20);
+    g.depth = hdr[24];
+    g.ctype = hdr[25];
+    g.interlace = hdr[28] == 1;
+    bool depth_ok = g.depth == 1 || g.depth == 2 || g.depth == 4 ||
+                    g.depth == 8 || g.depth == 16;
+    bool ctype_ok = g.ctype == 0 || g.ctype == 2 || g.ctype == 3 ||
+                    g.ctype == 4 || g.ctype == 6;
+    if (g.ctype != 0 && g.ctype != 3 && g.depth < 8) depth_ok = false;
+    if (g.ctype == 3 && g.depth > 8) depth_ok = false;
+    ESP_LOGI(TAG, "PNG file %s %dx%d depth %d type %d interlace %d",
+             path, g.w, g.h, g.depth, g.ctype, g.interlace);
+    if (hdr[28] > 1 || g.w <= 0 || g.h <= 0 || g.w > 16384 ||
+        g.h > 16384 || !depth_ok || !ctype_ok) {
+        fclose(f);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    g.channels = g.ctype == 2 ? 3 : g.ctype == 4 ? 2 : g.ctype == 6 ? 4 : 1;
+    g.bpp = (g.channels * g.depth + 7) / 8;
+    g.rowbytes = ((size_t)g.w * g.channels * g.depth + 7) / 8;
+    g.f = picco_img_scale_factor(g.w, g.h, W, W);
+    g.ow = g.w / g.f > 0 ? g.w / g.f : 1;
+    g.oh = g.h / g.f > 0 ? g.h / g.f : 1;
+    g.cur = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
+    g.prev = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
+    g.grow = (uint8_t *)heap_caps_malloc((size_t)g.w, MALLOC_CAP_SPIRAM);
+    g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
+    uint8_t *pal = NULL;
+    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
+    uint8_t *inbuf = (uint8_t *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    bool ok = false;
+    if (g.interlace) {
+        g.acc2 = (uint32_t *)heap_caps_calloc((size_t)g.ow * g.oh, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        g.cnt2 = (uint16_t *)heap_caps_calloc((size_t)g.ow * g.oh, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        g.pass = 0;
+        png_pass_setup(&g);
+        g.total_rows = 0;
+        for (int i = 0; i < 7; i++) {
+            int pw = g.w > PNG_X0[i] ? (g.w - PNG_X0[i] + PNG_XS[i] - 1) / PNG_XS[i] : 0;
+            int ph = g.h > PNG_Y0[i] ? (g.h - PNG_Y0[i] + PNG_YS[i] - 1) / PNG_YS[i] : 0;
+            if (pw > 0) g.total_rows += ph;
+        }
+    } else {
+        g.total_rows = g.h;
+    }
+    if (g.cur && g.prev && g.grow && g.acc && g.out && dict && inbuf && d &&
+        (!g.interlace || (g.acc2 && g.cnt2))) {
+        memset(g.out, 0xFF, (size_t)g.ow * g.oh);
+        tinfl_init(d);
+        size_t dict_ofs = 0;
+        bool first = true, done = false;
+        fseek(f, 8 + 25, SEEK_SET);   /* past signature + IHDR chunk */
+        while (!done) {
+            uint8_t ch[8];
+            if (fread(ch, 1, 8, f) != 8) break;
+            uint32_t n = be32(ch);
+            if (!memcmp(ch + 4, "IEND", 4)) break;
+            if (!memcmp(ch + 4, "PLTE", 4) && n <= 768) {
+                pal = (uint8_t *)heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM);
+                if (pal && fread(pal, 1, n, f) == n) {
+                    g.pal = pal;
+                    g.npal = (int)(n / 3);
+                } else break;
+            } else if (!memcmp(ch + 4, "IDAT", 4)) {
+                uint32_t rem = n;
+                while (rem > 0 && !done) {
+                    size_t want = rem > 16384 ? 16384 : rem;
+                    size_t got = fread(inbuf, 1, want, f);
+                    if (!got) { rem = 0; break; }
+                    rem -= (uint32_t)got;
+                    const uint8_t *in = inbuf;
+                    size_t in_left = got;
+                    tinfl_status st = TINFL_STATUS_HAS_MORE_OUTPUT;
+                    while (in_left > 0 || st == TINFL_STATUS_HAS_MORE_OUTPUT) {
+                        size_t in_bytes = in_left;
+                        size_t out_bytes = TINFL_LZ_DICT_SIZE - dict_ofs;
+                        st = tinfl_decompress(
+                            d, in, &in_bytes, dict, dict + dict_ofs,
+                            &out_bytes,
+                            first ? TINFL_FLAG_PARSE_ZLIB_HEADER : 0);
+                        first = false;
+                        in += in_bytes;
+                        in_left -= in_bytes;
+                        for (size_t i = 0;
+                             i < out_bytes && g.y < g.total_rows; ++i) {
+                            g.cur[g.filled++] = dict[dict_ofs + i];
+                            if (g.filled == g.rowbytes + 1)
+                                png_row_done(&g);
+                        }
+                        dict_ofs = (dict_ofs + out_bytes) &
+                                   (TINFL_LZ_DICT_SIZE - 1);
+                        if (st == TINFL_STATUS_DONE ||
+                            g.y >= g.total_rows) {
+                            done = true;
+                            break;
+                        }
+                        if (in_bytes == 0 && out_bytes == 0) break;
+                        if (st != TINFL_STATUS_HAS_MORE_OUTPUT &&
+                            st != TINFL_STATUS_NEEDS_MORE_INPUT)
+                            break;
+                    }
+                }
+                if (rem > 0) fseek(f, (long)rem, SEEK_CUR);
+            } else {
+                fseek(f, (long)n, SEEK_CUR);
+            }
+            fseek(f, 4, SEEK_CUR);   /* CRC */
+            if (g.y >= g.total_rows) done = true;
+        }
+        ok = g.y >= g.total_rows;
+        if (ok && g.interlace)
+            for (size_t i = 0; i < (size_t)g.ow * g.oh; i++)
+                g.out[i] = g.cnt2[i] ? (uint8_t)(g.acc2[i] / g.cnt2[i]) : 0xFF;
+        if (!ok)
+            ESP_LOGW(TAG, "PNG file %dx%d depth %d type %d interlace %d "
+                          "didn't decode (%d of %d rows)",
+                     g.w, g.h, g.depth, g.ctype, g.interlace, g.y,
+                     g.total_rows);
+    }
+    fclose(f);
+    free(pal); free(d); free(dict); free(inbuf);
+    free(g.cur); free(g.prev); free(g.grow); free(g.acc);
+    free(g.acc2); free(g.cnt2);
+    if (!ok) {
+        free(g.out);
+        return ESP_FAIL;
+    }
+    fit_to_size(g.out, g.ow, g.oh, gray, W, H);
+    free(g.out);
     return ESP_OK;
 }
 

@@ -22,6 +22,12 @@ bool picco_logs_upload(const char *why);
 /* The last start-up ended in a crash that hasn't been sent yet. */
 bool picco_logs_crash_pending(void);
 
+/* Diagnostics to dash (Harry, auto-send only): previous boot's log
+ * tail after a crash ("" if none) and why it ended. No secrets:
+ * log lines only, same content as the Drive log upload. */
+const char *picco_logs_crash_tail(void);
+const char *picco_logs_reset_reason(void);
+
 /* picco_logs_upload() on a background task. */
 void picco_logs_upload_async(const char *why);
 
