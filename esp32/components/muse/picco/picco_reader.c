@@ -358,25 +358,39 @@ static int manga_load_pos(void)
     return pos;
 }
 
-/* Image files directly in a chapter folder (its page count), or 0
- * when unknown (.cbz, unreadable). Bounded scan. */
-static int manga_chapter_pages(const char *path)
+/* Image files in a chapter folder (its page count), or 0 when
+ * unknown (.cbz, unreadable). Mirrors manga_scan exactly -- same
+ * extensions, dotfiles skipped, subfolders recursed -- or the
+ * progress denominator lies (p. 50/44). Bounded scan. */
+static void manga_chapter_pages_rec(const char *path, int depth, int *n)
 {
     DIR *d = opendir(path);
-    if (!d) return 0;
-    int n = 0;
+    if (!d) return;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && n < 1024) {
+    while ((ent = readdir(d)) != NULL && *n < 1024) {
+        if (ent->d_name[0] == '.') continue;
+        char child[192];
+        if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >=
+            (int)sizeof(child)) continue;
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 3) manga_chapter_pages_rec(child, depth + 1, n);
+            continue;
+        }
         const char *dot = strrchr(ent->d_name, '.');
         if (!dot) continue;
-        /* Same set manga_scan can actually show (webp/gif pages
-         * counted here made progress denominators lie). */
         if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
             !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
             !strcasecmp(dot, ".raw"))
-            n++;
+            (*n)++;
     }
     closedir(d);
+}
+static int manga_chapter_pages(const char *path)
+{
+    int n = 0;
+    manga_chapter_pages_rec(path, 0, &n);
     return n;
 }
 
@@ -395,6 +409,7 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     char sp[128];
     state_path_ext(chapter_path, "mread", sp, sizeof(sp));
     unsigned total = state_read(sp, chapter_path);
+    if (total > 100000) total = 0;   /* torn .mread: no chapter is this long */
     if (total > 0) {
         if (page) *page = (int)total;
         if (pages) *pages = (int)total;
@@ -402,6 +417,7 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     }
     state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
     unsigned pos = state_read(sp, chapter_path);
+    if (pos > 100000) pos = 0;   /* torn .mpos, same sanity cap */
     if (pos > 0) {
         if (page) *page = (int)pos + 1;
         if (pages) *pages = manga_chapter_pages(chapter_path);
@@ -679,7 +695,15 @@ esp_err_t picco_manga_open_cbz(const char *cbz_path)
     if (!cbz_path || !cbz_path[0] || strlen(cbz_path) >= sizeof(s_manga_src))
         return ESP_ERR_INVALID_ARG;
     esp_err_t err = picco_cbz_open(cbz_path);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        /* No stale chapter behind a failed open: the footer/turn
+         * paths must not act on the previous chapter's count. */
+        s_cbz_mode = false;
+        s_manga_count = 0;
+        s_manga_idx = 0;
+        s_manga_src[0] = '\0';
+        return err;
+    }
     s_cbz_mode = true;
     strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
     {   /* key normalization: trailing slash must not split .mpos */
@@ -713,8 +737,9 @@ static void manga_scan(const char *dir_path, int depth)
     while ((ent = readdir(d)) != NULL) {
         const char *nm = ent->d_name;
         if (nm[0] == '.') continue;
-        if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path)) {
-            s_manga_skipped++;   /* path too long to hold */
+        if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path) ||
+            strlen(nm) >= sizeof(s_manga_pages[0].name)) {
+            s_manga_skipped++;   /* path/name too long to hold whole */
             continue;
         }
         char path[192];
@@ -776,7 +801,12 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
     if (!s_manga_pages)
         s_manga_pages = (picco_item_t *)heap_caps_malloc(sizeof(picco_item_t) * PICCO_MANGA_MAX_PAGES,
                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_manga_pages) return ESP_ERR_NO_MEM;
+    if (!s_manga_pages) {
+        s_manga_count = 0;
+        s_manga_idx = 0;
+        s_manga_src[0] = '\0';
+        return ESP_ERR_NO_MEM;
+    }
     /* Scan the whole folder, keeping pages only. (Listing through
      * picco_reader_list capped the folder at PICCO_LIST_MAX entries of any
      * kind, so a chapter of WebP pages with one JPEG showed a single page.) */
@@ -784,11 +814,18 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
     s_manga_skipped = 0;
     s_manga_worst = -1;
     manga_scan(dir_path, 0);
-    if (s_manga_count == 0 && s_manga_skipped == 0) return ESP_ERR_NOT_FOUND;
+    if (s_manga_count == 0) {
+        /* Empty/unreadable chapter: clear, don't leave the previous
+         * chapter's count/idx behind the failure. */
+        ESP_LOGW(TAG, "manga folder %s: no pages (%d skipped)", dir_path, s_manga_skipped);
+        s_manga_idx = 0;
+        s_manga_src[0] = '\0';
+        return ESP_ERR_NOT_FOUND;
+    }
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
     s_manga_idx = manga_load_pos();
     ESP_LOGI(TAG, "manga folder %s: %d pages (%d skipped)", dir_path, s_manga_count, s_manga_skipped);
-    return (s_manga_count > 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
+    return ESP_OK;
 }
 
 int picco_manga_page_count(void) { return s_manga_count; }

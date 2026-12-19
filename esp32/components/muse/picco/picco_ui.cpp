@@ -397,8 +397,17 @@ static int64_t series_seen_ts(const char *path)
     int64_t best = 0;
     char line[256];
     while (fgets(line, sizeof(line), f)) {
+        size_t ll = strlen(line);
+        if (ll && line[ll - 1] != '\n' && !feof(f)) {
+            /* Over-long line: consume the tail whole so it can't
+             * parse as a second, wrong entry. */
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            continue;
+        }
         long long ts = 0; int used = 0;
-        if (sscanf(line, "%lld %n", &ts, &used) == 1 && used > 0) {
+        if (sscanf(line, "%lld %n", &ts, &used) == 1 && used > 0 &&
+            ts > 0 && ts <= 4102444800LL) {   /* sane epoch only */
             char *pp = line + used;
             pp[strcspn(pp, "\r\n")] = '\0';
             if (strcmp(pp, path) == 0 && ts > best) best = ts;
@@ -410,6 +419,49 @@ static int64_t series_seen_ts(const char *path)
 static void series_mark_seen(const char *path)
 {
     mkdir("/sdcard/.picco_state", 0777);
+    /* seen.txt grows one line per series open and is scanned per
+     * series on the shelf: compact to the newest 200 lines once it
+     * passes 64 KB so the shelf scan stays bounded. Best-effort:
+     * any failure just appends as before. */
+    struct stat st;
+    if (stat("/sdcard/.picco_state/seen.txt", &st) == 0 &&
+        st.st_size > 65536 && st.st_size <= 262144) {
+        char *buf = (char *)heap_caps_malloc((size_t)st.st_size + 1,
+                                             MALLOC_CAP_SPIRAM);
+        FILE *f = buf ? fopen("/sdcard/.picco_state/seen.txt", "rb") : NULL;
+        if (f) {
+            size_t got = fread(buf, 1, (size_t)st.st_size, f);
+            fclose(f);
+            buf[got] = '\0';
+            int lines = 0;
+            for (size_t i = 0; i < got; i++) if (buf[i] == '\n') lines++;
+            const char *keep = buf;
+            for (int skip = lines - 200; skip > 0 && *keep; skip--) {
+                const char *nl = strchr(keep, '\n');
+                if (!nl) { keep = buf + got; break; }
+                keep = nl + 1;
+            }
+            FILE *t = fopen("/sdcard/.picco_state/seen.txt.tmp", "wb");
+            bool ok = t && fwrite(keep, 1, got - (size_t)(keep - buf), t) ==
+                               got - (size_t)(keep - buf);
+            if (t && fclose(t) != 0) ok = false;
+            if (ok) {
+                remove("/sdcard/.picco_state/seen.txt.bak");
+                if (rename("/sdcard/.picco_state/seen.txt",
+                           "/sdcard/.picco_state/seen.txt.bak") == 0) {
+                    if (rename("/sdcard/.picco_state/seen.txt.tmp",
+                               "/sdcard/.picco_state/seen.txt") == 0)
+                        remove("/sdcard/.picco_state/seen.txt.bak");
+                    else {
+                        rename("/sdcard/.picco_state/seen.txt.bak",
+                               "/sdcard/.picco_state/seen.txt");
+                        remove("/sdcard/.picco_state/seen.txt.tmp");
+                    }
+                } else remove("/sdcard/.picco_state/seen.txt.tmp");
+            } else remove("/sdcard/.picco_state/seen.txt.tmp");
+        }
+        free(buf);
+    }
     FILE *f = fopen("/sdcard/.picco_state/seen.txt", "a");
     if (f) { fprintf(f, "%lld %s\n", (long long)time(nullptr), path); fclose(f); }
 }
@@ -437,6 +489,10 @@ static void manga_compute_read_states(void)
         int page = 0, pages = 0;
         s_item_read[i] = (uint8_t)picco_manga_read_state(
             s_items[i].path, &page, &pages);
+        if (page < 0) page = 0;
+        if (page > 32767) page = 32767;   /* int16 storage: no wrap */
+        if (pages < 0) pages = 0;
+        if (pages > 32767) pages = 32767;
         s_item_page[i] = (int16_t)page;
         s_item_pages[i] = (int16_t)pages;
     }
@@ -464,10 +520,17 @@ static void manga_compute_read_states(void)
             char child[224];
             while ((e = readdir(d)) != NULL && budget-- > 0) {
                 if (e->d_name[0] == '.') continue;
-                snprintf(child, sizeof(child), "%.120s/%.100s",
-                         s_items[i].path, e->d_name);
+                /* Whole path or skip: a truncated child stats and
+                 * read-states a different folder. */
+                if (snprintf(child, sizeof(child), "%s/%s",
+                             s_items[i].path, e->d_name) >=
+                    (int)sizeof(child)) continue;
                 struct stat st;
                 if (stat(child, &st) != 0) continue;
+                /* Chapters only: cover art / notes in the series
+                 * folder diluted the % and faked a NEW badge. */
+                if (!S_ISDIR(st.st_mode) && !picco_fmt_is_cbz(child))
+                    continue;
                 if ((int64_t)st.st_mtime > newest) newest = (int64_t)st.st_mtime;
                 total++;
                 int pg = 0, pgs = 0;
@@ -1814,18 +1877,30 @@ static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
  * and taps queued behind that decode feel like dead buttons. */
 static uint8_t *s_manga_cache[2];       /* [0] = page-1, [1] = page+1 */
 static int s_manga_cache_page[2] = {-1, -1};
+/* Cache entries are keyed by page number only, so they must die with
+ * the chapter: reopening another series at a coincident page number
+ * showed the previous series' page. Generation bumps on every manga
+ * open attempt; the prefetch task publishes only for its own. */
+static volatile int s_manga_gen = 0;
+static int s_manga_cache_gen[2] = {-1, -1};
 static volatile bool s_manga_prefetch_busy = false;
 
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
+    int gen = s_manga_gen;
     for (int i = 0; i < 2; ++i) {
+        if (gen != s_manga_gen) break;   /* chapter changed under us */
         int want = page + (i ? 1 : -1);
         if (want < 0 || want >= picco_manga_page_count()) { s_manga_cache_page[i] = -1; continue; }
         if (!s_manga_cache[i]) s_manga_cache[i] = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
         if (!s_manga_cache[i]) { s_manga_cache_page[i] = -1; continue; }
         s_manga_cache_page[i] = -1;
-        if (picco_manga_prefetch_bw1(want, s_manga_cache[i]) == ESP_OK) s_manga_cache_page[i] = want;
+        if (picco_manga_prefetch_bw1(want, s_manga_cache[i]) == ESP_OK &&
+            gen == s_manga_gen) {
+            s_manga_cache_gen[i] = gen;
+            s_manga_cache_page[i] = want;
+        }
     }
     s_manga_prefetch_busy = false;
     vTaskDelete(NULL);
@@ -1841,9 +1916,33 @@ static void zoom_remember_series(void)
     strlcpy(series, s_doc_path, sizeof(series));
     char *slash = strrchr(series, '/');
     if (slash) *slash = '\0';
+    /* A shelf-level chapter's parent is the whole manga shelf:
+     * keying zoom on it would zoom every series. Key the chapter
+     * itself instead. */
+    if (strcmp(series, "/sdcard/manga") == 0 ||
+        strcmp(series, "/sdcard/books") == 0)
+        strlcpy(series, s_doc_path, sizeof(series));
     mkdir("/sdcard/.picco_state", 0777);
-    FILE *f = fopen("/sdcard/.picco_state/zoom.txt", "w");
-    if (f) { fprintf(f, "%d %s\n", s_manga_zoom ? 1 : 0, series); fclose(f); }
+    FILE *f = fopen("/sdcard/.picco_state/zoom.txt.tmp", "w");
+    if (!f) return;
+    bool ok = fprintf(f, "%d %s\n", s_manga_zoom ? 1 : 0, series) >= 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove("/sdcard/.picco_state/zoom.txt.tmp"); return; }
+    remove("/sdcard/.picco_state/zoom.txt.bak");
+    if (rename("/sdcard/.picco_state/zoom.txt",
+               "/sdcard/.picco_state/zoom.txt.bak") == 0) {
+        if (rename("/sdcard/.picco_state/zoom.txt.tmp",
+                   "/sdcard/.picco_state/zoom.txt") == 0)
+            remove("/sdcard/.picco_state/zoom.txt.bak");
+        else {
+            rename("/sdcard/.picco_state/zoom.txt.bak",
+                   "/sdcard/.picco_state/zoom.txt");
+            remove("/sdcard/.picco_state/zoom.txt.tmp");
+        }
+    } else if (rename("/sdcard/.picco_state/zoom.txt.tmp",
+                      "/sdcard/.picco_state/zoom.txt") != 0) {
+        remove("/sdcard/.picco_state/zoom.txt.tmp");
+    }
 }
 static void zoom_apply_series(const char *chapter_path)
 {
@@ -1854,17 +1953,20 @@ static void zoom_apply_series(const char *chapter_path)
         remove("/sdcard/.picco_state/zoom.txt");
         return;
     }
+    /* Default fit: zoom is per-series, so a series with no saved
+     * zoom must not inherit the previous series' zoom. */
+    s_manga_zoom = false;
     FILE *f = fopen("/sdcard/.picco_state/zoom.txt", "r");
     if (!f) return;
     int on = 0, used = 0;
     char line[224];
     if (fgets(line, sizeof(line), f) &&
-        sscanf(line, "%d %n", &on, &used) == 1 && used > 0) {
+        (strchr(line, '\n') || feof(f)) &&   /* over-long line: no match */
+        sscanf(line, "%d %n", &on, &used) == 1 && used > 0 &&
+        (on == 0 || on == 1)) {
         char *series = line + used;
         series[strcspn(series, "\r\n")] = '\0';
-        size_t n = strlen(series);
-        if (n && strncmp(chapter_path, series, n) == 0 &&
-            chapter_path[n] == '/') {
+        if (picco_manga_zoom_key_matches(series, chapter_path)) {
             s_manga_zoom = on != 0;
             s_zoom_q = 0;
             s_zoom_cx = 750; s_zoom_cy = 250;
@@ -1877,9 +1979,11 @@ static esp_err_t show_manga_page(int page)
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     esp_err_t err = ESP_FAIL;
-    if (!s_manga_zoom) {
+    if (!s_manga_zoom && !s_manga_prefetch_busy) {
+        /* Not while the prefetch task may be rewriting a slot. */
         for (int i = 0; i < 2 && err != ESP_OK; ++i) {
-            if (s_manga_cache_page[i] == page && s_manga_cache[i]) {
+            if (s_manga_cache_page[i] == page &&
+                s_manga_cache_gen[i] == s_manga_gen && s_manga_cache[i]) {
                 memcpy(s_manga_bw1, s_manga_cache[i], 60 * 800);
                 picco_manga_set_current(page);
                 err = ESP_OK;
@@ -1937,6 +2041,16 @@ static void chapter_prefetch_task(void *arg)
 static void prefetch_next_chapters(void)
 {
     if (s_ch_prefetch_busy || s_cur_lib != PICCO_LIB_MANGA) return;
+    /* Only warm siblings: from Fav/Recent/Search the next folders
+     * are other series, not the next chapters. In lane view
+     * s_cur_dir is the series folder = the chapter's parent. */
+    {
+        char parent[192];
+        strlcpy(parent, s_doc_path, sizeof(parent));
+        char *sl = strrchr(parent, '/');
+        if (sl) *sl = '\0';
+        if (strcmp(parent, s_cur_dir) != 0) return;
+    }
     int cur = -1;
     for (int i = 0; i < s_item_count; i++)
         if (strcmp(s_items[i].path, s_doc_path) == 0) { cur = i; break; }
@@ -2153,8 +2267,15 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     const char *slash = strrchr(path, '/');
     bool ok = false;
     if (manga_dir || picco_fmt_is_cbz(path)) {
+        s_manga_gen = s_manga_gen + 1;   /* prefetch cache dies with the old chapter */
+        s_manga_cache_page[0] = s_manga_cache_page[1] = -1;
         ok = (manga_dir ? picco_manga_open_dir(path) : picco_manga_open_cbz(path)) == ESP_OK;
         if (ok) {
+            /* Per-series zoom before the first page renders (it was
+             * applied after show_manga_page, so page 1 ignored it),
+             * CBZ chapters included. */
+            zoom_apply_series(path);
+            if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
             /* Resume (Harry: pg44 counter, Open took him to pg1):
              * open_dir/cbz already restored .mpos into the current
              * page; the old code discarded it and always showed 0
@@ -2187,8 +2308,7 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     }
     if (ok) {
         if (path != s_doc_path) strlcpy(s_doc_path, path, sizeof(s_doc_path));
-        if (!manga_dir) fontmap_apply(s_doc_path);   /* per-book font memory */
-        else zoom_apply_series(s_doc_path);          /* per-series zoom */
+        if (!s_doc_manga) fontmap_apply(s_doc_path);   /* per-book font memory */
         s_feed_pos = s_feed_count = 0;
         picco_news_mark_read(s_doc_path);   /* news only: deleted a minute after you leave it */
         s_rmenu = false;
@@ -7659,10 +7779,14 @@ static void manga_state_label(int idx, char *out, size_t cap)
     if (s_item_read[idx] == 2) {
         strlcpy(out, "Read", cap);
     } else if (s_item_read[idx] == 1) {
-        if (s_item_pages[idx] > 0)
-            snprintf(out, cap, "p. %d/%d - %d%%", s_item_page[idx],
+        if (s_item_pages[idx] > 0) {
+            int pg = s_item_page[idx];
+            if (pg > s_item_pages[idx]) pg = s_item_pages[idx];
+            if (pg < 0) pg = 0;
+            snprintf(out, cap, "p. %d/%d - %d%%", pg,
                      s_item_pages[idx],
-                     s_item_page[idx] * 100 / s_item_pages[idx]);
+                     pg * 100 / s_item_pages[idx]);
+        }
         else
             snprintf(out, cap, "p. %d", s_item_page[idx]);
     } else {
@@ -10883,23 +11007,44 @@ static void begin_sleep(void)
     request_draw();
 }
 
-/* Folder manga: a chapter is the next/previous folder in the series. */
-static bool manga_sibling(int dir)
+/* Next/previous chapter in the series: a folder or a .cbz file,
+ * same parent only (from Fav/Recent/Search the next folder is a
+ * different series). Empty/unopenable chapters are skipped; if none
+ * that way opens, the current chapter is restored.
+ * Returns 1 moved, 0 no chapter that way, -1 current not in list. */
+static int manga_sibling(int dir)
 {
-    const char *src = picco_manga_source();
+    char src[192];
+    strlcpy(src, picco_manga_source(), sizeof(src));
+    if (!src[0]) return -1;
     int cur = -1;
     for (int i = 0; i < s_item_count; ++i) {
         if (strcmp(s_items[i].path, src) == 0) { cur = i; break; }
     }
-    if (cur < 0) return false;
+    if (cur < 0) return -1;
+    int page = picco_manga_current_page();
+    bool was_cbz = picco_manga_is_cbz();
+    bool tried = false;
     for (int i = cur + dir; i >= 0 && i < s_item_count; i += dir) {
-        if (!s_items[i].is_dir) continue;
+        if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
+            continue;
+        if (!picco_manga_same_parent(src, s_items[i].path)) continue;
         char path[192];
         strlcpy(path, s_items[i].path, sizeof(path));
-        s_list_focus = i;
-        return open_document(path, true, 0, true);
+        bool is_dir = s_items[i].is_dir;
+        tried = true;
+        if (open_document(path, is_dir, 0, true)) {
+            s_list_focus = i;
+            return 1;
+        }
+        /* Empty/damaged chapter: keep looking that way. */
     }
-    return true;   /* no more chapters that way: stay */
+    if (tried) {
+        /* Failed opens cleared the reader state: put this chapter
+         * back so the page on screen stays turnable. */
+        open_document(src, !was_cbz, page, true);
+    }
+    return 0;
 }
 
 /* News reads like a feed: swipe up for the next article, down for the one before.
@@ -11367,7 +11512,10 @@ static void endcard_action(int row)
         s_endcard = false;
         apply_orientation();
         if (s_endcard_manga) {
-            if (!manga_sibling(1)) toast("No next chapter on the card");
+            if (manga_sibling(1) != 1) {
+                toast("No next chapter on the card");
+                request_draw();
+            }
         } else {
             /* Next book in the shelf list the reader came from. */
             bool opened = false;
@@ -11581,16 +11729,21 @@ static void draw_manga_footer(Screen &screen)
                  (int16_t)(x1 - x0), 44},
             (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
     }
-    char name[96], name_fit[96];
-    strlcpy(name, picco_manga_page_name(), sizeof(name));
-    ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, sw - 90);
-    draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
-    char stats[32];
-    snprintf(stats, sizeof(stats), "pg %d/%d %d%%",
+    char stats[40];
+    snprintf(stats, sizeof(stats), "%spg %d/%d %d%%",
+             s_manga_zoom ? "2x " : "",
              count > 0 ? page + 1 : 0, count,
              count > 1 ? page * 100 / (count - 1) : (count == 1 ? 100 : 0));
-    draw_text(sx + sw - text_width(FONT_M14, stats), bar_y + 88,
-              FONT_M14, stats);
+    int stats_w = text_width(FONT_M14, stats);
+    char name[96], name_fit[96];
+    strlcpy(name, picco_manga_page_name(), sizeof(name));
+    /* Name ellipsizes clear of the stats, however wide they get
+     * (pg 1024/1024 100% overlapped the old fixed reserve). */
+    int name_w = sw - stats_w - 12;
+    if (name_w < 40) name_w = 40;
+    ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, name_w);
+    draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
+    draw_text(sx + sw - stats_w, bar_y + 88, FONT_M14, stats);
 }
 
 static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
@@ -16292,7 +16445,7 @@ void picco_hub_setup(App &app)
          * re-lighting here would burn the frontlight through every
          * hourly sync/OTA. The loop-guard branch below re-applies if
          * this turns into a normal interactive start after all. */
-        if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER)
+        if (!(esp_sleep_get_wakeup_causes() & (1u << ESP_SLEEP_WAKEUP_TIMER)))
             apply_light_switch(s_last_slide_sw);
         refresh_counts();
     }
@@ -16317,7 +16470,8 @@ void picco_hub_setup(App &app)
      * loop (a timer left armed), so start normally instead of sleeping again. */
     static RTC_NOINIT_ATTR uint32_t s_twake_magic, s_twake_count;
     static RTC_NOINIT_ATTR int64_t s_twake_first_us;
-    bool timer_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+    bool timer_wake = (esp_sleep_get_wakeup_causes() &
+                       (1u << ESP_SLEEP_WAKEUP_TIMER)) != 0;
     if (timer_wake) {
         int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
         if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {
@@ -16350,7 +16504,7 @@ void picco_hub_setup(App &app)
 
     /* Boot (or deep-sleep wake) animation, then the screen you left.
      * Safe mode skips the animation and lands on its escape page. */
-    s_waking = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED;
+    s_waking = esp_sleep_get_wakeup_causes() != 0;
     s_boot_frames = s_waking ? 5 : 6;
     s_boot_frame = 0;
     s_page = safe ? HUB_SAFE : HUB_BOOT;
@@ -16676,7 +16830,14 @@ static void apply_key(int key)
         note_reading_today();
         if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
             int dir = key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1;
-            if (picco_manga_is_cbz() || !manga_sibling(dir)) show_manga_page(picco_manga_chapter_target(dir));
+            if (picco_manga_is_cbz()) {
+                show_manga_page(picco_manga_chapter_target(dir));
+            } else {
+                int sib = manga_sibling(dir);
+                if (sib < 0) show_manga_page(picco_manga_chapter_target(dir));
+                else if (sib == 0)
+                    toast(dir > 0 ? "No next chapter" : "No previous chapter");
+            }
             s_manga_page_saved = picco_manga_current_page();
             break;
         }

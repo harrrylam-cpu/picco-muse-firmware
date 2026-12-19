@@ -29,6 +29,26 @@ int main(void)
     assert(picco_manga_jump(INT_MAX, INT_MAX, 100) == 99);
     assert(picco_manga_jump(INT_MIN, INT_MIN, 100) == 0);
     assert(picco_manga_page_for_step(39, INT_MAX) == INT_MAX - 1);
+    /* Sibling chapters share a parent; Fav/Recent neighbours don't */
+    assert(picco_manga_same_parent("/sdcard/manga/Gantz/Ch 1",
+                                   "/sdcard/manga/Gantz/Ch 2"));
+    assert(picco_manga_same_parent("/sdcard/manga/Gantz/Ch 1",
+                                   "/sdcard/manga/Gantz/Ch 2.cbz"));
+    assert(!picco_manga_same_parent("/sdcard/manga/Gantz/Ch 1",
+                                    "/sdcard/manga/Berserk/Ch 2"));
+    assert(!picco_manga_same_parent("/sdcard/manga/Gantz",
+                                    "/sdcard/manga/Gantz/Ch 1"));
+    assert(!picco_manga_same_parent(NULL, "/sdcard/manga/Gantz/Ch 1"));
+    assert(!picco_manga_same_parent("Ch 1", "Ch 2"));
+    /* Zoom key: series folder, shelf-level chapter, no prefix bleed */
+    assert(picco_manga_zoom_key_matches("/sdcard/manga/Gantz",
+                                        "/sdcard/manga/Gantz/Ch 1"));
+    assert(picco_manga_zoom_key_matches("/sdcard/manga/Ch 1",
+                                        "/sdcard/manga/Ch 1"));
+    assert(!picco_manga_zoom_key_matches("/sdcard/manga/Gantz",
+                                         "/sdcard/manga/Gantz2/Ch 1"));
+    assert(!picco_manga_zoom_key_matches("", "/sdcard/manga/Gantz/Ch 1"));
+    assert(!picco_manga_zoom_key_matches(NULL, "/sdcard/manga/Gantz/Ch 1"));
     puts("manga_seek ok");
     return 0;
 }
