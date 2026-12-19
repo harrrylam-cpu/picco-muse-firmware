@@ -70,11 +70,33 @@ static inline int picco_home_resume_page(bool doc_manga)
 /* Badge counts scanned from the card after a local add/delete (the
  * sync-built index doesn't know about either) stay in force until
  * the index itself changes; a plain refresh must not resurrect the
- * index's ghost counts over them. */
+ * index's ghost counts over them. With no usable index the scan is
+ * the only truth there is: keep it too, or every trip Home rescans
+ * the whole card (8192-entry walk) just to recount an empty or
+ * never-synced library. A card inserted/removed since the scan
+ * invalidates it either way. */
 static inline bool picco_home_counts_keep_scan(bool scanned,
                                                int64_t scan_stamp,
+                                               bool scan_mounted,
                                                bool index_ok,
-                                               int64_t index_stamp)
+                                               int64_t index_stamp,
+                                               bool mounted)
 {
-    return scanned && index_ok && scan_stamp == index_stamp;
+    if (!scanned || scan_mounted != mounted) return false;
+    return !index_ok || scan_stamp == index_stamp;
+}
+
+/* A zero badge is noise (Dash News already hid its zero; Today /
+ * Books / Manga showed a black "0" pill). Negative = unknown. */
+static inline bool picco_home_badge_visible(int count)
+{
+    return count > 0;
+}
+
+/* "about N h left" rounded to the nearest hour: 150 min read as
+ * "about 2 h" (truncation) understated it by half an hour. */
+static inline int picco_home_continue_hours(int mins)
+{
+    if (mins <= 0) return 0;
+    return (mins + 30) / 60;
 }

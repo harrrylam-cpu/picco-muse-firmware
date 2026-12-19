@@ -51,10 +51,25 @@ int main(void)
     assert(picco_home_resume_page(true) == -1);   /* .mpos wins */
     assert(picco_home_resume_page(false) == 0);
 
-    assert(picco_home_counts_keep_scan(true, 42, true, 42));
-    assert(!picco_home_counts_keep_scan(true, 42, true, 43));
-    assert(!picco_home_counts_keep_scan(false, 42, true, 42));
-    assert(!picco_home_counts_keep_scan(true, 42, false, 42));
+    assert(picco_home_counts_keep_scan(true, 42, true, true, 42, true));
+    assert(!picco_home_counts_keep_scan(true, 42, true, true, 43, true));
+    assert(!picco_home_counts_keep_scan(false, 42, true, true, 42, true));
+    /* no index: the scan stands, no rescan every trip Home */
+    assert(picco_home_counts_keep_scan(true, 0, true, false, 0, true));
+    assert(picco_home_counts_keep_scan(true, 0, false, false, 0, false));
+    /* card inserted/removed since the scan invalidates it */
+    assert(!picco_home_counts_keep_scan(true, 0, false, false, 0, true));
+    assert(!picco_home_counts_keep_scan(true, 42, true, true, 42, false));
+
+    assert(!picco_home_badge_visible(0));
+    assert(!picco_home_badge_visible(-1));
+    assert(picco_home_badge_visible(1));
+
+    assert(picco_home_continue_hours(0) == 0);
+    assert(picco_home_continue_hours(120) == 2);
+    assert(picco_home_continue_hours(149) == 2);
+    assert(picco_home_continue_hours(150) == 3);   /* nearest, not floor */
+    assert(picco_home_continue_hours(600) == 10);
 
     printf("all home tests passed\n");
     return 0;

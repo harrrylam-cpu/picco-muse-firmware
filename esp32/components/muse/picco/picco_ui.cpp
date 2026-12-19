@@ -2031,6 +2031,7 @@ static void books_recent_sort(void)
  * scanned counts stay until the index stamp moves (a sync). */
 static bool s_counts_scanned = false;
 static int64_t s_counts_scan_stamp = 0;
+static bool s_counts_scan_mounted = false;
 static int s_counts_upload_seen = 0;
 static void refresh_counts(bool force_scan = false)
 {
@@ -2041,12 +2042,19 @@ static void refresh_counts(bool force_scan = false)
     }
     if (s_counts_dirty) { s_counts_dirty = false; force_scan = true; }
     bool idx = index_load();
+    bool mounted = picco_sd_mounted();
+    if (!force_scan && picco_home_counts_keep_scan(s_counts_scanned,
+                                                   s_counts_scan_stamp,
+                                                   s_counts_scan_mounted,
+                                                   idx, s_idx_stamp,
+                                                   mounted))
+        return;   /* scan stands: local change, or no index at all */
     if (!force_scan && idx && (s_idx_books || s_idx_manga)) {
-        if (picco_home_counts_keep_scan(s_counts_scanned,
-                                        s_counts_scan_stamp, idx,
-                                        s_idx_stamp))
-            return;   /* local add/delete since this index: scan stands */
-        s_counts_scanned = false;
+        /* Stamp it scanned too: a legitimately empty shelf was
+         * re-walked on every trip Home to reconfirm its zero. */
+        s_counts_scanned = true;
+        s_counts_scan_stamp = s_idx_stamp;
+        s_counts_scan_mounted = mounted;
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
         if (!s_counts[1]) { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
@@ -2054,8 +2062,9 @@ static void refresh_counts(bool force_scan = false)
     } else {
         { int b = 8192; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
         { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
-        s_counts_scanned = idx;
-        s_counts_scan_stamp = s_idx_stamp;
+        s_counts_scanned = true;
+        s_counts_scan_stamp = idx ? s_idx_stamp : 0;
+        s_counts_scan_mounted = mounted;
     }
     ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
              s_counts[0], s_counts[1], s_counts[2]);
@@ -2626,6 +2635,13 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
                      path, pg + 1, count,
                      manga_page >= 0 ? "explicit" : "resumed");
             s_manga_page_saved = pg;
+            /* The ok-block below compares path to s_doc_path, but
+             * the manga branch already overwrote s_doc_path, so a
+             * new chapter kept the old chapter's %/minutes on the
+             * Continue card until the next remember_progress. */
+            s_doc_pct = count > 0 ? (pg + 1) * 100 / count : -1;
+            if (s_doc_pct > 100) s_doc_pct = 100;
+            s_doc_left_chars = -1;
             s_page = HUB_MANGA_READ;
             if (show_now) show_manga_page(pg);
             else s_restore_manga_page = pg;
@@ -4844,10 +4860,12 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
     if (!show_back) {
         draw_dash_hero(screen, 8, 5, 4, pet_mood());
         screen.frame().hit(Rect{4, 2, 56, 52}, ACT_PICCO_ASSIST);
+        int title_l = 64;
         if (effective_streak() > 1) {
             char st[16];
             snprintf(st, sizeof(st), "%d days", effective_streak());
             draw_text(64, 20, FONT_M14, st, Color::DarkGray);
+            title_l = 64 + text_width(FONT_M14, st) + 10;
         }
         int left = draw_status(screen, g_w - 14);
         time_t now = time(nullptr);
@@ -4864,6 +4882,16 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
                 strlcpy(clk, "--:--", sizeof(clk));   /* same as other pages */
             }
             draw_text(left - text_width(FONT_M16, clk) - 4, 18, FONT_M16, clk);
+            /* Home title was passed in but never drawn. Centre it
+             * in the free span; skip it rather than collide with
+             * the streak or the clock/status cluster. */
+            int span_r = left - text_width(FONT_M16, clk) - 12;
+            char tbuf[48];
+            ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title,
+                         span_r - title_l);
+            if (tbuf[0])
+                draw_text_centered((title_l + span_r) / 2, 16,
+                                   FONT_M20, tbuf);
         }
     }
 }
@@ -4934,6 +4962,13 @@ static void render_home(Screen &screen)
     draw_tile3d(screen, card, cf, 0);
     Color ink = cf ? Color::White : Color::Black;
     int tx = card.x + 16;
+    /* Cover probe failed with the card out (state 2): retry when a
+     * card lands, or the card stayed coverless until the next book. */
+    static bool cont_was_mounted = false;
+    bool cont_mounted = picco_sd_mounted();
+    if (cont_mounted && !cont_was_mounted && s_cont_cover_state == 2)
+        s_cont_cover_state = 0;
+    cont_was_mounted = cont_mounted;
     if (s_doc_path[0] && s_cont_cover_state == 0) {
         if (!s_cont_cover) s_cont_cover = (uint8_t *)heap_caps_malloc((size_t)(72 / 8) * 96, MALLOC_CAP_SPIRAM);
         struct stat st;
@@ -4982,9 +5017,9 @@ static void render_home(Screen &screen)
     if (s_doc_path[0] && s_doc_pct >= 100) {
         strlcpy(sub, "Last page  ·  pick what's next", sizeof(sub));
     } else if (s_doc_path[0] && cont_mins > 0) {
-        if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", cont_mins / 60);
+        if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", picco_home_continue_hours(cont_mins));
         else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", cont_mins);
-    } else if (s_doc_path[0] && s_doc_manga && s_manga_page_saved > 0) {
+    } else if (s_doc_path[0] && s_doc_manga) {
         snprintf(sub, sizeof(sub), "Continue  ·  pg %d", s_manga_page_saved + 1);
     } else {
         strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
@@ -5039,12 +5074,12 @@ static void render_home(Screen &screen)
             ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], tw - 12);
             draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, lab,
                                f ? Color::White : Color::Black);
-            if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA ||
-                (i == HI_DASH_NEWS && news_unread_badge() > 0)) {
+            int badge_n = i == HI_DASH_NEWS ? news_unread_badge()
+                          : (i >= HI_TODAY && i <= HI_MANGA)
+                              ? s_counts[i - HI_TODAY] : 0;
+            if (picco_home_badge_visible(badge_n)) {
                 char cnt[16];
-                picco_home_badge(cnt, sizeof(cnt),
-                                 i == HI_DASH_NEWS ? news_unread_badge()
-                                                   : s_counts[i - HI_TODAY]);
+                picco_home_badge(cnt, sizeof(cnt), badge_n);
                 int bw2 = text_width(FONT_M14, cnt) + 12;
                 Rect badge{(int16_t)(r.x + tw - bw2 - 6), (int16_t)(r.y + 6), (int16_t)bw2, 22};
                 t.fill(badge, Paint::solid(f ? Color::White : Color::Black), 11);
@@ -21723,7 +21758,9 @@ static bool hub_tick_inner(void)
              * finished sync rebuilt the index: it is the truth again
              * over any local-add/delete scan. */
             if (st.ok) s_counts_scanned = false;
-            refresh_counts();
+            /* A failed sync may still have landed/deleted files
+             * before it died; the cached scan can't know. */
+            refresh_counts(!st.ok || st.downloaded > 0);
             if (st.downloaded > 0) {
                 bool reading = s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ;
                 if (s_active && !reading && (st.automatic || s_page == HUB_LIST)) {
