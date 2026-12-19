@@ -12,6 +12,7 @@
 #include "picco_http.h"
 #include "picco_task.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,7 +117,7 @@ void picco_logs_init(void)
     ESP_LOGI("picco.logs", "last start-up ended: %s", reason_text(s_reason));
 }
 
-static volatile bool s_uploading;
+static _Atomic bool s_uploading;
 
 /* POST text to a script action. Apps Script runs doPost, then 302s to the
  * result; re-POSTing there fails and the work is already done, so stop at
@@ -126,7 +127,8 @@ static bool post_action(const char *gas, const char *tok, const char *action,
                         const char *body, size_t len)
 {
     char url[512];
-    snprintf(url, sizeof(url), "%s?action=%s&token=%s&device=Picco", gas, action, tok);
+    int un = snprintf(url, sizeof(url), "%s?action=%s&token=%s&device=Picco", gas, action, tok);
+    if (un < 0 || un >= (int)sizeof(url)) return false;   /* truncated token: fail loudly */
     esp_http_client_config_t cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
@@ -199,6 +201,7 @@ static void sheet_sync(const char *gas, const char *tok)
     int lines = 0;
     /* After a crash, the previous start-up's tail goes first. */
     const char *srcs[2] = {s_prev, raw};
+    size_t raw_consumed = 0;   /* bytes of raw actually put in this batch */
     for (int s = 0; s < 2; ++s) {
         const char *p = srcs[s];
         if (!p) continue;
@@ -220,13 +223,16 @@ static void sheet_sync(const char *gas, const char *tok)
                 o += (size_t)snprintf(json + o, cap - o, "\"}");
                 lines++;
             }
-            if (!eol) break;
+            if (!eol) { if (s == 1) raw_consumed = seg; break; }
             p = eol + 1;
+            if (s == 1) raw_consumed = (size_t)(p - raw);
         }
     }
     o += (size_t)snprintf(json + o, cap - o, "]}");
     if (lines && post_action(gas, tok, "log_append", json, o)) {
-        s_sheet_sent = total;
+        /* Only advance past raw bytes actually sent; lines past the
+         * 400-line/buffer cap go in the next batch, not dropped. */
+        s_sheet_sent = total - (seg - raw_consumed);
         s_sheet_last_ms = now_ms;
     }
     free(raw);
@@ -238,15 +244,14 @@ bool picco_logs_upload(const char *why)
     /* One upload at a time, claimed here so the synchronous sync-finish
      * upload and the async crash-retry upload can't run together (both
      * read s_prev/s_ring and both could free(s_prev) — double-free). */
-    if (s_uploading) return false;
-    s_uploading = true;
+    if (atomic_exchange(&s_uploading, true)) return false;
     char gas[256] = {0}, tok[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
-    if (!gas[0] || !tok[0] || !s_ring) { s_uploading = false; return false; }
+    if (!gas[0] || !tok[0] || !s_ring) { atomic_store(&s_uploading, false); return false; }
 
     size_t cap = RAM_RING + RTC_RING + 1024;
     char *body = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!body) { s_uploading = false; return false; }
+    if (!body) { atomic_store(&s_uploading, false); return false; }
     int8_t rssi = 0;
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) rssi = ap.rssi;
@@ -273,7 +278,7 @@ bool picco_logs_upload(const char *why)
         free(s_prev);
         s_prev = NULL;
     }
-    s_uploading = false;
+    atomic_store(&s_uploading, false);
     return ok;
 }
 
@@ -289,6 +294,6 @@ static void upload_task(void *arg)
 
 void picco_logs_upload_async(const char *why)
 {
-    if (s_uploading) return;   /* busy: the running upload carries the same tail */
+    if (atomic_load(&s_uploading)) return;   /* busy: the running upload carries the same tail */
     picco_task_spawn(upload_task, "picco_log", 6144, (void *)why, 2);
 }

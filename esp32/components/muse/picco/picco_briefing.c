@@ -64,6 +64,10 @@ static void fetch_task(void *arg)
             }
         }
         if (n < 0) err = ESP_FAIL;
+        /* Chunked body (no Content-Length): a dropped connection also ends
+         * the loop with read==0; only accept a complete body. */
+        if (err == ESP_OK && want < 0 &&
+            !esp_http_client_is_complete_data_received(c)) err = ESP_FAIL;
     }
     if (f && fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
     if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
@@ -110,14 +114,14 @@ uint32_t picco_briefing_seq(void) { return s_seq; }
 const char *picco_briefing_text(void)
 {
     struct stat st;
-    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return "";
+    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return s_text ? s_text : "";
     if (s_text && s_text_mtime == st.st_mtime) return s_text;
     if (!s_text)
         s_text = (char *)heap_caps_calloc(1, BRIEFING_MAX + 1,
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_text) return "";
     FILE *f = fopen(PICCO_BRIEFING_PATH, "rb");
-    if (!f) return "";
+    if (!f) return s_text[0] ? s_text : "";   /* transient SD error: keep cache */
     size_t got = fread(s_text, 1, BRIEFING_MAX, f);
     fclose(f);
     s_text[got] = '\0';
