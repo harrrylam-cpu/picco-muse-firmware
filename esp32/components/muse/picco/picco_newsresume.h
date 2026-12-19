@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,17 +37,43 @@ static inline int picco_news_resume_page(uint32_t saved_hash, int saved_page,
     return saved_page;
 }
 
-/* Prefetch the next batch early (Harry: at article 15-18 of 25,
- * not 3 from the end) so it appends seamlessly. Fires once per
- * archive length: after appending, the remaining count is large
- * again, so it cannot chain-fetch batches Harry hasn't reached. */
+/* Harry's preload target: ~100 articles ready, latest first, so a
+ * 2-minute session never waits on a fetch. */
+#define PICCO_NEWS_MAX_ARTICLES 100
+
+/* Keep loading them (Harry): while the archive holds a real
+ * doomscroll batch but fewer than the 100 target, top up in the
+ * background (sleep wakes and while reading). At the target,
+ * prefetch only near the end, where the roll-append drops the
+ * oldest already-read articles to make room. The UI caps chain
+ * attempts per open so a duplicate/short reply cannot loop. */
 static inline bool picco_news_should_prefetch(int page, int total,
                                               bool pending, bool busy)
 {
     if (pending || busy) return false;
     if (total < 20) return false;          /* follow-up batches: no */
-    if (page + 1 < 15) return false;       /* article 15 onwards */
+    if (total < PICCO_NEWS_MAX_ARTICLES) return true;
     return total - (page + 1) <= 11;       /* ~10 left: fetch now */
+}
+
+static inline bool picco_news_topup_needed(int total, bool pending,
+                                           bool busy)
+{
+    return !pending && !busy && total >= 20 &&
+           total < PICCO_NEWS_MAX_ARTICLES;
+}
+
+/* Is the preloaded archive stale enough to prompt dash for a
+ * fresh batch on its own (sleep wake / open)? Unknown epoch is
+ * stale; an unset clock cannot judge a stamped archive, so it
+ * keeps what it has instead of churning fetches pre-NTP. */
+static inline bool picco_news_stale(int64_t now, int64_t epoch,
+                                    int64_t max_age_s)
+{
+    if (epoch <= 0) return true;
+    if (now <= 1700000000LL) return false;
+    if (epoch > now + 300) return true;    /* future stamp: corrupt */
+    return now - epoch > max_age_s;
 }
 
 /* Prefetched batch append: only if it fits whole (with the blank-line
@@ -216,6 +243,299 @@ static inline bool picco_news_seen_contains(const char *text,
     }
     return false;
 }
+
+/* ---- Article merge: latest-first preload, cap 100 ----
+ * An article is a blank-line-separated block with at least one
+ * "- " bullet (intro/title-only blocks and the OPTIONS tail are
+ * not articles). A SUGGESTIONS line ends its article even when
+ * dash forgets the blank line after it. Merges dedupe by cleaned
+ * headline, so a batch dash repeats (seen exclusion is a prompt,
+ * not a guarantee) never doubles an article in the archive. */
+typedef struct {
+    const char *start;
+    size_t len;
+    uint32_t head_hash;
+} picco_news_span_t;
+
+static inline bool picco_news__marker_line(const char *line, size_t len,
+                                           const char *word, size_t wl)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+    if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') i += 2;
+    if (len - i < wl) return false;
+    for (size_t k = 0; k < wl; k++) {
+        char c = line[i + k];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c != word[k]) return false;
+    }
+    i += wl;
+    if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') i += 2;
+    return i >= len || line[i] == ':' || line[i] == ' ' ||
+           line[i] == '\t' || line[i] == '\r';
+}
+
+static inline uint32_t picco_news__head_hash(const char *line, size_t len)
+{
+    char head[96];
+    const char *src = line;
+    size_t n = len;
+    if (n >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; n -= 2; }
+    if (picco_news_seen_headline(src, n, head, sizeof(head))) {
+        src = head;
+        n = 0;
+        while (head[n]) n++;
+    } else if (n >= sizeof(head)) {
+        n = sizeof(head) - 1;
+    }
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c == ' ' || c == '\t' || c == '\r') continue;
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h ? h : 1;
+}
+
+/* Next article span at/after *cursor; advances the cursor past
+ * it. False at end of text / OPTIONS block. */
+static inline bool picco_news__next_span(const char **cursor,
+                                         picco_news_span_t *span)
+{
+    const char *p = *cursor;
+    if (!p) return false;
+    for (;;) {
+        while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t') p++;
+        if (!*p) { *cursor = p; return false; }
+        const char *start = p;
+        const char *head = p;
+        size_t head_len = 0;
+        bool has_bullet = false;
+        bool first_line = true;
+        const char *end = p;
+        bool stop_all = false;
+        while (*p) {
+            const char *nl = p;
+            while (*nl && *nl != '\n') nl++;
+            size_t len = (size_t)(nl - p);
+            while (len && p[len - 1] == '\r') len--;
+            if (len == 0) { p = *nl ? nl + 1 : nl; break; }
+            if (picco_news__marker_line(p, len, "OPTIONS", 7)) {
+                stop_all = true;
+                break;
+            }
+            if (first_line) { head = p; head_len = len; first_line = false; }
+            const char *t = p;
+            while (t < p + len && (*t == ' ' || *t == '\t')) t++;
+            if ((size_t)(p + len - t) >= 2 && t[0] == '-' && t[1] == ' ')
+                has_bullet = true;
+            end = p + len;
+            p = *nl ? nl + 1 : nl;
+            if (picco_news__marker_line(end - len, len, "SUGGESTIONS", 11))
+                break;   /* article ends here, blank line or not */
+        }
+        *cursor = stop_all ? p + strlen(p) : p;
+        if (stop_all && end == start) return false;
+        if (!has_bullet) {
+            if (stop_all) return false;
+            continue;    /* intro / title-only block: not an article */
+        }
+        span->start = start;
+        span->len = (size_t)(end - start);
+        span->head_hash = picco_news__head_hash(head, head_len);
+        return true;
+    }
+}
+
+static inline int picco_news_article_count(const char *text)
+{
+    if (!text) return 0;
+    const char *cur = text;
+    picco_news_span_t span;
+    int n = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        n++;
+        if (n >= 999) break;
+    }
+    return n;
+}
+
+static inline bool picco_news__hash_in(const uint32_t *hashes, int n,
+                                       uint32_t hash)
+{
+    for (int i = 0; i < n; i++)
+        if (hashes[i] == hash) return true;
+    return false;
+}
+
+/* Append one article if it fits whole; false when it does not
+ * (caller may still fit a smaller later article). */
+static inline bool picco_news__write_one(char *out, size_t cap,
+                                         size_t *used,
+                                         const picco_news_span_t *span)
+{
+    size_t joiner = *used ? 2 : 0;
+    if (*used + joiner + span->len + 1 > cap) return false;
+    if (joiner) { out[(*used)++] = '\n'; out[(*used)++] = '\n'; }
+    for (size_t k = 0; k < span->len; k++)
+        out[(*used)++] = span->start[k];
+    out[*used] = '\0';
+    return true;
+}
+
+/* Merge two batches, first batch's articles first (prepend the
+ * newest batch over the cached archive, or append a top-up
+ * behind it), deduped by headline, capped at max_articles and
+ * at cap bytes (oldest tail drops first). *first_included, when
+ * given, counts first-batch articles that landed - the UI shifts
+ * the reading page by it on a background prepend so Harry's
+ * article stays on screen. Returns total articles written.
+ * out must not alias first/second. Hash-only bookkeeping: the
+ * span-array version cost ~11 KB of UI stack. */
+static inline int picco_news_merge(char *out, size_t cap,
+                                   const char *first, const char *second,
+                                   int max_articles, int *first_included)
+{
+    if (first_included) *first_included = 0;
+    if (!out || cap < 2 || max_articles <= 0) return 0;
+    out[0] = '\0';
+    if (max_articles > 160) max_articles = 160;
+    uint32_t included[160];
+    int ninc = 0, wrote = 0;
+    size_t used = 0;
+    const char *srcs[2] = {first, second};
+    for (int s = 0; s < 2 && wrote < max_articles; s++) {
+        if (!srcs[s]) continue;
+        const char *cur = srcs[s];
+        picco_news_span_t span;
+        while (wrote < max_articles &&
+               picco_news__next_span(&cur, &span)) {
+            if (picco_news__hash_in(included, ninc, span.head_hash))
+                continue;
+            if (!picco_news__write_one(out, cap, &used, &span))
+                continue;   /* too big for the room left: skip */
+            included[ninc++] = span.head_hash;
+            wrote++;
+            if (s == 0 && first_included) (*first_included)++;
+        }
+    }
+    return wrote;
+}
+
+/* Roll-append at the cap: new articles land after the cached
+ * ones (reading flows straight into them), dropping the oldest
+ * front articles to stay at max_articles / cap bytes.
+ * *dropped_front lets the UI shift the page back by the same
+ * count so the article on screen does not change. */
+static inline int picco_news_merge_roll_append(
+    char *out, size_t cap, const char *old_text, const char *new_text,
+    int max_articles, int *dropped_front, int *new_included)
+{
+    if (dropped_front) *dropped_front = 0;
+    if (new_included) *new_included = 0;
+    if (!out || cap < 2 || max_articles <= 0) return 0;
+    out[0] = '\0';
+    if (max_articles > 160) max_articles = 160;
+    /* Old headline hashes + lengths, last 160 kept. */
+    uint32_t old_hash[160];
+    uint32_t old_len[160];
+    int no = 0, old_total = 0;
+    if (old_text) {
+        const char *cur = old_text;
+        picco_news_span_t span;
+        while (picco_news__next_span(&cur, &span)) {
+            old_total++;
+            if (no == 160) {
+                for (int i = 80; i < no; i++) {
+                    old_hash[i - 80] = old_hash[i];
+                    old_len[i - 80] = old_len[i];
+                }
+                no -= 80;
+            }
+            old_hash[no] = span.head_hash;
+            old_len[no] = span.len > 0xffffffffu ? 0xffffffffu
+                                                 : (uint32_t)span.len;
+            no++;
+        }
+    }
+    /* New articles that would land (deduped vs old + themselves). */
+    uint32_t new_hash[160];
+    uint32_t new_len[160];
+    int nk = 0;
+    if (new_text) {
+        const char *cur = new_text;
+        picco_news_span_t span;
+        while (nk < max_articles && picco_news__next_span(&cur, &span)) {
+            if (picco_news__hash_in(old_hash, no, span.head_hash))
+                continue;
+            if (picco_news__hash_in(new_hash, nk, span.head_hash))
+                continue;
+            new_hash[nk] = span.head_hash;
+            new_len[nk] = span.len > 0xffffffffu ? 0xffffffffu
+                                                 : (uint32_t)span.len;
+            nk++;
+        }
+    }
+    int keep_old = max_articles - nk;
+    if (keep_old > old_total) keep_old = old_total;
+    if (keep_old < 0) keep_old = 0;
+    /* Byte cap: drop more front articles before dropping new. */
+    for (;;) {
+        size_t bytes = 0;
+        int count = 0;
+        int from = no - keep_old;
+        if (from < 0) from = 0;
+        for (int i = from; i < no; i++) {
+            bytes += old_len[i] + (count ? 2 : 0);
+            count++;
+        }
+        for (int i = 0; i < nk; i++) {
+            bytes += new_len[i] + (count ? 2 : 0);
+            count++;
+        }
+        if (bytes + 1 <= cap || keep_old == 0) break;
+        keep_old--;
+    }
+    size_t used = 0;
+    int wrote_old = 0;
+    if (old_text && keep_old > 0) {
+        const char *cur = old_text;
+        picco_news_span_t span;
+        int skip = old_total - keep_old;
+        while (picco_news__next_span(&cur, &span)) {
+            if (skip > 0) { skip--; continue; }
+            if (wrote_old >= keep_old) break;
+            if (picco_news__write_one(out, cap, &used, &span))
+                wrote_old++;
+        }
+    }
+    int wrote_new = 0;
+    if (new_text) {
+        uint32_t done[160];
+        int ndone = 0;
+        const char *cur = new_text;
+        picco_news_span_t span;
+        while (wrote_new < nk &&
+               picco_news__next_span(&cur, &span)) {
+            if (picco_news__hash_in(old_hash, no, span.head_hash))
+                continue;
+            if (picco_news__hash_in(done, ndone, span.head_hash))
+                continue;
+            if (!picco_news__write_one(out, cap, &used, &span))
+                continue;
+            done[ndone++] = span.head_hash;
+            wrote_new++;
+        }
+    }
+    if (dropped_front)
+        *dropped_front = old_total - wrote_old > 0
+                             ? old_total - wrote_old : 0;
+    if (new_included) *new_included = wrote_new;
+    return wrote_old + wrote_new;
+}
+
 
 #ifdef __cplusplus
 }

@@ -47,6 +47,21 @@ typedef struct {
     char sub[80];   /* small line under the body, may be "" */
 } picco_lock_card_t;
 
+/* Rebuild the card list? On a clock-minute change, and at
+ * least once a minute even when the clock is unset (minute -1:
+ * a synced briefing/note landing under an open lock page used
+ * to stay invisible until the clock set or the page reopened).
+ * built_us/now_us are monotonic microseconds. */
+bool picco_lock_rebuild_due(int64_t built_us, int64_t now_us,
+                            int minute, int shown_minute);
+
+/* Date-bound cards (alerts/tides): fresh enough to show?
+ * max_age_s <= 0 means keep (labelled with its age). Otherwise
+ * the epoch must be real and within max_age_s of a sane clock:
+ * with the clock unset an old tide table ("next in ~2h",
+ * computed at fetch time) read as current. */
+bool picco_lock_card_fresh(int64_t epoch, int64_t now, int64_t max_age_s);
+
 /* Rotation: next index in [0, count) stepping dir (+1/-1), wrapping.
  * count <= 0 returns 0; an out-of-range cur is clamped first. */
 int picco_lock_next(int cur, int count, int dir);

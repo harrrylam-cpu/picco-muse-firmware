@@ -25,15 +25,24 @@ int main(void)
     assert(picco_news_resume_page(a, -3, a, 25) == 0);
     assert(picco_news_resume_page(a, 12, a, 0) == 12);
 
-    /* Prefetch at article 15 of 25, not before, not chained */
-    assert(!picco_news_should_prefetch(13, 25, false, false)); /* art 14 */
-    assert(picco_news_should_prefetch(14, 25, false, false));  /* art 15 */
-    assert(picco_news_should_prefetch(17, 25, false, false));  /* art 18 */
-    assert(!picco_news_should_prefetch(14, 50, false, false)); /* appended */
-    assert(picco_news_should_prefetch(39, 50, false, false));  /* next round */
+    /* Keep loading toward 100 ready (Harry), then near-end roll */
+    assert(picco_news_should_prefetch(0, 25, false, false));
+    assert(picco_news_should_prefetch(14, 50, false, false));
+    assert(picco_news_should_prefetch(0, 99, false, false));
+    assert(!picco_news_should_prefetch(0, 100, false, false));
+    assert(picco_news_should_prefetch(89, 100, false, false));
     assert(!picco_news_should_prefetch(14, 25, true, false));  /* pending */
     assert(!picco_news_should_prefetch(14, 25, false, true));  /* busy */
     assert(!picco_news_should_prefetch(14, 6, false, false));  /* follow-up */
+    assert(picco_news_topup_needed(25, false, false));
+    assert(!picco_news_topup_needed(100, false, false));
+    assert(!picco_news_topup_needed(6, false, false));
+    /* Preload staleness: unknown epoch stale, unset clock keeps */
+    assert(picco_news_stale(1800000000LL, 0, 3600));
+    assert(!picco_news_stale(0, 1800000000LL, 3600));
+    assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));
+    assert(picco_news_stale(1800000000LL, 1800000000LL - 7200, 3600));
+    assert(picco_news_stale(1800000000LL, 1800000000LL + 7200, 3600));
 
     /* Append fits whole or replaces: never a silent drop */
     assert(picco_news_append_fits(8000, 8000, 32768));
@@ -127,6 +136,66 @@ int main(void)
     assert(!picco_news_seen_contains(NULL, "x headline"));
     assert(!picco_news_seen_contains(seen, ""));
     assert(!picco_news_seen_contains("", "x headline"));
+
+    /* Latest-first merge: prepend dedupes, cap drops oldest */
+    {
+        const char *fresh =
+            "Intro line with no bullets\n\n"
+            "Newest story headline\n- a\n- b\n"
+            "SUGGESTIONS: Canada | BC\n"
+            "Second newest headline\n- a\n\n"
+            "OPTIONS:\n1. New items\n";
+        const char *cached =
+            "Second newest headline\n- dup copy\n\n"
+            "Older cached headline\n- a\n\n"
+            "Oldest cached headline\n- a\n";
+        char out[4096];
+        int fi = -1;
+        assert(picco_news_article_count(fresh) == 2);
+        assert(picco_news_article_count(cached) == 3);
+        assert(picco_news_article_count(NULL) == 0);
+        assert(picco_news_article_count("no bullets here\n") == 0);
+        int n = picco_news_merge(out, sizeof(out), fresh, cached, 100, &fi);
+        assert(n == 4 && fi == 2);
+        assert(strstr(out, "Newest story headline") == out);
+        assert(strstr(out, "dup copy") == NULL);
+        assert(strstr(out, "Oldest cached headline") != NULL);
+        /* Cap 3: oldest tail drops, newest stay */
+        n = picco_news_merge(out, sizeof(out), fresh, cached, 3, &fi);
+        assert(n == 3 && fi == 2);
+        assert(strstr(out, "Oldest cached headline") == NULL);
+        /* Append top-up: cached first, new behind, deduped */
+        n = picco_news_merge(out, sizeof(out), cached, fresh, 100, &fi);
+        assert(n == 4 && fi == 3);
+        assert(strstr(out, "Second newest headline") == out);
+        /* Byte cap: whole articles only, never a torn tail */
+        char small[80];
+        n = picco_news_merge(small, sizeof(small), fresh, cached, 100, &fi);
+        assert(n >= 1 && strlen(small) < sizeof(small));
+        assert(strstr(small, "Newest story headline") == small);
+        /* Roll-append at cap: front drops, new lands behind */
+        int dropped = -1, added = -1;
+        n = picco_news_merge_roll_append(out, sizeof(out), cached, fresh,
+                                         3, &dropped, &added);
+        assert(n == 3 && added == 1 && dropped == 1);
+        assert(strstr(out, "Older cached headline") == out);
+        assert(strstr(out, "Newest story headline") != NULL);
+        /* 100 cap with generated batches: 60 + 60 -> 100, latest first */
+        static char big1[32768], big2[32768], merged[65536];
+        size_t u1 = 0, u2 = 0;
+        for (int i = 0; i < 60; i++) {
+            u1 += (size_t)snprintf(big1 + u1, sizeof(big1) - u1,
+                                   "Fresh headline number %d\n- a\n- b\n\n", i);
+            u2 += (size_t)snprintf(big2 + u2, sizeof(big2) - u2,
+                                   "Cached headline number %d\n- a\n- b\n\n", i);
+        }
+        n = picco_news_merge(merged, sizeof(merged), big1, big2, 100, &fi);
+        assert(n == 100 && fi == 60);
+        assert(picco_news_article_count(merged) == 100);
+        assert(strstr(merged, "Fresh headline number 0") == merged);
+        assert(strstr(merged, "Cached headline number 39") != NULL);
+        assert(strstr(merged, "Cached headline number 40") == NULL);
+    }
 
     puts("newsresume ok");
     return 0;

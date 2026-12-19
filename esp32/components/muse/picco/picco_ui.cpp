@@ -1423,9 +1423,15 @@ static int s_news_total = 0;
 static char s_news_options[5][96];   /* dash's tappable choices */
 static int s_news_option_count = 0;
 static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
-static char *s_news_archive;         /* PSRAM: doomscroll batches appended */
-static bool s_news_append_pending;   /* prefetch fired, append on arrival */
-#define NEWS_ARCHIVE_MAX 32768
+static char *s_news_archive;         /* PSRAM: latest-first archive, cap 100 */
+static bool s_news_append_pending;   /* top-up fired, append on arrival */
+static bool s_news_prepend_pending;  /* fresh batch fired, prepend on arrival */
+static bool s_news_prepend_jump;     /* tap New: land on the new #1 */
+static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace */
+static bool s_news_retry_append;
+static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
+static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
+#define NEWS_ARCHIVE_MAX 65536
 #define NEWS_HISTORY_MAX 4
 struct NewsHist { char *body; int page; };
 static NewsHist s_news_hist[NEWS_HISTORY_MAX];
@@ -9419,6 +9425,20 @@ static bool lock_comic_title(char *out, size_t cap, int *num_out)
                 !is_image && num < limit && num > best &&
                 strstr(e->d_name, ".json"))
                 best = num;
+            else {
+                /* Crash-parked sidecar "<num>.json.bak": still the
+                 * newest comic, title readable from the .bak. */
+                const char *nm = e->d_name;
+                long v = 0;
+                int nd = 0;
+                while (nm[nd] >= '0' && nm[nd] <= '9' && nd < 7) {
+                    v = v * 10 + (nm[nd] - '0');
+                    nd++;
+                }
+                if (nd && v > 0 && v < limit && v > best &&
+                    strcmp(nm + nd, ".json.bak") == 0)
+                    best = (int)v;
+            }
         }
         closedir(d);
         if (!best) return false;
@@ -9437,6 +9457,11 @@ static bool lock_comic_title(char *out, size_t cap, int *num_out)
         char path[96];
         snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.json", best);
         FILE *f = fopen(path, "rb");
+        if (!f) {
+            snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.json.bak",
+                     best);
+            f = fopen(path, "rb");
+        }
         if (!f) continue;
         char head[1024];
         size_t got = fread(head, 1, sizeof(head) - 1, f);
@@ -9501,10 +9526,8 @@ static void build_lock_cards(void)
             int64_t epoch = 0;
             if (!picco_apicards_read(ac.api, body, sizeof(body), sub, sizeof(sub), &epoch))
                 continue;
-            if (ac.max_age_s && now > 1700000000 &&
-                (epoch > (int64_t)now + 300 ||
-                 (int64_t)now - epoch > ac.max_age_s))
-                continue;
+            if (!picco_lock_card_fresh(epoch, (int64_t)now, ac.max_age_s))
+                continue;   /* incl. clock unset: old tides/alerts drop */
             picco_lock_card_t *c = lock_add(ac.kind, ac.title);
             if (!c) break;
             char age[24];
@@ -9556,7 +9579,9 @@ static void build_lock_cards(void)
         }
     }
     if (picco_sd_mounted()) {
+        /* Crash mid-swap parks the only note in .bak. */
         FILE *nf = fopen("/sdcard/.picco_state/note.txt", "rb");
+        if (!nf) nf = fopen("/sdcard/.picco_state/note.txt.bak", "rb");
         if (nf) {
             char note[160];
             size_t got = fread(note, 1, sizeof(note) - 1, nf);
@@ -9580,7 +9605,11 @@ static void open_lock(void)
 {
     build_lock_cards();
     s_lock_idx = 0;
-    s_lock_minute = -1;
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    s_lock_minute = lt.tm_year + 1900 >= 2025
+                        ? lt.tm_hour * 60 + lt.tm_min : -1;
     s_lock_next_us = esp_timer_get_time() + 15000000LL;
     enter_page(HUB_LOCK);
 }
@@ -9590,10 +9619,17 @@ static void open_lock(void)
 static void lock_action(int row)
 {
     if (row == 3) {   /* lock-screen Continue: straight back to the book */
-        if (s_doc_path[0]) {
+        if (s_doc_path[0] && !picco_sd_mounted()) {
+            toast("Insert a microSD card to keep reading");
+        } else if (s_doc_path[0]) {
             char path[192];
             strlcpy(path, s_doc_path, sizeof(path));
-            if (!open_document(path, s_doc_manga, -1, true))
+            struct stat st;
+            if (stat(path, &st) != 0)
+                /* Swapped card: keep the doc, the other card may
+                 * hold it (same wording as Home Continue). */
+                toast("That book isn't on this card");
+            else if (!open_document(path, s_doc_manga, -1, true))
                 toast("Couldn't reopen that book");
         } else toast("Nothing to continue yet");
         return;
@@ -9617,28 +9653,30 @@ static bool lock_tick(void)
     struct tm lt = {};
     localtime_r(&now, &lt);
     int minute = lt.tm_year + 1900 >= 2025 ? lt.tm_hour * 60 + lt.tm_min : -1;
-    if (now_us >= s_lock_next_us) {
-        s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, 1);
-        pet_frame_advance();
-        s_lock_next_us = now_us + 15000000LL;
-        s_lock_minute = minute;
-        return true;
-    }
-    if (minute != s_lock_minute) {
+    bool redraw = false;
+    if (picco_lock_rebuild_due(s_lock_built_us, now_us, minute,
+                               s_lock_minute)) {
         s_lock_minute = minute;
         /* Once a minute, pick up what changed under the page (a
          * synced briefing, a new note, midnight's quote) - the
-         * list used to freeze at open for as long as it stayed up.
-         * Keep showing the same kind of card across the rebuild. */
+         * list used to freeze at open for as long as it stayed up,
+         * forever when the clock was unset. Keep showing the
+         * same kind of card across the rebuild. */
         picco_lock_kind_t kind = s_lock_count > 0 &&
             s_lock_idx >= 0 && s_lock_idx < s_lock_count
             ? s_lock_cards[s_lock_idx].kind : PICCO_LOCK_QUOTE;
         build_lock_cards();
         for (int i = 0; i < s_lock_count; i++)
             if (s_lock_cards[i].kind == kind) { s_lock_idx = i; break; }
-        return true;
+        redraw = true;
     }
-    return false;
+    if (now_us >= s_lock_next_us) {
+        s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, 1);
+        pet_frame_advance();
+        s_lock_next_us = now_us + 15000000LL;
+        redraw = true;   /* rotation must not suppress the rebuild */
+    }
+    return redraw;
 }
 
 /* Entering the sleep screen (or a quiet timer wake): start from the
@@ -9675,6 +9713,16 @@ static void draw_lock_card(Screen &screen, Rect r, const picco_lock_card_t *c, b
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
 }
 
+/* Lock/sleep clock with the header's stale marker: "~HH:MM"
+ * when NTP is stale, so an RTC-only time never reads as exact. */
+static void lock_clock_str(char *out, size_t cap, const struct tm &lt,
+                           time_t now)
+{
+    bool stale = picco_clock_stale((int64_t)now, picco_ntp_last_sync());
+    snprintf(out, cap, "%s%02d:%02d", stale ? "~" : "",
+             lt.tm_hour, lt.tm_min);
+}
+
 static void render_lock(Screen &screen)
 {
     auto &t = screen.frame().target();
@@ -9685,7 +9733,7 @@ static void render_lock(Screen &screen)
     bool clock_set = lt.tm_year + 1900 >= 2025;
     if (clock_set) {
         char clk[16], date[48];
-        snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
+        lock_clock_str(clk, sizeof(clk), lt, now);
         strftime(date, sizeof(date), "%A, %B %d", &lt);
         draw_text_centered(g_w / 2, 72, FONT_M28, clk);
         draw_text_centered(g_w / 2, 116, FONT_M16, date, Color::DarkGray);
@@ -11539,7 +11587,10 @@ static bool draw_photo_frame(Screen &screen, time_t now)
      * Scan at most once a minute; keep the framed pixels. */
     static int64_t scan_us = 0;
     static char framed_name[64] = "";
-    if (s_draw_count == 0 || esp_timer_get_time() - scan_us >= 60000000LL) {
+    static int64_t framed_mtime = 0;
+    /* Throttle even an empty gallery: rescanning on every sleep
+     * redraw fought the sync for the card. scan_us 0 = never. */
+    if (!scan_us || esp_timer_get_time() - scan_us >= 60000000LL) {
         draw_scan_gallery();
         scan_us = esp_timer_get_time();
     }
@@ -11552,8 +11603,26 @@ static bool draw_photo_frame(Screen &screen, time_t now)
             1, PICCO_DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!frame_bits) { framed_name[0] = '\0'; return false; }
     int idx = picco_lock_slot_index((int64_t)now, 900, s_draw_count);
-    bool ok = framed_name[0] &&
-              strcmp(framed_name, s_draw_names[idx]) == 0;
+    /* Same name, replaced file (USB/sync): mtime catches it, the
+     * name alone showed the old drawing indefinitely. */
+    bool ok = false;
+    if (framed_name[0] && strcmp(framed_name, s_draw_names[idx]) == 0) {
+        char path[96];
+        struct stat st;
+        ok = snprintf(path, sizeof(path), "/sdcard/drawings/%s",
+                      framed_name) < (int)sizeof(path) &&
+             stat(path, &st) == 0 && (int64_t)st.st_mtime == framed_mtime;
+    }
+    /* All damaged: don't re-read every file on every redraw.
+     * Retry after a minute, or sooner if the gallery changed. */
+    static int64_t frame_fail_us = 0;
+    static uint32_t frame_fail_sig = 0;
+    uint32_t sig = (uint32_t)s_draw_count;
+    for (int i = 0; i < s_draw_count; i++)
+        sig = sig * 31u + picco_news_hash(s_draw_names[i]);
+    if (!ok && frame_fail_us && sig == frame_fail_sig &&
+        esp_timer_get_time() - frame_fail_us < 60000000LL)
+        return false;
     /* One damaged file must not blank the frame: try the rest. */
     for (int k = 0; k < s_draw_count && !ok; k++) {
         const char *name = s_draw_names[(idx + k) % s_draw_count];
@@ -11571,10 +11640,20 @@ static bool draw_photo_frame(Screen &screen, time_t now)
         bool read_ok = buf && !ferror(f);
         fclose(f);
         ok = read_ok && picco_draw_parse(buf, got, frame_bits);
-        if (ok) strlcpy(framed_name, name, sizeof(framed_name));
+        if (ok) {
+            strlcpy(framed_name, name, sizeof(framed_name));
+            struct stat st;
+            framed_mtime = stat(path, &st) == 0 ? (int64_t)st.st_mtime : 0;
+        }
         free(buf);
     }
-    if (!ok) { framed_name[0] = '\0'; return false; }
+    if (!ok) {
+        framed_name[0] = '\0';
+        frame_fail_us = esp_timer_get_time();
+        frame_fail_sig = sig;
+        return false;
+    }
+    frame_fail_us = 0;
     auto &t = screen.frame().target();
     freeink::ui::BitmapRef bmp;
     bmp.data = frame_bits;
@@ -12602,7 +12681,7 @@ static void render_sleep(Screen &screen)
     struct tm lt = {};
     localtime_r(&now, &lt);
     char clk[16], date[48];
-    snprintf(clk, sizeof(clk), "%02d:%02d", lt.tm_hour, lt.tm_min);
+    lock_clock_str(clk, sizeof(clk), lt, now);
     strftime(date, sizeof(date), "%A, %B %d", &lt);
     bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
 
@@ -12754,6 +12833,7 @@ static void begin_sleep(void)
         return;
     }
     s_page = HUB_SLEEP;
+    apply_orientation();   /* sideways reading must not clip sleep */
     s_sleep_ticks = 0;
     if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
@@ -13846,10 +13926,11 @@ static void news_save_pos(void)
 {
     if (!picco_sd_mounted() || !s_news_archive || !s_news_archive[0]) return;
     mkdir("/sdcard/.picco_state", 0777);
-    char buf[160];
-    int n = snprintf(buf, sizeof(buf), "v1 %08lx %d %d",
+    char buf[192];
+    int n = snprintf(buf, sizeof(buf), "v2 %08lx %d %d %lld",
                      (unsigned long)picco_news_hash(s_news_archive),
-                     s_news_resume_page, s_news_hist_count);
+                     s_news_resume_page, s_news_hist_count,
+                     (long long)s_news_archive_epoch);
     for (int i = 0; i < s_news_hist_count && n > 0 &&
          n < (int)sizeof(buf) - 8; i++)
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, " %d",
@@ -13944,7 +14025,9 @@ static void news_load_state(void)
      * is overflow UB, and a huge saved page pinned resume past the
      * end of every batch. */
     bool parsed = false;
-    if (pos && strncmp(pos, "v1 ", 3) == 0) {
+    int64_t saved_epoch = 0;
+    bool pos_v2 = pos && strncmp(pos, "v2 ", 3) == 0;
+    if (pos && (pos_v2 || strncmp(pos, "v1 ", 3) == 0)) {
         const char *p = pos + 3;
         auto hexval = [](char c) -> int {
             if (c >= '0' && c <= '9') return c - '0';
@@ -13971,12 +14054,25 @@ static void news_load_state(void)
             return true;
         };
         parsed = ndig == 8 && num(&saved_page) && num(&hist_count);
-        if (parsed && saved_page > 79) saved_page = 79;
+        if (parsed && pos_v2) {
+            /* Archive epoch (preload staleness): bounded digits. */
+            if (*p == ' ') {
+                p++;
+                long long v = 0;
+                int nd = 0;
+                while (*p >= '0' && *p <= '9' && nd < 12) {
+                    v = v * 10 + (*p - '0');
+                    p++; nd++;
+                }
+                if (nd && v <= 4102444800LL) saved_epoch = v;
+            }
+        }
+        if (parsed && saved_page > 99) saved_page = 99;
         if (parsed) {
             if (hist_count > NEWS_HISTORY_MAX) hist_count = NEWS_HISTORY_MAX;
             for (int i = 0; i < hist_count; i++)
                 if (!num(&hist_pages[i])) hist_pages[i] = 0;
-                else if (hist_pages[i] > 79) hist_pages[i] = 79;
+                else if (hist_pages[i] > 99) hist_pages[i] = 99;
         }
     }
     if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
@@ -13987,6 +14083,7 @@ static void news_load_state(void)
          * history files instead of discarding the batch — the
          * next save_state then overwrote what was never read. */
         saved_page = 0;
+        saved_epoch = 0;   /* unknown age: refresh on next open */
         hist_count = NEWS_HISTORY_MAX;
         for (int i = 0; i < NEWS_HISTORY_MAX; i++) hist_pages[i] = 0;
     }
@@ -13996,6 +14093,7 @@ static void news_load_state(void)
     free(pos);
     s_news_resume_page = saved_page;
     s_news_page = saved_page;
+    s_news_archive_epoch = saved_epoch;
     for (int i = 0; i < hist_count; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
@@ -14051,7 +14149,121 @@ static void news_begin_new_batch(void)
     s_news_expect_new = true;
     s_news_adopting = false;
     s_news_append_pending = false;
+    s_news_prepend_pending = false;
+    s_news_retry_prepend = false;
+    s_news_retry_append = false;
     news_save_state();
+}
+
+static void news_prefs_load(void);
+
+static int news_archive_count(void)
+{
+    return s_news_archive ? picco_news_article_count(s_news_archive) : 0;
+}
+
+/* Land a fetched batch in the archive. Prepend: newest first,
+ * cached articles shift down toward the 100 cap (tap New /
+ * sleep preload / stale refresh). Append: continuation behind
+ * the cached articles, rolling the oldest front off at the cap
+ * (top-up while reading). Deduped by headline either way.
+ * Page: jump to #1 when asked (or still on #1), else shift so
+ * the article on screen stays on screen. False when the body
+ * holds no bullet articles (caller falls back to raw adopt). */
+static bool news_merge_into_archive(const char *body, bool prepend,
+                                    bool jump)
+{
+    if (!news_ensure_archive() || !body || !body[0]) return false;
+    char *tmp = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) return false;
+    int first_included = 0, dropped = 0, added = 0, total = 0;
+    if (prepend)
+        total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, body,
+                                 s_news_archive,
+                                 PICCO_NEWS_MAX_ARTICLES, &first_included);
+    else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES)
+        total = picco_news_merge_roll_append(
+            tmp, NEWS_ARCHIVE_MAX, s_news_archive, body,
+            PICCO_NEWS_MAX_ARTICLES, &dropped, &added);
+    else
+        total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, s_news_archive,
+                                 body, PICCO_NEWS_MAX_ARTICLES, NULL);
+    if (total <= 0 || !tmp[0]) { free(tmp); return false; }
+    memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+    free(tmp);
+    time_t now = time(nullptr);
+    if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+    s_news_total = total;
+    if (prepend) {
+        if (jump || s_news_page <= 0) news_set_page(0);
+        else news_set_page(s_news_page + first_included > 99
+                               ? 99 : s_news_page + first_included);
+    } else if (dropped > 0) {
+        news_set_page(s_news_page > dropped ? s_news_page - dropped : 0);
+    }
+    news_save_state();
+    ESP_LOGI("picco.hub", "dash news %s: %d articles ready",
+             prepend ? "prepend" : "top-up", total);
+    return true;
+}
+
+/* Prompt dash for a fresh batch on our own (Harry: automatic):
+ * it prepends as the new #1.. when it lands; the cached archive
+ * stays on screen meanwhile, never a blank fetching page. */
+static bool news_start_prepend(bool jump)
+{
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (ms.busy || s_news_prepend_pending || s_news_append_pending)
+        return false;
+    news_load_state();
+    news_prefs_load();
+    s_news_old_hash = picco_news_hash(s_news_body);
+    s_news_prepend_pending = true;
+    s_news_prepend_jump = jump;
+    s_news_retry_prepend = true;
+    s_news_retry_append = false;
+    if (picco_muse_fresh_news() != ESP_OK) {
+        s_news_prepend_pending = false;
+        return false;
+    }
+    return true;
+}
+
+/* Sleep preload due? Empty archive, fewer than 100 ready, or
+ * the newest batch is over an hour old. Themed archives are
+ * left alone (a Trivia batch must not fill with news). */
+static bool news_preload_due(void)
+{
+    if (news_themed()) return false;
+    news_load_state();
+    if (!s_news_archive || !s_news_archive[0]) return true;
+    if (news_archive_count() < PICCO_NEWS_MAX_ARTICLES) return true;
+    return picco_news_stale((int64_t)time(nullptr),
+                            s_news_archive_epoch, 3600);
+}
+
+/* Land a sleep-preload batch (no render happened to adopt it).
+ * Returns articles ready, 0 when nothing landed. */
+static int news_preload_adopt(void)
+{
+    if (!s_news_prepend_pending) return news_archive_count();
+    s_news_prepend_pending = false;
+    const char *body = news_body_and_options(picco_muse_reply(), true);
+    if (!picco_news_has_text(body) ||
+        picco_news_hash(body) == s_news_old_hash)
+        return 0;
+    s_news_live_seen_hash = picco_news_hash(body);
+    if (!news_merge_into_archive(body, true, true)) {
+        if (!news_ensure_archive()) return 0;
+        strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+        time_t now = time(nullptr);
+        if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+        news_set_page(0);
+        news_save_state();
+    }
+    return news_archive_count();
 }
 
 /* Next-batch prompt, on-theme: a Trivia/Adventure/History batch
@@ -14068,23 +14280,43 @@ static void news_more_prompt(char *out, size_t cap)
                 cap);
 }
 
-/* Early prefetch after any page advance (button/swipe/side). */
+/* Keep loading them (Harry): top the archive up toward 100 in
+ * the background while reading, then roll-append near the end.
+ * Themed batches keep the old near-the-end prefetch only. The
+ * attempt cap stops a duplicate/short reply chain-fetching. */
+static bool news_start_topup(void)
+{
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (ms.busy || s_news_append_pending || s_news_prepend_pending)
+        return false;
+    s_news_old_hash = picco_news_hash(s_news_body);
+    s_news_append_pending = true;
+    s_news_retry_append = true;
+    s_news_retry_prepend = false;
+    char more[160];
+    news_more_prompt(more, sizeof(more));
+    if (picco_muse_tap_option(more, !news_themed()) != ESP_OK) {
+        s_news_append_pending = false;
+        return false;
+    }
+    s_news_topup_attempts++;
+    return true;
+}
+
 static void news_maybe_prefetch(void)
 {
     if (!s_news_mode || !news_ensure_archive() || !s_news_archive[0]) return;
+    if (s_news_topup_attempts >= 4) return;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
-    if (!picco_news_should_prefetch(s_news_page, s_news_total,
-                                    s_news_append_pending, ms.busy))
+    int total = news_archive_count();
+    if (news_themed() && total - (s_news_page + 1) > 11) return;
+    if (!picco_news_should_prefetch(
+            s_news_page, total,
+            s_news_append_pending || s_news_prepend_pending, ms.busy))
         return;
-    s_news_old_hash = picco_news_hash(s_news_body);
-    s_news_append_pending = true;
-    char more[160];
-    news_more_prompt(more, sizeof(more));
-    if (picco_muse_tap_option(more, !news_themed()) != ESP_OK)
-        s_news_append_pending = false;
-    else
-        toast("Loading more articles...");
+    news_start_topup();
 }
 
 /* Next article; at the end the same swipe/button loads more
@@ -14093,7 +14325,7 @@ static void news_next_action(void)
 {
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
-    if (s_news_has_next && s_news_page + 1 < 80) {
+    if (s_news_has_next && s_news_page + 1 < PICCO_NEWS_MAX_ARTICLES) {
         if (s_news_mode) {
             news_set_page(s_news_page + 1);
             news_maybe_prefetch();
@@ -14102,13 +14334,23 @@ static void news_next_action(void)
         }
     } else if (ms.busy && s_news_mode) {
         toast("dash is fetching - one moment");
-    } else if (!ms.busy && s_news_mode && !s_news_append_pending) {
-        news_begin_new_batch();
-        char more[160];
-        news_more_prompt(more, sizeof(more));
-        if (picco_muse_tap_option(more, !news_themed()) != ESP_OK)
-            s_news_expect_new = false;
-        toast("Loading more articles...");
+    } else if (!ms.busy && s_news_mode && !s_news_append_pending &&
+               !s_news_prepend_pending) {
+        if (news_archive_count() >= 20) {
+            /* End of the cached run: load more behind it (roll
+             * at the cap) instead of replacing the archive, so
+             * reading flows on with no fetching screen. */
+            s_news_topup_attempts = 0;
+            if (news_start_topup())
+                toast("Loading more articles...");
+        } else {
+            news_begin_new_batch();
+            char more[160];
+            news_more_prompt(more, sizeof(more));
+            if (picco_muse_tap_option(more, !news_themed()) != ESP_OK)
+                s_news_expect_new = false;
+            toast("Loading more articles...");
+        }
     }
     request_draw();
 }
@@ -14129,7 +14371,8 @@ static bool news_go_back(void)
             free(top.body);
             continue;
         }
-        if (s_news_expect_new || s_news_adopting || s_news_append_pending) {
+        if (s_news_expect_new || s_news_adopting || s_news_append_pending ||
+            s_news_prepend_pending) {
             picco_muse_cancel();
             const char *partial =
                 news_body_and_options(picco_muse_reply(), false);
@@ -14138,9 +14381,11 @@ static bool news_go_back(void)
             s_news_expect_new = false;
             s_news_adopting = false;
             s_news_append_pending = false;
+            s_news_prepend_pending = false;
         }
         if (!news_ensure_archive()) { free(top.body); return false; }
         strlcpy(s_news_archive, top.body ? top.body : "", NEWS_ARCHIVE_MAX);
+        s_news_archive_epoch = 0;   /* restored batch: age unknown */
         free(top.body);
         news_set_page(top.page);
         news_save_state();
@@ -14304,21 +14549,54 @@ static void news_thumb(int delta)
 static void open_dash_news(bool force)
 {
     s_news_mode = true;
+    bool was_themed = news_themed();
     strlcpy(s_news_theme, "Fresh news", sizeof(s_news_theme));
     s_news_theme_prompt[0] = '\0';
     news_load_state();
     news_prefs_load();
     s_news_offsets[0] = 0;
+    s_news_topup_attempts = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
-    bool have_batch = s_news_archive && s_news_archive[0];
-    if (force && !st.busy) news_begin_new_batch();
-    else s_news_page = s_news_resume_page;   /* resume where he left */
-    if (!st.busy && (force || !have_batch)) {
+    bool have_batch = s_news_archive && s_news_archive[0] && !was_themed;
+    if (was_themed && s_news_archive && s_news_archive[0] && !st.busy) {
+        /* Archive holds a Trivia/Adventure/History batch: push it
+         * to Back history and fetch news, never top it up with
+         * news articles or show it as Fresh news. */
+        news_begin_new_batch();
+        if (picco_muse_fresh_news() != ESP_OK) {
+            s_news_expect_new = false;
+            toast("dash is busy or offline");
+        }
+        enter_page(HUB_MUSE_CHAT);
+        return;
+    }
+    /* Latest on 1 (Harry): the preloaded archive renders
+     * instantly at the newest article, never a fetching screen
+     * when a batch exists - a 2-minute session just reads. */
+    if (have_batch) news_set_page(0);
+    if (!st.busy && force) {
+        /* New: fresh batch prepends as the new #1.., cached
+         * articles shift down toward 100, jump to newest. */
+        if (!news_start_prepend(true))
+            toast("dash is busy or offline");
+    } else if (!st.busy && have_batch) {
+        /* Refresh in the background only if stale; otherwise
+         * keep topping up toward 100 ready. */
+        if (picco_news_stale((int64_t)time(nullptr),
+                             s_news_archive_epoch, 3600))
+            news_start_prepend(false);
+        else
+            news_maybe_prefetch();
+    } else if (!st.busy && !have_batch) {
         /* Sync pauses / cards finish first: the turn queues inside
          * picco_muse_text instead of silently showing cache. */
-        if (picco_muse_fresh_news() != ESP_OK && !heavy_busy_what())
+        s_news_expect_new = true;
+        s_news_old_hash = 0;
+        if (picco_muse_fresh_news() != ESP_OK && !heavy_busy_what()) {
+            s_news_expect_new = false;
             picco_briefing_refresh_start();   /* fallback: cron briefing.txt */
+        }
     }
     enter_page(HUB_MUSE_CHAT);
 }
@@ -14519,6 +14797,15 @@ static void news_grid_action(int idx)
     }
     char label[48];
     news_grid_label(idx, label, sizeof(label));
+    if (!news_themed() &&
+        (strcmp(label, "New") == 0 || strcmp(label, "New items") == 0)) {
+        /* New adds to the newest: prepend, jump to #1. */
+        toast("New items");
+        if (!news_start_prepend(true))
+            toast("dash is busy or offline");
+        request_draw();
+        return;
+    }
     char q[224];
     if (news_themed() && idx < 8) {
         /* e.g. "Trivia - Answer: <question>", "Adventure - Other
@@ -14578,25 +14865,42 @@ static void render_muse_chat(Screen &screen)
     const char *body = news_body_and_options(raw, !st.busy);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
-        if (s_news_append_pending && !st.busy && live &&
+        if (s_news_prepend_pending && !st.busy && live &&
+            body_has_text &&
+            picco_news_hash(body) != s_news_old_hash) {
+            /* Fresh batch landed: prepend as the new #1.., cached
+             * articles shift down toward 100. Tap New jumps to
+             * #1; a background refresh keeps Harry's article. */
+            bool jump = s_news_prepend_jump;
+            s_news_prepend_pending = false;
+            s_news_live_seen_hash = picco_news_hash(body);
+            if (!news_merge_into_archive(body, true, jump)) {
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+                time_t now = time(nullptr);
+                if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+                news_set_page(0);
+                news_save_state();
+            }
+            toast(jump ? "Newest articles" : "Newest added at top");
+            /* Top-up chain resumes on the next page advance, so
+             * the grid is not dead while batches chain-fetch. */
+        } else if (s_news_append_pending && !st.busy && live &&
             s_news_archive[0] && body_has_text &&
             picco_news_hash(body) != s_news_old_hash) {
-            /* Prefetched batch arrived: append, keep the place.
-             * Archive full: replace with the new batch instead of
-             * silently dropping it (fetched, then nothing). */
-            size_t used = strlen(s_news_archive);
-            if (picco_news_append_fits(used, strlen(body),
-                                       NEWS_ARCHIVE_MAX)) {
-                snprintf(s_news_archive + used, NEWS_ARCHIVE_MAX - used,
-                         "\n\n%s", body);
-            } else {
-                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
-                news_set_page(0);
-                toast("New articles");
-            }
+            /* Top-up batch arrived: append behind the cached
+             * articles (roll the oldest front off at 100), keep
+             * the place, keep loading toward 100. */
             s_news_append_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
-            news_save_state();
+            if (!news_merge_into_archive(body, false, false)) {
+                size_t used = strlen(s_news_archive);
+                if (picco_news_append_fits(used, strlen(body),
+                                           NEWS_ARCHIVE_MAX)) {
+                    snprintf(s_news_archive + used,
+                             NEWS_ARCHIVE_MAX - used, "\n\n%s", body);
+                    news_save_state();
+                }
+            }
         } else if (s_news_expect_new && live && body_has_text &&
                    picco_news_hash(body) != s_news_old_hash) {
             /* New batch streaming in: position clears, page 1. */
@@ -14604,6 +14908,10 @@ static void render_muse_chat(Screen &screen)
             s_news_expect_new = false;
             s_news_adopting = true;
             s_news_live_seen_hash = picco_news_hash(body);
+            if (!news_themed()) {
+                time_t now = time(nullptr);
+                if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+            }
             news_set_page(0);
             news_save_state();
         } else if (s_news_adopting && live && body_has_text) {
@@ -14613,9 +14921,16 @@ static void render_muse_chat(Screen &screen)
                 s_news_adopting = false;
                 news_save_state();
             }
-        } else if (!s_news_archive[0] && body_has_text && !s_news_expect_new) {
-            /* First open: adopt live reply / cached briefing. */
+        } else if (!s_news_archive[0] && body_has_text && !s_news_expect_new &&
+                   !s_news_prepend_pending) {
+            /* First open: adopt live reply / cached briefing.
+             * Briefing fallback keeps epoch 0 (stale: refresh
+             * prepends on the next open). */
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            if (live && !news_themed()) {
+                time_t now = time(nullptr);
+                if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+            }
             s_news_page = s_news_resume_page;
             s_news_adopting = st.busy;
             s_news_live_seen_hash = picco_news_hash(body);
@@ -14626,11 +14941,16 @@ static void render_muse_chat(Screen &screen)
                                             s_news_live_seen_hash) &&
                    body_has_text) {
             /* Late/orphaned reply (flags cleared by an overlap tap
-             * or a timeout the reply beat): adopt it, once. */
-            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+             * or a timeout the reply beat): adopt it, once. Fresh
+             * news merges over the cached archive instead of
+             * replacing up to 100 ready articles. */
             s_news_live_seen_hash = picco_news_hash(body);
-            news_set_page(0);
-            news_save_state();
+            if (news_themed() || !s_news_archive[0] ||
+                !news_merge_into_archive(body, true, false)) {
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+                news_set_page(0);
+                news_save_state();
+            }
             toast("dash reply arrived");
         }
         if (!st.busy && s_news_expect_new &&
@@ -14645,6 +14965,10 @@ static void render_muse_chat(Screen &screen)
              * else prefetch never fires again and Next at the end
              * dead-ends instead of loading more. */
             s_news_append_pending = false;
+        if (!st.busy && s_news_prepend_pending &&
+            (!live || !body_has_text ||
+             picco_news_hash(body) == s_news_old_hash))
+            s_news_prepend_pending = false;   /* keep cached archive */
         if (s_news_archive[0]) body = s_news_archive;
         body_has_text = picco_news_has_text(body);
     }
@@ -14680,11 +15004,11 @@ static void render_muse_chat(Screen &screen)
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
          * 2-3 bullets under it, page counter so he knows where he is. */
-        const char *starts[80]; int n_art = 0;
+        const char *starts[PICCO_NEWS_MAX_ARTICLES]; int n_art = 0;
         const char *q = body;
         while (*q == '\n' || *q == '\r' || *q == ' ') q++;
         if (*q) starts[n_art++] = q;
-        for (const char *r = body; *r && n_art < 80; r++) {
+        for (const char *r = body; *r && n_art < PICCO_NEWS_MAX_ARTICLES; r++) {
             if ((r == body || r[-1] == '\n') &&
                 news_marker_len(r, "SUGGESTIONS")) {
                 /* Next headline after SUGGESTIONS starts an article
@@ -14693,7 +15017,7 @@ static void render_muse_chat(Screen &screen)
                 if (nl) {
                     const char *t = nl + 1;
                     while (*t == '\n' || *t == '\r' || *t == ' ') t++;
-                    if (*t && n_art && n_art < 80 &&
+                    if (*t && n_art && n_art < PICCO_NEWS_MAX_ARTICLES &&
                         t != starts[n_art - 1] &&
                         !news_marker_len(t, "SUGGESTIONS"))
                         starts[n_art++] = t;
@@ -14708,13 +15032,13 @@ static void render_muse_chat(Screen &screen)
             if (blank) {
                 const char *t = blank;
                 while (*t == '\n' || *t == '\r' || *t == ' ') t++;
-                if (*t && n_art < 80 && t != starts[n_art - 1])
+                if (*t && n_art < PICCO_NEWS_MAX_ARTICLES && t != starts[n_art - 1])
                     starts[n_art++] = t;
             } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
                 /* Old format only: an article that itself starts with a
                  * bullet; headline+bullets stays one page. */
-                if (n_art < 80 && starts[n_art - 1][0] == '-')
+                if (n_art < PICCO_NEWS_MAX_ARTICLES && starts[n_art - 1][0] == '-')
                     starts[n_art++] = r + 1;
             }
         }
@@ -18556,12 +18880,27 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 s_news_expect_new = false;
                 s_news_adopting = false;
                 s_news_append_pending = false;
+                s_news_prepend_pending = false;
             }
             toast("Stopped - articles below");
         } else if (ms.failed) {   /* Retry: same prompt, no typing */
-            if (s_news_mode) news_begin_new_batch();
+            bool retry_prepend = s_news_mode && s_news_retry_prepend &&
+                                 !news_themed();
+            bool retry_append = s_news_mode && s_news_retry_append;
+            if (s_news_mode && !retry_prepend && !retry_append)
+                news_begin_new_batch();
+            if (retry_prepend) {
+                s_news_prepend_pending = true;
+                s_news_prepend_jump = true;
+                s_news_old_hash = picco_news_hash(s_news_body);
+            } else if (retry_append) {
+                s_news_append_pending = true;
+                s_news_old_hash = picco_news_hash(s_news_body);
+            }
             if (picco_muse_retry_last() != ESP_OK) {
                 s_news_expect_new = false;
+                s_news_prepend_pending = false;
+                s_news_append_pending = false;
                 if (news_themed())
                     open_dash_prompt(s_news_theme, s_news_theme_prompt);
                 else
@@ -18592,6 +18931,13 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                     break;
                 }
                 toast(s_news_options[i]);
+                if (s_news_mode && !news_themed() &&
+                    strcmp(s_news_options[i], "New items") == 0) {
+                    if (!news_start_prepend(true))
+                        toast("dash is busy or offline");
+                    request_draw();
+                    break;
+                }
                 if (s_news_mode) news_begin_new_batch();
                 else s_news_page = 0;
                 s_news_offsets[0] = 0;
@@ -19676,9 +20022,12 @@ static void arm_sleep_timer(void)
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
-    if (night_blocks_quiet()) {
-        /* Sleep through quiet hours: wake at night end (+2 min) for
-         * the morning sync instead of hourly dark wakes. */
+    if (next_us && night_blocks_quiet()) {
+        /* Sleep through quiet hours: stretch an already-scheduled
+         * wake to night end (+2 min) for the morning sync instead
+         * of hourly dark wakes. With nothing scheduled (autosync
+         * off, plain sleep screen) arm nothing: a wake that only
+         * re-sleeps spends the standby budget for no work. */
         time_t now = time(nullptr);
         struct tm lt = {};
         localtime_r(&now, &lt);
@@ -19686,7 +20035,7 @@ static void arm_sleep_timer(void)
         int until = s_night_end - now_min;
         if (until <= 0) until += 1440;
         uint64_t night_us = (uint64_t)(until + 2) * 60 * 1000000ULL;
-        if (!next_us || night_us > next_us) next_us = night_us;
+        if (night_us > next_us) next_us = night_us;
     }
     /* Harry's 50% rule (picco_sleep_policy.h): above 50% sleep
      * wakes may spend battery on sync/OTA; at/below 50% no timer
@@ -19743,10 +20092,31 @@ static bool offline_comics_start(void)
     }
     return true;
 }
+/* Dash News sleep preload (Harry: prompt dash automatically,
+ * ~100 latest-first ready for a 2-minute session). Rides the
+ * existing quiet wake after sync/briefing/comics/cards, before
+ * OTA: one heavy job, battery policy rechecked (plugged or
+ * >50% only), Wi-Fi up, archive due (<100 or stale >1 h). */
+static bool quiet_news_start(bool plugged)
+{
+    muse_power_t pw = muse_state_power();
+    if (!picco_sleep_quiet_work_ok(plugged, pw.battery_pct,
+                                   pw.battery_mv))
+        return false;
+    if (!wifi_online(nullptr, 0) || heavy_busy_what()) return false;
+    if (!news_preload_due()) return false;
+    if (!news_start_prepend(true)) return false;
+    ESP_LOGI("picco.hub", "quiet wake: preloading Dash News (%d ready)",
+             news_archive_count());
+    return true;
+}
+
 static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
     static bool s_quiet_comics_done = false;   /* attempted this wake */
+    static int s_quiet_news_batches = 0;       /* preload batches this wake */
+    static int64_t s_quiet_news_deadline = 0;
     static int64_t s_deadline = 0;
     static int64_t s_quiet_start_us = 0;
     static bool s_stop_sent = false;   /* sync cap stop, once per sync */
@@ -19792,6 +20162,10 @@ static bool quiet_sync_step(void)
         ESP_LOGW("picco.hub", "quiet wake past %d s cap: returning to sleep",
                  picco_sleep_quiet_cap_s(plugged));
         picco_sync_stop();
+        if (s_state == 6) {   /* never deep-sleep mid dash turn */
+            picco_muse_cancel();
+            s_news_prepend_pending = false;
+        }
         s_state = 2;
         return false;
     }
@@ -19824,7 +20198,13 @@ static bool quiet_sync_step(void)
             uint32_t last = picco_sync_last_time();
             time_t t = time(nullptr);
             /* synced in the last 10 minutes (say, just before sleeping): skip */
-            if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) { s_state = 2; return false; }
+            if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) {
+                /* Sync is fresh, but Dash News may still need its
+                 * preload (Harry slept right after a sync). */
+                if (!news_preload_due()) { s_state = 2; return false; }
+                s_state = 1; s_deadline = now;
+                return true;
+            }
             if (picco_sync_start_auto() == ESP_OK) {
                 s_state = 1; s_stop_sent = false;
                 /* Unplugged sync cap 7 min (was 1 h!): the delta
@@ -19875,6 +20255,12 @@ static bool quiet_sync_step(void)
             s_state = 4;
             return true;
         }
+        if (quiet_news_start(plugged)) {
+            s_state = 6;
+            s_quiet_news_batches = 0;
+            s_quiet_news_deadline = now + 300000000LL;
+            return true;
+        }
         /* Then a new build, if there is one: it installs and comes back asleep. */
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
@@ -19901,12 +20287,59 @@ static bool quiet_sync_step(void)
             s_state = 4;
             return true;
         }
+        if (quiet_news_start(plugged)) {
+            s_state = 6;
+            s_quiet_news_batches = 0;
+            s_quiet_news_deadline = now + 300000000LL;
+            return true;
+        }
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
         return false;
     }
     if (s_state == 4) {
         if (picco_apicards_busy()) return true;   /* join before OTA, no cap */
+        if (quiet_news_start(plugged)) {
+            s_state = 6;
+            s_quiet_news_batches = 0;
+            s_quiet_news_deadline = now + 300000000LL;
+            return true;
+        }
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 6) {
+        /* Dash News preload turn. muse_tick drives settle/
+         * timeout (the sleep page never reaches the main tick).
+         * Bounded: a stuck turn is cancelled, archive kept,
+         * next wake retries - never deep-sleep mid-turn. */
+        picco_muse_tick();
+        picco_muse_state_t ms = {};
+        picco_muse_get_state(&ms);
+        if (ms.busy) {
+            if (now <= s_quiet_news_deadline) return true;
+            ESP_LOGW("picco.hub", "quiet news preload timed out: cancelling");
+            picco_muse_cancel();
+            s_news_prepend_pending = false;
+        } else {
+            int ready = news_preload_adopt();
+            s_quiet_news_batches++;
+            ESP_LOGI("picco.hub",
+                     "quiet news preload: %d articles ready (batch %d)",
+                     ready, s_quiet_news_batches);
+            /* Plugged in, keep prompting dash toward 100 in this
+             * wake; unplugged, one batch per wake tops up across
+             * wakes (battery preservation). */
+            int64_t cap_left_us =
+                (int64_t)picco_sleep_quiet_cap_s(plugged) * 1000000LL -
+                (now - s_quiet_start_us);
+            if (plugged && ready > 0 && s_quiet_news_batches < 4 &&
+                cap_left_us > 180000000LL && quiet_news_start(plugged)) {
+                s_quiet_news_deadline = now + 300000000LL;
+                return true;
+            }
+        }
         if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
         s_state = 2;
         return false;

@@ -4,6 +4,22 @@
 #include <string.h>
 #include <strings.h>
 
+bool picco_lock_rebuild_due(int64_t built_us, int64_t now_us,
+                            int minute, int shown_minute)
+{
+    if (minute >= 0 && minute != shown_minute) return true;
+    if (built_us <= 0) return true;
+    return now_us - built_us >= 60000000LL;
+}
+
+bool picco_lock_card_fresh(int64_t epoch, int64_t now, int64_t max_age_s)
+{
+    if (max_age_s <= 0) return true;
+    if (now <= 1700000000LL || epoch <= 1700000000LL) return false;
+    if (epoch > now + 300) return false;
+    return now - epoch <= max_age_s;
+}
+
 int picco_lock_slot_index(int64_t unix_time, int64_t slot_s, int count)
 {
     if (count <= 0 || slot_s <= 0 || unix_time <= 0) return 0;

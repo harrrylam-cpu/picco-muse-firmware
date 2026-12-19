@@ -934,7 +934,10 @@ static void card_result(int i, bool ok, const char *why)
              (unsigned)s_last_bytes, streak, backoff_s);
 }
 
-static bool cache_epoch(const char *path, int64_t *epoch)
+/* Crash mid-swap parks the only cache copy in .bak: read it
+ * instead of losing the card / treating it as missing-stale.
+ * A corrupt canonical falls through to the .bak too. */
+static bool cache_epoch_one(const char *path, int64_t *epoch)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -952,6 +955,15 @@ static bool cache_epoch(const char *path, int64_t *epoch)
         return false;
     *epoch = (int64_t)ep;
     return true;
+}
+
+static bool cache_epoch(const char *path, int64_t *epoch)
+{
+    if (cache_epoch_one(path, epoch)) return true;
+    char bak[128];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return false;
+    return cache_epoch_one(bak, epoch);
 }
 
 static bool src_stale_idx(int idx, const api_src_t *src)
@@ -987,17 +999,27 @@ bool picco_apicards_read(picco_api_kind_t kind, char *body, size_t body_cap,
 {
     if (kind < 0 || kind >= PICCO_API_COUNT || kind == PICCO_API_STOCKS)
         return false;
-    FILE *f = fopen(SOURCES[kind].path, "rb");
-    if (!f) return false;
-    char text[384];
-    size_t got = fread(text, 1, sizeof(text) - 1, f);
-    fclose(f);
-    text[got] = '\0';
-    int64_t epoch = 0;
-    if (!picco_api_parse_cache(text, &epoch, body, body_cap, sub, sub_cap))
-        return false;
-    if (epoch_out) *epoch_out = epoch;
-    return true;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        char path[128];
+        if (attempt == 0)
+            snprintf(path, sizeof(path), "%s", SOURCES[kind].path);
+        else if (snprintf(path, sizeof(path), "%s.bak",
+                          SOURCES[kind].path) >= (int)sizeof(path))
+            return false;
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        char text[384];
+        size_t got = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        text[got] = '\0';
+        int64_t epoch = 0;
+        if (!picco_api_parse_cache(text, &epoch, body, body_cap,
+                                   sub, sub_cap))
+            continue;   /* corrupt canonical: try the .bak */
+        if (epoch_out) *epoch_out = epoch;
+        return true;
+    }
+    return false;
 }
 
 /* One bounded GET into a PSRAM buffer. NULL on any failure. */

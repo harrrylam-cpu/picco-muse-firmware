@@ -235,6 +235,22 @@ int main(void)
         CHECK(((unsigned char)tiny[strlen(tiny) - 1] & 0xC0) != 0xC0);
     }
 
+    /* Rebuild due: minute change, or 60 s even with clock unset */
+    CHECK(picco_lock_rebuild_due(1000000, 2000000, 61, 60));
+    CHECK(!picco_lock_rebuild_due(1000000, 2000000, 60, 60));
+    CHECK(!picco_lock_rebuild_due(1000000, 30000000, -1, -1));
+    CHECK(picco_lock_rebuild_due(1000000, 61000000, -1, -1));
+    CHECK(picco_lock_rebuild_due(0, 1000, -1, -1));
+
+    /* Date-bound freshness: unset clock drops alerts/tides */
+    CHECK(picco_lock_card_fresh(0, 0, 0));              /* keep-labelled */
+    CHECK(!picco_lock_card_fresh(1800000000LL, 0, 36 * 3600));
+    CHECK(!picco_lock_card_fresh(0, 1800000000LL, 36 * 3600));
+    CHECK(picco_lock_card_fresh(1800000000LL - 3600, 1800000000LL, 36 * 3600));
+    CHECK(picco_lock_card_fresh(1800000000LL - 36 * 3600, 1800000000LL, 36 * 3600));
+    CHECK(!picco_lock_card_fresh(1800000000LL - 36 * 3600 - 1, 1800000000LL, 36 * 3600));
+    CHECK(!picco_lock_card_fresh(1800000000LL + 7200, 1800000000LL, 36 * 3600));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
     return failures ? 1 : 0;
