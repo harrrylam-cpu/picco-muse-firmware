@@ -84,15 +84,19 @@ static inline bool picco_fat_reserved_base(const char *comp, size_t len)
     /* Trailing spaces/dots in the base don't save it on Windows. */
     while (base > 0 && (comp[base - 1] == ' ' || comp[base - 1] == '.'))
         base--;
-    if (base != 3 && base != 4) return false;
-    char up[4];
+    if (base < 3 || base > 7) return false;
+    char up[7];
     for (size_t i = 0; i < base; i++) {
         char c = comp[i];
         up[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
     }
+    /* Console device names Windows also reserves. */
+    if (base == 6) return memcmp(up, "CONIN$", 6) == 0;
+    if (base == 7) return memcmp(up, "CONOUT$", 7) == 0;
     if (base == 3)
         return memcmp(up, "CON", 3) == 0 || memcmp(up, "PRN", 3) == 0 ||
                memcmp(up, "AUX", 3) == 0 || memcmp(up, "NUL", 3) == 0;
+    if (base != 4) return false;
     return (memcmp(up, "COM", 3) == 0 || memcmp(up, "LPT", 3) == 0) &&
            up[3] >= '1' && up[3] <= '9';
 }

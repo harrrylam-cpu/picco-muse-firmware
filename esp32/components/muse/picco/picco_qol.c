@@ -115,7 +115,9 @@ void picco_qol_wifi_line(int state, const char *ssid, const char *detail,
     case 3:
         if (!name) { snprintf(out, cap, "Online"); goto done; }
         copy_utf8_fit(cut, sizeof(cut), name);
-        if (rssi != 0) snprintf(out, cap, "%s (%d dBm)", cut, rssi);
+        /* 0 is the unknown sentinel; a positive or absurd reading is a
+         * driver glitch, not a signal strength worth printing. */
+        if (rssi < 0 && rssi >= -100) snprintf(out, cap, "%s (%d dBm)", cut, rssi);
         else snprintf(out, cap, "%s", cut);
         goto done;
     default:

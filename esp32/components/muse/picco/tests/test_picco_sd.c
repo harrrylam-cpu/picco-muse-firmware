@@ -41,7 +41,10 @@ int main(void)
     assert(picco_fat_reserved_base("COM1", 4));
     assert(picco_fat_reserved_base("lpt9.cbz", 8));
     assert(picco_fat_reserved_base("con .epub", 9));
+    assert(picco_fat_reserved_base("CONIN$", 6));
+    assert(picco_fat_reserved_base("conout$.txt", 11));
     assert(!picco_fat_reserved_base("CONSOLE", 7));
+    assert(!picco_fat_reserved_base("CONIN", 5));
     assert(!picco_fat_reserved_base("COM0", 4));
     assert(!picco_fat_reserved_base("COM10", 5));
     assert(!picco_fat_reserved_base("auxiliary.epub", 14));

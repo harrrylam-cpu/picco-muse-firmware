@@ -13799,11 +13799,16 @@ static void draw_quick_settings(Screen &screen)
         if (w.state == MUSE_WIFI_CONNECTED)
             snprintf(lbl, sizeof(lbl), "Wi-Fi: %s", w.ssid[0] ? w.ssid : "online");
         else if (w.state == MUSE_WIFI_CONNECTING)
-            strlcpy(lbl, "Wi-Fi: joining...", sizeof(lbl));
+            snprintf(lbl, sizeof(lbl), "Wi-Fi: joining %s",
+                     w.ssid[0] ? w.ssid : "...");
         else if (w.state == MUSE_WIFI_OFF)
             strlcpy(lbl, "Wi-Fi: off", sizeof(lbl));
         else if (w.state == MUSE_WIFI_FAILED)
             strlcpy(lbl, "Wi-Fi: couldn't join", sizeof(lbl));
+        else if (w.state == MUSE_WIFI_NO_NETWORK)
+            strlcpy(lbl, "Wi-Fi: no saved networks", sizeof(lbl));
+        else if (w.state == MUSE_WIFI_NOT_NEARBY)
+            strlcpy(lbl, "Wi-Fi: none nearby", sizeof(lbl));
         else
             strlcpy(lbl, "Wi-Fi: offline", sizeof(lbl));
     }
@@ -20232,8 +20237,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (picco_upload_running()) {
             picco_upload_stop();
             toast("Phone upload off");
-        } else if (!picco_upload_start()) {
+        } else if (!picco_sd_mounted()) {
+            toast(picco_sd_unavailable_toast(picco_sd_state_now()));
+        } else if (!wifi_online(nullptr, 0)) {
             toast("Connect Wi-Fi first");
+        } else if (!picco_upload_start()) {
+            toast("Phone upload couldn't start");
         }
         request_draw();
         break;

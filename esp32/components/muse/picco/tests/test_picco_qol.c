@@ -47,6 +47,10 @@ int main(void)
     assert(strcmp(line, "H Wifi (-64 dBm)") == 0);
     picco_qol_wifi_line(3, "H Wifi", "", 0, line, sizeof(line));
     assert(strcmp(line, "H Wifi") == 0);
+    picco_qol_wifi_line(3, "H Wifi", "", 5, line, sizeof(line));
+    assert(strcmp(line, "H Wifi") == 0);   /* bogus positive RSSI omitted */
+    picco_qol_wifi_line(3, "H Wifi", "", -999, line, sizeof(line));
+    assert(strcmp(line, "H Wifi") == 0);
     picco_qol_wifi_line(3, "", "", -64, line, sizeof(line));
     assert(strcmp(line, "Online") == 0);
     picco_qol_wifi_line(2, "H Wifi", "Joining...", 0, line, sizeof(line));

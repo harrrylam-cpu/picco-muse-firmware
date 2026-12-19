@@ -81,12 +81,17 @@ static int hexval(char c)
     return -1;
 }
 
-static void url_decode(char *s)
+/* False on an embedded NUL (%00): it would silently truncate the
+ * name, and the file would land under a different name than the
+ * phone sent (possibly overwriting another book). */
+static bool url_decode(char *s)
 {
     char *r = s, *w = s;
     while (*r) {
         if (*r == '%' && hexval(r[1]) >= 0 && hexval(r[2]) >= 0) {
-            *w++ = (char)(hexval(r[1]) * 16 + hexval(r[2]));
+            char c = (char)(hexval(r[1]) * 16 + hexval(r[2]));
+            if (c == '\0') return false;
+            *w++ = c;
             r += 3;
         } else if (*r == '+') {
             *w++ = ' ';
@@ -96,6 +101,7 @@ static void url_decode(char *s)
         }
     }
     *w = '\0';
+    return true;
 }
 
 /* A safe relative path under manga/ or books/: no "..", no leading slash,
@@ -119,17 +125,24 @@ static bool safe_dest(const char *name, char *out, size_t cap)
     return n > 0 && (size_t)n < cap;
 }
 
-static void ensure_parents(const char *full)
+/* False when a parent component exists as a file (a stray "Vol.01"
+ * file where the chapter folder must go): mkdir then fails and the
+ * old code still marched on to a bare 500 at fopen. */
+static bool ensure_parents(const char *full)
 {
     char tmp[256];
     strlcpy(tmp, full, sizeof(tmp));
     for (char *p = tmp + 8; *p; ++p) {
         if (*p == '/') {
             *p = '\0';
-            mkdir(tmp, 0755);
+            if (mkdir(tmp, 0755) != 0) {
+                struct stat st;
+                if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            }
             *p = '/';
         }
     }
+    return true;
 }
 
 static esp_err_t post_put(httpd_req_t *req)
@@ -150,13 +163,26 @@ static esp_err_t post_put(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad length");
         return ESP_FAIL;
     }
-    url_decode(name);
     char dest[256];
-    if (!picco_sd_mounted() || !safe_dest(name, dest, sizeof(dest))) {
+    if (!url_decode(name) || !picco_sd_mounted() ||
+        !safe_dest(name, dest, sizeof(dest))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad name or no SD");
         return ESP_FAIL;
     }
-    ensure_parents(dest);
+    if (!ensure_parents(dest)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "folder name taken by a file");
+        return ESP_FAIL;
+    }
+    {
+        /* Destination is an existing folder (a chapter folder named
+         * like the upload): the .bak swap below would move the whole
+         * folder aside and strand it as "<name>.bak". Refuse. */
+        struct stat dst;
+        if (stat(dest, &dst) == 0 && S_ISDIR(dst.st_mode)) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name is a folder on the card");
+            return ESP_FAIL;
+        }
+    }
     char part[264];
     snprintf(part, sizeof(part), "%s.part", dest);
     FILE *f = fopen(part, "wb");
@@ -237,8 +263,12 @@ bool picco_upload_start(void)
     }
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = get_root};
     const httpd_uri_t put = {.uri = "/put", .method = HTTP_POST, .handler = post_put};
-    httpd_register_uri_handler(s_server, &root);
-    httpd_register_uri_handler(s_server, &put);
+    if (httpd_register_uri_handler(s_server, &root) != ESP_OK ||
+        httpd_register_uri_handler(s_server, &put) != ESP_OK) {
+        httpd_stop(s_server);
+        s_server = NULL;
+        return false;
+    }
     portENTER_CRITICAL(&s_lock);
     s_count = 0;
     s_last[0] = '\0';

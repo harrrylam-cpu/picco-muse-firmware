@@ -18,6 +18,7 @@
 #include "picco_upload.h"
 #include "picco_update.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,6 +51,7 @@ static volatile bool s_eject_pending;  /* host ejected: hand the card back */
 static volatile bool s_ejected;        /* handed back: UI should toast/relist */
 static volatile bool s_eject_task;     /* an eject task is already running */
 static volatile bool s_transition;     /* enable/disable in progress (claim) */
+static volatile unsigned s_generation; /* bumped every enable/disable */
 
 /* Claim the enable/disable transition; false if one is already
  * running (manual toggle racing the eject task, double poll, ...).
@@ -171,12 +173,14 @@ static esp_err_t drive_disable(void);
 
 static void eject_task(void *arg)
 {
-    (void)arg;
+    unsigned gen = (unsigned)(uintptr_t)arg;
     /* Let the host finish its eject handshake before the port changes. */
     vTaskDelay(pdMS_TO_TICKS(500));
     /* Only toast "ejected" if this task actually handed the card
-     * back; a manual toggle-off in the meantime already did. */
-    if (s_on && transition_claim()) {
+     * back; a manual toggle-off in the meantime already did. The
+     * generation check also stops this task disabling a FRESH
+     * session Harry toggled on again within the 500 ms. */
+    if (s_on && gen == s_generation && transition_claim()) {
         if (drive_disable() == ESP_OK) s_ejected = true;
         transition_release();
     }
@@ -243,6 +247,7 @@ static esp_err_t drive_enable(const char **why)
         if (err != ESP_OK) goto fail;
     }
     s_on = true;
+    s_generation++;
     picco_heavy_release(PICCO_HEAVY_SYNC);
     s_eject_pending = false;
     s_ejected = false;   /* no stale toast from a previous session */
@@ -263,6 +268,7 @@ static esp_err_t drive_disable(void)
 {
     if (!s_on) return ESP_OK;
     s_on = false;
+    s_generation++;
     s_eject_pending = false;   /* manual off supersedes a queued eject */
     tinyusb_driver_uninstall();
     if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
@@ -303,7 +309,8 @@ bool picco_usbdrive_poll_ejected(void)
         s_eject_pending = false;
         s_eject_task = true;
         /* Internal stack: remounting FAT/SDMMC must not run on PSRAM. */
-        if (xTaskCreate(eject_task, "picco_eject", 6144, NULL, 5, NULL) != pdPASS) {
+        if (xTaskCreate(eject_task, "picco_eject", 6144,
+                        (void *)(uintptr_t)s_generation, 5, NULL) != pdPASS) {
             s_eject_task = false;
             s_eject_pending = true;   /* try again next poll */
         }
