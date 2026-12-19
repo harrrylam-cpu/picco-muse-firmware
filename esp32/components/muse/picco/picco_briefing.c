@@ -9,6 +9,7 @@
 #include "picco_hw.h"
 #include "picco_http.h"
 #include "picco_heavy.h"
+#include "picco_newsresume.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -135,11 +136,11 @@ const char *picco_briefing_text(void)
     if (!f) return s_text[0] ? s_text : "";   /* transient SD error: keep cache */
     size_t got = fread(s_text, 1, BRIEFING_MAX, f);
     fclose(f);
-    /* A file past the cap cuts mid-article: don't split UTF-8. */
+    /* A file past the cap cuts mid-article: don't split UTF-8,
+     * but keep a complete character ending exactly at the cut. */
     if (got == BRIEFING_MAX && st.st_size > BRIEFING_MAX) {
-        while (got > 0 && ((unsigned char)s_text[got - 1] & 0xC0) == 0x80)
-            got--;
-        if (got > 0 && (unsigned char)s_text[got - 1] >= 0xC0) got--;
+        s_text[BRIEFING_MAX] = '\0';
+        got = picco_news_utf8_fit(s_text, BRIEFING_MAX);
     }
     s_text[got] = '\0';
     /* Only cache under this mtime if the read was complete; a transient

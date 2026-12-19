@@ -156,8 +156,17 @@ static void save_cache(const char *json)
     if (!f) return;
     bool ok = fputs(json, f) >= 0;
     if (fclose(f) != 0) ok = false;
-    if (!ok || (rename(part, CACHE_PATH) != 0 &&
-                (remove(CACHE_PATH), rename(part, CACHE_PATH) != 0))) {
+    if (!ok) { remove(part); return; }
+    /* .bak swap: remove-first loses the only offline copy if the
+     * rename then fails. */
+    char bak[80];
+    snprintf(bak, sizeof(bak), "%s.bak", CACHE_PATH);
+    remove(bak);
+    bool parked = rename(CACHE_PATH, bak) == 0;
+    if (rename(part, CACHE_PATH) == 0) {
+        if (parked) remove(bak);
+    } else {
+        if (parked) rename(bak, CACHE_PATH);
         remove(part);
     }
 }
@@ -280,40 +289,77 @@ esp_err_t picco_sources_refresh_start(void) { return start_job(JOB_REFRESH, "Get
 
 esp_err_t picco_sources_set_start(const char *id, bool on)
 {
-    if (!id || s_status.busy) return ESP_ERR_INVALID_STATE;
+    /* An over-long id truncated into s_arg_id would toggle a
+     * different source on the script. */
+    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id) || s_status.busy)
+        return ESP_ERR_INVALID_STATE;
+    if (!picco_sync_configured()) {
+        set_msg("Sign in with Google first");
+        return ESP_ERR_INVALID_STATE;
+    }
     strlcpy(s_arg_id, id, sizeof(s_arg_id));
     s_arg_on = on;
     s_arg_fav = false;
     /* Show the change at once; the script's answer replaces it. */
+    bool was = on;
     picco_sources_lock();
     for (int i = 0; i < s_count; ++i) {
-        if (strcmp(s_list[i].id, id) == 0) s_list[i].on = on;
+        if (strcmp(s_list[i].id, id) == 0) {
+            was = s_list[i].on;
+            s_list[i].on = on;
+        }
     }
     picco_sources_unlock();
-    return start_job(JOB_SET, on ? "Adding..." : "Removing...");
+    esp_err_t err = start_job(JOB_SET, on ? "Adding..." : "Removing...");
+    if (err != ESP_OK) {   /* never sent: undo the optimistic flip */
+        picco_sources_lock();
+        for (int i = 0; i < s_count; ++i)
+            if (strcmp(s_list[i].id, id) == 0) s_list[i].on = was;
+        picco_sources_unlock();
+    }
+    return err;
 }
 
 esp_err_t picco_sources_fav_start(const char *id, bool fav)
 {
-    if (!id || s_status.busy) return ESP_ERR_INVALID_STATE;
+    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id) || s_status.busy)
+        return ESP_ERR_INVALID_STATE;
+    if (!picco_sync_configured()) {
+        set_msg("Sign in with Google first");
+        return ESP_ERR_INVALID_STATE;
+    }
     strlcpy(s_arg_id, id, sizeof(s_arg_id));
     s_arg_on = fav;
     s_arg_fav = true;
+    bool was = fav;
     picco_sources_lock();
     for (int i = 0; i < s_count; ++i) {
-        if (strcmp(s_list[i].id, id) == 0) s_list[i].fav = fav;
+        if (strcmp(s_list[i].id, id) == 0) {
+            was = s_list[i].fav;
+            s_list[i].fav = fav;
+        }
     }
     picco_sources_unlock();
-    return start_job(JOB_SET, fav ? "Favoriting..." : "Unfavoriting...");
+    esp_err_t err = start_job(JOB_SET, fav ? "Favoriting..." : "Unfavoriting...");
+    if (err != ESP_OK) {
+        picco_sources_lock();
+        for (int i = 0; i < s_count; ++i)
+            if (strcmp(s_list[i].id, id) == 0) s_list[i].fav = was;
+        picco_sources_unlock();
+    }
+    return err;
 }
 
 esp_err_t picco_sources_add_start(const char *url)
 {
-    if (!url || !url[0] || s_status.busy) return ESP_ERR_INVALID_STATE;
+    if (!url || !url[0] || strlen(url) > 1024 || s_status.busy)
+        return ESP_ERR_INVALID_STATE;
     free(s_arg_url);
     s_arg_url = strdup(url);
     if (!s_arg_url) return ESP_ERR_NO_MEM;
-    return start_job(JOB_ADD, "Reading that link...");
+    esp_err_t err = start_job(JOB_ADD, "Reading that link...");
+    if (err != ESP_OK) { free(s_arg_url); s_arg_url = NULL; }
+    return err;
 }
 
 void picco_sources_apply_catalogs(void)

@@ -38,9 +38,9 @@ static SemaphoreHandle_t s_lock;
 static void lock(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);   /* OOM: proceed, don't crash */
 }
-static void unlock(void) { xSemaphoreGive(s_lock); }
+static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
 static bool is_news(const char *path) { return path && strncmp(path, "/sdcard/news/", 13) == 0; }
 
@@ -111,6 +111,9 @@ static void load(void)
         strlcpy(s_read[s_n].path, p, sizeof(s_read[s_n].path));
         s_n++;
     }
+    /* SD hiccup mid-read: a partial list must not pin for the boot
+     * (read articles would resurrect as unread); retry next call. */
+    if (ferror(f)) s_loaded = false;
     fclose(f);
 }
 
@@ -129,6 +132,7 @@ static void save(void)
 
 static void note_gone(const char *path)
 {
+    if (strchr(path, '\n') || strchr(path, '\r')) return;   /* would split the list */
     struct stat st;
     if (stat(GONE_FILE, &st) == 0 && st.st_size > GONE_MAX_BYTES) {
         /* Keep the newer half. */
@@ -241,16 +245,41 @@ static void trash_prune(void)
     int n = 0;
     struct dirent *e;
     time_t now = time(NULL);
-    while ((e = readdir(d)) != NULL && n < 160) {
+    while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
+        /* A truncated name could remove a different file: skip
+         * names we cannot name whole (they stay, bounded by hand). */
+        if (strlen(e->d_name) >= 128) continue;
         long t = 0;
         const char *dash = strchr(e->d_name, '-');
-        if (dash) t = strtol(dash + 1, NULL, 10);
-        if (t <= 1700000000L) {
+        if (dash) {
+            /* Strict bounded epoch: strtol clamps a huge run to
+             * LONG_MAX, which then reads as newest forever. */
+            const char *dp = dash + 1;
+            long v = 0;
+            int nd = 0;
+            while (*dp >= '0' && *dp <= '9' && nd < 11) {
+                v = v * 10 + (*dp - '0');
+                dp++; nd++;
+            }
+            if (nd >= 10 && *dp == '-') t = v;
+        }
+        if (t <= 1700000000L || (now > 1700000000 && t > (long)now + 86400)) {
             char full[256];
-            snprintf(full, sizeof(full), "/sdcard/trash/%.120s", e->d_name);
+            snprintf(full, sizeof(full), "/sdcard/trash/%s", e->d_name);
             struct stat st;
             t = stat(full, &st) == 0 ? (long)st.st_mtime : (long)now;
+        }
+        if (n == 160) {
+            /* Keep the newest 160: evict the oldest kept, so prune
+             * never deletes a newer file than one it never saw. */
+            int oldest = 0;
+            for (int i = 1; i < n; i++)
+                if (when[i] < when[oldest]) oldest = i;
+            if (t <= when[oldest]) continue;
+            strlcpy(names[oldest], e->d_name, 128);
+            when[oldest] = t;
+            continue;
         }
         strlcpy(names[n], e->d_name, 128);
         when[n] = t;
@@ -273,7 +302,7 @@ static void trash_prune(void)
     for (int i = 0; i < n; i++) {
         if (i >= 100 || (now > 1700000000 && when[i] < (long)now - 30L * 86400)) {
             char full[256];
-            snprintf(full, sizeof(full), "/sdcard/trash/%.120s", names[i]);
+            snprintf(full, sizeof(full), "/sdcard/trash/%s", names[i]);
             remove(full);
         }
     }
@@ -297,7 +326,14 @@ void picco_news_delete_now(const char *path)
      * with a different article trashed in the same second. */
     snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%.180s",
              (long)time(NULL), base ? base + 1 : path);
-    remove(trash);
+    /* Same-second (or same 180-char prefix) collision must not
+     * delete the article trashed just before: walk to a free name. */
+    for (int k = 2; k < 20; k++) {
+        struct stat tst;
+        if (stat(trash, &tst) != 0) break;
+        snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%d-%.176s",
+                 (long)time(NULL), k, base ? base + 1 : path);
+    }
     if (rename(path, trash) != 0 && remove(path) != 0 && errno != ENOENT) {
         ESP_LOGW(TAG, "trash failed, keeping listed: %s", path + 13);
         unlock();
@@ -354,7 +390,8 @@ int picco_news_delete_all_read(void)
 
 void picco_lib_note_deleted(const char *path, bool is_dir)
 {
-    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
+    if (!path || strncmp(path, "/sdcard/", 8) != 0 || !path[8] ||
+        strchr(path, '\n') || strchr(path, '\r')) return;
     lock();
     mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen(LIB_GONE_FILE, "a");
@@ -451,6 +488,19 @@ void picco_undelete(const char *rel_path)
         bool changed = false;
         size_t rel_len = strlen(rel_path);
         while (fgets(line, sizeof(line), f)) {
+            size_t ll = strlen(line);
+            if (ll == sizeof(line) - 1 && line[ll - 1] != '\n') {
+                /* Over-long line: copy whole, never drop-check a
+                 * fragment (a fragment equal to rel would orphan
+                 * the tail as a bogus entry). */
+                fputs(line, o);
+                int ch;
+                while ((ch = fgetc(f)) != EOF) {
+                    fputc(ch, o);
+                    if (ch == '\n') break;
+                }
+                continue;
+            }
             char clean[256];
             strlcpy(clean, line, sizeof(clean));
             clean[strcspn(clean, "\r\n")] = '\0';

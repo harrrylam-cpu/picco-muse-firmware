@@ -281,6 +281,7 @@ static bool s_endcard_manga = false;
 static int s_endcard_stars = 0;
 static int64_t s_endcard_until_us = 0;  /* auto-next countdown (manga) */
 static int s_lane_map[18];              /* split-lane row -> item index */
+static int s_news_map[14];              /* news split slot (col*7+row) -> item index */
 static int s_lane_offset = 0;           /* shared lane page offset */
 static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
 /* Batched delete-all job, advanced a few files per hub_tick. */
@@ -326,6 +327,26 @@ static int lane_page_count(void)
     bool hide = s_cur_lib == PICCO_LIB_BOOKS ? s_books_hide_read
                                              : s_manga_hide_read;
     return hide ? nl : (nl > nr ? nl : nr);
+}
+/* News split list pages 7 per column over the longer column, not
+ * 9 over s_item_count: paging by 9 skipped column rows 7-8, and a
+ * direct item-index action id past 47 collided with Delete-all-read
+ * (620) and beyond. Slots map through s_news_map instead. */
+static int news_page_count(void)
+{
+    int nl = 0, nr = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
+        (!s_items[i].is_dir && picco_news_is_read(s_items[i].path) ? nr : nl)++;
+    return nl > nr ? nl : nr;
+}
+static int list_per_page(void)
+{
+    if (s_cur_lib == PICCO_LIB_NEWS) return 7;
+    return compact_view() ? 16 : 9;
+}
+static int list_page_bound(void)
+{
+    return s_cur_lib == PICCO_LIB_NEWS ? news_page_count() : s_item_count;
 }
 /* Per-series last-opened stamp: .picco_state/seen.txt "ts path" lines,
  * newest line for a path wins. Drives the NEW chapter badge. */
@@ -10480,7 +10501,17 @@ static bool open_article(const char *next)
     for (int i = 0; i < s_item_count; ++i) {   /* Back lands on this article in the list */
         if (strcmp(s_items[i].path, s_doc_path) == 0) {
             s_list_focus = i;
-            s_list_offset = (i / 9) * 9;
+            if (s_cur_lib == PICCO_LIB_NEWS) {
+                bool read = picco_news_is_read(s_items[i].path);
+                int col_pos = 0;
+                for (int j = 0; j < i; j++)
+                    if (!s_items[j].is_dir &&
+                        picco_news_is_read(s_items[j].path) == read)
+                        col_pos++;
+                s_list_offset = (col_pos / 7) * 7;
+            } else {
+                s_list_offset = (i / 9) * 9;
+            }
             break;
         }
     }
@@ -10506,7 +10537,9 @@ static void relist_news(void)
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
     if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
-    if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
+    int bound = news_page_count();
+    if (s_list_offset >= bound)
+        s_list_offset = bound > 0 ? ((bound - 1) / 7) * 7 : 0;
 }
 
 /* The trash can: this article goes now, and the next one (or the one before) comes up. */
@@ -10595,11 +10628,22 @@ static void render_list(Screen &screen)
     /* Split screen: unread on the left, read cleared into the right column
      * (kept half a day, then deleted for good). */
     const int col_w = (g_w - 36) / 2, row_h = 72, top = 176, per_page = 7;
-    int n_read = 0;
-    for (int i = 0; i < s_item_count; ++i)
-        if (!s_items[i].is_dir && picco_news_is_read(s_items[i].path)) n_read++;
+    bool read_flags[PICCO_LIST_MAX];
+    int n_read = 0, n_unread = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; ++i) {
+        read_flags[i] = !s_items[i].is_dir &&
+                        picco_news_is_read(s_items[i].path);
+        if (!s_items[i].is_dir) (read_flags[i] ? n_read : n_unread)++;
+    }
+    int n_dir = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; ++i)
+        if (s_items[i].is_dir) n_dir++;
+    int bound = n_unread + n_dir > n_read ? n_unread + n_dir : n_read;
+    if (s_list_offset >= bound && bound > 0)
+        s_list_offset = ((bound - 1) / per_page) * per_page;
+    for (int i = 0; i < 14; i++) s_news_map[i] = -1;
     char hdr[32];
-    snprintf(hdr, sizeof(hdr), "UNREAD  %d", s_item_count - n_read);
+    snprintf(hdr, sizeof(hdr), "UNREAD  %d", n_unread);
     draw_text(14, 148, FONT_M14, hdr, Color::DarkGray);
     snprintf(hdr, sizeof(hdr), "READ  %d", n_read);
     draw_text(22 + col_w, 148, FONT_M14, hdr, Color::DarkGray);
@@ -10608,7 +10652,7 @@ static void render_list(Screen &screen)
     int shown[2] = {0, 0}, total[2] = {0, 0};
     for (int i = 0; i < s_item_count; ++i) {
         const picco_item_t &it = s_items[i];
-        bool read = !it.is_dir && picco_news_is_read(it.path);
+        bool read = read_flags[i];
         int col = read ? 1 : 0;
         if (total[col]++ < s_list_offset) continue;
         if (shown[col] >= per_page) continue;
@@ -10621,7 +10665,9 @@ static void render_list(Screen &screen)
         name_without_ext(it.name, label, sizeof(label));
         draw_wrapped(r.x + 10, r.y + 8, col_w - 20, FONT_M14, label, 3, 2, false,
                      read ? Color::DarkGray : Color::Black);
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i));
+        int slot = col * per_page + shown[col];
+        s_news_map[slot] = i;
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + slot));
         shown[col]++;
     }
     if (shown[0] == 0 && s_list_offset == 0)
@@ -10630,9 +10676,12 @@ static void render_list(Screen &screen)
         draw_button(screen, Rect{14, (int16_t)(g_h - 60), 104, 48}, "Prev", ACT_PICCO_LIST_PREV);
     if (total[0] > s_list_offset + per_page || total[1] > s_list_offset + per_page)
         draw_button(screen, Rect{126, (int16_t)(g_h - 60), 104, 48}, "Next", ACT_PICCO_LIST_NEXT);
-    if (total[1] > 0)
+    if (total[1] > 0) {
+        bool armed = esp_timer_get_time() < s_del_read_armed_until_us;
         draw_button(screen, Rect{(int16_t)(22 + col_w), (int16_t)(g_h - 60), (int16_t)col_w, 48},
-                    "Delete all read", ACT_PICCO_NEWS_CLEAR_READ);
+                    armed ? "Tap again to delete" : "Delete all read",
+                    ACT_PICCO_NEWS_CLEAR_READ, armed);
+    }
 }
 
 /* How to get around a book, for the hint and the menu. */
@@ -11283,8 +11332,19 @@ static bool news_write_file(const char *path, const char *data)
     bool ok = fwrite(data, 1, len, f) == len;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return false; }
-    remove(path);
-    return rename(tmp, path) == 0;
+    /* .bak swap: FAT rename won't overwrite, and remove-first loses
+     * the only archive/position/prefs copy if the rename fails. */
+    char bak[128];
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    remove(bak);
+    bool parked = rename(path, bak) == 0;
+    if (rename(tmp, path) == 0) {
+        if (parked) remove(bak);
+        return true;
+    }
+    if (parked) rename(bak, path);
+    remove(tmp);
+    return false;
 }
 
 static void news_hist_path(int i, char *out, size_t cap)
@@ -11337,10 +11397,19 @@ static char *news_read_file(const char *path)
     char *buf = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { fclose(f); return nullptr; }
-    size_t rd = fread(buf, 1, NEWS_ARCHIVE_MAX - 1, f);
+    /* Torn or oversize state must not load as a truncated batch
+     * (its hash then mismatches and resume is discarded anyway,
+     * but a truncated history body would adopt as-is). */
+    if (fseek(f, 0, SEEK_END) != 0) { free(buf); fclose(f); return nullptr; }
+    long sz = ftell(f);
+    if (sz <= 0 || sz >= NEWS_ARCHIVE_MAX ||
+        fseek(f, 0, SEEK_SET) != 0) {
+        free(buf); fclose(f); return nullptr;
+    }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if (rd != (size_t)sz) { free(buf); return nullptr; }
     buf[rd] = '\0';
-    if (!rd) { free(buf); return nullptr; }
     return buf;
 }
 
@@ -11358,10 +11427,45 @@ static void news_load_state(void)
     unsigned long saved_hash = 0;
     int saved_page = 0, hist_count = 0;
     int hist_pages[NEWS_HISTORY_MAX] = {0, 0, 0, 0};
-    bool parsed = pos && sscanf(pos, "v1 %lx %d %d %d %d %d %d",
-                                &saved_hash, &saved_page, &hist_count,
-                                &hist_pages[0], &hist_pages[1],
-                                &hist_pages[2], &hist_pages[3]) >= 3;
+    /* Strict bounded parse: sscanf %d/%lx on a torn huge digit run
+     * is overflow UB, and a huge saved page pinned resume past the
+     * end of every batch. */
+    bool parsed = false;
+    if (pos && strncmp(pos, "v1 ", 3) == 0) {
+        const char *p = pos + 3;
+        auto hexval = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        int ndig = 0;
+        while (hexval(*p) >= 0 && ndig < 8) {
+            saved_hash = (saved_hash << 4) | (unsigned long)hexval(*p);
+            p++; ndig++;
+        }
+        auto num = [&p](int *out) -> bool {
+            if (*p != ' ') return false;
+            p++;
+            if (*p < '0' || *p > '9') return false;
+            long v = 0;
+            while (*p >= '0' && *p <= '9') {
+                v = v * 10 + (*p - '0');
+                if (v > 100000) return false;
+                p++;
+            }
+            *out = (int)v;
+            return true;
+        };
+        parsed = ndig == 8 && num(&saved_page) && num(&hist_count);
+        if (parsed && saved_page > 79) saved_page = 79;
+        if (parsed) {
+            if (hist_count > NEWS_HISTORY_MAX) hist_count = NEWS_HISTORY_MAX;
+            for (int i = 0; i < hist_count; i++)
+                if (!num(&hist_pages[i])) hist_pages[i] = 0;
+                else if (hist_pages[i] > 79) hist_pages[i] = 79;
+        }
+    }
     if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
         saved_page < 0) {
         /* Torn/mismatched save: don't resume into the wrong batch. */
@@ -11374,15 +11478,13 @@ static void news_load_state(void)
     free(pos);
     s_news_resume_page = saved_page;
     s_news_page = saved_page;
-    if (hist_count > NEWS_HISTORY_MAX) hist_count = NEWS_HISTORY_MAX;
     for (int i = 0; i < hist_count; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
         char *body = news_read_file(path);
         if (!body) break;
         s_news_hist[s_news_hist_count].body = body;
-        s_news_hist[s_news_hist_count].page =
-            hist_pages[i] < 0 ? 0 : hist_pages[i];
+        s_news_hist[s_news_hist_count].page = hist_pages[i];
         s_news_hist_count++;
     }
 }
@@ -11542,12 +11644,37 @@ static void news_prefs_load(void)
             char line[96];
             while (s_news_pref_count < NEWS_PREF_MAX &&
                    fgets(line, sizeof(line), f)) {
+                size_t ll = strlen(line);
+                if (ll == sizeof(line) - 1 && line[ll - 1] != '\n') {
+                    int ch;   /* over-long: skip tail, don't parse it */
+                    while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+                    continue;
+                }
                 char *tab = strchr(line, '\t');
-                if (!tab) continue;
+                if (!tab || tab == line) continue;
                 *tab = '\0';
-                int score = atoi(tab + 1);
-                if (!line[0] || !score) continue;
-                strlcpy(s_news_prefs[s_news_pref_count].topic, line, 48);
+                /* Strict score: atoi on a torn huge run is UB. */
+                const char *sp = tab + 1;
+                bool neg = *sp == '-';
+                if (neg) sp++;
+                if (*sp < '1' || *sp > '9') continue;
+                int score = 0;
+                bool bad = false;
+                for (; *sp && *sp != '\n' && *sp != '\r'; sp++) {
+                    if (*sp < '0' || *sp > '9' || score > 100) { bad = true; break; }
+                    score = score * 10 + (*sp - '0');
+                }
+                if (bad || !score) continue;
+                if (neg) score = -score;
+                size_t tl = picco_news_utf8_fit(line, 47);
+                if (!tl) continue;
+                bool dup = false;
+                for (int i = 0; i < s_news_pref_count && !dup; i++)
+                    dup = strlen(s_news_prefs[i].topic) == tl &&
+                          strncasecmp(s_news_prefs[i].topic, line, tl) == 0;
+                if (dup) continue;
+                memcpy(s_news_prefs[s_news_pref_count].topic, line, tl);
+                s_news_prefs[s_news_pref_count].topic[tl] = '\0';
                 s_news_prefs[s_news_pref_count].score =
                     picco_news_pref_apply(0, score);
                 s_news_pref_count++;
@@ -11574,7 +11701,9 @@ static void news_thumb(int delta)
             s_news_pref_count--;
         }
         idx = s_news_pref_count++;
-        strlcpy(s_news_prefs[idx].topic, topic, 48);
+        size_t tl = picco_news_utf8_fit(topic, 47);
+        memcpy(s_news_prefs[idx].topic, topic, tl);
+        s_news_prefs[idx].topic[tl] = '\0';
         s_news_prefs[idx].score = 0;
     }
     s_news_prefs[idx].score =
@@ -15006,6 +15135,11 @@ static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
         reddit_open_detail(row);   /* headline -> full screen */
         return;
     }
+    if (s_page == HUB_LIST && s_cur_lib == PICCO_LIB_NEWS) {
+        if (row >= 0 && row < 14 && s_news_map[row] >= 0)
+            open_list_item(s_news_map[row]);
+        return;
+    }
     if (s_page == HUB_LIST && compact_view()) {
         open_list_item(s_list_offset + row);   /* compact: row number */
         return;
@@ -15140,7 +15274,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         } else if (lane_view() && !compact_view()) {
             s_lane_offset = s_lane_offset >= 9 ? s_lane_offset - 9 : 0;
         } else {
-            int per = compact_view() ? 16 : 9;
+            int per = list_per_page();
             s_list_offset = (s_list_offset >= per) ? (s_list_offset - per) : 0;
         }
         request_draw();
@@ -15154,8 +15288,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         } else if (lane_view() && !compact_view()) {
             if (s_lane_offset + 9 < lane_page_count()) s_lane_offset += 9;
         } else {
-            int per = compact_view() ? 16 : 9;
-            if (s_list_offset + per < s_item_count) s_list_offset += per;
+            int per = list_per_page();
+            if (s_list_offset + per < list_page_bound()) s_list_offset += per;
         }
         request_draw();
         break;
@@ -15173,8 +15307,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         } else if (lane_view() && !compact_view()) {
             s_lane_offset = picco_lib_page_latest(lane_page_count(), 9);
         } else {
-            s_list_offset = picco_lib_page_latest(s_item_count,
-                                                  compact_view() ? 16 : 9);
+            s_list_offset = picco_lib_page_latest(list_page_bound(),
+                                                  list_per_page());
         }
         request_draw();
         break;
@@ -16960,11 +17094,13 @@ void picco_hub_on_button(unsigned btn_mask)
         if (btn_mask & MUSE_BTN_UP) reddit_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) reddit_turn(1);
     } else if (s_page == HUB_LIST) {
+        int per = list_per_page();
         if (btn_mask & MUSE_BTN_UP) {
-            s_list_offset = (s_list_offset >= 9) ? (s_list_offset - 9) : 0;
+            s_list_offset = (s_list_offset >= per) ? (s_list_offset - per) : 0;
             request_draw();
-        } else if ((btn_mask & MUSE_BTN_DOWN) && s_list_offset + 9 < s_item_count) {
-            s_list_offset += 9;
+        } else if ((btn_mask & MUSE_BTN_DOWN) &&
+                   s_list_offset + per < list_page_bound()) {
+            s_list_offset += per;
             request_draw();
         }
     }
@@ -17081,10 +17217,11 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         return true;
     case HUB_LIST:
         if (vertical) {
-            int per = compact_view() ? 16 : 9;
+            int per = list_per_page();
             bool lanes = lane_view() && !compact_view();
+            if (lanes) per = 9;
             int &off = lanes ? s_lane_offset : s_list_offset;
-            int bound = lanes ? lane_page_count() : s_item_count;
+            int bound = lanes ? lane_page_count() : list_page_bound();
             if (dy < 0 && off + per < bound) off += per;
             else if (dy > 0) off = off >= per ? off - per : 0;
             request_draw();
