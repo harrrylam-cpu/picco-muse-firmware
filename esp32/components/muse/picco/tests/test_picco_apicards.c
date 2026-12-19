@@ -272,6 +272,14 @@ int main(void)
     CHECK(picco_api_parse_stocks(
         "AAPL,271.40,1766200000\nMSFT,512.10,1766200000\n"
         "NVDA,181.22,1766200000\nTSLA,402.00,1766200000\n", 0));
+    /* BOM first line counts (reader skips it); aapl+AAPL is one
+     * symbol to the reader, so it must not pad the count to 4. */
+    CHECK(picco_api_parse_stocks(
+        "\xEF\xBB\xBF" "AAPL,271.40,1766000000\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
+    CHECK(!picco_api_parse_stocks(
+        "aapl,271.40,1766000000\nAAPL,271.40,1766000000\n"
+        "MSFT,512.10,1766000000\nNVDA,181.22,1766000000\n", 1766100000));
     /* Weather daily row follows the observation date, not row 0:
      * fetched after midnight, yesterday's high/low must not label
      * today. Null rain keeps the high/low; inverted high/low drops

@@ -853,9 +853,11 @@ bool picco_api_parse_stocks(const char *text, int64_t now_epoch)
 {
     if (!text) return false;
     int good = 0;
-    char seen[16][9];
-    int nseen = 0;
+    bool seen[PICCO_STOCK_COUNT] = {0};
     const char *p = text;
+    if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
+        (unsigned char)p[2] == 0xBF)
+        p += 3;   /* BOM: reader skips it, validator must too */
     while (*p) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
@@ -894,23 +896,16 @@ bool picco_api_parse_stocks(const char *text, int64_t now_epoch)
                 size_t symlen = (size_t)(c1 - line);
                 memcpy(symbuf, line, symlen);
                 symbuf[symlen] = '\0';
-                bool sym_ok = picco_stocks_index(symbuf) >= 0;
-                if (sym_ok && price_ok && epoch_ok &&
-                    price >= 0.01 && price < 100000.0) {
-                    /* Unique symbols only: 4 copies of AAPL must not
-                     * replace a full cache with a 1-symbol one. */
-                    char sym[9];
-                    size_t sl = (size_t)(c1 - line);
-                    memcpy(sym, line, sl);
-                    sym[sl] = '\0';
-                    bool dup = false;
-                    for (int i = 0; i < nseen; i++)
-                        if (strcmp(seen[i], sym) == 0) dup = true;
-                    if (!dup && nseen < 16) {
-                        memcpy(seen[nseen], sym, sl + 1);
-                        nseen++;
-                        good++;
-                    }
+                int sym_idx = picco_stocks_index(symbuf);
+                if (sym_idx >= 0 && price_ok && epoch_ok &&
+                    price >= 0.01 && price < 100000.0 &&
+                    !seen[sym_idx]) {
+                    /* Unique symbols only, by index: 4 copies of
+                     * AAPL (or aapl+AAPL, which the reader folds
+                     * to one) must not replace a full cache with
+                     * a fewer-symbol one. */
+                    seen[sym_idx] = true;
+                    good++;
                 }
             }
         }

@@ -83,13 +83,21 @@ static int32_t parse_price_cents(const char *s, const char **end)
     }
     if (end) *end = s;
     int64_t total = dollars * 100 + cents + round_up;
-    return total > 0 ? (int32_t)total : -1;
+    /* Cap at what trade/validate accept ($1,000,000.00): a quote
+     * a cent over used to display but every trade rejected it. */
+    return total > 0 && total <= 100000000 ? (int32_t)total : -1;
 }
 
 int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text,
                              int64_t now_epoch)
 {
     if (!p || !text) return 0;
+    /* A Windows-written cache starts with a UTF-8 BOM; without
+     * this the first symbol silently stayed on starter prices. */
+    if ((unsigned char)text[0] == 0xEF &&
+        (unsigned char)text[1] == 0xBB &&
+        (unsigned char)text[2] == 0xBF)
+        text += 3;
     int applied = 0;             /* unique symbols, duplicates don't inflate */
     bool seen[PICCO_STOCK_COUNT] = {0};
     int64_t epochs[PICCO_STOCK_COUNT] = {0};
@@ -207,6 +215,9 @@ bool picco_stocks_validate(const picco_stocks_game_t *g)
         if (g->shares[i] < 0 || g->shares[i] > 1000000) return false;
         if (g->avg_cost_cents[i] < 0 || g->avg_cost_cents[i] > 100000000) return false;
         if (g->shares[i] == 0 && g->avg_cost_cents[i] != 0) return false;
+        /* Held shares with no cost basis only come from a torn
+         * blob; they would book the whole value as profit. */
+        if (g->shares[i] > 0 && g->avg_cost_cents[i] == 0) return false;
         if (g->start_price_cents[i] <= 0 ||
             g->start_price_cents[i] > 100000000) return false;
     }
@@ -370,7 +381,9 @@ const char *picco_stocks_coach(const picco_stocks_game_t *g,
         return "Mostly cash. Safe, but the basket may pass you.";
     if (total > picco_stocks_bench_cents(g, p))
         return "Beating the do-nothing basket. Keep it simple.";
-    return CALM[((int64_t)g->trades + g->holds) % 4];
+    int64_t turns = (int64_t)g->trades + g->holds;
+    if (turns < 0) turns = 0;   /* corrupt counters: no negative index */
+    return CALM[turns % 4];
 }
 
 void picco_stocks_format_cents(int64_t cents, char *out, size_t cap)

@@ -279,6 +279,31 @@ int main(void)
     CHECK(picco_stocks_index("aapl") == aapl);
     CHECK(picco_stocks_index("AAPLx") == -1);
 
+    /* BOM cache: first symbol still lands. Price cap aligns with
+     * trade/validate; held shares need a cost basis; corrupt
+     * negative counters cannot index the coach table backwards. */
+    picco_stocks_snapshot(&p);
+    CHECK(picco_stocks_apply_cache(&p,
+          "\xEF\xBB\xBF" "AAPL,120.00,1766010800\n", 1766100000) == 1);
+    CHECK(p.price_cents[aapl] == 12000);
+    picco_stocks_snapshot(&p);
+    CHECK(picco_stocks_apply_cache(&p,
+          "AAPL,1000000.00,1766010800\n"
+          "NVDA,1000000.01,1766010800\n", 1766100000) == 1);
+    CHECK(p.price_cents[aapl] == 100000000);
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    bad = g; bad.shares[0] = 5; bad.avg_cost_cents[0] = 0;
+    CHECK(!picco_stocks_validate(&bad));
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        g.shares[i] = 1;
+        g.avg_cost_cents[i] = p.price_cents[i];
+    }
+    g.cash_cents = 500000 -
+        (int32_t)picco_stocks_holdings_cents(&g, &p);
+    g.trades = -5; g.holds = 0;
+    CHECK(picco_stocks_coach(&g, &p)[0]);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all stocks tests passed\n");
     return failures ? 1 : 0;
