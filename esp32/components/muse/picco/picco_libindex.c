@@ -8,6 +8,22 @@ _Static_assert(sizeof(picco_libidx_rec_t) == 64, "record must stay 64 B");
 #define LIBIDX_MAGIC 0x42494c50u /* "PLIB" little-endian */
 #define LIBIDX_VERSION 1u
 #define LIBIDX_HEADER_LEN 32u
+#define LIBIDX_TOMBSTONE (UINT32_MAX - 1u)  /* dropped slot: probe past it */
+
+/* Copy src[0..len) into dst[cap], truncating on a UTF-8 boundary so a
+ * long CJK title never carries a split sequence into parse/pool. */
+static void copy_trunc_utf8(char *dst, size_t cap, const char *src, size_t len)
+{
+    size_t n = len < cap - 1 ? len : cap - 1;
+    if (n < len) {
+        while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80)
+            n--;                       /* drop split continuations */
+        if (n > 0 && (unsigned char)src[n - 1] >= 0xC2)
+            n--;                       /* lead byte lost its tail */
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
 
 uint32_t picco_libidx_path_hash(const char *rel_path)
 {
@@ -123,12 +139,19 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
 
     size_t mask = b->slot_cap ? b->slot_cap - 1 : 0;
     size_t at = hash & mask;
+    size_t tomb_at = SIZE_MAX;
     bool empty_slot = false;
     for (size_t probe = 0; b->slot_cap && probe < b->slot_cap; ++probe) {
         uint32_t idx = b->slots[at];
         if (idx == UINT32_MAX) {
             empty_slot = true;
             break;
+        }
+        if (idx == LIBIDX_TOMBSTONE) {
+            if (tomb_at == SIZE_MAX)
+                tomb_at = at;
+            at = (at + 1) & mask;
+            continue;
         }
         const char *have = b->pool + b->recs[idx].path_off;
         if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
@@ -157,7 +180,9 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
     r->path_off = path_off;
     r->vol_x100 = -1;
     r->chapter_x100 = -1;
-    if (empty_slot)
+    if (tomb_at != SIZE_MAX)
+        b->slots[tomb_at] = (uint32_t)b->rec_count;
+    else if (empty_slot)
         b->slots[at] = (uint32_t)b->rec_count;
     b->rec_count++;
     *created = true;
@@ -167,15 +192,21 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
 /* Undo a just-created record (always the last one) whose parse fill
  * failed, e.g. pool full: a half-filled record left in the index would
  * carry UINT32_MAX string offsets into sort/serialize. */
-static void drop_created(picco_libidx_builder_t *b, picco_libidx_rec_t *r)
+static void drop_created(picco_libidx_builder_t *b, picco_libidx_rec_t *r,
+                         size_t pool_snapshot)
 {
     uint32_t idx = (uint32_t)(r - b->recs);
     for (size_t i = 0; i < b->slot_cap; ++i)
         if (b->slots[i] == idx)
-            b->slots[i] = UINT32_MAX;
+            b->slots[i] = LIBIDX_TOMBSTONE;  /* keep probe chains intact */
     memset(r, 0, sizeof(*r));
     if (b->rec_count > 0)
         b->rec_count--;
+    /* Roll back path/parse strings appended for the failed unit; no
+     * live record references offsets >= snapshot (series dedup only
+     * returns earlier offsets). */
+    if (pool_snapshot >= 1 && pool_snapshot < b->pool_len)
+        b->pool_len = pool_snapshot;
 }
 
 /* Fill parse-derived fields once, when the unit is first seen.
@@ -265,16 +296,14 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         const char *unit = ncomp == 3 ? comp[1] : ncomp == 4 ? comp[2] : prev;
         size_t unit_clen = ncomp == 3 ? clen[1] : ncomp == 4 ? clen[2] : prev_len;
         size_t unit_len = (size_t)(unit + unit_clen - path);
+        size_t pool_snap = b->pool_len;
         r = unit_rec(b, path, unit_len, &created);
         if (!r) {
             b->dropped++;
             return false;
         }
         if (created) {
-            size_t nl = unit_clen < sizeof(name) - 1 ? unit_clen
-                                                     : sizeof(name) - 1;
-            memcpy(name, unit, nl);
-            name[nl] = '\0';
+            copy_trunc_utf8(name, sizeof(name), unit, unit_clen);
             const char *par = NULL;
             if (ncomp >= 4) {
                 /* Parent = folder above the chapter unit, however
@@ -295,15 +324,12 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                     pl0 = prev3_len;
                 }
                 if (pc) {
-                    size_t pl = pl0 < sizeof(parent) - 1 ? pl0
-                                                         : sizeof(parent) - 1;
-                    memcpy(parent, pc, pl);
-                    parent[pl] = '\0';
+                    copy_trunc_utf8(parent, sizeof(parent), pc, pl0);
                     par = parent;
                 }
             }
             if (!fill_parsed(b, r, name, par, PICCO_LIB_KIND_MANGA)) {
-                drop_created(b, r);
+                drop_created(b, r, pool_snap);
                 b->dropped++;
                 return false;
             }
@@ -313,28 +339,23 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
             r->pages++;
     } else if (is_book_file(last, last_len)) {
         /* A book file, or a .cbz chapter on either shelf. */
+        size_t pool_snap = b->pool_len;
         r = unit_rec(b, path, len, &created);
         if (!r) {
             b->dropped++;
             return false;
         }
         if (created) {
-            size_t nl = last_len < sizeof(name) - 1 ? last_len
-                                                    : sizeof(name) - 1;
-            memcpy(name, last, nl);
-            name[nl] = '\0';
+            copy_trunc_utf8(name, sizeof(name), last, last_len);
             const char *par = NULL;
             if (ncomp >= 3) { /* folder above the file may name a series */
-                size_t pl = prev_len < sizeof(parent) - 1
-                                ? prev_len : sizeof(parent) - 1;
-                memcpy(parent, prev, pl);
-                parent[pl] = '\0';
+                copy_trunc_utf8(parent, sizeof(parent), prev, prev_len);
                 par = parent;
             }
             picco_lib_kind_t kind = manga ? PICCO_LIB_KIND_MANGA
                                           : PICCO_LIB_KIND_BOOK;
             if (!fill_parsed(b, r, name, par, kind)) {
-                drop_created(b, r);
+                drop_created(b, r, pool_snap);
                 b->dropped++;
                 return false;
             }

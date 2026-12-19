@@ -190,17 +190,31 @@ size_t picco_textnorm_decode(const char *in, size_t len, uint32_t *cp)
     if (c < 0x80) { if (cp) *cp = c; return 1; }
     int need = (c >= 0xF0 && c <= 0xF4) ? 4 : (c >= 0xE0 && c <= 0xEF) ? 3 :
                (c >= 0xC2 && c <= 0xDF) ? 2 : 0;
-    if (need && (size_t)need <= len) {
-        uint32_t v = c & (need == 2 ? 0x1F : need == 3 ? 0x0F : 0x07);
-        int ok = 1;
-        for (int i = 1; i < need; i++) {
-            if ((p[i] & 0xC0) != 0x80) { ok = 0; break; }
-            v = (v << 6) | (p[i] & 0x3F);
-        }
-        uint32_t min = need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000;
-        if (ok && v >= min && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF)) {
-            if (cp) *cp = v;
+    if (need) {
+        /* All available continuation bytes valid? Then this is UTF-8
+         * (possibly corrupt/truncated), not CP1252: consume the whole
+         * sequence as one '?' instead of expanding each byte into
+         * garbage punctuation. A lone CP1252 byte followed by ASCII
+         * has no valid continuation and keeps the 1-byte fallback. */
+        size_t avail = len < (size_t)need ? len : (size_t)need;
+        int cont_ok = avail > 1;
+        for (size_t i = 1; i < avail; i++)
+            if ((p[i] & 0xC0) != 0x80) cont_ok = 0;
+        if (cont_ok && (size_t)need <= len) {
+            uint32_t v = c & (need == 2 ? 0x1F : need == 3 ? 0x0F : 0x07);
+            for (int i = 1; i < need; i++)
+                v = (v << 6) | (p[i] & 0x3F);
+            uint32_t min = need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000;
+            if (v >= min && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF)) {
+                if (cp) *cp = v;
+                return (size_t)need;
+            }
+            if (cp) *cp = 0xFFFD;   /* overlong / surrogate / >U+10FFFF */
             return (size_t)need;
+        }
+        if (cont_ok) {              /* truncated valid prefix at end */
+            if (cp) *cp = 0xFFFD;
+            return len;
         }
     }
     /* Lone high byte: Windows-1252 / Latin-1 book text. */
@@ -222,7 +236,7 @@ static size_t walk(const char *in, size_t len, char *out, size_t cap)
         size_t n = picco_textnorm_cp(cp, rep, sizeof(rep));
         int is_question = (n == 1 && rep[0] == '?' && cp != '?');
         if (is_question && prev_question) continue;
-        prev_question = is_question;
+        if (n > 0) prev_question = is_question;  /* dropped chars keep run */
         if (out) {
             if (o + n >= cap) break;      /* keep room for NUL, never split */
             memcpy(out + o, rep, n);

@@ -3718,7 +3718,8 @@ static void render_home(Screen &screen)
     char line[80];
     char nm[64];
     name_without_ext(s_doc_title[0] ? s_doc_title : "Open a book from Books", nm, sizeof(nm));
-    snprintf(line, sizeof(line), "%.30s", nm);
+    ellipsize_to(line, sizeof(line), FONT_M20, nm,
+                 card.x + card.width - tx - 16);
     draw_text(tx, card.y + 30, FONT_M20, line, ink);
     if (s_doc_path[0] && s_doc_pct >= 0) {
         Rect bar{(int16_t)tx, (int16_t)(card.y + 64), (int16_t)(card.x + card.width - tx - 74), 12};

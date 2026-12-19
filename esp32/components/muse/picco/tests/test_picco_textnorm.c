@@ -73,6 +73,16 @@ int main(void)
     assert(picco_textnorm_len(NULL, 0) == 0);
     assert(!picco_textnorm_needed(NULL, 0));
 
+    /* Invalid-but-well-formed UTF-8: one '?' per sequence, no garbage
+     * expansion; truncated prefix at end likewise; lone CP1252 kept. */
+    check("a\xE0\x80\xAF" "b", "a?b");          /* overlong */
+    check("a\xED\xA0\x80" "b", "a?b");          /* surrogate */
+    check("a\xF4\x90\x80\x80" "b", "a?b");      /* > U+10FFFF */
+    check("a\xE4\xB8", "a?");                    /* truncated */
+    check("\x93x\x94", "\"x\"");               /* lone CP1252 quotes */
+    /* '?' run survives dropped emoji between unsupported chars. */
+    check("\xD7\xA9\xF0\x9F\x98\x80\xD7\xA9", "?");
+
     printf("picco_textnorm OK\n");
     return 0;
 }
