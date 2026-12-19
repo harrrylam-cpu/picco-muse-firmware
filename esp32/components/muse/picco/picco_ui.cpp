@@ -6671,7 +6671,7 @@ static void render_app(Screen &screen)
                          true, Color::DarkGray);
             return;
         }
-        if (s_app_idx >= n || s_app_idx < 0) s_app_idx = 0;
+        s_app_idx = ((s_app_idx % n) + n) % n;   /* deck shrank: wrap, don't restart */
         const cJSON *card = cJSON_GetArrayItem(cards, s_app_idx);
         const cJSON *front = cJSON_GetArrayItem(card, 0), *back = cJSON_GetArrayItem(card, 1);
         char pos[24];
@@ -6684,7 +6684,10 @@ static void render_app(Screen &screen)
         draw_wrapped(cr.x + 20, cr.y + 120, cr.width - 40, FONT_M28, front_s, 4, 8, true);
         if (s_app_flag) {
             t.fill(Rect{(int16_t)(cr.x + 40), (int16_t)(cr.y + 300), (int16_t)(cr.width - 80), 2}, Paint::solid(Color::Black));
-            draw_wrapped(cr.x + 20, cr.y + 330, cr.width - 40, FONT_M20, cJSON_IsString(back) ? back->valuestring : "", 5, 6, true);
+            draw_wrapped(cr.x + 20, cr.y + 330, cr.width - 40, FONT_M20,
+                         cJSON_IsString(back) && back->valuestring[0]
+                             ? back->valuestring : "(blank answer)",
+                         5, 6, true);
         }
         screen.frame().hit(cr, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         draw_text_centered(g_w / 2, g_h - 50, FONT_M14, s_app_flag ? "Down: next card" : "Power or tap: flip", Color::DarkGray);
@@ -6764,9 +6767,21 @@ static void render_app(Screen &screen)
         }
         s_app_idx = ((s_app_idx % n) + n) % n;
         const cJSON *l = cJSON_GetArrayItem(lines, s_app_idx);
-        draw_wrapped(40, 220, g_w - 80, FONT_M20, cJSON_IsString(l) ? l->valuestring : "", 9, 10, true);
+        char pos[24];
+        snprintf(pos, sizeof(pos), "%d / %d", s_app_idx + 1, n);
+        draw_text_centered(g_w / 2, 100, FONT_M14, pos, Color::DarkGray);
+        /* Blank/non-string lines are a card, not an empty page. */
+        draw_wrapped(40, 220, g_w - 80, FONT_M20,
+                     cJSON_IsString(l) && l->valuestring[0]
+                         ? l->valuestring : "(blank quote)",
+                     9, 10, true);
+        /* Tap-only (Harry): the quote itself is the next button,
+         * like the flashcard - side buttons alone stranded it. */
+        screen.frame().hit(Rect{14, 140, (int16_t)(g_w - 28), 420},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         draw_pet(screen, g_w / 2 - 30, g_h - 170, 6, PET_HAPPY);
-        draw_text_centered(g_w / 2, g_h - 50, FONT_M14, "Down: another one", Color::DarkGray);
+        draw_text_centered(g_w / 2, g_h - 50, FONT_M14,
+                           "Tap or Down: another - Up: back", Color::DarkGray);
     } else if (strcmp(type, "countdown") == 0) {
         const cJSON *date = app_list("date"), *label = app_list("label");
         int y = 0, m = 0, d = 0;
@@ -6882,7 +6897,11 @@ static void apps_key(int key)
         }
         s_timer_left_drawn = -1;
     } else if (strcmp(type, "quotes") == 0) {
-        s_app_idx += key == PICCO_KEY_UP ? -1 : 1;
+        int n = app_array_size("lines");
+        if (n > 0) {   /* wrap in range, never grow unbounded */
+            s_app_idx = ((s_app_idx % n) + n) % n;
+            s_app_idx = (s_app_idx + (key == PICCO_KEY_UP ? n - 1 : 1)) % n;
+        } else s_app_idx = 0;
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         if (key == PICCO_KEY_SELECT && heavy_gate("Weather")) {
             if (strcmp(type, "weather") == 0) {

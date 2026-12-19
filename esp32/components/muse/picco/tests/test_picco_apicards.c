@@ -314,6 +314,45 @@ int main(void)
         "[{\"id\":\"5cebf1e43d0f4a073c4bc44d\",\"code\":\"99999\"}]",
         tid, sizeof(tid)));
 
+    /* Alerts: the warning beats an earlier statement. */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"special weather statement\","
+        "\"alert_type\":\"statement\",\"feature_name_en\":\"Metro Vancouver\"}},"
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"feature_name_en\":\"Metro Vancouver\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind warning") != NULL);
+    CHECK(strstr(sub, "warning") != NULL);
+    /* Lemmy: unusable top post doesn't freeze the card. */
+    CHECK(picco_api_parse_lemmy(
+        "{\"posts\":[{\"post\":{\"name\":\"\\u4e2d\\u6587\\u6807\\u9898\"},"
+        "\"counts\":{\"score\":9,\"comments\":9}},"
+        "{\"post\":{\"name\":\"Second post wins here\"},"
+        "\"counts\":{\"score\":42,\"comments\":7}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Second post") != NULL);
+    CHECK(strstr(sub, "42 points") != NULL);
+    /* NASA entities decode; unknown ones never print literally;
+     * plain ampersand text stays literal. */
+    CHECK(picco_api_parse_nasa(
+        "<rss><channel><item>"
+        "<title>It&#8217;s Orion &mdash; again</title>"
+        "<description>A&nbsp;nebula &bogus; glows &#x201C;bright&#x201D;"
+        " near R&amp;D stars</description>"
+        "</item></channel></rss>",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "It's Orion - again") != NULL);
+    CHECK(strstr(body, "A nebula") != NULL);
+    CHECK(strstr(body, "&bogus;") == NULL);
+    CHECK(strstr(body, "&#") == NULL);
+    CHECK(strstr(body, "\"bright\"") != NULL);
+    /* NBSP in provider text stays a space, words don't glue. */
+    CHECK(picco_api_parse_wiki(
+        "{\"title\":\"Test\",\"extract\":\"10\\u00a0km of caf\\u00e9\"}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "10 km") != NULL);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

@@ -274,6 +274,13 @@ static void card_text(char *dst, size_t cap, const char *src)
                 else if (cp == 0xDD || cp == 0xFD || cp == 0xFF) rep = 'y';
                 else if (cp == 0xDF) rep = 's';
                 p++;
+            } else if (c == 0xC2 && p[1] >= 0xA0 && p[1] <= 0xBF) {
+                /* NBSP must stay a space or words glue together
+                 * ("10 km" -> "10km"); degree/middot likewise. */
+                if (p[1] == 0xA0 || p[1] == 0xB0) rep = ' ';
+                else if (p[1] == 0xAB || p[1] == 0xBB) rep = '"';
+                else if (p[1] == 0xB7) rep = '.';
+                p++;
             } else if (c == 0xE2 && p[1] == 0x80 && p[2]) {
                 if (p[2] == 0x98 || p[2] == 0x99) rep = '\'';
                 else if (p[2] == 0x9C || p[2] == 0x9D) rep = '"';
@@ -287,7 +294,7 @@ static void card_text(char *dst, size_t cap, const char *src)
             c = (unsigned char)rep;
         }
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
-        if (c < 0x20) continue;
+        if (c < 0x20 || c == 0x7f) continue;
         if (c == ' ' && space) continue;
         space = c == ' ';
         if (o + 5 >= cap) {                   /* room for "..." + NUL */
@@ -319,9 +326,12 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
         snprintf(body, body_cap, "No weather alerts for Metro Vancouver.");
         snprintf(sub, sub_cap, "Environment Canada");
     } else if (ok) {
-        /* First feature with a usable name wins: one malformed
-         * feature must not hide a real warning behind it. */
+        /* Most severe usable feature wins: a statement listed
+         * first must not hide the warning behind it, and one
+         * malformed feature must not hide either. */
         ok = false;
+        int best_score = -1;
+        char best_body[192] = "", best_type[32] = "";
         const cJSON *feat;
         cJSON_ArrayForEach(feat, feats) {
             const cJSON *props =
@@ -336,16 +346,38 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
             char aclean[64] = {0}, tclean[32] = {0};
             if (area) card_text(aclean, sizeof(aclean), area);
             if (type) card_text(tclean, sizeof(tclean), type);
+            /* Severity from type, else the name itself. */
+            const char *sev = tclean[0] ? tclean : clean;
+            int score = 0;
+            for (const char *s = sev; *s; s++) {
+                char w[10];
+                size_t wi = 0;
+                while (s[wi] && wi < sizeof(w) - 1) {
+                    char ch = s[wi];
+                    w[wi++] = (char)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+                }
+                w[wi] = '\0';
+                if (strncmp(w, "warning", 7) == 0) score = 3;
+                else if (score < 2 && strncmp(w, "watch", 5) == 0) score = 2;
+                else if (score < 1 && strncmp(w, "advisory", 8) == 0) score = 1;
+                if (score == 3) break;
+            }
+            if (score <= best_score) continue;
+            best_score = score;
             if (aclean[0])
-                snprintf(body, body_cap, "%.90s - %.60s", clean, aclean);
+                snprintf(best_body, sizeof(best_body), "%.90s - %.60s",
+                         clean, aclean);
             else
-                snprintf(body, body_cap, "%.150s", clean);
-            int n = cJSON_GetArraySize(feats);
-            snprintf(sub, sub_cap, "Environment Canada %.20s%s",
-                     tclean[0] ? tclean : "alert",
-                     n > 1 ? " (+more nearby)" : "");
+                snprintf(best_body, sizeof(best_body), "%.150s", clean);
+            snprintf(best_type, sizeof(best_type), "%s", tclean);
             ok = true;
-            break;
+        }
+        if (ok) {
+            int n = cJSON_GetArraySize(feats);
+            snprintf(body, body_cap, "%s", best_body);
+            snprintf(sub, sub_cap, "Environment Canada %.20s%s",
+                     best_type[0] ? best_type : "alert",
+                     n > 1 ? " (+more nearby)" : "");
         }
     }
     cJSON_Delete(root);
@@ -359,12 +391,26 @@ bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
     cJSON *root = cJSON_Parse(json);
     if (!root) return false;
     const cJSON *posts = cJSON_GetObjectItemCaseSensitive(root, "posts");
-    const cJSON *p0 = cJSON_IsArray(posts) ? cJSON_GetArrayItem(posts, 0) : NULL;
-    const cJSON *post = p0 ? cJSON_GetObjectItemCaseSensitive(p0, "post") : NULL;
-    const char *name = str_field(post, "name");
-    bool ok = name != NULL;
+    /* First post whose title survives card_text wins: a CJK-only
+     * or malformed top post must not freeze the card on its old
+     * cache when the reply carries more posts. */
+    const cJSON *p0 = NULL;
+    bool ok = false;
+    if (cJSON_IsArray(posts)) {
+        const cJSON *cand;
+        cJSON_ArrayForEach(cand, posts) {
+            const cJSON *post =
+                cJSON_GetObjectItemCaseSensitive(cand, "post");
+            const char *name = str_field(post, "name");
+            if (!name) continue;
+            card_text(body, body_cap, name);
+            if (!body[0]) continue;
+            p0 = cand;
+            ok = true;
+            break;
+        }
+    }
     if (ok) {
-        card_text(body, body_cap, name);
         const cJSON *counts = cJSON_GetObjectItemCaseSensitive(p0, "counts");
         double score = 0, comments = 0;
         if (num_field(counts, "score", &score) &&
@@ -427,7 +473,64 @@ static bool xml_tag_text(const char *from, const char *tag,
     return out[0] != '\0';
 }
 
-/* Strip HTML tags + the common entities, in place-ish via dst. */
+/* One HTML entity body (between & and ;) as a card character.
+ * APOD text is full of &#8217; / &mdash; / &nbsp; - undecoded,
+ * they printed literally on the card. Unknown entities become a
+ * space, never literal "&foo;" text and never glued words. */
+static char entity_char(const char *e, size_t n)
+{
+    static const struct { const char *name; char ch; } NAMED[] = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'},
+        {"apos", '\''}, {"nbsp", ' '}, {"mdash", '-'}, {"ndash", '-'},
+        {"hellip", '.'}, {"rsquo", '\''}, {"lsquo", '\''},
+        {"rdquo", '"'}, {"ldquo", '"'}, {"deg", ' '}, {"middot", '.'},
+        {"bull", '.'}, {"laquo", '"'}, {"raquo", '"'}, {"times", 'x'},
+        {"divide", '/'}, {"eacute", 'e'}, {"egrave", 'e'},
+        {"agrave", 'a'}, {"ccedil", 'c'}, {"ntilde", 'n'},
+        {"ouml", 'o'}, {"uuml", 'u'}, {"auml", 'a'}, {"copy", ' '},
+        {"reg", ' '}, {"trade", ' '}, {"minus", '-'},
+    };
+    if (n && e[0] == '#') {
+        long cp = 0;
+        bool any = false;
+        size_t i = 1;
+        int base = 10;
+        if (i < n && (e[i] == 'x' || e[i] == 'X')) { base = 16; i++; }
+        for (; i < n; i++) {
+            int d = e[i] >= '0' && e[i] <= '9' ? e[i] - '0' :
+                    base == 16 && e[i] >= 'a' && e[i] <= 'f' ? e[i] - 'a' + 10 :
+                    base == 16 && e[i] >= 'A' && e[i] <= 'F' ? e[i] - 'A' + 10 : -1;
+            if (d < 0) return ' ';
+            cp = cp * base + d;
+            if (cp > 0x10FFFF) return ' ';
+            any = true;
+        }
+        if (!any) return ' ';
+        if (cp >= 32 && cp < 127) return (char)cp;
+        if (cp == 8216 || cp == 8217) return '\'';
+        if (cp == 8220 || cp == 8221) return '"';
+        if (cp == 8211 || cp == 8212 || cp == 8722) return '-';
+        if (cp == 8230) return '.';
+        if (cp >= 192 && cp <= 255) {   /* Latin-1 letters, base form */
+            if (cp <= 198 || (cp >= 224 && cp <= 230)) return 'a';
+            if (cp == 199 || cp == 231) return 'c';
+            if (cp <= 203 || (cp >= 232 && cp <= 235)) return 'e';
+            if (cp <= 207 || (cp >= 236 && cp <= 239)) return 'i';
+            if (cp == 209 || cp == 241) return 'n';
+            if (cp <= 216 || (cp >= 242 && cp <= 248)) return 'o';
+            if (cp <= 220 || (cp >= 249 && cp <= 252)) return 'u';
+            if (cp == 221 || cp == 253 || cp == 255) return 'y';
+        }
+        return ' ';
+    }
+    for (size_t i = 0; i < sizeof(NAMED) / sizeof(NAMED[0]); i++)
+        if (strlen(NAMED[i].name) == n &&
+            strncmp(e, NAMED[i].name, n) == 0)
+            return NAMED[i].ch;
+    return ' ';
+}
+
+/* Strip HTML tags + entities, in place-ish via dst. */
 static void strip_html_text(char *dst, size_t cap, const char *src)
 {
     char raw[512];
@@ -437,12 +540,21 @@ static void strip_html_text(char *dst, size_t cap, const char *src)
         if (*p == '<') { in_tag = true; continue; }
         if (*p == '>') { in_tag = false; raw[o++] = ' '; continue; }
         if (in_tag) continue;
-        if (strncmp(p, "&amp;", 5) == 0) { raw[o++] = '&'; p += 4; continue; }
-        if (strncmp(p, "&lt;", 4) == 0) { raw[o++] = '<'; p += 3; continue; }
-        if (strncmp(p, "&gt;", 4) == 0) { raw[o++] = '>'; p += 3; continue; }
-        if (strncmp(p, "&quot;", 6) == 0) { raw[o++] = '"'; p += 5; continue; }
-        if (strncmp(p, "&#39;", 5) == 0 || strncmp(p, "&apos;", 6) == 0) {
-            raw[o++] = '\''; p += (p[1] == '#') ? 4 : 5; continue;
+        if (*p == '&') {
+            /* Entity: & + 2..10 alnum/# + ; - "R&D" and "AT&T;"
+             * are text, not entities, and stay literal. */
+            size_t n = 0;
+            while (n < 11 && p[1 + n] &&
+                   ((p[1 + n] >= 'a' && p[1 + n] <= 'z') ||
+                    (p[1 + n] >= 'A' && p[1 + n] <= 'Z') ||
+                    (p[1 + n] >= '0' && p[1 + n] <= '9') ||
+                    p[1 + n] == '#'))
+                n++;
+            if (n >= 2 && p[1 + n] == ';') {
+                raw[o++] = entity_char(p + 1, n);
+                p += n + 1;
+                continue;
+            }
         }
         raw[o++] = *p;
     }
@@ -910,7 +1022,10 @@ static char *fetch_json(const char *url)
     s_last_http_code = code;
     s_last_bytes = 0;
     if (code != 200)
-        ESP_LOGW(TAG, "card fetch failed HTTP %d: %.80s", code, url);
+        /* No URL in the log: the stocks URL carries the sync
+         * token, and logs are auto-sent as diagnostics. The
+         * card_result line names the source instead. */
+        ESP_LOGW(TAG, "card fetch failed HTTP %d", code);
     if (c && code == 200) {
         int n;
         ok = true;
