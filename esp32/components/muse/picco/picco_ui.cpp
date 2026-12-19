@@ -1236,7 +1236,13 @@ static bool wifi_online(char *ssid, size_t cap)
     if (!n || esp_netif_get_ip_info(n, &ip) != ESP_OK || ip.ip.addr == 0) return false;
     if (ssid && cap) {
         wifi_ap_record_t ap = {};
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) strlcpy(ssid, (const char *)ap.ssid, cap);
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            /* ap.ssid is 32 bytes, not NUL-terminated at full length:
+             * strlcpy would read on into the BSSID. */
+            size_t sl = strnlen((const char *)ap.ssid, sizeof(ap.ssid));
+            if (sl >= cap) sl = cap - 1;
+            memcpy(ssid, ap.ssid, sl); ssid[sl] = '\0';
+        }
     }
     return true;
 }
@@ -3919,8 +3925,17 @@ static void render_connect(Screen &screen)
     picco_update_status_t up = {};
     picco_update_get_status(&up);
     char status[4][96];
-    snprintf(status[0], sizeof(status[0]), "%s. %s", online ? (ssid[0] ? ssid : "Online") : "Offline",
-             muse_status_text());
+    {
+        wifi_ap_record_t ap = {};
+        int rssi = (online && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? ap.rssi : 0;
+        if (online && rssi)
+            snprintf(status[0], sizeof(status[0]), "%s (%d dBm). %s",
+                     ssid[0] ? ssid : "Online", rssi, muse_status_text());
+        else
+            snprintf(status[0], sizeof(status[0]), "%s. %s",
+                     online ? (ssid[0] ? ssid : "Online") : "Offline",
+                     muse_status_text());
+    }
     picco_pair_status_t ps = {};
     picco_pair_get_status(&ps);
     strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
@@ -14115,7 +14130,7 @@ static void auto_sync_tick(int64_t now_us)
             picco_muse_get_state(&ms);
             const char *busy = heavy_busy_what();
             if (ms.connected && !ms.busy && !busy) {
-                static char payload[4000];
+                static EXT_RAM_BSS_ATTR char payload[4000]; /* not 4K internal BSS */
                 muse_power_t pw = muse_state_power();
                 char ver[48];
                 current_version_display(ver, sizeof(ver));

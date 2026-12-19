@@ -12,6 +12,7 @@
 #include "picco_http.h"
 #include "picco_task.h"
 
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +62,7 @@ static void ring_put(char *buf, size_t cap, size_t *head, size_t *fill, const ch
 
 static size_t ring_get(const char *buf, size_t cap, size_t head, size_t fill, char *out, size_t out_cap)
 {
+    if (!out || out_cap == 0 || cap == 0) return 0;
     size_t n = fill < out_cap - 1 ? fill : out_cap - 1;
     size_t start = (head + cap - n) % cap;
     for (size_t i = 0; i < n; ++i) out[i] = buf[(start + i) % cap];
@@ -165,6 +167,18 @@ static size_t json_escape(char *out, size_t cap, const char *s, size_t n)
     return o;
 }
 
+/* snprintf into json at *o, clamped: the return is the would-be
+ * length, so adding it raw can push o past cap and underflow the
+ * next cap-o into a heap overflow (escaped lines expand 6x). */
+static void json_addf(char *json, size_t cap, size_t *o, const char *fmt, ...)
+{
+    if (*o + 1 >= cap) return;
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(json + *o, cap - *o, fmt, ap);
+    va_end(ap);
+    if (n > 0) *o += (size_t)n < cap - *o ? (size_t)n : cap - *o - 1;
+}
+
 /* Mirror this session to the spreadsheet's Logs tab: first call rewrites
  * the tab (log_session), later calls append only lines not yet sent
  * (log_append, one JSON batch). Throttled to once a minute unless a crash
@@ -180,6 +194,8 @@ static void sheet_sync(const char *gas, const char *tok)
                          esp_app_get_description()->version, reason_text(s_reason),
                          picco_safemode_active() ? " + SAFE MODE: " : "",
                          picco_safemode_reason());
+        if (n < 0) return;
+        if (n >= (int)sizeof(body)) n = (int)sizeof(body) - 1;
         if (!post_action(gas, tok, "log_session", body, (size_t)n)) return;
         s_sheet_started = true;
         s_sheet_sent = 0;
@@ -197,7 +213,7 @@ static void sheet_sync(const char *gas, const char *tok)
     ring_get(s_ring, RAM_RING, s_head, seg, raw, seg + 1);
 
     size_t cap = seg * 2 + RTC_RING * 2 + 1024, o = 0;
-    o += (size_t)snprintf(json + o, cap - o, "{\"lines\":[");
+    json_addf(json, cap, &o, "{\"lines\":[");
     int lines = 0;
     /* After a crash, the previous start-up's tail goes first. */
     const char *srcs[2] = {s_prev, raw};
@@ -205,7 +221,7 @@ static void sheet_sync(const char *gas, const char *tok)
     for (int s = 0; s < 2; ++s) {
         const char *p = srcs[s];
         if (!p) continue;
-        while (*p && lines < 400 && o + 512 < cap) {
+        while (*p && lines < 400 && o + 1024 < cap) {
             const char *eol = strchr(p, '\n');
             size_t ln = eol ? (size_t)(eol - p) : strlen(p);
             if (ln > 400) ln = 400;
@@ -217,10 +233,10 @@ static void sheet_sync(const char *gas, const char *tok)
                     const char *close = memchr(p, ')', ln < 16 ? ln : 16);
                     if (close) snprintf(tbuf, sizeof(tbuf), "%.*s", (int)(close - p - 3), p + 3);
                 }
-                o += (size_t)snprintf(json + o, cap - o, "%s{\"t\":\"%s\",\"level\":\"%c\",\"line\":\"",
-                                      lines ? "," : "", tbuf, level == ' ' ? '-' : level);
+                json_addf(json, cap, &o, "%s{\"t\":\"%s\",\"level\":\"%c\",\"line\":\"",
+                          lines ? "," : "", tbuf, level == ' ' ? '-' : level);
                 o += json_escape(json + o, cap - o, p, ln);
-                o += (size_t)snprintf(json + o, cap - o, "\"}");
+                json_addf(json, cap, &o, "\"}");
                 lines++;
             }
             if (!eol) { if (s == 1) raw_consumed = seg; break; }
@@ -228,7 +244,7 @@ static void sheet_sync(const char *gas, const char *tok)
             if (s == 1) raw_consumed = (size_t)(p - raw);
         }
     }
-    o += (size_t)snprintf(json + o, cap - o, "]}");
+    json_addf(json, cap, &o, "]}");
     if (lines && post_action(gas, tok, "log_append", json, o)) {
         /* Only advance past raw bytes actually sent; lines past the
          * 400-line/buffer cap go in the next batch, not dropped. */
@@ -271,6 +287,8 @@ bool picco_logs_upload(const char *why)
     }
     if (n < (int)cap) n += (int)ring_get(s_ring, RAM_RING, s_head, s_fill, body + n, cap - n);
 
+    if (n < 0) n = 0;
+    if (n >= (int)cap) n = (int)cap - 1;
     bool ok = post_action(gas, tok, "log", body, (size_t)n);
     free(body);
     sheet_sync(gas, tok);   /* Logs tab mirror; failure never blocks the above */

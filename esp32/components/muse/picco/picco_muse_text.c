@@ -163,7 +163,7 @@ static bool ensure_buffers(void)
     if (!s_reply) s_reply = psram(REPLY_MAX);
     if (!s_reply_snap) s_reply_snap = psram(REPLY_MAX);
     if (!s_line) s_line = psram(SUB_LINE_MAX);
-    return s_committed && s_delta && s_reply && s_line;
+    return s_committed && s_delta && s_reply && s_reply_snap && s_line; /* snap memcpy'd unchecked */
 }
 
 /* Give up the heavy slot. Caller holds s_lock. If sync parked for
