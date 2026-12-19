@@ -2,6 +2,7 @@
 #include "picco_lockcards.h"
 
 #include <string.h>
+#include <strings.h>
 
 int picco_lock_next(int cur, int count, int dir)
 {
@@ -93,6 +94,8 @@ void picco_lock_moon(int64_t unix_time, int *illum_pct, const char **name)
      * month 29.53058867 days = 2551443 seconds (rounded). */
     const int64_t known_new = 947182440LL;
     const int64_t synodic_s = 2551443LL;
+    if (unix_time < 0) unix_time = 0;            /* unset clock */
+    if (unix_time > 4102444800LL) unix_time = 4102444800LL; /* 2100 */
     int64_t age_s = (unix_time - known_new) % synodic_s;
     if (age_s < 0) age_s += synodic_s;
     /* Phase fraction in thousandths, then illumination via a cosine
@@ -119,6 +122,20 @@ void picco_lock_moon(int64_t unix_time, int *illum_pct, const char **name)
     }
 }
 
+/* Length of s[0..n) with a trailing *incomplete* UTF-8 sequence
+ * removed. A complete multi-byte char ending exactly at the cut
+ * is kept (the old trim dropped it too). */
+static size_t utf8_fit_len(const char *s, size_t n)
+{
+    size_t i = n;
+    while (i && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (!i) return 0;
+    unsigned char lead = (unsigned char)s[i - 1];
+    if (lead < 0xC0) return n;                    /* ASCII tail */
+    size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+    return n - (i - 1) < need ? i - 1 : n;
+}
+
 /* Copy one line of src (up to cap-1), trimming spaces, markdown
  * heading marks and wrapping asterisks. Returns the line length. */
 static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
@@ -133,8 +150,7 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
     memcpy(out, src, n);
     out[n] = '\0';
     if (n < len) {   /* don't end on a split UTF-8 sequence */
-        while (n && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
-        if (n && (unsigned char)out[n - 1] >= 0xC0) n--;
+        n = utf8_fit_len(out, n);
         out[n] = '\0';
     }
     /* A truncated headline should not end mid-word if it can help it. */
@@ -157,7 +173,12 @@ bool picco_lock_headline(const char *briefing, char *out, size_t cap)
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         char line[192];
         clean_line(p, len, line, sizeof(line));
-        if (strncmp(line, "OPTIONS", 7) == 0) break;
+        /* Only the marker itself ends the scan: a headline like
+         * "OPTIONS trading surges..." is content, not the block. */
+        if (strncasecmp(line, "OPTIONS", 7) == 0 &&
+            (line[7] == '\0' || line[7] == ':' ||
+             (line[7] == ' ' && line[8] >= '0' && line[8] <= '9')))
+            break;
         bool bullet = line[0] == '-' && line[1] == ' ';
         if (bullet && prev[0]) {
             /* Article-per-page format: the line above the first
@@ -189,10 +210,26 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
     out[0] = '\0';
     const char *base = strrchr(filename, '/');
     base = base ? base + 1 : filename;
-    /* Strip a leading YYYY-MM-DD_ / YYYY-MM-DD- date prefix. */
+    /* Strip a leading YYYY-MM-DD_ / YYYY-MM-DD- date prefix, but
+     * only a real date: 2026-99-99_ is part of the name. */
     if (strlen(base) > 11 && base[4] == '-' && base[7] == '-' &&
-        (base[10] == '_' || base[10] == '-' || base[10] == ' '))
-        base += 11;
+        (base[10] == '_' || base[10] == '-' || base[10] == ' ')) {
+        bool digits = true;
+        for (int i = 0; i < 10; i++)
+            if (i != 4 && i != 7 && (base[i] < '0' || base[i] > '9'))
+                digits = false;
+        int y = digits ? (base[0]-'0')*1000 + (base[1]-'0')*100 +
+                         (base[2]-'0')*10 + (base[3]-'0') : 0;
+        int mo = digits ? (base[5]-'0')*10 + (base[6]-'0') : 0;
+        int d = digits ? (base[8]-'0')*10 + (base[9]-'0') : 0;
+        static const int mdays[12] =
+            {31,28,31,30,31,30,31,31,30,31,30,31};
+        int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
+        if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
+            dmax = 29;
+        if (y >= 2000 && y <= 2100 && d >= 1 && d <= dmax)
+            base += 11;
+    }
     size_t len = strlen(base);
     const char *dot = strrchr(base, '.');
     if (dot && dot > base && strlen(dot) <= 5) len = (size_t)(dot - base);
@@ -207,8 +244,7 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
     }
     while (n && out[n - 1] == ' ') n--;
     if (n == cap - 1) {   /* truncated: no split UTF-8 at the cut */
-        while (n && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
-        if (n && (unsigned char)out[n - 1] >= 0xC0) n--;
+        n = utf8_fit_len(out, n);
         while (n && out[n - 1] == ' ') n--;
     }
     out[n] = '\0';

@@ -244,6 +244,24 @@ int main(void)
         CHECK(picco_cantonese_xp_today(&s2, 20261201) == 20);
     }
 
+    {
+        /* Corrupt counters saturate instead of wrapping. */
+        picco_cantonese_progress_t p = {0};
+        p.xp_today = 2000000000; p.xp_total = 2000000000;
+        p.streak = 2000000000; p.lessons_done = 2000000000;
+        p.last_day = 20261218;
+        picco_cantonese_add_xp(&p, 50, 20261218);
+        CHECK(p.xp_today > 0 && p.xp_total > 0);
+        picco_cantonese_complete_lesson(&p, 20261219);
+        CHECK(p.streak > 0 && p.lessons_done > 0);
+        CHECK(picco_cantonese_effective_streak(&p, 20261219) == 36500);
+        picco_cantonese_add_xp(NULL, 10, 20261219);
+        picco_cantonese_complete_lesson(NULL, 20261219);
+        CHECK(picco_cantonese_xp_today(NULL, 20261219) == 0);
+        CHECK(picco_cantonese_progress_done(NULL) == 0);
+        CHECK(picco_cantonese_progress_total(NULL) == 0);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

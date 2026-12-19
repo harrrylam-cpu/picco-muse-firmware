@@ -48,7 +48,9 @@ static const char *const CAT_NAMES[PICCO_WORD_CATS] = {
 
 static uint32_t rng_next(picco_words_t *g)
 {
-    uint32_t s = g->rng;
+    /* 0 sticks xorshift at 0 forever: pick_learn would spin
+     * when last_learn == 0 on an uninitialised struct. */
+    uint32_t s = g->rng ? g->rng : 0x9E3779B9u;
     s ^= s << 13;
     s ^= s >> 17;
     s ^= s << 5;
@@ -92,6 +94,7 @@ static int pick_learn(picco_words_t *g)
  * CAT among CAR and SUN), all distinct, answer in a random slot. */
 static void deal_choices(picco_words_t *g)
 {
+    g->word = clamp_word(g->word);
     int cand[PICCO_WORD_COUNT];
     int n = 0;
     for (int i = 0; i < PICCO_WORD_COUNT; i++)
@@ -123,6 +126,8 @@ static void deal(picco_words_t *g)
         /* Quiz: ask for one of the two words just learned. */
         g->mode = PICCO_WORDS_QUIZ;
         int a = g->recent[0], b = g->recent[1];
+        if (a >= PICCO_WORD_COUNT) a = -1;
+        if (b >= PICCO_WORD_COUNT) b = -1;
         if (a >= 0 && b >= 0 && a != b)
             g->word = rng_below(g, 2) ? a : b;
         else if (a >= 0)
@@ -143,8 +148,9 @@ static void deal(picco_words_t *g)
 
 void picco_words_init(picco_words_t *g, uint32_t seed, int stars)
 {
+    if (!g) return;
     g->rng = seed ? seed : 0xC47u;
-    g->stars = stars > 0 ? stars : 0;
+    g->stars = stars > 0 ? (stars > 1000000 ? 1000000 : stars) : 0;
     g->round = 0;
     g->recent[0] = g->recent[1] = -1;
     g->last_learn = -1;
@@ -153,15 +159,16 @@ void picco_words_init(picco_words_t *g, uint32_t seed, int stars)
 
 void picco_words_next(picco_words_t *g)
 {
-    g->round++;
+    if (!g) return;
+    if (g->round < 1000000) g->round++;
     deal(g);
 }
 
 bool picco_words_tap_learn(picco_words_t *g)
 {
-    if (g->mode != PICCO_WORDS_LEARN || g->done) return false;
+    if (!g || g->mode != PICCO_WORDS_LEARN || g->done) return false;
     g->done = true;
-    g->stars++;
+    if (g->stars < 1000000) g->stars++;
     g->recent[1] = g->recent[0];
     g->recent[0] = g->word;
     g->last_learn = g->word;
@@ -170,12 +177,12 @@ bool picco_words_tap_learn(picco_words_t *g)
 
 int picco_words_tap_choice(picco_words_t *g, int pos)
 {
-    if (g->mode != PICCO_WORDS_QUIZ || g->done || pos < 0 || pos > 2)
+    if (!g || g->mode != PICCO_WORDS_QUIZ || g->done || pos < 0 || pos > 2)
         return PICCO_WORDS_IGNORED;
     if (g->tried_mask & (1 << pos)) return PICCO_WORDS_IGNORED;
     if (pos == g->answer_pos) {
         g->done = true;
-        g->stars++;
+        if (g->stars < 1000000) g->stars++;
         return PICCO_WORDS_CORRECT;
     }
     g->tried_mask |= 1 << pos;   /* marked tried; nothing is lost */
@@ -184,6 +191,7 @@ int picco_words_tap_choice(picco_words_t *g, int pos)
 
 int picco_words_tried_count(const picco_words_t *g)
 {
+    if (!g) return 0;
     int n = 0;
     for (int i = 0; i < 3; i++)
         if (g->tried_mask & (1 << i)) n++;

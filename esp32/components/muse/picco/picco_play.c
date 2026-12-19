@@ -17,6 +17,7 @@ static uint32_t rng_next(uint32_t *state)
 
 void picco_says_init(picco_says_t *g, uint32_t seed)
 {
+    if (!g) return;
     memset(g, 0, sizeof(*g));
     g->rng = seed ? seed : 0x51AB3u;
     g->level = 0;
@@ -24,9 +25,12 @@ void picco_says_init(picco_says_t *g, uint32_t seed)
 
 int picco_says_next_level(picco_says_t *g)
 {
+    if (!g) return 0;
+    if (g->len < 0) g->len = 0;
+    if (g->len > PICCO_SAYS_MAX) g->len = PICCO_SAYS_MAX;
     if (g->over) return g->len;
     if (g->len > 0 && g->pos < g->len) return g->len;  /* double-call guard */
-    g->level++;
+    if (g->level < 100000) g->level++;
     int want = g->level + 2;
     if (want > PICCO_SAYS_MAX) want = PICCO_SAYS_MAX;
     while (g->len < want)
@@ -37,16 +41,17 @@ int picco_says_next_level(picco_says_t *g)
 
 int picco_says_tap(picco_says_t *g, int pad)
 {
-    if (g->over || pad < 0 || pad >= PICCO_SAYS_PADS || g->pos >= g->len)
+    if (!g || g->over || pad < 0 || pad >= PICCO_SAYS_PADS ||
+        g->pos < 0 || g->pos >= g->len || g->len > PICCO_SAYS_MAX)
         return -1;
     if (g->seq[g->pos] != (uint8_t)pad) {
         g->over = true;
         return 0;
     }
     g->pos++;
-    g->score += 10;
+    if (g->score < 100000000) g->score += 10;
     if (g->pos >= g->len) {
-        g->score += g->level * 5;
+        if (g->score < 100000000) g->score += g->level * 5;
         return 2;
     }
     return 1;
@@ -73,6 +78,7 @@ int picco_puzzle_word_count(void)
 
 void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed)
 {
+    if (!p) return;
     memset(p, 0, sizeof(*p));
     p->seed = seed;
     uint32_t rng = seed * 2654435761u + 97u;
@@ -127,7 +133,7 @@ void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed)
 
 bool picco_puzzle_check(const picco_puzzle_t *p, int choice)
 {
-    return choice >= 0 && choice < PICCO_PUZZLE_CHOICES &&
+    return p && choice >= 0 && choice < PICCO_PUZZLE_CHOICES &&
            choice == p->answer_pos;
 }
 
@@ -135,12 +141,12 @@ bool picco_puzzle_check(const picco_puzzle_t *p, int choice)
 
 void picco_draw_clear(uint8_t *bits)
 {
-    memset(bits, 0, PICCO_DRAW_BYTES);
+    if (bits) memset(bits, 0, PICCO_DRAW_BYTES);
 }
 
 bool picco_draw_get(const uint8_t *bits, int x, int y)
 {
-    if (x < 0 || y < 0 || x >= PICCO_DRAW_W || y >= PICCO_DRAW_H)
+    if (!bits || x < 0 || y < 0 || x >= PICCO_DRAW_W || y >= PICCO_DRAW_H)
         return false;
     return (bits[y * PICCO_DRAW_STRIDE + x / 8] >> (7 - (x % 8))) & 1;
 }
@@ -156,6 +162,12 @@ static void set_px(uint8_t *bits, int x, int y, bool ink)
 
 void picco_draw_stamp(uint8_t *bits, int x, int y, int radius, bool ink)
 {
+    if (!bits) return;
+    /* Clamp the centre near the canvas: x+dx must not overflow. */
+    if (x < -32) x = -32;
+    if (x > PICCO_DRAW_W + 32) x = PICCO_DRAW_W + 32;
+    if (y < -32) y = -32;
+    if (y > PICCO_DRAW_H + 32) y = PICCO_DRAW_H + 32;
     if (radius < 0) radius = 0;
     if (radius > 12) radius = 12;
     for (int dy = -radius; dy <= radius; dy++)
@@ -167,6 +179,15 @@ void picco_draw_stamp(uint8_t *bits, int x, int y, int radius, bool ink)
 void picco_draw_line(uint8_t *bits, int x0, int y0, int x1, int y1,
                      int radius, bool ink)
 {
+    if (!bits) return;
+    /* Clamp endpoints first: dx/dy/steps maths must not overflow
+     * on wild coordinates, and a huge line must not loop forever
+     * stamping off-canvas. */
+    int lim_x = PICCO_DRAW_W + 32, lim_y = PICCO_DRAW_H + 32;
+    x0 = x0 < -32 ? -32 : x0 > lim_x ? lim_x : x0;
+    x1 = x1 < -32 ? -32 : x1 > lim_x ? lim_x : x1;
+    y0 = y0 < -32 ? -32 : y0 > lim_y ? lim_y : y0;
+    y1 = y1 < -32 ? -32 : y1 > lim_y ? lim_y : y1;
     int dx = x1 - x0, dy = y1 - y0;
     int steps = dx < 0 ? -dx : dx;
     int ay = dy < 0 ? -dy : dy;
@@ -182,6 +203,7 @@ void picco_draw_line(uint8_t *bits, int x0, int y0, int x1, int y1,
 
 int picco_draw_ink_count(const uint8_t *bits)
 {
+    if (!bits) return 0;
     int n = 0;
     for (int i = 0; i < PICCO_DRAW_BYTES; i++) {
         uint8_t b = bits[i];
@@ -192,6 +214,7 @@ int picco_draw_ink_count(const uint8_t *bits)
 
 size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap)
 {
+    if (!bits || !out) return 0;
     size_t need = PICCO_DRAW_HEADER + PICCO_DRAW_BYTES;
     if (cap < need) return 0;
     memcpy(out, "PDR1", 4);
@@ -205,6 +228,7 @@ size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap)
 
 bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits)
 {
+    if (!data || !bits) return false;
     if (len < PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) return false;
     if (memcmp(data, "PDR1", 4) != 0) return false;
     int w = data[4] | (data[5] << 8);

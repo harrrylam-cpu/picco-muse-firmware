@@ -152,6 +152,21 @@ int main(void)
         CHECK(g.choices[g.answer_pos] == g.word);
     }
 
+    {
+        /* Uninitialised (zeroed) struct: rng must not stick at 0
+         * and spin in pick_learn when last_learn == 0. */
+        picco_words_t g = {0};
+        g.last_learn = 0;
+        picco_words_next(&g);
+        CHECK(g.word != 0 || g.mode == PICCO_WORDS_QUIZ);
+        picco_words_init(NULL, 1, 0);
+        picco_words_next(NULL);
+        CHECK(!picco_words_tap_learn(NULL));
+        CHECK(picco_words_tried_count(NULL) == 0);
+        picco_words_init(&g, 5, 2000000000);
+        CHECK(g.stars == 1000000);
+    }
+
     if (failures) {
         printf("%d FAILURES\n", failures);
         return 1;

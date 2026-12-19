@@ -87,6 +87,25 @@ int main(void)
     cfg = picco_anim_parse_cfg("loop=once\nloop=garbage\n");
     assert(cfg.loop == PICCO_ANIM_ONCE);
 
+    /* fps overflow/junk: no atoi UB, bad value keeps default */
+    cfg = picco_anim_parse_cfg("fps=999999999999999999999\n");
+    assert(cfg.fps == 8);
+    cfg = picco_anim_parse_cfg("fps=3junk\n");
+    assert(cfg.fps == 2);
+    cfg = picco_anim_parse_cfg("fps=\n");
+    assert(cfg.fps == 2);
+    /* corrupt count must not read/write past cap */
+    {
+        int f3[3] = {1, 2, 3}, c3 = 99;
+        assert(!picco_anim_frames_insert(f3, &c3, 3, 0));
+        c3 = -1;
+        assert(!picco_anim_frames_insert(f3, &c3, 3, 0));
+    }
+    cfg = (picco_anim_cfg_t){2, PICCO_ANIM_PINGPONG};
+    assert(picco_anim_frame_at(2000000000, &cfg, 0) == 0);
+    picco_tile3d_t zero = picco_tile3d_plan(0, -5, false);
+    assert(zero.shadow_dx == 0 && zero.inner_inset == 0);
+
     puts("picco_anim OK");
     return 0;
 }

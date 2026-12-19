@@ -12683,7 +12683,9 @@ static void render_comics(Screen &screen)
         } else {
             strlcpy(st, s_comic_status, sizeof(st));
         }
-        draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, st, 1, 0,
+        char est[160];
+        ellipsize_to(est, sizeof(est), FONT_M14, st, g_w - 28);
+        draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, est, 1, 0,
                      false, Color::DarkGray);
     }
     /* draw_button's last arg is filled emphasis, not enabled: taps at

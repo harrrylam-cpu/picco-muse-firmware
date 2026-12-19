@@ -169,6 +169,18 @@ int main(void)
     CHECK(ev & PICCO_TET_EV_OVER);
     CHECK(g.over);
 
+    /* NULL / wild-coordinate guards */
+    picco_tetris_init(NULL, 1);
+    CHECK(!picco_tetris_fits(NULL, 0, 0, 0));
+    CHECK(picco_tetris_ghost_y(NULL) == 0);
+    CHECK(!picco_tetris_move(NULL, 1));
+    CHECK(picco_tetris_step(NULL) == PICCO_TET_EV_OVER);
+    picco_tetris_init(&g, 3);
+    CHECK(!picco_tetris_move(&g, 2000000000));
+    CHECK(!picco_tetris_fits(&g, 2000000000, 0, 0));
+    CHECK(!picco_tetris_fits(&g, 0, 2000000000, 0));
+    picco_tetris_cells(0, 0, NULL);
+
     if (failures) {
         printf("%d tetris test failure(s)\n", failures);
         return 1;

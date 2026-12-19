@@ -68,6 +68,20 @@ int main(void)
     assert(bits2[0] == 0xA5);   /* untouched on failure */
     assert(!picco_draw_parse(file, 10, bits2));
     assert(picco_draw_serialize(bits, file, 10) == 0);
+    /* NULL / wild-coordinate guards */
+    picco_says_init(NULL, 1);
+    assert(picco_says_next_level(NULL) == 0);
+    assert(picco_says_tap(NULL, 0) == -1);
+    picco_puzzle_make(NULL, 1);
+    assert(!picco_puzzle_check(NULL, 0));
+    picco_draw_clear(NULL);
+    assert(!picco_draw_get(NULL, 0, 0));
+    assert(picco_draw_ink_count(NULL) == 0);
+    assert(picco_draw_serialize(NULL, file, sizeof(file)) == 0);
+    assert(!picco_draw_parse(NULL, sizeof(file), bits2));
+    picco_draw_stamp(bits, 2000000000, -2000000000, 3, true);
+    picco_draw_line(bits, -2000000000, 0, 2000000000, 10, 1, true);
+
     printf("picco_play: all tests pass\n");
     return 0;
 }

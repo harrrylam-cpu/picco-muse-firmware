@@ -91,7 +91,7 @@ static const struct tone_def TONES[6] = {
 
 static uint32_t rng_next(picco_cantonese_t *s)
 {
-    uint32_t v = s->rng;
+    uint32_t v = s->rng ? s->rng : 0x9E3779B9u;  /* 0 sticks xorshift */
     v ^= v << 13;
     v ^= v >> 17;
     v ^= v << 5;
@@ -146,6 +146,7 @@ const char *picco_cantonese_tone_shape(int tone)
  * confusable ones), shuffled. Tone cards choose tone numbers. */
 static void deal_choices(picco_cantonese_t *s)
 {
+    s->item = clamp_item(s->item);
     s->chosen_pos = -1;
     if (s->kind == PICCO_CAN_QUIZ_TONE) {
         int ans = picco_cantonese_first_tone(s->item);
@@ -200,7 +201,15 @@ static void deal_choices(picco_cantonese_t *s)
 
 static void show_card(picco_cantonese_t *s)
 {
-    s->item = s->queue_item[s->queue_pos];
+    if (s->queue_len < 0) s->queue_len = 0;
+    if (s->queue_len > PICCO_CAN_QUEUE_MAX)
+        s->queue_len = PICCO_CAN_QUEUE_MAX;
+    if (s->queue_pos < 0) s->queue_pos = 0;
+    if (s->queue_pos >= s->queue_len) {
+        s->phase = PICCO_CAN_PHASE_DONE;
+        return;
+    }
+    s->item = clamp_item(s->queue_item[s->queue_pos]);
     s->kind = s->queue_kind[s->queue_pos];
     /* Defensive: a tone card needs a tone digit (deal_choices'
      * pool[5] assumes ans in 1..6); fall back to EN->JP. */
@@ -216,6 +225,7 @@ static void show_card(picco_cantonese_t *s)
 
 void picco_cantonese_init(picco_cantonese_t *s, uint32_t seed, int start)
 {
+    if (!s) return;
     memset(s, 0, sizeof(*s));
     s->rng = seed ? seed : 0x9E3779B9u;
     if (start < 0 || start >= ITEM_COUNT) start = 0;
@@ -248,11 +258,14 @@ void picco_cantonese_init(picco_cantonese_t *s, uint32_t seed, int start)
 
 int picco_cantonese_next_start(const picco_cantonese_t *s)
 {
-    return (s->items[0] + PICCO_CAN_LESSON_ITEMS) % ITEM_COUNT;
+    if (!s) return 0;
+    return (clamp_item(s->items[0]) + PICCO_CAN_LESSON_ITEMS) %
+           ITEM_COUNT;
 }
 
 int picco_cantonese_next(picco_cantonese_t *s)
 {
+    if (!s) return PICCO_CAN_PHASE_DONE;
     if (s->phase == PICCO_CAN_PHASE_DONE) return s->phase;
     if (s->phase == PICCO_CAN_PHASE_CARD && s->kind != PICCO_CAN_LEARN)
         return s->phase;   /* answer first */
@@ -271,7 +284,7 @@ int picco_cantonese_next(picco_cantonese_t *s)
 
 int picco_cantonese_answer(picco_cantonese_t *s, int pos)
 {
-    if (s->phase != PICCO_CAN_PHASE_CARD || s->kind == PICCO_CAN_LEARN ||
+    if (!s || s->phase != PICCO_CAN_PHASE_CARD || s->kind == PICCO_CAN_LEARN ||
         pos < 0 || pos >= PICCO_CAN_CHOICES)
         return PICCO_CAN_IGNORED;
     s->chosen_pos = pos;
@@ -309,11 +322,15 @@ int picco_cantonese_answer(picco_cantonese_t *s, int pos)
 
 int picco_cantonese_progress_done(const picco_cantonese_t *s)
 {
-    return s->queue_pos < s->queue_len ? s->queue_pos : s->queue_len;
+    if (!s || s->queue_pos <= 0) return 0;
+    int total = picco_cantonese_progress_total(s);
+    return s->queue_pos < total ? s->queue_pos : total;
 }
 int picco_cantonese_progress_total(const picco_cantonese_t *s)
 {
-    return s->queue_len;
+    if (!s || s->queue_len <= 0) return 0;
+    return s->queue_len > PICCO_CAN_QUEUE_MAX ? PICCO_CAN_QUEUE_MAX
+                                               : s->queue_len;
 }
 
 /* Days since civil 1970-01-01 for a YYYYMMDD int (Hinnant), so
@@ -345,7 +362,11 @@ static bool sane_day(uint32_t ymd)
 void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
                             uint32_t today_ymd)
 {
-    if (xp <= 0) return;
+    if (!p || xp <= 0) return;
+    if (xp > 100000) xp = 100000;
+    /* Corrupt NVS values must not wrap the counters negative. */
+    if (p->xp_today < 0) p->xp_today = 0;
+    if (p->xp_total < 0) p->xp_total = 0;
     if (sane_day(today_ymd) && sane_day(p->xp_day) &&
         ymd_day_number(today_ymd) > ymd_day_number(p->xp_day)) {
         p->xp_today = 0;           /* a new day: goal resets */
@@ -354,21 +375,25 @@ void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
         p->xp_day = today_ymd;     /* first sane stamp; keep the XP */
     }
     /* Clock unset or stepped back: same bucket, nothing resets. */
-    p->xp_today += xp;
-    p->xp_total += xp;
+    if (p->xp_today < 10000000) p->xp_today += xp;
+    if (p->xp_total < 100000000) p->xp_total += xp;
 }
 
 void picco_cantonese_complete_lesson(picco_cantonese_progress_t *p,
                                      uint32_t today_ymd)
 {
-    p->lessons_done++;
+    if (!p) return;
+    if (p->lessons_done < 0) p->lessons_done = 0;
+    if (p->lessons_done < 1000000) p->lessons_done++;
+    if (p->streak < 0) p->streak = 0;
     if (!sane_day(today_ymd)) return;          /* no clock, no streak move */
     if (sane_day(p->last_day)) {
         int32_t diff = ymd_day_number(today_ymd) -
                        ymd_day_number(p->last_day);
         if (diff == 0) return;                 /* already counted today */
         if (diff < 0) return;                  /* clock stepped back */
-        p->streak = diff == 1 ? p->streak + 1 : 1;
+        p->streak = diff == 1 ? (p->streak < 36500 ? p->streak + 1
+                                                   : p->streak) : 1;
     } else {
         p->streak = 1;
     }
@@ -378,19 +403,23 @@ void picco_cantonese_complete_lesson(picco_cantonese_progress_t *p,
 int picco_cantonese_effective_streak(const picco_cantonese_progress_t *p,
                                      uint32_t today_ymd)
 {
-    if (!sane_day(today_ymd) || !sane_day(p->last_day)) return p->streak;
+    if (!p) return 0;
+    if (!sane_day(today_ymd) || !sane_day(p->last_day))
+        return p->streak < 0 ? 0 : p->streak > 36500 ? 36500 : p->streak;
     int32_t diff = ymd_day_number(today_ymd) - ymd_day_number(p->last_day);
     /* Stepped-back clock keeps the streak, like complete_lesson. */
-    return diff <= 1 ? p->streak : 0;
+    if (diff > 1) return 0;
+    return p->streak < 0 ? 0 : p->streak > 36500 ? 36500 : p->streak;
 }
 
 int picco_cantonese_xp_today(const picco_cantonese_progress_t *p,
                              uint32_t today_ymd)
 {
+    if (!p) return 0;
     if (sane_day(today_ymd) && sane_day(p->xp_day) &&
         ymd_day_number(today_ymd) > ymd_day_number(p->xp_day))
         return 0;   /* yesterday's XP doesn't count toward today */
     /* Future xp_day = stepped-back clock: keep the bucket, same
      * keep-don't-reset rule as add_xp/effective_streak. */
-    return p->xp_today;
+    return p->xp_today < 0 ? 0 : p->xp_today;
 }

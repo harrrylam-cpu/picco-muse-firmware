@@ -157,6 +157,24 @@ static bool file_size(const char *path, long *size)
     return true;
 }
 
+/* FAT rename doesn't overwrite, and remove-then-rename loses the
+ * old copy if the second rename fails. Swap via .bak, restoring
+ * on failure (same pattern as sync/reader). */
+static bool rename_swap(const char *part, const char *dest)
+{
+    char bak[160];
+    if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
+        return false;
+    remove(bak);   /* stale .bak from a crashed swap */
+    bool had = rename(dest, bak) == 0;
+    if (rename(part, dest) == 0) {
+        if (had) remove(bak);
+        return true;
+    }
+    if (had) rename(bak, dest);
+    return false;
+}
+
 /* --- HTTP ------------------------------------------------------------ */
 
 typedef struct {
@@ -346,7 +364,7 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
             return -1;
         }
     }
-    if (rename(part, dest) != 0 && (remove(dest), rename(part, dest) != 0)) {
+    if (!rename_swap(part, dest)) {
         remove(part);
         comics_err(err, err_cap, "Can't save comic to microSD");
         return -1;
@@ -368,11 +386,15 @@ static bool parse_meta(const char *json, picco_comic_t *out)
     memset(out, 0, sizeof(*out));
     const cJSON *num = cJSON_GetObjectItemCaseSensitive(root, "num");
     const cJSON *img = cJSON_GetObjectItemCaseSensitive(root, "img");
-    bool ok = cJSON_IsNumber(num) && num->valueint > 0 &&
+    /* valuedouble, not valueint: a huge/hostile num must not rely
+     * on cJSON's int cast. Comic numbers are small integers. */
+    bool ok = cJSON_IsNumber(num) && num->valuedouble >= 1 &&
+              num->valuedouble <= 1000000 &&
+              num->valuedouble == (double)(int)num->valuedouble &&
               cJSON_IsString(img) && img->valuestring[0] &&
               strlen(img->valuestring) < sizeof(out->img); /* no truncated URL */
     if (ok) {
-        out->num = num->valueint;
+        out->num = (int)num->valuedouble;
         strlcpy(out->img, img->valuestring, sizeof(out->img));
         const cJSON *v;
         v = cJSON_GetObjectItemCaseSensitive(root, "safe_title");
@@ -388,12 +410,30 @@ static bool parse_meta(const char *json, picco_comic_t *out)
             {"year", &out->year}, {"month", &out->month}, {"day", &out->day}};
         for (int i = 0; i < 3; i++) {
             v = cJSON_GetObjectItemCaseSensitive(root, dates[i].key);
-            if (cJSON_IsString(v)) *dates[i].dst = atoi(v->valuestring);
-            else if (cJSON_IsNumber(v)) *dates[i].dst = v->valueint;
+            if (cJSON_IsString(v)) {
+                /* Strict digits: atoi("99999999999") is UB and
+                 * atoi("2026x") silently accepts junk. */
+                int val = 0;
+                bool good = v->valuestring[0] != '\0';
+                for (const char *d = v->valuestring; good && *d; d++) {
+                    if (*d < '0' || *d > '9') good = false;
+                    else if (val < 100000) val = val * 10 + (*d - '0');
+                }
+                *dates[i].dst = good ? val : 0;
+            } else if (cJSON_IsNumber(v) &&
+                       v->valuedouble >= 0 && v->valuedouble <= 100000 &&
+                       v->valuedouble == (double)(int)v->valuedouble)
+                *dates[i].dst = (int)v->valuedouble;
         }
-        if (out->year < 2000 || out->year > 2100 ||
-            out->month < 1 || out->month > 12 ||
-            out->day < 1 || out->day > 31)
+        static const int mdays[12] =
+            {31,28,31,30,31,30,31,31,30,31,30,31};
+        int dmax = (out->month >= 1 && out->month <= 12)
+                       ? mdays[out->month - 1] : 0;
+        if (out->month == 2 && out->year % 4 == 0 &&
+            (out->year % 100 != 0 || out->year % 400 == 0))
+            dmax = 29;
+        if (out->year < 2000 || out->year > 2100 || dmax == 0 ||
+            out->day < 1 || out->day > dmax)
             out->year = out->month = out->day = 0;   /* no bogus date line */
     }
     cJSON_Delete(root);
@@ -435,8 +475,7 @@ static void write_sidecar(int num, const char *json)
     size_t n = strlen(json);
     bool ok = fwrite(json, 1, n, f) == n;
     if (fclose(f) != 0) ok = false;
-    if (!ok || (rename(part, path) != 0 &&
-                (remove(path), rename(part, path) != 0)))
+    if (!ok || !rename_swap(part, path))
         remove(part);
 }
 
@@ -454,8 +493,7 @@ static void write_bad(int num, const char *reason)
                                         : "Image format the Picco can't show";
     bool ok = fprintf(f, "%.90s\n", r) > 0;
     if (fclose(f) != 0) ok = false;
-    if (!ok || (rename(part, path) != 0 &&
-                (remove(path), rename(part, path) != 0)))
+    if (!ok || !rename_swap(part, path))
         remove(part);
 }
 
@@ -536,26 +574,49 @@ static int newest_cached(void)
  * comics farthest from keep_num (the one being viewed / just
  * fetched), so scrolling back never deletes the comic on screen,
  * the ones around it, or the newest saved comic. */
+static int cmp_int(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
 static void prune_cache(int keep_num, bool latest_fetch)
 {
     DIR *d = opendir(PICCO_COMICS_DIR);
     if (!d) return;
-    int nums[512];
-    int count = 0;
+    /* PSRAM list, whole folder scanned: the old int[512] on the
+     * stack both cost 2 KB and stopped the scan at 512 entries,
+     * so newest could be missed and the tail never pruned. */
+    int cap = 256, count = 0;
+    int *nums = heap_caps_malloc((size_t)cap * sizeof(int),
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!nums) { closedir(d); return; }
     int newest = 0;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && count < 512) {
+    while ((e = readdir(d)) != NULL) {
         int num;
         bool is_image;
         if (!picco_comics_cache_name(e->d_name, &num, &is_image))
             continue;
         if (num > newest) newest = num;
-        bool seen = false;
-        for (int i = 0; i < count; i++)
-            if (nums[i] == num) seen = true;
-        if (!seen) nums[count++] = num;
+        if (count == cap) {
+            int *nb = heap_caps_realloc(nums,
+                                        (size_t)cap * 2 * sizeof(int),
+                                        MALLOC_CAP_SPIRAM |
+                                            MALLOC_CAP_8BIT);
+            if (!nb) { free(nums); closedir(d); return; }
+            nums = nb;
+            cap *= 2;
+        }
+        nums[count++] = num;
     }
     closedir(d);
+    /* Sort + dedupe (image/sidecar/.bad share a number). */
+    qsort(nums, (size_t)count, sizeof(int), cmp_int);
+    int uniq = 0;
+    for (int i = 0; i < count; i++)
+        if (i == 0 || nums[i] != nums[i - 1]) nums[uniq++] = nums[i];
+    count = uniq;
     int limit = latest_fetch ? PICCO_COMICS_CACHE_KEEP
                              : PICCO_COMICS_CACHE_KEEP * 2;
     while (count > limit) {
@@ -581,6 +642,7 @@ static void prune_cache(int keep_num, bool latest_fetch)
         }
         nums[victim] = nums[--count];
     }
+    free(nums);
 }
 
 /* --- Load ------------------------------------------------------------ */
@@ -795,10 +857,11 @@ static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
     char (*names)[SMBC_NAME_MAX] = heap_caps_malloc(
         SMBC_MAX_LIST * SMBC_NAME_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!names) { closedir(d); return -1; }
-    int n = 0, scanned = 0;
+    int n = 0;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && scanned < 512) {
-        scanned++;
+    /* Whole folder: stopping at 512 entries could miss the newest
+     * strips entirely and leave the tail unpruned forever. */
+    while ((e = readdir(d)) != NULL) {
         bool is_image = false;
         if (!picco_comics_smbc_name(e->d_name, &is_image, NULL, NULL, NULL) ||
             !is_image || strlen(e->d_name) >= SMBC_NAME_MAX)

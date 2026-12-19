@@ -34,7 +34,8 @@ int picco_anim_frame_number(const char *filename)
 
 bool picco_anim_frames_insert(int *frames, int *count, int cap, int n)
 {
-    if (!frames || !count || n < 0 || cap <= 0) return false;
+    if (!frames || !count || n < 0 || cap <= 0 ||
+        *count < 0 || *count > cap) return false;
     int i = 0;
     while (i < *count && frames[i] < n) i++;
     if (i < *count && frames[i] == n) return false;   /* dupe: evict nothing */
@@ -67,10 +68,16 @@ picco_anim_cfg_t picco_anim_parse_cfg(const char *text)
         const char *kv = line;
         while (*kv == ' ' || *kv == '\t') kv++;
         if (strncmp(kv, "fps=", 4) == 0) {
-            if (kv[4] >= '0' && kv[4] <= '9') {
-                int fps = atoi(kv + 4);
-                cfg.fps = fps < 1 ? 1 : (fps > 8 ? 8 : fps);
-            }   /* fps=abc keeps the default instead of clamping to 1 */
+            /* Strict digits, bounded as we go: atoi on a long digit
+             * run is UB, and fps=3junk is not fps=3. A bad value
+             * keeps the previous/default fps. */
+            int fps = 0;
+            bool ok = kv[4] != '\0';
+            for (const char *d = kv + 4; ok && *d; d++) {
+                if (*d < '0' || *d > '9') ok = false;
+                else if (fps < 100) fps = fps * 10 + (*d - '0');
+            }
+            if (ok) cfg.fps = fps < 1 ? 1 : (fps > 8 ? 8 : fps);
         } else if (strncmp(kv, "loop=", 5) == 0) {
             if (strcmp(kv + 5, "pingpong") == 0) cfg.loop = PICCO_ANIM_PINGPONG;
             else if (strcmp(kv + 5, "once") == 0) cfg.loop = PICCO_ANIM_ONCE;
@@ -101,9 +108,10 @@ int picco_anim_frame_at(int frame_count, const picco_anim_cfg_t *cfg, uint32_t e
     if (loop == PICCO_ANIM_ONCE)
         return step >= (uint32_t)frame_count ? frame_count - 1 : (int)step;
     if (loop == PICCO_ANIM_PINGPONG) {
-        uint32_t period = (uint32_t)(2 * frame_count - 2);
-        uint32_t s = step % period;
-        return s < (uint32_t)frame_count ? (int)s : (int)(period - s);
+        uint64_t period = 2u * (uint64_t)frame_count - 2u;
+        uint64_t s = step % period;
+        return s < (uint64_t)frame_count ? (int)s
+                                          : (int)(period - s);
     }
     return (int)(step % (uint32_t)frame_count);
 }
@@ -117,7 +125,8 @@ int picco_anim_idle_pose(uint32_t tick)
 
 picco_tile3d_t picco_tile3d_plan(int w, int h, bool pressed)
 {
-    picco_tile3d_t p;
+    picco_tile3d_t p = {0, 0, 0, 0};
+    if (w <= 0 || h <= 0) return p;
     int m = w < h ? w : h;
     p.shadow_dx = pressed ? 1 : (m >= 90 ? 5 : 3);
     p.shadow_dy = pressed ? 1 : (m >= 90 ? 6 : 4);

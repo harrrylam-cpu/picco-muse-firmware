@@ -125,6 +125,27 @@ int main(void)
         CHECK(((unsigned char)tiny[strlen(tiny) - 1] & 0xC0) != 0xC0);
     }
 
+    /* OPTIONS headline is content, not the marker block. */
+    CHECK(picco_lock_headline(
+        "OPTIONS trading surges on the coast today\n- Volume doubled\n"
+        "OPTIONS:\n1. More\n", out, sizeof(out)));
+    CHECK(strstr(out, "OPTIONS trading") != NULL);
+    CHECK(picco_lock_headline(
+        "Storm cleanup begins across Richmond today\n- Crews out\n"
+        "options:\n1. More\n", out, sizeof(out)));
+    /* Invalid date prefix is part of the name, not stripped. */
+    CHECK(picco_lock_news_name("2026-99-99_big_story_here.txt",
+                               out, sizeof(out)));
+    CHECK(strstr(out, "2026") != NULL);
+    CHECK(picco_lock_news_name("2026-02-29_big_story_here.txt",
+                               out, sizeof(out)));
+    CHECK(strstr(out, "2026") != NULL);   /* 2026 not a leap year */
+    /* Moon survives extreme clock values. */
+    picco_lock_moon(-9223372036854775807LL, &illum, &name);
+    CHECK(illum >= 0 && illum <= 100 && name && name[0]);
+    picco_lock_moon(9223372036854775807LL, &illum, &name);
+    CHECK(illum >= 0 && illum <= 100 && name && name[0]);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
     return failures ? 1 : 0;
