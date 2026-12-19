@@ -15782,7 +15782,8 @@ static void last_sync_text(char *out, size_t cap)
 
 /* One row: a box, a title and a grey line; black when it has the key focus. */
 static void sync_row(Screen &screen, Rect r, bool focus, const char *title, const char *line,
-                     freeink::ui::ActionId act, int check /* -1 none, 0 off, 1 on */)
+                     freeink::ui::ActionId act, int check /* -1 none, 0 off, 1 on */,
+                     int reserve_right = 0)
 {
     auto &t = screen.frame().target();
     if (focus) t.fill(r, Paint::solid(Color::Black), 10);
@@ -15798,13 +15799,13 @@ static void sync_row(Screen &screen, Rect r, bool focus, const char *title, cons
     {
         char tbuf[96];
         ellipsize_to(tbuf, sizeof(tbuf), FONT_M16, title,
-                     r.x + r.width - tx - (check >= 0 ? 64 : 12));
+                     r.x + r.width - tx - (check >= 0 ? 64 : 12) - reserve_right);
         draw_text(tx, r.y + 8, FONT_M16, tbuf, fg);
     }
     if (line && line[0]) {
         char lbuf[128];
         ellipsize_to(lbuf, sizeof(lbuf), FONT_M14, line,
-                     r.x + r.width - tx - 12);
+                     r.x + r.width - tx - 12 - reserve_right);
         draw_text(tx, r.y + 34, FONT_M14, lbuf,
                   focus ? Color::White : Color::DarkGray);
     }
@@ -15864,10 +15865,23 @@ static void render_sync(Screen &screen)
 
     picco_sources_status_t ss = {};
     picco_sources_get_status(&ss);
-    draw_text(16, 304, FONT_M14, "NEWS AND CATALOGS", Color::DarkGray);
+    {
+        char head[48];
+        int on_n = 0, all_n = 0;
+        picco_sources_lock();
+        all_n = picco_sources_count();
+        for (int i = 0; i < all_n; i++) {
+            const picco_source_t *e = picco_sources_get(i);
+            if (e && e->on) on_n++;
+        }
+        picco_sources_unlock();
+        if (all_n > 0) snprintf(head, sizeof(head), "NEWS AND CATALOGS - %d of %d on", on_n, all_n);
+        else strlcpy(head, "NEWS AND CATALOGS", sizeof(head));
+        draw_text(16, 304, FONT_M14, head, Color::DarkGray);
+    }
     if (ss.msg[0]) {
         char mbuf[96];
-        ellipsize_to(mbuf, sizeof(mbuf), FONT_M14, ss.msg, g_w - 220);
+        ellipsize_to(mbuf, sizeof(mbuf), FONT_M14, ss.msg, 150);
         int w = text_width(FONT_M14, mbuf);
         draw_text(g_w - 16 - w, 304, FONT_M14, mbuf, Color::DarkGray);
     }
@@ -15886,7 +15900,9 @@ static void render_sync(Screen &screen)
 
     picco_sources_lock();
     int n = picco_sources_count();
-    if (s_src_offset > n) s_src_offset = 0;
+    /* A refresh can shrink the list under a deep page/focus. */
+    if (s_src_offset > n) s_src_offset = (n / SRC_PER_PAGE) * SRC_PER_PAGE;
+    if (s_sync_focus > n + 2) s_sync_focus = n + 2;   /* last item = Add */
     for (int i = 0; i < SRC_PER_PAGE; ++i) {
         int k = s_src_offset + i;
         if (k > n) break;
@@ -15901,15 +15917,27 @@ static void render_sync(Screen &screen)
         char title[64];
         snprintf(title, sizeof(title), "%s%s%s", src->fav ? "* " : "", src->name,
                  strcmp(src->kind, "catalog") == 0 ? "  (catalog)" : "");
-        sync_row(screen, r, f, title, src->note[0] ? src->note : src->url, act, src->on ? 1 : 0);
-        /* Star toggle on the right edge; registered after the row so it wins. */
+        sync_row(screen, r, f, title, src->note[0] ? src->note : src->url, act, src->on ? 1 : 0, 56);
+        /* Fav toggle pill on the right edge; registered after the row
+         * so it wins. Filled = favorite (shown first). */
         Rect star{(int16_t)(r.x + r.width - 56), r.y, 56, (int16_t)r.height};
-        draw_text(star.x + 18, r.y + 18, FONT_M16, src->fav ? "*" : "+", Color::DarkGray);
+        Rect pill{(int16_t)(star.x + 2), (int16_t)(r.y + 14), 48, 32};
+        auto &t = screen.frame().target();
+        if (src->fav) {
+            t.fill(pill, Paint::solid(f ? Color::White : Color::Black), 8);
+            draw_text(pill.x + 9, pill.y + 7, FONT_M14, "Fav", f ? Color::Black : Color::White);
+        } else {
+            t.stroke(pill, Paint::solid(f ? Color::White : Color::DarkGray), 1, 8);
+            draw_text(pill.x + 9, pill.y + 7, FONT_M14, "Fav", f ? Color::White : Color::DarkGray);
+        }
         screen.frame().hit(star, (freeink::ui::ActionId)(ACT_PICCO_SRC_FAV_BASE + i));
     }
     picco_sources_unlock();
-    if (n == 0 && !ss.busy && ss.seq == 0) {
-        draw_text(16, top + row_h + 20, FONT_M14, "Getting suggestions from your script...", Color::DarkGray);
+    if (n == 0) {
+        draw_wrapped(16, top + row_h + 20, g_w - 32, FONT_M14,
+                     ss.busy ? "Getting suggestions from your script..."
+                             : "No sources loaded yet. Check Wi-Fi, then reopen this page to retry - or add a feed link above.",
+                     4, 6, false, Color::DarkGray);
     }
 
     if (s_src_offset > 0)
@@ -15924,6 +15952,15 @@ static void open_sync_page(void)
     s_src_offset = 0;
     if (picco_sync_configured()) picco_sources_refresh_start();   /* the latest list from your script */
     enter_page(HUB_SYNC);
+}
+
+/* Why a sources job refused (busy heavy job, bad link, sign-in),
+ * from the status line the job set, not a generic guess. */
+static void sources_fail_toast(void)
+{
+    picco_sources_status_t ss = {};
+    picco_sources_get_status(&ss);
+    toast(ss.msg[0] ? ss.msg : "One moment: still saving");
 }
 
 static void activate_sync_item(int item)
@@ -15946,6 +15983,7 @@ static void activate_sync_item(int item)
     } else {
         int k = item - 2;
         int n = picco_sources_count();
+        if (k < 0 || k > n) { s_sync_focus = n + 2; request_draw(); return; }
         if (k == n) {
             open_keyboard(KB_SOURCE_URL, HUB_SYNC);
             return;
@@ -15956,7 +15994,8 @@ static void activate_sync_item(int item)
         bool on = false;
         if (src) { strlcpy(id, src->id, sizeof(id)); on = src->on; }
         picco_sources_unlock();
-        if (id[0] && picco_sources_set_start(id, !on) != ESP_OK) toast("One moment: still saving");
+        if (!id[0]) toast("That source is gone - reopen Sync & Sources");
+        else if (picco_sources_set_start(id, !on) != ESP_OK) sources_fail_toast();
     }
     request_draw();
 }
@@ -15964,6 +16003,7 @@ static void activate_sync_item(int item)
 static void sync_key(int key)
 {
     int count = sync_item_count();
+    if (s_sync_focus >= count) s_sync_focus = count - 1;
     if (key == PICCO_KEY_UP) { if (s_sync_focus > -1) s_sync_focus--; }
     else if (key == PICCO_KEY_DOWN) { if (s_sync_focus + 1 < count) s_sync_focus++; }
     else {
@@ -15990,7 +16030,8 @@ static void on_sync_fav(const freeink::ui::ActionEvent &ev, void *)
     bool fav = false;
     if (src) { strlcpy(id, src->id, sizeof(id)); fav = src->fav; }
     picco_sources_unlock();
-    if (id[0] && picco_sources_fav_start(id, !fav) != ESP_OK) toast("One moment: still saving");
+    if (!id[0]) toast("That source is gone - reopen Sync & Sources");
+    else if (picco_sources_fav_start(id, !fav) != ESP_OK) sources_fail_toast();
     request_draw();
 }
 
@@ -16687,7 +16728,9 @@ static void kb_submit(void)
         }
         if (picco_sources_add_start(s_kb_buf) != ESP_OK) {
             kb_save_draft();
-            toast("Busy - your link is kept, try OK again");
+            picco_sources_status_t ss = {};
+            picco_sources_get_status(&ss);
+            toast(ss.msg[0] ? ss.msg : "Busy - your link is kept, try OK again");
             request_draw();
             return;
         }

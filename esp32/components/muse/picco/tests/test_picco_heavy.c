@@ -35,6 +35,9 @@ int main(void)
     assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));    /* comics blocks cards */
     picco_heavy_release(PICCO_HEAVY_COMICS);
     assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
+    assert(picco_heavy_claim(PICCO_HEAVY_SOURCES));
+    assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));     /* sources blocks sync */
+    picco_heavy_release(PICCO_HEAVY_SOURCES);
     assert(!picco_heavy_claim(PICCO_HEAVY_NONE));     /* NONE never owns */
     assert(!picco_heavy_transfer(PICCO_HEAVY_NONE, PICCO_HEAVY_SYNC));
     assert(picco_heavy_claim(PICCO_HEAVY_SYNC));
@@ -47,6 +50,7 @@ int main(void)
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_MANGADEX), "MangaDex") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_CATALOG), "Catalog") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_COMICS), "Comics") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_SOURCES), "Sources") == 0);
     printf("test_picco_heavy: ok\n");
     return 0;
 }

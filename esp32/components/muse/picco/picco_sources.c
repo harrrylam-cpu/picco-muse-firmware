@@ -3,6 +3,8 @@
  */
 
 #include "picco_sources.h"
+#include "picco_sources_parse.h"
+#include "picco_heavy.h"
 #include "picco_task.h"
 #include "picco_hw.h"
 #include "picco_opds.h"
@@ -26,7 +28,10 @@ static const char *CACHE_PATH = "/sdcard/.picco_state/sources.json";
 
 static picco_source_t *s_list;   /* PSRAM, PICCO_SOURCES_MAX entries */
 static int s_count;
+static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;
+static StaticSemaphore_t s_call_buf;
+static SemaphoreHandle_t s_call_lock;   /* one script call at a time */
 static picco_sources_status_t s_status;
 
 /* What the background task does next. */
@@ -37,7 +42,8 @@ static char *s_arg_url;
 
 static void ensure_init(void)
 {
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+    if (!s_call_lock) s_call_lock = xSemaphoreCreateMutexStatic(&s_call_buf);
     if (!s_list) {
         s_list = (picco_source_t *)heap_caps_calloc(PICCO_SOURCES_MAX, sizeof(picco_source_t),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -61,13 +67,19 @@ const picco_source_t *picco_sources_get(int idx)
 
 void picco_sources_get_status(picco_sources_status_t *out)
 {
-    if (out) *out = s_status;
+    if (!out) return;
+    picco_sources_lock();   /* never a torn msg/seq pair */
+    *out = s_status;
+    picco_sources_unlock();
 }
 
+/* Callers must not hold the list lock. */
 static void set_msg(const char *msg)
 {
+    picco_sources_lock();
     strlcpy(s_status.msg, msg ? msg : "", sizeof(s_status.msg));
     s_status.seq++;
+    picco_sources_unlock();
 }
 
 /* False when the value does not fit: a truncated id toggles the
@@ -82,7 +94,10 @@ static bool copy_str(cJSON *obj, const char *key, char *out, size_t cap)
     return true;
 }
 
-/* Parse {"ok":true,"sources":[...]} into the list. Returns false if it isn't one. */
+/* Parse {"ok":true,"sources":[...]} into the list. Returns false if it isn't one.
+ * Entries land in a scratch list first: an answer whose entries are all
+ * unusable (over-long names, unknown kinds, dead URLs) must not wipe a
+ * good list, and readers never see a half-parsed one. */
 static bool parse_list(const char *json)
 {
     cJSON *root = cJSON_Parse(json);
@@ -99,48 +114,65 @@ static bool parse_list(const char *json)
         cJSON_Delete(root);
         return false;
     }
-    /* An ok:true answer with no usable entries must not wipe a good list
-     * (or its cache); count valid entries before touching s_list. */
-    int valid = 0;
-    cJSON *pre;
-    cJSON_ArrayForEach(pre, arr) {
-        cJSON *id = cJSON_GetObjectItem(pre, "id");
-        cJSON *nm = cJSON_GetObjectItem(pre, "name");
-        if (cJSON_IsString(id) && id->valuestring[0] &&
-            cJSON_IsString(nm) && nm->valuestring[0]) valid++;
-    }
-    if (valid == 0 && s_count > 0) {
-        set_msg("Script sent no sources");
+    picco_source_t *tmp = (picco_source_t *)heap_caps_calloc(
+        PICCO_SOURCES_MAX, sizeof(picco_source_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) {
         cJSON_Delete(root);
         return false;
     }
-    picco_sources_lock();
     int n = 0;
     cJSON *it;
     cJSON_ArrayForEach(it, arr) {
         if (n >= PICCO_SOURCES_MAX) break;
-        picco_source_t *s = &s_list[n];
-        memset(s, 0, sizeof(*s));
-        bool fits = copy_str(it, "id", s->id, sizeof(s->id)) &
-                    copy_str(it, "name", s->name, sizeof(s->name)) &
-                    copy_str(it, "kind", s->kind, sizeof(s->kind)) &
-                    copy_str(it, "url", s->url, sizeof(s->url)) &
-                    copy_str(it, "search", s->search, sizeof(s->search));
-        copy_str(it, "note", s->note, sizeof(s->note));   /* display only */
-        s->on = cJSON_IsTrue(cJSON_GetObjectItem(it, "on"));
-        s->fav = cJSON_IsTrue(cJSON_GetObjectItem(it, "fav"));
-        s->custom = cJSON_IsTrue(cJSON_GetObjectItem(it, "custom"));
+        if (!cJSON_IsObject(it)) continue;
+        picco_source_t *e = &tmp[n];
+        bool fits = copy_str(it, "id", e->id, sizeof(e->id)) &
+                    copy_str(it, "name", e->name, sizeof(e->name)) &
+                    copy_str(it, "url", e->url, sizeof(e->url));
+        cJSON *kind = cJSON_GetObjectItem(it, "kind");
+        bool kind_ok = cJSON_IsString(kind) &&
+                       picco_src_kind(kind->valuestring, e->kind, sizeof(e->kind));
+        /* A search template that doesn't fit or lacks {q} is dropped,
+         * not the catalog: the OPDS default template takes over. */
+        if (!copy_str(it, "search", e->search, sizeof(e->search)) ||
+            (e->search[0] && !picco_src_url_ok(e->search, true)))
+            e->search[0] = '\0';
+        cJSON *note = cJSON_GetObjectItem(it, "note");
+        if (cJSON_IsString(note))
+            picco_src_copy_trunc(e->note, sizeof(e->note), note->valuestring);
+        picco_src_clean(e->name);
+        picco_src_clean(e->note);
+        e->on = cJSON_IsTrue(cJSON_GetObjectItem(it, "on"));
+        e->fav = cJSON_IsTrue(cJSON_GetObjectItem(it, "fav"));
+        e->custom = cJSON_IsTrue(cJSON_GetObjectItem(it, "custom"));
         bool dup = false;
-        for (int i = 0; i < n && s->id[0]; i++)
-            if (strcmp(s_list[i].id, s->id) == 0) dup = true;
-        if (fits && !dup && s->id[0] && s->name[0]) n++;
+        for (int i = 0; i < n; i++)
+            if (strcmp(tmp[i].id, e->id) == 0) dup = true;
+        if (fits && kind_ok && !dup && picco_src_id_ok(e->id) && e->name[0] &&
+            picco_src_url_ok(e->url, false))
+            n++;
+        else
+            memset(e, 0, sizeof(*e));
     }
+    if (n == 0 && s_count > 0) {
+        set_msg("Script sent no usable sources");
+        free(tmp);
+        cJSON_Delete(root);
+        return false;
+    }
+    picco_sources_lock();
+    memcpy(s_list, tmp, sizeof(picco_source_t) * PICCO_SOURCES_MAX);
     s_count = n;
     picco_sources_unlock();
+    free(tmp);
     cJSON *msg = cJSON_GetObjectItem(root, "msg");
-    if (cJSON_IsString(msg)) set_msg(msg->valuestring);
+    if (cJSON_IsString(msg) && msg->valuestring[0]) set_msg(msg->valuestring);
+    else {
+        picco_sources_lock();
+        s_status.seq++;
+        picco_sources_unlock();
+    }
     cJSON_Delete(root);
-    s_status.seq++;
     return true;
 }
 
@@ -171,26 +203,38 @@ static void save_cache(const char *json)
     }
 }
 
+static bool load_cache_file(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || st.st_size >= 64 * 1024)
+        return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char *buf = (char *)heap_caps_malloc((size_t)st.st_size + 1,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool ok = false;
+    if (buf) {
+        if (fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size) {
+            buf[st.st_size] = '\0';
+            ok = parse_list(buf);
+        }
+        free(buf);
+    }
+    fclose(f);
+    return ok;
+}
+
 void picco_sources_load_cache(void)
 {
     ensure_init();
     if (!s_list || !picco_sd_mounted()) return;
-    FILE *f = fopen(CACHE_PATH, "rb");
-    if (!f) return;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return; }
-    long sz = ftell(f);
-    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return; }
-    if (sz > 0 && sz < 64 * 1024) {
-        char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (buf) {
-            if (fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
-                buf[sz] = '\0';
-                if (!parse_list(buf)) ESP_LOGW(TAG, "sources cache unreadable");
-            }
-            free(buf);
-        }
-    }
-    fclose(f);
+    if (load_cache_file(CACHE_PATH)) return;
+    /* A torn main copy falls back to the .bak the swap parked. */
+    char bak[80];
+    snprintf(bak, sizeof(bak), "%s.bak", CACHE_PATH);
+    if (!load_cache_file(bak))
+        ESP_LOGW(TAG, "sources cache unreadable");
 }
 
 /* One request to the script; the answer is the whole list again. */
@@ -198,14 +242,20 @@ static bool gas_list_call(const char *action, const char *extra, int timeout_ms)
 {
     ensure_init();
     if (!s_list) return false;
+    /* Serialize every script call: the sync task's end-of-sync refresh
+     * and a UI toggle/add must never overlap (two TLS jobs, one .part
+     * cache file, and a stale refresh answer overwriting a toggle). */
+    xSemaphoreTake(s_call_lock, portMAX_DELAY);
     char *resp = picco_gas_get(action, extra, timeout_ms);
+    bool ok = false;
     if (!resp) {
         set_msg("No connection to the script");
-        return false;
+    } else {
+        ok = parse_list(resp);
+        if (ok) save_cache(resp);
+        free(resp);
     }
-    bool ok = parse_list(resp);
-    if (ok) save_cache(resp);
-    free(resp);
+    xSemaphoreGive(s_call_lock);
     return ok;
 }
 
@@ -213,23 +263,6 @@ bool picco_sources_refresh_blocking(void)
 {
     if (!picco_sync_configured()) return false;
     return gas_list_call("sources", NULL, 30000);
-}
-
-static void url_encode(const char *in, char *out, size_t cap)
-{
-    static const char HEX[] = "0123456789ABCDEF";
-    size_t o = 0;
-    for (const unsigned char *p = (const unsigned char *)in; *p && o + 4 < cap; ++p) {
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
-            *p == '-' || *p == '_' || *p == '.' || *p == '~') {
-            out[o++] = (char)*p;
-        } else {
-            out[o++] = '%';
-            out[o++] = HEX[*p >> 4];
-            out[o++] = HEX[*p & 15];
-        }
-    }
-    out[o] = '\0';
 }
 
 typedef enum { JOB_REFRESH, JOB_SET, JOB_ADD } job_t;
@@ -244,7 +277,7 @@ static void sources_task(void *arg)
     } else if (job == JOB_SET) {
         char extra[96];
         char id[sizeof(s_arg_id) * 3 + 1];
-        url_encode(s_arg_id, id, sizeof(id));
+        picco_src_url_encode(s_arg_id, id, sizeof(id));
         int wrote = s_arg_fav ? snprintf(extra, sizeof(extra), "&id=%s&fav=%d", id, s_arg_on ? 1 : 0)
                               : snprintf(extra, sizeof(extra), "&id=%s&on=%d", id, s_arg_on ? 1 : 0);
         if (wrote >= 0 && wrote < (int)sizeof(extra)) ok = gas_list_call("source_set", extra, 30000);
@@ -253,7 +286,7 @@ static void sources_task(void *arg)
         char *extra = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (extra) {
             strcpy(extra, "&url=");
-            url_encode(s_arg_url, extra + 5, cap - 5);
+            picco_src_url_encode(s_arg_url, extra + 5, cap - 5);
             /* The script reads the URL first to see whether it's a feed or a catalog. */
             ok = gas_list_call("source_add", extra, 45000);
             free(extra);
@@ -261,9 +294,12 @@ static void sources_task(void *arg)
         free(s_arg_url);
         s_arg_url = NULL;
     }
+    picco_sources_lock();
     s_status.ok = ok;
     s_status.busy = false;
     s_status.seq++;
+    picco_sources_unlock();
+    picco_heavy_release(PICCO_HEAVY_SOURCES);
     picco_task_exit();
 }
 
@@ -275,10 +311,24 @@ static esp_err_t start_job(job_t job, const char *msg)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_status.busy) return ESP_ERR_INVALID_STATE;
+    /* One heavy TLS job at a time: a sources fetch must not overlap
+     * sync/dash/cards (opening Sync & Sources auto-refreshes). */
+    if (!picco_heavy_claim(PICCO_HEAVY_SOURCES)) {
+        char busy_msg[72];
+        snprintf(busy_msg, sizeof(busy_msg), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        set_msg(busy_msg);
+        return ESP_ERR_INVALID_STATE;
+    }
+    picco_sources_lock();
     s_status.busy = true;
+    picco_sources_unlock();
     set_msg(msg);
     if (!picco_task_spawn(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3)) {
+        picco_sources_lock();
         s_status.busy = false;
+        picco_sources_unlock();
+        picco_heavy_release(PICCO_HEAVY_SOURCES);
         set_msg("Out of memory");
         return ESP_ERR_NO_MEM;
     }
@@ -354,6 +404,10 @@ esp_err_t picco_sources_add_start(const char *url)
 {
     if (!url || !url[0] || strlen(url) > 1024 || s_status.busy)
         return ESP_ERR_INVALID_STATE;
+    if (!picco_src_add_url_ok(url)) {
+        set_msg("That does not look like a link");
+        return ESP_ERR_INVALID_ARG;
+    }
     free(s_arg_url);
     s_arg_url = strdup(url);
     if (!s_arg_url) return ESP_ERR_NO_MEM;

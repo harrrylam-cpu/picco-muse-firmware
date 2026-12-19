@@ -43,6 +43,7 @@ const char *picco_heavy_name(picco_heavy_t who)
     case PICCO_HEAVY_MANGADEX: return "MangaDex";
     case PICCO_HEAVY_CATALOG: return "Catalog";
     case PICCO_HEAVY_COMICS: return "Comics";
+    case PICCO_HEAVY_SOURCES: return "Sources";
     default: return "none";
     }
 }
