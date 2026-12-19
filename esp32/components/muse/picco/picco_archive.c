@@ -58,7 +58,8 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     }
     long eocd = -1;
     for (long i = tail - 22; i >= 0; --i) {
-        if (buf[i] == 0x50 && buf[i + 1] == 0x4b && buf[i + 2] == 0x05 && buf[i + 3] == 0x06) {
+        if (buf[i] == 0x50 && buf[i + 1] == 0x4b && buf[i + 2] == 0x05 && buf[i + 3] == 0x06 &&
+            rd16(buf + i + 20) == tail - i - 22) {
             eocd = i;
             break;
         }
@@ -72,6 +73,7 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     uint32_t cd_off = rd32(buf + eocd + 16);
     free(buf);
     if (total <= 0 || cd_size == 0 || cd_size > 4 * 1024 * 1024) goto fail;
+    if ((uint64_t)cd_off > (uint64_t)fsz || (uint64_t)cd_size > (uint64_t)fsz - cd_off) goto fail;
 
     uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     z->ents = (picco_zip_entry_t *)heap_caps_calloc((size_t)total, sizeof(picco_zip_entry_t),
@@ -103,9 +105,15 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         n++;
     }
     free(cd);
+    if (n == 0) {
+        ESP_LOGW(TAG, "%s: no readable entries", path);
+        picco_zip_close(z);
+        return ESP_FAIL;
+    }
+    if (n < total) ESP_LOGW(TAG, "%s: partial central directory %d/%d entries", path, n, total);
     z->count = n;
     ESP_LOGI(TAG, "%s: %d entries", path, n);
-    return n > 0 ? ESP_OK : ESP_FAIL;
+    return ESP_OK;
 
 fail:
     picco_zip_close(z);
