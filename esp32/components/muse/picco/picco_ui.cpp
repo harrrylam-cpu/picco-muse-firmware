@@ -16,6 +16,7 @@
 
 extern "C" {   /* first, so later includes of it keep C linkage */
 #include "muse_state.h"
+#include "muse_battery.h"
 }
 #include "picco_ui.h"
 #include "picco_hw.h"
@@ -1495,6 +1496,22 @@ static void toast(const char *msg)
     strlcpy(s_toast, msg, sizeof(s_toast));
     s_toast_until_us = esp_timer_get_time() + 2500000;
     request_draw();
+}
+
+/* Low-battery warnings (muse_battery.c policy, input task). The LVGL
+ * home that normally shows these isn't linked in the FreeInk UI, so
+ * without this override the 10% warning and the clean-shutdown word
+ * were silent on Picco. */
+extern "C" void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
+{
+    if (level == MUSE_BATTERY_LEVEL_CRITICAL)
+        toast("Battery empty - turning off");
+    else if (level == MUSE_BATTERY_LEVEL_WARN10) {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "Low battery: %d%% - plug in soon",
+                 pct < 0 ? 0 : pct > 100 ? 100 : pct);
+        toast(msg);
+    }
 }
 
 /* dash, the Picco's ink-drop pet (an original character). */
@@ -4377,6 +4394,17 @@ static void reddit_turn(int dir)
         return;
     }
     toast("Back returns to headlines");
+}
+
+/* " charging" / " full" / " plugged" suffix: USB present is not
+ * the same as charging (full, or a charger fault), and the sleep
+ * footer/Stats used to claim charging for any cable. */
+static const char *power_suffix(const muse_power_t &pw)
+{
+    if (pw.charge_done) return " full";
+    if (pw.charging) return " charging";
+    if (pw.usb) return " plugged";
+    return "";
 }
 
 /* Battery % always at top (Harry): compact chip, bolt when plugged
@@ -11824,7 +11852,8 @@ static void render_stats(Screen &screen)
     int pct = pw.battery_pct > 100 ? 100 : pw.battery_pct;
     if (pct >= 0) {
         if (pw.usb || pw.charging)
-            snprintf(line, sizeof(line), "Battery %d%% - charging", pct);
+            snprintf(line, sizeof(line), "Battery %d%% -%s", pct,
+                     power_suffix(pw));
         else
             /* Rough ETA at a typical 12%/day reading drain; labelled. */
             snprintf(line, sizeof(line), "Battery %d%% - roughly %.1f days of reading",
@@ -12188,7 +12217,7 @@ static void render_sleep(Screen &screen)
         if (pw.battery_pct >= 0)
             snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
                      pw.battery_pct > 100 ? 100 : pw.battery_pct,
-                     pw.charging ? " charging" : "");
+                     power_suffix(pw));
         else
             strlcpy(foot, "Press Power to wake", sizeof(foot));
         draw_text_centered(g_w / 2, g_h - 36, FONT_M14, foot, Color::DarkGray);
@@ -12247,7 +12276,7 @@ static void render_sleep(Screen &screen)
         if (pw.battery_pct >= 0)
             snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
                      pw.battery_pct > 100 ? 100 : pw.battery_pct,
-                     pw.charging ? " charging" : "");
+                     power_suffix(pw));
         else
             strlcpy(foot, "Press Power to wake", sizeof(foot));
         draw_text_centered(g_w / 2, g_h - 60, FONT_M14, foot, Color::DarkGray);
@@ -12296,7 +12325,7 @@ static void render_sleep(Screen &screen)
         if (pw.battery_pct >= 0)
             snprintf(foot, sizeof(foot), "Press Power to wake - %d%%%s",
                      pw.battery_pct > 100 ? 100 : pw.battery_pct,
-                     pw.charging ? " charging" : "");
+                     power_suffix(pw));
         else
             strlcpy(foot, "Press Power to wake", sizeof(foot));
         draw_text_centered(g_w / 2, g_h - 60, FONT_M14, foot, Color::DarkGray);

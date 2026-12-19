@@ -1,0 +1,98 @@
+/* Pure Picco battery/charger helpers (host-tested, tests/test_picco_power.c).
+ *
+ * Two charger variants ship in Picco units:
+ *   - SGM41562 at 0x03: register writes are ours to make (charge enable,
+ *     watchdog off, BATFET on).
+ *   - AW32001 at 0x49 (chip ID 0x49 in REG0A): REG08 status layout matches
+ *     the SGM's, but its control registers are NOT the SGM's. Stock/FreeInk
+ *     never writes it; neither do we. Writing SGM values into it could
+ *     disable charging on exactly the units that carry it.
+ *
+ * Percentage uses the stock firmware's voltage tables for the Picco's
+ * high-voltage (4.35 V) cell, separate charging/discharging curves. The
+ * old linear 3300-4180 mV map read 100% at 4180 mV (~91% discharging,
+ * ~75% charging) and 55% at a true 50%, so the 50% sleep-preservation
+ * threshold only bit near a true 35%. */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum {
+    PICCO_CHARGER_NONE = 0,
+    PICCO_CHARGER_SGM41562,
+    PICCO_CHARGER_AW32001,
+} picco_charger_kind_t;
+
+/* Classify a probed candidate. SGM: REG08 readable at 0x03. AW32001:
+ * REG0A chip ID must read 0x49 at 0x49. Anything else (incl. 0x6B BQ
+ * parts, whose status register differs) is not a Picco charger. */
+static inline picco_charger_kind_t picco_charger_classify(uint8_t addr,
+                                                          bool reg08_ok,
+                                                          bool id_ok,
+                                                          uint8_t id)
+{
+    if (addr == 0x03 && reg08_ok) return PICCO_CHARGER_SGM41562;
+    if (addr == 0x49 && id_ok && id == 0x49) return PICCO_CHARGER_AW32001;
+    return PICCO_CHARGER_NONE;
+}
+
+static inline bool picco_charger_writable(picco_charger_kind_t kind)
+{
+    return kind == PICCO_CHARGER_SGM41562;
+}
+
+typedef struct {
+    bool usb;
+    bool charging;
+    bool charge_done;
+} picco_charger_status_t;
+
+/* REG08 (both variants): PG_STAT bit1, CHRG_STAT bits[4:3]
+ * (1 pre-charge, 2 fast, 3 done). No PG = no input, whatever CHRG says. */
+static inline picco_charger_status_t picco_charger_decode(uint8_t reg08)
+{
+    picco_charger_status_t s = {0};
+    s.usb = (reg08 & (1u << 1)) != 0;
+    uint8_t chg = (uint8_t)((reg08 >> 3) & 0x03);
+    s.charging = s.usb && (chg == 1 || chg == 2);
+    s.charge_done = s.usb && chg == 3;
+    return s;
+}
+
+/* Stock tables: battery mV at 100%, 95%, ..., 0%. */
+static inline int picco_battery_pct(int mv, bool charging)
+{
+    static const uint16_t charge_mv[21] = {
+        4305, 4305, 4300, 4290, 4235, 4187, 4124, 4078, 4045, 4013, 3984,
+        3961, 3941, 3923, 3906, 3894, 3876, 3840, 3805, 3760, 3500};
+    static const uint16_t discharge_mv[21] = {
+        4305, 4229, 4171, 4118, 4065, 4019, 3955, 3915, 3876, 3841, 3812,
+        3786, 3764, 3745, 3730, 3717, 3697, 3667, 3636, 3565, 3300};
+    const uint16_t *t = charging ? charge_mv : discharge_mv;
+    if (mv <= t[20]) return 0;
+    if (mv >= t[0]) return 100;
+    for (int i = 1; i <= 20; i++) {
+        if (mv < t[i]) continue;
+        int hi = t[i - 1], lo = t[i];
+        /* Charging table duplicates the top anchor (95/100%): span it. */
+        int span = hi == t[0] ? 5 * i : 5;
+        int pct = 100 - 5 * i + (hi > lo ? span * (mv - lo) / (hi - lo) : span);
+        return pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    }
+    return 0;
+}
+
+/* Median of up to 5 ADC raws: one Wi-Fi/frontlight sag spike must not
+ * swing the gauge (a mean lets it). Sorts in place. n<=0 returns -1. */
+static inline int picco_adc_median(int *raw, int n)
+{
+    if (!raw || n <= 0) return -1;
+    if (n > 5) n = 5;
+    for (int i = 1; i < n; i++) {
+        int v = raw[i], j = i - 1;
+        while (j >= 0 && raw[j] > v) { raw[j + 1] = raw[j]; j--; }
+        raw[j + 1] = v;
+    }
+    return raw[n / 2];
+}

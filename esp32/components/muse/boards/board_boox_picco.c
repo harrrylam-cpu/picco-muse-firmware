@@ -45,6 +45,7 @@
 #include "muse_link.h"
 #include "eink/muse_eink.h"
 #include "picco/picco_hw.h"
+#include "picco/picco_power.h"
 
 #define SCREEN_W 480
 #define SCREEN_H 800
@@ -81,6 +82,8 @@ static const char *TAG = "picco";
 static muse_gpio_button_t s_btn_power, s_btn_up, s_btn_down, s_btn_aux;
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_dev_touch, s_dev_fl, s_dev_charger, s_dev_rtc;
+static picco_charger_kind_t s_charger_kind;
+static uint8_t s_charger_addr;
 static SemaphoreHandle_t s_i2c_lock;
 
 static adc_oneshot_unit_handle_t s_adc;
@@ -823,11 +826,12 @@ static void sd_hotplug_task(void *arg)
  * Caller holds s_i2c_lock. Idempotent; safe to re-assert. */
 static void charger_ensure_locked(void)
 {
-    if (!s_dev_charger) return;
+    /* AW32001 units: status-only, never written (picco_power.h). */
+    if (!s_dev_charger || !picco_charger_writable(s_charger_kind)) return;
     uint8_t id = 0, r01 = 0, r05 = 0, r06 = 0;
     esp_err_t err = i2c_reg_read(s_dev_charger, 0x0B, &id, 1);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "charger: no answer at 0x03 (%s) - NOT charging",
+        ESP_LOGW(TAG, "charger: SGM41562 no answer at 0x03 (%s) - NOT charging",
                  esp_err_to_name(err));
         return;
     }
@@ -857,6 +861,42 @@ static void charger_ensure_locked(void)
 }
 
 
+/* Find the charger variant actually fitted. Caller holds s_i2c_lock.
+ * SGM41562 @0x03 (REG08 readable) or AW32001 @0x49 (REG0A id 0x49);
+ * 0x6B BQ parts are not Picco chargers and their status register
+ * differs, so they are not candidates. Returns true when found. */
+static bool find_charger_locked(void)
+{
+    if (s_dev_charger) return true;
+    static const uint8_t cand[] = {0x03, 0x49};
+    for (size_t i = 0; i < sizeof(cand); i++) {
+        i2c_master_dev_handle_t dev = NULL;
+        if (i2c_add_if_present(cand[i], &dev) != ESP_OK) continue;
+        uint8_t reg08 = 0, id = 0;
+        bool reg08_ok = i2c_reg_read(dev, 0x08, &reg08, 1) == ESP_OK;
+        bool id_ok = cand[i] == 0x49 &&
+                     i2c_reg_read(dev, 0x0A, &id, 1) == ESP_OK;
+        picco_charger_kind_t kind =
+            picco_charger_classify(cand[i], reg08_ok, id_ok, id);
+        if (kind == PICCO_CHARGER_NONE) {
+            ESP_LOGW(TAG, "charger: 0x%02x ACKs but is not a Picco charger, skipping",
+                     cand[i]);
+            i2c_master_bus_rm_device(dev);
+            continue;
+        }
+        s_dev_charger = dev;
+        s_charger_kind = kind;
+        s_charger_addr = cand[i];
+        ESP_LOGI(TAG, "charger: %s at 0x%02x%s",
+                 kind == PICCO_CHARGER_AW32001 ? "AW32001" : "SGM41562",
+                 cand[i],
+                 kind == PICCO_CHARGER_AW32001 ? " (status only, never written)" : "");
+        charger_ensure_locked();
+        return true;
+    }
+    return false;
+}
+
 static esp_err_t read_power(muse_power_t *out)
 {
     out->usb = false;
@@ -867,18 +907,16 @@ static esp_err_t read_power(muse_power_t *out)
 
     int raw = -1, adc_mv = 0, batt_mv = 0;
     if (s_adc) {
-        /* Average a few samples: one noisy read must not swing the
-         * gauge (or the guardian/OTA gates that trust it). */
-        int sum = 0, n = 0;
-        for (int i = 0; i < 8; i++) {
+        /* Median of a few samples: one Wi-Fi/frontlight sag spike
+         * must not swing the gauge (or the guardian/OTA gates). */
+        int raws[5], n = 0;
+        for (int i = 0; i < 5; i++) {
             int r = 0;
-            if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &r) == ESP_OK) {
-                sum += r;
-                n++;
-            }
+            if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &r) == ESP_OK)
+                raws[n++] = r;
         }
         if (n) {
-            raw = sum / n;
+            raw = picco_adc_median(raws, n);
             int mv = 0;
             if (s_adc_cali && adc_cali_raw_to_voltage(s_adc_cali, raw, &mv) == ESP_OK) {
                 adc_mv = mv;
@@ -891,31 +929,47 @@ static esp_err_t read_power(muse_power_t *out)
 
     uint8_t status = 0, fault = 0;
     esp_err_t chg_err = ESP_ERR_NOT_FOUND;
-    if (s_dev_charger && s_i2c_lock) {
-        xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
-        chg_err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
-        if (chg_err == ESP_OK) {
-            i2c_reg_read(s_dev_charger, 0x09, &fault, 1);
-            /* Watchdog/POR can restore defaults behind our back:
-             * CEB/HIZ (REG01), the watchdog itself (REG05 D6:5, whose
-             * expiry would re-disable charging later) or FET_DIS
-             * (REG06). Any drift re-asserts the whole setup. */
-            uint8_t r01 = 0, r05 = 0, r06 = 0;
-            bool drift =
-                (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK && (r01 & 0x18)) ||
-                (i2c_reg_read(s_dev_charger, 0x05, &r05, 1) == ESP_OK && (r05 & 0x60)) ||
-                (i2c_reg_read(s_dev_charger, 0x06, &r06, 1) == ESP_OK && (r06 & 0x20));
-            if (drift) charger_ensure_locked();
+    if (s_i2c_lock) {
+        /* Bounded: a wedged I2C holder must not pin the input task
+         * (buttons, sleep, low-battery shutdown all ride it). */
+        if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+            ESP_LOGW(TAG, "power: I2C busy, reading skipped");
+            return ESP_ERR_TIMEOUT;
+        }
+        if (!s_dev_charger) {
+            /* Missed at boot (rail still rising)? Retry discovery
+             * throttled, like the frontlight: absent forever meant
+             * usb/charging never reported and charge never enabled. */
+            static int64_t s_chg_retry_us;
+            int64_t now_us = esp_timer_get_time();
+            if (now_us >= s_chg_retry_us) {
+                s_chg_retry_us = now_us + 30000000LL;
+                find_charger_locked();
+            }
+        }
+        if (s_dev_charger) {
+            chg_err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
+            if (chg_err == ESP_OK && s_charger_kind == PICCO_CHARGER_SGM41562) {
+                i2c_reg_read(s_dev_charger, 0x09, &fault, 1);
+                /* Watchdog/POR can restore defaults behind our back:
+                 * CEB/HIZ (REG01), the watchdog itself (REG05 D6:5, whose
+                 * expiry would re-disable charging later) or FET_DIS
+                 * (REG06). Any drift re-asserts the whole setup.
+                 * AW32001: no fault/drift reads, never written. */
+                uint8_t r01 = 0, r05 = 0, r06 = 0;
+                bool drift =
+                    (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK && (r01 & 0x18)) ||
+                    (i2c_reg_read(s_dev_charger, 0x05, &r05, 1) == ESP_OK && (r05 & 0x60)) ||
+                    (i2c_reg_read(s_dev_charger, 0x06, &r06, 1) == ESP_OK && (r06 & 0x20));
+                if (drift) charger_ensure_locked();
+            }
         }
         xSemaphoreGive(s_i2c_lock);
         if (chg_err == ESP_OK) {
-            /* SGM41562 REG08: D1 = PG_STAT (input power good),
-             * D4:3 = CHRG_STAT, D2 = PPM. (Was bit2: usb never
-             * reported, so guardian/OTA thought it was on battery.) */
-            out->usb = (status & (1u << 1)) != 0;
-            uint8_t chg = (status >> 3) & 0x03;
-            out->charging = out->usb && (chg == 1 || chg == 2);
-            out->charge_done = out->usb && (chg == 3);
+            picco_charger_status_t cs = picco_charger_decode(status);
+            out->usb = cs.usb;
+            out->charging = cs.charging;
+            out->charge_done = cs.charge_done;
         }
     }
 
@@ -933,11 +987,12 @@ static esp_err_t read_power(muse_power_t *out)
     bool plausible = batt_mv >= 3000 && batt_mv <= 4500;
     if (plausible) {
         out->battery_mv = (uint16_t)batt_mv;
-        /* Standard 1S LiPo curve (3300 mV = 0%, 4180 mV = 100%) */
-        int pct = (batt_mv - 3300) * 100 / (4180 - 3300);
-        out->battery_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+        /* Stock LiHV tables (picco_power.h): the linear map read
+         * 100% at 4180 mV and delayed the 50% preservation line. */
+        out->battery_pct = picco_battery_pct(batt_mv, out->charging);
     }
-    int key = (plausible ? 0 : 100000) + (out->usb ? 10000 : 0) +
+    int key = (plausible ? 0 : 100000) + (int)s_charger_kind * 1000000 +
+              (out->usb ? 10000 : 0) +
               (out->charging ? 1000 : 0) + (chg_err == ESP_OK ? 100 : 0) +
               fault;
     int64_t now = esp_timer_get_time();
@@ -1211,40 +1266,22 @@ static esp_err_t init(void)
                  s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
                  esp_err_to_name(fl_err));
     }
-    /* I2C scan (Harry's log: charger absent at 0x03, battery implausible,
-     * NOT charging). 0x03 is datasheet-correct for SGM41562 (FreeInk
-     * board notes agree), so log every ACK to see what is actually on
-     * the bus, then try known charger addresses: 0x03 SGM41562,
-     * 0x6B BQ25601/BQ25895 family, 0x49 AW32001/SGM variant. A
-     * candidate only counts if REG0B reads a sane device id. */
-    {
+    /* Charger first (SGM41562 @0x03 / AW32001 @0x49, find_charger_locked
+     * also enables SGM charging: CEB=1 by default). The full I2C scan
+     * is diagnostics for a missing charger only: probing 112 addresses
+     * on every boot - every quiet timer wake included - is wake time
+     * and battery spent for a log line. read_power retries discovery
+     * if this missed. */
+    if (!find_charger_locked()) {
         char found[128] = "";
         size_t fl = 0;
         for (uint8_t a = 0x08; a < 0x78; a++) {
             if (i2c_master_probe(s_i2c_bus, a, 20) == ESP_OK && fl < sizeof(found) - 6)
                 fl += (size_t)snprintf(found + fl, sizeof(found) - fl, " 0x%02x", a);
         }
-        ESP_LOGI(TAG, "i2c scan ACK:%s", found[0] ? found : " (none)");
-        /* Accelerometer check: no IMU in the Picco board files (BMI270
-         * 0x68/0x69 belongs to EchoEar/CoreMatrix). If 0x68/0x69/0x19/
-         * 0x1D ever ACKs above, there is one to wire up. */
-        static const uint8_t cand[] = {0x03, 0x6B, 0x49};
-        for (size_t i = 0; i < sizeof(cand) && !s_dev_charger; i++) {
-            i2c_master_dev_handle_t dev = NULL;
-            if (i2c_add_if_present(cand[i], &dev) != ESP_OK) continue;
-            uint8_t id = 0xFF;
-            if (i2c_reg_read(dev, 0x0B, &id, 1) == ESP_OK && id != 0xFF) {
-                s_dev_charger = dev;
-                ESP_LOGI(TAG, "charger: found at 0x%02x (REG0B id=0x%02x)", cand[i], id);
-            } else {
-                ESP_LOGW(TAG, "charger: 0x%02x ACKs but REG0B unreadable, skipping", cand[i]);
-                i2c_master_bus_rm_device(dev);
-            }
-        }
-        if (!s_dev_charger)
-            ESP_LOGE(TAG, "charger: no charger answering (tried 0x03/0x6B/0x49) - NOT charging; see i2c scan above");
+        ESP_LOGE(TAG, "charger: none answering (tried 0x03/0x49) - NOT charging; i2c scan ACK:%s",
+                 found[0] ? found : " (none)");
     }
-    charger_ensure_locked();   /* CEB=1 by default: enable charging NOW */
     i2c_add_if_present(PICCO_I2C_ADDR_RTC, &s_dev_rtc);
     if (touch_init_locked() != ESP_OK) {
         ESP_LOGW(TAG, "TMA525C touch unavailable; physical buttons remain active");
@@ -1255,10 +1292,13 @@ static esp_err_t init(void)
          * every log: reset reason, wake causes, battery at boot. */
         muse_power_t pw;
         read_power(&pw);
-        ESP_LOGI(TAG, "boot: reset=%d wake_causes=0x%x battery %d%% %dmV usb=%d charging=%d",
+        ESP_LOGI(TAG, "boot: reset=%d wake_causes=0x%x battery %d%% %dmV usb=%d charging=%d done=%d charger=%s@0x%02x",
                  (int)esp_reset_reason(),
                  (unsigned)esp_sleep_get_wakeup_causes(),
-                 pw.battery_pct, pw.battery_mv, pw.usb, pw.charging);
+                 pw.battery_pct, pw.battery_mv, pw.usb, pw.charging, pw.charge_done,
+                 s_charger_kind == PICCO_CHARGER_AW32001 ? "AW32001" :
+                 s_charger_kind == PICCO_CHARGER_SGM41562 ? "SGM41562" : "none",
+                 s_charger_addr);
     }
 
     /* Timezone: BC Pacific Time (PCT), UTC-7 all year — BC made its
@@ -1305,6 +1345,10 @@ static const muse_board_t s_board = {
     .wait_buttons = wait_buttons,
     .read_power = read_power,
     .charged = MUSE_CHARGED_DONE,
+    /* Clean power-off before brownout (5 readings <=3400 mV, ~2% on
+     * the stock curve; implausible <3000 mV reads report mv 0 and
+     * never trigger it). Was unset: no automatic shutdown at all. */
+    .battery_shutdown_mv = 3400,
     .power_off = power_off,
     .safe_key = safe_key,
 };

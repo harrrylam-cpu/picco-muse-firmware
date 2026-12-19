@@ -1,0 +1,66 @@
+/* Host tests: Picco battery/charger helpers.
+ * cc -Wall -Wextra -Werror test_picco_power.c */
+#include <assert.h>
+#include <stdio.h>
+#include "../picco_power.h"
+
+int main(void)
+{
+    /* Charger variants: only the SGM is ever written. */
+    assert(picco_charger_classify(0x03, true, false, 0) == PICCO_CHARGER_SGM41562);
+    assert(picco_charger_classify(0x03, false, true, 0) == PICCO_CHARGER_NONE);
+    assert(picco_charger_classify(0x49, true, true, 0x49) == PICCO_CHARGER_AW32001);
+    assert(picco_charger_classify(0x49, true, true, 0x00) == PICCO_CHARGER_NONE);
+    assert(picco_charger_classify(0x49, true, false, 0x49) == PICCO_CHARGER_NONE);
+    assert(picco_charger_classify(0x6B, true, true, 0x49) == PICCO_CHARGER_NONE);
+    assert(picco_charger_writable(PICCO_CHARGER_SGM41562));
+    assert(!picco_charger_writable(PICCO_CHARGER_AW32001));
+    assert(!picco_charger_writable(PICCO_CHARGER_NONE));
+
+    /* REG08 decode: PG bit gates everything. */
+    picco_charger_status_t s = picco_charger_decode(0x00);
+    assert(!s.usb && !s.charging && !s.charge_done);
+    s = picco_charger_decode(0x0A);   /* PG + pre-charge */
+    assert(s.usb && s.charging && !s.charge_done);
+    s = picco_charger_decode(0x12);   /* PG + fast */
+    assert(s.usb && s.charging && !s.charge_done);
+    s = picco_charger_decode(0x1A);   /* PG + done */
+    assert(s.usb && !s.charging && s.charge_done);
+    s = picco_charger_decode(0x18);   /* done bits, no PG: not plugged */
+    assert(!s.usb && !s.charging && !s.charge_done);
+
+    /* Stock LiHV curves (the linear map read 100% at 4180 mV). */
+    assert(picco_battery_pct(4305, false) == 100);
+    assert(picco_battery_pct(4348, false) == 100);
+    assert(picco_battery_pct(4186, false) == 91);
+    assert(picco_battery_pct(4186, true) == 74);
+    assert(picco_battery_pct(3786, false) == 45);  /* 45% anchor */
+    assert(picco_battery_pct(3812, false) == 50);  /* preservation line */
+    assert(picco_battery_pct(3984, true) == 50);
+    assert(picco_battery_pct(3500, true) == 0);
+    assert(picco_battery_pct(3300, false) == 0);
+    assert(picco_battery_pct(3100, false) == 0);
+    /* Monotonic both curves. */
+    for (int chg = 0; chg <= 1; chg++) {
+        int prev = -1;
+        for (int mv = 3000; mv <= 4500; mv += 7) {
+            int pct = picco_battery_pct(mv, chg != 0);
+            assert(pct >= prev && pct <= 100);
+            prev = pct;
+        }
+        assert(prev == 100);
+    }
+
+    /* ADC median: a sag spike cannot drag the reading. */
+    int a[5] = {2100, 1700, 2101, 2099, 2102};
+    assert(picco_adc_median(a, 5) == 2100);
+    int b[3] = {5, 1, 9};
+    assert(picco_adc_median(b, 3) == 5);
+    int c[1] = {42};
+    assert(picco_adc_median(c, 1) == 42);
+    assert(picco_adc_median(c, 0) == -1);
+    assert(picco_adc_median(NULL, 3) == -1);
+
+    puts("power ok");
+    return 0;
+}
