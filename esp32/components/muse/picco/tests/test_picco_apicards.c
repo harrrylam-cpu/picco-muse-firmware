@@ -25,7 +25,7 @@ int main(void)
         "\"daily\":{\"temperature_2m_max\":[10.1],\"temperature_2m_min\":[4.9],"
         "\"precipitation_probability_max\":[70]}}",
         body, sizeof(body), sub, sizeof(sub)));
-    CHECK(strstr(body, "Vancouver 8C, rain") != NULL);
+    CHECK(strstr(body, "Vancouver 8C, light rain") != NULL);
     CHECK(strstr(body, "Feels 6C") != NULL);
     CHECK(strstr(sub, "High 10C, low 5C, rain 70%") != NULL);
     /* Weather without daily still parses; junk/absurd rejected. */
@@ -252,6 +252,36 @@ int main(void)
     CHECK(!picco_api_parse_stocks(
         "AAPL,271.40,99999999999\nMSFT,512.10,1766000000\n"
         "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+    /* Weather daily row follows the observation date, not row 0:
+     * fetched after midnight, yesterday's high/low must not label
+     * today. Null rain keeps the high/low; inverted high/low drops
+     * to the rain chance alone. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-12-19T04:15\",\"temperature_2m\":8,"
+        "\"weather_code\":96,\"wind_speed_10m\":20},"
+        "\"daily\":{\"time\":[\"2026-12-18\",\"2026-12-19\"],"
+        "\"temperature_2m_max\":[20,11],\"temperature_2m_min\":[15,6],"
+        "\"precipitation_probability_max\":[90,null]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "thunderstorm with hail") != NULL);
+    CHECK(strstr(body, "(4:15 am)") != NULL);
+    CHECK(strstr(sub, "High 11C, low 6C - Open-Meteo") != NULL);
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-12-19T23:05\",\"temperature_2m\":8,"
+        "\"weather_code\":52},"
+        "\"daily\":{\"time\":[\"2026-12-18\"],"
+        "\"temperature_2m_max\":[20],\"temperature_2m_min\":[15],"
+        "\"precipitation_probability_max\":[90]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "changeable") != NULL);   /* 52 is not a WMO code */
+    CHECK(strstr(body, "(11:05 pm)") != NULL);
+    CHECK(strstr(sub, "High") == NULL);          /* wrong day's row */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":61},"
+        "\"daily\":{\"temperature_2m_max\":[5],\"temperature_2m_min\":[9],"
+        "\"precipitation_probability_max\":[40]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "Rain chance 40%") != NULL);
     /* Tides out of order: soonest first; junk ISO rejected. */
     CHECK(picco_api_parse_tides(
         "[{\"eventDate\":\"2026-12-19T03:49:00Z\",\"value\":2.12},"

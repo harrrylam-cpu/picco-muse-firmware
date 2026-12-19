@@ -35,17 +35,26 @@ static const char *TAG = "picco.store";
 #define MAX_ITEM_BYTES (2 * 1024 * 1024)
 
 static picco_store_status_t s_st;
+static char s_status_kind[16] = "store";   /* store | dashboard | weather */
 static volatile bool s_busy;
 static int s_install_idx;
-static char s_text_url[512];   /* weather URL (gas+token+coords) exceeds 256: never truncate it */
+/* Weather URL (gas + percent-encoded token + coords + city) can pass
+ * 512 even though each piece fits its own buffer; match the UI's
+ * 768 so a valid link is never silently refused here. */
+static char s_text_url[768];
+static char s_text_req_kind[16] = "dashboard";  /* fetch target */
+static char s_text_kind[16];                    /* kind s_text holds */
 static char *s_text;
 
-static void set_status(const char *msg)
+static void set_status_for(const char *kind, const char *msg)
 {
+    strlcpy(s_status_kind, kind, sizeof(s_status_kind));
     strlcpy(s_st.status, msg, sizeof(s_st.status));
     s_st.seq++;
     ESP_LOGI(TAG, "%s", msg);
 }
+
+static void set_status(const char *msg) { set_status_for("store", msg); }
 
 /* GET url into path; with sha (64 hex) the file must match it, else it's removed. */
 static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max)
@@ -297,43 +306,61 @@ static void install_task(void *arg)
     finish();
 }
 
-/* Load dashboard.txt into s_text without ever freeing it: the UI draws
- * picco_store_text() concurrently, so a free/realloc would leave a redraw
- * reading freed memory. One 4097-byte allocation for the life of the
- * process, refreshed via a temp buffer + memcpy. */
-static void load_text_file(const char *path)
+/* Load <kind>.txt into s_text without ever freeing it: the UI draws
+ * picco_store_text_for() concurrently, so a free/realloc would leave a
+ * redraw reading freed memory. One 4097-byte allocation for the life
+ * of the process, refreshed via a temp buffer + memcpy. A missing
+ * cache clears the text: the other app's page must not stand in. */
+static bool load_text_file(const char *path, const char *kind)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
     char *tmp = (char *)calloc(1, 4097);
-    if (!tmp) { fclose(f); return; }
-    size_t got = fread(tmp, 1, 4096, f);
-    fclose(f);
+    if (!tmp) {
+        s_text_kind[0] = '\0';   /* hide whatever kind was loaded */
+        return false;
+    }
+    size_t got = 0;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        got = fread(tmp, 1, 4096, f);
+        fclose(f);
+    }
     tmp[got] = '\0';
     if (!s_text) s_text = (char *)calloc(1, 4097);
-    if (s_text) memcpy(s_text, tmp, got + 1);
+    if (!s_text) {
+        s_text_kind[0] = '\0';
+        free(tmp);
+        return false;
+    }
+    memcpy(s_text, tmp, got + 1);
+    strlcpy(s_text_kind, kind, sizeof(s_text_kind));
     free(tmp);
+    return f != NULL;
 }
 
 static void text_task(void *arg)
 {
-    set_status("Loading...");
-    char path[] = STORE_DIR "/dashboard.txt";
+    char kind[16];
+    strlcpy(kind, s_text_req_kind, sizeof(kind));
+    set_status_for(kind, "Loading...");
+    char path[64];
+    snprintf(path, sizeof(path), STORE_DIR "/%s.txt", kind);
     ensure_dirs();
-    if (!s_text) load_text_file(path);   /* cached fallback shows instantly / offline */
+    /* Cached fallback for THIS app shows instantly / offline. */
+    if (strcmp(s_text_kind, kind) != 0) load_text_file(path, kind);
     esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096);
-    if (e == ESP_OK) load_text_file(path);
-    set_status(e == ESP_OK ? "Updated"
-               : (s_text && s_text[0]) ? "Couldn't refresh - showing saved copy"
-                                       : "Couldn't load (Wi-Fi?)");
+    if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
+    set_status_for(kind, e == ESP_OK ? "Updated"
+               : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])
+                     ? "Couldn't refresh - showing saved copy"
+                     : "Couldn't load (Wi-Fi?)");
     finish();
 }
 
-static esp_err_t spawn(TaskFunction_t fn, const char *name)
+static esp_err_t spawn(TaskFunction_t fn, const char *name, const char *kind)
 {
     if (s_busy) return ESP_ERR_INVALID_STATE;
     if (!picco_sd_mounted()) {
-        set_status("Insert a microSD card");
+        set_status_for(kind, "Insert a microSD card");
         return ESP_ERR_INVALID_STATE;
     }
     s_busy = true;
@@ -346,7 +373,7 @@ static esp_err_t spawn(TaskFunction_t fn, const char *name)
     return ESP_OK;
 }
 
-esp_err_t picco_store_refresh_start(void) { return spawn(refresh_task, "picco_store"); }
+esp_err_t picco_store_refresh_start(void) { return spawn(refresh_task, "picco_store", "store"); }
 
 esp_err_t picco_store_install_start(int idx)
 {
@@ -354,7 +381,7 @@ esp_err_t picco_store_install_start(int idx)
      * runs must not clobber the running job's argument. */
     if (s_busy) return ESP_ERR_INVALID_STATE;
     s_install_idx = idx;
-    return spawn(install_task, "picco_inst");
+    return spawn(install_task, "picco_inst", "store");
 }
 
 esp_err_t picco_store_remove(int idx)
@@ -373,20 +400,60 @@ esp_err_t picco_store_remove(int idx)
     return r;
 }
 
-esp_err_t picco_store_fetch_text_start(const char *url)
+esp_err_t picco_store_fetch_text_start_as(const char *url, const char *kind)
 {
+    if (!kind || (strcmp(kind, "dashboard") != 0 &&
+                  strcmp(kind, "weather") != 0))
+        return ESP_ERR_INVALID_ARG;
     if (!url || strncmp(url, "https://", 8) != 0 || strlen(url) >= sizeof(s_text_url))
         return ESP_ERR_INVALID_ARG;   /* a truncated URL fails mysteriously; refuse it whole */
     /* Busy first: text_task holds a pointer into s_text_url for the whole
      * fetch, so overwriting it mid-fetch would mix two URLs. */
     if (s_busy) return ESP_ERR_INVALID_STATE;
     strlcpy(s_text_url, url, sizeof(s_text_url));
-    return spawn(text_task, "picco_dash");
+    strlcpy(s_text_req_kind, kind, sizeof(s_text_req_kind));
+    return spawn(text_task, "picco_dash", kind);
+}
+
+esp_err_t picco_store_fetch_text_start(const char *url)
+{
+    return picco_store_fetch_text_start_as(url, "dashboard");
 }
 
 const char *picco_store_text(void) { return s_text ? s_text : ""; }
 
+const char *picco_store_text_for(const char *kind)
+{
+    if (!kind || strcmp(s_text_kind, kind) != 0) return "";
+    return s_text ? s_text : "";
+}
+
+bool picco_store_load_cached_text(const char *kind)
+{
+    if (!kind || (strcmp(kind, "dashboard") != 0 &&
+                  strcmp(kind, "weather") != 0) || s_busy)
+        return false;
+    if (strcmp(s_text_kind, kind) == 0) return s_text && s_text[0];
+    char path[64];
+    snprintf(path, sizeof(path), STORE_DIR "/%s.txt", kind);
+    return load_text_file(path, kind) && s_text && s_text[0];
+}
+
 void picco_store_get_status(picco_store_status_t *out)
 {
     if (out) *out = s_st;
+}
+
+void picco_store_get_status_for(const char *kind, picco_store_status_t *out)
+{
+    if (!out) return;
+    *out = s_st;
+    if (!kind || strcmp(s_status_kind, kind) != 0) {
+        /* Another job's progress is not this app's: blank status,
+         * and not "busy" either (the page offers tap-to-refresh,
+         * which the heavy gate explains). seq still passes through
+         * so the page redraws when its own job lands. */
+        out->busy = false;
+        out->status[0] = '\0';
+    }
 }

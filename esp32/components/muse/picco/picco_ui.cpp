@@ -5678,8 +5678,11 @@ static void open_app(int i)
         if (n > 0) s_app_idx = (int)((uint32_t)time(nullptr) / 86400u % (uint32_t)n);   /* one a day */
     }
     if (strcmp(app_type(), "dashboard") == 0) {
+        picco_store_load_cached_text("dashboard");
         const cJSON *u = app_list("url");
-        if (cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
+        if (cJSON_IsString(u) && heavy_gate("Dashboard") &&
+            picco_store_fetch_text_start(u->valuestring) != ESP_OK)
+            toast("Couldn't start dashboard - check Wi-Fi/SD");
     }
     if (strcmp(app_type(), "timer") == 0) {
         const cJSON *mins = app_list("minutes");
@@ -5690,24 +5693,36 @@ static void open_app(int i)
         if (s_app_idx > 0 && s_app_idx <= 180) s_timer_min = s_app_idx;   /* the last one you set */
     }
     if (strcmp(app_type(), "weather") == 0) {   /* through your Apps Script (it asks Open-Meteo) */
+        picco_store_load_cached_text("weather");
         char gas[256] = {0}, token[128] = {0};
         picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));
         const cJSON *la = app_list("lat"), *lo = app_list("lon"), *city = app_list("city");
         s_weather_url[0] = '\0';
         if (gas[0] && token[0]) {
-            double lat = cJSON_IsNumber(la) ? la->valuedouble : 49.28;
-            double lon = cJSON_IsNumber(lo) ? lo->valuedouble : -123.12;
-            if (!(lat >= -90 && lat <= 90)) lat = 49.28;   /* also rejects NaN */
-            if (!(lon >= -180 && lon <= 180)) lon = -123.12;
-            char city_q[64]; size_t ci = 0;
-            const char *city_s = cJSON_IsString(city) ? city->valuestring : "Vancouver";
-            for (const char *q = city_s; *q && ci + 4 < sizeof(city_q); q++) {
+            /* Coordinates are a pair: one missing/absurd value must
+             * not mix Vancouver's latitude with somewhere else's
+             * longitude. No pair at all means Vancouver. */
+            double lat = 49.28, lon = -123.12;
+            if (cJSON_IsNumber(la) && cJSON_IsNumber(lo) &&
+                la->valuedouble >= -90 && la->valuedouble <= 90 &&
+                lo->valuedouble >= -180 && lo->valuedouble <= 180) {
+                lat = la->valuedouble;
+                lon = lo->valuedouble;
+            }
+            char city_q[128]; size_t ci = 0;
+            const char *city_s = cJSON_IsString(city) && city->valuestring[0]
+                                     ? city->valuestring : "Vancouver";
+            bool city_ok = true;
+            for (const char *q = city_s; *q; q++) {
                 unsigned char ch = (unsigned char)*q;
-                if ((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='-'||ch=='_')
-                    city_q[ci++] = (char)ch;
+                size_t need = ((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||
+                               (ch>='0'&&ch<='9')||ch=='-'||ch=='_') ? 1 : 3;
+                if (ci + need >= sizeof(city_q)) { city_ok = false; break; }
+                if (need == 1) city_q[ci++] = (char)ch;
                 else { snprintf(city_q+ci, sizeof(city_q)-ci, "%%%02X", ch); ci += 3; }
             }
-            city_q[ci] = '\0';
+            if (!city_ok) strlcpy(city_q, "Vancouver", sizeof(city_q));
+            else city_q[ci] = '\0';
             /* Token encoded too: a raw & or # in it would split the
              * query and the script would see a different token. */
             char token_q[128 * 3]; size_t ti = 0;
@@ -5721,8 +5736,12 @@ static void open_app(int i)
             token_q[ti] = '\0';
             int wn = snprintf(s_weather_url, sizeof(s_weather_url), "%s%saction=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, strchr(gas, '?') ? "&" : "?", token_q,
                      lat, lon, city_q);
-            if (wn < 0 || wn >= (int)sizeof(s_weather_url)) { toast("Weather link too long"); }
-            else if (heavy_gate("Weather")) picco_store_fetch_text_start(s_weather_url);
+            if (wn < 0 || wn >= (int)sizeof(s_weather_url)) {
+                s_weather_url[0] = '\0';
+                toast("Weather link too long");
+            } else if (heavy_gate("Weather") &&
+                       picco_store_fetch_text_start_as(s_weather_url, "weather") != ESP_OK)
+                toast("Couldn't start weather - check Connect/SD");
         } else {
             toast("Weather needs Drive sync linked (Connect)");
         }
@@ -5819,9 +5838,10 @@ static void render_apps(Screen &screen)
 static void render_store(Screen &screen)
 {
     draw_header(screen, "Picco Store", true);
-    picco_store_status_t st = {};
+    picco_store_status_t st = {}, own = {};
     picco_store_get_status(&st);
-    draw_text(16, 66, FONT_M14, st.status[0] ? st.status : "Press Power to install", Color::DarkGray);
+    picco_store_get_status_for("store", &own);
+    draw_text(16, 66, FONT_M14, own.status[0] ? own.status : "Press Power to install", Color::DarkGray);
     if (!s_store_items) return;
     int first = s_store_focus >= 7 ? s_store_focus - 6 : 0;
     for (int k = 0; k < 7 && first + k < s_store_count; ++k) {
@@ -5835,7 +5855,7 @@ static void render_store(Screen &screen)
     if (s_store_count == 0 && !st.busy)
         draw_wrapped(30, 200, g_w - 60, FONT_M14, "The catalog is empty. Tap Refresh catalog (needs Wi-Fi).", 3, 4, true, Color::DarkGray);
     draw_button(screen, Rect{(int16_t)(g_w / 2 - 110), (int16_t)(g_h - 60), 220, 48},
-                st.busy ? "Refreshing..." : "Refresh catalog",
+                own.busy ? "Refreshing..." : st.busy ? "Busy..." : "Refresh catalog",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7), !st.busy);
 }
 
@@ -6153,11 +6173,18 @@ static void render_app(Screen &screen)
         if (cJSON_IsString(label)) draw_wrapped(30, 360, g_w - 60, FONT_M20, label->valuestring, 3, 6, true);
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
         picco_store_status_t st = {};
-        picco_store_get_status(&st);
+        picco_store_get_status_for(type, &st);
         draw_text(18, 66, FONT_M14, st.busy ? "Loading..."
-                  : st.status[0] ? st.status : "Power or tap: refresh", Color::DarkGray);
+                  : st.status[0] ? st.status : "Tap or Select: refresh", Color::DarkGray);
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-        draw_page(18, 96, g_w - 36, FONT_M16, picco_store_text(), 26, 6);
+        const char *text = picco_store_text_for(type);
+        if (text[0]) draw_page(18, 96, g_w - 36, FONT_M16, text, 26, 6);
+        else if (!st.busy)
+            draw_wrapped(30, 220, g_w - 60, FONT_M16,
+                         strcmp(type, "weather") == 0
+                             ? "No saved weather yet. Tap to load it."
+                             : "Nothing saved yet. Tap to load it.",
+                         3, 6, true, Color::DarkGray);
     } else {
         draw_wrapped(30, 200, g_w - 60, FONT_M16, "This app type isn't supported by this firmware yet. Check for an update.", 4, 6, true);
     }
@@ -6232,10 +6259,18 @@ static void apps_key(int key)
     } else if (strcmp(type, "quotes") == 0) {
         s_app_idx += key == PICCO_KEY_UP ? -1 : 1;
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
-        const cJSON *u = app_list("url");
         if (key == PICCO_KEY_SELECT && heavy_gate("Weather")) {
-            if (strcmp(type, "weather") == 0 && s_weather_url[0]) picco_store_fetch_text_start(s_weather_url);
-            else if (cJSON_IsString(u)) picco_store_fetch_text_start(u->valuestring);
+            if (strcmp(type, "weather") == 0) {
+                if (!s_weather_url[0])
+                    toast("Weather needs Drive sync linked (Connect)");
+                else if (picco_store_fetch_text_start_as(s_weather_url, "weather") != ESP_OK)
+                    toast("Couldn't start weather - check Connect/SD");
+            } else {
+                const cJSON *u = app_list("url");
+                if (!cJSON_IsString(u) ||
+                    picco_store_fetch_text_start(u->valuestring) != ESP_OK)
+                    toast("Couldn't start dashboard - check Wi-Fi/SD");
+            }
         }
     }
     request_draw();
@@ -17775,7 +17810,9 @@ static bool hub_tick_inner(void)
         int secs = (int)((esp_timer_get_time() - s_comic_started_us) / 1000000);
         if (secs != s_comic_shown_s) { s_comic_shown_s = secs; return true; }
     }
-    if (s_active && s_page == HUB_APP && strcmp(app_type(), "dashboard") == 0) {
+    if (s_active && s_page == HUB_APP &&
+        (strcmp(app_type(), "dashboard") == 0 ||
+         strcmp(app_type(), "weather") == 0)) {
         picco_store_status_t st = {};
         picco_store_get_status(&st);
         if (st.seq != s_store_seq_drawn) { s_store_seq_drawn = st.seq; return true; }

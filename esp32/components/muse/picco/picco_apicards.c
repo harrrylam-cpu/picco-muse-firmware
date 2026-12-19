@@ -38,18 +38,65 @@ static bool num_field(const cJSON *obj, const char *key, double *out)
 
 static const char *weather_text(int code)
 {
-    if (code == 0) return "clear sky";
-    if (code == 1) return "mostly clear";
-    if (code == 2) return "partly cloudy";
-    if (code == 3) return "overcast";
-    if (code == 45 || code == 48) return "fog";
-    if (code >= 51 && code <= 57) return "drizzle";
-    if (code >= 61 && code <= 67) return "rain";
-    if (code >= 71 && code <= 77) return "snow";
-    if (code >= 80 && code <= 82) return "showers";
-    if (code == 85 || code == 86) return "snow showers";
-    if (code >= 95) return "thunderstorm";
-    return "changeable";
+    /* WMO codes are a sparse set, not ranges: 52/62/72 and friends
+     * are not conditions Open-Meteo emits, so don't invent one. */
+    switch (code) {
+    case 0: return "clear sky";
+    case 1: return "mostly clear";
+    case 2: return "partly cloudy";
+    case 3: return "overcast";
+    case 45: return "fog";
+    case 48: return "freezing fog";
+    case 51: return "light drizzle";
+    case 53: return "drizzle";
+    case 55: return "heavy drizzle";
+    case 56: case 57: return "freezing drizzle";
+    case 61: return "light rain";
+    case 63: return "rain";
+    case 65: return "heavy rain";
+    case 66: case 67: return "freezing rain";
+    case 71: return "light snow";
+    case 73: return "snow";
+    case 75: return "heavy snow";
+    case 77: return "snow grains";
+    case 80: return "light showers";
+    case 81: return "showers";
+    case 82: return "heavy showers";
+    case 85: case 86: return "snow showers";
+    case 95: return "thunderstorm";
+    case 96: case 99: return "thunderstorm with hail";
+    default: return "changeable";
+    }
+}
+
+/* Open-Meteo local timestamps look like "2026-12-19T04:15". The
+ * date picks the matching daily row (a forecast fetched either side
+ * of midnight must not label yesterday's high/low as today's), and
+ * the time tells Harry how old the observation itself is. */
+static bool weather_stamp(const cJSON *cur, char date[11], char at[16])
+{
+    const cJSON *t = cur ? cJSON_GetObjectItemCaseSensitive(cur, "time") : NULL;
+    date[0] = at[0] = '\0';
+    if (!cJSON_IsString(t) || strlen(t->valuestring) < 16 ||
+        t->valuestring[4] != '-' || t->valuestring[7] != '-' ||
+        t->valuestring[10] != 'T' || t->valuestring[13] != ':')
+        return false;
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 7 || i == 10 || i == 13) continue;
+        if (t->valuestring[i] < '0' || t->valuestring[i] > '9') return false;
+    }
+    int mo = (t->valuestring[5] - '0') * 10 + t->valuestring[6] - '0';
+    int dy = (t->valuestring[8] - '0') * 10 + t->valuestring[9] - '0';
+    int hh = (t->valuestring[11] - '0') * 10 + t->valuestring[12] - '0';
+    int mm = (t->valuestring[14] - '0') * 10 + t->valuestring[15] - '0';
+    if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hh > 23 || mm > 59)
+        return false;
+    memcpy(date, t->valuestring, 10);
+    date[10] = '\0';
+    int h12 = hh % 12;
+    if (h12 == 0) h12 = 12;
+    snprintf(at, 16, "%d:%02d %s", h12, mm, hh < 12 ? "am" : "pm");
+    return true;
 }
 
 bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
@@ -63,30 +110,61 @@ bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
     bool ok = num_field(cur, "temperature_2m", &temp) &&
               num_field(cur, "weather_code", &code) &&
               code >= 0 && code <= 99 && code == (int)code &&
-              temp > -60 && temp < 60;
+              temp >= -60 && temp <= 60;
     if (ok) {
         if (!num_field(cur, "apparent_temperature", &feels) ||
-            feels <= -60 || feels >= 60) feels = temp;
+            feels < -60 || feels > 60) feels = temp;
         if (!num_field(cur, "wind_speed_10m", &wind) || wind < 0 || wind > 300) wind = 0;
-        snprintf(body, body_cap, "Vancouver %dC, %s. Feels %dC, wind %d km/h.",
+        char date[11], at[16];
+        bool stamped = weather_stamp(cur, date, at);
+        snprintf(body, body_cap, "Vancouver %dC, %s. Feels %dC, wind %d km/h%s%s%s",
                  (int)lround(temp), weather_text((int)code),
-                 (int)lround(feels), (int)lround(wind));
-        /* Daily high/low + rain chance when present; else plain sub. */
+                 (int)lround(feels), (int)lround(wind),
+                 stamped ? " (" : ".", stamped ? at : "",
+                 stamped ? ")." : "");
+        /* Daily high/low + rain chance for the observation's own
+         * date when present. Each piece stands alone: a null rain
+         * probability (common for past days) must not throw away a
+         * good high/low, and vice versa. */
         const cJSON *daily = cJSON_GetObjectItemCaseSensitive(root, "daily");
+        const cJSON *days = daily ? cJSON_GetObjectItemCaseSensitive(daily, "time") : NULL;
         const cJSON *hi = daily ? cJSON_GetObjectItemCaseSensitive(daily, "temperature_2m_max") : NULL;
         const cJSON *lo = daily ? cJSON_GetObjectItemCaseSensitive(daily, "temperature_2m_min") : NULL;
         const cJSON *rain = daily ? cJSON_GetObjectItemCaseSensitive(daily, "precipitation_probability_max") : NULL;
-        const cJSON *hi0 = cJSON_IsArray(hi) ? cJSON_GetArrayItem(hi, 0) : NULL;
-        const cJSON *lo0 = cJSON_IsArray(lo) ? cJSON_GetArrayItem(lo, 0) : NULL;
-        const cJSON *rain0 = cJSON_IsArray(rain) ? cJSON_GetArrayItem(rain, 0) : NULL;
-        if (cJSON_IsNumber(hi0) && cJSON_IsNumber(lo0) && cJSON_IsNumber(rain0) &&
+        int idx = 0;
+        if (cJSON_IsArray(days)) {
+            idx = -1;
+            if (stamped) {
+                const cJSON *d;
+                int i = 0;
+                cJSON_ArrayForEach(d, days) {
+                    if (cJSON_IsString(d) && strcmp(d->valuestring, date) == 0) {
+                        idx = i;
+                        break;
+                    }
+                    i++;
+                }
+            }
+        }
+        const cJSON *hi0 = idx >= 0 && cJSON_IsArray(hi) ? cJSON_GetArrayItem(hi, idx) : NULL;
+        const cJSON *lo0 = idx >= 0 && cJSON_IsArray(lo) ? cJSON_GetArrayItem(lo, idx) : NULL;
+        const cJSON *rain0 = idx >= 0 && cJSON_IsArray(rain) ? cJSON_GetArrayItem(rain, idx) : NULL;
+        bool hilo = cJSON_IsNumber(hi0) && cJSON_IsNumber(lo0) &&
             isfinite(hi0->valuedouble) && isfinite(lo0->valuedouble) &&
-            isfinite(rain0->valuedouble) &&
-            hi0->valuedouble > -60 && hi0->valuedouble < 60 &&
-            lo0->valuedouble > -60 && lo0->valuedouble < 60 &&
-            rain0->valuedouble >= 0 && rain0->valuedouble <= 100)
+            hi0->valuedouble >= -60 && hi0->valuedouble <= 60 &&
+            lo0->valuedouble >= -60 && lo0->valuedouble <= 60 &&
+            hi0->valuedouble >= lo0->valuedouble;
+        bool rainy = cJSON_IsNumber(rain0) && isfinite(rain0->valuedouble) &&
+            rain0->valuedouble >= 0 && rain0->valuedouble <= 100;
+        if (hilo && rainy)
             snprintf(sub, sub_cap, "High %dC, low %dC, rain %d%% - Open-Meteo",
                      (int)lround(hi0->valuedouble), (int)lround(lo0->valuedouble),
+                     (int)lround(rain0->valuedouble));
+        else if (hilo)
+            snprintf(sub, sub_cap, "High %dC, low %dC - Open-Meteo",
+                     (int)lround(hi0->valuedouble), (int)lround(lo0->valuedouble));
+        else if (rainy)
+            snprintf(sub, sub_cap, "Rain chance %d%% - Open-Meteo",
                      (int)lround(rain0->valuedouble));
         else
             snprintf(sub, sub_cap, "Open-Meteo, Vancouver");
@@ -649,8 +727,8 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
         "/sdcard/.picco_state/card-weather.txt",
         "https://api.open-meteo.com/v1/forecast?latitude=49.28&longitude=-123.12"
         "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m"
-        "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-        "&timezone=America%2FVancouver&forecast_days=1",
+        "&daily=time,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+        "&timezone=America%2FVancouver&forecast_days=2",
         3600, picco_api_parse_weather,
     },
     [PICCO_API_AIR] = {

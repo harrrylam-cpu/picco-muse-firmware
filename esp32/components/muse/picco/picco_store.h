@@ -34,9 +34,17 @@ int picco_store_items(picco_store_item_t *out, int max);
 /* Async: download, verify and install catalog item idx. */
 esp_err_t picco_store_install_start(int idx);
 esp_err_t picco_store_remove(int idx);
-/* Async: fetch a dashboard app's text (at most 4 KB). */
+/* Async: fetch a dashboard/weather app's text (at most 4 KB).
+ * kind is "dashboard" or "weather": each keeps its own cache file,
+ * loaded text and status, so one app never shows the other's page
+ * while loading or after a failed refresh. */
 esp_err_t picco_store_fetch_text_start(const char *url);
+esp_err_t picco_store_fetch_text_start_as(const char *url, const char *kind);
 const char *picco_store_text(void);
+const char *picco_store_text_for(const char *kind);
+/* Load kind's saved text into RAM (no fetch), for showing the cache
+ * when a refresh is gated by another job. No-op while busy. */
+bool picco_store_load_cached_text(const char *kind);
 
 typedef struct {
     bool busy;
@@ -44,6 +52,7 @@ typedef struct {
     uint32_t seq;   /* bumps on every change */
 } picco_store_status_t;
 void picco_store_get_status(picco_store_status_t *out);
+void picco_store_get_status_for(const char *kind, picco_store_status_t *out);
 
 #ifdef __cplusplus
 }
