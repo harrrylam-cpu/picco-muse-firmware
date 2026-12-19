@@ -114,6 +114,49 @@ int main(void)
     check("Dune Messiah.epub", "Dune", PICCO_LIB_KIND_BOOK,
           "Dune", "Dune Messiah", "", "", -1, -1);
 
+    /* Guards bundle: long numbers saturate, never leave a stray digit. */
+    check("Series - 12345678", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 123456700);
+    check("Series Ch 12345678", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 123456700);
+    check("Series #12345678", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 123456700);
+    /* Books: leading/trailing dash numbers are title text, not chapters,
+     * and a numeric side never becomes the author. */
+    check("1984 - A Novel.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "1984 - A Novel", "", "", -1, -1);
+    check("Some Title - 1984.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Some Title - 1984", "", "", -1, -1);
+    check("001 - Title.epub", "Shelf", PICCO_LIB_KIND_BOOK,
+          "Shelf", "001 - Title", "", "", -1, -1);
+    /* "Special" as a series word vs a trailing extra bucket. */
+    check("Special A Ch 1", NULL, PICCO_LIB_KIND_MANGA,
+          "Special A", "", "", "", -1, 100);
+    check("Series Ch 1 Extra", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, PICCO_LIB_SPECIAL_BASE_X100 + 100);
+    /* UTF-8 truncation: 100 x U+3042 (3 bytes) into title[96] must cut
+     * on a character boundary (31 chars = 93 bytes), never mid-sequence. */
+    {
+        char name[320];
+        name[0] = '\0';
+        for (int i = 0; i < 100; i++) strcat(name, "\xE3\x81\x82");
+        strcat(name, ".epub");
+        picco_lib_parsed_t p;
+        picco_lib_parse_name(name, NULL, PICCO_LIB_KIND_BOOK, &p);
+        CHECK(strlen(p.title) == 93);
+        CHECK((unsigned char)p.title[92] == 0x82);
+    }
+    /* >255-byte basename: extension stripped before truncation. */
+    {
+        char name[320];
+        memset(name, 'a', 300);
+        strcpy(name + 300, ".epub");
+        picco_lib_parsed_t p;
+        picco_lib_parse_name(name, NULL, PICCO_LIB_KIND_BOOK, &p);
+        CHECK(strstr(p.title, ".epub") == NULL);
+        CHECK(strlen(p.title) == 95);
+    }
+
     check_label("Vol.01 Ch.0001 (en) [Group]", "Gantz", PICCO_LIB_KIND_MANGA,
                 "Vol. 1 Ch. 1");
     check_label("Series - 010.5", NULL, PICCO_LIB_KIND_MANGA, "Ch. 10.5");

@@ -13,14 +13,32 @@
 #include <ctype.h>
 #include <string.h>
 
-/* strlcpy is not portable to the host test build; keep a local copy. */
-static void copy_str(char *dst, size_t cap, const char *src)
+/* strlcpy is not portable to the host test build; keep a local copy.
+ * Truncation never splits a UTF-8 sequence: a long non-Latin name cut
+ * mid-character rendered as garbage and poisoned the series key. */
+static void copy_span(char *dst, size_t cap, const char *src, size_t len)
 {
     if (!cap) return;
-    size_t n = strlen(src);
-    if (n >= cap) n = cap - 1;
+    size_t n = len;
+    if (n >= cap) {
+        n = cap - 1;
+        /* Back off a trailing partial sequence: find its lead byte in
+         * the last 3 bytes and cut there if it needs more room. */
+        for (size_t i = n; i > 0 && n - i < 3; i--) {
+            unsigned char c = (unsigned char)src[i - 1];
+            if ((c & 0xC0) == 0x80) continue;      /* continuation */
+            size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+            if (need > n - (i - 1)) n = i - 1;
+            break;
+        }
+    }
     memcpy(dst, src, n);
     dst[n] = '\0';
+}
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    copy_span(dst, cap, src, strlen(src));
 }
 
 static bool ci_equal_n(const char *a, const char *b, size_t n)
@@ -79,8 +97,11 @@ static size_t parse_number_x100(const char *s, int32_t *out_x100)
     if (!isdigit((unsigned char)s[0])) return 0;
     int32_t whole = 0;
     size_t i = 0;
-    while (isdigit((unsigned char)s[i]) && i < 7) {
-        whole = whole * 10 + (s[i] - '0');
+    /* Consume every digit (value saturates at 7 digits): stopping at
+     * 7 left the rest in the series text ("Ch 12345678" -> ch 1234567
+     * plus a stray "8"). */
+    while (isdigit((unsigned char)s[i])) {
+        if (whole < 1000000) whole = whole * 10 + (s[i] - '0');
         i++;
     }
     int32_t frac = 0;
@@ -206,7 +227,10 @@ static void extract_tags(char *s, picco_lib_parsed_t *out, bool has_markers)
     }
 }
 
-static bool extract_special(char *s)
+/* allow_anywhere=false (a chapter marker exists elsewhere) requires
+ * the word to trail the name, so a series literally called "Special A"
+ * ("Special A Ch 1") is not bucketed as an Extra. */
+static bool extract_special(char *s, bool allow_anywhere)
 {
     static const char *const words[] = {"extra", "omake", "special"};
     size_t len = strlen(s);
@@ -216,6 +240,14 @@ static bool extract_special(char *s)
             size_t wl = strlen(words[w]);
             if (i + wl > len || !ci_equal_n(s + i, words[w], wl)) continue;
             if (is_word_char(s[i + wl])) continue;
+            if (!allow_anywhere) {
+                bool trailing = true;
+                for (size_t k = i + wl; s[k]; k++)
+                    if (!isspace((unsigned char)s[k]) &&
+                        !strchr("-:,|", s[k]))
+                        trailing = false;
+                if (!trailing) continue;
+            }
             blank_span(s, i, i + wl);
             return true;
         }
@@ -234,20 +266,47 @@ static bool is_generic_parent(const char *s)
     return false;
 }
 
-static void strip_extension(char *s)
+static size_t extension_len(const char *s, size_t len)
 {
     static const char *const exts[] = {
         ".epub", ".cbz", ".cbr", ".pdf", ".txt", ".zip", ".mobi",
         ".azw3", ".azw", ".fb2", ".md",
     };
-    size_t len = strlen(s);
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         size_t el = strlen(exts[i]);
-        if (len > el && ci_equal(s + len - el, exts[i])) {
-            s[len - el] = '\0';
-            return;
-        }
+        if (len > el && ci_equal_n(s + len - el, exts[i], el)) return el;
     }
+    return 0;
+}
+
+/* Copy a basename into work[256] with the extension already removed,
+ * so a >255-byte name does not keep ".epub" in its title. */
+static void copy_base(char *dst, size_t cap, const char *base)
+{
+    size_t len = strlen(base);
+    copy_span(dst, cap, base, len - extension_len(base, len));
+}
+
+/* "1984" / "001.5": a purely numeric side is never an author/title
+ * split point ("1984 - A Novel" is one title). */
+static bool all_numeric(const char *s)
+{
+    bool digit = false;
+    for (; *s; s++) {
+        if (isdigit((unsigned char)*s)) digit = true;
+        else if (*s != '.' && *s != ' ') return false;
+    }
+    return digit;
+}
+
+static bool numeric_prefix(const char *s, const char *end)
+{
+    bool digit = false;
+    for (; s < end; s++) {
+        if (isdigit((unsigned char)*s)) digit = true;
+        else if (*s != '.' && *s != ' ') return false;
+    }
+    return digit;
 }
 
 void picco_lib_parse_name(const char *name, const char *parent_series,
@@ -261,8 +320,7 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
     const char *base = strrchr(name, '/');
     base = base ? base + 1 : name;
     char work[256];
-    copy_str(work, sizeof(work), base);
-    strip_extension(work);
+    copy_base(work, sizeof(work), base);
     for (char *p = work; *p; p++)
         if (*p == '_') *p = ' ';
 
@@ -284,14 +342,16 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
     copy_str(probe, sizeof(probe), work);
     static const char *const vol_words[] = {"volume", "vol", "v"};
     static const char *const ch_words[] = {"chapter", "ch", "c"};
-    bool has_markers = extract_marker(probe, vol_words, 3) >= 0 ||
-                       extract_marker(probe, ch_words, 3) >= 0;
+    bool has_vol_marker = extract_marker(probe, vol_words, 3) >= 0;
+    bool has_ch_marker = extract_marker(probe, ch_words, 3) >= 0;
+    bool has_markers = has_vol_marker || has_ch_marker;
 
     extract_tags(work, out, has_markers);
 
     /* Extra/Omake/Special bucket is manga-only: a book titled
      * "A Special Day" is a title, not a special chapter. */
-    bool special = kind != PICCO_LIB_KIND_BOOK && extract_special(work);
+    bool special = kind != PICCO_LIB_KIND_BOOK &&
+                   extract_special(work, !has_ch_marker);
 
     int32_t vol = extract_marker(work, vol_words, 3);
     if (vol >= 0) out->vol_x100 = vol;
@@ -326,9 +386,11 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         }
     }
 
-    /* "001 - Title": leading number is the chapter, rest is its title. */
+    /* "001 - Title": leading number is the chapter, rest is its title.
+     * Not for books: "1984 - A Novel" is a title, not chapter 1984. */
     bool leading_chapter_title = false;
-    if (out->chapter_x100 < 0 && isdigit((unsigned char)work[0])) {
+    if (out->chapter_x100 < 0 && kind != PICCO_LIB_KIND_BOOK &&
+        isdigit((unsigned char)work[0])) {
         int32_t val;
         size_t used = parse_number_x100(work, &val);
         const char *rest = work + used;
@@ -341,8 +403,10 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         }
     }
 
-    /* "Series - 001.5": trailing number after a dash. */
-    if (out->chapter_x100 < 0 && !leading_chapter_title) {
+    /* "Series - 001.5": trailing number after a dash (not books:
+     * "Title - 1984" keeps its year). */
+    if (out->chapter_x100 < 0 && kind != PICCO_LIB_KIND_BOOK &&
+        !leading_chapter_title) {
         char *dash = strrchr(work, '-');
         if (dash && dash > work) {
             const char *num = dash + 1;
@@ -411,7 +475,9 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
             char *dash = (kind == PICCO_LIB_KIND_BOOK && !out->author[0])
                              ? strstr(work, " - ")
                              : NULL;
-            if (dash && dash > work + 1 && dash[3]) {
+            if (dash && dash > work + 1 && dash[3] &&
+                !numeric_prefix(work, dash) &&
+                !all_numeric(dash + 3)) {
                 *dash = '\0';
                 char *title = dash + 3;
                 clean(work);
@@ -426,7 +492,8 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         /* "Author - Title". Only the first dash, and only when both
          * sides are non-trivial, so hyphenated titles survive. */
         char *dash = strstr(work, " - ");
-        if (dash && dash > work + 1 && dash[3]) {
+        if (dash && dash > work + 1 && dash[3] &&
+            !numeric_prefix(work, dash) && !all_numeric(dash + 3)) {
             *dash = '\0';
             char *title = dash + 3;
             clean(work);
@@ -448,8 +515,7 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         /* Nothing parsed at all (e.g. name was only a tag): fall back to
          * the cleaned basename so the item is never nameless. */
         char fb[256];
-        copy_str(fb, sizeof(fb), base);
-        strip_extension(fb);
+        copy_base(fb, sizeof(fb), base);
         clean(fb);
         copy_str(out->title, sizeof(out->title), fb);
     }

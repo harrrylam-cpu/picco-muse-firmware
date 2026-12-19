@@ -48,9 +48,12 @@ static const char *TAG = "picco.muse";
 
 static picco_muse_state_t s_state;
 static SemaphoreHandle_t s_lock;
+static StaticSemaphore_t s_lock_buf;
+static _Atomic int s_lock_state;   /* 0 unmade, 1 making, 2 ready */
 static char *s_committed;     /* PSRAM, finals joined */
 static char *s_delta;         /* PSRAM, streaming text of the open message */
 static char *s_reply;         /* PSRAM, committed + delta, for the UI */
+static char *s_reply_snap;    /* PSRAM, locked snapshot handed to UI */
 static char *s_line;          /* PSRAM, subscription line gather */
 static size_t s_line_len;
 static bool s_line_overflow;
@@ -84,19 +87,28 @@ static int64_t s_retry_at_us;
 static EXT_RAM_BSS_ATTR char s_prompt_full[4096];
 static char s_prefs[512];   /* thumbs up/down topics, UI-owned text */
 
+static void ensure_lock(void);
+
 void picco_muse_set_prefs(const char *prefs)
 {
+    ensure_lock();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     if (prefs) strlcpy(s_prefs, prefs, sizeof(s_prefs));
     else s_prefs[0] = '\0';
+    xSemaphoreGive(s_lock);
 }
 
 static void append_prefs(char *prompt, size_t cap)
 {
-    if (!s_prefs[0]) return;
-    size_t used = strlen(prompt);
-    snprintf(prompt + used, cap - used,
-             "\nHarry's topic preferences (thumbs up/down): %.400s",
-             s_prefs);
+    ensure_lock();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_prefs[0]) {
+        size_t used = strlen(prompt);
+        snprintf(prompt + used, cap - used,
+                 "\nHarry's topic preferences (thumbs up/down): %.400s",
+                 s_prefs);
+    }
+    xSemaphoreGive(s_lock);
 }
 static bool s_news_turn;
 static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
@@ -115,9 +127,21 @@ static bool s_sub_ended;
 static int s_sub_resubscribes;
 static int64_t s_sub_retry_at_us;
 
+/* First callers race (UI send/cancel/get_state vs Link frame
+ * callbacks): a plain if(!s_lock) create made two mutexes, one leaked,
+ * tasks then took different mutexes. Static storage also means the
+ * handle can never be NULL from OOM. */
 static void ensure_lock(void)
 {
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&s_lock_state, &expected, 1, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+        __atomic_store_n(&s_lock_state, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    while (__atomic_load_n(&s_lock_state, __ATOMIC_ACQUIRE) != 2)
+        vTaskDelay(1);
 }
 
 static char *psram(size_t n)
@@ -130,6 +154,7 @@ static bool ensure_buffers(void)
     if (!s_committed) s_committed = psram(REPLY_MAX);
     if (!s_delta) s_delta = psram(REPLY_MAX);
     if (!s_reply) s_reply = psram(REPLY_MAX);
+    if (!s_reply_snap) s_reply_snap = psram(REPLY_MAX);
     if (!s_line) s_line = psram(SUB_LINE_MAX);
     return s_committed && s_delta && s_reply && s_line;
 }
@@ -200,6 +225,14 @@ static void save_reply_locked(void)
     char path[128];
     snprintf(path, sizeof(path), "/sdcard/muse/%04d%02d%02d_%02d%02d%02d.txt",
              t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    /* Two finishes in one second (cancel + retry) must not truncate
+     * the first saved reply. */
+    struct stat st;
+    for (int seq = 2; seq < 100 && stat(path, &st) == 0; seq++)
+        snprintf(path, sizeof(path),
+                 "/sdcard/muse/%04d%02d%02d_%02d%02d%02d_%d.txt",
+                 t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                 t.tm_min, t.tm_sec, seq);
     FILE *f = fopen(path, "wb");
     if (f) {
         fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n",
@@ -564,9 +597,13 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         return;
     }
     if (status) s_post_status = status;
-    if (len && s_ack_len + len < ACK_MAX) {
-        memcpy(s_ack + s_ack_len, data, len);
-        s_ack_len += len;
+    if (len && s_ack_len + 1 < ACK_MAX) {
+        /* Copy the part that fits: dropping a straddling chunk whole
+         * lost message_id and fell back to parent matching. */
+        size_t room = ACK_MAX - 1 - s_ack_len;
+        size_t take = len < room ? len : room;
+        memcpy(s_ack + s_ack_len, data, take);
+        s_ack_len += take;
         s_ack[s_ack_len] = '\0';
     }
     if (!end && status >= 0) {
@@ -831,18 +868,39 @@ static void append_seen_exclusion(char *prompt, size_t cap)
 {
     FILE *f = fopen("/sdcard/.picco_state/seen-headlines.txt", "rb");
     if (!f) return;
-    fseek(f, 0, SEEK_END);
+    /* A failed fseek/ftell on a flaky SD read gave sz=-1 and
+     * fread(tail, 1, (size_t)-1) — a stack overflow. Bail instead. */
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return; }
     long sz = ftell(f);
+    if (sz <= 0) { fclose(f); return; }
     long want = sz > 2500 ? 2500 : sz;
-    fseek(f, sz - want, SEEK_SET);
+    if (fseek(f, sz - want, SEEK_SET) != 0) { fclose(f); return; }
     char tail[2501];
     size_t rd = fread(tail, 1, (size_t)want, f);
     fclose(f);
+    if (rd > sizeof(tail) - 1) rd = sizeof(tail) - 1;
     tail[rd] = '\0';
     const char *start = tail;
     if (sz > want) {   /* drop the partial first line */
         const char *nl = strchr(tail, '\n');
         if (nl) start = nl + 1;
+    }
+    if (sz > 65536 && start[0]) {
+        /* Append-only forever, only the tail is ever read: compact
+         * back to it (tmp + rename, old file kept on any failure). */
+        const char *tmp = "/sdcard/.picco_state/seen-headlines.txt.part";
+        FILE *wf = fopen(tmp, "wb");
+        if (wf) {
+            size_t n = strlen(start);
+            bool ok = fwrite(start, 1, n, wf) == n;
+            if (fclose(wf) != 0) ok = false;
+            if (ok) {
+                remove("/sdcard/.picco_state/seen-headlines.txt");
+                rename(tmp, "/sdcard/.picco_state/seen-headlines.txt");
+            } else {
+                remove(tmp);
+            }
+        }
     }
     if (!start[0]) return;
     size_t used = strlen(prompt);
@@ -930,7 +988,7 @@ void picco_muse_cancel(void)
 
 void picco_muse_tick(void)
 {
-    if (!s_lock) return;
+    ensure_lock();
     /* One safe retry of a never-acked turn, once Link is back. */
     bool fire_retry = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1045,5 +1103,23 @@ void picco_muse_get_state(picco_muse_state_t *out)
 
 const char *picco_muse_reply(void)
 {
-    return s_reply ? s_reply : "";
+    /* Locked snapshot: returning s_reply itself let the UI render a
+     * torn/empty page while the Link task rewrote it mid-delta.
+     * Callers use the text immediately (parse/render), so one shared
+     * snapshot refreshed per call is enough. */
+    ensure_lock();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_reply) {
+        xSemaphoreGive(s_lock);
+        return "";
+    }
+    if (!s_reply_snap) s_reply_snap = psram(REPLY_MAX);
+    if (!s_reply_snap) {   /* OOM: old unlocked behaviour beats blank */
+        const char *r = s_reply;
+        xSemaphoreGive(s_lock);
+        return r;
+    }
+    memcpy(s_reply_snap, s_reply, strlen(s_reply) + 1);
+    xSemaphoreGive(s_lock);
+    return s_reply_snap;
 }
