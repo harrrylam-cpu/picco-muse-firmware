@@ -3598,7 +3598,7 @@ static int draw_battery_chip(Screen &screen, int right, int y)
     muse_power_t pw = muse_state_power();
     char bat[16];
     if (pw.battery_pct < 0) strlcpy(bat, "?", sizeof(bat));
-    else snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct);
+    else snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct > 100 ? 100 : pw.battery_pct);
     bool bolt = pw.usb || pw.charging;
     int tw = text_width(FONT_M14, bat);
     int x = right - tw;
@@ -4134,11 +4134,13 @@ static void render_updates(Screen &screen)
     char line[128];
     { char ver[48]; current_version_display(ver, sizeof(ver));
       snprintf(line, sizeof(line), "Running %s", ver); }
-    draw_text(16, 66, FONT_M16, line, Color::Black);
+    { char fit[128]; ellipsize_to(fit, sizeof(fit), FONT_M16, line, g_w - 32);
+      draw_text(16, 66, FONT_M16, fit, Color::Black); }
     if (up.pin_version[0]) {
         char ver[48]; version_display(up.pin_version, ver, sizeof(ver));
         snprintf(line, sizeof(line), "Pinned: %s (auto-update held)", ver);
-        draw_text(16, 92, FONT_M14, line, Color::DarkGray);
+        char fit[128]; ellipsize_to(fit, sizeof(fit), FONT_M14, line, g_w - 32);
+        draw_text(16, 92, FONT_M14, fit, Color::DarkGray);
     }
     struct Row { char label[64]; char sub[96]; bool enabled; };
     Row rows[8];
@@ -4394,7 +4396,7 @@ static int draw_status(Screen &screen, int right)
         if (pw.usb || pw.charging) draw_text(x + 6, 16, FONT_M14, LV_SYMBOL_CHARGE);
         x -= 8;
     } else {
-        snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct);
+        snprintf(bat, sizeof(bat), "%d%%", pw.battery_pct > 100 ? 100 : pw.battery_pct);
         int w = text_width(FONT_M14, bat);
         x -= w;
         draw_text(x, 20, FONT_M14, bat);
@@ -9880,7 +9882,7 @@ static void render_stats(Screen &screen)
         }
     }
     muse_power_t pw = muse_state_power();
-    int pct = pw.battery_pct;
+    int pct = pw.battery_pct > 100 ? 100 : pw.battery_pct;
     if (pct >= 0) {
         /* Rough ETA at a typical 12%/day reading drain; labelled. */
         snprintf(line, sizeof(line), "Battery %d%% - roughly %.1f days of reading",
@@ -9892,6 +9894,7 @@ static void render_stats(Screen &screen)
     if (statvfs("/sdcard", &vfs) == 0 && vfs.f_blocks) {
         uint64_t total = (uint64_t)vfs.f_blocks * vfs.f_frsize;
         uint64_t freeb = (uint64_t)vfs.f_bfree * vfs.f_frsize;
+        if (freeb > total) freeb = total;   /* corrupt vfs: no negative meter */
         int used_pct = (int)((total - freeb) * 100 / total);
         snprintf(line, sizeof(line), "microSD: %.1f GB free of %.1f GB (%d%% used)",
                  freeb / 1073741824.0, total / 1073741824.0, used_pct);
@@ -10223,6 +10226,9 @@ static void render_sleep(Screen &screen)
             int idx = clock_set ? (int)((now / 900) % s_lock_count) : s_lock_idx;
             if (s_lock_next_us && esp_timer_get_time() < s_lock_next_us)
                 idx = s_lock_idx;   /* awake rotation owns the index */
+            /* Cards rebuild per draw: the list may have shrunk under
+             * s_lock_idx (briefing expired, card removed). */
+            if (idx < 0 || idx >= s_lock_count) idx = s_lock_idx = 0;
             draw_lock_card(screen, Rect{24, 392, (int16_t)(g_w - 48), 264},
                            &s_lock_cards[idx], false);
         }
@@ -10257,14 +10263,12 @@ static void render_sleep(Screen &screen)
     }
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
-    if (s_md_downloading) {
-        char line[96];
-        strlcpy(line, "Sleeping - ", sizeof(line)); strlcat(line, s_md_status, sizeof(line));
-        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, line);
-    } else if (sync_st.running) {
-        char line[96];
-        strlcpy(line, "Sleeping - ", sizeof(line)); strlcat(line, sync_st.status, sizeof(line));
-        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, line);
+    if (s_md_downloading || sync_st.running) {
+        char line[96], fit[96];
+        strlcpy(line, "Sleeping - ", sizeof(line));
+        strlcat(line, s_md_downloading ? s_md_status : sync_st.status, sizeof(line));
+        ellipsize_to(fit, sizeof(fit), FONT_M16, line, g_w - 32);
+        draw_text_centered(g_w / 2, g_h - 90, FONT_M16, fit);
     } else {
         draw_text_centered(g_w / 2, g_h - 90, FONT_M16, "Sleeping");
     }
@@ -14174,7 +14178,7 @@ static void render_sync(Screen &screen)
     sync_row(screen, Rect{14, 66, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 0,
              now_title, line, ACT_PICCO_SYNC_NOW, -1);
     sync_row(screen, Rect{14, 144, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 1,
-             "Auto-sync", AUTOSYNC_LABELS[s_autosync], ACT_PICCO_SYNC_AUTO, -1);
+             "Auto-sync", AUTOSYNC_LABELS[s_autosync & 3], ACT_PICCO_SYNC_AUTO, -1);
     {
         char up_line[96];
         if (picco_upload_running()) {
@@ -16029,7 +16033,7 @@ static void arm_sleep_timer(void)
     uint64_t next_us = 0;
     if (picco_safemode_active()) { picco_sleep_set_timer(0); return; }   /* no timer wakes in safe mode */
     if (s_cfg.sleep == 3) next_us = 30ULL * 60 * 1000000;
-    if (s_autosync && s_cfg.sleep != 2 && picco_sync_configured()) {
+    if (s_autosync && s_autosync <= 3 && s_cfg.sleep != 2 && picco_sync_configured()) {
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
@@ -16124,7 +16128,21 @@ static bool quiet_sync_step(void)
     if (s_state == 1) {
         picco_sync_status_t st = {};
         picco_sync_get_status(&st);
-        if (st.running && now <= s_deadline) return true;
+        if (st.running) {
+            /* Past the 1 h cap: ask it to stop and keep waiting for
+             * it to actually finish. Falling through (old code)
+             * started briefing/cards/OTA flash writes on top of a
+             * still-running sync's SD writes. */
+            if (now > s_deadline) {
+                static bool stop_sent = false;
+                if (!stop_sent) {
+                    stop_sent = true;
+                    ESP_LOGW("picco.hub", "quiet sync past 1 h cap: stopping it");
+                    picco_sync_stop();
+                }
+            }
+            return true;
+        }
         if (st.ok && !picco_safemode_active()) picco_update_mark_healthy();
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */

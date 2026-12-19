@@ -1,0 +1,85 @@
+/* Pure OTA validation helpers (host-tested, see tests/test_picco_update.c). */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+/* Strict owner/repo: interpolated into download URLs, so no truncation,
+ * spaces, extra slashes or dot segments. cap includes the NUL. */
+static inline bool picco_update_repo_ok(const char *owner_repo, size_t cap)
+{
+    if (!owner_repo || !owner_repo[0] || strlen(owner_repo) >= cap) return false;
+    const char *slash = strchr(owner_repo, '/');
+    if (!slash || slash == owner_repo || !slash[1] || strchr(slash + 1, '/') ||
+        strstr(owner_repo, ".."))
+        return false;
+    for (const char *c = owner_repo; *c; ++c) {
+        char ch = *c;
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                  ch == '.' || ch == '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* A build version as CI names it ("2026-12-19-049+751e9ae", old
+ * ".<sha7>", PC "+g<sha>"): no spaces/controls/slashes to poison the
+ * Updates page, the pin record or a same-build comparison. */
+static inline bool picco_update_version_ok(const char *version, size_t cap)
+{
+    if (!version || !version[0] || strlen(version) >= cap) return false;
+    for (const char *c = version; *c; ++c) {
+        char ch = *c;
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                  ch == '.' || ch == '+';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* Same build? Date-time versions end in "+<sha7>", old CI in
+ * ".<sha7>", builds from a PC in "+g<sha>". */
+static inline bool picco_update_same_build(const char *latest, const char *running)
+{
+    if (!latest || !running || !latest[0] || !running[0]) return false;
+    if (strcmp(latest, running) == 0) return true;
+    const char *plus = strchr(latest, '+');
+    if (plus && strlen(plus + 1) >= 7) {
+        char sha7[8];
+        size_t n = strlen(plus + 1);
+        if (n > 7) n = 7;
+        memcpy(sha7, plus + 1, n);
+        sha7[n] = '\0';
+        if (sha7[0] == 'g') memmove(sha7, sha7 + 1, strlen(sha7));
+        for (const char *c = sha7; *c; ++c) {
+            bool hex = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') ||
+                       (*c >= 'A' && *c <= 'F');
+            if (!hex) return false;   /* not a sha suffix: exact match only */
+        }
+        return sha7[0] && strstr(running, sha7) != NULL;
+    }
+    const char *dot = strrchr(latest, '.');
+    if (dot && strlen(dot + 1) >= 7) {
+        char sha7[8];
+        memcpy(sha7, dot + 1, 7);
+        sha7[7] = '\0';
+        for (int i = 0; i < 7; ++i) {
+            char ch = sha7[i];
+            bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                       (ch >= 'A' && ch <= 'F');
+            if (!hex) return false;
+        }
+        return strstr(running, sha7) != NULL;
+    }
+    return false;
+}
+
+/* Never flash on a nearly-flat battery. Powered always passes; a bogus
+ * gauge (pct set but mV implausible) never blocks OTA. */
+static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, int min_pct)
+{
+    return !powered && pct >= 0 && pct < min_pct && mv >= 3000;
+}

@@ -314,15 +314,22 @@ static volatile bool s_fl_dirty;
 static void fl_save_now(void)
 {
     if (!s_fl_dirty) return;
-    s_fl_dirty = false;
     nvs_handle_t h;
-    if (nvs_open("picco", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "fl_bri", s_fl_brightness);
-        nvs_set_u8(h, "fl_warm", s_fl_warm);
-        nvs_commit(h);
+    esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "fl_bri", s_fl_brightness);
+        if (e == ESP_OK) e = nvs_set_u8(h, "fl_warm", s_fl_warm);
+        if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
-        ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", s_fl_brightness, s_fl_warm);
     }
+    if (e != ESP_OK) {
+        /* Keep dirty: the sleep flush (or next change) retries instead
+         * of the level silently reverting at the next boot. */
+        ESP_LOGW(TAG, "frontlight save failed (%s); will retry", esp_err_to_name(e));
+        return;
+    }
+    s_fl_dirty = false;
+    ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", s_fl_brightness, s_fl_warm);
 }
 static void fl_save_cb(void *arg) { (void)arg; fl_save_now(); }
 void picco_frontlight_flush(void)
@@ -889,12 +896,16 @@ static esp_err_t read_power(muse_power_t *out)
         chg_err = i2c_reg_read(s_dev_charger, 0x08, &status, 1);
         if (chg_err == ESP_OK) {
             i2c_reg_read(s_dev_charger, 0x09, &fault, 1);
-            /* Watchdog/POR can restore CEB=1 behind our back: if
-             * charging got disabled again, re-enable it here. */
-            uint8_t r01 = 0;
-            if (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK &&
-                (r01 & 0x18))
-                charger_ensure_locked();
+            /* Watchdog/POR can restore defaults behind our back:
+             * CEB/HIZ (REG01), the watchdog itself (REG05 D6:5, whose
+             * expiry would re-disable charging later) or FET_DIS
+             * (REG06). Any drift re-asserts the whole setup. */
+            uint8_t r01 = 0, r05 = 0, r06 = 0;
+            bool drift =
+                (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK && (r01 & 0x18)) ||
+                (i2c_reg_read(s_dev_charger, 0x05, &r05, 1) == ESP_OK && (r05 & 0x60)) ||
+                (i2c_reg_read(s_dev_charger, 0x06, &r06, 1) == ESP_OK && (r06 & 0x20));
+            if (drift) charger_ensure_locked();
         }
         xSemaphoreGive(s_i2c_lock);
         if (chg_err == ESP_OK) {
@@ -1006,9 +1017,11 @@ void picco_enter_deep_sleep(void)
     ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)%s", s_sleep_timer_us ? "" : ", no timer wake");
     picco_frontlight_flush();   /* debounced save lands before sleep */
 
-    /* 1. Turn off frontlight & put TMA525C touch into sleep */
-    if (s_i2c_lock) {
-        xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    /* 1. Turn off frontlight & put TMA525C touch into sleep.
+     * Bounded wait: a wedged I2C holder must not pin the device
+     * awake draining; the peripheral rail cut below turns both off
+     * anyway. */
+    if (s_i2c_lock && xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(500)) == pdTRUE) {
         fl_apply_locked(0, 0);
         if (s_dev_touch) {
             const uint8_t sleep_cmd[] = {0x05, 0x00, 0x01, 0x08};
@@ -1017,6 +1030,8 @@ void picco_enter_deep_sleep(void)
             if (tma_wait_int(200)) tma_read_report_locked(buf, sizeof(buf));
         }
         xSemaphoreGive(s_i2c_lock);
+    } else if (s_i2c_lock) {
+        ESP_LOGW(TAG, "I2C busy at sleep; cutting peripheral rail anyway");
     }
 
     /* 2. Unmount microSD cleanly before cutting peripheral rail */
@@ -1154,6 +1169,10 @@ static esp_err_t init(void)
         if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
             esp_err_t e1 = nvs_get_u8(h, "fl_warm", &s_fl_warm);
             esp_err_t e2 = nvs_get_u8(h, "fl_bri", &s_fl_brightness);
+            /* Corrupt NVS must not hand the UI a 255% level (slider
+             * maths and the retained-level check assume 0-100). */
+            if (s_fl_warm > 100) s_fl_warm = 100;
+            if (s_fl_brightness > 100) s_fl_brightness = 100;
             ESP_LOGI(TAG, "frontlight restore: bri %u%% (%s) warm %u%% (%s)",
                      s_fl_brightness, e2 == ESP_OK ? "saved" : "default, none saved",
                      s_fl_warm, e1 == ESP_OK ? "saved" : "default");

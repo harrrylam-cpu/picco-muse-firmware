@@ -2,6 +2,7 @@
  * BOOX Picco: over-the-air firmware updates (see picco_update.h).
  */
 #include "picco_update.h"
+#include "picco_update_parse.h"
 #include "picco_task.h"
 #include "picco_http.h"
 #include "picco_usbdrive.h"
@@ -95,8 +96,19 @@ static void pin_load(void)
     nvs_handle_t h;
     if (nvs_open("picco_ota", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(s_st.pin_version);
-        nvs_get_str(h, "pin", s_st.pin_version, &len);
+        esp_err_t e = nvs_get_str(h, "pin", s_st.pin_version, &len);
         nvs_close(h);
+        if (e == ESP_ERR_NVS_INVALID_LENGTH ||
+            (e == ESP_OK && s_st.pin_version[0] &&
+             !picco_update_version_ok(s_st.pin_version, sizeof(s_st.pin_version)))) {
+            /* An unreadable pin must not silently unpin and let
+             * auto-update run: hold with a sentinel Harry can unpin
+             * from Updates (it matches no downloadable build). */
+            strlcpy(s_st.pin_version, "?", sizeof(s_st.pin_version));
+            ESP_LOGW(TAG, "stored pin unreadable; holding auto-update");
+        } else if (e != ESP_OK) {
+            s_st.pin_version[0] = '\0';
+        }
     }
 }
 
@@ -127,6 +139,11 @@ esp_err_t picco_update_set_pin(const char *version)
         return t.err != ESP_OK ? t.err : ESP_FAIL;
     }
     strlcpy(s_st.pin_version, t.version, sizeof(s_st.pin_version));
+    /* Any build offered under the old pin is stale: do_install skips
+     * its recheck while update_available, so leaving it set would let
+     * a tap install straight past a just-set pin. Force a recheck. */
+    s_st.update_available = false;
+    s_url[0] = '\0';
     ESP_LOGI(TAG, "%s", t.version[0] ? "pinned to a version" : "unpinned: following latest");
     return ESP_OK;
 }
@@ -258,35 +275,48 @@ static void load_repo(void)
     nvs_handle_t h;
     if (nvs_open("picco", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(s_repo);
-        nvs_get_str(h, "update_repo", s_repo, &len);
+        if (nvs_get_str(h, "update_repo", s_repo, &len) != ESP_OK)
+            s_repo[0] = '\0';
         nvs_close(h);
     }
-    if (!s_repo[0]) strlcpy(s_repo, DEFAULT_REPO, sizeof(s_repo));
+    /* A stored repo gets the same strict check as set_repo: a torn or
+     * over-long value must never be interpolated into download URLs. */
+    if (!picco_update_repo_ok(s_repo, sizeof(s_repo))) {
+        if (s_repo[0]) ESP_LOGW(TAG, "stored update repo invalid; using default");
+        strlcpy(s_repo, DEFAULT_REPO, sizeof(s_repo));
+    }
+}
+
+typedef struct { char repo[96]; esp_err_t err; } repo_arg_t;
+static void repo_write_cb(void *a)
+{
+    repo_arg_t *t = (repo_arg_t *)a;
+    nvs_handle_t h;
+    t->err = nvs_open("picco", NVS_READWRITE, &h);
+    if (t->err != ESP_OK) return;
+    t->err = nvs_set_str(h, "update_repo", t->repo);
+    if (t->err == ESP_OK) t->err = nvs_commit(h);
+    nvs_close(h);
 }
 
 esp_err_t picco_update_set_repo(const char *owner_repo)
 {
-    /* Strict owner/repo: this string is interpolated into download URLs,
-     * so no truncation, spaces, extra slashes or dot segments. */
-    if (!owner_repo || strlen(owner_repo) >= sizeof(s_repo)) return ESP_ERR_INVALID_ARG;
-    const char *slash = strchr(owner_repo, '/');
-    if (!slash || slash == owner_repo || !slash[1] || strchr(slash + 1, '/') ||
-        strstr(owner_repo, ".."))
+    if (!picco_update_repo_ok(owner_repo, sizeof(s_repo)))
         return ESP_ERR_INVALID_ARG;
-    for (const char *c = owner_repo; *c; ++c) {
-        char ch = *c;
-        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
-                  ch == '.' || ch == '/';
-        if (!ok) return ESP_ERR_INVALID_ARG;
+    repo_arg_t t = {.err = ESP_FAIL};
+    strlcpy(t.repo, owner_repo, sizeof(t.repo));
+    /* Flash write via the internal stack (a PSRAM-stack caller must
+     * never write NVS), and only adopt the repo once it persisted:
+     * the old code changed RAM first and ignored write failures. */
+    if (!picco_on_internal_stack(repo_write_cb, &t) || t.err != ESP_OK) {
+        ESP_LOGE(TAG, "repo write failed; keeping '%s'", s_repo);
+        return t.err != ESP_OK ? t.err : ESP_FAIL;
     }
-    strlcpy(s_repo, owner_repo, sizeof(s_repo));
-    nvs_handle_t h;
-    esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
-    if (e != ESP_OK) return e;
-    nvs_set_str(h, "update_repo", s_repo);
-    nvs_commit(h);
-    nvs_close(h);
+    strlcpy(s_repo, t.repo, sizeof(s_repo));
+    s_st.update_available = false;   /* offered build was the old repo's */
+    s_st.latest_version[0] = '\0';
+    s_st.version_count = 0;
+    s_url[0] = '\0';
     return ESP_OK;
 }
 
@@ -297,25 +327,9 @@ static bool ota_ready(void)
     return next && run && next != run && next->size >= 3 * 1024 * 1024;
 }
 
-/* Same build? Date-time versions end in "+<sha7>", old CI in
- * ".<sha7>", builds from a PC in "+g<sha>". */
 static bool same_build(const char *latest, const char *running)
 {
-    if (strcmp(latest, running) == 0) return true;
-    const char *plus = strchr(latest, '+');
-    if (plus && strlen(plus + 1) >= 7) {
-        char sha7[8];
-        strlcpy(sha7, plus + 1, sizeof(sha7));
-        if (sha7[0] == 'g') memmove(sha7, sha7 + 1, strlen(sha7));
-        return strstr(running, sha7) != NULL;
-    }
-    const char *dot = strrchr(latest, '.');
-    if (dot && strlen(dot + 1) >= 7) {
-        char sha7[8];
-        strlcpy(sha7, dot + 1, sizeof(sha7));
-        return strstr(running, sha7) != NULL;
-    }
-    return false;
+    return picco_update_same_build(latest, running);
 }
 
 static char *http_get_text(const char *url, size_t max_len)
@@ -368,8 +382,9 @@ static bool manifest_ok(const cJSON *j, char *ver, size_t ver_cap, char *url, si
         !cJSON_IsString(bd) || strcmp(bd->valuestring, "boox-picco") != 0 ||
         strlen(sh->valuestring) != 64 || sz->valuedouble <= 0 || sz->valuedouble > MAX_IMAGE_BYTES ||
         sz->valuedouble != (double)(size_t)sz->valuedouble ||
-        !v->valuestring[0] || strlen(v->valuestring) >= ver_cap ||
+        !picco_update_version_ok(v->valuestring, ver_cap) ||
         strlen(u->valuestring) >= url_cap ||
+        strpbrk(u->valuestring, " \t\r\n") != NULL ||
         strncmp(u->valuestring, "https://github.com/", 19) != 0)
         return false;
     /* Reject rather than truncate (old strlcpy silently shortened the
@@ -562,9 +577,8 @@ static esp_err_t do_install_target(bool quiet)
     /* Never start an install on a nearly-flat battery: a brownout mid-write
      * is the classic way to brick a device. USB power always passes. */
     muse_power_t pw = muse_state_power();
-    /* Bogus gauge (pct set but mV implausible) never blocks OTA. */
-    if (!pw.usb && pw.battery_pct >= 0 && pw.battery_pct < 30 &&
-        pw.battery_mv >= 3000) {
+    if (picco_update_battery_blocks(pw.usb || pw.charging, pw.battery_pct,
+                                    pw.battery_mv, 30)) {
         set_status("Update waiting for charge (30%+)");
         ESP_LOGW(TAG, "deferring update: battery %d%%", pw.battery_pct);
         return ESP_ERR_INVALID_STATE;
@@ -656,6 +670,16 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Update didn't pass its checks; nothing changed");
         return ESP_FAIL;
     }
+    /* The download may have drained (or unplugged) the battery since
+     * the 30% gate: never reboot into a trial on a critical battery.
+     * The image stays in the spare slot, boot partition untouched. */
+    pw = muse_state_power();
+    if (picco_update_battery_blocks(pw.usb || pw.charging, pw.battery_pct,
+                                    pw.battery_mv, 10)) {
+        set_status("Update waiting for charge (battery critical)");
+        ESP_LOGW(TAG, "not switching slots: battery %d%%", pw.battery_pct);
+        return ESP_ERR_INVALID_STATE;
+    }
     trial_arg_t t = {1, run->label, ESP_FAIL};
     if (!trial_write(&t)) {   /* no rollback record: do not switch slots */
         set_status("Couldn't record the trial boot; nothing changed");
@@ -683,6 +707,7 @@ static esp_err_t install_blocking_claimed(bool quiet)
     s_st.running = true;
     s_st.progress = 0;
     esp_err_t e = do_install(quiet);
+    if (e != ESP_OK) s_st.progress = 0;   /* no stale "Installing...87%" */
     s_st.running = false;
     return e;
 }
@@ -699,6 +724,7 @@ static void task_check(void *arg)
 {
     (void)arg;
     s_st.running = true;
+    s_st.progress = 0;
     do_check();
     s_st.running = false;
     atomic_store(&s_busy, false);
@@ -740,8 +766,8 @@ static void task_install_version(void *arg)
         s_size = s_ver_dl[idx].size;
         if (picco_update_set_pin(s_st.versions[idx].version) != ESP_OK)
             set_status("Couldn't pin that version; not installing");
-        else
-            do_install_target(false);
+        else if (do_install_target(false) != ESP_OK)
+            s_st.progress = 0;
     }
     s_st.running = false;
     atomic_store(&s_busy, false);
@@ -771,6 +797,7 @@ static void task_revert(void *arg)
 {
     (void)arg;
     s_st.running = true;
+    s_st.progress = 0;
     const esp_partition_t *run = esp_ota_get_running_partition();
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
     if (!s_st.prev_available || !run || !next || next == run) {
@@ -780,12 +807,20 @@ static void task_revert(void *arg)
     } else {
         trial_arg_t t = {1, run->label, ESP_FAIL};
         ota_call_t oc = {.part = next};
+        char old_pin[40];
+        strlcpy(old_pin, s_st.pin_version, sizeof(old_pin));
         if (picco_update_set_pin(s_st.prev_version) != ESP_OK ||
             !trial_write(&t)) {
+            /* "Nothing changed" must be true: a pin left on the
+             * previous build would let quiet auto-update download
+             * and install it later despite the failed revert. */
+            if (strcmp(s_st.pin_version, old_pin) != 0)
+                (void)picco_update_set_pin(old_pin[0] ? old_pin : NULL);
             set_status("Couldn't record the revert; nothing changed");
         } else if (ota_op(&oc, 4) != ESP_OK) {
             t.boots = 0;
             (void)trial_write(&t);
+            (void)picco_update_set_pin(old_pin[0] ? old_pin : NULL);
             set_status("Couldn't switch to the previous build");
         } else {
             set_status("Reverting. Restarting...");

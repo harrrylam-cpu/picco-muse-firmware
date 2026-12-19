@@ -1,0 +1,55 @@
+/* Host tests: OTA validation helpers.
+ * cc -Wall -Wextra -Werror test_picco_update.c */
+#include <assert.h>
+#include <stdio.h>
+#include "../picco_update_parse.h"
+
+int main(void)
+{
+    assert(picco_update_repo_ok("harrrylam-cpu/picco-muse-firmware", 96));
+    assert(!picco_update_repo_ok("", 96));
+    assert(!picco_update_repo_ok("noslash", 96));
+    assert(!picco_update_repo_ok("/repo", 96));
+    assert(!picco_update_repo_ok("owner/", 96));
+    assert(!picco_update_repo_ok("owner/repo/extra", 96));
+    assert(!picco_update_repo_ok("owner/../repo", 96));
+    assert(!picco_update_repo_ok("owner/re po", 96));
+    assert(!picco_update_repo_ok("owner/repo?x=1", 96));
+    assert(!picco_update_repo_ok("owner/repo", 10));   /* would truncate */
+
+    assert(picco_update_version_ok("2026-12-19-049+751e9ae", 40));
+    assert(picco_update_version_ok("2026-12-19-049+g751e9ae", 40));
+    assert(!picco_update_version_ok("", 40));
+    assert(!picco_update_version_ok("?", 40));          /* pin sentinel */
+    assert(!picco_update_version_ok("2026-12-19 049", 40));
+    assert(!picco_update_version_ok("a/b", 40));
+    assert(!picco_update_version_ok("a\nb", 40));
+    assert(!picco_update_version_ok("2026-12-19-049+751e9ae", 10));
+
+    assert(picco_update_same_build("2026-12-19-049+751e9ae",
+                                   "2026-12-19-049+751e9ae"));
+    assert(picco_update_same_build("2026-12-19-049+751e9ae",
+                                   "751e9ae-dirty"));
+    assert(picco_update_same_build("2026-12-19-049+g751e9a",
+                                   "x751e9a"));
+    assert(picco_update_same_build("1.0.751e9ae", "751e9ae"));
+    assert(!picco_update_same_build("2026-12-19-049+751e9ae",
+                                    "2026-12-19-050+abcdef0"));
+    /* Non-hex suffix is not a sha: substring must not match. */
+    assert(!picco_update_same_build("2026-12-19-049+release",
+                                    "release-build"));
+    assert(!picco_update_same_build("", "x"));
+    assert(!picco_update_same_build("x", ""));
+    assert(!picco_update_same_build(NULL, "x"));
+
+    assert(picco_update_battery_blocks(false, 29, 3600, 30));
+    assert(!picco_update_battery_blocks(false, 30, 3600, 30));
+    assert(!picco_update_battery_blocks(true, 5, 3400, 30));    /* powered */
+    assert(!picco_update_battery_blocks(false, -1, 0, 30));     /* unknown */
+    assert(!picco_update_battery_blocks(false, 5, 2222, 30));   /* bogus mV */
+    assert(picco_update_battery_blocks(false, 9, 3400, 10));    /* pre-switch */
+    assert(!picco_update_battery_blocks(false, 10, 3400, 10));
+
+    puts("update ok");
+    return 0;
+}

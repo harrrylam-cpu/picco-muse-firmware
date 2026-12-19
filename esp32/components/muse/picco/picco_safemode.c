@@ -8,6 +8,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -26,13 +27,16 @@ static bool s_cleared;        /* counter already cleared this boot */
 static uint8_t s_bad;
 static char s_reason[48];
 
-static void bad_store(uint8_t bad)
+static bool bad_store(uint8_t bad)
 {
     nvs_handle_t h;
-    if (nvs_open("picco_safe", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, "bad", bad);
-    nvs_commit(h);
+    if (nvs_open("picco_safe", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_set_u8(h, "bad", bad);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
+    if (e != ESP_OK)
+        ESP_LOGW(TAG, "bad-boot counter save failed (%s)", esp_err_to_name(e));
+    return e == ESP_OK;
 }
 
 static bool side_button_held(void)
@@ -110,9 +114,16 @@ const char *picco_safemode_reason(void) { return s_active ? s_reason : ""; }
 static void clear_counter(const char *why)
 {
     if (s_active || s_cleared || s_bad == 0) return;
+    /* mark_healthy fires every UI tick: throttle failed retries so a
+     * broken NVS isn't hammered, but never claim cleared (old code)
+     * when the write failed and the counter will greet the next boot. */
+    static int64_t last_try_us;
+    int64_t now_us = esp_timer_get_time();
+    if (last_try_us && now_us - last_try_us < 10000000) return;
+    last_try_us = now_us;
+    if (!bad_store(0)) return;
     s_cleared = true;
     s_bad = 0;
-    bad_store(0);
     ESP_LOGI(TAG, "boot proven (%s): bad-boot counter cleared", why);
 }
 
