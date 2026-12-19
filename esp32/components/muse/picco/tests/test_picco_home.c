@@ -38,6 +38,24 @@ int main(void)
     assert(!picco_home_doc_gone(true, false, false));  /* SD out: keep */
     assert(!picco_home_doc_gone(false, true, false));
 
+    assert(picco_home_lib_for_path("/sdcard/news/a.txt") == 0);
+    assert(picco_home_lib_for_path("/sdcard/books/A/b.epub") == 1);
+    assert(picco_home_lib_for_path("/sdcard/manga/Gantz/Ch 1") == 2);
+    assert(picco_home_lib_for_path("/sdcard/manga") == 2);
+    assert(picco_home_lib_for_path("/sdcard/manga2/Ch 1") == -1);
+    assert(picco_home_lib_for_path("/sdcard/bookshelf/b.epub") == -1);
+    assert(picco_home_lib_for_path("/sdcard/comics/xkcd/1.png") == -1);
+    assert(picco_home_lib_for_path("") == -1);
+    assert(picco_home_lib_for_path(NULL) == -1);
+
+    assert(picco_home_resume_page(true) == -1);   /* .mpos wins */
+    assert(picco_home_resume_page(false) == 0);
+
+    assert(picco_home_counts_keep_scan(true, 42, true, 42));
+    assert(!picco_home_counts_keep_scan(true, 42, true, 43));
+    assert(!picco_home_counts_keep_scan(false, 42, true, 42));
+    assert(!picco_home_counts_keep_scan(true, 42, false, 42));
+
     printf("all home tests passed\n");
     return 0;
 }

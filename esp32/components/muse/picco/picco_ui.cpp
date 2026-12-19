@@ -627,6 +627,7 @@ static const OpdsPreset OPDS_PRESETS[15] = {
     {"Science", 1, "science nature"},
 };
 static bool s_opds_busy = false;
+static volatile bool s_counts_dirty = false;   /* a worker added a book/manga the index doesn't know */
 
 /* MangaDex (slices 1c/1d): search results, then one series' English
  * chapters; tapping a downloadable chapter downloads it (data-saver)
@@ -1988,17 +1989,39 @@ static void books_recent_sort(void)
     }
 }
 
-static void refresh_counts(void)
+/* Badge counts: the sync-built index is the fast truth, but it
+ * knows nothing about local adds/deletes (delete-all-read, a
+ * MangaDex/Catalog download, files changed over USB/phone upload)
+ * -- Home kept counting ghosts and missing new chapters until the
+ * next sync rebuilt it. Those events force a card scan, and the
+ * scanned counts stay until the index stamp moves (a sync). */
+static bool s_counts_scanned = false;
+static int64_t s_counts_scan_stamp = 0;
+static int s_counts_upload_seen = 0;
+static void refresh_counts(bool force_scan = false)
 {
     { int b = 4096; s_counts[0] = count_recursive("/sdcard/news", 1, &b); }
-    if (index_load() && (s_idx_books || s_idx_manga)) {
+    if (picco_upload_count() != s_counts_upload_seen) {
+        s_counts_upload_seen = picco_upload_count();
+        force_scan = true;   /* phone upload landed files */
+    }
+    if (s_counts_dirty) { s_counts_dirty = false; force_scan = true; }
+    bool idx = index_load();
+    if (!force_scan && idx && (s_idx_books || s_idx_manga)) {
+        if (picco_home_counts_keep_scan(s_counts_scanned,
+                                        s_counts_scan_stamp, idx,
+                                        s_idx_stamp))
+            return;   /* local add/delete since this index: scan stands */
+        s_counts_scanned = false;
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
-        if (!s_counts[1]) { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 2, &b); }
+        if (!s_counts[1]) { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
         if (!s_counts[2]) { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
     } else {
-        { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 2, &b); }
+        { int b = 8192; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
         { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
+        s_counts_scanned = idx;
+        s_counts_scan_stamp = s_idx_stamp;
     }
     ESP_LOGI("picco.hub", "library counts: news=%d books=%d manga-chapters=%d",
              s_counts[0], s_counts[1], s_counts[2]);
@@ -2636,7 +2659,11 @@ static void load_ui_state(void)
     if ((page == HUB_TEXT_READ || page == HUB_MANGA_READ) && s_doc_path[0]) {
         struct stat st;
         bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-        if (open_document(s_doc_path, s_doc_manga && is_dir, mpage, false)) s_resume_page = s_page;
+        /* Resume from .mpos, not the NVS page: a crash mid-chapter
+         * left mpage at chapter-open while .mpos tracked every turn. */
+        if (open_document(s_doc_path, s_doc_manga && is_dir,
+                          picco_home_resume_page(s_doc_manga), false))
+            s_resume_page = s_page;
     }
     /* Resume-everywhere: reopen the app that was up (games, mini-apps,
      * comics, Dash World...). Crash guard above already vetoed a
@@ -3217,6 +3244,7 @@ static void opds_worker(void *arg)
             snprintf(s_opds_status, sizeof(s_opds_status), "%s: %.60s",
                      already ? "Already have it" : "Saved",
                      base ? base + 1 : saved);
+            if (!already) s_counts_dirty = true;
         } else {
             strlcpy(s_opds_status, "Download failed (check Wi-Fi/SD)", sizeof(s_opds_status));
         }
@@ -4802,6 +4830,8 @@ static void render_home(Screen &screen)
     } else if (s_doc_path[0] && cont_mins > 0) {
         if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", cont_mins / 60);
         else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", cont_mins);
+    } else if (s_doc_path[0] && s_doc_manga && s_manga_page_saved > 0) {
+        snprintf(sub, sizeof(sub), "Continue  ·  pg %d", s_manga_page_saved + 1);
     } else {
         strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
     }
@@ -4908,6 +4938,10 @@ static void render_home(Screen &screen)
         };
         const int gap = 6;
         const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
         for (int k = 0; k < 5; k++) {
             int i = HI_CONNECT + k;
             /* 66 tall (656..722): at 56 the M14 label (y+38, ~18px line)
@@ -4920,9 +4954,17 @@ static void render_home(Screen &screen)
             draw_icon(screen, r.x + (bw - 32) / 2, r.y + 2,
                       STRIP_ICONS[k], f);
             char lab[32];
-            ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], bw - 8);
+            /* Live strip: Sync says when it's running, Updates
+             * carries a dot when a build is waiting. */
+            const char *label = i == HI_SYNC && sy.running ? "Syncing"
+                                                          : HOME_LABELS[i];
+            ellipsize_to(lab, sizeof(lab), FONT_M14, label, bw - 8);
             draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
                                f ? Color::White : Color::Black);
+            if (i == HI_UPDATES && up.update_available)
+                t.fill(Rect{(int16_t)(r.x + bw - 18), (int16_t)(r.y + 8),
+                            10, 10},
+                       Paint::solid(f ? Color::White : Color::Black), 5);
             screen.frame().hit(
                 Rect{(int16_t)(r.x - 2), (int16_t)(r.y - 4),
                      (int16_t)(r.width + 4), (int16_t)(r.height + 8)},
@@ -5080,7 +5122,7 @@ static void activate_connect(int idx)
         } else if (turn_on) {
             toast("USB drive on: plug into your computer");
         } else {
-            refresh_counts();
+            refresh_counts(true);   /* the computer may have changed files */
             toast(picco_sd_mounted() ? "USB drive off: card back" : "Card didn't remount: reinsert it");
         }
         request_draw();
@@ -8578,7 +8620,7 @@ static void delete_library_item(int idx)
     manga_compute_read_states();
     }
     list_clamp_after_relist();
-    refresh_counts();
+    refresh_counts(true);   /* deleted here: the index still counts it */
     save_ui_state();
     char msg[64];
     snprintf(msg, sizeof(msg), ok ? "Deleted %.40s" : "Couldn't delete %.34s", it.name);
@@ -17738,31 +17780,73 @@ static void activate_tile(int idx)
     if (idx < 0 || idx >= HI_COUNT) return;
     s_home_focus = idx;
     switch (idx) {
-    case HI_CONTINUE:
+    case HI_CONTINUE: {
         if (s_doc_path[0] && !picco_sd_mounted()) {
             toast("Insert a microSD card to keep reading");
             break;
         }
-        if (s_doc_path[0]) {
-            struct stat st;
-            bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
-            const char *slash = strrchr(s_doc_path, '/');
-            if (slash) {
-                char dir[192];
-                size_t n = (size_t)(slash - s_doc_path);
-                if (n >= sizeof(dir)) n = sizeof(dir) - 1;
-                memcpy(dir, s_doc_path, n);
-                dir[n] = '\0';
-                strlcpy(s_cur_dir, dir, sizeof(s_cur_dir));
-                memset(s_item_fav, 0, sizeof(s_item_fav));
-                clear_thumbs();
-                s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
-    manga_compute_read_states();
-            }
-            if (open_document(s_doc_path, s_doc_manga && is_dir, s_manga_page_saved, true)) break;
+        if (!s_doc_path[0]) {
+            open_library(PICCO_LIB_BOOKS, "/sdcard/books");
+            break;
         }
-        open_library(PICCO_LIB_BOOKS, "/sdcard/books");
+        /* The shelf the doc lives on, not the last one visited:
+         * Back from the reader lists the parent folder under this
+         * lib's title/lane rules. */
+        int lib = picco_home_lib_for_path(s_doc_path);
+        picco_lib_t shelf = lib >= 0 ? (picco_lib_t)lib : PICCO_LIB_BOOKS;
+        const char *root = shelf == PICCO_LIB_NEWS ? "/sdcard/news"
+                           : shelf == PICCO_LIB_MANGA ? "/sdcard/manga"
+                                                      : "/sdcard/books";
+        struct stat st;
+        if (stat(s_doc_path, &st) != 0) {
+            /* Not on this card (swapped card / deleted series):
+             * say so and land on its shelf, never silently in
+             * Books; keep the doc, the other card may hold it. */
+            open_library(shelf, root);
+            toast("That book isn't on this card");
+            break;
+        }
+        bool is_dir = S_ISDIR(st.st_mode);
+        const char *slash = strrchr(s_doc_path, '/');
+        if (slash && slash != s_doc_path) {
+            char dir[192];
+            size_t n = (size_t)(slash - s_doc_path);
+            if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+            memcpy(dir, s_doc_path, n);
+            dir[n] = '\0';
+            s_cur_lib = shelf;
+            strlcpy(s_list_title,
+                    shelf == PICCO_LIB_MANGA ? "Manga"
+                    : shelf == PICCO_LIB_NEWS ? "Today - News" : "Books",
+                    sizeof(s_list_title));
+            strlcpy(s_cur_dir, dir, sizeof(s_cur_dir));
+            memset(s_item_fav, 0, sizeof(s_item_fav));
+            clear_thumbs();
+            s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
+            manga_compute_read_states();
+            /* Back lands on this list: focus the doc's own row,
+             * not a stale focus/offset from another shelf. */
+            s_list_offset = 0;
+            s_lane_offset = 0;
+            s_del_armed = -1;
+            s_list_focus = s_item_count > 0 ? 0 : -1;
+            for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
+                if (strcmp(s_items[i].path, s_doc_path) == 0) {
+                    s_list_focus = i;
+                    break;
+                }
+        }
+        if (open_document(s_doc_path, s_doc_manga && is_dir,
+                          picco_home_resume_page(s_doc_manga), true))
+            break;
+        open_library(shelf, s_cur_dir[0] ? s_cur_dir : root);
+        {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "Couldn't open %.48s", s_doc_title);
+            toast(msg);
+        }
         break;
+    }
     case HI_TODAY: open_library(PICCO_LIB_NEWS, "/sdcard/news"); break;
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
@@ -19811,7 +19895,7 @@ static bool hub_tick_inner(void)
             } else if (still_here) {
                 relist_news();
             }
-            refresh_counts();
+            refresh_counts(true);
             char msg[56];
             snprintf(msg, sizeof(msg), "Deleted %d read %s",
                      s_del_job.done, s_del_job.kind == 1 ? "chapters" : s_del_job.kind == 2 ? "books" : "articles");
@@ -19827,7 +19911,7 @@ static bool hub_tick_inner(void)
     }
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
-        refresh_counts();
+        refresh_counts(true);
         s_cont_cover_state = 0;   /* re-check the Continue doc/cover */
         toast("Ejected: card back on the Picco");
         request_draw();
@@ -19838,7 +19922,7 @@ static bool hub_tick_inner(void)
      * waits in Manga instead of hijacking the screen. */
     if (s_md_open_pending && !s_md_busy) {
         s_md_open_pending = false;
-        refresh_counts();
+        refresh_counts(true);   /* new chapter the index doesn't know */
         if (s_page == HUB_MANGADEX) {
             char dir[192], series_dir[192];
             strlcpy(dir, s_md_open_dir, sizeof(dir));
@@ -19971,8 +20055,7 @@ static bool hub_tick_inner(void)
             if (!reading && doc_is_news()) {   /* the Continue card mustn't point at a deleted file */
                 struct stat dst;
                 if (stat(s_doc_path, &dst) != 0) {
-                    s_doc_path[0] = '\0';
-                    s_doc_title[0] = '\0';
+                    forget_continue_doc();   /* %/minutes/cover too */
                     save_ui_state();
                 }
             }
@@ -20197,7 +20280,10 @@ static bool hub_tick_inner(void)
         if (st.seq != s_sync_seq_seen && !st.running) {   /* a sync just finished */
             s_sync_seq_seen = st.seq;
             /* Counts too when nothing downloaded: a mirror pass that
-             * only deleted left Home's badges counting ghosts. */
+             * only deleted left Home's badges counting ghosts. A
+             * finished sync rebuilt the index: it is the truth again
+             * over any local-add/delete scan. */
+            if (st.ok) s_counts_scanned = false;
             refresh_counts();
             if (st.downloaded > 0) {
                 bool reading = s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ;
