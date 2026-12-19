@@ -61,6 +61,10 @@ bool picco_comics_cache_name(const char *name, int *num, bool *is_image);
 bool picco_comics_smbc_name(const char *name, bool *is_image,
                             int *year, int *month, int *day);
 
+/* Same SMBC strip under two extensions ("...-brain.png" vs
+ * "...-brain.jpg"): stems equal, extensions differ. Pure. */
+bool picco_comics_smbc_same_stem(const char *a, const char *b);
+
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */
 void picco_comics_init(void);

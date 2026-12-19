@@ -60,6 +60,16 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
     }
     memcpy(out, src, n);
     out[n] = '\0';
+    /* Control bytes from a hostile/torn title or sidecar would
+     * tofu or break the one-line title: CRs drop, the rest space.
+     * (Newlines stay: alt text wraps.) */
+    size_t w = 0;
+    for (size_t r = 0; r < n; r++) {
+        unsigned char c = (unsigned char)out[r];
+        if (c == '\r' || c == 0x7f) continue;
+        out[w++] = (c < 0x20 && c != '\n') ? ' ' : (char)c;
+    }
+    out[w] = '\0';
 }
 
 bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
@@ -128,6 +138,17 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
     if (month) *month = mo;
     if (day) *day = d;
     return true;
+}
+
+bool picco_comics_smbc_same_stem(const char *a, const char *b)
+{
+    bool ia = false, ib = false;
+    if (!picco_comics_smbc_name(a, &ia, NULL, NULL, NULL) ||
+        !picco_comics_smbc_name(b, &ib, NULL, NULL, NULL))
+        return false;
+    const char *da = strrchr(a, '.'), *db = strrchr(b, '.');
+    return da && db && (da - a) == (db - b) &&
+           strncmp(a, b, (size_t)(da - a)) == 0;
 }
 
 #ifdef ESP_PLATFORM
@@ -441,8 +462,12 @@ static bool parse_meta(const char *json, picco_comic_t *out)
         v = cJSON_GetObjectItemCaseSensitive(root, "safe_title");
         if (!cJSON_IsString(v) || !v->valuestring[0])
             v = cJSON_GetObjectItemCaseSensitive(root, "title");
-        if (cJSON_IsString(v)) picco_comics_copy_utf8(out->title,
-                                       sizeof(out->title), v->valuestring);
+        if (cJSON_IsString(v)) {
+            picco_comics_copy_utf8(out->title, sizeof(out->title),
+                                   v->valuestring);
+            for (char *c = out->title; *c; c++)
+                if (*c == '\n') *c = ' ';   /* title is one line */
+        }
         v = cJSON_GetObjectItemCaseSensitive(root, "alt");
         if (cJSON_IsString(v)) picco_comics_copy_utf8(out->alt,
                                        sizeof(out->alt), v->valuestring);
@@ -573,20 +598,38 @@ void picco_comics_mark_bad(int num, const char *reason)
 }
 
 /* The cached image for num, whatever decodable extension it landed
- * as. Returns false when none is on the card. */
+ * as. Returns false when none is on the card.
+ *
+ * Same number under two extensions (URL ext changed, a USB copy, a
+ * re-download that sniffed differently): the newest file wins and
+ * the stale other-ext copies are deleted, so a fixed png-first
+ * probe can't resurrect an old strip forever. Ties keep the
+ * png > jpg > jpeg probe order. Caller holds the comics mutex. */
 static bool cached_image(int num, char *out, size_t cap)
 {
     static const char *const exts[3] = {"png", "jpg", "jpeg"};
+    char paths[3][96];
+    bool have[3] = {false, false, false};
+    int best = -1;
+    time_t best_mtime = 0;
     for (int i = 0; i < 3; i++) {
-        char path[96];
-        snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
-        long size = 0;
-        if (file_size(path, &size) && size > 0) {
-            if (strlcpy(out, path, cap) >= cap) return false;
-            return true;
+        snprintf(paths[i], sizeof(paths[i]),
+                 PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
+        struct stat st;
+        if (stat(paths[i], &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size <= 0)
+            continue;
+        have[i] = true;
+        if (best < 0 || st.st_mtime > best_mtime) {
+            best = i;
+            best_mtime = st.st_mtime;
         }
     }
-    return false;
+    if (best < 0) return false;
+    if (strlcpy(out, paths[best], cap) >= cap) return false;
+    for (int i = 0; i < 3; i++)
+        if (have[i] && i != best) remove(paths[i]);
+    return true;
 }
 
 static int newest_cached(void)
@@ -623,6 +666,39 @@ static int cmp_int(const void *a, const void *b)
 
 static void prune_cache(int keep_num, bool latest_fetch)
 {
+    /* Stale .part/.bak from a crashed download/swap: the cache-name
+     * scan below never counts them, so they'd sit forever. Loads
+     * are mutex-serialized, so no live download owns one here.
+     * One removal per scan (removing mid-readdir can skip entries
+     * on FAT), bounded so a junk-filled folder can't stall a load. */
+    for (int rounds = 0; rounds < 32; rounds++) {
+        DIR *pd = opendir(PICCO_COMICS_DIR);
+        if (!pd) break;
+        char stale[128] = {0};
+        struct dirent *pe;
+        while ((pe = readdir(pd)) != NULL) {
+            size_t ln = strlen(pe->d_name);
+            const char *suffix = NULL;
+            if (ln > 5 && strcmp(pe->d_name + ln - 5, ".part") == 0)
+                suffix = pe->d_name + ln - 5;
+            else if (ln > 4 && strcmp(pe->d_name + ln - 4, ".bak") == 0)
+                suffix = pe->d_name + ln - 4;
+            if (!suffix) continue;
+            char stem[64];
+            size_t sn = (size_t)(suffix - pe->d_name);
+            if (sn >= sizeof(stem)) continue;
+            memcpy(stem, pe->d_name, sn);
+            stem[sn] = '\0';
+            int n2;
+            bool im2;
+            if (!picco_comics_cache_name(stem, &n2, &im2)) continue;
+            snprintf(stale, sizeof(stale), PICCO_COMICS_DIR "/%.100s",
+                     pe->d_name);
+            break;
+        }
+        closedir(pd);
+        if (!stale[0] || remove(stale) != 0) break;
+    }
     DIR *d = opendir(PICCO_COMICS_DIR);
     if (!d) return;
     /* PSRAM list, whole folder scanned: the old int[512] on the
@@ -932,8 +1008,20 @@ static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
         }
         memcpy(names[j + 1], tmp, SMBC_NAME_MAX);
     }
+    /* Same strip synced under two extensions lists once (the sort
+     * puts .png ahead of .jpg/.jpeg for a stem, so the first of a
+     * run is the keeper); counting both would double the strip in
+     * the doomscroll and skew every index after it. The spare file
+     * is sync-owned, so it is left on the card, just not listed. */
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (w > 0 && picco_comics_smbc_same_stem(names[w - 1], names[i]))
+            continue;
+        if (w != i) memcpy(names[w], names[i], SMBC_NAME_MAX);
+        w++;
+    }
     *names_out = names;
-    return n;
+    return w;
 }
 
 int picco_smbc_count(void)
@@ -949,11 +1037,15 @@ static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
     for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
         char path[160];
         snprintf(path, sizeof(path), PICCO_SMBC_DIR "/%.95s", names[i]);
-        remove(path);
-        /* Sidecar shares the stem. */
+        /* Every extension for the stem, sidecar included: removing
+         * only the listed ext would resurrect the strip next list
+         * via its same-stem spare. */
         char *dot = strrchr(path, '.');
-        if (dot) {
-            strlcpy(dot, ".txt", sizeof(path) - (size_t)(dot - path));
+        if (!dot) { remove(path); continue; }
+        static const char *const exts[4] = {".png", ".jpg", ".jpeg",
+                                            ".txt"};
+        for (int k = 0; k < 4; k++) {
+            strlcpy(dot, exts[k], sizeof(path) - (size_t)(dot - path));
             remove(path);
         }
     }

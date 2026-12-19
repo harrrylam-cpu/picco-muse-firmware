@@ -116,6 +116,26 @@ int main(void)
     }
 
 
+    /* Same SMBC stem under two extensions = one strip. */
+    CHECK(picco_comics_smbc_same_stem("20261217-brain.png",
+                                      "20261217-brain.jpg"));
+    CHECK(picco_comics_smbc_same_stem("20261217-brain.jpeg",
+                                      "20261217-brain.txt"));
+    CHECK(!picco_comics_smbc_same_stem("20261217-brain.png",
+                                       "20261217-brains.png"));
+    CHECK(!picco_comics_smbc_same_stem("20261217-brain.png",
+                                       "20261218-brain.png"));
+    CHECK(!picco_comics_smbc_same_stem("20261217-brain.png", NULL));
+    CHECK(!picco_comics_smbc_same_stem("brain.png", "brain.jpg"));
+
+    /* Control bytes in titles/alt: CR/DEL drop, others space,
+     * newline (alt wrapping) stays. */
+    {
+        char buf[32];
+        picco_comics_copy_utf8(buf, sizeof(buf), "a\rb\tc\x7f d\ne");
+        CHECK(strcmp(buf, "ab c d\ne") == 0);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

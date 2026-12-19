@@ -641,6 +641,7 @@ static bool s_comic_img_ok[2] = {false, false};
 static volatile int s_comic_slot = 0;
 static bool s_comic_have = false;     /* a comic has been published */
 static int s_comic_at = 0;            /* 0 = nothing yet / latest unknown */
+static int s_comic_prev_at = 0;       /* at before the last publish */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
@@ -3374,15 +3375,21 @@ static void comic_worker(void *arg)
                     strlcpy(err, "This comic didn't decode", sizeof(err));
                 /* Negative-cache it: no re-download/re-decode loop. */
                 if (src == 0 && !zoom_only) picco_comics_mark_bad(meta.num, err);
-                if (src == 0 && !zoom_only && skips < 2 && meta.num > 1) {
+                if (!zoom_only && skips < 2 &&
+                    (src == 1 || meta.num > 1)) {
                     /* Auto-skip to the neighbouring comic with a note,
-                     * instead of leaving Harry on a bad screen. */
-                    int next = meta.num - dir;
-                    if (next >= 1) {
+                     * instead of leaving Harry on a bad screen. SMBC
+                     * steps by folder index (dir > 0 = older). */
+                    int next = src == 1 ? target + dir : meta.num - dir;
+                    if (next >= (src == 1 ? 0 : 1)) {
                         char note[96];
-                        snprintf(note, sizeof(note),
-                                 "xkcd #%d didn't decode - showing #%d",
-                                 meta.num, next);
+                        if (src == 1)
+                            snprintf(note, sizeof(note),
+                                     "That SMBC didn't decode - skipping it");
+                        else
+                            snprintf(note, sizeof(note),
+                                     "xkcd #%d didn't decode - showing #%d",
+                                     meta.num, next);
                         auto *nj = new ComicJob{next, dir, skips + 1, src, false};
                         s_comic_started_us = esp_timer_get_time();
                         strlcpy(s_comic_status, note, sizeof(s_comic_status));
@@ -3393,7 +3400,7 @@ static void comic_worker(void *arg)
                             picco_heavy_release(PICCO_HEAVY_COMICS);
                             s_comic_busy = false;
                             strlcpy(s_comic_status,
-                                    "Out of memory - try Older",
+                                    "Out of memory - try again",
                                     sizeof(s_comic_status));
                             request_draw();
                         }
@@ -3412,12 +3419,19 @@ static void comic_worker(void *arg)
         if (src == 1) {
             if (!zoom_only) s_smbc_at = target;
         } else {
+            s_comic_prev_at = s_comic_at;
             s_comic_at = meta.num;
             if (target == 0 && meta.num > s_comic_latest &&
                 strncmp(err, "Offline", 7) != 0)
                 s_comic_latest = meta.num;
         }
         if (err[0]) strlcpy(s_comic_status, err, sizeof(s_comic_status));
+        else if (src == 0 && target == 0 && !zoom_only && s_comic_have &&
+                 meta.num == s_comic_prev_at)
+            /* Newer at the known latest re-checks for today's comic
+             * (see comic_turn); same number back = already newest. */
+            strlcpy(s_comic_status, "That's the newest xkcd",
+                    sizeof(s_comic_status));
         else if (zoom_only)
             strlcpy(s_comic_status, s_comic_zoom
                         ? "Zoom 2x - drag to pan, double-tap out"
@@ -3447,26 +3461,26 @@ static void comic_worker(void *arg)
     picco_task_exit();
 }
 
-static void start_comic_job(int num, int dir = 1, bool zoom_only = false)
+static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
 {
     if (s_comic_busy) {
         toast("Still loading the comic");
-        return;
+        return false;
     }
     /* No self-match: busy is checked above, so a "Comics" busy report
      * here means another comics job (e.g. offline prefetch) owns it. */
-    if (!heavy_gate(nullptr)) return;
+    if (!heavy_gate(nullptr)) return false;
     if (!picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         strlcpy(s_comic_status,
                 "Comics cache on the microSD - insert it / turn USB drive off",
                 sizeof(s_comic_status));
         request_draw();
-        return;
+        return false;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_COMICS)) {
         toast("Busy: try again in a bit");
-        return;
+        return false;
     }
     picco_comics_init();
     auto *job = new ComicJob{num, dir, 0, s_comic_src, zoom_only};
@@ -3490,7 +3504,9 @@ static void start_comic_job(int num, int dir = 1, bool zoom_only = false)
         s_comic_busy = false;
         strlcpy(s_comic_status, "Out of memory", sizeof(s_comic_status));
         request_draw();
+        return false;
     }
+    return true;
 }
 
 static void open_comics(void)
@@ -3522,13 +3538,17 @@ static void comics_action(int row)
         s_comic_have = false;
         s_comic_zoom = false;
         s_comic_img_path[0] = '\0';
+        bool saved = false;
         nvs_handle_t h;
         if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_u8(h, "comic_src", (uint8_t)s_comic_src);
-            nvs_commit(h);
+            saved = nvs_set_u8(h, "comic_src",
+                               (uint8_t)s_comic_src) == ESP_OK &&
+                    nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
-        toast(s_comic_src == 1 ? "SMBC" : "xkcd");
+        toast(saved ? (s_comic_src == 1 ? "SMBC" : "xkcd")
+                    : (s_comic_src == 1 ? "SMBC (not remembered)"
+                                         : "xkcd (not remembered)"));
         start_comic_job(s_comic_src == 1 ? s_smbc_at : 0);
         return;
     }
@@ -3546,7 +3566,9 @@ static void comics_action(int row)
             picco_qol_zoom_centre(s_last_tap_x, s_last_tap_y - 62,
                                   COMIC_W, COMIC_H,
                                   &s_comic_zoom_cx, &s_comic_zoom_cy);
-        start_comic_job(0, 1, true);
+        /* A refused job (busy/SD) must not flip the flag under the
+         * unchanged strip: drag-pan keys off it. */
+        if (!start_comic_job(0, 1, true)) s_comic_zoom = !s_comic_zoom;
     }
 }
 
@@ -3560,6 +3582,7 @@ static void comic_turn(int dir)
     }
     /* Validate first: a refused turn (newest/first) must not clear
      * zoom while the zoomed strip stays on screen. */
+    bool was_zoom = s_comic_zoom;
     if (s_comic_src == 1) {
         int target = s_smbc_at + dir;
         if (target < 0) {
@@ -3567,12 +3590,12 @@ static void comic_turn(int dir)
             return;
         }
         s_comic_zoom = false;   /* a new strip starts fitted */
-        start_comic_job(target, dir);
+        if (!start_comic_job(target, dir)) s_comic_zoom = was_zoom;
         return;
     }
     if (s_comic_at <= 0) {
         s_comic_zoom = false;
-        start_comic_job(0);
+        if (!start_comic_job(0)) s_comic_zoom = was_zoom;
         return;
     }
     int target = s_comic_at - dir;
@@ -3581,11 +3604,16 @@ static void comic_turn(int dir)
         return;
     }
     if (s_comic_latest > 0 && target > s_comic_latest) {
-        toast("That's the newest xkcd");
+        /* At the known latest: Newer re-checks xkcd for today's
+         * comic instead of dead-ending (yesterday's latest would
+         * otherwise stick until a source toggle). The worker
+         * reports "newest" when the same number comes back. */
+        s_comic_zoom = false;
+        if (!start_comic_job(0, dir)) s_comic_zoom = was_zoom;
         return;
     }
     s_comic_zoom = false;
-    start_comic_job(target, dir);
+    if (!start_comic_job(target, dir)) s_comic_zoom = was_zoom;
 }
 
 
@@ -10741,7 +10769,7 @@ static void hub_drag_impl(int x, int y, bool down)
             if (now - last_tap_us < 700000) {
                 last_tap_us = 0;
                 s_comic_zoom = false;
-                start_comic_job(0, 1, true);
+                if (!start_comic_job(0, 1, true)) s_comic_zoom = true;
             } else last_tap_us = now;
             return;
         }
@@ -14736,7 +14764,8 @@ static void render_comics(Screen &screen)
     /* draw_button's last arg is filled emphasis, not enabled: taps at
      * either end toast why (comic_turn). Older is the doomscroll. */
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
-                "< Newer", ACT_PICCO_READ_PREV);
+                "< Newer", ACT_PICCO_READ_PREV,
+                s_comic_src == 1 ? s_smbc_at > 0 : s_comic_at > 0);
     /* Source toggle: xkcd <-> SMBC, remembered across boots. */
     draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 68),
                              140, 54},
