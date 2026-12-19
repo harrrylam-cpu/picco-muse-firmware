@@ -97,11 +97,12 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         e->usize = rd32(cd + pos + 24);
         uint16_t nlen = rd16(cd + pos + 28), elen = rd16(cd + pos + 30), clen = rd16(cd + pos + 32);
         e->lh_off = rd32(cd + pos + 42);
-        if (pos + 46u + nlen > cd_size) break;
+        uint32_t rec = 46u + nlen + elen + clen;
+        if (pos + rec > cd_size) break;   /* torn record: stop, keep the rest */
         size_t cp = nlen < sizeof(e->name) - 1 ? nlen : sizeof(e->name) - 1;
         memcpy(e->name, cd + pos + 46, cp);
         e->name[cp] = '\0';
-        pos += 46u + nlen + elen + clen;
+        pos += rec;
         n++;
     }
     free(cd);
@@ -143,14 +144,19 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     const picco_zip_entry_t *e = &z->ents[idx];
     if (e->usize > PICCO_ZIP_MAX_ENTRY_BYTES || e->csize > PICCO_ZIP_MAX_ENTRY_BYTES) return NULL;
     if (e->method != 0 && e->method != 8) return NULL;
+    if (e->method == 0 && e->csize != e->usize) return NULL;   /* stored: sizes must agree */
+    if (fseek(z->f, 0, SEEK_END) != 0) return NULL;
+    long fsz = ftell(z->f);
+    if (fsz < 0 || (uint64_t)e->lh_off + 30 > (uint64_t)fsz) return NULL;
 
     uint8_t lh[30];
     if (fseek(z->f, (long)e->lh_off, SEEK_SET) != 0 || fread(lh, 1, 30, z->f) != 30 ||
         rd32(lh) != 0x04034b50u) {
         return NULL;
     }
-    long data_off = (long)e->lh_off + 30 + rd16(lh + 26) + rd16(lh + 28);
-    if (fseek(z->f, data_off, SEEK_SET) != 0) return NULL;
+    uint64_t data_off = (uint64_t)e->lh_off + 30 + rd16(lh + 26) + rd16(lh + 28);
+    if (data_off + e->csize > (uint64_t)fsz) return NULL;   /* entry runs past EOF */
+    if (fseek(z->f, (long)data_off, SEEK_SET) != 0) return NULL;
 
     uint8_t *comp = (uint8_t *)heap_caps_malloc(e->csize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!comp) return NULL;

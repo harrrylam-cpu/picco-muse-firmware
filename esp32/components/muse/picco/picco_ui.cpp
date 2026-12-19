@@ -10471,9 +10471,10 @@ static void draw_reader_menu(Screen &screen, bool manga)
     const int panel_h = 60 + (manga ? 4 : 6) * 62 + 150;
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
-    char title[64];
+    char title[96], title_fit[96];
     name_without_ext(manga ? s_doc_title : picco_reader_title(), title, sizeof(title));
-    draw_text(16, 18, FONT_M16, title);
+    ellipsize_to(title_fit, sizeof(title_fit), FONT_M16, title, g_w - 32);
+    draw_text(16, 18, FONT_M16, title_fit);
     static const char *const SIZES[6] = {"Small", "Medium", "Large", "Extra large", "Huge", "Giant"};
     static const char *const SPC[3] = {"Tight", "Normal", "Relaxed"};
     char a[40], b[40];
@@ -10872,11 +10873,10 @@ static void draw_manga_footer(Screen &screen)
                  (int16_t)(x1 - x0), 44},
             (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
     }
-    char name[64];
+    char name[96], name_fit[96];
     strlcpy(name, picco_manga_page_name(), sizeof(name));
-    while (name[0] && text_width(FONT_M14, name) > sw - 90)
-        name[strlen(name) - 1] = '\0';
-    draw_text(sx, bar_y + 88, FONT_M14, name, Color::DarkGray);
+    ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, sw - 90);
+    draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
     char stats[32];
     snprintf(stats, sizeof(stats), "pg %d/%d %d%%", page + 1, count,
              count > 1 ? page * 100 / (count - 1) : 100);
@@ -15496,8 +15496,13 @@ void picco_hub_screen(Screen &screen)
             draw_header(screen, "Manga", true);
             draw_text_centered(g_w / 2, g_h / 2 - 60, FONT_M20,
                                "Couldn't show this page");
-            draw_text_centered(g_w / 2, g_h / 2 - 20, FONT_M16,
-                               picco_manga_page_name(), Color::DarkGray);
+            {
+                char pname[96], pname_fit[96];
+                strlcpy(pname, picco_manga_page_name(), sizeof(pname));
+                ellipsize_to(pname_fit, sizeof(pname_fit), FONT_M16, pname, g_w - 80);
+                draw_text_centered(g_w / 2, g_h / 2 - 20, FONT_M16,
+                                   pname_fit, Color::DarkGray);
+            }
             draw_wrapped(40, g_h / 2 + 20, g_w - 80, FONT_M14,
                          "Progressive JPEG, interlaced/huge PNG, WebP "
                          "or a damaged file. Diagnostics were logged; "

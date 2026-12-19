@@ -11,6 +11,7 @@
 #include "picco_hw.h"
 #include "picco_img_scale.h"
 #include "picco_textnorm.h"
+#include "picco_natural.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -68,10 +69,23 @@ static bool part_path_for(const char *dst, char *out, size_t cap)
 
 static bool commit_part(const char *part, const char *dst)
 {
-    remove(dst);   /* FATFS rename-over-existing is not guaranteed */
     if (rename(part, dst) == 0) return true;
-    remove(part);
-    return false;
+    /* FATFS rename won't overwrite: swap via .bak so a failed rename
+     * keeps the previous cache instead of remove-first data loss. */
+    char bak[176];
+    if (snprintf(bak, sizeof(bak), "%s.bak", dst) >= (int)sizeof(bak)) {
+        remove(part);
+        return false;
+    }
+    remove(bak);
+    if (rename(dst, bak) != 0) { remove(part); return false; }
+    if (rename(part, dst) != 0) {
+        rename(bak, dst);
+        remove(part);
+        return false;
+    }
+    remove(bak);
+    return true;
 }
 
 static const char *ci_find(const char *hay, const char *needle)
@@ -375,15 +389,18 @@ static void path_dir(const char *path, char *out, size_t cap)
 static void join_path(const char *dir, const char *href, char *out, size_t cap)
 {
     char tmp[400];
-    snprintf(tmp, sizeof(tmp), "%.199s%.159s", dir, href);
-    /* strip fragment, percent-decode %20, collapse "dir/../" */
-    char *hash = strchr(tmp, '#');
+    /* A root-relative href ("/OEBPS/ch1.xhtml") ignores the folder. */
+    if (href[0] == '/') snprintf(tmp, sizeof(tmp), "%.359s", href + 1);
+    else snprintf(tmp, sizeof(tmp), "%.199s%.159s", dir, href);
+    /* strip fragment/query, percent-decode %20, collapse "dir/../" */
+    char *hash = strpbrk(tmp, "#?");
     if (hash) *hash = '\0';
     size_t o = 0;
     for (size_t i = 0; tmp[i] && o < cap - 1; ++i) {
         if (tmp[i] == '%' && isxdigit((unsigned char)tmp[i + 1]) && isxdigit((unsigned char)tmp[i + 2])) {
             char hx[3] = {tmp[i + 1], tmp[i + 2], 0};
-            out[o++] = (char)strtol(hx, NULL, 16);
+            char dec = (char)strtol(hx, NULL, 16);
+            out[o++] = dec ? dec : '_';   /* %00 must not truncate the path */
             i += 2;
         } else {
             out[o++] = tmp[i];
@@ -530,7 +547,13 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
 
 done:
-    if (out) fclose(out);
+    if (out) {
+        /* Buffered writes fail silently (SD full): a truncated cache
+         * committed as success would serve as the whole book. */
+        bool werr = ferror(out) != 0;
+        if (fclose(out) != 0) werr = true;
+        if (werr && err == ESP_OK) err = ESP_FAIL;
+    }
     if (part[0]) {
         if (err == ESP_OK && !commit_part(part, dst)) err = ESP_FAIL;
         else if (err != ESP_OK) remove(part);
@@ -627,7 +650,7 @@ static void epub_picture(txt_t *t, const char *src)
         if (f) {
             uint8_t hdr[8] = {'P', 'I', 'M', '1', (uint8_t)dw, (uint8_t)(dw >> 8), (uint8_t)dh, (uint8_t)(dh >> 8)};
             bool ok = fwrite(hdr, 1, 8, f) == 8 && fwrite(bw1, 1, bytes, f) == bytes;
-            fclose(f);
+            if (fclose(f) != 0) ok = false;
             if (ok) {
                 txt_newline(t, 2);
                 fprintf(t->out, "\x01IMG %s\n", path);
@@ -821,7 +844,9 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         fprintf(out, "\n[Truncated: this book was too large to convert fully on the Picco.]\n");
     free(buf);
     free(pdf);
-    fclose(out);
+    bool werr = ferror(out) != 0;
+    if (fclose(out) != 0) werr = true;
+    if (werr) { remove(part); return ESP_FAIL; }
     ESP_LOGI(TAG, "PDF %s: %d text streams, %u chars", src, streams, (unsigned)t.chars);
     if (t.aborted && t.chars < 100) {
         remove(part);
@@ -878,29 +903,13 @@ static bool is_image_name(const char *n)
 {
     if (strstr(n, "__MACOSX")) return false;
     const char *slash = strrchr(n, '/');
-    if (slash && slash[1] == '.') return false;
+    const char *base = slash ? slash + 1 : n;
+    if (base[0] == '.') return false;   /* hidden file, root included */
     return has_ext(n, ".jpg") || has_ext(n, ".jpeg") || has_ext(n, ".png") || has_ext(n, ".webp") ||
            has_ext(n, ".bmp");
 }
 
-static int natural_cmp(const char *a, const char *b)
-{
-    while (*a && *b) {
-        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
-            char *ea, *eb;
-            unsigned long va = strtoul(a, &ea, 10), vb = strtoul(b, &eb, 10);
-            if (va != vb) return va < vb ? -1 : 1;
-            a = ea;
-            b = eb;
-        } else {
-            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
-            if (ca != cb) return ca < cb ? -1 : 1;
-            a++;
-            b++;
-        }
-    }
-    return (*a ? 1 : 0) - (*b ? 1 : 0);
-}
+#define natural_cmp picco_natural_cmp
 
 static int cbz_sort_cmp(const void *x, const void *y)
 {
@@ -1006,6 +1015,7 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
             scale++;   /* wide/tall strips must not decode full-size */
         ctx.gw = jd.width >> scale;
         ctx.gh = jd.height >> scale;
+        if (ctx.gw <= 0 || ctx.gh <= 0) { free(pool); return NULL; }
         gray = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (gray) {
             ctx.gray = gray;
@@ -1027,7 +1037,8 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
 /* Fit src into W x H (a page, or a zoomed page twice the size), keeping its shape. */
 static void fit_to_size(const uint8_t *src, int sw, int sh, uint8_t *dst, int W, int H)
 {
-    memset(dst, 0xFF, W * H);
+    if (!src || !dst || sw <= 0 || sh <= 0 || W <= 0 || H <= 0) return;
+    memset(dst, 0xFF, (size_t)W * H);
     bool rot = sw > sh * 12 / 10;
     int rw = rot ? sh : sw, rh = rot ? sw : sh; /* logical size after rotation */
     int dw = W, dh = rh * W / rw;
@@ -1781,8 +1792,9 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
     mkdir(CACHE_DIR, 0775);
     f = fopen(cache, "wb");
     if (f) {
-        fwrite(bw1, 1, bytes, f);
-        fclose(f);
+        bool ok = fwrite(bw1, 1, bytes, f) == bytes;
+        if (fclose(f) != 0) ok = false;
+        if (!ok) remove(cache);   /* never leave a truncated cover cache */
     }
     return ESP_OK;
 }

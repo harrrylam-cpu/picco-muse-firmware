@@ -9,6 +9,7 @@
 #include "picco_hw.h"
 #include "picco_formats.h"
 #include "picco_textnorm.h"
+#include "picco_natural.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -52,25 +53,8 @@ static int cmp_items_desc(const void *a, const void *b)
     return strcmp(ib->name, ia->name);
 }
 
-/* "Vol 2" before "Vol 10", ignoring case. */
-static int natural_cmp(const char *a, const char *b)
-{
-    while (*a && *b) {
-        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
-            char *ea, *eb;
-            unsigned long va = strtoul(a, &ea, 10), vb = strtoul(b, &eb, 10);
-            if (va != vb) return va < vb ? -1 : 1;
-            a = ea;
-            b = eb;
-        } else {
-            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
-            if (ca != cb) return ca < cb ? -1 : 1;
-            a++;
-            b++;
-        }
-    }
-    return (*a ? 1 : 0) - (*b ? 1 : 0);
-}
+/* "Vol 2" before "Vol 10": picco_natural.h (overflow-safe). */
+#define natural_cmp picco_natural_cmp
 
 static int cmp_items_asc(const void *a, const void *b)
 {
@@ -184,6 +168,12 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
             if (nl > 5 && strcmp(ent->d_name + nl - 5, ".part") == 0) continue;
         }
         total++;
+        /* A name/path that doesn't fit whole would stat/open the
+         * wrong file: skip it (total still counts it for "N of M"). */
+        if (strlen(ent->d_name) >= sizeof(((picco_item_t *)0)->name) ||
+            strlen(dir_path) + 1 + strlen(ent->d_name) >=
+                sizeof(((picco_item_t *)0)->path))
+            continue;
         picco_item_t it;
         memset(&it, 0, sizeof(it));
         strlcpy(it.name, ent->d_name, sizeof(it.name));
@@ -277,7 +267,19 @@ static void state_write(const char *sp, unsigned pos, const char *owner)
     if (!f) return;
     bool ok = fprintf(f, "%u\n%s\n", pos, owner) >= 0;
     if (fclose(f) != 0) ok = false;
-    if (!ok || (rename(tmp, sp) != 0 && (remove(sp), rename(tmp, sp) != 0))) remove(tmp);
+    if (!ok) { remove(tmp); return; }
+    if (rename(tmp, sp) == 0) return;
+    /* FAT rename won't overwrite: swap via .bak so a failed rename
+     * never destroys the only saved position (remove-first did). */
+    char bak[140];
+    snprintf(bak, sizeof(bak), "%s.bak", sp);
+    remove(bak);
+    if (rename(sp, bak) == 0) {
+        if (rename(tmp, sp) == 0) remove(bak);
+        else { rename(bak, sp); remove(tmp); }
+    } else {
+        remove(tmp);
+    }
 }
 
 
@@ -538,9 +540,9 @@ esp_err_t picco_reader_open_text(const char *file_path)
 
     FILE *f = fopen(read_path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return ESP_FAIL; }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return ESP_FAIL; }
     if (sz <= 0) {
         fclose(f);
         return ESP_FAIL;
@@ -553,8 +555,16 @@ esp_err_t picco_reader_open_text(const char *file_path)
         return ESP_ERR_NO_MEM;
     }
     s_doc_len = fread(s_doc_buf, 1, to_read, f);
-    s_doc_buf[s_doc_len] = '\0';
     fclose(f);
+    if (s_doc_len == 0) {   /* SD hiccup: an empty "book" is a failure, not a page */
+        free(s_doc_buf);
+        s_doc_buf = NULL;
+        return ESP_FAIL;
+    }
+    if (s_doc_len < to_read)
+        ESP_LOGW(TAG, "%s: short read %u of %u bytes", file_path,
+                 (unsigned)s_doc_len, (unsigned)to_read);
+    s_doc_buf[s_doc_len] = '\0';
 
     /* No tofu boxes: rewrite glyphs the font chain can't draw (curly
      * quotes, em dashes, CP1252 bytes, emoji...) to renderable text.
@@ -817,11 +827,16 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         bool bmp_ok = w > 0 && w <= 8192 && ah > 0 && ah <= 16384 &&
                       (bpp == 8 || bpp == 24) && data_off >= 54;
         int stride = bmp_ok ? ((w * (bpp / 8)) + 3) & ~3 : 0;
-        uint8_t *row = bmp_ok ? (uint8_t *)malloc((size_t)stride) : NULL;
+        /* Row can be 24 KB: PSRAM, not scarce internal RAM. */
+        uint8_t *row = bmp_ok ? (uint8_t *)heap_caps_malloc((size_t)stride, MALLOC_CAP_SPIRAM) : NULL;
+        if (!bmp_ok) err = ESP_ERR_NOT_SUPPORTED;   /* blank page must not read as success */
+        else if (!row) err = ESP_ERR_NO_MEM;
+        int rows = 0;
         if (row) {
             fseek(f, (long)data_off, SEEK_SET);
             for (int y = 0; y < ah; ++y) {
                 if (fread(row, 1, (size_t)stride, f) != (size_t)stride) break;
+                rows++;
                 int dy = top_down ? y : (ah - 1 - y);
                 if (dy < 0 || dy >= 800) continue;
                 int cw = (w < 480) ? w : 480;
@@ -835,6 +850,7 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
                 }
             }
         }
+        if (row && rows == 0) err = ESP_FAIL;   /* header ok, no pixel data */
         free(row);
     } else {
         /* Raw 480x800 8-bit grayscale image */
@@ -931,6 +947,8 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int 
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
         cx = cy = -1;
     }
+    if (cx > 1000) cx = 1000;
+    if (cy > 1000) cy = 1000;
     if (err == ESP_OK && cx >= 0 && cy >= 0) {
         /* Zoomed 2x, cropped centred on (cx,cy) permille, clamped. */
         uint8_t *big = (uint8_t *)heap_caps_malloc(960 * 1600, MALLOC_CAP_SPIRAM);
