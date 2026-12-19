@@ -167,6 +167,28 @@ int main(void)
         CHECK(g.stars == 1000000);
     }
 
+    /* Round wraps on the cycle: quiz rhythm survives the cap, and
+     * corrupt stars/round sanitise instead of indexing backwards. */
+    {
+        picco_words_t g;
+        picco_words_init(&g, 7, 0);
+        g.round = 999997;
+        picco_words_next(&g);
+        CHECK(g.round == 999998 && g.mode == PICCO_WORDS_QUIZ);
+        picco_words_next(&g);
+        CHECK(g.round == 0 && g.mode == PICCO_WORDS_LEARN);
+        picco_words_next(&g);
+        CHECK(g.round == 1 && g.mode == PICCO_WORDS_LEARN);
+        picco_words_next(&g);
+        CHECK(g.round == 2 && g.mode == PICCO_WORDS_QUIZ);
+        g.stars = -50; g.round = -9;
+        picco_words_next(&g);
+        CHECK(g.stars == 0 && g.round == 1);
+        g.mode = PICCO_WORDS_LEARN; g.done = false; g.stars = 2000000000;
+        CHECK(picco_words_tap_learn(&g));
+        CHECK(g.stars == 1000000);
+    }
+
     if (failures) {
         printf("%d FAILURES\n", failures);
         return 1;

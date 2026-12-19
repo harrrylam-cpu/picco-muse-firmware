@@ -60,7 +60,20 @@ static uint32_t rng_next(picco_words_t *g)
 
 static int rng_below(picco_words_t *g, int n)
 {
-    return (int)(rng_next(g) % (uint32_t)n);
+    return n > 0 ? (int)(rng_next(g) % (uint32_t)n) : 0;
+}
+
+/* Round wraps on a multiple of three so the learn/learn/quiz
+ * rhythm survives the cap (a plain cap froze the game on learn
+ * cards forever once round hit it). */
+#define WORDS_ROUND_CYCLE 999999
+
+static void sanitize(picco_words_t *g)
+{
+    if (g->stars < 0) g->stars = 0;
+    if (g->stars > 1000000) g->stars = 1000000;
+    if (g->round < 0 || g->round >= WORDS_ROUND_CYCLE) g->round = 0;
+    g->word = g->word < 0 || g->word >= PICCO_WORD_COUNT ? 0 : g->word;
 }
 
 int picco_words_count(void) { return PICCO_WORD_COUNT; }
@@ -121,6 +134,7 @@ static void deal_choices(picco_words_t *g)
 
 static void deal(picco_words_t *g)
 {
+    sanitize(g);
     g->done = false;
     if (g->round % 3 == 2) {
         /* Quiz: ask for one of the two words just learned. */
@@ -160,13 +174,15 @@ void picco_words_init(picco_words_t *g, uint32_t seed, int stars)
 void picco_words_next(picco_words_t *g)
 {
     if (!g) return;
-    if (g->round < 1000000) g->round++;
+    sanitize(g);
+    g->round = (g->round + 1) % WORDS_ROUND_CYCLE;
     deal(g);
 }
 
 bool picco_words_tap_learn(picco_words_t *g)
 {
     if (!g || g->mode != PICCO_WORDS_LEARN || g->done) return false;
+    sanitize(g);
     g->done = true;
     if (g->stars < 1000000) g->stars++;
     g->recent[1] = g->recent[0];
@@ -179,6 +195,7 @@ int picco_words_tap_choice(picco_words_t *g, int pos)
 {
     if (!g || g->mode != PICCO_WORDS_QUIZ || g->done || pos < 0 || pos > 2)
         return PICCO_WORDS_IGNORED;
+    sanitize(g);
     if (g->tried_mask & (1 << pos)) return PICCO_WORDS_IGNORED;
     if (pos == g->answer_pos) {
         g->done = true;

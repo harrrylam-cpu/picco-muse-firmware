@@ -262,6 +262,42 @@ int main(void)
         CHECK(picco_cantonese_progress_total(NULL) == 0);
     }
 
+    /* Corrupt progress clamps to the caps (goal-bar overflow), and
+     * corrupt session state ends/sanitises instead of wrapping. */
+    {
+        picco_cantonese_progress_t p = {0};
+        p.xp_today = 2000000000; p.xp_day = 20261219;
+        CHECK(picco_cantonese_xp_today(&p, 20261219) == 10000000);
+        picco_cantonese_add_xp(&p, 50, 20261219);
+        CHECK(p.xp_today == 10000000);
+        p.streak = 2000000000; p.lessons_done = 2000000000;
+        p.last_day = 20261218;
+        picco_cantonese_complete_lesson(&p, 20261219);
+        CHECK(p.streak == 36500 && p.lessons_done == 1000000);
+
+        picco_cantonese_t s;
+        picco_cantonese_init(&s, 3, 0);
+        s.queue_pos = 2000000000;
+        CHECK(picco_cantonese_next(&s) == PICCO_CAN_PHASE_DONE);
+        picco_cantonese_init(&s, 3, 0);
+        s.phase = 99;
+        CHECK(picco_cantonese_next(&s) == PICCO_CAN_PHASE_DONE);
+        /* Corrupt kind in the queue asks a plain EN->JP question. */
+        picco_cantonese_init(&s, 3, 0);
+        s.queue_kind[6] = 99;
+        for (int i = 0; i < 6; i++) picco_cantonese_next(&s);
+        CHECK(s.kind == PICCO_CAN_QUIZ_EN2JP);
+        CHECK(s.choices[s.answer_pos] == s.item);
+        /* Item not in the lesson: wrong answer must not touch
+         * slot 0's missed count or overflow mastered. */
+        s.item = (s.items[0] + 25) % picco_cantonese_count();
+        s.mastered = 2000000000; s.xp = 2000000000;
+        int wrong = (s.answer_pos + 1) % PICCO_CAN_CHOICES;
+        CHECK(picco_cantonese_answer(&s, wrong) == PICCO_CAN_WRONG);
+        CHECK(s.missed[0] == 0);
+        CHECK(s.mastered <= PICCO_CAN_LESSON_ITEMS && s.xp <= 100000);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

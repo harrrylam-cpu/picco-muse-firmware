@@ -211,6 +211,13 @@ static void show_card(picco_cantonese_t *s)
     }
     s->item = clamp_item(s->queue_item[s->queue_pos]);
     s->kind = s->queue_kind[s->queue_pos];
+    if (s->kind < PICCO_CAN_LEARN || s->kind > PICCO_CAN_QUIZ_TONE)
+        s->kind = PICCO_CAN_QUIZ_EN2JP;   /* corrupt kind: ask plainly */
+    if (s->xp < 0) s->xp = 0;
+    if (s->xp > 100000) s->xp = 100000;
+    if (s->mastered < 0) s->mastered = 0;
+    if (s->mastered > PICCO_CAN_LESSON_ITEMS)
+        s->mastered = PICCO_CAN_LESSON_ITEMS;
     /* Defensive: a tone card needs a tone digit (deal_choices'
      * pool[5] assumes ans in 1..6); fall back to EN->JP. */
     if (s->kind == PICCO_CAN_QUIZ_TONE &&
@@ -266,7 +273,20 @@ int picco_cantonese_next_start(const picco_cantonese_t *s)
 int picco_cantonese_next(picco_cantonese_t *s)
 {
     if (!s) return PICCO_CAN_PHASE_DONE;
+    if (s->phase < PICCO_CAN_PHASE_CARD ||
+        s->phase > PICCO_CAN_PHASE_DONE) {
+        s->phase = PICCO_CAN_PHASE_DONE;   /* corrupt phase: end cleanly */
+        return s->phase;
+    }
     if (s->phase == PICCO_CAN_PHASE_DONE) return s->phase;
+    if (s->queue_len < 0) s->queue_len = 0;
+    if (s->queue_len > PICCO_CAN_QUEUE_MAX)
+        s->queue_len = PICCO_CAN_QUEUE_MAX;
+    if (s->queue_pos < 0) s->queue_pos = 0;
+    if (s->queue_pos >= s->queue_len) {
+        s->phase = PICCO_CAN_PHASE_DONE;
+        return s->phase;
+    }
     if (s->phase == PICCO_CAN_PHASE_CARD && s->kind != PICCO_CAN_LEARN)
         return s->phase;   /* answer first */
     if (s->phase == PICCO_CAN_PHASE_CARD) {   /* a learn card finished */
@@ -289,15 +309,25 @@ int picco_cantonese_answer(picco_cantonese_t *s, int pos)
         return PICCO_CAN_IGNORED;
     s->chosen_pos = pos;
     s->phase = PICCO_CAN_PHASE_FEEDBACK;
-    int slot = 0;
+    if (s->xp < 0) s->xp = 0;
+    if (s->xp > 100000) s->xp = 100000;
+    if (s->mastered < 0) s->mastered = 0;
+    if (s->mastered > PICCO_CAN_LESSON_ITEMS)
+        s->mastered = PICCO_CAN_LESSON_ITEMS;
+    int slot = -1;
     for (int i = 0; i < PICCO_CAN_LESSON_ITEMS; i++)
         if (s->items[i] == s->item) slot = i;
+    if (slot >= 0) {
+        if (s->missed[slot] < 0) s->missed[slot] = 0;
+        if (s->missed[slot] > PICCO_CAN_MAX_REQUEUE)
+            s->missed[slot] = PICCO_CAN_MAX_REQUEUE;
+    }
     if (pos == s->answer_pos) {
         s->last_correct = true;
-        s->last_xp = s->missed[slot] ? PICCO_CAN_XP_RETRY
-                                      : PICCO_CAN_XP_CORRECT;
+        s->last_xp = slot >= 0 && s->missed[slot] ? PICCO_CAN_XP_RETRY
+                                                  : PICCO_CAN_XP_CORRECT;
         s->xp += s->last_xp;
-        s->mastered++;
+        if (s->mastered < PICCO_CAN_LESSON_ITEMS) s->mastered++;
         return PICCO_CAN_CORRECT;
     }
     s->last_correct = false;
@@ -305,8 +335,8 @@ int picco_cantonese_answer(picco_cantonese_t *s, int pos)
     /* Spaced repetition: the missed item comes back at the end of
      * the session, asked a different way, capped so the lesson
      * always ends. Past the cap it counts as seen, not mastered. */
-    if (s->missed[slot] < PICCO_CAN_MAX_REQUEUE &&
-        s->queue_len < PICCO_CAN_QUEUE_MAX) {
+    if (slot >= 0 && s->missed[slot] < PICCO_CAN_MAX_REQUEUE &&
+        s->queue_len >= 0 && s->queue_len < PICCO_CAN_QUEUE_MAX) {
         s->missed[slot]++;
         s->queue_item[s->queue_len] = s->item;
         s->queue_kind[s->queue_len] =
@@ -314,7 +344,7 @@ int picco_cantonese_answer(picco_cantonese_t *s, int pos)
             : s->kind == PICCO_CAN_QUIZ_EN2JP ? PICCO_CAN_QUIZ_JP2EN
                                               : PICCO_CAN_QUIZ_EN2JP;
         s->queue_len++;
-    } else {
+    } else if (s->mastered < PICCO_CAN_LESSON_ITEMS) {
         s->mastered++;   /* moved on; progress bar still completes */
     }
     return PICCO_CAN_WRONG;
@@ -366,7 +396,9 @@ void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
     if (xp > 100000) xp = 100000;
     /* Corrupt NVS values must not wrap the counters negative. */
     if (p->xp_today < 0) p->xp_today = 0;
+    if (p->xp_today > 10000000) p->xp_today = 10000000;
     if (p->xp_total < 0) p->xp_total = 0;
+    if (p->xp_total > 100000000) p->xp_total = 100000000;
     if (sane_day(today_ymd) && sane_day(p->xp_day) &&
         ymd_day_number(today_ymd) > ymd_day_number(p->xp_day)) {
         p->xp_today = 0;           /* a new day: goal resets */
@@ -384,8 +416,10 @@ void picco_cantonese_complete_lesson(picco_cantonese_progress_t *p,
 {
     if (!p) return;
     if (p->lessons_done < 0) p->lessons_done = 0;
+    if (p->lessons_done > 1000000) p->lessons_done = 1000000;
     if (p->lessons_done < 1000000) p->lessons_done++;
     if (p->streak < 0) p->streak = 0;
+    if (p->streak > 36500) p->streak = 36500;
     if (!sane_day(today_ymd)) return;          /* no clock, no streak move */
     if (sane_day(p->last_day)) {
         int32_t diff = ymd_day_number(today_ymd) -
@@ -421,5 +455,6 @@ int picco_cantonese_xp_today(const picco_cantonese_progress_t *p,
         return 0;   /* yesterday's XP doesn't count toward today */
     /* Future xp_day = stepped-back clock: keep the bucket, same
      * keep-don't-reset rule as add_xp/effective_streak. */
-    return p->xp_today < 0 ? 0 : p->xp_today;
+    return p->xp_today < 0 ? 0
+           : p->xp_today > 10000000 ? 10000000 : p->xp_today;
 }

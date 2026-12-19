@@ -14765,11 +14765,13 @@ static void words_save_stars(void)
 {
     if (!s_words_started) return;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_i32(h, "words_stars", s_words.stars);
-        nvs_commit(h);
+    bool ok = nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_set_i32(h, "words_stars", s_words.stars) == ESP_OK &&
+             nvs_commit(h) == ESP_OK;
         nvs_close(h);
     }
+    if (!ok) ESP_LOGW("picco.hub", "words stars save failed");
 }
 
 static void open_words(void)
@@ -14892,8 +14894,11 @@ static void render_words(Screen &screen)
     snprintf(num, sizeof(num), "%d%s", s_words.stars > 999 ? 999 : s_words.stars,
              s_words.stars > 999 ? "+" : "");
     draw_text(58, 70, FONT_M28, num);
+    int dots = s_words.stars > 0 && s_words.stars % 10 == 0
+                   ? 10 : s_words.stars % 10;
+    if (dots < 0) dots = 0;
     for (int i = 0; i < 10; i++)
-        words_star(screen, 140 + i * 22, 84, 10, i < s_words.stars % 10);
+        words_star(screen, 140 + i * 22, 84, 10, i < dots);
     const char *cat =
         picco_words_category_name(picco_words_category(s_words.word));
     draw_text(g_w - 16 - text_width(FONT_M16, cat), 74, FONT_M16, cat,
@@ -14917,14 +14922,14 @@ static void render_words(Screen &screen)
     char say[64];
     if (celebrate)
         snprintf(say, sizeof(say), "%s %s!",
-                 YAY[s_words.stars % 4], word);
+                 YAY[(s_words.stars & 3)], word);
     else if (s_words_anim == 2 || (quiz && picco_words_tried_count(&s_words)))
         strlcpy(say, TRY[picco_words_tried_count(&s_words) % 3],
                 sizeof(say));
     else if (quiz)
         strlcpy(say, "Which is...", sizeof(say));
     else
-        strlcpy(say, LEARN_SAY[s_words.round % 3], sizeof(say));
+        strlcpy(say, LEARN_SAY[((s_words.round % 3) + 3) % 3], sizeof(say));
     draw_wrapped(bubble.x + 16, bubble.y + 18, bubble.width - 32,
                  FONT_M28, say, 2, 6, true);
 
@@ -15021,17 +15026,20 @@ static void cantonese_save(void)
 {
     if (!s_can_started) return;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_i32(h, "can_xp", s_can_prog.xp_total);
-        nvs_set_i32(h, "can_xpd", s_can_prog.xp_today);
-        nvs_set_u32(h, "can_xpday", s_can_prog.xp_day);
-        nvs_set_i32(h, "can_streak", s_can_prog.streak);
-        nvs_set_u32(h, "can_last", s_can_prog.last_day);
-        nvs_set_i32(h, "can_lessons", s_can_prog.lessons_done);
-        nvs_set_i32(h, "can_next", s_can_prog.next_start);
-        nvs_commit(h);
+    bool ok = nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_set_i32(h, "can_xp", s_can_prog.xp_total) == ESP_OK &&
+             nvs_set_i32(h, "can_xpd", s_can_prog.xp_today) == ESP_OK &&
+             nvs_set_u32(h, "can_xpday", s_can_prog.xp_day) == ESP_OK &&
+             nvs_set_i32(h, "can_streak", s_can_prog.streak) == ESP_OK &&
+             nvs_set_u32(h, "can_last", s_can_prog.last_day) == ESP_OK &&
+             nvs_set_i32(h, "can_lessons",
+                         s_can_prog.lessons_done) == ESP_OK &&
+             nvs_set_i32(h, "can_next", s_can_prog.next_start) == ESP_OK &&
+             nvs_commit(h) == ESP_OK;
         nvs_close(h);
     }
+    if (!ok) ESP_LOGW("picco.hub", "cantonese progress save failed");
 }
 
 static void cantonese_load(void)
@@ -15042,17 +15050,17 @@ static void cantonese_load(void)
         int32_t v = 0;
         uint32_t u = 0;
         if (nvs_get_i32(h, "can_xp", &v) == ESP_OK && v > 0)
-            s_can_prog.xp_total = (int)v;
+            s_can_prog.xp_total = v > 100000000 ? 100000000 : (int)v;
         if (nvs_get_i32(h, "can_xpd", &v) == ESP_OK && v > 0)
-            s_can_prog.xp_today = (int)v;
+            s_can_prog.xp_today = v > 10000000 ? 10000000 : (int)v;
         if (nvs_get_u32(h, "can_xpday", &u) == ESP_OK)
             s_can_prog.xp_day = u;
         if (nvs_get_i32(h, "can_streak", &v) == ESP_OK && v > 0)
-            s_can_prog.streak = (int)v;
+            s_can_prog.streak = v > 36500 ? 36500 : (int)v;
         if (nvs_get_u32(h, "can_last", &u) == ESP_OK)
             s_can_prog.last_day = u;
         if (nvs_get_i32(h, "can_lessons", &v) == ESP_OK && v > 0)
-            s_can_prog.lessons_done = (int)v;
+            s_can_prog.lessons_done = v > 1000000 ? 1000000 : (int)v;
         if (nvs_get_i32(h, "can_next", &v) == ESP_OK && v > 0 &&
             v < picco_cantonese_count())
             s_can_prog.next_start = (int)v;
@@ -15249,7 +15257,9 @@ static void render_cantonese_home(Screen &screen)
              streak, streak == 1 ? "" : "s", s_can_prog.xp_total,
              s_can_prog.lessons_done,
              s_can_prog.lessons_done == 1 ? "" : "s");
-    draw_text_centered(g_w / 2, 196, FONT_M20, line);
+    char fit[96];
+    ellipsize_to(fit, sizeof(fit), FONT_M20, line, g_w - 32);
+    draw_text_centered(g_w / 2, 196, FONT_M20, fit);
     can_goal_bar(screen, 40, 240, g_w - 80);
 
     int next = s_can_prog.next_start;
@@ -15259,7 +15269,7 @@ static void render_cantonese_home(Screen &screen)
     snprintf(line, sizeof(line), "%s = %s %s",
              picco_cantonese_english(next),
              picco_cantonese_jyutping(next), picco_cantonese_chars(next));
-    draw_wrapped(24, 352, g_w - 48, FONT_M28, line, 2, 6, true);
+    draw_wrapped(24, 372, g_w - 48, FONT_M28, line, 2, 6, true);
 
     can_button(screen, Rect{40, 470, (int16_t)(g_w - 80), 88},
                "Start lesson", true, 0);
@@ -15398,21 +15408,24 @@ static void render_cantonese_lesson(Screen &screen)
         for (char *p = big; *p; p++)
             if (*p >= '1' && *p <= '6') { *p = '?'; break; }
     }
-    draw_text_centered(g_w / 2, 228, FONT_M20, prompt, Color::DarkGray);
-    draw_wrapped(24, 256, g_w - 48, FONT_M36, big, 2, 6, true);
-    if (s_can.kind != PICCO_CAN_QUIZ_JP2EN) {
+    draw_text_centered(g_w / 2, 220, FONT_M20, prompt, Color::DarkGray);
+    /* Long prompts shrink instead of wrapping over the sub-line. */
+    bool big_fits = text_width(FONT_M36, big) <= g_w - 48;
+    draw_wrapped(24, 248, g_w - 48, big_fits ? FONT_M36 : FONT_M28, big,
+                 big_fits ? 1 : 2, 6, true);
+    if (big_fits && s_can.kind != PICCO_CAN_QUIZ_JP2EN) {
         snprintf(line, sizeof(line), "%s  (%s)",
                  picco_cantonese_chars(item),
                  s_can.kind == PICCO_CAN_QUIZ_TONE
                      ? picco_cantonese_english(item)
                      : picco_cantonese_category_name(
                            picco_cantonese_category(item)));
-        draw_text_centered(g_w / 2, 330, FONT_M16, line, Color::DarkGray);
+        draw_text_centered(g_w / 2, 300, FONT_M16, line, Color::DarkGray);
     }
 
     for (int i = 0; i < PICCO_CAN_CHOICES; i++) {
-        int y = 380 + i * 84;
-        Rect r{24, (int16_t)y, (int16_t)(g_w - 48), 72};
+        int y = 332 + i * 74;
+        Rect r{24, (int16_t)y, (int16_t)(g_w - 48), 64};
         char label[96];
         if (s_can.kind == PICCO_CAN_QUIZ_TONE)
             snprintf(label, sizeof(label), "Tone %d - %s", s_can.choices[i],
@@ -15433,15 +15446,15 @@ static void render_cantonese_lesson(Screen &screen)
                                      : Color::Black),
                  feedback && is_answer ? 5 : 3, 16);
         draw_text_centered(g_w / 2,
-                           y + (72 - line_height(FONT_M28)) / 2,
+                           y + (64 - line_height(FONT_M28)) / 2,
                            FONT_M28, label,
                            feedback && !is_answer && !is_chosen
                                ? Color::DarkGray
                                : Color::Black);
         if (feedback && is_answer)
-            words_star(screen, 60, y + 36, 14, true);
+            words_star(screen, 60, y + 32, 14, true);
         if (is_chosen && !s_can.last_correct)
-            draw_text(g_w - 72, y + 20, FONT_M28, "X");
+            draw_text(g_w - 72, y + 16, FONT_M28, "X");
         if (!feedback)
             screen.frame().hit(
                 r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
@@ -15452,9 +15465,12 @@ static void render_cantonese_lesson(Screen &screen)
                  picco_cantonese_jyutping(item),
                  picco_cantonese_chars(item),
                  picco_cantonese_english(item));
-        draw_wrapped(24, 640, g_w - 48, FONT_M28, line, 1, 4, true);
-        can_button(screen, Rect{40, 684, (int16_t)(g_w - 80), 84},
+        draw_wrapped(24, 630, g_w - 48, FONT_M28, line, 1, 4, true);
+        can_button(screen, Rect{40, 676, (int16_t)(g_w - 80), 84},
                    "Continue", true, 0);
+    } else {
+        draw_text_centered(g_w / 2, g_h - 52, FONT_M16,
+                           "Wrong ones come back later", Color::DarkGray);
     }
 }
 
@@ -16099,6 +16115,7 @@ static void go_home(void)
     }
     tetris_pause();
     words_save_stars();
+    cantonese_save();
     stocks_save();
     if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
