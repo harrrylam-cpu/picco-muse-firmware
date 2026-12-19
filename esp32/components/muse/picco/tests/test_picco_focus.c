@@ -76,6 +76,26 @@ int main(void)
         CHECK(strcmp(out, "the quick brown...") == 0);
     }
 
+    /* Pomodoro: corrupt state sanitizes instead of running wild. */
+    {
+        picco_pomo_t p = {99, -50, -3, true};
+        CHECK(picco_pomo_tick(&p, 10) == 0);
+        CHECK(p.phase == PICCO_POMO_IDLE && !p.running && p.cycles == 0);
+        CHECK(p.remaining_s == PICCO_POMO_FOCUS_S);
+        p = (picco_pomo_t){PICCO_POMO_FOCUS, 999999, 100000, true};
+        CHECK(picco_pomo_tick(&p, 1) == 0);
+        CHECK(p.remaining_s == PICCO_POMO_FOCUS_S - 1);
+        p.remaining_s = 1;
+        CHECK(picco_pomo_tick(&p, 5) == 1);
+        CHECK(p.cycles == 100000);   /* saturated, not wrapped */
+        CHECK(p.phase == PICCO_POMO_BREAK);
+        p = (picco_pomo_t){PICCO_POMO_BREAK, -2147483647, 2, true};
+        CHECK(picco_pomo_tick(&p, 1) == 2);   /* no leftover overflow */
+        CHECK(p.phase == PICCO_POMO_FOCUS);
+        picco_pomo_reset(&p);
+        CHECK(p.cycles == 2 && p.phase == PICCO_POMO_IDLE);
+    }
+
     if (failures) {
         printf("picco_focus: %d failures\n", failures);
         return 1;

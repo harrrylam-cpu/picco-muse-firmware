@@ -5671,7 +5671,12 @@ static void draw_fullscreen_time(Screen &screen, int secs, const char *caption)
     const int H = 300, v = 70;
     int W = 150, gap = 24, colon = 40;
     int digits[6], n = 0;
-    if (hh > 0) { W = 108; gap = 14; colon = 28; digits[n++] = hh % 10; }
+    int hour_digits = hh >= 10 ? 2 : hh > 0 ? 1 : 0;
+    if (hh > 0) {
+        W = 108; gap = 14; colon = 28;
+        if (hh >= 10) digits[n++] = (hh / 10) % 10;
+        digits[n++] = hh % 10;
+    }
     digits[n++] = mm / 10; digits[n++] = mm % 10; digits[n++] = ss / 10; digits[n++] = ss % 10;
     int colons = hh > 0 ? 2 : 1;
     int total = n * W + (n - 1) * gap + colons * colon;
@@ -5679,7 +5684,7 @@ static void draw_fullscreen_time(Screen &screen, int secs, const char *caption)
     for (int i = 0; i < n; ++i) {
         draw_seg_digit(screen, u, v, W, H, digits[i]);
         u += W + gap;
-        bool colon_here = (hh > 0) ? (i == 0 || i == 2) : (i == 1);
+        bool colon_here = (hh > 0) ? (i == hour_digits - 1 || i == hour_digits + 1) : (i == 1);
         if (colon_here) {
             int cs = W / 6;
             fill_landscape(screen, u + (colon - cs) / 2 - gap / 2, v + H / 3 - cs / 2, cs, cs);
@@ -5695,6 +5700,20 @@ static void draw_fullscreen_time(Screen &screen, int secs, const char *caption)
 static int64_t stopwatch_us(void)
 {
     return s_sw_accum_us + (s_sw_start_us ? esp_timer_get_time() - s_sw_start_us : 0);
+}
+
+/* Whole seconds left, rounded up: 0.9 s left still shows 0:01 and
+ * the timer never fires early (truncation used to shave a second). */
+static int timer_left_s(void)
+{
+    if (!s_timer_end_us) return 0;
+    int64_t left_us = s_timer_end_us - esp_timer_get_time();
+    if (left_us <= 0) return 0;
+    return (int)((left_us + 999999) / 1000000);
+}
+static int timer_min_clamped(void)
+{
+    return s_timer_min < 1 ? 1 : s_timer_min > 180 ? 180 : s_timer_min;
 }
 
 static void render_app(Screen &screen)
@@ -5753,13 +5772,12 @@ static void render_app(Screen &screen)
         draw_text_centered(g_w / 2, g_h - 50, FONT_M14, s_app_flag ? "Down: next card" : "Power or tap: flip", Color::DarkGray);
     } else if (strcmp(type, "timer") == 0) {
         if (s_timer_end_us) {   /* running: the whole screen, sideways */
-            int64_t left = (s_timer_end_us - esp_timer_get_time()) / 1000000;
             screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
-            draw_fullscreen_time(screen, (int)(left > 0 ? left : 0), "Tap to stop");
+            draw_fullscreen_time(screen, timer_left_s(), "Tap to stop");
             return;
         }
         char big[16];
-        snprintf(big, sizeof(big), "%d:00", s_timer_min);
+        snprintf(big, sizeof(big), "%d:00", timer_min_clamped());
         draw_text_centered(g_w / 2, 120, FONT_M28, big);
         draw_text_centered(g_w / 2, 170, FONT_M14, "minutes", Color::DarkGray);
         /* the slider: 5 to 120 minutes in 5s; Up/Down change it by one */
@@ -5908,7 +5926,7 @@ static void apps_key(int key)
     } else if (strcmp(type, "timer") == 0) {
         if (key == PICCO_KEY_SELECT) {
             if (s_timer_end_us) s_timer_end_us = 0;
-            else s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
+            else s_timer_end_us = esp_timer_get_time() + (int64_t)timer_min_clamped() * 60 * 1000000;
         } else if (!s_timer_end_us) {
             s_timer_min += key == PICCO_KEY_UP ? 1 : -1;
             if (s_timer_min < 1) s_timer_min = 1;
@@ -5919,9 +5937,11 @@ static void apps_key(int key)
         if (key == PICCO_KEY_SELECT) {   /* start / pause */
             if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
             else s_sw_start_us = esp_timer_get_time();
-        } else if (key == PICCO_KEY_UP && s_sw_lap_n < 6 && stopwatch_us() > 0) {
-            s_sw_laps[s_sw_lap_n++] = stopwatch_us();
-            toast("Lap");
+        } else if (key == PICCO_KEY_UP && s_sw_start_us) {
+            if (s_sw_lap_n < 6) {
+                s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+                toast("Lap");
+            } else toast("Lap list full - Reset clears");
         }
         s_timer_left_drawn = -1;
     } else if (strcmp(type, "quotes") == 0) {
@@ -9668,8 +9688,15 @@ static void pomo_load(void)
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
         int32_t v = 0;
-        if (nvs_get_i32(h, "pomo_streak", &v) == ESP_OK) s_pomo_streak = (int)v;
-        nvs_get_u32(h, "pomo_day", &s_pomo_last_day);
+        if (nvs_get_i32(h, "pomo_streak", &v) == ESP_OK)
+            s_pomo_streak = v < 0 ? 0 : v > 36500 ? 36500 : (int)v;
+        if (nvs_get_u32(h, "pomo_day", &s_pomo_last_day) == ESP_OK) {
+            uint32_t y = s_pomo_last_day / 10000;
+            uint32_t m = s_pomo_last_day / 100 % 100;
+            uint32_t d = s_pomo_last_day % 100;
+            if (y < 2025 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31)
+                s_pomo_last_day = 0;   /* corrupt day would freeze the streak */
+        }
         nvs_close(h);
     }
 }
@@ -9677,29 +9704,40 @@ static void pomo_save(void)
 {
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, "pomo_streak", s_pomo_streak);
-    nvs_set_u32(h, "pomo_day", s_pomo_last_day);
-    nvs_commit(h);
+    if (nvs_set_i32(h, "pomo_streak", s_pomo_streak) != ESP_OK ||
+        nvs_set_u32(h, "pomo_day", s_pomo_last_day) != ESP_OK ||
+        nvs_commit(h) != ESP_OK)
+        ESP_LOGW("picco.hub", "pomo streak save failed");
     nvs_close(h);
 }
 static void open_pomo(void)
 {
     pomo_load();
-    s_pomo_last_us = esp_timer_get_time();
+    /* A running Focus keeps counting while you're elsewhere (like
+     * Timer/Stopwatch); reopening must not discard the away time. */
+    if (!s_pomo.running || !s_pomo_last_us)
+        s_pomo_last_us = esp_timer_get_time();
     s_pomo_shown_s = -1;
+    s_timer_left_drawn = -1;
     enter_page(HUB_POMO);
 }
 static void pomo_action(int row)
 {
     pomo_load();
-    if (row >= 0 && row <= 2) { s_timer_mode = row; request_draw(); return; }
+    if (row >= 0 && row <= 2) {
+        s_timer_mode = row;
+        s_timer_left_drawn = -1;
+        s_pomo_shown_s = -1;
+        request_draw();
+        return;
+    }
     if (s_timer_mode == 0) {   /* Timer */
         static const int PRESETS[6] = {5, 10, 15, 25, 45, 60};
         if (row >= 5 && row <= 10) s_timer_min = PRESETS[row - 5];
         else if (row == 3) {
             if (s_timer_end_us) s_timer_end_us = 0;
             else s_timer_end_us = esp_timer_get_time() +
-                                  (int64_t)s_timer_min * 60 * 1000000;
+                                  (int64_t)timer_min_clamped() * 60 * 1000000;
             s_timer_left_drawn = -1;
         } else if (row == 4) { s_timer_end_us = 0; s_timer_left_drawn = -1; }
     } else if (s_timer_mode == 1) {   /* Stopwatch */
@@ -9707,8 +9745,9 @@ static void pomo_action(int row)
             if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
             else s_sw_start_us = esp_timer_get_time();
         } else if (row == 4) {
-            if (stopwatch_us() > 0 && s_sw_lap_n < 6)
+            if (s_sw_start_us && s_sw_lap_n < 6)
                 s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+            else if (s_sw_start_us) toast("Lap list full - Reset clears");
         } else if (row == 5) {
             s_sw_start_us = 0; s_sw_accum_us = 0; s_sw_lap_n = 0;
         }
@@ -9745,7 +9784,8 @@ static bool pomo_tick(void)
             localtime_r(&t, &lt);
             uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
                                        (lt.tm_mon + 1) * 100 + lt.tm_mday);
-            s_pomo_streak = (s_pomo_last_day == yday) ? s_pomo_streak + 1 : 1;
+            s_pomo_streak = (s_pomo_last_day == yday && s_pomo_streak < 36500)
+                                ? s_pomo_streak + 1 : 1;
             s_pomo_last_day = today;
             pomo_save();
         }
@@ -9753,10 +9793,13 @@ static bool pomo_tick(void)
     } else if (ev == 2) {
         toast("Break over - focus again?");
     }
+    /* Advance wherever Harry is; only repaint when the Focus clock
+     * is actually on screen (not every second over a book). A phase
+     * change toasts, and that toast does repaint. */
+    bool visible = s_page == HUB_POMO && s_timer_mode == 2;
     if (s_pomo.remaining_s != s_pomo_shown_s) {
         s_pomo_shown_s = s_pomo.remaining_s;
-        request_draw();
-        return true;
+        if (visible) { request_draw(); return true; }
     }
     return ev != 0;
 }
@@ -9765,10 +9808,9 @@ static void render_pomo(Screen &screen)
     pomo_load();
     /* Running timer/stopwatch: full-screen sideways clock, tap stops. */
     if (s_timer_mode == 0 && s_timer_end_us) {
-        int64_t left = (s_timer_end_us - esp_timer_get_time()) / 1000000;
         screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
                                      Paint::solid(Color::White));
-        draw_fullscreen_time(screen, (int)(left > 0 ? left : 0), "Tap to stop");
+        draw_fullscreen_time(screen, timer_left_s(), "Tap to stop");
         screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
         return;
@@ -9795,7 +9837,7 @@ static void render_pomo(Screen &screen)
     }
     if (s_timer_mode == 0) {
         char big[16];
-        snprintf(big, sizeof(big), "%d:00", s_timer_min);
+        snprintf(big, sizeof(big), "%d:00", timer_min_clamped());
         draw_text_centered(g_w / 2, 170, FONT_M48, big);
         draw_text_centered(g_w / 2, 240, FONT_M16, "minutes", Color::DarkGray);
         static const int PRESETS[6] = {5, 10, 15, 25, 45, 60};
@@ -9811,6 +9853,8 @@ static void render_pomo(Screen &screen)
         draw_button(screen, Rect{24, 400, (int16_t)(g_w - 48), 72}, "Start",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
         draw_dash_cute(screen, g_w / 2 - 50, 520, 10, PET_IDLE);
+        draw_text_centered(g_w / 2, g_h - 72, FONT_M14,
+                           "Side button: start / stop", Color::DarkGray);
         draw_text_centered(g_w / 2, g_h - 40, FONT_M14,
                            "Hold the Picco sideways while it runs",
                            Color::DarkGray);
@@ -9840,6 +9884,11 @@ static void render_pomo(Screen &screen)
                      (int)(s_sw_laps[i] / 100000 % 10));
             draw_text(40, 400 + i * 44, FONT_M20, lap);
         }
+        draw_text_centered(g_w / 2, g_h - 40, FONT_M14,
+                           s_sw_lap_n >= 6 ? "Lap list full - Reset clears"
+                           : us ? "Resume, then Lap while it runs"
+                                : "Side button: start / pause",
+                           Color::DarkGray);
         return;
     }
     bool focus = s_pomo.phase == PICCO_POMO_FOCUS;
@@ -9849,15 +9898,16 @@ static void render_pomo(Screen &screen)
                                                              : PET_IDLE);
     draw_text_centered(g_w / 2, 286, FONT_M28,
                        brk ? "Break" : focus ? "Focus" : "Ready?");
+    int shown_s = s_pomo.remaining_s < 0 ? 0
+                  : s_pomo.remaining_s > 3599 ? 3599 : s_pomo.remaining_s;
     char clock[16];
-    snprintf(clock, sizeof(clock), "%d:%02d", s_pomo.remaining_s / 60,
-             s_pomo.remaining_s % 60);
+    snprintf(clock, sizeof(clock), "%d:%02d", shown_s / 60, shown_s % 60);
     draw_text_centered(g_w / 2, 330, FONT_M48, clock);
     /* Progress bar for this phase. */
     int total = brk ? (s_pomo.cycles % 4 == 0 && s_pomo.cycles > 0
                            ? PICCO_POMO_LONG_BREAK_S : PICCO_POMO_BREAK_S)
                     : PICCO_POMO_FOCUS_S;
-    int done = total - s_pomo.remaining_s;
+    int done = total - shown_s;
     if (done < 0) done = 0;
     if (done > total) done = total;
     Rect bar{40, 412, (int16_t)(g_w - 80), 18};
@@ -14847,17 +14897,21 @@ static void save_app_state(void);
 static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
 {
     int id = (int)(ev.action - ACT_PICCO_APPX_BASE);
-    if (id < 24) {   /* timer slider: 5..120 */
+    if (id >= 0 && id < 24) {   /* timer slider: 5..120 */
         s_timer_min = (id + 1) * 5;
-    } else if (id < 30) {   /* timer preset */
+    } else if (id >= 24 && id < 30) {   /* timer preset */
         const cJSON *mins = app_list("minutes");
-        if (id - 24 < cJSON_GetArraySize(mins)) s_timer_min = cJSON_GetArrayItem(mins, id - 24)->valueint;
+        if (cJSON_IsArray(mins) && id - 24 < cJSON_GetArraySize(mins)) {
+            int pm = cJSON_GetArrayItem(mins, id - 24)->valueint;
+            s_timer_min = pm < 1 ? 1 : pm > 180 ? 180 : pm;
+        }
     } else if (id == 30) {   /* timer start */
-        s_timer_end_us = esp_timer_get_time() + (int64_t)s_timer_min * 60 * 1000000;
+        s_timer_end_us = esp_timer_get_time() + (int64_t)timer_min_clamped() * 60 * 1000000;
     } else if (id == 31) {   /* stopwatch start / resume */
         if (!s_sw_start_us) s_sw_start_us = esp_timer_get_time();
-    } else if (id == 32) {   /* lap */
-        if (s_sw_lap_n < 6 && stopwatch_us() > 0) s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+    } else if (id == 32) {   /* lap: only while running, no duplicates */
+        if (s_sw_start_us && s_sw_lap_n < 6) s_sw_laps[s_sw_lap_n++] = stopwatch_us();
+        else if (s_sw_start_us) toast("Lap list full - Reset clears");
     } else if (id == 33) {   /* reset */
         s_sw_start_us = 0;
         s_sw_accum_us = 0;
@@ -16795,7 +16849,7 @@ static bool hub_tick_inner(void)
         if (left <= 0) { s_endcard_until_us = 0; endcard_action(0); return true; }
         if (left != s_cd_seen) { s_cd_seen = left; request_draw(); return true; }
     }
-    if (s_active && s_page == HUB_POMO && pomo_tick()) return true;
+    if (pomo_tick()) return true;   /* Focus counts down off-page too */
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
@@ -17072,19 +17126,23 @@ static bool hub_tick_inner(void)
         if (st.seq != s_store_seq_drawn) { s_store_seq_drawn = st.seq; return true; }
     }
     if (s_timer_end_us) {
-        int64_t left = (s_timer_end_us - esp_timer_get_time()) / 1000000;
+        int left = timer_left_s();
         if (left <= 0) {
             s_timer_end_us = 0;
             s_timer_left_drawn = -1;
             toast("Time's up! Nice focus");
-            return s_page == HUB_APP;
+            return true;
         }
-        if (s_page == HUB_APP && (int)left != s_timer_left_drawn) {   /* the full-screen clock: every second */
-            s_timer_left_drawn = (int)left;
+        bool visible = (s_page == HUB_APP && strcmp(app_type(), "timer") == 0) ||
+                       (s_page == HUB_POMO && s_timer_mode == 0);
+        if (s_active && visible && left != s_timer_left_drawn) {
+            s_timer_left_drawn = left;   /* the full-screen clock: every second */
             return true;
         }
     }
-    if (s_sw_start_us && s_active && s_page == HUB_APP && strcmp(app_type(), "stopwatch") == 0) {
+    if (s_sw_start_us && s_active &&
+        ((s_page == HUB_APP && strcmp(app_type(), "stopwatch") == 0) ||
+         (s_page == HUB_POMO && s_timer_mode == 1))) {
         int secs = (int)(stopwatch_us() / 1000000);
         if (secs != s_timer_left_drawn) { s_timer_left_drawn = secs; return true; }
     }

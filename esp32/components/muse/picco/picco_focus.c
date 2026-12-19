@@ -37,9 +37,29 @@ void picco_pomo_init(picco_pomo_t *p)
     p->running = false;
 }
 
+/* Corrupt/legacy state must not run the clock backwards or past a
+ * phase: invalid phase idles, remaining clamps into the phase, the
+ * cycle count saturates instead of wrapping. */
+static void pomo_sanitize(picco_pomo_t *p)
+{
+    if (p->cycles < 0) p->cycles = 0;
+    if (p->cycles > 100000) p->cycles = 100000;
+    if (p->phase != PICCO_POMO_FOCUS && p->phase != PICCO_POMO_BREAK) {
+        p->phase = PICCO_POMO_IDLE;
+        p->remaining_s = PICCO_POMO_FOCUS_S;
+        p->running = false;
+        return;
+    }
+    int total = p->phase == PICCO_POMO_BREAK ? PICCO_POMO_LONG_BREAK_S
+                                             : PICCO_POMO_FOCUS_S;
+    if (p->remaining_s < 1) p->remaining_s = 1;
+    if (p->remaining_s > total) p->remaining_s = total;
+}
+
 bool picco_pomo_toggle(picco_pomo_t *p)
 {
     if (!p) return false;
+    pomo_sanitize(p);
     if (p->phase == PICCO_POMO_IDLE) {
         p->phase = PICCO_POMO_FOCUS;
         p->remaining_s = PICCO_POMO_FOCUS_S;
@@ -53,6 +73,7 @@ bool picco_pomo_toggle(picco_pomo_t *p)
 void picco_pomo_reset(picco_pomo_t *p)
 {
     if (!p) return;
+    pomo_sanitize(p);
     int cycles = p->cycles;   /* the sitting's count survives a reset */
     picco_pomo_init(p);
     p->cycles = cycles;
@@ -60,8 +81,9 @@ void picco_pomo_reset(picco_pomo_t *p)
 
 int picco_pomo_tick(picco_pomo_t *p, int elapsed_s)
 {
-    if (!p || !p->running || elapsed_s <= 0 ||
-        p->phase == PICCO_POMO_IDLE)
+    if (!p) return 0;
+    pomo_sanitize(p);
+    if (!p->running || elapsed_s <= 0 || p->phase == PICCO_POMO_IDLE)
         return 0;
     if (elapsed_s < p->remaining_s) {
         p->remaining_s -= elapsed_s;
@@ -69,7 +91,7 @@ int picco_pomo_tick(picco_pomo_t *p, int elapsed_s)
     }
     int leftover = elapsed_s - p->remaining_s;
     if (p->phase == PICCO_POMO_FOCUS) {
-        p->cycles++;
+        if (p->cycles < 100000) p->cycles++;
         p->phase = PICCO_POMO_BREAK;
         p->remaining_s = (p->cycles % 4 == 0)
                              ? PICCO_POMO_LONG_BREAK_S
