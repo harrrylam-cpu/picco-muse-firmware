@@ -41,6 +41,8 @@ int main(void)
     CHECK(picco_dash_xp_to_next(0) == 50);
     CHECK(picco_dash_xp_to_next(49) == 1);
     CHECK(picco_dash_xp_to_next(2200) == 0);
+    CHECK(picco_dash_xp_to_next(-50) == 50);   /* junk clamps to 0 XP */
+    CHECK(picco_dash_xp_to_next(PICCO_DASH_XP_MAX) == 0);
     CHECK(picco_dash_level_pct(0) == 0);
     CHECK(picco_dash_level_pct(25) == 50);
     CHECK(picco_dash_level_pct(50) == 0);
@@ -83,7 +85,7 @@ int main(void)
 
     /* XP add: saturates, never wraps or goes negative. */
     CHECK(picco_dash_xp_add(0, PICCO_XP_READ_DAY) == 25);
-    CHECK(picco_dash_xp_add(999999, 100) == 1000000);
+    CHECK(picco_dash_xp_add(999999, 100) == PICCO_DASH_XP_MAX);
     CHECK(picco_dash_xp_add(-5, 10) == 10);
     CHECK(picco_dash_xp_add(100, 0) == 100);
     CHECK(picco_dash_xp_add(100, -3) == 100);

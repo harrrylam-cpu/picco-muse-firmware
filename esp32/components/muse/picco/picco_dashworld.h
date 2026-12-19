@@ -31,6 +31,9 @@ enum {
 
 enum { PICCO_DASH_MAX_LEVEL = 10 };
 
+/* XP saturation cap: awards/loads clamp here, never wrap. */
+enum { PICCO_DASH_XP_MAX = 1000000 };
+
 /* XP awards. Reading a day is the big one: dash grows by reading. */
 enum {
     PICCO_XP_TAP = 2,

@@ -177,7 +177,7 @@ enum KbTarget {
 enum : freeink::ui::ActionId {
     ACT_PICCO_BACK = 200,
     ACT_PICCO_HOME = 201,
-    ACT_PICCO_ASSIST = 202,         /* tap Inko: the assistant */
+    ACT_PICCO_ASSIST = 202,         /* tap dash: the assistant */
     ACT_PICCO_TILE_BASE = 210,      /* HI_COUNT home items */
     ACT_PICCO_ITEM_BASE = 230,      /* up to 10 visible list rows */
     ACT_PICCO_LIST_PREV = 245,
@@ -1227,7 +1227,7 @@ static void toast(const char *msg)
     request_draw();
 }
 
-/* Inko, the Picco's ink-drop pet (an original character). */
+/* dash, the Picco's ink-drop pet (an original character). */
 enum PetMood { PET_IDLE, PET_BLINK, PET_HAPPY, PET_SLEEPY, PET_THINK, PET_DREAM };
 static PetMood pet_mood(void);
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m);
@@ -1240,6 +1240,13 @@ static void draw_icon_big(Screen &screen, int x, int y, int size, const uint8_t 
 static void name_without_ext(const char *name, char *out, size_t cap);
 static void run_assist(int i);
 static int s_pet_frame = 0;
+/* Advance dash's animation frame, wrapping seamlessly (1000008 is a
+ * multiple of every cycle that reads it: bob 2, blink 3, form 6,
+ * pose/sparkle 8) so fr*22-style scene math can never overflow. */
+static void pet_frame_advance(void)
+{
+    if (++s_pet_frame >= 1000008) s_pet_frame = 0;
+}
 static int64_t s_pet_next_us = 0;
 /* SD animation pack (/sdcard/dash-anim/<pack>/NNN.png), streamed one
  * frame at a time; empty name = vector dash. Own NVS key. */
@@ -4611,14 +4618,16 @@ static void note_reading_today(void)
     if (s_last_read_day && d < s_last_read_day) return;   /* clock stepped back */
     bool consecutive = s_last_read_day &&
                        ymd_day_number(d) - ymd_day_number(s_last_read_day) == 1;
-    s_streak = consecutive ? s_streak + 1 : 1;
+    /* Stored as i16: cap instead of truncating a huge streak. */
+    s_streak = consecutive ? (s_streak >= 32767 ? 32767 : s_streak + 1) : 1;
     s_last_read_day = d;
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_i16(h, "streak", (int16_t)s_streak);
-        nvs_set_u32(h, "lastday", s_last_read_day);
-        nvs_commit(h);
+        bool ok = nvs_set_i16(h, "streak", (int16_t)s_streak) == ESP_OK;
+        ok = ok && nvs_set_u32(h, "lastday", s_last_read_day) == ESP_OK;
+        ok = ok && nvs_commit(h) == ESP_OK;
         nvs_close(h);
+        if (!ok) ESP_LOGW("picco.hub", "streak save failed");
     }
     dash_award_read_day();   /* dash grows by reading: +XP once a day */
 }
@@ -4658,7 +4667,7 @@ static DashForm dash_form(PetMood m)
     return cycle[(s_pet_frame / 2) % 3];
 }
 
-/* Inko/Dash: a round ink drop with a pointed top, little feet and a face.
+/* dash: a round ink drop with a pointed top, little feet and a face.
  * u = pixel unit. Other forms are drawn by the transform block below. */
 static bool s_dash_cute_only = false;   /* games: original dash, no transforms */
 
@@ -4674,6 +4683,7 @@ static void draw_dash_cute(Screen &screen, int x, int y, int u, PetMood m)
 
 static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 {
+    if (u < 1) return;
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
     const DashForm form = s_dash_cute_only ? DASH_DROP : dash_form(m);
@@ -4801,13 +4811,16 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 
 static void anim_scan_packs(void)
 {
+    /* SD out (USB drive mode) is "unknown", not "no packs": leave the
+     * count at -1 so Settings rescans once the card is back instead
+     * of claiming no packs until reboot. */
+    if (!picco_sd_mounted()) { s_anim_pack_count = -1; return; }
     s_anim_pack_count = 0;
-    if (!picco_sd_mounted()) return;
     DIR *d = opendir(PICCO_ANIM_DIR);
     if (!d) return;
     struct dirent *e;
     int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 128 &&
+    while ((e = readdir(d)) != NULL && scanned < 512 &&
            s_anim_pack_count < PICCO_ANIM_MAX_PACKS) {
         scanned++;
         if (!picco_anim_pack_name_ok(e->d_name)) continue;
@@ -4821,7 +4834,7 @@ static void anim_scan_packs(void)
         bool has = false;
         struct dirent *pe;
         int pscan = 0;
-        while ((pe = readdir(pd)) != NULL && pscan < 512) {
+        while ((pe = readdir(pd)) != NULL && pscan < 2048) {
             pscan++;
             if (picco_anim_frame_number(pe->d_name) >= 0) { has = true; break; }
         }
@@ -4845,7 +4858,11 @@ static void anim_scan_packs(void)
 
 static bool anim_load_pack(void)
 {
-    if (!s_anim_pack[0] || !picco_sd_mounted()) { s_anim_frame_count = 0; return false; }
+    if (!s_anim_pack[0]) { s_anim_frame_count = 0; s_anim_loaded[0] = '\0'; return false; }
+    /* Card out (USB drive mode): vector dash for now, but keep the
+     * loaded pack/frames so hero dash resumes on remount instead of
+     * staying vector until the pack is reselected in Settings. */
+    if (!picco_sd_mounted()) return false;
     if (strcmp(s_anim_loaded, s_anim_pack) == 0) return s_anim_frame_count > 0;
     strlcpy(s_anim_loaded, s_anim_pack, sizeof(s_anim_loaded));
     s_anim_frame_count = 0;
@@ -4863,7 +4880,7 @@ static bool anim_load_pack(void)
     if (!d) return false;
     struct dirent *e;
     int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 1024) {
+    while ((e = readdir(d)) != NULL && scanned < 4096) {
         scanned++;
         int n = picco_anim_frame_number(e->d_name);
         if (n < 0 || strlen(e->d_name) >= sizeof(s_anim_frames[0].name)) continue;
@@ -4901,7 +4918,7 @@ static bool anim_load_pack(void)
  * One frame in memory; redecoded only when frame or size changes. */
 static const uint8_t *anim_frame_bw1(int w, int h)
 {
-    if (w < 8 || h < 8 || !anim_load_pack()) return nullptr;
+    if (w < 8 || h < 8 || w > 1024 || h > 1024 || !anim_load_pack()) return nullptr;
     uint32_t elapsed = (uint32_t)((esp_timer_get_time() - s_anim_start_us) / 1000);
     int idx = picco_anim_frame_at(s_anim_frame_count, &s_anim_cfg, elapsed);
     if (idx < 0) return nullptr;
@@ -4921,7 +4938,11 @@ static const uint8_t *anim_frame_bw1(int w, int h)
         return nullptr;
     }
     FILE *f = fopen(path, "rb");
-    if (!f) return nullptr;
+    if (!f) {   /* mark it like a bad frame: no fopen retry every tick */
+        s_anim_failed_frame = frame_no;
+        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
+        return nullptr;
+    }
     uint8_t *img = (uint8_t *)heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM);
     uint8_t *gray = (uint8_t *)heap_caps_malloc((size_t)w * h, MALLOC_CAP_SPIRAM);
     size_t got = img ? fread(img, 1, (size_t)st.st_size, f) : 0;
@@ -4937,7 +4958,12 @@ static const uint8_t *anim_frame_bw1(int w, int h)
     }
     size_t bytes = (size_t)((w + 7) / 8) * h;
     uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!bw1) { free(gray); return nullptr; }
+    if (!bw1) {   /* don't re-decode the frame every tick under OOM */
+        free(gray);
+        s_anim_failed_frame = frame_no;
+        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
+        return nullptr;
+    }
     memset(bw1, 0, bytes);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -4958,6 +4984,7 @@ static const uint8_t *anim_frame_bw1(int w, int h)
  * (bob, blink, wave, hop, look, sparkle, settle). Footprint 12u. */
 static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
 {
+    if (u < 1) return;
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black);
     const Paint gray = Paint::solid(Color::DarkGray);
@@ -4982,23 +5009,27 @@ static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
     if (pose == 1 && m == PET_IDLE) mood = PET_BLINK;
     if (pose == 3 && m == PET_IDLE) mood = PET_HAPPY;
     draw_dash_cute(screen, x + u + lean, y + hop, u, mood);
+    /* draw_pet bobs the drop on odd frames; the worn bits follow it
+     * instead of hovering a half-unit off his head every other beat. */
+    const int bob = (mood != PET_SLEEPY && mood != PET_DREAM &&
+                     (s_pet_frame & 1)) ? (u / 2 > 0 ? u / 2 : 1) : 0;
     /* headband across the tip + tails fluttering right */
-    t.fill(Rect{(int16_t)(x + 3 * u + lean), (int16_t)(y + 2 * u + hop),
+    t.fill(Rect{(int16_t)(x + 3 * u + lean), (int16_t)(y + 2 * u + hop + bob),
                 (int16_t)(7 * u), (int16_t)u}, ink);
-    t.fill(Rect{(int16_t)(x + 6 * u + lean), (int16_t)(y + 2 * u + hop),
+    t.fill(Rect{(int16_t)(x + 6 * u + lean), (int16_t)(y + 2 * u + hop + bob),
                 (int16_t)u, (int16_t)u}, Paint::solid(Color::White));
     int tail = (pose & 1) ? u : 0;
-    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 2 * u + hop + tail),
+    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 2 * u + hop + bob + tail),
                 (int16_t)(2 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, ink);
-    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 3 * u + hop - tail),
+    t.fill(Rect{(int16_t)(x + 10 * u + lean), (int16_t)(y + 3 * u + hop + bob - tail),
                 (int16_t)(2 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, gray);
     /* scarf knot + wave arm on the wave beat */
-    t.fill(Rect{(int16_t)(x + 4 * u + lean), (int16_t)(y + 8 * u + hop),
+    t.fill(Rect{(int16_t)(x + 4 * u + lean), (int16_t)(y + 8 * u + hop + bob),
                 (int16_t)(5 * u), (int16_t)(u / 2 > 0 ? u / 2 : 1)}, gray);
     if (pose == 2) {
-        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 4 * u + hop),
+        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 4 * u + hop + bob),
                     (int16_t)u, (int16_t)(3 * u)}, ink);
-        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 3 * u + hop),
+        t.fill(Rect{(int16_t)(x + 10 * u), (int16_t)(y + 3 * u + hop + bob),
                     (int16_t)(2 * u), (int16_t)u}, ink);
     }
     /* sparkles on the sparkle beat, star glint otherwise */
@@ -5018,6 +5049,7 @@ static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
  * vector anime dash. Footprint 12u square. */
 static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
 {
+    if (u < 1) return;
     int w = 12 * u, h = 12 * u;
     const uint8_t *bw1 = anim_frame_bw1(w, h);
     if (bw1) {
@@ -6488,13 +6520,28 @@ static int s_dash_scene = PICCO_WORLD_GARDEN;
 
 static void pet_save(void)
 {
+    /* Persist only sane values, and say so in the log when NVS
+     * refuses: a silent failure used to lose stats/XP/scene at the
+     * next reboot with no trace. Short-circuit so a partial save
+     * never commits. */
+    if (s_pet.hunger > 100) s_pet.hunger = 100;
+    if (s_pet.happy > 100) s_pet.happy = 100;
+    if (s_pet.energy > 100) s_pet.energy = 100;
+    if (s_pet.last < 0) s_pet.last = 0;
+    if (s_dash_xp < 0) s_dash_xp = 0;
+    if (s_dash_xp > PICCO_DASH_XP_MAX) s_dash_xp = PICCO_DASH_XP_MAX;
+    s_dash_scene = picco_world_clamp(s_dash_scene);
     nvs_handle_t h;
-    if (nvs_open("picco_pet", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "stats", &s_pet, sizeof(s_pet));
-    nvs_set_i32(h, "xp", s_dash_xp);
-    nvs_set_u8(h, "scene", (uint8_t)s_dash_scene);
-    nvs_commit(h);
+    if (nvs_open("picco_pet", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW("picco.pet", "pet save: NVS open failed");
+        return;
+    }
+    bool ok = nvs_set_blob(h, "stats", &s_pet, sizeof(s_pet)) == ESP_OK;
+    ok = ok && nvs_set_i32(h, "xp", s_dash_xp) == ESP_OK;
+    ok = ok && nvs_set_u8(h, "scene", (uint8_t)s_dash_scene) == ESP_OK;
+    ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    if (!ok) ESP_LOGW("picco.pet", "pet save failed");
 }
 static void pet_load(void)
 {
@@ -6511,7 +6558,8 @@ static void pet_load(void)
         if (s_pet.energy > 100) s_pet.energy = 100;
         if (s_pet.last < 0) s_pet.last = 0;
         int32_t xp = 0;
-        if (nvs_get_i32(h, "xp", &xp) == ESP_OK && xp > 0) s_dash_xp = xp;
+        if (nvs_get_i32(h, "xp", &xp) == ESP_OK && xp > 0)
+            s_dash_xp = xp > PICCO_DASH_XP_MAX ? PICCO_DASH_XP_MAX : xp;
         uint8_t scene = 0;
         if (nvs_get_u8(h, "scene", &scene) == ESP_OK)
             s_dash_scene = picco_world_clamp(scene);
@@ -6523,21 +6571,32 @@ static void pet_load(void)
      * dash's stats. Never move last backwards; advance by whole hours so
      * the sub-hour remainder isn't discarded on every peek. */
     if (now > 1700000000) {
-        if (s_pet.last <= 0) {
+        bool dirty = false;
+        if (s_pet.last <= 0 || s_pet.last > now + 7 * 86400) {
+            /* No stamp yet, or a corrupt/bad-NTP stamp far in the
+             * future (which would freeze decay for that long and
+             * pet_bump would never advance it): start from now. A
+             * mere clock step back stays untouched below. */
             s_pet.last = now;
+            dirty = true;
         } else if (now > s_pet.last) {
-            int hours = (int)((now - s_pet.last) / 3600);
+            int64_t hours = (now - s_pet.last) / 3600;
             if (hours > 0) {
-                int full = s_pet.hunger - hours * 4;
-                int happy = s_pet.happy - hours * 2;
-                int energy = s_pet.energy + hours * 6;   /* rests while you're away */
+                /* Stats floor/cap within ~2 days; cap the maths
+                 * there instead of multiplying a years-long span,
+                 * but advance the stamp by the whole elapsed time. */
+                int64_t h = hours > 72 ? 72 : hours;
+                int full = s_pet.hunger - (int)h * 4;
+                int happy = s_pet.happy - (int)h * 2;
+                int energy = s_pet.energy + (int)h * 6;   /* rests while you're away */
                 s_pet.hunger = (uint8_t)(full < 5 ? 5 : full);
                 s_pet.happy = (uint8_t)(happy < 10 ? 10 : happy);
                 s_pet.energy = (uint8_t)(energy > 100 ? 100 : energy);
-                s_pet.last += (int64_t)hours * 3600;
+                s_pet.last += hours * 3600;
+                dirty = true;
             }
         }
-        pet_save();
+        if (dirty) pet_save();   /* a plain peek writes nothing */
     }
 }
 static void pet_bump(int full, int happy, int energy, const char *say, PetMood mood)
@@ -6549,8 +6608,10 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
     s_pet.energy = (uint8_t)(e < 0 ? 0 : e > 100 ? 100 : e);
     int64_t now = (int64_t)time(NULL);
     if (now > 1700000000 && now > s_pet.last) s_pet.last = now;   /* sane clock only, never backwards */
-    pet_save();
-    strlcpy(s_pet_say, say, sizeof(s_pet_say));
+    /* No pet_save here: every caller awards XP right after, and
+     * dash_award_xp's save persists stats+xp+scene in one commit
+     * (was two NVS commits per tap). */
+    strlcpy(s_pet_say, say ? say : "", sizeof(s_pet_say));
     s_pet_react = mood;
     s_pet_react_until = esp_timer_get_time() + 4000000;
     request_draw();
@@ -6735,6 +6796,7 @@ static void draw_world_scene(Screen &screen, Rect box)
  * (x, y) with unit u (same footprint as draw_pet). */
 static void draw_dash_accessory(Screen &screen, int x, int y, int u)
 {
+    if (u < 1) return;
     auto &t = screen.frame().target();
     const Paint ink = Paint::solid(Color::Black), paper = Paint::solid(Color::White);
     const Paint gray = Paint::solid(Color::DarkGray);
@@ -6797,8 +6859,13 @@ static void render_pet(Screen &screen)
     draw_world_scene(screen, box);
     /* dash himself, tappable (no text button for dash) */
     const int du = 13, dx = g_w / 2 - 5 * du, dy = 176;
-    draw_dash_cute(screen, dx, dy, du, pet_current_mood());
-    draw_dash_accessory(screen, dx, dy, du);
+    PetMood mood = pet_current_mood();
+    draw_dash_cute(screen, dx, dy, du, mood);
+    /* Accessory follows draw_pet's odd-frame bob, like the anime
+     * headband, instead of floating off his head every other beat. */
+    int bob = (mood != PET_SLEEPY && mood != PET_DREAM &&
+               (s_pet_frame & 1)) ? du / 2 : 0;
+    draw_dash_accessory(screen, dx, dy + bob, du);
     screen.frame().hit(Rect{(int16_t)(g_w / 2 - 90), 130, 180, 210}, ACT_PICCO_PET_TAP);
     const char *say = s_pet_say;
     if (esp_timer_get_time() >= s_pet_react_until) {
@@ -6807,7 +6874,9 @@ static void render_pet(Screen &screen)
         else if (s_pet.happy < 35) say = "play with me?";
         else if (s_pet.happy > 85) say = "best day ever!";
     }
-    draw_text_centered(g_w / 2, 372, FONT_M20, say);
+    char saybuf[64];
+    ellipsize_to(saybuf, sizeof(saybuf), FONT_M20, say, g_w - 40);
+    draw_text_centered(g_w / 2, 372, FONT_M20, saybuf);
     /* Level + XP: dash grows cooler as Harry reads and plays. */
     int level = picco_dash_level(s_dash_xp);
     const char *acc = picco_dash_accessory(level);
@@ -6820,7 +6889,9 @@ static void render_pet(Screen &screen)
     else
         snprintf(lvl, sizeof(lvl), "Lv %d - %d XP to Lv %d",
                  level, (int)picco_dash_xp_to_next(s_dash_xp), level + 1);
-    draw_text_centered(g_w / 2, 404, FONT_M16, lvl);
+    char lvlbuf[80];
+    ellipsize_to(lvlbuf, sizeof(lvlbuf), FONT_M16, lvl, g_w - 28);
+    draw_text_centered(g_w / 2, 404, FONT_M16, lvlbuf);
     pet_bar(screen, 432, "XP", picco_dash_level_pct(s_dash_xp));
     pet_bar(screen, 460, "Full", s_pet.hunger);
     pet_bar(screen, 488, "Happy", s_pet.happy);
@@ -6833,7 +6904,7 @@ static void render_pet(Screen &screen)
     draw_button(screen, Rect{14, 616, (int16_t)(g_w - 28), 52}, "Fresh news from dash",
                 ACT_PICCO_DASH_NEWS, true);
     draw_wrapped(30, 680, g_w - 60, FONT_M14,
-                 "Tap dash, double-tap, triple-tap. Reading grows his worlds.",
+                 "Tap dash (double/triple too). Swipe up feed, down nap, sideways play. Reading grows his worlds.",
                  3, 4, true, Color::DarkGray);
 }
 static void pet_action(int id)
@@ -8077,7 +8148,7 @@ static void lock_action(int row)
     if (s_lock_count <= 0) build_lock_cards();
     int dir = row == 1 ? -1 : 1;
     s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, dir);
-    s_pet_frame++;   /* dash reacts: form/blink advance with the card */
+    pet_frame_advance();   /* dash reacts: form/blink advance with the card */
     s_lock_next_us = esp_timer_get_time() + 15000000LL;
     request_draw();
 }
@@ -8095,7 +8166,7 @@ static bool lock_tick(void)
     int minute = lt.tm_year + 1900 >= 2025 ? lt.tm_hour * 60 + lt.tm_min : -1;
     if (now_us >= s_lock_next_us) {
         s_lock_idx = picco_lock_next(s_lock_idx, s_lock_count, 1);
-        s_pet_frame++;
+        pet_frame_advance();
         s_lock_next_us = now_us + 15000000LL;
         s_lock_minute = minute;
         return true;
@@ -8502,7 +8573,7 @@ static bool stocks_tick(void)
     }
     if (now > s_stk_blink_next_us) {
         s_stk_blink_next_us = now + 2800000;
-        s_pet_frame++;
+        pet_frame_advance();
         return true;
     }
     return false;
@@ -13902,7 +13973,7 @@ static void words_start_anim(int anim, int pos)
     s_words_anim_frame = 0;
     s_words_wiggle_pos = pos;
     s_words_anim_next_us = esp_timer_get_time() + 380000;
-    s_pet_frame++;
+    pet_frame_advance();
     request_draw();
 }
 
@@ -13944,7 +14015,7 @@ static bool words_tick(void)
         if (now < s_words_anim_next_us) return false;
         s_words_anim_next_us = now + 380000;
         s_words_anim_frame++;
-        s_pet_frame++;
+        pet_frame_advance();
         int frames = s_words_anim == 1 ? 4 : 3;
         if (s_words_anim_frame >= frames) {
             bool celebrate = s_words_anim == 1;
@@ -13956,7 +14027,7 @@ static bool words_tick(void)
     }
     if (now > s_words_blink_next_us) {
         s_words_blink_next_us = now + 2800000;
-        s_pet_frame++;
+        pet_frame_advance();
         return true;
     }
     return false;
@@ -14251,12 +14322,12 @@ static bool cantonese_tick(void)
         if (now < s_can_anim_next_us) return false;
         s_can_anim_next_us = now + 380000;
         s_can_anim_frame++;
-        s_pet_frame++;
+        pet_frame_advance();
         return true;
     }
     if (now > s_can_blink_next_us) {
         s_can_blink_next_us = now + 2800000;
-        s_pet_frame++;
+        pet_frame_advance();
         return true;
     }
     return false;
@@ -16570,7 +16641,7 @@ static int battery_guard_level(void)
 }
 
 /* While asleep the Picco wakes on a timer: every auto-sync interval (to sync)
- * and, with the Inko sleep screen, every 30 min (a new dream). "Keep the page"
+ * and, with the dash sleep screen, every 30 min (a new dream). "Keep the page"
  * isn't woken: redrawing would replace the page it keeps. */
 static void arm_sleep_timer(void)
 {
@@ -17079,7 +17150,7 @@ static bool hub_tick_inner(void)
         apply_key(k);   /* single press: prev/next page */
         return true;
     }
-    /* Toast expiry and Inko's blink, Home only (each costs a partial refresh). */
+    /* Toast expiry and dash's blink, Home only (each costs a partial refresh). */
     if (s_toast[0] && now_us > s_toast_until_us) {
         s_toast[0] = '\0';
         return true;
@@ -17093,7 +17164,7 @@ static bool hub_tick_inner(void)
                            ? (int64_t)picco_anim_frame_ms(&s_anim_cfg) * 1000
                            : (s_page == HUB_ASSIST ? 900000 : 1200000);
         s_pet_next_us = now_us + step;
-        s_pet_frame++;
+        pet_frame_advance();
         return true;
     }
     if (s_active && make_visible_thumbs(3)) return true;
@@ -17125,7 +17196,7 @@ static bool hub_tick_inner(void)
             s_sugg_seen = ai.sugg_seq;
             if (!suggestions && !ai.busy && ai.ok) {
                 if (strcmp(ai.task, "app") == 0) save_ai_app(picco_ai_text());
-                if (strcmp(ai.task, "note") == 0 && picco_sd_mounted()) {   /* Inko's next sleep-screen line */
+                if (strcmp(ai.task, "note") == 0 && picco_sd_mounted()) {   /* dash's next sleep-screen line */
                     FILE *f = fopen("/sdcard/.picco_state/note.txt", "wb");
                     if (f) { fputs(picco_ai_text(), f); fclose(f); }
                 }

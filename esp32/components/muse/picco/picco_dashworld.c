@@ -45,6 +45,7 @@ int32_t picco_dash_xp_for_level(int level)
 
 int32_t picco_dash_xp_to_next(int32_t xp)
 {
+    if (xp < 0) xp = 0;   /* junk never inflates the distance */
     int level = picco_dash_level(xp);
     if (level >= PICCO_DASH_MAX_LEVEL) return 0;
     int32_t need = XP_TABLE[level] - xp;
@@ -96,7 +97,7 @@ int32_t picco_dash_xp_add(int32_t xp, int award)
 {
     if (award <= 0) return xp < 0 ? 0 : xp;
     int64_t total = (int64_t)(xp < 0 ? 0 : xp) + award;
-    if (total > 1000000) total = 1000000;   /* saturate, never wrap */
+    if (total > PICCO_DASH_XP_MAX) total = PICCO_DASH_XP_MAX;
     return (int32_t)total;
 }
 
