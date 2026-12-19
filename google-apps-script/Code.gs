@@ -17,7 +17,7 @@
  *   3. Deploy -> New deployment -> Web app -> Execute as: Me, Who has access: Anyone.
  *   4. Copy the Web App URL and your token into /sdcard/picco_config.json on the Picco
  *      (or enter them in Settings -> Sync on the device).
- *   5. Run setupOwner() once: it records you as the owner and fetches news every 2 hours.
+ *   5. Run setupOwner() once: it records you as the owner and fetches news every 30 minutes.
  *   6. Pick news feeds on the Picco: Sync & Sources. You can add any RSS/Atom or OPDS link there.
  *   7. Optional: Script Property INBOX_FOLDER_ID = a Drive folder (ID or link) to drop
  *      books and manga into; the Picco sorts them by type. Deploy a new version after editing.
@@ -187,17 +187,25 @@ function enabledFeeds_() {
   return allSources_().filter(function (s) { return s.on && s.kind === 'news'; });
 }
 
-/* Fetch news every 2 hours, so the Picco's sync only has to download it. */
+/* Fetch news every 30 minutes, so the Picco's sync only has to download it.
+ * Each run is hard-budgeted well under Apps Script's 6-minute limit and picks
+ * up where the last run left off (see syncRssFeeds), so 30 minutes is plenty
+ * fresh without burning the daily UrlFetch quota the way a 10-minute timer
+ * does (~140 runs a day, most finding nothing new). The Gemini briefing gets
+ * its own 6-hour timer so a slow briefing can never eat a news run. */
 function installNewsTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'syncRssFeeds') ScriptApp.deleteTrigger(t);
+    const fn = t.getHandlerFunction();
+    if (fn === 'syncRssFeeds' || fn === 'briefTrigger') ScriptApp.deleteTrigger(t);
   });
   // Google sometimes answers "a server error occurred" here, often right after you
   // allow access. It's on their side: wait and try again.
+  let newsMade = false, briefMade = false;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      ScriptApp.newTrigger('syncRssFeeds').timeBased().everyHours(2).create();
-      Logger.log('News will be fetched every 2 hours.');
+      if (!newsMade) { ScriptApp.newTrigger('syncRssFeeds').timeBased().everyMinutes(30).create(); newsMade = true; }
+      if (!briefMade) { ScriptApp.newTrigger('briefTrigger').timeBased().everyHours(6).create(); briefMade = true; }
+      Logger.log('News will be fetched every 30 minutes; briefing every 6 hours.');
       return true;
     } catch (err) {
       Logger.log('Trigger attempt ' + attempt + ' failed: ' + err);
@@ -205,7 +213,7 @@ function installNewsTrigger() {
     }
   }
   Logger.log('Could not add the news timer now. Run installNewsTrigger again in a few minutes, ' +
-             'or add it by hand: Triggers (clock icon) > Add Trigger > syncRssFeeds > Time-driven > Every 2 hours.');
+             'or add it by hand: Triggers (clock icon) > Add Trigger > syncRssFeeds > Time-driven > Every 30 minutes.');
   return false;
 }
 
@@ -1077,12 +1085,15 @@ function geminiCall_(props, prompt, withSearch) {
   return geminiRequest_(props, req, [searchModel]);
 }
 
-/** The newest RSS stories already in the News folder, as notes for Gemini. */
+/** The newest RSS stories already in the News folder, as notes for Gemini.
+ * Bounded to the last 2 days / 300 files: listing the whole folder (a week of
+ * stories) on every briefing was part of the 6-minute timeouts. */
 function recentHeadlines_(max) {
   const news = getOrCreateRoot_().folders.News;
   const files = [];
-  const it = news.getFiles();
-  while (it.hasNext()) {
+  const since = new Date(Date.now() - 2 * 86400 * 1000);
+  const it = news.searchFiles('modifiedDate > "' + since.toISOString() + '" and trashed = false');
+  while (it.hasNext() && files.length < 300) {
     const f = it.next();
     if (f.getName().indexOf('_Briefing_') >= 0) continue;
     files.push(f);
@@ -1093,12 +1104,27 @@ function recentHeadlines_(max) {
   }).join('\n\n=====\n\n');
 }
 
+/* The briefing's own 6-hour timer (see installNewsTrigger). Skips if a news
+ * run is in progress; syncRssFeeds can still write one when it finishes fast. */
+function briefTrigger() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(0)) { Logger.log('Briefing skipped: another run is in progress'); return; }
+  try { geminiBrief_(false); } catch (err) { Logger.log('Briefing failed: ' + err); }
+  finally { lock.releaseLock(); }
+}
+
 function geminiBrief_(force) {
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty('GEMINI_API_KEY');
   if (!key) return null;
   const last = Number(props.getProperty('BRIEF_LAST') || 0);
   if (!force && Date.now() - last < BRIEF_HOURS * 3600 * 1000) return null;
+  /* Stamp the attempt BEFORE the slow work. BRIEF_LAST is only set on success,
+   * so a briefing that timed out used to be retried by every following news
+   * run, timing each of those out too. One attempt an hour at most. */
+  const lastTry = Number(props.getProperty('BRIEF_LAST_TRY') || 0);
+  if (!force && Date.now() - lastTry < 3600 * 1000) return null;
+  props.setProperty('BRIEF_LAST_TRY', String(Date.now()));
 
   const focus = props.getProperty('BRIEF_FOCUS') || BRIEF_FOCUS_DEFAULT;
   const tz = Session.getScriptTimeZone();
@@ -1140,7 +1166,7 @@ function geminiBrief_(force) {
 
 /** Full article text from a fetched page: its JSON-LD articleBody, or its paragraphs
  * (inside <article> when there is one). '' when the page gives nothing. */
-const FULL_TEXT_BUDGET_MS = 2 * 60 * 1000;   // Apps Script stops a run at 6 minutes; a slow batch can add a minute
+const FULL_TEXT_BUDGET_MS = 2 * 60 * 1000;   // article-page fetching only; the run's hard deadline is in syncRssFeedsRun_
 function articleText_(resp, link) {
   try {
     if (!resp) { Logger.log('  no answer from ' + (link || 'article page')); return ''; }
@@ -1224,10 +1250,19 @@ function ldArticleBody_(html) {
   return best.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/* budgetMs: how long to spend fetching whole articles. The timer gives none (3 minutes);
- * the Picco's "sync_news" gives a short one, since it waits at most 90 seconds.
- * Feeds are fetched all at once and article pages 10 at a time (UrlFetchApp.fetchAll),
- * so a run takes about a minute rather than one page after another. */
+/* budgetMs: how long to spend fetching whole articles. The timer gives none
+ * (FULL_TEXT_BUDGET_MS); the Picco's "sync_news" gives a short one, since it
+ * waits at most 90 seconds.
+ *
+ * Time discipline (137 "Exceeded maximum execution time" failures, Dec 2026):
+ * Apps Script kills a run at 6 minutes, and a killed run saves nothing after
+ * the kill point and stamps nothing, so the next run redoes the same work and
+ * dies the same way. So: one run at a time (script lock; overlapping timer +
+ * Picco runs used to double the Drive work), a hard deadline 2 minutes short
+ * of the limit after which no new work starts, feeds fetched in chunks from a
+ * persisted round-robin cursor, a cap on stories per run, and everything
+ * unfinished is simply rediscovered next run (unsaved stories are still new,
+ * unfilled ones still small). A run should end by choice, in ~1-4 minutes. */
 
 /* SMBC route B: the strip image lives in the RSS description HTML.
  * Extract it before stripHtml_ throws it away, save the image (WebP
@@ -1242,7 +1277,8 @@ function smbcFolder_(tree) {
   const sub = comics.getFoldersByName('smbc');
   return sub.hasNext() ? sub.next() : comics.createFolder('smbc');
 }
-function syncSmbc_(tree, entries, ns, started, budget) {
+/* deadlineMs: absolute time after which no new strip work starts. */
+function syncSmbc_(tree, entries, ns, deadlineMs) {
   const folder = smbcFolder_(tree);
   if (!folder) return 0;
   const have = {};
@@ -1284,10 +1320,18 @@ function syncSmbc_(tree, entries, ns, started, budget) {
                 hover: hoverM ? stripHtml_(hoverM[1]).trim() : '' });
   });
   if (!jobs.length) return 0;
+  /* At most a dozen strips a run (the rest are rediscovered next run), and
+   * none if the run is nearly out of time: one fetchAll of every missing
+   * strip used to be an unbounded tail on the whole sync. */
+  if (jobs.length > 12) jobs.length = 12;
+  if (Date.now() > deadlineMs - 20 * 1000) {
+    Logger.log('SMBC: deferred to the next run (news run nearly out of time)');
+    return 0;
+  }
   let saved = 0;
   const resps = fetchAllSafe_(jobs.map(function (j) { return j.img; }), false);
   jobs.forEach(function (j, i) {
-    if (Date.now() - started > budget) return;
+    if (Date.now() > deadlineMs) return;
     const resp = resps[i];
     if (!resp || resp.getResponseCode() !== 200) return;
     const blob = resp.getBlob();
@@ -1299,6 +1343,8 @@ function syncSmbc_(tree, entries, ns, started, budget) {
     saved++;
   });
   // Retention: newest SMBC_KEEP stems stay (names are date-prefixed).
+  // Only when something was saved and there's time: it re-lists the folder.
+  if (!saved || Date.now() > deadlineMs) return saved;
   const stems = {};
   const all = folder.getFiles();
   const files = [];
@@ -1321,28 +1367,45 @@ function syncSmbc_(tree, entries, ns, started, budget) {
 }
 
 function syncRssFeeds(budgetMs) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    Logger.log('News sync skipped: another run is already in progress');
+    return;
+  }
+  try { syncRssFeedsRun_(budgetMs); }
+  finally { lock.releaseLock(); }
+}
+
+function syncRssFeedsRun_(budgetMs) {
   const fromPicco = typeof budgetMs === 'number';
   const budget = fromPicco ? budgetMs : FULL_TEXT_BUDGET_MS;
   const started = Date.now();
+  /* Hard deadline: no new work starts after this. Timer runs get 4 minutes
+   * (2 clear of the 6-minute kill); a Picco-triggered run 70 s (it waits 90). */
+  const deadline = started + (fromPicco ? 70 * 1000 : 4 * 60 * 1000);
+  const reserve = fromPicco ? 25 * 1000 : 60 * 1000;   // room for one slow fetchAll batch
   const secs = function () { return Math.round((Date.now() - started) / 1000) + ' s'; };
+  const props = PropertiesService.getScriptProperties();
   Logger.log('News sync: starting');
   const tree = getOrCreateRoot_();
   const newsFolder = tree.folders.News;
 
-  // Old news goes (a minute at most per run: the rest next time).
+  // Old news goes (15 s / 100 files at most per run: the rest next time).
   const cutoff = new Date(Date.now() - MAX_NEWS_AGE_DAYS * 86400 * 1000);
   let trashed = 0;
   const old = newsFolder.searchFiles('modifiedDate < "' + cutoff.toISOString() + '" and trashed = false');
-  while (old.hasNext() && Date.now() - started < 60 * 1000) {
+  while (old.hasNext() && trashed < 100 && Date.now() - started < 15 * 1000) {
     old.next().setTrashed(true);
     trashed++;
   }
   if (trashed) Logger.log('Trashed ' + trashed + ' old stories (' + secs() + ')' + (old.hasNext() ? '; more next run' : ''));
 
-  // What's there already (the same story on a later day is no new file).
+  /* What's there already (the same story on a later day is no new file).
+   * Only the retained window: anything older is being trashed anyway, and
+   * listing a trash backlog on top of a week of stories was unbounded. */
   const existing = {};
   let listed = 0;
-  const it = newsFolder.searchFiles('trashed = false');
+  const it = newsFolder.searchFiles('modifiedDate > "' + cutoff.toISOString() + '" and trashed = false');
   while (it.hasNext()) {
     const f = it.next();
     existing[f.getName().replace(/^\d{4}-\d{2}-\d{2}_/, '')] = f;
@@ -1352,18 +1415,65 @@ function syncRssFeeds(budgetMs) {
   const cache = CacheService.getScriptCache();
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 
-  // 1. Every feed at once.
-  const feeds = enabledFeeds_();
-  Logger.log('Fetching ' + feeds.length + ' feeds...');
-  const feedResps = fetchAllSafe_(feeds.map(function (f) { return f.url; }), false);
-  Logger.log('Feeds fetched (' + secs() + ')');
-  let jobs = [], stats = {};
-  feeds.forEach(function (feed, i) {
+  /* 1. Feeds in parallel chunks of 6, starting from a persisted round-robin
+   * cursor. One fetchAll of all ~30 feeds let a single slow feed hold the
+   * whole run; now a slow chunk only delays its chunk, the deadline stops
+   * new chunks, and the cursor resumes at the first unfetched feed next run.
+   * A feed that keeps failing is skipped for 6 hours after 3 strikes. */
+  const failState = readJsonProp_('RSS_FEED_FAIL', {});
+  let failDirty = false;
+  const noteFeedResult = function (feed, ok) {
+    const s = failState[feed.id];
+    if (ok) {
+      if (s) { delete failState[feed.id]; failDirty = true; }
+      return;
+    }
+    const n = (s && s.n ? s.n : 0) + 1;
+    if (n >= 3) {
+      failState[feed.id] = { n: 0, until: Date.now() + 6 * 3600 * 1000 };
+      Logger.log(feed.name + ': failed 3 runs in a row; skipping it for 6 hours');
+    } else {
+      failState[feed.id] = { n: n, until: 0 };
+    }
+    failDirty = true;
+  };
+  let feeds = enabledFeeds_();
+  const skippedFeeds = [];
+  feeds = feeds.filter(function (f) {
+    const s = failState[f.id];
+    if (s && s.until > Date.now()) { skippedFeeds.push(f.name); return false; }
+    return true;
+  });
+  if (skippedFeeds.length) Logger.log('Skipping backed-off feeds: ' + skippedFeeds.join(', '));
+  let cursor = Number(props.getProperty('RSS_CURSOR') || 0);
+  if (!(cursor >= 0 && cursor < feeds.length)) cursor = 0;
+  const rotated = feeds.slice(cursor).concat(feeds.slice(0, cursor));
+  const feedResps = [];
+  let fetchedFeeds = 0;
+  Logger.log('Fetching ' + feeds.length + ' feeds (from #' + (cursor + 1) + ')...');
+  for (let i = 0; i < rotated.length; i += 6) {
+    if (i > 0 && Date.now() > deadline - reserve) {
+      Logger.log('Out of time: ' + (rotated.length - i) + ' feeds left for the next run');
+      break;
+    }
+    const chunk = rotated.slice(i, i + 6);
+    const resps = fetchAllSafe_(chunk.map(function (f) { return f.url; }), false);
+    chunk.forEach(function (f, k) { feedResps.push(resps[k]); });
+    fetchedFeeds += chunk.length;
+  }
+  if (feeds.length) {
+    props.setProperty('RSS_CURSOR', String((cursor + fetchedFeeds) % feeds.length));
+  }
+  const activeFeeds = rotated.slice(0, fetchedFeeds);
+  Logger.log('Feeds fetched: ' + fetchedFeeds + ' of ' + feeds.length + ' (' + secs() + ')');
+  let jobs = [], stats = {}, fillQueued = 0;
+  activeFeeds.forEach(function (feed, i) {
     stats[feed.name] = { added: 0, whole: 0, filled: 0 };
     const resp = feedResps[i];
-    if (!resp) { Logger.log(feed.name + ': no answer'); return; }
+    if (!resp) { Logger.log(feed.name + ': no answer'); noteFeedResult(feed, false); return; }
     if (resp.getResponseCode() !== 200) {
       Logger.log(feed.name + ': the feed answered ' + resp.getResponseCode() + ' (wrong address?)');
+      noteFeedResult(feed, false);
       return;
     }
     try {
@@ -1371,9 +1481,14 @@ function syncRssFeeds(budgetMs) {
       const ns = root.getNamespace();
       const channel = root.getChild('channel');
       const entries = channel ? channel.getChildren('item') : root.getChildren('entry', ns);
+      noteFeedResult(feed, true);   // answered AND parsed as a feed
       if (feed.id === 'smbc') {
         // Comic feed: strip images to Comics/smbc, not news text.
-        try { syncSmbc_(tree, entries, ns, started, budget); }
+        if (Date.now() > deadline - reserve) {
+          Logger.log('SMBC: deferred to the next run (news run nearly out of time)');
+          return;
+        }
+        try { syncSmbc_(tree, entries, ns, deadline - 30 * 1000); }
         catch (err) { Logger.log('SMBC: ' + err); }
         return;
       }
@@ -1388,10 +1503,12 @@ function syncRssFeeds(budgetMs) {
         const have = existing[key];
         if (have) {
           // Saved earlier with only the feed's summary: fill in the whole article, once.
-          if (!link || have.getSize() > 1500) return;
+          // Fill-ins are capped per run; the rest stay small and requeue next run.
+          if (!link || fillQueued >= 20 || have.getSize() > 1500) return;
           const tried = 'ft_' + Utilities.base64EncodeWebSafe(
               Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, link));
           if (cache.get(tried)) return;
+          fillQueued++;
           jobs.push({ feed: feed, title: title, body: body, link: link, have: have, tried: tried });
           return;
         }
@@ -1400,20 +1517,37 @@ function syncRssFeeds(budgetMs) {
       });
     } catch (err) {
       Logger.log(feed.name + ': ' + err);
+      noteFeedResult(feed, false);
     }
   });
+  if (failDirty) props.setProperty('RSS_FEED_FAIL', JSON.stringify(failState));
   // Round-robin across feeds, so the time budget reaches every feed (see orderJobs_).
   jobs = orderJobs_(jobs);
+  /* Cap the run's work: ~30 feeds x 8 stories is up to 240 jobs, far more
+   * than one run can fetch and save. The rest are rediscovered next run
+   * (unsaved = still new, unfilled = still small), round-robin so every
+   * feed's newest stories make the cut. */
+  const maxJobs = fromPicco ? 24 : 48;
+  if (jobs.length > maxJobs) {
+    Logger.log('Capping this run at ' + maxJobs + ' stories; ' +
+        (jobs.length - maxJobs) + ' left for the next run');
+    jobs = jobs.slice(0, maxJobs);
+  }
   Logger.log(jobs.filter(function (j) { return !j.have; }).length + ' new stories, ' +
       jobs.filter(function (j) { return j.have; }).length + ' to fill in (' + secs() + ')');
 
-  // 2. Article pages, 5 at a time, while there's time. Links to files (PDFs, videos:
-  // Hacker News has them) aren't fetched: they can be huge and hold up the batch.
+  /* 2. Article pages, 5 at a time, while there's time. A batch only starts
+   * if it can plausibly finish and still leave room to save: fetchAll waits
+   * for its slowest page, so starting one near the deadline was how runs
+   * crossed 6 minutes. Links to files (PDFs, videos: Hacker News has them)
+   * aren't fetched: they can be huge and hold up the batch. */
   const BATCH = 5;
+  const pageDeadline = Math.min(started + budget, deadline - reserve);
   let fetched = 0;
   const isPage = function (u) { return /^https?:/i.test(u) && !/\.(pdf|zip|gz|mp3|mp4|mov|webm|png|jpe?g|gif|epub|exe|dmg|iso)(\?|#|$)/i.test(u); };
-  for (let i = 0; i < jobs.length && Date.now() - started < budget; i += BATCH) {
+  for (let i = 0; i < jobs.length && Date.now() < pageDeadline; i += BATCH) {
     const batch = jobs.slice(i, i + BATCH).filter(function (j) { return j.link && isPage(j.link); });
+    if (!batch.length) { fetched = i + BATCH; continue; }
     Logger.log('  fetching ' + batch.map(function (j) { return j.link.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40); }).join(', '));
     const t0 = Date.now();
     const pages = fetchAllSafe_(batch.map(function (j) { return j.link; }), true);
@@ -1425,17 +1559,18 @@ function syncRssFeeds(budgetMs) {
     });
     fetched = i + BATCH;
     Logger.log('  article pages ' + Math.min(fetched, jobs.length) + ' of ' + jobs.length + ' (' + secs() + ')');
-    if (Date.now() - t0 > 45 * 1000) {   // a site that barely answers: no more pages this run
+    if (Date.now() - t0 > 30 * 1000) {   // a site that barely answers: no more pages this run
       Logger.log('  that batch took ' + Math.round((Date.now() - t0) / 1000) + ' s: stopping page fetches for this run');
       break;
     }
   }
 
-  // 3. Save (stopping at 5 minutes: Apps Script ends a run at 6).
+  /* 3. Save, stopping at the hard deadline (4 minutes on the timer, 2 clear
+   * of the 6-minute kill). Unsaved stories are rediscovered next run. */
   Logger.log('Saving (' + secs() + ')');
   let unsaved = 0;
   jobs.forEach(function (j) {
-    if (Date.now() - started > 5 * 60 * 1000) { unsaved++; return; }
+    if (Date.now() > deadline) { unsaved++; return; }
     const full = j.full || '';
     const st = stats[j.feed.name];
     if (j.have) {
@@ -1461,8 +1596,13 @@ function syncRssFeeds(budgetMs) {
   if (fetched < jobs.length) Logger.log('Out of time for whole articles: ' + (jobs.length - Math.min(fetched, jobs.length)) + ' left for the next run');
   Logger.log('News sync took ' + Math.round((Date.now() - started) / 1000) + ' s');
 
-  // The briefing last: it's written from the stories just saved.
-  if (!fromPicco && Date.now() - started < 4 * 60 * 1000) {
+  /* The briefing last, and only on a fast run: it's written from the stories
+   * just saved, but a Gemini call (with retries) is unbounded, and starting
+   * one at 4 minutes was a direct route past the 6-minute kill. Its own
+   * 6-hour timer (briefTrigger) is the normal path; this is a bonus when
+   * the news run finished quickly. geminiBrief_ stamps its attempt first,
+   * so a failure here can't poison the next runs. */
+  if (!fromPicco && Date.now() - started < 75 * 1000) {
     try { geminiBrief_(false); } catch (err) { Logger.log('Briefing skipped: ' + err); }
   }
 }
@@ -1552,7 +1692,7 @@ const AI_TASKS = {
   recap:   'Recap the story so far from this page and the title, without spoilers beyond it. Plain text, under 150 words.',
   define:  'Pick the two or three hardest words on this page and define each in one line. Plain text.',
   next:    'Suggest three things to read next, one line each with a reason. Plain text.',
-  note:    'Write one short, warm line (under 12 words) from Inko, a small ink-drop pet on an e-reader, for its sleep screen.',
+  note:    'Write one short, warm line (under 12 words) from dash, a small ink-drop pet on an e-reader, for its sleep screen.',
   app:     'Write a Picco Store app as JSON only, no prose. Use one of: ' +
            '{"type":"checklist","name":...,"items":[...]}, {"type":"flashcards","name":...,"cards":[[front,back],...]}, ' +
            '{"type":"quotes","name":...,"lines":[...]}, {"type":"timer","name":...,"minutes":[...]}, ' +
