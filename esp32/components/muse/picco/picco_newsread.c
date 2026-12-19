@@ -63,11 +63,26 @@ static bool swap_in(const char *tmp, const char *dest)
     return false;
 }
 
+/* Crash mid-swap parks the only copy in .bak (main renamed
+ * away, tmp not yet in): restore it before reading/appending,
+ * else the list reads empty and the next save/append orphans
+ * the parked copy for good. */
+static void restore_bak(const char *dest)
+{
+    struct stat st;
+    if (stat(dest, &st) == 0) return;
+    char bak[224];
+    if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
+        return;
+    if (stat(bak, &st) == 0) rename(bak, dest);
+}
+
 static void load(void)
 {
     if (s_loaded || !picco_sd_mounted()) return;
     if (!s_read) s_read = (read_t *)heap_caps_calloc(MAX_READ, sizeof(read_t), MALLOC_CAP_SPIRAM);
     if (!s_read) return;
+    restore_bak(READ_FILE);
     FILE *f = fopen(READ_FILE, "r");
     if (!f) {
         if (errno == ENOENT) s_loaded = true;   /* genuinely no file yet; other errors retry */
@@ -137,6 +152,7 @@ static void save(void)
 static void note_gone(const char *path)
 {
     if (strchr(path, '\n') || strchr(path, '\r')) return;   /* would split the list */
+    restore_bak(GONE_FILE);
     struct stat st;
     if (stat(GONE_FILE, &st) == 0 && st.st_size > GONE_MAX_BYTES) {
         /* Keep the newer half. */
@@ -145,7 +161,10 @@ static void note_gone(const char *path)
         if (buf) {
             size_t n = fread(buf, 1, (size_t)st.st_size, in);
             buf[n] = '\0';
-            char *half = strchr(buf + n / 2, '\n');
+            /* Short read: compacting from a torn copy would drop
+             * deleted names and sync would resurrect them. */
+            char *half = n == (size_t)st.st_size
+                             ? strchr(buf + n / 2, '\n') : NULL;
             if (half) {   /* only replace once the newer half is known to exist */
                 FILE *out = fopen(GONE_FILE ".tmp", "w");
                 if (out) {
@@ -171,6 +190,7 @@ void picco_news_mark_read(const char *path)
     if (!is_news(path) || strlen(path) >= sizeof(s_read[0].path)) return;
     lock();
     load();
+    if (!s_loaded) { unlock(); return; }   /* a later reload would erase this mark */
     bool have = false;
     for (int i = 0; i < s_n && !have; ++i) have = strcmp(s_read[i].path, path) == 0;
     if (!have && s_read) {
@@ -208,6 +228,7 @@ int picco_news_purge(const char *keep_path)
 {
     lock();
     load();
+    if (!s_loaded) { unlock(); return 0; }   /* partial list: don't delete from it */
     long long now = (long long)time(NULL);
     bool sane = now >= SANE_EPOCH;
     int deleted = 0, w = 0;
@@ -381,6 +402,7 @@ int picco_news_delete_all_read(void)
 {
     lock();
     load();
+    if (!s_loaded) { unlock(); return 0; }
     int deleted = 0, w = 0;
     for (int i = 0; i < s_n; ++i) {
         if (remove(s_read[i].path) == 0 || errno == ENOENT) {
@@ -405,6 +427,7 @@ void picco_lib_note_deleted(const char *path, bool is_dir)
     if (!path || strncmp(path, "/sdcard/", 8) != 0 || !path[8] ||
         strchr(path, '\n') || strchr(path, '\r')) return;
     lock();
+    restore_bak(LIB_GONE_FILE);
     mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen(LIB_GONE_FILE, "a");
     if (f) {
@@ -420,6 +443,7 @@ static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0}, {LIB_GONE_FILE, NULL,
 
 static void gone_refresh(gone_list_t *g)
 {
+    restore_bak(g->file);
     struct stat st;
     if (stat(g->file, &st) != 0) {
         free(g->buf);
@@ -489,6 +513,7 @@ void picco_undelete(const char *rel_path)
     lock();
     const char *files[2] = {GONE_FILE, LIB_GONE_FILE};
     for (int i = 0; i < 2; i++) {
+        restore_bak(files[i]);
         FILE *f = fopen(files[i], "r");
         if (!f) continue;
         /* stream-rewrite via tmp, dropping exact + folder matches */
@@ -529,7 +554,8 @@ void picco_undelete(const char *rel_path)
             else fputs(line, o);
         }
         fclose(f);
-        bool write_ok = !ferror(o) && fclose(o) == 0;
+        bool write_ok = !ferror(o);
+        if (fclose(o) != 0) write_ok = false;
         if (changed && write_ok) {
             if (!swap_in(tmp, files[i])) remove(tmp);
         } else {

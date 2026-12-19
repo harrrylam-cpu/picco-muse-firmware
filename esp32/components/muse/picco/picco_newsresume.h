@@ -448,11 +448,16 @@ static inline int picco_news_merge_roll_append(
         while (picco_news__next_span(&cur, &span)) {
             old_total++;
             if (no == 160) {
-                for (int i = 80; i < no; i++) {
-                    old_hash[i - 80] = old_hash[i];
-                    old_len[i - 80] = old_len[i];
+                /* Keep the LAST 160 hashes/lengths whole: dropping
+                 * 80 at a time left the window short of keep_old
+                 * for >160-article raw archives, so the byte-cap
+                 * math undercounted and kept articles failed to
+                 * write. Shift by one (n is small). */
+                for (int i = 1; i < no; i++) {
+                    old_hash[i - 1] = old_hash[i];
+                    old_len[i - 1] = old_len[i];
                 }
-                no -= 80;
+                no--;
             }
             old_hash[no] = span.head_hash;
             old_len[no] = span.len > 0xffffffffu ? 0xffffffffu

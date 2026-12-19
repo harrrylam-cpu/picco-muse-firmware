@@ -195,6 +195,21 @@ int main(void)
         assert(strstr(merged, "Fresh headline number 0") == merged);
         assert(strstr(merged, "Cached headline number 39") != NULL);
         assert(strstr(merged, "Cached headline number 40") == NULL);
+        /* Roll-append over a >160-article raw archive: keep the
+         * last 99 + 1 new, dropped counts every front article */
+        static char huge[65536];
+        size_t uh = 0;
+        for (int i = 0; i < 200; i++)
+            uh += (size_t)snprintf(huge + uh, sizeof(huge) - uh,
+                                   "Archive headline number %d\n- a\n\n", i);
+        n = picco_news_merge_roll_append(merged, sizeof(merged), huge,
+                                         "Brand new headline here\n- a\n",
+                                         100, &dropped, &added);
+        assert(n == 100 && added == 1 && dropped == 101);
+        assert(strstr(merged, "Archive headline number 101") == merged);
+        assert(strstr(merged, "Archive headline number 100\n") == NULL);
+        assert(strstr(merged, "Brand new headline here") != NULL);
+        assert(picco_news_article_count(merged) == 100);
     }
 
     puts("newsresume ok");

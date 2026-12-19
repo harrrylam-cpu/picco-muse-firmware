@@ -76,6 +76,24 @@ static void fetch_task(void *arg)
     if (f && fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
     if (err == ESP_OK && (total == 0 ||
                           (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
+    if (err == ESP_OK) {
+        /* A captive portal / proxy error page answers 200 with
+         * HTML: it must not replace the cached briefing. The
+         * real file holds headline + "- " bullet articles. */
+        char *chk = (char *)heap_caps_calloc(1, BRIEFING_MAX + 1,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        FILE *rf = chk ? fopen(tmp, "rb") : NULL;
+        if (!rf) {
+            err = ESP_FAIL;
+        } else {
+            size_t got = fread(chk, 1, BRIEFING_MAX, rf);
+            fclose(rf);
+            chk[got] = '\0';
+            if (got != total || picco_news_article_count(chk) < 1)
+                err = ESP_FAIL;
+        }
+        free(chk);
+    }
     if (c) esp_http_client_cleanup(c);
     if (err == ESP_OK) {
         /* .bak swap: FAT rename won't overwrite, and remove-first

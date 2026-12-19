@@ -14281,8 +14281,11 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     if (total <= 0 || !tmp[0]) { free(tmp); return false; }
     memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
     free(tmp);
+    /* Epoch is the Fresh-news preload stamp: a themed top-up
+     * must not make a Trivia archive look like fresh news. */
     time_t now = time(nullptr);
-    if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
+    if (!news_themed() && now > 1700000000)
+        s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
     if (prepend) {
         if (jump || s_news_page <= 0) news_set_page(0);
@@ -14346,6 +14349,15 @@ static int news_preload_adopt(void)
     s_news_live_seen_hash = picco_news_hash(body);
     if (!news_merge_into_archive(body, true, true)) {
         if (!news_ensure_archive()) return 0;
+        /* No bullet articles in the reply (dash asked a question
+         * back, error text): never replace up to 100 ready
+         * articles with it. Raw-adopt only into an empty archive. */
+        if (s_news_archive[0]) {
+            ESP_LOGW("picco.hub",
+                     "quiet news preload: no articles in reply, keeping %d",
+                     news_archive_count());
+            return news_archive_count();
+        }
         strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
         time_t now = time(nullptr);
         if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
@@ -14639,22 +14651,39 @@ static void open_dash_news(bool force)
 {
     s_news_mode = true;
     bool was_themed = news_themed();
-    strlcpy(s_news_theme, "Fresh news", sizeof(s_news_theme));
-    s_news_theme_prompt[0] = '\0';
+    char prev_theme[16], prev_prompt[160];
+    strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
+    strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
     news_load_state();
     news_prefs_load();
     s_news_offsets[0] = 0;
     s_news_topup_attempts = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
+    if (was_themed && st.busy) {
+        /* A themed turn is still in flight: clearing the theme
+         * here adopted its reply as Fresh news, and the next
+         * open topped the Trivia archive up with news. Stay on
+         * the themed page until it lands. */
+        toast("dash is fetching - one moment");
+        enter_page(HUB_MUSE_CHAT);
+        return;
+    }
+    strlcpy(s_news_theme, "Fresh news", sizeof(s_news_theme));
+    s_news_theme_prompt[0] = '\0';
     bool have_batch = s_news_archive && s_news_archive[0] && !was_themed;
-    if (was_themed && s_news_archive && s_news_archive[0] && !st.busy) {
+    if (was_themed && s_news_archive && s_news_archive[0]) {
         /* Archive holds a Trivia/Adventure/History batch: push it
          * to Back history and fetch news, never top it up with
          * news articles or show it as Fresh news. */
         news_begin_new_batch();
         if (picco_muse_fresh_news() != ESP_OK) {
             s_news_expect_new = false;
+            /* Fetch never started: the archive is still the themed
+             * batch, so the theme must say so again. */
+            strlcpy(s_news_theme, prev_theme, sizeof(s_news_theme));
+            strlcpy(s_news_theme_prompt, prev_prompt,
+                    sizeof(s_news_theme_prompt));
             toast("dash is busy or offline");
         }
         enter_page(HUB_MUSE_CHAT);
@@ -14696,20 +14725,37 @@ static void open_dash_news(bool force)
 static void open_dash_prompt(const char *title, const char *choice)
 {
     s_news_mode = true;
-    if (title != s_news_theme)
-        strlcpy(s_news_theme, title, sizeof(s_news_theme));
-    if (choice != s_news_theme_prompt)
-        strlcpy(s_news_theme_prompt, choice,
-                sizeof(s_news_theme_prompt));
+    char prev_theme[16], prev_prompt[160];
+    strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
+    strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
+    char want_theme[16], want_prompt[160];
+    strlcpy(want_theme, title, sizeof(want_theme));
+    strlcpy(want_prompt, choice, sizeof(want_prompt));
     news_load_state();
     news_prefs_load();   /* thumbs prefs feed themed batches too */
     s_news_offsets[0] = 0;
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
-    if (st.busy) { toast("dash is busy"); enter_page(HUB_MUSE_CHAT); return; }
+    if (st.busy) {
+        /* Switching theme mid-turn relabelled the in-flight
+         * reply (and the archive) with the new theme. */
+        if (strcmp(want_theme, prev_theme) != 0 ||
+            strcmp(want_prompt, prev_prompt) != 0)
+            toast("dash is fetching - one moment");
+        enter_page(HUB_MUSE_CHAT);
+        return;
+    }
+    strlcpy(s_news_theme, want_theme, sizeof(s_news_theme));
+    strlcpy(s_news_theme_prompt, want_prompt,
+            sizeof(s_news_theme_prompt));
     news_begin_new_batch();
-    if (picco_muse_tap_option(choice, !news_themed()) != ESP_OK) {
+    if (picco_muse_tap_option(want_prompt, !news_themed()) != ESP_OK) {
         s_news_expect_new = false;
+        /* Fetch never started: archive is still the previous
+         * batch, restore its theme instead of mislabelling it. */
+        strlcpy(s_news_theme, prev_theme, sizeof(s_news_theme));
+        strlcpy(s_news_theme_prompt, prev_prompt,
+                sizeof(s_news_theme_prompt));
         toast("dash is busy or offline");
     }
     enter_page(HUB_MUSE_CHAT);
@@ -14977,14 +15023,20 @@ static void render_muse_chat(Screen &screen)
             bool jump = s_news_prepend_jump;
             s_news_prepend_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
-            if (!news_merge_into_archive(body, true, jump)) {
+            if (news_merge_into_archive(body, true, jump)) {
+                toast(jump ? "Newest articles" : "Newest added at top");
+            } else if (!s_news_archive[0]) {
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
                 time_t now = time(nullptr);
                 if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
                 news_set_page(0);
                 news_save_state();
+                toast(jump ? "Newest articles" : "Newest added at top");
+            } else {
+                /* Reply held no bullet articles: keep the ready
+                 * archive instead of replacing it with junk. */
+                toast("No new articles - keeping cached");
             }
-            toast(jump ? "Newest articles" : "Newest added at top");
             /* Top-up chain resumes on the next page advance, so
              * the grid is not dead while batches chain-fetch. */
         } else if (s_news_append_pending && !st.busy && live &&
@@ -14995,7 +15047,11 @@ static void render_muse_chat(Screen &screen)
              * the place, keep loading toward 100. */
             s_news_append_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
-            if (!news_merge_into_archive(body, false, false)) {
+            if (!news_merge_into_archive(body, false, false) &&
+                picco_news_article_count(body) > 0) {
+                /* Merge only failed on allocation: raw-append the
+                 * real articles. A no-article reply is dropped,
+                 * not glued onto the archive as a junk page. */
                 size_t used = strlen(s_news_archive);
                 if (picco_news_append_fits(used, strlen(body),
                                            NEWS_ARCHIVE_MAX)) {
@@ -15038,7 +15094,8 @@ static void render_muse_chat(Screen &screen)
             s_news_adopting = st.busy;
             s_news_live_seen_hash = picco_news_hash(body);
             news_save_state();
-        } else if (picco_news_orphan_rescue(st.busy, st.ok && st.news && live,
+        } else if (!news_themed() &&
+                   picco_news_orphan_rescue(st.busy, st.ok && st.news && live,
                                             picco_news_hash(body),
                                             picco_news_hash(s_news_archive),
                                             s_news_live_seen_hash) &&
@@ -15046,15 +15103,17 @@ static void render_muse_chat(Screen &screen)
             /* Late/orphaned reply (flags cleared by an overlap tap
              * or a timeout the reply beat): adopt it, once. Fresh
              * news merges over the cached archive instead of
-             * replacing up to 100 ready articles. */
+             * replacing up to 100 ready articles. Never into a
+             * themed archive: that relabelled news as Trivia. */
             s_news_live_seen_hash = picco_news_hash(body);
-            if (news_themed() || !s_news_archive[0] ||
-                !news_merge_into_archive(body, true, false)) {
+            if (news_merge_into_archive(body, true, false)) {
+                toast("dash reply arrived");
+            } else if (!s_news_archive[0]) {
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
                 news_set_page(0);
                 news_save_state();
+                toast("dash reply arrived");
             }
-            toast("dash reply arrived");
         }
         if (!st.busy && s_news_expect_new &&
             (!live || !body_has_text ||
@@ -15453,6 +15512,11 @@ static void render_muse_chat(Screen &screen)
     if (s_news_has_next)
         draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
                     "Next >", ACT_PICCO_NEWS_NEXT);
+    else if (s_news_mode && s_news_total > 0)
+        /* End of the cached run: loading more was swipe/side-key
+         * only once Next vanished. Tap-driven (Harry). */
+        draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
+                    "More >", ACT_PICCO_NEWS_NEXT);
 }
 
 static void render_opds(Screen &screen)
