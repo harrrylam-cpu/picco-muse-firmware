@@ -1,139 +1,122 @@
-dash briefing - Sat Dec 19, 2026, 1:08 p.m. MST
+dash briefing - Sat Dec 19, 2026, 2:53 p.m. MST
 
-Hey Harry - dash here, Saturday early
-afternoon. Whitecaps parade at 2 p.m.,
-the Coquihalla has reopened, France's
-cost-of-living protests drew about
-73,000 people with arrests up to 662,
-and Jump Festa added a Naruto
-25th-anniversary anime.
+Hey Harry - dash here, Saturday
+afternoon. The Whitecaps parade is
+rolling downtown now, police are
+warning about a west-side break-in
+suspect, Hormuz attacks have passed
+200, and Kagurabachi has a date.
 
 - VANCOUVER: The Whitecaps are MLS Cup
   champions for the first time,
   beating the New England Revolution
   1-0 at BC Place. Mathias Laborda
-  tapped in Emmanuel Sabbi's cross in
-  the 63rd minute and was final MVP,
-  before a record 54,620
-  (MLSSoccer.com, TSN). Parade today
-  2 p.m. PT: Davie St./Pacific Blvd.
-  to Plaza of Nations, with bus
-  diversions 1:30-3 p.m. (Whitecaps
-  FC, Daily Hive, TransLink).
+  scored in the 63rd minute and was
+  final MVP, before a record 54,620
+  (MLSSoccer.com, TSN). The victory
+  parade set off at 2 p.m. PT from
+  Davie St./Pacific Blvd. to Plaza
+  of Nations, with bus diversions
+  1:30-3 p.m. (Whitecaps FC, Daily
+  Hive, TransLink).
 
-- RICHMOND/VANCOUVER: B.C. scrapped
-  the George Massey Tunnel replacement
-  for a 10-lane Delta-Richmond Fraser
-  River bridge, business case due 2027
-  (BC Gov News, CBC). B.C. lifted the
-  student-loan freeze at 185 private
-  post-secondary locations; payments
-  could flow next week while KPMG
-  helps review irregularities (BC Gov
-  News, Canadian Press). Extra shelters
-  open through Dec. 21 (City of
-  Vancouver). The Coquihalla reopened
-  both ways Saturday after an overnight
+- VANCOUVER/RICHMOND: Vancouver
+  police seek the "Blue Glove Man,"
+  linked to at least 39 west-side
+  break-and-enters since 2025, often
+  late at night while people slept;
+  latest Dec. 15 on W. 59th Ave.
+  Lock doors even at home (Vancouver
+  Police Department). Richmond RCMP
+  arrested 21 people in Dec. 8 and
+  11 retail-theft operations,
+  recovering about $2,700 in goods
+  (CityNews Vancouver).
+
+- B.C.: The Coquihalla reopened both
+  ways Saturday after an overnight
   Hope-Merritt closure; Hwy. 1
-  Revelstoke-Golden stayed closed for
-  avalanche control (Canadian Press,
-  DriveBC). Grouse/Cypress opened
-  early after 30+ cm snow; Grouse
-  Grind closed (CityNews Vancouver).
-
-- RICHMOND: Steveston Community
-  Centre/library opens in spring, not
-  December, while timber floors dry;
-  $90-million budget holds (City of
-  Richmond, Richmond News). Weekend:
-  Executive Hotel holiday market Dec.
-  19-20 (Richmond News). No. 9
-  Restaurant at Lansdowne closes Dec.
-  28 (Richmond News).
+  Revelstoke-Golden stayed closed
+  for avalanche control, and Hwy. 4
+  reopened single-lane after a
+  landslide (Canadian Press,
+  DriveBC). Avalanche Canada rates
+  coastal alpine danger high on a
+  thin, weak snowpack, with more
+  South Coast snow near Christmas
+  (Delta Optimist). Extra Vancouver
+  shelters open through Dec. 21
+  (City of Vancouver). Steveston
+  Community Centre/library opens in
+  spring, not December (City of
+  Richmond, Richmond News).
 
 - CANADA: Two women were shot outside
   a downtown Toronto hotel near
   Richmond St. W./University Ave.
-  about 6:55 a.m. EST; one is critical,
-  the other expected to recover, and
-  police recovered a firearm (Toronto
-  Police, CityNews Toronto). PM Mark
-  Carney says a Canada-U.S. tariff deal
-  is "almost there," work continuing
-  over the holidays, maybe not final
-  until the new year (CBC News,
-  Bloomberg).
-
-- CANADA: Supreme Court struck down
-  Quebec's random traffic stop law,
-  Quebec v. Luamba (2026 SCC 45), as
-  violating Charter rights (Supreme
-  Court of Canada, Canadian Press).
-  Canada launched its first TB
-  Elimination Strategy: Inuit Nunangat
-  by 2030, nationwide by 2050 (PHAC).
-  Toronto fired TTC CEO Mandeep Lali
-  over $40M+ sole-source contracts;
-  COO Fort Monaco is acting CEO
-  (CityNews Toronto).
+  about 6:55 a.m. EST; one is
+  critical, the other expected to
+  recover (Toronto Police, CityNews
+  Toronto). PM Mark Carney says a
+  Canada-U.S. tariff deal is "almost
+  there," work continuing over the
+  holidays (CBC News, Bloomberg).
+  The Supreme Court struck down
+  Quebec's random traffic stop law
+  (Supreme Court of Canada,
+  Canadian Press).
 
 - WORLD: France's cost-of-living
   protests drew an estimated 73,000
-  people Saturday, including 5,500 in
-  Paris, against 70,000 deployed police;
-  662 were arrested by evening, tear
-  gas was fired, and no serious
-  violence or looting was reported
-  (Reuters). Romania accused Russia of
-  drone attacks on three merchant
-  ships off its Black Sea coast; the
-  EU condemned them (Reuters).
-  Overnight into Dec. 19, Russia fired
-  3 ballistic missiles and 155 drones
-  at Ukraine, 126 downed (Reuters).
-  Iran struck at least eight oil
-  tankers in 24 hours around the
-  Strait of Hormuz, Brent near $90
-  (Reuters, Al Jazeera).
+  people Saturday; 662 were arrested
+  by evening and tear gas was fired
+  (Reuters). Attacks on commercial
+  ships around the Strait of Hormuz
+  have passed 200 since the regional
+  war began, with at least 27
+  seafarers killed (AFP). Ukraine
+  says it struck the Ilsky oil
+  refinery in southern Russia,
+  starting fires (Ukraine General
+  Staff, Bloomberg); Russian strikes
+  killed one person in Zaporizhzhia
+  (regional governor, via AP).
 
 - TECH: OpenAI launched GPT-Live-1.2
   Dec. 18: ChatGPT voice can listen,
   speak and watch camera/screen at
-  once, default for paid iOS/Android
-  (OpenAI, TechCrunch). Google
-  launched cheaper Gemini Helium Dec.
-  18 (CNBC Tech). Meta released Muse
-  Glimmer 1.5 (30B, Apache 2.0);
-  Anthropic released Rattle and will
-  block LLM-pretraining help in its
-  next Opus (Medium, Anthropic).
-  EU fined TikTok 1.91B euros over
-  addictive design; TikTok will
-  appeal (European Commission).
+  once (OpenAI, TechCrunch). Google
+  launched cheaper Gemini Helium
+  Dec. 18 (CNBC Tech). Anthropic
+  released Rattle and will block
+  LLM-pretraining help in its next
+  Opus (Anthropic). The EU fined
+  TikTok 1.91B euros over addictive
+  design; TikTok will appeal
+  (European Commission).
 
-- MANGA: Jump Festa '27: a fifth My
-  Hero Academia film is in production,
+- MANGA: Jump Festa '27: Kagurabachi
+  premieres April 3, 2027, with a
+  new trailer (Jump Festa live
+  coverage). A fifth My Hero
+  Academia film is in production,
   original story by Kohei Horikoshi,
-  chief executive producer for the
-  first time, no date yet (Anime News
-  Network). Jujutsu Kaisen Season 4,
-  The Culling Game Part 2, premieres
-  October 2027 with a new trailer
-  (Anime News Network). Naruto gets a
-  new 25th-anniversary anime for 2027,
-  plus Masashi Kishimoto's Naruto:
-  Shadow Rising weekly manga in 2027
-  (Screen Rant, Anime News Network).
-  Sakamoto Days Season 2 trailer
-  dropped; premiere Jan. 18, 2027 on
-  Netflix (Jump Festa live coverage).
+  no date yet (Anime News Network).
+  Jujutsu Kaisen Season 4 premieres
+  October 2027 (Anime News Network).
+  Naruto gets a 25th-anniversary
+  anime and Masashi Kishimoto's
+  Shadow Rising manga in 2027
+  (Anime News Network). Sakamoto
+  Days Season 2 lands Jan. 18, 2027
+  on Netflix (Jump Festa coverage).
 
-That's Saturday early afternoon, Harry.
+That's Saturday afternoon, Harry.
 Tap a branch and I'll dig in.
 - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Whitecaps parade today: route and timing
-4. Jump Festa: Naruto, My Hero, Jujutsu Kaisen
+3. Whitecaps parade: route and timing
+4. Jump Festa: Kagurabachi, Naruto, My Hero
