@@ -1,0 +1,109 @@
+/* Reader paging / chapter / BMP-fit arithmetic (pure, host-tested). */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Where a chapter jump lands. chaps[] are chapter start offsets in
+ * ascending order; with at most one chapter the jump is a 10% step.
+ * Returns false (and leaves *out alone) at the first/last chapter,
+ * so the UI can say so instead of redrawing the same page. */
+static inline bool picco_reader_chapter_target(const uint32_t *chaps, int n,
+                                               size_t offset, int dir,
+                                               size_t len, size_t *out)
+{
+    if (!out || len == 0 || offset >= len) return false;
+    size_t target = offset;
+    if (chaps && n > 1) {
+        if (dir > 0) {
+            /* Strictly past the current offset: a page that ends one
+             * byte before a heading is not in that chapter yet, and
+             * the old "> offset + 1" skipped the heading entirely. */
+            bool found = false;
+            for (int i = 0; i < n; ++i) {
+                if ((size_t)chaps[i] > offset) {
+                    target = chaps[i];
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        } else {
+            int cur = -1;
+            for (int i = 0; i < n; ++i) {
+                if ((size_t)chaps[i] <= offset) cur = i;
+            }
+            /* Well into a chapter: back to its start; at its start:
+             * the one before. */
+            if (cur >= 0 && offset - (size_t)chaps[cur] > 200)
+                target = chaps[cur];
+            else if (cur > 0)
+                target = chaps[cur - 1];
+            else
+                target = 0;
+        }
+    } else {
+        size_t step = len / 10;
+        if (step == 0) step = 1;   /* a tiny book still moves */
+        if (dir > 0) {
+            if (offset + step >= len) return false;
+            target = offset + step;
+        } else {
+            target = offset > step ? offset - step : 0;
+        }
+    }
+    if (target == offset || target >= len) return false;
+    *out = target;
+    return true;
+}
+
+/* Previous-page start when there is no page history (just resumed):
+ * step back roughly one page, then snap to a word boundary so the
+ * page does not start mid-word. CJK/long-token text with no nearby
+ * delimiter keeps the raw step (snapped off a UTF-8 continuation). */
+static inline size_t picco_reader_prev_snap(const char *buf, size_t offset,
+                                            size_t approx)
+{
+    if (!buf || offset == 0) return 0;
+    if (approx == 0) approx = 650;
+    if (offset <= approx) return 0;
+    size_t t = offset - approx;
+    while (t > 0 && ((unsigned char)buf[t] & 0xC0) == 0x80) t--;
+    for (size_t i = t; i > 0 && t - i < 48; --i) {
+        char c = buf[i - 1];
+        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') return i;
+    }
+    return t;
+}
+
+/* Fit w x h into W x H keeping shape (upscaling small pages too:
+ * a 240x400 BMP used to sit in the top-left corner), centred. */
+static inline void picco_bmp_fit_dims(int w, int h, int W, int H,
+                                      int *dw, int *dh, int *ox, int *oy)
+{
+    int fw = W, fh = H;
+    if (w > 0 && h > 0 && W > 0 && H > 0) {
+        fh = (int)((int64_t)h * W / w);
+        if (fh > H) {
+            fh = H;
+            fw = (int)((int64_t)w * H / h);
+        }
+        if (fw < 1) fw = 1;
+        if (fh < 1) fh = 1;
+        if (fw > W) fw = W;
+        if (fh > H) fh = H;
+    }
+    if (dw) *dw = fw;
+    if (dh) *dh = fh;
+    if (ox) *ox = (W - fw) / 2;
+    if (oy) *oy = (H - fh) / 2;
+}
+
+#ifdef __cplusplus
+}
+#endif

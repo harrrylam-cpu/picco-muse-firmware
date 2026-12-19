@@ -951,6 +951,17 @@ esp_err_t picco_cbz_open(const char *path)
 
 int picco_cbz_page_count(void) { return s_cbz_count; }
 
+/* Entry basename of page idx (footer / couldn't-show placeholder);
+ * "" when out of range. Points into the open archive's table. */
+const char *picco_cbz_page_name(int idx)
+{
+    if (idx < 0 || idx >= s_cbz_count || !s_cbz_pages || !s_cbz.ents)
+        return "";
+    const char *name = s_cbz.ents[s_cbz_pages[idx]].name;
+    const char *slash = strrchr(name, '/');
+    return slash ? slash + 1 : name;
+}
+
 typedef struct {
     const uint8_t *data;
     size_t len, pos;

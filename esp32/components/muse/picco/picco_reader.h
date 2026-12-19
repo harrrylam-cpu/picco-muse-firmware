@@ -75,8 +75,9 @@ const char *picco_reader_title(void);
 const char *picco_reader_page_text(size_t *out_offset, size_t *out_total);
 void picco_reader_next_page(size_t chars_shown);
 void picco_reader_prev_page(size_t approx_chars);
-/* Long press: the next (dir > 0) or previous chapter, or 10% on without chapters. */
-void picco_reader_chapter(int dir);
+/* Long press: the next (dir > 0) or previous chapter, or 10% on
+ * without chapters. False at the first/last chapter (no move). */
+bool picco_reader_chapter(int dir);
 
 /* Manga folder/image page viewer (480x800 8-bit grayscale .bmp or .raw). */
 esp_err_t picco_manga_open_dir(const char *dir_path);

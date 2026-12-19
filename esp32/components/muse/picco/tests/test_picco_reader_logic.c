@@ -1,0 +1,66 @@
+/* Host test: cc -Wall -Wextra -Werror -I.. test_picco_reader_logic.c -o /tmp/t && /tmp/t */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../picco_reader_logic.h"
+
+int main(void)
+{
+    const uint32_t chaps[] = {0, 1000, 2500, 4000};
+    size_t out = 999;
+
+    /* Next chapter: from inside, from a heading, and from one byte
+     * before a heading (must land on it, not skip it). */
+    assert(picco_reader_chapter_target(chaps, 4, 100, 1, 5000, &out) && out == 1000);
+    assert(picco_reader_chapter_target(chaps, 4, 1000, 1, 5000, &out) && out == 2500);
+    assert(picco_reader_chapter_target(chaps, 4, 999, 1, 5000, &out) && out == 1000);
+    assert(!picco_reader_chapter_target(chaps, 4, 4000, 1, 5000, &out));
+    assert(!picco_reader_chapter_target(chaps, 4, 4999, 1, 5000, &out));
+
+    /* Previous: well into a chapter -> its start; at its start ->
+     * the chapter before; at the book start -> no move. */
+    assert(picco_reader_chapter_target(chaps, 4, 2000, -1, 5000, &out) && out == 1000);
+    assert(picco_reader_chapter_target(chaps, 4, 1100, -1, 5000, &out) && out == 0);
+    assert(picco_reader_chapter_target(chaps, 4, 2500, -1, 5000, &out) && out == 1000);
+    assert(!picco_reader_chapter_target(chaps, 4, 0, -1, 5000, &out));
+
+    /* No chapters: 10% steps, tiny books still move, ends refuse. */
+    assert(picco_reader_chapter_target(NULL, 0, 0, 1, 5000, &out) && out == 500);
+    assert(picco_reader_chapter_target(NULL, 0, 4600, 1, 5000, &out) == false);
+    assert(picco_reader_chapter_target(NULL, 0, 300, -1, 5000, &out) && out == 0);
+    assert(picco_reader_chapter_target(NULL, 0, 0, 1, 5, &out) && out == 1);
+    assert(!picco_reader_chapter_target(chaps, 4, 5000, 1, 5000, &out));
+    assert(!picco_reader_chapter_target(chaps, 4, 0, 1, 0, &out));
+
+    /* Prev-page snap: word boundary, start, long token, CJK. */
+    const char *txt = "alpha beta gamma delta epsilon zeta eta theta";
+    size_t off = strlen(txt);
+    size_t t = picco_reader_prev_snap(txt, off, 10);
+    assert(t > 0 && txt[t - 1] == ' ');          /* starts a word */
+    assert(picco_reader_prev_snap(txt, 5, 650) == 0);
+    assert(picco_reader_prev_snap(txt, 0, 650) == 0);
+    char token[200];
+    memset(token, 'x', sizeof(token) - 1);
+    token[sizeof(token) - 1] = '\0';
+    assert(picco_reader_prev_snap(token, 199, 50) == 149);
+    const char *cjk = "\xe4\xb8\xad\xe6\x96\x87\xe4\xb8\xad\xe6\x96\x87"
+                      "\xe4\xb8\xad\xe6\x96\x87\xe4\xb8\xad\xe6\x96\x87";
+    t = picco_reader_prev_snap(cjk, strlen(cjk), 7);
+    assert(((unsigned char)cjk[t] & 0xC0) != 0x80);   /* not mid-sequence */
+
+    /* BMP fit: upscale small, downscale big, letterbox, degenerate. */
+    int dw, dh, ox, oy;
+    picco_bmp_fit_dims(240, 400, 480, 800, &dw, &dh, &ox, &oy);
+    assert(dw == 480 && dh == 800 && ox == 0 && oy == 0);
+    picco_bmp_fit_dims(960, 1600, 480, 800, &dw, &dh, &ox, &oy);
+    assert(dw == 480 && dh == 800 && ox == 0 && oy == 0);
+    picco_bmp_fit_dims(800, 480, 480, 800, &dw, &dh, &ox, &oy);
+    assert(dw == 480 && dh == 288 && ox == 0 && oy == 256);
+    picco_bmp_fit_dims(100, 10000, 480, 800, &dw, &dh, &ox, &oy);
+    assert(dw == 8 && dh == 800 && ox == 236 && oy == 0);
+    picco_bmp_fit_dims(0, 0, 480, 800, &dw, &dh, &ox, &oy);
+    assert(dw == 480 && dh == 800);
+
+    printf("all reader_logic tests passed\n");
+    return 0;
+}

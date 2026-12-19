@@ -12011,6 +12011,11 @@ static void draw_trash_button(Screen &screen)
 static void reader_turn(int dir)
 {
     note_reading_today();
+    if (dir < 0 && !doc_is_news()) {
+        size_t off = 0, total = 0;
+        picco_reader_page_text(&off, &total);
+        if (off == 0) { toast("First page"); return; }   /* no phantom turn */
+    }
     note_page_turn();   /* every turn counts: keys, swipes, side buttons */
     if (doc_is_news()) {
         size_t off = 0, total = 0;
@@ -17976,8 +17981,12 @@ static void apply_key(int key)
             open_neighbor_article(key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1);   /* long press: skip the article */
             return;
         }
-        else if (key == PICCO_KEY_PREV_CHAPTER) picco_reader_chapter(-1);
-        else if (key == PICCO_KEY_NEXT_CHAPTER) picco_reader_chapter(1);
+        else if (key == PICCO_KEY_PREV_CHAPTER) {
+            if (!picco_reader_chapter(-1)) toast("No previous chapter");
+        }
+        else if (key == PICCO_KEY_NEXT_CHAPTER) {
+            if (!picco_reader_chapter(1)) toast("No next chapter");
+        }
         else { go_back(); return; }
         request_draw();
         break;

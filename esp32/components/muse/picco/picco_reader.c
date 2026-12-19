@@ -10,6 +10,7 @@
 #include "picco_formats.h"
 #include "picco_textnorm.h"
 #include "picco_natural.h"
+#include "picco_reader_logic.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -44,6 +45,26 @@ static int s_manga_count;
 static int s_manga_idx;
 static bool s_cbz_mode;
 static char s_manga_src[192];
+
+/* One manga chapter state, two tasks: the UI turns/opens pages while
+ * the prefetch task decodes neighbours. Every entry point that reads
+ * or replaces the chapter (open, set-current, render, prefetch)
+ * takes this mutex; without it, opening a new chapter mid-prefetch
+ * rescanned s_manga_pages under the decoder, and the prefetch's
+ * save/restore of s_manga_idx could rewind a page turn made while it
+ * ran. Static storage: creation cannot fail or leak. First taken on
+ * the UI task (open), before any prefetch task exists. */
+static StaticSemaphore_t s_manga_mu_buf;
+static SemaphoreHandle_t s_manga_mu;
+static void manga_lock(void)
+{
+    if (!s_manga_mu) s_manga_mu = xSemaphoreCreateMutexStatic(&s_manga_mu_buf);
+    if (s_manga_mu) xSemaphoreTake(s_manga_mu, portMAX_DELAY);
+}
+static void manga_unlock(void)
+{
+    if (s_manga_mu) xSemaphoreGive(s_manga_mu);
+}
 
 static int cmp_items_desc(const void *a, const void *b)
 {
@@ -504,35 +525,19 @@ static void index_chapters(void)
     }
 }
 
-void picco_reader_chapter(int dir)
+bool picco_reader_chapter(int dir)
 {
-    if (!s_doc_buf) return;
+    if (!s_doc_buf) return false;
     size_t target = s_doc_offset;
-    if (s_chap_n > 1) {
-        if (dir > 0) {
-            for (int i = 0; i < s_chap_n; ++i) {
-                if (s_chap[i] > s_doc_offset + 1) { target = s_chap[i]; break; }
-            }
-        } else {
-            int cur = -1;
-            for (int i = 0; i < s_chap_n; ++i) {
-                if (s_chap[i] <= s_doc_offset) cur = i;
-            }
-            /* Well into a chapter: back to its start; at its start: the one before. */
-            if (cur >= 0 && s_doc_offset - s_chap[cur] > 200) target = s_chap[cur];
-            else if (cur > 0) target = s_chap[cur - 1];
-            else target = 0;
-        }
-    } else {
-        size_t step = s_doc_len / 10;
-        if (dir > 0) target = (s_doc_offset + step < s_doc_len) ? s_doc_offset + step : s_doc_offset;
-        else target = s_doc_offset > step ? s_doc_offset - step : 0;
-    }
+    if (!picco_reader_chapter_target(s_chap, s_chap_n, s_doc_offset, dir,
+                                     s_doc_len, &target))
+        return false;   /* first/last chapter: UI says so */
     while (target < s_doc_len && (s_doc_buf[target] == '\n' || s_doc_buf[target] == ' ')) target++;
-    if (target >= s_doc_len) return;
+    if (target >= s_doc_len || target == s_doc_offset) return false;
     s_doc_offset = target;
     s_page_hist_len = 0;
     save_offset();
+    return true;
 }
 
 esp_err_t picco_reader_open_text(const char *file_path)
@@ -541,17 +546,6 @@ esp_err_t picco_reader_open_text(const char *file_path)
      * save/load position under different keys (resume lost). */
     if (!file_path || !file_path[0] || strlen(file_path) >= sizeof(s_doc_path))
         return ESP_ERR_INVALID_ARG;
-    /* Recently-opened first on Books shelf: journal open_seq=now.
-     * pct>=1 so merge never clears finished/fav flags. */
-    if (file_path && strncmp(file_path, "/sdcard/books/", 14) == 0) {
-        picco_journal_entry_t je = {
-            .path_hash = picco_libidx_path_hash(file_path + 8),
-            .flags = 0, .progress_pct = 1,
-            .open_seq = (uint32_t)time(NULL),
-            .opened_ts = (uint32_t)time(NULL),
-        };
-        picco_journal_append(PICCO_JOURNAL_FILE, &je);
-    }
     picco_reader_close_text();
 
     /* EPUB / PDF are converted once to a UTF-8 text cache on the SD card. */
@@ -581,14 +575,17 @@ esp_err_t picco_reader_open_text(const char *file_path)
     }
     s_doc_len = fread(s_doc_buf, 1, to_read, f);
     fclose(f);
-    if (s_doc_len == 0) {   /* SD hiccup: an empty "book" is a failure, not a page */
-        free(s_doc_buf);
-        s_doc_buf = NULL;
-        return ESP_FAIL;
-    }
-    if (s_doc_len < to_read)
+    if (s_doc_len < to_read) {
+        /* SD hiccup / file replaced mid-open: a truncated "book"
+         * would page to a false end and mark itself finished.
+         * Fail honestly; reopening retries the whole read. */
         ESP_LOGW(TAG, "%s: short read %u of %u bytes", file_path,
                  (unsigned)s_doc_len, (unsigned)to_read);
+        free(s_doc_buf);
+        s_doc_buf = NULL;
+        s_doc_len = 0;
+        return ESP_FAIL;
+    }
     s_doc_buf[s_doc_len] = '\0';
 
     /* No tofu boxes: rewrite glyphs the font chain can't draw (curly
@@ -619,6 +616,18 @@ esp_err_t picco_reader_open_text(const char *file_path)
            ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
         s_doc_offset++;
     s_page_hist_len = 0;
+    /* Recently-opened first on Books shelf: journal open_seq=now,
+     * only once the book actually opened (a corrupt tap must not
+     * promote itself). pct>=1 so merge never clears finished/fav. */
+    if (strncmp(file_path, "/sdcard/books/", 14) == 0) {
+        picco_journal_entry_t je = {
+            .path_hash = picco_libidx_path_hash(file_path + 8),
+            .flags = 0, .progress_pct = 1,
+            .open_seq = (uint32_t)time(NULL),
+            .opened_ts = (uint32_t)time(NULL),
+        };
+        picco_journal_append(PICCO_JOURNAL_FILE, &je);
+    }
     ESP_LOGI(TAG, "Opened %s (%u bytes, offset %u)", s_doc_title, (unsigned)s_doc_len, (unsigned)s_doc_offset);
     return ESP_OK;
 }
@@ -676,21 +685,18 @@ void picco_reader_prev_page(size_t approx_chars)
     if (!s_doc_buf || s_doc_offset == 0) return;
     if (s_page_hist_len > 0) {
         s_doc_offset = s_page_history[--s_page_hist_len];
-    } else if (s_doc_offset > approx_chars) {
-        s_doc_offset -= approx_chars;
-        /* Approx step can land mid-sequence: snap to a boundary. */
-        while (s_doc_offset > 0 &&
-               ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
-            s_doc_offset--;
     } else {
-        s_doc_offset = 0;
+        /* Just resumed: no history, step back about a page and
+         * snap to a word boundary instead of starting mid-word. */
+        s_doc_offset = picco_reader_prev_snap(s_doc_buf, s_doc_offset,
+                                              approx_chars);
     }
     save_offset();
 }
 
 /* ─── Manga 4-level Grayscale Viewer (480x800 .raw or 8-bit/24-bit .bmp) ── */
 
-esp_err_t picco_manga_open_cbz(const char *cbz_path)
+static esp_err_t manga_open_cbz_locked(const char *cbz_path)
 {
     if (!cbz_path || !cbz_path[0] || strlen(cbz_path) >= sizeof(s_manga_src))
         return ESP_ERR_INVALID_ARG;
@@ -714,6 +720,16 @@ esp_err_t picco_manga_open_cbz(const char *cbz_path)
     s_manga_count = picco_cbz_page_count();
     s_manga_idx = manga_load_pos();
     return ESP_OK;
+}
+
+esp_err_t picco_manga_open_cbz(const char *cbz_path)
+{
+    /* Wait out any in-flight prefetch decode of the old chapter
+     * before replacing the chapter under it. */
+    manga_lock();
+    esp_err_t err = manga_open_cbz_locked(cbz_path);
+    manga_unlock();
+    return err;
 }
 
 static int s_manga_skipped;   /* files that looked like pages but couldn't be listed */
@@ -784,7 +800,7 @@ static void manga_scan(const char *dir_path, int depth)
     closedir(d);
 }
 
-esp_err_t picco_manga_open_dir(const char *dir_path)
+static esp_err_t manga_open_dir_locked(const char *dir_path)
 {
     if (!dir_path || !dir_path[0] || strlen(dir_path) >= sizeof(s_manga_src))
         return ESP_ERR_INVALID_ARG;
@@ -828,18 +844,29 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
     return ESP_OK;
 }
 
+esp_err_t picco_manga_open_dir(const char *dir_path)
+{
+    manga_lock();   /* see picco_manga_open_cbz */
+    esp_err_t err = manga_open_dir_locked(dir_path);
+    manga_unlock();
+    return err;
+}
+
 int picco_manga_page_count(void) { return s_manga_count; }
 int picco_manga_current_page(void) { return s_manga_idx; }
 void picco_manga_set_current(int page_idx)
 {
+    manga_lock();
     if (page_idx >= 0 && page_idx < s_manga_count && page_idx != s_manga_idx) {
         s_manga_idx = page_idx;
         manga_save_pos();
     }
+    manga_unlock();
 }
 const char *picco_manga_page_name(void)
 {
-    return (!s_cbz_mode && s_manga_pages && s_manga_idx >= 0 && s_manga_idx < s_manga_count) ? s_manga_pages[s_manga_idx].name : "";
+    if (s_cbz_mode) return picco_cbz_page_name(s_manga_idx);
+    return (s_manga_pages && s_manga_idx >= 0 && s_manga_idx < s_manga_count) ? s_manga_pages[s_manga_idx].name : "";
 }
 
 /* Page idx as 480x800 gray (white where the page doesn't reach). */
@@ -852,8 +879,10 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
 {
     memset(gray, 0xFF, (size_t)W * H);
     if (s_cbz_mode) {
-        esp_err_t cerr = picco_cbz_render_page_sized(page_idx, gray, W, H);
-        return cerr == ESP_ERR_NOT_SUPPORTED ? ESP_OK : cerr;   /* an unsupported page shows blank */
+        /* Unsupported CBZ pages (WebP/BMP entries) must fail like
+         * folder pages do, so the placeholder names the file and
+         * Next skips it -- a blank "success" looked like a lost page. */
+        return picco_cbz_render_page_sized(page_idx, gray, W, H);
     }
     FILE *f = fopen(s_manga_pages[page_idx].path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
@@ -889,37 +918,72 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (err != ESP_OK)
             ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
-        /* Uncompressed BMP (8-bit grayscale or 24-bit RGB) */
+        /* Uncompressed BMP (8-bit palette or 24-bit RGB), fitted
+         * whole into W x H like JPEG/PNG pages: the old code drew
+         * 1:1 in the top-left corner, cropping big pages and
+         * shrinking small ones into a corner. */
         uint32_t data_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) | ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
+        uint32_t dib_size = (uint32_t)hdr[14] | ((uint32_t)hdr[15] << 8) | ((uint32_t)hdr[16] << 16) | ((uint32_t)hdr[17] << 24);
         int32_t w = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) | ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
         int32_t h = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
+        uint16_t planes = (uint16_t)hdr[26] | ((uint16_t)hdr[27] << 8);
         uint16_t bpp = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
+        uint32_t compression = (uint32_t)hdr[30] | ((uint32_t)hdr[31] << 8) | ((uint32_t)hdr[32] << 16) | ((uint32_t)hdr[33] << 24);
         bool top_down = (h < 0);
         /* h == INT32_MIN would overflow -h; validate dims/bpp before
-         * any stride math on header-controlled values. */
+         * any stride math on header-controlled values. Compressed
+         * (RLE) BMPs used to render as garbage "successfully". */
         int ah = (h == INT32_MIN) ? 0 : (top_down ? -h : h);
         bool bmp_ok = w > 0 && w <= 8192 && ah > 0 && ah <= 16384 &&
-                      (bpp == 8 || bpp == 24) && data_off >= 54;
+                      (bpp == 8 || bpp == 24) && planes == 1 &&
+                      compression == 0 && dib_size >= 40 &&
+                      data_off >= 14 + dib_size;
         int stride = bmp_ok ? ((w * (bpp / 8)) + 3) & ~3 : 0;
         /* Row can be 24 KB: PSRAM, not scarce internal RAM. */
         uint8_t *row = bmp_ok ? (uint8_t *)heap_caps_malloc((size_t)stride, MALLOC_CAP_SPIRAM) : NULL;
         if (!bmp_ok) err = ESP_ERR_NOT_SUPPORTED;   /* blank page must not read as success */
         else if (!row) err = ESP_ERR_NO_MEM;
+        /* 8-bit pages index a palette, not gray levels: a colour
+         * palette rendered as raw indexes is inverted/nonsense.
+         * No room for a palette before the pixels = grayscale. */
+        uint8_t pal_gray[256];
+        bool have_pal = false;
+        if (row && bpp == 8 && data_off >= 14 + dib_size + 256 * 4 &&
+            fseek(f, (long)(14 + dib_size), SEEK_SET) == 0) {
+            have_pal = true;
+            for (int i = 0; i < 256 && have_pal; ++i) {
+                uint8_t bgra[4];
+                if (fread(bgra, 1, 4, f) != 4) have_pal = false;
+                else pal_gray[i] = (uint8_t)((bgra[2] * 77 + bgra[1] * 150 +
+                                              bgra[0] * 29) >> 8);
+            }
+        }
         int rows = 0;
         if (row) {
-            fseek(f, (long)data_off, SEEK_SET);
-            for (int y = 0; y < ah; ++y) {
-                if (fread(row, 1, (size_t)stride, f) != (size_t)stride) break;
-                rows++;
-                int dy = top_down ? y : (ah - 1 - y);
-                if (dy < 0 || dy >= 800) continue;
-                int cw = (w < 480) ? w : 480;
-                for (int x = 0; x < cw; ++x) {
+            int dw, dh, ox, oy;
+            picco_bmp_fit_dims(w, ah, W, H, &dw, &dh, &ox, &oy);
+            int last_sy = -1;
+            for (int dy = 0; dy < dh; ++dy) {
+                int sy = (int)((int64_t)dy * ah / dh);
+                if (sy >= ah) sy = ah - 1;
+                if (sy != last_sy) {
+                    int file_y = top_down ? sy : (ah - 1 - sy);
+                    if (fseek(f, (long)data_off + (long)file_y * stride,
+                              SEEK_SET) != 0 ||
+                        fread(row, 1, (size_t)stride, f) != (size_t)stride)
+                        break;
+                    rows++;
+                    last_sy = sy;
+                }
+                uint8_t *dst = gray + (size_t)(oy + dy) * W + ox;
+                for (int dx = 0; dx < dw; ++dx) {
+                    int sx = (int)((int64_t)dx * w / dw);
+                    if (sx >= w) sx = w - 1;
                     if (bpp == 8) {
-                        gray[dy * W + x] = row[x];
+                        dst[dx] = have_pal ? pal_gray[row[sx]] : row[sx];
                     } else {
-                        uint8_t b = row[x * 3], g = row[x * 3 + 1], r = row[x * 3 + 2];
-                        gray[dy * W + x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+                        uint8_t b = row[sx * 3], g = row[sx * 3 + 1], r = row[sx * 3 + 2];
+                        dst[dx] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
                     }
                 }
             }
@@ -933,16 +997,35 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         const char *dot = strrchr(s_manga_pages[page_idx].name, '.');
         if (!dot || strcasecmp(dot, ".raw") != 0) {
             err = ESP_ERR_NOT_SUPPORTED;
-        } else if (fseek(f, 0, SEEK_SET) != 0) {
-            err = ESP_FAIL;
         } else {
-            size_t got_raw = 0;
-            for (int y = 0; y < 800; ++y) {
-                size_t r = fread(gray + (size_t)y * W, 1, 480, f);
-                got_raw += r;
-                if (r != 480) break;
+            /* Fit 480x800 into W x H (zoom renders 960x1600; the
+             * old 1:1 copy left the zoom crop half blank). */
+            int dw, dh, ox, oy;
+            picco_bmp_fit_dims(480, 800, W, H, &dw, &dh, &ox, &oy);
+            uint8_t *row = (uint8_t *)heap_caps_malloc(480, MALLOC_CAP_SPIRAM);
+            if (!row) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                int rows = 0, last_sy = -1;
+                for (int dy = 0; dy < dh; ++dy) {
+                    int sy = (int)((int64_t)dy * 800 / dh);
+                    if (sy >= 800) sy = 799;
+                    if (sy != last_sy) {
+                        if (fseek(f, (long)sy * 480, SEEK_SET) != 0 ||
+                            fread(row, 1, 480, f) != 480)
+                            break;
+                        rows++;
+                        last_sy = sy;
+                    }
+                    uint8_t *dst = gray + (size_t)(oy + dy) * W + ox;
+                    for (int dx = 0; dx < dw; ++dx) {
+                        int sx = (int)((int64_t)dx * 480 / dw);
+                        dst[dx] = row[sx >= 480 ? 479 : sx];
+                    }
+                }
+                if (rows == 0) err = ESP_FAIL;
+                free(row);
             }
-            if (got_raw == 0) err = ESP_FAIL;
         }
     }
     fclose(f);
@@ -951,14 +1034,22 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
 
 esp_err_t picco_manga_show_page(int page_idx)
 {
-    if (page_idx < 0 || page_idx >= s_manga_count) return ESP_ERR_INVALID_ARG;
+    manga_lock();
+    if (page_idx < 0 || page_idx >= s_manga_count) {
+        manga_unlock();
+        return ESP_ERR_INVALID_ARG;
+    }
     s_manga_idx = page_idx;
     manga_save_pos();
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
-    if (!gray) return ESP_ERR_NO_MEM;
+    if (!gray) {
+        manga_unlock();
+        return ESP_ERR_NO_MEM;
+    }
     esp_err_t err = manga_page_gray(page_idx, gray);
     if (err == ESP_OK) err = picco_eink_present_gray4(gray);
     free(gray);
+    manga_unlock();
     return err;
 }
 
@@ -966,62 +1057,66 @@ esp_err_t picco_manga_show_page(int page_idx)
  * MSB first, set bit = ink. Drawn by the Hub like any other part of its screen. */
 esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1) { return picco_manga_render_bw1_zoom(page_idx, bw1, -1); }
 
-static SemaphoreHandle_t s_render_mu;
-static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter);
-static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int cy);
+static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter,
+                                     bool make_current);
+static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
+                                        int cy, bool make_current);
 
 /* Zoom centred on a point: cx/cy permille of the page (0..1000),
  * 2x render cropped around it, clamped to the page. -1 = fit. */
 esp_err_t picco_manga_render_bw1_zoom_xy(int page_idx, uint8_t *bw1, int cx, int cy)
 {
-    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
-    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    manga_lock();
     int prev = s_manga_idx;
-    esp_err_t err = manga_render_locked_xy(page_idx, bw1, cx, cy);
-    if (err == ESP_OK && prev != page_idx) manga_save_pos();
-    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    esp_err_t err = manga_render_locked_xy(page_idx, bw1, cx, cy, true);
+    /* Save even when decode fails: the placeholder IS the current
+     * page (footer/Next agree), and resume should land on it, not
+     * silently rewind to the page before. */
+    if (err != ESP_ERR_INVALID_ARG && prev != page_idx) manga_save_pos();
+    manga_unlock();
     return err;
 }
 
 esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
 {
-    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
-    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
+    manga_lock();
     int prev = s_manga_idx;
-    esp_err_t err = manga_render_locked(page_idx, bw1, quarter);
-    /* The cache-hit path saves the page via picco_manga_set_current; this
-     * cache-miss/zoom path must too, or a sleep/crash resumes the old page.
-     * Prefetch calls manga_render_locked directly, so it never saves. */
-    if (err == ESP_OK && prev != page_idx) manga_save_pos();
-    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    esp_err_t err = manga_render_locked(page_idx, bw1, quarter, true);
+    /* The cache-hit path saves the page via picco_manga_set_current;
+     * this cache-miss/zoom path must too, or a sleep/crash resumes
+     * the old page. Prefetch renders with make_current=false and
+     * never saves or moves the index. */
+    if (err != ESP_ERR_INVALID_ARG && prev != page_idx) manga_save_pos();
+    manga_unlock();
     return err;
 }
 
-/* Render a page without making it current (the Hub's next/prev prefetch). */
+/* Render a page without making it current (the Hub's next/prev
+ * prefetch). The old save/restore of s_manga_idx around this could
+ * rewind a real page turn that landed while prefetch decoded. */
 esp_err_t picco_manga_prefetch_bw1(int page_idx, uint8_t *bw1)
 {
-    if (!s_render_mu) s_render_mu = xSemaphoreCreateMutex();
-    if (s_render_mu) xSemaphoreTake(s_render_mu, portMAX_DELAY);
-    int keep = s_manga_idx;
-    esp_err_t err = manga_render_locked(page_idx, bw1, -1);
-    s_manga_idx = keep;
-    if (s_render_mu) xSemaphoreGive(s_render_mu);
+    manga_lock();
+    esp_err_t err = manga_render_locked(page_idx, bw1, -1, false);
+    manga_unlock();
     return err;
 }
 
-static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter)
+static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter,
+                                     bool make_current)
 {
     if (quarter < 0 || quarter >= 4)
-        return manga_render_locked_xy(page_idx, bw1, -1, -1);
+        return manga_render_locked_xy(page_idx, bw1, -1, -1, make_current);
     int cx = (quarter == 0 || quarter == 2) ? 750 : 250;
     int cy = quarter >= 2 ? 750 : 250;
-    return manga_render_locked_xy(page_idx, bw1, cx, cy);
+    return manga_render_locked_xy(page_idx, bw1, cx, cy, make_current);
 }
 
-static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx, int cy)
+static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
+                                        int cy, bool make_current)
 {
     if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
-    s_manga_idx = page_idx;
+    if (make_current) s_manga_idx = page_idx;
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);

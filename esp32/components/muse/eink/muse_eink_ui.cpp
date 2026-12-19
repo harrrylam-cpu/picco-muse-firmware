@@ -340,20 +340,22 @@ int draw_wrapped(int x, int y, int w, FontId font, const char *text, int max_lin
     while (*text && lines < max_lines) {
         const char *next;
         size_t n = fit_line(font, text, w, &next);
-        char buf[160];
-        n = utf8_prefix_bytes(text, n < sizeof(buf) - 4 ? n : sizeof(buf) - 4);
-        memcpy(buf, text, n);
-        buf[n] = 0;
-        if (lines == max_lines - 1 && *next) {
+        /* Draw the whole fitted line (draw_run chunks it): the old
+         * 160-byte buffer silently dropped the tail of long lines
+         * -- small font, landscape, or CJK lines ran past it and
+         * those characters never showed on any page. */
+        bool dots = lines == max_lines - 1 && *next;
+        if (dots) {
             /* More than fits: end in dots, as LVGL's LONG_MODE_DOTS. */
-            while (n && text_width(font, buf) + text_width(font, "...") > w) {
-                do n--; while (n && ((unsigned char)buf[n] & 0xC0) == 0x80);
-                buf[n] = 0;
-            }
-            strcat(buf, "...");
+            int dots_w = text_width(font, "...");
+            while (n && run_width(font, text, n) + dots_w > w)
+                n = utf8_pop_bytes(text, n);
         }
-        int lx = center ? x + (w - text_width(font, buf)) / 2 : x;
-        draw_text(lx, y + lines * (line_height(font) + line_space), font, buf, color);
+        int line_w = run_width(font, text, n) + (dots ? text_width(font, "...") : 0);
+        int lx = center ? x + (w - line_w) / 2 : x;
+        int ly = y + lines * (line_height(font) + line_space);
+        draw_run(lx, ly, font, text, n, color, 0);
+        if (dots) draw_text(lx + run_width(font, text, n), ly, font, "...", color);
         lines++;
         text = next;
     }
@@ -366,12 +368,11 @@ const char *draw_page(int x, int y, int w, FontId font, const char *text, int ma
     for (int lines = 0; *text && lines < max_lines; ++lines) {
         const char *next;
         size_t n = fit_line(font, text, w, &next);
-        char buf[160];
-        n = utf8_prefix_bytes(text, n < sizeof(buf) - 1 ? n : sizeof(buf) - 1);
         if (n == 0 && next == text) break;   /* nothing fits: stop rather than spin */
-        memcpy(buf, text, n);
-        buf[n] = 0;
-        draw_text(x, y + lines * (line_height(font) + line_space), font, buf, color);
+        /* Whole fitted line, chunked by draw_run (see draw_wrapped:
+         * a 160-byte cap skipped characters on long lines). */
+        draw_run(x, y + lines * (line_height(font) + line_space),
+                 font, text, n, color, 0);
         text = (text + n < next) ? next : text + n;
     }
     return text;
