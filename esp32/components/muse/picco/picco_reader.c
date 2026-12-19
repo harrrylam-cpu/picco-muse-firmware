@@ -11,6 +11,7 @@
 #include "picco_textnorm.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -302,7 +303,14 @@ static unsigned state_read(const char *sp, const char *owner)
     FILE *f = fopen(sp, "rb");
     if (!f) return 0;
     unsigned pos = 0;
-    if (fscanf(f, "%u", &pos) != 1) pos = 0;
+    /* %u would wrap a corrupt "-1" to ~4 billion: reject signs and
+     * values no real book/chapter can hold (doc cap is 4 MB). */
+    char num[32];
+    if (fscanf(f, "%31s", num) == 1 && num[0] >= '0' && num[0] <= '9') {
+        char *end = NULL;
+        unsigned long v = strtoul(num, &end, 10);
+        if (end && !*end && v <= 64ul * 1024 * 1024) pos = (unsigned)v;
+    }
     char line[256];
     if (pos && fgets(line, sizeof(line), f)) {   /* rest of line 1 */
         if (fgets(line, sizeof(line), f)) {
@@ -803,10 +811,14 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         int32_t h = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
         uint16_t bpp = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
         bool top_down = (h < 0);
-        int ah = top_down ? -h : h;
-        int stride = ((w * (bpp / 8)) + 3) & ~3;
-        uint8_t *row = (w > 0 && w <= 8192) ? (uint8_t *)malloc((size_t)stride) : NULL;
-        if (row && ah > 0 && (bpp == 8 || bpp == 24)) {
+        /* h == INT32_MIN would overflow -h; validate dims/bpp before
+         * any stride math on header-controlled values. */
+        int ah = (h == INT32_MIN) ? 0 : (top_down ? -h : h);
+        bool bmp_ok = w > 0 && w <= 8192 && ah > 0 && ah <= 16384 &&
+                      (bpp == 8 || bpp == 24) && data_off >= 54;
+        int stride = bmp_ok ? ((w * (bpp / 8)) + 3) & ~3 : 0;
+        uint8_t *row = bmp_ok ? (uint8_t *)malloc((size_t)stride) : NULL;
+        if (row) {
             fseek(f, (long)data_off, SEEK_SET);
             for (int y = 0; y < ah; ++y) {
                 if (fread(row, 1, (size_t)stride, f) != (size_t)stride) break;

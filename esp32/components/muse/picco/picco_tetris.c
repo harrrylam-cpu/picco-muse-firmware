@@ -132,7 +132,8 @@ static int lock_piece(picco_tetris_t *g)
     bool topped_out = false;
     for (int i = 0; i < 4; i++) {
         int cx = g->x + cells[i][0], cy = g->y + cells[i][1];
-        if (cy < 0) topped_out = true;
+        if (cy < 0 || cx < 0 || cx >= PICCO_TET_W ||
+            cy >= PICCO_TET_H) topped_out = true;
         else g->board[cy][cx] = (uint8_t)(g->piece + 1);
     }
 
@@ -203,6 +204,7 @@ int picco_tetris_hard_drop(picco_tetris_t *g)
 int picco_tetris_gravity_ms(int level)
 {
     if (level < 1) level = 1;
+    if (level > 10) return 280;   /* floor reached; no overflow */
     int ms = 800 - (level - 1) * 60;
     return ms < 280 ? 280 : ms;
 }

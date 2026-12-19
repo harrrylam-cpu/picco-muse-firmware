@@ -138,6 +138,7 @@ int main(void)
     CHECK(picco_tetris_gravity_ms(2) == 740);
     CHECK(picco_tetris_gravity_ms(99) == 280);
     CHECK(picco_tetris_gravity_ms(0) == 800);
+    CHECK(picco_tetris_gravity_ms(2000000000) == 280);
     picco_tetris_init(&g, 7);
     g.lines = 9;
     for (int x = 0; x < PICCO_TET_W; x++)

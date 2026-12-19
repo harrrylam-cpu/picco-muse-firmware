@@ -1882,12 +1882,25 @@ static void fontmap_save(const char *path)
         }
         fclose(f);
     }
-    f = fopen("/sdcard/.picco_state/fontmap.txt", "w");
+    /* tmp + .bak swap: truncating in place lost every book's font
+     * memory if power died mid-rewrite. */
+    f = fopen("/sdcard/.picco_state/fontmap.txt.tmp", "w");
     if (!f) { free(keep); return; }
-    for (int i = 0; i < n; i++) fputs(keep[i], f);
-    fprintf(f, "%d %d %s\n", s_cfg.size, s_cfg.font, path);
-    fclose(f);
+    bool ok = true;
+    for (int i = 0; i < n && ok; i++) ok = fputs(keep[i], f) >= 0;
+    if (ok) ok = fprintf(f, "%d %d %s\n", s_cfg.size, s_cfg.font, path) >= 0;
+    if (fclose(f) != 0) ok = false;
     free(keep);
+    if (!ok) { remove("/sdcard/.picco_state/fontmap.txt.tmp"); return; }
+    remove("/sdcard/.picco_state/fontmap.txt.bak");
+    rename("/sdcard/.picco_state/fontmap.txt",
+           "/sdcard/.picco_state/fontmap.txt.bak");
+    if (rename("/sdcard/.picco_state/fontmap.txt.tmp",
+               "/sdcard/.picco_state/fontmap.txt") != 0)
+        rename("/sdcard/.picco_state/fontmap.txt.bak",
+               "/sdcard/.picco_state/fontmap.txt");
+    else
+        remove("/sdcard/.picco_state/fontmap.txt.bak");
 }
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
@@ -7332,8 +7345,8 @@ static const char *setting_value(int row)
     case SET_SPACING: { static const char *const V[] = {"Tight", "Normal", "Relaxed"}; return V[s_cfg.spacing % 3]; }
     case SET_MARGINS: { static const char *const V[] = {"Narrow", "Normal", "Wide"}; return V[s_cfg.margins % 3]; }
     case SET_DARK: return s_cfg.dark ? "On: white text on black" : "Off";
-    case SET_ZONES: return ZONES[s_cfg.zones];
-    case SET_REFRESH: return REFRESH[s_cfg.refresh];
+    case SET_ZONES: return ZONES[s_cfg.zones % 3];
+    case SET_REFRESH: return REFRESH[s_cfg.refresh % 5];
     case SET_SLEEP: return SLEEP[s_cfg.sleep > 4 ? 0 : s_cfg.sleep];
     case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Newest in Drive first";
     case SET_NIGHT: {
@@ -7393,8 +7406,11 @@ static void render_settings(Screen &screen)
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
-        draw_text(r.x + 16, r.y + 4, FONT_M16, SET_LABELS[i], f ? Color::White : Color::Black);
-        draw_text(r.x + 16, r.y + 26, FONT_M14, setting_value(i), f ? Color::White : Color::DarkGray);
+        char lab[64], val[80];
+        ellipsize_to(lab, sizeof(lab), FONT_M16, SET_LABELS[i], r.width - 32);
+        ellipsize_to(val, sizeof(val), FONT_M14, setting_value(i), r.width - 32);
+        draw_text(r.x + 16, r.y + 4, FONT_M16, lab, f ? Color::White : Color::Black);
+        draw_text(r.x + 16, r.y + 26, FONT_M14, val, f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i));
     }
 }
@@ -8818,8 +8834,10 @@ static void play_nvs_load(void)
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return;
     int32_t v = 0;
-    if (nvs_get_i32(h, "says_best", &v) == ESP_OK) s_says_best = (int)v;
-    if (nvs_get_i32(h, "puz_streak", &v) == ESP_OK) s_puzzle_streak = (int)v;
+    if (nvs_get_i32(h, "says_best", &v) == ESP_OK)
+        s_says_best = v < 0 ? 0 : (v > 1000000 ? 1000000 : (int)v);
+    if (nvs_get_i32(h, "puz_streak", &v) == ESP_OK)
+        s_puzzle_streak = v < 0 ? 0 : (v > 36500 ? 36500 : (int)v);
     uint32_t d = 0;
     if (nvs_get_u32(h, "puz_day", &d) == ESP_OK) s_puzzle_done_day = d;
     nvs_close(h);
@@ -8924,7 +8942,7 @@ static void puzzle_action(int row)
             localtime_r(&now, &lt);
             uint32_t yday = (uint32_t)((lt.tm_year + 1900) * 10000 +
                                        (lt.tm_mon + 1) * 100 + lt.tm_mday);
-            s_puzzle_streak = (s_puzzle_done_day == yday) ? s_puzzle_streak + 1 : 1;
+            s_puzzle_streak = (s_puzzle_done_day == yday && s_puzzle_streak < 36500) ? s_puzzle_streak + 1 : 1;
             s_puzzle_done_day = today;
             play_nvs_save();
         }
