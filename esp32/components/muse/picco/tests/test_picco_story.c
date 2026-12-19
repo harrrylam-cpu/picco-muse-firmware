@@ -115,6 +115,55 @@ int main(void)
     CHECK(ch.panel_count == 4 && ch.body[0] && ch.choice_count == 4);
     for (int i = 0; i < ch.panel_count; i++) CHECK(ch.panels[i][0]);
 
+
+    /* Guards: indented OPTIONS, sign-off line not a choice, top-up
+     * keeps the real parsed choices. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    CHECK(picco_story_parse(&st,
+        "Panel discussion: the heroes argued.\n"
+        "  OPTIONS:\n1. Real one\n2. Real two\nHope you enjoy!\n", &ch));
+    CHECK(ch.panel_count == 0);
+    CHECK(strstr(ch.body, "Panel discussion"));
+    CHECK(ch.choice_count == 4);
+    CHECK(strcmp(ch.choices[0], "Real one") == 0);
+    CHECK(strcmp(ch.choices[1], "Real two") == 0);
+    for (int i = 0; i < ch.choice_count; i++)
+        CHECK(!strstr(ch.choices[i], "Hope you enjoy"));
+
+    /* Panel cache round-trip: cache writes PANEL lines, reparse
+     * restores panels (not just prose). */
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    CHECK(picco_story_parse(&st, manga, &ch));
+    char cache[4096];
+    int used = snprintf(cache, sizeof(cache), "TITLE: %s\n", ch.title);
+    for (int i = 0; i < ch.panel_count; i++)
+        used += snprintf(cache + used, sizeof(cache) - used,
+                         "PANEL %d: %s\n", i + 1, ch.panels[i]);
+    used += snprintf(cache + used, sizeof(cache) - used, "OPTIONS:\n");
+    for (int i = 0; i < ch.choice_count; i++)
+        used += snprintf(cache + used, sizeof(cache) - used,
+                         "%d. %s\n", i + 1, ch.choices[i]);
+    picco_story_chapter_t ch2;
+    CHECK(picco_story_parse(&st, cache, &ch2));
+    CHECK(ch2.panel_count == 4 && strstr(ch2.panels[3], "new street"));
+
+    /* UTF-8 truncation: advance + body append drop split sequences. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    char longchoice[200];
+    memset(longchoice, 'a', 94);
+    memcpy(longchoice + 94, "\xE2\x98\x83xyz", 7);  /* snowman at the cut */
+    picco_story_advance(&st, longchoice);
+    CHECK(strlen(st.last_choice) == 94);
+    static char big2[6000];
+    memset(big2, 'b', sizeof(big2) - 1);
+    big2[sizeof(big2) - 1] = '\0';
+    /* 3-byte seq straddling the body cap (3071 usable bytes). */
+    memcpy(big2 + PICCO_STORY_BODY_MAX - 3, "\xE2\x98\x83", 3);
+    CHECK(picco_story_parse(&st, big2, &ch));
+    size_t bl = strlen(ch.body);
+    CHECK(bl == PICCO_STORY_BODY_MAX - 3);
+    CHECK((unsigned char)ch.body[bl - 1] == 'b');
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_story: all ok\n");
     return 0;

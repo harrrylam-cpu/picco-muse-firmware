@@ -7837,7 +7837,14 @@ static void story_cache_chapter(void)
     snprintf(tmp, sizeof(tmp), "%s.part", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
-    fprintf(f, "TITLE: %s\n%s\nOPTIONS:\n", s_story_ch->title, s_story_ch->body);
+    fprintf(f, "TITLE: %s\n", s_story_ch->title);
+    if (s_story_ch->panel_count > 0) {   /* keep panels across Continue */
+        for (int i = 0; i < s_story_ch->panel_count; i++)
+            fprintf(f, "PANEL %d: %s\n", i + 1, s_story_ch->panels[i]);
+    } else {
+        fprintf(f, "%s\n", s_story_ch->body);
+    }
+    fprintf(f, "OPTIONS:\n");
     for (int i = 0; i < s_story_ch->choice_count; i++)
         fprintf(f, "%d. %s\n", i + 1, s_story_ch->choices[i]);
     if (fclose(f) == 0) { remove(path); rename(tmp, path); }

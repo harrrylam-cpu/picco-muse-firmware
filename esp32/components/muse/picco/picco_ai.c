@@ -25,7 +25,7 @@ static const char *TAG = "picco.ai";
 #define AI_REPLY_MAX 16384   /* the script sends up to 3000 characters; JSON escapes can more than double them */
 
 static picco_ai_status_t s_st;
-static volatile bool s_busy;
+static bool s_busy;   /* claimed/released with __atomic builtins */
 static char s_task[12];
 static char *s_q, *s_ctx;      /* PSRAM copies for the worker */
 static char *s_text;           /* PSRAM */
@@ -82,7 +82,7 @@ static void ai_task(void *arg)
     body_t body = {(char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM), 0};
     const bool quiet = s_quiet;
     picco_ai_status_t keep = s_st;   /* restored after quiet work */
-    s_st.ok = false;
+    if (!quiet) s_st.ok = false;   /* quiet: Follow stays visible */
     if (!url || !eq || !ec || !etok || !body.buf) {
         set_status("Out of memory");
     } else {
@@ -118,9 +118,13 @@ static void ai_task(void *arg)
                 if (s_sugg) strlcpy(s_sugg, text->valuestring, 512);
             } else if (cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
-                if (s_text) strlcpy(s_text, text->valuestring, AI_REPLY_MAX);
-                s_st.ok = true;
-                set_status("Done");
+                if (s_text) {
+                    strlcpy(s_text, text->valuestring, AI_REPLY_MAX);
+                    s_st.ok = true;
+                    set_status("Done");
+                } else {
+                    set_status("Out of memory");
+                }
             } else {
                 char m[64];
                 if (cJSON_IsString(e)) {
@@ -147,7 +151,7 @@ static void ai_task(void *arg)
         s_st.sugg_seq++;
     }
     s_quiet = false;
-    s_busy = false;
+    __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     s_st.busy = false;
     s_st.seq++;
     picco_task_exit();
@@ -162,8 +166,10 @@ bool picco_ai_configured(void)
 
 esp_err_t picco_ai_start(const char *task, const char *question, const char *context)
 {
-    if (s_busy) return ESP_ERR_INVALID_STATE;
+    if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
+        return ESP_ERR_INVALID_STATE;
     if (!picco_ai_configured()) {
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         set_status("Set up your Apps Script first (Connect)");
         return ESP_ERR_INVALID_STATE;
     }
@@ -171,15 +177,17 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     strlcpy(s_st.task, s_task, sizeof(s_st.task));
     s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL; return ESP_ERR_NO_MEM; }
+    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
     if (question) strlcpy(s_q, question, AI_Q_MAX + 1);
     if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
-    s_busy = true;
     s_st.busy = true;
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
-        s_busy = false;
+        free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
+        set_status("Out of memory");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -187,27 +195,32 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
 
 esp_err_t picco_ai_suggest_start(const char *context)
 {
-    if (s_busy) return ESP_ERR_INVALID_STATE;
-    if (!picco_ai_configured()) return ESP_ERR_INVALID_STATE;
+    if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
+        return ESP_ERR_INVALID_STATE;
+    if (!picco_ai_configured()) {
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        return ESP_ERR_INVALID_STATE;
+    }
     s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL; return ESP_ERR_NO_MEM; }
+    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
     if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
     strlcpy(s_task, "suggest", sizeof(s_task));
     if (s_sugg) s_sugg[0] = '\0';   /* stale suggestions from last time aren't fresh ones */
-    s_quiet = true;
-    s_busy = true;   /* not s_st.busy: nothing on screen says "Thinking" */
+    s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
+        free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         s_quiet = false;
-        s_busy = false;
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }
 
 const char *picco_ai_suggestions(void) { return s_sugg ? s_sugg : ""; }
-bool picco_ai_busy(void) { return s_busy; }
-bool picco_ai_suggest_pending(void) { return s_busy && s_quiet; }
+bool picco_ai_busy(void) { return __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE); }
+bool picco_ai_suggest_pending(void) { return picco_ai_busy() && s_quiet; }
 
 void picco_ai_get_status(picco_ai_status_t *out) { if (out) *out = s_st; }
 const char *picco_ai_text(void) { return s_text ? s_text : ""; }

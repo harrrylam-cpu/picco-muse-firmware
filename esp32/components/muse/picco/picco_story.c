@@ -48,6 +48,21 @@ void picco_story_clamp(picco_story_state_t *st)
     st->last_choice[PICCO_STORY_CHOICE_MAX - 1] = '\0';
 }
 
+/* Length of s[0..n) with any incomplete trailing UTF-8 sequence dropped. */
+static size_t utf8_trim_len(const char *s, size_t n)
+{
+    if (!n) return 0;
+    size_t i = n;
+    while (i && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (i == n)  /* ends on ASCII or a lone lead byte */
+        return (unsigned char)s[n - 1] >= 0xC0 ? n - 1 : n;
+    if (!i) return 0;  /* nothing but continuation bytes */
+    unsigned char lead = (unsigned char)s[i - 1];
+    if (lead < 0xC0) return i;  /* orphan continuations after ASCII */
+    size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+    return n - (i - 1) < need ? i - 1 : n;
+}
+
 void picco_story_advance(picco_story_state_t *st, const char *choice)
 {
     if (!st) return;
@@ -56,6 +71,7 @@ void picco_story_advance(picco_story_state_t *st, const char *choice)
     if (choice) {
         size_t n = strlen(choice);
         if (n >= sizeof(st->last_choice)) n = sizeof(st->last_choice) - 1;
+        n = utf8_trim_len(choice, n);
         memcpy(st->last_choice, choice, n);
         st->last_choice[n] = '\0';
     }
@@ -119,10 +135,7 @@ static void copy_trim(char *out, size_t cap, const char *begin, const char *end)
                            end[-1] == '\r' || end[-1] == '\n'))
         end--;
     size_t n = (size_t)(end - begin);
-    if (n >= cap) {
-        n = cap - 1;
-        while (n && ((unsigned char)begin[n] & 0xC0) == 0x80) n--;
-    }
+    if (n >= cap) n = utf8_trim_len(begin, cap - 1);
     memcpy(out, begin, n);
     out[n] = '\0';
 }
@@ -141,10 +154,17 @@ static void default_choices(const picco_story_state_t *st,
         "Take the risky shortcut", "Rest, then decide at dawn",
     };
     (void)st;
-    out->choice_count = PICCO_STORY_MAX_CHOICES;
-    for (int i = 0; i < PICCO_STORY_MAX_CHOICES; i++)
-        copy_trim(out->choices[i], sizeof(out->choices[i]),
-                  DEF[i], DEF[i] + strlen(DEF[i]));
+    for (int i = 0; i < PICCO_STORY_MAX_CHOICES &&
+                    out->choice_count < PICCO_STORY_MAX_CHOICES; i++) {
+        bool dup = false;
+        for (int j = 0; j < out->choice_count; j++)
+            if (strcmp(out->choices[j], DEF[i]) == 0) dup = true;
+        if (!dup) {
+            copy_trim(out->choices[out->choice_count],
+                      sizeof(out->choices[0]), DEF[i], DEF[i] + strlen(DEF[i]));
+            out->choice_count++;
+        }
+    }
 }
 
 bool picco_story_parse(const picco_story_state_t *st, const char *reply,
@@ -161,10 +181,13 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
     /* Find the OPTIONS:/CHOICES: block; body is everything before it. */
     const char *opt = NULL;
     for (const char *p = reply; *p; p++) {
-        if ((p == reply || p[-1] == '\n') &&
-            (line_is(p, "OPTIONS:") || line_is(p, "CHOICES:"))) {
-            opt = p;
-            break;
+        if (p == reply || p[-1] == '\n') {
+            const char *t = p;
+            while (*t == ' ' || *t == '\t') t++;
+            if (line_is(t, "OPTIONS:") || line_is(t, "CHOICES:")) {
+                opt = p;
+                break;
+            }
         }
     }
     const char *body_end = opt ? opt : reply + strlen(reply);
@@ -182,7 +205,8 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
         if (line_is(t, "TITLE:")) {
             copy_trim(out->title, sizeof(out->title), t + 6, eol);
         } else if (line_is(t, "PANEL") &&
-                   (t[5] == ' ' || t[5] == ':' || isdigit((unsigned char)t[5]))) {
+                   (t[5] == ':' || isdigit((unsigned char)t[5]) ||
+                    (t[5] == ' ' && isdigit((unsigned char)t[6])))) {
             const char *colon = t;
             while (colon < eol && *colon != ':') colon++;
             if (colon < eol && out->panel_count < PICCO_STORY_MAX_PANELS) {
@@ -198,7 +222,7 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
                 copy_trim(tmp, sizeof(tmp), src, eol);
                 size_t n = strlen(tmp);
                 if (n > sizeof(out->body) - body_used - 1)
-                    n = sizeof(out->body) - body_used - 1;
+                    n = utf8_trim_len(tmp, sizeof(out->body) - body_used - 1);
                 memcpy(out->body + body_used, tmp, n);
                 body_used += n;
                 out->body[body_used] = '\0';
@@ -208,13 +232,10 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
             if (body_used && body_used + 1 < sizeof(out->body))
                 out->body[body_used++] = '\n';
             if (n > sizeof(out->body) - body_used - 1)
-                n = sizeof(out->body) - body_used - 1;
+                n = utf8_trim_len(p, sizeof(out->body) - body_used - 1);
             if (n) {
                 memcpy(out->body + body_used, p, n);
                 body_used += n;
-                while (body_used &&
-                       ((unsigned char)out->body[body_used] & 0xC0) == 0x80)
-                    body_used--;
                 out->body[body_used] = '\0';
             }
         }
@@ -250,15 +271,17 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
             if (!eol) eol = q + strlen(q);
             const char *t = q;
             while (t < eol && (*t == ' ' || *t == '\t')) t++;
+            bool marked = false;
             if (isdigit((unsigned char)*t)) {
                 while (t < eol && isdigit((unsigned char)*t)) t++;
-                if (t < eol && (*t == '.' || *t == ')')) t++;
+                if (t < eol && (*t == '.' || *t == ')')) { t++; marked = true; }
             } else if (t < eol && (*t == '-' || *t == '*')) {
                 t++;
+                marked = true;
             }
             char buf[PICCO_STORY_CHOICE_MAX];
             copy_trim(buf, sizeof(buf), t, eol);
-            if (strlen(buf) > 2) {
+            if (marked && strlen(buf) > 2) {
                 bool dup = false;
                 for (int i = 0; i < out->choice_count; i++)
                     if (strcmp(out->choices[i], buf) == 0) dup = true;
