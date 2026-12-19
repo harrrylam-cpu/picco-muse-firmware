@@ -14265,8 +14265,13 @@ static void sync_row(Screen &screen, Rect r, bool focus, const char *title, cons
                      r.x + r.width - tx - (check >= 0 ? 64 : 12));
         draw_text(tx, r.y + 8, FONT_M16, tbuf, fg);
     }
-    if (line && line[0]) draw_wrapped(tx, r.y + 34, r.x + r.width - tx - 12, FONT_M14, line, 1, 0, false,
-                                      focus ? Color::White : Color::DarkGray);
+    if (line && line[0]) {
+        char lbuf[128];
+        ellipsize_to(lbuf, sizeof(lbuf), FONT_M14, line,
+                     r.x + r.width - tx - 12);
+        draw_text(tx, r.y + 34, FONT_M14, lbuf,
+                  focus ? Color::White : Color::DarkGray);
+    }
     screen.frame().hit(r, act);
 }
 
@@ -14289,6 +14294,20 @@ static void render_sync(Screen &screen)
     snprintf(now_title, sizeof(now_title), "%s", st.running ? "Stop sync" : "Sync now");
     sync_row(screen, Rect{14, 66, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 0,
              now_title, line, ACT_PICCO_SYNC_NOW, -1);
+    if (st.running && st.total > 0) {
+        /* Progress bar inside the Sync row: done/total at a glance,
+         * the status line carries the rate/ETA words. */
+        int done = st.done < 0 ? 0 : (st.done > st.total ? st.total : st.done);
+        int bw = g_w - 56;
+        auto &t = screen.frame().target();
+        bool focus = s_keys_used && s_sync_focus == 0;
+        t.stroke(Rect{28, 124, (int16_t)bw, 6},
+                 Paint::solid(focus ? Color::White : Color::DarkGray), 1, 3);
+        int fw = (int)((int64_t)bw * done / st.total);
+        if (fw > 0)
+            t.fill(Rect{28, 124, (int16_t)fw, 6},
+                   Paint::solid(focus ? Color::White : Color::Black), 3);
+    }
     sync_row(screen, Rect{14, 144, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 1,
              "Auto-sync", AUTOSYNC_LABELS[s_autosync & 3], ACT_PICCO_SYNC_AUTO, -1);
     {
