@@ -64,6 +64,16 @@ int picco_reddit_parse_gas_comments(const char *json,
                                     picco_reddit_comment_t *out,
                                     int max_comments);
 
+#define PICCO_REDDIT_MAX_SUBS 12
+typedef struct {
+    char name[24];
+    char desc[96];
+    int subscribers;
+} picco_reddit_sub_t;
+/* Pure parser: Code.gs reddit_sub_search shape. */
+int picco_reddit_parse_gas_subs(const char *json,
+                                picco_reddit_sub_t *out, int max_subs);
+
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
  * failure parse the last cached JSON. Returns post count, 0 with
@@ -82,6 +92,9 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
 /* Fetch exact top comments for one Ask thread (Hot, limit 3).
  * Returns count. Worker-task only (TLS). */
 int picco_reddit_fetch_comments(picco_reddit_post_t *post);
+/* Search subreddits via Code.gs. 0 if not redeployed/configured. */
+int picco_reddit_search_subs(const char *query,
+                             picco_reddit_sub_t *out, int max_subs);
 #endif
 
 #ifdef __cplusplus

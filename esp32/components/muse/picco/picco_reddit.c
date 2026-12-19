@@ -276,6 +276,36 @@ int picco_reddit_parse_gas_comments(const char *json,
     return n;
 }
 
+int picco_reddit_parse_gas_subs(const char *json,
+                                picco_reddit_sub_t *out, int max_subs)
+{
+    if (!json || !out || max_subs <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    int n = 0;
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
+        const cJSON *subs = cJSON_GetObjectItemCaseSensitive(root, "subs");
+        if (cJSON_IsArray(subs)) {
+            const cJSON *item;
+            cJSON_ArrayForEach(item, subs) {
+                if (n >= max_subs) break;
+                const char *name = str_field(item, "name");
+                if (!name) continue;
+                picco_reddit_sub_t *o = &out[n];
+                memset(o, 0, sizeof(*o));
+                clean_copy(o->name, sizeof(o->name), name);
+                if (!o->name[0]) continue;
+                const char *desc = str_field(item, "desc");
+                if (desc) clean_copy(o->desc, sizeof(o->desc), desc);
+                o->subscribers = json_int(item, "subscribers");
+                n++;
+            }
+        }
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -621,6 +651,32 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
     post->top_count = n;
     post->top_loaded = true;
     if (!n) ESP_LOGW(TAG, "comments post %d: none fetched", post->id);
+    return n;
+}
+
+int picco_reddit_search_subs(const char *query,
+                             picco_reddit_sub_t *out, int max_subs)
+{
+    if (!query || !query[0] || !out || max_subs <= 0) return 0;
+    char extra[192];
+    size_t w = 0;
+    const char *pre = "q=";
+    while (*pre && w + 1 < sizeof(extra)) extra[w++] = *pre++;
+    for (const char *p = query; *p && w + 4 < sizeof(extra); p++) {
+        unsigned char c = (unsigned char)*p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (ok) extra[w++] = (char)c;
+        else {
+            static const char hex[] = "0123456789ABCDEF";
+            extra[w++] = '%'; extra[w++] = hex[c >> 4];
+            extra[w++] = hex[c & 15];
+        }
+    }
+    extra[w] = '\0';
+    char *gas = picco_gas_get("reddit_sub_search", extra, 60000);
+    int n = gas ? picco_reddit_parse_gas_subs(gas, out, max_subs) : 0;
+    free(gas);
     return n;
 }
 

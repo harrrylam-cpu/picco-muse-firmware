@@ -498,6 +498,7 @@ function doGet(e) {
   if (action === 'reddit_ask') return jsonResponse_(redditAsk_());
   if (action === 'reddit_pics') return jsonResponse_(redditSub_('pics'));
   if (action === 'reddit_sub') return jsonResponse_(redditSub_(e.parameter.sub));
+  if (action === 'reddit_sub_search') return jsonResponse_(redditSubSearch_(e.parameter.q));
   if (action === 'mangadex_follows') return jsonResponse_(mangadexFollows_());
   if (action === 'reddit_comments') return jsonResponse_(redditComments_(e.parameter));
   const tree = getOrCreateRoot_();
@@ -742,6 +743,34 @@ function redditSub_(sub) {
   });
   return { ok: posts.length > 0, source: 'reddit', sub: sub,
            posts: posts };
+}
+
+/* ?action=reddit_sub_search&q=<query> -> subreddit search. */
+function redditSubSearch_(q) {
+  q = String(q || '').trim().slice(0, 50);
+  if (q.length < 2) return { ok: false, error: 'query_too_short' };
+  if (!PropertiesService.getScriptProperties()
+        .getProperty('REDDIT_CLIENT_ID')) {
+    return { ok: false, error: 'reddit_not_configured' };
+  }
+  const data = redditGet_('/subreddits/search.json?q=' +
+    encodeURIComponent(q) + '&limit=25&raw_json=1');
+  const children = data && data.data && data.data.children;
+  if (!children) return { ok: false, error: 'reddit_fetch_failed' };
+  const subs = [];
+  children.forEach(function (child) {
+    const d = child && child.data;
+    if (!d || d.over18 || subs.length >= 12) return;
+    const name = String(d.display_name || '');
+    if (!/^[A-Za-z0-9_]{2,21}$/.test(name)) return;
+    subs.push({
+      name: name,
+      subscribers: d.subscribers | 0,
+      desc: String(d.public_description || d.title || '')
+        .replace(/\s+/g, ' ').slice(0, 90),
+    });
+  });
+  return { ok: subs.length > 0, source: 'reddit', subs: subs };
 }
 
 /* ?action=reddit_comments&id=<post id> -> exact top comments. */

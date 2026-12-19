@@ -106,6 +106,22 @@ int main(void)
     CHECK(strcmp(top[0].text, "Exact\nwords") == 0);
     CHECK(top[0].upvotes == 80 && top[0].downvotes == 3);
 
+    static const char *GASS =
+        "{\"ok\":true,\"subs\":[{\"name\":\"manga\","
+        "\"subscribers\":2500000,\"desc\":\"All manga\"},"
+        "{\"name\":\"manhwa\",\"subscribers\":900000,"
+        "\"desc\":\"Korean comics\"}]}";
+    picco_reddit_sub_t subs[PICCO_REDDIT_MAX_SUBS];
+    int sn = picco_reddit_parse_gas_subs(GASS, subs,
+                                         PICCO_REDDIT_MAX_SUBS);
+    CHECK(sn == 2);
+    CHECK(strcmp(subs[0].name, "manga") == 0);
+    CHECK(subs[0].subscribers == 2500000);
+    CHECK(strcmp(subs[1].desc, "Korean comics") == 0);
+    CHECK(picco_reddit_parse_gas_subs(
+              "{\"ok\":false,\"error\":\"unknown_action\"}",
+              subs, 12) == 0);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
