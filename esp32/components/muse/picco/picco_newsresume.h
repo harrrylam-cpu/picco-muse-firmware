@@ -542,6 +542,108 @@ static inline int picco_news_merge_roll_append(
 }
 
 
+
+/* ---- Two-lane read state (Harry: RSS read/not-read format,
+ * Dash News content) ---- Read articles are tracked by headline
+ * hash (same identity merge dedupe uses), in read order. */
+#define PICCO_NEWS_READ_KEEP 25   /* read lane auto-trim (Harry) */
+
+static inline int picco_news_article_hashes(const char *text,
+                                            uint32_t *hashes, int max)
+{
+    if (!text || !hashes || max <= 0) return 0;
+    const char *cur = text;
+    picco_news_span_t span;
+    int n = 0;
+    while (n < max && picco_news__next_span(&cur, &span))
+        hashes[n++] = span.head_hash;
+    return n;
+}
+
+static inline bool picco_news_hash_is_read(const uint32_t *read_hashes, int n,
+                                      uint32_t hash)
+{
+    return picco_news__hash_in(read_hashes, n, hash);
+}
+
+/* Unread articles in the archive (badge + finish line). */
+static inline int picco_news_unread_count(const char *text,
+                                          const uint32_t *read_hashes,
+                                          int nread)
+{
+    if (!text) return 0;
+    const char *cur = text;
+    picco_news_span_t span;
+    int unread = 0;
+    while (picco_news__next_span(&cur, &span))
+        if (!picco_news__hash_in(read_hashes, nread, span.head_hash))
+            unread++;
+    return unread;
+}
+
+/* First unread article index, or -1 when all read / none. */
+static inline int picco_news_first_unread(const char *text,
+                                          const uint32_t *read_hashes,
+                                          int nread)
+{
+    if (!text) return -1;
+    const char *cur = text;
+    picco_news_span_t span;
+    int idx = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (!picco_news__hash_in(read_hashes, nread, span.head_hash))
+            return idx;
+        idx++;
+    }
+    return -1;
+}
+
+/* Rewrite the archive without the dropped headline hashes
+ * (Delete-all-read, read-lane trim). Order preserved; returns
+ * articles kept. out must not alias text. */
+static inline int picco_news_drop_articles(char *out, size_t cap,
+                                           const char *text,
+                                           const uint32_t *drop, int ndrop)
+{
+    if (!out || cap < 2) return 0;
+    out[0] = '\0';
+    if (!text) return 0;
+    const char *cur = text;
+    picco_news_span_t span;
+    size_t used = 0;
+    int kept = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (picco_news__hash_in(drop, ndrop, span.head_hash)) continue;
+        if (picco_news__write_one(out, cap, &used, &span)) kept++;
+    }
+    return kept;
+}
+
+
+/* Headline of article idx into out (lane rows). False if absent. */
+static inline bool picco_news_headline_at(const char *text, int idx,
+                                          char *out, size_t cap)
+{
+    if (!text || !out || cap < 2 || idx < 0) return false;
+    out[0] = '\0';
+    const char *cur = text;
+    picco_news_span_t span;
+    int i = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (i++ != idx) continue;
+        size_t len = 0;
+        while (len < span.len && span.start[len] != '\n') len++;
+        while (len && span.start[len - 1] == '\r') len--;
+        const char *src = span.start;
+        if (len >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; len -= 2; }
+        if (len >= cap) len = cap - 1;
+        for (size_t k = 0; k < len; k++) out[k] = src[k];
+        out[len] = '\0';
+        return len > 0;
+    }
+    return false;
+}
+
 #ifdef __cplusplus
 }
 #endif

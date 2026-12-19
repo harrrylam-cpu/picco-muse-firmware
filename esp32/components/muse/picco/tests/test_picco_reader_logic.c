@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #include "../picco_reader_logic.h"
 
 int main(void)
@@ -101,6 +102,22 @@ int main(void)
         assert(pg == 48 && pgs == 48);
         assert(picco_manga_state_decide(48, true, 47, -3, NULL, NULL) == 2);
     }
+
+    /* BMP header: good, top-down, truncated tail ok; crafted
+     * data_off / dims / compression refused without overflow. */
+    assert(picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 1078, 1078 + 480 * 800));
+    assert(picco_bmp_header_ok(480, -800, 24, 1, 0, 40, 54, 54 + 1440));
+    assert(picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 1078, 1078 + 480));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 0xFFFFFFF0u, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 1078, 1078 + 479));
+    assert(!picco_bmp_header_ok(0, 800, 8, 1, 0, 40, 54, 100000));
+    assert(!picco_bmp_header_ok(480, INT32_MIN, 8, 1, 0, 40, 54, 100000));
+    assert(!picco_bmp_header_ok(8193, 800, 8, 1, 0, 40, 54, 10000000));
+    assert(!picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 1, 40, 54, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 12, 54, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 53, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 54, -1));
 
     printf("all reader_logic tests passed\n");
     return 0;

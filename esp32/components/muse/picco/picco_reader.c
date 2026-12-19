@@ -491,6 +491,9 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     if (page) *page = 0;
     if (pages) *pages = 0;
     if (!chapter_path || !chapter_path[0] || !picco_sd_mounted()) return 0;
+    /* A path that doesn't fit whole would hash a truncated key and
+     * read another chapter's state: unknown, not wrong. */
+    if (strlen(chapter_path) >= 192) return 0;
     char norm[192];
     strlcpy(norm, chapter_path, sizeof(norm));
     {   /* same key normalization as manga open (trailing slash) */
@@ -1020,14 +1023,15 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         uint16_t bpp = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
         uint32_t compression = (uint32_t)hdr[30] | ((uint32_t)hdr[31] << 8) | ((uint32_t)hdr[32] << 16) | ((uint32_t)hdr[33] << 24);
         bool top_down = (h < 0);
-        /* h == INT32_MIN would overflow -h; validate dims/bpp before
-         * any stride math on header-controlled values. Compressed
+        /* h == INT32_MIN would overflow -h; validate dims/bpp and
+         * the pixel offset against the real file size before any
+         * stride/fseek math on header-controlled values (a crafted
+         * data_off near 4 GB overflowed 32-bit long). Compressed
          * (RLE) BMPs used to render as garbage "successfully". */
         int ah = (h == INT32_MIN) ? 0 : (top_down ? -h : h);
-        bool bmp_ok = w > 0 && w <= 8192 && ah > 0 && ah <= 16384 &&
-                      (bpp == 8 || bpp == 24) && planes == 1 &&
-                      compression == 0 && dib_size >= 40 &&
-                      data_off >= 14 + dib_size;
+        long bmp_sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
+        bool bmp_ok = picco_bmp_header_ok(w, h, bpp, planes, compression,
+                                          dib_size, data_off, bmp_sz);
         int stride = bmp_ok ? ((w * (bpp / 8)) + 3) & ~3 : 0;
         /* Row can be 24 KB: PSRAM, not scarce internal RAM. */
         uint8_t *row = bmp_ok ? (uint8_t *)heap_caps_malloc((size_t)stride, MALLOC_CAP_SPIRAM) : NULL;

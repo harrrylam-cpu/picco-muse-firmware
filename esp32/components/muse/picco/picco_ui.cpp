@@ -253,6 +253,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_BACK = 672,   /* Dash News: previous batch (history) */
     ACT_PICCO_NEWS_LIKE = 673,   /* thumbs up: more of this topic */
     ACT_PICCO_NEWS_LESS = 674,   /* thumbs down: less of this topic */
+    ACT_PICCO_NEWS_LANES = 675,  /* Dash News two-lane read/not-read view */
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
@@ -1436,6 +1437,17 @@ static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace *
 static bool s_news_retry_append;
 static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
 static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
+/* Two-lane read state (Harry: RSS read/not-read, Dash News
+ * content): headline hashes in read order, persisted on SD.
+ * Read lane auto-trims to the last 25 read. */
+static uint32_t s_news_read_hashes[128];
+static int s_news_read_count = 0;
+static bool s_news_read_loaded = false;
+static bool s_news_lanes_view = false;
+static int s_news_lane_offset = 0;
+static int s_news_lane_map[18];   /* lane slot -> article index */
+static int news_unread_badge(void);
+static void news_set_page(int page);
 #define NEWS_ARCHIVE_MAX 65536
 #define NEWS_HISTORY_MAX 4
 struct NewsHist { char *body; int page; };
@@ -2148,23 +2160,66 @@ static int s_manga_cache_page[2] = {-1, -1};
 static volatile int s_manga_gen = 0;
 static int s_manga_cache_gen[2] = {-1, -1};
 static volatile bool s_manga_prefetch_busy = false;
+/* Slot ownership: the prefetch task decodes INTO a slot while the UI
+ * may memcpy the other one out. The old all-or-nothing busy flag
+ * meant a quick turn never used the cache at all -- it waited for
+ * the prefetch decode of that very page (manga_lock), then decoded
+ * it again. Writing flags + a mutex held only for claim/publish/
+ * memcpy (never across a decode) make the finished slot usable. */
+static bool s_manga_cache_writing[2] = {false, false};
+static StaticSemaphore_t s_manga_cache_mu_buf;
+static SemaphoreHandle_t s_manga_cache_mu;
+static void manga_cache_lock(void)
+{
+    if (!s_manga_cache_mu)
+        s_manga_cache_mu = xSemaphoreCreateMutexStatic(&s_manga_cache_mu_buf);
+    if (s_manga_cache_mu) xSemaphoreTake(s_manga_cache_mu, portMAX_DELAY);
+}
+static void manga_cache_unlock(void)
+{
+    if (s_manga_cache_mu) xSemaphoreGive(s_manga_cache_mu);
+}
 
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
     int gen = s_manga_gen;
-    for (int i = 0; i < 2; ++i) {
+    /* Next page first: forward is how Harry reads, and the prev
+     * decode used to sit in front of the page he was about to tap. */
+    static const int order[2] = {1, 0};
+    for (int o = 0; o < 2; ++o) {
+        int i = order[o];
         if (gen != s_manga_gen) break;   /* chapter changed under us */
         int want = page + (i ? 1 : -1);
-        if (want < 0 || want >= picco_manga_page_count()) { s_manga_cache_page[i] = -1; continue; }
+        if (want < 0 || want >= picco_manga_page_count()) {
+            manga_cache_lock();
+            s_manga_cache_page[i] = -1;
+            manga_cache_unlock();
+            continue;
+        }
         if (!s_manga_cache[i]) s_manga_cache[i] = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
-        if (!s_manga_cache[i]) { s_manga_cache_page[i] = -1; continue; }
+        if (!s_manga_cache[i]) {
+            manga_cache_lock();
+            s_manga_cache_page[i] = -1;
+            manga_cache_unlock();
+            continue;
+        }
+        manga_cache_lock();
+        if (s_manga_cache_page[i] == want && s_manga_cache_gen[i] == gen) {
+            manga_cache_unlock();   /* already warm: don't re-decode */
+            continue;
+        }
         s_manga_cache_page[i] = -1;
-        if (picco_manga_prefetch_bw1(want, s_manga_cache[i]) == ESP_OK &&
-            gen == s_manga_gen) {
+        s_manga_cache_writing[i] = true;
+        manga_cache_unlock();
+        esp_err_t err = picco_manga_prefetch_bw1(want, s_manga_cache[i]);
+        manga_cache_lock();
+        s_manga_cache_writing[i] = false;
+        if (err == ESP_OK && gen == s_manga_gen) {
             s_manga_cache_gen[i] = gen;
             s_manga_cache_page[i] = want;
         }
+        manga_cache_unlock();
     }
     s_manga_prefetch_busy = false;
     vTaskDelete(NULL);
@@ -2243,17 +2298,22 @@ static esp_err_t show_manga_page(int page)
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     esp_err_t err = ESP_FAIL;
-    if (!s_manga_zoom && !s_manga_prefetch_busy) {
-        /* Not while the prefetch task may be rewriting a slot. */
+    if (!s_manga_zoom) {
+        /* A finished slot is usable even while the other decodes:
+         * claim + memcpy under the cache mutex, which the prefetch
+         * task holds only to mark writing/publish. */
+        manga_cache_lock();
         for (int i = 0; i < 2 && err != ESP_OK; ++i) {
-            if (s_manga_cache_page[i] == page &&
+            if (!s_manga_cache_writing[i] &&
+                s_manga_cache_page[i] == page &&
                 s_manga_cache_gen[i] == s_manga_gen && s_manga_cache[i]) {
                 memcpy(s_manga_bw1, s_manga_cache[i], 60 * 800);
-                picco_manga_set_current(page);
-                err = ESP_OK;
                 s_manga_cache_page[i] = -1;
+                err = ESP_OK;
             }
         }
+        manga_cache_unlock();
+        if (err == ESP_OK) picco_manga_set_current(page);
     }
     if (err != ESP_OK) {
         s_open_guard = OPEN_GUARD_MAGIC;
@@ -2532,7 +2592,9 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     bool ok = false;
     if (manga_dir || picco_fmt_is_cbz(path)) {
         s_manga_gen = s_manga_gen + 1;   /* prefetch cache dies with the old chapter */
+        manga_cache_lock();
         s_manga_cache_page[0] = s_manga_cache_page[1] = -1;
+        manga_cache_unlock();
         ok = (manga_dir ? picco_manga_open_dir(path) : picco_manga_open_cbz(path)) == ESP_OK;
         if (ok) {
             /* Per-series zoom before the first page renders (it was
@@ -4948,9 +5010,12 @@ static void render_home(Screen &screen)
             ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], tw - 12);
             draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, lab,
                                f ? Color::White : Color::Black);
-            if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA) {
+            if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA ||
+                (i == HI_DASH_NEWS && news_unread_badge() > 0)) {
                 char cnt[16];
-                picco_home_badge(cnt, sizeof(cnt), s_counts[i - HI_TODAY]);
+                picco_home_badge(cnt, sizeof(cnt),
+                                 i == HI_DASH_NEWS ? news_unread_badge()
+                                                   : s_counts[i - HI_TODAY]);
                 int bw2 = text_width(FONT_M14, cnt) + 12;
                 Rect badge{(int16_t)(r.x + tw - bw2 - 6), (int16_t)(r.y + 6), (int16_t)bw2, 22};
                 t.fill(badge, Paint::solid(f ? Color::White : Color::Black), 11);
@@ -8772,6 +8837,14 @@ static void delete_library_item(int idx)
 static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_DEL_BASE);
+    if (s_page == HUB_MUSE_CHAT && s_news_lanes_view) {
+        if (row >= 0 && row < 9 && s_news_lane_map[9 + row] >= 0) {
+            s_news_lanes_view = false;
+            news_set_page(s_news_lane_map[9 + row]);
+        }
+        request_draw();
+        return;
+    }
     if (s_page == HUB_LIST && lane_view()) {
         /* Right (Read) lane rows reuse these ids to open, not delete. */
         if (row >= 0 && row < 9 && s_lane_map[9 + row] >= 0)
@@ -13675,12 +13748,15 @@ static void manga_seek_to(int page)
     if (count <= 0) return;
     page = picco_manga_jump(page, 0, count);   /* clamp */
     ESP_LOGI("picco.hub", "manga seek page %d/%d", page + 1, count);
-    s_manga_zoom = false;
+    /* Seeking is not un-zooming: the old code silently dropped 2x
+     * (but left the per-series pref on, so it came back next open).
+     * Keep zoom, restart the pan at the first quarter. */
     s_zoom_q = 0;
+    if (s_manga_zoom) { s_zoom_cx = 750; s_zoom_cy = 250; }
     picco_manga_set_current(page);   /* save .mpos even if decode fails */
     char msg[48];
     snprintf(msg, sizeof(msg), "pg %d/%d %d%%", page + 1, count,
-             count > 1 ? page * 100 / (count - 1) : 100);
+             picco_manga_pct(page, count));
     toast(msg);
     show_manga_page(page);
     s_manga_page_saved = page;
@@ -13751,7 +13827,7 @@ static void draw_manga_footer(Screen &screen)
     snprintf(stats, sizeof(stats), "%spg %d/%d %d%%",
              s_manga_zoom ? "2x " : "",
              count > 0 ? page + 1 : 0, count,
-             count > 1 ? page * 100 / (count - 1) : (count == 1 ? 100 : 0));
+             picco_manga_pct(page, count));
     int stats_w = text_width(FONT_M14, stats);
     char name[96], name_fit[96];
     strlcpy(name, picco_manga_page_name(), sizeof(name));
@@ -14252,6 +14328,170 @@ static int news_archive_count(void)
     return s_news_archive ? picco_news_article_count(s_news_archive) : 0;
 }
 
+static void news_read_save(void)
+{
+    if (!picco_sd_mounted()) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    char buf[128 * 10];
+    buf[0] = '\0';
+    for (int i = 0; i < s_news_read_count; i++) {
+        char line[16];
+        snprintf(line, sizeof(line), "%08lx\n",
+                 (unsigned long)s_news_read_hashes[i]);
+        strlcat(buf, line, sizeof(buf));
+    }
+    news_write_file("/sdcard/.picco_state/dash-news-read.txt", buf);
+}
+
+static void news_read_load(void)
+{
+    if (s_news_read_loaded || !picco_sd_mounted()) return;
+    s_news_read_loaded = true;
+    char *txt = news_read_file("/sdcard/.picco_state/dash-news-read.txt");
+    if (!txt) return;
+    const char *p = txt;
+    while (*p && s_news_read_count < 128) {
+        unsigned long v = 0;
+        int nd = 0;
+        while (nd < 8) {
+            char c = p[nd];
+            int d = (c >= '0' && c <= '9') ? c - '0'
+                  : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+                  : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+            if (d < 0) break;
+            v = (v << 4) | (unsigned long)d;
+            nd++;
+        }
+        if (nd == 8 && v &&
+            !picco_news_hash_is_read(s_news_read_hashes, s_news_read_count,
+                                (uint32_t)v))
+            s_news_read_hashes[s_news_read_count++] = (uint32_t)v;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    free(txt);
+}
+
+static int news_unread_count(void)
+{
+    news_read_load();
+    if (!s_news_archive || !s_news_archive[0]) return 0;
+    return picco_news_unread_count(s_news_archive, s_news_read_hashes,
+                                   s_news_read_count);
+}
+
+static int news_unread_badge(void)
+{
+    news_load_state();
+    /* Home redraws for the pet animation: cache on the tuple that
+     * changes when articles land or get read/trimmed/deleted. */
+    static int cached = -1, c_count = -1, c_read = -1;
+    static int64_t c_epoch = -1;
+    int count = news_archive_count();
+    if (cached >= 0 && count == c_count &&
+        s_news_read_count == c_read && s_news_archive_epoch == c_epoch)
+        return cached;
+    cached = news_unread_count();
+    c_count = count;
+    c_read = s_news_read_count;
+    c_epoch = s_news_archive_epoch;
+    return cached;
+}
+
+/* Drop the oldest-read articles past the 25 keep (Harry): the
+ * read lane is a deletion queue, not a second archive. */
+static void news_trim_read(void)
+{
+    if (!s_news_archive || !s_news_archive[0]) return;
+    for (;;) {
+        uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+        int nh = picco_news_article_hashes(s_news_archive, hashes,
+                                           PICCO_NEWS_MAX_ARTICLES);
+        int present = 0, oldest = -1;
+        for (int i = 0; i < s_news_read_count; i++) {
+            for (int j = 0; j < nh; j++)
+                if (hashes[j] == s_news_read_hashes[i]) {
+                    present++;
+                    if (oldest < 0) oldest = i;
+                    break;
+                }
+        }
+        if (present <= PICCO_NEWS_READ_KEEP || oldest < 0) return;
+        uint32_t drop = s_news_read_hashes[oldest];
+        char *tmp = (char *)heap_caps_calloc(
+            1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!tmp) return;
+        int kept = picco_news_drop_articles(tmp, NEWS_ARCHIVE_MAX,
+                                            s_news_archive, &drop, 1);
+        if (kept > 0 || !tmp[0]) memcpy(s_news_archive, tmp,
+                                         NEWS_ARCHIVE_MAX);
+        free(tmp);
+        memmove(&s_news_read_hashes[oldest],
+                &s_news_read_hashes[oldest + 1],
+                (size_t)(s_news_read_count - oldest - 1) * sizeof(uint32_t));
+        s_news_read_count--;
+        if (s_news_page > 0) s_news_page--;
+        s_news_resume_page = s_news_page;
+        news_read_save();
+        news_save_state();
+    }
+}
+
+/* The article on screen moves to the READ lane (Next / leaving /
+ * Back). Fresh news only: themed batches keep no read lane. */
+static void news_mark_current_read(void)
+{
+    if (!s_news_mode || news_themed() || !s_news_archive ||
+        !s_news_archive[0])
+        return;
+    news_read_load();
+    uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+    int nh = picco_news_article_hashes(s_news_archive, hashes,
+                                       PICCO_NEWS_MAX_ARTICLES);
+    if (s_news_page < 0 || s_news_page >= nh) return;
+    uint32_t h = hashes[s_news_page];
+    if (picco_news_hash_is_read(s_news_read_hashes, s_news_read_count, h))
+        return;
+    if (s_news_read_count >= 128) {
+        memmove(&s_news_read_hashes[0], &s_news_read_hashes[1],
+                127 * sizeof(uint32_t));
+        s_news_read_count = 127;
+    }
+    s_news_read_hashes[s_news_read_count++] = h;
+    news_read_save();
+    news_trim_read();
+}
+
+static void news_delete_all_read(void)
+{
+    news_read_load();
+    if (!s_news_archive || !s_news_archive[0] || s_news_read_count == 0) {
+        toast("Nothing read yet");
+        return;
+    }
+    char *tmp = (char *)heap_caps_calloc(
+        1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) { toast("Out of memory"); return; }
+    int before = news_archive_count();
+    int kept = picco_news_drop_articles(tmp, NEWS_ARCHIVE_MAX,
+                                        s_news_archive,
+                                        s_news_read_hashes,
+                                        s_news_read_count);
+    memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+    free(tmp);
+    s_news_read_count = 0;
+    news_read_save();
+    int first = picco_news_first_unread(s_news_archive,
+                                        s_news_read_hashes, 0);
+    news_set_page(first >= 0 ? first : 0);
+    news_save_state();
+    char msg[48];
+    snprintf(msg, sizeof(msg), "Deleted %d read article%s",
+             before - kept, before - kept == 1 ? "" : "s");
+    toast(msg);
+    request_draw();
+}
+
 /* Land a fetched batch in the archive. Prepend: newest first,
  * cached articles shift down toward the 100 cap (tap New /
  * sleep preload / stale refresh). Append: continuation behind
@@ -14427,6 +14667,24 @@ static void news_next_action(void)
 {
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
+    if (s_news_lanes_view) {   /* lane paging, not article turn */
+        s_news_lane_offset += 9;
+        request_draw();
+        return;
+    }
+    news_mark_current_read();   /* read -> right lane */
+    if (s_news_mode && !news_themed() && news_archive_count() > 0 &&
+        news_unread_count() == 0 && !ms.busy &&
+        !s_news_append_pending && !s_news_prepend_pending) {
+        /* Finish line (Harry): unread zero, dash celebrates and
+         * the next batch loads itself. */
+        toast("All caught up! dash is fetching more");
+        s_news_topup_attempts = 0;
+        if (!news_start_prepend(true) && !news_start_topup())
+            toast("All caught up!");
+        request_draw();
+        return;
+    }
     if (s_news_has_next && s_news_page + 1 < PICCO_NEWS_MAX_ARTICLES) {
         if (s_news_mode) {
             news_set_page(s_news_page + 1);
@@ -14462,6 +14720,7 @@ static void news_next_action(void)
  * back to. Returns false when there is no history. */
 static bool news_go_back(void)
 {
+    news_mark_current_read();
     while (s_news_hist_count > 0) {
         NewsHist top = s_news_hist[s_news_hist_count - 1];
         bool same_as_current = s_news_archive && top.body &&
@@ -14692,8 +14951,16 @@ static void open_dash_news(bool force)
     }
     /* Latest on 1 (Harry): the preloaded archive renders
      * instantly at the newest article, never a fetching screen
-     * when a batch exists - a 2-minute session just reads. */
-    if (have_batch) news_set_page(0);
+     * when a batch exists - a 2-minute session just reads.
+     * Two-lane: land on the newest UNREAD article. */
+    s_news_lanes_view = false;
+    if (have_batch) {
+        news_read_load();
+        int first = picco_news_first_unread(s_news_archive,
+                                            s_news_read_hashes,
+                                            s_news_read_count);
+        news_set_page(first >= 0 ? first : 0);
+    }
     if (!st.busy && force) {
         /* New: fresh batch prepends as the new #1.., cached
          * articles shift down toward 100, jump to newest. */
@@ -15000,8 +15267,92 @@ static void fmt_elapsed(char *out, size_t cap, uint32_t s)
                   (unsigned)(s % 60));
 }
 
+/* Two-lane Dash News (Harry: RSS read/not-read format): unread
+ * latest-first left, read right as the manual deletion queue. */
+static void render_news_lanes(Screen &screen)
+{
+    draw_header(screen, "Dash News", true);
+    news_read_load();
+    uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+    int nh = s_news_archive
+                 ? picco_news_article_hashes(s_news_archive, hashes,
+                                             PICCO_NEWS_MAX_ARTICLES)
+                 : 0;
+    int left_idx[PICCO_NEWS_MAX_ARTICLES], right_idx[PICCO_NEWS_MAX_ARTICLES];
+    int nl = 0, nr = 0;
+    for (int i = 0; i < nh; i++) {
+        if (picco_news_hash_is_read(s_news_read_hashes, s_news_read_count,
+                               hashes[i]))
+            right_idx[nr++] = i;
+        else
+            left_idx[nl++] = i;
+    }
+    const int per = 9;
+    int lane_count = nl > nr ? nl : nr;
+    if (s_news_lane_offset < 0) s_news_lane_offset = 0;
+    if (lane_count > 0 && s_news_lane_offset >= lane_count)
+        s_news_lane_offset = ((lane_count - 1) / per) * per;
+    for (int i = 0; i < 18; i++) s_news_lane_map[i] = -1;
+    auto &t = screen.frame().target();
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "UNREAD (%d)", nl);
+    draw_text(14, 112, FONT_M14, hdr, Color::DarkGray);
+    snprintf(hdr, sizeof(hdr), "READ (%d)", nr);
+    draw_text(250, 112, FONT_M14, hdr, Color::DarkGray);
+    t.fill(Rect{239, 108, 2, 570}, Paint::solid(Color::DarkGray));
+    const int top = 138, row_h = 56, gap = 4;
+    auto draw_lane = [&](const int *idxs, int n, int x, int base,
+                         bool read) {
+        for (int r = 0; r < per; r++) {
+            int at = s_news_lane_offset + r;
+            if (at >= n) break;
+            int idx = idxs[at];
+            s_news_lane_map[base + r] = idx;
+            Rect rr{(int16_t)x, (int16_t)(top + r * (row_h + gap)), 218,
+                    (int16_t)row_h};
+            if (read) t.fill(rr, Paint::solid(Color::LightGray), 10);
+            else t.stroke(rr, Paint::solid(Color::Black), 2, 10);
+            char head[72], fit[72];
+            if (!picco_news_headline_at(s_news_archive, idx, head,
+                                        sizeof(head)))
+                strlcpy(head, "Article", sizeof(head));
+            ellipsize_to(fit, sizeof(fit), FONT_M16, head, 198);
+            draw_wrapped(rr.x + 10, rr.y + 6, 198, FONT_M16, fit, 2, 0,
+                         false);
+            auto act = (freeink::ui::ActionId)(
+                (base == 0 ? ACT_PICCO_NEWS_ITEM_BASE
+                           : ACT_PICCO_DEL_BASE) + r);
+            screen.frame().hit(rr, act);
+        }
+    };
+    draw_lane(left_idx, nl, 12, 0, false);
+    draw_lane(right_idx, nr, 248, 9, true);
+    if (nl == 0)
+        draw_text(14, top + 8, FONT_M16, "All caught up!",
+                  Color::DarkGray);
+    if (nr == 0)
+        draw_text(258, top + 8, FONT_M16, "Nothing read yet",
+                  Color::DarkGray);
+    bool armed = esp_timer_get_time() < s_del_read_armed_until_us;
+    draw_button(screen, Rect{248, 684, 218, 44},
+                armed ? "Tap again to delete" : "Delete all read",
+                ACT_PICCO_NEWS_CLEAR_READ, armed);
+    draw_button(screen, Rect{12, 684, 100, 44}, "< Article",
+                ACT_PICCO_NEWS_LANES);
+    if (s_news_lane_offset > 0)
+        draw_button(screen, Rect{120, 684, 52, 44}, "Prev",
+                    ACT_PICCO_NEWS_PREV);
+    if (s_news_lane_offset + per < lane_count)
+        draw_button(screen, Rect{176, 684, 52, 44}, "Next",
+                    ACT_PICCO_NEWS_NEXT);
+}
+
 static void render_muse_chat(Screen &screen)
 {
+    if (s_news_mode && s_news_lanes_view && !news_themed()) {
+        render_news_lanes(screen);
+        return;
+    }
     draw_header(screen, s_news_mode ? s_news_theme : "Ask dash", true);
     picco_muse_state_t st = {};
     picco_muse_get_state(&st);
@@ -15459,6 +15810,9 @@ static void render_muse_chat(Screen &screen)
         }
         /* Dash bottom-right (Harry), overlaying the article corner
          * clear of the grid/buttons, on a white backing disc. */
+        if (!news_themed())
+            draw_button(screen, Rect{14, (int16_t)(opt_top - 54), 92, 44},
+                        "Read/Unread", ACT_PICCO_NEWS_LANES);
         draw_button(screen, Rect{(int16_t)(g_w - 198),
                                  (int16_t)(opt_top - 54), 62, 44},
                     "+ Like", ACT_PICCO_NEWS_LIKE);
@@ -18661,6 +19015,14 @@ static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
 static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_NEWS_ITEM_BASE);
+    if (s_page == HUB_MUSE_CHAT && s_news_lanes_view) {
+        if (row >= 0 && row < 9 && s_news_lane_map[row] >= 0) {
+            s_news_lanes_view = false;
+            news_set_page(s_news_lane_map[row]);
+        }
+        request_draw();
+        return;
+    }
     if (s_page == HUB_REDDIT && !s_reddit_pick && !s_reddit_detail) {
         reddit_open_detail(row);   /* headline -> full screen */
         return;
@@ -18878,7 +19240,24 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     picco_frontlight_get(&bri, &warm);
 
     switch (ev.action) {
+    case ACT_PICCO_NEWS_LANES:
+        s_news_lanes_view = !s_news_lanes_view;
+        if (s_news_lanes_view) s_news_lane_offset = 0;
+        request_draw();
+        break;
     case ACT_PICCO_NEWS_CLEAR_READ: {
+        if (s_page == HUB_MUSE_CHAT && s_news_lanes_view) {
+            int64_t now2 = esp_timer_get_time();
+            if (now2 >= s_del_read_armed_until_us) {
+                s_del_read_armed_until_us = now2 + 4000000;
+                toast("Tap Delete all read again to delete them");
+                request_draw();
+                break;
+            }
+            s_del_read_armed_until_us = 0;
+            news_delete_all_read();
+            break;
+        }
         /* Delete-all-read (news and manga): manual only, two taps,
          * then batched from hub_tick with progress. The old path
          * deleted up to 96 trees synchronously on the UI task with
@@ -19137,6 +19516,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         break;
     case ACT_PICCO_NEWS_PREV:
+        if (s_news_lanes_view) {
+            s_news_lane_offset -= 9;
+            if (s_news_lane_offset < 0) s_news_lane_offset = 0;
+            request_draw();
+            break;
+        }
         if (s_news_page > 0) {
             if (s_news_mode) news_set_page(s_news_page - 1);
             else s_news_page--;
@@ -19549,6 +19934,7 @@ void picco_hub_setup(App &app)
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
         ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
         ACT_PICCO_NEWS_BACK, ACT_PICCO_NEWS_LIKE, ACT_PICCO_NEWS_LESS,
+        ACT_PICCO_NEWS_LANES,
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),

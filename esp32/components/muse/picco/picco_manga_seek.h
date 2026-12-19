@@ -31,6 +31,17 @@ static inline int picco_manga_jump(int page, int delta, int count)
     return (int)t;
 }
 
+/* Reading percent for footer/toast: page 1 of 44 is 2%, not 0%
+ * (the old page/(count-1) gauge formula labelled the first page
+ * 0% and only reached 100% on the last). Clamped, wild-safe. */
+static inline int picco_manga_pct(int page, int count)
+{
+    if (count <= 0) return 0;
+    if (page < 0) page = 0;
+    if (page >= count) page = count - 1;
+    return (int)((long long)(page + 1) * 100 / count);
+}
+
 /* Same parent folder? Chapter siblings must share one: the list a
  * chapter was opened from may be Fav/Recent/Search, where the next
  * folder is a different series, not the next chapter. */

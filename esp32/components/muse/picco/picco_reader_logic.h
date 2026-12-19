@@ -149,6 +149,25 @@ static inline void picco_bmp_fit_dims(int w, int h, int W, int H,
     if (oy) *oy = (H - fh) / 2;
 }
 
+/* BMP page header sanity, incl. the pixel offset against the real
+ * file size: a crafted data_off near 4 GB overflowed the 32-bit
+ * fseek arithmetic (long) in the page decoder. At least one full
+ * row must fit; a truncated tail still renders its whole rows. */
+static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
+                                       int planes, uint32_t compression,
+                                       uint32_t dib_size, uint32_t data_off,
+                                       int64_t file_size)
+{
+    int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
+    if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
+    if ((bpp != 8 && bpp != 24) || planes != 1 || compression != 0)
+        return false;
+    if (dib_size < 40 || data_off < 14u + dib_size) return false;
+    int64_t stride = (((int64_t)w * (bpp / 8)) + 3) & ~3;
+    if (file_size <= 0) return false;
+    return (int64_t)data_off + stride <= file_size;
+}
+
 #ifdef __cplusplus
 }
 #endif

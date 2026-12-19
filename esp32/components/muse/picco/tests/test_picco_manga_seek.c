@@ -49,6 +49,14 @@ int main(void)
                                          "/sdcard/manga/Gantz2/Ch 1"));
     assert(!picco_manga_zoom_key_matches("", "/sdcard/manga/Gantz/Ch 1"));
     assert(!picco_manga_zoom_key_matches(NULL, "/sdcard/manga/Gantz/Ch 1"));
+    /* Percent: first page is not 0%, last is 100%, wild clamps */
+    assert(picco_manga_pct(0, 44) == 2);
+    assert(picco_manga_pct(43, 44) == 100);
+    assert(picco_manga_pct(0, 1) == 100);
+    assert(picco_manga_pct(0, 0) == 0);
+    assert(picco_manga_pct(-5, 44) == 2);
+    assert(picco_manga_pct(9999, 44) == 100);
+    assert(picco_manga_pct(INT_MAX, INT_MAX) == 100);
     puts("manga_seek ok");
     return 0;
 }

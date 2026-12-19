@@ -212,6 +212,39 @@ int main(void)
         assert(picco_news_article_count(merged) == 100);
     }
 
+    /* Two-lane read state: hashes, unread count, first unread,
+     * drop (delete-all-read / trim) preserving order. */
+    {
+        const char *arch =
+            "Alpha headline here\n- a\n- b\n\n"
+            "Beta headline here\n- a\n- b\n\n"
+            "Gamma headline here\n- a\n- b\n";
+        uint32_t hashes[8];
+        int nh = picco_news_article_hashes(arch, hashes, 8);
+        assert(nh == 3 && hashes[0] != hashes[1]);
+        uint32_t read1[1] = {hashes[0]};
+        assert(picco_news_unread_count(arch, read1, 1) == 2);
+        assert(picco_news_first_unread(arch, read1, 1) == 1);
+        assert(picco_news_first_unread(arch, hashes, 3) == -1);
+        assert(picco_news_unread_count(arch, hashes, 3) == 0);
+        assert(picco_news_unread_count(NULL, read1, 1) == 0);
+        char out[1024];
+        int kept = picco_news_drop_articles(out, sizeof(out), arch,
+                                            read1, 1);
+        assert(kept == 2);
+        assert(strstr(out, "Alpha") == NULL);
+        assert(strstr(out, "Beta headline") == out);
+        assert(strstr(out, "Gamma headline") != NULL);
+        kept = picco_news_drop_articles(out, sizeof(out), arch,
+                                        hashes, 3);
+        assert(kept == 0 && out[0] == '\0');
+        assert(PICCO_NEWS_READ_KEEP == 25);
+        char head[64];
+        assert(picco_news_headline_at(arch, 1, head, sizeof(head)));
+        assert(strcmp(head, "Beta headline here") == 0);
+        assert(!picco_news_headline_at(arch, 3, head, sizeof(head)));
+    }
+
     puts("newsresume ok");
     return 0;
 }
