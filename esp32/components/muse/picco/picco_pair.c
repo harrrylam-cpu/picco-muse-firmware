@@ -2,6 +2,7 @@
  * BOOX Picco — Apps Script pairing client.
  */
 #include "picco_pair.h"
+#include "picco_pair_parse.h"
 #include "picco_sync.h"
 
 #include <stdio.h>
@@ -36,32 +37,18 @@ static bool wifi_up(void)
     return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
-typedef struct { char *buf; size_t len, cap; } body_t;
-
-static esp_err_t on_http(esp_http_client_event_t *ev)
-{
-    body_t *b = (body_t *)ev->user_data;
-    if (ev->event_id == HTTP_EVENT_ON_DATA && b && ev->data_len > 0 && b->len + 1 < b->cap &&
-        !picco_http_is_redirect(ev->client)) {
-        size_t n = (size_t)ev->data_len;
-        if (b->len + n >= b->cap) n = b->cap - 1 - b->len;
-        memcpy(b->buf + b->len, ev->data, n);
-        b->len += n;
-        b->buf[b->len] = '\0';
-    }
-    return ESP_OK;
-}
-
+/* GET a small JSON body via picco_http_open_follow, not perform():
+ * perform() follows redirects internally and would silently downgrade
+ * https -> http; the follower rejects a downgrade before any body is
+ * read. Oversize/truncated bodies fail honestly instead of parsing a
+ * clipped reply. */
 static cJSON *get_json(const char *url)
 {
     char *buf = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
     if (!buf) return NULL;
     buf[0] = '\0';
-    body_t b = {buf, 0, 2048};
     esp_http_client_config_t cfg = {
         .url = url,
-        .event_handler = on_http,
-        .user_data = &b,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
         .buffer_size_tx = 2048,
@@ -69,11 +56,32 @@ static cJSON *get_json(const char *url)
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    esp_err_t err = c ? esp_http_client_perform(c) : ESP_ERR_NO_MEM;
-    int code = c ? esp_http_client_get_status_code(c) : 0;
-    if (c) esp_http_client_cleanup(c);
-    cJSON *r = (err == ESP_OK && code == 200) ? cJSON_Parse(buf) : NULL;
-    if (!r) ESP_LOGW(TAG, "GET failed: %s, HTTP %d, body %u B", esp_err_to_name(err), code, (unsigned)b.len);
+    int code = c ? picco_http_open_follow(c) : 0;
+    size_t len = 0;
+    bool ok = code == 200;
+    if (ok) {
+        int64_t want = esp_http_client_get_content_length(c);
+        if (want > 2047) ok = false;
+        int r = 0;
+        while (ok && (r = esp_http_client_read(c, buf + len,
+                                               (int)(2047 - len))) > 0) {
+            len += (size_t)r;
+            if (len >= 2047) {   /* full: one more byte means oversize */
+                char extra;
+                if (esp_http_client_read(c, &extra, 1) > 0) ok = false;
+                break;
+            }
+        }
+        if (r < 0) ok = false;
+        if (want >= 0 && len != (size_t)want) ok = false;
+        buf[len] = '\0';
+    }
+    if (c) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    cJSON *r = ok ? cJSON_Parse(buf) : NULL;
+    if (!r) ESP_LOGW(TAG, "GET failed: HTTP %d, body %u B", code, (unsigned)len);
     free(buf);
     return r;
 }
@@ -99,18 +107,25 @@ static void pair_task(void *arg)
         goto done;
     }
     set_status("Getting a sign-in code...");
-    snprintf(url, sizeof(url), "%s?action=pair_start&device=Picco", gas);
+    if (snprintf(url, sizeof(url), "%s%caction=pair_start&device=Picco",
+                 gas, picco_pair_sep(gas)) >= (int)sizeof(url)) {
+        set_status("Apps Script URL is too long");
+        goto done;
+    }
     cJSON *r = get_json(url);
     const cJSON *code = r ? cJSON_GetObjectItem(r, "code") : NULL;
     const cJSON *page = r ? cJSON_GetObjectItem(r, "url") : NULL;
-    if (!cJSON_IsString(code) || !code->valuestring[0] ||
-        strlen(code->valuestring) >= sizeof(s_st.code)) {
+    if (!cJSON_IsString(code) || !picco_pair_code_ok(code->valuestring)) {
         cJSON_Delete(r);
         set_status("Couldn't reach your Apps Script (Wi-Fi?)");
         goto done;
     }
     strlcpy(s_st.code, code->valuestring, sizeof(s_st.code));
-    if (cJSON_IsString(page)) strlcpy(s_st.url, page->valuestring, sizeof(s_st.url));
+    /* Whole-or-none: a QR of a truncated/invalid URL scans fine and
+     * lands nowhere. */
+    if (cJSON_IsString(page) && picco_pair_url_ok(page->valuestring) &&
+        strlen(page->valuestring) < sizeof(s_st.url))
+        strlcpy(s_st.url, page->valuestring, sizeof(s_st.url));
     cJSON_Delete(r);
     set_status(s_st.url[0] ? "Scan with your phone, sign in, tap Approve"
                            : "Set PAIR_PAGE_URL in the script, then try again");
@@ -122,7 +137,8 @@ static void pair_task(void *arg)
     int net_fails = 0, expired = 0;
     while (!s_cancel && esp_timer_get_time() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(4000));
-        snprintf(url, sizeof(url), "%s?action=pair_poll&code=%s", gas, s_st.code);
+        snprintf(url, sizeof(url), "%s%caction=pair_poll&code=%s",
+                 gas, picco_pair_sep(gas), s_st.code);
         cJSON *p = get_json(url);
         if (!p) {
             if (++net_fails == 3)
@@ -142,18 +158,19 @@ static void pair_task(void *arg)
         }
         expired = 0;
         if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0 &&
-            cJSON_IsString(t) && t->valuestring[0] &&
-            strlen(t->valuestring) < sizeof(s_pending_token)) {
+            cJSON_IsString(t) && picco_pair_token_ok(t->valuestring)) {
+            bool saved = true;
             if (s_psram_task) {   /* NVS writes need an internal stack: hand it to the UI task */
                 strlcpy(s_pending_gas, gas, sizeof(s_pending_gas));
                 strlcpy(s_pending_token, t->valuestring, sizeof(s_pending_token));
                 s_pending_ready = true;  /* gate opens only after both copies */
             } else {
-                picco_sync_set_credentials(gas, t->valuestring);
+                saved = picco_sync_set_credentials(gas, t->valuestring) == ESP_OK;
             }
             s_st.linked = true;
             cJSON_Delete(p);
-            set_status("Linked. Drive sync and AI are on");
+            set_status(saved ? "Linked. Drive sync and AI are on"
+                             : "Linked for now, but saving failed: link again");
             goto done;
         }
         if (cJSON_IsString(st) && strcmp(st->valuestring, "approved") == 0) {
@@ -206,7 +223,8 @@ void picco_pair_get_status(picco_pair_status_t *out)
     if (!out) return;
     if (s_pending_ready) {   /* UI task: safe to write NVS here */
         s_pending_ready = false;
-        picco_sync_set_credentials(s_pending_gas, s_pending_token);
+        if (picco_sync_set_credentials(s_pending_gas, s_pending_token) != ESP_OK)
+            set_status("Linked for now, but saving failed: link again");
         s_pending_token[0] = '\0';
     }
     char gas[256] = {0}, tok[128] = {0};

@@ -4192,7 +4192,10 @@ static void render_connect(Screen &screen)
     }
     picco_pair_status_t ps = {};
     picco_pair_get_status(&ps);
-    strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
+    if (ps.busy && ps.status[0])
+        strlcpy(status[1], ps.status, sizeof(status[1]));
+    else
+        strlcpy(status[1], ps.linked ? "Linked: sync and AI are on" : "Not linked. Press to sign in with Google", sizeof(status[1]));
     {
         picco_usbdrive_state_t usb = picco_usbdrive_state();
         strlcpy(status[2],
@@ -7089,7 +7092,7 @@ static void qr_capture(esp_qrcode_handle_t qrcode)
 
 static void make_qr(const char *text)
 {
-    if (!text[0] || strcmp(text, s_qr_text) == 0) return;
+    if (!text[0] || (strcmp(text, s_qr_text) == 0 && s_qr_size > 0)) return;
     strlcpy(s_qr_text, text, sizeof(s_qr_text));
     s_qr_size = 0;
     esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
@@ -7115,7 +7118,10 @@ static void render_pair(Screen &screen)
                 if (s_qr[y * s_qr_size + x]) t.fill(Rect{(int16_t)(ox + x * px), (int16_t)(oy + y * px), (int16_t)px, (int16_t)px}, Paint::solid(Color::Black));
         int y = 76 + side + 18;
         char code[24];
-        snprintf(code, sizeof(code), "%c%c%c-%c%c%c", st.code[0], st.code[1], st.code[2], st.code[3], st.code[4], st.code[5]);
+        if (strlen(st.code) == 6)
+            snprintf(code, sizeof(code), "%c%c%c-%c%c%c", st.code[0], st.code[1], st.code[2], st.code[3], st.code[4], st.code[5]);
+        else
+            strlcpy(code, st.code, sizeof(code));
         draw_text_centered(g_w / 2, y, FONT_M28, code);
         y += 52;
         draw_text_centered(g_w / 2, y, FONT_M14, "1. Scan with your phone's camera");
@@ -15167,6 +15173,7 @@ static void go_back(void)
     if (picco_safemode_active()) {
         enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
     } else if (s_page == HUB_PAIR) {
+        picco_pair_cancel();   /* stop polling a code nobody is watching */
         enter_page(HUB_CONNECT);
     } else if (s_page == HUB_UPDATES) {
         enter_page(s_updates_return);   /* Home tile or Connect, wherever you came from */
@@ -15187,6 +15194,7 @@ static void go_back(void)
                s_page == HUB_STATS || s_page == HUB_MAPS ||
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
+    if (s_page == HUB_PAIR) picco_pair_cancel();
         tetris_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
@@ -15270,6 +15278,7 @@ static void go_home(void)
     words_save_stars();
     stocks_save();
     if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
+    if (s_page == HUB_PAIR) picco_pair_cancel();
     refresh_counts();
     enter_page(HUB_HOME);
 }

@@ -210,10 +210,14 @@ esp_err_t picco_sync_set_credentials(const char *gas_url, const char *gas_token)
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco", NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    nvs_set_str(h, "gas_url", s_gas_url);
-    nvs_set_str(h, "gas_token", s_gas_token);
-    nvs_commit(h);
+    /* Checked, short-circuit: a partial save never commits, and the
+     * caller can say "linked for now" instead of claiming it stuck.
+     * RAM keeps the new values either way (this boot still works). */
+    err = nvs_set_str(h, "gas_url", s_gas_url);
+    if (err == ESP_OK) err = nvs_set_str(h, "gas_token", s_gas_token);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    if (err != ESP_OK) return err;
     key_backup_restore();   /* and the copy on the card */
     return ESP_OK;
 }
