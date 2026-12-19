@@ -78,6 +78,18 @@ typedef struct {
 } picco_world_growth_t;
 picco_world_growth_t picco_world_growth(int streak_days, int level);
 
+/* Pet care actions (Feed/Play/Nap buttons + swipes). */
+enum { PICCO_PET_FEED = 0, PICCO_PET_PLAY = 1, PICCO_PET_NAP = 2 };
+/* False when the action's main stat is already maxed (full tummy,
+ * happiest, wide awake): the UI says so instead of awarding XP for
+ * spamming a button that changes nothing. Junk stats clamp. */
+bool picco_pet_action_useful(int action, int hunger, int happy, int energy);
+/* Away-decay for `hours` whole hours: tummy -4/h (floor 5), happy
+ * -2/h (floor 10), energy +6/h resting (cap 100). Floors never
+ * RAISE a stat that was already below them. Hours cap at 72 (stats
+ * settle within ~2 days); negative hours/stats clamp. */
+void picco_pet_decay(int64_t hours, int *hunger, int *happy, int *energy);
+
 /* Add XP with saturation; returns the new total. */
 int32_t picco_dash_xp_add(int32_t xp, int award);
 /* True when adding `award` crosses into a higher level. */

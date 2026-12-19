@@ -95,6 +95,36 @@ int main(void)
     /* A reading day + play is meaningful early progress. */
     CHECK(picco_dash_xp_add(0, PICCO_XP_READ_DAY + PICCO_XP_PLAY) > 30);
 
+    /* Care actions: maxed main stat = no XP spam. */
+    CHECK(picco_pet_action_useful(PICCO_PET_FEED, 99, 0, 0));
+    CHECK(!picco_pet_action_useful(PICCO_PET_FEED, 100, 0, 0));
+    CHECK(picco_pet_action_useful(PICCO_PET_PLAY, 0, 99, 0));
+    CHECK(!picco_pet_action_useful(PICCO_PET_PLAY, 0, 100, 0));
+    CHECK(picco_pet_action_useful(PICCO_PET_NAP, 0, 0, 99));
+    CHECK(!picco_pet_action_useful(PICCO_PET_NAP, 0, 0, 100));
+    CHECK(!picco_pet_action_useful(99, 0, 0, 0));
+    CHECK(!picco_pet_action_useful(PICCO_PET_FEED, 500, 0, 0));  /* junk clamps */
+
+    /* Decay: hourly steps, floors, cap, never raises a low stat. */
+    int hu = 70, ha = 70, en = 80;
+    picco_pet_decay(1, &hu, &ha, &en);
+    CHECK(hu == 66 && ha == 68 && en == 86);
+    hu = 70; ha = 70; en = 80;
+    picco_pet_decay(1000, &hu, &ha, &en);   /* capped at 72 h */
+    CHECK(hu == 5 && ha == 10 && en == 100);
+    hu = 3; ha = 4; en = 50;
+    picco_pet_decay(10, &hu, &ha, &en);
+    CHECK(hu == 3 && ha == 4 && en == 100); /* floors don't feed him */
+    hu = 70; ha = 70; en = 80;
+    picco_pet_decay(0, &hu, &ha, &en);
+    CHECK(hu == 70 && ha == 70 && en == 80);
+    picco_pet_decay(-5, &hu, &ha, &en);
+    CHECK(hu == 70 && ha == 70 && en == 80);
+    hu = 500; ha = -20; en = 999;
+    picco_pet_decay(1, &hu, &ha, &en);
+    CHECK(hu == 96 && ha == 0 && en == 100); /* junk clamps first */
+    picco_pet_decay(1, NULL, &ha, &en);      /* no crash */
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("dashworld tests ok\n");
     return 0;

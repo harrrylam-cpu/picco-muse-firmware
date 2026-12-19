@@ -93,6 +93,39 @@ picco_world_growth_t picco_world_growth(int streak_days, int level)
     return g;
 }
 
+bool picco_pet_action_useful(int action, int hunger, int happy, int energy)
+{
+    hunger = clampi(hunger, 0, 100);
+    happy = clampi(happy, 0, 100);
+    energy = clampi(energy, 0, 100);
+    switch (action) {
+    case PICCO_PET_FEED: return hunger < 100;
+    case PICCO_PET_PLAY: return happy < 100;
+    case PICCO_PET_NAP:  return energy < 100;
+    default: return false;
+    }
+}
+
+void picco_pet_decay(int64_t hours, int *hunger, int *happy, int *energy)
+{
+    if (!hunger || !happy || !energy) return;
+    int hu = clampi(*hunger, 0, 100);
+    int ha = clampi(*happy, 0, 100);
+    int en = clampi(*energy, 0, 100);
+    if (hours > 0) {
+        int64_t h = hours > 72 ? 72 : hours;
+        int full = hu - (int)h * 4;
+        int glad = ha - (int)h * 2;
+        int rest = en + (int)h * 6;
+        hu = full < 5 ? (hu < 5 ? hu : 5) : full;
+        ha = glad < 10 ? (ha < 10 ? ha : 10) : glad;
+        en = rest > 100 ? 100 : rest;
+    }
+    *hunger = hu;
+    *happy = ha;
+    *energy = en;
+}
+
 int32_t picco_dash_xp_add(int32_t xp, int award)
 {
     if (award <= 0) return xp < 0 ? 0 : xp;

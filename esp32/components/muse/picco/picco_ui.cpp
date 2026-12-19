@@ -7394,6 +7394,7 @@ static int64_t s_pet_tap_at = 0;
  * streak + level in picco_dashworld.c — reading grows the worlds. */
 static int32_t s_dash_xp = 0;
 static int s_dash_scene = PICCO_WORLD_GARDEN;
+static uint8_t s_scene_xp_mask = 0;   /* worlds already XP'd this visit */
 
 static void pet_save(void)
 {
@@ -7422,7 +7423,7 @@ static void pet_save(void)
 }
 static void pet_load(void)
 {
-    if (s_pet_loaded) return;
+    if (!s_pet_loaded) {
     s_pet_loaded = true;
     nvs_handle_t h;
     if (nvs_open("picco_pet", NVS_READONLY, &h) == ESP_OK) {
@@ -7442,6 +7443,11 @@ static void pet_load(void)
             s_dash_scene = picco_world_clamp(scene);
         nvs_close(h);
     }
+    }
+    /* Decay runs on every peek, not just the first load per boot:
+     * a Picco left awake (or living-wake cycling) for a day used to
+     * keep yesterday's stats until reboot. Whole-hour steps mean a
+     * peek inside the same hour writes nothing. */
     int64_t now = (int64_t)time(NULL);
     /* Only trust a sane clock (post-NTP): stamping an unsynced or stepped-
      * back time would make the next load see a huge elapsed span and floor
@@ -7459,22 +7465,26 @@ static void pet_load(void)
         } else if (now > s_pet.last) {
             int64_t hours = (now - s_pet.last) / 3600;
             if (hours > 0) {
-                /* Stats floor/cap within ~2 days; cap the maths
-                 * there instead of multiplying a years-long span,
-                 * but advance the stamp by the whole elapsed time. */
-                int64_t h = hours > 72 ? 72 : hours;
-                int full = s_pet.hunger - (int)h * 4;
-                int happy = s_pet.happy - (int)h * 2;
-                int energy = s_pet.energy + (int)h * 6;   /* rests while you're away */
-                s_pet.hunger = (uint8_t)(full < 5 ? 5 : full);
-                s_pet.happy = (uint8_t)(happy < 10 ? 10 : happy);
-                s_pet.energy = (uint8_t)(energy > 100 ? 100 : energy);
+                /* Pure maths in picco_dashworld.c (host-tested);
+                 * advance the stamp by the whole elapsed time. */
+                int hu = s_pet.hunger, ha = s_pet.happy, en = s_pet.energy;
+                picco_pet_decay(hours, &hu, &ha, &en);
+                s_pet.hunger = (uint8_t)hu;
+                s_pet.happy = (uint8_t)ha;
+                s_pet.energy = (uint8_t)en;
                 s_pet.last += hours * 3600;
                 dirty = true;
             }
         }
         if (dirty) pet_save();   /* a plain peek writes nothing */
     }
+}
+static void pet_react(const char *say, PetMood mood, int64_t secs)
+{
+    strlcpy(s_pet_say, say ? say : "", sizeof(s_pet_say));
+    s_pet_react = mood;
+    s_pet_react_until = esp_timer_get_time() + secs * 1000000;
+    request_draw();
 }
 static void pet_bump(int full, int happy, int energy, const char *say, PetMood mood)
 {
@@ -7488,10 +7498,7 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
     /* No pet_save here: every caller awards XP right after, and
      * dash_award_xp's save persists stats+xp+scene in one commit
      * (was two NVS commits per tap). */
-    strlcpy(s_pet_say, say ? say : "", sizeof(s_pet_say));
-    s_pet_react = mood;
-    s_pet_react_until = esp_timer_get_time() + 4000000;
-    request_draw();
+    pet_react(say, mood, 4);
 }
 /* Award Dash World XP; on level-up dash celebrates in the say line.
  * Returns true when a level was gained. */
@@ -7521,13 +7528,21 @@ static void pet_scene_action(int row)
     pet_load();
     if (row != s_dash_scene) {
         s_dash_scene = row;
-        /* award's pet_save persists scene+xp together (one NVS commit);
-         * don't overwrite its LEVEL UP say-line. */
-        bool up = dash_award_xp(PICCO_XP_SCENE);
+        /* XP once per world per visit (the header always promised
+         * this): flipping Garden<->Stars used to farm +1 forever.
+         * award's pet_save persists scene+xp together (one NVS
+         * commit); don't overwrite its LEVEL UP say-line. */
+        bool up = false;
+        if (!(s_scene_xp_mask & (1u << row))) {
+            s_scene_xp_mask |= (uint8_t)(1u << row);
+            up = dash_award_xp(PICCO_XP_SCENE);
+        } else {
+            pet_save();   /* scene choice still persists */
+        }
         if (!up) {
-            snprintf(s_pet_say, sizeof(s_pet_say), "my %s!", picco_world_name(row));
-            s_pet_react = PET_HAPPY;
-            s_pet_react_until = esp_timer_get_time() + 3000000;
+            char say[32];
+            snprintf(say, sizeof(say), "my %s!", picco_world_name(row));
+            pet_react(say, PET_HAPPY, 3);
         }
     }
     request_draw();
@@ -7551,7 +7566,8 @@ static void pet_bar(Screen &screen, int y, const char *label, int v)
     char pct[8]; snprintf(pct, sizeof(pct), "%d%%", v);
     draw_text(g_w - 36, y, FONT_M14, pct, Color::DarkGray);
     int fill = bar.width * v / 100;
-    if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, bar.height}, Paint::solid(Color::Black), 9);
+    if (v > 0 && fill < 10) fill = 10;   /* 1-3% still shows a nub */
+    if (fill > 0) t.fill(Rect{bar.x, bar.y, (int16_t)fill, bar.height}, Paint::solid(Color::Black), 9);
 }
 
 /* Dash World scenes: vector doodles behind dash, grown by streak +
@@ -7656,12 +7672,14 @@ static void draw_world_scene(Screen &screen, Rect box)
             px(x, y, 26, 18, i & 1 ? gray : ink, 9);
         }
         for (int f = 0; f < g.floors; f++) {                     /* house floors */
+            /* 46px pitch: 4 floors used to poke above the scene box
+             * into the world-picker buttons. */
             int w = 150 - f * 18, x = box.x + box.width / 2 - w / 2;
-            int y = ground - 62 - f * 54;
-            px(x, y, w, 50, paper, 6);
-            t.stroke(Rect{(int16_t)x, (int16_t)y, (int16_t)w, 50}, ink, 3, 6);
-            px(x + w / 2 - 13, y + 12, 26, 26, ink, 4);          /* window */
-            px(x + w / 2 - 8, y + 17, 16, 16, paper, 3);
+            int y = ground - 58 - f * 46;
+            px(x, y, w, 44, paper, 6);
+            t.stroke(Rect{(int16_t)x, (int16_t)y, (int16_t)w, 44}, ink, 3, 6);
+            px(x + w / 2 - 13, y + 10, 26, 24, ink, 4);          /* window */
+            px(x + w / 2 - 8, y + 15, 16, 14, paper, 3);
         }
         px(x0, ground + 18, x1 - x0, 4, ink);                    /* grass */
         break;
@@ -7750,6 +7768,7 @@ static void render_pet(Screen &screen)
         else if (s_pet.energy < 25) say = "so sleepy... nap time?";
         else if (s_pet.happy < 35) say = "play with me?";
         else if (s_pet.happy > 85) say = "best day ever!";
+        else say = "hi Harry!";   /* not yesterday's LEVEL UP forever */
     }
     char saybuf[64];
     ellipsize_to(saybuf, sizeof(saybuf), FONT_M20, say, g_w - 40);
@@ -7770,7 +7789,7 @@ static void render_pet(Screen &screen)
     ellipsize_to(lvlbuf, sizeof(lvlbuf), FONT_M16, lvl, g_w - 28);
     draw_text_centered(g_w / 2, 404, FONT_M16, lvlbuf);
     pet_bar(screen, 432, "XP", picco_dash_level_pct(s_dash_xp));
-    pet_bar(screen, 460, "Full", s_pet.hunger);
+    pet_bar(screen, 460, "Tummy", s_pet.hunger);
     pet_bar(screen, 488, "Happy", s_pet.happy);
     pet_bar(screen, 516, "Energy", s_pet.energy);
     const int bw = (g_w - 44) / 3;
@@ -7781,14 +7800,28 @@ static void render_pet(Screen &screen)
     draw_button(screen, Rect{14, 616, (int16_t)(g_w - 28), 52}, "Fresh news from dash",
                 ACT_PICCO_DASH_NEWS, true);
     draw_wrapped(30, 680, g_w - 60, FONT_M14,
-                 "Tap dash (double/triple too). Swipe up feed, down nap, sideways play. Reading grows his worlds.",
+                 "Tap dash (double/triple too). Swipe up feed, down nap, sideways play. Side buttons switch worlds, Select taps dash. Reading grows his worlds.",
                  3, 4, true, Color::DarkGray);
 }
 static void pet_action(int id)
 {
-    if (id == ACT_PICCO_PET_FEED) { pet_bump(25, 5, 0, "nom nom nom! thank you!", PET_HAPPY); dash_award_xp(PICCO_XP_FEED); }
-    else if (id == ACT_PICCO_PET_PLAY) { pet_bump(-5, 15, -10, "wheee! again again!", PET_HAPPY); dash_award_xp(PICCO_XP_PLAY); }
-    else if (id == ACT_PICCO_PET_NAP) { pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM); dash_award_xp(PICCO_XP_NAP); }
+    if (s_page != HUB_PET) return;   /* stale hit from another page */
+    pet_load();   /* decay first: a hungry dash accepts the feed */
+    if (id == ACT_PICCO_PET_FEED) {
+        if (!picco_pet_action_useful(PICCO_PET_FEED, s_pet.hunger, s_pet.happy, s_pet.energy))
+            pet_react("I'm full! no more, thanks", PET_HAPPY, 3);
+        else { pet_bump(25, 5, 0, "nom nom nom! thank you!", PET_HAPPY); dash_award_xp(PICCO_XP_FEED); }
+    }
+    else if (id == ACT_PICCO_PET_PLAY) {
+        if (!picco_pet_action_useful(PICCO_PET_PLAY, s_pet.hunger, s_pet.happy, s_pet.energy))
+            pet_react("so happy already!", PET_HAPPY, 3);
+        else { pet_bump(-5, 15, -10, "wheee! again again!", PET_HAPPY); dash_award_xp(PICCO_XP_PLAY); }
+    }
+    else if (id == ACT_PICCO_PET_NAP) {
+        if (!picco_pet_action_useful(PICCO_PET_NAP, s_pet.hunger, s_pet.happy, s_pet.energy))
+            pet_react("wide awake! let's read", PET_HAPPY, 3);
+        else { pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM); dash_award_xp(PICCO_XP_NAP); }
+    }
     else if (id == ACT_PICCO_PET_TAP) {
         int64_t now = esp_timer_get_time();
         s_pet_taps = (now - s_pet_tap_at < 700000) ? s_pet_taps + 1 : 1;
@@ -17283,6 +17316,7 @@ static void go_back(void)
     } else if (s_page == HUB_REDDIT) {
         enter_page(s_reddit_return);
     } else if (s_page == HUB_PET) {
+        s_scene_xp_mask = 0;
         enter_page(s_pet_return);
     } else {
         refresh_counts();
@@ -17379,6 +17413,7 @@ static void activate_tile(int idx)
         break;
     case HI_FACE:
         s_pet_return = HUB_HOME;
+        s_scene_xp_mask = 0;   /* new visit: worlds can XP again */
         pet_load();
         enter_page(HUB_PET);
         break;
@@ -18771,6 +18806,15 @@ static void apply_key(int key)
         request_draw();
         break;
     }
+    case HUB_PET:
+        /* Side buttons cycle worlds, Select taps dash (was: dead). */
+        if (key == PICCO_KEY_UP)
+            pet_scene_action((s_dash_scene + PICCO_WORLD_COUNT - 1) % PICCO_WORLD_COUNT);
+        else if (key == PICCO_KEY_DOWN)
+            pet_scene_action((s_dash_scene + 1) % PICCO_WORLD_COUNT);
+        else if (key == PICCO_KEY_SELECT)
+            pet_action(ACT_PICCO_PET_TAP);
+        break;
     default:
         if (key == PICCO_KEY_SELECT) go_back();
         break;
