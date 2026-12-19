@@ -83,7 +83,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
             while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
                 total += (size_t)n;
                 if (total > max || fwrite(buf, 1, (size_t)n, f) != (size_t)n) { err = ESP_FAIL; break; }
-                if (hashing) psa_hash_update(&op, buf, (size_t)n);
+                if (hashing && psa_hash_update(&op, buf, (size_t)n) != PSA_SUCCESS) { err = ESP_FAIL; break; }
             }
             if (n < 0) err = ESP_FAIL;
         }
@@ -111,8 +111,23 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
         remove(tmp);
         return err;
     }
-    remove(path);
-    return rename(tmp, path) == 0 ? ESP_OK : ESP_FAIL;
+    /* FAT rename onto an existing file can fail, but removing the old
+     * file first loses the previous good copy if the rename then fails
+     * (SD hiccup). Park it as .bak, rename in, restore on failure. */
+    char bak[208];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) {
+        remove(tmp);
+        return ESP_FAIL;
+    }
+    remove(bak);
+    bool parked = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        if (parked) rename(bak, path);
+        remove(tmp);
+        return ESP_FAIL;
+    }
+    if (parked) remove(bak);
+    return ESP_OK;
 }
 
 static void item_dest(const picco_store_item_t *it, char *out, size_t cap)
@@ -157,6 +172,12 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
         if (!cJSON_IsString(id) || !cJSON_IsString(name) || !cJSON_IsString(kind) || !cJSON_IsString(url) ||
             !cJSON_IsString(sha) || strlen(sha->valuestring) != 64)
             continue;
+        /* Over-long id/url would strlcpy-truncate: two long ids sharing a
+         * 31-char prefix collide on one dest path, a truncated url fails
+         * its checksum confusingly. Refuse the item whole. */
+        if (strlen(id->valuestring) >= sizeof(((picco_store_item_t *)0)->id) ||
+            strlen(url->valuestring) >= sizeof(((picco_store_item_t *)0)->url))
+            continue;
         /* ids become file names: letters, digits, - and _ only */
         bool ok = id->valuestring[0] != '\0';
         for (const char *p = id->valuestring; *p; ++p)
@@ -177,7 +198,8 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
         strlcpy(it->url, url->valuestring, sizeof(it->url));
         strlcpy(it->sha256, sha->valuestring, sizeof(it->sha256));
         if (cJSON_IsString(desc)) strlcpy(it->desc, desc->valuestring, sizeof(it->desc));
-        if (cJSON_IsNumber(size)) it->size = (uint32_t)size->valuedouble;
+        if (cJSON_IsNumber(size) && size->valuedouble >= 0 && size->valuedouble <= 4294967295.0)
+            it->size = (uint32_t)size->valuedouble;
         char dest[160];
         item_dest(it, dest, sizeof(dest));
         struct stat st;
@@ -270,30 +292,32 @@ static void install_task(void *arg)
     finish();
 }
 
+/* Load dashboard.txt into s_text without ever freeing it: the UI draws
+ * picco_store_text() concurrently, so a free/realloc would leave a redraw
+ * reading freed memory. One 4097-byte allocation for the life of the
+ * process, refreshed via a temp buffer + memcpy. */
+static void load_text_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char *tmp = (char *)calloc(1, 4097);
+    if (!tmp) { fclose(f); return; }
+    size_t got = fread(tmp, 1, 4096, f);
+    fclose(f);
+    tmp[got] = '\0';
+    if (!s_text) s_text = (char *)calloc(1, 4097);
+    if (s_text) memcpy(s_text, tmp, got + 1);
+    free(tmp);
+}
+
 static void text_task(void *arg)
 {
     set_status("Loading...");
     char path[] = STORE_DIR "/dashboard.txt";
     ensure_dirs();
-    if (!s_text) {   /* cached fallback shows instantly / offline */
-        FILE *cf = fopen(path, "rb");
-        if (cf) {
-            s_text = (char *)calloc(1, 4097);
-            if (s_text) fread(s_text, 1, 4096, cf);
-            fclose(cf);
-        }
-    }
+    if (!s_text) load_text_file(path);   /* cached fallback shows instantly / offline */
     esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096);
-    if (e == ESP_OK) {
-        free(s_text);
-        s_text = NULL;
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            s_text = (char *)calloc(1, 4097);
-            if (s_text) fread(s_text, 1, 4096, f);
-            fclose(f);
-        }
-    }
+    if (e == ESP_OK) load_text_file(path);
     set_status(e == ESP_OK ? "Updated"
                : (s_text && s_text[0]) ? "Couldn't refresh - showing saved copy"
                                        : "Couldn't load (Wi-Fi?)");
@@ -321,12 +345,16 @@ esp_err_t picco_store_refresh_start(void) { return spawn(refresh_task, "picco_st
 
 esp_err_t picco_store_install_start(int idx)
 {
+    /* Check busy BEFORE writing the shared arg: a second tap while a job
+     * runs must not clobber the running job's argument. */
+    if (s_busy) return ESP_ERR_INVALID_STATE;
     s_install_idx = idx;
     return spawn(install_task, "picco_inst");
 }
 
 esp_err_t picco_store_remove(int idx)
 {
+    if (s_busy) return ESP_ERR_INVALID_STATE;   /* don't race an install of the same item */
     picco_store_item_t *items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
     if (!items) return ESP_ERR_NO_MEM;
     int n = picco_store_items(items, PICCO_STORE_MAX);
@@ -344,6 +372,9 @@ esp_err_t picco_store_fetch_text_start(const char *url)
 {
     if (!url || strncmp(url, "https://", 8) != 0 || strlen(url) >= sizeof(s_text_url))
         return ESP_ERR_INVALID_ARG;   /* a truncated URL fails mysteriously; refuse it whole */
+    /* Busy first: text_task holds a pointer into s_text_url for the whole
+     * fetch, so overwriting it mid-fetch would mix two URLs. */
+    if (s_busy) return ESP_ERR_INVALID_STATE;
     strlcpy(s_text_url, url, sizeof(s_text_url));
     return spawn(text_task, "picco_dash");
 }
