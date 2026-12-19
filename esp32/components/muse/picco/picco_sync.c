@@ -440,8 +440,31 @@ static void stamp_added(const char *path, const struct stat *st, const cJSON *ad
     utime(path, &ub);
 }
 
+/* Manifest/synced.txt paths are joined under /sdcard/ into 256-byte
+ * buffers: reject anything that could escape the card root or truncate
+ * (two long paths truncating onto one file would collide). */
+static bool sync_rel_path_ok(const char *rel)
+{
+    if (!rel || !rel[0] || strlen(rel) > 240) return false;
+    if (rel[0] == '/' || strchr(rel, '\\')) return false;
+    const char *p = rel;
+    for (;;) {
+        const char *slash = strchr(p, '/');
+        size_t n = slash ? (size_t)(slash - p) : strlen(p);
+        if (n == 0) return false;                    /* "//" or trailing "/" */
+        if ((n == 1 && p[0] == '.') ||
+            (n == 2 && p[0] == '.' && p[1] == '.')) return false;
+        if (!slash) return true;
+        p = slash + 1;
+    }
+}
+
 static bool download_drive_file(const char *file_id, const char *rel_path)
 {
+    if (!sync_rel_path_ok(rel_path)) {
+        ESP_LOGW(TAG, "skipping unsafe sync path: %.80s", rel_path ? rel_path : "(null)");
+        return false;
+    }
     char local_path[256];
     snprintf(local_path, sizeof(local_path), "/sdcard/%s", rel_path);
     ensure_parent_dirs(local_path);
@@ -463,7 +486,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
     for (;;) {
         sync_pause_point();   /* dash turn: park between chunks */
-        if (s_cancel) { ok = false; break; }   /* .part kept for resume */
+        if (s_cancel) { ok = false; break; }
         char url[512];
         snprintf(url, sizeof(url), "%s?action=download&id=%s&offset=%u&limit=%u&token=%s",
                  s_gas_url, file_id, (unsigned)offset, (unsigned)chunk_sz, s_gas_token);
@@ -517,11 +540,29 @@ static bool download_drive_file(const char *file_id, const char *rel_path)
 
     fclose(f);
     if (!ok) {
-        if (!s_cancel) remove(part_path);   /* stopped: keep .part */
+        /* No resume: the next attempt truncates .part anyway, and a kept
+         * partial could belong to an older version of the file. */
+        remove(part_path);
         return false;
     }
-    remove(local_path);
-    return rename(part_path, local_path) == 0;
+    /* Swap via .bak: removing the old copy before rename would lose a
+     * complete file if the rename then failed on an SD error. */
+    char bak_path[264];
+    snprintf(bak_path, sizeof(bak_path), "%s.bak", local_path);
+    remove(bak_path);
+    struct stat lst;
+    bool had_old = rename(local_path, bak_path) == 0;
+    if (!had_old && stat(local_path, &lst) == 0) {
+        remove(part_path);   /* old copy exists but could not be set aside */
+        return false;
+    }
+    if (rename(part_path, local_path) != 0) {
+        if (had_old) rename(bak_path, local_path);
+        remove(part_path);
+        return false;
+    }
+    if (had_old) remove(bak_path);
+    return true;
 }
 
 static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }
@@ -652,6 +693,7 @@ static int mirror_deletions(void)
              * the manual deletion queue; Drive gaps must not wipe. */
             if (strncmp(line, "books/", 6) == 0 ||
                 strncmp(line, "manga/", 6) == 0) continue;
+            if (!sync_rel_path_ok(line)) continue;   /* never delete outside /sdcard */
             char path[320];
             snprintf(path, sizeof(path), "/sdcard/%s", line);
             if (remove(path) == 0) {
@@ -1004,6 +1046,7 @@ static void download_items(cJSON *items, bool news)
         cJSON *j_added = cJSON_GetObjectItem(it, "added");
         if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
+        if (!sync_rel_path_ok(j_path->valuestring)) continue;
         if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
         if (s_item_prefix[0] &&
             strncmp(j_path->valuestring, s_item_prefix,
