@@ -620,6 +620,145 @@ static inline int picco_news_drop_articles(char *out, size_t cap,
 }
 
 
+
+/* ---- Topic filter chips (Harry): Canada / World / Manga on the
+ * unread lane. Classification trusts the SUGGESTIONS categories
+ * first (dash labels every article: first 4 are categories), then
+ * keywords in headline+bullets. World is the rest (world, tech,
+ * stocks, science...), so every article lands in exactly one
+ * lane and no chip can hide an article from All. ---- */
+#define PICCO_NEWS_TOPIC_ALL 0
+#define PICCO_NEWS_TOPIC_CANADA 1
+#define PICCO_NEWS_TOPIC_WORLD 2
+#define PICCO_NEWS_TOPIC_MANGA 3
+
+static inline bool picco_news__word_in(const char *text, size_t len,
+                                       const char *word)
+{
+    size_t wl = 0;
+    while (word[wl]) wl++;
+    if (!wl || wl > len) return false;
+    for (size_t i = 0; i + wl <= len; i++) {
+        /* Word boundaries: "bc" must not match inside a word,
+         * "canada" inside "Canadian" is fine (suffix letters). */
+        if (i > 0) {
+            unsigned char b = (unsigned char)text[i - 1];
+            if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                (b >= '0' && b <= '9'))
+                continue;
+        }
+        bool same = true;
+        for (size_t k = 0; k < wl; k++) {
+            char a = text[i + k], b = word[k];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) { same = false; break; }
+        }
+        if (same) return true;
+    }
+    return false;
+}
+
+static inline int picco_news__topic_of_span(const picco_news_span_t *span)
+{
+    static const char *const manga_kw[] = {
+        "manga", "anime", "shonen", "shueisha", "webtoon", "manhwa",
+        "crunchyroll", "jump festa", "one piece", "naruto",
+        "jujutsu kaisen", "kagurabachi", "sakamoto days",
+        "dragon ball", "my hero academia", "demon slayer",
+        "chainsaw man", "spy x family", "berserk", "vinland",
+        "attack on titan",
+    };
+    static const char *const canada_kw[] = {
+        "canada", "canadian", "vancouver", "richmond", "toronto",
+        "ottawa", "alberta", "quebec", "ontario", "manitoba",
+        "saskatchewan", "yukon", "nunavut", "nova scotia",
+        "new brunswick", "carney", "loonie", "british columbia",
+        "bc", "b.c.", "calgary", "edmonton", "winnipeg", "montreal",
+        "halifax", "victoria", "kelowna", "surrey", "burnaby",
+        "coquitlam", "langley", "abbotsford", "nanaimo", "kamloops",
+    };
+    /* SUGGESTIONS categories first: scan its first 4 tokens only,
+     * the related topics after them would pollute the lane. */
+    const char *body_end = span->start + span->len;
+    const char *scan_end = body_end;
+    for (const char *r = span->start; r < body_end; r++) {
+        if (r != span->start && r[-1] != '\n') continue;
+        const char *nl = r;
+        while (nl < body_end && *nl != '\n') nl++;
+        if (!picco_news__marker_line(r, (size_t)(nl - r),
+                                     "SUGGESTIONS", 11))
+            continue;
+        scan_end = r;   /* keywords: headline+bullets only */
+        const char *colon = r;
+        while (colon < nl && *colon != ':') colon++;
+        const char *tok = colon < nl ? colon + 1 : nl;
+        int seen = 0;
+        bool canada = false, world = false;
+        while (tok < nl && seen < 4) {
+            const char *bar = tok;
+            while (bar < nl && *bar != '|') bar++;
+            size_t tl = (size_t)(bar - tok);
+            for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
+                if (picco_news__word_in(tok, tl, manga_kw[i]))
+                    return PICCO_NEWS_TOPIC_MANGA;
+            for (size_t i = 0; i < sizeof(canada_kw) / sizeof(canada_kw[0]); i++)
+                if (picco_news__word_in(tok, tl, canada_kw[i]))
+                    canada = true;
+            if (picco_news__word_in(tok, tl, "world")) world = true;
+            seen++;
+            tok = bar < nl ? bar + 1 : nl;
+        }
+        if (canada) return PICCO_NEWS_TOPIC_CANADA;
+        if (world) return PICCO_NEWS_TOPIC_WORLD;
+        break;
+    }
+    size_t blen = (size_t)(scan_end - span->start);
+    for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
+        if (picco_news__word_in(span->start, blen, manga_kw[i]))
+            return PICCO_NEWS_TOPIC_MANGA;
+    for (size_t i = 0; i < sizeof(canada_kw) / sizeof(canada_kw[0]); i++)
+        if (picco_news__word_in(span->start, blen, canada_kw[i]))
+            return PICCO_NEWS_TOPIC_CANADA;
+    return PICCO_NEWS_TOPIC_WORLD;
+}
+
+/* Topic of article idx (PICCO_NEWS_TOPIC_*), WORLD when absent. */
+static inline int picco_news_topic_at(const char *text, int idx)
+{
+    if (!text || idx < 0) return PICCO_NEWS_TOPIC_WORLD;
+    const char *cur = text;
+    picco_news_span_t span;
+    int i = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (i++ == idx) return picco_news__topic_of_span(&span);
+    }
+    return PICCO_NEWS_TOPIC_WORLD;
+}
+
+/* First unread article after after_idx matching the topic filter
+ * (ALL matches everything), or -1. Drives the 2-minute mode's
+ * top-5-unread sequence without capturing indices that a
+ * background prepend would shift. */
+static inline int picco_news_next_unread_topic(
+    const char *text, const uint32_t *read_hashes, int nread,
+    int after_idx, int topic)
+{
+    if (!text) return -1;
+    const char *cur = text;
+    picco_news_span_t span;
+    int idx = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (idx > after_idx &&
+            !picco_news__hash_in(read_hashes, nread, span.head_hash) &&
+            (topic == PICCO_NEWS_TOPIC_ALL ||
+             picco_news__topic_of_span(&span) == topic))
+            return idx;
+        idx++;
+    }
+    return -1;
+}
+
 /* Headline of article idx into out (lane rows). False if absent. */
 static inline bool picco_news_headline_at(const char *text, int idx,
                                           char *out, size_t cap)

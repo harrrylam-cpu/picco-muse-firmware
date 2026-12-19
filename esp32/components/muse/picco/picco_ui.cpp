@@ -254,7 +254,9 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_LIKE = 673,   /* thumbs up: more of this topic */
     ACT_PICCO_NEWS_LESS = 674,   /* thumbs down: less of this topic */
     ACT_PICCO_NEWS_LANES = 675,  /* Dash News two-lane read/not-read view */
+    ACT_PICCO_NEWS_CHIP_BASE = 676,  /* topic chips: All/Canada/World/Manga */
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
+    ACT_PICCO_NEWS_2MIN = 685,   /* 2-minute mode: top 5 unread, big text */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
     ACT_PICCO_MD_OPEN = 710,       /* Catalog -> MangaDex; on the page: back to results */
@@ -1444,6 +1446,9 @@ static uint32_t s_news_read_hashes[128];
 static int s_news_read_count = 0;
 static bool s_news_read_loaded = false;
 static bool s_news_lanes_view = false;
+static int s_news_topic_filter = 0;  /* PICCO_NEWS_TOPIC_* on unread lane */
+static bool s_news_2min = false;     /* top-5 unread, big text (Harry) */
+static int s_news_2min_left = 0;
 static int s_news_lane_offset = 0;
 static int s_news_lane_map[18];   /* lane slot -> article index */
 static int news_unread_badge(void);
@@ -2108,6 +2113,12 @@ static void save_ui_state(void)
     nvs_set_i32(h, "left", s_doc_left_chars);
     nvs_set_u8(h, "fl", s_fl_level);
     nvs_set_str(h, "app", s_resume_app);
+    /* Books/manga view prefs (books4): Split/List/Grid + hide-read
+     * reset every reboot, so Harry re-picked his view daily. */
+    nvs_set_u8(h, "bview", s_books_view);
+    nvs_set_u8(h, "bhide", s_books_hide_read ? 1 : 0);
+    nvs_set_u8(h, "mhide", s_manga_hide_read ? 1 : 0);
+    nvs_set_u8(h, "mcomp", s_manga_compact ? 1 : 0);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -2696,6 +2707,15 @@ static void load_ui_state(void)
     nvs_get_str(h, "app", s_resume_app, &len);
     int32_t left = -1;
     nvs_get_i32(h, "left", &left);
+    uint8_t bview = 0, bhide = 0, mhide = 0, mcomp = 0;
+    nvs_get_u8(h, "bview", &bview);
+    nvs_get_u8(h, "bhide", &bhide);
+    nvs_get_u8(h, "mhide", &mhide);
+    nvs_get_u8(h, "mcomp", &mcomp);
+    s_books_view = bview <= 2 ? bview : 0;
+    s_books_hide_read = bhide != 0;
+    s_manga_hide_read = mhide != 0;
+    s_manga_compact = mcomp != 0;
     s_doc_left_chars = left < -1 ? -1 : left > 100000000 ? 100000000 : left;
     nvs_close(h);
 
@@ -2721,7 +2741,16 @@ static void load_ui_state(void)
                            : picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
         manga_compute_read_states();
         s_list_focus = (lf >= -1 && lf < s_item_count) ? lf : (s_item_count ? 0 : -1);
-        s_list_offset = s_list_focus > 0 ? (s_list_focus / 9) * 9 : 0;
+        /* Persisted hide-read can hide the resumed focus; compact
+         * pages 16, lanes page by lane, not 9 over the raw list. */
+        if (!list_item_visible(s_list_focus))
+            s_list_focus = list_visible_idx(0);
+        int per = compact_view() ? 16 : 9;
+        int ord = 0;
+        for (int i = 0; i < s_list_focus && i < s_item_count; i++)
+            if (list_item_visible(i)) ord++;
+        s_list_offset = ord > 0 ? (ord / per) * per : 0;
+        s_lane_offset = 0;
         s_resume_page = HUB_LIST;
     }
     if (s_open_guard == COVER_GUARD_MAGIC) {   /* drawing a cover crashed the Picco */
@@ -14407,12 +14436,12 @@ static void news_trim_read(void)
         uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
         int nh = picco_news_article_hashes(s_news_archive, hashes,
                                            PICCO_NEWS_MAX_ARTICLES);
-        int present = 0, oldest = -1;
+        int present = 0, oldest = -1, oldest_at = -1;
         for (int i = 0; i < s_news_read_count; i++) {
             for (int j = 0; j < nh; j++)
                 if (hashes[j] == s_news_read_hashes[i]) {
                     present++;
-                    if (oldest < 0) oldest = i;
+                    if (oldest < 0) { oldest = i; oldest_at = j; }
                     break;
                 }
         }
@@ -14430,7 +14459,9 @@ static void news_trim_read(void)
                 &s_news_read_hashes[oldest + 1],
                 (size_t)(s_news_read_count - oldest - 1) * sizeof(uint32_t));
         s_news_read_count--;
-        if (s_news_page > 0) s_news_page--;
+        /* Only a drop before the article on screen shifts it;
+         * trimming a later read article moved Harry back one. */
+        if (oldest_at >= 0 && oldest_at < s_news_page) s_news_page--;
         s_news_resume_page = s_news_page;
         news_read_save();
         news_save_state();
@@ -14460,6 +14491,42 @@ static void news_mark_current_read(void)
     s_news_read_hashes[s_news_read_count++] = h;
     news_read_save();
     news_trim_read();
+}
+
+/* 2-minute mode (Harry): top 5 unread, big text, no grid.
+ * Sequence is dynamic (next unread matching the topic filter),
+ * so a background prepend shifting indices cannot break it. */
+static void news_2min_enter(void)
+{
+    if (!s_news_mode || news_themed() || !news_ensure_archive() ||
+        !s_news_archive[0]) {
+        toast("No articles yet");
+        return;
+    }
+    news_read_load();
+    int first = picco_news_next_unread_topic(
+        s_news_archive, s_news_read_hashes, s_news_read_count, -1,
+        s_news_topic_filter);
+    if (first < 0) {
+        toast(s_news_topic_filter == PICCO_NEWS_TOPIC_ALL
+                  ? "All caught up!"
+                  : "None unread in this topic");
+        return;
+    }
+    s_news_2min = true;
+    s_news_2min_left = 5;
+    s_news_lanes_view = false;
+    news_set_page(first);
+    toast("2-minute: top 5 unread");
+    request_draw();
+}
+
+static void news_2min_exit(const char *msg)
+{
+    s_news_2min = false;
+    s_news_2min_left = 0;
+    if (msg) toast(msg);
+    request_draw();
 }
 
 static void news_delete_all_read(void)
@@ -14669,6 +14736,33 @@ static void news_next_action(void)
     picco_muse_get_state(&ms);
     if (s_news_lanes_view) {   /* lane paging, not article turn */
         s_news_lane_offset += 9;
+        request_draw();
+        return;
+    }
+    if (s_news_2min && s_news_mode && !news_themed()) {
+        int cur = s_news_page;
+        news_mark_current_read();
+        if (--s_news_2min_left <= 0) {
+            s_news_lanes_view = true;
+            s_news_lane_offset = 0;
+            news_2min_exit("2-minute done - nice");
+            return;
+        }
+        int next = picco_news_next_unread_topic(
+            s_news_archive, s_news_read_hashes, s_news_read_count,
+            cur, s_news_topic_filter);
+        if (next < 0) {   /* ran out before 5: finish line */
+            s_news_lanes_view = true;
+            s_news_lane_offset = 0;
+            news_2min_exit("All caught up!");
+            if (!ms.busy && !s_news_append_pending &&
+                !s_news_prepend_pending) {
+                s_news_topup_attempts = 0;
+                news_start_prepend(true);
+            }
+            return;
+        }
+        news_set_page(next);
         request_draw();
         return;
     }
@@ -14910,6 +15004,7 @@ static void news_thumb(int delta)
 static void open_dash_news(bool force)
 {
     s_news_mode = true;
+    s_news_2min = false;
     bool was_themed = news_themed();
     char prev_theme[16], prev_prompt[160];
     strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
@@ -14993,6 +15088,7 @@ static void open_dash_news(bool force)
 static void open_dash_prompt(const char *title, const char *choice)
 {
     s_news_mode = true;
+    s_news_2min = false;
     char prev_theme[16], prev_prompt[160];
     strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
     strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
@@ -15279,13 +15375,20 @@ static void render_news_lanes(Screen &screen)
                                              PICCO_NEWS_MAX_ARTICLES)
                  : 0;
     int left_idx[PICCO_NEWS_MAX_ARTICLES], right_idx[PICCO_NEWS_MAX_ARTICLES];
-    int nl = 0, nr = 0;
+    int nl = 0, nr = 0, unread_total = 0;
     for (int i = 0; i < nh; i++) {
         if (picco_news_hash_is_read(s_news_read_hashes, s_news_read_count,
                                hashes[i]))
             right_idx[nr++] = i;
-        else
-            left_idx[nl++] = i;
+        else {
+            unread_total++;
+            /* Topic chips filter the unread lane only; the read
+             * deletion queue always shows everything. */
+            if (s_news_topic_filter == PICCO_NEWS_TOPIC_ALL ||
+                picco_news_topic_at(s_news_archive, i) ==
+                    s_news_topic_filter)
+                left_idx[nl++] = i;
+        }
     }
     const int per = 9;
     int lane_count = nl > nr ? nl : nr;
@@ -15294,13 +15397,28 @@ static void render_news_lanes(Screen &screen)
         s_news_lane_offset = ((lane_count - 1) / per) * per;
     for (int i = 0; i < 18; i++) s_news_lane_map[i] = -1;
     auto &t = screen.frame().target();
+    /* Topic chips + 2-minute entry (Harry): All/Canada/World/Manga
+     * filter unread; 2-min reads the top 5 unread big. */
+    static const char *const CHIPS[4] = {"All", "Canada", "World",
+                                         "Manga"};
+    for (int i = 0; i < 4; i++)
+        draw_button(screen, Rect{(int16_t)(12 + i * 86), 64, 80, 40},
+                    CHIPS[i],
+                    (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + i),
+                    s_news_topic_filter == i);
+    draw_button(screen, Rect{356, 64, 112, 40}, "2-min >",
+                ACT_PICCO_NEWS_2MIN, true);
     char hdr[40];
-    snprintf(hdr, sizeof(hdr), "UNREAD (%d)", nl);
-    draw_text(14, 112, FONT_M14, hdr, Color::DarkGray);
+    if (s_news_topic_filter == PICCO_NEWS_TOPIC_ALL)
+        snprintf(hdr, sizeof(hdr), "UNREAD (%d)", nl);
+    else
+        snprintf(hdr, sizeof(hdr), "%s (%d/%d)", CHIPS[s_news_topic_filter],
+                 nl, unread_total);
+    draw_text(14, 116, FONT_M14, hdr, Color::DarkGray);
     snprintf(hdr, sizeof(hdr), "READ (%d)", nr);
-    draw_text(250, 112, FONT_M14, hdr, Color::DarkGray);
-    t.fill(Rect{239, 108, 2, 570}, Paint::solid(Color::DarkGray));
-    const int top = 138, row_h = 56, gap = 4;
+    draw_text(250, 116, FONT_M14, hdr, Color::DarkGray);
+    t.fill(Rect{239, 112, 2, 566}, Paint::solid(Color::DarkGray));
+    const int top = 142, row_h = 56, gap = 4;
     auto draw_lane = [&](const int *idxs, int n, int x, int base,
                          bool read) {
         for (int r = 0; r < per; r++) {
@@ -15328,7 +15446,9 @@ static void render_news_lanes(Screen &screen)
     draw_lane(left_idx, nl, 12, 0, false);
     draw_lane(right_idx, nr, 248, 9, true);
     if (nl == 0)
-        draw_text(14, top + 8, FONT_M16, "All caught up!",
+        draw_text(14, top + 8, FONT_M16,
+                  unread_total > 0 ? "None in this topic"
+                                   : "All caught up!",
                   Color::DarkGray);
     if (nr == 0)
         draw_text(258, top + 8, FONT_M16, "Nothing read yet",
@@ -15514,9 +15634,12 @@ static void render_muse_chat(Screen &screen)
     const int opt_h = 40, opt_gap = 6;
     /* Dash News: 5x4 grid of 20 small buttons (topics + per-article
      * actions) in the options area; Ask keeps big option rows. */
-    int opt_top = s_news_mode ? g_h - 56 - 4 * 62
+    const bool two_min = s_news_mode && s_news_2min && !news_themed();
+    int opt_top = two_min ? g_h - 56
+                  : s_news_mode ? g_h - 56 - 4 * 62
                               : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
-    const int top = 96, bottom = s_news_mode ? opt_top - 62 : opt_top - 8;   /* thumbs row reserved */
+    const int top = 96, bottom = two_min ? g_h - 124
+                                 : s_news_mode ? opt_top - 62 : opt_top - 8;   /* thumbs row reserved */
     if (body_has_text) {
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
@@ -15705,8 +15828,12 @@ static void render_muse_chat(Screen &screen)
             strlcat(buf, "\n- (more - tap Read more)", sizeof(buf));
         if (n_art > 0) {
             char counter[32];
-            snprintf(counter, sizeof(counter), "%d / %d",
-                     s_news_page + 1, n_art);
+            if (two_min)
+                snprintf(counter, sizeof(counter), "%d left",
+                         s_news_2min_left);
+            else
+                snprintf(counter, sizeof(counter), "%d / %d",
+                         s_news_page + 1, n_art);
             draw_text(s_news_mode ? g_w - 70 : g_w - 190, 66,
                       FONT_M14, counter, Color::DarkGray);
         }
@@ -15723,21 +15850,24 @@ static void render_muse_chat(Screen &screen)
             if (nl) *nl = '\0';
             if (line[0]) {
                 if (first && line[0] != '-') {
-                    int remaining = (bottom - y) / (line_height(FONT_M28) + 6);
+                    FontId hf = two_min ? FONT_M36 : FONT_M28;
+                    int remaining = (bottom - y) / (line_height(hf) + 6);
                     if (remaining <= 0) break;
-                    int lines = draw_wrapped(18, y, g_w - 36, FONT_M28, line,
+                    int lines = draw_wrapped(18, y, g_w - 36, hf, line,
                                              remaining < 3 ? remaining : 3, 6, false);
-                    y += lines * (line_height(FONT_M28) + 6) + 14;
+                    y += lines * (line_height(hf) + 6) + 14;
                 } else {
                     const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
                     /* A long bullet wraps only into the space left above the
-                     * option rows (draw_wrapped dots the overflow). */
-                    int remaining = (bottom - y) / (line_height(FONT_M20) + 3);
+                     * option rows (draw_wrapped dots the overflow).
+                     * 2-minute mode: big bullets, grid hidden. */
+                    FontId bf = two_min ? FONT_M28 : FONT_M20;
+                    int remaining = (bottom - y) / (line_height(bf) + 3);
                     if (remaining <= 0) break;
-                    draw_text(18, y, FONT_M20, "-");
-                    int lines = draw_wrapped(48, y, g_w - 66, FONT_M20, txt,
+                    draw_text(18, y, bf, "-");
+                    int lines = draw_wrapped(48, y, g_w - 66, bf, txt,
                                              remaining < 6 ? remaining : 6, 3, false);
-                    y += lines * (line_height(FONT_M20) + 3) + 8;
+                    y += lines * (line_height(bf) + 3) + 8;
                 }
                 first = false;
             }
@@ -15779,7 +15909,13 @@ static void render_muse_chat(Screen &screen)
         draw_text(58, bottom + 16, FONT_M14, "dash is fetching...",
                   Color::DarkGray);
     }
-    if (s_news_mode) {
+    if (two_min) {
+        char lbl[40];
+        snprintf(lbl, sizeof(lbl), "2-MIN  %d left", s_news_2min_left);
+        draw_text(16, g_h - 108, FONT_M20, lbl, Color::DarkGray);
+        draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40},
+                    "Exit", ACT_PICCO_NEWS_2MIN);
+    } else if (s_news_mode) {
         auto &t = screen.frame().target();
         /* 5x4 grid: 88x58 targets, dynamic categories last 3 rows. */
         for (int idx = 0; idx < 20; idx++) {
@@ -15810,9 +15946,12 @@ static void render_muse_chat(Screen &screen)
         }
         /* Dash bottom-right (Harry), overlaying the article corner
          * clear of the grid/buttons, on a white backing disc. */
-        if (!news_themed())
+        if (!news_themed()) {
             draw_button(screen, Rect{14, (int16_t)(opt_top - 54), 92, 44},
                         "Read/Unread", ACT_PICCO_NEWS_LANES);
+            draw_button(screen, Rect{114, (int16_t)(opt_top - 54), 84, 44},
+                        "2-min", ACT_PICCO_NEWS_2MIN, true);
+        }
         draw_button(screen, Rect{(int16_t)(g_w - 198),
                                  (int16_t)(opt_top - 54), 62, 44},
                     "+ Like", ACT_PICCO_NEWS_LIKE);
@@ -15837,13 +15976,13 @@ static void render_muse_chat(Screen &screen)
                 screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
         }
     }
-    if (s_news_mode && s_news_hist_count > 0)
+    if (s_news_mode && !two_min && s_news_hist_count > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 76, 40},
                     "< Back", ACT_PICCO_NEWS_BACK);
-    if (s_news_page > 0) {
+    if (!two_min && s_news_page > 0) {
         /* 96+84 overlapped the centered Refresh (x170) by 10 px
          * whenever Back was also showing. */
-        bool with_back = s_news_mode && s_news_hist_count > 0;
+        bool with_back = s_news_mode && !two_min && s_news_hist_count > 0;
         draw_button(screen, Rect{(int16_t)(with_back ? 96 : 14),
                                  (int16_t)(g_h - 48),
                                  (int16_t)(with_back ? 68 : 84), 40},
@@ -15864,7 +16003,7 @@ static void render_muse_chat(Screen &screen)
         draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 48), 140, 40},
                     lbl, ACT_PICCO_NEWS_REFRESH, true);
     }
-    if (s_news_has_next)
+    if (two_min || s_news_has_next)
         draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
                     "Next >", ACT_PICCO_NEWS_NEXT);
     else if (s_news_mode && s_news_total > 0)
@@ -19241,8 +19380,21 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
 
     switch (ev.action) {
     case ACT_PICCO_NEWS_LANES:
+        s_news_2min = false;
         s_news_lanes_view = !s_news_lanes_view;
         if (s_news_lanes_view) s_news_lane_offset = 0;
+        request_draw();
+        break;
+    case ACT_PICCO_NEWS_2MIN:
+        if (s_news_2min) news_2min_exit("2-minute off");
+        else news_2min_enter();
+        break;
+    case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 0):
+    case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 1):
+    case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 2):
+    case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 3):
+        s_news_topic_filter = (int)(ev.action - ACT_PICCO_NEWS_CHIP_BASE);
+        s_news_lane_offset = 0;
         request_draw();
         break;
     case ACT_PICCO_NEWS_CLEAR_READ: {
@@ -19402,6 +19554,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         s_lane_offset = 0;
         if (!list_item_visible(s_list_focus))
             s_list_focus = list_visible_idx(0);
+        save_ui_state();
         request_draw();
         break;
     case ACT_PICCO_MANGA_HIDE_READ: {
@@ -19412,6 +19565,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         s_list_offset = 0;
         if (!list_item_visible(s_list_focus))
             s_list_focus = list_visible_idx(0);
+        save_ui_state();
         toast(hide ? "Read hidden" : "Split: unread | read");
         request_draw();
         break;
@@ -19934,7 +20088,11 @@ void picco_hub_setup(App &app)
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
         ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
         ACT_PICCO_NEWS_BACK, ACT_PICCO_NEWS_LIKE, ACT_PICCO_NEWS_LESS,
-        ACT_PICCO_NEWS_LANES,
+        ACT_PICCO_NEWS_LANES, ACT_PICCO_NEWS_2MIN,
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 0),
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 1),
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 2),
+        (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),

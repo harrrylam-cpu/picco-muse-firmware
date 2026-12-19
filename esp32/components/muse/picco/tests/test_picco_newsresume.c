@@ -245,6 +245,49 @@ int main(void)
         assert(!picco_news_headline_at(arch, 3, head, sizeof(head)));
     }
 
+    /* Topic chips: SUGGESTIONS categories win, then keywords,
+     * World is the rest; 2-minute next-unread honours filter. */
+    {
+        const char *arch =
+            "Richmond council approves housing\n- a\n- b\n"
+            "SUGGESTIONS: Richmond | Housing | BC | Council | x\n\n"
+            "Kagurabachi anime premieres April\n- a\n- b\n"
+            "SUGGESTIONS: Manga | Anime | Jump Festa | 2027 | x\n\n"
+            "Peru landslide kills twenty one\n- a\n- b\n"
+            "SUGGESTIONS: World | Peru | Floods | Climate | Canada\n\n"
+            "Vancouver police hunt suspect\n- a\n- b\n\n"
+            "New chapter drops Friday night\n- a\n- b\n"
+            "SUGGESTIONS: Tech | Stocks | Markets | AI | Manga\n\n"
+            "Stocks rally third straight day\n- a\n- b\n";
+        assert(picco_news_topic_at(arch, 0) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch, 1) == PICCO_NEWS_TOPIC_MANGA);
+        /* Related topic "Canada" (5th) must not steal World. */
+        assert(picco_news_topic_at(arch, 2) == PICCO_NEWS_TOPIC_WORLD);
+        /* No SUGGESTIONS: keyword fallback. */
+        assert(picco_news_topic_at(arch, 3) == PICCO_NEWS_TOPIC_CANADA);
+        /* Related "Manga" (5th) ignored; no keyword: World. */
+        assert(picco_news_topic_at(arch, 4) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch, 5) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch, 99) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(NULL, 0) == PICCO_NEWS_TOPIC_WORLD);
+        uint32_t hashes[8];
+        int nh = picco_news_article_hashes(arch, hashes, 8);
+        assert(nh == 6);
+        uint32_t read2[2] = {hashes[0], hashes[3]};
+        assert(picco_news_next_unread_topic(arch, read2, 2, -1,
+                   PICCO_NEWS_TOPIC_ALL) == 1);
+        assert(picco_news_next_unread_topic(arch, read2, 2, -1,
+                   PICCO_NEWS_TOPIC_CANADA) == -1);
+        assert(picco_news_next_unread_topic(arch, NULL, 0, -1,
+                   PICCO_NEWS_TOPIC_CANADA) == 0);
+        assert(picco_news_next_unread_topic(arch, NULL, 0, 0,
+                   PICCO_NEWS_TOPIC_CANADA) == 3);
+        assert(picco_news_next_unread_topic(arch, NULL, 0, 1,
+                   PICCO_NEWS_TOPIC_MANGA) == -1);
+        assert(picco_news_next_unread_topic(NULL, NULL, 0, -1,
+                   PICCO_NEWS_TOPIC_ALL) == -1);
+    }
+
     puts("newsresume ok");
     return 0;
 }
