@@ -43,7 +43,7 @@ bool picco_fmt_is_epub(const char *p) { return has_ext(p, ".epub"); }
 bool picco_fmt_is_pdf(const char *p) { return has_ext(p, ".pdf"); }
 bool picco_fmt_is_cbz(const char *p) { return has_ext(p, ".cbz") || has_ext(p, ".zip"); }   /* a .zip of pages too */
 
-static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
+static void cache_path_for(const char *src, size_t size, long mtime, char *out, size_t cap)
 {
     uint32_t h = 2166136261u;
     for (const char *p = src; *p; ++p) {
@@ -51,8 +51,27 @@ static void cache_path_for(const char *src, size_t size, char *out, size_t cap)
         h *= 16777619u;
     }
     h ^= (uint32_t)size;
-    h ^= 0x76340000u;   /* cache format v4: v3 + full entity decode + normalized punctuation (no tofu) */
+    h *= 16777619u;
+    h ^= (uint32_t)mtime;   /* replaced book at same path/size must not serve stale text */
+    h ^= 0x76350000u;   /* cache format v5: v4 + mtime in hash, .part+rename writes */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
+}
+
+/* Conversions write <cache>.part and rename onto the cache only on success:
+ * a crash/power loss mid-convert must never leave a truncated .txt that the
+ * size>0 cache-hit check then serves as the whole book forever. */
+static bool part_path_for(const char *dst, char *out, size_t cap)
+{
+    int n = snprintf(out, cap, "%s.part", dst);
+    return n > 0 && (size_t)n < cap;
+}
+
+static bool commit_part(const char *part, const char *dst)
+{
+    remove(dst);   /* FATFS rename-over-existing is not guaranteed */
+    if (rename(part, dst) == 0) return true;
+    remove(part);
+    return false;
 }
 
 static const char *ci_find(const char *hay, const char *needle)
@@ -94,7 +113,10 @@ static bool tag_attr(const char *tag, const char *end, const char *name, char *o
         const char *v = q;
         while (q < end && *q != quote) q++;
         size_t len = (size_t)(q - v);
-        if (len >= cap) len = cap - 1;
+        if (len >= cap) {   /* truncated value is a wrong path/id: fail, don't guess */
+            if (cap) out[0] = '\0';
+            return false;
+        }
         memcpy(out, v, len);
         out[len] = '\0';
         return true;
@@ -402,6 +424,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     uint8_t *container = NULL, *opf = NULL;
     manifest_t *man = NULL;
     FILE *out = NULL;
+    char part[160] = {0};
 
     if (picco_zip_find(&z, "META-INF/encryption.xml") >= 0) {
         ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", src);
@@ -440,7 +463,8 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
 
     mkdir(CACHE_DIR, 0775);
-    out = fopen(dst, "wb");
+    if (!part_path_for(dst, part, sizeof(part))) goto done;
+    out = fopen(part, "wb");
     if (!out) { ESP_LOGW(TAG, "EPUB %s: couldn't write the text cache", src); goto done; }
     txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z,
                .deadline_us = esp_timer_get_time() + CONVERT_BUDGET_US};
@@ -507,7 +531,10 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
 
 done:
     if (out) fclose(out);
-    if (err != ESP_OK && out) remove(dst);
+    if (part[0]) {
+        if (err == ESP_OK && !commit_part(part, dst)) err = ESP_FAIL;
+        else if (err != ESP_OK) remove(part);
+    }
     free(container);
     free(opf);
     free(man);
@@ -657,10 +684,12 @@ static void pdf_stream_text(const char *s, size_t len, txt_t *t)
 {
     bool in_bt = false;
     for (size_t i = 0; i < len; ++i) {
+        if ((i & 0xFFFF) == 0 && i && txt_expired(t)) return;
         char c = s[i];
         if (c == '(' && in_bt) {
             int depth = 1;
             for (++i; i < len && depth > 0; ++i) {
+                if ((i & 0xFFFF) == 0 && i && txt_expired(t)) return;
                 char d = s[i];
                 if (d == '\\' && i + 1 < len) {
                     char e = s[++i];
@@ -724,7 +753,12 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
     const char *end = pdf + got;
 
     mkdir(CACHE_DIR, 0775);
-    FILE *out = fopen(dst, "wb");
+    char part[160] = {0};
+    if (!part_path_for(dst, part, sizeof(part))) {
+        free(pdf);
+        return ESP_FAIL;
+    }
+    FILE *out = fopen(part, "wb");
     if (!out) {
         free(pdf);
         return ESP_FAIL;
@@ -758,6 +792,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
             if (flate) {
                 size_t olen = clen * 4 > 64 * 1024 ? clen * 4 : 64 * 1024;
                 for (;;) {
+                    if (txt_expired(&t)) break;   /* corrupt streams must not burn past budget */
                     if (olen > cap) {
                         char *nb = (char *)heap_caps_realloc(buf, olen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                         if (!nb) { olen = 0; break; }
@@ -789,16 +824,16 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
     fclose(out);
     ESP_LOGI(TAG, "PDF %s: %d text streams, %u chars", src, streams, (unsigned)t.chars);
     if (t.aborted && t.chars < 100) {
-        remove(dst);
+        remove(part);
         return ESP_ERR_TIMEOUT;
     }
     if (t.aborted)
         ESP_LOGW(TAG, "PDF %s: budget exceeded, keeping partial (%u chars)", src, (unsigned)t.chars);
     if (t.chars < 100) {
-        remove(dst);
+        remove(part);
         return ESP_ERR_NOT_SUPPORTED; /* scanned or CID-font PDF */
     }
-    return ESP_OK;
+    return commit_part(part, dst) ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap)
@@ -806,7 +841,7 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
     if (!src_path || !out_path) return ESP_ERR_INVALID_ARG;
     struct stat st;
     if (stat(src_path, &st) != 0) return ESP_ERR_NOT_FOUND;
-    cache_path_for(src_path, (size_t)st.st_size, out_path, cap);
+    cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, out_path, cap);
 
     struct stat cs;
     if (stat(out_path, &cs) == 0 && cs.st_size > 0) return ESP_OK; /* cache hit */
@@ -822,7 +857,7 @@ void picco_fmt_forget(const char *src_path)
     if (!src_path || stat(src_path, &st) != 0 || S_ISDIR(st.st_mode)) return;
     if (!picco_fmt_is_epub(src_path) && !picco_fmt_is_pdf(src_path)) return;
     char cache[96];
-    cache_path_for(src_path, (size_t)st.st_size, cache, sizeof(cache));
+    cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, cache, sizeof(cache));
     remove(cache);
     char *dot = strrchr(cache, '.');
     if (dot) *dot = '\0';
@@ -885,6 +920,10 @@ esp_err_t picco_cbz_open(const char *path)
     picco_cbz_close();
     esp_err_t err = picco_zip_open(&s_cbz, path);
     if (err != ESP_OK) return err;
+    if (s_cbz.count <= 0) {
+        picco_cbz_close();
+        return ESP_ERR_NOT_FOUND;
+    }
     s_cbz_pages = (int *)heap_caps_malloc(sizeof(int) * (size_t)s_cbz.count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_cbz_pages) {
         picco_cbz_close();
@@ -1585,6 +1624,10 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
 {
     picco_zip_t z;
     if (picco_zip_open(&z, path) != ESP_OK) return NULL;
+    if (z.count <= 0) {
+        picco_zip_close(&z);
+        return NULL;
+    }
     int *idx = (int *)heap_caps_malloc(sizeof(int) * (size_t)z.count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t *img = NULL;
     if (idx) {
@@ -1623,8 +1666,9 @@ static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len)
     return b;
 }
 
-static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len)
+static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
 {
+    if (depth > 8) return NULL;   /* deep SD tree must not overflow the cover task stack */
     DIR *d = opendir(dir);
     if (!d) return NULL;
     char best[96] = {0}, first_dir[96] = {0};
@@ -1642,7 +1686,7 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len)
     if (!best[0] && first_dir[0]) {
         char sub[300];
         snprintf(sub, sizeof(sub), "%.190s/%.96s", dir, first_dir);
-        return dir_first_jpeg(sub, out_len);
+        return dir_first_jpeg(sub, out_len, depth + 1);
     }
     if (!best[0]) return NULL;
     char path[300];
@@ -1703,6 +1747,14 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
         hs *= 16777619u;
     }
     hs ^= (uint32_t)(w * 1000 + h);
+    struct stat cst;
+    if (stat(path, &cst) == 0) {   /* replaced book/cover at same path must not serve stale cover */
+        hs *= 16777619u;
+        hs ^= (uint32_t)cst.st_size;
+        hs *= 16777619u;
+        hs ^= (uint32_t)cst.st_mtime;
+    }
+    hs ^= 0x76350000u;
     snprintf(cache, sizeof(cache), CACHE_DIR "/%08lx.bw1", (unsigned long)hs);
     FILE *f = fopen(cache, "rb");
     if (f) {
@@ -1713,7 +1765,7 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
 
     size_t len = 0;
     uint8_t *jpg = NULL;
-    if (is_dir) jpg = dir_first_jpeg(path, &len);
+    if (is_dir) jpg = dir_first_jpeg(path, &len, 0);
     else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len);
     else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len);
     else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);

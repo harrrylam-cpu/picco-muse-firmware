@@ -3354,6 +3354,24 @@ static void draw_tile3d(Screen &screen, Rect r, bool pressed, int seed)
     }
 }
 
+/* Copy `src` into buf, ellipsizing with "..." until it fits max_w px at
+ * `font` (UTF-8 aware: never cut mid-codepoint). Long titles/labels used
+ * to run under neighbouring header buttons / past button edges. */
+static void ellipsize_to(char *buf, size_t cap, int font, const char *src, int max_w)
+{
+    strlcpy(buf, src ? src : "", cap);
+    if (max_w <= 0 || text_width(font, buf) <= max_w) return;
+    size_t n = strlen(buf);
+    while (n > 0) {
+        do n--; while (n > 0 && ((unsigned char)buf[n] & 0xC0) == 0x80);
+        buf[n] = '\0';
+        char probe[128];
+        snprintf(probe, sizeof(probe), "%s...", buf);
+        if (text_width(font, probe) <= max_w) { strlcpy(buf, probe, cap); return; }
+    }
+    strlcpy(buf, "...", cap);
+}
+
 static void draw_header(Screen &screen, const char *title, bool show_back)
 {
     auto &t = screen.frame().target();
@@ -3386,17 +3404,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         {
             const int span_l = 140, span_r = g_w - 248, span_w = span_r - span_l;
             char tbuf[96];
-            strlcpy(tbuf, title ? title : "", sizeof(tbuf));
-            if (text_width(FONT_M20, tbuf) > span_w) {
-                size_t n = strlen(tbuf);
-                while (n > 0) {
-                    do n--; while (n > 0 && ((unsigned char)tbuf[n] & 0xC0) == 0x80);
-                    tbuf[n] = '\0';
-                    char probe[100];
-                    snprintf(probe, sizeof(probe), "%s...", tbuf);
-                    if (text_width(FONT_M20, probe) <= span_w) { strlcpy(tbuf, probe, sizeof(tbuf)); break; }
-                }
-            }
+            ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title, span_w);
             draw_text_centered((span_l + span_r) / 2, 16, FONT_M20, tbuf);
         }
         /* Header tap: quick settings (id 7, page-checked in
@@ -3435,7 +3443,9 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
         t.stroke(r, Paint::solid(Color::Black), 2, 12);
     }
     int ty = r.y + (r.height - line_height(FONT_M16)) / 2;
-    draw_text_centered(r.x + r.width / 2, ty, FONT_M16, label, filled ? Color::White : Color::Black);
+    char lbuf[96];
+    ellipsize_to(lbuf, sizeof(lbuf), FONT_M16, label, r.width - 16);
+    draw_text_centered(r.x + r.width / 2, ty, FONT_M16, lbuf, filled ? Color::White : Color::Black);
     /* The touch target is bigger than the drawn button: fingers land low on
      * the bottom-row buttons (a log showed repeated taps at y=793 on a Next
      * button ending at y=788, all "nothing there"). Grow by 10 px a side,
@@ -3559,7 +3569,9 @@ static void render_home(Screen &screen)
                 int bob = ((k + s_pet_frame) & 7) == 0 ? -2 : 0;   /* pose wave */
                 draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12 + bob, 44, APP_ICONS[k], f);
             }
-            draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, HOME_LABELS[i],
+            char lab[32];
+            ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], tw - 12);
+            draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, lab,
                                f ? Color::White : Color::Black);
             if (i == HI_TODAY || i == HI_BOOKS || i == HI_MANGA) {
                 char cnt[16];
@@ -3606,14 +3618,18 @@ static void render_home(Screen &screen)
         const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
         for (int k = 0; k < 5; k++) {
             int i = HI_CONNECT + k;
+            /* 66 tall (656..722): at 56 the M14 label (y+38, ~18px line)
+             * sat exactly on the bottom border and clipped (Harry photo).
+             * Icon 32px at y+2, label y+40 ends ~y+58, 8px clear inside. */
             Rect r{(int16_t)(14 + k * (bw + gap)), 656,
-                   (int16_t)bw, 56};
+                   (int16_t)bw, 66};
             bool f = keys && s_home_focus == i;
             draw_tile3d(screen, r, f, k + 3);
-            draw_icon(screen, r.x + (bw - 32) / 2, r.y + 4,
+            draw_icon(screen, r.x + (bw - 32) / 2, r.y + 2,
                       STRIP_ICONS[k], f);
-            draw_text_centered(r.x + bw / 2, r.y + 38, FONT_M14,
-                               HOME_LABELS[i],
+            char lab[32];
+            ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], bw - 8);
+            draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
                                f ? Color::White : Color::Black);
             screen.frame().hit(
                 r, (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
