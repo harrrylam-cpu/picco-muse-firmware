@@ -54,6 +54,24 @@ int main(void)
     assert(picco_news_pref_apply(-5, -1) == -5);
     assert(picco_news_pref_apply(2, -1) == 1);
 
+    /* Append-fit overflow cannot wrap into a fit */
+    assert(!picco_news_append_fits((size_t)-1, 1, 32768));
+    assert(!picco_news_append_fits(0, (size_t)-1, 32768));
+
+    /* UTF-8 cut never splits a sequence (e-acute 2B, CJK 3B) */
+    assert(picco_news_utf8_fit("abc", 10) == 3);
+    assert(picco_news_utf8_fit("abc", 2) == 2);
+    assert(picco_news_utf8_fit("caf\xc3\xa9x", 4) == 3);
+    assert(picco_news_utf8_fit("caf\xc3\xa9x", 5) == 5);
+    assert(picco_news_utf8_fit("a\xe4\xb8\xadx", 3) == 1);
+    assert(picco_news_utf8_fit("a\xe4\xb8\xadx", 4) == 4);
+    assert(picco_news_utf8_fit(NULL, 4) == 0);
+    assert(picco_news_utf8_fit("", 4) == 0);
+
+    /* Corrupt pref scores/deltas clamp instead of overflowing */
+    assert(picco_news_pref_apply(2147483647, 1) == 5);
+    assert(picco_news_pref_apply(-2147483647, -1) == -5);
+
     puts("newsresume ok");
     return 0;
 }

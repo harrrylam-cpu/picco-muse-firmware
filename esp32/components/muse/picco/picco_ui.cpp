@@ -11385,6 +11385,27 @@ static void open_dash_prompt(const char *choice)
     enter_page(HUB_MUSE_CHAT);
 }
 
+/* A protocol marker at a line start: "OPTIONS:", "Options",
+ * "**SUGGESTIONS:**" and friends (dash sometimes bolds it or drops
+ * the colon; a missed marker renders the block as article text).
+ * Returns bytes consumed including an optional colon, else 0. The
+ * word must not continue (an article starting "OPTIONS trading..."
+ * is a headline, not the block). */
+static size_t news_marker_len(const char *p, const char *word)
+{
+    const char *t = p;
+    while (*t == ' ' || *t == '\t') t++;
+    if (t[0] == '*' && t[1] == '*') t += 2;
+    size_t wl = strlen(word);
+    if (strncasecmp(t, word, wl) != 0) return 0;
+    t += wl;
+    if (t[0] == '*' && t[1] == '*') t += 2;   /* t[1] is NUL at worst */
+    if (*t == ':') t++;
+    else if (*t && *t != ' ' && *t != '\t' && *t != '\r' && *t != '\n')
+        return 0;
+    return (size_t)(t - p);
+}
+
 /* Split reply into body (bullets) + options. Tolerant: OPTIONS:/Options:
  * header, "1." / "1)" / "- " items. No block + turn done = default choices. */
 static const char *news_body_and_options(const char *reply, bool done)
@@ -11395,14 +11416,13 @@ static const char *news_body_and_options(const char *reply, bool done)
     if (!s_news_body) return reply;
     const char *opt = nullptr;
     for (const char *p = reply; *p; p++) {
-        if ((p == reply || p[-1] == '\n') &&
-            (strncmp(p, "OPTIONS:", 8) == 0 || strncmp(p, "Options:", 8) == 0)) {
+        if ((p == reply || p[-1] == '\n') && news_marker_len(p, "OPTIONS")) {
             opt = p;
             break;
         }
     }
     size_t body_len = opt ? (size_t)(opt - reply) : strlen(reply);
-    if (body_len > 16383) body_len = 16383;
+    if (body_len > 16383) body_len = picco_news_utf8_fit(reply, 16383);
     memcpy(s_news_body, reply, body_len);
     s_news_body[body_len] = '\0';
     if (opt) {
@@ -11412,19 +11432,23 @@ static const char *news_body_and_options(const char *reply, bool done)
             while (*p == ' ' || *p == '\t') p++;
             const char *line_end = strchr(p, '\n');
             size_t len = line_end ? (size_t)(line_end - p) : strlen(p);
-            /* strip "1." / "1)" / "- " / "* " */
+            /* Strip "1." / "1)" / "- " / "* " only when it really is
+             * a list marker: "2026 budget..." and "-5 degrees..."
+             * are option text, not numbering. */
             const char *t = p;
             if (isdigit((unsigned char)*t)) {
-                while (isdigit((unsigned char)*t)) t++;
-                if (*t == '.' || *t == ')') t++;
-            } else if (*t == '-' || *t == '*') {
+                const char *d = t;
+                while (isdigit((unsigned char)*d)) d++;
+                if (*d == '.' || *d == ')') t = d + 1;
+            } else if ((*t == '-' || *t == '*') &&
+                       (t[1] == ' ' || t[1] == '\t')) {
                 t++;
             }
             while (*t == ' ' || *t == '\t') t++;
             size_t tlen = (size_t)((p + len) - t);
             while (tlen && (t[tlen - 1] == ' ' || t[tlen - 1] == '\r')) tlen--;
-            if (tlen > 2) {
-                if (tlen > 95) tlen = 95;
+            if (tlen >= 2) {   /* "AI" / "BC" are real choices */
+                if (tlen > 95) tlen = picco_news_utf8_fit(t, 95);
                 memcpy(s_news_options[s_news_option_count], t, tlen);
                 s_news_options[s_news_option_count][tlen] = '\0';
                 s_news_option_count++;
@@ -11608,7 +11632,12 @@ static void render_muse_chat(Screen &screen)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
     else
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Tap Fresh news");
-    draw_wrapped(16, 66, g_w - 120, FONT_M14, stat, 1, 0, false, Color::DarkGray);
+    {
+        char stat_fit[112];
+        ellipsize_to(stat_fit, sizeof(stat_fit), FONT_M14, stat,
+                     g_w - 130);
+        draw_text(16, 66, FONT_M14, stat_fit, Color::DarkGray);
+    }
 
     /* Options are big tap rows pinned above the page buttons; bullets page
      * in whatever space is left. */
@@ -11624,25 +11653,31 @@ static void render_muse_chat(Screen &screen)
          * 2-3 bullets under it, page counter so he knows where he is. */
         const char *starts[80]; int n_art = 0;
         const char *q = body;
-        while (*q == '\n' || *q == ' ') q++;
+        while (*q == '\n' || *q == '\r' || *q == ' ') q++;
         if (*q) starts[n_art++] = q;
         for (const char *r = body; *r && n_art < 80; r++) {
             if ((r == body || r[-1] == '\n') &&
-                strncmp(r, "SUGGESTIONS:", 12) == 0) {
+                news_marker_len(r, "SUGGESTIONS")) {
                 /* Next headline after SUGGESTIONS starts an article
                  * even without a blank line (batch showed 18/25). */
                 const char *nl = strchr(r, '\n');
                 if (nl) {
                     const char *t = nl + 1;
-                    while (*t == '\n' || *t == ' ') t++;
+                    while (*t == '\n' || *t == '\r' || *t == ' ') t++;
                     if (*t && n_art && t != starts[n_art - 1] &&
-                        strncmp(t, "SUGGESTIONS:", 12) != 0)
+                        !news_marker_len(t, "SUGGESTIONS"))
                         starts[n_art++] = t;
                 }
             }
-            if (r[0] == '\n' && r[1] == '\n') {
-                const char *t = r + 2;
-                while (*t == '\n' || *t == ' ') t++;
+            /* Blank line, LF or CRLF (cached briefing may be CRLF:
+             * "\r\n\r\n" used to merge every article into one). */
+            const char *blank = nullptr;
+            if (r[0] == '\n' && r[1] == '\n') blank = r + 2;
+            else if (r[0] == '\n' && r[1] == '\r' && r[2] == '\n')
+                blank = r + 3;
+            if (blank) {
+                const char *t = blank;
+                while (*t == '\n' || *t == '\r' || *t == ' ') t++;
                 if (*t && t != starts[n_art - 1]) starts[n_art++] = t;
             } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
@@ -11672,17 +11707,20 @@ static void render_muse_chat(Screen &screen)
         if (s_news_mode && n_art > 0) {
             char head[72];
             const char *a = starts[s_news_page];
-            size_t hl = strcspn(a, "\n");
-            if (hl >= sizeof(head)) hl = sizeof(head) - 1;
+            size_t hl = strcspn(a, "\r\n");
+            if (hl >= sizeof(head))
+                hl = picco_news_utf8_fit(a, sizeof(head) - 1);
             memcpy(head, a, hl); head[hl] = '\0';
             strlcpy(s_news_headline, head, sizeof(s_news_headline));
             s_news_sugg_count = 0;
             const char *art_end0 = s_news_page + 1 < n_art
                 ? starts[s_news_page + 1] : body + strlen(body);
             const char *sg = nullptr;
-            for (const char *r = a; r + 12 < art_end0; r++)
-                if ((r == a || r[-1] == '\n') &&
-                    strncmp(r, "SUGGESTIONS:", 12) == 0) sg = r + 12;
+            for (const char *r = a; r + 11 < art_end0; r++) {
+                size_t ml = (r == a || r[-1] == '\n')
+                                ? news_marker_len(r, "SUGGESTIONS") : 0;
+                if (ml) sg = r + ml;
+            }
             if (sg) {
                 const char *eol = strchr(sg, '\n');
                 if (!eol || eol > art_end0) eol = art_end0;
@@ -11691,9 +11729,10 @@ static void render_muse_chat(Screen &screen)
                     const char *bar = sg;
                     while (bar < eol && *bar != '|') bar++;
                     size_t tl = (size_t)(bar - sg);
-                    while (tl && sg[tl - 1] == ' ') tl--;
-                    if (tl > 2) {
-                        if (tl > 47) tl = 47;
+                    while (tl && (sg[tl - 1] == ' ' || sg[tl - 1] == '\r'))
+                        tl--;
+                    if (tl >= 2) {   /* BC / AI are real topics */
+                        if (tl > 47) tl = picco_news_utf8_fit(sg, 47);
                         memcpy(s_news_sugg[s_news_sugg_count], sg, tl);
                         s_news_sugg[s_news_sugg_count][tl] = '\0';
                         s_news_sugg_count++;
@@ -11723,11 +11762,23 @@ static void render_muse_chat(Screen &screen)
         const char *art_end = s_news_has_next ? starts[s_news_page + 1] : body + strlen(body);
         char buf[1800];
         size_t alen = (size_t)(art_end - art);
-        if (alen >= sizeof(buf)) alen = sizeof(buf) - 1;
+        if (alen >= sizeof(buf))
+            alen = picco_news_utf8_fit(art, sizeof(buf) - 1);
         memcpy(buf, art, alen); buf[alen] = '\0';
-        while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == ' ')) buf[--alen] = '\0';
-        char *sgline = strstr(buf, "\nSUGGESTIONS:");
-        if (sgline) { *sgline = '\0'; alen = strlen(buf); }
+        while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == '\r' ||
+                        buf[alen - 1] == ' '))
+            buf[--alen] = '\0';
+        for (char *r = buf; *r; r++) {
+            if ((r == buf || r[-1] == '\n') &&
+                news_marker_len(r, "SUGGESTIONS")) {
+                *r = '\0';
+                alen = strlen(buf);
+                while (alen && (buf[alen - 1] == '\n' ||
+                                buf[alen - 1] == '\r'))
+                    buf[--alen] = '\0';
+                break;
+            }
+        }
         {   /* accented names -> no tofu (Mathias with accent) */
             static char norm[1800];
             picco_textnorm_utf8(buf, alen, norm, sizeof(norm));
@@ -11789,12 +11840,11 @@ static void render_muse_chat(Screen &screen)
             else t.stroke(r, Paint::solid(Color::Black), 2, 12);
             if (text_width(FONT_M14, label) > r.width - 12 &&
                 !strchr(label, ' ')) {
-                while (label[0] &&
-                       text_width(FONT_M14, label) > r.width - 20)
-                    label[strlen(label) - 1] = '\0';
-                strlcat(label, "..", sizeof(label));
+                char fit[48];
+                ellipsize_to(fit, sizeof(fit), FONT_M14, label,
+                             r.width - 12);
                 draw_text_centered(r.x + r.width / 2, r.y + 18,
-                                   FONT_M14, label,
+                                   FONT_M14, fit,
                                    dyn ? Color::White : Color::Black);
             } else {
                 draw_wrapped(r.x + 6, r.y + 8, r.width - 12, FONT_M14,

@@ -44,6 +44,25 @@ static void unlock(void) { xSemaphoreGive(s_lock); }
 
 static bool is_news(const char *path) { return path && strncmp(path, "/sdcard/news/", 13) == 0; }
 
+/* rename(tmp, dest) keeping the old file if the swap fails. FAT
+ * rename does not overwrite an existing dest, so a plain
+ * rename(tmp, dest) save silently stopped updating after the
+ * first write; remove-first would lose the list on a failure. */
+static bool swap_in(const char *tmp, const char *dest)
+{
+    char bak[224];
+    if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
+        return false;
+    remove(bak);
+    bool parked = rename(dest, bak) == 0;
+    if (rename(tmp, dest) == 0) {
+        if (parked) remove(bak);
+        return true;
+    }
+    if (parked) rename(bak, dest);
+    return false;
+}
+
 static void load(void)
 {
     if (s_loaded || !picco_sd_mounted()) return;
@@ -58,13 +77,37 @@ static void load(void)
     s_loaded = true;
     char line[224];
     while (s_n < MAX_READ && fgets(line, sizeof(line), f)) {
+        /* A line that filled the buffer continues in the next read:
+         * skip its tail instead of parsing it as a second entry. */
+        size_t ll = strlen(line);
+        if (ll == sizeof(line) - 1 && line[ll - 1] != '\n') {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+            continue;
+        }
         char *sp = strchr(line, ' ');
         if (!sp) continue;
         *sp = '\0';
         char *p = sp + 1;
         p[strcspn(p, "\r\n")] = '\0';
-        if (!is_news(p)) continue;
-        s_read[s_n].when = atoll(line);
+        /* Over-long paths were truncated into a name that matches
+         * nothing (never read, purge removes the wrong file). */
+        if (!is_news(p) || strlen(p) >= sizeof(s_read[0].path)) continue;
+        bool dup = false;
+        for (int i = 0; i < s_n && !dup; i++)
+            dup = strcmp(s_read[i].path, p) == 0;
+        if (dup) continue;
+        /* Strict epoch: atoll on a torn/huge stamp is UB territory;
+         * anything implausible restamps in purge. */
+        long long when = 0;
+        size_t digits = strlen(line);
+        if (digits && digits <= 12) {
+            bool ok = true;
+            for (size_t i = 0; i < digits; i++)
+                if (line[i] < '0' || line[i] > '9') ok = false;
+            if (ok) when = atoll(line);
+        }
+        s_read[s_n].when = when;
         strlcpy(s_read[s_n].path, p, sizeof(s_read[s_n].path));
         s_n++;
     }
@@ -76,8 +119,12 @@ static void save(void)
     mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen(READ_FILE ".tmp", "w");
     if (!f) return;
-    for (int i = 0; i < s_n; ++i) fprintf(f, "%lld %s\n", s_read[i].when, s_read[i].path);
-    if (fclose(f) != 0 || rename(READ_FILE ".tmp", READ_FILE) != 0) remove(READ_FILE ".tmp");
+    bool ok = true;
+    for (int i = 0; i < s_n; ++i)
+        if (fprintf(f, "%lld %s\n", s_read[i].when, s_read[i].path) < 0)
+            ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || !swap_in(READ_FILE ".tmp", READ_FILE)) remove(READ_FILE ".tmp");
 }
 
 static void note_gone(const char *path)
@@ -94,8 +141,9 @@ static void note_gone(const char *path)
             if (half) {   /* only replace once the newer half is known to exist */
                 FILE *out = fopen(GONE_FILE ".tmp", "w");
                 if (out) {
-                    fputs(half + 1, out);
-                    if (fclose(out) != 0 || rename(GONE_FILE ".tmp", GONE_FILE) != 0)
+                    bool ok = fputs(half + 1, out) >= 0;
+                    if (fclose(out) != 0) ok = false;
+                    if (!ok || !swap_in(GONE_FILE ".tmp", GONE_FILE))
                         remove(GONE_FILE ".tmp");
                 }
             }
@@ -112,7 +160,7 @@ static void note_gone(const char *path)
 
 void picco_news_mark_read(const char *path)
 {
-    if (!is_news(path)) return;
+    if (!is_news(path) || strlen(path) >= sizeof(s_read[0].path)) return;
     lock();
     load();
     bool have = false;
@@ -245,7 +293,9 @@ void picco_news_delete_now(const char *path)
     char trash[256];
     /* Deletion epoch in the name: restore picks newest deleted,
      * not newest article. Prune below keeps trash bounded. */
-    snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%s",
+    /* Cap the base so the name never truncates into a collision
+     * with a different article trashed in the same second. */
+    snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-%.180s",
              (long)time(NULL), base ? base + 1 : path);
     remove(trash);
     if (rename(path, trash) != 0 && remove(path) != 0 && errno != ENOENT) {
@@ -419,7 +469,7 @@ void picco_undelete(const char *rel_path)
         fclose(f);
         bool write_ok = !ferror(o) && fclose(o) == 0;
         if (changed && write_ok) {
-            if (rename(tmp, files[i]) != 0) remove(tmp);
+            if (!swap_in(tmp, files[i])) remove(tmp);
         } else {
             remove(tmp);   /* keep original list on any write failure */
         }

@@ -70,10 +70,16 @@ static void set_msg(const char *msg)
     s_status.seq++;
 }
 
-static void copy_str(cJSON *obj, const char *key, char *out, size_t cap)
+/* False when the value does not fit: a truncated id toggles the
+ * wrong source and a truncated URL fetches the wrong feed, so the
+ * entry is dropped instead of silently mangled. */
+static bool copy_str(cJSON *obj, const char *key, char *out, size_t cap)
 {
     cJSON *v = cJSON_GetObjectItem(obj, key);
-    strlcpy(out, cJSON_IsString(v) ? v->valuestring : "", cap);
+    if (!cJSON_IsString(v)) { out[0] = '\0'; return true; }
+    if (strlen(v->valuestring) >= cap) { out[0] = '\0'; return false; }
+    strlcpy(out, v->valuestring, cap);
+    return true;
 }
 
 /* Parse {"ok":true,"sources":[...]} into the list. Returns false if it isn't one. */
@@ -115,16 +121,19 @@ static bool parse_list(const char *json)
         if (n >= PICCO_SOURCES_MAX) break;
         picco_source_t *s = &s_list[n];
         memset(s, 0, sizeof(*s));
-        copy_str(it, "id", s->id, sizeof(s->id));
-        copy_str(it, "name", s->name, sizeof(s->name));
-        copy_str(it, "kind", s->kind, sizeof(s->kind));
-        copy_str(it, "note", s->note, sizeof(s->note));
-        copy_str(it, "url", s->url, sizeof(s->url));
-        copy_str(it, "search", s->search, sizeof(s->search));
+        bool fits = copy_str(it, "id", s->id, sizeof(s->id)) &
+                    copy_str(it, "name", s->name, sizeof(s->name)) &
+                    copy_str(it, "kind", s->kind, sizeof(s->kind)) &
+                    copy_str(it, "url", s->url, sizeof(s->url)) &
+                    copy_str(it, "search", s->search, sizeof(s->search));
+        copy_str(it, "note", s->note, sizeof(s->note));   /* display only */
         s->on = cJSON_IsTrue(cJSON_GetObjectItem(it, "on"));
         s->fav = cJSON_IsTrue(cJSON_GetObjectItem(it, "fav"));
         s->custom = cJSON_IsTrue(cJSON_GetObjectItem(it, "custom"));
-        if (s->id[0] && s->name[0]) n++;
+        bool dup = false;
+        for (int i = 0; i < n && s->id[0]; i++)
+            if (strcmp(s_list[i].id, s->id) == 0) dup = true;
+        if (fits && !dup && s->id[0] && s->name[0]) n++;
     }
     s_count = n;
     picco_sources_unlock();
@@ -159,9 +168,9 @@ void picco_sources_load_cache(void)
     if (!s_list || !picco_sd_mounted()) return;
     FILE *f = fopen(CACHE_PATH, "rb");
     if (!f) return;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return; }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return; }
     if (sz > 0 && sz < 64 * 1024) {
         char *buf = (char *)heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (buf) {

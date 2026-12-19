@@ -54,7 +54,30 @@ static inline bool picco_news_should_prefetch(int page, int total,
  * batch (Harry 2026-12-18: fetched ~50 s, then nothing). */
 static inline bool picco_news_append_fits(size_t used, size_t add, size_t cap)
 {
-    return used + add + 3 < cap;
+    if (cap < 4 || used >= cap || add >= cap) return false;
+    return used + add + 3 < cap;   /* no overflow: both < cap */
+}
+
+/* Largest cut <= max that does not split a UTF-8 sequence in s
+ * (headline/option/suggestion copies: a split sequence renders as
+ * tofu and poisons the follow-up prompt). Invalid bytes are left
+ * alone; textnorm downstream handles them. */
+static inline size_t picco_news_utf8_fit(const char *s, size_t max)
+{
+    if (!s) return 0;
+    size_t len = 0;
+    while (len < max && s[len]) len++;
+    if (len < max || !s[len]) return len;   /* whole string fits */
+    /* Walk back over continuation bytes to the lead byte. */
+    size_t i = len;
+    int cont = 0;
+    while (i > 0 && cont < 3 &&
+           ((unsigned char)s[i - 1] & 0xC0) == 0x80) { i--; cont++; }
+    if (i == 0) return len;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (want == 1) return len;              /* ASCII / invalid lead */
+    return (i - 1) + want > len ? i - 1 : len;
 }
 
 /* Orphaned-reply rescue: a finished, successful live reply whose body
@@ -75,6 +98,10 @@ static inline bool picco_news_orphan_rescue(bool busy, bool ok,
  * never dominate every batch. */
 static inline int picco_news_pref_apply(int score, int delta)
 {
+    if (delta > 5) delta = 5;
+    if (delta < -5) delta = -5;
+    if (score > 5) score = 5;
+    if (score < -5) score = -5;
     score += delta;
     if (score > 5) return 5;
     if (score < -5) return -5;

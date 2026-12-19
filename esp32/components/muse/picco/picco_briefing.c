@@ -31,6 +31,7 @@ static _Atomic bool s_busy;
 static uint32_t s_seq;
 static char *s_text;          /* PSRAM cache of the file */
 static time_t s_text_mtime;
+static off_t s_text_size = -1;   /* FAT mtime ticks are 2 s: size too */
 
 static void fetch_task(void *arg)
 {
@@ -54,9 +55,10 @@ static void fetch_task(void *arg)
         esp_http_client_get_status_code(c) == 200) {
         want = esp_http_client_get_content_length(c);
         uint8_t buf[1024];
-        int n;
-        err = ESP_OK;
-        while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
+        int n = 0;
+        err = want > BRIEFING_MAX ? ESP_FAIL : ESP_OK;
+        while (err == ESP_OK &&
+               (n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
             total += (size_t)n;
             if (total > BRIEFING_MAX || fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
                 err = ESP_FAIL;
@@ -70,14 +72,21 @@ static void fetch_task(void *arg)
             !esp_http_client_is_complete_data_received(c)) err = ESP_FAIL;
     }
     if (f && fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
-    if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
+    if (err == ESP_OK && (total == 0 ||
+                          (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
     if (c) esp_http_client_cleanup(c);
     if (err == ESP_OK) {
-        /* Rename over the cache where the FS allows it; only fall back to
-         * remove+rename (which can lose the cache) if that fails. */
-        if (rename(tmp, PICCO_BRIEFING_PATH) != 0) {
-            remove(PICCO_BRIEFING_PATH);
-            err = rename(tmp, PICCO_BRIEFING_PATH) == 0 ? ESP_OK : ESP_FAIL;
+        /* .bak swap: FAT rename won't overwrite, and remove-first
+         * loses the cached briefing if the rename then fails. */
+        char bak[160];
+        snprintf(bak, sizeof(bak), "%s.bak", PICCO_BRIEFING_PATH);
+        remove(bak);
+        bool parked = rename(PICCO_BRIEFING_PATH, bak) == 0;
+        if (rename(tmp, PICCO_BRIEFING_PATH) == 0) {
+            if (parked) remove(bak);
+        } else {
+            if (parked) rename(bak, PICCO_BRIEFING_PATH);
+            err = ESP_FAIL;
         }
     } else {
         remove(tmp);
@@ -85,6 +94,7 @@ static void fetch_task(void *arg)
     ESP_LOGI(TAG, "briefing.txt fetch: %s (%u bytes)",
              err == ESP_OK ? "ok" : "failed, keeping cache", (unsigned)total);
     s_text_mtime = 0;   /* force reload on next read */
+    s_text_size = -1;
     s_seq++;
     picco_heavy_release(PICCO_HEAVY_BRIEFING);
     atomic_store(&s_busy, false);
@@ -115,7 +125,8 @@ const char *picco_briefing_text(void)
 {
     struct stat st;
     if (stat(PICCO_BRIEFING_PATH, &st) != 0) return s_text ? s_text : "";
-    if (s_text && s_text_mtime == st.st_mtime) return s_text;
+    if (s_text && s_text_mtime == st.st_mtime &&
+        s_text_size == st.st_size) return s_text;
     if (!s_text)
         s_text = (char *)heap_caps_calloc(1, BRIEFING_MAX + 1,
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -124,11 +135,20 @@ const char *picco_briefing_text(void)
     if (!f) return s_text[0] ? s_text : "";   /* transient SD error: keep cache */
     size_t got = fread(s_text, 1, BRIEFING_MAX, f);
     fclose(f);
+    /* A file past the cap cuts mid-article: don't split UTF-8. */
+    if (got == BRIEFING_MAX && st.st_size > BRIEFING_MAX) {
+        while (got > 0 && ((unsigned char)s_text[got - 1] & 0xC0) == 0x80)
+            got--;
+        if (got > 0 && (unsigned char)s_text[got - 1] >= 0xC0) got--;
+    }
     s_text[got] = '\0';
     /* Only cache under this mtime if the read was complete; a transient
      * short SD read must not pin a truncated briefing for the boot. */
     size_t want = st.st_size > BRIEFING_MAX ? BRIEFING_MAX : (size_t)st.st_size;
-    if (got == want) s_text_mtime = st.st_mtime;
+    if (got == want || (st.st_size > BRIEFING_MAX && got + 3 >= want)) {
+        s_text_mtime = st.st_mtime;
+        s_text_size = st.st_size;
+    }
     return s_text;
 }
 
