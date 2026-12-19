@@ -783,6 +783,7 @@ static int s_reddit_sub = 0;   /* detail: 0 post, 1.. comment pages,
 /* Harry: left lane = headlines only (>=5), tap = FULL SCREEN post/
  * comments, Back = headline list, read -> right column. */
 static bool s_reddit_detail = false;
+#define REDDIT_LIST_PER_PAGE 6
 static int s_reddit_list_page = 0;
 static bool s_reddit_list_advance = false;
 static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
@@ -796,6 +797,10 @@ static bool s_reddit_detail_more = false;
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
+static char s_reddit_shown_sub[24] = "";  /* sub the list belongs to */
+static int s_reddit_shown_mode = -1;
+static char s_reddit_job_sub[24] = "";    /* in-flight job snapshot */
+static int s_reddit_job_mode = -1;
 static void toast(const char *msg);
 static void trim_utf8_tail(char *s);
 /* Two-lane Reddit (Harry): left = endless unread doomscroll,
@@ -953,6 +958,7 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
 }
 static void reddit_clear_read(void)
 {
+    if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (!picco_sd_mounted()) {
         toast("Insert the microSD to clear read");
         return;
@@ -3648,6 +3654,15 @@ static void reddit_worker(void *arg)
                      "%d comments loaded%s", s_reddit_detail_count,
                      s_reddit_detail_more ? " - More for all" : "");
             err[0] = '\0';
+        } else if (n < 0) {
+            /* Transport/error reply: keep More alive for a retry
+             * instead of declaring the thread exhausted. */
+            s_reddit_detail_more =
+                s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
+            strlcpy(s_reddit_status,
+                    "Comments didn't load - More to retry",
+                    sizeof(s_reddit_status));
+            err[0] = '\0';
         } else if (more && s_reddit_detail_count > 0) {
             /* Whole batch was dupes of shown comments: More again
              * fetches past them (offset already advanced). */
@@ -3670,11 +3685,27 @@ static void reddit_worker(void *arg)
                                         sizeof(err), &from_reddit,
                                         s_reddit_after, next_after,
                                         sizeof(next_after));
-        if (n > 0)   /* a failed page must not lose the cursor */
+        if (n != 0 && next_after[0])
+            /* Valid page (even no usable posts): advance cursor.
+             * A failed page (n==0, no cursor) keeps the old one. */
             strlcpy(s_reddit_after, next_after, sizeof(s_reddit_after));
         if (n > 0) {
+            int added = 0;
             if (s_reddit_count > 40) {   /* slide window, keep place */
                 int drop = 30;
+                /* Anchor the headline page to its first unread
+                 * post: sliding without this skipped ~5 pages. */
+                int anchor = -1, unread_dropped = 0;
+                if (!s_reddit_detail) {
+                    int rank = s_reddit_list_page * REDDIT_LIST_PER_PAGE;
+                    for (int i = 0; i < s_reddit_count; i++) {
+                        if (reddit_is_read(s_reddit_posts[i])) continue;
+                        if (rank-- == 0) { anchor = i; break; }
+                    }
+                }
+                for (int i = 0; i < drop && i < s_reddit_count; i++)
+                    if (!reddit_is_read(s_reddit_posts[i]))
+                        unread_dropped++;
                 memmove(&s_reddit_posts[0], &s_reddit_posts[drop],
                         (s_reddit_count - drop) *
                             sizeof(picco_reddit_post_t));
@@ -3683,6 +3714,21 @@ static void reddit_worker(void *arg)
                 if (s_reddit_at < 0) s_reddit_at = 0;
                 s_reddit_detail_at -= drop;
                 if (s_reddit_detail_at < 0) s_reddit_detail_at = -1;
+                if (!s_reddit_detail) {
+                    if (anchor >= drop) {
+                        int rank = 0;
+                        for (int i = 0; i < anchor - drop; i++)
+                            if (!reddit_is_read(s_reddit_posts[i]))
+                                rank++;
+                        s_reddit_list_page =
+                            rank / REDDIT_LIST_PER_PAGE;
+                    } else if (anchor >= 0) {
+                        s_reddit_list_page -=
+                            unread_dropped / REDDIT_LIST_PER_PAGE;
+                        if (s_reddit_list_page < 0)
+                            s_reddit_list_page = 0;
+                    }
+                }
             }
             for (int i = 0; i < n &&
                             s_reddit_count < PICCO_REDDIT_MAX_POSTS; i++) {
@@ -3694,10 +3740,19 @@ static void reddit_worker(void *arg)
                     reddit_post_key(s_reddit_posts[j], k2, sizeof(k2));
                     dup = strcmp(k1, k2) == 0;
                 }
-                if (!dup) s_reddit_posts[s_reddit_count++] = more[i];
+                if (!dup) {
+                    s_reddit_posts[s_reddit_count++] = more[i];
+                    added++;
+                }
             }
+            if (!added) s_reddit_list_advance = false;
             s_reddit_from_reddit = from_reddit;
             err[0] = '\0';
+        } else {
+            s_reddit_list_advance = false;
+            if (n < 0 && s_reddit_after[0]) err[0] = '\0';
+            else if (err[0])
+                strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
         }
     } else if (fetch_list) {
         strlcpy(s_reddit_status, "Loading posts...",
@@ -3714,7 +3769,16 @@ static void reddit_worker(void *arg)
                 mode, more, 20, err, sizeof(err),
                 &from_reddit, s_reddit_after, next_after,
                 sizeof(next_after));
-            if (got <= 0) break;
+            if (got < 0) {
+                /* Valid reply, nothing usable (empty / all-video
+                 * pics page): advance and try the next page. */
+                strlcpy(s_reddit_after, next_after,
+                        sizeof(s_reddit_after));
+                if (s_reddit_after[0] && page < 2) continue;
+                if (n > 0) err[0] = '\0';
+                break;
+            }
+            if (got == 0) break;
             strlcpy(s_reddit_after, next_after,
                     sizeof(s_reddit_after));
             err[0] = '\0';
@@ -3735,6 +3799,12 @@ static void reddit_worker(void *arg)
         if (n > 0) s_reddit_from_reddit = from_reddit;
         if (n > 0) {
             s_reddit_count = n;
+            s_reddit_at = 0;
+            s_reddit_sub = 0;
+        } else if (err[0] && strncmp(err, "No ", 3) == 0) {
+            /* Valid empty reply: old headlines are not this sub's
+             * current truth. (Failure keeps them, labelled.) */
+            s_reddit_count = 0;
             s_reddit_at = 0;
             s_reddit_sub = 0;
         }
@@ -3758,6 +3828,7 @@ static void reddit_worker(void *arg)
         int skipped = 0;
         for (int tries = 0; tries < 10 && !s_reddit_img_ok &&
                             s_reddit_detail &&
+                            !s_reddit_pending_turn &&
                             s_reddit_at < s_reddit_count; tries++) {
             if (esp_timer_get_time() - img_t0 > 20000000LL) {
                 snprintf(s_reddit_status, sizeof(s_reddit_status),
@@ -3840,6 +3911,10 @@ static void start_reddit_job(bool fetch_list, bool append = false,
         toast("Busy: try again in a bit");
         return;
     }
+    reddit_read_load();   /* complete before worker reads the lane */
+    s_reddit_job_mode = s_reddit_mode;
+    strlcpy(s_reddit_job_sub, reddit_sub_name(),
+            sizeof(s_reddit_job_sub));
     auto *job = new RedditJob{s_reddit_mode, fetch_list, append,
                               comments_offset};
     s_reddit_busy = true;
@@ -3861,7 +3936,35 @@ static void open_reddit(int mode)
 {
     if (s_page != HUB_REDDIT && s_page != HUB_KEYBOARD)
         s_reddit_return = s_page;   /* Back from picker returns here */
+    int target_cat = reddit_cat_mode() != mode
+                         ? (mode == PICCO_REDDIT_PICS ? 1 : 0)
+                         : s_reddit_cat;
+    const char *target_sub = target_cat == REDDIT_CAT_CUSTOM
+                                 ? s_reddit_custom
+                                 : REDDIT_CATS[target_cat].sub;
+    if (s_reddit_busy &&
+        (mode != s_reddit_job_mode ||
+         strcmp(target_sub, s_reddit_job_sub) != 0)) {
+        /* A fetch for another sub is in flight (tile tap): do not
+         * relabel its results under this sub. Tap again after. */
+        enter_page(HUB_REDDIT);
+        toast("Still loading posts");
+        request_draw();
+        return;
+    }
     bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
+    if (strcmp(target_sub, s_reddit_shown_sub) != 0 ||
+        mode != s_reddit_shown_mode) {
+        /* List belongs to another sub/mode: never show it under
+         * this header if the fetch fails. Same-sub Refresh keeps
+         * the stale list, labelled by the error status. */
+        s_reddit_count = 0;
+        s_reddit_at = 0;
+        s_reddit_after[0] = '\0';
+        strlcpy(s_reddit_shown_sub, target_sub,
+                sizeof(s_reddit_shown_sub));
+        s_reddit_shown_mode = mode;
+    }
     s_reddit_mode = mode;
     s_reddit_pick = false;
     s_reddit_detail = false;
@@ -3946,7 +4049,12 @@ static void reddit_search_worker(void *arg)
     delete job;
     /* Render fits 10 rows: never fetch unreachable results. */
     int n = picco_reddit_search_subs(query, s_reddit_sub_results, 10);
-    if (n <= 0) {
+    if (n < 0) {
+        /* Valid reply, no matches: not a redeploy problem. */
+        snprintf(s_reddit_status, sizeof(s_reddit_status),
+                 "No subreddits for \"%s\"", query);
+        n = 0;
+    } else if (n == 0) {
         /* Fallback (Code.gs not redeployed / offline): filter the
          * built-in list locally, case-insensitive substring. */
         n = 0;
@@ -3998,6 +4106,8 @@ static void start_reddit_search(const char *query)
         toast("Busy: try again in a bit");
         return;
     }
+    s_reddit_job_mode = -2;   /* search: tile taps must not switch */
+    s_reddit_job_sub[0] = '\0';
     auto *job = new RedditSearchJob{};
     strlcpy(job->query, query, sizeof(job->query));
     s_reddit_busy = true;
@@ -4023,8 +4133,6 @@ static int reddit_unread_count(void)
         if (!reddit_is_read(s_reddit_posts[i])) n++;
     return n;
 }
-#define REDDIT_LIST_PER_PAGE 6
-
 static void reddit_turn(int dir)
 {
     if (s_reddit_pick) {
@@ -4119,6 +4227,10 @@ static void reddit_turn(int dir)
     if (s_reddit_sub > 0) {
         s_reddit_sub--;
         request_draw();
+        return;
+    }
+    if (ask && s_reddit_at > 0) {
+        reddit_open_detail(s_reddit_at - 1);   /* previous post */
         return;
     }
     toast("Back returns to headlines");
@@ -6697,6 +6809,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             if (s_reddit_busy) { toast("Still loading posts"); return; }
             if (s_reddit_sort == row - 2) return;  /* no refetch */
             s_reddit_sort = row - 2;
+            s_reddit_shown_sub[0] = '\0';  /* old sort != current */
             picco_reddit_set_sort(s_reddit_sort);
             nvs_handle_t h;
             if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
@@ -14258,8 +14371,13 @@ static void render_reddit_detail(Screen &screen)
             y += drawn * (line_height(FONT_M20) + 4) + 16;
         }
     }
-    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_reddit_status,
-                 1, 0, false, Color::DarkGray);
+    {
+        char st_fit[128];
+        ellipsize_to(st_fit, sizeof(st_fit), FONT_M14,
+                     s_reddit_status, g_w - 28);
+        draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, st_fit,
+                     1, 0, false, Color::DarkGray);
+    }
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 110, 54},
                 "< Prev", ACT_PICCO_READ_PREV);
     draw_button(screen, Rect{132, (int16_t)(g_h - 68), 104, 54},
@@ -14321,10 +14439,19 @@ static void render_reddit(Screen &screen)
                     t.fill(row, Paint::solid(Color::White), 10);
                     t.stroke(row, Paint::solid(Color::Black), 2, 10);
                     char line[160];
-                    if (r.subscribers > 0)
+                    if (r.subscribers >= 1000000)
+                        snprintf(line, sizeof(line),
+                                 "r/%.23s - %d.%dM - %.90s", r.name,
+                                 r.subscribers / 1000000,
+                                 (r.subscribers / 100000) % 10, r.desc);
+                    else if (r.subscribers >= 1000)
                         snprintf(line, sizeof(line),
                                  "r/%.23s - %dk - %.90s", r.name,
                                  r.subscribers / 1000, r.desc);
+                    else if (r.subscribers > 0)
+                        snprintf(line, sizeof(line),
+                                 "r/%.23s - %d - %.90s", r.name,
+                                 r.subscribers, r.desc);
                     else
                         snprintf(line, sizeof(line), "r/%.23s - %.90s",
                                  r.name, r.desc);
@@ -14338,8 +14465,13 @@ static void render_reddit(Screen &screen)
                                  ACT_PICCO_APP_GRID_BASE + k));
                 }
             }
-            draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14,
-                         s_reddit_status, 1, 0, false, Color::DarkGray);
+            {
+                char st_fit[128];
+                ellipsize_to(st_fit, sizeof(st_fit), FONT_M14,
+                             s_reddit_status, g_w - 28);
+                draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14,
+                             st_fit, 1, 0, false, Color::DarkGray);
+            }
             draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
                         "Suggested", (freeink::ui::ActionId)(
                                          ACT_PICCO_APP_GRID_BASE + 16));
@@ -14485,8 +14617,9 @@ static void render_reddit(Screen &screen)
             t.fill(row, Paint::solid(Color::White), 10);
             t.stroke(row, Paint::solid(Color::Black), 2, 10);
             char title[160];
+            /* Row holds 2 lines: ellipsize for two, not one. */
             ellipsize_to(title, sizeof(title), FONT_M16, post.title,
-                         262);
+                         262 * 2 - 16);
             draw_wrapped(row.x + 10, row.y + 8, 262, FONT_M16,
                          title, 2, 2, false);
             char meta[64], meta_fit[64];
@@ -14506,8 +14639,13 @@ static void render_reddit(Screen &screen)
                  s_reddit_list_page + 1, pages);
         draw_text(14, g_h - 122, FONT_M14, pg, Color::DarkGray);
     }
-    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_reddit_status, 1, 0,
-                 false, Color::DarkGray);
+    {
+        char st_fit[128];
+        ellipsize_to(st_fit, sizeof(st_fit), FONT_M14,
+                     s_reddit_status, g_w - 28);
+        draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, st_fit, 1, 0,
+                     false, Color::DarkGray);
+    }
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
                 "< Prev", ACT_PICCO_READ_PREV);
     draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 68),
@@ -17146,6 +17284,7 @@ static void kb_submit(void)
         break;
     }
     case KB_REDDIT_SUB: {
+        if (s_reddit_busy) { toast("Still loading"); request_draw(); return; }
         char nm[24];
         if (!picco_kb_subreddit(s_kb_buf, nm, sizeof(nm))) {
             toast("Letters, numbers, _ only (2-21)");

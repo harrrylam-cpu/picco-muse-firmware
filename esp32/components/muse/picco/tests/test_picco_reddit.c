@@ -248,6 +248,26 @@ int main(void)
         CHECK(picco_reddit_parse(DUPL, false, posts, 20) == 2);
     }
 
+    /* Valid-empty vs error reply (Code.gs ok:false for both). */
+    CHECK(picco_reddit_gas_reply_ok(
+        "{\"ok\":true,\"posts\":[]}"));
+    CHECK(picco_reddit_gas_reply_ok(
+        "{\"ok\":false,\"source\":\"reddit\",\"posts\":[],"
+        "\"after\":\"t3_abc\"}"));
+    CHECK(picco_reddit_gas_reply_ok(
+        "{\"ok\":false,\"source\":\"reddit\",\"comments\":[],"
+        "\"more\":false}"));
+    CHECK(picco_reddit_gas_reply_ok(
+        "{\"ok\":false,\"source\":\"reddit\",\"subs\":[]}"));
+    CHECK(!picco_reddit_gas_reply_ok(
+        "{\"ok\":false,\"error\":\"reddit_not_configured\"}"));
+    CHECK(!picco_reddit_gas_reply_ok(
+        "{\"ok\":false,\"error\":\"reddit_fetch_failed\","
+        "\"source\":\"reddit\",\"posts\":[]}"));
+    CHECK(!picco_reddit_gas_reply_ok("{\"ok\":false}"));
+    CHECK(!picco_reddit_gas_reply_ok("not json"));
+    CHECK(!picco_reddit_gas_reply_ok(NULL));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

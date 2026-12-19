@@ -87,6 +87,11 @@ int picco_reddit_parse_gas_subs(const char *json,
 bool picco_reddit_parse_gas_after(const char *json, char *out,
                                   size_t cap);
 bool picco_reddit_parse_gas_more(const char *json);
+/* Pure (host-tested): true for a real Code.gs Reddit reply, even
+ * an empty one (ok:false + source/posts|comments|subs, no error
+ * field). False for error replies / junk, so callers can tell
+ * "genuinely empty" from "fetch failed, retry / fall back". */
+bool picco_reddit_gas_reply_ok(const char *json);
 
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
@@ -103,6 +108,9 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                        char *err, size_t err_cap, bool *from_reddit);
 /* Endless pagination: after_in cursor ("" first page), after_out
  * receives next cursor ("" when exhausted / Lemmy fallback). */
+/* Returns count, 0 on failure, -1 for a valid Reddit reply with
+ * no usable posts (empty sub / all-video pics page; cursor in
+ * after_out may still advance). */
 int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                             int max_posts, char *err, size_t err_cap,
                             bool *from_reddit, const char *after_in,
@@ -118,13 +126,15 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
 int picco_reddit_fetch_comments(picco_reddit_post_t *post);
 /* One batch (<=8) of exact top comments at offset (Harry: "I want
  * all comments" - More comments appends the next batch). Writes
- * into out, returns count; *more set when a full batch came back.
+ * into out, returns count (negative on transport/error reply, so
+ * More can retry); *more set when a full batch came back.
  * Worker-task only (TLS). */
 int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
                                      bool *more);
-/* Search subreddits via Code.gs. 0 if not redeployed/configured. */
+/* Search subreddits via Code.gs. 0 if not redeployed/configured,
+ * negative for a valid reply with no matches. */
 int picco_reddit_search_subs(const char *query,
                              picco_reddit_sub_t *out, int max_subs);
 #endif

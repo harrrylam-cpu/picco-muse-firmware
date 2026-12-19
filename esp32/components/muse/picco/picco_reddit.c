@@ -489,6 +489,28 @@ bool picco_reddit_parse_gas_more(const char *json)
     return more;
 }
 
+bool picco_reddit_gas_reply_ok(const char *json)
+{
+    if (!json) return false;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    bool ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
+    if (!ok && !str_field(root, "error")) {
+        /* Code.gs sends ok:false for an empty result too, but with
+         * source + the (empty) array and no error field. */
+        const char *src = str_field(root, "source");
+        ok = src && strcmp(src, "reddit") == 0 &&
+             (cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(
+                  root, "posts")) ||
+              cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(
+                  root, "comments")) ||
+              cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(
+                  root, "subs")));
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -625,6 +647,7 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         if (gas) gas_why = "reply had no posts";
         ESP_LOGI(TAG, "gas %s: %s", action,
                  gas ? "reply" : "no reply");
+        bool reply_ok = gas && picco_reddit_gas_reply_ok(gas);
         int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
         if (gas && after_out && after_cap)
             picco_reddit_parse_gas_after(gas, after_out, after_cap);
@@ -635,7 +658,11 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                 if (out[i].img[0]) out[w++] = out[i];
             gn = w;
         }
-        if (gn > 0) {
+        if (reply_ok) {
+            /* A real reply (even empty / all-video) is the truth:
+             * cache it and report -1 when nothing is usable, so
+             * the caller advances the cursor instead of falling
+             * back to stale Lemmy/cache posts under this sub. */
             ESP_LOGI(TAG, "reddit posts: %d", gn);
             char cpath[80];
             snprintf(cpath, sizeof(cpath),
@@ -645,7 +672,12 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
             write_cache(cpath, gas);
             free(gas);
             if (from_reddit) *from_reddit = true;
-            return gn;
+            if (gn == 0 && err && err_cap)
+                snprintf(err, err_cap, "%s",
+                         mode == PICCO_REDDIT_PICS
+                             ? "No image posts here - Next > or Refresh"
+                             : "No posts here - Refresh");
+            return gn > 0 ? gn : -1;
         }
         free(gas);
     }
@@ -695,6 +727,13 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         json = read_cache(cpath);
         n = json ? picco_reddit_parse_gas(json, out, max_posts) : 0;
         free(json);
+        if (n > 0 && mode == PICCO_REDDIT_PICS) {
+            /* Cached text/video posts must not fill a pics list. */
+            int w = 0;
+            for (int i = 0; i < n; i++)
+                if (out[i].img[0]) out[w++] = out[i];
+            n = w;
+        }
         if (n > 0) {
             if (from_reddit) *from_reddit = true;
             if (err && err_cap)
@@ -877,20 +916,24 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.jpg",
              (unsigned long)h);
     struct stat st;
-    if (stat(img_path, &st) == 0 && st.st_size > 0 &&
-        st.st_size <= 1536 * 1024) {
-        FILE *sf = fopen(img_path, "rb");
-        uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
-        size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
-        if (sf) fclose(sf);
-        picco_md_img_t kind = picco_md_sniff_image(head, hn);
-        free(head);
-        if (kind != PICCO_MD_IMG_JPEG_OTHER &&
-            kind != PICCO_MD_IMG_PNG_INTERLACED)
-            return true;
-        ESP_LOGW(TAG, "cached image undecodable kind=%d", (int)kind);
+    if (stat(img_path, &st) == 0) {
+        if (st.st_size > 0 && st.st_size <= 1536 * 1024) {
+            FILE *sf = fopen(img_path, "rb");
+            uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
+            size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
+            if (sf) fclose(sf);
+            picco_md_img_t kind = picco_md_sniff_image(head, hn);
+            free(head);
+            if (kind != PICCO_MD_IMG_JPEG_OTHER &&
+                kind != PICCO_MD_IMG_PNG_INTERLACED)
+                return true;
+            ESP_LOGW(TAG, "cached image undecodable kind=%d, refetch",
+                     (int)kind);
+        }
+        /* Zero/oversize/undecodable cache file: drop it and fetch
+         * fresh now. Returning false skipped the post, and a
+         * rename onto the existing file would fail on FAT. */
         remove(img_path);
-        return false;
     }
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.part", img_path);
@@ -928,6 +971,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     bool ok = image_attempt(proxy, tmp, "proxy240");
     if (!ok && !s_img_cancel)
         ok = image_attempt(post->img, tmp, "direct");
+    if (ok) remove(img_path);   /* FAT rename does not overwrite */
     if (!ok || rename(tmp, img_path) != 0) {
         remove(tmp);
         return false;
@@ -973,7 +1017,8 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
         snprintf(extra, sizeof(extra), "&id=%.15s&offset=%d",
                  post->rid, offset);
         char *gas = picco_gas_get("reddit_comments", extra, 25000);
-        if (!gas) return 0;
+        if (!gas) return -1;
+        if (!picco_reddit_gas_reply_ok(gas)) { free(gas); return -1; }
         int gn = picco_reddit_parse_gas_comments(gas, out, max_comments);
         /* Code.gs reports whether more exist past this batch. */
         if (more && gn >= max_comments &&
@@ -991,7 +1036,7 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
              "?post_id=%d&sort=Top&limit=%d&page=%d&type_=All",
              post->id, max_comments, offset / max_comments + 1);
     char *json = picco_http_get(url, 15000);
-    if (!json) return 0;
+    if (!json) return -1;
     int n = picco_reddit_parse_comments(json, out, max_comments);
     free(json);
     if (more && n >= max_comments) *more = true;
@@ -1020,9 +1065,12 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
         char extra[48];
         snprintf(extra, sizeof(extra), "&id=%.15s", post->rid);
         char *gas = picco_gas_get("reddit_comments", extra, 25000);
-        if (!gas) {
-            /* Transport failure: leave top_loaded false so revisiting
-             * the post retries (UI fetches on navigation, not a timer). */
+        if (!gas || !picco_reddit_gas_reply_ok(gas)) {
+            /* Transport/error reply: leave top_loaded false so
+             * revisiting the post retries (UI fetches on
+             * navigation, not a timer). A valid empty reply
+             * below still marks loaded. */
+            free(gas);
             post->top_count = 0;
             return 0;
         }
@@ -1083,6 +1131,7 @@ int picco_reddit_search_subs(const char *query,
     if (*p) return 0;
     char *gas = picco_gas_get("reddit_sub_search", extra, 25000);
     int n = gas ? picco_reddit_parse_gas_subs(gas, out, max_subs) : 0;
+    if (gas && n == 0 && picco_reddit_gas_reply_ok(gas)) n = -1;
     free(gas);
     return n;
 }
