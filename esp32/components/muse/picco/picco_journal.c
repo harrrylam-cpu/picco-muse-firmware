@@ -5,6 +5,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Strict unsigned field: digits only, no sign/overflow (sscanf %u on
+ * a torn 20-digit run is UB, and %8x on a 9-digit hash shifts every
+ * later field). Returns chars consumed, 0 on junk. */
+static size_t parse_u32(const char *s, int hex, uint32_t *out)
+{
+    uint32_t v = 0;
+    size_t i = 0;
+    for (;; i++) {
+        char c = s[i];
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (hex && c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (hex && c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else break;
+        uint32_t base = hex ? 16u : 10u;
+        if (v > (UINT32_MAX - (uint32_t)d) / base) return 0;
+        v = v * base + (uint32_t)d;
+    }
+    if (!i || (hex && i > 8)) return 0;
+    *out = v;
+    return i;
+}
+
 size_t picco_journal_parse(const char *text, size_t len,
                            picco_journal_entry_t *out, size_t cap)
 {
@@ -22,14 +45,26 @@ size_t picco_journal_parse(const char *text, size_t len,
             char line[96];
             memcpy(line, text + i, line_len);
             line[line_len] = '\0';
-            unsigned hash = 0, flags = 0, pct = 0, seq = 0, ts = 0;
-            int consumed = 0;
-            /* '-' would wrap through %u (e.g. -1 -> UINT_MAX seq);
-             * trailing junk means a corrupt line. Reject both. */
-            int got = strchr(line, '-') ? 0 :
-                      sscanf(line, "%8x %u %u %u %u %n",
-                             &hash, &flags, &pct, &seq, &ts, &consumed);
-            if (got == 5 && hash != 0 && line[consumed] == '\0') {
+            uint32_t hash = 0, flags = 0, pct = 0, seq = 0, ts = 0;
+            /* Exactly "hash flags pct seq ts" (+ optional CR from a
+             * Windows/USB edit): any junk, sign, or overflow rejects
+             * the whole line instead of shifting fields. */
+            const char *q = line;
+            size_t used = parse_u32(q, 1, &hash);
+            bool ok = used > 0;
+            uint32_t *fields[4] = {&flags, &pct, &seq, &ts};
+            for (int k = 0; ok && k < 4; k++) {
+                q += used;
+                if (*q != ' ') { ok = false; break; }
+                used = parse_u32(++q, 0, fields[k]);
+                ok = used > 0;
+            }
+            if (ok) {
+                q += used;
+                if (*q == '\r') q++;
+                ok = *q == '\0';
+            }
+            if (ok && hash != 0) {
                 picco_journal_entry_t e = {
                     .path_hash = hash,
                     .flags = flags & (PICCO_LIBIDX_F_FINISHED |

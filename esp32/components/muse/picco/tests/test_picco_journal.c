@@ -97,6 +97,17 @@ int main(void)
     assert(entries[1].open_seq == 4 && entries[1].opened_ts == 2000);
     assert(entries[2].flags == 0 && entries[2].progress_pct == 0);
 
+    /* Strict fields: overflow/shifted/CRLF handling. */
+    const char *strict =
+        "bbbb0001 256 100 99999999999999999999 1000\n" /* seq overflow */
+        "bbbb0002 256 100 3 4294967296\n"              /* ts > u32 */
+        "1bbbb0003 256 100 3 1000\n"                   /* 9-digit hash */
+        "bbbb0004 256 100 3 1000\r\n"                 /* CRLF ok */
+        "bbbb0005  256 100 3 1000\n"                   /* double space */
+        "bbbb0006 256 100 3\n";                        /* missing field */
+    assert(picco_journal_parse(strict, strlen(strict), entries, 8) == 1);
+    assert(entries[0].path_hash == 0xbbbb0004u);
+
     printf("all picco_journal tests passed\n");
     return 0;
 }

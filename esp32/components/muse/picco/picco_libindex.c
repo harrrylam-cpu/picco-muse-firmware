@@ -14,6 +14,7 @@ _Static_assert(sizeof(picco_libidx_rec_t) == 64, "record must stay 64 B");
  * long CJK title never carries a split sequence into parse/pool. */
 static void copy_trunc_utf8(char *dst, size_t cap, const char *src, size_t len)
 {
+    if (!cap) return;
     size_t n = len < cap - 1 ? len : cap - 1;
     if (n < len) {
         while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80)
@@ -70,7 +71,8 @@ static uint32_t pool_add(picco_libidx_builder_t *b, const char *s, size_t len)
 {
     if (len == 0)
         return 0;
-    if (b->pool_len + len + 1 > b->pool_cap)
+    if (!b->pool || len >= b->pool_cap ||
+        b->pool_len > b->pool_cap - len - 1)
         return UINT32_MAX;
     uint32_t off = (uint32_t)b->pool_len;
     memcpy(b->pool + off, s, len);
@@ -236,7 +238,7 @@ static bool fill_parsed(picco_libidx_builder_t *b, picco_libidx_rec_t *r,
 bool picco_libidx_add(picco_libidx_builder_t *b,
                       const picco_libidx_entry_t *e)
 {
-    if (!e || !e->path)
+    if (!b || !e || !e->path)
         return true;
     const char *path = e->path;
     while (*path == '/')
@@ -275,6 +277,19 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
     }
     if (ncomp < 2)
         return true;
+    /* Empty, "." or ".." components (torn manifest path) would build
+     * a unit that aliases another folder or escapes the shelf. */
+    {
+        const char *cs = path;
+        for (size_t i = 0; i <= len; ++i) {
+            if (path[i] != '/' && path[i] != '\0') continue;
+            size_t cl = (size_t)(path + i - cs);
+            if (cl == 0 || (cl == 1 && cs[0] == '.') ||
+                (cl == 2 && cs[0] == '.' && cs[1] == '.'))
+                return true;
+            cs = path + i + 1;
+        }
+    }
 
     bool manga = clen[0] == 5 && memcmp(comp[0], "manga", 5) == 0;
     bool books = clen[0] == 5 && memcmp(comp[0], "books", 5) == 0;
@@ -285,8 +300,9 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
     bool created = false;
     picco_libidx_rec_t *r = NULL;
 
-    bool series_cover = ncomp == 3 && last_len >= 5 &&
-                        memcmp(last, "cover", 5) == 0;
+    bool series_cover = ncomp == 3 && last_len > 5 &&
+                        memcmp(last, "cover", 5) == 0 &&
+                        (last[5] == '.' || last[5] == '-' || last[5] == '_');
     if (manga && ncomp >= 3 && !series_cover &&
         is_page_image(last, last_len)) {
         /* manga/<series>/<chapter>/<page>, or a loose chapter directly
@@ -513,6 +529,7 @@ bool picco_libidx_open(const uint8_t *buf, size_t len,
 const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
                                             uint32_t path_hash)
 {
+    if (!v) return NULL;
     for (size_t i = 0; i < v->rec_count; ++i)
         if (v->recs[i].path_hash == path_hash)
             return &v->recs[i];

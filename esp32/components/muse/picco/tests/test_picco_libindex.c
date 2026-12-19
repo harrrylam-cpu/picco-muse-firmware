@@ -222,6 +222,29 @@ int main(void)
     CHECK(nn_recs[1].chapter_x100 == 100);
     CHECK(nn_recs[3].chapter_x100 == 300);
 
+    /* Torn paths (empty/dot components, trailing slash) never alias
+     * a unit; "coverage.jpg" is a loose page, not series cover art. */
+    picco_libidx_rec_t xx_recs[8];
+    char xx_pool[2048];
+    uint32_t xx_slots[16];
+    picco_libidx_builder_t xb;
+    picco_libidx_builder_init(&xb, xx_recs, 8, xx_pool, sizeof(xx_pool),
+                              xx_slots, 16);
+    const char *xx_paths[5] = {
+        "manga//Ch.0001/001.jpg",
+        "manga/../books/Evil.epub",
+        "manga/S/Ch.0001/",
+        "books/./Sneaky.epub",
+        "manga/Loose - 001/coverage.jpg",
+    };
+    for (int i = 0; i < 5; ++i) {
+        picco_libidx_entry_t xe = { xx_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&xb, &xe));
+    }
+    CHECK(xb.rec_count == 1);
+    CHECK(strcmp(xx_pool + xx_recs[0].path_off, "manga/Loose - 001") == 0);
+    CHECK(picco_libidx_find(NULL, 123) == NULL);
+
     if (failures)
         printf("%d failures\n", failures);
     else

@@ -1445,6 +1445,23 @@ static int64_t s_idx_jstamp, s_idx_fstamp; /* journal/favorites stamps */
 static bool s_idx_ok;
 static int s_idx_books, s_idx_manga, s_idx_finished, s_idx_fav;
 
+/* One favorites.txt line into buf[192]; false at EOF. An over-long
+ * line is consumed whole and returned empty: fgets alone split it,
+ * and the tail parsed as a second (wrong) pinned path. */
+static bool fav_line_read(FILE *f, char *buf, size_t cap)
+{
+    if (!fgets(buf, (int)cap, f)) return false;
+    size_t n = strlen(buf);
+    if (n && buf[n - 1] != '\n' && !feof(f)) {
+        int c;
+        while ((c = fgetc(f)) != EOF && c != '\n') {}
+        buf[0] = '\0';
+        return true;
+    }
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return true;
+}
+
 static bool index_load(void)
 {
     if (!picco_sd_mounted()) { s_idx_ok = false; return false; }
@@ -1546,8 +1563,7 @@ static bool index_load(void)
         FILE *ff = fopen("/sdcard/.picco_state/favorites.txt", "rb");
         if (ff) {
             char line[192];
-            while (fgets(line, sizeof(line), ff)) {
-                line[strcspn(line, "\r\n")] = '\0';
+            while (fav_line_read(ff, line, sizeof(line))) {
                 if (strncmp(line, "/sdcard/", 8) != 0) continue;
                 uint32_t h = picco_libidx_path_hash(line + 8);
                 for (size_t i = 0; i < view.rec_count; i++)
@@ -2259,7 +2275,10 @@ static void open_library(picco_lib_t lib, const char *dir)
  * first. Interim view until the library index slice lands. */
 static int load_recent_items(picco_item_t *out, int cap)
 {
+    if (!out || cap <= 0) return 0;
     int n = picco_reader_list("/sdcard/books", out, cap);
+    if (n > cap) n = cap;
+    if (n < 0) n = 0;
     picco_item_t *tmp = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t),
                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (tmp) {
@@ -2332,8 +2351,12 @@ static int build_recent_favorites(void)
                 taken[best] = 1;
                 const picco_libidx_rec_t *r = &s_idx_recs[best];
                 char path[192];
-                snprintf(path, sizeof(path), "/sdcard/%.180s",
-                         s_idx_view.pool + r->path_off);
+                /* A clipped path stats/opens the wrong item: skip
+                 * records that don't fit whole. */
+                if (snprintf(path, sizeof(path), "/sdcard/%s",
+                             s_idx_view.pool + r->path_off) >=
+                    (int)sizeof(path))
+                    continue;
                 bool dup = false;
                 for (int i = 0; i < n; i++)
                     if (strcmp(s_items[i].path, path) == 0) dup = true;
@@ -2349,6 +2372,7 @@ static int build_recent_favorites(void)
                     snprintf(it->name, sizeof(it->name), "%.40s - %.50s", series, title);
                 else
                     strlcpy(it->name, title, sizeof(it->name));
+                trim_utf8_tail(it->name);   /* byte cuts split CJK */
                 it->is_dir = S_ISDIR(st.st_mode);
                 it->size = r->size;
                 it->mtime = r->added_ts ? r->added_ts : (uint32_t)st.st_mtime;
@@ -2367,8 +2391,7 @@ static int build_recent_favorites(void)
     FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
     if (f) {
         char line[192];
-        while (n < PICCO_LIST_MAX && fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\r\n")] = '\0';
+        while (n < PICCO_LIST_MAX && fav_line_read(f, line, sizeof(line))) {
             struct stat st;
             if (!line[0] || stat(line, &st) != 0) continue;
             bool dup = false;
@@ -2379,6 +2402,7 @@ static int build_recent_favorites(void)
             strlcpy(it->path, line, sizeof(it->path));
             const char *slash = strrchr(line, '/');
             strlcpy(it->name, slash ? slash + 1 : line, sizeof(it->name));
+            trim_utf8_tail(it->name);
             it->is_dir = S_ISDIR(st.st_mode);
             it->size = (size_t)st.st_size;
             it->mtime = (uint32_t)st.st_mtime;
@@ -7487,6 +7511,7 @@ static void render_grid(Screen &screen, const char *title)
         char plain[64], label[72];
         name_without_ext(it.name, plain, sizeof(plain));
         snprintf(label, sizeof(label), s_item_fav[idx] ? "* %.60s" : "%.63s", plain);   /* starred favorite */
+        trim_utf8_tail(label);
         if ((manga || books) && s_item_read[idx] == 2)
             strlcat(label, " - Read", sizeof(label));
         else if (manga && s_item_read[idx] == 1) {
@@ -10887,8 +10912,7 @@ static bool endcard_favorite(void)
     FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
     if (f) {
         char line[192];
-        while (fgets(line, sizeof(line), f)) {
-            line[strcspn(line, "\r\n")] = '\0';
+        while (fav_line_read(f, line, sizeof(line))) {
             if (strcmp(line, s_doc_path) == 0) { fclose(f); return true; }
         }
         fclose(f);
