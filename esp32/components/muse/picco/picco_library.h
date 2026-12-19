@@ -66,6 +66,14 @@ uint32_t picco_lib_series_id(const char *series);
  * returns false when there is no vol/chapter to label. */
 bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap);
 
+/* Is this directory entry a library row? Folders always are. Files
+ * that are never a readable unit (cover art, page images, metadata,
+ * OS junk, partial/temp/backup downloads) are not: a series folder's
+ * cover.jpg used to list as an unread chapter, and Thumbs.db as a
+ * book. Unknown/extensionless files stay listed (the text reader
+ * opens them) rather than hiding a book Harry copied over. */
+bool picco_lib_listable(const char *name, bool is_dir);
+
 /* Paging jumps for chapter lists (Harry: get to Ch.1 / the latest in
  * one tap): offset of the first page, and of the last page (the page
  * containing the final item). per = items per page. */

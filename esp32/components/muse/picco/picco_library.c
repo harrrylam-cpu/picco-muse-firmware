@@ -647,6 +647,34 @@ bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap)
     return true;
 }
 
+bool picco_lib_listable(const char *name, bool is_dir)
+{
+    if (!name || !name[0]) return false;
+    if (is_dir) return true;
+    static const char *const junk_names[] = {
+        "thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db",
+    };
+    for (size_t i = 0; i < sizeof(junk_names) / sizeof(junk_names[0]); i++)
+        if (ci_equal(name, junk_names[i])) return false;
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) return true;   /* extensionless: keep */
+    static const char *const junk_exts[] = {
+        /* art / pages (a chapter folder is the unit, not its pages) */
+        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".raw",
+        /* metadata sidecars */
+        ".opf", ".nfo", ".srt", ".xml", ".json", ".ini", ".db",
+        /* partial / temp / backup copies of a download or state file */
+        ".part", ".tmp", ".bak", ".crdownload", ".download",
+    };
+    size_t len = strlen(name);
+    for (size_t i = 0; i < sizeof(junk_exts) / sizeof(junk_exts[0]); i++) {
+        size_t el = strlen(junk_exts[i]);
+        if (len > el && ci_equal_n(name + len - el, junk_exts[i], el))
+            return false;
+    }
+    return true;
+}
+
 int picco_lib_page_first(int count, int per)
 {
     (void)count; (void)per;

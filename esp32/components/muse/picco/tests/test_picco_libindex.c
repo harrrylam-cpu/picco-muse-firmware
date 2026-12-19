@@ -245,6 +245,25 @@ int main(void)
     CHECK(strcmp(xx_pool + xx_recs[0].path_off, "manga/Loose - 001") == 0);
     CHECK(picco_libidx_find(NULL, 123) == NULL);
 
+    /* BMP/raw page chapters index like jpg ones (reader scans them). */
+    picco_libidx_rec_t bb_recs[4];
+    char bb_pool[1024];
+    uint32_t bb_slots[8];
+    picco_libidx_builder_t bb;
+    picco_libidx_builder_init(&bb, bb_recs, 4, bb_pool, sizeof(bb_pool),
+                              bb_slots, 8);
+    const char *bb_paths[3] = {
+        "manga/Bmp Series/Ch.0001/001.bmp",
+        "manga/Bmp Series/Ch.0001/002.raw",
+        "manga/Bmp Series/Ch.0002/001.BMP",
+    };
+    for (int i = 0; i < 3; ++i) {
+        picco_libidx_entry_t be = { bb_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&bb, &be));
+    }
+    CHECK(bb.rec_count == 2);
+    CHECK(bb_recs[0].pages == 2);
+
     if (failures)
         printf("%d failures\n", failures);
     else

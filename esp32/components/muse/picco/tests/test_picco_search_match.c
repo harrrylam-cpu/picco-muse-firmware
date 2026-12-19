@@ -29,6 +29,16 @@ int main(void)
     /* Non-ASCII bytes still match exactly. */
     CHECK(picco_search_match("caf\xc3\xa9", "/x", "caf\xc3\xa9"));
     CHECK(!picco_search_match("cafe", "/x", "caf\xc3\xa9"));
+    /* Ranking: exact/prefix > word-start > name > path-only. */
+    CHECK(picco_search_score("Dune", "/sdcard/books/dune.epub", "dune") == 3);
+    CHECK(picco_search_score("Dune Messiah", "/x", "dune") == 3);
+    CHECK(picco_search_score("Dune Messiah", "/x", "dune messiah") == 3);
+    CHECK(picco_search_score("Dune Messiah", "/x", "messiah") == 2);
+    CHECK(picco_search_score("One Piece - Vol.01", "/x", "piece vol") == 2);
+    CHECK(picco_search_score("Dune", "/x", "une") == 1);
+    CHECK(picco_search_score("Vol.01", "/sdcard/manga/Dune/Vol.01", "dune") == 0);
+    CHECK(picco_search_score("Dune", "/x", "hobbit") == -1);
+    CHECK(picco_search_score("Dune", "/x", "  dune  ") == 3);
     printf(fails ? "%d FAILURES\n" : "search match tests ok\n", fails);
     return fails != 0;
 }

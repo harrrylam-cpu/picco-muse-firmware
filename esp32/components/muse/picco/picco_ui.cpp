@@ -397,21 +397,49 @@ static int list_page_bound(void)
 }
 /* Per-series last-opened stamp: .picco_state/seen.txt "ts path" lines,
  * newest line for a path wins. Drives the NEW chapter badge. */
+/* seen.txt cached by size+mtime: the shelf scan asked once per
+ * series, each reopening and rescanning the whole file (hundreds
+ * of series x up to 64 KB on the UI task, every Manga open). */
+static char *s_seen_buf;
+static int64_t s_seen_stamp = -1;
+static const char *seen_text(void)
+{
+    struct stat st;
+    if (stat("/sdcard/.picco_state/seen.txt", &st) != 0 ||
+        st.st_size < 0 || st.st_size > 262144) {
+        free(s_seen_buf);
+        s_seen_buf = nullptr;
+        s_seen_stamp = -1;
+        return nullptr;
+    }
+    int64_t stamp = ((int64_t)st.st_size << 32) | (uint32_t)st.st_mtime;
+    if (s_seen_buf && stamp == s_seen_stamp) return s_seen_buf;
+    char *buf = (char *)heap_caps_malloc((size_t)st.st_size + 1,
+                                         MALLOC_CAP_SPIRAM);
+    if (!buf) return nullptr;
+    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "rb");
+    size_t got = f ? fread(buf, 1, (size_t)st.st_size, f) : 0;
+    if (f) fclose(f);
+    if (got != (size_t)st.st_size) { free(buf); return nullptr; }
+    buf[got] = '\0';
+    free(s_seen_buf);
+    s_seen_buf = buf;
+    s_seen_stamp = stamp;
+    return s_seen_buf;
+}
 static int64_t series_seen_ts(const char *path)
 {
-    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "r");
-    if (!f) return 0;
+    const char *text = seen_text();
+    if (!text) return 0;
     int64_t best = 0;
     char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        size_t ll = strlen(line);
-        if (ll && line[ll - 1] != '\n' && !feof(f)) {
-            /* Over-long line: consume the tail whole so it can't
-             * parse as a second, wrong entry. */
-            int c;
-            while ((c = fgetc(f)) != EOF && c != '\n') {}
-            continue;
-        }
+    for (const char *cur = text; *cur; ) {
+        const char *nl = strchr(cur, '\n');
+        size_t ll = nl ? (size_t)(nl - cur) + 1 : strlen(cur);
+        if (ll >= sizeof(line)) { cur += ll; continue; }  /* over-long: skip whole */
+        memcpy(line, cur, ll);
+        line[ll] = '\0';
+        cur += ll;
         long long ts = 0; int used = 0;
         if (sscanf(line, "%lld %n", &ts, &used) == 1 && used > 0 &&
             ts > 0 && ts <= 4102444800LL) {   /* sane epoch only */
@@ -420,7 +448,6 @@ static int64_t series_seen_ts(const char *path)
             if (strcmp(pp, path) == 0 && ts > best) best = ts;
         }
     }
-    fclose(f);
     return best;
 }
 static void series_mark_seen(const char *path)
@@ -1660,9 +1687,11 @@ static int count_recursive(const char *path, int depth, int *budget)
             (int)sizeof(child))
             continue;   /* truncated path would stat/count the wrong entry */
         struct stat st;
-        bool is_dir = stat(child, &st) == 0 && S_ISDIR(st.st_mode);
+        if (stat(child, &st) != 0) continue;
+        bool is_dir = S_ISDIR(st.st_mode);
         if (is_dir && depth > 0) n += count_recursive(child, depth - 1, budget);
-        else n++;
+        else if (picco_lib_listable(e->d_name, is_dir)) n++;
+        /* cover.jpg/Thumbs.db/.part are not books/articles */
     }
     closedir(d);
     return n;
@@ -1863,23 +1892,33 @@ static void books_recent_sort(void)
     /* Recently-opened first is the "Recent" order, top shelf only:
      * it used to re-sort every Books list, so A-to-Z never was A-to-Z
      * (opened books jumped the queue) and series folders lost their
-     * in-order listing. */
+     * in-order listing. Open-seqs are looked up once per row: the
+     * old insertion sort re-ran a linear index find for every
+     * comparison (384 rows x ~3000 records = a visible freeze). */
     if (s_cur_lib != PICCO_LIB_BOOKS || s_sort != PICCO_SORT_NEWEST ||
         strcmp(s_cur_dir, "/sdcard/books") != 0 || !index_load()) return;
-        for (int i = 1; i < s_item_count; i++) {
-            picco_item_t tmp = s_items[i];
-            const picco_libidx_rec_t *rt = strncmp(tmp.path, "/sdcard/", 8) == 0
-                ? picco_libidx_find(&s_idx_view, picco_libidx_path_hash(tmp.path + 8)) : nullptr;
-            uint32_t seq = rt ? rt->open_seq : 0;
-            int j = i - 1;
-            while (j >= 0) {
-                const picco_libidx_rec_t *rj = strncmp(s_items[j].path, "/sdcard/", 8) == 0
-                    ? picco_libidx_find(&s_idx_view, picco_libidx_path_hash(s_items[j].path + 8)) : nullptr;
-                if ((rj ? rj->open_seq : 0) >= seq) break;
-                s_items[j + 1] = s_items[j]; j--;
-            }
-            s_items[j + 1] = tmp;
+    static uint32_t seqs[PICCO_LIST_MAX];
+    int n = s_item_count < PICCO_LIST_MAX ? s_item_count : PICCO_LIST_MAX;
+    for (int i = 0; i < n; i++) {
+        const picco_libidx_rec_t *r =
+            strncmp(s_items[i].path, "/sdcard/", 8) == 0
+                ? picco_libidx_find(&s_idx_view,
+                                    picco_libidx_path_hash(s_items[i].path + 8))
+                : nullptr;
+        seqs[i] = r ? r->open_seq : 0;
+    }
+    for (int i = 1; i < n; i++) {
+        picco_item_t tmp = s_items[i];
+        uint32_t seq = seqs[i];
+        int j = i - 1;
+        while (j >= 0 && seqs[j] < seq) {
+            s_items[j + 1] = s_items[j];
+            seqs[j + 1] = seqs[j];
+            j--;
         }
+        s_items[j + 1] = tmp;
+        seqs[j + 1] = seq;
+    }
 }
 
 static void refresh_counts(void)
@@ -2657,7 +2696,12 @@ static void open_library(picco_lib_t lib, const char *dir)
 static int load_recent_items(picco_item_t *out, int cap)
 {
     if (!out || cap <= 0) return 0;
+    /* Recent means newest even when Books is set A-to-Z: listing
+     * under the shelf order took the alphabetical first cap and
+     * called it recent. */
+    picco_reader_set_sort(PICCO_SORT_NEWEST);
     int n = picco_reader_list("/sdcard/books", out, cap);
+    picco_reader_set_sort((picco_sort_t)s_sort);
     if (n > cap) n = cap;
     if (n < 0) n = 0;
     picco_item_t *tmp = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t),
@@ -2924,10 +2968,12 @@ static void search_scan_dir(const char *dir, int depth)
         if (snprintf(en->path, sizeof(en->path), "%s/%s", dir, e->d_name) >=
             (int)sizeof(en->path))
             continue;
+        struct stat st;
+        if (stat(en->path, &st) != 0) continue;
+        en->is_dir = S_ISDIR(st.st_mode);
+        if (!picco_lib_listable(e->d_name, en->is_dir)) continue;
         strlcpy(en->name, e->d_name, sizeof(en->name));
         trim_utf8_tail(en->name);
-        struct stat st;
-        en->is_dir = stat(en->path, &st) == 0 && S_ISDIR(st.st_mode);
         s_search_n++;
         if (en->is_dir && depth > 0) search_scan_dir(en->path, depth - 1);
     }
@@ -2973,13 +3019,25 @@ static void search_build_index(void)
 static void search_filter_live(void)
 {
     s_search_hits = 0;
+    int top_score[4] = {-1, -1, -1, -1};
     for (int i = 0; i < 4; i++) s_search_top[i] = -1;
     if (!s_kb_buf[0]) return;
     for (int i = 0; i < s_search_n; i++) {
-        if (picco_search_match(s_search_idx[i].name, s_search_idx[i].path,
-                               s_kb_buf)) {
-            if (s_search_hits < 4) s_search_top[s_search_hits] = i;
-            s_search_hits++;
+        int score = picco_search_score(s_search_idx[i].name,
+                                       s_search_idx[i].path, s_kb_buf);
+        if (score < 0) continue;
+        s_search_hits++;
+        /* Best four, stable within a score: the exact title beats
+         * chapter 200 of the same series to the keyboard rows. */
+        int at = 0;
+        while (at < 4 && top_score[at] >= score) at++;
+        if (at < 4) {
+            for (int k = 3; k > at; k--) {
+                s_search_top[k] = s_search_top[k - 1];
+                top_score[k] = top_score[k - 1];
+            }
+            s_search_top[at] = i;
+            top_score[at] = score;
         }
     }
 }
@@ -2990,9 +3048,12 @@ static void open_search_results(const char *query)
     strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
     memset(s_item_fav, 0, sizeof(s_item_fav));
     int n = 0;
+    /* Best matches first, so the 384-row cap keeps the exact title
+     * instead of whichever chapters the index listed first. */
+    for (int want = 3; want >= 0 && n < PICCO_LIST_MAX; want--)
     for (int i = 0; i < s_search_n && n < PICCO_LIST_MAX; i++) {
-        if (!picco_search_match(s_search_idx[i].name, s_search_idx[i].path,
-                                query)) continue;
+        if (picco_search_score(s_search_idx[i].name, s_search_idx[i].path,
+                               query) != want) continue;
         picco_item_t *it = &s_items[n++];
         memset(it, 0, sizeof(*it));
         strlcpy(it->path, s_search_idx[i].path, sizeof(it->path));
@@ -8207,6 +8268,28 @@ static bool remove_tree(const char *path)
     return rmdir(path) == 0;
 }
 
+/* After a relist (delete/refresh) keep focus on a visible row and
+ * offsets page-aligned for the current view: the old clamp used
+ * 9-per-page over s_item_count, so a compact list landed mid-page
+ * (Prev then jumped to a non-page) and a lane offset past the end
+ * relied on render to fix it. */
+static void list_clamp_after_relist(void)
+{
+    if (!list_item_visible(s_list_focus))
+        s_list_focus = list_visible_idx(0);
+    int per = list_per_page();
+    int bound = lane_view() && !compact_view() ? lane_page_count()
+                                               : list_page_bound();
+    if (s_lane_offset < 0) s_lane_offset = 0;
+    if (s_lane_offset >= bound)
+        s_lane_offset = bound > 0 ? picco_lib_page_latest(bound, 9) : 0;
+    if (s_list_offset < 0) s_list_offset = 0;
+    if (s_list_offset >= bound)
+        s_list_offset = bound > 0 ? picco_lib_page_latest(bound, per) : 0;
+    else if (s_list_offset % per != 0)
+        s_list_offset = (s_list_offset / per) * per;
+}
+
 static void delete_library_item(int idx)
 {
     if (idx < 0 || idx >= s_item_count) return;
@@ -8229,8 +8312,7 @@ static void delete_library_item(int idx)
         s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
     }
-    if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
-    if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
+    list_clamp_after_relist();
     refresh_counts();
     save_ui_state();
     char msg[64];
@@ -8464,7 +8546,10 @@ static void render_manga_lanes(Screen &screen, const char *title)
  * the news-item ids as row numbers (on_news_item page-checks). */
 static void render_manga_compact(Screen &screen, const char *title)
 {
-    draw_header(screen, title, true);
+    char titled[48];
+    snprintf(titled, sizeof(titled), "%s (%d)", title,
+             list_visible_count());
+    draw_header(screen, titled, true);
     if (s_cur_lib == PICCO_LIB_BOOKS) draw_books_menu(screen);
     else draw_manga_menu(screen);
     auto &t = screen.frame().target();
@@ -8523,7 +8608,10 @@ static void render_grid(Screen &screen, const char *title)
         return;
     }
     if (lane_view()) { render_manga_lanes(screen, title); return; }
-    draw_header(screen, title, true);
+    char titled[48];
+    snprintf(titled, sizeof(titled), "%s (%d)", title,
+             list_visible_count());
+    draw_header(screen, titled, true);
     const bool manga = s_cur_lib == PICCO_LIB_MANGA;
     const bool books = s_cur_lib == PICCO_LIB_BOOKS;
     if (manga) draw_manga_menu(screen);
@@ -17241,10 +17329,10 @@ static void library_refresh(void)
     }
     clear_thumbs();
     memset(s_item_fav, 0, sizeof(s_item_fav));
+    s_del_armed = -1;   /* relist: the armed row is a different book now */
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
-    if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
-    if (s_list_offset >= s_item_count) s_list_offset = s_item_count > 0 ? ((s_item_count - 1) / 9) * 9 : 0;
+    list_clamp_after_relist();
     refresh_counts();
     char msg[48];
     snprintf(msg, sizeof(msg), "Refreshed: %d item%s", s_item_count, s_item_count == 1 ? "" : "s");
@@ -17534,6 +17622,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             toast(latest ? "Latest chapters first" : "Earliest chapters first");
         }
         clear_thumbs();
+        s_del_armed = -1;   /* reorder: armed index is a different book */
         s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
         manga_compute_read_states();
         s_list_offset = 0;

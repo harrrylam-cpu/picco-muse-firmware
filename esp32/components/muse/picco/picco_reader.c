@@ -188,29 +188,36 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
-        {   /* a half-downloaded file is not a book yet */
-            size_t nl = strlen(ent->d_name);
-            if (nl > 5 && strcmp(ent->d_name + nl - 5, ".part") == 0) continue;
+        /* Stat first: listability depends on dir-ness, and an entry
+         * that vanished mid-scan (sync/USB) used to list as a
+         * zero-size file that only failed when tapped. */
+        char path[192];
+        if (snprintf(path, sizeof(path), "%s/%s", dir_path, ent->d_name) >=
+            (int)sizeof(path)) {
+            /* A path that doesn't fit whole would stat/open the
+             * wrong file: skip it (total still counts it for
+             * "N of M" when it is a readable unit). */
+            if (picco_lib_listable(ent->d_name, false)) total++;
+            continue;
         }
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        bool is_dir = S_ISDIR(st.st_mode);
+        /* Cover art / metadata / partial downloads are not rows:
+         * cover.jpg in a series folder listed as an unread
+         * chapter, a .PART (uppercase) as a book. Junk also stays
+         * out of total, so "Showing N of M" counts readable units. */
+        if (!picco_lib_listable(ent->d_name, is_dir)) continue;
         total++;
-        /* A name/path that doesn't fit whole would stat/open the
-         * wrong file: skip it (total still counts it for "N of M"). */
-        if (strlen(ent->d_name) >= sizeof(((picco_item_t *)0)->name) ||
-            strlen(dir_path) + 1 + strlen(ent->d_name) >=
-                sizeof(((picco_item_t *)0)->path))
+        if (strlen(ent->d_name) >= sizeof(((picco_item_t *)0)->name))
             continue;
         picco_item_t it;
         memset(&it, 0, sizeof(it));
         strlcpy(it.name, ent->d_name, sizeof(it.name));
-        strlcpy(it.path, dir_path, sizeof(it.path));
-        strlcat(it.path, "/", sizeof(it.path));
-        strlcat(it.path, ent->d_name, sizeof(it.path));
-        struct stat st;
-        if (stat(it.path, &st) == 0) {
-            it.is_dir = S_ISDIR(st.st_mode);
-            it.size = (size_t)st.st_size;
-            it.mtime = (uint32_t)st.st_mtime;
-        }
+        strlcpy(it.path, path, sizeof(it.path));
+        it.is_dir = is_dir;
+        it.size = (size_t)st.st_size;
+        it.mtime = (uint32_t)st.st_mtime;
         if (count < max_out) {
             out[count++] = it;
         } else {

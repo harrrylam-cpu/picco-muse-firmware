@@ -196,6 +196,23 @@ int main(void)
     CHECK(picco_lib_page_latest(500, 8) == 496);
     CHECK(picco_lib_page_latest(500, 0) == 0);
 
+    /* Listable rows: junk never lists, books always do. */
+    CHECK(!picco_lib_listable("cover.jpg", false));
+    CHECK(!picco_lib_listable("COVER.PNG", false));
+    CHECK(!picco_lib_listable("Thumbs.db", false));
+    CHECK(!picco_lib_listable("desktop.ini", false));
+    CHECK(!picco_lib_listable("metadata.opf", false));
+    CHECK(!picco_lib_listable("Book.epub.part", false));
+    CHECK(!picco_lib_listable("Book.epub.PART", false));
+    CHECK(!picco_lib_listable("001.jpg", false));
+    CHECK(picco_lib_listable("cover.jpg", true));   /* a folder is a row */
+    CHECK(picco_lib_listable("Dune.epub", false));
+    CHECK(picco_lib_listable("notes.md", false));
+    CHECK(picco_lib_listable("Chapter 001", false)); /* extensionless */
+    CHECK(picco_lib_listable("Vol.01", false));
+    CHECK(!picco_lib_listable("", false));
+    CHECK(!picco_lib_listable(NULL, false));
+
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;
