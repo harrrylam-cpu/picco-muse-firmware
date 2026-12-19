@@ -1,10 +1,10 @@
-dash briefing - Sat Dec 19, 2026, 11:53 a.m. MST
+dash briefing - Sat Dec 19, 2026, 1:08 p.m. MST
 
-Hey Harry - dash here, late Saturday
-morning refresh. Whitecaps parade at
-2 p.m., the Coquihalla has reopened,
-France's cost-of-living protests drew
-about 73,000 people with 370 arrests,
+Hey Harry - dash here, Saturday early
+afternoon. Whitecaps parade at 2 p.m.,
+the Coquihalla has reopened, France's
+cost-of-living protests drew about
+73,000 people with arrests up to 662,
 and Jump Festa added a Naruto
 25th-anniversary anime.
 
@@ -81,10 +81,13 @@ and Jump Festa added a Naruto
   protests drew an estimated 73,000
   people Saturday, including 5,500 in
   Paris, against 70,000 deployed police;
-  370 were arrested by 5 p.m. local,
-  tear gas was fired, and no serious
+  662 were arrested by evening, tear
+  gas was fired, and no serious
   violence or looting was reported
-  (Reuters).
+  (Reuters). Romania accused Russia of
+  drone attacks on three merchant
+  ships off its Black Sea coast; the
+  EU condemned them (Reuters).
   Overnight into Dec. 19, Russia fired
   3 ballistic missiles and 155 drones
   at Ukraine, 126 downed (Reuters).
@@ -101,10 +104,12 @@ and Jump Festa added a Naruto
   launched cheaper Gemini Helium Dec.
   18 (CNBC Tech). Meta released Muse
   Glimmer 1.5 (30B, Apache 2.0);
-  Anthropic released Rattle (Medium,
-  Dec. 19). EU fined TikTok 1.91B
-  euros over addictive design; TikTok
-  will appeal (European Commission).
+  Anthropic released Rattle and will
+  block LLM-pretraining help in its
+  next Opus (Medium, Anthropic).
+  EU fined TikTok 1.91B euros over
+  addictive design; TikTok will
+  appeal (European Commission).
 
 - MANGA: Jump Festa '27: a fifth My
   Hero Academia film is in production,
@@ -123,7 +128,7 @@ and Jump Festa added a Naruto
   dropped; premiere Jan. 18, 2027 on
   Netflix (Jump Festa live coverage).
 
-That's late Saturday morning, Harry.
+That's Saturday early afternoon, Harry.
 Tap a branch and I'll dig in.
 - dash
 
