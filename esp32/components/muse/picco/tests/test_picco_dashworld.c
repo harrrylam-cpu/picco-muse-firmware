@@ -125,6 +125,33 @@ int main(void)
     CHECK(hu == 96 && ha == 0 && en == 100); /* junk clamps first */
     picco_pet_decay(1, NULL, &ha, &en);      /* no crash */
 
+    /* Decay stamp: sane window, future-stamp reset, whole hours. */
+    {
+        int64_t now = 1797700000LL;   /* 2026-12-19-ish */
+        int64_t hours = -1;
+        CHECK(picco_pet_clock_sane(now));
+        CHECK(!picco_pet_clock_sane(1700000000LL));   /* 2023: unsynced */
+        CHECK(!picco_pet_clock_sane(4102444800LL));   /* 2100: bogus */
+        CHECK(picco_pet_stamp_action(1700000000LL, now, &hours) ==
+              PICCO_PET_STAMP_WAIT);
+        CHECK(picco_pet_stamp_action(now, 0, &hours) ==
+              PICCO_PET_STAMP_RESET);
+        /* A stamp days in the future no longer freezes decay. */
+        CHECK(picco_pet_stamp_action(now, now + 6 * 86400, &hours) ==
+              PICCO_PET_STAMP_RESET);
+        CHECK(picco_pet_stamp_action(now, now + 3601, &hours) ==
+              PICCO_PET_STAMP_RESET);
+        /* A mere clock step back waits, never decays backwards. */
+        CHECK(picco_pet_stamp_action(now, now + 1800, &hours) ==
+              PICCO_PET_STAMP_WAIT);
+        CHECK(picco_pet_stamp_action(now, now - 1800, &hours) ==
+              PICCO_PET_STAMP_WAIT);   /* sub-hour remainder kept */
+        CHECK(picco_pet_stamp_action(now, now - 5 * 3600 - 60, &hours) ==
+              PICCO_PET_STAMP_DECAY && hours == 5);
+        CHECK(picco_pet_stamp_action(now, now - 3600, NULL) ==
+              PICCO_PET_STAMP_DECAY);
+    }
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("dashworld tests ok\n");
     return 0;

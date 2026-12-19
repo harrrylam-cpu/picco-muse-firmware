@@ -1124,6 +1124,7 @@ static bool s_stk_cache_exists = false; /* file there, even if
                                          * no line parsed */
 static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
+static void pet_flush(void);           /* persist throttled tap XP/stats */
 static void scan_apps(void);
 static bool open_app(int i);
 static void open_comics(void);
@@ -1570,7 +1571,8 @@ static int64_t s_pet_next_us = 0;
 static char s_anim_pack[PICCO_ANIM_NAME_MAX];
 static char s_anim_packs[PICCO_ANIM_MAX_PACKS][PICCO_ANIM_NAME_MAX];
 static int s_anim_pack_count = -1;          /* -1 = not scanned yet */
-struct AnimFrame { int no; char name[24]; };
+enum { ANIM_FRAME_NAME_MAX = 24 };
+struct AnimFrame { int no; char name[ANIM_FRAME_NAME_MAX]; };
 static AnimFrame *s_anim_frames;            /* PSRAM, sorted, real filenames kept:
                                                any zero-padding (0001.png) works */
 static int s_anim_frame_count = 0;
@@ -5742,7 +5744,11 @@ static void anim_scan_packs(void)
         int pscan = 0;
         while ((pe = readdir(pd)) != NULL && pscan < 2048) {
             pscan++;
-            if (picco_anim_frame_number(pe->d_name) >= 0) { has = true; break; }
+            /* Same name bound the loader enforces: a pack of only
+             * over-long frame names was offered, then loaded zero
+             * frames and silently stayed vector. */
+            if (picco_anim_frame_number(pe->d_name) >= 0 &&
+                strlen(pe->d_name) < ANIM_FRAME_NAME_MAX) { has = true; break; }
         }
         closedir(pd);
         if (has) strlcpy(s_anim_packs[s_anim_pack_count++], e->d_name,
@@ -5765,10 +5771,16 @@ static void anim_scan_packs(void)
 static bool anim_load_pack(void)
 {
     if (!s_anim_pack[0]) { s_anim_frame_count = 0; s_anim_loaded[0] = '\0'; return false; }
-    /* Card out (USB drive mode): vector dash for now, but keep the
-     * loaded pack/frames so hero dash resumes on remount instead of
-     * staying vector until the pack is reselected in Settings. */
-    if (!picco_sd_mounted()) return false;
+    /* Card out (USB drive mode / pulled): vector dash for now, and
+     * drop the loaded-pack cache so remount reloads it — keeping
+     * it meant frames added/replaced on the computer (or a whole
+     * swapped card) never showed until reselection/reboot. The
+     * selected pack name itself is kept, so hero dash resumes. */
+    if (!picco_sd_mounted()) {
+        s_anim_loaded[0] = '\0';
+        s_anim_pack_count = -1;   /* Settings rescans on remount */
+        return false;
+    }
     if (strcmp(s_anim_loaded, s_anim_pack) == 0) return s_anim_frame_count > 0;
     strlcpy(s_anim_loaded, s_anim_pack, sizeof(s_anim_loaded));
     s_anim_frame_count = 0;
@@ -7619,6 +7631,12 @@ static int64_t s_pet_tap_at = 0;
 static int32_t s_dash_xp = 0;
 static int s_dash_scene = PICCO_WORLD_GARDEN;
 static uint8_t s_scene_xp_mask = 0;   /* worlds already XP'd this visit */
+/* Tap XP/stats are RAM-first: a commit per tap made rapid tapping
+ * pay an NVS write every time. Throttled awards mark dirty and
+ * flush within 30 s (render tick), on leaving the page, Home, or
+ * sleep; level-ups and care actions still save at once. */
+static bool s_pet_dirty = false;
+static int64_t s_pet_saved_us = 0;
 
 static void pet_save(void)
 {
@@ -7626,6 +7644,7 @@ static void pet_save(void)
      * refuses: a silent failure used to lose stats/XP/scene at the
      * next reboot with no trace. Short-circuit so a partial save
      * never commits. */
+    s_pet_saved_us = esp_timer_get_time();   /* attempt stamp: no retry storm */
     if (s_pet.hunger > 100) s_pet.hunger = 100;
     if (s_pet.happy > 100) s_pet.happy = 100;
     if (s_pet.energy > 100) s_pet.energy = 100;
@@ -7643,7 +7662,19 @@ static void pet_save(void)
     ok = ok && nvs_set_u8(h, "scene", (uint8_t)s_dash_scene) == ESP_OK;
     ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
-    if (!ok) ESP_LOGW("picco.pet", "pet save failed");
+    if (!ok) { ESP_LOGW("picco.pet", "pet save failed"); return; }
+    s_pet_dirty = false;
+    s_pet_saved_us = esp_timer_get_time();
+}
+static void pet_flush(void)
+{
+    if (s_pet_dirty) pet_save();
+}
+static void pet_flush_due(void)
+{
+    if (s_pet_dirty &&
+        esp_timer_get_time() - s_pet_saved_us >= 30000000LL)
+        pet_save();
 }
 static void pet_load(void)
 {
@@ -7673,34 +7704,30 @@ static void pet_load(void)
      * keep yesterday's stats until reboot. Whole-hour steps mean a
      * peek inside the same hour writes nothing. */
     int64_t now = (int64_t)time(NULL);
-    /* Only trust a sane clock (post-NTP): stamping an unsynced or stepped-
-     * back time would make the next load see a huge elapsed span and floor
-     * dash's stats. Never move last backwards; advance by whole hours so
-     * the sub-hour remainder isn't discarded on every peek. */
-    if (now > 1700000000) {
-        bool dirty = false;
-        if (s_pet.last <= 0 || s_pet.last > now + 7 * 86400) {
-            /* No stamp yet, or a corrupt/bad-NTP stamp far in the
-             * future (which would freeze decay for that long and
-             * pet_bump would never advance it): start from now. A
-             * mere clock step back stays untouched below. */
-            s_pet.last = now;
-            dirty = true;
-        } else if (now > s_pet.last) {
-            int64_t hours = (now - s_pet.last) / 3600;
-            if (hours > 0) {
-                /* Pure maths in picco_dashworld.c (host-tested);
-                 * advance the stamp by the whole elapsed time. */
-                int hu = s_pet.hunger, ha = s_pet.happy, en = s_pet.energy;
-                picco_pet_decay(hours, &hu, &ha, &en);
-                s_pet.hunger = (uint8_t)hu;
-                s_pet.happy = (uint8_t)ha;
-                s_pet.energy = (uint8_t)en;
-                s_pet.last += hours * 3600;
-                dirty = true;
-            }
-        }
-        if (dirty) pet_save();   /* a plain peek writes nothing */
+    /* Only trust a sane clock (2025..2099, host-tested): stamping
+     * an unsynced or bogus time would make the next load see a
+     * huge elapsed span and floor dash's stats, and a stamp far
+     * in the future froze decay for up to a week. Advance by
+     * whole hours so the sub-hour remainder isn't discarded on
+     * every peek. */
+    int64_t hours = 0;
+    switch (picco_pet_stamp_action(now, s_pet.last, &hours)) {
+    case PICCO_PET_STAMP_RESET:
+        s_pet.last = now;
+        pet_save();
+        break;
+    case PICCO_PET_STAMP_DECAY: {
+        int hu = s_pet.hunger, ha = s_pet.happy, en = s_pet.energy;
+        picco_pet_decay(hours, &hu, &ha, &en);
+        s_pet.hunger = (uint8_t)hu;
+        s_pet.happy = (uint8_t)ha;
+        s_pet.energy = (uint8_t)en;
+        s_pet.last += hours * 3600;
+        pet_save();   /* also flushes any throttled tap XP */
+        break;
+    }
+    default:
+        break;   /* a plain peek writes nothing */
     }
 }
 static void pet_react(const char *say, PetMood mood, int64_t secs)
@@ -7718,7 +7745,7 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
     s_pet.happy = (uint8_t)(ha < 0 ? 0 : ha > 100 ? 100 : ha);
     s_pet.energy = (uint8_t)(e < 0 ? 0 : e > 100 ? 100 : e);
     int64_t now = (int64_t)time(NULL);
-    if (now > 1700000000 && now > s_pet.last) s_pet.last = now;   /* sane clock only, never backwards */
+    if (picco_pet_clock_sane(now) && now > s_pet.last) s_pet.last = now;   /* sane clock only, never backwards */
     /* No pet_save here: every caller awards XP right after, and
      * dash_award_xp's save persists stats+xp+scene in one commit
      * (was two NVS commits per tap). */
@@ -7726,12 +7753,17 @@ static void pet_bump(int full, int happy, int energy, const char *say, PetMood m
 }
 /* Award Dash World XP; on level-up dash celebrates in the say line.
  * Returns true when a level was gained. */
-static bool dash_award_xp(int award)
+static bool dash_award_xp(int award, bool throttle_save = false)
 {
     pet_load();
     bool up = picco_dash_levels_up(s_dash_xp, award);
     s_dash_xp = picco_dash_xp_add(s_dash_xp, award);
-    pet_save();
+    if (throttle_save && !up) {
+        s_pet_dirty = true;
+        pet_flush_due();
+    } else {
+        pet_save();
+    }
     if (up) {
         int level = picco_dash_level(s_dash_xp);
         const char *acc = picco_dash_accessory(level);
@@ -7768,6 +7800,12 @@ static void pet_scene_action(int row)
             snprintf(say, sizeof(say), "my %s!", picco_world_name(row));
             pet_react(say, PET_HAPPY, 3);
         }
+    } else {
+        /* Tapping the world he's already in still gets a reaction
+         * (it used to look like a dead button). */
+        char say[40];
+        snprintf(say, sizeof(say), "my %s! best one", picco_world_name(row));
+        pet_react(say, PET_HAPPY, 3);
     }
     request_draw();
 }
@@ -7964,6 +8002,7 @@ static void draw_dash_accessory(Screen &screen, int x, int y, int u)
 static void render_pet(Screen &screen)
 {
     pet_load();
+    pet_flush_due();   /* throttled tap XP lands within 30 s */
     draw_header(screen, "Dash World", true);
     /* Scene picker: five worlds, current one filled. ROW_BASE rows,
      * page-checked in on_row — zero new handler ids. */
@@ -8017,9 +8056,17 @@ static void render_pet(Screen &screen)
     pet_bar(screen, 488, "Happy", s_pet.happy);
     pet_bar(screen, 516, "Energy", s_pet.energy);
     const int bw = (g_w - 44) / 3;
-    draw_button(screen, Rect{14, 548, (int16_t)bw, 56}, "Feed", ACT_PICCO_PET_FEED);
-    draw_button(screen, Rect{(int16_t)(22 + bw), 548, (int16_t)bw, 56}, "Play", ACT_PICCO_PET_PLAY);
-    draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 548, (int16_t)bw, 56}, "Nap", ACT_PICCO_PET_NAP);
+    /* The care dash needs most calls out (same thresholds as the
+     * say line), so tap-only Harry sees where to tap. */
+    draw_button(screen, Rect{14, 548, (int16_t)bw, 56},
+                s_pet.hunger < 30 ? "Feed!" : "Feed", ACT_PICCO_PET_FEED,
+                s_pet.hunger < 30);
+    draw_button(screen, Rect{(int16_t)(22 + bw), 548, (int16_t)bw, 56},
+                s_pet.happy < 35 ? "Play!" : "Play", ACT_PICCO_PET_PLAY,
+                s_pet.happy < 35);
+    draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 548, (int16_t)bw, 56},
+                s_pet.energy < 25 ? "Nap!" : "Nap", ACT_PICCO_PET_NAP,
+                s_pet.energy < 25);
     /* The true-agent path: dash researches fresh news live (picco_muse_text). */
     draw_button(screen, Rect{14, 616, (int16_t)(g_w - 28), 52}, "Fresh news from dash",
                 ACT_PICCO_DASH_NEWS, true);
@@ -8050,9 +8097,9 @@ static void pet_action(int id)
         int64_t now = esp_timer_get_time();
         s_pet_taps = (now - s_pet_tap_at < 700000) ? s_pet_taps + 1 : 1;
         s_pet_tap_at = now;
-        if (s_pet_taps >= 3) { s_pet_taps = 0; pet_bump(0, 10, -5, "TRIPLE TAP! rocket dash!", PET_THINK); dash_award_xp(PICCO_XP_TRIPLE_TAP); }
-        else if (s_pet_taps == 2) { pet_bump(0, 6, 0, "double tap! star dash!", PET_HAPPY); dash_award_xp(PICCO_XP_DOUBLE_TAP); }
-        else { pet_bump(0, 2, 0, "hehe, that tickles", PET_HAPPY); dash_award_xp(PICCO_XP_TAP); }
+        if (s_pet_taps >= 3) { s_pet_taps = 0; pet_bump(0, 10, -5, "TRIPLE TAP! rocket dash!", PET_THINK); dash_award_xp(PICCO_XP_TRIPLE_TAP, true); }
+        else if (s_pet_taps == 2) { pet_bump(0, 6, 0, "double tap! star dash!", PET_HAPPY); dash_award_xp(PICCO_XP_DOUBLE_TAP, true); }
+        else { pet_bump(0, 2, 0, "hehe, that tickles", PET_HAPPY); dash_award_xp(PICCO_XP_TAP, true); }
     }
 }
 
@@ -12583,6 +12630,7 @@ static void begin_sleep(void)
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
+    pet_flush();      /* throttled tap XP survives the night */
     save_ui_state();
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
@@ -17746,6 +17794,7 @@ static void go_back(void)
     } else if (s_page == HUB_REDDIT) {
         enter_page(s_reddit_return);
     } else if (s_page == HUB_PET) {
+        pet_flush();
         s_scene_xp_mask = 0;
         enter_page(s_pet_return);
     } else {
@@ -17773,6 +17822,7 @@ static void go_home(void)
     words_save_stars();
     cantonese_save();
     stocks_save();
+    pet_flush();
     if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
     refresh_counts();

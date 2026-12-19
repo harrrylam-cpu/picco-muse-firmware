@@ -126,6 +126,25 @@ void picco_pet_decay(int64_t hours, int *hunger, int *happy, int *energy)
     *energy = en;
 }
 
+bool picco_pet_clock_sane(int64_t now)
+{
+    /* 2025-01-01 .. 2100-01-01 UTC. */
+    return now >= 1735689600LL && now < 4102444800LL;
+}
+
+picco_pet_stamp_t picco_pet_stamp_action(int64_t now, int64_t last,
+                                         int64_t *hours_out)
+{
+    if (hours_out) *hours_out = 0;
+    if (!picco_pet_clock_sane(now)) return PICCO_PET_STAMP_WAIT;
+    if (last <= 0 || last > now + 3600) return PICCO_PET_STAMP_RESET;
+    if (now <= last) return PICCO_PET_STAMP_WAIT;
+    int64_t hours = (now - last) / 3600;
+    if (hours <= 0) return PICCO_PET_STAMP_WAIT;
+    if (hours_out) *hours_out = hours;
+    return PICCO_PET_STAMP_DECAY;
+}
+
 int32_t picco_dash_xp_add(int32_t xp, int award)
 {
     if (award <= 0) return xp < 0 ? 0 : xp;

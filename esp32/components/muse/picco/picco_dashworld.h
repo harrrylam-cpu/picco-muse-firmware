@@ -90,6 +90,22 @@ bool picco_pet_action_useful(int action, int hunger, int happy, int energy);
  * settle within ~2 days); negative hours/stats clamp. */
 void picco_pet_decay(int64_t hours, int *hunger, int *happy, int *energy);
 
+/* Decay-stamp sanity. The wall clock is only trusted inside
+ * 2025..2099 (the same window NTP/RTC validation uses): a bogus
+ * 2024 or 2099 answer must not stamp dash or floor his stats.
+ * A stamp more than an hour in the future is corrupt / bad-NTP
+ * (it used to freeze decay for up to a week); resetting it to now
+ * loses at most the stepped-back span. A stamp up to an hour
+ * ahead is a mere clock step: wait, never decay backwards. */
+bool picco_pet_clock_sane(int64_t now);
+typedef enum {
+    PICCO_PET_STAMP_WAIT = 0,   /* clock insane, sub-hour, or stepped back */
+    PICCO_PET_STAMP_RESET,      /* no/corrupt stamp: start from now */
+    PICCO_PET_STAMP_DECAY,      /* *hours_out whole hours elapsed */
+} picco_pet_stamp_t;
+picco_pet_stamp_t picco_pet_stamp_action(int64_t now, int64_t last,
+                                         int64_t *hours_out);
+
 /* Add XP with saturation; returns the new total. */
 int32_t picco_dash_xp_add(int32_t xp, int award);
 /* True when adding `award` crosses into a higher level. */
