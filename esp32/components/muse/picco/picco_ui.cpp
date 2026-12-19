@@ -59,6 +59,7 @@ extern "C" {
 #include "picco_sources.h"
 #include "picco_update.h"
 #include "picco_sleep_policy.h"
+#include "picco_clock.h"
 #include "picco_store.h"
 #include "picco_ai.h"
 #include "picco_ai_parse.h"
@@ -4455,7 +4456,7 @@ static int draw_clock_chip(Screen &screen, int right, int y)
         strlcpy(clk, "--:--", sizeof(clk));
     } else {
         int64_t last = picco_ntp_last_sync();
-        bool stale = last == 0 || (int64_t)now - last > 48 * 3600;
+        bool stale = picco_clock_stale((int64_t)now, last);
         snprintf(clk, sizeof(clk), "%s%02d:%02d", stale ? "~" : "",
                  lt.tm_hour, lt.tm_min);
     }
@@ -4598,7 +4599,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
             char clk[16];
             if (lt.tm_year + 1900 >= 2025) {   /* pre-NTP: no 1970 clock */
                 int64_t last = picco_ntp_last_sync();
-                bool stale = last == 0 || (int64_t)now - last > 48 * 3600;
+                bool stale = picco_clock_stale((int64_t)now, last);
                 snprintf(clk, sizeof(clk), "%s%02d:%02d", stale ? "~" : "",
                          lt.tm_hour, lt.tm_min);
             } else {
@@ -6796,12 +6797,17 @@ static void render_app(Screen &screen)
             target.tm_year = y - 1900;
             target.tm_mon = m - 1;
             target.tm_mday = d;
+            target.tm_isdst = -1;   /* let mktime apply the TZ rule */
             time_t tt = mktime(&target), now = time(nullptr);
-            long days = (long)((tt - now + 86399) / 86400);
+            /* Unset clock: unknown, not ~20,000 days from 1970. */
+            long days = picco_clock_countdown_days((int64_t)tt, (int64_t)now);
             char big[24];
-            snprintf(big, sizeof(big), "%ld", days < 0 ? 0 : days);
+            if (days < 0) strlcpy(big, "--", sizeof(big));
+            else snprintf(big, sizeof(big), "%ld", days);
             draw_text_centered(g_w / 2, 230, FONT_M28, big);
-            draw_text_centered(g_w / 2, 290, FONT_M20, days == 1 ? "day to go" : "days to go");
+            draw_text_centered(g_w / 2, 290, FONT_M20,
+                               days < 0 ? "clock not set yet"
+                                        : days == 1 ? "day to go" : "days to go");
         }
         if (!date_ok)
             draw_wrapped(30, 220, g_w - 60, FONT_M16,
@@ -17157,7 +17163,7 @@ static void auto_sync_tick(int64_t now_us)
         static int64_t s_ntp_try_us = 0;
         bool online = wifi_online(nullptr, 0);
         int64_t last = picco_ntp_last_sync();
-        bool due = last == 0 || (int64_t)time(nullptr) - last > 24 * 3600;
+        bool due = picco_clock_sync_due((int64_t)time(nullptr), last);
         if (online && (!s_was_online || due) && now_us > s_ntp_try_us) {
             s_ntp_try_us = now_us + 300000000LL;   /* retry at most 5-minutely */
             picco_ntp_sync_now();

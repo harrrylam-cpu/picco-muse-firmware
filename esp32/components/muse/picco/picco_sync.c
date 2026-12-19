@@ -12,6 +12,7 @@
 #include "picco_focus.h"
 #include "picco_heavy.h"
 #include "picco_sync_parse.h"
+#include "picco_clock.h"
 #include "picco_fav.h"
 #include "esp_timer.h"
 
@@ -188,8 +189,18 @@ void picco_sync_load_config(void)
                     }
                     if (cJSON_IsString(tz) && tz->valuestring[0] &&
                         strlen(tz->valuestring) < 64) {
-                        setenv("TZ", tz->valuestring, 1);
-                        tzset();
+                        /* POSIX form only: newlib has no tzdata, so an
+                         * IANA name ("America/Vancouver") or garbage
+                         * parses as a zero-offset zone and silently
+                         * shifts the clock. Keep PCT7 and say so. */
+                        if (picco_tz_valid(tz->valuestring)) {
+                            setenv("TZ", tz->valuestring, 1);
+                            tzset();
+                        } else {
+                            ESP_LOGW(TAG, "ntp_tz \"%s\" is not a POSIX TZ "
+                                          "string; keeping PCT7",
+                                     tz->valuestring);
+                        }
                     }
                     cJSON_Delete(root);
                 }

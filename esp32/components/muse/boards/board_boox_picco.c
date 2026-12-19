@@ -44,6 +44,7 @@
 #include "muse_board.h"
 #include "muse_link.h"
 #include "eink/muse_eink.h"
+#include "picco/picco_clock.h"
 #include "picco/picco_hw.h"
 #include "picco/picco_input.h"
 #include "picco/picco_power.h"
@@ -101,7 +102,8 @@ static uint8_t s_fl_warm = 50;
 static sdmmc_card_t *s_sd_card;
 static SemaphoreHandle_t s_sd_lock;
 static bool s_usbmsc_mode;
-static bool s_sntp_started;
+static int s_sntp_state;          /* 0 off, 1 starting, 2 running */
+static portMUX_TYPE s_sntp_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_ntp_last_sync;   /* epoch of last NTP sync, 0 = never this boot */
 
 /* ─── Shared I2C helpers ────────────────────────────────────────────────── */
@@ -619,44 +621,44 @@ static bool touch_read(int16_t *x, int16_t *y)
 
 /* ─── PCF8563 Hardware RTC (@ 0x51) + NTP Sync ──────────────────────────── */
 
-static uint8_t bcd2bin(uint8_t v) { return (uint8_t)((v & 0x0F) + ((v >> 4) * 10)); }
 static uint8_t bin2bcd(uint8_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 esp_err_t picco_rtc_read(struct tm *out_tm)
 {
     if (!out_tm || !s_dev_rtc || !s_i2c_lock) return ESP_ERR_INVALID_STATE;
     uint8_t r[7] = {0};
-    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    /* Bounded like read_power: a wedged lock holder must not pin the
+     * SNTP callback (or boot) forever. */
+    if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(250)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
     esp_err_t err = i2c_reg_read(s_dev_rtc, 0x02, r, sizeof(r));
     xSemaphoreGive(s_i2c_lock);
     if (err != ESP_OK) return err;
-    if (r[0] & 0x80) return ESP_ERR_INVALID_RESPONSE;  /* VL bit set: clock integrity lost */
-
-    memset(out_tm, 0, sizeof(*out_tm));
-    out_tm->tm_sec = bcd2bin(r[0] & 0x7F);
-    out_tm->tm_min = bcd2bin(r[1] & 0x7F);
-    out_tm->tm_hour = bcd2bin(r[2] & 0x3F);
-    out_tm->tm_mday = bcd2bin(r[3] & 0x3F);
-    out_tm->tm_wday = r[4] & 0x07;
-    out_tm->tm_mon = bcd2bin(r[5] & 0x1F) - 1;
-    out_tm->tm_year = bcd2bin(r[6]) + 100;  /* 2000 + yy -> years since 1900 */
+    /* VL, century, non-BCD nibbles and out-of-range fields all reject:
+     * timegm() would otherwise normalize garbage into a plausible
+     * wrong wall clock that every "clock is set" check believes. */
+    if (!picco_rtc_decode(r, out_tm)) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }
 
 esp_err_t picco_rtc_write(const struct tm *in_tm)
 {
-    if (!in_tm || !s_dev_rtc || !s_i2c_lock) return ESP_ERR_INVALID_STATE;
+    if (!s_dev_rtc || !s_i2c_lock) return ESP_ERR_INVALID_STATE;
+    /* Validate before the casts: tm_sec 300 or year 2100 used to wrap
+     * into register garbage the next boot would restore. */
+    if (!picco_rtc_tm_valid(in_tm)) return ESP_ERR_INVALID_ARG;
     uint8_t pkt[8] = {
         0x02,
-        bin2bcd((uint8_t)in_tm->tm_sec),
+        bin2bcd((uint8_t)in_tm->tm_sec),   /* VL bit clear */
         bin2bcd((uint8_t)in_tm->tm_min),
         bin2bcd((uint8_t)in_tm->tm_hour),
         bin2bcd((uint8_t)in_tm->tm_mday),
         (uint8_t)(in_tm->tm_wday & 0x07),
-        bin2bcd((uint8_t)(in_tm->tm_mon + 1)),
-        bin2bcd((uint8_t)((in_tm->tm_year >= 100) ? (in_tm->tm_year - 100) : 0)),
+        bin2bcd((uint8_t)(in_tm->tm_mon + 1)),   /* century bit clear */
+        bin2bcd((uint8_t)(in_tm->tm_year - 100)),
     };
-    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(250)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
     esp_err_t err = i2c_master_transmit(s_dev_rtc, pkt, sizeof(pkt), 50);
     xSemaphoreGive(s_i2c_lock);
     return err;
@@ -664,24 +666,44 @@ esp_err_t picco_rtc_write(const struct tm *in_tm)
 
 static void sntp_sync_cb(struct timeval *tv)
 {
-    (void)tv;
-    time_t now = time(NULL);
+    /* The time SNTP just stepped us to (tv), not a fresh time(NULL)
+     * that a racing setter could have moved again. */
+    int64_t now = tv ? (int64_t)tv->tv_sec : (int64_t)time(NULL);
+    if (!picco_clock_ntp_plausible(now)) {
+        /* Bogus answer (captive-portal/rogue DNS can point the pool
+         * anywhere): SNTP already stepped the system clock, so put
+         * it back from the RTC when the RTC has a sane time, and
+         * never stamp or store the bogus epoch. */
+        ESP_LOGW(TAG, "NTP answer %lld implausible; ignoring", (long long)now);
+        struct tm rtc_tm = {0};
+        if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
+            struct timeval back = {.tv_sec = timegm(&rtc_tm), .tv_usec = 0};
+            settimeofday(&back, NULL);
+            ESP_LOGW(TAG, "clock restored from RTC after bogus NTP");
+        }
+        return;
+    }
     /* Drift correction: NTP just stepped the system clock; measure
      * RTC-vs-NTP before overwriting the RTC, log it, then write the
      * corrected UTC into the PCF8563 (RTC always holds UTC). */
     struct tm rtc_tm = {0};
     if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
-        int64_t drift = (int64_t)now - (int64_t)timegm(&rtc_tm);
+        int64_t drift = now - (int64_t)timegm(&rtc_tm);
         if (drift > 2 || drift < -2)
             ESP_LOGI(TAG, "RTC drift %lld s corrected by NTP", (long long)drift);
     }
-    s_ntp_last_sync = (int64_t)now;
+    s_ntp_last_sync = now;
     struct tm utc = {0};
-    gmtime_r(&now, &utc);
-    if (utc.tm_year >= 125) {
-        picco_rtc_write(&utc);
+    time_t now_t = (time_t)now;
+    gmtime_r(&now_t, &utc);
+    esp_err_t werr = picco_rtc_write(&utc);
+    if (werr == ESP_OK) {
         ESP_LOGI(TAG, "NTP synced -> PCF8563 RTC updated (%04d-%02d-%02d %02d:%02d UTC)",
                  utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min);
+    } else {
+        /* System clock is synced either way; say the RTC copy failed
+         * so a stale clock after the next power loss has a reason. */
+        ESP_LOGW(TAG, "NTP synced but RTC write failed: %s", esp_err_to_name(werr));
     }
 }
 
@@ -689,14 +711,29 @@ int64_t picco_ntp_last_sync(void) { return s_ntp_last_sync; }
 
 void picco_ntp_sync_now(void)
 {
-    if (!s_sntp_started) {
+    /* UI tick and the sync task can both call this on a Wi-Fi join;
+     * the old unsynchronized flag let both run esp_sntp_init(), or a
+     * restart land before init finished. Claim under the spinlock,
+     * init outside it. */
+    int action = 0;   /* 1 = init, 2 = restart */
+    portENTER_CRITICAL(&s_sntp_mux);
+    if (s_sntp_state == 0) {
+        s_sntp_state = 1;
+        action = 1;
+    } else if (s_sntp_state == 2) {
+        action = 2;
+    }
+    portEXIT_CRITICAL(&s_sntp_mux);
+    if (action == 1) {
         esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
         esp_sntp_setservername(0, "pool.ntp.org");
         esp_sntp_setservername(1, "time.google.com");
         esp_sntp_set_time_sync_notification_cb(sntp_sync_cb);
         esp_sntp_init();
-        s_sntp_started = true;
-    } else {
+        portENTER_CRITICAL(&s_sntp_mux);
+        s_sntp_state = 2;
+        portEXIT_CRITICAL(&s_sntp_mux);
+    } else if (action == 2) {
         esp_sntp_restart();
     }
 }
@@ -1325,10 +1362,19 @@ static esp_err_t init(void)
      * holds UTC (NTP writes gmtime), so timegm, not mktime — mktime
      * shifted the clock by the UTC offset every boot. */
     struct tm rtc_tm = {0};
-    if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
+    esp_err_t rtc_err = picco_rtc_read(&rtc_tm);
+    if (rtc_err == ESP_OK && rtc_tm.tm_year >= 125) {
         struct timeval tv = {.tv_sec = timegm(&rtc_tm), .tv_usec = 0};
         settimeofday(&tv, NULL);
-        ESP_LOGI(TAG, "clock restored from RTC (UTC), TZ PCT UTC-7 fixed");
+        ESP_LOGI(TAG, "clock restored from RTC %04d-%02d-%02d %02d:%02d UTC, TZ PCT UTC-7 fixed",
+                 rtc_tm.tm_year + 1900, rtc_tm.tm_mon + 1, rtc_tm.tm_mday,
+                 rtc_tm.tm_hour, rtc_tm.tm_min);
+    } else {
+        /* Name the reason a boot starts on the 1970 clock: no chip,
+         * VL/corrupt registers, or a pre-2025 RTC never NTP-synced. */
+        ESP_LOGW(TAG, "clock not restored from RTC (%s%s); waiting for NTP",
+                 esp_err_to_name(rtc_err),
+                 rtc_err == ESP_OK ? ", year < 2025" : "");
     }
 
     /* 5. Mount 4-bit SDMMC microSD & start hotplug monitor */
