@@ -63,9 +63,13 @@ bool picco_api_parse_air(const char *json, char *body, size_t body_cap,
 bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
                         char *sub, size_t sub_cap);
 /* Live stock quotes from Apps Script GOOGLEFINANCE: plain text
- * "SYMBOL,price,epoch" lines. Validates >=4 sane lines; the raw
+ * "SYMBOL,price,epoch" lines. Validates >=4 sane lines for
+ * symbols the Stocks game actually holds, in exactly the shape
+ * its cache reader accepts (a reply the reader would drop must
+ * not replace a good cache); quotes dated after now_epoch +
+ * 300 s are rejected when now_epoch is a sane clock. The raw
  * text is cached as stocks.txt for the Stocks game. Pure. */
-bool picco_api_parse_stocks(const char *text);
+bool picco_api_parse_stocks(const char *text, int64_t now_epoch);
 bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
                             char *sub, size_t sub_cap);
 bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,

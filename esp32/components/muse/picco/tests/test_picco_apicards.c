@@ -1,7 +1,7 @@
 /* Host tests for picco_apicards.c pure parsers. Not built into firmware.
  *   cc -Wall -Wextra -Werror -DPICCO_APICARDS_HOST_TEST -I.. \
  *      -I../../../../managed_components/espressif__cjson/cJSON \
- *      test_picco_apicards.c ../picco_apicards.c \
+ *      test_picco_apicards.c ../picco_apicards.c ../picco_stocks.c \
  *      ../../../../managed_components/espressif__cjson/cJSON/cJSON.c \
  *      -lm -o /tmp/t && /tmp/t
  */
@@ -103,18 +103,18 @@ int main(void)
     /* Live stocks validator (GOOGLEFINANCE plain text). */
     CHECK(picco_api_parse_stocks(
         "AAPL,271.40,1766000000\nMSFT,512.10,1766000000\n"
-        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
-    CHECK(!picco_api_parse_stocks("AAPL,271.40,1766000000\n"));
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
+    CHECK(!picco_api_parse_stocks("AAPL,271.40,1766000000\n", 1766100000));
     CHECK(!picco_api_parse_stocks(
-        "{\"ok\":false,\"error\":\"unknown_action\"}\n"));
+        "{\"ok\":false,\"error\":\"unknown_action\"}\n", 1766100000));
     CHECK(!picco_api_parse_stocks(
         "AAPL,-1,1766000000\nMSFT,0,1766000000\n"
-        "NVDA,181.22,123\nTSLA,402.00,1766000000\n"));
-    CHECK(!picco_api_parse_stocks(NULL));
+        "NVDA,181.22,123\nTSLA,402.00,1766000000\n", 1766100000));
+    CHECK(!picco_api_parse_stocks(NULL, 0));
     /* Junk suffixes are not prices/epochs ("1abc" must not pass). */
     CHECK(!picco_api_parse_stocks(
         "AAPL,271.40x,1766000000\nMSFT,512.10,1766000000x\n"
-        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
 
     /* EC alerts: none is a real card; alert names the area. */
     CHECK(picco_api_parse_alerts("{\"type\":\"FeatureCollection\",\"features\":[]}",
@@ -245,13 +245,33 @@ int main(void)
     /* Stocks validator: duplicates / hex price / future epoch. */
     CHECK(!picco_api_parse_stocks(
         "AAPL,271.40,1766000000\nAAPL,271.40,1766000000\n"
-        "AAPL,271.40,1766000000\nAAPL,271.40,1766000000\n"));
+        "AAPL,271.40,1766000000\nAAPL,271.40,1766000000\n", 1766100000));
     CHECK(!picco_api_parse_stocks(
         "AAPL,0x10,1766000000\nMSFT,512.10,1766000000\n"
-        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
     CHECK(!picco_api_parse_stocks(
         "AAPL,271.40,99999999999\nMSFT,512.10,1766000000\n"
-        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
+    /* Unknown tickers / trailing-dot prices / future epochs must
+     * not count: the game reader would drop them, so accepting
+     * here would replace a good cache with starter prices. */
+    CHECK(!picco_api_parse_stocks(
+        "BRK.B,400.00,1766000000\nZZZZ,10.00,1766000000\n"
+        "QQQQ,500.00,1766000000\nSPY,600.00,1766000000\n", 1766100000));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.,1766000000\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.40,1766200000\nMSFT,512.10,1766200000\n"
+        "NVDA,181.22,1766200000\nTSLA,402.00,1766200000\n", 1766100000));
+    /* Penny price the reader accepts counts; unset clock skips
+     * the future check. */
+    CHECK(picco_api_parse_stocks(
+        "AAPL,0.01,1766000000\nMSFT,512.10,1766000000\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n", 1766100000));
+    CHECK(picco_api_parse_stocks(
+        "AAPL,271.40,1766200000\nMSFT,512.10,1766200000\n"
+        "NVDA,181.22,1766200000\nTSLA,402.00,1766200000\n", 0));
     /* Weather daily row follows the observation date, not row 0:
      * fetched after midnight, yesterday's high/low must not label
      * today. Null rain keeps the high/low; inverted high/low drops

@@ -1,5 +1,6 @@
 /* Cached API cards — see picco_apicards.h. */
 #include "picco_apicards.h"
+#include "picco_stocks.h"  /* watchlist: validator == reader */
 
 #include <math.h>
 #include <stdatomic.h>
@@ -651,7 +652,7 @@ void picco_api_age_label(int64_t epoch, int64_t now, char *out, size_t cap)
 
 /* ── Fetch + cache (firmware only) ────────────────────────────────── */
 
-bool picco_api_parse_stocks(const char *text)
+bool picco_api_parse_stocks(const char *text, int64_t now_epoch)
 {
     if (!text) return false;
     int good = 0;
@@ -673,20 +674,32 @@ bool picco_api_parse_stocks(const char *text)
                 /* Plain decimal only: strtod also eats hex floats
                  * ("0x10") and exponents GOOGLEFINANCE never sends. */
                 bool price_ok = end == c2 && c1[1] >= '0' && c1[1] <= '9';
-                for (char *q = c1 + 1; q < c2; q++)
-                    if (!((*q >= '0' && *q <= '9') || *q == '.'))
-                        price_ok = false;
+                int dots = 0;
+                for (char *q = c1 + 1; q < c2; q++) {
+                    if (*q == '.') dots++;
+                    else if (!(*q >= '0' && *q <= '9')) price_ok = false;
+                }
+                /* "300." / "1.2.3": the game reader drops these,
+                 * so they must not count as good lines here. */
+                if (dots > 1 || c2[-1] == '.') price_ok = false;
                 long long epoch = strtoll(c2 + 1, &end, 10);
                 bool epoch_ok = c2[1] >= '0' && c2[1] <= '9' &&
                     end > c2 + 1 && epoch <= 4102444800LL &&
+                    epoch >= 1700000000LL &&
+                    !(now_epoch >= 1700000000LL &&
+                      epoch > now_epoch + 300) &&
                     (*end == '\0' || (*end == '\r' && end[1] == '\0'));
-                bool sym_ok = true;
-                for (char *q = line; q < c1; q++)
-                    if (!((*q >= 'A' && *q <= 'Z') || *q == '.' || *q == '-'))
-                        sym_ok = false;
+                /* Only symbols the game holds count: four sane
+                 * lines for tickers it ignores used to pass here,
+                 * replace a good cache, and leave starter prices
+                 * labelled fresh for an hour. */
+                char symbuf[9];
+                size_t symlen = (size_t)(c1 - line);
+                memcpy(symbuf, line, symlen);
+                symbuf[symlen] = '\0';
+                bool sym_ok = picco_stocks_index(symbuf) >= 0;
                 if (sym_ok && price_ok && epoch_ok &&
-                    price > 0.01 && price < 100000.0 &&
-                    epoch > 1700000000LL) {
+                    price >= 0.01 && price < 100000.0) {
                     /* Unique symbols only: 4 copies of AAPL must not
                      * replace a full cache with a 1-symbol one. */
                     char sym[9];
@@ -1010,7 +1023,7 @@ static void fetch_task(void *arg)
                     (int)sizeof(url))
                     url[0] = '\0';
                 char *text = url[0] ? fetch_json(url) : NULL;
-                if (text && picco_api_parse_stocks(text)) {
+                if (text && picco_api_parse_stocks(text, (int64_t)time(NULL))) {
                     char tmp[128];
                     snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
                     FILE *f = fopen(tmp, "wb");

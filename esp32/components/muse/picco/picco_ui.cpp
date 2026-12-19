@@ -1046,6 +1046,11 @@ static int s_stk_qty_idx = 0;        /* 0..3 -> 1 / 5 / 10 / Max */
 static int64_t s_stk_blink_next_us = 0;
 static int64_t s_stk_cache_check_us = 0;
 static int64_t s_stk_cache_mtime = -1;
+static int64_t s_stk_cache_size = -1;  /* mtime+size: FAT stamps
+                                        * are 2 s coarse, a fast
+                                        * rewrite can share one */
+static bool s_stk_cache_exists = false; /* file there, even if
+                                         * no line parsed */
 static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
 static void scan_apps(void);
@@ -1125,7 +1130,7 @@ static void render_glasses(Screen &screen);
 static void glasses_action(int row);
 static void pet_scene_action(int row); /* scene chips, ROW_BASE page-checked */
 static void stocks_action(int row);  /* ROW_BASE rows, page-checked */
-static void stocks_save(void);
+static bool stocks_save(void);
 
 /* AI Story / AI Manga: logic in picco_story.c; this page owns the
  * setup/reading views, the live dash turn and the SD chapter cache.
@@ -8850,22 +8855,37 @@ static void stocks_load_prices(void)
 {
     picco_stocks_snapshot(&s_stk_prices);
     s_stk_cache_mtime = -1;
+    s_stk_cache_size = -1;
+    s_stk_cache_exists = false;
     if (!picco_sd_mounted()) return;
     struct stat st;
-    if (stat(STK_CACHE_PATH, &st) != 0) return;
-    s_stk_cache_mtime = (int64_t)st.st_mtime;
+    if (stat(STK_CACHE_PATH, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    s_stk_cache_exists = true;
     FILE *f = fopen(STK_CACHE_PATH, "rb");
-    if (!f) return;
+    if (!f) return;   /* mtime unrecorded: the tick retries */
     char buf[2048];
     size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+    bool read_ok = !ferror(f);
     fclose(f);
+    if (!read_ok || (got == 0 && st.st_size > 0)) return;
+    /* Recorded only after a good read: recording first meant one
+     * failed open (SD hiccup) pinned starter prices until the
+     * file's mtime happened to change. */
+    s_stk_cache_mtime = (int64_t)st.st_mtime;
+    s_stk_cache_size = (int64_t)st.st_size;
+    if ((int64_t)got < (int64_t)st.st_size) {
+        /* Oversize file: drop the clipped tail line whole rather
+         * than parse half a quote. */
+        while (got > 0 && buf[got - 1] != '\n') got--;
+    }
     buf[got] = '\0';
-    picco_stocks_apply_cache(&s_stk_prices, buf);
+    picco_stocks_apply_cache(&s_stk_prices, buf,
+                             (int64_t)time(nullptr));
 }
 
-static void stocks_save(void)
+static bool stocks_save(void)
 {
-    if (!s_stk_started) return;
+    if (!s_stk_started) return false;
     nvs_handle_t h;
     esp_err_t e = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (e == ESP_OK) {
@@ -8875,25 +8895,41 @@ static void stocks_save(void)
     }
     if (e != ESP_OK)
         ESP_LOGW("picco.ui", "stocks save failed: %s", esp_err_to_name(e));
+    return e == ESP_OK;
 }
 
 static void stocks_load_game(void)
 {
     bool ok = false;
+    bool clobber_ok = true;   /* missing/corrupt blob: safe to replace */
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t e = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (e == ESP_OK) {
         size_t len = sizeof(s_stk);
-        ok = nvs_get_blob(h, "stk_game", &s_stk, &len) == ESP_OK &&
-             len == sizeof(s_stk) && picco_stocks_validate(&s_stk);
+        e = nvs_get_blob(h, "stk_game", &s_stk, &len);
+        ok = e == ESP_OK && len == sizeof(s_stk) &&
+             picco_stocks_validate(&s_stk);
+        /* A read error that is not "no game yet" may be transient:
+         * play a fresh game in RAM, but do not overwrite what
+         * might be Harry's real portfolio on a hiccup. A blob
+         * that read fine but fails validate is corrupt; replacing
+         * it is the recovery. */
+        if (!ok && e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND)
+            clobber_ok = false;
         nvs_close(h);
+    } else if (e != ESP_ERR_NVS_NOT_FOUND) {
+        clobber_ok = false;
     }
     if (!ok) {
         time_t now = time(nullptr);
         picco_stocks_reset(&s_stk, &s_stk_prices,
                            now > 1700000000 ? (int64_t)now : 0);
+        if (!clobber_ok)
+            ESP_LOGW("picco.ui", "stocks load error %s: not saving "
+                     "over the stored game", esp_err_to_name(e));
     }
     s_stk_started = true;
-    if (!ok) stocks_save();
+    if (!ok && clobber_ok) stocks_save();
 }
 
 static void open_stocks(void)
@@ -8902,6 +8938,7 @@ static void open_stocks(void)
     if (!s_stk_started) stocks_load_game();
     s_stk_view = 0;
     if (s_stk_sel < 0 || s_stk_sel >= PICCO_STOCK_COUNT) s_stk_sel = 0;
+    if (s_stk_qty_idx < 0 || s_stk_qty_idx > 3) s_stk_qty_idx = 0;
     s_stk_blink_next_us = esp_timer_get_time() + 2800000;
     s_stk_cache_check_us = esp_timer_get_time() + 60000000LL;
     enter_page(HUB_STOCKS);
@@ -8911,7 +8948,7 @@ static void open_stocks(void)
 static int stocks_qty(bool buying)
 {
     static const int QTYS[3] = {1, 5, 10};
-    if (s_stk_qty_idx < 3) return QTYS[s_stk_qty_idx];
+    if (s_stk_qty_idx >= 0 && s_stk_qty_idx < 3) return QTYS[s_stk_qty_idx];
     return buying ? picco_stocks_max_buy(&s_stk, &s_stk_prices, s_stk_sel)
                   : (int)s_stk.shares[s_stk_sel];
 }
@@ -8933,9 +8970,9 @@ static void stocks_trade(bool buying)
         picco_stocks_format_cents(
             (int64_t)s_stk_prices.price_cents[s_stk_sel] * qty,
             money, sizeof(money));
-        snprintf(msg, sizeof(msg), "%s %d %s for %s",
-                 buying ? "Bought" : "Sold", qty, sym, money);
-        stocks_save();
+        snprintf(msg, sizeof(msg), "%s %d %s for %s%s",
+                 buying ? "Bought" : "Sold", qty, sym, money,
+                 stocks_save() ? "" : " - SAVE FAILED");
     } else if (rc == PICCO_STOCKS_NO_CASH) {
         snprintf(msg, sizeof(msg), "Not enough cash for %d %s", qty, sym);
     } else if (rc == PICCO_STOCKS_NO_SHARES) {
@@ -8955,9 +8992,10 @@ static void stocks_action(int row)
             time_t now = time(nullptr);
             picco_stocks_reset(&s_stk, &s_stk_prices,
                                now > 1700000000 ? (int64_t)now : 0);
-            stocks_save();
+            bool saved = stocks_save();
             s_stk_view = 0;
-            toast("New game: $5,000 paper cash");
+            toast(saved ? "New game: $5,000 paper cash"
+                        : "New game - SAVE FAILED");
         } else if (row == 1) {
             s_stk_view = 0;
         }
@@ -8970,10 +9008,10 @@ static void stocks_action(int row)
         else if (row == 5) stocks_trade(false);
         else if (row == 6) {
             picco_stocks_hold(&s_stk);
-            stocks_save();
-            char msg[64];
-            snprintf(msg, sizeof(msg), "Holding %s. Dash approves patience",
-                     picco_stocks_symbol(s_stk_sel));
+            char msg[80];
+            snprintf(msg, sizeof(msg), "Holding %s. Dash approves patience%s",
+                     picco_stocks_symbol(s_stk_sel),
+                     stocks_save() ? "" : " - SAVE FAILED");
             toast(msg);
         } else if (row == 7) s_stk_view = 0;
         request_draw();
@@ -8987,9 +9025,17 @@ static void stocks_action(int row)
         s_stk_view = 2;
     } else if (row == 9) {
         stocks_load_prices();
-        toast(s_stk_prices.source == PICCO_STOCKS_SRC_CACHE
-                  ? "Prices re-read from cache"
-                  : "No price cache yet: starter prices");
+        char msg[80];
+        if (s_stk_prices.source == PICCO_STOCKS_SRC_CACHE)
+            snprintf(msg, sizeof(msg), "Prices re-read: %d/%d live",
+                     s_stk_prices.applied, PICCO_STOCK_COUNT);
+        else if (s_stk_cache_exists)
+            strlcpy(msg, "Price file unreadable: starter prices",
+                    sizeof(msg));
+        else
+            strlcpy(msg, "No price cache yet: starter prices",
+                    sizeof(msg));
+        toast(msg);
     }
     request_draw();
 }
@@ -9002,10 +9048,11 @@ static bool stocks_tick(void)
     if (now >= s_stk_cache_check_us) {
         s_stk_cache_check_us = now + 60000000LL;
         struct stat st;
-        int64_t mtime = picco_sd_mounted() &&
-                                stat(STK_CACHE_PATH, &st) == 0
-                            ? (int64_t)st.st_mtime : -1;
-        if (mtime != s_stk_cache_mtime) {
+        bool have = picco_sd_mounted() &&
+                    stat(STK_CACHE_PATH, &st) == 0 && S_ISREG(st.st_mode);
+        int64_t mtime = have ? (int64_t)st.st_mtime : -1;
+        int64_t size = have ? (int64_t)st.st_size : -1;
+        if (mtime != s_stk_cache_mtime || size != s_stk_cache_size) {
             stocks_load_prices();
             return true;
         }
@@ -9024,10 +9071,17 @@ static void stocks_source_label(char *out, size_t cap)
         char age[24];
         picco_api_age_label(s_stk_prices.epoch, (int64_t)time(nullptr),
                             age, sizeof(age));
+        int64_t now = (int64_t)time(nullptr);
+        bool old = now >= 1700000000LL &&
+                   now - s_stk_prices.epoch > 86400;
         if (s_stk_prices.applied > 0 &&
             s_stk_prices.applied < PICCO_STOCK_COUNT)
-            snprintf(out, cap, "%d/%d live, updated %s - paper only",
+            snprintf(out, cap,
+                     "%d/%d live, rest starter, updated %s - paper",
                      s_stk_prices.applied, PICCO_STOCK_COUNT, age);
+        else if (old)
+            snprintf(out, cap, "Cached prices, updated %s - paper only",
+                     age);
         else
             snprintf(out, cap, "Live prices, updated %s - paper only",
                      age);
@@ -9131,8 +9185,25 @@ static void render_stocks_list(Screen &screen)
             draw_text(r.x + r.width - 14 - text_width(FONT_M14, sub),
                       r.y + 29, FONT_M14, sub);
         } else {
-            draw_text(r.x + r.width - 14 - text_width(FONT_M14, "not held"),
-                      r.y + 29, FONT_M14, "not held", Color::DarkGray);
+            /* Not held: how it has moved since the game began is
+             * the useful number (the basket opponent's engine). */
+            int32_t start = s_stk.start_price_cents[i];
+            char sub[48];
+            if (start > 0) {
+                int64_t t = ((int64_t)s_stk_prices.price_cents[i] - start) *
+                            1000 / start;
+                if (t > 99999) t = 99999;
+                if (t < -99999) t = -99999;
+                int tenths = (int)t;
+                snprintf(sub, sizeof(sub), "%s%d.%d%% since start",
+                         tenths < 0 ? "-" : "+",
+                         (tenths < 0 ? -tenths : tenths) / 10,
+                         (tenths < 0 ? -tenths : tenths) % 10);
+            } else {
+                strlcpy(sub, "not held", sizeof(sub));
+            }
+            draw_text(r.x + r.width - 14 - text_width(FONT_M14, sub),
+                      r.y + 29, FONT_M14, sub, Color::DarkGray);
         }
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
     }
@@ -9249,10 +9320,17 @@ static void render_stocks_reset(Screen &screen)
 {
     draw_header(screen, "Stocks", true);
     draw_dash_cute(screen, (g_w - 120) / 2, 110, 12, PET_THINK);
-    draw_wrapped(40, 270, g_w - 80, FONT_M20,
-                 "Start over with $5,000 paper cash? "
-                 "Your trades and P&L are wiped.",
-                 4, 6, true);
+    char total[24], pnl[24], ask[160];
+    picco_stocks_format_cents(
+        picco_stocks_total_cents(&s_stk, &s_stk_prices),
+        total, sizeof(total));
+    picco_stocks_format_cents(
+        picco_stocks_pnl_cents(&s_stk, &s_stk_prices), pnl, sizeof(pnl));
+    snprintf(ask, sizeof(ask),
+             "Start over with $5,000 paper cash? Your %s portfolio "
+             "(%s, %d trades) is wiped.",
+             total, pnl, (int)s_stk.trades);
+    draw_wrapped(40, 270, g_w - 80, FONT_M20, ask, 4, 6, true);
     draw_button(screen, Rect{40, 420, (int16_t)(g_w - 80), 64},
                 "Yes, reset the game",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
@@ -9267,6 +9345,8 @@ static void render_stocks(Screen &screen)
         stocks_load_prices();
         stocks_load_game();
     }
+    if (s_stk_sel < 0 || s_stk_sel >= PICCO_STOCK_COUNT) s_stk_sel = 0;
+    if (s_stk_view < 0 || s_stk_view > 2) s_stk_view = 0;
     if (s_stk_view == 2) render_stocks_reset(screen);
     else if (s_stk_view == 1) render_stocks_trade(screen);
     else render_stocks_list(screen);

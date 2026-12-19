@@ -130,19 +130,20 @@ int main(void)
         "SHOP,168.90\n"                  /* missing epoch */
         "RY,172.40,notanumber\n"
         "\n"
-        " MSFT , 520.00 , 1766000000 \n" /* spaces: symbol won't match */
-        );
-    CHECK(applied == 3);
+        " MSFT , 520.00 , 1766000000 \n" /* spaces forgiven */
+        , 1766100000);
+    CHECK(applied == 4);
     CHECK(p.source == PICCO_STOCKS_SRC_CACHE);
-    CHECK(p.applied == 3);
+    CHECK(p.applied == 4);
     CHECK(p.epoch == 1766000000);  /* stalest applied, not newest */
     CHECK(p.price_cents[aapl] == 30025);
     CHECK(p.price_cents[picco_stocks_index("NVDA")] == 20000);
     CHECK(p.price_cents[picco_stocks_index("GOOGL")] == 31561);
-    CHECK(p.price_cents[picco_stocks_index("MSFT")] == snap_msft);
-    CHECK(picco_stocks_apply_cache(&p, "") == 0);
-    CHECK(picco_stocks_apply_cache(&p, NULL) == 0);
-    CHECK(picco_stocks_apply_cache(NULL, "AAPL,1,1\n") == 0);
+    CHECK(p.price_cents[picco_stocks_index("MSFT")] == 52000);
+    (void)snap_msft;
+    CHECK(picco_stocks_apply_cache(&p, "", 0) == 0);
+    CHECK(picco_stocks_apply_cache(&p, NULL, 0) == 0);
+    CHECK(picco_stocks_apply_cache(NULL, "AAPL,1,1\n", 0) == 0);
 
     /* A game reset at cached prices anchors the bench there. */
     picco_stocks_reset(&g, &p, 1766003600);
@@ -169,7 +170,7 @@ int main(void)
         "AAPL,100.00,1766000000\n"
         "AAPL,110.00,1766007200\n"
         "AAPL,120.00,1766010800\n"
-        "NVDA,200.00,1765990000\n");
+        "NVDA,200.00,1765990000\n", 1766100000);
     CHECK(applied == 2 && p.applied == 2);
     CHECK(p.price_cents[aapl] == 12000);
     CHECK(p.epoch == 1765990000);  /* NVDA stale, not masked by AAPL */
@@ -209,7 +210,7 @@ int main(void)
     applied = picco_stocks_apply_cache(&p,
         "AAPL,100.00,123\n"
         "NVDA,200.00,1766000000 junk\n"
-        "MSFT,300.00,1766000000 \n");
+        "MSFT,300.00,1766000000 \n", 1766100000);
     CHECK(applied == 1);
     CHECK(p.price_cents[picco_stocks_index("MSFT")] == 30000);
     /* Reset with a zero anchor falls back, still validates. */
@@ -235,6 +236,48 @@ int main(void)
     /* INT64_MIN formatting does not UB. */
     picco_stocks_format_cents(-9223372036854775807LL - 1, buf, sizeof(buf));
     CHECK(buf[0] == '-');
+
+    /* Stale duplicate must not rewind a fresh price; lowercase
+     * symbol and future-dated quotes handled. */
+    picco_stocks_snapshot(&p);
+    applied = picco_stocks_apply_cache(&p,
+        "aapl,120.00,1766010800\n"
+        "AAPL,100.00,1766000000\n"      /* stale dup: ignored */
+        "NVDA,200.00,1766200000\n"      /* future vs now: rejected */
+        "MSFT,300.00,1766100300\n",     /* +300 s skew: allowed */
+        1766100000);
+    CHECK(applied == 2);
+    CHECK(p.price_cents[aapl] == 12000);
+    CHECK(p.epoch == 1766010800);
+    /* Unset clock: no future check (cache may be the only truth). */
+    picco_stocks_snapshot(&p);
+    CHECK(picco_stocks_apply_cache(&p,
+          "NVDA,200.00,1766200000\n", 0) == 1);
+
+    /* Max buy is a trade buy() accepts: share-cap headroom and
+     * the 1M qty ceiling, even with a 1-cent stock + huge cash. */
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    g.cash_cents = 2000000000;
+    p.price_cents[aapl] = 1;
+    CHECK(picco_stocks_max_buy(&g, &p, aapl) == 1000000);
+    CHECK(picco_stocks_buy(&g, &p, aapl, 1000000) == PICCO_STOCKS_OK);
+    CHECK(picco_stocks_max_buy(&g, &p, aapl) == 0);
+    CHECK(picco_stocks_sell(&g, &p, aapl, 1000000) == PICCO_STOCKS_OK);
+    CHECK(g.shares[aapl] == 0);
+    /* Moonshot price above the validate cap cannot trade. */
+    p.price_cents[aapl] = 100000001;
+    CHECK(picco_stocks_max_buy(&g, &p, aapl) == 0);
+    CHECK(picco_stocks_buy(&g, &p, aapl, 1) == PICCO_STOCKS_BAD);
+
+    /* Wild reset clock cannot make the fresh game self-wipe. */
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 9999999999LL);
+    CHECK(g.started_epoch == 0 && picco_stocks_validate(&g));
+    picco_stocks_reset(&g, &p, 1000000000);
+    CHECK(g.started_epoch == 0 && picco_stocks_validate(&g));
+    CHECK(picco_stocks_index("aapl") == aapl);
+    CHECK(picco_stocks_index("AAPLx") == -1);
 
     if (failures) printf("%d failures\n", failures);
     else printf("all stocks tests passed\n");

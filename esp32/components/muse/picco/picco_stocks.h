@@ -84,11 +84,17 @@ const char *picco_stocks_snapshot_date(void);
 
 /* Apply cache text ("SYMBOL,price,epoch" lines, '#' comments and
  * blank lines skipped, unknown symbols ignored, absurd prices
- * rejected) over the snapshot in *p. Returns unique symbols
- * applied (duplicate lines: last wins, counted once); when >0 the
- * source becomes CACHE and epoch is the stalest applied quote, so
- * a fresh symbol cannot mask a stale one. Pure. */
-int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text);
+ * rejected) over the snapshot in *p. Spaces around fields and a
+ * lowercase symbol are forgiven (a hand-edited cache file).
+ * Returns unique symbols applied (duplicate lines: the newest
+ * quote wins, counted once — a stale duplicate appended later
+ * must not overwrite a fresh price); when >0 the source becomes
+ * CACHE and epoch is the stalest applied quote, so a fresh symbol
+ * cannot mask a stale one. Quotes dated after now_epoch + 300 s
+ * are rejected when now_epoch is a sane clock (>= 2023-11); pass
+ * 0 when the clock is unset. Pure. */
+int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text,
+                             int64_t now_epoch);
 
 /* Fresh game: $5,000 cash, nothing held, benchmark anchored at
  * the given prices. */

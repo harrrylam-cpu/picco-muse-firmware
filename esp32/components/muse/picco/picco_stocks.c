@@ -32,8 +32,16 @@ const char *picco_stocks_name(int i)
 int picco_stocks_index(const char *symbol)
 {
     if (!symbol) return -1;
-    for (int i = 0; i < PICCO_STOCK_COUNT; i++)
-        if (strcmp(symbol, SYMBOLS[i]) == 0) return i;
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        const char *a = symbol, *b = SYMBOLS[i];
+        while (*a && *b) {
+            char ca = *a, cb = *b;
+            if (ca >= 'a' && ca <= 'z') ca = (char)(ca - 'a' + 'A');
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (*a == '\0' && *b == '\0') return i;
+    }
     return -1;
 }
 
@@ -78,7 +86,8 @@ static int32_t parse_price_cents(const char *s, const char **end)
     return total > 0 ? (int32_t)total : -1;
 }
 
-int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
+int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text,
+                             int64_t now_epoch)
 {
     if (!p || !text) return 0;
     int applied = 0;             /* unique symbols, duplicates don't inflate */
@@ -102,13 +111,22 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
                 char *c1 = strchr(s, ',');
                 if (c1) {
                     *c1 = '\0';
+                    /* Forgive " AAPL , 300.25 , epoch " by hand. */
+                    char *se = s + strlen(s);
+                    while (se > s && (se[-1] == ' ' || se[-1] == '\t'))
+                        *--se = '\0';
+                    const char *pp = c1 + 1;
+                    while (*pp == ' ' || *pp == '\t') pp++;
                     int idx = picco_stocks_index(s);
                     const char *end = NULL;
                     int32_t cents = idx >= 0
-                        ? parse_price_cents(c1 + 1, &end) : -1;
+                        ? parse_price_cents(pp, &end) : -1;
+                    /* Spaces between price and its comma too. */
+                    while (end && (*end == ' ' || *end == '\t')) end++;
                     if (idx >= 0 && cents > 0 && end && *end == ',') {
                         int64_t epoch = 0;
                         const char *q = end + 1;
+                        while (*q == ' ' || *q == '\t') q++;
                         int edigits = 0;
                         while (*q >= '0' && *q <= '9') {
                             epoch = epoch * 10 + (*q - '0');
@@ -117,9 +135,15 @@ int picco_stocks_apply_cache(picco_stock_prices_t *p, const char *text)
                             edigits++;
                         }
                         while (*q == ' ' || *q == '\t') q++;
-                        if (edigits && *q == '\0' &&
-                            epoch >= 1700000000LL) {
-                            p->price_cents[idx] = cents;  /* last line wins */
+                        bool future = now_epoch >= 1700000000LL &&
+                                      epoch > now_epoch + 300;
+                        if (edigits && *q == '\0' && !future &&
+                            epoch >= 1700000000LL &&
+                            (!seen[idx] || epoch >= epochs[idx])) {
+                            /* Newest quote wins: a stale duplicate
+                             * later in the file must not rewind
+                             * the price (or the freshness epoch). */
+                            p->price_cents[idx] = cents;
                             epochs[idx] = epoch;
                             if (!seen[idx]) { seen[idx] = true; applied++; }
                         }
@@ -159,7 +183,12 @@ void picco_stocks_reset(picco_stocks_game_t *g,
         g->start_price_cents[i] =
             px > 0 && px <= 100000000 ? px : SNAPSHOT_CENTS[i];
     }
-    g->started_epoch = now_epoch > 0 ? now_epoch : 0;
+    /* Only a clock validate() would accept on reload: a wild
+     * future/past stamp used to make the fresh game fail
+     * validation next open and wipe itself. */
+    g->started_epoch = now_epoch >= 1700000000LL &&
+                               now_epoch <= 4102444800LL
+                           ? now_epoch : 0;
 }
 
 bool picco_stocks_validate(const picco_stocks_game_t *g)
@@ -187,8 +216,12 @@ bool picco_stocks_validate(const picco_stocks_game_t *g)
 static bool trade_args_ok(const picco_stocks_game_t *g,
                           const picco_stock_prices_t *p, int i, int qty)
 {
+    /* qty may reach the 1M share cap (Max sell of a full
+     * position); price capped at what validate() accepts as an
+     * average cost, so a moonshot quote cannot poison the blob. */
     return g && p && i >= 0 && i < PICCO_STOCK_COUNT && qty > 0 &&
-           qty <= 100000 && p->price_cents[i] > 0;
+           qty <= 1000000 && p->price_cents[i] > 0 &&
+           p->price_cents[i] <= 100000000;
 }
 
 int picco_stocks_buy(picco_stocks_game_t *g,
@@ -239,9 +272,15 @@ int picco_stocks_max_buy(const picco_stocks_game_t *g,
                          const picco_stock_prices_t *p, int i)
 {
     if (!g || !p || i < 0 || i >= PICCO_STOCK_COUNT ||
-        p->price_cents[i] <= 0 || g->cash_cents <= 0)
+        p->price_cents[i] <= 0 || p->price_cents[i] > 100000000 ||
+        g->cash_cents <= 0 || g->shares[i] >= 1000000)
         return 0;
-    return g->cash_cents / p->price_cents[i];
+    /* Max must be a trade buy() will actually accept: capped by
+     * cash AND the 1M-share position cap (a 1-cent stock with a
+     * big cash pile used to offer billions, then reject). */
+    int by_cash = g->cash_cents / p->price_cents[i];
+    int headroom = 1000000 - (g->shares[i] > 0 ? g->shares[i] : 0);
+    return by_cash < headroom ? by_cash : headroom;
 }
 
 int64_t picco_stocks_position_cents(const picco_stocks_game_t *g,
