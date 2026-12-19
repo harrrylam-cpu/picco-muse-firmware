@@ -63,15 +63,18 @@ bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
 bool picco_comics_smbc_name(const char *name, bool *is_image,
                             int *year, int *month, int *day)
 {
-    if (!name || !is_image) return false;
-    /* yyyymmdd- */
+    if (!name || !is_image || strlen(name) < 11) return false;
+    /* yyyymmdd- (length checked: short names must not read past NUL) */
     for (int i = 0; i < 8; i++)
         if (name[i] < '0' || name[i] > '9') return false;
     if (name[8] != '-') return false;
     int y = (name[0]-'0')*1000 + (name[1]-'0')*100 + (name[2]-'0')*10 + (name[3]-'0');
     int mo = (name[4]-'0')*10 + (name[5]-'0');
     int d = (name[6]-'0')*10 + (name[7]-'0');
-    if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31)
+    static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
+    if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) dmax = 29;
+    if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > dmax)
         return false;
     const char *slug = name + 9;
     const char *dot = NULL;
@@ -366,7 +369,8 @@ static bool parse_meta(const char *json, picco_comic_t *out)
     const cJSON *num = cJSON_GetObjectItemCaseSensitive(root, "num");
     const cJSON *img = cJSON_GetObjectItemCaseSensitive(root, "img");
     bool ok = cJSON_IsNumber(num) && num->valueint > 0 &&
-              cJSON_IsString(img) && img->valuestring[0];
+              cJSON_IsString(img) && img->valuestring[0] &&
+              strlen(img->valuestring) < sizeof(out->img); /* no truncated URL */
     if (ok) {
         out->num = num->valueint;
         strlcpy(out->img, img->valuestring, sizeof(out->img));
@@ -387,6 +391,10 @@ static bool parse_meta(const char *json, picco_comic_t *out)
             if (cJSON_IsString(v)) *dates[i].dst = atoi(v->valuestring);
             else if (cJSON_IsNumber(v)) *dates[i].dst = v->valueint;
         }
+        if (out->year < 2000 || out->year > 2100 ||
+            out->month < 1 || out->month > 12 ||
+            out->day < 1 || out->day > 31)
+            out->year = out->month = out->day = 0;   /* no bogus date line */
     }
     cJSON_Delete(root);
     return ok;
@@ -689,7 +697,7 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
                                             uint8_t *bw1, int w, int h,
                                             int cx, int cy)
 {
-    if (!img_path || !bw1 || w <= 0 || h <= 0)
+    if (!img_path || !bw1 || w <= 0 || h <= 0 || w > 1024 || h > 1024)
         return PICCO_COMIC_RENDER_TRANSIENT;   /* caller bug, not the image */
     long size = 0;
     if (!file_size(img_path, &size) || size <= 0)
@@ -798,6 +806,14 @@ static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
         if (n < SMBC_MAX_LIST) {
             strlcpy(names[n], e->d_name, SMBC_NAME_MAX);
             n++;
+        } else {
+            /* Keep the newest SMBC_MAX_LIST, not the first scanned:
+             * prune must never delete a newer comic than one kept. */
+            int oldest = 0;
+            for (int i = 1; i < n; i++)
+                if (strcmp(names[i], names[oldest]) < 0) oldest = i;
+            if (strcmp(e->d_name, names[oldest]) > 0)
+                strlcpy(names[oldest], e->d_name, SMBC_NAME_MAX);
         }
     }
     closedir(d);

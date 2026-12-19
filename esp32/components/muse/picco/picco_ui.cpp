@@ -7765,9 +7765,10 @@ static void render_lock(Screen &screen)
         draw_lock_card(screen, Rect{24, 336, (int16_t)(g_w - 48), 300},
                        &s_lock_cards[s_lock_idx], true);
         /* Dots: where you are in the rotation. */
-        int dots_w = s_lock_count * 18 - 6;
+        int step = s_lock_count > 12 ? 14 : 18;   /* 18 cards must fit */
+        int dots_w = s_lock_count * step - (step - 12);
         for (int i = 0; i < s_lock_count; ++i) {
-            Rect dot{(int16_t)((g_w - dots_w) / 2 + i * 18), 652, 12, 12};
+            Rect dot{(int16_t)((g_w - dots_w) / 2 + i * step), 652, 12, 12};
             if (i == s_lock_idx) t.fill(dot, Paint::solid(Color::Black), 6);
             else t.stroke(dot, Paint::solid(Color::Black), 2, 6);
         }
@@ -12361,7 +12362,9 @@ static void render_comics(Screen &screen)
         else
             snprintf(line, sizeof(line), "#%d  %.80s", m.num,
                      m.title[0] ? m.title : "xkcd");
-        draw_wrapped(14, y, g_w - 28, FONT_M16, line, 1, 0, false);
+        char eline[128];
+        ellipsize_to(eline, sizeof(eline), FONT_M16, line, g_w - 28);
+        draw_wrapped(14, y, g_w - 28, FONT_M16, eline, 1, 0, false);
         y += 26;
         if (m.alt[0])
             draw_wrapped(14, y, g_w - 28, FONT_M14, m.alt, 4, 2, false,

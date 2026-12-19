@@ -88,6 +88,9 @@ int main(void)
         CHECK(!picco_comics_smbc_name("20261217-.png", &img, NULL, NULL, NULL));
         CHECK(!picco_comics_smbc_name("20261217-Brain.png", &img, NULL, NULL, NULL));
         CHECK(!picco_comics_smbc_name(NULL, &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("2026", &img, NULL, NULL, NULL));
+        CHECK(!picco_comics_smbc_name("20260230-brain.png", &img, NULL, NULL, NULL));
+        CHECK(picco_comics_smbc_name("20280229-brain.png", &img, NULL, NULL, NULL));
         /* String sort = chronological (newest-first listing relies on it). */
         CHECK(strcmp("20261217-b.png", "20261216-z.png") > 0);
     }

@@ -139,6 +139,20 @@ int main(void)
     CHECK(strstr(sub, "1234 points") != NULL);
     CHECK(!picco_api_parse_lemmy("{\"posts\":[]}", body, sizeof(body), sub, sizeof(sub)));
     CHECK(!picco_api_parse_lemmy("junk", body, sizeof(body), sub, sizeof(sub)));
+    /* Absurd counts: no overflow cast, plain sub instead. */
+    CHECK(picco_api_parse_lemmy(
+        "{\"posts\":[{\"post\":{\"name\":\"Hi there friend\"},"
+        "\"counts\":{\"score\":1e30,\"comments\":-5}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "points") == NULL);
+    /* Absurd daily values: plain sub, no lround overflow. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":0},"
+        "\"daily\":{\"temperature_2m_max\":[1e30],"
+        "\"temperature_2m_min\":[0],"
+        "\"precipitation_probability_max\":[500]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "High") == NULL);
 
     /* Wikipedia summary. */
     CHECK(picco_api_parse_wiki(

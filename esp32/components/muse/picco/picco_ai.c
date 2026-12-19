@@ -65,6 +65,20 @@ static void url_encode(const char *in, char *out, size_t cap)
     out[o] = '\0';
 }
 
+/* strlcpy that never leaves a split UTF-8 sequence at the cut. */
+static void copy_utf8(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    size_t n = strlcpy(dst, src, cap);
+    if (n < cap) return;                    /* fit whole */
+    size_t len = cap - 1;
+    while (len && ((unsigned char)dst[len - 1] & 0xC0) == 0x80) len--;
+    if (len && (unsigned char)dst[len - 1] >= 0xC0) len--;  /* lead byte */
+    dst[len] = '\0';
+}
+
 static void set_status(const char *m)
 {
     strlcpy(s_st.status, m, sizeof(s_st.status));
@@ -115,11 +129,11 @@ static void ai_task(void *arg)
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
             if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                if (s_sugg) strlcpy(s_sugg, text->valuestring, 512);
+                if (s_sugg) copy_utf8(s_sugg, 512, text->valuestring);
             } else if (cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
                 if (s_text) {
-                    strlcpy(s_text, text->valuestring, AI_REPLY_MAX);
+                    copy_utf8(s_text, AI_REPLY_MAX, text->valuestring);
                     s_st.ok = true;
                     set_status("Done");
                 } else {
@@ -179,8 +193,8 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (question) strlcpy(s_q, question, AI_Q_MAX + 1);
-    if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
+    if (question) copy_utf8(s_q, AI_Q_MAX + 1, question);
+    if (context) copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     s_st.busy = true;
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
@@ -205,7 +219,7 @@ esp_err_t picco_ai_suggest_start(const char *context)
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (context) strlcpy(s_ctx, context, AI_CTX_MAX + 1);
+    if (context) copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     strlcpy(s_task, "suggest", sizeof(s_task));
     if (s_sugg) s_sugg[0] = '\0';   /* stale suggestions from last time aren't fresh ones */
     s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */

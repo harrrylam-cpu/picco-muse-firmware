@@ -105,7 +105,10 @@ void picco_lock_moon(int64_t unix_time, int *illum_pct, const char **name)
     int idx = f1000 * 16 / 1000;                       /* 0..15 */
     int frac = f1000 * 16 - idx * 1000;                /* 0..999 */
     int cos1000 = COS16[idx] + (COS16[idx + 1] - COS16[idx]) * frac / 1000;
-    if (illum_pct) *illum_pct = (1000 - cos1000) * 100 / 2000;
+    if (illum_pct) {
+        int v = (1000 - cos1000) * 100 / 2000;
+        *illum_pct = v < 0 ? 0 : v > 100 ? 100 : v;
+    }
     if (name) {
         static const char *const NAMES[8] = {
             "New moon", "Waxing crescent", "First quarter", "Waxing gibbous",
@@ -129,6 +132,11 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
     size_t n = len < cap - 1 ? len : cap - 1;
     memcpy(out, src, n);
     out[n] = '\0';
+    if (n < len) {   /* don't end on a split UTF-8 sequence */
+        while (n && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
+        if (n && (unsigned char)out[n - 1] >= 0xC0) n--;
+        out[n] = '\0';
+    }
     /* A truncated headline should not end mid-word if it can help it. */
     if (n < len) {
         char *sp = strrchr(out, ' ');
@@ -198,6 +206,11 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
         last_space = c == ' ';
     }
     while (n && out[n - 1] == ' ') n--;
+    if (n == cap - 1) {   /* truncated: no split UTF-8 at the cut */
+        while (n && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
+        if (n && (unsigned char)out[n - 1] >= 0xC0) n--;
+        while (n && out[n - 1] == ' ') n--;
+    }
     out[n] = '\0';
     return n >= 8;
 }

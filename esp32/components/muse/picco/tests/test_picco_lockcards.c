@@ -116,6 +116,14 @@ int main(void)
     CHECK(!picco_lock_news_name("2026-12-16_a.txt", out, sizeof(out)));
     CHECK(!picco_lock_news_name("", out, sizeof(out)));
     CHECK(!picco_lock_news_name(NULL, out, sizeof(out)));
+    /* Truncation never splits UTF-8 (e-acute = C3 A9 at the cut). */
+    {
+        char tiny[18];
+        CHECK(picco_lock_news_name("abcdefghijklmnop\xc3\xa9xyz.txt",
+                                   tiny, sizeof(tiny)));
+        CHECK(strlen(tiny) < sizeof(tiny));
+        CHECK(((unsigned char)tiny[strlen(tiny) - 1] & 0xC0) != 0xC0);
+    }
 
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");

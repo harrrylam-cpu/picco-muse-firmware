@@ -77,7 +77,12 @@ bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
         const cJSON *hi0 = cJSON_IsArray(hi) ? cJSON_GetArrayItem(hi, 0) : NULL;
         const cJSON *lo0 = cJSON_IsArray(lo) ? cJSON_GetArrayItem(lo, 0) : NULL;
         const cJSON *rain0 = cJSON_IsArray(rain) ? cJSON_GetArrayItem(rain, 0) : NULL;
-        if (cJSON_IsNumber(hi0) && cJSON_IsNumber(lo0) && cJSON_IsNumber(rain0))
+        if (cJSON_IsNumber(hi0) && cJSON_IsNumber(lo0) && cJSON_IsNumber(rain0) &&
+            isfinite(hi0->valuedouble) && isfinite(lo0->valuedouble) &&
+            isfinite(rain0->valuedouble) &&
+            hi0->valuedouble > -60 && hi0->valuedouble < 60 &&
+            lo0->valuedouble > -60 && lo0->valuedouble < 60 &&
+            rain0->valuedouble >= 0 && rain0->valuedouble <= 100)
             snprintf(sub, sub_cap, "High %dC, low %dC, rain %d%% - Open-Meteo",
                      (int)lround(hi0->valuedouble), (int)lround(lo0->valuedouble),
                      (int)lround(rain0->valuedouble));
@@ -228,7 +233,9 @@ bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
         const cJSON *counts = cJSON_GetObjectItemCaseSensitive(p0, "counts");
         double score = 0, comments = 0;
         if (num_field(counts, "score", &score) &&
-            num_field(counts, "comments", &comments))
+            num_field(counts, "comments", &comments) &&
+            score > -100000000 && score < 100000000 &&
+            comments >= 0 && comments < 100000000)
             snprintf(sub, sub_cap, "AskLemmy - %d points, %d comments",
                      (int)score, (int)comments);
         else
@@ -356,12 +363,15 @@ bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
 static bool iso_utc_epoch(const char *s, int64_t *out)
 {
     int y, mo, d, h, mi, sec = 0;
-    if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) < 5)
-        return false;
-    if (y < 2020 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
-        h < 0 || h > 23 || mi < 0 || mi > 59)
+    if (!s || strlen(s) < 16 ||
+        sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) < 5)
         return false;
     static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int dmax = (mo >= 1 && mo <= 12) ? mdays[mo - 1] : 0;
+    if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) dmax = 29;
+    if (y < 2020 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > dmax ||
+        h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 60)
+        return false;
     int64_t days = 0;
     for (int yy = 1970; yy < y; yy++)
         days += (yy % 4 == 0 && (yy % 100 != 0 || yy % 400 == 0)) ? 366 : 365;
@@ -628,6 +638,7 @@ static bool src_stale_idx(int idx, const api_src_t *src)
         strstr(src->path, "stocks")) {   /* stocks.txt: by mtime */
         struct stat st;
         if (stat(src->path, &st) != 0) return true;
+        if ((int64_t)st.st_mtime > (int64_t)now + 300) return true;
         return (int64_t)now - (int64_t)st.st_mtime >
                (int64_t)src->max_age_s;
     }
@@ -751,6 +762,19 @@ static bool write_cache(const char *path, const char *body, const char *sub)
     return ok;
 }
 
+static void url_encode_tok(const char *in, char *out, size_t cap)
+{
+    static const char HEX[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 4 < cap; p++) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+            (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' ||
+            *p == '.' || *p == '~') out[o++] = (char)*p;
+        else { out[o++] = '%'; out[o++] = HEX[*p >> 4]; out[o++] = HEX[*p & 15]; }
+    }
+    out[o] = '\0';
+}
+
 static void fetch_task(void *arg)
 {
     (void)arg;
@@ -767,10 +791,13 @@ static void fetch_task(void *arg)
                                        token, sizeof(token));
             bool ok = false;
             if (gas[0] && token[0]) {
-                char url[512];
-                snprintf(url, sizeof(url),
-                         "%.200s?action=stocks&token=%.100s", gas, token);
-                char *text = fetch_json(url);
+                char url[512], etok[128 * 3 + 1];
+                url_encode_tok(token, etok, sizeof(etok));
+                /* Reject (don't truncate) an over-long GAS URL. */
+                if (snprintf(url, sizeof(url), "%s?action=stocks&token=%s",
+                             gas, etok) >= (int)sizeof(url))
+                    url[0] = '\0';
+                char *text = url[0] ? fetch_json(url) : NULL;
                 if (text && picco_api_parse_stocks(text)) {
                     char tmp[128];
                     snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
