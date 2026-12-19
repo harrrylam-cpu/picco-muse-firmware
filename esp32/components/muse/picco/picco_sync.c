@@ -716,10 +716,22 @@ static void libidx_feed(const char *rel_path, off_t size, const cJSON *added)
     picco_libidx_add(&s_libidx, &e);
 }
 
-static void libidx_finish(void)
+static void libidx_finish(bool complete)
 {
     if (!s_libidx_on) return;
     s_libidx_on = false;
+    if (!complete || s_libidx.dropped > 0) {
+        /* A partial pass (cancel/abort/item-only/no items array) or a
+         * capacity overflow must not replace a good complete index:
+         * counts, search and the read/unread lanes are index-backed. */
+        ESP_LOGW(TAG, "library index: partial pass (dropped=%u), "
+                      "keeping previous index", (unsigned)s_libidx.dropped);
+        free(s_libidx.recs);
+        free(s_libidx.pool);
+        free(s_libidx.slots);
+        memset(&s_libidx, 0, sizeof(s_libidx));
+        return;
+    }
     picco_libidx_sort(&s_libidx);
     size_t out_cap = picco_libidx_serialized_size(&s_libidx);
     uint8_t *out = heap_caps_malloc(out_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1153,7 +1165,8 @@ static void sync_task(void *arg)
     s_seen_failed = false;
     libidx_begin();
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
-    libidx_finish();
+    libidx_finish(!s_cancel && !s_dl_abort && !s_item_prefix[0] &&
+                  cJSON_IsArray(cJSON_GetObjectItem(root, "items")));
     if (s_cancel || s_dl_abort) {
         cJSON_Delete(root);
         free(s_seen); s_seen = NULL; s_seen_len = s_seen_cap = 0;
