@@ -2,6 +2,7 @@
  * BOOX Picco — AI client (GET to the Apps Script: a GET survives its redirect).
  */
 #include "picco_ai.h"
+#include "picco_ai_parse.h"
 #include "picco_task.h"
 #include "picco_sync.h"
 
@@ -37,7 +38,8 @@ typedef struct { char *buf; size_t len; } body_t;
 static esp_err_t on_http(esp_http_client_event_t *ev)
 {
     body_t *b = (body_t *)ev->user_data;
-    if (ev->event_id == HTTP_EVENT_ON_DATA && b && b->buf && ev->data_len > 0 &&
+    if (ev->event_id == HTTP_EVENT_ON_DATA && b && b->buf && ev->data &&
+        ev->data_len > 0 &&
         !picco_http_is_redirect(ev->client)) {
         size_t n = (size_t)ev->data_len;
         if (b->len + n >= AI_REPLY_MAX) n = AI_REPLY_MAX - 1 - b->len;
@@ -65,23 +67,9 @@ static void url_encode(const char *in, char *out, size_t cap)
     out[o] = '\0';
 }
 
-/* strlcpy that never leaves a split UTF-8 sequence at the cut. */
-static void copy_utf8(char *dst, size_t cap, const char *src)
-{
-    if (!dst || cap == 0) return;
-    dst[0] = '\0';
-    if (!src) return;
-    size_t n = strlcpy(dst, src, cap);
-    if (n < cap) return;                    /* fit whole */
-    size_t len = cap - 1;
-    while (len && ((unsigned char)dst[len - 1] & 0xC0) == 0x80) len--;
-    if (len && (unsigned char)dst[len - 1] >= 0xC0) len--;  /* lead byte */
-    dst[len] = '\0';
-}
-
 static void set_status(const char *m)
 {
-    strlcpy(s_st.status, m, sizeof(s_st.status));
+    picco_ai_copy_status(s_st.status, sizeof(s_st.status), m);
     s_st.seq++;
 }
 
@@ -104,7 +92,12 @@ static void ai_task(void *arg)
         url_encode(s_q ? s_q : "", eq, AI_Q_MAX * 3 + 1);
         url_encode(s_ctx ? s_ctx : "", ec, AI_CTX_MAX * 3 + 1);
         url_encode(token, etok, 128 * 3 + 1);
-        snprintf(url, 8192, "%s?action=ai&token=%s&task=%s&q=%s&ctx=%s", gas, etok, s_task, eq, ec);
+        int un = snprintf(url, 8192, "%s%saction=ai&token=%s&task=%s&q=%s&ctx=%s",
+                          gas, strchr(gas, '?') ? "&" : "?", etok, s_task, eq, ec);
+        if (un < 0 || un >= 8192) {   /* a cut URL asks the wrong thing */
+            set_status("Apps Script URL too long");
+            goto done;
+        }
         esp_http_client_config_t cfg = {
             .url = url,
             .event_handler = on_http,
@@ -129,11 +122,12 @@ static void ai_task(void *arg)
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
             if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                if (s_sugg) copy_utf8(s_sugg, 512, text->valuestring);
-            } else if (cJSON_IsTrue(ok) && cJSON_IsString(text)) {
+                if (s_sugg) picco_ai_copy_utf8(s_sugg, 512, text->valuestring);
+            } else if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
+                       text->valuestring[0]) {
                 if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
                 if (s_text) {
-                    copy_utf8(s_text, AI_REPLY_MAX, text->valuestring);
+                    picco_ai_copy_utf8(s_text, AI_REPLY_MAX, text->valuestring);
                     s_st.ok = true;
                     set_status("Done");
                 } else {
@@ -141,8 +135,8 @@ static void ai_task(void *arg)
                 }
             } else {
                 char m[64];
-                if (cJSON_IsString(e)) {
-                    snprintf(m, sizeof(m), "%.60s", e->valuestring);
+                if (cJSON_IsString(e) && e->valuestring[0]) {
+                    picco_ai_copy_status(m, sizeof(m), e->valuestring);
                 } else {
                     /* Not our JSON: say what it was, and log its start. */
                     ESP_LOGW(TAG, "ai reply not understood (%u bytes): %.200s", (unsigned)body.len, body.buf ? body.buf : "");
@@ -155,6 +149,7 @@ static void ai_task(void *arg)
             cJSON_Delete(r);
         }
     }
+done:
     free(url); free(eq); free(ec); free(etok); free(body.buf);
     free(s_q); free(s_ctx);
     s_q = s_ctx = NULL;
@@ -180,6 +175,7 @@ bool picco_ai_configured(void)
 
 esp_err_t picco_ai_start(const char *task, const char *question, const char *context)
 {
+    if (!picco_ai_task_valid(task)) return ESP_ERR_INVALID_ARG;
     if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
         return ESP_ERR_INVALID_STATE;
     if (!picco_ai_configured()) {
@@ -187,14 +183,14 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
         set_status("Set up your Apps Script first (Connect)");
         return ESP_ERR_INVALID_STATE;
     }
-    strlcpy(s_task, task ? task : "ask", sizeof(s_task));
+    strlcpy(s_task, task, sizeof(s_task));
     strlcpy(s_st.task, s_task, sizeof(s_st.task));
     s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (question) copy_utf8(s_q, AI_Q_MAX + 1, question);
-    if (context) copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
+    if (question) picco_ai_copy_utf8(s_q, AI_Q_MAX + 1, question);
+    if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     s_st.busy = true;
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
@@ -219,7 +215,7 @@ esp_err_t picco_ai_suggest_start(const char *context)
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (context) copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
+    if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     strlcpy(s_task, "suggest", sizeof(s_task));
     if (s_sugg) s_sugg[0] = '\0';   /* stale suggestions from last time aren't fresh ones */
     s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */

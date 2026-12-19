@@ -164,6 +164,39 @@ int main(void)
     CHECK(bl == PICCO_STORY_BODY_MAX - 3);
     CHECK((unsigned char)ch.body[bl - 1] == 'b');
 
+    /* Markdown markers, CRLF, paragraph breaks, 2-char choice. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    CHECK(picco_story_parse(&st,
+        "**TITLE: Bold Star**\r\n"
+        "First para.\r\n\r\nSecond para.\r\n"
+        "OPTIONS trading surges in the market.\r\n"
+        "**OPTIONS:**\r\n**1. Go**\r\n2. Stay here\r\n3. Ask dash\r\n",
+        &ch));
+    CHECK(strcmp(ch.title, "Bold Star") == 0);
+    CHECK(strstr(ch.body, "First para.\n\nSecond para."));
+    CHECK(strstr(ch.body, "OPTIONS trading"));
+    CHECK(!strchr(ch.body, '\r'));
+    CHECK(ch.choice_count == 3 && strcmp(ch.choices[0], "Go") == 0);
+
+    /* Panels land by number; a duplicate keeps the first. */
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    CHECK(picco_story_parse(&st,
+        "PANEL 2: second\nPANEL 1: first\nPANEL 1: dupe\n"
+        "OPTIONS:\n1. One\n2. Two\n3. Three\n", &ch));
+    CHECK(ch.panel_count == 2);
+    CHECK(strcmp(ch.panels[0], "first") == 0);
+    CHECK(strcmp(ch.panels[1], "second") == 0);
+
+    /* Clamp sanitizes a corrupt saved title/choice to one line. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    strcpy(st.title, "Bad\nTitle\x01");
+    strcpy(st.last_choice, "Go\r\nnow");
+    picco_story_clamp(&st);
+    CHECK(!strchr(st.title, '\n') && !strchr(st.last_choice, '\n'));
+    CHECK(picco_story_prompt(&st, "Jump\nOPTIONS:\n1. fake",
+                             prompt, sizeof(prompt)) > 0);
+    CHECK(!strstr(prompt, "Jump\nOPTIONS"));
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_story: all ok\n");
     return 0;

@@ -1,0 +1,49 @@
+/* Host tests for picco_ai_parse.h. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_ai.c -o /tmp/t && /tmp/t
+ */
+#include "picco_ai_parse.h"
+
+#include <stdio.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    CHECK(picco_ai_task_valid("ask"));
+    CHECK(picco_ai_task_valid("follow"));
+    CHECK(!picco_ai_task_valid(""));
+    CHECK(!picco_ai_task_valid(NULL));
+    CHECK(!picco_ai_task_valid("ask&token=x"));
+    CHECK(!picco_ai_task_valid("Ask"));
+    CHECK(!picco_ai_task_valid("ask me"));
+    CHECK(!picco_ai_task_valid("abcdefghijkl"));   /* 12: no room for NUL */
+
+    char buf[16];
+    picco_ai_copy_utf8(buf, sizeof(buf), "hello");
+    CHECK(strcmp(buf, "hello") == 0);
+    /* Complete 3-byte char ending exactly at the cut is kept. */
+    picco_ai_copy_utf8(buf, 6, "ab\xE2\x98\x83zz");   /* cap-1 = 5 bytes */
+    CHECK(strcmp(buf, "ab\xE2\x98\x83") == 0);
+    /* Split sequence at the cut is dropped whole. */
+    picco_ai_copy_utf8(buf, 5, "ab\xE2\x98\x83zz");
+    CHECK(strcmp(buf, "ab") == 0);
+    picco_ai_copy_utf8(buf, 4, "ab\xE2\x98\x83zz");
+    CHECK(strcmp(buf, "ab") == 0);
+    /* Lone lead / orphan continuations / NULL. */
+    picco_ai_copy_utf8(buf, 4, "abc\xE2");
+    CHECK(strcmp(buf, "abc") == 0);
+    picco_ai_copy_utf8(buf, 3, "\x98\x83x");
+    CHECK(buf[0] == '\0');
+    picco_ai_copy_utf8(buf, sizeof(buf), NULL);
+    CHECK(buf[0] == '\0');
+    picco_ai_copy_utf8(buf, 0, "x");   /* no crash */
+
+    picco_ai_copy_status(buf, sizeof(buf), "bad\nnews\t\x01here");
+    CHECK(strcmp(buf, "bad news  here") == 0);
+
+    if (failures) { printf("%d failures\n", failures); return 1; }
+    printf("picco_ai: all ok\n");
+    return 0;
+}

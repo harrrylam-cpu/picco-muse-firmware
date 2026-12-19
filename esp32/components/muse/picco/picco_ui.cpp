@@ -74,6 +74,7 @@ extern "C" {
 #include "picco_icons.h"
 
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
@@ -6259,18 +6260,28 @@ static bool s_assist_pend = false;
 
 static void assist_send_now(const char *task, const char *question)
 {
+    /* Remember the question only once it is really sent: a dropped
+     * tap (busy / no memory) must not rewrite the follow-up context
+     * or leave the old answer looking like its reply. */
     if (strcmp(task, "follow") != 0) {
-        strlcpy(s_last_q, question && question[0] ? question : task, sizeof(s_last_q));
-        if (picco_ai_start(task, question, s_assist_ctx) == ESP_ERR_INVALID_STATE && picco_ai_configured())
+        esp_err_t e = picco_ai_start(task, question, s_assist_ctx);
+        if (e == ESP_OK)
+            strlcpy(s_last_q, question && question[0] ? question : task,
+                    sizeof(s_last_q));
+        else if (e == ESP_ERR_INVALID_STATE && picco_ai_configured())
             toast("One moment: still thinking");
+        else if (e == ESP_ERR_NO_MEM)
+            toast("Out of memory - try again");
         return;
     }
     char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
-    if (!ctx) return;
+    if (!ctx) { toast("Out of memory - try again"); return; }
     snprintf(ctx, 1300, "Earlier question: %.150s\nYour answer: %.650s\n%.400s", s_last_q, picco_ai_text(),
              s_assist_ctx ? s_assist_ctx : "");
-    picco_ai_start("follow", question, ctx);
-    strlcpy(s_last_q, question, sizeof(s_last_q));
+    esp_err_t e = picco_ai_start("follow", question, ctx);
+    if (e == ESP_OK) strlcpy(s_last_q, question, sizeof(s_last_q));
+    else toast(picco_ai_busy() ? "One moment: still thinking"
+                               : "Couldn't send - try again");
     free(ctx);
 }
 
@@ -6763,7 +6774,9 @@ static void render_assist(Screen &screen)
         for (int i = 0; i < k; ++i) {
             Rect r{14, (int16_t)(top + 38 + i * 56), (int16_t)(g_w - 28), 48};
             t.stroke(r, Paint::solid(Color::Black), 1, 24);
-            draw_wrapped(r.x + 18, r.y + 15, r.width - 36, FONT_M14, sugg[i], 1, 0, false);
+            char fit[96];
+            ellipsize_to(fit, sizeof(fit), FONT_M14, sugg[i], r.width - 36);
+            draw_text(r.x + 18, r.y + 15, FONT_M14, fit);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
         }
         draw_button(screen, Rect{14, (int16_t)(top + 38 + k * 56), (int16_t)(g_w - 28), 48},
@@ -6796,7 +6809,9 @@ static void render_assist(Screen &screen)
     for (int i = 0; i < k; ++i) {
         Rect r{14, (int16_t)(chips_top + i * 52), (int16_t)(g_w - 28), 46};
         t.fill(r, Paint::solid(Color::Black), 23);
-        draw_wrapped(r.x + 18, r.y + 14, r.width - 36, FONT_M14, sugg[i], 1, 0, false, Color::White);
+        char fit[96];
+        ellipsize_to(fit, sizeof(fit), FONT_M14, sugg[i], r.width - 36);
+        draw_text(r.x + 18, r.y + 14, FONT_M14, fit, Color::White);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
     }
     draw_button(screen, Rect{14, (int16_t)(chips_top + 4 * 52), (int16_t)(g_w - 28), 48},
@@ -6813,7 +6828,8 @@ static void assist_key(int key)
         else if (s_assist_focus > 0) s_assist_focus--;
     } else if (key == PICCO_KEY_DOWN) {
         if (s_assist_focus < n - 1) s_assist_focus++;
-        else if (ans[0] && ans[s_assist_next]) s_assist_scroll = s_assist_next;
+        else if (ans[0] && s_assist_next < strlen(ans) && ans[s_assist_next])
+            s_assist_scroll = s_assist_next;
     } else {
         run_assist(s_assist_focus);
         return;
@@ -6833,16 +6849,33 @@ static void save_ai_app(const char *text)
     js[len] = '\0';
     cJSON *r = cJSON_Parse(js);
     const cJSON *type = r ? cJSON_GetObjectItem(r, "type") : nullptr;
-    if (cJSON_IsString(type) && picco_sd_mounted()) {
+    /* Only types the Apps renderer actually runs; anything else would
+     * save a dead tile. */
+    static const char *const KNOWN[] = {
+        "checklist", "flashcards", "timer", "stopwatch", "countdown",
+        "quotes", "dashboard", "weather",
+    };
+    bool known = false;
+    if (cJSON_IsString(type))
+        for (const char *k : KNOWN)
+            if (strcmp(type->valuestring, k) == 0) known = true;
+    if (known && picco_sd_mounted()) {
         mkdir(PICCO_APPS_DIR, 0775);
-        char path[96];
-        snprintf(path, sizeof(path), PICCO_APPS_DIR "/ai-%lu.json", (unsigned long)time(nullptr));
-        FILE *f = fopen(path, "wb");
-        if (f) {
-            fwrite(js, 1, len, f);
-            fclose(f);
-            toast("New app added to Apps");
+        char path[96], part[112];
+        /* time() alone collides for two apps made in one second (or a
+         * pre-NTP clock): walk to a free name instead of clobbering. */
+        for (int i = 0; ; i++) {
+            snprintf(path, sizeof(path), PICCO_APPS_DIR "/ai-%lu-%d.json",
+                     (unsigned long)time(nullptr), i);
+            struct stat st;
+            if (stat(path, &st) != 0 || i > 99) break;
         }
+        snprintf(part, sizeof(part), "%s.part", path);
+        FILE *f = fopen(part, "wb");
+        bool ok = f && fwrite(js, 1, len, f) == len;
+        if (f && fclose(f) != 0) ok = false;
+        if (ok && rename(part, path) == 0) toast("New app added to Apps");
+        else { remove(part); toast("Couldn't save that app"); }
     } else {
         toast("dash couldn't make that app");
     }
@@ -8630,22 +8663,46 @@ static void story_state_path(char *out, size_t cap)
              s_story.mode == PICCO_STORY_MODE_MANGA ? "manga" : "story");
 }
 
+/* .part + .bak swap (FAT rename does not overwrite): the old
+ * remove-then-rename lost the only state/cache copy when the second
+ * rename failed, and unchecked writes claimed success anyway. */
+static bool story_write_file(const char *path, const char *data, size_t len)
+{
+    char tmp[192], bak[192];
+    if (snprintf(tmp, sizeof(tmp), "%s.part", path) >= (int)sizeof(tmp) ||
+        snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return false;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); return false; }
+    remove(bak);
+    bool had_old = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        if (had_old) rename(bak, path);   /* restore the good copy */
+        return false;
+    }
+    if (had_old) remove(bak);
+    return true;
+}
+
 /* Persist setup+chapter+title+last choice so Continue survives
- * sleep/reboot. Bounded, .part + rename, silent without a card. */
+ * sleep/reboot. Bounded, atomic, silent without a card. */
 static void story_save_state(void)
 {
     if (!picco_sd_mounted()) return;
     mkdir("/sdcard/stories", 0775);
-    char path[96], tmp[112];
+    char path[96], buf[256];
     story_state_path(path, sizeof(path));
-    snprintf(tmp, sizeof(tmp), "%s.part", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    fprintf(f, "%u %u %u %u\n%s\n%s\n", s_story.hero, s_story.setting,
-            s_story.tone, s_story.chapter, s_story.title, s_story.last_choice);
-    if (fclose(f) == 0) { remove(path); rename(tmp, path); }
-    else remove(tmp);
-    s_story_saved = true;
+    picco_story_clamp(&s_story);   /* one-line title/choice for the file */
+    int n = snprintf(buf, sizeof(buf), "%u %u %u %u\n%s\n%s\n",
+                     s_story.hero, s_story.setting, s_story.tone,
+                     s_story.chapter, s_story.title, s_story.last_choice);
+    if (n > 0 && n < (int)sizeof(buf) &&
+        story_write_file(path, buf, (size_t)n))
+        s_story_saved = true;   /* only when it really landed */
 }
 
 static bool story_load_state(picco_story_state_t *out)
@@ -8655,15 +8712,32 @@ static bool story_load_state(picco_story_state_t *out)
     story_state_path(path, sizeof(path));
     char *txt = read_small_file(path, 1024);
     if (!txt) return false;
-    unsigned hero = 0, setting = 0, tone = 0, chapter = 0;
-    bool ok = sscanf(txt, "%u %u %u %u", &hero, &setting, &tone, &chapter) == 4;
+    /* Bounded manual parse: sscanf %u wraps "-1" huge and overflows on
+     * a long digit run, and the uint8/uint16 casts then truncated
+     * e.g. hero 261 -> 5, chapter 65537 -> 1 before clamp ever ran. */
+    unsigned v[4] = {0, 0, 0, 0};
+    const char *p = txt;
+    bool ok = true;
+    for (int i = 0; i < 4 && ok; i++) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p < '0' || *p > '9') { ok = false; break; }
+        unsigned n = 0;
+        while (*p >= '0' && *p <= '9') {
+            n = n * 10 + (unsigned)(*p++ - '0');
+            if (n > 9999) { ok = false; break; }
+        }
+        v[i] = n;
+    }
+    ok = ok && v[0] < PICCO_STORY_HEROES && v[1] < PICCO_STORY_SETTINGS &&
+         v[2] < PICCO_STORY_TONES && v[3] >= 1 &&
+         v[3] <= PICCO_STORY_CHAPTER_MAX;
     if (ok) {
         picco_story_init(out, s_story.mode);
-        out->hero = (uint8_t)hero;
-        out->setting = (uint8_t)setting;
-        out->tone = (uint8_t)tone;
-        out->chapter = (uint16_t)chapter;
-        const char *nl = strchr(txt, '\n');
+        out->hero = (uint8_t)v[0];
+        out->setting = (uint8_t)v[1];
+        out->tone = (uint8_t)v[2];
+        out->chapter = (uint16_t)v[3];
+        const char *nl = strchr(p, '\n');
         if (nl) {
             const char *t2 = nl + 1;
             const char *e2 = strchr(t2, '\n');
@@ -8671,13 +8745,19 @@ static bool story_load_state(picco_story_state_t *out)
             if (n >= sizeof(out->title)) n = sizeof(out->title) - 1;
             memcpy(out->title, t2, n);
             out->title[n] = '\0';
-            if (e2) strlcpy(out->last_choice, e2 + 1, sizeof(out->last_choice));
-            size_t m = strlen(out->last_choice);
-            while (m && (out->last_choice[m - 1] == '\n' ||
-                         out->last_choice[m - 1] == '\r'))
-                out->last_choice[--m] = '\0';
+            trim_utf8_tail(out->title);
+            if (e2) {
+                const char *c2 = e2 + 1;
+                const char *e3 = strchr(c2, '\n');
+                size_t m = e3 ? (size_t)(e3 - c2) : strlen(c2);
+                if (m >= sizeof(out->last_choice))
+                    m = sizeof(out->last_choice) - 1;
+                memcpy(out->last_choice, c2, m);
+                out->last_choice[m] = '\0';
+                trim_utf8_tail(out->last_choice);
+            }
         }
-        picco_story_clamp(out);
+        picco_story_clamp(out);   /* strips \r / controls too */
     }
     free(txt);
     return ok;
@@ -8690,23 +8770,38 @@ static void story_cache_chapter(void)
     char name[64];
     if (!picco_story_cache_name(&s_story, name, sizeof(name))) return;
     mkdir("/sdcard/stories", 0775);
-    char path[160], tmp[176];
+    char path[160];
     snprintf(path, sizeof(path), "/sdcard/stories/%s", name);
-    snprintf(tmp, sizeof(tmp), "%s.part", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    fprintf(f, "TITLE: %s\n", s_story_ch->title);
-    if (s_story_ch->panel_count > 0) {   /* keep panels across Continue */
-        for (int i = 0; i < s_story_ch->panel_count; i++)
-            fprintf(f, "PANEL %d: %s\n", i + 1, s_story_ch->panels[i]);
+    char *buf = (char *)heap_caps_malloc(6144, MALLOC_CAP_SPIRAM);
+    if (!buf) return;
+    size_t used = 0;
+    bool ok = true;
+    auto add = [&](const char *fmt, ...) {
+        if (!ok) return;
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(buf + used, 6144 - used, fmt, ap);
+        va_end(ap);
+        if (n < 0 || (size_t)n >= 6144 - used) ok = false;
+        else used += (size_t)n;
+    };
+    int panels = s_story_ch->panel_count;
+    if (panels > PICCO_STORY_MAX_PANELS) panels = PICCO_STORY_MAX_PANELS;
+    int choices = s_story_ch->choice_count;
+    if (choices > PICCO_STORY_MAX_CHOICES) choices = PICCO_STORY_MAX_CHOICES;
+    add("TITLE: %s\n", s_story_ch->title);
+    if (panels > 0) {   /* keep panels across Continue */
+        for (int i = 0; i < panels; i++)
+            if (s_story_ch->panels[i][0])
+                add("PANEL %d: %s\n", i + 1, s_story_ch->panels[i]);
     } else {
-        fprintf(f, "%s\n", s_story_ch->body);
+        add("%s\n", s_story_ch->body);
     }
-    fprintf(f, "OPTIONS:\n");
-    for (int i = 0; i < s_story_ch->choice_count; i++)
-        fprintf(f, "%d. %s\n", i + 1, s_story_ch->choices[i]);
-    if (fclose(f) == 0) { remove(path); rename(tmp, path); }
-    else remove(tmp);
+    add("OPTIONS:\n");
+    for (int i = 0; i < choices; i++)
+        add("%d. %s\n", i + 1, s_story_ch->choices[i]);
+    if (ok) story_write_file(path, buf, used);
+    free(buf);
 }
 
 static bool story_load_cached(void)
@@ -8955,11 +9050,13 @@ static void render_story_read(Screen &screen)
                  s_story_status, (unsigned)ms.elapsed_s);
     else
         strlcpy(stat, s_story_status, sizeof(stat));
-    draw_wrapped(16, 116, g_w - 32, FONT_M14, stat, 1, 0, false,
-                 Color::DarkGray);
+    char stat_fit[160];
+    ellipsize_to(stat_fit, sizeof(stat_fit), FONT_M14, stat, g_w - 32);
+    draw_text(16, 116, FONT_M14, stat_fit, Color::DarkGray);
 
     const int opt_h = 52, opt_gap = 8;
     int n_opt = s_story_ch->choice_count;
+    if (n_opt > PICCO_STORY_MAX_CHOICES) n_opt = PICCO_STORY_MAX_CHOICES;
     int opt_top = g_h - 64 - n_opt * (opt_h + opt_gap);
     if (manga) {
         /* 2x2 panel frames: dash art + dialogue caption per panel. */
