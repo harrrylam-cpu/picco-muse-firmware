@@ -181,7 +181,13 @@ static void release_heavy_locked(void)
     s_heavy_held = false;
     if (s_sync_paused_by_us) {
         s_sync_paused_by_us = false;
-        if (!picco_heavy_transfer(PICCO_HEAVY_DASH, PICCO_HEAVY_SYNC))
+        /* Only hand back to a sync that is still there: transferring
+         * to a finished sync leaks the slot forever. (Sync's finish
+         * also waits for this hand-back, so running is the norm.) */
+        picco_sync_status_t sy;
+        picco_sync_get_status(&sy);
+        if (!sy.running ||
+            !picco_heavy_transfer(PICCO_HEAVY_DASH, PICCO_HEAVY_SYNC))
             picco_heavy_release(PICCO_HEAVY_DASH);
         picco_sync_pause_for_dash(false);
         ESP_LOGI(TAG, "dash heavy slot handed back: sync resumed");

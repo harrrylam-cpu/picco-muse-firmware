@@ -3,6 +3,7 @@
  */
 #include "picco_ai.h"
 #include "picco_ai_parse.h"
+#include "picco_heavy.h"
 #include "picco_task.h"
 #include "picco_sync.h"
 
@@ -178,6 +179,7 @@ done:
         s_st.sugg_seq++;
     }
     s_quiet = false;
+    picco_heavy_release(PICCO_HEAVY_AI);   /* before busy clears: no second job under us */
     __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     s_st.busy = false;
     s_st.seq++;
@@ -196,7 +198,18 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     if (!picco_ai_task_valid(task)) return ESP_ERR_INVALID_ARG;
     if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
         return ESP_ERR_INVALID_STATE;
+    /* One heavy TLS job at a time: Ask/translate used to run its
+     * 8K-buffer TLS straight through sync/OTA/cards. */
+    if (!picco_heavy_claim(PICCO_HEAVY_AI)) {
+        char m[80];
+        snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        set_status(m);
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!picco_ai_configured()) {
+        picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         set_status("Set up your Apps Script first (Connect)");
         return ESP_ERR_INVALID_STATE;
@@ -206,6 +219,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
     if (question) picco_ai_copy_utf8(s_q, AI_Q_MAX + 1, question);
     if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
@@ -213,6 +227,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
         free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
         set_status("Out of memory");
@@ -225,13 +240,19 @@ esp_err_t picco_ai_suggest_start(const char *context)
 {
     if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
         return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_AI)) {
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        return ESP_ERR_INVALID_STATE;   /* quiet job: never queue behind TLS */
+    }
     if (!picco_ai_configured()) {
+        picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_INVALID_STATE;
     }
     s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
     if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     strlcpy(s_task, "suggest", sizeof(s_task));
@@ -239,6 +260,7 @@ esp_err_t picco_ai_suggest_start(const char *context)
     s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
         free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+        picco_heavy_release(PICCO_HEAVY_AI);
         s_quiet = false;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_NO_MEM;

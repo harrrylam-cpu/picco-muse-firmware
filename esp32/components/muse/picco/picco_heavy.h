@@ -30,9 +30,19 @@ typedef enum {
     PICCO_HEAVY_COMICS,
     PICCO_HEAVY_SOURCES,
     PICCO_HEAVY_OTA,
+    PICCO_HEAVY_AI,      /* Ask dash / translate (Apps Script TLS) */
+    PICCO_HEAVY_STORE,   /* store + weather/dashboard text fetch */
+    PICCO_HEAVY_PAIR,    /* sign-in code poll */
+    PICCO_HEAVY_LOGS,    /* async crash-log upload */
 } picco_heavy_t;
 
-/* Claim the slot. True if free (or already ours). */
+/* Claim the slot. True only if it was free: re-claiming our own
+ * owner used to succeed, so a starter that slipped past a busy
+ * flag cleared just before release spawned a second job, and the
+ * first worker's release then freed the slot under it. Every
+ * starter already guards with its own busy flag; a claim that
+ * fails because the previous job is still releasing is a busy
+ * answer, not a second job. */
 bool picco_heavy_claim(picco_heavy_t who);
 /* Release only if we own it. */
 void picco_heavy_release(picco_heavy_t who);

@@ -8,9 +8,7 @@ bool picco_heavy_claim(picco_heavy_t who)
 {
     if (who == PICCO_HEAVY_NONE) return false;   /* NONE is not an owner */
     int expected = PICCO_HEAVY_NONE;
-    if (atomic_compare_exchange_strong(&s_owner, &expected, (int)who))
-        return true;
-    return expected == (int)who;
+    return atomic_compare_exchange_strong(&s_owner, &expected, (int)who);
 }
 
 void picco_heavy_release(picco_heavy_t who)
@@ -45,6 +43,10 @@ const char *picco_heavy_name(picco_heavy_t who)
     case PICCO_HEAVY_COMICS: return "Comics";
     case PICCO_HEAVY_SOURCES: return "Sources";
     case PICCO_HEAVY_OTA: return "Update";
+    case PICCO_HEAVY_AI: return "Ask dash";
+    case PICCO_HEAVY_STORE: return "Store";
+    case PICCO_HEAVY_PAIR: return "Sign-in";
+    case PICCO_HEAVY_LOGS: return "Log upload";
     default: return "none";
     }
 }

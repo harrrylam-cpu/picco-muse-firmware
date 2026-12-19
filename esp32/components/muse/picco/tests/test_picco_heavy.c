@@ -9,7 +9,8 @@ int main(void)
 {
     assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
     assert(picco_heavy_claim(PICCO_HEAVY_SYNC));
-    assert(picco_heavy_claim(PICCO_HEAVY_SYNC));      /* re-claim ours */
+    assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));     /* strict: no re-claim,
+        a second starter must not spawn under the running job */
     assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* exclusive */
     assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));
     assert(!picco_heavy_transfer(PICCO_HEAVY_CARDS, PICCO_HEAVY_DASH));
@@ -55,6 +56,20 @@ int main(void)
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_COMICS), "Comics") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_SOURCES), "Sources") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_OTA), "Update") == 0);
+    /* Ask/store/pair/logs TLS jobs claim too (they used to overlap). */
+    const picco_heavy_t late[] = {PICCO_HEAVY_AI, PICCO_HEAVY_STORE,
+                                  PICCO_HEAVY_PAIR, PICCO_HEAVY_LOGS};
+    for (int i = 0; i < 4; i++) {
+        assert(picco_heavy_claim(late[i]));
+        assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));
+        assert(!picco_heavy_claim(late[i]));          /* strict for them too */
+        picco_heavy_release(late[i]);
+        assert(picco_heavy_owner() == PICCO_HEAVY_NONE);
+    }
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_AI), "Ask dash") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_STORE), "Store") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_PAIR), "Sign-in") == 0);
+    assert(strcmp(picco_heavy_name(PICCO_HEAVY_LOGS), "Log upload") == 0);
     printf("test_picco_heavy: ok\n");
     return 0;
 }

@@ -7,6 +7,7 @@
  *   happened just before it.
  */
 #include "picco_logs.h"
+#include "picco_heavy.h"
 #include "picco_safemode.h"
 #include "picco_sync.h"
 #include "picco_http.h"
@@ -312,8 +313,19 @@ const char *picco_logs_reset_reason(void) { return reason_text(s_reason); }
 
 static void upload_task(void *arg)
 {
+    /* Async upload claims the heavy slot: crash-log TLS used to run
+     * straight through whatever sync/cards/OTA started after it.
+     * (The synchronous sync-finish upload already holds SYNC and
+     * must not claim.) Busy: skip; the caller retries in 2 min. */
+    if (!picco_heavy_claim(PICCO_HEAVY_LOGS)) {
+        ESP_LOGI("picco.logs", "log upload deferred: %s running",
+                 picco_heavy_name(picco_heavy_owner()));
+        picco_task_exit();
+        return;
+    }
     /* picco_logs_upload claims/releases s_uploading itself. */
     bool ok = picco_logs_upload((const char *)arg);
+    picco_heavy_release(PICCO_HEAVY_LOGS);
     ESP_LOGI("picco.logs", "log upload %s", ok ? "stored in Drive" : "failed");
     picco_task_exit();
 }

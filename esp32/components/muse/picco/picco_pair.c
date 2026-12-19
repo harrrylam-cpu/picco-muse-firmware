@@ -2,6 +2,7 @@
  * BOOX Picco — Apps Script pairing client.
  */
 #include "picco_pair.h"
+#include "picco_heavy.h"
 #include "picco_pair_parse.h"
 #include "picco_sync.h"
 
@@ -182,6 +183,7 @@ static void pair_task(void *arg)
     }
     if (!s_cancel) set_status("Timed out. Open sign-in again");
 done:
+    picco_heavy_release(PICCO_HEAVY_PAIR);   /* before busy clears */
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
@@ -192,6 +194,16 @@ done:
 esp_err_t picco_pair_start(void)
 {
     if (s_busy) return ESP_ERR_INVALID_STATE;
+    /* The 10-minute poll is TLS every few seconds: claim the heavy
+     * slot so sync/cards/OTA cannot overlap it (and it cannot start
+     * through them). A busy refusal names the job; tap again after. */
+    if (!picco_heavy_claim(PICCO_HEAVY_PAIR)) {
+        char m[80];
+        snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        set_status(m);
+        return ESP_ERR_INVALID_STATE;
+    }
     s_busy = true;
     s_cancel = false;
     s_st.busy = true;
@@ -204,6 +216,7 @@ esp_err_t picco_pair_start(void)
     if (xTaskCreate(pair_task, "picco_pair", 8192, NULL, 3, NULL) == pdPASS) return ESP_OK;
     s_psram_task = true;
     if (xTaskCreateWithCaps(pair_task, "picco_pair", 10240, NULL, 3, NULL, MALLOC_CAP_SPIRAM) == pdPASS) return ESP_OK;
+    picco_heavy_release(PICCO_HEAVY_PAIR);
     s_busy = false;
     s_st.busy = false;
     set_status("Out of memory. Turn Bluetooth off in Settings and try again");

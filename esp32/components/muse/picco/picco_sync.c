@@ -464,6 +464,14 @@ static void finish(bool ok, const char *msg)
 {
     s_finishing = true;   /* a Stop tap now must not overwrite the result */
     http_reuse_close();   /* don't hold a TLS connection between syncs */
+    /* Stopped while parked for dash: dash owns the heavy slot and
+     * will transfer it back to SYNC when the turn ends. Exiting
+     * now would leak the slot to a dead sync (nothing could ever
+     * claim it again) and the log upload below would overlap the
+     * dash turn. Wait for the hand-back; dash unparks us after
+     * transferring, which clears s_pause_req. */
+    while (s_pause_req && picco_heavy_owner() == PICCO_HEAVY_DASH)
+        vTaskDelay(pdMS_TO_TICKS(100));
     s_pause_req = false;
     s_paused = false;
     seen_free();

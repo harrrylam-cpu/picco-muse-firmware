@@ -1456,6 +1456,7 @@ static const char * heavy_busy_what(void)
     if (s_opds_busy) return "Catalog";
     if (s_comic_busy || s_offline_comics_busy) return "Comics";
     if (s_reddit_busy) return "Reddit";
+    if (picco_ai_busy()) return "Ask dash";
     if (picco_apicards_busy()) return "Cards";
     if (picco_briefing_busy()) return "Briefing";
     if (picco_heavy_owner() != PICCO_HEAVY_NONE)
@@ -7344,8 +7345,17 @@ static void assist_send_now(const char *task, const char *question)
         if (e == ESP_OK)
             picco_ai_copy_utf8(s_last_q, sizeof(s_last_q),
                                question && question[0] ? question : task);
-        else if (e == ESP_ERR_INVALID_STATE && picco_ai_configured())
-            toast("One moment: still thinking");
+        else if (e == ESP_ERR_INVALID_STATE && picco_ai_configured()) {
+            /* Heavy-slot refusal names the job; only our own job is
+             * "still thinking". */
+            picco_heavy_t owner = picco_heavy_owner();
+            if (owner != PICCO_HEAVY_NONE && owner != PICCO_HEAVY_AI) {
+                char m[80];
+                snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
+                         picco_heavy_name(owner));
+                toast(m);
+            } else toast("One moment: still thinking");
+        }
         else if (e == ESP_ERR_NO_MEM)
             toast("Out of memory - try again");
         return;
@@ -7369,8 +7379,16 @@ static void assist_send_now(const char *task, const char *question)
     esp_err_t e = picco_ai_start("follow", question ? question : "", ctx);
     if (e == ESP_OK)
         picco_ai_copy_utf8(s_last_q, sizeof(s_last_q), question ? question : "");
-    else toast(picco_ai_busy() ? "One moment: still thinking"
-                               : "Couldn't send - try again");
+    else if (picco_ai_busy()) toast("One moment: still thinking");
+    else {
+        picco_heavy_t owner = picco_heavy_owner();
+        if (owner != PICCO_HEAVY_NONE && owner != PICCO_HEAVY_AI) {
+            char m[80];
+            snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
+                     picco_heavy_name(owner));
+            toast(m);
+        } else toast("Couldn't send - try again");
+    }
     free(ctx);
 }
 

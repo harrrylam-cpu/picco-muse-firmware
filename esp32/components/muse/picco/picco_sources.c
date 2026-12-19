@@ -294,12 +294,12 @@ static void sources_task(void *arg)
         free(s_arg_url);
         s_arg_url = NULL;
     }
+    picco_heavy_release(PICCO_HEAVY_SOURCES);   /* before busy clears */
     picco_sources_lock();
     s_status.ok = ok;
     s_status.busy = false;
     s_status.seq++;
     picco_sources_unlock();
-    picco_heavy_release(PICCO_HEAVY_SOURCES);
     picco_task_exit();
 }
 
@@ -310,25 +310,32 @@ static esp_err_t start_job(job_t job, const char *msg)
         set_msg("Sign in with Google first");
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_status.busy) return ESP_ERR_INVALID_STATE;
+    /* Busy check-and-set under the lock, before the claim: the
+     * unlocked check let a starter in while the previous worker
+     * was between busy=false and releasing the slot. */
+    picco_sources_lock();
+    bool already = s_status.busy;
+    if (!already) s_status.busy = true;
+    picco_sources_unlock();
+    if (already) return ESP_ERR_INVALID_STATE;
     /* One heavy TLS job at a time: a sources fetch must not overlap
      * sync/dash/cards (opening Sync & Sources auto-refreshes). */
     if (!picco_heavy_claim(PICCO_HEAVY_SOURCES)) {
         char busy_msg[72];
         snprintf(busy_msg, sizeof(busy_msg), "Busy: %s running - try again in a bit",
                  picco_heavy_name(picco_heavy_owner()));
-        set_msg(busy_msg);
-        return ESP_ERR_INVALID_STATE;
-    }
-    picco_sources_lock();
-    s_status.busy = true;
-    picco_sources_unlock();
-    set_msg(msg);
-    if (!picco_task_spawn(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3)) {
         picco_sources_lock();
         s_status.busy = false;
         picco_sources_unlock();
+        set_msg(busy_msg);
+        return ESP_ERR_INVALID_STATE;
+    }
+    set_msg(msg);
+    if (!picco_task_spawn(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3)) {
         picco_heavy_release(PICCO_HEAVY_SOURCES);
+        picco_sources_lock();
+        s_status.busy = false;
+        picco_sources_unlock();
         set_msg("Out of memory");
         return ESP_ERR_NO_MEM;
     }

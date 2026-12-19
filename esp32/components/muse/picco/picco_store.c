@@ -2,6 +2,7 @@
  * BOOX Picco — the Picco Store client.
  */
 #include "picco_store.h"
+#include "picco_heavy.h"
 #include "picco_task.h"
 #include "picco_hw.h"
 
@@ -237,6 +238,7 @@ int picco_store_items(picco_store_item_t *out, int max)
 
 static void finish(void)
 {
+    picco_heavy_release(PICCO_HEAVY_STORE);   /* before busy clears */
     s_busy = false;
     s_st.busy = false;
     s_st.seq++;
@@ -358,15 +360,30 @@ static void text_task(void *arg)
 
 static esp_err_t spawn(TaskFunction_t fn, const char *name, const char *kind)
 {
-    if (s_busy) return ESP_ERR_INVALID_STATE;
+    /* Atomic busy first (the plain check-then-set let two starters
+     * both through), then the heavy slot: store/weather/dashboard
+     * TLS used to overlap auto-sync/cards/OTA, which only the tap
+     * gate checked. Weather/dashboard keep their saved copy on a
+     * busy refusal; the status says who is running. */
+    if (__atomic_exchange_n((bool *)&s_busy, true, __ATOMIC_ACQ_REL))
+        return ESP_ERR_INVALID_STATE;
     if (!picco_sd_mounted()) {
+        __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
         set_status_for(kind, "Insert a microSD card");
         return ESP_ERR_INVALID_STATE;
     }
-    s_busy = true;
+    if (!picco_heavy_claim(PICCO_HEAVY_STORE)) {
+        char m[80];
+        snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
+        set_status_for(kind, m);
+        return ESP_ERR_INVALID_STATE;
+    }
     s_st.busy = true;
     if (!picco_task_spawn(fn, name, 8192, NULL, 3)) {
-        s_busy = false;
+        picco_heavy_release(PICCO_HEAVY_STORE);
+        __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
         return ESP_ERR_NO_MEM;
     }
