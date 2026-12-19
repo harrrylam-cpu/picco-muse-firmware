@@ -45,10 +45,48 @@ static inline void picco_ai_copy_utf8(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
+/* The request URL carries the sync token: Apps Script is https-only,
+ * so a stored http:// (or schemeless) URL would send it in clear.
+ * Scheme match is case-insensitive; the caller lowercases it so the
+ * redirect follower's https check sees it too. Host required. */
+static inline bool picco_ai_url_https(const char *url)
+{
+    if (!url) return false;
+    const char *want = "https://";
+    for (int i = 0; i < 8; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != want[i]) return false;
+    }
+    const char *host = url + 8;
+    if (!*host || *host == '/' || *host == '?' || *host == '#') return false;
+    for (const char *q = url; *q; q++)
+        if ((unsigned char)*q <= 0x20 || (unsigned char)*q == 0x7F ||
+            *q == '"' || *q == '\\') return false;
+    return true;
+}
+
+/* Answer text: UTF-8-safe cut, then drop CRs (CRLF would double-space
+ * every line) and blank other controls that render as tofu. Newlines
+ * and tabs stay. */
+static inline void picco_ai_copy_answer(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    picco_ai_copy_utf8(dst, cap, src ? src : "");
+    char *w = dst;
+    for (char *r = dst; *r; r++) {
+        unsigned char c = (unsigned char)*r;
+        if (c == '\r') continue;
+        *w++ = (c < 0x20 && c != '\n' && c != '\t') || c == 0x7F ? ' ' : *r;
+    }
+    *w = '\0';
+}
+
 /* Status line: one line of printable text (script error strings can
  * carry newlines/controls that render as tofu). UTF-8 safe cut. */
 static inline void picco_ai_copy_status(char *dst, size_t cap, const char *src)
 {
+    if (!dst || cap == 0) return;
     picco_ai_copy_utf8(dst, cap, src ? src : "");
     for (char *p = dst; *p; p++)
         if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7F) *p = ' ';

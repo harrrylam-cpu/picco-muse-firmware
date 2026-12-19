@@ -33,23 +33,6 @@ static char *s_text;           /* PSRAM */
 static char *s_sugg;           /* PSRAM: suggested questions, one per line */
 static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
 
-typedef struct { char *buf; size_t len; } body_t;
-
-static esp_err_t on_http(esp_http_client_event_t *ev)
-{
-    body_t *b = (body_t *)ev->user_data;
-    if (ev->event_id == HTTP_EVENT_ON_DATA && b && b->buf && ev->data &&
-        ev->data_len > 0 &&
-        !picco_http_is_redirect(ev->client)) {
-        size_t n = (size_t)ev->data_len;
-        if (b->len + n >= AI_REPLY_MAX) n = AI_REPLY_MAX - 1 - b->len;
-        memcpy(b->buf + b->len, ev->data, n);
-        b->len += n;
-        b->buf[b->len] = '\0';
-    }
-    return ESP_OK;
-}
-
 static void url_encode(const char *in, char *out, size_t cap)
 {
     static const char HEX[] = "0123456789ABCDEF";
@@ -81,17 +64,26 @@ static void ai_task(void *arg)
     char *eq = (char *)heap_caps_malloc(AI_Q_MAX * 3 + 1, MALLOC_CAP_SPIRAM);
     char *ec = (char *)heap_caps_malloc(AI_CTX_MAX * 3 + 1, MALLOC_CAP_SPIRAM);
     char *etok = (char *)heap_caps_malloc(128 * 3 + 1, MALLOC_CAP_SPIRAM);
-    body_t body = {(char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM), 0};
+    char *body_buf = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
+    size_t body_len = 0;
+    bool too_big = false;
     const bool quiet = s_quiet;
     picco_ai_status_t keep = s_st;   /* restored after quiet work */
     if (!quiet) s_st.ok = false;   /* quiet: Follow stays visible */
-    if (!url || !eq || !ec || !etok || !body.buf) {
+    if (!url || !eq || !ec || !etok || !body_buf) {
         set_status("Out of memory");
     } else {
-        body.buf[0] = '\0';
+        body_buf[0] = '\0';
         url_encode(s_q ? s_q : "", eq, AI_Q_MAX * 3 + 1);
         url_encode(s_ctx ? s_ctx : "", ec, AI_CTX_MAX * 3 + 1);
         url_encode(token, etok, 128 * 3 + 1);
+        if (!picco_ai_url_https(gas)) {
+            /* The token rides in this URL: never send it over http. */
+            set_status("Apps Script URL must start https://");
+            goto done;
+        }
+        for (int i = 0; i < 5; i++)   /* follower checks lowercase https */
+            if (gas[i] >= 'A' && gas[i] <= 'Z') gas[i] = (char)(gas[i] - 'A' + 'a');
         int un = snprintf(url, 8192, "%s%saction=ai&token=%s&task=%s&q=%s&ctx=%s",
                           gas, strchr(gas, '?') ? "&" : "?", etok, s_task, eq, ec);
         if (un < 0 || un >= 8192) {   /* a cut URL asks the wrong thing */
@@ -100,8 +92,6 @@ static void ai_task(void *arg)
         }
         esp_http_client_config_t cfg = {
             .url = url,
-            .event_handler = on_http,
-            .user_data = &body,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .timeout_ms = quiet ? 12000 : 45000,   /* suggestions must never hold Ask hostage */
             .max_redirection_count = 5,
@@ -109,25 +99,53 @@ static void ai_task(void *arg)
             .buffer_size_tx = 8192,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);
-        esp_err_t err = c ? esp_http_client_perform(c) : ESP_ERR_NO_MEM;
-        int code = c ? esp_http_client_get_status_code(c) : 0;
-        if (c) esp_http_client_cleanup(c);
-        if (err != ESP_OK || code != 200) {
-            ESP_LOGW(TAG, "ai request: %s, HTTP %d", esp_err_to_name(err), code);
-            set_status("Couldn't reach your Apps Script (Wi-Fi?)");
+        /* open_follow, not perform(): perform() follows redirects
+         * internally and would silently downgrade https -> http with
+         * the token in the URL; the follower rejects a downgrade
+         * before any body is read. Oversize/truncated replies fail
+         * honestly instead of parsing a clipped body. */
+        int code = c ? picco_http_open_follow(c) : 0;
+        bool read_ok = code == 200;
+        if (read_ok) {
+            int64_t want = esp_http_client_get_content_length(c);
+            if (want > AI_REPLY_MAX - 1) { too_big = true; read_ok = false; }
+            int r = 0;
+            while (read_ok && (r = esp_http_client_read(
+                       c, body_buf + body_len,
+                       (int)(AI_REPLY_MAX - 1 - body_len))) > 0) {
+                body_len += (size_t)r;
+                if (body_len >= AI_REPLY_MAX - 1) {
+                    char extra;
+                    if (esp_http_client_read(c, &extra, 1) > 0) too_big = true;
+                    break;
+                }
+            }
+            if (r < 0) read_ok = false;
+            if (want >= 0 && body_len != (size_t)want) read_ok = false;
+            body_buf[body_len] = '\0';
+        }
+        if (c) {
+            esp_http_client_close(c);
+            esp_http_client_cleanup(c);
+        }
+        if (!read_ok) {
+            ESP_LOGW(TAG, "ai request: HTTP %d, body %u B%s", code,
+                     (unsigned)body_len, too_big ? " (too big)" : "");
+            set_status(too_big ? "Reply too long for the Picco"
+                               : "Couldn't reach your Apps Script (Wi-Fi?)");
         } else {
-            cJSON *r = cJSON_Parse(body.buf);
+            cJSON *r = cJSON_Parse(body_buf);
             const cJSON *ok = r ? cJSON_GetObjectItem(r, "ok") : NULL;
             const cJSON *text = r ? cJSON_GetObjectItem(r, "text") : NULL;
             const cJSON *e = r ? cJSON_GetObjectItem(r, "error") : NULL;
             if (quiet && cJSON_IsTrue(ok) && cJSON_IsString(text)) {
                 if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                if (s_sugg) picco_ai_copy_utf8(s_sugg, 512, text->valuestring);
+                if (s_sugg) picco_ai_copy_answer(s_sugg, 512, text->valuestring);
             } else if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
                        text->valuestring[0]) {
                 if (!s_text) s_text = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
                 if (s_text) {
-                    picco_ai_copy_utf8(s_text, AI_REPLY_MAX, text->valuestring);
+                    picco_ai_copy_answer(s_text, AI_REPLY_MAX, text->valuestring);
                     s_st.ok = true;
                     set_status("Done");
                 } else {
@@ -139,9 +157,9 @@ static void ai_task(void *arg)
                     picco_ai_copy_status(m, sizeof(m), e->valuestring);
                 } else {
                     /* Not our JSON: say what it was, and log its start. */
-                    ESP_LOGW(TAG, "ai reply not understood (%u bytes): %.200s", (unsigned)body.len, body.buf ? body.buf : "");
-                    snprintf(m, sizeof(m), "%s", body.buf && body.buf[0] == '<' ? "The script sent a web page: deploy a new version"
-                                                 : body.len >= AI_REPLY_MAX - 1 ? "Reply too long for the Picco"
+                    ESP_LOGW(TAG, "ai reply not understood (%u bytes): %.200s", (unsigned)body_len, body_buf ? body_buf : "");
+                    snprintf(m, sizeof(m), "%s", body_buf && body_buf[0] == '<' ? "The script sent a web page: deploy a new version"
+                                                 : body_len >= AI_REPLY_MAX - 1 ? "Reply too long for the Picco"
                                                                                 : "Unexpected reply (see log)");
                 }
                 set_status(m);
@@ -150,7 +168,7 @@ static void ai_task(void *arg)
         }
     }
 done:
-    free(url); free(eq); free(ec); free(etok); free(body.buf);
+    free(url); free(eq); free(ec); free(etok); free(body_buf);
     free(s_q); free(s_ctx);
     s_q = s_ctx = NULL;
     if (quiet) {   /* the answer on screen and its status stay as they were */

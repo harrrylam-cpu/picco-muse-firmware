@@ -42,6 +42,27 @@ int main(void)
 
     picco_ai_copy_status(buf, sizeof(buf), "bad\nnews\t\x01here");
     CHECK(strcmp(buf, "bad news  here") == 0);
+    picco_ai_copy_status(NULL, 0, "x");   /* no crash */
+    picco_ai_copy_answer(NULL, 0, "x");
+
+    /* Token-bearing URL must be https with a host. */
+    CHECK(picco_ai_url_https("https://script.google.com/macros/s/x/exec"));
+    CHECK(picco_ai_url_https("HTTPS://script.google.com/exec"));
+    CHECK(!picco_ai_url_https("http://script.google.com/exec"));
+    CHECK(!picco_ai_url_https("script.google.com/exec"));
+    CHECK(!picco_ai_url_https("https://"));
+    CHECK(!picco_ai_url_https("https:///exec"));
+    CHECK(!picco_ai_url_https("https://exa mple.com/exec"));
+    CHECK(!picco_ai_url_https("https://example.com\\@evil.example/"));
+    CHECK(!picco_ai_url_https(NULL));
+    CHECK(!picco_ai_url_https("https:/\x01/example.com"));
+
+    /* Answer: CRLF collapses, controls blank, newline/tab stay. */
+    char ans[32];
+    picco_ai_copy_answer(ans, sizeof(ans), "one\r\ntwo\x01\x7f\tthree\n");
+    CHECK(strcmp(ans, "one\ntwo  \tthree\n") == 0);
+    picco_ai_copy_answer(ans, 6, "ab\xE2\x98\x83zz");
+    CHECK(strcmp(ans, "ab\xE2\x98\x83") == 0);
 
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_ai: all ok\n");

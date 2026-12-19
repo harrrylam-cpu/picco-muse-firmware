@@ -53,6 +53,7 @@ extern "C" {
 #include "picco_update.h"
 #include "picco_store.h"
 #include "picco_ai.h"
+#include "picco_ai_parse.h"
 #include "picco_pair.h"
 #include "picco_newsread.h"
 #include "picco_newsresume.h"
@@ -1218,6 +1219,8 @@ static bool s_assist_reader = false; /* opened from a book */
 static int s_assist_focus = 0;
 static size_t s_assist_scroll = 0;   /* into the answer */
 static size_t s_assist_next = 0;     /* where the next answer page starts */
+static size_t s_assist_hist[16];     /* answer page starts, for Up */
+static int s_assist_hist_n = 0;
 static uint32_t s_ai_seq_seen = 0;
 
 /* Sign-in QR code: modules of the current pairing URL, 1 byte each (PSRAM). */
@@ -6397,6 +6400,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_ASSIST) {
         int n;
         assist_actions(&n);
+        if (row >= n && picco_ai_busy() && !picco_ai_suggest_pending()) {
+            toast("One moment: still thinking");
+            return;
+        }
         if (row == n + 4) {   /* Refresh: new random set */
             ask_shuffle_prompts(s_assist_answering);
             request_draw();
@@ -6627,10 +6634,7 @@ static const AssistAction *assist_actions(int *n)
 {
     static AssistAction list[5];
     const AssistAction *base = s_assist_reader ? READER_ACTIONS : GENERAL_ACTIONS;
-    picco_ai_status_t st = {};
-    picco_ai_get_status(&st);
     int k = 0;
-    (void)st;
     for (int i = 0; i < 4; ++i) list[k++] = base[i];
     *n = k;
     return list;
@@ -6650,8 +6654,8 @@ static void assist_send_now(const char *task, const char *question)
     if (strcmp(task, "follow") != 0) {
         esp_err_t e = picco_ai_start(task, question, s_assist_ctx);
         if (e == ESP_OK)
-            strlcpy(s_last_q, question && question[0] ? question : task,
-                    sizeof(s_last_q));
+            picco_ai_copy_utf8(s_last_q, sizeof(s_last_q),
+                               question && question[0] ? question : task);
         else if (e == ESP_ERR_INVALID_STATE && picco_ai_configured())
             toast("One moment: still thinking");
         else if (e == ESP_ERR_NO_MEM)
@@ -6660,10 +6664,23 @@ static void assist_send_now(const char *task, const char *question)
     }
     char *ctx = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);
     if (!ctx) { toast("Out of memory - try again"); return; }
-    snprintf(ctx, 1300, "Earlier question: %.150s\nYour answer: %.650s\n%.400s", s_last_q, picco_ai_text(),
-             s_assist_ctx ? s_assist_ctx : "");
-    esp_err_t e = picco_ai_start("follow", question, ctx);
-    if (e == ESP_OK) strlcpy(s_last_q, question, sizeof(s_last_q));
+    /* Piecewise UTF-8-safe cuts: %.650s could split a character in
+     * the answer and send tofu back as the follow-up context. */
+    size_t len = (size_t)snprintf(ctx, 1300, "Earlier question: ");
+    auto add_piece = [&](const char *src, size_t cap, const char *sep) {
+        if (len >= 1299) return;
+        size_t room = 1300 - len;
+        if (room > cap) room = cap;
+        picco_ai_copy_utf8(ctx + len, room, src ? src : "");
+        len += strlen(ctx + len);
+        if (sep && len < 1299) len += (size_t)snprintf(ctx + len, 1300 - len, "%s", sep);
+    };
+    add_piece(s_last_q, 151, "\nYour answer: ");
+    add_piece(picco_ai_text(), 651, "\n");
+    add_piece(s_assist_ctx, 401, nullptr);
+    esp_err_t e = picco_ai_start("follow", question ? question : "", ctx);
+    if (e == ESP_OK)
+        picco_ai_copy_utf8(s_last_q, sizeof(s_last_q), question ? question : "");
     else toast(picco_ai_busy() ? "One moment: still thinking"
                                : "Couldn't send - try again");
     free(ctx);
@@ -6673,11 +6690,13 @@ static void assist_send_now(const char *task, const char *question)
 static void assist_send(const char *task, const char *question)
 {
     s_assist_scroll = 0;
+    s_assist_hist_n = 0;
     s_assist_answering = true;
     s_ask_prompts_set = false;   /* follow-up chips after the answer */
     if (picco_ai_suggest_pending()) {
         strlcpy(s_assist_pend_task, task, sizeof(s_assist_pend_task));
-        strlcpy(s_assist_pend_q, question ? question : "", sizeof(s_assist_pend_q));
+        picco_ai_copy_utf8(s_assist_pend_q, sizeof(s_assist_pend_q),
+                           question ? question : "");
         s_assist_pend = true;
         toast("One moment: queued");
         request_draw();
@@ -6686,10 +6705,10 @@ static void assist_send(const char *task, const char *question)
     assist_send_now(task, question);
 }
 
-static void open_assistant(void)
+static bool open_assistant(void)
 {
-    if (md_cancel_if_downloading()) return;
-    if (s_page == HUB_ASSIST) return;
+    if (md_cancel_if_downloading()) return false;
+    if (s_page == HUB_ASSIST) return true;
     s_assist_return = (s_page == HUB_BOOT || s_page == HUB_SLEEP || s_page == HUB_OPENING) ? HUB_HOME : s_page;
     s_assist_reader = s_page == HUB_TEXT_READ;
     if (!s_assist_ctx) s_assist_ctx = (char *)heap_caps_malloc(1400, MALLOC_CAP_SPIRAM);
@@ -6707,10 +6726,20 @@ static void open_assistant(void)
         }
     }
     s_assist_focus = 0;
-    s_assist_scroll = 0;
-    s_assist_answering = false;
-    ask_shuffle_prompts(false);   /* random tap prompts, instant */
+    /* Reopening while a question is still in flight (or queued) goes
+     * back to Thinking/its answer, not fresh prompts that would hide
+     * the reply when it lands. */
+    bool inflight = picco_ai_busy() || s_assist_pend;
+    if (!inflight) {
+        s_assist_scroll = 0;
+        s_assist_hist_n = 0;
+        s_assist_answering = false;
+        ask_shuffle_prompts(false);   /* random tap prompts, instant */
+    } else {
+        s_assist_answering = true;
+    }
     enter_page(HUB_ASSIST);
+    return true;
 }
 
 static void translate_page(bool to_cantonese)
@@ -6719,7 +6748,7 @@ static void translate_page(bool to_cantonese)
      * Jyutping or plain English. Uses the ask task + page context, so
      * it works with the deployed Code.gs as-is. */
     s_rmenu = false;
-    open_assistant();
+    if (!open_assistant()) return;   /* e.g. chapter download: no stale-context send */
     assist_send("ask", to_cantonese
         ? "Translate this page into Cantonese. Traditional characters first, then Jyutping with tone numbers, line by line. Plain text."
         : "Translate this page into plain English. If it is already English, rewrite it simply. Plain text.");
@@ -7187,10 +7216,22 @@ static void render_assist(Screen &screen)
     if (st.busy) {
         draw_pet(screen, g_w / 2 - 50, top + 60, 10, PET_THINK);
         draw_text_centered(g_w / 2, top + 190, FONT_M16, "Thinking...", Color::DarkGray);
+        const char *q = s_assist_pend ? s_assist_pend_q : s_last_q;
+        if (q[0]) {
+            char fit[96];
+            ellipsize_to(fit, sizeof(fit), FONT_M14, q, g_w - 56);
+            draw_text_centered(g_w / 2, top + 222, FONT_M14, fit, Color::DarkGray);
+        }
         return;
     }
     const char *ans = picco_ai_text();
     if (!s_assist_answering) {   /* just opened: questions to tap, written for now */
+        if (!picco_ai_configured()) {
+            draw_wrapped(30, top + 40, g_w - 60, FONT_M14,
+                         "Add your Apps Script URL and token, and a Gemini key in the script, to turn this on.", 4, 4, true,
+                         Color::DarkGray);
+            return;
+        }
         char sugg[4][72];
         int k = assist_suggestions(sugg);
         draw_text(22, top + 12, FONT_M14, "Try asking - tap one", Color::DarkGray);
@@ -7204,12 +7245,6 @@ static void render_assist(Screen &screen)
         }
         draw_button(screen, Rect{14, (int16_t)(top + 38 + k * 56), (int16_t)(g_w - 28), 48},
                     "Refresh prompts", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 4), true);
-        if (k) return;
-        if (!picco_ai_configured()) {
-            draw_wrapped(30, top + 40, g_w - 60, FONT_M14,
-                         "Add your Apps Script URL and token, and a Gemini key in the script, to turn this on.", 4, 4, true,
-                         Color::DarkGray);
-        }
         return;
     }
     if (!st.ok || !ans[0]) {
@@ -7219,14 +7254,16 @@ static void render_assist(Screen &screen)
                      4, 4, true, Color::DarkGray);
         return;
     }
-    if (s_assist_scroll >= strlen(ans)) s_assist_scroll = 0;
+    if (s_assist_scroll >= strlen(ans)) { s_assist_scroll = 0; s_assist_hist_n = 0; }
     const char *from = ans + s_assist_scroll;
     /* Reserve bottom for 4 follow-up chips + refresh (tap-only). */
     const int chips_top = g_h - 4 * 52 - 56;
     const char *end = draw_page(22, top + 16, g_w - 44, FONT_M16, from,
                                 (chips_top - top - 40) / (line_height(FONT_M16) + 6), 6);
     s_assist_next = (size_t)(end - ans);
-    if (*end) draw_text_centered(g_w / 2, chips_top - 26, FONT_M14, "Down: more", Color::DarkGray);
+    if (*end) draw_text_centered(g_w / 2, chips_top - 26, FONT_M14,
+                                 s_assist_hist_n ? "Down: more - Up: back" : "Down: more",
+                                 Color::DarkGray);
     char sugg[4][72];
     int k = assist_suggestions(sugg);
     for (int i = 0; i < k; ++i) {
@@ -7246,13 +7283,19 @@ static void assist_key(int key)
     int n;
     assist_actions(&n);
     const char *ans = picco_ai_text();
+    if (s_assist_focus < 0) s_assist_focus = 0;
+    if (s_assist_focus >= n) s_assist_focus = n - 1;
     if (key == PICCO_KEY_UP) {
-        if (s_assist_scroll > 0) s_assist_scroll = 0;
+        if (s_assist_hist_n > 0) s_assist_scroll = s_assist_hist[--s_assist_hist_n];
+        else if (s_assist_scroll > 0) s_assist_scroll = 0;
         else if (s_assist_focus > 0) s_assist_focus--;
     } else if (key == PICCO_KEY_DOWN) {
         if (s_assist_focus < n - 1) s_assist_focus++;
-        else if (ans[0] && s_assist_next < strlen(ans) && ans[s_assist_next])
+        else if (ans[0] && s_assist_next > s_assist_scroll &&
+                 s_assist_next < strlen(ans) && ans[s_assist_next]) {
+            if (s_assist_hist_n < 16) s_assist_hist[s_assist_hist_n++] = s_assist_scroll;
             s_assist_scroll = s_assist_next;
+        }
     } else {
         run_assist(s_assist_focus);
         return;
@@ -16254,7 +16297,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_KB_OK:
-        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) && s_kb_buf[0]) {
+        if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) &&
+            !s_kb_buf[strspn(s_kb_buf, " \t")]) {
+            toast("Type a question first");
+            request_draw();
+        } else if ((s_kb_target == KB_AI_ASK || s_kb_target == KB_AI_APP || s_kb_target == KB_AI_FOLLOW) && s_kb_buf[0]) {
             assist_send(s_kb_target == KB_AI_APP ? "app" : s_kb_target == KB_AI_FOLLOW ? "follow" : "ask", s_kb_buf);
             enter_page(HUB_ASSIST);
         } else if (s_kb_target == KB_SOURCE_URL && s_kb_buf[0]) {
@@ -17678,12 +17725,17 @@ static bool hub_tick_inner(void)
         }
     }
     if (s_active && s_page == HUB_ASSIST && !picco_ai_busy() &&
+        !s_assist_answering &&
         s_ask_rotate_us && now_us - s_ask_rotate_us > 15000000LL) {
         ask_shuffle_prompts(s_assist_answering);   /* rotating prompts */
         return true;
     }
     if (s_assist_pend && !picco_ai_busy()) {
         s_assist_pend = false;
+        s_assist_answering = true;   /* reopening Ask shows its answer */
+        s_assist_scroll = 0;
+        s_assist_hist_n = 0;
+        s_ask_prompts_set = false;
         assist_send_now(s_assist_pend_task, s_assist_pend_q);
         if (s_active && s_page == HUB_ASSIST) return true;
     }
