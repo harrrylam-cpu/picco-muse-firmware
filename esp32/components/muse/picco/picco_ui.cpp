@@ -56,6 +56,7 @@ extern "C" {
 #include "picco_usbdrive.h"
 #include "picco_sources.h"
 #include "picco_update.h"
+#include "picco_sleep_policy.h"
 #include "picco_store.h"
 #include "picco_ai.h"
 #include "picco_ai_parse.h"
@@ -1287,7 +1288,8 @@ static EXT_RAM_BSS_ATTR AppEntry s_apps[PICCO_APP_MAX];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 static int s_apps_hidden = 0;   /* valid app files past the grid cap */
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
-static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
+static HubPage s_updates_return = HUB_CONNECT;
+static int s_upd_ver_off = 0;   /* Updates version-list paging offset */   /* Back from Updates: Connect, or Home via its tile */
 /* Back = one level up, Home = home grid (Harry: they did the same).
  * Pages reachable from both Home and Apps remember where they came from. */
 static HubPage s_reddit_return = HUB_APPS;
@@ -4977,6 +4979,7 @@ static void activate_connect(int idx)
     }
     case 3:
         s_updates_return = HUB_CONNECT;
+        s_upd_ver_off = 0;
         picco_update_check_start();
         enter_page(HUB_UPDATES);
         break;
@@ -5014,6 +5017,8 @@ static void render_updates(Screen &screen)
     int n = 0;
     if (up.running && up.progress > 0)
         snprintf(rows[n].label, sizeof(rows[n].label), "Installing... %d%%", up.progress);
+    else if (up.running)
+        strlcpy(rows[n].label, "Working...", sizeof(rows[n].label));
     else if (up.update_available)
         strlcpy(rows[n].label, "Install update", sizeof(rows[n].label));
     else
@@ -5039,13 +5044,29 @@ static void render_updates(Screen &screen)
     }
     rows[n].enabled = !up.running;
     n++;
-    for (int i = 0; i < up.version_count && n < 8; ++i) {
-        char ver[48]; version_display(up.versions[i].version, ver, sizeof(ver));
+    /* 8 downloadable builds, 5 version rows: page 4 + Older/Newer
+     * instead of silently hiding builds 6-8. */
+    if (s_upd_ver_off >= up.version_count) s_upd_ver_off = 0;
+    int ver_show = up.version_count - s_upd_ver_off;
+    bool ver_more = up.version_count > 5;
+    if (ver_more && ver_show > 4) ver_show = 4;
+    for (int i = 0; i < ver_show && n < 8; ++i) {
+        int vi = s_upd_ver_off + i;
+        char ver[48]; version_display(up.versions[vi].version, ver, sizeof(ver));
         snprintf(rows[n].label, sizeof(rows[n].label), "%.30s%s%s", ver,
-                 up.versions[i].is_running ? "  (running)" : "",
-                 up.versions[i].is_pinned ? "  (pinned)" : "");
-        strlcpy(rows[n].sub, up.versions[i].is_running ? "This build" : "Tap to install and pin", sizeof(rows[n].sub));
-        rows[n].enabled = !up.versions[i].is_running && !up.running;
+                 up.versions[vi].is_running ? "  (running)" : "",
+                 up.versions[vi].is_pinned ? "  (pinned)" : "");
+        strlcpy(rows[n].sub, up.versions[vi].is_running ? "This build" : "Tap to install and pin", sizeof(rows[n].sub));
+        rows[n].enabled = !up.versions[vi].is_running && !up.running;
+        n++;
+    }
+    if (ver_more && n < 8) {
+        bool last_page = s_upd_ver_off + 4 >= up.version_count;
+        strlcpy(rows[n].label, last_page ? "Newer versions" : "Older versions",
+                sizeof(rows[n].label));
+        snprintf(rows[n].sub, sizeof(rows[n].sub), "Showing %d-%d of %d builds",
+                 s_upd_ver_off + 1, s_upd_ver_off + ver_show, up.version_count);
+        rows[n].enabled = !up.running;
         n++;
     }
     if (up.version_count == 0) {
@@ -5063,6 +5084,11 @@ static void render_updates(Screen &screen)
         draw_text(r.x + 16, r.y + 42, FONT_M14, sub, rows[i].enabled ? Color::Black : Color::DarkGray);
         if (rows[i].enabled)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i));
+        if (i == 0 && up.running && up.progress > 0) {
+            Rect bar{(int16_t)(r.x + 16), (int16_t)(r.y + r.height - 12),
+                     (int16_t)((r.width - 32) * up.progress / 100), 6};
+            if (bar.width > 0) t.fill(bar, Paint::solid(Color::Black), 3);
+        }
     }
 }
 
@@ -5078,25 +5104,30 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
     }
     if (row == 0) {
         if (up.update_available && up.ota_ready) {
-            if (picco_update_install_start(false) == ESP_OK) toast("Installing the update");
+            toast(picco_update_install_start(false) == ESP_OK
+                      ? "Installing the update" : "Can't install right now");
         } else {
-            picco_update_check_start();
-            toast("Checking for updates");
+            toast(picco_update_check_start() == ESP_OK
+                      ? "Checking for updates" : "Busy - try again in a bit");
         }
     } else if (row == 1) {
         if (picco_update_revert_previous_start() == ESP_OK) toast("Reverting to previous build");
         else toast("Can't revert right now");
     } else if (row == 2) {
-        if (up.pin_version[0]) {
-            picco_update_set_pin(nullptr);
-            toast("Unpinned: following latest");
-        } else {
-            picco_update_set_pin(esp_app_get_description()->version);
-            toast("Pinned to this version");
+        esp_err_t e = up.pin_version[0]
+            ? picco_update_set_pin(nullptr)
+            : picco_update_set_pin(esp_app_get_description()->version);
+        if (e != ESP_OK) toast("Couldn't save the pin");
+        else {
+            toast(up.pin_version[0] ? "Unpinned: following latest"
+                                    : "Pinned to this version");
+            picco_update_check_start();
         }
-        picco_update_check_start();
+    } else if (row == 7 && up.version_count > 5) {
+        s_upd_ver_off = (s_upd_ver_off + 4 >= up.version_count)
+                            ? 0 : s_upd_ver_off + 4;
     } else if (row >= 3) {
-        int idx = row - 3;
+        int idx = s_upd_ver_off + row - 3;
         if (idx < up.version_count &&
             picco_update_install_version_start(idx) == ESP_OK)
             toast("Installing that version");
@@ -5179,8 +5210,8 @@ static void activate_safe(int row)
         else toast("Can't revert right now");
         break;
     case 1:
-        picco_update_set_pin(esp_app_get_description()->version);
-        toast("Pinned to this version");
+        toast(picco_update_set_pin(esp_app_get_description()->version) == ESP_OK
+                  ? "Pinned to this version" : "Couldn't save the pin");
         break;
     case 2:
         /* Manual check only: installing is a deliberate tap on Updates,
@@ -5190,8 +5221,8 @@ static void activate_safe(int row)
             enter_page(HUB_UPDATES);
             return;
         }
-        picco_update_check_start();
-        toast("Checking for updates");
+        toast(picco_update_check_start() == ESP_OK
+                  ? "Checking for updates" : "Busy - try again in a bit");
         break;
     case 3:
         toast("Clearing safe mode");
@@ -17408,6 +17439,7 @@ static void activate_tile(int idx)
     case HI_APPS_STORE: open_apps_store(); break;   /* installed first, Get more below */
     case HI_UPDATES:
         s_updates_return = HUB_HOME;
+        s_upd_ver_off = 0;
         picco_update_check_start();
         enter_page(HUB_UPDATES);
         break;
@@ -18290,6 +18322,10 @@ void picco_hub_setup(App &app)
     }
     if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
     if (timer_wake) {
+        muse_power_t pw = muse_state_power();
+        ESP_LOGI("picco.hub", "timer wake: battery %d%% %dmV %s",
+                 pw.battery_pct, pw.battery_mv,
+                 (pw.usb || pw.charging) ? "plugged" : "unplugged");
         s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
@@ -18932,39 +18968,24 @@ bool picco_hub_key(int key)
     return true;
 }
 
-/* Battery guardian: 0 normal, 1 low (skip quiet work, wake rarely),
- * 2 critical (no timer wake). mV first — honest even on the linear pct
- * curve; unknown readings never block sync (a dead ADC must not brick
- * hands-off updates). USB/charging always normal. Manual sync/OTA are
- * never gated: Harry present = Harry decides. */
-static int battery_guard_level(void)
-{
-    muse_power_t pw = muse_state_power();
-    if (pw.usb || pw.charging) return 0;
-    if (pw.battery_mv > 0 && pw.battery_mv < 3000) return 0;  /* bogus */
-    if (pw.battery_mv >= 3000) {   /* <3.0 V while running = sense fault, unknown */
-        if (pw.battery_mv < 3500) return 2;
-        if (pw.battery_mv < 3650) return 1;
-        return 0;
-    }
-    if (pw.battery_pct >= 0) {
-        if (pw.battery_pct < 8) return 2;
-        if (pw.battery_pct < 15) return 1;
-    }
-    return 0;
-}
+/* Sleep wake budget: picco_sleep_policy.h (Harry's 50% rule). */
 
 /* While asleep the Picco wakes on a timer: every auto-sync interval (to sync)
- * and, with the dash sleep screen, every 30 min (a new dream). "Keep the page"
- * isn't woken: redrawing would replace the page it keeps. */
+ * and, with the dash sleep screen, for a new dream/photo. Unplugged at/below
+ * 50% there is no timer wake at all (week standby). "Keep the page" isn't
+ * woken: redrawing would replace the page it keeps. */
 static void arm_sleep_timer(void)
 {
     uint64_t next_us = 0;
+    muse_power_t pw = muse_state_power();
+    bool plugged = pw.usb || pw.charging;
     if (picco_safemode_active()) { picco_sleep_set_timer(0); return; }   /* no timer wakes in safe mode */
-    /* Dash cards and the photo frame both advance by time slot:
-     * without the wake, the frame only changed when autosync
-     * happened to run. */
-    if (s_cfg.sleep == 3 || s_cfg.sleep == 4) next_us = 30ULL * 60 * 1000000;
+    /* Dash cards and the photo frame both advance by time slot.
+     * Plugged in they turn every 30 min; unplugged every 2 h - a
+     * boot + Wi-Fi join just to change a dream is the expensive
+     * part, and Harry's target is a week at >=50%. */
+    if (s_cfg.sleep == 3 || s_cfg.sleep == 4)
+        next_us = (uint64_t)(plugged ? 30 : 120) * 60 * 1000000;
     if (s_autosync && s_autosync <= 3 && s_cfg.sleep != 2 && picco_sync_configured()) {
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
@@ -18981,10 +19002,22 @@ static void arm_sleep_timer(void)
         uint64_t night_us = (uint64_t)(until + 2) * 60 * 1000000ULL;
         if (!next_us || night_us > next_us) next_us = night_us;
     }
-    int guard = battery_guard_level();
-    if (guard == 2) next_us = 0;   /* critical: Power/USB plug-in still wakes */
-    else if (guard == 1 && next_us && next_us < 6ULL * 3600 * 1000000)
-        next_us = 6ULL * 3600 * 1000000;   /* low: check in rarely; a charge restores cadence */
+    /* Harry's 50% rule (picco_sleep_policy.h): above 50% sleep
+     * wakes may spend battery on sync/OTA; at/below 50% no timer
+     * wake at all unless plugged in - Power still wakes, and a
+     * week in a drawer ends at >=50%. 51-55% stretches to 6 h. */
+    if (next_us) {
+        int mins = (int)(next_us / 60000000ULL);
+        int want = picco_sleep_wake_minutes(plugged, pw.battery_pct,
+                                            pw.battery_mv, mins);
+        next_us = (uint64_t)want * 60 * 1000000;
+    }
+    ESP_LOGI("picco.hub", "sleep: battery %d%% %dmV %s, next timer wake %s",
+             pw.battery_pct, pw.battery_mv, plugged ? "plugged" : "unplugged",
+             next_us ? "armed" : "none (preservation/off)");
+    if (next_us)
+        ESP_LOGI("picco.hub", "sleep: wake in %llu min",
+                 (unsigned long long)(next_us / 60000000ULL));
     picco_sleep_set_timer(next_us);   /* 0: no timer wake (the board clears light sleep's) */
 }
 
@@ -19021,13 +19054,50 @@ static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
     static int64_t s_deadline = 0;
-    static bool s_stop_sent = false;   /* 1 h cap stop, once per sync */
+    static int64_t s_quiet_start_us = 0;
+    static bool s_stop_sent = false;   /* sync cap stop, once per sync */
+    /* Last quiet-work epoch across deep sleeps: a dream/photo wake
+     * between autosync slots must not rerun the whole sync +
+     * briefing + cards + OTA sequence (it used to, every 30 min). */
+    static RTC_NOINIT_ATTR uint32_t s_last_quiet_magic, s_last_quiet_epoch;
     if (s_state == 2) return false;
     if (!s_autosync || !picco_sync_configured() || !picco_sd_mounted()) { s_state = 2; return false; }
-    if (s_state == 0 && battery_guard_level() > 0) {
-        /* Low battery: skip the quiet sync/briefing/OTA and go straight
-         * back to sleep. Not a sync — no healthy mark, no timestamps. */
-        ESP_LOGI("picco.hub", "battery guardian: quiet wake skipped, battery low");
+    muse_power_t pw = muse_state_power();
+    bool plugged = pw.usb || pw.charging;
+    if (!s_quiet_start_us) {
+        s_quiet_start_us = esp_timer_get_time();
+        ESP_LOGI("picco.hub", "quiet wake: battery %d%% %dmV %s",
+                 pw.battery_pct, pw.battery_mv, plugged ? "plugged" : "unplugged");
+    }
+    if (s_state == 0 && !picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv)) {
+        /* At/below 50% unplugged: preservation. Skip quiet work and
+         * go straight back to sleep (arm_sleep_timer then arms no
+         * further timer wake). */
+        ESP_LOGI("picco.hub", "battery preservation: quiet wake skipped at %d%%",
+                 pw.battery_pct);
+        s_state = 2;
+        return false;
+    }
+    if (s_state == 0 && !plugged && s_last_quiet_magic == 0x51EED001u) {
+        time_t now_t = time(nullptr);
+        int interval_s = AUTOSYNC_MIN[s_autosync <= 3 ? s_autosync : 1] * 60;
+        if (now_t > 1700000000 && s_last_quiet_epoch &&
+            (uint32_t)now_t >= s_last_quiet_epoch &&
+            (uint32_t)now_t - s_last_quiet_epoch < (uint32_t)interval_s - 300) {
+            ESP_LOGI("picco.hub", "quiet wake: dream/photo only, work not due");
+            s_state = 2;
+            return false;
+        }
+    }
+    /* Hard cap on the whole quiet wake (OTA install state excluded:
+     * it has its own download deadline). Past the cap: stop the
+     * sync, skip briefing/cards/OTA, return to sleep. */
+    if (s_state != 3 &&
+        esp_timer_get_time() - s_quiet_start_us >
+            (int64_t)picco_sleep_quiet_cap_s(plugged) * 1000000LL) {
+        ESP_LOGW("picco.hub", "quiet wake past %d s cap: returning to sleep",
+                 picco_sleep_quiet_cap_s(plugged));
+        picco_sync_stop();
         s_state = 2;
         return false;
     }
@@ -19037,6 +19107,16 @@ static bool quiet_sync_step(void)
         ESP_LOGI("picco.hub", "night schedule: quiet wake skipped");
         s_state = 2;
         return false;
+    }
+    if (s_state == 0) {
+        /* Record the attempt (not just a started sync): a wake that
+         * fails Wi-Fi/sync-start must not retry the full sequence
+         * at the next dream wake. */
+        time_t now_t = time(nullptr);
+        if (now_t > 1700000000) {
+            s_last_quiet_magic = 0x51EED001u;
+            s_last_quiet_epoch = (uint32_t)now_t;
+        }
     }
     int64_t now = esp_timer_get_time();
     if (s_state == 0) {
@@ -19051,7 +19131,13 @@ static bool quiet_sync_step(void)
             time_t t = time(nullptr);
             /* synced in the last 10 minutes (say, just before sleeping): skip */
             if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) { s_state = 2; return false; }
-            if (picco_sync_start_auto() == ESP_OK) { s_state = 1; s_stop_sent = false; s_deadline = now + 3600000000LL; }   /* sync everything: 1 h safety cap */
+            if (picco_sync_start_auto() == ESP_OK) {
+                s_state = 1; s_stop_sent = false;
+                /* Unplugged sync cap 7 min (was 1 h!): the delta
+                 * check is the point; a huge first sync finishes
+                 * plugged in or awake. Plugged keeps 1 h. */
+                s_deadline = now + (plugged ? 3600000000LL : 420000000LL);
+            }
             else s_state = 2;
         } else if (now > s_deadline) {
             s_state = 2;
@@ -19062,14 +19148,14 @@ static bool quiet_sync_step(void)
         picco_sync_status_t st = {};
         picco_sync_get_status(&st);
         if (st.running) {
-            /* Past the 1 h cap: ask it to stop and keep waiting for
+            /* Past the sync cap: ask it to stop and keep waiting for
              * it to actually finish. Falling through (old code)
              * started briefing/cards/OTA flash writes on top of a
              * still-running sync's SD writes. */
             if (now > s_deadline) {
                 if (!s_stop_sent) {
                     s_stop_sent = true;
-                    ESP_LOGW("picco.hub", "quiet sync past 1 h cap: stopping it");
+                    ESP_LOGW("picco.hub", "quiet sync past cap: stopping it");
                     picco_sync_stop();
                 }
             }
@@ -19414,9 +19500,23 @@ static bool hub_tick_inner(void)
             s_comic_busy || s_offline_comics_busy || s_story_waiting ||
             picco_apicards_busy() || picco_briefing_busy()) {
             /* SD/flash writers finish first: deep sleep mid-write
-             * (delete job, comics, cards, briefing, story reply)
-             * could tear the file it was writing. All are bounded
-             * by their own timeouts. */
+             * could tear the file it was writing. But the wait is
+             * capped (10 min unplugged, 20 plugged, +60 s grace
+             * after stopping sync): a wedged writer must not keep
+             * the device awake until the battery dies - that is
+             * exactly how a night in "sleep" drains it. */
+            static int64_t s_writer_wait_since = 0;
+            if (!s_writer_wait_since) s_writer_wait_since = esp_timer_get_time();
+            muse_power_t pw = muse_state_power();
+            int64_t cap_us = (int64_t)picco_sleep_quiet_cap_s(pw.usb || pw.charging) * 1000000LL;
+            int64_t waited = esp_timer_get_time() - s_writer_wait_since;
+            if (waited > cap_us + 60000000LL) {
+                ESP_LOGW("picco.hub", "sleep: writer still busy past cap; sleeping anyway");
+                s_writer_wait_since = 0;
+                arm_sleep_timer();
+                picco_enter_deep_sleep();
+            }
+            if (waited > cap_us) picco_sync_stop();
             static int s_sync_redraw = 0;
             if (++s_sync_redraw >= 40) { s_sync_redraw = 0; request_draw(); }   /* progress, ~every 10 s */
             return false;
@@ -19639,14 +19739,16 @@ static bool hub_tick_inner(void)
     }
     if (s_active && (s_page == HUB_SAFE || s_page == HUB_UPDATES)) {
         /* Manual check/sync progress on the safe page, only on change. */
-        static char last_safe[256];
+        static char last_safe[384];
         picco_update_status_t up = {};
         picco_update_get_status(&up);
         picco_sync_status_t sy = {};
         picco_sync_get_status(&sy);
-        char cur[256];
-        snprintf(cur, sizeof(cur), "%d|%.95s|%.39s|%d|%.95s", up.running, up.status,
-                 up.latest_version, sy.running, sy.status);
+        char cur[384];
+        snprintf(cur, sizeof(cur), "%d|%d|%d|%d|%.95s|%.39s|%.39s|%.39s|%d|%.95s",
+                 up.running, up.progress, up.update_available, up.version_count,
+                 up.status, up.latest_version, up.pin_version, up.prev_version,
+                 sy.running, sy.status);
         if (strcmp(last_safe, cur) != 0) {
             strlcpy(last_safe, cur, sizeof(last_safe));
             return true;

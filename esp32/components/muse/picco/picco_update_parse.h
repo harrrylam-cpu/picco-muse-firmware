@@ -83,3 +83,18 @@ static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, in
 {
     return !powered && pct >= 0 && pct < min_pct && mv >= 3000;
 }
+
+/* A manifest download URL: exactly our GitHub host over https, no
+ * spaces/controls/backslashes/quotes to confuse the HTTP client or
+ * smuggle a second request line. cap includes the NUL. */
+static inline bool picco_update_url_ok(const char *url, size_t cap)
+{
+    if (!url || strlen(url) >= cap) return false;
+    if (strncmp(url, "https://github.com/", 19) != 0 || !url[19]) return false;
+    for (const char *c = url; *c; ++c) {
+        unsigned char ch = (unsigned char)*c;
+        if (ch <= ' ' || ch == 0x7f || ch == '\\' || ch == '"' || ch == '<' || ch == '>')
+            return false;
+    }
+    return true;
+}

@@ -29,6 +29,7 @@ typedef enum {
     PICCO_HEAVY_CATALOG,
     PICCO_HEAVY_COMICS,
     PICCO_HEAVY_SOURCES,
+    PICCO_HEAVY_OTA,
 } picco_heavy_t;
 
 /* Claim the slot. True if free (or already ours). */

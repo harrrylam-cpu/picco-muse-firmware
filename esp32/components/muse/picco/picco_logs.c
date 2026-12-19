@@ -11,6 +11,7 @@
 #include "picco_sync.h"
 #include "picco_http.h"
 #include "picco_task.h"
+#include "muse_state.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -25,6 +26,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -271,12 +273,16 @@ bool picco_logs_upload(const char *why)
     int8_t rssi = 0;
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) rssi = ap.rssi;
+    muse_power_t pw = muse_state_power();
     int n = snprintf(body, cap,
                      "Picco log (%s)\nfirmware %s  uptime %llus  last start-up ended: %s%s%s\n"
+                     "battery %d%% %dmV usb=%d charging=%d  wake_causes=0x%x\n"
                      "internal free %u (largest %u)  psram free %u  wifi rssi %d\n",
                      why ? why : "upload", esp_app_get_description()->version,
                      (unsigned long long)(esp_timer_get_time() / 1000000), reason_text(s_reason),
                      picco_safemode_active() ? " + SAFE MODE: " : "", picco_safemode_reason(),
+                     pw.battery_pct, pw.battery_mv, pw.usb, pw.charging,
+                     (unsigned)esp_sleep_get_wakeup_causes(),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), rssi);

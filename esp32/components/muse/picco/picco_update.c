@@ -4,6 +4,7 @@
 #include "picco_update.h"
 #include "picco_update_parse.h"
 #include "picco_task.h"
+#include "picco_heavy.h"
 #include "picco_http.h"
 #include "picco_usbdrive.h"
 #include "muse_state.h"
@@ -23,6 +24,7 @@
 #include "esp_partition.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -98,7 +100,7 @@ static void pin_load(void)
         size_t len = sizeof(s_st.pin_version);
         esp_err_t e = nvs_get_str(h, "pin", s_st.pin_version, &len);
         nvs_close(h);
-        if (e == ESP_ERR_NVS_INVALID_LENGTH ||
+        if ((e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND) ||
             (e == ESP_OK && s_st.pin_version[0] &&
              !picco_update_version_ok(s_st.pin_version, sizeof(s_st.pin_version)))) {
             /* An unreadable pin must not silently unpin and let
@@ -202,6 +204,7 @@ static bool trial_write(trial_arg_t *t)
 }
 
 static bool s_on_trial;
+static bool ota_ready(void);
 
 void picco_update_boot_check(void)
 {
@@ -210,6 +213,7 @@ void picco_update_boot_check(void)
     (void)esp_ota_get_running_partition();
     (void)esp_ota_get_next_update_partition(NULL);
     strlcpy(s_st.current_version, esp_app_get_description()->version, sizeof(s_st.current_version));
+    s_st.ota_ready = ota_ready();
     prev_slot_probe();
     pin_load();
     nvs_handle_t h;
@@ -346,19 +350,33 @@ static char *http_get_text(const char *url, size_t max_len)
     if (!c) return NULL;
     char *out = NULL;
     if (picco_http_open_follow(c) == 200) {
+        int64_t clen = esp_http_client_get_content_length(c);
         out = (char *)malloc(max_len + 1);
-        if (out) {
-            int n = esp_http_client_read_response(c, out, (int)max_len);
-            if (n <= 0) { free(out); out = NULL; }
-            else if ((size_t)n == max_len) {
-                /* Full buffer: probe for one more byte. A truncated
-                 * manifest/pin must never be parsed as if complete. */
-                char extra;
-                if (esp_http_client_read(c, &extra, 1) > 0) {
-                    ESP_LOGW(TAG, "text fetch over %u bytes; discarded", (unsigned)max_len);
-                    free(out); out = NULL;
-                } else out[n] = '\0';
-            } else out[n] = '\0';
+        if (out && clen > (int64_t)max_len) {
+            ESP_LOGW(TAG, "text fetch over %u bytes; discarded", (unsigned)max_len);
+            free(out); out = NULL;
+        } else if (out) {
+            /* Read to EOF: one read_response can return a partial body
+             * on a slow link, and a truncated manifest/pin must never
+             * be parsed as if complete. */
+            size_t total = 0;
+            bool bad = false;
+            for (;;) {
+                if (total == max_len) {
+                    char extra;
+                    if (esp_http_client_read(c, &extra, 1) > 0) bad = true;
+                    break;
+                }
+                int n = esp_http_client_read(c, out + total, (int)(max_len - total));
+                if (n < 0) { bad = true; break; }
+                if (n == 0) break;
+                total += (size_t)n;
+            }
+            if (bad || total == 0 || (clen >= 0 && (int64_t)total != clen)) {
+                if (total) ESP_LOGW(TAG, "text fetch incomplete (%u of %lld); discarded",
+                                    (unsigned)total, (long long)clen);
+                free(out); out = NULL;
+            } else out[total] = '\0';
         }
     }
     esp_http_client_cleanup(c);
@@ -383,9 +401,7 @@ static bool manifest_ok(const cJSON *j, char *ver, size_t ver_cap, char *url, si
         strlen(sh->valuestring) != 64 || sz->valuedouble <= 0 || sz->valuedouble > MAX_IMAGE_BYTES ||
         sz->valuedouble != (double)(size_t)sz->valuedouble ||
         !picco_update_version_ok(v->valuestring, ver_cap) ||
-        strlen(u->valuestring) >= url_cap ||
-        strpbrk(u->valuestring, " \t\r\n") != NULL ||
-        strncmp(u->valuestring, "https://github.com/", 19) != 0)
+        !picco_update_url_ok(u->valuestring, url_cap))
         return false;
     /* Reject rather than truncate (old strlcpy silently shortened the
      * URL/version), and require a real hex digest. */
@@ -423,16 +439,24 @@ static void fetch_versions(void)
         if (!manifest_ok(e, ver, sizeof(ver), s_ver_dl[n].url, sizeof(s_ver_dl[n].url),
                          s_ver_dl[n].sha, &s_ver_dl[n].size))
             continue;
+        bool dup = false;
+        for (int i = 0; i < n; ++i)
+            if (same_build(ver, s_st.versions[i].version)) dup = true;
+        if (dup) continue;   /* a repeated entry is not two builds */
         strlcpy(s_st.versions[n].version, ver, sizeof(s_st.versions[n].version));
         {
             const cJSON *nm = cJSON_GetObjectItem(e, "name");
             const cJSON *cm = cJSON_GetObjectItem(e, "commit");
             s_st.versions[n].name[0] = '\0';
             s_st.versions[n].commit[0] = '\0';
-            if (cJSON_IsString(nm))
+            /* Display-only fields, but never let controls/newlines
+             * from the manifest reach the panel. */
+            if (cJSON_IsString(nm) &&
+                picco_update_version_ok(nm->valuestring, sizeof(s_st.versions[n].name)))
                 strlcpy(s_st.versions[n].name, nm->valuestring,
                         sizeof(s_st.versions[n].name));
-            if (cJSON_IsString(cm))
+            if (cJSON_IsString(cm) &&
+                picco_update_version_ok(cm->valuestring, sizeof(s_st.versions[n].commit)))
                 strlcpy(s_st.versions[n].commit, cm->valuestring,
                         sizeof(s_st.versions[n].commit));
         }
@@ -562,7 +586,16 @@ static esp_err_t do_install(bool quiet)
      * tapping Install said "Checking..." again, then failed). */
     if (!(s_st.update_available && s_url[0]) && do_check() != ESP_OK) return ESP_FAIL;
     if (!s_st.update_available) return ESP_OK;
-    return do_install_target(quiet);
+    esp_err_t e = do_install_target(quiet);
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && e != ESP_ERR_NOT_SUPPORTED) {
+        /* The offered build failed to download/verify: forget it so
+         * the next attempt rechecks instead of retrying a dead URL
+         * forever (quiet auto-update included). Battery/USB/slot
+         * refusals keep the offer: nothing is wrong with the build. */
+        s_st.update_available = false;
+        s_url[0] = '\0';
+    }
+    return e;
 }
 
 static esp_err_t do_install_target(bool quiet)
@@ -631,6 +664,7 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Couldn't prepare the spare slot");
         return ESP_FAIL;
     }
+    int64_t dl_deadline_us = esp_timer_get_time() + 480000000LL;   /* 8 min */
     psa_crypto_init();
     psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
     bool sha_ok = psa_hash_setup(&sha, PSA_ALG_SHA_256) == PSA_SUCCESS;
@@ -639,7 +673,21 @@ static esp_err_t do_install_target(bool quiet)
     int n;
     set_status("Downloading the update...");
     while ((n = esp_http_client_read(c, (char *)buf, 4096)) > 0) {
+        if (esp_timer_get_time() > dl_deadline_us) {
+            /* A drip-feed must not hold the flash writes (and the
+             * sleep wait) open forever. */
+            err = ESP_ERR_TIMEOUT;
+            break;
+        }
         total += (size_t)n;
+        if ((total & 0x3FFFF) < 4096) {   /* ~every 256 KB */
+            muse_power_t now_pw = muse_state_power();
+            if (picco_update_battery_blocks(now_pw.usb || now_pw.charging,
+                                            now_pw.battery_pct, now_pw.battery_mv, 10)) {
+                err = ESP_ERR_INVALID_STATE;
+                break;
+            }
+        }
         if (total > s_size) { err = ESP_ERR_INVALID_SIZE; break; }
         if (sha_ok) psa_hash_update(&sha, buf, (size_t)n);
         oc.data = buf;
@@ -663,7 +711,10 @@ static esp_err_t do_install_target(bool quiet)
 
     if (err != ESP_OK) {
         ota_op(&oc, 3);
-        set_status(err == ESP_ERR_INVALID_CRC ? "Update damaged in transit; discarded" : "Download failed; nothing changed");
+        set_status(err == ESP_ERR_INVALID_CRC ? "Update damaged in transit; discarded"
+                   : err == ESP_ERR_TIMEOUT ? "Download too slow; discarded, will recheck"
+                   : err == ESP_ERR_INVALID_STATE ? "Update waiting for charge (battery critical)"
+                   : "Download failed; nothing changed");
         return err;
     }
     if (ota_op(&oc, 2) != ESP_OK) {   /* checks the image and its signature */
@@ -701,7 +752,7 @@ static esp_err_t do_install_target(bool quiet)
     return ESP_OK;
 }
 
-/* Caller must already hold s_busy (spawn) — see install_blocking. */
+/* Caller must already hold s_busy and PICCO_HEAVY_OTA (spawn). */
 static esp_err_t install_blocking_claimed(bool quiet)
 {
     s_st.running = true;
@@ -715,7 +766,16 @@ static esp_err_t install_blocking_claimed(bool quiet)
 esp_err_t picco_update_install_blocking(bool quiet)
 {
     if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    if (!picco_heavy_claim(PICCO_HEAVY_OTA)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        set_status(msg);
+        atomic_store(&s_busy, false);
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t e = install_blocking_claimed(quiet);
+    picco_heavy_release(PICCO_HEAVY_OTA);
     atomic_store(&s_busy, false);
     return e;
 }
@@ -727,13 +787,15 @@ static void task_check(void *arg)
     s_st.progress = 0;
     do_check();
     s_st.running = false;
+    picco_heavy_release(PICCO_HEAVY_OTA);
     atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
 static void task_install(void *arg)
 {
-    install_blocking_claimed(arg != NULL);   /* spawn already claimed s_busy */
+    install_blocking_claimed(arg != NULL);   /* spawn claimed s_busy + heavy */
+    picco_heavy_release(PICCO_HEAVY_OTA);
     atomic_store(&s_busy, false);
     picco_task_exit();
 }
@@ -741,7 +803,22 @@ static void task_install(void *arg)
 static esp_err_t spawn(TaskFunction_t fn, const char *name, void *arg)
 {
     if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    /* One heavy TLS job at a time: a manual check/install must not
+     * overlap sync/dash/cards (TLS + flash writes together exhaust
+     * internal/DMA RAM), and a revert must not restart mid-sync. */
+    if (!picco_heavy_claim(PICCO_HEAVY_OTA)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Busy: %s running - try again in a bit",
+                 picco_heavy_name(picco_heavy_owner()));
+        set_status(msg);
+        atomic_store(&s_busy, false);
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_st.running = true;   /* rows disable now, not when the task starts */
+    s_st.progress = 0;
     if (!picco_task_spawn(fn, name, 8192, arg, 4)) {
+        s_st.running = false;
+        picco_heavy_release(PICCO_HEAVY_OTA);
         atomic_store(&s_busy, false);
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;
@@ -770,6 +847,7 @@ static void task_install_version(void *arg)
             s_st.progress = 0;
     }
     s_st.running = false;
+    picco_heavy_release(PICCO_HEAVY_OTA);
     atomic_store(&s_busy, false);
     picco_task_exit();
 }
@@ -829,6 +907,7 @@ static void task_revert(void *arg)
         }
     }
     s_st.running = false;
+    picco_heavy_release(PICCO_HEAVY_OTA);
     atomic_store(&s_busy, false);
     picco_task_exit();
 }
@@ -849,6 +928,24 @@ esp_err_t picco_update_download_start(void) { return picco_update_install_start(
 void picco_update_get_status(picco_update_status_t *out)
 {
     if (!out) return;
-    s_st.ota_ready = ota_ready();
+    /* Pure copy (ota_ready is refreshed by boot_check/do_check):
+     * this runs on every render and must not touch flash. Clamp and
+     * terminate everything: the update task writes s_st concurrently,
+     * so a torn copy must still be safe to render. */
     *out = s_st;
+    if (out->progress < 0) out->progress = 0;
+    if (out->progress > 100) out->progress = 100;
+    if (out->version_count < 0) out->version_count = 0;
+    if (out->version_count > PICCO_UPDATE_VERSIONS_MAX)
+        out->version_count = PICCO_UPDATE_VERSIONS_MAX;
+    out->latest_version[sizeof(out->latest_version) - 1] = '\0';
+    out->status[sizeof(out->status) - 1] = '\0';
+    out->current_version[sizeof(out->current_version) - 1] = '\0';
+    out->prev_version[sizeof(out->prev_version) - 1] = '\0';
+    out->pin_version[sizeof(out->pin_version) - 1] = '\0';
+    for (int i = 0; i < PICCO_UPDATE_VERSIONS_MAX; ++i) {
+        out->versions[i].version[sizeof(out->versions[i].version) - 1] = '\0';
+        out->versions[i].name[sizeof(out->versions[i].name) - 1] = '\0';
+        out->versions[i].commit[sizeof(out->versions[i].commit) - 1] = '\0';
+    }
 }

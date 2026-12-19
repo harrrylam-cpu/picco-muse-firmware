@@ -42,6 +42,16 @@ int main(void)
     assert(!picco_update_same_build("x", ""));
     assert(!picco_update_same_build(NULL, "x"));
 
+    assert(picco_update_url_ok("https://github.com/o/r/releases/download/picco-latest/picco-firmware.bin", 256));
+    assert(!picco_update_url_ok("http://github.com/o/r/x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com.evil.example/x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x y.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x\\y.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x\ny.bin", 256));
+    assert(!picco_update_url_ok(NULL, 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x.bin", 10));
+
     assert(picco_update_battery_blocks(false, 29, 3600, 30));
     assert(!picco_update_battery_blocks(false, 30, 3600, 30));
     assert(!picco_update_battery_blocks(true, 5, 3400, 30));    /* powered */

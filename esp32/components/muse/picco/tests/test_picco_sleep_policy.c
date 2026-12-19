@@ -1,0 +1,44 @@
+/* Host tests: sleep wake-budget policy.
+ * cc -Wall -Wextra -Werror test_picco_sleep_policy.c */
+#include <assert.h>
+#include <stdio.h>
+#include "../picco_sleep_policy.h"
+
+int main(void)
+{
+    /* Plugged in: full activity at any charge. */
+    assert(picco_sleep_wake_minutes(true, 5, 3400, 60) == 60);
+    assert(picco_sleep_wake_minutes(true, 100, 4200, 30) == 30);
+    assert(picco_sleep_quiet_work_ok(true, 5, 3400));
+    /* Above 55: settings cadence. */
+    assert(picco_sleep_wake_minutes(false, 100, 4100, 60) == 60);
+    assert(picco_sleep_wake_minutes(false, 56, 3850, 30) == 30);
+    /* Hysteresis band 51-55: stretch to 6 h, never shorten. */
+    assert(picco_sleep_wake_minutes(false, 55, 3800, 30) == 360);
+    assert(picco_sleep_wake_minutes(false, 51, 3780, 60) == 360);
+    assert(picco_sleep_wake_minutes(false, 53, 3800, 720) == 720);
+    /* At/below 50: preservation, no timer wake. */
+    assert(picco_sleep_wake_minutes(false, 50, 3760, 60) == 0);
+    assert(picco_sleep_wake_minutes(false, 20, 3650, 30) == 0);
+    assert(!picco_sleep_quiet_work_ok(false, 50, 3760));
+    assert(picco_sleep_quiet_work_ok(false, 51, 3780));
+    /* Voltage overrides a lying pct. */
+    assert(picco_sleep_wake_minutes(false, 90, 3450, 60) == 0);
+    assert(picco_sleep_wake_minutes(false, 90, 3600, 60) == 360);
+    assert(!picco_sleep_quiet_work_ok(false, 90, 3600));
+    /* No pct: voltage estimate; unknown gauge: rare only. */
+    assert(picco_sleep_wake_minutes(false, -1, 4000, 60) == 60);
+    assert(picco_sleep_wake_minutes(false, -1, 3820, 60) == 360);
+    assert(picco_sleep_wake_minutes(false, -1, 3700, 60) == 0);
+    assert(picco_sleep_wake_minutes(false, -1, 0, 60) == 360);
+    assert(picco_sleep_wake_minutes(false, -1, 2222, 60) == 360); /* bogus mV */
+    assert(picco_sleep_quiet_work_ok(false, -1, 0));
+    assert(!picco_sleep_quiet_work_ok(false, -1, 3700));
+    /* No wake wanted stays no wake. */
+    assert(picco_sleep_wake_minutes(false, 100, 4100, 0) == 0);
+    assert(picco_sleep_wake_minutes(true, 100, 4100, 0) == 0);
+    assert(picco_sleep_quiet_cap_s(false) == 600);
+    assert(picco_sleep_quiet_cap_s(true) == 1200);
+    puts("sleep policy ok");
+    return 0;
+}

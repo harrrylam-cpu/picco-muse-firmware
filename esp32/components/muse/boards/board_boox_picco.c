@@ -1046,8 +1046,14 @@ void picco_enter_deep_sleep(void)
         rtc_gpio_pulldown_en(rtc_pd_pins[i]);
     }
 
-    /* 4. Cut active-low peripheral rail (GPIO0 HIGH) and hold power latch (GPIO4 HIGH) */
+    /* 4. Cut active-low peripheral rail (GPIO0 HIGH) and hold both
+     * power pins. GPIO0 is also the ESP32-S3 boot strapping pin:
+     * unheld, it can float/pull low in deep sleep, re-powering the
+     * peripherals all night and/or sampling as download mode on
+     * the wake reset (won't turn on unless plugged in, 96%). */
     gpio_set_level(PICCO_GPIO_PERIPH_EN, 1);
+    gpio_hold_en(PICCO_GPIO_PERIPH_EN);
+    gpio_set_level(PICCO_GPIO_PWR_LATCH, 1);
     gpio_hold_en(PICCO_GPIO_PWR_LATCH);
 
     /* 5. Wake on Power button (GPIO2 active-low) */
@@ -1106,13 +1112,22 @@ static bool safe_key(void)
 
 static esp_err_t init(void)
 {
-    /* 1. Power latch (GPIO4 HIGH, held) & active-low peripheral rail (GPIO0 LOW) */
-    gpio_hold_dis(PICCO_GPIO_PWR_LATCH);
+    /* 1. Power latch (GPIO4 HIGH, held) & peripheral rail (GPIO0 LOW).
+     * Order matters on battery: the latch was held HIGH through
+     * deep sleep, and releasing the hold before the output register
+     * says HIGH can drop the latch and cut power mid-boot - USB
+     * masks it (SYS from VBUS), battery doesn't (96% but won't
+     * turn on unplugged). Preset levels while still held, configure
+     * as outputs, then release the holds. */
+    gpio_set_level(PICCO_GPIO_PWR_LATCH, 1);
+    gpio_set_level(PICCO_GPIO_PERIPH_EN, 0);
     const gpio_config_t pwr_out = {
         .pin_bit_mask = BIT64(PICCO_GPIO_PWR_LATCH) | BIT64(PICCO_GPIO_PERIPH_EN),
         .mode = GPIO_MODE_OUTPUT,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&pwr_out), TAG, "power GPIOs");
+    gpio_hold_dis(PICCO_GPIO_PWR_LATCH);
+    gpio_hold_dis(PICCO_GPIO_PERIPH_EN);
     gpio_set_level(PICCO_GPIO_PWR_LATCH, 1);
     gpio_set_level(PICCO_GPIO_PERIPH_EN, 0);  /* active-low: enable peripheral rail */
     vTaskDelay(pdMS_TO_TICKS(15));
@@ -1182,7 +1197,16 @@ static esp_err_t init(void)
          * the restored level in s_fl_brightness so picco_frontlight_get
          * still reports Harry's level for the next interactive start. */
         bool quiet_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
-        esp_err_t fl_err = fl_apply_locked(quiet_wake ? 0 : s_fl_brightness, s_fl_warm);
+        /* Ramp like every other apply: full brightness in one step
+         * at boot (Wi-Fi + SD inrush still to come) is a brownout
+         * risk on battery. Caller holds the I2C lock here. */
+        esp_err_t fl_err = ESP_OK;
+        int fl_target = quiet_wake ? 0 : s_fl_brightness;
+        for (int step = 25; step < fl_target && fl_err == ESP_OK; step += 25) {
+            fl_err = fl_apply_locked((uint8_t)step, s_fl_warm);
+            if (fl_err == ESP_OK) vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (fl_err == ESP_OK) fl_err = fl_apply_locked((uint8_t)fl_target, s_fl_warm);
         ESP_LOGI(TAG, "frontlight at 0x%02x: brightness %u%% warm %u%%%s -> %s", PICCO_I2C_ADDR_FL,
                  s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
                  esp_err_to_name(fl_err));
@@ -1226,6 +1250,16 @@ static esp_err_t init(void)
         ESP_LOGW(TAG, "TMA525C touch unavailable; physical buttons remain active");
     }
     xSemaphoreGive(s_i2c_lock);
+    {
+        /* Distinguish dead battery from latch/gauge/wake faults in
+         * every log: reset reason, wake causes, battery at boot. */
+        muse_power_t pw;
+        read_power(&pw);
+        ESP_LOGI(TAG, "boot: reset=%d wake_causes=0x%x battery %d%% %dmV usb=%d charging=%d",
+                 (int)esp_reset_reason(),
+                 (unsigned)esp_sleep_get_wakeup_causes(),
+                 pw.battery_pct, pw.battery_mv, pw.usb, pw.charging);
+    }
 
     /* Timezone: BC Pacific Time (PCT), UTC-7 all year — BC made its
      * last clock change 2026-03-08 and does not fall back (verified
