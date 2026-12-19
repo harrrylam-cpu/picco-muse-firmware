@@ -3160,17 +3160,20 @@ static void comic_turn(int dir)
         toast("Still loading the comic");
         return;
     }
-    s_comic_zoom = false;   /* a new strip starts fitted */
+    /* Validate first: a refused turn (newest/first) must not clear
+     * zoom while the zoomed strip stays on screen. */
     if (s_comic_src == 1) {
         int target = s_smbc_at + dir;
         if (target < 0) {
             toast("That's the newest SMBC");
             return;
         }
+        s_comic_zoom = false;   /* a new strip starts fitted */
         start_comic_job(target, dir);
         return;
     }
     if (s_comic_at <= 0) {
+        s_comic_zoom = false;
         start_comic_job(0);
         return;
     }
@@ -3183,6 +3186,7 @@ static void comic_turn(int dir)
         toast("That's the newest xkcd");
         return;
     }
+    s_comic_zoom = false;
     start_comic_job(target, dir);
 }
 
@@ -12960,23 +12964,23 @@ static void render_comics(Screen &screen)
     int y = img_y + COMIC_H + 8;
     if (s_comic_have) {
         const picco_comic_t &m = s_comic_meta[slot];
-        char line[128];
+        char line[160];
         if (s_comic_src == 1) {
             if (m.year > 0)
-                snprintf(line, sizeof(line), "SMBC  %.64s  (%d-%02d-%02d)",
+                snprintf(line, sizeof(line), "SMBC  %s  (%d-%02d-%02d)",
                          m.title[0] ? m.title : "SMBC",
                          m.year, m.month, m.day);
             else
-                snprintf(line, sizeof(line), "SMBC  %.80s",
+                snprintf(line, sizeof(line), "SMBC  %s",
                          m.title[0] ? m.title : "SMBC");
         } else if (m.year > 0)
-            snprintf(line, sizeof(line), "#%d  %.64s  (%d-%02d-%02d)",
+            snprintf(line, sizeof(line), "#%d  %s  (%d-%02d-%02d)",
                      m.num, m.title[0] ? m.title : "xkcd",
                      m.year, m.month, m.day);
         else
-            snprintf(line, sizeof(line), "#%d  %.80s", m.num,
+            snprintf(line, sizeof(line), "#%d  %s", m.num,
                      m.title[0] ? m.title : "xkcd");
-        char eline[128];
+        char eline[160];
         ellipsize_to(eline, sizeof(eline), FONT_M16, line, g_w - 28);
         draw_wrapped(14, y, g_w - 28, FONT_M16, eline, 1, 0, false);
         y += 26;
@@ -12988,7 +12992,7 @@ static void render_comics(Screen &screen)
         char st[160];
         if (s_comic_busy && s_comic_started_us) {
             int secs = (int)((esp_timer_get_time() - s_comic_started_us) / 1000000);
-            snprintf(st, sizeof(st), "%.110s (%ds)", s_comic_status, secs);
+            snprintf(st, sizeof(st), "%s (%ds)", s_comic_status, secs);
         } else {
             strlcpy(st, s_comic_status, sizeof(st));
         }

@@ -45,6 +45,10 @@ typedef struct {
  * shown as title + alt text, never saved under a lying name. */
 bool picco_comics_img_ext(const char *url, char *out, size_t cap);
 
+/* Copy src into out[cap], dropping a split UTF-8 tail instead of
+ * leaving tofu (title/alt truncation). Pure, host-tested. */
+void picco_comics_copy_utf8(char *out, size_t cap, const char *src);
+
 /* Parse a cache filename: "<num>.jpg|jpeg|png" (image),
  * "<num>.json" (sidecar) or "<num>.bad" (negative cache: the image
  * can't be shown, reason inside). Returns false for anything else

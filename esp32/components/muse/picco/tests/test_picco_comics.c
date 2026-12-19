@@ -30,6 +30,26 @@ int main(void)
     CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/a.png/comic",
                                 ext, sizeof(ext)));
     CHECK(!picco_comics_img_ext(NULL, ext, sizeof(ext)));
+    CHECK(picco_comics_img_ext("https://imgs.xkcd.com/comics/a.png#frag",
+                               ext, sizeof(ext)) && strcmp(ext, "png") == 0);
+    CHECK(!picco_comics_img_ext("https:///comics/a.png", ext, sizeof(ext)));
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/co mics/a.png",
+                                ext, sizeof(ext)));
+    CHECK(!picco_comics_img_ext("https://imgs.xkcd.com/comics/a.png\"x",
+                                ext, sizeof(ext)));
+    {
+        char buf[8];
+        picco_comics_copy_utf8(buf, sizeof(buf), "caf\xc3\xa9x");
+        CHECK(strcmp(buf, "caf\xc3\xa9x") == 0);
+        picco_comics_copy_utf8(buf, 5, "caf\xc3\xa9x");  /* split e-acute */
+        CHECK(strcmp(buf, "caf") == 0);
+        picco_comics_copy_utf8(buf, 6, "caf\xc3\xa9x");  /* whole e-acute */
+        CHECK(strcmp(buf, "caf\xc3\xa9") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf), NULL);
+        CHECK(buf[0] == '\0');
+        picco_comics_copy_utf8(buf, 1, "abc");
+        CHECK(buf[0] == '\0');
+    }
 
     int num = 0;
     bool is_image = false;

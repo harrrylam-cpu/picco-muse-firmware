@@ -9,9 +9,17 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
     if (!url || !out || cap < 5) return false;
     out[0] = '\0';
     if (strncmp(url, "https://", 8) != 0) return false;
+    if (url[8] == '\0' || url[8] == '/' || url[8] == '?' || url[8] == '#')
+        return false;   /* no host */
+    for (const char *p = url; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == '"' || *p == '\\' ||
+            *p == '<' || *p == '>')
+            return false;   /* would break / smuggle the request line */
     const char *end = url + strlen(url);
     const char *q = strchr(url, '?');
     if (q) end = q;
+    const char *frag = strchr(url, '#');
+    if (frag && frag < end) end = frag;
     const char *dot = NULL;
     for (const char *p = url + 8; p < end; p++)
         if (*p == '.') dot = p;
@@ -30,6 +38,28 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
         return true;
     out[0] = '\0';
     return false;
+}
+
+void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!src) return;
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    /* Back off a split multi-byte tail: count trailing continuations,
+     * keep the sequence only when its lead byte is present whole. */
+    size_t i = n;
+    while (i > 0 && ((unsigned char)src[i - 1] & 0xC0) == 0x80) i--;
+    if (i > 0 && (unsigned char)src[i - 1] >= 0xC0) {
+        unsigned char lead = (unsigned char)src[i - 1];
+        size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+        if (n - (i - 1) < need) n = i - 1;
+    } else if (i < n) {
+        n = i;   /* stray continuations with no lead */
+    }
+    memcpy(out, src, n);
+    out[n] = '\0';
 }
 
 bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
@@ -177,44 +207,17 @@ static bool rename_swap(const char *part, const char *dest)
 
 /* --- HTTP ------------------------------------------------------------ */
 
-typedef struct {
-    char *buf;
-    size_t len, cap;
-    bool too_big, oom;
-} body_t;
-
-static esp_err_t body_ev(esp_http_client_event_t *evt)
-{
-    body_t *b = (body_t *)evt->user_data;
-    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
-        return ESP_OK;
-    if (picco_http_is_redirect(evt->client)) return ESP_OK;
-    if (b->len + (size_t)evt->data_len + 1 > b->cap) {
-        size_t nc = b->cap ? b->cap * 2 : 4096;
-        while (nc < b->len + (size_t)evt->data_len + 1) nc *= 2;
-        if (nc > COMICS_JSON_MAX) { b->too_big = true; return ESP_ERR_NO_MEM; }
-        char *nb = heap_caps_realloc(b->buf, nc,
-                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!nb) { b->oom = true; return ESP_ERR_NO_MEM; }
-        b->buf = nb;
-        b->cap = nc;
-    }
-    memcpy(b->buf + b->len, evt->data, (size_t)evt->data_len);
-    b->len += (size_t)evt->data_len;
-    b->buf[b->len] = '\0';
-    return ESP_OK;
-}
-
 /* GET a small JSON body. Returns the HTTP status (200 + *out set), or
- * <= 0 on a transport failure. Caller frees *out. */
+ * <= 0 on a transport failure. Caller frees *out.
+ * Via picco_http_open_follow, not perform(): perform() follows
+ * redirects internally and would silently downgrade https -> http;
+ * the follower rejects a downgrade before any body is read (the
+ * rider download_image already had). */
 static int get_json(const char *url, char **out, char *err, size_t err_cap)
 {
     *out = NULL;
-    body_t body = {0};
     esp_http_client_config_t cfg = {
         .url = url,
-        .event_handler = body_ev,
-        .user_data = &body,
         .user_agent = COMICS_UA,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
@@ -224,23 +227,55 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) { comics_err(err, err_cap, "Out of memory"); return -1; }
-    esp_err_t e = esp_http_client_perform(cli);
-    int code = esp_http_client_get_status_code(cli);
+    int code = picco_http_open_follow(cli); /* https stays https */
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    bool too_big = false, oom = false, read_ok = code == 200;
+    if (read_ok) {
+        int64_t want = esp_http_client_get_content_length(cli);
+        if (want > COMICS_JSON_MAX) { too_big = true; read_ok = false; }
+        uint8_t *io = heap_caps_malloc(4096,
+                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!io) { oom = true; read_ok = false; }
+        int r = 0;
+        while (read_ok && (r = esp_http_client_read(cli, (char *)io, 4096)) > 0) {
+            if (len + (size_t)r + 1 > cap) {
+                size_t nc = cap ? cap * 2 : 4096;
+                while (nc < len + (size_t)r + 1) nc *= 2;
+                if (nc > COMICS_JSON_MAX + 1) { too_big = true; break; }
+                char *nb = heap_caps_realloc(buf, nc,
+                                             MALLOC_CAP_SPIRAM |
+                                                 MALLOC_CAP_8BIT);
+                if (!nb) { oom = true; break; }
+                buf = nb;
+                cap = nc;
+            }
+            memcpy(buf + len, io, (size_t)r);
+            len += (size_t)r;
+        }
+        if (r < 0) read_ok = false;
+        if (want >= 0 && len != (size_t)want) read_ok = false;
+        free(io);
+        if (buf) buf[len] = '\0';
+    }
+    esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
-    if (e != ESP_OK || code != 200 || !body.buf) {
-        if (body.too_big) comics_err(err, err_cap, "xkcd reply too large");
-        else if (body.oom) comics_err(err, err_cap, "Out of memory");
+    if (!read_ok || !buf) {
+        if (too_big) comics_err(err, err_cap, "xkcd reply too large");
+        else if (oom) comics_err(err, err_cap, "Out of memory");
         else if (code == 429)
             comics_err(err, err_cap, "xkcd is busy (429) - wait a bit");
         else if (code > 0 && code != 404 && err && err_cap)
             snprintf(err, err_cap, "xkcd HTTP %d", code);
         else if (code <= 0)
             comics_err(err, err_cap, "Can't reach xkcd (check Wi-Fi)");
-        ESP_LOGW(TAG, "GET %s: %s HTTP %d", url, esp_err_to_name(e), code);
-        free(body.buf);
+        else
+            comics_err(err, err_cap, "xkcd reply interrupted");
+        ESP_LOGW(TAG, "GET %s: HTTP %d len %u", url, code, (unsigned)len);
+        free(buf);
         return code > 0 ? code : -1;
     }
-    *out = body.buf;
+    *out = buf;
     return 200;
 }
 
@@ -280,6 +315,12 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
         return -1;
     }
     int64_t want = esp_http_client_get_content_length(cli);
+    if (want > COMICS_IMG_MAX) {
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        comics_err(err, err_cap, "Comic image too large");
+        return -1;
+    }
     uint8_t *io = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     FILE *f = io ? fopen(part, "wb") : NULL;
     if (!f) {
@@ -400,11 +441,11 @@ static bool parse_meta(const char *json, picco_comic_t *out)
         v = cJSON_GetObjectItemCaseSensitive(root, "safe_title");
         if (!cJSON_IsString(v) || !v->valuestring[0])
             v = cJSON_GetObjectItemCaseSensitive(root, "title");
-        if (cJSON_IsString(v)) strlcpy(out->title, v->valuestring,
-                                       sizeof(out->title));
+        if (cJSON_IsString(v)) picco_comics_copy_utf8(out->title,
+                                       sizeof(out->title), v->valuestring);
         v = cJSON_GetObjectItemCaseSensitive(root, "alt");
-        if (cJSON_IsString(v)) strlcpy(out->alt, v->valuestring,
-                                       sizeof(out->alt));
+        if (cJSON_IsString(v)) picco_comics_copy_utf8(out->alt,
+                                       sizeof(out->alt), v->valuestring);
         /* year/month/day arrive as strings. */
         struct { const char *key; int *dst; } dates[3] = {
             {"year", &out->year}, {"month", &out->month}, {"day", &out->day}};
@@ -541,7 +582,7 @@ static bool cached_image(int num, char *out, size_t cap)
         snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
         long size = 0;
         if (file_size(path, &size) && size > 0) {
-            strlcpy(out, path, cap);
+            if (strlcpy(out, path, cap) >= cap) return false;
             return true;
         }
     }
@@ -653,7 +694,7 @@ static int load_locked(int num, picco_comic_t *out,
 {
     if (err && err_cap) err[0] = '\0';
     if (img_path && img_cap) img_path[0] = '\0';
-    if (!out || num < 0) {
+    if (!out || num < 0 || !img_path || img_cap < 64) {
         comics_err(err, err_cap, "Bad comic number");
         return -1;
     }
@@ -730,7 +771,7 @@ static int load_locked(int num, picco_comic_t *out,
     char dest[96];
     snprintf(dest, sizeof(dest), PICCO_COMICS_DIR "/%d.%s", out->num, ext);
     int rc = download_image(out->img, dest, sizeof(dest), err, err_cap);
-    if (rc == 0) strlcpy(img_path, dest, img_cap);
+    if (rc == 0 && strlcpy(img_path, dest, img_cap) >= img_cap) rc = -1;
     if (rc == 1) write_bad(out->num, err);
     if (rc >= 0) prune_cache(out->num, num == 0);
     return rc;
@@ -945,10 +986,15 @@ int picco_smbc_load(int index, picco_comic_t *out,
     bool is_image = false;
     picco_comics_smbc_name(name, &is_image, &out->year, &out->month, &out->day);
     out->num = index + 1;
-    snprintf(img_path, img_cap, PICCO_SMBC_DIR "/%.95s", name);
+    if (snprintf(img_path, img_cap, PICCO_SMBC_DIR "/%.95s", name) >=
+            (int)img_cap) {
+        free(names);
+        comics_err(err, err_cap, "SMBC path too long");
+        return -1;
+    }
     /* Title/hover from the .txt sidecar; slug humanised as fallback. */
     char side[160];
-    snprintf(side, sizeof(side), "%.150s", img_path);
+    if (strlcpy(side, img_path, sizeof(side)) >= sizeof(side)) side[0] = '\0';
     char *dot = strrchr(side, '.');
     if (dot) strlcpy(dot, ".txt", sizeof(side) - (size_t)(dot - side));
     FILE *f = fopen(side, "rb");
@@ -960,12 +1006,15 @@ int picco_smbc_load(int index, picco_comic_t *out,
         char *nl = strchr(text, '\n');
         if (nl) {
             *nl = '\0';
-            strlcpy(out->alt, nl + 1, sizeof(out->alt));
+            picco_comics_copy_utf8(out->alt, sizeof(out->alt), nl + 1);
             char *end = out->alt + strlen(out->alt);
             while (end > out->alt && (end[-1] == '\n' || end[-1] == '\r'))
                 *--end = '\0';
         }
-        strlcpy(out->title, text, sizeof(out->title));
+        size_t tl = strlen(text);
+        while (tl > 0 && (text[tl - 1] == '\r' || text[tl - 1] == '\n'))
+            text[--tl] = '\0';   /* CRLF sidecar: no stray \r in title */
+        picco_comics_copy_utf8(out->title, sizeof(out->title), text);
     }
     if (!out->title[0]) {
         const char *slug = name + 9;
