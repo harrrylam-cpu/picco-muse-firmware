@@ -43,6 +43,26 @@ int main(void)
     assert(picco_muse_seen_contains(&s, long_id));
     assert(!picco_muse_seen_contains(&s, other_id));
 
+    /* A distinct id sharing the stored 79-char prefix (and an
+     * exact 79-char id) must not dedupe against the long one. */
+    char prefix79[80], longer[100];
+    memset(prefix79, 'x', 79);
+    prefix79[79] = '\0';
+    memset(longer, 'x', 79);
+    strcpy(longer + 79, "-tail");
+    assert(!picco_muse_seen_contains(&s, prefix79));
+    assert(!picco_muse_seen_contains(&s, longer));
+    picco_muse_seen_add(&s, longer);
+    assert(picco_muse_seen_contains(&s, longer));
+    assert(!picco_muse_seen_contains(&s, prefix79));
+
+    /* Content check: blank finals are not replies. */
+    assert(!picco_muse_has_content(NULL));
+    assert(!picco_muse_has_content(""));
+    assert(!picco_muse_has_content("  \n\t\r\x7f "));
+    assert(picco_muse_has_content(" x "));
+    assert(picco_muse_has_content("\xe4\xb8\xad"));   /* UTF-8 is content */
+
     picco_muse_seen_clear(&s);
     assert(!picco_muse_seen_contains(&s, "m39"));
 

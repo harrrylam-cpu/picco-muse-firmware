@@ -853,6 +853,7 @@ static int s_reddit_shown_mode = -1;
 static char s_reddit_job_sub[24] = "";    /* in-flight job snapshot */
 static int s_reddit_job_mode = -1;
 static void toast(const char *msg);
+static void fmt_elapsed(char *out, size_t cap, uint32_t s);
 static void trim_utf8_tail(char *s);
 /* Two-lane Reddit (Harry): left = endless unread doomscroll,
  * right column = read posts. Read state persisted on SD. */
@@ -10980,9 +10981,12 @@ static void render_story_read(Screen &screen)
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     char stat[128];
-    if (s_story_waiting)
-        snprintf(stat, sizeof(stat), "%s (%us) - keep reading, or Stop",
-                 s_story_status, (unsigned)ms.elapsed_s);
+    if (s_story_waiting) {
+        char el[16];
+        fmt_elapsed(el, sizeof(el), ms.elapsed_s);
+        snprintf(stat, sizeof(stat), "%.90s (%.8s) - keep reading, or Stop",
+                 s_story_status, el);
+    }
     else
         strlcpy(stat, s_story_status, sizeof(stat));
     char stat_fit[160];
@@ -11048,8 +11052,11 @@ static void render_story_read(Screen &screen)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
     }
     char lbl[48];
-    if (s_story_waiting)
-        snprintf(lbl, sizeof(lbl), "Stop (%us)", (unsigned)ms.elapsed_s);
+    if (s_story_waiting) {
+        char el[16];
+        fmt_elapsed(el, sizeof(el), ms.elapsed_s);
+        snprintf(lbl, sizeof(lbl), "Stop (%s)", el);
+    }
     else
         strlcpy(lbl, "New / setup", sizeof(lbl));
     if (!manga && s_story_page > 0)
@@ -14938,6 +14945,14 @@ static void news_grid_action(int idx)
     request_draw();
 }
 
+/* Elapsed as 45s / 2:05, not 125s (research turns run minutes). */
+static void fmt_elapsed(char *out, size_t cap, uint32_t s)
+{
+    if (s < 60) snprintf(out, cap, "%us", (unsigned)s);
+    else snprintf(out, cap, "%u:%02u", (unsigned)(s / 60),
+                  (unsigned)(s % 60));
+}
+
 static void render_muse_chat(Screen &screen)
 {
     draw_header(screen, s_news_mode ? s_news_theme : "Ask dash", true);
@@ -15062,8 +15077,11 @@ static void render_muse_chat(Screen &screen)
     }
     int n_opt = s_news_option_count;
     char stat[112];
-    if (st.busy)
-        snprintf(stat, sizeof(stat), "%s (%us)", st.status, (unsigned)st.elapsed_s);
+    if (st.busy) {
+        char el[16];
+        fmt_elapsed(el, sizeof(el), st.elapsed_s);
+        snprintf(stat, sizeof(stat), "%s (%s)", st.status, el);
+    }
     else if (live)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "From dash");
     else if (body_has_text)
@@ -15419,8 +15437,11 @@ static void render_muse_chat(Screen &screen)
     }
     {
         char lbl[40];
-        if (st.busy)
-            snprintf(lbl, sizeof(lbl), "Stop (%ds)", (int)st.elapsed_s);
+        if (st.busy) {
+            char el[16];
+            fmt_elapsed(el, sizeof(el), st.elapsed_s);
+            snprintf(lbl, sizeof(lbl), "Stop (%s)", el);
+        }
         else if (st.failed)
             strlcpy(lbl, "Retry", sizeof(lbl));
         else

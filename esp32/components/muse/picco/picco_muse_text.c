@@ -113,6 +113,7 @@ static void append_prefs(char *prompt, size_t cap)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_prefs[0]) {
         size_t used = strlen(prompt);
+        if (used + 1 >= cap) { xSemaphoreGive(s_lock); return; }
         snprintf(prompt + used, cap - used,
                  "\nHarry's topic preferences (thumbs up/down): %.*s",
                  (int)picco_news_utf8_fit(s_prefs, 400), s_prefs);
@@ -245,22 +246,31 @@ static const char *below_locked(void)
 
 static void save_reply_locked(bool complete)
 {
-    if (!picco_sd_mounted() || !s_reply || !s_reply[0]) return;
+    if (!picco_sd_mounted() || !picco_muse_has_content(s_reply)) return;
     mkdir("/sdcard/muse", 0775);
     time_t now = time(NULL);
     struct tm t = {0};
     localtime_r(&now, &t);
     char path[128];
-    snprintf(path, sizeof(path), "/sdcard/muse/%04d%02d%02d_%02d%02d%02d.txt",
-             t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    bool dated = t.tm_year + 1900 >= 2025 && t.tm_year + 1900 <= 2099;
+    if (dated)
+        snprintf(path, sizeof(path),
+                 "/sdcard/muse/%04d%02d%02d_%02d%02d%02d.txt",
+                 t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                 t.tm_min, t.tm_sec);
+    else   /* pre-NTP: no 1970-dated archive files */
+        strlcpy(path, "/sdcard/muse/undated.txt", sizeof(path));
     /* Two finishes in one second (cancel + retry) must not truncate
      * the first saved reply. */
     struct stat st;
     for (int seq = 2; seq < 100 && stat(path, &st) == 0; seq++)
-        snprintf(path, sizeof(path),
-                 "/sdcard/muse/%04d%02d%02d_%02d%02d%02d_%d.txt",
-                 t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
-                 t.tm_min, t.tm_sec, seq);
+        if (dated)
+            snprintf(path, sizeof(path),
+                     "/sdcard/muse/%04d%02d%02d_%02d%02d%02d_%d.txt",
+                     t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                     t.tm_min, t.tm_sec, seq);
+        else
+            snprintf(path, sizeof(path), "/sdcard/muse/undated_%d.txt", seq);
     FILE *f = fopen(path, "wb");
     if (f) {
         if (fprintf(f, "Prompt: %s\n----------------------------------------\n\n%s\n",
@@ -340,7 +350,8 @@ static void save_reply_locked(bool complete)
                     if (!eol) break;
                     p = eol + 1;
                 }
-                fclose(sf);
+                if (fclose(sf) != 0)
+                    ESP_LOGW(TAG, "seen-headlines close failed");
             }
         }
         /* The briefing cache: what Today/Dash show when live is
@@ -354,9 +365,11 @@ static void save_reply_locked(bool complete)
         snprintf(bak, sizeof(bak), "%s.bak", BRIEFING_CACHE);
         f = fopen(tmp, "wb");
         if (f) {
-            bool ok = fprintf(f, "dash briefing - %04d-%02d-%02d %02d:%02d\n\n%s\n",
-                              t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-                              t.tm_hour, t.tm_min, s_reply) >= 0;
+            bool ok = dated
+                ? fprintf(f, "dash briefing - %04d-%02d-%02d %02d:%02d\n\n%s\n",
+                          t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                          t.tm_hour, t.tm_min, s_reply) >= 0
+                : fprintf(f, "dash briefing\n\n%s\n", s_reply) >= 0;
             if (fclose(f) != 0) ok = false;
             if (!ok) {
                 remove(tmp);   /* truncated cache never replaces good */
@@ -454,8 +467,21 @@ static bool seen_locked(const char *msg)
 
 static void commit_final_locked(const char *msg, const char *text)
 {
-    if (!text[0] || seen_locked(msg)) return;
-    picco_muse_seen_add(&s_seen, msg);
+    /* Blank final: not a reply, and not recorded seen — the same
+     * message's real final must still land after it. */
+    if (!picco_muse_has_content(text)) return;
+    if (msg[0]) {
+        if (seen_locked(msg)) return;
+        picco_muse_seen_add(&s_seen, msg);
+    } else {
+        /* Id-less final: dedupe repeats by text hash, else a
+         * re-delivered final appended the whole batch twice. */
+        char synth[24];
+        snprintf(synth, sizeof(synth), "txt:%08x",
+                 (unsigned)picco_news_hash(text));
+        if (seen_locked(synth)) return;
+        picco_muse_seen_add(&s_seen, synth);
+    }
     if (s_committed[0]) append_text(s_committed, REPLY_MAX, "\n\n");
     append_text(s_committed, REPLY_MAX, text);
     if (strcmp(s_delta_msg, msg) == 0) {
@@ -471,6 +497,31 @@ static const char *field_str(const cJSON *obj, const char *key)
 {
     const char *v = cJSON_GetStringValue(cJSON_GetObjectItem(obj, key));
     return v ? v : "";
+}
+
+/* An id field as text: string, or an integer number (a numeric
+ * message_id read as "" dropped the whole final as id-less).
+ * Writes into buf only for numbers; returns "" when absent/junk. */
+static const char *field_id(const cJSON *obj, const char *key,
+                            char *buf, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItem(obj, key);
+    const char *str = cJSON_GetStringValue(v);
+    if (str) return str;
+    if (cJSON_IsNumber(v) && v->valuedouble > 0 &&
+        v->valuedouble < 9.0e15 &&
+        v->valuedouble == (double)(int64_t)v->valuedouble) {
+        snprintf(buf, cap, "%lld", (long long)(int64_t)v->valuedouble);
+        return buf;
+    }
+    return "";
+}
+
+static const char *field2_id(const cJSON *a, const cJSON *b,
+                             const char *key, char *buf, size_t cap)
+{
+    const char *v = field_id(a, key, buf, cap);
+    return v[0] ? v : field_id(b, key, buf, cap);
 }
 
 /* One subscription NDJSON line. Wire shape (muse_chat_link.c /
@@ -499,11 +550,18 @@ static void parse_event_locked(const char *line)
     const cJSON *p = cJSON_IsObject(payload) ? payload : root;
     const char *event = field2(root, p, "event");
     if (!event[0]) event = field2(root, p, "event_name");
-    const char *msg = field2(p, root, "message_id");
-    if (!msg[0]) msg = field2(p, root, "id");
-    const char *reply_to = field2(p, root, "reply_to_message_id");
-    if (!reply_to[0]) reply_to = field2(p, root, "parent_message_id");
-    if (!reply_to[0]) reply_to = field2(p, root, "thread_id");
+    char msg_buf[32], reply_buf[32];
+    const char *msg = field2_id(p, root, "message_id",
+                                msg_buf, sizeof(msg_buf));
+    if (!msg[0]) msg = field2_id(p, root, "id", msg_buf, sizeof(msg_buf));
+    const char *reply_to = field2_id(p, root, "reply_to_message_id",
+                                     reply_buf, sizeof(reply_buf));
+    if (!reply_to[0])
+        reply_to = field2_id(p, root, "parent_message_id",
+                             reply_buf, sizeof(reply_buf));
+    if (!reply_to[0])
+        reply_to = field2_id(p, root, "thread_id",
+                             reply_buf, sizeof(reply_buf));
     const char *text = field2(p, root, "display_text");
     if (!text[0]) text = field2(p, root, "content");
     if (!text[0]) text = field2(p, root, "text");
@@ -532,6 +590,15 @@ static void parse_event_locked(const char *line)
     if (seq > 0 && seq > *last_seq) *last_seq = seq;
 
     if (strcmp(event, "agent.status") == 0) {
+        /* A status naming a different turn (other chat/device on
+         * the session) must not keep this turn alive to the cap. */
+        if ((msg[0] || reply_to[0]) && s_note_id[0] &&
+            !related_locked(msg, reply_to) &&
+            strcmp(msg, s_note_id) != 0) {
+            s_ev_dropped++;
+            cJSON_Delete(root);
+            return;
+        }
         /* Dash is alive and working: keep the turn open, say so. */
         s_ev_accepted++;
         s_last_event_us = esp_timer_get_time();
@@ -550,12 +617,18 @@ static void parse_event_locked(const char *line)
             s_acked = true;
         ESP_LOGI(TAG, "event message.user msg=%s (turn echo, acked=%d)",
                  msg, (int)s_acked);
-        s_last_event_us = esp_timer_get_time();
+        /* Only our echo resets the no-reply clock. */
+        if (s_acked && msg[0] &&
+            (strcmp(msg, s_note_id) == 0 ||
+             strcmp(msg, s_parent_id) == 0))
+            s_last_event_us = esp_timer_get_time();
         cJSON_Delete(root);
         return;
     }
 
-    bool related = msg[0] && related_locked(msg, reply_to);
+    /* Id-less events still count when reply_to names our turn. */
+    bool related = (msg[0] || reply_to[0]) &&
+                   related_locked(msg, reply_to);
     bool fallback = !related && fallback_locked(event, msg);
     if (strcmp(event, "delta.text_append") != 0 || fallback)
         ESP_LOGI(TAG, "event %s msg=%s reply_to=%s note=%s parent=%s %s",
@@ -609,7 +682,7 @@ static void parse_event_locked(const char *line)
             return;
         }
         /* Final text wins; fall back to the accumulated delta. */
-        const char *final = text[0] ? text
+        const char *final = picco_muse_has_content(text) ? text
                             : (strcmp(s_delta_msg, msg) == 0 ? s_delta : "");
         char *copy = NULL;
         if (final == s_delta && s_delta[0]) {
@@ -617,7 +690,7 @@ static void parse_event_locked(const char *line)
             if (copy) strcpy(copy, s_delta);
             final = copy ? copy : "";
         }
-        if (final[0]) commit_final_locked(msg, final);
+        if (picco_muse_has_content(final)) commit_final_locked(msg, final);
         else ESP_LOGW(TAG, "event %s msg=%s DROPPED (empty final, no delta)",
                       event, msg);
         free(copy);
@@ -626,6 +699,20 @@ static void parse_event_locked(const char *line)
         ESP_LOGI(TAG, "event %s DROPPED (unhandled type)", event);
     }
     cJSON_Delete(root);
+}
+
+/* A transport error after reply text arrived must not discard it:
+ * finish with what we have (saved, shown) instead of failed+Retry
+ * reposting a turn dash already answered. Caller holds lock.
+ * Returns true when the turn was finished here. */
+static bool salvage_reply_locked(const char *what, int64_t *cancel_sub,
+                                 int64_t *cancel_post)
+{
+    if (!picco_muse_has_content(s_reply)) return false;
+    char msg[80];
+    snprintf(msg, sizeof(msg), "%s - here's what arrived", what);
+    finish_locked(true, s_have_final, msg, cancel_sub, cancel_post);
+    return true;
 }
 
 typedef struct {
@@ -650,7 +737,9 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         snprintf(msg, sizeof(msg), "dash reply failed (%d) - %s",
                  s_sub_status, below_locked());
         ESP_LOGW(TAG, "subscribe HTTP %d - failing turn", s_sub_status);
-        fail_locked(msg, &cancel_sub, &cancel_post);
+        if (!salvage_reply_locked("dash reply cut off",
+                                  &cancel_sub, &cancel_post))
+            fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(0, cancel_post);   /* sub already ended */
         return;
@@ -720,7 +809,10 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         char msg[80];
         snprintf(msg, sizeof(msg), "dash didn't take it (%d) - %s",
                  s_post_status, below_locked());
-        fail_locked(msg, &cancel_sub, &cancel_post);
+        /* Reply can beat the post error back over the subscription. */
+        if (!salvage_reply_locked("dash reply arrived",
+                                  &cancel_sub, &cancel_post))
+            fail_locked(msg, &cancel_sub, &cancel_post);
         xSemaphoreGive(s_lock);
         cancel_both(cancel_sub, 0);
         return;
@@ -730,12 +822,25 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     cJSON *root = cJSON_Parse(s_ack);
     const cJSON *result = root ? cJSON_GetObjectItem(root, "result") : NULL;
     const cJSON *r = cJSON_IsObject(result) ? result : root;
-    strlcpy(s_note_id, r ? field_str(r, "message_id") : "", sizeof(s_note_id));
-    if (!s_note_id[0] && r) strlcpy(s_note_id, field_str(r, "id"), sizeof(s_note_id));
-    strlcpy(s_parent_id, r ? field_str(r, "reply_to_message_id") : "", sizeof(s_parent_id));
-    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "parent_message_id"), sizeof(s_parent_id));
-    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "thread_id"), sizeof(s_parent_id));
-    if (!s_parent_id[0] && r) strlcpy(s_parent_id, field_str(r, "chat_id"), sizeof(s_parent_id));
+    char id_buf[32];
+    strlcpy(s_note_id, r ? field_id(r, "message_id", id_buf, sizeof(id_buf)) : "",
+            sizeof(s_note_id));
+    if (!s_note_id[0] && r)
+        strlcpy(s_note_id, field_id(r, "id", id_buf, sizeof(id_buf)),
+                sizeof(s_note_id));
+    strlcpy(s_parent_id,
+            r ? field_id(r, "reply_to_message_id", id_buf, sizeof(id_buf)) : "",
+            sizeof(s_parent_id));
+    if (!s_parent_id[0] && r)
+        strlcpy(s_parent_id,
+                field_id(r, "parent_message_id", id_buf, sizeof(id_buf)),
+                sizeof(s_parent_id));
+    if (!s_parent_id[0] && r)
+        strlcpy(s_parent_id, field_id(r, "thread_id", id_buf, sizeof(id_buf)),
+                sizeof(s_parent_id));
+    if (!s_parent_id[0] && r)
+        strlcpy(s_parent_id, field_id(r, "chat_id", id_buf, sizeof(id_buf)),
+                sizeof(s_parent_id));
     cJSON_Delete(root);
     if (!s_note_id[0]) {
         /* HTTP 200 but no id we recognise: the turn landed (Harry saw
@@ -1013,7 +1118,7 @@ static void append_seen_exclusion(char *prompt, size_t cap)
     const char *start = tail;
     if (sz > want) {   /* drop the partial first line */
         const char *nl = strchr(tail, '\n');
-        if (nl) start = nl + 1;
+        start = nl ? nl + 1 : tail + rd;   /* one giant line: none whole */
     }
     if (sz > 65536 && start[0]) {
         /* Append-only forever, only the tail is ever read: compact
@@ -1053,7 +1158,11 @@ static void append_seen_exclusion(char *prompt, size_t cap)
     /* Whole headlines/UTF-8 only: a byte-truncated tail sent invalid
      * UTF-8 to dash and half a headline excludes nothing. */
     size_t fit = picco_news_utf8_fit(start, room);
-    while (fit && start[fit - 1] != '\n') fit--;
+    /* Back to a whole headline only when actually truncated: a
+     * tail whose last line lacks a newline (torn append) is whole
+     * and its newest headline must still be excluded. */
+    if (fit < strlen(start))
+        while (fit && start[fit - 1] != '\n') fit--;
     if (fit) snprintf(prompt + used, cap - used, "%s%.*s", hdr,
                       (int)fit, start);
 }
@@ -1121,7 +1230,7 @@ void picco_muse_cancel(void)
          * BEFORE unparking it. Unparking first (the old order) let
          * sync wake and start TLS while dash still owned the slot. */
         bool heavy_held = s_heavy_held;
-        finish_locked(s_reply && s_reply[0] != '\0', false, "Stopped",
+        finish_locked(picco_muse_has_content(s_reply), false, "Stopped",
                       &cancel_sub, &cancel_post);
         if (!heavy_held) {
             /* Queued turn: we never took the slot, sync still owns
@@ -1217,6 +1326,30 @@ void picco_muse_tick(void)
     int64_t cancel_sub = 0, cancel_post = 0;
     bool done = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy && !s_queued && s_sub_ended &&
+        s_sub_resubscribes >= 2 && !s_have_final &&
+        esp_timer_get_time() > s_sub_retry_at_us) {
+        /* Subscription dead for good: no reply can arrive, so
+         * "Reconnecting..." until the 150 s no-reply timeout was
+         * a lie. Salvage partial text, else retry/fail now. */
+        ESP_LOGW(TAG, "subscribe exhausted resubscribes - ending turn");
+        if (salvage_reply_locked("dash reply cut off",
+                                 &cancel_sub, &cancel_post)) {
+            done = true;
+        } else if (s_acked && !s_timeout_retried && s_prompt_full[0]) {
+            s_timeout_retried = true;
+            s_retry_at_us = esp_timer_get_time() + 3000000LL;
+            finish_locked(false, false, "dash link dropped - retrying once...",
+                          &cancel_sub, &cancel_post);
+            done = true;
+        } else {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "dash link dropped - %s",
+                     below_locked());
+            fail_locked(msg, &cancel_sub, &cancel_post);
+            done = true;
+        }
+    }
     if (s_state.busy && s_queued) {
         /* Queued clock ticks too (it showed the last turn's elapsed
          * forever), and a queue that never fires (link down, heavy
@@ -1252,7 +1385,7 @@ void picco_muse_tick(void)
         } else if (now - s_started_us > TIMEOUT_ABS_US ||
                    (now - s_started_us > TIMEOUT_US &&
                     now - s_last_event_us > TIMEOUT_QUIET_US) ||
-                   (s_reply[0] == '\0' &&
+                   (!picco_muse_has_content(s_reply) &&
                     now - (s_last_event_us > s_started_us ? s_last_event_us
                                                            : s_started_us)
                         > NO_REPLY_TIMEOUT_US)) {
@@ -1265,7 +1398,7 @@ void picco_muse_tick(void)
                      (unsigned)elapsed, (int)s_acked, (int)s_have_final,
                      s_ev_seen, s_ev_accepted, s_ev_dropped,
                      (unsigned)strlen(s_reply));
-            bool have = s_reply[0] != '\0';
+            bool have = picco_muse_has_content(s_reply);
             if (have) {
                 finish_locked(true, false, "dash took long - here's what arrived",
                               &cancel_sub, &cancel_post);
