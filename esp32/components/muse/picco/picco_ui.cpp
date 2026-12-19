@@ -9993,8 +9993,8 @@ static char *news_read_file(const char *path)
 static void news_load_state(void)
 {
     if (s_news_state_loaded) return;
-    s_news_state_loaded = true;
     if (!picco_sd_mounted() || !news_ensure_archive()) return;
+    s_news_state_loaded = true;
     if (s_news_archive[0]) return;   /* live batch already in memory */
     char *arch = news_read_file("/sdcard/.picco_state/dash-news-archive.txt");
     if (!arch) return;
@@ -10155,7 +10155,7 @@ static bool news_go_back(void)
  * Adventure): persisted on SD, fed into every doomscroll prompt. */
 #define NEWS_PREF_MAX 40
 struct NewsPref { char topic[48]; int score; };
-static NewsPref s_news_prefs[NEWS_PREF_MAX];
+static EXT_RAM_BSS_ATTR NewsPref s_news_prefs[NEWS_PREF_MAX];
 static int s_news_pref_count = 0;
 static bool s_news_prefs_loaded = false;
 

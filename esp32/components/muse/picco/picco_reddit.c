@@ -559,22 +559,36 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
 {
     if (!post) return 0;
     if (post->rid[0]) {
-        /* Real Reddit exact top comments via Code.gs. */
+        /* Real Reddit exact top comments via Code.gs. rid comes from
+         * remote JSON and goes into the query unencoded, so only
+         * accept plain id characters. */
+        bool rid_ok = true;
+        for (const char *p = post->rid; *p; p++) {
+            bool id_char = (*p >= 'A' && *p <= 'Z') ||
+                           (*p >= 'a' && *p <= 'z') ||
+                           (*p >= '0' && *p <= '9') || *p == '_';
+            if (!id_char) { rid_ok = false; break; }
+        }
+        if (!rid_ok) {
+            post->top_count = 0;
+            post->top_loaded = true;   /* malformed id: never retry */
+            return 0;
+        }
         char extra[48];
         snprintf(extra, sizeof(extra), "&id=%.15s", post->rid);
         char *gas = picco_gas_get("reddit_comments", extra, 60000);
-        int gn = gas ? picco_reddit_parse_gas_comments(
-                           gas, post->top, PICCO_REDDIT_MAX_COMMENTS)
-                     : 0;
-        free(gas);
-        if (gn > 0) {
-            post->top_count = gn;
-            post->top_loaded = true;
-            return gn;
+        if (!gas) {
+            /* Transport failure: leave top_loaded false so revisiting
+             * the post retries (UI fetches on navigation, not a timer). */
+            post->top_count = 0;
+            return 0;
         }
-        post->top_count = 0;
+        int gn = picco_reddit_parse_gas_comments(
+            gas, post->top, PICCO_REDDIT_MAX_COMMENTS);
+        free(gas);
+        post->top_count = gn > 0 ? gn : 0;
         post->top_loaded = true;
-        return 0;
+        return post->top_count;
     }
     if (post->id <= 0) return 0;
     char url[160];
@@ -583,12 +597,19 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
              "?post_id=%d&sort=Hot&limit=%d&type_=All",
              post->id, PICCO_REDDIT_MAX_COMMENTS);
     char *json = picco_http_get(url, 30000);
-    int n = json ? picco_reddit_parse_comments(
-                       json, post->top, PICCO_REDDIT_MAX_COMMENTS)
-                 : 0;
+    if (!json) {
+        /* Transport failure: leave top_loaded false so revisiting the
+         * post retries (UI fetches on navigation, not a timer). */
+        post->top_count = 0;
+        ESP_LOGW(TAG, "comments post %d: fetch failed, will retry",
+                 post->id);
+        return 0;
+    }
+    int n = picco_reddit_parse_comments(json, post->top,
+                                        PICCO_REDDIT_MAX_COMMENTS);
     free(json);
     post->top_count = n;
-    post->top_loaded = true;   /* even on failure: no refetch loop */
+    post->top_loaded = true;
     if (!n) ESP_LOGW(TAG, "comments post %d: none fetched", post->id);
     return n;
 }
