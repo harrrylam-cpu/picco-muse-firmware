@@ -147,8 +147,12 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
                     (dir_path[13] == '\0' || dir_path[13] == '/');
     bool in_series = strncmp(dir_path, "/sdcard/", 8) == 0 &&
                      strchr(dir_path + 8, '/') != NULL;
+    bool is_news = strncmp(dir_path, "/sdcard/news", 12) == 0 &&
+                   (dir_path[12] == '\0' || dir_path[12] == '/');
     int (*cmp)(const void *, const void *);
-    if (strstr(dir_path, "/news")) cmp = cmp_items_desc;
+    /* Exact library prefix only: a manga/books folder whose name
+     * merely contains "news" must not flip to news order. */
+    if (is_news) cmp = cmp_items_desc;
     else if (is_manga) {
         cmp = s_manga_latest ? cmp_manga_desc : cmp_manga_asc;
         const char *slash = strrchr(dir_path, '/');
@@ -365,9 +369,11 @@ static int manga_chapter_pages(const char *path)
     while ((ent = readdir(d)) != NULL && n < 1024) {
         const char *dot = strrchr(ent->d_name, '.');
         if (!dot) continue;
+        /* Same set manga_scan can actually show (webp/gif pages
+         * counted here made progress denominators lie). */
         if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
             !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
-            !strcasecmp(dot, ".webp") || !strcasecmp(dot, ".gif"))
+            !strcasecmp(dot, ".raw"))
             n++;
     }
     closedir(d);
@@ -515,6 +521,10 @@ void picco_reader_chapter(int dir)
 
 esp_err_t picco_reader_open_text(const char *file_path)
 {
+    /* s_doc_path holds 191 chars: a longer path would truncate and
+     * save/load position under different keys (resume lost). */
+    if (!file_path || !file_path[0] || strlen(file_path) >= sizeof(s_doc_path))
+        return ESP_ERR_INVALID_ARG;
     /* Recently-opened first on Books shelf: journal open_seq=now.
      * pct>=1 so merge never clears finished/fav flags. */
     if (file_path && strncmp(file_path, "/sdcard/books/", 14) == 0) {
@@ -526,7 +536,6 @@ esp_err_t picco_reader_open_text(const char *file_path)
         };
         picco_journal_append(PICCO_JOURNAL_FILE, &je);
     }
-    if (!file_path) return ESP_ERR_INVALID_ARG;
     picco_reader_close_text();
 
     /* EPUB / PDF are converted once to a UTF-8 text cache on the SD card. */
@@ -622,8 +631,8 @@ const char *picco_reader_page_text(size_t *out_offset, size_t *out_total)
 
 void picco_reader_next_page(size_t chars_shown)
 {
-    if (!s_doc_buf || chars_shown == 0) return;
-    if (s_doc_offset + chars_shown >= s_doc_len) {
+    if (!s_doc_buf || chars_shown == 0 || s_doc_offset >= s_doc_len) return;
+    if (chars_shown >= s_doc_len - s_doc_offset) {
         /* Turned past the last page: finished. Persisted for the
          * Books Read lane; nothing is ever auto-deleted. News is
          * excluded by the caller never paging it past the end here
@@ -638,14 +647,12 @@ void picco_reader_next_page(size_t chars_shown)
         }
         return;
     }
-    if (s_doc_offset + chars_shown < s_doc_len) {
-        if (s_page_hist_len < 64) s_page_history[s_page_hist_len++] = s_doc_offset;
-        s_doc_offset += chars_shown;
-        while (s_doc_offset < s_doc_len && (s_doc_buf[s_doc_offset] == ' ' || s_doc_buf[s_doc_offset] == '\r')) {
-            s_doc_offset++;
-        }
-        save_offset();
+    if (s_page_hist_len < 64) s_page_history[s_page_hist_len++] = s_doc_offset;
+    s_doc_offset += chars_shown;
+    while (s_doc_offset < s_doc_len && (s_doc_buf[s_doc_offset] == ' ' || s_doc_buf[s_doc_offset] == '\r')) {
+        s_doc_offset++;
     }
+    save_offset();
 }
 
 void picco_reader_prev_page(size_t approx_chars)
@@ -655,6 +662,10 @@ void picco_reader_prev_page(size_t approx_chars)
         s_doc_offset = s_page_history[--s_page_hist_len];
     } else if (s_doc_offset > approx_chars) {
         s_doc_offset -= approx_chars;
+        /* Approx step can land mid-sequence: snap to a boundary. */
+        while (s_doc_offset > 0 &&
+               ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
+            s_doc_offset--;
     } else {
         s_doc_offset = 0;
     }
@@ -665,6 +676,8 @@ void picco_reader_prev_page(size_t approx_chars)
 
 esp_err_t picco_manga_open_cbz(const char *cbz_path)
 {
+    if (!cbz_path || !cbz_path[0] || strlen(cbz_path) >= sizeof(s_manga_src))
+        return ESP_ERR_INVALID_ARG;
     esp_err_t err = picco_cbz_open(cbz_path);
     if (err != ESP_OK) return err;
     s_cbz_mode = true;
@@ -688,12 +701,16 @@ static int cmp_manga_path(const void *a, const void *b)
 
 /* Pages in dir_path and its subfolders (a chapter split into folders still
  * reads as one book), up to PICCO_MANGA_MAX_PAGES. */
+static int s_manga_worst;   /* index of latest kept page, -1 = unknown */
 static void manga_scan(const char *dir_path, int depth)
 {
     DIR *d = opendir(dir_path);
     if (!d) return;
     struct dirent *ent;
-    while (s_manga_count < PICCO_MANGA_MAX_PAGES && (ent = readdir(d)) != NULL) {
+    /* Scan the whole folder even past the cap: stopping at 1024 kept
+     * an arbitrary readdir slice, so a big volume could lose its
+     * first pages. Full: evict the latest page for an earlier one. */
+    while ((ent = readdir(d)) != NULL) {
         const char *nm = ent->d_name;
         if (nm[0] == '.') continue;
         if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path)) {
@@ -714,19 +731,38 @@ static void manga_scan(const char *dir_path, int depth)
         bool page = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") ||
                             !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
         if (!page) { s_manga_skipped++; continue; }
-        picco_item_t *it = &s_manga_pages[s_manga_count];
-        memset(it, 0, sizeof(*it));
-        strlcpy(it->name, nm, sizeof(it->name));
-        strlcpy(it->path, path, sizeof(it->path));
-        it->size = (size_t)st.st_size;
-        it->mtime = (uint32_t)st.st_mtime;
-        s_manga_count++;
+        picco_item_t cand;
+        memset(&cand, 0, sizeof(cand));
+        strlcpy(cand.name, nm, sizeof(cand.name));
+        strlcpy(cand.path, path, sizeof(cand.path));
+        cand.size = (size_t)st.st_size;
+        cand.mtime = (uint32_t)st.st_mtime;
+        if (s_manga_count < PICCO_MANGA_MAX_PAGES) {
+            s_manga_pages[s_manga_count++] = cand;
+            s_manga_worst = -1;
+        } else {
+            if (s_manga_worst < 0) {
+                s_manga_worst = 0;
+                for (int i = 1; i < s_manga_count; i++)
+                    if (natural_cmp(s_manga_pages[i].path,
+                                    s_manga_pages[s_manga_worst].path) > 0)
+                        s_manga_worst = i;
+            }
+            if (natural_cmp(cand.path, s_manga_pages[s_manga_worst].path) < 0) {
+                s_manga_pages[s_manga_worst] = cand;
+                s_manga_worst = -1;
+            } else {
+                s_manga_skipped++;
+            }
+        }
     }
     closedir(d);
 }
 
 esp_err_t picco_manga_open_dir(const char *dir_path)
 {
+    if (!dir_path || !dir_path[0] || strlen(dir_path) >= sizeof(s_manga_src))
+        return ESP_ERR_INVALID_ARG;
     if (s_cbz_mode) {
         picco_cbz_close();
         s_cbz_mode = false;
@@ -746,6 +782,7 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
      * kind, so a chapter of WebP pages with one JPEG showed a single page.) */
     s_manga_count = 0;
     s_manga_skipped = 0;
+    s_manga_worst = -1;
     manga_scan(dir_path, 0);
     if (s_manga_count == 0 && s_manga_skipped == 0) return ESP_ERR_NOT_FOUND;
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
@@ -800,15 +837,15 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
     }
     if (got >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
         /* JPEG: decode and fit the page. */
-        fseek(f, 0, SEEK_END);
-        long sz = ftell(f);
+        long sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
         if (sz > 8 * 1024 * 1024)
             ESP_LOGW(TAG, "page %s: JPEG %ld bytes over cap",
                      s_manga_pages[page_idx].name, sz);
         uint8_t *img = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
-        err = ESP_ERR_NO_MEM;
+        err = (sz <= 0) ? ESP_FAIL : ESP_ERR_NO_MEM;
         if (img) {
-            fseek(f, 0, SEEK_SET);
+            if (fseek(f, 0, SEEK_SET) != 0) err = ESP_FAIL;
+            else
             err = fread(img, 1, (size_t)sz, f) == (size_t)sz ? picco_fmt_image_sized(img, (size_t)sz, gray, W, H) : ESP_FAIL;
             free(img);
         }
@@ -853,9 +890,23 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (row && rows == 0) err = ESP_FAIL;   /* header ok, no pixel data */
         free(row);
     } else {
-        /* Raw 480x800 8-bit grayscale image */
-        fseek(f, 0, SEEK_SET);
-        for (int y = 0; y < 800; ++y) if (fread(gray + (size_t)y * W, 1, 480, f) != 480) break;
+        /* Raw 480x800 8-bit grayscale -- only for .raw: anything else
+         * here is a truncated/unsupported image, and an empty .raw
+         * must not read as a blank-page success. */
+        const char *dot = strrchr(s_manga_pages[page_idx].name, '.');
+        if (!dot || strcasecmp(dot, ".raw") != 0) {
+            err = ESP_ERR_NOT_SUPPORTED;
+        } else if (fseek(f, 0, SEEK_SET) != 0) {
+            err = ESP_FAIL;
+        } else {
+            size_t got_raw = 0;
+            for (int y = 0; y < 800; ++y) {
+                size_t r = fread(gray + (size_t)y * W, 1, 480, f);
+                got_raw += r;
+                if (r != 480) break;
+            }
+            if (got_raw == 0) err = ESP_FAIL;
+        }
     }
     fclose(f);
     return err;

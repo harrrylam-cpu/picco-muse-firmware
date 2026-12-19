@@ -1,5 +1,6 @@
 #include "../picco_manga_seek.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 
 int main(void)
@@ -24,6 +25,10 @@ int main(void)
     assert(picco_manga_jump(95, 10, 100) == 99);
     assert(picco_manga_jump(5, -10, 100) == 0);
     assert(picco_manga_jump(0, 10, 0) == 0);
+    /* Wild inputs clamp, never overflow */
+    assert(picco_manga_jump(INT_MAX, INT_MAX, 100) == 99);
+    assert(picco_manga_jump(INT_MIN, INT_MIN, 100) == 0);
+    assert(picco_manga_page_for_step(39, INT_MAX) == INT_MAX - 1);
     puts("manga_seek ok");
     return 0;
 }

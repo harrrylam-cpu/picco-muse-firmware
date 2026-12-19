@@ -14,17 +14,18 @@ static inline int picco_manga_page_for_step(int step, int count)
     if (step < 0) step = 0;
     if (step >= PICCO_MANGA_SLIDER_STEPS)
         step = PICCO_MANGA_SLIDER_STEPS - 1;
-    return step * (count - 1) / (PICCO_MANGA_SLIDER_STEPS - 1);
+    return (int)((long long)step * (count - 1) /
+                 (PICCO_MANGA_SLIDER_STEPS - 1));
 }
 
 /* Jump by delta pages (Harry: -10/+10), clamped to the chapter. */
 static inline int picco_manga_jump(int page, int delta, int count)
 {
     if (count <= 0) return 0;
-    page += delta;
-    if (page < 0) page = 0;
-    if (page >= count) page = count - 1;
-    return page;
+    long long t = (long long)page + delta;   /* no int overflow */
+    if (t < 0) t = 0;
+    if (t >= count) t = count - 1;
+    return (int)t;
 }
 
 #ifdef __cplusplus

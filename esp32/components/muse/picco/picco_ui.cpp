@@ -11046,6 +11046,8 @@ static void draw_manga_footer(Screen &screen)
                 ">", ACT_PICCO_READ_NEXT);
     int count = picco_manga_page_count();
     int page = picco_manga_current_page();
+    if (page < 0) page = 0;
+    if (count > 0 && page >= count) page = count - 1;   /* stale idx: knob/stats stay in range */
     const int sx = 76, sw = g_w - 152;
     t.fill(Rect{(int16_t)sx, (int16_t)(bar_y + 72), (int16_t)sw, 4},
            Paint::solid(Color::DarkGray));
@@ -11072,8 +11074,9 @@ static void draw_manga_footer(Screen &screen)
     ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, sw - 90);
     draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
     char stats[32];
-    snprintf(stats, sizeof(stats), "pg %d/%d %d%%", page + 1, count,
-             count > 1 ? page * 100 / (count - 1) : 100);
+    snprintf(stats, sizeof(stats), "pg %d/%d %d%%",
+             count > 0 ? page + 1 : 0, count,
+             count > 1 ? page * 100 / (count - 1) : (count == 1 ? 100 : 0));
     draw_text(sx + sw - text_width(FONT_M14, stats), bar_y + 88,
               FONT_M14, stats);
 }
