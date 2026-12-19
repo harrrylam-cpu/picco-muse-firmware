@@ -1405,6 +1405,9 @@ static bool s_night_dimmed = false;   /* we applied the dim (restore after) */
 static uint8_t s_night_dim_bri = 0;   /* level actually applied while dimmed */
 static bool s_night_override = false; /* Harry set brightness by hand tonight:
                                        * his level wins until the window ends */
+static long s_night_override_day = -1; /* window-start day it belongs to:
+                                       * sleeping through the window's end
+                                       * must not carry it into next night */
 static bool night_active_now(void);
 /* picco_frontlight_get returns Harry's SAVED level, not the dimmed
  * hardware level: labels/sliders must show what the light is doing. */
@@ -8686,42 +8689,121 @@ static void sanitize_cfg(void)
     if (s_night_end < 0 || s_night_end >= 1440) s_night_end = 7 * 60;
 }
 
+/* A transient NVS failure at boot must not let defaults overwrite
+ * Harry's stored settings on the next save (same class as the pet /
+ * games / stocks guards): RAM keeps whatever read OK, saving is
+ * blocked, and each save retries the read and merges - fields Harry
+ * changed since the failed load win, the rest take stored values. */
+struct CfgSet {
+    PiccoCfg cfg;
+    uint8_t autosync, sort;
+    bool landscape, night_on, diag_on;
+    int night_start, night_end;
+    char anim[PICCO_ANIM_NAME_MAX];
+};
+static bool s_cfg_no_save = false;
+static CfgSet s_cfg_snap;
+static void night_apply(void);
+
+/* Reads the whole set into o (defaults first). Returns false with
+ * *transient set when the store couldn't be read reliably; a fresh
+ * namespace / missing key is a reliable default, and a corrupt or
+ * over-long value is a reliable "use the default" too. */
+static bool cfg_read(CfgSet &o, bool &transient)
+{
+    o = {{0, 3, 0, 2, 0, 0, 0, 0}, 1, PICCO_SORT_NEWEST,
+         false, false, true, 22 * 60, 7 * 60, ""};
+    transient = false;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        transient = err != ESP_ERR_NVS_NOT_FOUND;
+        return !transient;
+    }
+    auto note = [&](esp_err_t e) {
+        if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND &&
+            e != ESP_ERR_NVS_INVALID_LENGTH)
+            transient = true;
+    };
+    size_t len = sizeof(o.cfg);
+    PiccoCfg c;
+    err = nvs_get_blob(h, "cfg", &c, &len);
+    if (err == ESP_OK && len == sizeof(c)) o.cfg = c;
+    else note(err);
+    uint8_t v = 0;
+    err = nvs_get_u8(h, "autosync", &v);
+    if (err == ESP_OK && v <= 3) o.autosync = v; else note(err);
+    err = nvs_get_u8(h, "sort", &v);
+    if (err == ESP_OK && v < PICCO_SORT_COUNT) o.sort = v; else note(err);
+    err = nvs_get_u8(h, "landscape", &v);
+    if (err == ESP_OK) o.landscape = v != 0; else note(err);
+    err = nvs_get_u8(h, "night_on", &v);
+    if (err == ESP_OK) o.night_on = v != 0; else note(err);
+    err = nvs_get_u8(h, "diag_on", &v);
+    if (err == ESP_OK) o.diag_on = v != 0; else note(err);
+    int16_t nm = 0;
+    err = nvs_get_i16(h, "night_start", &nm);
+    if (err == ESP_OK && nm >= 0 && nm < 1440) o.night_start = nm; else note(err);
+    err = nvs_get_i16(h, "night_end", &nm);
+    if (err == ESP_OK && nm >= 0 && nm < 1440) o.night_end = nm; else note(err);
+    size_t plen = sizeof(o.anim);
+    err = nvs_get_str(h, "anim_pack", o.anim, &plen);
+    if (err != ESP_OK || !picco_anim_pack_name_ok(o.anim)) {
+        o.anim[0] = '\0';
+        note(err);
+    }
+    nvs_close(h);
+    return !transient;
+}
+
+static void cfg_apply(const CfgSet &o)
+{
+    s_cfg = o.cfg;
+    s_autosync = o.autosync;
+    s_sort = o.sort;
+    s_landscape_read = o.landscape;
+    s_night_on = o.night_on;
+    s_diag_on = o.diag_on;
+    s_night_start = o.night_start;
+    s_night_end = o.night_end;
+    strlcpy(s_anim_pack, o.anim, sizeof(s_anim_pack));
+}
+
+static CfgSet cfg_current(void)
+{
+    CfgSet o;
+    o.cfg = s_cfg;
+    o.autosync = s_autosync;
+    o.sort = s_sort;
+    o.landscape = s_landscape_read;
+    o.night_on = s_night_on;
+    o.diag_on = s_diag_on;
+    o.night_start = s_night_start;
+    o.night_end = s_night_end;
+    strlcpy(o.anim, s_anim_pack, sizeof(o.anim));
+    return o;
+}
+
 static void load_cfg(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
-        size_t len = sizeof(s_cfg);
-        PiccoCfg c;
-        if (nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof(c)) s_cfg = c;
-        uint8_t a = 1;
-        if (nvs_get_u8(h, "autosync", &a) == ESP_OK && a <= 3) s_autosync = a;
-        uint8_t so = 0;
-        if (nvs_get_u8(h, "sort", &so) == ESP_OK && so < PICCO_SORT_COUNT) s_sort = so;
-        uint8_t ls = 0;
-        if (nvs_get_u8(h, "landscape", &ls) == ESP_OK) s_landscape_read = ls != 0;
-        uint8_t no = 0;
-        if (nvs_get_u8(h, "night_on", &no) == ESP_OK) s_night_on = no != 0;
-        uint8_t dg = 1;
-        if (nvs_get_u8(h, "diag_on", &dg) == ESP_OK) s_diag_on = dg != 0;
-        int16_t nm = 0;
-        if (nvs_get_i16(h, "night_start", &nm) == ESP_OK && nm >= 0 && nm < 1440)
-            s_night_start = nm;
-        if (nvs_get_i16(h, "night_end", &nm) == ESP_OK && nm >= 0 && nm < 1440)
-            s_night_end = nm;
-        size_t plen = sizeof(s_anim_pack);
-        if (nvs_get_str(h, "anim_pack", s_anim_pack, &plen) != ESP_OK ||
-            !picco_anim_pack_name_ok(s_anim_pack))
-            s_anim_pack[0] = '\0';
-        nvs_close(h);
-    }
+    CfgSet o;
+    bool transient = false;
+    cfg_read(o, transient);
+    cfg_apply(o);
     sanitize_cfg();
-    {   /* once: Harry wants way bigger + tighter by default:
+    s_cfg_no_save = transient;
+    if (transient) {
+        s_cfg_snap = cfg_current();
+        ESP_LOGW("picco.cfg", "settings read failed; saving blocked until it reads back");
+    } else {   /* once: Harry wants way bigger + tighter by default:
          * Extra large (28), tight spacing, narrow margins. Smaller
-         * options stay in Settings/reader menu. */
+         * options stay in Settings/reader menu. Only a genuinely
+         * absent marker migrates - a transient read error used to
+         * force the defaults over Harry's chosen size and save. */
         nvs_handle_t h2;
         uint8_t done = 0;
         if (nvs_open("picco_cfg", NVS_READWRITE, &h2) == ESP_OK) {
-            if (nvs_get_u8(h2, "sz3", &done) != ESP_OK) {
+            if (nvs_get_u8(h2, "sz3", &done) == ESP_ERR_NVS_NOT_FOUND) {
                 if (s_cfg.size < 3) s_cfg.size = 3;
                 s_cfg.spacing = 0;
                 s_cfg.margins = 0;
@@ -8741,18 +8823,52 @@ static bool save_cfg(void)
      * blob must never come back at boot. Returns false on any NVS
      * failure so callers don't toast "Saved" over a lost setting. */
     sanitize_cfg();
+    if (s_cfg_no_save) {
+        CfgSet stored;
+        bool transient = false;
+        if (!cfg_read(stored, transient)) {
+            ESP_LOGW("picco.cfg", "settings still unreadable; not saving over them");
+            return false;
+        }
+        CfgSet ram = cfg_current();
+        picco_settings_merge_bytes((unsigned char *)&ram.cfg,
+                                   (const unsigned char *)&s_cfg_snap.cfg,
+                                   (const unsigned char *)&stored.cfg,
+                                   sizeof(ram.cfg));
+        if (ram.autosync == s_cfg_snap.autosync) ram.autosync = stored.autosync;
+        if (ram.sort == s_cfg_snap.sort) ram.sort = stored.sort;
+        if (ram.landscape == s_cfg_snap.landscape) ram.landscape = stored.landscape;
+        if (ram.night_on == s_cfg_snap.night_on) ram.night_on = stored.night_on;
+        if (ram.diag_on == s_cfg_snap.diag_on) ram.diag_on = stored.diag_on;
+        if (ram.night_start == s_cfg_snap.night_start) ram.night_start = stored.night_start;
+        if (ram.night_end == s_cfg_snap.night_end) ram.night_end = stored.night_end;
+        if (strcmp(ram.anim, s_cfg_snap.anim) == 0)
+            strlcpy(ram.anim, stored.anim, sizeof(ram.anim));
+        cfg_apply(ram);
+        sanitize_cfg();
+        s_cfg_no_save = false;
+        s_last_page_valid = false;   /* stored font/size may be back */
+        picco_reader_set_sort((picco_sort_t)s_sort);
+        apply_cfg();
+        night_apply();
+        ESP_LOGI("picco.cfg", "settings read back; merged and saving again");
+    }
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+    /* Attempt every key and always commit what landed: the old
+     * short-circuit left earlier sets uncommitted in the handle, to
+     * be silently persisted by some later unrelated commit while
+     * the toast said the save failed. */
     bool ok = nvs_set_blob(h, "cfg", &s_cfg, sizeof(s_cfg)) == ESP_OK;
-    ok = ok && nvs_set_u8(h, "autosync", s_autosync) == ESP_OK;
-    ok = ok && nvs_set_u8(h, "sort", s_sort) == ESP_OK;
-    ok = ok && nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0) == ESP_OK;
-    ok = ok && nvs_set_u8(h, "night_on", s_night_on ? 1 : 0) == ESP_OK;
-    ok = ok && nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0) == ESP_OK;
-    ok = ok && nvs_set_i16(h, "night_start", (int16_t)s_night_start) == ESP_OK;
-    ok = ok && nvs_set_i16(h, "night_end", (int16_t)s_night_end) == ESP_OK;
-    ok = ok && nvs_set_str(h, "anim_pack", s_anim_pack) == ESP_OK;
-    ok = ok && nvs_commit(h) == ESP_OK;
+    ok = (nvs_set_u8(h, "autosync", s_autosync) == ESP_OK) && ok;
+    ok = (nvs_set_u8(h, "sort", s_sort) == ESP_OK) && ok;
+    ok = (nvs_set_u8(h, "landscape", s_landscape_read ? 1 : 0) == ESP_OK) && ok;
+    ok = (nvs_set_u8(h, "night_on", s_night_on ? 1 : 0) == ESP_OK) && ok;
+    ok = (nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0) == ESP_OK) && ok;
+    ok = (nvs_set_i16(h, "night_start", (int16_t)s_night_start) == ESP_OK) && ok;
+    ok = (nvs_set_i16(h, "night_end", (int16_t)s_night_end) == ESP_OK) && ok;
+    ok = (nvs_set_str(h, "anim_pack", s_anim_pack) == ESP_OK) && ok;
+    ok = (nvs_commit(h) == ESP_OK) && ok;
     nvs_close(h);
     if (!ok) ESP_LOGW("picco.cfg", "settings save failed");
     return ok;
@@ -8788,9 +8904,25 @@ static bool night_blocks_quiet(void)
 /* Apply/restore the night dim. Called from the tick (cheap check)
  * and after settings changes. Only touches the light when the
  * state flips, and only if the slide switch has it on. */
+/* Day key of the window we're in (its start date), -1 if the clock
+ * is unset. Compared against the override stamp. */
+static long night_window_day(void)
+{
+    time_t now = time(nullptr);
+    if (now < 1700000000) return -1;
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    return picco_settings_days_from_civil(lt.tm_year + 1900, lt.tm_mon + 1,
+                                          lt.tm_mday) +
+           picco_settings_night_window_day_offset(lt.tm_hour * 60 + lt.tm_min,
+                                                  s_night_start, s_night_end);
+}
 static void night_apply(void)
 {
     bool active = night_active_now();
+    if (active && s_night_override &&
+        s_night_override_day != night_window_day())
+        s_night_override = false;   /* a previous night's override */
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
     if (!active) {
@@ -8822,6 +8954,7 @@ static void frontlight_user_set(uint8_t bri, uint8_t warm, bool bri_explicit)
     if (s_night_dimmed) {
         s_night_dimmed = false;
         s_night_override = true;
+        s_night_override_day = night_window_day();
     }
     picco_frontlight_set(bri, warm);
     if (bri > 0) s_fl_level = bri;
@@ -9527,10 +9660,10 @@ static void activate_setting(int row, bool reverse)
         s_sort = (uint8_t)((s_sort + (reverse ? PICCO_SORT_COUNT - 1 : 1)) % PICCO_SORT_COUNT);
         picco_reader_set_sort((picco_sort_t)s_sort);
         break;
-    case SET_NIGHT: s_night_on = !s_night_on; s_night_override = false; break;
+    case SET_NIGHT: s_night_on = !s_night_on; break;
     case SET_DIAG: s_diag_on = !s_diag_on; break;
-    case SET_NIGHT_START: s_night_start = (s_night_start + (reverse ? 1380 : 60)) % 1440; s_night_override = false; break;
-    case SET_NIGHT_END: s_night_end = (s_night_end + (reverse ? 1380 : 60)) % 1440; s_night_override = false; break;
+    case SET_NIGHT_START: s_night_start = (s_night_start + (reverse ? 1380 : 60)) % 1440; break;
+    case SET_NIGHT_END: s_night_end = (s_night_end + (reverse ? 1380 : 60)) % 1440; break;
     case SET_ANIM: {
         if (!picco_sd_mounted()) {
             /* Card out is unknown, not "no packs": the old cycle

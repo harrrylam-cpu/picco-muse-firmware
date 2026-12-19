@@ -558,7 +558,10 @@ static void on_action(const ActionEvent &e, void *)
     int64_t now = esp_timer_get_time();
     switch (e.action) {
     case ACT_NAV:
-        if (!picco_settings_choice_ok(e.value, PAGE_COUNT)) break;
+        /* Only the home rows navigate: PROXY/TEXT are entered through
+         * their own flows (TEXT with no field attached would draw a
+         * null buffer), so a stale hit must not land there. */
+        if (!picco_settings_choice_ok(e.value, POWER + 1)) break;
         g_app->clearTapFlash();
         show((Page)e.value);
         break;
@@ -669,7 +672,10 @@ static void on_action(const ActionEvent &e, void *)
         muse_settings_set_volume(picco_settings_volume_stop_pct(e.value));   /* stops are 5% each */
         muse_voice_request_chirp();
         break;
-    case ACT_GAIN: muse_settings_set_mic_gain(e.value * 3); break;
+    case ACT_GAIN:
+        if (picco_settings_choice_ok(e.value, MUSE_MIC_GAIN_MAX / 3 + 1))
+            muse_settings_set_mic_gain(e.value * 3);
+        break;
     case ACT_SLEEP_CHOICE:
         if (picco_settings_choice_ok(e.value, SLEEP_COUNT))
             muse_settings_set_sleep_s(SLEEP_CHOICES[e.value]);
@@ -730,7 +736,11 @@ static void tick_home(void)
     muse_wifi_status_t w;
     muse_wifi_status(&w);
     static const char *const WIFI_VALUES[] = {"Off", "Not set", "Joining", "", "Failed", "Not nearby"};
-    SET(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
+    SET(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid
+                     : picco_settings_choice_ok((int)w.state,
+                                                (int)(sizeof(WIFI_VALUES) / sizeof(WIFI_VALUES[0])))
+                         ? WIFI_VALUES[w.state]
+                         : "Offline");
     muse_hatch_status_t h;
     muse_hatch_status(&h);
     SET(s_home_hatch, muse_hatch_state_name(h.state));
