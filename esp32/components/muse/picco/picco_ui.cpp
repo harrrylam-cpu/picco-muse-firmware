@@ -548,6 +548,88 @@ static EXT_RAM_BSS_ATTR picco_reddit_sub_t
 static int s_reddit_sub_result_count = 0;
 static char s_reddit_search_query[48];
 static bool s_reddit_show_results = false;
+/* Tap-only suggested subreddits (Harry: no typing). Categories:
+ * 1 Fun, 2 Manga, 3 Tech, 4 News, 5 Local/Life; 0 = All (+recent). */
+struct RedditSugg { const char *label; const char *sub; int mode; int cat; };
+static const RedditSugg REDDIT_SUGG[] = {
+    {"AskReddit","AskReddit",PICCO_REDDIT_ASK,1},{"pics","pics",PICCO_REDDIT_PICS,1},
+    {"aww","aww",PICCO_REDDIT_PICS,1},{"funny","funny",PICCO_REDDIT_PICS,1},
+    {"TIL","todayilearned",PICCO_REDDIT_ASK,1},{"mildly","mildlyinteresting",PICCO_REDDIT_PICS,1},
+    {"damn","damnthatsinteresting",PICCO_REDDIT_PICS,1},{"wholesome","wholesomememes",PICCO_REDDIT_PICS,1},
+    {"memes","memes",PICCO_REDDIT_PICS,1},{"satisfying","oddlysatisfying",PICCO_REDDIT_PICS,1},
+    {"eyebleach","eyebleach",PICCO_REDDIT_PICS,1},{"explain","explainlikeimfive",PICCO_REDDIT_ASK,1},
+    {"manga","manga",PICCO_REDDIT_ASK,2},{"anime","anime",PICCO_REDDIT_ASK,2},
+    {"manhwa","manhwa",PICCO_REDDIT_ASK,2},{"lightnovels","LightNovels",PICCO_REDDIT_ASK,2},
+    {"collectors","MangaCollectors",PICCO_REDDIT_PICS,2},{"OnePiece","OnePiece",PICCO_REDDIT_ASK,2},
+    {"Berserk","Berserk",PICCO_REDDIT_ASK,2},{"ChainsawMan","ChainsawMan",PICCO_REDDIT_ASK,2},
+    {"Jujutsu","Jujutsufolk",PICCO_REDDIT_ASK,2},{"Naruto","Naruto",PICCO_REDDIT_ASK,2},
+    {"anime pics","awwnime",PICCO_REDDIT_PICS,2},{"figures","AnimeFigures",PICCO_REDDIT_PICS,2},
+    {"tech","technology",PICCO_REDDIT_ASK,3},{"gaming","gaming",PICCO_REDDIT_ASK,3},
+    {"pcgaming","pcgaming",PICCO_REDDIT_ASK,3},{"Switch","NintendoSwitch",PICCO_REDDIT_ASK,3},
+    {"PS5","PS5",PICCO_REDDIT_ASK,3},{"SteamDeck","SteamDeck",PICCO_REDDIT_ASK,3},
+    {"apple","apple",PICCO_REDDIT_ASK,3},{"android","Android",PICCO_REDDIT_ASK,3},
+    {"gadgets","gadgets",PICCO_REDDIT_ASK,3},{"future","Futurology",PICCO_REDDIT_ASK,3},
+    {"programming","programming",PICCO_REDDIT_ASK,3},{"AI","artificial",PICCO_REDDIT_ASK,3},
+    {"worldnews","worldnews",PICCO_REDDIT_ASK,4},{"news","news",PICCO_REDDIT_ASK,4},
+    {"science","science",PICCO_REDDIT_ASK,4},{"canada","canada",PICCO_REDDIT_ASK,4},
+    {"space","space",PICCO_REDDIT_ASK,4},{"history","history",PICCO_REDDIT_ASK,4},
+    {"economics","Economics",PICCO_REDDIT_ASK,4},{"environment","environment",PICCO_REDDIT_ASK,4},
+    {"vancouver","vancouver",PICCO_REDDIT_ASK,5},{"BC","britishcolumbia",PICCO_REDDIT_ASK,5},
+    {"richmond","richmondbc",PICCO_REDDIT_ASK,5},{"books","books",PICCO_REDDIT_ASK,5},
+    {"movies","movies",PICCO_REDDIT_ASK,5},{"music","music",PICCO_REDDIT_ASK,5},
+    {"food","food",PICCO_REDDIT_PICS,5},{"cooking","Cooking",PICCO_REDDIT_ASK,5},
+    {"fitness","fitness",PICCO_REDDIT_ASK,5},{"money","PersonalFinanceCanada",PICCO_REDDIT_ASK,5},
+    {"travel","travel",PICCO_REDDIT_ASK,5},{"DIY","DIY",PICCO_REDDIT_PICS,5},
+};
+static const char *const REDDIT_SUGG_CATS[6] =
+    {"All","Fun","Manga","Tech","News","Local"};
+static int s_sugg_cat = 0, s_sugg_page = 0;
+static struct { char name[24]; int mode; } s_reddit_recent[4];
+static int s_reddit_recent_count = 0;
+static void reddit_recent_push(const char *name, int mode)
+{
+    if (!name || !name[0]) return;
+    int at = -1;
+    for (int i = 0; i < s_reddit_recent_count; i++)
+        if (strcmp(s_reddit_recent[i].name, name) == 0) at = i;
+    if (at < 0) {
+        at = s_reddit_recent_count < 4 ? s_reddit_recent_count++ : 3;
+    }
+    for (int i = at; i > 0; i--) s_reddit_recent[i] = s_reddit_recent[i-1];
+    strlcpy(s_reddit_recent[0].name, name, sizeof(s_reddit_recent[0].name));
+    s_reddit_recent[0].mode = mode;
+}
+static bool sugg_is_recent(const char *sub)
+{
+    for (int i = 0; i < s_reddit_recent_count; i++)
+        if (strcmp(s_reddit_recent[i].name, sub) == 0) return true;
+    return false;
+}
+static int sugg_count(void)
+{
+    int n = s_sugg_cat == 0 ? s_reddit_recent_count : 0;
+    for (auto &e : REDDIT_SUGG)
+        if ((s_sugg_cat == 0 || e.cat == s_sugg_cat) &&
+            !(s_sugg_cat == 0 && sugg_is_recent(e.sub))) n++;
+    return n;
+}
+static bool sugg_at(int pos, RedditSugg *out)
+{
+    if (s_sugg_cat == 0 && pos < s_reddit_recent_count) {
+        out->label = s_reddit_recent[pos].name;
+        out->sub = s_reddit_recent[pos].name;
+        out->mode = s_reddit_recent[pos].mode;
+        out->cat = 0;
+        return true;
+    }
+    if (s_sugg_cat == 0) pos -= s_reddit_recent_count;
+    for (auto &e : REDDIT_SUGG) {
+        if (s_sugg_cat != 0 && e.cat != s_sugg_cat) continue;
+        if (s_sugg_cat == 0 && sugg_is_recent(e.sub)) continue;
+        if (pos-- == 0) { *out = e; return true; }
+    }
+    return false;
+}
 static const char *reddit_sub_name(void)
 {
     return s_reddit_cat == REDDIT_CAT_CUSTOM ? s_reddit_custom
@@ -555,7 +637,7 @@ static const char *reddit_sub_name(void)
 }
 static int reddit_cat_mode(void)
 {
-    return s_reddit_cat == REDDIT_CAT_CUSTOM ? PICCO_REDDIT_ASK
+    return s_reddit_cat == REDDIT_CAT_CUSTOM ? s_reddit_mode
                                              : REDDIT_CATS[s_reddit_cat].mode;
 }
 static int s_reddit_count = 0;
@@ -2739,6 +2821,7 @@ static void open_reddit(int mode)
     if (reddit_cat_mode() != mode)
         s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
     picco_reddit_set_sub(reddit_sub_name());
+    reddit_recent_push(reddit_sub_name(), mode);
     enter_page(HUB_REDDIT);
     /* Fresh list on every open (manual tap only, never background);
      * the Refresh button re-enters here too. */
@@ -2828,7 +2911,15 @@ static void start_reddit_search(const char *query)
 
 static void reddit_turn(int dir)
 {
-    if (s_reddit_pick) return;
+    if (s_reddit_pick) {
+        int pages = (sugg_count() + 15) / 16;
+        if (pages < 1) pages = 1;
+        s_sugg_page += dir;
+        if (s_sugg_page < 0) s_sugg_page = 0;
+        if (s_sugg_page >= pages) s_sugg_page = pages - 1;
+        request_draw();
+        return;
+    }
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
     bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
@@ -5084,7 +5175,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
     if (s_page == HUB_REDDIT) {
-        if (row == 0 && !s_reddit_pick) open_reddit(s_reddit_mode);
+        if (s_reddit_pick && row >= 0 && row < 6) {
+            s_sugg_cat = row; s_sugg_page = 0; request_draw();
+        } else if (row == 0 && !s_reddit_pick) open_reddit(s_reddit_mode);
         return;
     }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
@@ -5165,25 +5258,22 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
         if (!s_reddit_pick) {  /* top row: first 5 subs + Subs picker */
             if (idx == 5) { s_reddit_pick = true; request_draw(); return; }
             if (idx < 0 || idx > 4) return;
-        } else if (idx == 16) {  /* Search bar */
+        } else if (idx == 18) {  /* Search subs: secondary, just in case */
             open_keyboard(KB_REDDIT_SEARCH, HUB_REDDIT); return;
-        } else if (idx == 17) {  /* All subs */
-            s_reddit_show_results = false; request_draw(); return;
-        } else if (s_reddit_show_results) {
-            if (idx < 0 || idx >= s_reddit_sub_result_count) return;
-            strlcpy(s_reddit_custom, s_reddit_sub_results[idx].name,
-                    sizeof(s_reddit_custom));
+        } else if (idx == 16 || idx == 17) {  /* Prev / More suggestions */
+            reddit_turn(idx == 17 ? 1 : -1);
+            return;
+        } else {
+            RedditSugg e;
+            if (idx < 0 || idx > 15 ||
+                !sugg_at(s_sugg_page * 16 + idx, &e)) return;
+            strlcpy(s_reddit_custom, e.sub, sizeof(s_reddit_custom));
             s_reddit_cat = REDDIT_CAT_CUSTOM;
             s_reddit_show_results = false;
             s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
-            bool pics = strcmp(s_reddit_custom, "pics") == 0 ||
-                        strcmp(s_reddit_custom, "aww") == 0 ||
-                        strcmp(s_reddit_custom, "funny") == 0;
-            open_reddit(pics ? PICCO_REDDIT_PICS : PICCO_REDDIT_ASK);
+            open_reddit(e.mode);
             return;
-        } else if (idx == REDDIT_CAT_CUSTOM) {
-            open_keyboard(KB_REDDIT_SUB, HUB_REDDIT); return;
-        } else if (idx < 0 || idx >= REDDIT_CAT_COUNT) return;
+        }
         s_reddit_cat = idx;
         s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
         open_reddit(reddit_cat_mode());
@@ -10945,78 +11035,65 @@ static void render_reddit(Screen &screen)
     snprintf(rtitle, sizeof(rtitle), "R/%.24s", reddit_sub_name());
     for (char *c = rtitle; *c; c++)
         if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
-    draw_header(screen, s_reddit_pick ? "REDDIT" : rtitle, true);
+    draw_header(screen, s_reddit_pick ? "SUGGESTED SUBS" : rtitle, true);
     if (s_reddit_pick) {
         auto &t = screen.frame().target();
-        /* Search bar (idx 16) above grid / results. */
-        {
-            Rect bar{14, 66, (int16_t)(g_w - 28), 54};
-            t.fill(bar, Paint::solid(Color::White), 12);
-            t.stroke(bar, Paint::solid(Color::Black), 2, 12);
-            char lab[80];
-            snprintf(lab, sizeof(lab), "Search subs%s%s",
-                     s_reddit_search_query[0] ? ": " : "...",
-                     s_reddit_search_query);
-            draw_text_centered(g_w / 2, 82, FONT_M16, lab,
-                               Color::Black);
-            screen.frame().hit(bar, (freeink::ui::ActionId)(
-                ACT_PICCO_APP_GRID_BASE + 16));
+        int cw = (g_w - 28 - 5 * 6) / 6;
+        for (int i = 0; i < 6; i++) {
+            Rect chip{(int16_t)(14 + i * (cw + 6)), 66,
+                      (int16_t)cw, 44};
+            bool on = i == s_sugg_cat;
+            t.fill(chip, Paint::solid(on ? Color::Black : Color::White), 10);
+            t.stroke(chip, Paint::solid(Color::Black), 2, 10);
+            draw_text_centered(chip.x + cw / 2, 78, FONT_M14,
+                               REDDIT_SUGG_CATS[i],
+                               on ? Color::White : Color::Black);
+            screen.frame().hit(chip, (freeink::ui::ActionId)(
+                ACT_PICCO_ROW_BASE + i));
         }
-        if (s_reddit_show_results) {
-            if (s_reddit_busy || s_reddit_sub_result_count <= 0) {
-                draw_text_centered(g_w / 2, 300, FONT_M16,
-                    s_reddit_busy ? "Searching..."
-                                  : "No matches - try another search",
-                    Color::DarkGray);
-            }
-            for (int k = 0; k < s_reddit_sub_result_count &&
-                            k < 10; k++) {
-                Rect r{14, (int16_t)(132 + k * 58),
-                       (int16_t)(g_w - 28), 52};
-                t.fill(r, Paint::solid(Color::White), 10);
-                t.stroke(r, Paint::solid(Color::Black), 2, 10);
-                char line[160];
-                if (s_reddit_sub_results[k].subscribers > 0)
-                    snprintf(line, sizeof(line), "r/%.23s - %dk - %.90s",
-                             s_reddit_sub_results[k].name,
-                             s_reddit_sub_results[k].subscribers / 1000,
-                             s_reddit_sub_results[k].desc);
-                else
-                    snprintf(line, sizeof(line), "r/%.23s - %.90s",
-                             s_reddit_sub_results[k].name,
-                             s_reddit_sub_results[k].desc);
-                draw_wrapped(28, r.y + 14, g_w - 56, FONT_M16, line,
-                             1, 0, false);
-                screen.frame().hit(r, (freeink::ui::ActionId)(
-                    ACT_PICCO_APP_GRID_BASE + k));
-            }
-            draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14,
-                         s_reddit_status, 1, 0, false,
-                         Color::DarkGray);
-            draw_button(screen, Rect{14, (int16_t)(g_h - 68), 160, 54},
-                        "All subs",
-                        (freeink::ui::ActionId)(
-                            ACT_PICCO_APP_GRID_BASE + 17), true);
-            return;
-        }
-        const int cols = 4, gap = 8, top = 132;
+        int total = sugg_count();
+        int pages = (total + 15) / 16;
+        if (pages < 1) pages = 1;
+        if (s_sugg_page >= pages) s_sugg_page = pages - 1;
+        if (s_sugg_page < 0) s_sugg_page = 0;
+        const int cols = 4, gap = 8, top = 122;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
-        const int th = 140;
+        const int th = 132;
         for (int k = 0; k < 16; ++k) {
+            RedditSugg e;
+            if (!sugg_at(s_sugg_page * 16 + k, &e)) break;
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)),
                    (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
-            bool on = k == s_reddit_cat;
-            t.fill(r, Paint::solid(on ? Color::Black : Color::White), 12);
+            bool recent = s_sugg_cat == 0 &&
+                          s_sugg_page * 16 + k < s_reddit_recent_count;
+            t.fill(r, Paint::solid(recent ? Color::Black : Color::White), 12);
             t.stroke(r, Paint::solid(Color::Black), 2, 12);
-            const char *lab = k == REDDIT_CAT_CUSTOM ? "Custom..."
-                              : REDDIT_CATS[k].label;
-            draw_text_centered(r.x + tw / 2, r.y + th / 2 - 10,
-                               FONT_M16, lab,
-                               on ? Color::White : Color::Black);
+            draw_wrapped(r.x + 6, r.y + 34, tw - 12, FONT_M16, e.label,
+                         2, 0, true,
+                         recent ? Color::White : Color::Black);
+            char sub[32];
+            snprintf(sub, sizeof(sub), "r/%.23s", e.sub);
+            draw_wrapped(r.x + 6, r.y + th - 34, tw - 12, FONT_M14, sub,
+                         1, 0, true,
+                         recent ? Color::White : Color::DarkGray);
             screen.frame().hit(r, (freeink::ui::ActionId)(
                 ACT_PICCO_APP_GRID_BASE + k));
         }
+        char more[40];
+        snprintf(more, sizeof(more), "More suggestions %d/%d",
+                 s_sugg_page + 1, pages);
+        draw_button(screen, Rect{14, (int16_t)(g_h - 68), 90, 54},
+                    "< Prev", (freeink::ui::ActionId)(
+                        ACT_PICCO_APP_GRID_BASE + 16));
+        draw_button(screen, Rect{112, (int16_t)(g_h - 68), 130, 54},
+                    "Search subs", (freeink::ui::ActionId)(
+                        ACT_PICCO_APP_GRID_BASE + 18));
+        draw_button(screen, Rect{(int16_t)(g_w - 224),
+                                 (int16_t)(g_h - 68), 210, 54},
+                    more, (freeink::ui::ActionId)(
+                        ACT_PICCO_APP_GRID_BASE + 17),
+                    s_sugg_page + 1 < pages);
         return;
     }
     {
