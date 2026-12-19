@@ -199,13 +199,25 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
     /* A mic press keeps ownership until release, even if the finger moves. */
     if (!t.swallow && !t.mic && down != t.was_down) {
         TouchEvent e = {t.x, t.y, down, false, esp_timer_get_time(), t.epoch};
-        if (xQueueSend(s_touch_q, &e, 0) == pdTRUE && !down && s_task) xTaskNotifyGive(s_task);
+        /* Edges must not drop: a lost release left the UI believing the
+         * finger was still down, so the NEXT tap's release fired as a
+         * long-press at the previous tap's point. Wait briefly for room
+         * (the UI task drains between refreshes); a press that still
+         * can't queue swallows its release instead of orphaning it. */
+        if (xQueueSend(s_touch_q, &e, pdMS_TO_TICKS(down ? 100 : 500)) == pdTRUE) {
+            if (!down && s_task) xTaskNotifyGive(s_task);
+        } else if (down) {
+            t.swallow = true;
+        }
     }
 #if CONFIG_MUSE_PICCO_HUB
-    /* Drawing pad: throttled move samples while held. */
+    /* Drawing pad: throttled move samples while held. Moves are
+     * droppable and must never fill the queue ahead of the release
+     * edge, so they only queue with headroom to spare. */
     if (down && t.was_down && !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag()) {
         static int16_t last_mx, last_my;
-        if (abs(nx - last_mx) >= 4 || abs(ny - last_my) >= 4) {
+        if ((abs(nx - last_mx) >= 4 || abs(ny - last_my) >= 4) &&
+            uxQueueSpacesAvailable(s_touch_q) > 4) {
             last_mx = nx; last_my = ny;
             TouchEvent e = {nx, ny, true, true, esp_timer_get_time(), t.epoch};
             if (xQueueSend(s_touch_q, &e, 0) == pdTRUE && s_task) xTaskNotifyGive(s_task);

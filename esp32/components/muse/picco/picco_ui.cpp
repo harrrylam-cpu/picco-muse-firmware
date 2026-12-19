@@ -34,6 +34,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_stats.h"
 #include "picco_keyboard.h"
 #include "picco_home.h"
+#include "picco_input.h"
 #include "picco_fav.h"
 #include "picco_apps.h"
 #include "picco_apicards.h"
@@ -1244,6 +1245,7 @@ static void kb_reattach(void)
 }
 
 static bool s_last_slide_sw = false;
+static picco_slide_debounce_t s_slide_debounce = {};
 
 /* Button navigation: the focused Home tile and list row (-1 = the Back button). */
 static int s_home_focus = 0;
@@ -18290,7 +18292,9 @@ void picco_hub_setup(App &app)
         s_opds_entries = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
     if (!s_opds_scratch)
         s_opds_scratch = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
-    if (!s_key_q) s_key_q = xQueueCreate(8, sizeof(uint8_t));
+    /* 16 deep: rapid side presses during a refresh (Tetris especially)
+     * used to overflow 8 and vanish silently. */
+    if (!s_key_q) s_key_q = xQueueCreate(16, sizeof(uint8_t));
     /* Boot-loop guard first: count this start-up before anything that
      * could crash (SD/JSON parsing included), and skip the automatic
      * machinery in safe mode. NVS is already up (muse_settings). */
@@ -18302,6 +18306,8 @@ void picco_hub_setup(App &app)
         picco_sources_apply_catalogs();
     }
     s_last_slide_sw = picco_slide_switch_on();
+    picco_slide_debounce_feed(&s_slide_debounce, s_last_slide_sw,
+                              esp_timer_get_time());   /* prime */
     picco_logs_init();
     picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
     if (!safe) {
@@ -18918,7 +18924,19 @@ static volatile int64_t s_last_key_us = -100000000LL;
  * can become Search instead of firing a page turn first. Only the long
  * presses (chapter keys) reach shortcut_now. */
 static int s_pending_key = 0;
+static int s_pending_page = -1;   /* page the press belongs to */
 static int64_t s_pending_at_us = 0;
+
+/* Fire a waiting short press now (order preserved ahead of the key
+ * that follows it) instead of dropping it, as long-press/Select used
+ * to: tap Up then hold Down and the tap simply vanished. */
+static void flush_pending_key(void)
+{
+    if (!s_pending_key) return;
+    int k = s_pending_key;
+    s_pending_key = 0;
+    if (s_pending_page == (int)s_page) apply_key(k);
+}
 
 static void shortcut_now(int key)
 {
@@ -18979,24 +18997,27 @@ static void handle_key(int key)
     }
     if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
         int64_t now = esp_timer_get_time();
-        if (s_pending_key == key && now - s_pending_at_us < 450000) {
+        if (s_pending_key == key && s_pending_page == (int)s_page &&
+            now - s_pending_at_us < 450000) {
             s_pending_key = 0;
             if (md_cancel_if_downloading()) return;
             toast("Search");
             open_keyboard(KB_LIBRARY_SEARCH, s_page);
             return;
         }
-        if (s_pending_key) apply_key(s_pending_key);   /* other side: fire it now */
+        flush_pending_key();   /* other side: fire it now (same page only) */
         s_pending_key = key;
+        s_pending_page = (int)s_page;
         s_pending_at_us = now;
         return;
     }
     if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
-        s_pending_key = 0;
+        flush_pending_key();
         shortcut_now(key);
         return;
     }
-    apply_key(key);   /* Select/Home unchanged */
+    flush_pending_key();   /* Select/Home act after the waiting press */
+    apply_key(key);
 }
 
 bool picco_hub_power_selects(void)
@@ -19514,10 +19535,12 @@ static bool hub_tick_inner(void)
         picco_frontlight_get(&bri, &warm);
         if (bri > 0 && bri != s_fl_level) { s_fl_level = bri; save_ui_state(); }
     }
-    bool sw = picco_slide_switch_on();
-    if (sw != s_last_slide_sw) {
-        s_last_slide_sw = sw;
-        apply_light_switch(sw);
+    /* Debounced: contact bounce used to flicker the light and save
+     * UI state on every bounce. */
+    if (picco_slide_debounce_feed(&s_slide_debounce, picco_slide_switch_on(),
+                                  esp_timer_get_time())) {
+        s_last_slide_sw = s_slide_debounce.accepted;
+        apply_light_switch(s_last_slide_sw);
         save_ui_state();
         if (s_active && s_page == HUB_FRONTLIGHT) return true;
     }
@@ -19672,7 +19695,11 @@ static bool hub_tick_inner(void)
         return true;
     }
     int64_t now_us = esp_timer_get_time();
-    if (s_pending_key && now_us - s_pending_at_us >= 450000) {   /* single: page turn */
+    if (picco_pending_key_stale(s_pending_key, s_pending_page, (int)s_page,
+                                s_quick || s_endcard || s_page == HUB_SLEEP))
+        s_pending_key = 0;   /* touched away / overlay / sleep: never turn the new page */
+    if (picco_pending_key_fires(s_pending_key, s_pending_page, (int)s_page,
+                                s_quick || s_endcard, now_us - s_pending_at_us)) {
         int k = s_pending_key;
         s_pending_key = 0;
         apply_key(k);   /* single press: prev/next page */

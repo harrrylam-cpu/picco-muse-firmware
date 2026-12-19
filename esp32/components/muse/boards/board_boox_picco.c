@@ -45,6 +45,7 @@
 #include "muse_link.h"
 #include "eink/muse_eink.h"
 #include "picco/picco_hw.h"
+#include "picco/picco_input.h"
 #include "picco/picco_power.h"
 
 #define SCREEN_W 480
@@ -440,7 +441,16 @@ static uint16_t tma_read_report_locked(uint8_t *buf, uint16_t cap)
     uint16_t len = (uint16_t)hdr[0] | ((uint16_t)hdr[1] << 8);
     if (len < 2) return 0;
     if (len > cap) {
-        i2c_master_receive(s_dev_touch, buf, cap, 20);
+        /* Read and discard the whole report (bounded): leaving the tail
+         * queued made the next header read parse mid-report garbage,
+         * and touch stayed desynced until the queue happened to drain. */
+        if (i2c_master_receive(s_dev_touch, buf, cap, 20) != ESP_OK) return 0;
+        size_t left = picco_tma_drain_bytes(len, cap);
+        while (left) {
+            size_t chunk = left > cap ? cap : left;
+            if (i2c_master_receive(s_dev_touch, buf, chunk, 20) != ESP_OK) break;
+            left -= chunk;
+        }
         return 0;
     }
     if (i2c_master_receive(s_dev_touch, buf, len, 20) != ESP_OK) return 0;
@@ -539,7 +549,10 @@ static esp_err_t touch_init_locked(void)
  * event, 3 = lift-off; rec[2..3] = X, rec[4..5] = Y). A report whose records are
  * all lift-offs, or that has none (7 bytes), is the finger leaving: missing that
  * left every tap "held" until the next touch, so each tap needed two. */
-#define TOUCH_DRAIN_REPORTS 16
+/* Bounded per poll: a stuck-low INT must not hold the shared I2C lock
+ * (frontlight/charger/RTC ride it) through an endless report stream;
+ * the next 15 ms poll continues the drain. */
+#define TOUCH_DRAIN_REPORTS 8
 #define TOUCH_STALE_US (3 * 1000000LL)
 static int64_t s_touch_seen_us;
 
@@ -562,38 +575,23 @@ static bool touch_read(int16_t *x, int16_t *y)
         return s_was_pressed;
     }
 
-    uint8_t buf[128];
+    /* Sized for the largest valid report (31 records): a palm/multi-touch
+     * report used to overflow the old 128-byte buffer and desync the
+     * report stream (see tma_read_report_locked's drain). */
+    uint8_t buf[PICCO_TMA_MAX_REPORT];
     bool saw_live = false;
     xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
     for (int n = 0; n < TOUCH_DRAIN_REPORTS; ++n) {
         if (n > 0 && gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) break;
         uint16_t len = tma_read_report_locked(buf, sizeof(buf));
-        if (len < 7 || buf[2] != 0x01) continue;   /* not a touch report */
-        uint8_t count = buf[5] & 0x1F;
-        bool live = false;
-        uint16_t rx = 0, ry = 0;
-        for (uint8_t i = 0; i < count && 7u + (i + 1u) * 10u <= len; ++i) {
-            const uint8_t *rec = &buf[7 + i * 10];
-            if (((rec[1] >> 5) & 0x03) == 3) continue;   /* lift-off record */
-            rx = (uint16_t)rec[2] | ((uint16_t)rec[3] << 8);
-            ry = (uint16_t)rec[4] | ((uint16_t)rec[5] << 8);
-            live = true;
-            break;
-        }
-        if (!live) {
+        if (len == 0) break;   /* I2C error / oversize drained: don't hammer a wedged chip */
+        int16_t px = 0, py = 0;
+        picco_tma_result_t r = picco_tma_parse(buf, len, SCREEN_W, SCREEN_H, &px, &py);
+        if (r == PICCO_TMA_NONE) continue;   /* not a touch report */
+        if (r == PICCO_TMA_LIFT) {
             s_was_pressed = false;
             continue;
         }
-        static int s_logged;
-        if (s_logged < 5) {   /* raw coordinates, to check orientation on hardware */
-            ESP_LOGI(TAG, "touch raw X=%u Y=%u", rx, ry);
-            ++s_logged;
-        }
-        /* Stock orientation (FreeInk InputManager): x = 480 - X, y = 800 - Y. */
-        int16_t px = (rx <= SCREEN_W) ? (int16_t)(SCREEN_W - rx) : 0;
-        int16_t py = (ry <= SCREEN_H) ? (int16_t)(SCREEN_H - ry) : 0;
-        if (px >= SCREEN_W) px = SCREEN_W - 1;
-        if (py >= SCREEN_H) py = SCREEN_H - 1;
         if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();
         s_was_pressed = true;
         saw_live = true;
@@ -1055,6 +1053,22 @@ static unsigned poll_buttons(void)
     }
     if (aux & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_AUX_PRESS;
     if (aux & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_AUX_RELEASE;
+    /* Both side buttons released in one poll: upstream dispatch is
+     * else-if, so the second key would vanish. Hand them out one per
+     * poll instead (next poll is ~10 ms later). */
+    static unsigned s_deferred_keys;
+    static int64_t s_deferred_at_us;
+    const unsigned nav = MUSE_BTN_UP | MUSE_BTN_DOWN | MUSE_BTN_LEFT | MUSE_BTN_RIGHT;
+    if (s_deferred_keys && now_us - s_deferred_at_us > 1000000)
+        s_deferred_keys = 0;   /* slept in between: never fire stale */
+    unsigned keys = (mask & nav) | s_deferred_keys;
+    s_deferred_keys = 0;
+    if (keys) {
+        unsigned first = keys & (0u - keys);   /* lowest bit: UP, DOWN, LEFT, RIGHT */
+        s_deferred_keys = keys & ~first;
+        if (s_deferred_keys) s_deferred_at_us = now_us;
+        mask = (mask & ~nav) | first;
+    }
     return mask;
 }
 
