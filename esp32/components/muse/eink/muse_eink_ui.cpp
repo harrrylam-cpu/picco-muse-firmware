@@ -1140,7 +1140,10 @@ static void ui_task(void *arg)
         }
         if (frame_due) {
             next_frame = xTaskGetTickCount() + frame;
-            if (!s_settings && !s_image_shown) {
+            /* Face hidden behind the Hub: its animation must not redraw
+             * the Hub page every frame_ms. Hub changes arrive via
+             * picco_hub_tick()/request_draw() above. */
+            if (!s_settings && !s_image_shown && face_showing) {
                 float mode_t;
                 muse_state_mode(&mode_t);
                 muse_pose_t pose = {.mode = s_face.mode, .t = now, .mode_t = mode_t,

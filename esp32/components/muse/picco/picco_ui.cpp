@@ -18439,6 +18439,22 @@ static bool hub_tick_inner(void)
         s_toast[0] = '\0';
         return true;
     }
+    /* Header clock/battery: one redraw when the minute rolls, so a static
+     * page (reading) doesn't show a stale clock. Present diffs it down to
+     * the digit window. */
+    {
+        static int s_hdr_minute = -2;
+        time_t now_s = time(nullptr);
+        struct tm lt = {};
+        localtime_r(&now_s, &lt);
+        int minute = lt.tm_year + 1900 >= 2025 ? lt.tm_hour * 60 + lt.tm_min : -1;
+        if (minute != s_hdr_minute) {
+            bool first = s_hdr_minute == -2;
+            s_hdr_minute = minute;
+            if (!first && s_active && s_page != HUB_BOOT && s_page != HUB_OPENING)
+                return true;
+        }
+    }
     if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST || s_page == HUB_PET ||
                      s_page == HUB_LOCK) && now_us > s_pet_next_us) {
         /* Longer idle animation: 8-beat pose cycle at ~1.2 s a beat

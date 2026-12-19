@@ -13,40 +13,18 @@
 #include "esp_timer.h"
 #include "eink/muse_eink_board.h"
 #include "picco/picco_hw.h"
+#include "picco/picco_eink_window.h"
 
 namespace {
 static const char *TAG = "picco.eink";
 static EInkDisplay *s_panel;
 static uint8_t *s_presented_frame;
 static bool s_presented_valid;
+static bool s_shown_once;   /* a frame has reached the panel at least once */
+static int s_alloc_retry;   /* presents since the last baseline alloc attempt */
 static float s_fast_area;   /* accumulated changed-area, in full screens */
 static int s_clean_interval = 12;
 static bool s_force_clean_once;
-
-struct RefreshWindow {
-    int x, y, w, h;
-    bool changed, full;
-};
-
-static RefreshWindow compute_window(const uint8_t *shown, const uint8_t *next, int row_bytes, int rows)
-{
-    const RefreshWindow full = {0, 0, row_bytes * 8, rows, true, true};
-    if (!shown) return full;
-    int left = row_bytes, right = -1, top = rows, bottom = -1;
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < row_bytes; ++x) {
-            if (shown[y * row_bytes + x] == next[y * row_bytes + x]) continue;
-            if (x < left) left = x;
-            if (x > right) right = x;
-            if (y < top) top = y;
-            if (y > bottom) bottom = y;
-        }
-    }
-    if (right < 0) return {};
-    RefreshWindow w = {left * 8, top, (right - left + 1) * 8, bottom - top + 1, true, false};
-    if (w.w * w.h * 4 > full.w * full.h * 3) return full;
-    return w;
-}
 
 static void picco_begin(void *display)
 {
@@ -54,6 +32,8 @@ static void picco_begin(void *display)
     heap_caps_free(s_presented_frame);
     s_presented_frame = nullptr;
     s_presented_valid = false;
+    s_shown_once = false;
+    s_alloc_retry = 0;
     s_fast_area = 0;
     s_force_clean_once = true;
 
@@ -71,18 +51,25 @@ static void picco_present(bool force_clean)
     const int rows = s_panel->getDisplayHeight();
     const size_t bytes = (size_t)row_bytes * rows;
     const uint8_t *frame = s_panel->getFrameBuffer();
+    if (!frame || row_bytes <= 0 || rows <= 0) return;
 
-    bool clean = force_clean || s_force_clean_once || !s_presented_valid;
+    /* Baseline buffer missing (PSRAM was tight at begin): retry now and
+     * then, but never let its absence force a full flash every frame --
+     * fast refresh diffs against the driver's own old-frame plane. */
+    if (!s_presented_frame && ++s_alloc_retry >= 64) {
+        s_alloc_retry = 0;
+        s_presented_frame = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+        if (s_presented_frame) ESP_LOGI(TAG, "presented-frame baseline allocated");
+    }
+
+    bool clean = force_clean || s_force_clean_once || !s_shown_once;
     s_force_clean_once = false;
 
-    RefreshWindow win = compute_window(s_presented_valid ? s_presented_frame : nullptr, frame, row_bytes, rows);
-    if (!clean && !win.changed) return;
+    picco_eink_window_t win = picco_eink_compute_window(
+        s_presented_valid ? s_presented_frame : nullptr, frame, row_bytes, rows);
+    if (!clean && s_presented_valid && !win.changed) return;
     if (!clean && s_clean_interval > 0) {
-        /* Area-weighted: a pet blink is not a page turn. Small updates burn
-         * almost no clean budget; a full-screen change burns one page. */
-        float frac = win.full ? 1.0f : (float)(win.w * win.h) / (float)(480 * 800);
-        if (frac < 0.02f) frac = 0.02f;
-        s_fast_area += frac;
+        s_fast_area += picco_eink_clean_frac(win, row_bytes, rows);
         if (s_fast_area >= (float)s_clean_interval) clean = true;
     }
 
@@ -91,11 +78,12 @@ static void picco_present(bool force_clean)
     if (clean) {
         s_panel->displayBuffer(EInkDisplay::FULL_REFRESH, true);
         s_fast_area = 0;
-    } else if (!win.full) {
+    } else if (s_presented_valid && !win.full) {
         s_panel->displayWindow(win.x, win.y, win.w, win.h, true);
     } else {
         s_panel->displayBuffer(EInkDisplay::FAST_REFRESH, true);
     }
+    s_shown_once = true;
 
     if (s_presented_frame) {
         memcpy(s_presented_frame, frame, bytes);
@@ -103,7 +91,8 @@ static void picco_present(bool force_clean)
     }
     ESP_LOGD(TAG, "%s refresh (%dx%d) in %d ms",
              clean ? "full" : (win.full ? "fast" : "window"),
-             win.w, win.h, (int)((esp_timer_get_time() - t0) / 1000));
+             win.changed ? win.w : row_bytes * 8, win.changed ? win.h : rows,
+             (int)((esp_timer_get_time() - t0) / 1000));
 }
 
 static void picco_invalidate()
@@ -125,6 +114,9 @@ esp_err_t picco_eink_present_gray4(const uint8_t *gray8_480x800)
     if (!s_panel || !gray8_480x800) return ESP_ERR_INVALID_ARG;
     const int row_bytes = s_panel->getDisplayWidthBytes();
     const int rows = s_panel->getDisplayHeight();
+    /* The rotation below writes an 800x480 panel frame; on any other
+     * geometry it would run off the framebuffer. */
+    if (row_bytes * 8 < 800 || rows < 480) return ESP_ERR_NOT_SUPPORTED;
     const size_t bytes = (size_t)row_bytes * rows;
     uint8_t *fb = s_panel->getFrameBuffer();
     if (!fb) return ESP_ERR_INVALID_STATE;
@@ -153,12 +145,18 @@ esp_err_t picco_eink_present_gray4(const uint8_t *gray8_480x800)
         memcpy(s_presented_frame, fb, bytes);
         s_presented_valid = true;
     }
+    s_shown_once = true;
+    s_force_clean_once = false;   /* this was the clean refresh */
     s_fast_area = 0;
     return ESP_OK;
 }
 
 void picco_eink_force_clean_next(void) { s_force_clean_once = true; }
-void picco_eink_set_clean_interval(int pages) { s_clean_interval = (pages < 1) ? 1 : pages; }
+void picco_eink_set_clean_interval(int pages)
+{
+    s_clean_interval = pages < 1 ? 1 : pages > 1000000 ? 1000000 : pages;
+    if (s_fast_area > (float)s_clean_interval) s_fast_area = (float)s_clean_interval;
+}
 int picco_eink_get_clean_interval(void) { return s_clean_interval; }
 
 }  // extern "C"
