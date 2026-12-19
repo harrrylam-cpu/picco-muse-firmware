@@ -33,6 +33,16 @@ int main(void)
     assert(!picco_muse_seen_contains(&s, "m23"));
     assert(!picco_muse_seen_contains(&s, "a"));
 
+    /* Long ids are stored truncated; repeats must still dedupe. */
+    char long_id[120], other_id[120];
+    memset(long_id, 'x', sizeof(long_id) - 1);
+    long_id[sizeof(long_id) - 1] = '\0';
+    memcpy(other_id, long_id, sizeof(other_id));
+    other_id[10] = 'y';
+    picco_muse_seen_add(&s, long_id);
+    assert(picco_muse_seen_contains(&s, long_id));
+    assert(!picco_muse_seen_contains(&s, other_id));
+
     picco_muse_seen_clear(&s);
     assert(!picco_muse_seen_contains(&s, "m39"));
 

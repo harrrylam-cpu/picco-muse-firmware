@@ -27,7 +27,13 @@ static inline bool picco_muse_seen_contains(const picco_muse_seen_t *s,
 {
     if (!s || !id || !id[0]) return false;
     for (int i = 0; i < PICCO_MUSE_SEEN_MAX; i++)
-        if (s->ids[i][0] && strcmp(s->ids[i], id) == 0) return true;
+        /* Slots hold ids truncated to 79 chars; compare that prefix so a
+         * repeat long id still dedupes. */
+        if (s->ids[i][0] &&
+            strncmp(s->ids[i], id, PICCO_MUSE_SEEN_ID - 1) == 0 &&
+            (strlen(id) < PICCO_MUSE_SEEN_ID ||
+             strlen(s->ids[i]) == PICCO_MUSE_SEEN_ID - 1))
+            return true;
     return false;
 }
 

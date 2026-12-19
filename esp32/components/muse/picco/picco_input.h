@@ -33,9 +33,15 @@ static inline picco_tma_result_t picco_tma_parse(const uint8_t *buf, size_t len,
 {
     if (!buf || len < 7 || buf[2] != 0x01) return PICCO_TMA_NONE;
     unsigned count = buf[5] & 0x1F;
+    bool examined = false;
     for (unsigned i = 0; i < count; ++i) {
         size_t off = 7 + (size_t)i * 10;
-        if (off + 10 > len) break;   /* truncated tail record: ignore it */
+        if (off + 10 > len) {
+            /* Truncated before any whole record: a short read mid-touch
+             * must not fake a lift. After a whole lift record, LIFT. */
+            return examined ? PICCO_TMA_LIFT : PICCO_TMA_NONE;
+        }
+        examined = true;
         const uint8_t *rec = &buf[off];
         if (((rec[1] >> 5) & 0x03) == 3) continue;   /* lift-off record */
         uint16_t rx = (uint16_t)rec[2] | ((uint16_t)rec[3] << 8);

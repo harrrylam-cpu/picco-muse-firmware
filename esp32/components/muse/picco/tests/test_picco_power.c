@@ -31,6 +31,11 @@ int main(void)
 
     /* Stock LiHV curves (the linear map read 100% at 4180 mV). */
     assert(picco_battery_pct(4305, false) == 100);
+    /* Near-full charging curve pinned (known slight overread). */
+    assert(picco_battery_pct(4300, true) == 90);
+    assert(picco_battery_pct(4302, true) == 94);
+    assert(picco_battery_pct(4304, true) == 98);
+    assert(picco_battery_pct(4305, true) == 100);
     assert(picco_battery_pct(4348, false) == 100);
     assert(picco_battery_pct(4186, false) == 91);
     assert(picco_battery_pct(4186, true) == 74);

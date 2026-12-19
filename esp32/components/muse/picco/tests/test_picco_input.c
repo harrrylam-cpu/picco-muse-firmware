@@ -67,6 +67,11 @@ int main(void)
     put_rec(buf, 0, 3, 10, 10);
     assert(picco_tma_parse(buf, 20, 480, 800, &x, &y) == PICCO_TMA_LIFT);
 
+    /* Truncated before any whole record: keep state, never fake lift. */
+    buf[5] = 1;
+    assert(picco_tma_parse(buf, 10, 480, 800, &x, &y) == PICCO_TMA_NONE);
+    assert(picco_tma_parse(buf, 16, 480, 800, &x, &y) == PICCO_TMA_NONE);
+
     /* Oversize drain is exact, then bounded against garbage lengths. */
     assert(picco_tma_drain_bytes(100, 128) == 0);
     assert(picco_tma_drain_bytes(128, 128) == 0);
