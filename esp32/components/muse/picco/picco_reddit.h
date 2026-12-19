@@ -42,6 +42,7 @@ typedef struct {
     picco_reddit_comment_t top[PICCO_REDDIT_MAX_COMMENTS];
     int top_count;
     bool top_loaded;
+    bool img_failed;  /* pics: download/decode failed, Prev skips */
 } picco_reddit_post_t;
 
 /* Pure parser (host-tested): Lemmy post/list JSON -> posts.
@@ -92,6 +93,11 @@ bool picco_reddit_parse_gas_more(const char *json);
  * field). False for error replies / junk, so callers can tell
  * "genuinely empty" from "fetch failed, retry / fall back". */
 bool picco_reddit_gas_reply_ok(const char *json);
+/* Pure (host-tested): raw entries in a Code.gs array field
+ * ("comments"), before link-only/dup stripping, so comment
+ * paging can advance past a batch that parsed to fewer. -1 when
+ * the field is absent / not an array. */
+int picco_reddit_gas_array_count(const char *json, const char *key);
 
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
@@ -132,7 +138,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post);
 int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
-                                     bool *more);
+                                     bool *more, int *consumed);
 /* Search subreddits via Code.gs. 0 if not redeployed/configured,
  * negative for a valid reply with no matches. */
 int picco_reddit_search_subs(const char *query,

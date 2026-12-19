@@ -1,6 +1,7 @@
 /* See picco_reddit.h. Parser is pure; fetch/image are device-only. */
 #include "picco_reddit.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,12 +9,103 @@
 #include "cJSON.h"
 #include "picco_comics.h"   /* img ext sniff, shared with Comics */
 
+
+/* Reddit/Lemmy text carries HTML entities (&amp; &gt; &#39;
+ * &hellip;): decode to the intended character instead of
+ * printing the entity. Unknown / malformed stays literal, so
+ * plain "R&D" is untouched. */
+static bool entity_decode(const char *p, uint32_t *cp, size_t *len)
+{
+    static const struct { const char *name; uint32_t cp; } named[] = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'},
+        {"apos", '\''}, {"nbsp", 0xA0}, {"hellip", 0x2026},
+        {"mdash", 0x2014}, {"ndash", 0x2013}, {"lsquo", 0x2018},
+        {"rsquo", 0x2019}, {"ldquo", 0x201C}, {"rdquo", 0x201D},
+        {"copy", 0xA9}, {"reg", 0xAE}, {"trade", 0x2122},
+        {"deg", 0xB0}, {"middot", 0xB7}, {"laquo", 0xAB},
+        {"raquo", 0xBB},
+    };
+    if (p[0] != '&') return false;
+    const char *semi = strchr(p, ';');
+    if (!semi || semi == p + 1 || semi - p > 12) return false;
+    size_t n = (size_t)(semi - p - 1);
+    if (p[1] == '#') {
+        bool hex = p[2] == 'x' || p[2] == 'X';
+        const char *d = p + (hex ? 3 : 2);
+        if (d >= semi) return false;
+        uint32_t v = 0;
+        for (; d < semi; d++) {
+            int digit;
+            if (*d >= '0' && *d <= '9') digit = *d - '0';
+            else if (hex && *d >= 'a' && *d <= 'f') digit = *d - 'a' + 10;
+            else if (hex && *d >= 'A' && *d <= 'F') digit = *d - 'A' + 10;
+            else return false;
+            v = v * (hex ? 16u : 10u) + (uint32_t)digit;
+            if (v > 0x10FFFF) return false;
+        }
+        if (!v || (v >= 0xD800 && v <= 0xDFFF)) return false;
+        *cp = v;
+    } else {
+        bool found = false;
+        for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); i++)
+            if (strlen(named[i].name) == n &&
+                strncmp(p + 1, named[i].name, n) == 0) {
+                *cp = named[i].cp;
+                found = true;
+                break;
+            }
+        if (!found) return false;
+    }
+    *len = n + 2;
+    return true;
+}
+static size_t utf8_encode(char *dst, uint32_t cp)
+{
+    if (cp < 0x80) { dst[0] = (char)cp; return 1; }
+    if (cp < 0x800) {
+        dst[0] = (char)(0xC0 | (cp >> 6));
+        dst[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        dst[0] = (char)(0xE0 | (cp >> 12));
+        dst[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        dst[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    dst[0] = (char)(0xF0 | (cp >> 18));
+    dst[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    dst[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    dst[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
 static void clean_copy(char *dst, size_t cap, const char *src)
 {
     if (!cap) return;
     size_t w = 0;
     bool space = false;
     for (const char *p = src; *p && w + 1 < cap; p++) {
+        uint32_t cp;
+        size_t elen;
+        if (*p == '&' && entity_decode(p, &cp, &elen)) {
+            p += elen - 1;
+            if (cp == ' ' || cp == 0xA0 || cp < 0x20 || cp == 0x7F) {
+                space = w > 0;
+                continue;
+            }
+            if (space) {
+                dst[w++] = ' ';
+                space = false;
+                if (w + 1 >= cap) break;
+            }
+            char enc[4];
+            size_t en = utf8_encode(enc, cp);
+            if (w + en >= cap) break;
+            memcpy(dst + w, enc, en);
+            w += en;
+            continue;
+        }
         unsigned char c = (unsigned char)*p;
         if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
             space = w > 0;
@@ -172,6 +264,26 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     size_t w = 0;
     int newlines = 0;
     for (const char *p = src; *p && w + 1 < cap; p++) {
+        uint32_t cp;
+        size_t elen;
+        if (*p == '&' && entity_decode(p, &cp, &elen)) {
+            p += elen - 1;
+            if (cp == '\r') continue;
+            if (cp < 0x20 && cp != '\n' && cp != '\t') continue;
+            if (cp == 0x7F) continue;
+            if (cp == '\n') {
+                if (++newlines > 2) continue;
+                dst[w++] = '\n';
+                continue;
+            }
+            newlines = 0;
+            char enc[4];
+            size_t en = utf8_encode(enc, cp == 0xA0 ? ' ' : cp);
+            if (w + en >= cap) break;
+            memcpy(dst + w, enc, en);
+            w += en;
+            continue;
+        }
         if (*p == '\r') continue;
         if ((unsigned char)*p < 0x20 && *p != '\n' && *p != '\t')
             continue;
@@ -489,6 +601,17 @@ bool picco_reddit_parse_gas_more(const char *json)
     return more;
 }
 
+int picco_reddit_gas_array_count(const char *json, const char *key)
+{
+    if (!json || !key) return -1;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return -1;
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, key);
+    int n = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : -1;
+    cJSON_Delete(root);
+    return n;
+}
+
 bool picco_reddit_gas_reply_ok(const char *json)
 {
     if (!json) return false;
@@ -538,7 +661,7 @@ static const char *const CACHE[2] = {
     "/sdcard/.picco_state/reddit-pics.json",
 };
 
-static char *read_cache(const char *path)
+static char *read_cache_file(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -556,6 +679,17 @@ static char *read_cache(const char *path)
     if (got != (size_t)sz) { free(buf); return NULL; }  /* torn read */
     buf[got] = '\0';
     return buf;
+}
+
+static char *read_cache(const char *path)
+{
+    char *buf = read_cache_file(path);
+    if (buf) return buf;
+    /* Crash mid-swap parks the last good cache in .bak. */
+    char bak[96];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return NULL;
+    return read_cache_file(bak);
 }
 
 static void write_cache(const char *path, const char *json)
@@ -806,10 +940,11 @@ static void prune_image_cache(const char *keep_path)
 static volatile bool s_img_cancel;
 void picco_reddit_image_cancel(void) { s_img_cancel = true; }
 
-/* One download attempt: 8 s hard budget, 1.5 MB cap, cancel-aware.
- * Logs host/size/time. Writes tmp only on a validated image. */
+/* One download attempt: caller budget (<=8 s), 1.5 MB cap,
+ * cancel-aware. Logs host/size/time. Writes tmp only on a
+ * validated image. */
 static bool image_attempt(const char *url, const char *tmp,
-                          const char *what)
+                          const char *what, int budget_ms)
 {
     int64_t t0 = esp_timer_get_time();
     FILE *f = fopen(tmp, "wb");
@@ -817,7 +952,7 @@ static bool image_attempt(const char *url, const char *tmp,
     esp_http_client_config_t cfg = {
         .url = url,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 8000,
+        .timeout_ms = budget_ms,
         .max_redirection_count = 5,
         .buffer_size = 8192,
         .buffer_size_tx = 2048,
@@ -843,11 +978,12 @@ static bool image_attempt(const char *url, const char *tmp,
                 ok = buf != NULL;
                 while (ok) {
                     if (s_img_cancel ||
-                        esp_timer_get_time() - t0 > 8000000LL) {
+                        esp_timer_get_time() - t0 >
+                            (int64_t)budget_ms * 1000) {
                         ESP_LOGW(TAG, "image %s %s at %uB",
                                  what,
                                  s_img_cancel ? "cancelled"
-                                              : "8s budget hit",
+                                              : "budget hit",
                                  (unsigned)total);
                         ok = false;
                         break;
@@ -968,15 +1104,28 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         while (*suf && w + 1 < sizeof(proxy)) proxy[w++] = *suf++;
         proxy[w] = '\0';
     }
-    bool ok = image_attempt(proxy, tmp, "proxy240");
-    if (!ok && !s_img_cancel)
-        ok = image_attempt(post->img, tmp, "direct");
-    if (ok) remove(img_path);   /* FAT rename does not overwrite */
-    if (!ok || rename(tmp, img_path) != 0) {
-        remove(tmp);
-        return false;
-    }
-    {
+    /* Proxy then direct share one 16 s budget (the worker's
+     * 20 s auto-skip budget must not be blown by one post), and
+     * an undecodable proxy result (progressive/interlaced)
+     * still gets the direct try instead of skipping the post. */
+    int64_t img_t0 = esp_timer_get_time();
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok && !s_img_cancel;
+         attempt++) {
+        int64_t spent_ms = (esp_timer_get_time() - img_t0) / 1000;
+        int budget = (int)(16000 - spent_ms);
+        if (budget > 8000) budget = 8000;
+        if (budget < 2000) break;
+        ok = image_attempt(attempt == 0 ? proxy : post->img, tmp,
+                           attempt == 0 ? "proxy240" : "direct",
+                           budget);
+        if (!ok) continue;
+        remove(img_path);   /* FAT rename does not overwrite */
+        if (rename(tmp, img_path) != 0) {
+            remove(tmp);
+            ok = false;
+            continue;
+        }
         FILE *sf = fopen(img_path, "rb");
         uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
         size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
@@ -986,11 +1135,16 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         ESP_LOGI(TAG, "image sniff kind=%d", (int)kind);
         if (kind == PICCO_MD_IMG_JPEG_OTHER ||
             kind == PICCO_MD_IMG_PNG_INTERLACED) {
-            ESP_LOGW(TAG, "image undecodable kind=%d, skipping",
-                     (int)kind);
+            ESP_LOGW(TAG, "image undecodable kind=%d, %s",
+                     (int)kind,
+                     attempt == 0 ? "trying direct" : "skipping");
             remove(img_path);
-            return false;
+            ok = false;
         }
+    }
+    if (!ok) {
+        remove(tmp);
+        return false;
     }
     ESP_LOGI(TAG, "image saved %s", img_path);
     prune_image_cache(img_path);
@@ -999,9 +1153,10 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
 int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
-                                     bool *more)
+                                     bool *more, int *consumed)
 {
     if (more) *more = false;
+    if (consumed) *consumed = 0;
     if (!post || !out || max_comments <= 0) return 0;
     if (offset < 0) offset = 0;
     if (post->rid[0]) {
@@ -1020,10 +1175,14 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
         if (!gas) return -1;
         if (!picco_reddit_gas_reply_ok(gas)) { free(gas); return -1; }
         int gn = picco_reddit_parse_gas_comments(gas, out, max_comments);
-        /* Code.gs reports whether more exist past this batch. */
-        if (more && gn >= max_comments &&
-            picco_reddit_parse_gas_more(gas)) *more = true;
-        else if (more && gn >= max_comments && offset == 0 &&
+        /* Raw batch size: link-only/dup comments parse away, but
+         * the offset must still advance past them, and a batch
+         * that parsed short is not the end when Code.gs says
+         * more exist. */
+        int raw = picco_reddit_gas_array_count(gas, "comments");
+        if (consumed) *consumed = raw > gn ? raw : gn;
+        if (more && picco_reddit_parse_gas_more(gas)) *more = true;
+        else if (more && raw >= max_comments && offset == 0 &&
                  !strstr(gas, "\"more\""))
             *more = true;   /* old Code.gs: full batch, assume more */
         free(gas);
@@ -1038,8 +1197,10 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
     char *json = picco_http_get(url, 15000);
     if (!json) return -1;
     int n = picco_reddit_parse_comments(json, out, max_comments);
+    int raw = picco_reddit_gas_array_count(json, "comments");
     free(json);
-    if (more && n >= max_comments) *more = true;
+    if (consumed) *consumed = raw > n ? raw : n;
+    if (more && raw >= max_comments) *more = true;
     return n;
 }
 

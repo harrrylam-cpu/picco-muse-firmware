@@ -268,6 +268,35 @@ int main(void)
     CHECK(!picco_reddit_gas_reply_ok("not json"));
     CHECK(!picco_reddit_gas_reply_ok(NULL));
 
+    /* HTML entities decode; plain & and unknown entities stay. */
+    {
+        static const char *ENT =
+            "{\"ok\":true,\"posts\":[{\"id\":\"ent1\","
+            "\"title\":\"Fish &amp; chips &gt; burgers &#8212; "
+            "R&D &bogus; it&#39;s\"}]}";
+        n = picco_reddit_parse_gas(ENT, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].title,
+                     "Fish & chips > burgers \xe2\x80\x94 "
+                     "R&D &bogus; it's") == 0);
+        static const char *ENTC =
+            "{\"ok\":true,\"comments\":[{\"text\":"
+            "\"&quot;hi&quot;&nbsp;there &#x1F600;\","
+            "\"author\":\"amy\"}]}";
+        cn = picco_reddit_parse_gas_comments(ENTC, top, 8);
+        CHECK(cn == 1);
+        CHECK(strcmp(top[0].text,
+                     "\"hi\" there \xf0\x9f\x98\x80") == 0);
+    }
+    /* Raw array count for comment paging past stripped entries. */
+    CHECK(picco_reddit_gas_array_count(
+              "{\"comments\":[1,2,3]}", "comments") == 3);
+    CHECK(picco_reddit_gas_array_count(
+              "{\"comments\":[]}", "comments") == 0);
+    CHECK(picco_reddit_gas_array_count("{}", "comments") == -1);
+    CHECK(picco_reddit_gas_array_count("nope", "comments") == -1);
+    CHECK(picco_reddit_gas_array_count(NULL, "comments") == -1);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

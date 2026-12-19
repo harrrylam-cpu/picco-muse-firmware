@@ -912,6 +912,8 @@ static void reddit_read_load(void)
     if (!picco_sd_mounted()) return;
     s_reddit_read_loaded = true;
     FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "rb");
+    if (!f)  /* crash mid-rewrite parks the lane in .bak */
+        f = fopen("/sdcard/.picco_state/reddit-read.txt.bak", "rb");
     if (!f) return;
     char line[112];
     bool compact = false;
@@ -988,8 +990,14 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
     if (evicted) { reddit_read_rewrite(); return; }
     if (picco_sd_mounted()) {
         mkdir("/sdcard/.picco_state", 0777);
-        FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "ab");
+        FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "ab+");
         if (f) {
+            /* Torn last line (crash mid-append): start a fresh
+             * line so this entry doesn't glue onto the tail. */
+            if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+                fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+                fputc('\n', f);
+            fseek(f, 0, SEEK_END);
             fprintf(f, "%s\t%s\n", r.key, r.title);
             fclose(f);
         }
@@ -1015,6 +1023,8 @@ static void reddit_clear_read(void)
     reddit_read_load();
     s_reddit_read_count = 0;
     remove("/sdcard/.picco_state/reddit-read.txt");
+    remove("/sdcard/.picco_state/reddit-read.txt.bak");
+    remove("/sdcard/.picco_state/reddit-read.txt.part");
     toast("Read column cleared");
     request_draw();
 }
@@ -3781,14 +3791,19 @@ static void reddit_worker(void *arg)
         if (room > PICCO_REDDIT_MAX_COMMENTS)
             room = PICCO_REDDIT_MAX_COMMENTS;
         bool more = false;
+        int consumed = 0;
         int pages_before = reddit_comment_pages();
         int n = room > 0 ? picco_reddit_fetch_comments_page(
                                &s_reddit_posts[s_reddit_at],
                                &s_reddit_detail_comments
                                    [s_reddit_detail_count],
-                               room, comments_offset, &more)
+                               room, comments_offset, &more, &consumed)
                          : 0;
-        if (n > 0) s_reddit_detail_offset = comments_offset + n;
+        /* Advance past the raw batch, incl. link-only/dup
+         * comments that parsed away. */
+        if (consumed > 0)
+            s_reddit_detail_offset = comments_offset + consumed;
+        else if (n > 0) s_reddit_detail_offset = comments_offset + n;
         if (n > 0 && comments_offset > 0) {
             /* Offset paging over a live sort can repeat the tail
              * of the previous batch: drop dupes already shown. */
@@ -3835,8 +3850,8 @@ static void reddit_worker(void *arg)
                     "Comments didn't load - More to retry",
                     sizeof(s_reddit_status));
             err[0] = '\0';
-        } else if (more && s_reddit_detail_count > 0) {
-            /* Whole batch was dupes of shown comments: More again
+        } else if (more) {
+            /* Whole batch was dupes/link-only: More again
              * fetches past them (offset already advanced). */
             s_reddit_detail_more =
                 s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
@@ -4031,6 +4046,7 @@ static void reddit_worker(void *arg)
                 ESP_LOGI("picco.reddit", "pics decode rc=%d", rc);
                 s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
             }
+            s_reddit_posts[s_reddit_at].img_failed = !s_reddit_img_ok;
             if (!s_reddit_img_ok &&
                 s_reddit_at + 1 < s_reddit_count) {
                 s_reddit_at++;
@@ -4177,9 +4193,10 @@ static void reddit_open_detail(int idx)
                 s_reddit_detail_comments[i] = post.top[i];
             s_reddit_detail_count = c;
             s_reddit_detail_offset = c;
+            /* Link-only comments parse away, so a short cached
+             * batch can still have more behind it. */
             s_reddit_detail_more =
-                c >= PICCO_REDDIT_MAX_COMMENTS &&
-                (post.comments == 0 || post.comments > c);
+                post.comments == 0 || post.comments > c;
         } else {
             start_reddit_job(false, false, 0);
         }
@@ -4252,6 +4269,36 @@ static void reddit_search_worker(void *arg)
             strlcpy(s_reddit_sub_results[n].name, REDDIT_CATS[i].sub,
                     sizeof(s_reddit_sub_results[n].name));
             strlcpy(s_reddit_sub_results[n].desc, "Built-in",
+                    sizeof(s_reddit_sub_results[n].desc));
+            n++;
+        }
+        for (auto &e : REDDIT_SUGG) {
+            if (n >= 10) break;
+            const char *hay[2] = {e.label, e.sub};
+            bool hit = false;
+            for (int h = 0; h < 2 && !hit; h++) {
+                size_t ql = strlen(query), hl = strlen(hay[h]);
+                for (size_t a = 0; a + ql <= hl && !hit; a++) {
+                    hit = true;
+                    for (size_t b = 0; b < ql; b++) {
+                        char x = hay[h][a + b], y = query[b];
+                        if (x >= 'A' && x <= 'Z') x += 32;
+                        if (y >= 'A' && y <= 'Z') y += 32;
+                        if (x != y) { hit = false; break; }
+                    }
+                }
+            }
+            if (!hit) continue;
+            bool dup = false;
+            for (int i = 0; i < n && !dup; i++)
+                dup = strcasecmp(s_reddit_sub_results[i].name,
+                                 e.sub) == 0;
+            if (dup) continue;
+            memset(&s_reddit_sub_results[n], 0,
+                   sizeof(s_reddit_sub_results[n]));
+            strlcpy(s_reddit_sub_results[n].name, e.sub,
+                    sizeof(s_reddit_sub_results[n].name));
+            strlcpy(s_reddit_sub_results[n].desc, "Suggested",
                     sizeof(s_reddit_sub_results[n].desc));
             n++;
         }
@@ -4401,9 +4448,16 @@ static void reddit_turn(int dir)
         request_draw();
         return;
     }
-    if (ask && s_reddit_at > 0) {
-        reddit_open_detail(s_reddit_at - 1);   /* previous post */
-        return;
+    if (s_reddit_at > 0) {
+        int prev = s_reddit_at - 1;
+        if (!ask)  /* pics: skip posts whose image already failed,
+                    * or Prev re-fails and auto-skips forward */
+            while (prev > 0 && s_reddit_posts[prev].img_failed)
+                prev--;
+        if (ask || !s_reddit_posts[prev].img_failed) {
+            reddit_open_detail(prev);   /* previous post */
+            return;
+        }
     }
     toast("Back returns to headlines");
 }
@@ -14996,9 +15050,17 @@ static void render_reddit_detail(Screen &screen)
                                Color::DarkGray);
         }
     } else if (s_reddit_sub == 0) {
-        if (post.body[0])
+        if (post.body[0]) {
+            int body_lines = wrapped_lines(g_w - 28, FONT_M20,
+                                           post.body);
             draw_wrapped(14, y, g_w - 28, FONT_M20, post.body, 10, 4,
                          false);
+            if (body_lines > 10)
+                draw_text(14, y + 10 * (line_height(FONT_M20) + 4) + 6,
+                          FONT_M14,
+                          "(post continues - Next > for comments)",
+                          Color::DarkGray);
+        }
         else
             draw_wrapped(14, y, g_w - 28, FONT_M16,
                          s_reddit_busy ? "Loading comments..."
