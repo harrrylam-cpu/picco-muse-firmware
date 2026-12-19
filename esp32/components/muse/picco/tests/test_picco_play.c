@@ -68,6 +68,30 @@ int main(void)
     assert(bits2[0] == 0xA5);   /* untouched on failure */
     assert(!picco_draw_parse(file, 10, bits2));
     assert(picco_draw_serialize(bits, file, 10) == 0);
+    /* Trailing junk (torn/concatenated write) is damage, not a drawing. */
+    file[0] = 'P';
+    memset(bits2, 0xA5, sizeof(bits2));
+    assert(!picco_draw_parse(file, n + 1, bits2));
+    assert(bits2[0] == 0xA5);
+    /* Gallery names: whole, plain, .pdr only. */
+    assert(picco_draw_name_valid("draw-20261219-044600.pdr"));
+    assert(picco_draw_name_valid("a.PDR"));
+    assert(!picco_draw_name_valid(NULL));
+    assert(!picco_draw_name_valid(""));
+    assert(!picco_draw_name_valid(".hidden.pdr"));
+    assert(!picco_draw_name_valid(".pdr"));
+    assert(!picco_draw_name_valid("draw.png"));
+    assert(!picco_draw_name_valid("sub/draw.pdr"));
+    assert(!picco_draw_name_valid("sub\\draw.pdr"));
+    assert(!picco_draw_name_valid("draw\n.pdr"));
+    {
+        char long_name[80];
+        memset(long_name, 'a', sizeof(long_name));
+        memcpy(long_name + 60, ".pdr", 5);   /* 64 chars: one too many */
+        assert(!picco_draw_name_valid(long_name));
+        memmove(long_name + 59, ".pdr", 5);  /* 63 chars: fits the slot */
+        assert(picco_draw_name_valid(long_name));
+    }
     /* NULL / wild-coordinate guards */
     picco_says_init(NULL, 1);
     assert(picco_says_next_level(NULL) == 0);

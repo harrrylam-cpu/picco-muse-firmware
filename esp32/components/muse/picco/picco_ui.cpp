@@ -9741,9 +9741,13 @@ static uint8_t *s_draw_bits;    /* PSRAM canvas */
 static int s_draw_pen = 3;      /* brush radius */
 static bool s_draw_erase;
 static bool s_draw_gallery;
-static char s_draw_names[12][64];
+static char s_draw_names[9][64];   /* rows 0-8; Back is row 9 */
 static int s_draw_count;
 static int s_draw_last_x = -1, s_draw_last_y = -1;
+static bool s_draw_dirty;       /* canvas changed since save/load */
+static int64_t s_draw_clear_armed_until_us;
+static char s_draw_load_armed[64];
+static int64_t s_draw_load_armed_until_us;
 #define DRAW_X 20
 #define DRAW_Y 150
 
@@ -9912,15 +9916,34 @@ static bool draw_ensure(void)
 }
 static void draw_scan_gallery(void)
 {
+    /* Newest 9, name-descending (saved names are timestamped, so
+     * that is newest-first). The old scan kept the first 12 in
+     * readdir order: past a dozen drawings the newest save could
+     * be invisible in the gallery and never reach the photo frame.
+     * Whole folder scanned; only exact-size regular files listed,
+     * so a torn save or a folder named *.pdr never shows. */
     s_draw_count = 0;
+    if (!picco_sd_mounted()) return;
     DIR *d = opendir("/sdcard/drawings");
     if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && s_draw_count < 12) {
-        size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || l < 5 || l >= 64 ||
-            strcasecmp(e->d_name + l - 4, ".pdr") != 0) continue;   /* no truncated paths */
-        strlcpy(s_draw_names[s_draw_count++], e->d_name, 64);
+    while ((e = readdir(d)) != NULL) {
+        if (!picco_draw_name_valid(e->d_name)) continue;
+        char path[96];
+        if (snprintf(path, sizeof(path), "/sdcard/drawings/%s",
+                     e->d_name) >= (int)sizeof(path)) continue;
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size != PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) continue;
+        int pos = 0;
+        while (pos < s_draw_count &&
+               strcmp(s_draw_names[pos], e->d_name) > 0) pos++;
+        if (pos >= 9) continue;
+        int last = s_draw_count < 9 ? s_draw_count : 8;
+        for (int i = last; i > pos; i--)
+            memcpy(s_draw_names[i], s_draw_names[i - 1], 64);
+        strlcpy(s_draw_names[pos], e->d_name, 64);
+        if (s_draw_count < 9) s_draw_count++;
     }
     closedir(d);
 }
@@ -9929,43 +9952,84 @@ static void open_draw(void)
     if (!draw_ensure()) { toast("No memory for the drawing pad"); return; }
     s_draw_gallery = false;
     s_draw_last_x = -1;
+    s_draw_clear_armed_until_us = 0;
+    s_draw_load_armed[0] = '\0';
     enter_page(HUB_DRAW);
 }
 static void draw_save(void)
 {
+    if (!s_draw_bits) { toast("No memory for the drawing pad"); return; }
+    if (picco_draw_ink_count(s_draw_bits) == 0) {
+        toast("Draw something first");
+        return;
+    }
     if (!picco_sd_mounted()) { toast("No microSD card"); return; }
     mkdir("/sdcard/drawings", 0777);
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
-    char path[128], part[140];
-    snprintf(path, sizeof(path), "/sdcard/drawings/draw-%04d%02d%02d-%02d%02d%02d.pdr",
-             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
-             lt.tm_hour, lt.tm_min, lt.tm_sec);
-    snprintf(part, sizeof(part), "%s.part", path);
+    /* Unique name: two saves in one second (or every save while the
+     * clock is unset) used to collide on the timestamped name and
+     * the FAT rename onto an existing file failed. */
+    char path[128] = "", part[140];
+    for (int k = 0; k < 1000 && !path[0]; k++) {
+        char cand[128];
+        int w = k == 0
+            ? snprintf(cand, sizeof(cand),
+                       "/sdcard/drawings/draw-%04d%02d%02d-%02d%02d%02d.pdr",
+                       lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                       lt.tm_hour, lt.tm_min, lt.tm_sec)
+            : snprintf(cand, sizeof(cand),
+                       "/sdcard/drawings/draw-%04d%02d%02d-%02d%02d%02d-%d.pdr",
+                       lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                       lt.tm_hour, lt.tm_min, lt.tm_sec, k + 1);
+        if (w < 0 || w >= (int)sizeof(cand)) break;
+        struct stat st;
+        if (stat(cand, &st) != 0) strlcpy(path, cand, sizeof(path));
+    }
+    if (!path[0] ||
+        snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part)) {
+        toast("Couldn't save the drawing");
+        return;
+    }
     uint8_t *out = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!out) { toast("No memory to save"); return; }
     size_t n = picco_draw_serialize(s_draw_bits, out, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES);
-    FILE *f = fopen(part, "wb");
+    FILE *f = n ? fopen(part, "wb") : nullptr;
     bool ok = f && fwrite(out, 1, n, f) == n;
-    if (f) fclose(f);
+    /* Checked fclose: a card-full failure at flush used to rename a
+     * truncated .part in and still toast "Saved". */
+    if (f) ok = fclose(f) == 0 && ok;
     free(out);
-    if (ok && rename(part, path) == 0) toast("Saved! Dash loves it");
-    else { remove(part); toast("Couldn't save the drawing"); }
+    if (ok && rename(part, path) == 0) {
+        s_draw_dirty = false;
+        toast("Saved! Dash loves it");
+    } else { remove(part); toast("Couldn't save the drawing"); }
 }
 static void draw_load(const char *name)
 {
-    char path[160];
-    snprintf(path, sizeof(path), "/sdcard/drawings/%.100s", name);
+    if (!s_draw_bits || !picco_draw_name_valid(name)) {
+        toast("Couldn't open that drawing");
+        return;
+    }
+    char path[96];
+    if (snprintf(path, sizeof(path), "/sdcard/drawings/%s", name) >=
+        (int)sizeof(path)) { toast("Couldn't open that drawing"); return; }
     FILE *f = fopen(path, "rb");
     if (!f) { toast("Couldn't open that drawing"); return; }
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
+    /* One byte past the format: trailing junk is damage too. */
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    size_t got = buf ? fread(buf, 1, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES, f) : 0;
+    if (!buf) { fclose(f); toast("No memory to load"); return; }
+    size_t got = fread(buf, 1, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1, f);
+    bool read_ok = !ferror(f);
     fclose(f);
-    if (buf && picco_draw_parse(buf, got, s_draw_bits)) {
+    if (read_ok && picco_draw_parse(buf, got, s_draw_bits)) {
         s_draw_gallery = false;
+        s_draw_dirty = false;
+        s_draw_last_x = -1;
+        s_draw_load_armed[0] = '\0';
         toast("Loaded - keep drawing!");
     } else toast("That drawing file is damaged");
     free(buf);
@@ -9973,19 +10037,57 @@ static void draw_load(const char *name)
 }
 static void draw_action(int row)
 {
+    int64_t now = esp_timer_get_time();
     if (s_draw_gallery) {
-        if (row >= 0 && row < s_draw_count) draw_load(s_draw_names[row]);
-        else if (row == 9) { s_draw_gallery = false; request_draw(); }
+        if (row >= 0 && row < s_draw_count) {
+            /* Loading replaces the canvas: an unsaved drawing gets
+             * the same two-tap protection as the delete buttons. */
+            if (s_draw_dirty && s_draw_bits &&
+                picco_draw_ink_count(s_draw_bits) > 0 &&
+                !(strcmp(s_draw_load_armed, s_draw_names[row]) == 0 &&
+                  now < s_draw_load_armed_until_us)) {
+                strlcpy(s_draw_load_armed, s_draw_names[row],
+                        sizeof(s_draw_load_armed));
+                s_draw_load_armed_until_us = now + 4000000;
+                toast("Unsaved drawing - tap again to load");
+                request_draw();
+                return;
+            }
+            draw_load(s_draw_names[row]);
+        } else if (row == 9) {
+            s_draw_gallery = false;
+            s_draw_load_armed[0] = '\0';
+            request_draw();
+        }
         return;
     }
+    if (row != 4) s_draw_clear_armed_until_us = 0;
     switch (row) {
-    case 0: s_draw_pen = 1; break;
-    case 1: s_draw_pen = 3; break;
-    case 2: s_draw_pen = 7; break;
+    case 0: s_draw_pen = 1; s_draw_erase = false; break;
+    case 1: s_draw_pen = 3; s_draw_erase = false; break;
+    case 2: s_draw_pen = 7; s_draw_erase = false; break;
     case 3: s_draw_erase = !s_draw_erase; break;
-    case 4: picco_draw_clear(s_draw_bits); toast("Fresh page!"); break;
+    case 4:   /* Clear: two-tap, an accidental tap lost the drawing */
+        if (!s_draw_bits || picco_draw_ink_count(s_draw_bits) == 0) {
+            s_draw_dirty = false;
+            toast("Already a fresh page");
+        } else if (now >= s_draw_clear_armed_until_us) {
+            s_draw_clear_armed_until_us = now + 4000000;
+            toast("Tap Clear again to wipe it");
+        } else {
+            s_draw_clear_armed_until_us = 0;
+            picco_draw_clear(s_draw_bits);
+            s_draw_dirty = false;
+            s_draw_last_x = -1;
+            toast("Fresh page!");
+        }
+        break;
     case 5: draw_save(); break;
-    case 6: draw_scan_gallery(); s_draw_gallery = true; break;
+    case 6:
+        draw_scan_gallery();
+        s_draw_gallery = true;
+        s_draw_load_armed[0] = '\0';
+        break;
     default: return;
     }
     request_draw();
@@ -9996,18 +10098,35 @@ static void render_draw(Screen &screen)
     auto &t = screen.frame().target();
     int ink = s_draw_bits ? picco_draw_ink_count(s_draw_bits) : 0;
     draw_dash_cute(screen, 24, 70, 5, ink > 4000 ? PET_HAPPY : PET_IDLE);
-    draw_text(104, 84, FONT_M16,
-              ink == 0 ? "Draw something for dash!" :
-              ink < 2000 ? "Dash is watching..." :
-              ink < 8000 ? "Ooh, dash likes it!" : "A masterpiece, says dash",
-              Color::DarkGray);
+    char status[96], fit[96];
+    snprintf(status, sizeof(status), "%s%s",
+             ink == 0 ? "Draw something for dash!" :
+             ink < 2000 ? "Dash is watching..." :
+             ink < 8000 ? "Ooh, dash likes it!" : "A masterpiece, says dash",
+             s_draw_dirty ? " - unsaved" : "");
+    ellipsize_to(fit, sizeof(fit), FONT_M16, status, g_w - 120);
+    draw_text(104, 84, FONT_M16, fit, Color::DarkGray);
     if (s_draw_gallery) {
-        if (s_draw_count == 0)
+        draw_text(24, 138, FONT_M14, "Saved drawings - newest first",
+                  Color::DarkGray);
+        if (s_draw_count == 0) {
             draw_text_centered(g_w / 2, 300, FONT_M20, "No saved drawings yet");
+            draw_text_centered(g_w / 2, 340, FONT_M14,
+                               "Draw on the pad and tap Save",
+                               Color::DarkGray);
+        }
         for (int i = 0; i < s_draw_count; i++) {
             Rect r{24, (int16_t)(170 + i * 56), (int16_t)(g_w - 48), 48};
-            t.stroke(r, Paint::solid(Color::Black), 2, 10);
-            draw_text(40, 170 + i * 56 + 14, FONT_M16, s_draw_names[i]);
+            bool armed = s_draw_dirty && ink > 0 &&
+                strcmp(s_draw_load_armed, s_draw_names[i]) == 0 &&
+                esp_timer_get_time() < s_draw_load_armed_until_us;
+            if (armed) t.fill(r, Paint::solid(Color::Black), 10);
+            else t.stroke(r, Paint::solid(Color::Black), 2, 10);
+            char name[64];
+            ellipsize_to(name, sizeof(name), FONT_M16, s_draw_names[i],
+                         g_w - 80);
+            draw_text(40, 170 + i * 56 + 14, FONT_M16, name,
+                      armed ? Color::White : Color::Black);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
         }
         draw_button(screen, Rect{24, 700, 208, 56}, "Back to pad",
@@ -10026,13 +10145,19 @@ static void render_draw(Screen &screen)
         t.bitmap(canvas, bmp, freeink::ui::BitmapMode::Stretch);
     }
     t.stroke(canvas, Paint::solid(Color::Black), 2, 0);
-    static const char *const BTN[7] = {"Thin", "Pen", "Fat", "Erase",
-                                       "Clear", "Save", "Gallery"};
+    bool clear_armed = esp_timer_get_time() < s_draw_clear_armed_until_us;
+    const char *const BTN[7] = {"Thin", "Pen", "Fat", "Erase",
+                                clear_armed ? "Sure?" : "Clear",
+                                "Save", "Gallery"};
     for (int i = 0; i < 7; i++) {
         int bw = (g_w - 48 - 6 * 8) / 7;
         Rect r{(int16_t)(24 + i * (bw + 8)), 692, (int16_t)bw, 56};
-        bool on = (i == 0 && s_draw_pen == 1) || (i == 1 && s_draw_pen == 3) ||
-                  (i == 2 && s_draw_pen == 7) || (i == 3 && s_draw_erase);
+        bool on = (i == 0 && s_draw_pen == 1 && !s_draw_erase) ||
+                  (i == 1 && s_draw_pen == 3 && !s_draw_erase) ||
+                  (i == 2 && s_draw_pen == 7 && !s_draw_erase) ||
+                  (i == 3 && s_draw_erase) ||
+                  (i == 4 && clear_armed) ||
+                  (i == 5 && s_draw_dirty);
         draw_button(screen, r, BTN[i],
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on);
     }
@@ -10096,7 +10221,7 @@ static void hub_drag_impl(int x, int y, bool down)
         show_manga_page(picco_manga_current_page());
         return;
     }
-    if (!s_draw_bits) return;
+    if (s_page != HUB_DRAW || s_draw_gallery || !s_draw_bits) return;
     int cx = x - DRAW_X, cy = y - DRAW_Y;
     if (!down) { s_draw_last_x = -1; return; }
     if (cx < 0 || cy < 0 || cx >= PICCO_DRAW_W || cy >= PICCO_DRAW_H) {
@@ -10110,30 +10235,49 @@ static void hub_drag_impl(int x, int y, bool down)
         picco_draw_stamp(s_draw_bits, cx, cy, s_draw_pen, !s_draw_erase);
     s_draw_last_x = cx;
     s_draw_last_y = cy;
+    s_draw_dirty = true;
+    s_draw_clear_armed_until_us = 0;
     request_draw();
 }
 /* Photo-frame sleep: cycle saved drawings (then photos) by time slot
  * so quiet wakes advance the frame. False = nothing to show. */
 static bool draw_photo_frame(Screen &screen, time_t now)
 {
-    if (!draw_ensure() || !picco_sd_mounted()) return false;
+    if (!picco_sd_mounted()) return false;
     draw_scan_gallery();
     if (s_draw_count == 0) return false;
+    /* Its own canvas: parsing into s_draw_bits used to destroy an
+     * unsaved drawing in RAM every time the sleep frame showed. */
+    static uint8_t *frame_bits;
+    if (!frame_bits)
+        frame_bits = (uint8_t *)heap_caps_calloc(
+            1, PICCO_DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!frame_bits) return false;
     int idx = picco_lock_slot_index((int64_t)now, 900, s_draw_count);
-    char path[160];
-    snprintf(path, sizeof(path), "/sdcard/drawings/%.100s", s_draw_names[idx]);
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
-                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    size_t got = buf ? fread(buf, 1, PICCO_DRAW_HEADER + PICCO_DRAW_BYTES, f) : 0;
-    fclose(f);
-    bool ok = buf && picco_draw_parse(buf, got, s_draw_bits);
-    free(buf);
+    bool ok = false;
+    /* One damaged file must not blank the frame: try the rest. */
+    for (int k = 0; k < s_draw_count && !ok; k++) {
+        const char *name = s_draw_names[(idx + k) % s_draw_count];
+        char path[96];
+        if (snprintf(path, sizeof(path), "/sdcard/drawings/%s", name) >=
+            (int)sizeof(path)) continue;
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        uint8_t *buf = (uint8_t *)heap_caps_malloc(
+            PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t got = buf ? fread(buf, 1,
+                                 PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
+                                 f) : 0;
+        bool read_ok = buf && !ferror(f);
+        fclose(f);
+        ok = read_ok && picco_draw_parse(buf, got, frame_bits);
+        free(buf);
+    }
     if (!ok) return false;
     auto &t = screen.frame().target();
     freeink::ui::BitmapRef bmp;
-    bmp.data = s_draw_bits;
+    bmp.data = frame_bits;
     bmp.width = PICCO_DRAW_W;
     bmp.height = PICCO_DRAW_H;
     bmp.format = freeink::ui::BitmapFormat::BW1;

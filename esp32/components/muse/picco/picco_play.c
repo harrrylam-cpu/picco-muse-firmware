@@ -229,11 +229,27 @@ size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap)
 bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits)
 {
     if (!data || !bits) return false;
-    if (len < PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) return false;
+    if (len != PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) return false;
     if (memcmp(data, "PDR1", 4) != 0) return false;
     int w = data[4] | (data[5] << 8);
     int h = data[6] | (data[7] << 8);
     if (w != PICCO_DRAW_W || h != PICCO_DRAW_H) return false;
     memcpy(bits, data + PICCO_DRAW_HEADER, PICCO_DRAW_BYTES);
     return true;
+}
+
+bool picco_draw_name_valid(const char *name)
+{
+    if (!name || name[0] == '.') return false;
+    size_t len = strlen(name);
+    if (len < 5 || len >= 64) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') return false;
+    }
+    const char *ext = name + len - 4;
+    return ext[0] == '.' &&
+           (ext[1] == 'p' || ext[1] == 'P') &&
+           (ext[2] == 'd' || ext[2] == 'D') &&
+           (ext[3] == 'r' || ext[3] == 'R');
 }

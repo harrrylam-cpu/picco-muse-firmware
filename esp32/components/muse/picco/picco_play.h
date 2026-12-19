@@ -76,9 +76,15 @@ int picco_draw_ink_count(const uint8_t *bits);
 /* Serialize into out (needs PICCO_DRAW_HEADER + PICCO_DRAW_BYTES).
  * Returns bytes written, 0 if cap is too small. */
 size_t picco_draw_serialize(const uint8_t *bits, uint8_t *out, size_t cap);
-/* Parse a .pdr image into bits. False on bad magic/dims/short data;
- * bits are left untouched then. */
+/* Parse a .pdr image into bits. False on bad magic/dims or a length
+ * other than exactly header+canvas (a truncated save, or trailing
+ * junk from a torn write); bits are left untouched then. */
 bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits);
+/* A gallery-safe drawing filename: 5..63 chars, no path separators
+ * or controls, not a dotfile, ".pdr" suffix (any case). The length
+ * cap matches the hub's name slots, so a listed name always fits
+ * whole instead of truncating into a different file. */
+bool picco_draw_name_valid(const char *name);
 
 #ifdef __cplusplus
 }
