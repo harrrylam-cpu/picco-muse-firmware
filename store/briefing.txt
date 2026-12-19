@@ -1,32 +1,35 @@
-dash briefing - Fri Dec 18, 2026, 5:38 p.m. MST
+dash briefing - Fri Dec 18, 2026, 7:38 p.m. MST
 
-Hey Harry - dash here, early-evening refresh. Big
-items: the Knight Street Bridge has reopened,
-Whitecaps gates are open for tonight's MLS Cup
-with a stadium deal twist, and Carney says a U.S.
-tariff deal is "almost there."
+Hey Harry - dash here, Friday night refresh. The
+Whitecaps final is live and still scoreless,
+Carney says a U.S. tariff deal is "almost there,"
+and the Knight Street Bridge is open again.
 
-- RICHMOND/VANCOUVER: Update - the Knight Street
-  Bridge reopened shortly before 3 p.m. after the
-  police closure that began around 1 p.m.; TransLink
-  detours cleared and traffic is flowing again, with
-  no cause released yet by Vancouver police or
-  Richmond RCMP (Daily Hive, TransLink, DriveBC).
-  B.C. has scrapped the George Massey Tunnel
-  replacement and will advance a 10-lane Fraser River
-  bridge between Delta and Richmond instead, business
-  case due in 2027 (BC Gov News, CBC British Columbia).
-- VANCOUVER: It's on - Whitecaps vs. New England
-  Revolution in MLS Cup at BC Place, kickoff 7 p.m.
-  Vancouver time; gates opened at 5 p.m. and the
-  fan march leaves Dublin Calling on Granville at
-  5:45 p.m. Neither club has ever won it
-  (Whitecaps FC, TSN). Off the pitch, the club and
-  City of Vancouver signed an amended MOU to scout
-  multiple city-owned stadium sites, extending
-  exclusive talks to Dec. 31, 2027, while MLS says
-  the Whitecaps have asked the province to let them
-  operate BC Place (TSN, Canadian Press).
+- RICHMOND/VANCOUVER: The Knight Street Bridge
+  reopened shortly before 3 p.m. after the police
+  closure that began around 1 p.m.; TransLink
+  detours cleared, with no cause released yet by
+  Vancouver police or Richmond RCMP (Daily Hive,
+  TransLink, DriveBC). B.C. has scrapped the George
+  Massey Tunnel replacement and will advance a
+  10-lane Fraser River bridge between Delta and
+  Richmond instead, business case due in 2027
+  (BC Gov News, CBC British Columbia). Vancouver
+  police link one suspect to at least 39 West Side
+  break-ins since 2025 and ask residents to lock
+  doors even at home (Vancouver Police Department).
+- VANCOUVER: Live - Whitecaps and New England
+  Revolution are 0-0 about 21 minutes into MLS Cup
+  at BC Place; Edier Ocampo had a shot saved at
+  15 minutes, and Jeevan Badwal is on the bench
+  after a knock (Sportradar, Canadian Soccer
+  Daily). Neither club has ever won it. Off the
+  pitch, the club and City of Vancouver signed an
+  amended MOU to scout multiple city-owned stadium
+  sites, extending exclusive talks to Dec. 31,
+  2027, while MLS says the Whitecaps have asked
+  the province to let them operate BC Place
+  (TSN, Canadian Press).
 - RICHMOND: The Steveston Community Centre and
   library on Moncton Street will open in spring, not
   December, while the contractor dries the timber
@@ -36,7 +39,7 @@ tariff deal is "almost there."
   in two retail-theft operations on Dec. 8 and 11
   (Richmond RCMP). Farewell watch: No. 9 Restaurant
   at Lansdowne Centre closes Dec. 28 (Richmond News).
-- CANADA: New - Prime Minister Mark Carney says a
+- CANADA: Prime Minister Mark Carney says a
   Canada-U.S. tariff deal is "almost there" and he
   will work on it over the holidays, though it may
   not be finalized until the new year; Ottawa wants
@@ -71,10 +74,10 @@ tariff deal is "almost there."
   (European Commission). Nvidia led a broad chip
   rally, gaining about $352 billion in value, as
   Micron's revenue more than quadrupled on AI memory
-  demand (Trace). ServiceNow patched a critical AI
-  Platform flaw already exploited in limited attacks
-  (AI.info). VPN providers Windscribe and Proton VPN
-  are pulling back from Canada over Bill C-22
+  demand (Trace). Mistral released open-weight
+  Mistral 5 Flash and Nano models (TechCrunch).
+  VPN providers Windscribe and Proton VPN are
+  pulling back from Canada over Bill C-22
   (Canadian Press, TechRadar).
 - MANGA: Mangamo shuts down Dec. 31: no new coins,
   subscriptions or renewals, and library content may
@@ -86,12 +89,12 @@ tariff deal is "almost there."
   Tenkai-hen resuming Apr. 22 (Comic Natalie).
   Detective Marnie returns Jan. 19 (Toy People).
 
-That's Friday evening so far, Harry. Tap a branch
+That's Friday night so far, Harry. Tap a branch
 and I'll dig in.
 - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Whitecaps final and stadium future
+3. Whitecaps final live: score and stadium future
 4. Carney tariff deal: what is at stake
