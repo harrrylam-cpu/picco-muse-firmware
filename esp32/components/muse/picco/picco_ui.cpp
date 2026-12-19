@@ -284,6 +284,8 @@ static int s_lane_map[18];              /* split-lane row -> item index */
 static int s_news_map[14];              /* news split slot (col*7+row) -> item index */
 static int s_lane_offset = 0;           /* shared lane page offset */
 static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
+static int s_del_armed = -1;          /* grid tile whose trash was tapped once */
+static int64_t s_del_until_us = 0;
 /* Batched delete-all job, advanced a few files per hub_tick. */
 static struct {
     bool active;
@@ -291,6 +293,9 @@ static struct {
     char (*paths)[192];
     bool dirs[PICCO_LIST_MAX];
     int n, at, done;
+    picco_lib_t lib;      /* list the job started from: finish only
+                           * relists if Harry is still looking at it */
+    char dir[192];
 } s_del_job;
 static char s_list_title[32] = "Books";   /* grid header: Books/Manga/Favorites + Recent/Search */
 static int s_item_count = 0;
@@ -344,9 +349,44 @@ static int list_per_page(void)
     if (s_cur_lib == PICCO_LIB_NEWS) return 7;
     return compact_view() ? 16 : 9;
 }
+static bool list_hide_read(void)
+{
+    return s_cur_lib == PICCO_LIB_BOOKS ? s_books_hide_read
+                                        : s_manga_hide_read;
+}
+/* Hide-read must hide in every view, not just the split lanes:
+ * compact rows and the Books cover grid filtered too (the toggle
+ * toasted "Read hidden" while read rows stayed on screen). Manga
+ * shelf rows are series, not chapters, so they never filter. */
+static bool list_item_visible(int i)
+{
+    if (i < 0 || i >= s_item_count || i >= PICCO_LIST_MAX) return false;
+    if (!list_hide_read() || s_item_read[i] != 2) return true;
+    if (lane_view()) return false;
+    if (compact_view())
+        return s_cur_lib != PICCO_LIB_BOOKS && !manga_lane_view();
+    return !(s_cur_lib == PICCO_LIB_BOOKS && s_books_view == 2);
+}
+static int list_visible_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
+        if (list_item_visible(i)) n++;
+    return n;
+}
+static int list_visible_idx(int ordinal)
+{
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
+        if (list_item_visible(i) && ordinal-- == 0) return i;
+    return -1;
+}
 static int list_page_bound(void)
 {
-    return s_cur_lib == PICCO_LIB_NEWS ? news_page_count() : s_item_count;
+    if (s_cur_lib == PICCO_LIB_NEWS) return news_page_count();
+    if (compact_view() ||
+        (s_cur_lib == PICCO_LIB_BOOKS && s_books_view == 2))
+        return list_visible_count();
+    return s_item_count;
 }
 /* Per-series last-opened stamp: .picco_state/seen.txt "ts path" lines,
  * newest line for a path wins. Drives the NEW chapter badge. */
@@ -1640,7 +1680,12 @@ static bool index_finished(const char *path)
 
 static void books_recent_sort(void)
 {
-    if (s_cur_lib != PICCO_LIB_BOOKS || !index_load()) return;
+    /* Recently-opened first is the "Recent" order, top shelf only:
+     * it used to re-sort every Books list, so A-to-Z never was A-to-Z
+     * (opened books jumped the queue) and series folders lost their
+     * in-order listing. */
+    if (s_cur_lib != PICCO_LIB_BOOKS || s_sort != PICCO_SORT_NEWEST ||
+        strcmp(s_cur_dir, "/sdcard/books") != 0 || !index_load()) return;
         for (int i = 1; i < s_item_count; i++) {
             picco_item_t tmp = s_items[i];
             const picco_libidx_rec_t *rt = strncmp(tmp.path, "/sdcard/", 8) == 0
@@ -2349,7 +2394,12 @@ static void open_library(picco_lib_t lib, const char *dir)
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
     s_list_offset = 0;
-    s_list_focus = s_item_count > 0 ? 0 : -1;
+    s_lane_offset = 0;   /* a deep lane page in one series/shelf must
+                          * not open the next list mid-lane */
+    s_del_armed = -1;    /* armed deletes belong to the old list:
+                          * the same row index is a different book here */
+    s_del_read_armed_until_us = 0;
+    s_list_focus = list_visible_idx(0);   /* not a hidden read row */
     enter_page(HUB_LIST);
     int total = picco_reader_last_total();
     if (total > s_item_count) {
@@ -2522,6 +2572,9 @@ static void open_recent_favorites(void)
     clear_thumbs();
     int n = build_recent_favorites();
     s_list_offset = 0;
+    s_lane_offset = 0;
+    s_del_armed = -1;
+    s_del_read_armed_until_us = 0;
     s_list_focus = n > 0 ? 0 : -1;
     enter_page(HUB_LIST);
 }
@@ -2645,6 +2698,9 @@ static void open_search_results(const char *query)
         it->is_dir = s_search_idx[i].is_dir;
     }
     s_item_count = n;
+    s_lane_offset = 0;
+    s_del_armed = -1;
+    s_del_read_armed_until_us = 0;
     snprintf(s_list_title, sizeof(s_list_title), "Search: %.20s", query);
     trim_utf8_tail(s_list_title);
     s_list_offset = 0;
@@ -7398,7 +7454,9 @@ static bool make_visible_thumbs(int budget)
 {
     if (s_page != HUB_LIST || s_cur_lib == PICCO_LIB_NEWS || !picco_sd_mounted()) return false;
     bool made = false;
-    for (int i = s_list_offset; i < s_list_offset + 9 && i < s_item_count && budget > 0; ++i) {
+    for (int o = s_list_offset; o < s_list_offset + 9 && budget > 0; ++o) {
+        int i = list_visible_idx(o);
+        if (i < 0) break;
         if (s_thumb_state[i]) continue;
         const picco_item_t &it = s_items[i];
         bool manga_dir = it.is_dir && s_cur_lib == PICCO_LIB_MANGA;
@@ -7419,9 +7477,6 @@ static bool make_visible_thumbs(int budget)
     }
     return made;
 }
-
-static int s_del_armed = -1;          /* the tile whose trash can was tapped once */
-static int64_t s_del_until_us = 0;
 
 /* Deletes a folder and everything in it. */
 static bool remove_tree(const char *path)
@@ -7486,8 +7541,9 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
             open_list_item(s_lane_map[9 + row]);
         return;
     }
-    int idx = s_list_offset + row;
-    if (idx < 0 || idx >= s_item_count) return;
+    int idx = list_visible_idx(s_list_offset + row);
+    if (idx < 0) return;
+    if (s_del_job.active) { toast("Deleting... hang on"); return; }
     int64_t now = esp_timer_get_time();
     if (s_del_armed == idx && now < s_del_until_us) {
         s_del_armed = -1;
@@ -7530,7 +7586,7 @@ static void draw_books_menu(Screen &screen)
 {
     const int y = 60, h = 44;
     draw_button(screen, Rect{8, (int16_t)y, 88, (int16_t)h},
-                s_sort == PICCO_SORT_AZ ? "A to Z" : "Newest",
+                s_sort == PICCO_SORT_AZ ? "A to Z" : "Recent",
                 ACT_PICCO_MANGA_SORT, true);
     draw_button(screen, Rect{102, (int16_t)y, 76, (int16_t)h}, "Search",
                 ACT_PICCO_OPDS_SEARCH);
@@ -7658,6 +7714,10 @@ static void render_manga_lanes(Screen &screen, const char *title)
             bool read = s_item_read[idx] == 2;
             if (read) t.fill(rr, Paint::solid(Color::LightGray), 10);
             else t.stroke(rr, Paint::solid(Color::Black), 2, 10);
+            if (s_keys_used && idx == s_list_focus)
+                t.stroke(Rect{(int16_t)(rr.x - 3), (int16_t)(rr.y - 3),
+                              (int16_t)(rr.width + 6), (int16_t)(rr.height + 6)},
+                         Paint::solid(Color::Black), 4, 12);
             char plain[64];
             name_without_ext(s_items[idx].name, plain, sizeof(plain));
             draw_wrapped(rr.x + 10, rr.y + 6, w - 20, FONT_M16, plain,
@@ -7681,6 +7741,10 @@ static void render_manga_lanes(Screen &screen, const char *title)
     }
     if (nl == 0 && nr == 0)
         draw_text_centered(g_w / 2, 300, FONT_M20, s_cur_lib == PICCO_LIB_BOOKS ? "No books here yet" : "No chapters here yet");
+    else if (nl == 0)
+        draw_text(lx + 2, top + 8, FONT_M16, "All caught up", Color::DarkGray);
+    else if (split && nr == 0)
+        draw_text(rx + 2, top + 8, FONT_M16, "Nothing read yet", Color::DarkGray);
     draw_list_footer(screen, s_lane_offset, lane_count, per);
 }
 
@@ -7697,15 +7761,21 @@ static void render_manga_compact(Screen &screen, const char *title)
     const bool chapters = manga_lane_view();
     const bool books = s_cur_lib == PICCO_LIB_BOOKS;
     const int per = (chapters || books) ? 16 : 18;
-    if (s_list_offset >= s_item_count && s_item_count > 0)
-        s_list_offset = picco_lib_page_latest(s_item_count, per);
+    const int visible = list_visible_count();
+    if (s_list_offset >= visible && visible > 0)
+        s_list_offset = picco_lib_page_latest(visible, per);
+    if (s_list_offset < 0) s_list_offset = 0;
     for (int r = 0; r < per; r++) {
-        int idx = s_list_offset + r;
-        if (idx >= s_item_count) break;
+        int idx = list_visible_idx(s_list_offset + r);
+        if (idx < 0) break;
         Rect rr{12, (int16_t)(112 + r * 34), (int16_t)(g_w - 24), 32};
         bool read = (chapters || books) && s_item_read[idx] == 2;
         if (read) t.fill(rr, Paint::solid(Color::LightGray), 6);
         else t.stroke(rr, Paint::solid(Color::Black), 1, 6);
+        if (s_keys_used && idx == s_list_focus)
+            t.stroke(Rect{(int16_t)(rr.x - 3), (int16_t)(rr.y - 3),
+                          (int16_t)(rr.width + 6), (int16_t)(rr.height + 6)},
+                     Paint::solid(Color::Black), 3, 8);
         char plain[64];
         name_without_ext(s_items[idx].name, plain, sizeof(plain));
         draw_wrapped(rr.x + 10, rr.y + 7, g_w - 150, FONT_M16, plain, 1, 0, false);
@@ -7725,13 +7795,15 @@ static void render_manga_compact(Screen &screen, const char *title)
     }
     if (s_item_count == 0)
         draw_text_centered(g_w / 2, 300, FONT_M20, "Nothing here yet");
+    else if (visible == 0)
+        draw_text_centered(g_w / 2, 300, FONT_M20, "All read - Show read to see them");
     if ((chapters && !s_manga_hide_read) || (books && !s_books_hide_read)) {
         bool armed = esp_timer_get_time() < s_del_read_armed_until_us;
         draw_button(screen, Rect{248, 660, 218, 44},
                     armed ? "Tap again to delete" : "Delete all read",
                     ACT_PICCO_NEWS_CLEAR_READ, armed);
     }
-    draw_list_footer(screen, s_list_offset, s_item_count, per);
+    draw_list_footer(screen, s_list_offset, visible, per);
 }
 
 static void render_grid(Screen &screen, const char *title)
@@ -7756,8 +7828,9 @@ static void render_grid(Screen &screen, const char *title)
      * refresh + download buttons there); merged/search lists keep just
      * Prev/Next in the same slots. 20px gaps so draw_button's 10px hit
      * growth never overlaps a neighbour. */
+    const int visible = list_visible_count();
     auto draw_grid_footer = [&]() {
-        draw_list_footer(screen, s_list_offset, s_item_count, 9);
+        draw_list_footer(screen, s_list_offset, visible, 9);
     };
     if (s_item_count == 0) {
         draw_text_centered(g_w / 2, 260, FONT_M20, "Nothing here yet");
@@ -7765,12 +7838,21 @@ static void render_grid(Screen &screen, const char *title)
         draw_grid_footer();   /* Download is exactly what an empty shelf needs */
         return;
     }
+    if (visible == 0) {
+        draw_text_centered(g_w / 2, 300, FONT_M20, "All read - Show read to see them");
+        draw_grid_footer();
+        return;
+    }
+    if (s_list_offset >= visible)
+        s_list_offset = picco_lib_page_latest(visible, 9);
+    if (s_list_offset < 0) s_list_offset = 0;
     const int cell_w = 146, gap_x = 9;
     const int top = (manga || books) ? 112 : 66;
     const int cell_h = (manga || books) ? 201 : 212;
     const int cover_h = (manga || books) ? 140 : THUMB_H;
-    for (int i = 0; i < 9 && s_list_offset + i < s_item_count; ++i) {
-        const int idx = s_list_offset + i;
+    for (int i = 0; i < 9 && s_list_offset + i < visible; ++i) {
+        const int idx = list_visible_idx(s_list_offset + i);
+        if (idx < 0) break;
         const picco_item_t &it = s_items[idx];
         const int x = 14 + (i % 3) * (cell_w + gap_x);
         const int y = top + (i / 3) * (cell_h + 8);
@@ -7875,7 +7957,7 @@ static const char *setting_value(int row)
     case SET_ZONES: return ZONES[s_cfg.zones % 3];
     case SET_REFRESH: return REFRESH[s_cfg.refresh % 5];
     case SET_SLEEP: return SLEEP[s_cfg.sleep > 4 ? 0 : s_cfg.sleep];
-    case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Newest in Drive first";
+    case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Recent / newest first";
     case SET_NIGHT: {
         static char buf[64];
         if (!s_night_on) return "Off";
@@ -11021,6 +11103,10 @@ static void render_list(Screen &screen)
         auto &t = screen.frame().target();
         if (read) t.fill(r, Paint::solid(Color::LightGray), 10);
         else t.stroke(r, Paint::solid(Color::Black), 2, 10);
+        if (s_keys_used && i == s_list_focus)
+            t.stroke(Rect{(int16_t)(r.x - 3), (int16_t)(r.y - 3),
+                          (int16_t)(r.width + 6), (int16_t)(r.height + 6)},
+                     Paint::solid(Color::Black), 4, 12);
         char label[72];
         name_without_ext(it.name, label, sizeof(label));
         draw_wrapped(r.x + 10, r.y + 8, col_w - 20, FONT_M14, label, 3, 2, false,
@@ -15524,6 +15610,9 @@ static void on_tile(const freeink::ui::ActionEvent &ev, void *) { activate_tile(
 static void open_list_item(int idx)
 {
     if (idx < 0 || idx >= s_item_count) return;
+    /* A read item opened mid-delete-all would be deleted under the
+     * reader; the job is batched and quick, so wait it out. */
+    if (s_del_job.active) { toast("Deleting... hang on"); return; }
     s_list_focus = idx;
     const picco_item_t &it = s_items[idx];
     if (it.is_dir && s_cur_lib == PICCO_LIB_RECENT) {
@@ -15556,7 +15645,7 @@ static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
             open_list_item(s_lane_map[row]);
         return;
     }
-    open_list_item(s_list_offset + row);
+    open_list_item(list_visible_idx(s_list_offset + row));
 }
 static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -15571,7 +15660,7 @@ static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
         return;
     }
     if (s_page == HUB_LIST && compact_view()) {
-        open_list_item(s_list_offset + row);   /* compact: row number */
+        open_list_item(list_visible_idx(s_list_offset + row));
         return;
     }
     open_list_item(row);
@@ -15587,6 +15676,7 @@ static void library_refresh(void)
         toast("USB drive is on: eject it first");
         return;
     }
+    if (s_del_job.active) { toast("Deleting... hang on"); return; }
     picco_sync_status_t sy = {};
     picco_sync_get_status(&sy);
     if (sy.running) {
@@ -15626,6 +15716,7 @@ static void library_download(void)
         request_draw();
         return;
     }
+    if (s_del_job.active) { toast("Deleting... hang on"); return; }
     if (!picco_sync_configured()) { toast("Drive not linked yet"); return; }
     const char *path = nullptr;
     if (s_list_focus >= 0 && s_list_focus < s_item_count)
@@ -15682,6 +15773,22 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             s_del_job.n = picco_news_read_paths(s_del_job.paths, PICCO_LIST_MAX);
         }
         if (s_del_job.n == 0) { toast("Nothing read to delete"); break; }
+        s_del_job.lib = s_cur_lib;
+        strlcpy(s_del_job.dir, s_cur_dir, sizeof(s_del_job.dir));
+        /* Continue mustn't point at (or into) a queued deletion. */
+        if (s_doc_path[0]) {
+            for (int i = 0; i < s_del_job.n; i++) {
+                size_t pl = strlen(s_del_job.paths[i]);
+                if (strncmp(s_doc_path, s_del_job.paths[i], pl) == 0 &&
+                    (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/')) {
+                    s_doc_path[0] = '\0';
+                    s_doc_title[0] = '\0';
+                    s_cont_cover_state = 0;
+                    save_ui_state();
+                    break;
+                }
+            }
+        }
         s_del_job.active = true;
         char msg[48];
         snprintf(msg, sizeof(msg), "Deleting %d read item%s...",
@@ -15747,7 +15854,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
             picco_reader_set_sort((picco_sort_t)s_sort);
             save_cfg();
-            toast(s_sort == PICCO_SORT_AZ ? "Books A to Z" : "Newest books first");
+            toast(s_sort == PICCO_SORT_AZ ? "Books A to Z" : "Recent books first");
         } else {
             bool latest = !picco_reader_manga_latest();
             picco_reader_set_manga_latest(latest);
@@ -15758,6 +15865,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         manga_compute_read_states();
         s_list_offset = 0;
         s_lane_offset = 0;
+        s_list_focus = list_visible_idx(0);
         request_draw();
         break;
     }
@@ -15773,6 +15881,8 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         s_list_offset = 0;
         s_lane_offset = 0;
+        if (!list_item_visible(s_list_focus))
+            s_list_focus = list_visible_idx(0);
         request_draw();
         break;
     case ACT_PICCO_MANGA_HIDE_READ: {
@@ -15780,6 +15890,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                                                   : s_manga_hide_read;
         hide = !hide;
         s_lane_offset = 0;
+        s_list_offset = 0;
+        if (!list_item_visible(s_list_focus))
+            s_list_focus = list_visible_idx(0);
         toast(hide ? "Read hidden" : "Split: unread | read");
         request_draw();
         break;
@@ -16488,21 +16601,59 @@ static void apply_key(int key)
         request_draw();
         break;
     case HUB_LIST: {
-        const int per_page = 9;
+        /* Focus moves over visible rows only (hide-read lanes/compact/
+         * grid), and the page offset follows the focus's rank in its
+         * lane/column -- the old code paged s_list_offset by raw index
+         * at 9/page for every view, so lane focus was invisible and
+         * compact (16) / news (7) pages jumped wrong. */
+        const bool lanes = lane_view() && !compact_view();
+        const int per_page = lanes ? 9 : list_per_page();
+        auto step_focus = [&](int dir, int steps) {
+            int f = s_list_focus;
+            while (steps > 0) {
+                int g = f + dir;
+                while (g >= 0 && g < s_item_count && !list_item_visible(g))
+                    g += dir;
+                if (g < 0 || g >= s_item_count) break;
+                f = g;
+                steps--;
+            }
+            return f;
+        };
         if (key == PICCO_KEY_PREV_CHAPTER) {
-            s_list_focus = s_list_focus >= per_page ? s_list_focus - per_page : (s_item_count ? 0 : -1);
+            s_list_focus = step_focus(-1, per_page);
+            if (s_list_focus < 0 && list_visible_count() > 0)
+                s_list_focus = list_visible_idx(0);
         } else if (key == PICCO_KEY_NEXT_CHAPTER) {
-            if (s_item_count) s_list_focus = s_list_focus + per_page < s_item_count ? s_list_focus + per_page : s_item_count - 1;
+            if (s_list_focus < 0) s_list_focus = list_visible_idx(0);
+            else s_list_focus = step_focus(1, per_page);
         } else if (key == PICCO_KEY_UP) {
-            if (s_list_focus > -1) s_list_focus--;
+            if (s_list_focus == list_visible_idx(0)) s_list_focus = -1;
+            else if (s_list_focus > 0) s_list_focus = step_focus(-1, 1);
         } else if (key == PICCO_KEY_DOWN) {
-            if (s_list_focus + 1 < s_item_count) s_list_focus++;
+            if (s_list_focus < 0) s_list_focus = list_visible_idx(0);
+            else s_list_focus = step_focus(1, 1);
         } else {
             if (s_list_focus < 0) go_back();
             else open_list_item(s_list_focus);
             return;
         }
-        if (s_list_focus >= 0) s_list_offset = (s_list_focus / per_page) * per_page;
+        if (s_list_focus >= 0) {
+            int rank = 0;
+            for (int i = 0; i < s_list_focus && i < PICCO_LIST_MAX; i++) {
+                if (lanes) {
+                    if ((s_item_read[i] == 2) == (s_item_read[s_list_focus] == 2) &&
+                        list_item_visible(i)) rank++;
+                } else if (s_cur_lib == PICCO_LIB_NEWS) {
+                    bool ri = !s_items[i].is_dir && picco_news_is_read(s_items[i].path);
+                    bool rf = !s_items[s_list_focus].is_dir &&
+                              picco_news_is_read(s_items[s_list_focus].path);
+                    if (ri == rf) rank++;
+                } else if (list_item_visible(i)) rank++;
+            }
+            if (lanes) s_lane_offset = (rank / per_page) * per_page;
+            else s_list_offset = (rank / per_page) * per_page;
+        }
         request_draw();
         break;
     }
@@ -16705,6 +16856,8 @@ static void shortcut_now(int key)
 
 static void handle_key(int key)
 {
+    s_keys_used = true;   /* focus rings show from the first press;
+                           * nothing ever set this, so they never did */
     s_last_key_us = esp_timer_get_time();
     if (s_quick || s_endcard) {   /* overlay up: no double-press Search / long-press shortcuts behind it */
         s_pending_key = 0;
@@ -17150,13 +17303,20 @@ static bool hub_tick_inner(void)
         }
         if (s_del_job.at >= s_del_job.n) {
             s_del_job.active = false;
-            if (s_del_job.kind != 0) {
+            /* Only relist the shelf Harry is still looking at: he may
+             * have wandered Home/to another list while it ran, and
+             * rebuilding s_items under that page corrupts its rows. */
+            bool still_here = s_page == HUB_LIST &&
+                              s_cur_lib == s_del_job.lib &&
+                              strcmp(s_cur_dir, s_del_job.dir) == 0;
+            if (still_here && s_del_job.kind != 0) {
                 clear_thumbs();
                 s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
                 manga_compute_read_states();
                 s_lane_offset = 0;
-                if (s_list_offset >= s_item_count) s_list_offset = 0;
-            } else {
+                if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
+                if (s_list_offset >= list_page_bound()) s_list_offset = 0;
+            } else if (still_here) {
                 relist_news();
             }
             refresh_counts();
@@ -17532,6 +17692,7 @@ static bool hub_tick_inner(void)
 void picco_hub_on_button(unsigned btn_mask)
 {
     if (!s_active) return;
+    s_keys_used = true;
     if (s_page == HUB_TEXT_READ) {
         if (btn_mask & MUSE_BTN_UP) reader_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) reader_turn(1);
@@ -17555,13 +17716,15 @@ void picco_hub_on_button(unsigned btn_mask)
         if (btn_mask & MUSE_BTN_UP) reddit_turn(-1);
         else if (btn_mask & MUSE_BTN_DOWN) reddit_turn(1);
     } else if (s_page == HUB_LIST) {
-        int per = list_per_page();
+        bool lanes = lane_view() && !compact_view();
+        int per = lanes ? 9 : list_per_page();
+        int &off = lanes ? s_lane_offset : s_list_offset;
+        int bound = lanes ? lane_page_count() : list_page_bound();
         if (btn_mask & MUSE_BTN_UP) {
-            s_list_offset = (s_list_offset >= per) ? (s_list_offset - per) : 0;
+            off = (off >= per) ? (off - per) : 0;
             request_draw();
-        } else if ((btn_mask & MUSE_BTN_DOWN) &&
-                   s_list_offset + per < list_page_bound()) {
-            s_list_offset += per;
+        } else if ((btn_mask & MUSE_BTN_DOWN) && off + per < bound) {
+            off += per;
             request_draw();
         }
     }
