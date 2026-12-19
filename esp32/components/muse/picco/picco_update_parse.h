@@ -14,6 +14,11 @@ static inline bool picco_update_repo_ok(const char *owner_repo, size_t cap)
     if (!slash || slash == owner_repo || !slash[1] || strchr(slash + 1, '/') ||
         strstr(owner_repo, ".."))
         return false;
+    /* "." components are path segments, not names: "./repo" and
+     * "owner/." would walk the download URL somewhere else. */
+    if ((slash - owner_repo == 1 && owner_repo[0] == '.') ||
+        (slash[1] == '.' && !slash[2]))
+        return false;
     for (const char *c = owner_repo; *c; ++c) {
         char ch = *c;
         bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -86,14 +91,17 @@ static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, in
 
 /* A manifest download URL: exactly our GitHub host over https, no
  * spaces/controls/backslashes/quotes to confuse the HTTP client or
- * smuggle a second request line. cap includes the NUL. */
+ * smuggle a second request line, and no query/fragment - a release
+ * asset URL needs neither, and both can redirect what is fetched
+ * away from the path the manifest names. cap includes the NUL. */
 static inline bool picco_update_url_ok(const char *url, size_t cap)
 {
     if (!url || strlen(url) >= cap) return false;
     if (strncmp(url, "https://github.com/", 19) != 0 || !url[19]) return false;
     for (const char *c = url; *c; ++c) {
         unsigned char ch = (unsigned char)*c;
-        if (ch <= ' ' || ch == 0x7f || ch == '\\' || ch == '"' || ch == '<' || ch == '>')
+        if (ch <= ' ' || ch == 0x7f || ch == '\\' || ch == '"' || ch == '<' ||
+            ch == '>' || ch == '?' || ch == '#')
             return false;
     }
     return true;

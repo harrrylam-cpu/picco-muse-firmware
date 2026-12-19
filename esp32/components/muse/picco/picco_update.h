@@ -24,6 +24,12 @@ extern "C" {
 
 #define PICCO_UPDATE_VERSIONS_MAX 8
 
+/* How long sleep may wait on a running install before giving up on
+ * it. Must cover the install's own worst case - check retries
+ * (~1.5 min) + open retry + the 8 min download deadline - or deep
+ * sleep lands mid-flash-write on a slow-but-healthy download. */
+#define PICCO_UPDATE_INSTALL_WAIT_S (12 * 60)
+
 typedef struct {
     char version[40];   /* full: "2026-12-18-951+abc1234" */
     char name[24];      /* date-time name "2026-12-18-951" ("" = derive) */

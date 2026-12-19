@@ -5378,8 +5378,12 @@ static void render_updates(Screen &screen)
         snprintf(rows[n].label, sizeof(rows[n].label), "Installing... %d%%", up.progress);
     else if (up.running)
         strlcpy(rows[n].label, "Working...", sizeof(rows[n].label));
-    else if (up.update_available)
+    else if (up.update_available && up.ota_ready)
         strlcpy(rows[n].label, "Install update", sizeof(rows[n].label));
+    else if (up.update_available)
+        /* Tap rechecks (on_updates); don't promise an install the
+         * one-slot table can't do. Status line says what's needed. */
+        strlcpy(rows[n].label, "Update needs two-slot table", sizeof(rows[n].label));
     else
         strlcpy(rows[n].label, "Check for updates", sizeof(rows[n].label));
     { char ver[48]; version_display(up.latest_version[0] ? up.latest_version : "?", ver, sizeof(ver));
@@ -13315,7 +13319,7 @@ static void begin_sleep(void)
     apply_orientation();   /* sideways reading must not clip sleep */
     s_sleep_ticks = 0;
     if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
-    s_ota_wait_until_us = 0;   /* fresh 5 min OTA cap for this sleep attempt */
+    s_ota_wait_until_us = 0;   /* fresh OTA wait cap for this sleep attempt */
     s_writer_wait_since = 0;   /* fresh writer cap too */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
     navigation_changed();
@@ -21505,7 +21509,7 @@ static bool quiet_sync_step(void)
             return true;
         }
         /* Then a new build, if there is one: it installs and comes back asleep. */
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -21536,7 +21540,7 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -21548,7 +21552,7 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -21586,7 +21590,7 @@ static bool quiet_sync_step(void)
         /* Hourly news-only wake ends here: OTA waits for a full
          * autosync wake (or plugged full sequence). */
         if (!s_quiet_news_only &&
-            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + 300000000LL; return true; }
+            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -21910,7 +21914,8 @@ static bool hub_tick_inner(void)
         picco_update_status_t up = {};
         picco_update_get_status(&up);
         if (up.running) {
-            if (!s_ota_wait_until_us) s_ota_wait_until_us = esp_timer_get_time() + 300000000LL;   /* 5 min */
+            if (!s_ota_wait_until_us) s_ota_wait_until_us = esp_timer_get_time() +
+                (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL;
             if (esp_timer_get_time() < s_ota_wait_until_us) {
                 static int s_ota_redraw = 0;
                 if (++s_ota_redraw >= 40) { s_ota_redraw = 0; request_draw(); }

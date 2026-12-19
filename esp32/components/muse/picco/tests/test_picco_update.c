@@ -15,6 +15,9 @@ int main(void)
     assert(!picco_update_repo_ok("owner/../repo", 96));
     assert(!picco_update_repo_ok("owner/re po", 96));
     assert(!picco_update_repo_ok("owner/repo?x=1", 96));
+    assert(!picco_update_repo_ok("./repo", 96));
+    assert(!picco_update_repo_ok("owner/.", 96));
+    assert(picco_update_repo_ok("owner/.github", 96));
     assert(!picco_update_repo_ok("owner/repo", 10));   /* would truncate */
 
     assert(picco_update_version_ok("2026-12-19-049+751e9ae", 40));
@@ -49,6 +52,8 @@ int main(void)
     assert(!picco_update_url_ok("https://github.com/o/r/x y.bin", 256));
     assert(!picco_update_url_ok("https://github.com/o/r/x\\y.bin", 256));
     assert(!picco_update_url_ok("https://github.com/o/r/x\ny.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x.bin?dl=1", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x.bin#frag", 256));
     assert(!picco_update_url_ok(NULL, 256));
     assert(!picco_update_url_ok("https://github.com/o/r/x.bin", 10));
 

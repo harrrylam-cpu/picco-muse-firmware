@@ -96,7 +96,15 @@ static void pin_load(void)
 {
     s_st.pin_version[0] = '\0';
     nvs_handle_t h;
-    if (nvs_open("picco_ota", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t open_err = nvs_open("picco_ota", NVS_READONLY, &h);
+    if (open_err != ESP_OK && open_err != ESP_ERR_NVS_NOT_FOUND) {
+        /* Namespace unreadable (not merely absent): same sentinel
+         * as an unreadable pin below - a transient NVS failure at
+         * boot must not silently unpin and auto-update past Harry. */
+        strlcpy(s_st.pin_version, "?", sizeof(s_st.pin_version));
+        ESP_LOGW(TAG, "pin store unreadable (%s); holding auto-update",
+                 esp_err_to_name(open_err));
+    } else if (open_err == ESP_OK) {
         size_t len = sizeof(s_st.pin_version);
         esp_err_t e = nvs_get_str(h, "pin", s_st.pin_version, &len);
         nvs_close(h);
@@ -131,8 +139,11 @@ static void pin_write_cb(void *a)
 esp_err_t picco_update_set_pin(const char *version)
 {
     /* A truncated pin never matches a downloadable build and would
-     * silently hold auto-update off: reject instead of truncating. */
-    if (version && strlen(version) >= sizeof(((pin_arg_t *)0)->version))
+     * silently hold auto-update off: reject instead of truncating.
+     * Same for a malformed one (spaces/controls from a corrupt app
+     * descriptor): pin_load would sentinel it next boot anyway. */
+    if (version && version[0] &&
+        !picco_update_version_ok(version, sizeof(((pin_arg_t *)0)->version)))
         return ESP_ERR_INVALID_ARG;
     pin_arg_t t = {.err = ESP_FAIL};
     if (version) strlcpy(t.version, version, sizeof(t.version));
@@ -163,14 +174,19 @@ static void prev_slot_probe(void)
     if (esp_ota_get_partition_description(next, &desc) != ESP_OK) return;
     desc.version[sizeof(desc.version) - 1] = '\0';
     desc.project_name[sizeof(desc.project_name) - 1] = '\0';
-    if (!desc.version[0]) return;
+    if (!picco_update_version_ok(desc.version, sizeof(s_st.prev_version))) return;
     /* Only offer a revert to our own firmware, never a foreign image that
-     * happens to sit in the slot (e.g. safeboot leftovers). */
+     * happens to sit in the slot (e.g. safeboot leftovers). An empty
+     * project name is not a match: it used to slip past this check. */
     const char *mine = esp_app_get_description()->project_name;
-    if (mine[0] && desc.project_name[0] && strcmp(mine, desc.project_name) != 0) {
+    if (!mine[0] || strcmp(mine, desc.project_name) != 0) {
         ESP_LOGW(TAG, "other slot holds '%s', not offering revert", desc.project_name);
         return;
     }
+    /* Same build in both slots (reinstalled latest): "reverting"
+     * would just pin Harry to this build and hold auto-update. */
+    if (picco_update_same_build(desc.version, esp_app_get_description()->version))
+        return;
     strlcpy(s_st.prev_version, desc.version, sizeof(s_st.prev_version));
     s_st.prev_available = true;
 }
@@ -570,6 +586,15 @@ static esp_err_t do_check(void)
         }
         err = ESP_OK;
     } else {
+        /* A manifest that fails validation must not leave a stale
+         * offer installable: do_install skips its recheck while
+         * update_available, so the tap would flash the old URL
+         * under a status saying the info looks wrong. */
+        s_st.update_available = false;
+        s_st.latest_version[0] = '\0';
+        s_url[0] = '\0';
+        s_sha[0] = '\0';
+        s_size = 0;
         set_status("Update info looks wrong; skipped");
     }
     cJSON_Delete(j);
@@ -657,17 +682,28 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Download failed (Wi-Fi?)");
         return ESP_FAIL;
     }
+    /* Hash first, slot second: without a working SHA there is no
+     * verified install, so don't erase/write the spare slot (the
+     * old order downloaded and flashed the whole image, then
+     * failed at the digest). */
+    psa_crypto_init();
+    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
+    if (psa_hash_setup(&sha, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        psa_hash_abort(&sha);
+        esp_http_client_cleanup(c);
+        free(buf);
+        set_status("Couldn't verify the update; nothing changed");
+        return ESP_FAIL;
+    }
     set_status("Preparing the spare slot...");
     if (ota_op(&oc, 0) != ESP_OK) {
+        psa_hash_abort(&sha);
         esp_http_client_cleanup(c);
         free(buf);
         set_status("Couldn't prepare the spare slot");
         return ESP_FAIL;
     }
     int64_t dl_deadline_us = esp_timer_get_time() + 480000000LL;   /* 8 min */
-    psa_crypto_init();
-    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
-    bool sha_ok = psa_hash_setup(&sha, PSA_ALG_SHA_256) == PSA_SUCCESS;
     size_t total = 0;
     esp_err_t err = ESP_OK;
     int n;
@@ -689,7 +725,10 @@ static esp_err_t do_install_target(bool quiet)
             }
         }
         if (total > s_size) { err = ESP_ERR_INVALID_SIZE; break; }
-        if (sha_ok) psa_hash_update(&sha, buf, (size_t)n);
+        if (psa_hash_update(&sha, buf, (size_t)n) != PSA_SUCCESS) {
+            err = ESP_FAIL;   /* unverifiable bytes never reach flash */
+            break;
+        }
         oc.data = buf;
         oc.len = (size_t)n;
         if (ota_op(&oc, 1) != ESP_OK) { err = oc.err; break; }
@@ -701,7 +740,7 @@ static esp_err_t do_install_target(bool quiet)
 
     uint8_t digest[32] = {0};
     size_t dlen = 0;
-    if (!sha_ok || psa_hash_finish(&sha, digest, sizeof(digest), &dlen) != PSA_SUCCESS || dlen != 32) {
+    if (psa_hash_finish(&sha, digest, sizeof(digest), &dlen) != PSA_SUCCESS || dlen != 32) {
         psa_hash_abort(&sha);
         if (err == ESP_OK) err = ESP_FAIL;
     }
@@ -878,10 +917,17 @@ static void task_revert(void *arg)
     s_st.progress = 0;
     const esp_partition_t *run = esp_ota_get_running_partition();
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    muse_power_t pw = muse_state_power();
     if (!s_st.prev_available || !run || !next || next == run) {
         set_status("No previous build in the other slot");
     } else if (!ota_ready()) {
         set_status("Revert needs the two-slot table");
+    } else if (picco_update_battery_blocks(pw.usb || pw.charging,
+                                            pw.battery_pct, pw.battery_mv, 10)) {
+        /* Same pre-switch gate as install: the otadata write plus
+         * a trial boot on a critical battery can brown out midway
+         * and strand both slots. Unknown gauge still passes. */
+        set_status("Revert waiting for charge (10%+)");
     } else {
         trial_arg_t t = {1, run->label, ESP_FAIL};
         ota_call_t oc = {.part = next};

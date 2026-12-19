@@ -317,7 +317,11 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
  * once 300 ms after the last change. A crash inside that window
  * loses only the final step, never resets to a default. */
 static esp_timer_handle_t s_fl_save_timer;
-static volatile bool s_fl_dirty;
+/* Per-field dirty: only a field Harry actually changed this boot
+ * is ever written. If the boot load failed transiently, the RAM
+ * default for the untouched field must not overwrite the stored
+ * level when the other field is saved (settings/pet/stocks class). */
+static volatile bool s_fl_bri_dirty, s_fl_warm_dirty;
 static SemaphoreHandle_t s_fl_save_lock;
 static void fl_save_now(void)
 {
@@ -325,14 +329,22 @@ static void fl_save_now(void)
      * serialize, or the older snapshot can commit after the newer
      * one and the level reverts at the next boot. */
     if (s_fl_save_lock) xSemaphoreTake(s_fl_save_lock, portMAX_DELAY);
-    if (s_fl_dirty) {
+    if (s_fl_bri_dirty || s_fl_warm_dirty) {
         uint8_t bri = s_fl_brightness, warm = s_fl_warm;
+        bool do_bri = s_fl_bri_dirty, do_warm = s_fl_warm_dirty;
         nvs_handle_t h;
         esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
+        esp_err_t e_bri = ESP_OK, e_warm = ESP_OK;
         if (e == ESP_OK) {
-            e = nvs_set_u8(h, "fl_bri", bri);
-            if (e == ESP_OK) e = nvs_set_u8(h, "fl_warm", warm);
-            if (e == ESP_OK) e = nvs_commit(h);
+            /* Attempt every dirty field and commit what landed: a
+             * short-circuit left the first set uncommitted for a
+             * later unrelated commit to persist silently. */
+            if (do_bri) e_bri = nvs_set_u8(h, "fl_bri", bri);
+            if (do_warm) e_warm = nvs_set_u8(h, "fl_warm", warm);
+            if ((do_bri && e_bri == ESP_OK) || (do_warm && e_warm == ESP_OK))
+                e = nvs_commit(h);
+            else
+                e = e_bri != ESP_OK ? e_bri : e_warm;
             nvs_close(h);
         }
         if (e != ESP_OK) {
@@ -342,7 +354,10 @@ static void fl_save_now(void)
         } else {
             /* A change that landed mid-save restarted the debounce
              * timer; only clear dirty when the snapshot is current. */
-            if (s_fl_brightness == bri && s_fl_warm == warm) s_fl_dirty = false;
+            if (do_bri && e_bri == ESP_OK && s_fl_brightness == bri)
+                s_fl_bri_dirty = false;
+            if (do_warm && e_warm == ESP_OK && s_fl_warm == warm)
+                s_fl_warm_dirty = false;
             ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", bri, warm);
         }
     }
@@ -387,11 +402,13 @@ esp_err_t picco_frontlight_set(uint8_t brightness_pct, uint8_t warm_pct)
 {
     if (brightness_pct > 100) brightness_pct = 100;
     if (warm_pct > 100) warm_pct = 100;
-    bool changed = brightness_pct != s_fl_brightness || warm_pct != s_fl_warm;
+    bool bri_changed = brightness_pct != s_fl_brightness;
+    bool warm_changed = warm_pct != s_fl_warm;
     s_fl_brightness = brightness_pct;
     s_fl_warm = warm_pct;
-    if (changed) {
-        s_fl_dirty = true;
+    if (bri_changed || warm_changed) {
+        if (bri_changed) s_fl_bri_dirty = true;
+        if (warm_changed) s_fl_warm_dirty = true;
         if (!s_fl_save_timer) {
             const esp_timer_create_args_t args = {.callback = fl_save_cb, .name = "fl_save"};
             esp_timer_create(&args, &s_fl_save_timer);
