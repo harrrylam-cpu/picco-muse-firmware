@@ -9,8 +9,9 @@
  *
  *   <path_hash hex8> <flags> <progress_pct> <open_seq> <opened_ts>
  *
- * flags uses PICCO_LIBIDX_F_FINISHED / _FAV bits. Last line for a
- * hash wins. At index load the journal merges into the records, so
+ * flags uses PICCO_LIBIDX_F_FINISHED / _FAV bits. Lines for a hash
+ * accumulate (flags OR, pct/seq/ts max; flags==0 && pct==0 clears),
+ * because appenders write partial entries. At index load the journal merges into the records, so
  * the two-lane read lane (manual deletion queue, never auto-delete)
  * survives syncs, index rebuilds and marker loss.
  *
@@ -39,8 +40,8 @@ typedef struct {
 } picco_journal_entry_t;
 
 /* Parse journal text into entries (caller storage). Malformed lines
- * are skipped; a later line for the same hash replaces the earlier
- * entry in place. Returns the entry count. */
+ * are skipped; lines for the same hash accumulate in place (see
+ * above). Returns the entry count. */
 size_t picco_journal_parse(const char *text, size_t len,
                            picco_journal_entry_t *out, size_t cap);
 

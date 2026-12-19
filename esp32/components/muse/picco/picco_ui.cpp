@@ -1178,6 +1178,7 @@ static picco_libidx_rec_t *s_idx_recs;     /* PSRAM, journal-merged */
 static picco_libidx_view_t s_idx_view;
 static size_t s_idx_n;
 static int64_t s_idx_stamp;                /* size<<32 | mtime */
+static int64_t s_idx_jstamp, s_idx_fstamp; /* journal/favorites stamps */
 static bool s_idx_ok;
 static int s_idx_books, s_idx_manga, s_idx_finished, s_idx_fav;
 
@@ -1191,7 +1192,15 @@ static bool index_load(void)
         return false;
     }
     int64_t stamp = ((int64_t)st.st_size << 32) | (uint32_t)st.st_mtime;
-    if (s_idx_ok && stamp == s_idx_stamp) return true;
+    /* Journal/favorites changes (finish a book, pin a fav) must bust
+     * the cache too, else the read lane lags until sync/reboot. */
+    struct stat jst0, fst0;
+    int64_t jstamp = stat(PICCO_JOURNAL_FILE, &jst0) == 0
+        ? ((int64_t)jst0.st_size << 32) | (uint32_t)jst0.st_mtime : 0;
+    int64_t fstamp = stat("/sdcard/.picco_state/favorites.txt", &fst0) == 0
+        ? ((int64_t)fst0.st_size << 32) | (uint32_t)fst0.st_mtime : 0;
+    if (s_idx_ok && stamp == s_idx_stamp && jstamp == s_idx_jstamp &&
+        fstamp == s_idx_fstamp) return true;
     uint8_t *buf = (uint8_t *)heap_caps_malloc((size_t)st.st_size,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { s_idx_ok = false; return false; }
@@ -1214,7 +1223,7 @@ static bool index_load(void)
     size_t matched = 0;
     struct stat jst;
     if (stat(PICCO_JOURNAL_FILE, &jst) == 0 && jst.st_size > 0 &&
-        jst.st_size <= 1024 * 1024) {
+        jst.st_size <= 4 * 1024 * 1024) {
         char *jtext = (char *)heap_caps_malloc((size_t)jst.st_size + 1,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         picco_journal_entry_t *entries = (picco_journal_entry_t *)
@@ -1225,6 +1234,41 @@ static bool index_load(void)
             size_t rd = fread(jtext, 1, (size_t)jst.st_size, jf);
             size_t en = picco_journal_parse(jtext, rd, entries, 4096);
             matched = picco_journal_merge(recs, view.rec_count, entries, en);
+            /* Compaction: journal is append-only (every open/finish);
+             * past 256 KB rewrite one accumulated line per entry so
+             * it never hits the parse cap and loses all read state.
+             * en==4096 may be truncated by the entry cap: skip then.
+             * Original stays put unless the rewrite fully succeeds. */
+            if (rd == (size_t)jst.st_size && jst.st_size > 256 * 1024 &&
+                en > 0 && en < 4096) {
+                FILE *tf = fopen(PICCO_JOURNAL_FILE ".tmp", "wb");
+                bool wok = tf != nullptr;
+                for (size_t k = 0; wok && k < en; k++) {
+                    char line[96];
+                    size_t w = picco_journal_format(&entries[k], line,
+                                                    sizeof(line));
+                    wok = w > 0 && fwrite(line, 1, w, tf) == w;
+                }
+                if (tf && fclose(tf) != 0) wok = false;
+                if (wok && rename(PICCO_JOURNAL_FILE,
+                                  PICCO_JOURNAL_FILE ".bak") == 0) {
+                    if (rename(PICCO_JOURNAL_FILE ".tmp",
+                               PICCO_JOURNAL_FILE) == 0) {
+                        remove(PICCO_JOURNAL_FILE ".bak");
+                        struct stat nst;
+                        if (stat(PICCO_JOURNAL_FILE, &nst) == 0)
+                            jstamp = ((int64_t)nst.st_size << 32) |
+                                     (uint32_t)nst.st_mtime;
+                        ESP_LOGI("picco.hub", "journal compacted: %u entries",
+                                 (unsigned)en);
+                    } else {
+                        rename(PICCO_JOURNAL_FILE ".bak", PICCO_JOURNAL_FILE);
+                        remove(PICCO_JOURNAL_FILE ".tmp");
+                    }
+                } else if (wok) {
+                    remove(PICCO_JOURNAL_FILE ".tmp");
+                }
+            }
         }
         if (jf) fclose(jf);
         free(jtext);
@@ -1254,6 +1298,8 @@ static bool index_load(void)
     s_idx_view.recs = recs;
     s_idx_n = view.rec_count;
     s_idx_stamp = stamp;
+    s_idx_jstamp = jstamp;
+    s_idx_fstamp = fstamp;
     s_idx_books = s_idx_manga = 0;
     for (size_t i = 0; i < s_idx_n; i++) {
         if (recs[i].kind == PICCO_LIB_KIND_BOOK) s_idx_books++;

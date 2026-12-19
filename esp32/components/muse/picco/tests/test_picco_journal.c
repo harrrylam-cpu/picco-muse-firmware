@@ -11,7 +11,7 @@
 
 int main(void)
 {
-    /* Parse: last line wins, junk skipped, pct clamped, flags masked. */
+    /* Parse: lines accumulate, junk skipped, pct clamped, flags masked. */
     const char *text =
         "deadbeef 256 40 3 1000\n"
         "not a journal line\n"
@@ -79,6 +79,25 @@ int main(void)
     assert(picco_journal_parse(buf, rd, back, 1) == 1);
     remove(tmp);
 
+/* Accumulation: finish then reopen keeps finished; open then
+     * finish keeps open_seq; clear line tombstones; '-' rejected. */
+    const char *acc =
+        "aaaa0001 256 100 0 5000\n"   /* finish */
+        "aaaa0001 0 1 9 6000\n"       /* reopen */
+        "aaaa0002 0 1 4 1000\n"       /* open */
+        "aaaa0002 256 100 0 2000\n"   /* finish */
+        "aaaa0003 768 100 3 1000\n"
+        "aaaa0003 0 0 3 2000\n"       /* clear */
+        "aaaa0004 256 100 -1 1000\n"  /* corrupt: rejected */
+        "aaaa0005 256 100 3 1000 junk\n";
+    assert(picco_journal_parse(acc, strlen(acc), entries, 8) == 3);
+    assert(entries[0].flags & PICCO_LIBIDX_F_FINISHED);
+    assert(entries[0].progress_pct == 100 && entries[0].open_seq == 9);
+    assert(entries[1].flags & PICCO_LIBIDX_F_FINISHED);
+    assert(entries[1].open_seq == 4 && entries[1].opened_ts == 2000);
+    assert(entries[2].flags == 0 && entries[2].progress_pct == 0);
+
     printf("all picco_journal tests passed\n");
     return 0;
 }
+

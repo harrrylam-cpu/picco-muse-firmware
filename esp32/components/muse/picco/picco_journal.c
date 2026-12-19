@@ -23,9 +23,13 @@ size_t picco_journal_parse(const char *text, size_t len,
             memcpy(line, text + i, line_len);
             line[line_len] = '\0';
             unsigned hash = 0, flags = 0, pct = 0, seq = 0, ts = 0;
-            int got = sscanf(line, "%8x %u %u %u %u",
-                             &hash, &flags, &pct, &seq, &ts);
-            if (got == 5 && hash != 0) {
+            int consumed = 0;
+            /* '-' would wrap through %u (e.g. -1 -> UINT_MAX seq);
+             * trailing junk means a corrupt line. Reject both. */
+            int got = strchr(line, '-') ? 0 :
+                      sscanf(line, "%8x %u %u %u %u %n",
+                             &hash, &flags, &pct, &seq, &ts, &consumed);
+            if (got == 5 && hash != 0 && line[consumed] == '\0') {
                 picco_journal_entry_t e = {
                     .path_hash = hash,
                     .flags = flags & (PICCO_LIBIDX_F_FINISHED |
@@ -39,9 +43,26 @@ size_t picco_journal_parse(const char *text, size_t len,
                     if (out[j].path_hash == e.path_hash) { slot = j; break; }
                 if (slot == n) {
                     if (n >= cap) { i = line_end + 1; continue; }
-                    n++;
+                    out[n++] = e;
+                } else {
+                    /* Appenders write partial entries (open: flags=0
+                     * pct=1; finish: seq=0), so accumulate like merge
+                     * instead of last-line-wins: reopening a finished
+                     * book must not erase finished/fav, finishing must
+                     * not erase open_seq. An explicit clear line
+                     * (flags==0 && pct==0) is the tombstone. */
+                    picco_journal_entry_t *o = &out[slot];
+                    if (e.flags == 0 && e.progress_pct == 0) {
+                        o->flags = 0;
+                        o->progress_pct = 0;
+                    } else {
+                        o->flags |= e.flags;
+                        if (e.progress_pct > o->progress_pct)
+                            o->progress_pct = e.progress_pct;
+                    }
+                    if (e.open_seq > o->open_seq) o->open_seq = e.open_seq;
+                    if (e.opened_ts > o->opened_ts) o->opened_ts = e.opened_ts;
                 }
-                out[slot] = e;   /* last line wins */
             }
         }
         i = line_end + 1;
