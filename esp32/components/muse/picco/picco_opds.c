@@ -27,6 +27,30 @@ static const char *TAG = "picco.opds";
 static EXT_RAM_BSS_ATTR picco_opds_server_t s_servers[PICCO_OPDS_MAX_SERVERS];
 static int s_server_count;
 
+/* http(s) URL with a host and no spaces/controls (request-line safe). */
+static bool opds_url_ok(const char *url)
+{
+    size_t sl = !strncmp(url, "https://", 8) ? 8
+              : !strncmp(url, "http://", 7) ? 7 : 0;
+    if (!sl || !url[sl] || url[sl] == '/' || url[sl] == '?' ||
+        url[sl] == '#')
+        return false;
+    for (const char *t = url; *t; t++)
+        if ((unsigned char)*t <= ' ' || *t == 0x7f) return false;
+    return true;
+}
+
+/* Default search template "<url>/search?query={q}": only when it fits
+ * whole (a truncated template searches the wrong path), and without
+ * doubling the slash when the catalog URL already ends in one. */
+static bool opds_default_tmpl(const char *url, char *out, size_t cap)
+{
+    size_t ul = strlen(url);
+    while (ul > 0 && url[ul - 1] == '/') ul--;
+    int w = snprintf(out, cap, "%.*s/search?query={q}", (int)ul, url);
+    return w >= 0 && (size_t)w < cap;
+}
+
 void picco_opds_init(void)
 {
     s_server_count = 0;
@@ -49,11 +73,13 @@ void picco_opds_init(void)
     /* Load additional user-configured OPDS servers (Calibre-Web, Komga, Kavita) from SD */
     FILE *f = fopen("/sdcard/picco_config.json", "rb");
     if (!f) return;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    long sz = -1;
+    if (fseek(f, 0, SEEK_END) == 0) sz = ftell(f);
+    if (fseek(f, 0, SEEK_SET) != 0) sz = -1;
     if (sz > 0 && sz < 16384) {
-        char *buf = (char *)malloc((size_t)sz + 1);
+        char *buf = (char *)heap_caps_malloc((size_t)sz + 1,
+                                             MALLOC_CAP_SPIRAM |
+                                                 MALLOC_CAP_8BIT);
         if (buf && fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
             buf[sz] = '\0';
             cJSON *root = cJSON_Parse(buf);
@@ -67,11 +93,19 @@ void picco_opds_init(void)
                     /* Skip URLs that don't fit rather than truncating into
                      * a wrong host/path. */
                     if (cJSON_IsString(nm) && cJSON_IsString(ur) &&
-                        strlen(ur->valuestring) < sizeof(s_servers[0].url)) {
+                        strlen(ur->valuestring) < sizeof(s_servers[0].url) &&
+                        opds_url_ok(ur->valuestring) &&
+                        opds_default_tmpl(ur->valuestring,
+                                          s_servers[s_server_count].search_tmpl,
+                                          sizeof(s_servers[0].search_tmpl))) {
+                        bool dup = false;
+                        for (int k = 0; k < s_server_count; k++)
+                            if (!strcmp(s_servers[k].url, ur->valuestring))
+                                dup = true;
+                        if (dup) continue;
                         strlcpy(s_servers[s_server_count].name, nm->valuestring, sizeof(s_servers[0].name));
+                        picco_opds_trim_utf8(s_servers[s_server_count].name);
                         strlcpy(s_servers[s_server_count].url, ur->valuestring, sizeof(s_servers[0].url));
-                        snprintf(s_servers[s_server_count].search_tmpl,
-                                 sizeof(s_servers[0].search_tmpl), "%.150s/search?query={q}", ur->valuestring);
                         s_server_count++;
                     }
                 }
@@ -87,16 +121,22 @@ bool picco_opds_add_server(const char *name, const char *url, const char *search
 {
     if (!name || !url || !url[0] || s_server_count >= PICCO_OPDS_MAX_SERVERS) return false;
     /* Skip over-long URLs rather than truncating into a wrong host/path. */
-    if (strlen(url) >= sizeof(s_servers[0].url)) return false;
-    if (search_tmpl && strlen(search_tmpl) >= sizeof(s_servers[0].search_tmpl)) return false;
+    if (strlen(url) >= sizeof(s_servers[0].url) || !opds_url_ok(url)) return false;
+    if (search_tmpl && search_tmpl[0] &&
+        (strlen(search_tmpl) >= sizeof(s_servers[0].search_tmpl) ||
+         !opds_url_ok(search_tmpl)))
+        return false;
     for (int i = 0; i < s_server_count; ++i) {
         if (strcmp(s_servers[i].url, url) == 0) return false;   /* already there */
     }
     picco_opds_server_t *s = &s_servers[s_server_count];
+    if (search_tmpl && search_tmpl[0])
+        strlcpy(s->search_tmpl, search_tmpl, sizeof(s->search_tmpl));
+    else if (!opds_default_tmpl(url, s->search_tmpl, sizeof(s->search_tmpl)))
+        return false;
     strlcpy(s->name, name, sizeof(s->name));
+    picco_opds_trim_utf8(s->name);
     strlcpy(s->url, url, sizeof(s->url));
-    if (search_tmpl && search_tmpl[0]) strlcpy(s->search_tmpl, search_tmpl, sizeof(s->search_tmpl));
-    else snprintf(s->search_tmpl, sizeof(s->search_tmpl), "%.150s/search?query={q}", url);
     s_server_count++;
     return true;
 }
@@ -135,11 +175,27 @@ static esp_err_t opds_http_ev(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
+/* Find "<name" where the next char ends the tag name, so "<titles>"
+ * or "<linkfoo>" never matches "<title"/"<link". */
+static const char *find_tag(const char *p, const char *end,
+                            const char *open_tag)
+{
+    size_t tl = strlen(open_tag);
+    while ((p = strstr(p, open_tag)) != NULL && p + tl <= end) {
+        char c = p[tl];
+        if (c == '>' || c == ' ' || c == '\t' || c == '\n' ||
+            c == '\r' || c == '/')
+            return p;
+        p += tl;
+    }
+    return NULL;
+}
+
 static void extract_tag(const char *start, const char *end, const char *open_tag, const char *close_tag,
                         char *out, size_t cap)
 {
     out[0] = '\0';
-    const char *a = strstr(start, open_tag);
+    const char *a = find_tag(start, end, open_tag);
     if (!a || a >= end) return;
     a = strchr(a, '>');
     if (!a || a >= end) return;
@@ -169,7 +225,7 @@ static bool extract_attr(const char *tag_start, const char *tag_end, const char 
     while ((p = strstr(p, attr)) != NULL && p < tag_end) {
         /* Require a word boundary so data-href= / values containing
          * href= don't match. */
-        if (p > tag_start && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n')) break;
+        if (p > tag_start && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == '\r')) break;
         p += alen;
     }
     if (!p || p >= tag_end) return true;
@@ -189,7 +245,7 @@ static bool extract_attr(const char *tag_start, const char *tag_end, const char 
 
 esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out, int *out_count)
 {
-    if (!url || !out || !out_count) return ESP_ERR_INVALID_ARG;
+    if (!url || !out || !out_count || max_out <= 0) return ESP_ERR_INVALID_ARG;
     *out_count = 0;
 
     /* HTTP 0 = transport failure: retry 3 tries with backoff (same
@@ -229,7 +285,8 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
 
     const char *p = body.buf;
     int count = 0;
-    while (count < max_out && (p = strstr(p, "<entry")) != NULL) {
+    while (count < max_out &&
+           (p = find_tag(p, body.buf + body.len, "<entry")) != NULL) {
         const char *end = strstr(p, "</entry>");
         if (!end) break;
 
@@ -243,10 +300,10 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         const char *lp = p;
         char fallback_href[224] = {0};
         char acq_href[224] = {0};
-        while ((lp = strstr(lp, "<link")) != NULL && lp < end) {
+        while ((lp = find_tag(lp, end, "<link")) != NULL && lp < end) {
             const char *le = strchr(lp, '>');
             if (!le || le > end) break;
-            char href[224], type[96], rel[96];
+            char href[224], type[192], rel[192];
             bool fits = extract_attr(lp, le, "href=", href, sizeof(href));
             extract_attr(lp, le, "type=", type, sizeof(type));
             extract_attr(lp, le, "rel=", rel, sizeof(rel));
@@ -337,12 +394,27 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     }
     char safe[64];
     size_t j = 0;
+    bool any_alnum = false;
     for (size_t i = 0; entry->title[i] && j + 1 < sizeof(safe); ++i) {
         unsigned char c = (unsigned char)entry->title[i];
-        safe[j++] = (isalnum(c) || c == '-' || c == '_') ? (char)c : '_';
+        if (isalnum(c) || c == '-' || c == '_') {
+            safe[j++] = (char)c;
+            if (isalnum(c)) any_alnum = true;
+        } else if (j > 0 && safe[j - 1] != '_') {
+            safe[j++] = '_'; /* collapse runs: CJK/punct -> one '_' */
+        }
     }
+    while (j > 0 && (safe[j - 1] == '_' || safe[j - 1] == '-')) j--;
     safe[j] = '\0';
-    if (!safe[0]) strlcpy(safe, "download", sizeof(safe));
+    if (!any_alnum) {
+        /* A title with no ASCII letters/digits (all CJK, say) would
+         * collapse to the same name for every book: suffix a short
+         * href hash so distinct downloads keep distinct files. */
+        uint32_t h = 2166136261u;
+        for (const char *p = entry->href; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
+        snprintf(safe, sizeof(safe), "download-%04lx",
+                 (unsigned long)(h & 0xffff));
+    }
 
     char path[192];
     snprintf(path, sizeof(path), "/sdcard/%s/%s.%s",
@@ -419,12 +491,20 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     size_t total = 0;
     int r = 0;
     bool ok = buf != NULL;
+    /* EPUB/CBZ are zip containers: an HTML error page served with
+     * HTTP 200 must not be saved as a broken book. The "PK" check
+     * spans reads: a 1-byte first chunk is not a rejection. */
+    char zip_head[2] = {0, 0};
+    size_t zip_got = 0;
     while (ok && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
-        /* EPUB/CBZ are zip containers: an HTML error page served
-         * with HTTP 200 must not be saved as a broken book. */
-        if (total == 0 && (r < 2 || buf[0] != 'P' || buf[1] != 'K')) {
-            ok = false;
-            break;
+        if (zip_got < 2) {
+            size_t take = (size_t)r < 2 - zip_got ? (size_t)r : 2 - zip_got;
+            memcpy(zip_head + zip_got, buf, take);
+            zip_got += take;
+            if (zip_got == 2 && (zip_head[0] != 'P' || zip_head[1] != 'K')) {
+                ok = false;
+                break;
+            }
         }
         if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
         total += (size_t)r;
@@ -453,7 +533,10 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         }
         remove(bak);
     }
-    if (saved_path && path_cap) strlcpy(saved_path, path, path_cap);
+    if (saved_path && path_cap) {
+        if (strlcpy(saved_path, path, path_cap) >= path_cap)
+            saved_path[0] = '\0'; /* never hand back a clipped path */
+    }
     ESP_LOGI(TAG, "Downloaded OPDS item -> %s", path);
     return ESP_OK;
 }

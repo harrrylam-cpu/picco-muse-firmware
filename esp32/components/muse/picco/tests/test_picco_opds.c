@@ -47,6 +47,34 @@ int main(void)
     res(b, "../../etc", "https://standardebooks.org/etc");
     res(b, "a/../../b?x=../y", "https://standardebooks.org/feeds/b?x=../y");
 
+    /* Surrogate/control entities stay literal (invalid UTF-8 out). */
+    dec("a&#xD800;b", "a&#xD800;b");
+    dec("a&#1;b", "a&#1;b");
+    dec("a&#xFFFE;b", "a&#xFFFE;b");
+
+    strcpy(t, "ab\x80\x80"); picco_opds_trim_utf8(t); assert(!strcmp(t, "ab"));
+    strcpy(t, "caf\xc3\xa9x\xe2\x82"); picco_opds_trim_utf8(t);
+    assert(!strcmp(t, "caf\xc3\xa9x"));
+
+    /* Uppercase scheme is absolute; scheme with no host is rejected;
+     * spaces never resolve. */
+    res(b, "HTTPS://cdn.example.com/a.epub", "HTTPS://cdn.example.com/a.epub");
+    {
+        char out[224];
+        assert(!picco_opds_resolve(b, "https:///a.epub", out, sizeof(out)));
+        assert(!picco_opds_resolve(b, "a b.epub", out, sizeof(out)));
+    }
+    /* >64 path segments: dots collapse must not drop the tail. */
+    {
+        char href[512] = "";
+        for (int i = 0; i < 70; i++) strcat(href, "/s");
+        strcat(href, "/../x.epub");
+        char out[512];
+        assert(picco_opds_resolve("https://h.example/", href, out, sizeof(out)));
+        assert(strstr(out, "/x.epub") != NULL);
+        assert(strlen(out) > 140);
+    }
+
     char small[16];
     assert(!picco_opds_resolve(b, "ebooks/123.epub", small, sizeof(small)));
     assert(small[0] == '\0');

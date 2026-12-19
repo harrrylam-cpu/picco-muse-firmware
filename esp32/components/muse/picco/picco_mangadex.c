@@ -34,6 +34,17 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
     if (!ch) return 0;
     size_t out = 0;
     for (size_t i = 0; i < count; i++) {
+        /* The exact same release listed twice (feed overlap) is one
+         * chapter, oneshot or not: keep the better copy. */
+        if (ch[i].id[0]) {
+            size_t dup = out;
+            for (size_t j = 0; j < out; j++)
+                if (strcmp(ch[j].id, ch[i].id) == 0) { dup = j; break; }
+            if (dup < out) {
+                if (better(&ch[i], &ch[dup])) ch[dup] = ch[i];
+                continue;
+            }
+        }
         if (ch[i].chapter[0] == '\0') { /* oneshot: never collapsed */
             ch[out++] = ch[i];
             continue;
@@ -256,6 +267,15 @@ bool picco_md_page_url(const char *base, const char *hash,
 {
     if (!base || !out || cap == 0) return false;
     if (strncmp(base, "https://", 8) != 0) return false;
+    /* Host must be present and the base must be a plain path prefix:
+     * a query/fragment/space/quote would corrupt the page URL and
+     * the @Home report JSON it is interpolated into. */
+    if (!base[8] || base[8] == '/' || base[8] == '?' || base[8] == '#')
+        return false;
+    for (const char *t = base; *t; t++)
+        if ((unsigned char)*t <= ' ' || *t == 0x7f || *t == '"' ||
+            *t == '\\' || *t == '?' || *t == '#')
+            return false;
     if (!single_component(hash) || !single_component(file)) return false;
     size_t bl = strlen(base);
     while (bl > 8 && base[bl - 1] == '/') bl--;
@@ -444,6 +464,7 @@ static int md_read_creds(char cid[160], char secret[160],
     static const char *keys[4] = {"client_id","client_secret","username","password"};
     char line[224];
     int got = 0;
+    bool first = true;
     bool seen[4] = {0};
     while (fgets(line, sizeof(line), f)) {
         /* A line filling the buffer with no newline is over-long:
@@ -454,16 +475,30 @@ static int md_read_creds(char cid[160], char secret[160],
             return -1;
         }
         md_trim(line);
+        if (first) { /* Windows editors prepend a UTF-8 BOM */
+            first = false;
+            if ((unsigned char)line[0] == 0xEF &&
+                (unsigned char)line[1] == 0xBB &&
+                (unsigned char)line[2] == 0xBF)
+                memmove(line, line + 3, strlen(line + 3) + 1);
+        }
         if (!line[0] || line[0] == '#') continue;
         char *v = line;
         int slot = -1; /* plain lines fill in order below */
         char *eq = strchr(line, '=');
         if (eq && (size_t)(eq-line) < 20) {
-            *eq = '\0'; md_trim(line); v = eq+1; md_trim(v);
+            /* Only a known key makes this key=value. A plain
+             * credential containing '=' (a password, say) must not
+             * be mistaken for an unknown key and dropped. */
+            char keybuf[20];
+            size_t kl = (size_t)(eq - line);
+            memcpy(keybuf, line, kl); keybuf[kl] = '\0';
+            md_trim(keybuf);
             for (int k = 0; k < 4; k++)
-                if (!strcmp(line, keys[k])) slot = k;
-            if (slot < 0) continue; /* unknown key: ignore line */
-        } else {
+                if (!strcmp(keybuf, keys[k])) slot = k;
+            if (slot >= 0) { v = eq + 1; md_trim(v); }
+        }
+        if (slot < 0) {
             for (int k = 0; k < 4; k++) if (!seen[k]) { slot = k; break; }
         }
         if (slot < 0 || seen[slot] || !v[0] ||
@@ -680,8 +715,27 @@ static bool md_uuid_ok(const char *s)
 static void md_copy_str(char *dst, size_t cap, const cJSON *v)
 {
     dst[0] = '\0';
-    if (cJSON_IsString(v) && v->valuestring)
-        strlcpy(dst, v->valuestring, cap);
+    if (!cJSON_IsString(v) || !v->valuestring || cap == 0) return;
+    strlcpy(dst, v->valuestring, cap);
+    /* Truncation must not split a UTF-8 sequence (CJK titles hit the
+     * 96-char cap routinely; a split tail renders as tofu and also
+     * becomes the download folder name). */
+    size_t n = strlen(dst), i = n;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80 &&
+           n - i < 3)
+        i--;
+    if (i == n) {
+        if (n && (unsigned char)dst[n - 1] >= 0x80) dst[n - 1] = '\0';
+    } else if (i == 0) {
+        dst[0] = '\0';
+    } else {
+        unsigned char lead = (unsigned char)dst[i - 1];
+        size_t want = (lead & 0xE0) == 0xC0 && lead >= 0xC2 ? 2
+                    : (lead & 0xF0) == 0xE0 ? 3
+                    : (lead & 0xF8) == 0xF0 && lead <= 0xF4 ? 4 : 0;
+        if (lead < 0x80) dst[i] = '\0';
+        else if (!want || n - (i - 1) != want) dst[i - 1] = '\0';
+    }
 }
 
 /* Localized map: prefer en, then ja-ro, then the first entry.
@@ -709,6 +763,10 @@ static int md_series_list(const char *url, picco_md_series_t *out,
          it && n < max_out; it = it->next) {
         const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
         if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring)) continue;
+        bool dup = false;
+        for (size_t i = 0; i < n; i++)
+            if (!strcmp(out[i].id, id->valuestring)) dup = true;
+        if (dup) continue;
         const cJSON *at = cJSON_GetObjectItemCaseSensitive(it, "attributes");
         picco_md_series_t *s = &out[n];
         memset(s, 0, sizeof(*s));
@@ -737,9 +795,10 @@ static int md_series_list(const char *url, picco_md_series_t *out,
         md_copy_str(s->last_chapter, sizeof(s->last_chapter),
                     cJSON_GetObjectItemCaseSensitive(at, "lastChapter"));
         const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
-        if (cJSON_IsNumber(year) && year->valueint > 0 &&
-            year->valueint < 10000)
-            s->year = (uint16_t)year->valueint;
+        if (cJSON_IsNumber(year) && year->valuedouble > 0 &&
+            year->valuedouble < 10000 &&
+            year->valuedouble == (int)year->valuedouble)
+            s->year = (uint16_t)year->valuedouble;
         n++;
     }
     cJSON_Delete(root);
@@ -786,7 +845,11 @@ int picco_md_search(const char *query, picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap)
 {
     if (err && err_cap) err[0] = '\0';
-    if (!query || !query[0] || !out || max_out == 0) {
+    bool any_text = false;
+    if (query)
+        for (const char *t = query; *t; t++)
+            if (*t != ' ' && *t != '\t') any_text = true;
+    if (!any_text || !out || max_out == 0) {
         md_err(err, err_cap, "Type a title first");
         return -1;
     }
@@ -920,7 +983,10 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
             return (int)n;
         }
         const cJSON *tot = cJSON_GetObjectItemCaseSensitive(root, "total");
-        if (cJSON_IsNumber(tot)) total = tot->valueint;
+        if (cJSON_IsNumber(tot) && tot->valuedouble >= 0 &&
+            tot->valuedouble < 1000000 &&
+            tot->valuedouble == (int)tot->valuedouble)
+            total = (int)tot->valuedouble;
         size_t raw = 0;
         const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
         for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
@@ -943,10 +1009,12 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                         cJSON_GetObjectItemCaseSensitive(at, "title"));
             const cJSON *pages =
                 cJSON_GetObjectItemCaseSensitive(at, "pages");
-            if (cJSON_IsNumber(pages) && pages->valueint > 0)
-                ch->pages = pages->valueint > 65535
+            if (cJSON_IsNumber(pages) && pages->valuedouble > 0 &&
+                pages->valuedouble < 100000000 &&
+                pages->valuedouble == (int)pages->valuedouble)
+                ch->pages = pages->valuedouble > 65535
                                 ? 65535
-                                : (uint16_t)pages->valueint;
+                                : (uint16_t)pages->valuedouble;
             const cJSON *ext =
                 cJSON_GetObjectItemCaseSensitive(at, "externalUrl");
             ch->external = cJSON_IsString(ext) && ext->valuestring[0];

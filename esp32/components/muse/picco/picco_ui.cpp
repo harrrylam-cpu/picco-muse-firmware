@@ -2580,7 +2580,8 @@ struct OpdsJob {
     bool is_search;
     bool is_download;
     int srv_idx;
-    char query[128];
+    char query[256];  /* server URLs are 192, entry hrefs 224: a
+                       * 128-char query silently truncated both */
     picco_opds_entry_t entry;
 };
 
@@ -2617,6 +2618,8 @@ static void opds_worker(void *arg)
 
 static void start_opds_job(OpdsJob *job, const char *status_msg)
 {
+    if (!job->is_download) s_opds_offset = 0;  /* new list, first page:
+        a stale offset past a shorter result showed a blank page */
     if (s_opds_busy) {
         delete job;
         return;
@@ -12287,9 +12290,13 @@ static void render_opds(Screen &screen)
 {
     draw_header(screen, "OPDS CATALOG", true);
 
+    if (s_opds_offset < 0) s_opds_offset = 0;
+    if (s_opds_count > 0 && s_opds_offset >= s_opds_count)
+        s_opds_offset = ((s_opds_count - 1) / OPDS_PER_PAGE) * OPDS_PER_PAGE;
     const picco_opds_server_t *srv = picco_opds_get_server(s_opds_srv);
     char srv_lbl[64];
-    snprintf(srv_lbl, sizeof(srv_lbl), "%.20s", srv ? srv->name : "No catalog");
+    ellipsize_to(srv_lbl, sizeof(srv_lbl), FONT_M16,
+                 srv ? srv->name : "No catalog", 180);
     draw_button(screen, Rect{14, 68, 196, 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
     draw_button(screen, Rect{218, 68, 116, 48}, "MangaDex", ACT_PICCO_MD_OPEN, true);
     draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH);
@@ -12366,7 +12373,7 @@ static void render_mangadex(Screen &screen)
     {
         char st[160];
         if (s_md_chapters_mode && !s_md_busy)
-            snprintf(st, sizeof(st), "%.110s - earliest first", s_md_status);
+            snprintf(st, sizeof(st), "%s - earliest first", s_md_status);
         else
             strlcpy(st, s_md_status, sizeof(st));
         char st_fit[160];
@@ -12376,6 +12383,9 @@ static void render_mangadex(Screen &screen)
     }
 
     const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
+    if (s_md_offset < 0) s_md_offset = 0;
+    if (count > 0 && s_md_offset >= count)
+        s_md_offset = ((count - 1) / md_per_page()) * md_per_page();
     const int top = s_md_chapters_mode ? 154 : 298;
     const int row_h = 64;
     for (int i = 0; i < md_per_page(); ++i) {
@@ -12384,8 +12394,8 @@ static void render_mangadex(Screen &screen)
         Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
         auto &t = screen.frame().target();
         t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char line1[96];
-        char line2[96];
+        char line1[160];
+        char line2[128];
         bool grey = false;
         if (s_md_chapters_mode) {
             const picco_md_chapter_t &c = s_md_chapters[idx];
@@ -12394,7 +12404,7 @@ static void render_mangadex(Screen &screen)
             else if (c.volume[0])
                 snprintf(head, sizeof(head), "Vol.%s Ch.%s", c.volume, c.chapter);
             else snprintf(head, sizeof(head), "Ch.%s", c.chapter);
-            if (c.title[0]) snprintf(line1, sizeof(line1), "%s - %.44s", head, c.title);
+            if (c.title[0]) snprintf(line1, sizeof(line1), "%s - %s", head, c.title);
             else strlcpy(line1, head, sizeof(line1));
             grey = c.external || c.pages == 0;
             if (grey)
@@ -12405,7 +12415,7 @@ static void render_mangadex(Screen &screen)
                          c.group, c.group[0] ? " - " : "", (unsigned)c.pages);
         } else {
             const picco_md_series_t &m = s_md_series[idx];
-            snprintf(line1, sizeof(line1), "%.52s", m.title);
+            strlcpy(line1, m.title, sizeof(line1));
             char year[16] = "";
             if (m.year) snprintf(year, sizeof(year), " - %u", (unsigned)m.year);
             char last[32] = "";
@@ -12414,7 +12424,7 @@ static void render_mangadex(Screen &screen)
             snprintf(line2, sizeof(line2), "%s%s%s",
                      m.status[0] ? m.status : "series", year, last);
         }
-        char fit1[96], fit2[96];
+        char fit1[160], fit2[128];
         ellipsize_to(fit1, sizeof(fit1), FONT_M16, line1, r.width - 24);
         ellipsize_to(fit2, sizeof(fit2), FONT_M14, line2, r.width - 24);
         draw_text(r.x + 12, r.y + 10, FONT_M16, fit1,
@@ -15674,6 +15684,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         start_md_job(job, "Loading English chapters...");
         return;
     }
+    if (s_opds_busy) { toast("Still loading"); request_draw(); return; }
     idx += s_opds_offset;
     if (idx < 0 || idx >= s_opds_count) return;
     auto *job = new OpdsJob{};

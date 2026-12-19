@@ -202,6 +202,20 @@ int main(void)
     CHECK(picco_md_sniff_image(png, 10) == PICCO_MD_IMG_UNKNOWN);
     CHECK(picco_md_sniff_image(NULL, 0) == PICCO_MD_IMG_UNKNOWN);
 
+    /* Same release listed twice (incl. oneshots) dedupes by id;
+     * distinct oneshots still survive. */
+    picco_md_chapter_t dup[3] = { mk("", "A", 10, false),
+                                  mk("", "A", 10, false),
+                                  mk("", "B", 12, false) };
+    CHECK(picco_md_dedupe_chapters(dup, 3) == 2);
+
+    /* Page URL base must be a clean https path prefix. */
+    CHECK(!picco_md_page_url("https://", "abc", "1.jpg", buf, sizeof(buf)));
+    CHECK(!picco_md_page_url("https://node.example?x=1", "abc", "1.jpg",
+                             buf, sizeof(buf)));
+    CHECK(!picco_md_page_url("https://no de.example", "abc", "1.jpg",
+                             buf, sizeof(buf)));
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }
