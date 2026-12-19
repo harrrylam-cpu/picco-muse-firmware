@@ -61,7 +61,8 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return ESP_ERR_NO_MEM;
     char tmp[200];
-    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    if (snprintf(tmp, sizeof(tmp), "%s.part", path) >= (int)sizeof(tmp))
+        return ESP_ERR_INVALID_ARG;   /* truncated .part could clobber another file */
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         esp_http_client_cleanup(c);
@@ -157,6 +158,7 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
     if (!buf) { fclose(f); return n; }
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if (got != (size_t)sz) { free(buf); return n; }   /* torn catalog: keep prior items */
     buf[got] = '\0';
     cJSON *root = cJSON_Parse(buf);
     free(buf);
@@ -187,6 +189,8 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
         if (strcmp(kind->valuestring, "app") != 0 && strcmp(kind->valuestring, "feeds") != 0 &&
             strcmp(kind->valuestring, "catalog") != 0 && strcmp(kind->valuestring, "sleep") != 0)
             continue;
+        for (const char *p = sha->valuestring; *p; ++p)
+            if (!((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F'))) ok = false;
         if (!ok) continue;
         for (int k = 0; k < n; ++k) if (strcmp(out[k].id, id->valuestring) == 0) { ok = false; break; }
         if (!ok) continue;   /* earlier source wins */
@@ -198,7 +202,8 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
         strlcpy(it->url, url->valuestring, sizeof(it->url));
         strlcpy(it->sha256, sha->valuestring, sizeof(it->sha256));
         if (cJSON_IsString(desc)) strlcpy(it->desc, desc->valuestring, sizeof(it->desc));
-        if (cJSON_IsNumber(size) && size->valuedouble >= 0 && size->valuedouble <= 4294967295.0)
+        if (cJSON_IsNumber(size) && size->valuedouble >= 0 && size->valuedouble <= 4294967295.0 &&
+            size->valuedouble == (double)(uint32_t)size->valuedouble)
             it->size = (uint32_t)size->valuedouble;
         char dest[160];
         item_dest(it, dest, sizeof(dest));

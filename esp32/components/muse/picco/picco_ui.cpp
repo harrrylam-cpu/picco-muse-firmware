@@ -4648,6 +4648,7 @@ static bool anim_load_pack(void)
     s_anim_cfg = picco_anim_parse_cfg(nullptr);
     s_anim_start_us = esp_timer_get_time();
     s_anim_bw1_frame = -1;
+    s_anim_failed_frame = -1;   /* retry frames when pack (re)loads */
     if (!s_anim_frames)
         s_anim_frames = (AnimFrame *)heap_caps_malloc(
             sizeof(AnimFrame) * PICCO_ANIM_MAX_FRAMES, MALLOC_CAP_SPIRAM);
@@ -5148,7 +5149,7 @@ static void open_app(int i)
         int idx = 0;
         if (fscanf(f, "%lu %d", &c, &idx) == 2) {
             s_app_checks = (uint32_t)c;
-            s_app_idx = idx;
+            s_app_idx = idx < 0 ? 0 : (idx > 100000 ? 100000 : idx);
         }
         fclose(f);
     }
@@ -5162,7 +5163,10 @@ static void open_app(int i)
     }
     if (strcmp(app_type(), "timer") == 0) {
         const cJSON *mins = app_list("minutes");
-        if (cJSON_GetArraySize(mins) > 0) s_timer_min = cJSON_GetArrayItem(mins, 0)->valueint;
+        if (cJSON_GetArraySize(mins) > 0) {
+            int m0 = cJSON_GetArrayItem(mins, 0)->valueint;
+            s_timer_min = m0 < 1 ? 1 : (m0 > 180 ? 180 : m0);
+        }
         if (s_app_idx > 0 && s_app_idx <= 180) s_timer_min = s_app_idx;   /* the last one you set */
     }
     if (strcmp(app_type(), "weather") == 0) {   /* through your Apps Script (it asks Open-Meteo) */
@@ -5171,10 +5175,23 @@ static void open_app(int i)
         const cJSON *la = app_list("lat"), *lo = app_list("lon"), *city = app_list("city");
         s_weather_url[0] = '\0';
         if (gas[0] && token[0]) {
-            snprintf(s_weather_url, sizeof(s_weather_url), "%s?action=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, token,
-                     cJSON_IsNumber(la) ? la->valuedouble : 49.28, cJSON_IsNumber(lo) ? lo->valuedouble : -123.12,
-                     cJSON_IsString(city) ? city->valuestring : "Vancouver");
-            if (heavy_gate("Weather")) picco_store_fetch_text_start(s_weather_url);
+            double lat = cJSON_IsNumber(la) ? la->valuedouble : 49.28;
+            double lon = cJSON_IsNumber(lo) ? lo->valuedouble : -123.12;
+            if (!(lat >= -90 && lat <= 90)) lat = 49.28;   /* also rejects NaN */
+            if (!(lon >= -180 && lon <= 180)) lon = -123.12;
+            char city_q[64]; size_t ci = 0;
+            const char *city_s = cJSON_IsString(city) ? city->valuestring : "Vancouver";
+            for (const char *q = city_s; *q && ci + 4 < sizeof(city_q); q++) {
+                unsigned char ch = (unsigned char)*q;
+                if ((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='-'||ch=='_')
+                    city_q[ci++] = (char)ch;
+                else { snprintf(city_q+ci, sizeof(city_q)-ci, "%%%02X", ch); ci += 3; }
+            }
+            city_q[ci] = '\0';
+            int wn = snprintf(s_weather_url, sizeof(s_weather_url), "%s?action=weather&token=%s&lat=%.3f&lon=%.3f&city=%s", gas, token,
+                     lat, lon, city_q);
+            if (wn < 0 || wn >= (int)sizeof(s_weather_url)) { toast("Weather link too long"); }
+            else if (heavy_gate("Weather")) picco_store_fetch_text_start(s_weather_url);
         } else {
             toast("Weather needs Drive sync linked (Connect)");
         }
@@ -5187,8 +5204,13 @@ static void row_box(Screen &screen, Rect r, bool focused, const char *title, con
     auto &t = screen.frame().target();
     if (focused) t.fill(r, Paint::solid(Color::Black), 12);
     else t.stroke(r, Paint::solid(Color::Black), 2, 12);
-    draw_text(r.x + 16, r.y + 10, FONT_M16, title, focused ? Color::White : Color::Black);
-    if (sub && sub[0]) draw_text(r.x + 16, r.y + 38, FONT_M14, sub, focused ? Color::White : Color::DarkGray);
+    char tbuf[96], sbuf[128];
+    ellipsize_to(tbuf, sizeof(tbuf), FONT_M16, title, r.width - 32);
+    draw_text(r.x + 16, r.y + 10, FONT_M16, tbuf, focused ? Color::White : Color::Black);
+    if (sub && sub[0]) {
+        ellipsize_to(sbuf, sizeof(sbuf), FONT_M14, sub, r.width - 32);
+        draw_text(r.x + 16, r.y + 38, FONT_M14, sbuf, focused ? Color::White : Color::DarkGray);
+    }
     if (hit_row >= 0) screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
 }
 
@@ -5246,13 +5268,8 @@ static void render_apps(Screen &screen)
         draw_tile3d(screen, r, f, g);
         int bob = ((g + s_pet_frame) & 7) == 0 ? -2 : 0;
         draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 30 + bob, 44, app_icon_for(s_apps[g].type), f);
-        char label[32];
-        strlcpy(label, s_apps[g].name, sizeof(label));
-        while (label[0] && text_width(FONT_M14, label) > tw - 12) {
-            size_t ln = strlen(label) - 1;
-            while (ln > 0 && ((unsigned char)label[ln] & 0xC0) == 0x80) ln--;
-            label[ln] = '\0';
-        }
+        char label[48];
+        ellipsize_to(label, sizeof(label), FONT_M14, s_apps[g].name, tw - 12);
         draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14, label, f ? Color::White : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
@@ -5445,6 +5462,8 @@ static void render_app(Screen &screen)
         snprintf(prog, sizeof(prog), "%d of %d done", done, n);
         draw_text(18, 66, FONT_M14, prog, Color::DarkGray);
         int first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
+        if (s_app_idx >= n && n > 0) s_app_idx = n - 1;
+        first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
         for (int k = 0; k < 9 && first + k < n; ++k) {
             int i = first + k;
             const cJSON *it = cJSON_GetArrayItem(items, i);
@@ -5455,8 +5474,10 @@ static void render_app(Screen &screen)
             Color c = f ? Color::White : Color::Black;
             Rect box{(int16_t)(r.x + 14), (int16_t)(r.y + 18), 28, 28};
             t.stroke(box, Paint::solid(c), 3, 4);
-            if (s_app_checks & (1u << i)) t.fill(Rect{(int16_t)(box.x + 6), (int16_t)(box.y + 6), 16, 16}, Paint::solid(c), 2);
-            draw_text(r.x + 58, r.y + 20, FONT_M16, cJSON_IsString(it) ? it->valuestring : "", c);
+            if (i < 32 && (s_app_checks & (1u << i))) t.fill(Rect{(int16_t)(box.x + 6), (int16_t)(box.y + 6), 16, 16}, Paint::solid(c), 2);
+            char ibuf[96];
+            ellipsize_to(ibuf, sizeof(ibuf), FONT_M16, cJSON_IsString(it) ? it->valuestring : "", r.width - 74);
+            draw_text(r.x + 58, r.y + 20, FONT_M16, ibuf, c);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + k));
         }
         if (n > 0 && done == n) draw_pet(screen, g_w - 90, g_h - 110, 6, PET_HAPPY);
@@ -5464,7 +5485,7 @@ static void render_app(Screen &screen)
         const cJSON *cards = app_list("cards");
         int n = cJSON_GetArraySize(cards);
         if (n == 0) return;
-        if (s_app_idx >= n) s_app_idx = 0;
+        if (s_app_idx >= n || s_app_idx < 0) s_app_idx = 0;
         const cJSON *card = cJSON_GetArrayItem(cards, s_app_idx);
         const cJSON *front = cJSON_GetArrayItem(card, 0), *back = cJSON_GetArrayItem(card, 1);
         char pos[24];
@@ -5494,7 +5515,8 @@ static void render_app(Screen &screen)
         const int x0 = 40, w = g_w - 80, y = 220;
         Rect bar{(int16_t)x0, (int16_t)(y + 20), (int16_t)w, 22};
         t.stroke(bar, Paint::solid(Color::Black), 2, 11);
-        int fill = w * (s_timer_min > 120 ? 120 : s_timer_min) / 120;
+        int tmin = s_timer_min < 0 ? 0 : (s_timer_min > 120 ? 120 : s_timer_min);
+        int fill = w * tmin / 120;
         if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, 22}, Paint::solid(Color::Black), 11);
         Rect knob{(int16_t)(x0 + fill - 16), (int16_t)(y + 7), 32, 48};
         t.fill(knob, Paint::solid(Color::White), 10);
@@ -5514,7 +5536,8 @@ static void render_app(Screen &screen)
         const int pw = (g_w - 28 - 5 * 8) / 6;
         for (int i = 0; i < n; ++i) {
             char lbl[8];
-            snprintf(lbl, sizeof(lbl), "%d", cJSON_GetArrayItem(mins, i)->valueint);
+            int pm = cJSON_GetArrayItem(mins, i)->valueint;
+            snprintf(lbl, sizeof(lbl), "%d", pm < 1 ? 1 : (pm > 180 ? 180 : pm));
             draw_button(screen, Rect{(int16_t)(14 + i * (pw + 8)), 330, (int16_t)pw, 48}, lbl,
                         (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 24 + i));
         }
@@ -5555,7 +5578,8 @@ static void render_app(Screen &screen)
     } else if (strcmp(type, "countdown") == 0) {
         const cJSON *date = app_list("date"), *label = app_list("label");
         int y = 0, m = 0, d = 0;
-        if (cJSON_IsString(date) && sscanf(date->valuestring, "%d-%d-%d", &y, &m, &d) == 3) {
+        if (cJSON_IsString(date) && sscanf(date->valuestring, "%d-%d-%d", &y, &m, &d) == 3 &&
+            y >= 1970 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
             struct tm target = {};
             target.tm_year = y - 1900;
             target.tm_mon = m - 1;
@@ -5607,11 +5631,11 @@ static void apps_key(int key)
         int n = cJSON_GetArraySize(app_list("items"));
         if (key == PICCO_KEY_UP) { if (s_app_idx > 0) s_app_idx--; }
         else if (key == PICCO_KEY_DOWN) { if (s_app_idx + 1 < n) s_app_idx++; }
-        else if (s_app_idx < 32) {
+        else if (s_app_idx >= 0 && s_app_idx < 32) {
             s_app_checks ^= 1u << s_app_idx;
             int done = 0;
             for (int i = 0; i < n && i < 32; ++i) if (s_app_checks & (1u << i)) done++;
-            if (done == n && n > 0) toast("All done! Inko is proud of you");
+            if (done == n && n > 0) toast("All done! dash is proud of you");
         }
         save_app_state();
     } else if (strcmp(type, "flashcards") == 0) {
@@ -6178,7 +6202,13 @@ static void pet_load(void)
     nvs_handle_t h;
     if (nvs_open("picco_pet", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(s_pet);
-        nvs_get_blob(h, "stats", &s_pet, &len);
+        PetStats loaded = s_pet;
+        if (nvs_get_blob(h, "stats", &loaded, &len) == ESP_OK && len == sizeof(s_pet))
+            s_pet = loaded;
+        if (s_pet.hunger > 100) s_pet.hunger = 100;
+        if (s_pet.happy > 100) s_pet.happy = 100;
+        if (s_pet.energy > 100) s_pet.energy = 100;
+        if (s_pet.last < 0) s_pet.last = 0;
         int32_t xp = 0;
         if (nvs_get_i32(h, "xp", &xp) == ESP_OK && xp > 0) s_dash_xp = xp;
         uint8_t scene = 0;
@@ -6277,6 +6307,10 @@ static void pet_bar(Screen &screen, int y, const char *label, int v)
     draw_text(40, y, FONT_M14, label, Color::DarkGray);
     Rect bar{150, (int16_t)y, (int16_t)(g_w - 190), 18};
     t.stroke(bar, Paint::solid(Color::Black), 2, 9);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    char pct[8]; snprintf(pct, sizeof(pct), "%d%%", v);
+    draw_text(g_w - 36, y, FONT_M14, pct, Color::DarkGray);
     int fill = bar.width * v / 100;
     if (fill > 4) t.fill(Rect{bar.x, bar.y, (int16_t)fill, bar.height}, Paint::solid(Color::Black), 9);
 }
@@ -6605,7 +6639,7 @@ static void assist_key(int key)
 static void save_ai_app(const char *text)
 {
     const char *a = strchr(text, '{'), *b = strrchr(text, '}');
-    if (!a || !b || b < a) { toast("Inko couldn't make that app"); return; }
+    if (!a || !b || b < a) { toast("dash couldn't make that app"); return; }
     size_t len = (size_t)(b - a + 1);
     char *js = (char *)heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
     if (!js) return;
@@ -6624,7 +6658,7 @@ static void save_ai_app(const char *text)
             toast("New app added to Apps");
         }
     } else {
-        toast("Inko couldn't make that app");
+        toast("dash couldn't make that app");
     }
     cJSON_Delete(r);
     free(js);
