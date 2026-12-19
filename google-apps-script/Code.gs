@@ -707,14 +707,12 @@ function redditAsk_() {
 }
 
 /* ?action=reddit_pics / reddit_sub&sub=<name> -> hot posts with
- * votes + image URL. Whitelist only (no arbitrary subreddits). */
-var REDDIT_SUBS_ = ['AskReddit', 'pics', 'aww', 'funny',
-  'todayilearned', 'science', 'worldnews', 'manga', 'anime'];
+ * votes + image URL. Any subreddit (Harry): name strictly validated
+ * [A-Za-z0-9_]{2,21} (optional r/ prefix), NSFW/stickied filtered. */
 function redditSub_(sub) {
-  sub = String(sub || '');
-  if (REDDIT_SUBS_.indexOf(sub) < 0) {
-    return { ok: false, error: 'sub_not_allowed',
-             allowed: REDDIT_SUBS_ };
+  sub = String(sub || '').replace(/^r\//i, '');
+  if (!/^[A-Za-z0-9_]{2,21}$/.test(sub)) {
+    return { ok: false, error: 'sub_not_allowed' };
   }
   if (!PropertiesService.getScriptProperties()
         .getProperty('REDDIT_CLIENT_ID')) {

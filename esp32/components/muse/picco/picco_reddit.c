@@ -373,17 +373,24 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
             gn = w;
         }
         if (gn > 0) {
-            write_cache(mode == PICCO_REDDIT_PICS
-                            ? "/sdcard/.picco_state/reddit-pics-gas.json"
-                            : "/sdcard/.picco_state/reddit-ask-gas.json",
-                        gas);
+            char cpath[80];
+            snprintf(cpath, sizeof(cpath),
+                     "/sdcard/.picco_state/reddit-%.24s-gas.json",
+                     s_reddit_sub[0] ? s_reddit_sub
+                     : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit");
+            write_cache(cpath, gas);
             free(gas);
             if (from_reddit) *from_reddit = true;
             return gn;
         }
         free(gas);
     }
-    char *json = picco_http_get(URLS[mode], 30000);
+    /* Lemmy fallback only matches AskReddit/pics; other subs get
+     * their own cached Reddit JSON below, never the wrong feed. */
+    bool lemmy_ok = !s_reddit_sub[0] ||
+                    strcmp(s_reddit_sub, "AskReddit") == 0 ||
+                    strcmp(s_reddit_sub, "pics") == 0;
+    char *json = lemmy_ok ? picco_http_get(URLS[mode], 30000) : NULL;
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
                  : 0;
@@ -393,7 +400,7 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
         return n;
     }
     free(json);
-    json = read_cache(CACHE[mode]);
+    json = lemmy_ok ? read_cache(CACHE[mode]) : NULL;
     n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                   out, max_posts)
              : 0;
@@ -404,9 +411,12 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
         return n;
     }
     {
-        json = read_cache(mode == PICCO_REDDIT_PICS
-                              ? "/sdcard/.picco_state/reddit-pics-gas.json"
-                              : "/sdcard/.picco_state/reddit-ask-gas.json");
+        char cpath[80];
+        snprintf(cpath, sizeof(cpath),
+                 "/sdcard/.picco_state/reddit-%.24s-gas.json",
+                 s_reddit_sub[0] ? s_reddit_sub
+                 : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit");
+        json = read_cache(cpath);
         n = json ? picco_reddit_parse_gas(json, out, max_posts) : 0;
         free(json);
         if (n > 0) {

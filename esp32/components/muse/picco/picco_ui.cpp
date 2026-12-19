@@ -164,6 +164,7 @@ enum KbTarget {
     KB_SOURCE_URL,   /* a feed or catalog link for Sources */
     KB_LIBRARY_SEARCH,   /* filter books + manga by name */
     KB_MANGADEX_SEARCH,  /* MangaDex title search */
+    KB_REDDIT_SUB,       /* custom subreddit name */
 };
 
 /* Action IDs (200+ so they never collide with Face <100 or Settings 100..199) */
@@ -223,7 +224,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_PET_NAP = 632,
     ACT_PICCO_PET_TAP = 633,
     ACT_PICCO_SRC_FAV_BASE = 640,   /* SRC_PER_PAGE star toggles */
-    ACT_PICCO_APP_GRID_BASE = 650,  /* 12 Apps grid tiles (Get-more section below) */
+    ACT_PICCO_APP_GRID_BASE = 650,  /* 16 Apps grid tiles / Reddit sub chips */
     ACT_PICCO_APPS_PREV = 666,
     ACT_PICCO_APPS_NEXT = 667,
     ACT_PICCO_DASH_NEWS = 668,   /* Fresh news: live dash briefing */
@@ -519,15 +520,38 @@ static int64_t s_comic_started_us = 0;  /* for the loading clock */
 static EXT_RAM_BSS_ATTR picco_reddit_post_t s_reddit_posts[PICCO_REDDIT_MAX_POSTS];
 static int s_reddit_mode = 0;      /* PICCO_REDDIT_ASK / _PICS */
 static int s_reddit_cat = 0;       /* category chip index */
+#define REDDIT_CAT_COUNT 15
+#define REDDIT_CAT_CUSTOM 15
 static const struct { const char *label; const char *sub; int mode; }
-    REDDIT_CATS[6] = {
+    REDDIT_CATS[REDDIT_CAT_COUNT] = {
         {"Ask", "AskReddit", PICCO_REDDIT_ASK},
         {"pics", "pics", PICCO_REDDIT_PICS},
         {"aww", "aww", PICCO_REDDIT_PICS},
         {"funny", "funny", PICCO_REDDIT_PICS},
         {"TIL", "todayilearned", PICCO_REDDIT_ASK},
         {"manga", "manga", PICCO_REDDIT_ASK},
+        {"anime", "anime", PICCO_REDDIT_ASK},
+        {"science", "science", PICCO_REDDIT_ASK},
+        {"world", "worldnews", PICCO_REDDIT_ASK},
+        {"news", "news", PICCO_REDDIT_ASK},
+        {"gaming", "gaming", PICCO_REDDIT_ASK},
+        {"tech", "technology", PICCO_REDDIT_ASK},
+        {"books", "books", PICCO_REDDIT_ASK},
+        {"movies", "movies", PICCO_REDDIT_ASK},
+        {"music", "music", PICCO_REDDIT_ASK},
     };
+static char s_reddit_custom[24];   /* typed subreddit, validated */
+static bool s_reddit_pick = false; /* subreddit picker grid up */
+static const char *reddit_sub_name(void)
+{
+    return s_reddit_cat == REDDIT_CAT_CUSTOM ? s_reddit_custom
+                                             : REDDIT_CATS[s_reddit_cat].sub;
+}
+static int reddit_cat_mode(void)
+{
+    return s_reddit_cat == REDDIT_CAT_CUSTOM ? PICCO_REDDIT_ASK
+                                             : REDDIT_CATS[s_reddit_cat].mode;
+}
 static int s_reddit_count = 0;
 static int s_reddit_at = 0;
 static int s_reddit_sub = 0;   /* Ask: 0 question, 1.. top comments */
@@ -709,6 +733,7 @@ static int s_connect_focus = 0;
 struct AppEntry { char path[96]; char name[48]; char type[16]; };
 static EXT_RAM_BSS_ATTR AppEntry s_apps[48];
 static int s_app_count = 0, s_apps_focus = 0, s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
+#define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static int s_store_preview[2] = {-1, -1};   /* store indices shown in Apps & Store's Get-more rows */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
@@ -2703,9 +2728,10 @@ static void open_reddit(int mode)
 {
     bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
     s_reddit_mode = mode;
-    if (REDDIT_CATS[s_reddit_cat].mode != mode)
+    s_reddit_pick = false;
+    if (reddit_cat_mode() != mode)
         s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
-    picco_reddit_set_sub(REDDIT_CATS[s_reddit_cat].sub);
+    picco_reddit_set_sub(reddit_sub_name());
     enter_page(HUB_REDDIT);
     /* Fresh list on every open (manual tap only, never background);
      * the Refresh button re-enters here too. */
@@ -2715,6 +2741,7 @@ static void open_reddit(int mode)
 
 static void reddit_turn(int dir)
 {
+    if (s_reddit_pick) return;
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
     bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
@@ -2943,7 +2970,7 @@ static const char *const HOME_LABELS[HI_COUNT] = {
     "Continue",
     "Today", "Books", "Manga", "Fav/Recent",
     "Dash News", "Ask", "Dash", "Comics",
-    "Catalog", "Apps+Store", "Search", "Updates",
+    "Catalog", "Apps", "Search", "Updates",
     "Settings", "Sync", "Light", "Sleep",
     "Connect",
 };
@@ -4247,6 +4274,10 @@ static void scan_apps(void)
     pics.path[0] = '\0';
     strlcpy(pics.name, "r/pics", sizeof(pics.name));
     strlcpy(pics.type, "rpics", sizeof(pics.type));
+    AppEntry &red = s_apps[s_app_count++];
+    red.path[0] = '\0';
+    strlcpy(red.name, "Reddit", sizeof(red.name));
+    strlcpy(red.type, "reddit", sizeof(red.type));
     /* Muse-generated doomscroll tiles (same engine as Dash News:
      * resume, Back history, early prefetch all apply). */
     AppEntry &trv = s_apps[s_app_count++];
@@ -4337,6 +4368,9 @@ static void open_app(int i)
     if (strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return; }
     if (strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return; }
     if (strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return; }
+    if (strcmp(s_apps[i].type, "reddit") == 0) {
+        s_reddit_pick = true; enter_page(HUB_REDDIT); return;
+    }
     if (strcmp(s_apps[i].type, "trivia") == 0) {
         open_dash_prompt("Trivia topics doomscroll - each article is "
                          "one trivia question as the headline, bullets "
@@ -4444,92 +4478,55 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "askreddit") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "rpics") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "reddit") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "trivia") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "adventure") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "history") == 0) return PICCO_ICON_CATALOG;
     return PICCO_ICON_APPS;
 }
 
-/* Apps & Store, one merged page (Harry: "Store and apps are the same"):
- * installed mini-apps first as an icon grid (12 a page, Prev/Next +
- * swipe paging), then a Get-more section below with the first store
- * items not yet installed (tap to install) and the full catalog. */
+/* Apps: full-page 4x4 grid, swipe/Prev/Next/side paging.
+ * No app store (Harry): just more app pages. */
 static void render_apps(Screen &screen)
 {
-    draw_header(screen, "Apps & Store", true);
-    auto &t = screen.frame().target();
+    draw_header(screen, "Apps", true);
     if (s_app_count < 0) s_app_count = 0;
     if (s_app_count > 48) s_app_count = 48;
-    if (s_store_count < 0) s_store_count = 0;
-    if (s_store_count > PICCO_STORE_MAX) s_store_count = PICCO_STORE_MAX;
-    const int pages = s_app_count > 0 ? (s_app_count + 11) / 12 : 1;
+    const int pages = s_app_count > 0 ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE : 1;
     if (s_apps_page >= pages) s_apps_page = pages - 1;
     if (s_apps_page < 0) s_apps_page = 0;
     if (s_apps_focus >= s_app_count) s_apps_focus = s_app_count > 0 ? s_app_count - 1 : 0;
     const int cols = 4, gap = 8, top = 76;
-    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
-    const int th = 118;
-    for (int k = 0; k < 12; ++k) {
-        int g = s_apps_page * 12 + k;   /* installed apps first, in scan order */
+    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
+    const int th = 150;
+    for (int k = 0; k < APPS_PER_PAGE; ++k) {
+        int g = s_apps_page * APPS_PER_PAGE + k;
         if (g >= s_app_count) break;
         Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                (int16_t)tw, (int16_t)th};
         bool f = s_keys_used && s_apps_focus == g;
         draw_tile3d(screen, r, f, g);
         int bob = ((g + s_pet_frame) & 7) == 0 ? -2 : 0;
-        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 14 + bob, 44, app_icon_for(s_apps[g].type), f);
+        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 30 + bob, 44, app_icon_for(s_apps[g].type), f);
         char label[32];
         strlcpy(label, s_apps[g].name, sizeof(label));
         while (label[0] && text_width(FONT_M14, label) > tw - 12) {
             size_t ln = strlen(label) - 1;
             while (ln > 0 && ((unsigned char)label[ln] & 0xC0) == 0x80) ln--;
-            label[ln] = '\0';   /* chop whole UTF-8 characters */
+            label[ln] = '\0';
         }
-        draw_text_centered(r.x + tw / 2, r.y + th - 32, FONT_M14, label, f ? Color::White : Color::Black);
+        draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14, label, f ? Color::White : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
     if (s_app_count == 0)
-        draw_wrapped(30, 220, g_w - 60, FONT_M14, "No apps yet. Get some below, or ask Muse to make one.", 3, 4, true, Color::DarkGray);
-
-    /* Get more: the Store, below your apps. Preview rows reuse the
-     * ROW_BASE ids the full Store page uses (8/9 = preview, 7 = all),
-     * so the merged page costs no new handlers. */
-    picco_store_status_t st = {};
-    picco_store_get_status(&st);
-    draw_text(16, 458, FONT_M14, "GET MORE", Color::DarkGray);
-    if (s_store_count > 0) {
-        char cnt[32];
-        snprintf(cnt, sizeof(cnt), "%d in store", s_store_count);
-        draw_text(g_w - 16 - text_width(FONT_M14, cnt), 458, FONT_M14, cnt, Color::DarkGray);
-    }
-    s_store_preview[0] = s_store_preview[1] = -1;
-    int shown = 0;
-    if (s_store_items) {
-        for (int i = 0; i < s_store_count && shown < 2; ++i) {
-            if (s_store_items[i].installed) continue;
-            const picco_store_item_t &it = s_store_items[i];
-            char title[80], sub[120];
-            snprintf(title, sizeof(title), "%.40s", it.name);
-            snprintf(sub, sizeof(sub), "%.10s  ·  %.70s", it.kind, it.desc);
-            s_store_preview[shown] = i;
-            row_box(screen, Rect{14, (int16_t)(486 + shown * 68), (int16_t)(g_w - 28), 60},
-                    false, title, sub, 8 + shown);
-            shown++;
-        }
-    }
-    if (shown == 0)
-        draw_text_centered(g_w / 2, 500, FONT_M14,
-                           st.busy ? "Loading the Store catalog..." : "Nothing new in the Store right now",
-                           Color::DarkGray);
+        draw_wrapped(30, 220, g_w - 60, FONT_M14, "No apps yet. Ask Muse to make one.", 3, 4, true, Color::DarkGray);
     if (pages > 1) {
-        draw_button(screen, Rect{14, 634, 104, 48}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
-        draw_button(screen, Rect{138, 634, 204, 48}, "All store items",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
-        draw_button(screen, Rect{(int16_t)(g_w - 118), 634, 104, 48}, "Next >",
+        char pg[24];
+        snprintf(pg, sizeof(pg), "%d / %d", s_apps_page + 1, pages);
+        draw_button(screen, Rect{14, 714, 130, 54}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
+        draw_text_centered(g_w / 2, 732, FONT_M16, pg, Color::DarkGray);
+        draw_button(screen, Rect{(int16_t)(g_w - 144), 714, 130, 54}, "Next >",
                     ACT_PICCO_APPS_NEXT, s_apps_page + 1 < pages);
-    } else {
-        draw_button(screen, Rect{(int16_t)(g_w / 2 - 110), 634, 220, 48}, "All store items",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
     }
 }
 
@@ -4577,18 +4574,11 @@ static void open_store_page(void)
     enter_page(HUB_STORE);
 }
 
-/* The merged Apps & Store page: installed first, Get more below. The
- * catalog refresh runs in the background; the tick redraws the preview
- * rows when it lands (and rescans installed apps after an install). */
 static void open_apps_store(void)
 {
     scan_apps();
-    store_reload();
     s_apps_focus = 0;
     s_apps_page = 0;
-    /* No catalog TLS refresh on Apps open (crash root cause); the
-     * preview reads the cached catalog. Refresh lives on the Store
-     * page behind "All store items". */
     enter_page(HUB_APPS);
 }
 
@@ -4861,11 +4851,8 @@ static void apps_key(int key)
         else if (s_apps_focus < s_app_count) {
             open_app(s_apps_focus);   /* installed apps are the grid; Store is below */
             return;
-        } else if (s_app_count == 0) {
-            open_store_page();   /* nothing installed: Select means Get more */
-            return;
         }
-        s_apps_page = s_apps_focus / 12;
+        s_apps_page = s_apps_focus / APPS_PER_PAGE;
         request_draw();
         return;
     }
@@ -5010,14 +4997,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
     if (s_page == HUB_REDDIT) {
-        if (row == 0) open_reddit(s_reddit_mode);
-        else if (row >= 10 && row < 16 && !s_reddit_busy) {
-            s_reddit_cat = row - 10;
-            s_reddit_count = 0;
-            s_reddit_at = 0;
-            s_reddit_sub = 0;
-            open_reddit(REDDIT_CATS[s_reddit_cat].mode);
-        }
+        if (row == 0 && !s_reddit_pick) open_reddit(s_reddit_mode);
         return;
     }
     if ((s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) && !s_rmenu && row == 2) {
@@ -5069,12 +5049,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         run_assist(row);
         return;
     }
-    if (s_page == HUB_APPS) {   /* Get-more rows: 7 = full catalog, 8/9 = preview installs */
-        if (row == 7) open_store_page();
-        else if (row == 8 || row == 9) store_activate(s_store_preview[row - 8]);
-        request_draw();
-        return;
-    }
+    if (s_page == HUB_APPS) return;  /* grid tiles only, no Store rows */
     if (s_page == HUB_STORE) {
         if (row == 7) {   /* explicit catalog refresh, gated */
             if (heavy_gate("Store")) picco_store_refresh_start();
@@ -5097,8 +5072,22 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
         btremote_action(10 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE));
         return;
     }
+    if (s_page == HUB_REDDIT) {
+        int idx = (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
+        if (s_reddit_busy) return;
+        if (!s_reddit_pick) {  /* top row: first 5 subs + Subs picker */
+            if (idx == 5) { s_reddit_pick = true; request_draw(); return; }
+            if (idx < 0 || idx > 4) return;
+        } else if (idx == REDDIT_CAT_CUSTOM) {
+            open_keyboard(KB_REDDIT_SUB, HUB_REDDIT); return;
+        } else if (idx < 0 || idx >= REDDIT_CAT_COUNT) return;
+        s_reddit_cat = idx;
+        s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+        open_reddit(reddit_cat_mode());
+        return;
+    }
     if (s_page != HUB_APPS) return;
-    int focus = s_apps_page * 12 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
+    int focus = s_apps_page * APPS_PER_PAGE + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
     if (focus < 0 || focus >= s_app_count) return;
     s_apps_focus = focus;
     apps_key(PICCO_KEY_SELECT);
@@ -10850,26 +10839,47 @@ static void render_reddit(Screen &screen)
 {
     bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
     char rtitle[32];
-    snprintf(rtitle, sizeof(rtitle), "R/%s",
-             REDDIT_CATS[s_reddit_cat].sub);
+    snprintf(rtitle, sizeof(rtitle), "R/%.24s", reddit_sub_name());
     for (char *c = rtitle; *c; c++)
         if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
-    draw_header(screen, rtitle, true);
+    draw_header(screen, s_reddit_pick ? "REDDIT" : rtitle, true);
+    if (s_reddit_pick) {
+        auto &t = screen.frame().target();
+        const int cols = 4, gap = 8, top = 76;
+        const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
+        const int th = 150;
+        for (int k = 0; k < 16; ++k) {
+            Rect r{(int16_t)(14 + (k % cols) * (tw + gap)),
+                   (int16_t)(top + (k / cols) * (th + gap)),
+                   (int16_t)tw, (int16_t)th};
+            bool on = k == s_reddit_cat;
+            t.fill(r, Paint::solid(on ? Color::Black : Color::White), 12);
+            t.stroke(r, Paint::solid(Color::Black), 2, 12);
+            const char *lab = k == REDDIT_CAT_CUSTOM ? "Custom..."
+                              : REDDIT_CATS[k].label;
+            draw_text_centered(r.x + tw / 2, r.y + th / 2 - 10,
+                               FONT_M16, lab,
+                               on ? Color::White : Color::Black);
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                ACT_PICCO_APP_GRID_BASE + k));
+        }
+        return;
+    }
     {
         auto &t = screen.frame().target();
         int cw = (g_w - 28 - 5 * 6) / 6;
         for (int i = 0; i < 6; i++) {
             Rect chip{(int16_t)(14 + i * (cw + 6)), 62,
                       (int16_t)cw, 40};
-            bool on = i == s_reddit_cat;
+            bool on = i < 5 && i == s_reddit_cat;
             t.fill(chip, Paint::solid(on ? Color::Black
                                          : Color::White), 10);
             t.stroke(chip, Paint::solid(Color::Black), 2, 10);
             draw_text_centered(chip.x + cw / 2, 72, FONT_M14,
-                               REDDIT_CATS[i].label,
+                               i == 5 ? "Subs" : REDDIT_CATS[i].label,
                                on ? Color::White : Color::Black);
             screen.frame().hit(chip, (freeink::ui::ActionId)(
-                ACT_PICCO_ROW_BASE + 10 + i));
+                ACT_PICCO_APP_GRID_BASE + i));
         }
     }
     int y = 112;
@@ -12823,7 +12833,7 @@ static void render_frontlight(Screen &screen)
 
 static void render_keyboard(Screen &screen)
 {
-    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" : "OPDS SEARCH";
+    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" : (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" : (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" : (s_kb_target == KB_REDDIT_SUB) ? "SUBREDDIT NAME" : "OPDS SEARCH";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
@@ -13413,7 +13423,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_apps_page > 0) { s_apps_page--; request_draw(); }
         break;
     case ACT_PICCO_APPS_NEXT:
-        if ((s_apps_page + 1) * 12 < s_app_count) { s_apps_page++; request_draw(); }
+        if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count) { s_apps_page++; request_draw(); }
         break;
     case ACT_PICCO_SYNC_NOW:   /* Sync page row, or Download on Books/Manga */
         if (s_page == HUB_LIST) library_download();
@@ -13508,6 +13518,24 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             strlcpy(job->query, s_kb_buf, sizeof(job->query));
             enter_page(HUB_MANGADEX);
             start_md_job(job, "Searching MangaDex...");
+        } else if (s_kb_target == KB_REDDIT_SUB && s_kb_buf[0]) {
+            /* Validate: optional r/ prefix, then [A-Za-z0-9_]{2,21}. */
+            const char *nm = s_kb_buf;
+            if ((nm[0] == 'r' || nm[0] == 'R') && nm[1] == '/') nm += 2;
+            size_t ln = strlen(nm);
+            bool ok = ln >= 2 && ln <= 21;
+            for (size_t i = 0; ok && i < ln; i++) {
+                char c = nm[i];
+                ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '_';
+            }
+            if (!ok) { toast("Letters, numbers, _ only"); request_draw(); }
+            else {
+                strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
+                s_reddit_cat = REDDIT_CAT_CUSTOM;
+                s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+                open_reddit(PICCO_REDDIT_ASK);
+            }
         } else if (s_kb_target == KB_OPDS_SEARCH && s_kb_buf[0]) {
             auto *job = new OpdsJob{};
             job->is_search = true;
@@ -13724,7 +13752,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < SAFE_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i), on_safe);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);
-    for (int i = 0; i < 12; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
+    for (int i = 0; i < APPS_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
@@ -14781,7 +14809,7 @@ static bool hub_tick_inner(void)
             if (s_active && s_page == HUB_ASSIST) return true;
         }
     }
-    if (s_active && (s_page == HUB_STORE || s_page == HUB_APPS)) {
+    if (s_active && s_page == HUB_STORE) {
         /* Apps & Store's Get-more preview follows the catalog too, and a
          * finished install rescans so the new app joins the grid. */
         picco_store_status_t st = {};
@@ -15062,7 +15090,7 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         request_draw();
         return true;
     case HUB_APPS:
-        if ((s_apps_page + 1) * 12 < s_app_count && (vertical ? dy < 0 : dx < 0)) s_apps_page++;
+        if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count && (vertical ? dy < 0 : dx < 0)) s_apps_page++;
         else if (s_apps_page > 0 && (vertical ? dy > 0 : dx > 0)) s_apps_page--;
         request_draw();
         return true;
