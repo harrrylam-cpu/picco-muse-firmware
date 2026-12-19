@@ -35,6 +35,19 @@ int main(void)
     assert(!picco_news_should_prefetch(14, 25, false, true));  /* busy */
     assert(!picco_news_should_prefetch(14, 6, false, false));  /* follow-up */
 
+    /* Append fits whole or replaces: never a silent drop */
+    assert(picco_news_append_fits(8000, 8000, 32768));
+    assert(!picco_news_append_fits(26000, 8000, 32768));
+    assert(!picco_news_append_fits(32765, 1, 32768));
+
+    /* Orphan rescue: finished ok reply, unseen, not the archive */
+    assert(picco_news_orphan_rescue(false, true, b, a, a));
+    assert(!picco_news_orphan_rescue(true, true, b, a, a));   /* in flight */
+    assert(!picco_news_orphan_rescue(false, false, b, a, a)); /* failed */
+    assert(!picco_news_orphan_rescue(false, true, a, a, 0));  /* on screen */
+    assert(!picco_news_orphan_rescue(false, true, b, a, b));  /* consumed */
+    assert(!picco_news_orphan_rescue(false, true, 0, a, 0));  /* no body */
+
     /* Thumbs preference clamp */
     assert(picco_news_pref_apply(0, 1) == 1);
     assert(picco_news_pref_apply(5, 1) == 5);

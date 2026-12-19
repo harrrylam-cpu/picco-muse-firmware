@@ -38,12 +38,19 @@ const char *muse_chat_node_id(void);
 
 static const char *TAG = "picco.muse";
 
-#define REPLY_MAX 12288        /* committed finals + live delta, PSRAM */
-#define SUB_LINE_MAX 16384        /* one subscription NDJSON line, PSRAM */
+#define REPLY_MAX 16384        /* committed finals + live delta, PSRAM:
+                                * 11k batch + OPTIONS + interim finals */
+#define SUB_LINE_MAX 32768        /* one subscription NDJSON line, PSRAM:
+                                * a final event carries the whole reply
+                                * JSON-escaped; 16k overflow skipped it */
 #define ACK_MAX 2048
 #define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
-#define TIMEOUT_US 240000000LL /* hard cap even with a partial reply */
-#define NO_REPLY_TIMEOUT_US 90000000LL /* research takes a while; status+Stop+cache show */
+#define TIMEOUT_US 360000000LL /* partial reply: cap only once events stop */
+#define TIMEOUT_QUIET_US 60000000LL /* ...for this long (deltas extend) */
+#define TIMEOUT_ABS_US 600000000LL /* absolute cap, partial or not */
+#define NO_REPLY_TIMEOUT_US 150000000LL /* silent research/compose can pass
+                                * 90 s (Harry: batch fetched, reply in
+                                * chat, Picco showed nothing) */
 #define BRIEFING_CACHE "/sdcard/.picco_state/dash-briefing.txt"
 
 static picco_muse_state_t s_state;
@@ -82,7 +89,7 @@ static int64_t s_started_us, s_last_event_us;
  * (acked + no reply = wrong-account pairing or dropped reply; reposting
  * would duplicate the turn in that other account). */
 static char s_stage[24] = "idle";
-static bool s_acked, s_retried;
+static bool s_acked, s_retried, s_timeout_retried;
 static int64_t s_retry_at_us;
 static EXT_RAM_BSS_ATTR char s_prompt_full[4096];
 static char s_prefs[512];   /* thumbs up/down topics, UI-owned text */
@@ -297,6 +304,7 @@ static void finish_locked(bool ok, const char *status, int64_t *cancel_sub, int6
     s_state.busy = false;
     s_queued = false;
     s_state.ok = ok;
+    s_state.failed = !ok && !s_retry_at_us;   /* not while auto-retry waits */
     if (ok) save_reply_locked();
     set_status_locked(status);
 }
@@ -340,7 +348,10 @@ static bool related_locked(const char *msg, const char *reply_to)
  * log the mismatch instead of silently dropping the reply. */
 static bool fallback_locked(const char *event, const char *msg)
 {
-    if (!s_state.busy || !s_acked || s_have_final || !msg[0]) return false;
+    /* No !s_have_final gate: an interim final (tool-call turn) used to
+     * disable the fallback, then the real batch final/deltas with a
+     * thread id the ack never named were dropped as id-mismatch. */
+    if (!s_state.busy || !s_acked || !msg[0]) return false;
     if (strcmp(msg, s_note_id) == 0) return false;   /* our own echo */
     return strcmp(event, "delta.text_append") == 0 ||
            strcmp(event, "delta.message_start") == 0 ||
@@ -696,7 +707,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
             if (owner == PICCO_HEAVY_SYNC) picco_sync_pause_for_dash(true);
             strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
             s_news_turn = news; s_state.news = news;
-            if (!is_retry) s_retried = false;
+            if (!is_retry) { s_retried = false; s_timeout_retried = false; }
             s_retry_at_us = esp_timer_get_time() + 1000000LL;
             s_queued = true;
             s_state.busy = true;
@@ -716,6 +727,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
         s_news_turn = news; s_state.news = news; s_retried = false;
+        s_timeout_retried = false; s_state.failed = false;
         s_queued = true;
         s_state.busy = true;
         s_started_us = esp_timer_get_time();
@@ -791,7 +803,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     s_sub_resubscribes = 0;
     s_sub_retry_at_us = 0;
     s_acked = false;
-    if (!is_retry) s_retried = false;
+    if (!is_retry) { s_retried = false; s_timeout_retried = false; }
     s_retry_at_us = 0;
     strlcpy(s_prompt_full, prompt, sizeof(s_prompt_full));
     s_news_turn = news;
@@ -805,6 +817,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news, bool is_retry)
     strlcpy(s_state.prompt, prompt, sizeof(s_state.prompt));
     s_state.busy = true;
     s_state.ok = false;
+    s_state.failed = false;
     s_state.news = news;
     set_stage_locked("subscribe", "Asking dash...");
     xSemaphoreGive(s_lock);
@@ -986,6 +999,24 @@ void picco_muse_cancel(void)
     cancel_both(cancel_sub, cancel_post);
 }
 
+esp_err_t picco_muse_retry_last(void)
+{
+    ensure_lock();
+    static char prompt[4096];   /* not 4k of UI stack */
+    bool news;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy || !s_prompt_full[0]) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    strlcpy(prompt, s_prompt_full, sizeof(prompt));
+    news = s_news_turn;
+    s_timeout_retried = false;   /* Harry's tap re-arms the auto-retry */
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "retry-last tap: re-sending prompt verbatim");
+    return send_turn_retry(prompt, news, false);
+}
+
 void picco_muse_tick(void)
 {
     ensure_lock();
@@ -1003,7 +1034,7 @@ void picco_muse_tick(void)
     }
     xSemaphoreGive(s_lock);
     if (fire_retry) {
-        ESP_LOGI(TAG, "retrying never-acked turn once");
+        ESP_LOGI(TAG, "auto-retrying turn once (same prompt)");
         send_turn_retry(s_prompt_full, s_news_turn, true);
         return;
     }
@@ -1057,14 +1088,22 @@ void picco_muse_tick(void)
         if (s_have_final && now - s_last_event_us > SETTLE_US) {
             finish_locked(true, "Fresh from dash", &cancel_sub, &cancel_post);
             done = true;
-        } else if (now - s_started_us > TIMEOUT_US ||
+        } else if (now - s_started_us > TIMEOUT_ABS_US ||
+                   (now - s_started_us > TIMEOUT_US &&
+                    now - s_last_event_us > TIMEOUT_QUIET_US) ||
                    (s_reply[0] == '\0' &&
                     now - (s_last_event_us > s_started_us ? s_last_event_us
                                                            : s_started_us)
                         > NO_REPLY_TIMEOUT_US)) {
-            /* No event at all for 90 s (agent.status/deltas reset the
-             * clock, so real research isn't cut off): cached briefing
-             * with a clear status. Partial reply: 4 min hard cap. */
+            /* No event at all for 150 s (agent.status/deltas reset
+             * the clock, so real research isn't cut off), or a
+             * partial reply whose events stopped: finish/retry with
+             * the reason logged, never a silent fetching-forever. */
+            ESP_LOGW(TAG, "turn timeout elapsed=%us acked=%d final=%d "
+                          "events=%d accepted=%d dropped=%d reply=%uB",
+                     (unsigned)elapsed, (int)s_acked, (int)s_have_final,
+                     s_ev_seen, s_ev_accepted, s_ev_dropped,
+                     (unsigned)strlen(s_reply));
             bool have = s_reply[0] != '\0';
             if (have) {
                 finish_locked(true, "dash took long - here's what arrived",
@@ -1077,9 +1116,20 @@ void picco_muse_tick(void)
                 ESP_LOGW(TAG, "acked but no reply events accepted "
                               "(seen=%d dropped=%d) - check pairing/subscribe",
                          s_ev_seen, s_ev_dropped);
-                finish_locked(false,
-                              "dash got it, no reply came back - cached below",
-                              &cancel_sub, &cancel_post);
+                if (!s_timeout_retried && s_prompt_full[0]) {
+                    /* Retry once, same prompt, no typing (Harry).
+                     * Seen-headlines stop repeat articles; a late
+                     * original reply is accepted into the retry turn
+                     * by the fallback matcher. */
+                    s_timeout_retried = true;
+                    s_retry_at_us = now + 3000000LL;
+                    finish_locked(false, "dash took long - retrying once...",
+                                  &cancel_sub, &cancel_post);
+                } else {
+                    finish_locked(false,
+                                  "dash got it, no reply - tap Retry",
+                                  &cancel_sub, &cancel_post);
+                }
             } else {
                 fail_locked("dash timed out - cached briefing below",
                             &cancel_sub, &cancel_post);

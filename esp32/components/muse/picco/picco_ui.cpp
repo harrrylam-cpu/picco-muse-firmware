@@ -24,6 +24,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_mangadex.h"
 #include "picco_comics.h"
 #include "picco_reddit.h"
+#include "picco_manga_seek.h"
 #include "picco_tetris.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -644,7 +645,20 @@ static int reddit_cat_mode(void)
 }
 static int s_reddit_count = 0;
 static int s_reddit_at = 0;
-static int s_reddit_sub = 0;   /* Ask: 0 question, 1.. top comments */
+static int s_reddit_sub = 0;   /* detail: 0 post, 1.. comment pages,
+                                * pages+1 = end-of-comments prompt */
+/* Harry: left lane = headlines only (>=5), tap = FULL SCREEN post/
+ * comments, Back = headline list, read -> right column. */
+static bool s_reddit_detail = false;
+static int s_reddit_list_page = 0;
+static bool s_reddit_list_advance = false;
+static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
+#define REDDIT_DETAIL_MAX_COMMENTS 40
+static EXT_RAM_BSS_ATTR picco_reddit_comment_t
+    s_reddit_detail_comments[REDDIT_DETAIL_MAX_COMMENTS];
+static int s_reddit_detail_count = 0;
+static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
+static bool s_reddit_detail_more = false;
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
@@ -839,7 +853,7 @@ static void start_reddit_search(const char *query);
  * (0 = question, 1..pages), not a single comment index. */
 static int reddit_comment_budget(void)
 {
-    int b = (g_h - 130) - (112 + 52);
+    int b = (g_h - 130) - 196;   /* full-screen detail area */
     return b > 120 ? b : 120;
 }
 static int reddit_comment_height(const picco_reddit_comment_t &cm)
@@ -848,39 +862,39 @@ static int reddit_comment_height(const picco_reddit_comment_t &cm)
     if (lines < 1) lines = 1;
     return 26 + lines * (line_height(FONT_M20) + 4) + 16;
 }
-static int reddit_comment_pages(const picco_reddit_post_t &post)
+static int reddit_comment_pages(void)
 {
-    if (post.top_count <= 0) return 0;
-    int heights[PICCO_REDDIT_MAX_COMMENTS];
-    for (int i = 0; i < post.top_count; i++)
-        heights[i] = reddit_comment_height(post.top[i]);
+    if (s_reddit_detail_count <= 0) return 0;
+    int heights[REDDIT_DETAIL_MAX_COMMENTS];
+    for (int i = 0; i < s_reddit_detail_count; i++)
+        heights[i] = reddit_comment_height(s_reddit_detail_comments[i]);
     int pages = 0, at = 0;
-    while (at < post.top_count) {
-        at = picco_reddit_comment_page_end(heights, post.top_count,
-                                           at,
+    while (at < s_reddit_detail_count) {
+        at = picco_reddit_comment_page_end(heights,
+                                           s_reddit_detail_count, at,
                                            reddit_comment_budget());
         pages++;
     }
     return pages;
 }
-static void reddit_comment_range(const picco_reddit_post_t &post,
-                                 int page, int *start, int *end)
+static void reddit_comment_range(int page, int *start, int *end)
 {
-    int heights[PICCO_REDDIT_MAX_COMMENTS];
-    for (int i = 0; i < post.top_count; i++)
-        heights[i] = reddit_comment_height(post.top[i]);
+    int heights[REDDIT_DETAIL_MAX_COMMENTS];
+    for (int i = 0; i < s_reddit_detail_count; i++)
+        heights[i] = reddit_comment_height(s_reddit_detail_comments[i]);
     int at = 0;
-    for (int pg = 1; pg < page && at < post.top_count; pg++)
-        at = picco_reddit_comment_page_end(heights, post.top_count,
-                                           at,
+    for (int pg = 1; pg < page && at < s_reddit_detail_count; pg++)
+        at = picco_reddit_comment_page_end(heights,
+                                           s_reddit_detail_count, at,
                                            reddit_comment_budget());
     *start = at;
-    *end = picco_reddit_comment_page_end(heights, post.top_count,
-                                         at,
+    *end = picco_reddit_comment_page_end(heights,
+                                         s_reddit_detail_count, at,
                                          reddit_comment_budget());
 }
 
 static void reddit_turn(int dir);
+static void manga_seek_to(int page);
 static void open_apps_store(void);
 static void open_says(void);
 static void open_puzzle(bool daily);
@@ -1061,6 +1075,7 @@ static int s_news_resume_page = 0;
 static bool s_news_expect_new = false;
 static bool s_news_adopting = false;
 static uint32_t s_news_old_hash = 0;
+static uint32_t s_news_live_seen_hash = 0;  /* live body already consumed */
 static bool s_news_state_loaded = false;
 static const char *const NEWS_GRID[20] = {
     "Local", "World", "Canada", "Tech", "Manga",
@@ -1809,7 +1824,8 @@ static bool start_async_open(const char *path)
     return true;
 }
 
-/* Open a document (text, EPUB, PDF, a manga folder or a .cbz); manga_page < 0 = first page. */
+/* Open a document; manga_page < 0 = resume saved .mpos page,
+ * >= 0 = explicit page (chapter jump / fresh download). */
 static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
     if (show_now && !manga_dir && !picco_fmt_is_cbz(path) &&
@@ -1880,7 +1896,18 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     if (manga_dir || picco_fmt_is_cbz(path)) {
         ok = (manga_dir ? picco_manga_open_dir(path) : picco_manga_open_cbz(path)) == ESP_OK;
         if (ok) {
-            int pg = (manga_page > 0 && manga_page < picco_manga_page_count()) ? manga_page : 0;
+            /* Resume (Harry: pg44 counter, Open took him to pg1):
+             * open_dir/cbz already restored .mpos into the current
+             * page; the old code discarded it and always showed 0
+             * unless an explicit page was passed. */
+            int count = picco_manga_page_count();
+            int pg = manga_page >= 0 ? manga_page
+                                     : picco_manga_current_page();
+            if (pg < 0) pg = 0;
+            if (count > 0 && pg >= count) pg = count - 1;
+            ESP_LOGI("picco.hub", "manga open %s page %d/%d (%s)",
+                     path, pg + 1, count,
+                     manga_page >= 0 ? "explicit" : "resumed");
             s_manga_page_saved = pg;
             s_page = HUB_MANGA_READ;
             if (show_now) show_manga_page(pg);
@@ -2942,18 +2969,60 @@ static void comic_turn(int dir)
 /* Reddit doomscroll worker: one job at a time (heavy-gated start),
  * fetch list (or reuse it) then, for r/pics, download + decode the
  * shown image. Turning pages within the list never refetches it. */
-struct RedditJob { int mode; bool fetch_list; bool append; };
+struct RedditJob { int mode; bool fetch_list; bool append;
+                   int comments_offset; };  /* >=0: More-comments batch */
 static void reddit_worker(void *arg)
 {
     RedditJob *job = static_cast<RedditJob *>(arg);
     int mode = job->mode;
     bool fetch_list = job->fetch_list;
     bool append = job->append;
+    int comments_offset = job->comments_offset;
     delete job;
     char err[128] = {0};
     ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
              (int)fetch_list);
-    if (fetch_list && append) {
+    if (comments_offset >= 0 && s_reddit_at < s_reddit_count &&
+        s_reddit_detail_at == s_reddit_at) {
+        /* More comments (Harry: all of them): append next batch. */
+        int room = REDDIT_DETAIL_MAX_COMMENTS - s_reddit_detail_count;
+        if (room > PICCO_REDDIT_MAX_COMMENTS)
+            room = PICCO_REDDIT_MAX_COMMENTS;
+        bool more = false;
+        int pages_before = reddit_comment_pages();
+        int n = room > 0 ? picco_reddit_fetch_comments_page(
+                               &s_reddit_posts[s_reddit_at],
+                               &s_reddit_detail_comments
+                                   [s_reddit_detail_count],
+                               room, comments_offset, &more)
+                         : 0;
+        if (n > 0) {
+            s_reddit_detail_count += n;
+            s_reddit_detail_more = more &&
+                s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
+            if (comments_offset == 0) {
+                /* Cache first batch on the post too. */
+                picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
+                int c = n < PICCO_REDDIT_MAX_COMMENTS
+                            ? n : PICCO_REDDIT_MAX_COMMENTS;
+                for (int i = 0; i < c; i++) post.top[i] =
+                    s_reddit_detail_comments[i];
+                post.top_count = c;
+                post.top_loaded = true;
+            } else {
+                s_reddit_sub = pages_before + 1;  /* first new page */
+            }
+            snprintf(s_reddit_status, sizeof(s_reddit_status),
+                     "%d comments loaded%s", s_reddit_detail_count,
+                     s_reddit_detail_more ? " - More for all" : "");
+            err[0] = '\0';
+        } else {
+            s_reddit_detail_more = false;
+            strlcpy(s_reddit_status, "No more comments",
+                    sizeof(s_reddit_status));
+            err[0] = '\0';
+        }
+    } else if (fetch_list && append) {
         /* Endless: next page appended, read/dupes never repeat. */
         static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
         bool from_reddit = false;
@@ -2972,6 +3041,8 @@ static void reddit_worker(void *arg)
                 s_reddit_count -= drop;
                 s_reddit_at -= drop;
                 if (s_reddit_at < 0) s_reddit_at = 0;
+                s_reddit_detail_at -= drop;
+                if (s_reddit_detail_at < 0) s_reddit_detail_at = 0;
             }
             for (int i = 0; i < n &&
                             s_reddit_count < PICCO_REDDIT_MAX_POSTS; i++) {
@@ -3016,8 +3087,9 @@ static void reddit_worker(void *arg)
         }
         if (err[0]) strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
     }
-    s_reddit_img_ok = false;
-    if (mode == PICCO_REDDIT_ASK && s_reddit_count > 0 &&
+    if (comments_offset < 0) s_reddit_img_ok = false;
+    if (comments_offset < 0 && s_reddit_detail &&
+        mode == PICCO_REDDIT_ASK && s_reddit_count > 0 &&
         s_reddit_at < s_reddit_count &&
         !s_reddit_posts[s_reddit_at].top_loaded) {
         if (!picco_reddit_fetch_comments(&s_reddit_posts[s_reddit_at]) &&
@@ -3025,14 +3097,25 @@ static void reddit_worker(void *arg)
             strlcpy(err, "Top comments didn't load - Next >",
                     sizeof(err));
     }
-    if (mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
-        /* First image fast: skip slow/huge/progressive/undecodable
-         * posts (up to 10 tries) instead of hanging on one. */
+    if (comments_offset < 0 && s_reddit_detail &&
+        mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
+        /* Hard budget (Harry: over a minute, doesn't work): 20 s
+         * total across auto-skips, visible skip count. */
+        int64_t img_t0 = esp_timer_get_time();
+        int skipped = 0;
         for (int tries = 0; tries < 10 && !s_reddit_img_ok &&
                             s_reddit_at < s_reddit_count; tries++) {
+            if (esp_timer_get_time() - img_t0 > 20000000LL) {
+                snprintf(s_reddit_status, sizeof(s_reddit_status),
+                         "Image budget hit - skipped %d, Next >",
+                         skipped);
+                break;
+            }
             snprintf(s_reddit_status, sizeof(s_reddit_status),
-                     "Loading image %d/%d...", s_reddit_at + 1,
-                     s_reddit_count);
+                     "Loading image %d/%d (skipped %d, %llds)...",
+                     s_reddit_at + 1, s_reddit_count, skipped,
+                     (long long)((esp_timer_get_time() - img_t0) /
+                                 1000000));
             request_draw();
             char img_path[160] = {0};
             bool dl = picco_reddit_image(
@@ -3052,9 +3135,11 @@ static void reddit_worker(void *arg)
                 s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
             }
             if (!s_reddit_img_ok &&
-                s_reddit_at + 1 < s_reddit_count)
+                s_reddit_at + 1 < s_reddit_count) {
                 s_reddit_at++;
-            else
+                s_reddit_detail_at = s_reddit_at;
+                skipped++;
+            } else
                 break;
         }
         if (!s_reddit_img_ok && !err[0])
@@ -3062,19 +3147,29 @@ static void reddit_worker(void *arg)
                     "Images didn't load - Next > or Refresh",
                     sizeof(s_reddit_status));
     }
-    if (!err[0] && s_reddit_count > 0)
+    if (append && s_reddit_list_advance) {
+        s_reddit_list_advance = false;
+        s_reddit_list_page++;
+    }
+    if (comments_offset < 0 && !err[0] && s_reddit_count > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
-                 "%s via %s - %d/%d, swipe or Next to doomscroll",
+                 "%s via %s - %d/%d, tap a headline",
                  mode == PICCO_REDDIT_PICS ? "r/pics" : "AskReddit",
                  s_reddit_from_reddit ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count);
     picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;
     request_draw();
+    if (s_reddit_pending_turn) {
+        int dir = s_reddit_pending_turn;
+        s_reddit_pending_turn = 0;
+        reddit_turn(dir);   /* Next/Prev tapped during the fetch */
+    }
     picco_task_exit();
 }
 
-static void start_reddit_job(bool fetch_list, bool append = false)
+static void start_reddit_job(bool fetch_list, bool append = false,
+                             int comments_offset = -1)
 {
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (!heavy_gate("Reddit")) return;
@@ -3090,10 +3185,12 @@ static void start_reddit_job(bool fetch_list, bool append = false)
         toast("Busy: try again in a bit");
         return;
     }
-    auto *job = new RedditJob{s_reddit_mode, fetch_list, append};
+    auto *job = new RedditJob{s_reddit_mode, fetch_list, append,
+                              comments_offset};
     s_reddit_busy = true;
-    strlcpy(s_reddit_status, fetch_list ? "Loading posts..."
-                                        : "Loading image...",
+    strlcpy(s_reddit_status,
+            comments_offset >= 0 ? "Loading comments..."
+            : fetch_list ? "Loading posts..." : "Loading image...",
             sizeof(s_reddit_status));
     request_draw();
     if (!picco_task_spawn(reddit_worker, "picco_reddit", 10240, job, 3)) {
@@ -3112,6 +3209,10 @@ static void open_reddit(int mode)
     bool same = s_page == HUB_REDDIT && s_reddit_mode == mode;
     s_reddit_mode = mode;
     s_reddit_pick = false;
+    s_reddit_detail = false;
+    s_reddit_list_page = 0;
+    s_reddit_detail_at = -1;
+    s_reddit_detail_count = 0;
     if (reddit_cat_mode() != mode)
         s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
     picco_reddit_set_sub(reddit_sub_name());
@@ -3121,6 +3222,52 @@ static void open_reddit(int mode)
      * the Refresh button re-enters here too. */
     if (!s_reddit_busy) start_reddit_job(true);
     else if (!same) toast("Still loading posts");
+}
+
+/* Tap headline -> full-screen post/comments (Harry). */
+static void reddit_open_detail(int idx)
+{
+    if (idx < 0 || idx >= s_reddit_count || s_reddit_busy) return;
+    s_reddit_at = idx;
+    s_reddit_sub = 0;
+    s_reddit_detail = true;
+    s_reddit_detail_at = idx;
+    s_reddit_detail_count = 0;
+    s_reddit_detail_more = false;
+    picco_reddit_post_t &post = s_reddit_posts[idx];
+    if (s_reddit_mode == PICCO_REDDIT_ASK) {
+        if (post.top_loaded && post.top_count > 0) {
+            for (int i = 0; i < post.top_count; i++)
+                s_reddit_detail_comments[i] = post.top[i];
+            s_reddit_detail_count = post.top_count;
+            s_reddit_detail_more =
+                post.top_count >= PICCO_REDDIT_MAX_COMMENTS;
+        } else {
+            start_reddit_job(false, false, 0);
+        }
+    } else if (!s_reddit_img_ok) {
+        start_reddit_job(false);   /* fetch/decode the pic */
+    }
+    request_draw();
+}
+/* Back/Next from detail: read -> right column (Harry). */
+static void reddit_close_detail(void)
+{
+    if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
+        reddit_mark_read(s_reddit_posts[s_reddit_at]);
+    s_reddit_detail = false;
+    s_reddit_sub = 0;
+    request_draw();
+}
+static void reddit_more_comments(void)
+{
+    if (!s_reddit_detail || s_reddit_busy ||
+        s_reddit_mode != PICCO_REDDIT_ASK) return;
+    if (s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS) {
+        toast("Comment limit reached");
+        return;
+    }
+    start_reddit_job(false, false, s_reddit_detail_count);
 }
 
 struct RedditSearchJob { char query[48]; };
@@ -3203,6 +3350,15 @@ static void start_reddit_search(const char *query)
 }
 
 
+static int reddit_unread_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < s_reddit_count; i++)
+        if (!reddit_is_read(s_reddit_posts[i])) n++;
+    return n;
+}
+#define REDDIT_LIST_PER_PAGE 6
+
 static void reddit_turn(int dir)
 {
     if (s_reddit_pick) {
@@ -3215,54 +3371,86 @@ static void reddit_turn(int dir)
         request_draw();
         return;
     }
-    if (s_reddit_busy) { toast("Still loading posts"); return; }
+    if (s_reddit_busy) {
+        /* Next/Prev cancels the in-flight image fetch at once and
+         * applies as soon as the worker unwinds. */
+        picco_reddit_image_cancel();
+        s_reddit_pending_turn = dir;
+        toast("Skipping...");
+        return;
+    }
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
     bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
+    if (!s_reddit_detail) {
+        /* Headline list paging; endless append at the end. */
+        int pages = (reddit_unread_count() +
+                     REDDIT_LIST_PER_PAGE - 1) / REDDIT_LIST_PER_PAGE;
+        if (pages < 1) pages = 1;
+        if (dir > 0) {
+            if (s_reddit_list_page + 1 < pages) {
+                s_reddit_list_page++;
+                if (s_reddit_list_page + 1 >= pages &&
+                    s_reddit_after[0])
+                    start_reddit_job(true, true);  /* endless prefetch */
+            } else if (s_reddit_after[0]) {
+                s_reddit_list_advance = true;
+                toast("Loading more headlines...");
+                start_reddit_job(true, true);
+                return;
+            } else {
+                toast("End of the list - Refresh for more");
+            }
+        } else if (s_reddit_list_page > 0) {
+            s_reddit_list_page--;
+        } else {
+            toast("That's the top headline");
+        }
+        request_draw();
+        return;
+    }
+    /* Full-screen detail: post -> packed comment pages -> end prompt
+     * (More comments / Next post / Back to headlines). */
+    int pages = ask ? reddit_comment_pages() : 0;
     if (dir > 0) {
-        /* One page at a time: question, then packed exact top
-         * comment pages (short ones share a page), then next. */
-        if (ask && s_reddit_sub <
-                       reddit_comment_pages(
-                           s_reddit_posts[s_reddit_at])) {
+        if (ask && s_reddit_sub < pages) {
             s_reddit_sub++;
             request_draw();
             return;
         }
+        if (ask && s_reddit_sub == pages) {
+            s_reddit_sub = pages + 1;   /* end-of-comments prompt */
+            request_draw();
+            return;
+        }
+        /* Next post: read -> right column, stay full screen. */
         reddit_mark_read(s_reddit_posts[s_reddit_at]);
-        if (s_reddit_at + 1 >= s_reddit_count) {
+        int next = s_reddit_at + 1;
+        while (next < s_reddit_count &&
+               reddit_is_read(s_reddit_posts[next]))
+            next++;
+        if (next >= s_reddit_count) {
             if (s_reddit_after[0]) {
                 toast("Loading more posts...");
                 start_reddit_job(true, true);
             } else {
-                toast("End of the list - Refresh for more");
+                toast("End of the list - Back to headlines");
+                s_reddit_detail = false;
             }
-            return;
-        }
-        s_reddit_at++;
-        s_reddit_sub = 0;
-        if (s_reddit_count - s_reddit_at <= 4 && s_reddit_after[0] &&
-            !s_reddit_busy) {
-            start_reddit_job(true, true);   /* endless prefetch */
-            return;
-        }
-    } else {
-        if (ask && s_reddit_sub > 0) {
-            s_reddit_sub--;
             request_draw();
             return;
         }
-        if (s_reddit_at <= 0) { toast("That's the top post"); return; }
-        s_reddit_at--;
-        s_reddit_sub = ask ? reddit_comment_pages(s_reddit_posts[s_reddit_at]) : 0;
+        reddit_open_detail(next);
+        if (s_reddit_count - next <= 4 && s_reddit_after[0] &&
+            !s_reddit_busy)
+            start_reddit_job(true, true);   /* endless prefetch */
+        return;
     }
-    if (!ask || !s_reddit_posts[s_reddit_at].top_loaded)
-        start_reddit_job(false);
-    else {
-        snprintf(s_reddit_status, sizeof(s_reddit_status),
-                 "AskReddit via Lemmy - %d/%d, swipe or Next to doomscroll",
-                 s_reddit_at + 1, s_reddit_count);
+    if (s_reddit_sub > 0) {
+        s_reddit_sub--;
         request_draw();
+        return;
     }
+    toast("Back returns to headlines");
 }
 
 /* Battery % always at top (Harry): compact chip, bolt when plugged
@@ -5495,6 +5683,16 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             open_search_entry(s_search_top[row]);
         return;
     }
+    if (s_page == HUB_MANGA_READ && row >= 5 && row <= 8) {
+        int count = picco_manga_page_count();
+        int page = picco_manga_current_page();
+        if (row == 5) manga_seek_to(picco_manga_jump(page, -10, count));
+        else if (row == 6)
+            manga_seek_to(picco_manga_jump(page, 10, count));
+        else if (row == 7) manga_seek_to(0);
+        else manga_seek_to(count - 1);
+        return;
+    }
     if (s_page == HUB_MUSE_CHAT && s_news_mode && row >= 0 && row < 10) {
         news_grid_action(row);
         return;
@@ -5523,6 +5721,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             request_draw();
         } else if (!s_reddit_pick && row == 0) open_reddit(s_reddit_mode);
         else if (!s_reddit_pick && row == 1) reddit_clear_read();
+        else if (!s_reddit_pick && row == 5 && s_reddit_detail)
+            reddit_close_detail();   /* read -> right column */
+        else if (!s_reddit_pick && row == 6 && s_reddit_detail)
+            reddit_more_comments();
         else if (!s_reddit_pick && row >= 2 && row <= 4) {
             s_reddit_sort = row - 2;
             picco_reddit_set_sort(s_reddit_sort);
@@ -5637,6 +5839,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
                 s_reddit_cat = REDDIT_CAT_CUSTOM;
                 s_reddit_show_results = false;
                 s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+                s_reddit_detail = false; s_reddit_list_page = 0;
                 open_reddit(mode);
             }
             return;
@@ -5653,11 +5856,13 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             s_reddit_cat = REDDIT_CAT_CUSTOM;
             s_reddit_show_results = false;
             s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+                s_reddit_detail = false; s_reddit_list_page = 0;
             open_reddit(e.mode);
             return;
         }
         s_reddit_cat = idx;
         s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+                s_reddit_detail = false; s_reddit_list_page = 0;
         open_reddit(reddit_cat_mode());
         return;
     }
@@ -10474,18 +10679,29 @@ static void manga_turn(int dir)
 }
 
 /* The manga footer slider: 40 tap steps across the whole chapter. */
+static void manga_seek_to(int page)
+{
+    int count = picco_manga_page_count();
+    if (count <= 0) return;
+    page = picco_manga_jump(page, 0, count);   /* clamp */
+    ESP_LOGI("picco.hub", "manga seek page %d/%d", page + 1, count);
+    s_manga_zoom = false;
+    s_zoom_q = 0;
+    picco_manga_set_current(page);   /* save .mpos even if decode fails */
+    char msg[48];
+    snprintf(msg, sizeof(msg), "pg %d/%d %d%%", page + 1, count,
+             count > 1 ? page * 100 / (count - 1) : 100);
+    toast(msg);
+    show_manga_page(page);
+    s_manga_page_saved = page;
+    request_draw();
+}
 static void on_manga_slider(const freeink::ui::ActionEvent &ev, void *)
 {
     int count = picco_manga_page_count();
     if (count <= 0) return;
     int step = (int)(ev.action - ACT_PICCO_MANGA_SLIDER_BASE);
-    int page = count <= 1 ? 0 : step * (count - 1) / 39;
-    if (page == picco_manga_current_page() && !s_manga_zoom) return;
-    s_manga_zoom = false;
-    s_zoom_q = 0;
-    show_manga_page(page);
-    s_manga_page_saved = page;
-    request_draw();
+    manga_seek_to(picco_manga_page_for_step(step, count));
 }
 
 /* Manga stats bar: <  slider  > on one row, file name and page x of y below.
@@ -10494,29 +10710,62 @@ static void on_manga_slider(const freeink::ui::ActionEvent &ev, void *)
 static void draw_manga_footer(Screen &screen)
 {
     auto &t = screen.frame().target();
-    const int bar_y = g_h - 64;
-    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 64}, Paint::solid(Color::White));
-    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 2}, Paint::solid(Color::Black));
-    draw_button(screen, Rect{8, (int16_t)(bar_y + 6), 56, 52}, "<", ACT_PICCO_READ_PREV);
-    draw_button(screen, Rect{(int16_t)(g_w - 64), (int16_t)(bar_y + 6), 56, 52}, ">", ACT_PICCO_READ_NEXT);
+    const int bar_y = g_h - 108;
+    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 108},
+           Paint::solid(Color::White));
+    t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 2},
+           Paint::solid(Color::Black));
+    /* Jump row, centered for thumbs (Harry): |<  -10  +10  >| */
+    draw_button(screen, Rect{64, (int16_t)(bar_y + 6), 56, 44},
+                "|<", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
+    draw_button(screen, Rect{128, (int16_t)(bar_y + 6), 104, 44},
+                "-10", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5),
+                true);
+    draw_button(screen, Rect{248, (int16_t)(bar_y + 6), 104, 44},
+                "+10", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6),
+                true);
+    draw_button(screen, Rect{360, (int16_t)(bar_y + 6), 56, 44},
+                ">|", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    /* Slider row: < slider > with exact-partition tap steps. */
+    draw_button(screen, Rect{8, (int16_t)(bar_y + 56), 56, 44},
+                "<", ACT_PICCO_READ_PREV);
+    draw_button(screen, Rect{(int16_t)(g_w - 64),
+                             (int16_t)(bar_y + 56), 56, 44},
+                ">", ACT_PICCO_READ_NEXT);
     int count = picco_manga_page_count();
     int page = picco_manga_current_page();
     const int sx = 76, sw = g_w - 152;
-    t.fill(Rect{(int16_t)sx, (int16_t)(bar_y + 16), (int16_t)sw, 4}, Paint::solid(Color::DarkGray));
+    t.fill(Rect{(int16_t)sx, (int16_t)(bar_y + 72), (int16_t)sw, 4},
+           Paint::solid(Color::DarkGray));
+    /* Gauge ticks every 10% (1000-page chapters: pg 440/1024 43%). */
+    for (int pc = 0; pc <= 100; pc += 10) {
+        int tx = sx + sw * pc / 100;
+        t.fill(Rect{(int16_t)tx, (int16_t)(bar_y + 66), 2,
+                    (int16_t)(pc % 50 == 0 ? 16 : 10)},
+               Paint::solid(Color::Black));
+    }
     int knob = count > 1 ? sx + sw * page / (count - 1) : sx;
-    t.fill(Rect{(int16_t)(knob - 7), (int16_t)(bar_y + 8), 14, 20}, Paint::solid(Color::Black), 6);
-    for (int i = 0; i < 40; ++i)
-        screen.frame().hit(Rect{(int16_t)(sx + sw * i / 40), (int16_t)(bar_y + 2), (int16_t)(sw / 40 + 1), 30},
-                           (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
+    t.fill(Rect{(int16_t)(knob - 7), (int16_t)(bar_y + 64), 14, 20},
+           Paint::solid(Color::Black), 6);
+    for (int i = 0; i < PICCO_MANGA_SLIDER_STEPS; ++i) {
+        int x0 = sx + sw * i / PICCO_MANGA_SLIDER_STEPS;
+        int x1 = sx + sw * (i + 1) / PICCO_MANGA_SLIDER_STEPS;
+        screen.frame().hit(
+            Rect{(int16_t)x0, (int16_t)(bar_y + 52),
+                 (int16_t)(x1 - x0), 44},
+            (freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i));
+    }
     char name[64];
     strlcpy(name, picco_manga_page_name(), sizeof(name));
-    while (name[0] && text_width(FONT_M14, name) > sw - 90) name[strlen(name) - 1] = '\0';
-    draw_text(sx, bar_y + 36, FONT_M14, name, Color::DarkGray);
+    while (name[0] && text_width(FONT_M14, name) > sw - 90)
+        name[strlen(name) - 1] = '\0';
+    draw_text(sx, bar_y + 88, FONT_M14, name, Color::DarkGray);
     char stats[32];
-    snprintf(stats, sizeof(stats), "%d / %d", page + 1, count);
-    draw_text(sx + sw - text_width(FONT_M14, stats), bar_y + 36, FONT_M14, stats);
+    snprintf(stats, sizeof(stats), "pg %d/%d %d%%", page + 1, count,
+             count > 1 ? page * 100 / (count - 1) : 100);
+    draw_text(sx + sw - text_width(FONT_M14, stats), bar_y + 88,
+              FONT_M14, stats);
 }
-
 
 static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
 {
@@ -11061,7 +11310,7 @@ static void open_dash_prompt(const char *choice)
 static const char *news_body_and_options(const char *reply, bool done)
 {
     if (!s_news_body)
-        s_news_body = (char *)heap_caps_calloc(1, 12288, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_news_body = (char *)heap_caps_calloc(1, 16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_news_option_count = 0;
     if (!s_news_body) return reply;
     const char *opt = nullptr;
@@ -11073,7 +11322,7 @@ static const char *news_body_and_options(const char *reply, bool done)
         }
     }
     size_t body_len = opt ? (size_t)(opt - reply) : strlen(reply);
-    if (body_len > 12287) body_len = 12287;
+    if (body_len > 16383) body_len = 16383;
     memcpy(s_news_body, reply, body_len);
     s_news_body[body_len] = '\0';
     if (opt) {
@@ -11152,6 +11401,15 @@ static void news_grid_label(int idx, char *out, size_t cap)
 static void news_grid_action(int idx)
 {
     if (idx < 0 || idx >= 20) return;
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (ms.busy) {
+        /* A tap mid-fetch (prefetch/manual overlap) used to clear
+         * append_pending via begin_new_batch, fail to send, and
+         * orphan the in-flight reply: fetched, then nothing. */
+        toast("dash is fetching - one moment");
+        return;
+    }
     char label[48];
     news_grid_label(idx, label, sizeof(label));
     char q[224];
@@ -11198,12 +11456,21 @@ static void render_muse_chat(Screen &screen)
         if (s_news_append_pending && !st.busy && live &&
             s_news_archive[0] && body[0] &&
             picco_news_hash(body) != s_news_old_hash) {
-            /* Prefetched batch arrived: append, keep the place. */
+            /* Prefetched batch arrived: append, keep the place.
+             * Archive full: replace with the new batch instead of
+             * silently dropping it (fetched, then nothing). */
             size_t used = strlen(s_news_archive);
-            if (used + strlen(body) + 3 < NEWS_ARCHIVE_MAX)
+            if (picco_news_append_fits(used, strlen(body),
+                                       NEWS_ARCHIVE_MAX)) {
                 snprintf(s_news_archive + used, NEWS_ARCHIVE_MAX - used,
                          "\n\n%s", body);
+            } else {
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+                news_set_page(0);
+                toast("New articles");
+            }
             s_news_append_pending = false;
+            s_news_live_seen_hash = picco_news_hash(body);
             news_save_state();
         } else if (s_news_expect_new && live && body[0] &&
                    picco_news_hash(body) != s_news_old_hash) {
@@ -11211,10 +11478,12 @@ static void render_muse_chat(Screen &screen)
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
             s_news_expect_new = false;
             s_news_adopting = true;
+            s_news_live_seen_hash = picco_news_hash(body);
             news_set_page(0);
             news_save_state();
         } else if (s_news_adopting && live && body[0]) {
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            s_news_live_seen_hash = picco_news_hash(body);
             if (!st.busy) {
                 s_news_adopting = false;
                 news_save_state();
@@ -11224,7 +11493,20 @@ static void render_muse_chat(Screen &screen)
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
             s_news_page = s_news_resume_page;
             s_news_adopting = st.busy;
+            s_news_live_seen_hash = picco_news_hash(body);
             news_save_state();
+        } else if (picco_news_orphan_rescue(st.busy, st.ok && st.news && live,
+                                            picco_news_hash(body),
+                                            picco_news_hash(s_news_archive),
+                                            s_news_live_seen_hash) &&
+                   body[0]) {
+            /* Late/orphaned reply (flags cleared by an overlap tap
+             * or a timeout the reply beat): adopt it, once. */
+            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            s_news_live_seen_hash = picco_news_hash(body);
+            news_set_page(0);
+            news_save_state();
+            toast("dash reply arrived");
         }
         if (!st.busy && s_news_expect_new &&
             (!live || (body[0] &&
@@ -11478,6 +11760,8 @@ static void render_muse_chat(Screen &screen)
         char lbl[40];
         if (st.busy)
             snprintf(lbl, sizeof(lbl), "Stop (%ds)", (int)st.elapsed_s);
+        else if (st.failed)
+            strlcpy(lbl, "Retry", sizeof(lbl));
         else
             strlcpy(lbl, "Fresh news", sizeof(lbl));
         draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 48), 140, 40},
@@ -11643,9 +11927,120 @@ static void render_mangadex(Screen &screen)
  * manga page), title/date + alt text below, Older/Newer to
  * doomscroll. Reuses the reader prev/next actions (no new handlers):
  * READ_PREV = newer, READ_NEXT = older, matching the side buttons. */
-static void render_reddit(Screen &screen)
+/* Full-screen post/comments (Harry): no lanes, packed comments,
+ * end prompt More comments / Next post / Back to headlines. */
+static void render_reddit_detail(Screen &screen)
 {
     bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
+    auto &t = screen.frame().target();
+    if (s_reddit_at >= s_reddit_count) {
+        draw_text_centered(g_w / 2, 300, FONT_M16, "No post",
+                           Color::DarkGray);
+        return;
+    }
+    const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
+    int pages = pics ? 0 : reddit_comment_pages();
+    bool end_prompt = !pics && s_reddit_sub > pages;
+    int y = 66;
+    draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 3, 4, false);
+    y += 96;
+    char meta[96];
+    snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
+             post.upvotes, post.downvotes, post.comments);
+    draw_wrapped(14, y, g_w - 28, FONT_M14, meta, 1, 0, false,
+                 Color::DarkGray);
+    y += 30;
+    if (end_prompt) {
+        draw_text_centered(g_w / 2, y + 60, FONT_M20,
+                           "End of comments");
+        char line[64];
+        snprintf(line, sizeof(line), "%d comments read",
+                 s_reddit_detail_count);
+        draw_text_centered(g_w / 2, y + 100, FONT_M16, line,
+                           Color::DarkGray);
+        int by = y + 160;
+        if (s_reddit_detail_more)
+            draw_button(screen, Rect{70, (int16_t)by, 340, 60},
+                        "More comments",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6),
+                        true);
+        draw_button(screen, Rect{70, (int16_t)(by + 76), 340, 60},
+                    "Next post >", ACT_PICCO_READ_NEXT);
+        draw_button(screen, Rect{70, (int16_t)(by + 152), 340, 60},
+                    "Back to headlines",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+    } else if (pics) {
+        if (s_reddit_img_ok && s_reddit_bw1) {
+            freeink::ui::BitmapRef bmp;
+            bmp.data = s_reddit_bw1;
+            bmp.width = (uint16_t)COMIC_W;
+            bmp.height = (uint16_t)COMIC_H;
+            bmp.format = freeink::ui::BitmapFormat::BW1;
+            bmp.progmem = false;
+            t.bitmap(Rect{40, (int16_t)y, 400, 416}, bmp,
+                     freeink::ui::BitmapMode::Stretch);
+        } else {
+            draw_pet(screen, g_w / 2 - 40, y + 80, 10,
+                     s_reddit_busy ? PET_THINK : PET_IDLE);
+            draw_text_centered(g_w / 2, y + 200, FONT_M16,
+                               s_reddit_busy
+                                   ? "dash is fetching your pic..."
+                                   : "No pic to show - Next >",
+                               Color::DarkGray);
+        }
+    } else if (s_reddit_sub == 0) {
+        if (post.body[0])
+            draw_wrapped(14, y, g_w - 28, FONT_M20, post.body, 10, 4,
+                         false);
+        else
+            draw_wrapped(14, y, g_w - 28, FONT_M16,
+                         s_reddit_busy ? "Loading comments..."
+                         : s_reddit_detail_count
+                             ? "Next > for top comments"
+                             : "No comments loaded - More comments",
+                         3, 4, false, Color::DarkGray);
+    } else {
+        int cstart = 0, cend = 0;
+        reddit_comment_range(s_reddit_sub, &cstart, &cend);
+        int area_end = g_h - 130;
+        for (int ci = cstart; ci < cend && y + 40 < area_end; ci++) {
+            const picco_reddit_comment_t &cm =
+                s_reddit_detail_comments[ci];
+            char head[96];
+            snprintf(head, sizeof(head),
+                     "Comment %d/%d - +%d / -%d%s%s", ci + 1,
+                     s_reddit_detail_count, cm.upvotes, cm.downvotes,
+                     cm.author[0] ? " - u/" : "", cm.author);
+            draw_wrapped(14, y, g_w - 28, FONT_M14, head, 1, 0,
+                         false, Color::DarkGray);
+            y += 26;
+            int max_lines = (area_end - y) /
+                            (line_height(FONT_M20) + 4);
+            if (max_lines < 1) max_lines = 1;
+            int drawn = draw_wrapped(14, y, g_w - 28, FONT_M20,
+                                     cm.text, max_lines, 4, false);
+            if (drawn < 1) drawn = 1;
+            y += drawn * (line_height(FONT_M20) + 4) + 16;
+        }
+    }
+    draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_reddit_status,
+                 1, 0, false, Color::DarkGray);
+    draw_button(screen, Rect{14, (int16_t)(g_h - 68), 110, 54},
+                "< Prev", ACT_PICCO_READ_PREV);
+    draw_button(screen, Rect{132, (int16_t)(g_h - 68), 104, 54},
+                "Headlines",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+    if (!pics && s_reddit_detail_more)
+        draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
+                    "More",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
+    draw_button(screen, Rect{(int16_t)(g_w - 124),
+                             (int16_t)(g_h - 68), 110, 54},
+                "Next >", ACT_PICCO_READ_NEXT, true);
+}
+
+static void render_reddit(Screen &screen)
+{
     char rtitle[32];
     snprintf(rtitle, sizeof(rtitle), "R/%.24s", reddit_sub_name());
     for (char *c = rtitle; *c; c++)
@@ -11760,6 +12155,7 @@ static void render_reddit(Screen &screen)
                     s_sugg_page + 1 < pages);
         return;
     }
+    if (s_reddit_detail) { render_reddit_detail(screen); return; }
     {
         auto &t = screen.frame().target();
         int cw = (g_w - 28 - 5 * 6) / 6;
@@ -11815,79 +12211,55 @@ static void render_reddit(Screen &screen)
                     "Clear read",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
     }
-    int y = 152;
-    if (s_reddit_count > 0 && s_reddit_at < s_reddit_count) {
-        const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
-        if (pics && s_reddit_img_ok && s_reddit_bw1) {
-            freeink::ui::BitmapRef bmp;
-            bmp.data = s_reddit_bw1;
-            bmp.width = (uint16_t)COMIC_W;
-            bmp.height = (uint16_t)COMIC_H;
-            bmp.format = freeink::ui::BitmapFormat::BW1;
-            bmp.progmem = false;
-            screen.frame().target().bitmap(
-                Rect{0, (int16_t)150, 300, 312},
-                bmp, freeink::ui::BitmapMode::Stretch);
-            y = 150 + 312 + 8;
-            draw_wrapped(14, y, 272, FONT_M20, post.title, 3, 0, false);
-        } else if (!pics && s_reddit_sub > 0 &&
-                   s_reddit_sub <= reddit_comment_pages(post)) {
-            draw_wrapped(14, y, 272, FONT_M14, post.title, 2, 2,
-                         false, Color::DarkGray);
-            y += 52;
-            int cstart = 0, cend = 0;
-            reddit_comment_range(post, s_reddit_sub, &cstart, &cend);
-            int area_end = g_h - 130;
-            for (int ci = cstart; ci < cend && y + 40 < area_end;
-                 ci++) {
-                const picco_reddit_comment_t &cm = post.top[ci];
-                char head[96];
-                snprintf(head, sizeof(head),
-                         "Top comment %d/%d - +%d / -%d%s%s",
-                         ci + 1, post.top_count, cm.upvotes,
-                         cm.downvotes, cm.author[0] ? " - u/" : "",
-                         cm.author);
-                draw_wrapped(14, y, 272, FONT_M14, head, 1, 0,
-                             false, Color::DarkGray);
-                y += 26;
-                int max_lines = (area_end - y) /
-                                (line_height(FONT_M20) + 4);
-                if (max_lines < 1) max_lines = 1;
-                int drawn = draw_wrapped(14, y, 272, FONT_M20,
-                                         cm.text, max_lines, 4,
-                                         false);
-                if (drawn < 1) drawn = 1;
-                y += drawn * (line_height(FONT_M20) + 4) + 16;
-            }
-        } else {
-            if (pics) {
-                draw_pet(screen, 110, y + 80, 10,
-                         s_reddit_busy ? PET_THINK : PET_IDLE);
-                draw_text_centered(150, y + 190, FONT_M16,
-                                   s_reddit_busy
-                                       ? "dash is fetching your pic..."
-                                       : "No pic to show - Next >",
-                                   Color::DarkGray);
-                y += 290;
-            }
-            draw_wrapped(14, y, 272, FONT_M20, post.title, 8, 4, false);
-            y += 8 * 30 + 12;
-            if (post.body[0])
-                draw_wrapped(14, y, 272, FONT_M16, post.body, 8, 3,
-                             false, Color::DarkGray);
+    /* Left lane: headlines only, >=5 tappable rows (Harry). */
+    {
+        auto &t = screen.frame().target();
+        int unread[PICCO_REDDIT_MAX_POSTS];
+        int n_unread = 0;
+        for (int i = 0; i < s_reddit_count; i++)
+            if (!reddit_is_read(s_reddit_posts[i]))
+                unread[n_unread++] = i;
+        int pages = (n_unread + REDDIT_LIST_PER_PAGE - 1) /
+                    REDDIT_LIST_PER_PAGE;
+        if (pages < 1) pages = 1;
+        if (s_reddit_list_page >= pages) s_reddit_list_page = pages - 1;
+        if (s_reddit_list_page < 0) s_reddit_list_page = 0;
+        if (n_unread == 0) {
+            draw_pet(screen, 110, 220, 10,
+                     s_reddit_busy ? PET_THINK : PET_IDLE);
+            draw_text_centered(150, 340, FONT_M16,
+                               s_reddit_busy
+                                   ? "dash is fetching posts..."
+                                   : "No headlines - Refresh",
+                               Color::DarkGray);
         }
-        char meta[96];
-        snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
-                 post.upvotes, post.downvotes, post.comments);
-        draw_wrapped(14, g_h - 122, g_w - 28, FONT_M14, meta, 1, 0,
-                     false, Color::DarkGray);
-    } else {
-        draw_pet(screen, g_w / 2 - 40, y + 150, 10,
-                 s_reddit_busy ? PET_THINK : PET_IDLE);
-        draw_text_centered(g_w / 2, y + 260, FONT_M16,
-                           s_reddit_busy ? "dash is fetching posts..."
-                                         : "No posts yet - Refresh",
-                           Color::DarkGray);
+        for (int k = 0; k < REDDIT_LIST_PER_PAGE; k++) {
+            int at = s_reddit_list_page * REDDIT_LIST_PER_PAGE + k;
+            if (at >= n_unread) break;
+            const picco_reddit_post_t &post =
+                s_reddit_posts[unread[at]];
+            Rect row{14, (int16_t)(152 + k * 88), 286, 82};
+            t.fill(row, Paint::solid(Color::White), 10);
+            t.stroke(row, Paint::solid(Color::Black), 2, 10);
+            char title[160];
+            ellipsize_to(title, sizeof(title), FONT_M16, post.title,
+                         262);
+            draw_wrapped(row.x + 10, row.y + 8, 262, FONT_M16,
+                         title, 2, 2, false);
+            char meta[64];
+            snprintf(meta, sizeof(meta), "+%d votes - %d comments",
+                     post.upvotes, post.comments);
+            draw_text(row.x + 10, row.y + 56, FONT_M14, meta,
+                      Color::DarkGray);
+            if (!s_reddit_busy)
+                screen.frame().hit(
+                    row, (freeink::ui::ActionId)(
+                             ACT_PICCO_NEWS_ITEM_BASE + unread[at]));
+        }
+        char pg[32];
+        snprintf(pg, sizeof(pg), "Headlines %d/%d",
+                 s_reddit_list_page + 1, pages);
+        draw_text(14, g_h - 122, FONT_M14, pg, Color::DarkGray);
     }
     draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, s_reddit_status, 1, 0,
                  false, Color::DarkGray);
@@ -13990,8 +14362,10 @@ static void go_back(void)
         }
         toast("No previous articles - Home exits");
         request_draw();
+    } else if (s_page == HUB_REDDIT && s_reddit_detail) {
+        reddit_close_detail();   /* Back = headlines, read -> right */
     } else if (s_page == HUB_REDDIT && !s_reddit_pick) {
-        s_reddit_pick = true;   /* post view: Back = Suggested Subs */
+        s_reddit_pick = true;   /* list: Back = Suggested Subs */
         request_draw();
     } else if (s_page == HUB_REDDIT) {
         enter_page(s_reddit_return);
@@ -14125,7 +14499,7 @@ static void open_list_item(int idx)
     if (it.is_dir && s_cur_lib == PICCO_LIB_RECENT) {
         char path[192];
         strlcpy(path, it.path, sizeof(path));
-        if (open_document(path, true, 0, true)) return;   /* a chapter folder */
+        if (open_document(path, true, -1, true)) return;  /* chapter: resume */
         open_library(strncmp(path, "/sdcard/manga", 13) == 0 ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS, path);
         return;
     }
@@ -14135,7 +14509,7 @@ static void open_list_item(int idx)
     }
     char path[192];
     strlcpy(path, it.path, sizeof(path));
-    if (open_document(path, it.is_dir, 0, true)) return;
+    if (open_document(path, it.is_dir, -1, true)) return;  /* resume .mpos */
     if (it.is_dir) {   /* a series folder: its chapters are folders, so browse into it */
         if (s_cur_lib == PICCO_LIB_MANGA) series_mark_seen(path);
         open_library(s_cur_lib, path);
@@ -14157,6 +14531,10 @@ static void on_list_item(const freeink::ui::ActionEvent &ev, void *)
 static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_NEWS_ITEM_BASE);
+    if (s_page == HUB_REDDIT && !s_reddit_pick && !s_reddit_detail) {
+        reddit_open_detail(row);   /* headline -> full screen */
+        return;
+    }
     if (s_page == HUB_LIST && compact_view()) {
         open_list_item(s_list_offset + row);   /* compact: row number */
         return;
@@ -14390,6 +14768,14 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (ms.busy) {   /* the busy button is Stop now */
             picco_muse_cancel();
             toast("Stopped - cached briefing below");
+        } else if (ms.failed) {   /* Retry: same prompt, no typing */
+            if (s_news_mode) news_begin_new_batch();
+            if (picco_muse_retry_last() != ESP_OK) {
+                s_news_expect_new = false;
+                open_dash_news(true);
+            } else {
+                toast("Retrying...");
+            }
         } else {
             open_dash_news(true);
         }
@@ -14402,6 +14788,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(10 + i); break; }
             if (s_page == HUB_OPDS) { opds_preset_tap(10 + i); break; }
             if (i < s_news_option_count) {
+                picco_muse_state_t ms = {};
+                picco_muse_get_state(&ms);
+                if (ms.busy) {   /* don't orphan the in-flight reply */
+                    toast("dash is fetching - one moment");
+                    break;
+                }
                 toast(s_news_options[i]);
                 if (s_news_mode) news_begin_new_batch();
                 else s_news_page = 0;
@@ -14589,6 +14981,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
                 s_reddit_cat = REDDIT_CAT_CUSTOM;
                 s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
+                s_reddit_detail = false; s_reddit_list_page = 0;
                 open_reddit(PICCO_REDDIT_ASK);
             }
         } else if (s_kb_target == KB_REDDIT_SEARCH && s_kb_buf[0]) {
@@ -14922,7 +15315,7 @@ void picco_hub_screen(Screen &screen)
             draw_reader_menu(screen, true);
             break;
         }
-        add_reader_zones(screen, 60, g_h - 64);
+        add_reader_zones(screen, 60, g_h - 108);
         draw_manga_footer(screen);
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
         screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);

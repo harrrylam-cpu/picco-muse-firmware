@@ -103,12 +103,21 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                             char *after_out, size_t after_cap);
 /* Download a post image to the card cache (or reuse it).
  * Returns true with img_path set. Worker-task only. */
+void picco_reddit_image_cancel(void);
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap);
 /* Fetch exact top comments for one Ask thread (top sort, up to 8;
  * UI packs several short ones per page to fill the screen).
  * Returns count. Worker-task only (TLS). */
 int picco_reddit_fetch_comments(picco_reddit_post_t *post);
+/* One batch (<=8) of exact top comments at offset (Harry: "I want
+ * all comments" - More comments appends the next batch). Writes
+ * into out, returns count; *more set when a full batch came back.
+ * Worker-task only (TLS). */
+int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
+                                     picco_reddit_comment_t *out,
+                                     int max_comments, int offset,
+                                     bool *more);
 /* Search subreddits via Code.gs. 0 if not redeployed/configured. */
 int picco_reddit_search_subs(const char *query,
                              picco_reddit_sub_t *out, int max_subs);

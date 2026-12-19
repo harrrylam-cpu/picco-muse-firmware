@@ -49,6 +49,28 @@ static inline bool picco_news_should_prefetch(int page, int total,
     return total - (page + 1) <= 11;       /* ~10 left: fetch now */
 }
 
+/* Prefetched batch append: only if it fits whole (with the blank-line
+ * joiner + NUL). Overflow must replace, never silently drop the new
+ * batch (Harry 2026-12-18: fetched ~50 s, then nothing). */
+static inline bool picco_news_append_fits(size_t used, size_t add, size_t cap)
+{
+    return used + add + 3 < cap;
+}
+
+/* Orphaned-reply rescue: a finished, successful live reply whose body
+ * is neither the archive on screen nor a body already consumed must
+ * be adopted, even if the expect/append flags were cleared by an
+ * overlapping tap while the turn was in flight. The seen hash makes
+ * it fire once per body, so Back to an old batch never re-adopts. */
+static inline bool picco_news_orphan_rescue(bool busy, bool ok,
+                                            uint32_t body_hash,
+                                            uint32_t archive_hash,
+                                            uint32_t seen_hash)
+{
+    if (busy || !ok || !body_hash) return false;
+    return body_hash != archive_hash && body_hash != seen_hash;
+}
+
 /* Thumbs up/down topic preference, clamped so one topic can
  * never dominate every batch. */
 static inline int picco_news_pref_apply(int score, int delta)

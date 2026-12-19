@@ -29,6 +29,7 @@ typedef struct {
     bool busy;          /* a turn is in flight (research can take minutes) */
     bool connected;     /* Link session ready to take a turn */
     bool ok;            /* last finished turn produced a reply */
+    bool failed;        /* last turn failed/timed out (Retry tap) */
     bool news;          /* the current/last turn is a fresh-news briefing */
     char prompt[256];
     char status[80];
@@ -43,6 +44,8 @@ esp_err_t picco_muse_fresh_news(void);
 /* Tap-driven follow-up: Harry tapped one of dash's OPTIONS choices. */
 esp_err_t picco_muse_tap_option(const char *choice);
 void picco_muse_cancel(void);
+/* Re-send the last prompt verbatim (Retry tap after a failure). */
+esp_err_t picco_muse_retry_last(void);
 /* Harry's thumbs up/down topic preferences, appended to every
  * news/doomscroll prompt. Set by the UI from its SD prefs file. */
 void picco_muse_set_prefs(const char *prefs);

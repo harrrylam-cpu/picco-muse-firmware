@@ -338,6 +338,9 @@ static int manga_load_pos(void)
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     int pos = (int)state_read(sp, s_manga_src);
     if (pos >= s_manga_count) pos = s_manga_count - 1;   /* chapter shrank since */
+    if (pos < 0) pos = 0;
+    ESP_LOGI(TAG, "manga resume %s page %d/%d", s_manga_src,
+             pos + 1, s_manga_count);
     return pos;
 }
 
@@ -366,6 +369,13 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     if (page) *page = 0;
     if (pages) *pages = 0;
     if (!chapter_path || !chapter_path[0] || !picco_sd_mounted()) return 0;
+    char norm[192];
+    strlcpy(norm, chapter_path, sizeof(norm));
+    {   /* same key normalization as manga open (trailing slash) */
+        size_t n = strlen(norm);
+        while (n > 1 && norm[n - 1] == '/') norm[--n] = '\0';
+    }
+    chapter_path = norm;
     char sp[128];
     state_path_ext(chapter_path, "mread", sp, sizeof(sp));
     unsigned total = state_read(sp, chapter_path);
@@ -641,6 +651,11 @@ esp_err_t picco_manga_open_cbz(const char *cbz_path)
     if (err != ESP_OK) return err;
     s_cbz_mode = true;
     strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
+    {   /* key normalization: trailing slash must not split .mpos */
+        size_t n = strlen(s_manga_src);
+        while (n > 1 && s_manga_src[n - 1] == '/')
+            s_manga_src[--n] = '\0';
+    }
     s_manga_count = picco_cbz_page_count();
     s_manga_idx = manga_load_pos();
     return ESP_OK;
@@ -699,6 +714,11 @@ esp_err_t picco_manga_open_dir(const char *dir_path)
         s_cbz_mode = false;
     }
     strlcpy(s_manga_src, dir_path, sizeof(s_manga_src));
+    {   /* key normalization: trailing slash must not split .mpos */
+        size_t n = strlen(s_manga_src);
+        while (n > 1 && s_manga_src[n - 1] == '/')
+            s_manga_src[--n] = '\0';
+    }
     if (!s_manga_pages)
         s_manga_pages = (picco_item_t *)heap_caps_malloc(sizeof(picco_item_t) * PICCO_MANGA_MAX_PAGES,
                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

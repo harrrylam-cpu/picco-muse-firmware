@@ -735,7 +735,7 @@ function redditSub_(sub, params) {
   children.forEach(function (child) {
     const d = child && child.data;
     if (!d || d.stickied || d.over_18 || posts.length >= 20) return;
-    /* Prefer a ~640-960px preview over the multi-MB i.redd.it
+    /* Prefer a ~480px preview over the multi-MB i.redd.it
      * original (Picco decode/download budget); skip galleries,
      * videos and external links outright. */
     let img = '';
@@ -746,7 +746,7 @@ function redditSub_(sub, params) {
       const res = (prev && prev.resolutions) || [];
       let best = null;
       res.forEach(function (r) {
-        if (r && r.url && r.width >= 640 &&
+        if (r && r.url && r.width >= 480 &&
             (!best || r.width < best.width)) best = r;
       });
       if (!best && res.length) best = res[res.length - 1];
@@ -810,8 +810,10 @@ function redditComments_(params) {
         .getProperty('REDDIT_CLIENT_ID')) {
     return { ok: false, error: 'reddit_not_configured' };
   }
+  const offset = Math.max(0, Math.min(200,
+    parseInt((params && params.offset) || '0', 10) || 0));
   const data = redditGet_('/comments/' + id +
-    '?sort=top&limit=30&depth=1&raw_json=1');
+    '?sort=top&limit=100&depth=1&raw_json=1');
   const listing = Array.isArray(data) && data[1] && data[1].data &&
                   data[1].data.children;
   if (!listing) return { ok: false, error: 'reddit_fetch_failed' };
@@ -819,7 +821,7 @@ function redditComments_(params) {
   listing.forEach(function (child) {
     const d = child && child.data;
     if (!d || child.kind !== 't1' || d.stickied ||
-        comments.length >= 8) return;
+        comments.length >= offset + 9) return;
     const body = String(d.body || '');
     if (!body || body === '[deleted]' || body === '[removed]') return;
     comments.push({
@@ -830,8 +832,9 @@ function redditComments_(params) {
       downvotes: d.downs | 0,
     });
   });
-  return { ok: comments.length > 0, source: 'reddit',
-           comments: comments };
+  const batch = comments.slice(offset, offset + 8);
+  return { ok: batch.length > 0, source: 'reddit', offset: offset,
+           more: comments.length > offset + 8, comments: batch };
 }
 
 /**

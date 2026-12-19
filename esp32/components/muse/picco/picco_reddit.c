@@ -382,6 +382,7 @@ int picco_reddit_comment_page_end(const int *heights, int n,
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "picco_http.h"
 #include "picco_sync.h"   /* picco_http_get */
 #include "picco_mangadex.h" /* picco_md_sniff_image */
@@ -634,22 +635,122 @@ static void prune_image_cache(const char *keep_path)
     free(ents);
 }
 
+/* Next/Prev tap cancels an in-flight image fetch (Harry). */
+static volatile bool s_img_cancel;
+void picco_reddit_image_cancel(void) { s_img_cancel = true; }
+
+/* One download attempt: 8 s hard budget, 1.5 MB cap, cancel-aware.
+ * Logs host/size/time. Writes tmp only on a validated image. */
+static bool image_attempt(const char *url, const char *tmp,
+                          const char *what)
+{
+    int64_t t0 = esp_timer_get_time();
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 8000,
+        .max_redirection_count = 5,
+        .buffer_size = 8192,
+        .buffer_size_tx = 2048,
+    };
+    const char *host = strstr(url, "://");
+    host = host ? host + 3 : url;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    bool ok = false;
+    size_t total = 0;
+    int status = 0;
+    if (cli) {
+        status = picco_http_open_follow(cli);
+        if (status == 200) {
+            int64_t want = esp_http_client_get_content_length(cli);
+            if (want > 1536 * 1024) {
+                ESP_LOGW(TAG, "image %s too big %lld, skipping",
+                         what, (long long)want);
+            } else {
+                char *buf = heap_caps_malloc(
+                    8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                unsigned char head[8];
+                size_t head_len = 0;
+                ok = buf != NULL;
+                while (ok) {
+                    if (s_img_cancel ||
+                        esp_timer_get_time() - t0 > 8000000LL) {
+                        ESP_LOGW(TAG, "image %s %s at %uB",
+                                 what,
+                                 s_img_cancel ? "cancelled"
+                                              : "8s budget hit",
+                                 (unsigned)total);
+                        ok = false;
+                        break;
+                    }
+                    int r = esp_http_client_read(cli, buf, 8192);
+                    if (r < 0) { ok = false; break; }
+                    if (r == 0) break;
+                    if (head_len < sizeof(head)) {
+                        size_t take = sizeof(head) - head_len;
+                        if (take > (size_t)r) take = (size_t)r;
+                        memcpy(head + head_len, buf, take);
+                        head_len += take;
+                    }
+                    total += (size_t)r;
+                    if (total > 1536 * 1024 ||
+                        fwrite(buf, 1, (size_t)r, f) != (size_t)r)
+                        ok = false;
+                }
+                free(buf);
+                static const unsigned char png_sig[8] = {
+                    0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+                bool magic = (head_len >= 2 && head[0] == 0xFF &&
+                              head[1] == 0xD8) ||
+                             (head_len == sizeof(png_sig) &&
+                              memcmp(head, png_sig,
+                                     sizeof(png_sig)) == 0);
+                ok = ok && total > 0 && magic &&
+                     (want < 0 || total == (size_t)want);
+                if (!ok)
+                    ESP_LOGW(TAG,
+                             "image %s rejected total %u want %lld "
+                             "magic %d",
+                             what, (unsigned)total, (long long)want,
+                             (int)magic);
+            }
+        }
+        esp_http_client_cleanup(cli);
+    }
+    if (fclose(f) != 0) ok = false;
+    ESP_LOGI(TAG, "image %s host=%.40s http=%d bytes=%u time=%lldms ok=%d",
+             what, host, status, (unsigned)total,
+             (long long)((esp_timer_get_time() - t0) / 1000),
+             (int)ok);
+    if (!ok) remove(tmp);
+    return ok;
+}
+
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap)
 {
-    if (!post || !post->img[0] || !img_path || img_cap < 64) return false;
+    if (!post || !post->img[0] || !img_path || img_cap < 64)
+        return false;
     char ext[8];
-    if (!picco_comics_img_ext(post->img, ext, sizeof(ext))) return false;
+    if (!picco_comics_img_ext(post->img, ext, sizeof(ext)))
+        return false;
+    s_img_cancel = false;
+    /* Cache key includes the 240px proxy spec so old huge
+     * originals cached under the bare hash are never reused. */
     uint32_t h = 2166136261u;
     for (const char *p = post->img; *p; p++) {
         h ^= (unsigned char)*p;
         h *= 16777619u;
     }
+    h ^= 240u;
     mkdir("/sdcard/reddit", 0775);
-    snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.%s",
-             (unsigned long)h, ext);
+    snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.jpg",
+             (unsigned long)h);
     struct stat st;
-    if (stat(img_path, &st) == 0 && st.st_size > 0) {
+    if (stat(img_path, &st) == 0 && st.st_size > 0 &&
+        st.st_size <= 1536 * 1024) {
         FILE *sf = fopen(img_path, "rb");
         uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
         size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
@@ -663,84 +764,46 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         remove(img_path);
         return false;
     }
-
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.part", img_path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return false;
-    esp_http_client_config_t cfg = {
-        .url = post->img,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 15000,
-        .max_redirection_count = 5,
-        .buffer_size = 8192,
-        .buffer_size_tx = 2048,
-    };
+    /* Harry: compress to pixels - wsrv.nl proxy, 240px wide
+     * grayscale q55 baseline JPEG (~tens of KB, upscaled on e-ink).
+     * Firmware-side so it works before any Code.gs redeploy and
+     * with huge original URLs. Direct is the fallback. */
+    char proxy[768];
     {
-        const char *host = strstr(post->img, "://");
-        host = host ? host + 3 : post->img;
-        ESP_LOGI(TAG, "image %.40s ext=%s", host, ext);
-    }
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    bool ok = false;
-    if (cli) {
-        int status = picco_http_open_follow(cli);
-        ESP_LOGI(TAG, "image http %d", status);
-        if (status == 200) {
-            int64_t want = esp_http_client_get_content_length(cli);
-            ESP_LOGI(TAG, "image want %lld", (long long)want);
-            if (want > 3 * 1024 * 1024) {
-                ESP_LOGW(TAG, "image too big, skipping");
-                esp_http_client_cleanup(cli);
-                fclose(f);
-                remove(tmp);
-                return false;
+        const char *src = post->img;
+        if (strncmp(src, "https://", 8) == 0) src += 8;
+        else if (strncmp(src, "http://", 7) == 0) src += 7;
+        size_t w = 0;
+        const char *pre = "https://images.weserv.nl/?url=";
+        while (*pre && w + 1 < sizeof(proxy)) proxy[w++] = *pre++;
+        static const char hex[] = "0123456789ABCDEF";
+        for (const char *p = src; *p && w + 4 < sizeof(proxy); p++) {
+            unsigned char c = (unsigned char)*p;
+            bool keep = (c >= 'a' && c <= 'z') ||
+                        (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' ||
+                        c == '-' || c == '_' || c == '/' ||
+                        c == '~';
+            if (keep) proxy[w++] = (char)c;
+            else {
+                proxy[w++] = '%';
+                proxy[w++] = hex[c >> 4];
+                proxy[w++] = hex[c & 15];
             }
-            char *buf = heap_caps_malloc(8192,
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            unsigned char head[8];
-            size_t head_len = 0;
-            size_t total = 0;
-            ok = buf != NULL;
-            while (ok) {
-                int r = esp_http_client_read(cli, buf, 8192);
-                if (r < 0) { ok = false; break; }
-                if (r == 0) break;
-                if (head_len < sizeof(head)) {
-                    size_t take = sizeof(head) - head_len;
-                    if (take > (size_t)r) take = (size_t)r;
-                    memcpy(head + head_len, buf, take);
-                    head_len += take;
-                }
-                total += (size_t)r;
-                if (total > 3 * 1024 * 1024 ||
-                    fwrite(buf, 1, (size_t)r, f) != (size_t)r)
-                    ok = false;
-            }
-            free(buf);
-            /* A truncated or non-image body must not enter the hash
-             * cache: the stat>0 early-return would reuse it forever. */
-            static const unsigned char png_sig[8] = {
-                0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-            bool magic = (head_len >= 2 && head[0] == 0xFF &&
-                          head[1] == 0xD8) ||
-                         (head_len == sizeof(png_sig) &&
-                          memcmp(head, png_sig, sizeof(png_sig)) == 0);
-            ok = ok && total > 0 && magic &&
-                 (want < 0 || total == (size_t)want);
-            if (!ok)
-                ESP_LOGW(TAG, "image rejected: total %u want %lld magic %d",
-                         (unsigned)total, (long long)want, (int)magic);
         }
-        esp_http_client_cleanup(cli);
+        const char *suf = "&w=240&output=jpg&q=55&gray=1";
+        while (*suf && w + 1 < sizeof(proxy)) proxy[w++] = *suf++;
+        proxy[w] = '\0';
     }
-    if (fclose(f) != 0) ok = false;
+    bool ok = image_attempt(proxy, tmp, "proxy240");
+    if (!ok && !s_img_cancel)
+        ok = image_attempt(post->img, tmp, "direct");
     if (!ok || rename(tmp, img_path) != 0) {
         remove(tmp);
         return false;
     }
-    /* Progressive JPEG (SOF2) / interlaced PNG render blank with
-     * tjpgd: sniff, drop the cache file, let the UI skip on. */
     {
         FILE *sf = fopen(img_path, "rb");
         uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
@@ -761,6 +824,52 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     prune_image_cache(img_path);
     return true;
 }
+int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
+                                     picco_reddit_comment_t *out,
+                                     int max_comments, int offset,
+                                     bool *more)
+{
+    if (more) *more = false;
+    if (!post || !out || max_comments <= 0) return 0;
+    if (offset < 0) offset = 0;
+    if (post->rid[0]) {
+        bool rid_ok = true;
+        for (const char *p = post->rid; *p; p++) {
+            bool id_char = (*p >= 'A' && *p <= 'Z') ||
+                           (*p >= 'a' && *p <= 'z') ||
+                           (*p >= '0' && *p <= '9') || *p == '_';
+            if (!id_char) { rid_ok = false; break; }
+        }
+        if (!rid_ok) return 0;
+        char extra[64];
+        snprintf(extra, sizeof(extra), "&id=%.15s&offset=%d",
+                 post->rid, offset);
+        char *gas = picco_gas_get("reddit_comments", extra, 25000);
+        if (!gas) return 0;
+        int gn = picco_reddit_parse_gas_comments(gas, out, max_comments);
+        /* Code.gs reports whether more exist past this batch. */
+        if (more && gn >= max_comments &&
+            strstr(gas, "\"more\":true")) *more = true;
+        else if (more && gn >= max_comments && offset == 0 &&
+                 !strstr(gas, "\"more\""))
+            *more = true;   /* old Code.gs: full batch, assume more */
+        free(gas);
+        return gn > 0 ? gn : 0;
+    }
+    if (post->id <= 0) return 0;
+    char url[192];
+    snprintf(url, sizeof(url),
+             "https://lemmy.world/api/v3/comment/list"
+             "?post_id=%d&sort=Top&limit=%d&page=%d&type_=All",
+             post->id, max_comments, offset / max_comments + 1);
+    char *json = picco_http_get(url, 15000);
+    if (!json) return 0;
+    int n = picco_reddit_parse_comments(json, out, max_comments);
+    free(json);
+    if (more && n >= max_comments) *more = true;
+    return n;
+}
+
 int picco_reddit_fetch_comments(picco_reddit_post_t *post)
 {
     if (!post) return 0;
