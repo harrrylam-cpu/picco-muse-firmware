@@ -554,6 +554,8 @@ static void manga_compute_read_states(void)
 
 static int s_opds_srv = 0;
 static picco_opds_entry_t *s_opds_entries;
+static picco_opds_entry_t *s_opds_scratch;  /* worker fills, then swaps:
+    rendering the live list mid-fetch showed torn title/author rows */
 static int s_opds_count = 0;
 static char s_opds_status[96] = "Tap a chip - no typing needed";
 static int s_opds_offset = 0;
@@ -3069,19 +3071,40 @@ static void opds_worker(void *arg)
     OpdsJob *job = static_cast<OpdsJob *>(arg);
     if (job->is_download) {
         char saved[160] = {0};
-        if (picco_opds_download(&job->entry, saved, sizeof(saved)) == ESP_OK) {
-            snprintf(s_opds_status, sizeof(s_opds_status), "Saved: %.60s", saved);
+        bool already = false;
+        if (picco_opds_download(&job->entry, saved, sizeof(saved),
+                                &already) == ESP_OK) {
+            const char *base = strrchr(saved, '/');
+            snprintf(s_opds_status, sizeof(s_opds_status), "%s: %.60s",
+                     already ? "Already have it" : "Saved",
+                     base ? base + 1 : saved);
         } else {
             strlcpy(s_opds_status, "Download failed (check Wi-Fi/SD)", sizeof(s_opds_status));
         }
     } else {
         int n = 0;
+        picco_opds_entry_t *fill = s_opds_scratch ? s_opds_scratch
+                                                  : s_opds_entries;
         esp_err_t err = job->is_search
-                            ? picco_opds_search(job->srv_idx, job->query, s_opds_entries, PICCO_OPDS_MAX_ENTRIES, &n)
-                            : picco_opds_fetch(job->query, s_opds_entries, PICCO_OPDS_MAX_ENTRIES, &n);
+                            ? picco_opds_search(job->srv_idx, job->query, fill, PICCO_OPDS_MAX_ENTRIES, &n)
+                            : picco_opds_fetch(job->query, fill, PICCO_OPDS_MAX_ENTRIES, &n);
         if (err == ESP_OK) {
+            if (fill == s_opds_scratch) {   /* publish whole list at once;
+                a failed fetch keeps the previous list on screen */
+                picco_opds_entry_t *tmp = s_opds_entries;
+                s_opds_entries = s_opds_scratch;
+                s_opds_scratch = tmp;
+            }
             s_opds_count = n;
-            snprintf(s_opds_status, sizeof(s_opds_status), "%d result(s)", n);
+            if (n == 0)
+                strlcpy(s_opds_status, "No results - tap a chip or Search",
+                        sizeof(s_opds_status));
+            else if (n >= PICCO_OPDS_MAX_ENTRIES)
+                snprintf(s_opds_status, sizeof(s_opds_status),
+                         "First %d results", n);
+            else
+                snprintf(s_opds_status, sizeof(s_opds_status),
+                         "%d result%s", n, n == 1 ? "" : "s");
         } else {
             snprintf(s_opds_status, sizeof(s_opds_status),
                      err == ESP_ERR_NOT_ALLOWED ? "This catalog needs a membership/login"
@@ -3095,28 +3118,28 @@ static void opds_worker(void *arg)
     picco_task_exit();
 }
 
-static void start_opds_job(OpdsJob *job, const char *status_msg)
+static bool start_opds_job(OpdsJob *job, const char *status_msg)
 {
-    if (!job->is_download) s_opds_offset = 0;  /* new list, first page:
-        a stale offset past a shorter result showed a blank page */
     if (s_opds_busy) {
         delete job;
-        return;
+        return false;
     }
     if (!heavy_gate("Catalog")) {
         delete job;
         strlcpy(s_opds_status, "Busy - another download is running, try again",
                 sizeof(s_opds_status));
         request_draw();
-        return;
+        return false;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_CATALOG)) {
         delete job;
         strlcpy(s_opds_status, "Busy - another download is running, try again",
                 sizeof(s_opds_status));
         request_draw();
-        return;
+        return false;
     }
+    if (!job->is_download) s_opds_offset = 0;  /* new list, first page:
+        a stale offset past a shorter result showed a blank page */
     s_opds_busy = true;
     strlcpy(s_opds_status, status_msg, sizeof(s_opds_status));
     request_draw();
@@ -3125,7 +3148,10 @@ static void start_opds_job(OpdsJob *job, const char *status_msg)
         picco_heavy_release(PICCO_HEAVY_CATALOG);
         s_opds_busy = false;
         strlcpy(s_opds_status, "Out of memory", sizeof(s_opds_status));
+        request_draw();
+        return false;
     }
+    return true;
 }
 
 struct MdJob {
@@ -6761,13 +6787,15 @@ static void opds_preset_tap(int i)
     const OpdsPreset &pr = OPDS_PRESETS[i];
     auto *job = new OpdsJob{};
     job->srv_idx = 0;  /* Gutenberg presets */
-    s_opds_srv = 0;
-    s_opds_offset = 0;
     job->is_search = pr.kind == 1;
     strlcpy(job->query, pr.query, sizeof(job->query));
     char msg[64];
     snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
-    start_opds_job(job, msg);
+    if (start_opds_job(job, msg)) {   /* refused job must not relabel
+                                         the previous server's list */
+        s_opds_srv = 0;
+        s_opds_offset = 0;
+    }
 }
 static void draw_preset_chips(Screen &screen, const char *const labels[15], int y)
 {
@@ -14132,6 +14160,8 @@ static void render_opds(Screen &screen)
     if (s_opds_offset < 0) s_opds_offset = 0;
     if (s_opds_count > 0 && s_opds_offset >= s_opds_count)
         s_opds_offset = ((s_opds_count - 1) / OPDS_PER_PAGE) * OPDS_PER_PAGE;
+    if (s_opds_srv < 0 || s_opds_srv >= picco_opds_server_count())
+        s_opds_srv = 0;
     const picco_opds_server_t *srv = picco_opds_get_server(s_opds_srv);
     char srv_lbl[64];
     ellipsize_to(srv_lbl, sizeof(srv_lbl), FONT_M16,
@@ -14158,17 +14188,27 @@ static void render_opds(Screen &screen)
         Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
         auto &t = screen.frame().target();
         t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char raw[96], line1[96];
-        snprintf(raw, sizeof(raw), "%s%s", e.is_download ? "[DL] " : "> ", e.title);
-        ellipsize_to(line1, sizeof(line1), FONT_M16, raw, r.width - 24);
+        char line1[96];
+        ellipsize_to(line1, sizeof(line1), FONT_M16, e.title, r.width - 24);
         draw_text(r.x + 12, r.y + 12, FONT_M16, line1);
-        if (e.author[0]) {
-            char auth[80];
-            ellipsize_to(auth, sizeof(auth), FONT_M14, e.author, r.width - 24);
+        {
+            char sub[96], auth[80];
+            if (e.author[0])
+                snprintf(sub, sizeof(sub), "%s - %s", e.author,
+                         e.is_download ? "tap to download" : "tap to open");
+            else
+                strlcpy(sub, e.is_download ? "Tap to download"
+                                            : "Tap to open section",
+                        sizeof(sub));
+            ellipsize_to(auth, sizeof(auth), FONT_M14, sub, r.width - 24);
             draw_text(r.x + 12, r.y + 40, FONT_M14, auth, Color::DarkGray);
         }
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
     }
+    if (s_opds_count == 0 && !s_opds_busy)
+        draw_text_centered(g_w / 2, 360, FONT_M14,
+                           "Nothing here yet - tap a chip above",
+                           Color::DarkGray);
     if (s_opds_count > OPDS_PER_PAGE) {
         const int fy = g_h - 68;
         if (s_opds_offset > 0)
@@ -17055,7 +17095,13 @@ static void activate_tile(int idx)
         open_assistant();   /* Gemini through your Apps Script; it says what to set up if it isn't */
         break;
     case HI_CATALOG:
-        picco_opds_init();
+        /* Re-apply Sources catalogs too: plain init wiped them, so a
+         * catalog switched on in Sources vanished on opening Catalog.
+         * Not while a job runs: it reads the server list. */
+        if (!s_opds_busy) {
+            picco_sources_apply_catalogs();
+            if (s_opds_srv >= picco_opds_server_count()) s_opds_srv = 0;
+        }
         enter_page(HUB_OPDS);
         if (s_opds_count == 0 && picco_opds_get_server(s_opds_srv)) {
             auto *job = new OpdsJob{};
@@ -17633,13 +17679,14 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     }
     case ACT_PICCO_OPDS_SRV_NEXT:
+        if (s_opds_busy) { toast("Still loading"); request_draw(); break; }
         if (picco_opds_server_count() > 0) {
-            s_opds_srv = (s_opds_srv + 1) % picco_opds_server_count();
-            s_opds_offset = 0;
+            int next = (s_opds_srv + 1) % picco_opds_server_count();
             auto *job = new OpdsJob{};
-            job->srv_idx = s_opds_srv;
-            strlcpy(job->query, picco_opds_get_server(s_opds_srv)->url, sizeof(job->query));
-            start_opds_job(job, "Loading catalog...");
+            job->srv_idx = next;
+            strlcpy(job->query, picco_opds_get_server(next)->url, sizeof(job->query));
+            if (start_opds_job(job, "Loading catalog..."))
+                s_opds_srv = next;   /* refused: keep label with its list */
         }
         break;
     case ACT_PICCO_MD_OPEN:
@@ -17653,6 +17700,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             if (md_cancel_if_downloading()) break;   /* the Cancel slot */
             if (s_md_busy) toast("Still loading");
             else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
+        } else if (s_opds_busy) {
+            toast("Still loading");
+            request_draw();
         } else {
             open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
         }
@@ -17814,6 +17864,18 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
     if (idx < 0 || idx >= s_opds_count) return;
     auto *job = new OpdsJob{};
     job->srv_idx = s_opds_srv;
+    if (s_opds_entries[idx].is_download &&
+        (!picco_sd_mounted() ||
+         picco_usbdrive_state() != PICCO_USBDRIVE_OFF)) {
+        delete job;
+        strlcpy(s_opds_status,
+                picco_usbdrive_state() != PICCO_USBDRIVE_OFF
+                    ? "USB drive is on - eject it before downloading"
+                    : "Insert a microSD card to download",
+                sizeof(s_opds_status));
+        request_draw();
+        return;
+    }
     if (s_opds_entries[idx].is_download) {
         job->is_download = true;
         job->entry = s_opds_entries[idx];
@@ -17842,6 +17904,8 @@ void picco_hub_setup(App &app)
         s_items = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t), MALLOC_CAP_SPIRAM);
     if (!s_opds_entries)
         s_opds_entries = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
+    if (!s_opds_scratch)
+        s_opds_scratch = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
     if (!s_key_q) s_key_q = xQueueCreate(8, sizeof(uint8_t));
     /* Boot-loop guard first: count this start-up before anything that
      * could crash (SD/JSON parsing included), and skip the automatic

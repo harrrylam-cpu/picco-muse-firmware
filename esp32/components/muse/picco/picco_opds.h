@@ -41,7 +41,9 @@ esp_err_t picco_opds_search(int server_idx, const char *query,
                             picco_opds_entry_t *out, int max_out, int *out_count);
 
 /* Download an acquisition URL directly to /sdcard/books/ (or /sdcard/manga/ if .cbz). */
-esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path, size_t path_cap);
+/* already (optional): same-size copy already on the card, nothing fetched. */
+esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path, size_t path_cap,
+                              bool *already);
 
 #ifdef __cplusplus
 }

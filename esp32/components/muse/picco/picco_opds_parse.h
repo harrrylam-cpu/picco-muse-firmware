@@ -227,3 +227,62 @@ static inline bool picco_opds_resolve(const char *base, const char *href,
     strcpy(out, tmp);
     return true;
 }
+
+/* Collapse whitespace/control runs to single spaces, trim ends.
+ * Feed titles/authors often arrive indented across lines; a raw
+ * newline in a row label breaks the one-line layout. */
+static inline void picco_opds_clean_text(char *s)
+{
+    char *r = s, *w = s;
+    bool space = false;
+    while (*r) {
+        unsigned char c = (unsigned char)*r++;
+        if (c <= ' ' || c == 0x7f) { space = w > s; continue; }
+        if (space) { *w++ = ' '; space = false; }
+        *w++ = (char)c;
+    }
+    *w = '\0';
+}
+
+/* http(s) URL with a host and no spaces/controls (request-line
+ * safe). Scheme is case-insensitive. */
+static inline bool picco_opds_url_ok(const char *url)
+{
+    if (!url) return false;
+    size_t sl = 0;
+    const char *schemes[2] = {"https://", "http://"};
+    for (int k = 0; k < 2 && !sl; k++) {
+        size_t i = 0;
+        while (schemes[k][i] && url[i] &&
+               (url[i] | 0x20) == schemes[k][i]) i++;
+        if (!schemes[k][i]) sl = i;
+    }
+    if (!sl || !url[sl] || url[sl] == '/' || url[sl] == '?' ||
+        url[sl] == '#')
+        return false;
+    for (const char *t = url; *t; t++)
+        if ((unsigned char)*t <= ' ' || *t == 0x7f) return false;
+    return true;
+}
+
+/* Download file extension from the href path suffix (query/fragment
+ * ignored): cbz/pdf keep their type, everything else is epub. A
+ * PDF-only catalog saved as .epub failed the zip check and looked
+ * like a network error. */
+static inline const char *picco_opds_download_ext(const char *href)
+{
+    if (!href) return "epub";
+    size_t hlen = 0;
+    while (href[hlen] && href[hlen] != '?' && href[hlen] != '#') hlen++;
+    const char *exts[3] = {"cbz", "pdf", "epub"};
+    for (int k = 0; k < 3; k++) {
+        if (hlen < 4) break;
+        const char *tail = href + hlen - 4;
+        if (tail[0] != '.') continue;
+        bool m = true;
+        for (int i = 0; i < 3; i++)
+            if ((tail[1 + i] | 0x20) != exts[k][i]) m = false;
+        if (m) return exts[k];
+    }
+    return "epub";
+}

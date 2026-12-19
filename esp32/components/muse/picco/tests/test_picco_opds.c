@@ -78,6 +78,32 @@ int main(void)
     char small[16];
     assert(!picco_opds_resolve(b, "ebooks/123.epub", small, sizeof(small)));
     assert(small[0] == '\0');
+    /* Clean text: indented multi-line titles become one line. */
+    {
+        char c[64];
+        strcpy(c, "  The\n\t  Time   Machine \r\n");
+        picco_opds_clean_text(c);
+        assert(!strcmp(c, "The Time Machine"));
+        strcpy(c, " \n\t ");
+        picco_opds_clean_text(c);
+        assert(!strcmp(c, ""));
+        strcpy(c, "caf\xc3\xa9  noir");
+        picco_opds_clean_text(c);
+        assert(!strcmp(c, "caf\xc3\xa9 noir"));
+    }
+    /* URL ok: scheme case forgiven, host required, no spaces. */
+    assert(picco_opds_url_ok("HTTPS://example.com/opds"));
+    assert(picco_opds_url_ok("http://192.168.1.5:8080/opds"));
+    assert(!picco_opds_url_ok("https:///opds"));
+    assert(!picco_opds_url_ok("ftp://example.com/opds"));
+    assert(!picco_opds_url_ok("https://exa mple.com/"));
+    assert(!picco_opds_url_ok(NULL));
+    /* Download ext from path suffix only. */
+    assert(!strcmp(picco_opds_download_ext("https://h/a.PDF?x=.epub"), "pdf"));
+    assert(!strcmp(picco_opds_download_ext("https://h/a.cbz#frag"), "cbz"));
+    assert(!strcmp(picco_opds_download_ext("https://h/a.epub"), "epub"));
+    assert(!strcmp(picco_opds_download_ext("https://h/dl?id=3"), "epub"));
+    assert(!strcmp(picco_opds_download_ext("https://h/x.pdfx"), "epub"));
     printf("opds parse tests ok\n");
     return 0;
 }
