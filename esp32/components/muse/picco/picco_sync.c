@@ -382,7 +382,7 @@ uint32_t picco_sync_last_time(void)
 
 static void sizes_free(void);
 static void note_sync_time_cb(void *arg);
-static void note_sync_time(void) { picco_on_internal_stack(note_sync_time_cb, NULL); }   /* NVS = flash */
+static void note_sync_time(void) { (void)picco_on_internal_stack(note_sync_time_cb, NULL); }   /* NVS = flash */
 
 static void note_sync_time_cb(void *arg)
 {
@@ -1091,7 +1091,7 @@ static void sync_task(void *arg)
     bool refresh_rss = (arg != NULL);
     /* NVS reads touch flash too, and flash access switches the cache (and a
      * PSRAM stack) off: run it on an internal stack. */
-    picco_on_internal_stack(load_config_cb, NULL);
+    (void)picco_on_internal_stack(load_config_cb, NULL);   /* skipped = in-RAM/default config */
 
     if (!picco_sd_mounted()) {
         finish(false, "No microSD card");

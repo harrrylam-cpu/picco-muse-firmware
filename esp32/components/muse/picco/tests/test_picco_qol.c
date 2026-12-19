@@ -52,6 +52,8 @@ int main(void)
     assert(picco_qol_resume_page(16));       /* mini-app */
     assert(!picco_qol_resume_page(0));       /* Home */
     assert(!picco_qol_resume_page(30));      /* BT Remote: no silent BLE */
+    assert(!picco_qol_resume_page(38));      /* Glasses: no silent BLE */
+    assert(picco_qol_resume_page(39));       /* Reddit picker resumes */
     assert(!picco_qol_resume_page(9));       /* Boot */
     assert(!picco_qol_resume_page(99));
     puts("qol ok");

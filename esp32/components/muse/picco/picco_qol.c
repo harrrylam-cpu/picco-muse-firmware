@@ -69,12 +69,14 @@ bool picco_qol_resume_page(int page)
     /* HubPage: LIST=1 TEXT=2 MANGA=3 APPS=14 APP=16 PET=19 COMICS=23
      * TETRIS=24 WORDS=25 CANTONESE=26 LOCK=27 STOCKS=28 STORY=29
      * SAYS=31 PUZZLE=32 DRAW=33 POMO=34 HIGHLIGHTS=35 STATS=36
-     * MAPS=37. Never boot/sleep/safe/keyboard/opening/pair/btremote
-     * (BLE must not silently re-advertise after a crash). */
+     * MAPS=37 REDDIT=39. Never boot/sleep/safe/keyboard/opening/pair/
+     * btremote(30)/glasses(38): BLE must not silently re-advertise
+     * after a crash. */
     switch (page) {
     case 1: case 2: case 3: case 14: case 16: case 19: case 23:
     case 24: case 25: case 26: case 27: case 28: case 29:
     case 31: case 32: case 33: case 34: case 35: case 36: case 37:
+    case 39:
         return true;
     default:
         return false;

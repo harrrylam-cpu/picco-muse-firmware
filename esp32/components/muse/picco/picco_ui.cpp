@@ -821,7 +821,7 @@ static int s_connect_focus = 0;
 /* Apps and the Store */
 struct AppEntry { char path[96]; char name[48]; char type[16]; };
 static EXT_RAM_BSS_ATTR AppEntry s_apps[48];
-static int s_app_count = 0, s_apps_focus = 0, s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
+static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static int s_store_preview[2] = {-1, -1};   /* store indices shown in Apps & Store's Get-more rows */
 static HubPage s_updates_return = HUB_CONNECT;   /* Back from Updates: Connect, or Home via its tile */
@@ -1381,12 +1381,19 @@ static void save_ui_state(void)
     remember_progress();
     HubPage p = s_page;
     if (!picco_qol_resume_page((int)p)) p = HUB_HOME;
-    /* Which app to reopen: synthetic type or mini-app path. */
-    if (s_apps_focus >= 0 && s_apps_focus < s_app_count &&
-        (p == HUB_APP || (p >= HUB_TETRIS && p <= HUB_GLASSES)))
+    /* Which app to reopen: synthetic type or mini-app path. Pages that
+     * are not app-backed (Comics/Pet/Apps/Home/...) clear it, or a stale
+     * app from an earlier sleep would reopen instead of that page.
+     * BT Remote/Glasses excluded: BLE must not silently re-advertise. */
+    bool app_page = p == HUB_APP ||
+                    (p >= HUB_TETRIS && p <= HUB_REDDIT &&
+                     p != HUB_BTREMOTE && p != HUB_GLASSES);
+    if (app_page && s_apps_focus >= 0 && s_apps_focus < s_app_count)
         strlcpy(s_resume_app, s_apps[s_apps_focus].path[0]
                 ? s_apps[s_apps_focus].path : s_apps[s_apps_focus].type,
                 sizeof(s_resume_app));
+    else
+        s_resume_app[0] = '\0';
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, "page", (uint8_t)p);
@@ -4575,6 +4582,7 @@ static void save_app_state(void)
 static void open_app(int i)
 {
     if (i < 0 || i >= s_app_count) return;
+    s_apps_focus = i;   /* resume records the app actually opened */
     if (strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return; }
     if (strcmp(s_apps[i].type, "words") == 0) { open_words(); return; }
     if (strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return; }

@@ -79,12 +79,14 @@ static inline void picco_internal_call_cb(void *p)
     xSemaphoreGive(c->done);
 }
 
-/* Run fn(arg) where flash writes are safe, and wait for it. */
-static inline void picco_on_internal_stack(void (*fn)(void *), void *arg)
+/* Run fn(arg) where flash writes are safe, and wait for it.
+ * Returns true only if fn actually ran: callers whose state would
+ * otherwise claim success (OTA, pin, trial) must check it. */
+static inline bool picco_on_internal_stack(void (*fn)(void *), void *arg)
 {
     if (picco_flash_safe_here()) {
         fn(arg);
-        return;
+        return true;
     }
     picco_internal_call_t c = {fn, arg, xSemaphoreCreateBinary()};
     esp_timer_handle_t t = NULL;
@@ -95,11 +97,14 @@ static inline void picco_on_internal_stack(void (*fn)(void *), void *arg)
     ta.dispatch_method = ESP_TIMER_TASK;
     ta.name = "picco_flash";
     ta.skip_unhandled_events = false;
+    bool ran = false;
     if (!c.done || esp_timer_create(&ta, &t) != ESP_OK || esp_timer_start_once(t, 0) != ESP_OK) {
         ESP_LOGE("picco.task", "couldn't hand a flash write to the timer task; skipped");
     } else {
         xSemaphoreTake(c.done, portMAX_DELAY);
+        ran = true;
     }
     if (t) esp_timer_delete(t);
     if (c.done) vSemaphoreDelete(c.done);
+    return ran;
 }

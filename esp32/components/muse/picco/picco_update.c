@@ -7,6 +7,7 @@
 #include "picco_usbdrive.h"
 #include "muse_state.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +41,7 @@ static size_t s_size;
  * public list in s_st.versions so an install-by-index needs no refetch. */
 static struct { char url[256]; char sha[65]; size_t size; } s_ver_dl[PICCO_UPDATE_VERSIONS_MAX];
 static picco_update_status_t s_st;
-static volatile bool s_busy;
+static _Atomic bool s_busy;
 
 static void set_status(const char *msg)
 {
@@ -74,7 +75,8 @@ static void ota_call_cb(void *arg)
 static esp_err_t ota_op(ota_call_t *c, int op)
 {
     c->op = op;
-    picco_on_internal_stack(ota_call_cb, c);
+    c->err = ESP_FAIL;   /* a skipped hop must never read as ESP_OK */
+    if (!picco_on_internal_stack(ota_call_cb, c)) return ESP_FAIL;
     return c->err;
 }
 
@@ -98,23 +100,32 @@ static void pin_load(void)
     }
 }
 
-typedef struct { char version[40]; } pin_arg_t;
+typedef struct { char version[40]; esp_err_t err; } pin_arg_t;
 static void pin_write_cb(void *a)
 {
     pin_arg_t *t = (pin_arg_t *)a;
     nvs_handle_t h;
-    if (nvs_open("picco_ota", NVS_READWRITE, &h) != ESP_OK) return;
-    if (t->version[0]) nvs_set_str(h, "pin", t->version);
-    else nvs_erase_key(h, "pin");
-    nvs_commit(h);
+    t->err = nvs_open("picco_ota", NVS_READWRITE, &h);
+    if (t->err != ESP_OK) return;
+    t->err = t->version[0] ? nvs_set_str(h, "pin", t->version)
+                           : nvs_erase_key(h, "pin");
+    if (t->err == ESP_ERR_NVS_NOT_FOUND && !t->version[0]) t->err = ESP_OK;
+    if (t->err == ESP_OK) t->err = nvs_commit(h);
     nvs_close(h);
 }
 
 esp_err_t picco_update_set_pin(const char *version)
 {
-    pin_arg_t t = {0};
+    /* A truncated pin never matches a downloadable build and would
+     * silently hold auto-update off: reject instead of truncating. */
+    if (version && strlen(version) >= sizeof(((pin_arg_t *)0)->version))
+        return ESP_ERR_INVALID_ARG;
+    pin_arg_t t = {.err = ESP_FAIL};
     if (version) strlcpy(t.version, version, sizeof(t.version));
-    picco_on_internal_stack(pin_write_cb, &t);
+    if (!picco_on_internal_stack(pin_write_cb, &t) || t.err != ESP_OK) {
+        ESP_LOGE(TAG, "pin write failed; keeping pin '%s'", s_st.pin_version);
+        return t.err != ESP_OK ? t.err : ESP_FAIL;
+    }
     strlcpy(s_st.pin_version, t.version, sizeof(s_st.pin_version));
     ESP_LOGI(TAG, "%s", t.version[0] ? "pinned to a version" : "unpinned: following latest");
     return ESP_OK;
@@ -147,18 +158,31 @@ static void prev_slot_probe(void)
 
 /* ─── Trial boots and rollback (NVS "picco_ota") ──────────────────────────── */
 
-static void nvs_trial_set(uint8_t boots, const char *prev_label)
+static esp_err_t nvs_trial_set(uint8_t boots, const char *prev_label)
 {
     nvs_handle_t h;
-    if (nvs_open("picco_ota", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, "trial", boots);
-    if (prev_label) nvs_set_str(h, "prev", prev_label);
-    nvs_commit(h);
+    esp_err_t e = nvs_open("picco_ota", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_u8(h, "trial", boots);
+    if (e == ESP_OK && prev_label) e = nvs_set_str(h, "prev", prev_label);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
+    return e;
 }
 
-typedef struct { uint8_t boots; const char *prev; } trial_arg_t;
-static void trial_cb(void *a) { trial_arg_t *t = (trial_arg_t *)a; nvs_trial_set(t->boots, t->prev); }
+typedef struct { uint8_t boots; const char *prev; esp_err_t err; } trial_arg_t;
+static void trial_cb(void *a)
+{
+    trial_arg_t *t = (trial_arg_t *)a;
+    t->err = nvs_trial_set(t->boots, t->prev);
+}
+
+/* Write the trial record where flash is safe; false = not written. */
+static bool trial_write(trial_arg_t *t)
+{
+    t->err = ESP_FAIL;
+    return picco_on_internal_stack(trial_cb, t) && t->err == ESP_OK;
+}
 
 static bool s_on_trial;
 
@@ -206,9 +230,13 @@ void picco_update_boot_check(void)
 void picco_update_mark_healthy(void)
 {
     if (!s_on_trial) return;
+    static int64_t last_try_us;
+    int64_t now_us = esp_timer_get_time();
+    if (last_try_us && now_us - last_try_us < 10000000) return;
+    last_try_us = now_us;
+    trial_arg_t t = {0, NULL, ESP_FAIL};
+    if (!trial_write(&t)) return;   /* keep s_on_trial: retry next call */
     s_on_trial = false;
-    trial_arg_t t = {0, NULL};
-    picco_on_internal_stack(trial_cb, &t);
     ESP_LOGI(TAG, "new firmware works: trial over");
 }
 
@@ -322,6 +350,7 @@ static bool manifest_ok(const cJSON *j, char *ver, size_t ver_cap, char *url, si
  * CI keeps the last N builds there (see workflow). Absent today = no list. */
 static void fetch_versions(void)
 {
+    s_st.version_count = 0;   /* never present a stale list as current */
     char url[200];
     snprintf(url, sizeof(url), "https://github.com/%s/releases/download/%s/versions.json", s_repo, CHANNEL_TAG);
     char *body = http_get_text(url, 8192);
@@ -394,7 +423,7 @@ static void fetch_remote_pin(void)
 
 static esp_err_t do_check(void)
 {
-    picco_on_internal_stack(load_repo_cb, NULL);   /* an NVS read is a flash read */
+    (void)picco_on_internal_stack(load_repo_cb, NULL);   /* skipped = defaults, benign */
     s_st.ota_ready = ota_ready();
     char url[200];
     snprintf(url, sizeof(url), "https://github.com/%s/releases/download/%s/latest.json", s_repo, CHANNEL_TAG);
@@ -567,11 +596,14 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Update didn't pass its checks; nothing changed");
         return ESP_FAIL;
     }
-    trial_arg_t t = {1, run->label};
-    picco_on_internal_stack(trial_cb, &t);
+    trial_arg_t t = {1, run->label, ESP_FAIL};
+    if (!trial_write(&t)) {   /* no rollback record: do not switch slots */
+        set_status("Couldn't record the trial boot; nothing changed");
+        return ESP_FAIL;
+    }
     if (ota_op(&oc, 4) != ESP_OK) {
         t.boots = 0;
-        picco_on_internal_stack(trial_cb, &t);
+        (void)trial_write(&t);
         set_status("Couldn't switch to the update");
         return ESP_FAIL;
     }
@@ -585,12 +617,21 @@ static esp_err_t do_install_target(bool quiet)
     return ESP_OK;
 }
 
-esp_err_t picco_update_install_blocking(bool quiet)
+/* Caller must already hold s_busy (spawn) — see install_blocking. */
+static esp_err_t install_blocking_claimed(bool quiet)
 {
     s_st.running = true;
     s_st.progress = 0;
     esp_err_t e = do_install(quiet);
     s_st.running = false;
+    return e;
+}
+
+esp_err_t picco_update_install_blocking(bool quiet)
+{
+    if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
+    esp_err_t e = install_blocking_claimed(quiet);
+    atomic_store(&s_busy, false);
     return e;
 }
 
@@ -600,23 +641,22 @@ static void task_check(void *arg)
     s_st.running = true;
     do_check();
     s_st.running = false;
-    s_busy = false;
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
 static void task_install(void *arg)
 {
-    picco_update_install_blocking(arg != NULL);
-    s_busy = false;
+    install_blocking_claimed(arg != NULL);   /* spawn already claimed s_busy */
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
 static esp_err_t spawn(TaskFunction_t fn, const char *name, void *arg)
 {
-    if (s_busy) return ESP_ERR_INVALID_STATE;
-    s_busy = true;
+    if (atomic_exchange(&s_busy, true)) return ESP_ERR_INVALID_STATE;
     if (!picco_task_spawn(fn, name, 8192, arg, 4)) {
-        s_busy = false;
+        atomic_store(&s_busy, false);
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;
     }
@@ -638,11 +678,13 @@ static void task_install_version(void *arg)
         strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url));
         strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha));
         s_size = s_ver_dl[idx].size;
-        picco_update_set_pin(s_st.versions[idx].version);
-        do_install_target(false);
+        if (picco_update_set_pin(s_st.versions[idx].version) != ESP_OK)
+            set_status("Couldn't pin that version; not installing");
+        else
+            do_install_target(false);
     }
     s_st.running = false;
-    s_busy = false;
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
@@ -676,13 +718,14 @@ static void task_revert(void *arg)
     } else if (!ota_ready()) {
         set_status("Revert needs the two-slot table");
     } else {
-        picco_update_set_pin(s_st.prev_version);
-        trial_arg_t t = {1, run->label};
-        picco_on_internal_stack(trial_cb, &t);
+        trial_arg_t t = {1, run->label, ESP_FAIL};
         ota_call_t oc = {.part = next};
-        if (ota_op(&oc, 4) != ESP_OK) {
+        if (picco_update_set_pin(s_st.prev_version) != ESP_OK ||
+            !trial_write(&t)) {
+            set_status("Couldn't record the revert; nothing changed");
+        } else if (ota_op(&oc, 4) != ESP_OK) {
             t.boots = 0;
-            picco_on_internal_stack(trial_cb, &t);
+            (void)trial_write(&t);
             set_status("Couldn't switch to the previous build");
         } else {
             set_status("Reverting. Restarting...");
@@ -691,7 +734,7 @@ static void task_revert(void *arg)
         }
     }
     s_st.running = false;
-    s_busy = false;
+    atomic_store(&s_busy, false);
     picco_task_exit();
 }
 
