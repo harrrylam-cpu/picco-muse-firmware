@@ -170,6 +170,7 @@ static void copy_trim(char *out, size_t cap, const char *begin, const char *end)
     if (n >= cap) n = utf8_trim_len(begin, cap - 1);
     memcpy(out, begin, n);
     out[n] = '\0';
+    sanitize_line(out);   /* controls -> spaces, split tail dropped */
 }
 
 static bool line_is(const char *p, const char *word)
@@ -267,6 +268,7 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
                    (t[5] == ':' || isdigit((unsigned char)t[5]) ||
                     (t[5] == ' ' && t + 6 <= eol &&
                      isdigit((unsigned char)t[6])))) {
+            bool accepted = false;
             const char *colon = t;
             while (colon < eol && *colon != ':') colon++;
             if (colon < eol) {
@@ -275,21 +277,29 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
                 int slot = out->panel_count;
                 const char *d = t + 5;
                 while (d < colon && (*d == ' ' || *d == '*')) d++;
-                if (d < colon && isdigit((unsigned char)*d))
-                    slot = *d - '1';
+                bool numbered = false;
+                if (d < colon && isdigit((unsigned char)*d)) {
+                    /* "PANEL 12:" / "PANEL 0:" are not frames 1-4 */
+                    numbered = d + 1 >= colon || d[1] == ' ' || d[1] == '*';
+                    slot = numbered ? *d - '1' : -1;
+                }
                 if (slot >= 0 && slot < PICCO_STORY_MAX_PANELS &&
                     !out->panels[slot][0]) {
                     copy_trim(out->panels[slot],
                               sizeof(out->panels[0]), colon + 1, eol);
-                    if (out->panels[slot][0] &&
-                        slot + 1 > out->panel_count)
-                        out->panel_count = (uint8_t)(slot + 1);
+                    if (out->panels[slot][0]) {
+                        accepted = true;
+                        if (slot + 1 > out->panel_count)
+                            out->panel_count = (uint8_t)(slot + 1);
+                    }
                 }
             }
-            /* panel text still lands in body below */
+            /* Only an accepted panel lands in body: a duplicate or
+             * out-of-range panel line used to append anyway, so the
+             * cached body disagreed with the frames shown. */
             blank_pending = false;
             const char *src = colon < eol ? colon + 1 : t;
-            if (body_used + 2 < sizeof(out->body)) {
+            if (accepted && body_used + 2 < sizeof(out->body)) {
                 if (body_used) out->body[body_used++] = '\n';
                 char tmp[PICCO_STORY_PANEL_MAX];
                 copy_trim(tmp, sizeof(tmp), src, eol);
@@ -332,6 +342,9 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
                      out->body[n - 1] == '\r'))
             out->body[--n] = '\0';
     }
+    for (char *b = out->body; *b; b++)
+        if ((unsigned char)*b < 0x20 && *b != '\n') *b = ' ';
+        else if ((unsigned char)*b == 0x7F) *b = ' ';
     if (!out->body[0] && !out->panel_count) {
         /* A reply with only options/title is not a chapter. */
         copy_trim(out->body, sizeof(out->body), reply, body_end);
@@ -352,16 +365,47 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
             if (!eol) eol = q + strlen(q);
             const char *t = marker_at(q, eol);
             bool marked = false;
-            if (isdigit((unsigned char)*t)) {
+            /* marker_at eats a leading '*', so a "* choice" bullet
+             * must be spotted on the raw line. */
+            const char *raw = q;
+            while (raw < eol && (*raw == ' ' || *raw == '\t')) raw++;
+            if (raw + 1 < eol && *raw == '*' &&
+                (raw[1] == ' ' || raw[1] == '\t')) {
+                t = raw + 1;
+                marked = true;
+            }
+            if (!marked && isdigit((unsigned char)*t)) {
                 while (t < eol && isdigit((unsigned char)*t)) t++;
-                if (t < eol && (*t == '.' || *t == ')')) { t++; marked = true; }
-            } else if (t < eol && (*t == '-' || *t == '*')) {
+                /* "1.5 hours" is a decimal, not choice 1 */
+                if (t + 1 < eol && (*t == '.' || *t == ')') &&
+                    (t[1] == ' ' || t[1] == '\t' || t[1] == '*')) {
+                    t++;
+                    marked = true;
+                }
+            } else if (!marked && t + 1 < eol && (*t == '-' || *t == '*') &&
+                       (t[1] == ' ' || t[1] == '\t')) {
+                /* "-foo" / "---" are not choices */
                 t++;
                 marked = true;
             }
             char buf[PICCO_STORY_CHOICE_MAX];
             copy_trim(buf, sizeof(buf), t, eol);
-            if (marked && strlen(buf) >= 2) {
+            if (!marked && out->choice_count && q < eol &&
+                (*q == ' ' || *q == '\t') && strlen(buf) >= 2) {
+                /* Indented wrap of the previous choice: join it
+                 * instead of dropping the tail. Unindented lines
+                 * (sign-offs) stay ignored. */
+                char *last = out->choices[out->choice_count - 1];
+                size_t ln = strlen(last);
+                if (ln + 1 < sizeof(out->choices[0])) {
+                    last[ln] = ' ';
+                    size_t room = sizeof(out->choices[0]) - ln - 2;
+                    size_t bn = strlen(buf);
+                    if (bn > room) bn = utf8_trim_len(buf, room);
+                    memcpy(last + ln + 1, buf, bn);
+                    last[ln + 1 + bn] = '\0';
+                }
+            } else if (marked && strlen(buf) >= 2) {
                 bool dup = false;
                 for (int i = 0; i < out->choice_count; i++)
                     if (strcmp(out->choices[i], buf) == 0) dup = true;

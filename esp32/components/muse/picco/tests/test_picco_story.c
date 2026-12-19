@@ -197,6 +197,32 @@ int main(void)
                              prompt, sizeof(prompt)) > 0);
     CHECK(!strstr(prompt, "Jump\nOPTIONS"));
 
+    /* Story2: decimal/dash lines are not choices; indented wrap
+     * joins the previous choice; * bullet works; controls cleaned. */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    CHECK(picco_story_parse(&st,
+        "Body.\nOPTIONS:\n1.5 hours later\n---\n"
+        "1. Open the\n   red door\n* Ask dash\n2. Stay\n", &ch));
+    CHECK(strcmp(ch.choices[0], "Open the red door") == 0);
+    CHECK(strcmp(ch.choices[1], "Ask dash") == 0);
+    CHECK(strcmp(ch.choices[2], "Stay") == 0);
+    for (int i = 0; i < ch.choice_count; i++)
+        CHECK(!strstr(ch.choices[i], "hours"));
+    CHECK(picco_story_parse(&st,
+        "TITLE: Bad\x01Title\nBo\x02dy text.\n"
+        "OPTIONS:\n1. Go\x03 now\n2. Stay here\n3. Ask dash\n", &ch));
+    CHECK(!strchr(ch.title, '\x01') && !strchr(ch.body, '\x02'));
+    CHECK(!strchr(ch.choices[0], '\x03'));
+
+    /* Duplicate / out-of-range panels do not pollute the body. */
+    picco_story_init(&st, PICCO_STORY_MODE_MANGA);
+    CHECK(picco_story_parse(&st,
+        "PANEL 1: first\nPANEL 1: dupe\nPANEL 12: twelve\n"
+        "PANEL 0: zero\nOPTIONS:\n1. One\n2. Two\n3. Three\n", &ch));
+    CHECK(ch.panel_count == 1);
+    CHECK(strstr(ch.body, "first") && !strstr(ch.body, "dupe"));
+    CHECK(!strstr(ch.body, "twelve") && !strstr(ch.body, "zero"));
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_story: all ok\n");
     return 0;

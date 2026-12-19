@@ -10103,6 +10103,8 @@ static picco_story_chapter_t *s_story_ch;   /* PSRAM */
 static bool s_story_waiting = false;        /* our live turn is out */
 static uint32_t s_story_seq_drawn = 0;
 static bool s_story_saved = false;          /* a Continue exists */
+static picco_story_state_t s_story_saved_state = {};  /* its exact picks */
+static int64_t s_story_start_armed_until_us = 0;      /* Start-over arm */
 static int s_story_page = 0;                /* body page (story mode) */
 static size_t s_story_offsets[16] = {0};    /* byte offset per page */
 static bool s_story_has_next = false;
@@ -10160,8 +10162,10 @@ static void story_save_state(void)
                      s_story.hero, s_story.setting, s_story.tone,
                      s_story.chapter, s_story.title, s_story.last_choice);
     if (n > 0 && n < (int)sizeof(buf) &&
-        story_write_file(path, buf, (size_t)n))
+        story_write_file(path, buf, (size_t)n)) {
         s_story_saved = true;   /* only when it really landed */
+        s_story_saved_state = s_story;
+    }
 }
 
 static bool story_load_state(picco_story_state_t *out)
@@ -10170,6 +10174,11 @@ static bool story_load_state(picco_story_state_t *out)
     char path[96];
     story_state_path(path, sizeof(path));
     char *txt = read_small_file(path, 1024);
+    if (!txt) {   /* crash mid-swap parks the good copy in .bak */
+        char bak[112];
+        snprintf(bak, sizeof(bak), "%s.bak", path);
+        txt = read_small_file(bak, 1024);
+    }
     if (!txt) return false;
     /* Bounded manual parse: sscanf %u wraps "-1" huge and overflows on
      * a long digit run, and the uint8/uint16 casts then truncated
@@ -10271,6 +10280,11 @@ static bool story_load_cached(void)
     char path[160];
     snprintf(path, sizeof(path), "/sdcard/stories/%s", name);
     char *txt = read_small_file(path, 8192);
+    if (!txt) {
+        char bak[176];
+        snprintf(bak, sizeof(bak), "%s.bak", path);
+        txt = read_small_file(bak, 8192);
+    }
     if (!txt) return false;
     bool ok = picco_story_parse(&s_story, txt, s_story_ch);
     free(txt);
@@ -10300,7 +10314,13 @@ static void story_show_offline(const char *status)
 
 static void open_story(int mode)
 {
+    if (s_story_waiting && mode == s_story.mode) {
+        s_story_view = 1;   /* dash still writing: back to the page */
+        enter_page(HUB_STORY);
+        return;
+    }
     if (s_story_waiting) { picco_muse_cancel(); s_story_waiting = false; }
+    s_story_start_armed_until_us = 0;
     picco_story_state_t keep = s_story;
     picco_story_init(&s_story, mode);
     if (keep.mode == s_story.mode) {   /* same tile again: keep setup */
@@ -10310,6 +10330,7 @@ static void open_story(int mode)
     }
     picco_story_state_t saved;
     s_story_saved = story_load_state(&saved);
+    if (s_story_saved) s_story_saved_state = saved;
     if (s_story_saved) {   /* setup rows show the saved story's picks */
         s_story.hero = saved.hero;
         s_story.setting = saved.setting;
@@ -10327,7 +10348,22 @@ static void open_story(int mode)
 static void story_start(bool cont)
 {
     if (!story_ensure()) { toast("Out of memory for Story"); return; }
+    if (s_story_waiting) { toast("dash is writing - Stop to cancel"); return; }
+    if (cont && s_story_saved) {
+        /* Continue is the saved story exactly, even if setup rows
+         * were cycled since: mixing new picks with the saved
+         * chapter cached under the wrong setup and overwrote it. */
+        s_story = s_story_saved_state;
+    }
     if (!cont) {
+        if (s_story_saved &&
+            esp_timer_get_time() > s_story_start_armed_until_us) {
+            s_story_start_armed_until_us = esp_timer_get_time() + 4000000LL;
+            toast("Start over? Tap Start again");
+            request_draw();
+            return;
+        }
+        s_story_start_armed_until_us = 0;
         s_story.chapter = 1;
         s_story.title[0] = '\0';
         s_story.last_choice[0] = '\0';
@@ -10348,6 +10384,7 @@ static void story_choose(int i)
     char choice[PICCO_STORY_CHOICE_MAX];
     strlcpy(choice, s_story_ch->choices[i], sizeof(choice));
     picco_story_advance(&s_story, choice);
+    story_save_state();   /* cancel/leave: Continue = this chapter */
     /* Live dash if the heavy-job gate is free; anything else (sync,
      * store, comics...) or a dead link = offline chapter at once,
      * so a tap never hangs. */
@@ -10410,6 +10447,12 @@ static void story_action(int row)
 {
     if (s_page != HUB_STORY) return;
     if (s_story_view == 0) {          /* setup: cycle picks, Start, Continue */
+        if (s_story_waiting && row != 5) {
+            /* Cycling/starting mid-turn rewrote the state the reply
+             * would land in (wrong cache name, hijacked chapter). */
+            toast("dash is writing - Stop to cancel");
+            return;
+        }
         if (row == 0) s_story.hero = (s_story.hero + 1) % PICCO_STORY_HEROES;
         else if (row == 1)
             s_story.setting = (s_story.setting + 1) % PICCO_STORY_SETTINGS;
@@ -10470,13 +10513,19 @@ static void render_story_setup(Screen &screen)
     snprintf(sub, sizeof(sub), "Tone: %s", picco_story_tone(s_story.tone));
     row_box(screen, Rect{14, 406, (int16_t)(g_w - 28), 62}, false, sub,
             "tap to change", 2);
+    bool armed = s_story_saved &&
+                 esp_timer_get_time() <= s_story_start_armed_until_us;
     draw_button(screen, Rect{14, 484, (int16_t)(g_w - 28), 64},
-                manga ? "Start scene 1 (instant)" : "Start chapter 1 (instant)",
+                armed ? "Start over? Tap again"
+                      : manga ? "Start scene 1 (instant)"
+                              : "Start chapter 1 (instant)",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
     if (s_story_saved) {
-        char lbl[80];
-        snprintf(lbl, sizeof(lbl), "Continue %s %u",
-                 manga ? "scene" : "chapter", s_story.chapter);
+        char lbl[128];
+        snprintf(lbl, sizeof(lbl), "Continue %s %u%s%s",
+                 manga ? "scene" : "chapter", s_story_saved_state.chapter,
+                 s_story_saved_state.title[0] ? " - " : "",
+                 s_story_saved_state.title);
         draw_button(screen, Rect{14, 562, (int16_t)(g_w - 28), 56}, lbl,
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4));
     }
@@ -10484,7 +10533,9 @@ static void render_story_setup(Screen &screen)
                 manga ? "Switch to Story" : "Switch to AI Manga",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
     draw_text_centered(g_w / 2, 700, FONT_M14,
-                       "No typing. Works offline; dash makes it live.",
+                       s_story_waiting
+                           ? "dash is writing - reopen Story to watch / Stop"
+                           : "No typing. Works offline; dash makes it live.",
                        Color::DarkGray);
 }
 
@@ -10530,8 +10581,11 @@ static void render_story_read(Screen &screen)
             if (i < s_story_ch->panel_count) {
                 draw_dash_cute(screen, r.x + pw / 2 - 30, r.y + 8, 6,
                          s_story_waiting && i == 3 ? PET_THINK : MOODS[i]);
+                int cap_lines = (ph - 84) / (line_height(FONT_M14) + 4);
+                if (cap_lines < 2) cap_lines = 2;
+                if (cap_lines > 5) cap_lines = 5;
                 draw_wrapped(r.x + 10, r.y + 76, pw - 20, FONT_M14,
-                             s_story_ch->panels[i], 5, 4, false);
+                             s_story_ch->panels[i], cap_lines, 4, false);
             }
         }
     } else {
@@ -18865,7 +18919,8 @@ static void apply_key(int key)
     case HUB_STORY:
         /* Select starts from setup; choices are taps (no accidental
          * chapter turns from a pocket press). */
-        if (key == PICCO_KEY_SELECT && s_story_view == 0) story_action(3);
+        if (key == PICCO_KEY_SELECT && s_story_view == 0)
+            story_action(s_story_saved ? 4 : 3);
         else if (s_story_view == 1 && key == PICCO_KEY_UP) story_action(5);
         else if (s_story_view == 1 && key == PICCO_KEY_DOWN) story_action(6);
         else request_draw();
