@@ -10,7 +10,25 @@
 
 static inline bool picco_search_is_sep(char c)
 {
-    return c == ' ' || c == '_' || c == '-' || c == '\t';
+    /* Punctuation in filenames/titles is a word break too:
+     * "vol.01", "Re:Zero" and "manga/one" must match the spaced
+     * forms Harry types (and vice versa). */
+    return c == ' ' || c == '_' || c == '-' || c == '\t' ||
+           c == '.' || c == ':' || c == ';' || c == ',' ||
+           c == '(' || c == ')' || c == '[' || c == ']' ||
+           c == '/' || c == '\\';
+}
+
+/* Leading/trailing separators are not part of the word:
+ * "-piece-" and "_dune" still find Piece / Dune. */
+static inline void picco_search_token_trim(const char **tok, size_t *tlen)
+{
+    while (*tlen > 0 && picco_search_is_sep((*tok)[0])) {
+        (*tok)++;
+        (*tlen)--;
+    }
+    while (*tlen > 0 && picco_search_is_sep((*tok)[*tlen - 1]))
+        (*tlen)--;
 }
 
 static inline char picco_search_fold(char c)
@@ -23,7 +41,9 @@ static inline char picco_search_fold(char c)
 /* Is token[0..tlen) a substring of hay, separator/case-insensitively? */
 static inline bool picco_search_token_in(const char *hay, const char *tok, size_t tlen)
 {
-    if (!hay || !tok || tlen == 0) return false;
+    if (!hay || !tok) return false;
+    picco_search_token_trim(&tok, &tlen);
+    if (tlen == 0) return false;
     for (const char *h = hay; *h; h++) {
         size_t i = 0;
         while (i < tlen && h[i] &&
@@ -45,9 +65,13 @@ static inline bool picco_search_match(const char *name, const char *path,
         if (!*p) break;
         const char *start = p;
         while (*p && *p != ' ' && *p != '\t') p++;
+        const char *tok = start;
+        size_t tlen = (size_t)(p - start);
+        picco_search_token_trim(&tok, &tlen);
+        if (tlen == 0) continue;   /* "---" alone is not a search */
         any = true;
-        if (!picco_search_token_in(name, start, (size_t)(p - start)) &&
-            !picco_search_token_in(path, start, (size_t)(p - start)))
+        if (!picco_search_token_in(name, tok, tlen) &&
+            !picco_search_token_in(path, tok, tlen))
             return false;
     }
     return any;
@@ -61,9 +85,11 @@ static inline bool picco_search_match(const char *name, const char *path,
 static inline bool picco_search_word_start(const char *hay,
                                            const char *tok, size_t tlen)
 {
-    if (!hay || !tok || tlen == 0) return false;
+    if (!hay || !tok) return false;
+    picco_search_token_trim(&tok, &tlen);
+    if (tlen == 0) return false;
     for (const char *h = hay; *h; h++) {
-        if (h != hay && !picco_search_is_sep(h[-1]) && h[-1] != '/')
+        if (h != hay && !picco_search_is_sep(h[-1]))
             continue;
         size_t i = 0;
         while (i < tlen && h[i] &&
@@ -77,31 +103,43 @@ static inline bool picco_search_word_start(const char *hay,
 static inline int picco_search_score(const char *name, const char *path,
                                      const char *query)
 {
-    if (!picco_search_match(name, path, query)) return -1;
-    if (!name) return 0;
-    /* Whole-query name prefix (separators folded, query trimmed). */
-    const char *q = query;
-    while (*q == ' ' || *q == '\t') q++;
-    size_t i = 0;
-    while (q[i] && name[i] &&
-           picco_search_fold(name[i]) == picco_search_fold(q[i]))
-        i++;
-    if (q[i] == '\0' || ((q[i] == ' ' || q[i] == '\t') && i > 0)) {
-        /* Trailing query spaces don't demote an exact prefix. */
-        size_t j = i;
-        while (q[j] == ' ' || q[j] == '\t') j++;
-        if (q[j] == '\0') return 3;
-    }
-    bool all_word = true, all_name = true;
+    if (!query) return -1;
+    /* One pass over the tokens (this runs per index row per
+     * keystroke): match, word-start and in-name flags together,
+     * instead of rescanning name+path three times. */
+    bool any = false, all_word = true, all_name = true;
     const char *p = query;
     while (*p) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
         const char *start = p;
         while (*p && *p != ' ' && *p != '\t') p++;
+        const char *tok = start;
         size_t tlen = (size_t)(p - start);
-        if (!picco_search_word_start(name, start, tlen)) all_word = false;
-        if (!picco_search_token_in(name, start, tlen)) all_name = false;
+        picco_search_token_trim(&tok, &tlen);
+        if (tlen == 0) continue;
+        any = true;
+        bool in_name = picco_search_token_in(name, tok, tlen);
+        if (!in_name && !picco_search_token_in(path, tok, tlen))
+            return -1;
+        if (!in_name) all_name = false;
+        if (!picco_search_word_start(name, tok, tlen)) all_word = false;
+    }
+    if (!any) return -1;
+    if (!name) return 0;
+    /* Whole-query name prefix (separators folded, edges trimmed). */
+    const char *q = query;
+    while (*q && picco_search_is_sep(*q)) q++;
+    size_t i = 0;
+    while (q[i] && name[i] &&
+           picco_search_fold(name[i]) == picco_search_fold(q[i]))
+        i++;
+    if (i > 0) {
+        size_t j = i;
+        while (q[j] && picco_search_is_sep(q[j])) j++;
+        if (q[j] == '\0' && (q[i] == '\0' || picco_search_is_sep(q[i]) ||
+                             name[i] == '\0'))
+            return 3;
     }
     return all_word ? 2 : all_name ? 1 : 0;
 }

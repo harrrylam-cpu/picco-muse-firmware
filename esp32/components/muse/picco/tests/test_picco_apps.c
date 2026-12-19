@@ -112,6 +112,22 @@ int main(void)
     assert(picco_app_quote_idx(12345, 0) == 0);
     assert(picco_app_quote_idx(12345, -3) == 0);
 
+    /* app state: strict, torn falls back to .bak */
+    uint64_t ck = 99;
+    int ix = 99;
+    assert(picco_app_state_parse("5 3\n", &ck, &ix) && ck == 5 && ix == 3);
+    assert(picco_app_state_parse("18446744073709551615 100000\n", &ck, &ix) &&
+           ck == UINT64_MAX && ix == 100000);
+    assert(picco_app_state_parse("0 -4\n", &ck, &ix) && ck == 0 && ix == 0);
+    assert(picco_app_state_parse("7 999999999\n", &ck, &ix) && ix == 100000);
+    assert(!picco_app_state_parse("123abc 1\n", &ck, &ix));
+    assert(!picco_app_state_parse("-1 1\n", &ck, &ix));
+    assert(!picco_app_state_parse("18446744073709551616 1\n", &ck, &ix));
+    assert(!picco_app_state_parse("5\n", &ck, &ix));
+    assert(!picco_app_state_parse("5 3 junk\n", &ck, &ix));
+    assert(!picco_app_state_parse("", &ck, &ix));
+    assert(!picco_app_state_parse(NULL, &ck, &ix));
+
     printf("all apps tests passed\n");
     return 0;
 }

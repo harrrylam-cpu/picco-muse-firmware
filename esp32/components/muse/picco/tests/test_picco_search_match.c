@@ -39,6 +39,18 @@ int main(void)
     CHECK(picco_search_score("Vol.01", "/sdcard/manga/Dune/Vol.01", "dune") == 0);
     CHECK(picco_search_score("Dune", "/x", "hobbit") == -1);
     CHECK(picco_search_score("Dune", "/x", "  dune  ") == 3);
+    /* Punctuation is a word break, edges are not part of the word. */
+    CHECK(picco_search_match("Vol 01", "/x", "vol.01"));
+    CHECK(picco_search_match("Vol.01", "/x", "vol 01"));
+    CHECK(picco_search_match("Re Zero", "/x", "re:zero"));
+    CHECK(picco_search_match("Piece", "/x", "-piece-"));
+    CHECK(picco_search_match("Dune", "/x", "_dune"));
+    CHECK(!picco_search_match("Dune Messiah", "/x", "---"));
+    CHECK(!picco_search_match("Dune Messiah", "/x", "-"));
+    CHECK(picco_search_score("Vol.01", "/x", "01") == 2);
+    CHECK(picco_search_score("Dune", "/x", "-dune") == 3);
+    CHECK(picco_search_score("Dune Messiah", "/x", "dune mess") == 3);
+    CHECK(picco_search_score("Dune", "/x", "---") == -1);
     printf(fails ? "%d FAILURES\n" : "search match tests ok\n", fails);
     return fails != 0;
 }

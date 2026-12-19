@@ -216,3 +216,39 @@ static inline int picco_app_quote_idx(uint32_t local_day, int n)
     if (n <= 0) return 0;
     return (int)(local_day % (uint32_t)n);
 }
+
+/* App state file "<checks> <idx>": strict, so a torn write
+ * ("123abc", a wrapped negative, an overflowing mark word) falls
+ * back to the .bak instead of inventing checklist marks. The index
+ * clamps to the range the UI has always allowed. */
+static inline bool picco_app_state_parse(const char *line,
+                                         uint64_t *checks_out,
+                                         int *idx_out)
+{
+    if (!line || !checks_out || !idx_out) return false;
+    const char *p = line;
+    if (*p < '0' || *p > '9') return false;
+    uint64_t checks = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned d = (unsigned)(*p - '0');
+        if (checks > (UINT64_MAX - d) / 10u) return false;
+        checks = checks * 10u + d;
+        p++;
+    }
+    if (*p != ' ' && *p != '\t') return false;
+    while (*p == ' ' || *p == '\t') p++;
+    bool neg = false;
+    if (*p == '-') { neg = true; p++; }
+    if (*p < '0' || *p > '9') return false;
+    long idx = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (idx < 1000000L) idx = idx * 10L + (*p - '0');
+        p++;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '\0') return false;
+    if (neg) idx = -idx;
+    *checks_out = checks;
+    *idx_out = idx < 0 ? 0 : (idx > 100000 ? 100000 : (int)idx);
+    return true;
+}

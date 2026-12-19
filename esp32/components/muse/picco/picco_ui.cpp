@@ -3181,6 +3181,8 @@ static SearchEntry *s_search_idx;
 static int s_search_n;
 static int s_search_hits;          /* live match count for s_kb_buf */
 static int s_search_top[4];        /* index rows shown on keyboard */
+static bool s_search_truncated;    /* library past the index cap */
+static EXT_RAM_BSS_ATTR int8_t s_search_scores[SEARCH_INDEX_MAX];
 /* Drop a trailing partial UTF-8 sequence left by a byte-wise cut. */
 static void trim_utf8_tail(char *s)
 {
@@ -3202,8 +3204,14 @@ static void search_scan_dir(const char *dir, int depth)
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && s_search_n < SEARCH_INDEX_MAX) {
+    while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
+        if (s_search_n >= SEARCH_INDEX_MAX) {
+            /* Say the index is capped instead of silently never
+             * finding whatever sorted past the cap. */
+            s_search_truncated = true;
+            break;
+        }
         size_t nl = strlen(e->d_name);
         if (nl > 5 && strcmp(e->d_name + nl - 5, ".part") == 0) continue;
         SearchEntry *en = &s_search_idx[s_search_n];
@@ -3230,6 +3238,7 @@ static void search_build_index(void)
                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_search_n = 0;
     s_search_hits = 0;
+    s_search_truncated = false;
     for (int i = 0; i < 4; i++) s_search_top[i] = -1;
     if (!s_search_idx || !picco_sd_mounted()) return;
     if (index_load()) {
@@ -3244,15 +3253,29 @@ static void search_build_index(void)
                 continue;   /* truncated path would open the wrong file */
             const char *title = s_idx_view.pool + r->title_off;
             const char *series = s_idx_view.pool + r->series_off;
-            if (series[0])
-                snprintf(en->name, sizeof(en->name), "%.45s - %.45s", series, title);
-            else
+            if (!title[0]) {
+                /* A blank row is untappable-looking: name it by file. */
+                const char *base = strrchr(en->path, '/');
+                strlcpy(en->name, base ? base + 1 : en->path,
+                        sizeof(en->name));
+            } else if (series[0]) {
+                /* Trim each half whole: a byte cut mid-character
+                 * left invalid UTF-8 in the middle of the name. */
+                char sb[47], tb[47];
+                snprintf(sb, sizeof(sb), "%.44s", series);
+                trim_utf8_tail(sb);
+                snprintf(tb, sizeof(tb), "%.44s", title);
+                trim_utf8_tail(tb);
+                snprintf(en->name, sizeof(en->name), "%s - %s", sb, tb);
+            } else
                 strlcpy(en->name, title, sizeof(en->name));
             trim_utf8_tail(en->name);
             en->is_dir = r->kind == PICCO_LIB_KIND_MANGA &&
                          (r->flags & PICCO_LIBIDX_F_PAGES);
             s_search_n++;
         }
+        if (s_search_n >= SEARCH_INDEX_MAX && s_idx_n > (size_t)s_search_n)
+            s_search_truncated = true;
     } else {
         search_scan_dir("/sdcard/books", 2);
         search_scan_dir("/sdcard/manga", 2);
@@ -3292,12 +3315,21 @@ static void open_search_results(const char *query)
     strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
     memset(s_item_fav, 0, sizeof(s_item_fav));
     int n = 0;
+    /* Score once, then bucket by score: four passes rescored every
+     * row (name+path scans) four times on the UI task. The recount
+     * is authoritative for the toast, not the live-filter count. */
+    s_search_hits = 0;
+    for (int i = 0; i < s_search_n; i++) {
+        int sc = picco_search_score(s_search_idx[i].name,
+                                    s_search_idx[i].path, query);
+        s_search_scores[i] = (int8_t)sc;
+        if (sc >= 0) s_search_hits++;
+    }
     /* Best matches first, so the 384-row cap keeps the exact title
      * instead of whichever chapters the index listed first. */
     for (int want = 3; want >= 0 && n < PICCO_LIST_MAX; want--)
     for (int i = 0; i < s_search_n && n < PICCO_LIST_MAX; i++) {
-        if (picco_search_score(s_search_idx[i].name, s_search_idx[i].path,
-                               query) != want) continue;
+        if (s_search_scores[i] != want) continue;
         picco_item_t *it = &s_items[n++];
         memset(it, 0, sizeof(*it));
         strlcpy(it->path, s_search_idx[i].path, sizeof(it->path));
@@ -3319,7 +3351,8 @@ static void open_search_results(const char *query)
     else
         snprintf(msg, sizeof(msg), "%d result%s for %.24s%s", s_search_hits,
                  s_search_hits == 1 ? "" : "s", query,
-                 s_search_hits > n ? " (first 384 shown)" : "");
+                 s_search_hits > n ? " (first 384 shown)"
+                 : s_search_truncated ? " (index capped)" : "");
     trim_utf8_tail(msg);
     toast(msg);
     ESP_LOGI("picco.hub", "search '%s': %d hits, %d listed", query, s_search_hits, n);
@@ -6369,18 +6402,23 @@ static void scan_apps(void)
         struct stat st;
         if (stat(a.path, &st) != 0 || !S_ISREG(st.st_mode))
             continue;   /* a folder named x.json is not an app */
-        strlcpy(a.name, e->d_name, sizeof(a.name));
+        /* Stem only, cut whole: truncating the full name first let
+         * strrchr find a dot inside a long stem and chop the tile
+         * name at the wrong place. */
+        size_t stem = strlen(e->d_name) - 5;   /* ".json" */
+        if (stem >= sizeof(a.name)) stem = sizeof(a.name) - 1;
+        memcpy(a.name, e->d_name, stem);
+        a.name[stem] = '\0';
         trim_utf8_tail(a.name);
-        char *dot = strrchr(a.name, '.');
-        if (dot) *dot = '\0';
-        /* Head only (2 KB): name/type live at the top of every app
-         * file we ship; a huge or damaged file still lists by
-         * filename and opens (or reports damaged) on tap. */
+        /* Head only (8 KB in PSRAM): name/type after a long desc
+         * used to fall past a 2 KB head, listing by filename with
+         * no type and opening as "unsupported". A huge or damaged
+         * file still lists and reports on tap. */
         FILE *f = fopen(a.path, "rb");
         if (f) {
             /* Static, not stack: Back from a game rescanned Apps with
-             * this 2 KB on the 16 KB UI stack (Words Back reboot). */
-            static char head[2048];
+             * this on the 16 KB UI stack (Words Back reboot). */
+            static EXT_RAM_BSS_ATTR char head[8192];
             size_t got = fread(head, 1, sizeof(head) - 1, f);
             fclose(f);
             head[got] = '\0';
@@ -6410,7 +6448,11 @@ static void scan_apps(void)
         s_apps[j + 1] = tmp;
     }
     /* Identical tile names are indistinguishable: number the later
-     * ones (they sort adjacent) so Harry can tell them apart. */
+     * ones so Harry can tell them apart -- including a JSON app
+     * named like a builtin tile ("Tetris" twice), which the old
+     * JSON-only run never numbered. The suffix always fits: a
+     * full-length name is trimmed whole to make room, or the
+     * duplicates stayed identical. */
     char base[48] = "";
     for (int i = builtins, run = 1; i < s_app_count; i++) {
         if (i > builtins && picco_app_name_cmp(s_apps[i].name, base) == 0)
@@ -6419,12 +6461,21 @@ static void scan_apps(void)
             run = 1;
             strlcpy(base, s_apps[i].name, sizeof(base));
         }
-        if (run > 1) {
+        int eff = run;
+        for (int b = 0; b < builtins; b++)
+            if (picco_app_name_cmp(s_apps[b].name, base) == 0) { eff++; break; }
+        if (eff > 1) {
             char suffix[16];
-            snprintf(suffix, sizeof(suffix), " %d", run);
-            size_t nl = strlen(s_apps[i].name), sl = strlen(suffix);
-            if (nl + sl < sizeof(s_apps[i].name))
-                memcpy(s_apps[i].name + nl, suffix, sl + 1);
+            snprintf(suffix, sizeof(suffix), " %d", eff);
+            size_t sl = strlen(suffix);
+            size_t nl = strlen(s_apps[i].name);
+            if (nl + sl >= sizeof(s_apps[i].name)) {
+                nl = sizeof(s_apps[i].name) - 1 - sl;
+                s_apps[i].name[nl] = '\0';
+                trim_utf8_tail(s_apps[i].name);
+                nl = strlen(s_apps[i].name);
+            }
+            memcpy(s_apps[i].name + nl, suffix, sl + 1);
         }
     }
 }
@@ -6468,29 +6519,30 @@ static int app_array_size(const char *key)
     return cJSON_IsArray(a) ? cJSON_GetArraySize(a) : 0;
 }
 
-static void save_app_state(void)
+static bool save_app_state(void)
 {
-    if (!s_app_state_path[0]) return;
+    if (!s_app_state_path[0]) return true;   /* known no-state app */
     /* tmp + .bak swap: truncating in place lost the only copy of the
      * checklist/index on a power cut mid-write (FAT rename doesn't
      * overwrite, so the old file moves aside first, restored on fail). */
     char tmp[120], bak[120];
     if (snprintf(tmp, sizeof(tmp), "%s.tmp", s_app_state_path) >= (int)sizeof(tmp) ||
         snprintf(bak, sizeof(bak), "%s.bak", s_app_state_path) >= (int)sizeof(bak))
-        return;
+        return false;
     FILE *f = fopen(tmp, "wb");
-    if (!f) return;
+    if (!f) return false;
     bool ok = fprintf(f, "%llu %d\n", (unsigned long long)s_app_checks, s_app_idx) > 0;
     if (fclose(f) != 0) ok = false;
-    if (!ok) { remove(tmp); return; }
+    if (!ok) { remove(tmp); return false; }
     remove(bak);
     bool had = rename(s_app_state_path, bak) == 0;
     if (rename(tmp, s_app_state_path) != 0) {
         if (had) rename(bak, s_app_state_path);
         remove(tmp);
-        return;
+        return false;
     }
     if (had) remove(bak);
+    return true;
 }
 
 static bool open_app(int i)
@@ -6546,6 +6598,15 @@ static bool open_app(int i)
         return true;
     }
     if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
+    struct stat ast;
+    if (stat(s_apps[i].path, &ast) != 0 || !S_ISREG(ast.st_mode)) {
+        toast("That app file is missing - reopen Apps");
+        return false;
+    }
+    if (ast.st_size > 64 * 1024) {
+        toast("That app file is too large");
+        return false;
+    }
     char *js = read_small_file(s_apps[i].path, 64 * 1024);
     /* A BOM from a Windows editor is not damage. */
     const char *body = js;
@@ -6579,13 +6640,13 @@ static bool open_app(int i)
         bool got = fgets(line, sizeof(line), f) != nullptr;
         fclose(f);
         if (!got) continue;
-        char *end = nullptr;
-        unsigned long long c = strtoull(line, &end, 10);
-        if (end == line) continue;
-        long idx = strtol(end, &end, 10);
-        /* Old state files hold 32-bit marks; they parse the same. */
-        s_app_checks = (uint64_t)c;
-        s_app_idx = idx < 0 ? 0 : (idx > 100000 ? 100000 : (int)idx);
+        uint64_t c = 0;
+        int idx = 0;
+        /* Strict: a torn state falls through to the .bak instead
+         * of inventing marks. Old 32-bit-mark files parse the same. */
+        if (!picco_app_state_parse(line, &c, &idx)) continue;
+        s_app_checks = c;
+        s_app_idx = idx;
         break;
     }
     if (strcmp(app_type(), "quotes") == 0) {
@@ -6729,7 +6790,7 @@ static void render_apps(Screen &screen)
     const int pages = s_app_count > 0 ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE : 1;
     if (s_apps_page >= pages) s_apps_page = pages - 1;
     if (s_apps_page < 0) s_apps_page = 0;
-    if (s_apps_focus >= s_app_count) s_apps_focus = s_app_count > 0 ? s_app_count - 1 : 0;
+    if (s_apps_focus >= s_app_count) s_apps_focus = s_app_count > 0 ? s_app_count - 1 : -1;
     const int cols = 4, gap = 8, top = 76;
     const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
     const int th = 150;
@@ -6978,7 +7039,7 @@ static void render_app(Screen &screen)
         else
             snprintf(prog, sizeof(prog), "%d of %d done", done, n);
         draw_text(18, 66, FONT_M14, prog, Color::DarkGray);
-        if (s_app_idx < 0) s_app_idx = 0;
+        if (s_app_idx < 0 || n == 0) s_app_idx = 0;
         int first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
         if (s_app_idx >= n && n > 0) s_app_idx = n - 1;
         first = s_app_idx >= 9 ? s_app_idx - 8 : 0;
@@ -7182,7 +7243,7 @@ static void apps_key(int key)
             s_apps_focus = s_app_count > 0 ? 0 : -1;
         if (key == PICCO_KEY_UP) { if (s_apps_focus >= 4) s_apps_focus -= 4; }
         else if (key == PICCO_KEY_DOWN) { if (s_apps_focus + 4 < s_app_count) s_apps_focus += 4; }
-        else if (s_apps_focus < s_app_count) {
+        else if (s_apps_focus >= 0 && s_apps_focus < s_app_count) {
             open_app(s_apps_focus);   /* installed apps are the grid; Store is below */
             return;
         }
@@ -7206,10 +7267,14 @@ static void apps_key(int key)
         else if (s_app_idx >= 0 && s_app_idx < n &&
                  s_app_idx < PICCO_APP_CHECK_MAX) {
             s_app_checks ^= 1ull << s_app_idx;
-            if (n <= PICCO_APP_CHECK_MAX &&
-                picco_app_checks_done(s_app_checks, n) == n && n > 0)
+            if (!save_app_state())
+                toast("Couldn't save - check SD");
+            else if (n <= PICCO_APP_CHECK_MAX &&
+                     picco_app_checks_done(s_app_checks, n) == n && n > 0)
                 toast("All done! dash is proud of you");
-        } else if (s_app_idx >= PICCO_APP_CHECK_MAX) {
+            request_draw();
+            return;
+        } else if (s_app_idx >= PICCO_APP_CHECK_MAX && s_app_idx < n) {
             toast("Only the first 64 items can be checked");
         }
         save_app_state();
@@ -7221,7 +7286,7 @@ static void apps_key(int key)
             s_app_idx = (s_app_idx + (key == PICCO_KEY_UP ? n - 1 : 1)) % n;
             s_app_flag = false;
         }
-        save_app_state();
+        if (!save_app_state()) toast("Couldn't save - check SD");
     } else if (strcmp(type, "timer") == 0) {
         if (key == PICCO_KEY_SELECT) {
             if (s_timer_end_us) s_timer_end_us = 0;
@@ -19106,7 +19171,7 @@ static void draw_slider(Screen &screen, int y, int level, int act_base, const ch
     }
 }
 
-static void save_app_state(void);
+static bool save_app_state(void);
 static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
 {
     int id = (int)(ev.action - ACT_PICCO_APPX_BASE);
@@ -19240,10 +19305,11 @@ static void render_keyboard(Screen &screen)
     if (s_kb_target == KB_LIBRARY_SEARCH) {
         char lbl[80];
         if (!s_kb_buf[0])
-            snprintf(lbl, sizeof(lbl), "Searching %d books, manga + news - type to filter",
-                     s_search_n);
+            snprintf(lbl, sizeof(lbl), "Searching %d books, manga + news%s - type to filter",
+                     s_search_n, s_search_truncated ? " (capped)" : "");
         else if (s_search_hits == 0)
-            snprintf(lbl, sizeof(lbl), "No matches - try fewer letters");
+            snprintf(lbl, sizeof(lbl), "No matches - try fewer letters%s",
+                     s_search_truncated ? " (index capped)" : "");
         else
             snprintf(lbl, sizeof(lbl), "%d match%s - tap one, or OK for all",
                      s_search_hits, s_search_hits == 1 ? "" : "es");
@@ -19254,7 +19320,30 @@ static void render_keyboard(Screen &screen)
             char nm[96];
             ellipsize_to(nm, sizeof(nm), FONT_M16,
                          s_search_idx[s_search_top[i]].name, r.width - 28);
-            draw_text(30, 182 + i * 62 + 16, FONT_M16, nm);
+            draw_text(30, 182 + i * 62 + 6, FONT_M16, nm);
+            /* Same title in two series/folders was indistinguishable:
+             * the parent folder rides under the name. */
+            const char *path = s_search_idx[s_search_top[i]].path;
+            const char *slash = strrchr(path, '/');
+            if (slash && slash > path) {
+                const char *prev = slash - 1;
+                while (prev > path && *prev != '/') prev--;
+                if (*prev == '/') prev++;
+                char parent[64];
+                size_t plen = (size_t)(slash - prev);
+                if (plen >= sizeof(parent)) plen = sizeof(parent) - 1;
+                memcpy(parent, prev, plen);
+                parent[plen] = '\0';
+                trim_utf8_tail(parent);
+                if (parent[0] && strcmp(parent, "sdcard") != 0) {
+                    char sub[80];
+                    snprintf(sub, sizeof(sub), "in %s", parent);
+                    ellipsize_to(nm, sizeof(nm), FONT_M14, sub,
+                                 r.width - 28);
+                    draw_text(30, 182 + i * 62 + 32, FONT_M14, nm,
+                              Color::DarkGray);
+                }
+            }
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
         }
     }
