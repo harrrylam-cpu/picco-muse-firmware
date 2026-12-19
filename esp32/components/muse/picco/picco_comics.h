@@ -66,6 +66,11 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
  * "...-brain.jpg"): stems equal, extensions differ. Pure. */
 bool picco_comics_smbc_same_stem(const char *a, const char *b);
 
+/* Neighbouring comic in the scroll direction (dir > 0 older,
+ * dir < 0 newer), skipping the missing #404, or 0 at the start.
+ * Pure, host-tested. */
+int picco_comics_neighbor_num(int num, int dir);
+
 /* Next comic to warm in the scroll direction (dir > 0 older,
  * dir < 0 newer), or 0 for none: newer only when a newer comic is
  * known to exist (latest > num, so no speculative 404), and the

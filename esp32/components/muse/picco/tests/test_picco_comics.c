@@ -162,6 +162,31 @@ int main(void)
     CHECK(picco_comics_prefetch_num(1, 1, 3338) == 0);
     CHECK(picco_comics_prefetch_num(0, 1, 3338) == 0);
 
+    /* Neighbour steps skip #404 both ways (turns/auto-skip). */
+    CHECK(picco_comics_neighbor_num(405, 1) == 403);
+    CHECK(picco_comics_neighbor_num(403, -1) == 405);
+    CHECK(picco_comics_neighbor_num(404, 1) == 403);
+    CHECK(picco_comics_neighbor_num(404, -1) == 405);
+    CHECK(picco_comics_neighbor_num(2, 1) == 1);
+    CHECK(picco_comics_neighbor_num(1, 1) == 0);
+    CHECK(picco_comics_neighbor_num(0, -1) == 0);
+
+    /* Invalid UTF-8 in a torn sidecar: one '?' per bad byte,
+     * valid sequences (incl. CJK/emoji) pass through whole. */
+    {
+        char buf[32];
+        picco_comics_copy_utf8(buf, sizeof(buf), "a\xff""b\xc3(");
+        CHECK(strcmp(buf, "a?b?(") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf), "\xe4\xb8\xad\xf0\x9f\x98\x80");
+        CHECK(strcmp(buf, "\xe4\xb8\xad\xf0\x9f\x98\x80") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf), "\xc0\x80"); /* overlong */
+        CHECK(strcmp(buf, "??") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf), "\xed\xa0\x80"); /* surrogate */
+        CHECK(strcmp(buf, "???") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf), "ok\xe4\xb8"); /* torn tail */
+        CHECK(strcmp(buf, "ok") == 0);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

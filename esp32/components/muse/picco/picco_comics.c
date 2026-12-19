@@ -79,10 +79,34 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
      * tofu or break the one-line title: CRs drop, the rest space.
      * (Newlines stay: alt text wraps.) */
     size_t w = 0;
-    for (size_t r = 0; r < n; r++) {
+    for (size_t r = 0; r < n;) {
         unsigned char c = (unsigned char)out[r];
-        if (c == '\r' || c == 0x7f) continue;
-        out[w++] = (c < 0x20 && c != '\n') ? ' ' : (char)c;
+        if (c == '\r' || c == 0x7f) { r++; continue; }
+        if (c < 0x80) {
+            out[w++] = (c < 0x20 && c != '\n') ? ' ' : (char)c;
+            r++;
+            continue;
+        }
+        /* Torn sidecar bytes: an invalid sequence becomes one '?'
+         * instead of tofu per byte. Overlong forms, surrogates
+         * and values past U+10FFFF are invalid too. */
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+        uint32_t cp = need == 2 ? (c & 0x1F) : need == 3 ? (c & 0x0F)
+                        : need == 4 ? (c & 0x07) : 0;
+        bool valid = need && r + need <= n;
+        for (size_t k = 1; valid && k < need; k++) {
+            unsigned char cc = (unsigned char)out[r + k];
+            if ((cc & 0xC0) != 0x80) valid = false;
+            else cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (valid && ((need == 3 && cp < 0x800) ||
+                      (need == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+                      (cp >= 0xD800 && cp <= 0xDFFF)))
+            valid = false;
+        if (!valid) { out[w++] = '?'; r++; continue; }
+        memmove(out + w, out + r, need);
+        w += need;
+        r += need;
     }
     out[w] = '\0';
 }
@@ -176,12 +200,18 @@ bool picco_comics_smbc_same_stem(const char *a, const char *b)
            strncmp(a, b, (size_t)(da - a)) == 0;
 }
 
-int picco_comics_prefetch_num(int num, int dir, int latest)
+int picco_comics_neighbor_num(int num, int dir)
 {
     if (num <= 0) return 0;
     int next = dir < 0 ? num + 1 : num - 1;
     if (next == 404) next += dir < 0 ? 1 : -1;   /* the missing one */
-    if (next < 1) return 0;
+    return next < 1 ? 0 : next;
+}
+
+int picco_comics_prefetch_num(int num, int dir, int latest)
+{
+    int next = picco_comics_neighbor_num(num, dir);
+    if (!next) return 0;
     /* Newer only when known to exist: prefetching past the latest
      * is a speculative 404 on every turn at the newest comic. */
     if (dir < 0 && latest <= num) return 0;
@@ -345,7 +375,9 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
             comics_err(err, err_cap, "xkcd reply interrupted");
         ESP_LOGW(TAG, "GET %s: HTTP %d len %u", url, code, (unsigned)len);
         free(buf);
-        return code > 0 ? code : -1;
+        /* A 200 with no usable body is a failed reply, not a
+         * success with a NULL out. */
+        return code > 0 && code != 200 ? code : -1;
     }
     *out = buf;
     return 200;
@@ -627,8 +659,13 @@ static bool read_bad(int num, char *err, size_t err_cap)
     fclose(f);
     line[n] = '\0';
     line[strcspn(line, "\r\n")] = '\0';
-    comics_err(err, err_cap,
-               line[0] ? line : "Image format the Picco can't show");
+    /* Torn .bad: controls/invalid UTF-8 must not tofu the status. */
+    if (err && err_cap) {
+        picco_comics_copy_utf8(err, err_cap, line);
+        if (!err[0])
+            comics_err(err, err_cap,
+                       "Image format the Picco can't show");
+    }
     return true;
 }
 
@@ -638,9 +675,14 @@ void picco_comics_mark_bad(int num, const char *reason)
     picco_comics_init();
     if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
     if (mkdir_p(PICCO_COMICS_DIR)) {
-        static const char *const exts[3] = {"png", "jpg", "jpeg"};
+        /* .bak/.part too: cached_image restores a parked .bak
+         * when the canonical name is missing, which would
+         * resurrect the undecodable image past the .bad check. */
+        static const char *const exts[9] = {
+            "png", "jpg", "jpeg", "png.bak", "jpg.bak", "jpeg.bak",
+            "png.part", "jpg.part", "jpeg.part"};
         char path[96];
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 9; i++) {
             snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
                      num, exts[i]);
             remove(path);
@@ -822,9 +864,14 @@ static void prune_cache(int keep_num, bool latest_fetch)
         }
         if (victim < 0) break;
         char path[96];
-        static const char *const exts[5] = {"png", "jpg", "jpeg", "json",
-                                            "bad"};
-        for (int k = 0; k < 5; k++) {
+        /* Swap/download leftovers too, or a .bak resurrects the
+         * pruned comic on its next probe. */
+        static const char *const exts[15] = {
+            "png", "jpg", "jpeg", "json", "bad",
+            "png.bak", "jpg.bak", "jpeg.bak", "json.bak", "bad.bak",
+            "png.part", "jpg.part", "jpeg.part", "json.part",
+            "bad.part"};
+        for (int k = 0; k < 15; k++) {
             snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
                      nums[victim], exts[k]);
             remove(path);
@@ -1060,7 +1107,7 @@ picco_comic_render_t picco_comics_render_bw1_zoom(const char *img_path,
 /* --- SMBC: synced folder listing (route B) ------------------------ */
 
 #define SMBC_MAX_LIST 128
-#define SMBC_NAME_MAX 96
+#define SMBC_NAME_MAX 128
 
 /* Newest-first image names in PICCO_SMBC_DIR. PSRAM list, caller
  * frees. Returns count (<= SMBC_MAX_LIST), -1 when no folder. */
@@ -1146,7 +1193,7 @@ static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
 {
     for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
         char path[160];
-        snprintf(path, sizeof(path), PICCO_SMBC_DIR "/%.95s", names[i]);
+        snprintf(path, sizeof(path), PICCO_SMBC_DIR "/%.127s", names[i]);
         /* Every extension for the stem, sidecar included: removing
          * only the listed ext would resurrect the strip next list
          * via its same-stem spare. */
@@ -1193,7 +1240,7 @@ int picco_smbc_load(int index, picco_comic_t *out,
     bool is_image = false;
     picco_comics_smbc_name(name, &is_image, &out->year, &out->month, &out->day);
     out->num = index + 1;
-    if (snprintf(img_path, img_cap, PICCO_SMBC_DIR "/%.95s", name) >=
+    if (snprintf(img_path, img_cap, PICCO_SMBC_DIR "/%.127s", name) >=
             (int)img_cap) {
         free(names);
         comics_err(err, err_cap, "SMBC path too long");

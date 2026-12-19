@@ -700,7 +700,7 @@ static volatile bool s_comic_busy = false;
 static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC (synced folder) */
 static bool s_comic_src_loaded = false;
 static int s_smbc_at = 0;              /* SMBC index, 0 = newest */
-static char s_smbc_name[96] = {0};    /* shown strip filename: indices shift on sync */
+static char s_smbc_name[128] = {0};    /* shown strip filename: indices shift on sync */
 static bool s_comic_zoom = false;
 static int s_comic_zoom_cx = 500, s_comic_zoom_cy = 500;  /* permille */
 static char s_comic_img_path[160] = {0};  /* published strip, for zoom */
@@ -3712,7 +3712,8 @@ static void comic_worker(void *arg)
                     /* Auto-skip to the neighbouring comic with a note,
                      * instead of leaving Harry on a bad screen. SMBC
                      * steps by folder index (dir > 0 = older). */
-                    int next = src == 1 ? target + dir : meta.num - dir;
+                    int next = src == 1 ? target + dir
+                                        : picco_comics_neighbor_num(meta.num, dir);
                     if (next >= (src == 1 ? 0 : 1)) {
                         char note[96];
                         if (src == 1)
@@ -3764,7 +3765,7 @@ static void comic_worker(void *arg)
             s_comic_prev_at = s_comic_at;
             s_comic_at = meta.num;
             if (target == 0 && meta.num > s_comic_latest &&
-                strncmp(err, "Offline", 7) != 0)
+                !strstr(err, "newest saved comic"))
                 s_comic_latest = meta.num;
         }
         if (err[0]) strlcpy(s_comic_status, err, sizeof(s_comic_status));
@@ -3976,7 +3977,7 @@ static void comic_turn(int dir)
         if (!start_comic_job(0)) s_comic_zoom = was_zoom;
         return;
     }
-    int target = s_comic_at - dir;
+    int target = picco_comics_neighbor_num(s_comic_at, dir);
     if (target < 1) {
         toast("First xkcd");
         return;
@@ -21273,9 +21274,12 @@ static void offline_comics_task(void *arg)
     picco_comic_t meta;
     char path[96], err[64];
     if (picco_comics_load(0, &meta, path, sizeof(path), err, sizeof(err)) >= 0) {
-        for (int i = 1; i <= 5 && meta.num - i > 0; i++)
-            if (meta.num - i != 404)   /* the missing one */
-                picco_comics_prefetch(meta.num - i);
+        int warm = meta.num;
+        for (int i = 0; i < 5; i++) {
+            warm = picco_comics_neighbor_num(warm, 1);
+            if (!warm) break;
+            picco_comics_prefetch(warm);
+        }
     }
     picco_heavy_release(PICCO_HEAVY_COMICS);
     s_offline_comics_busy = false;
