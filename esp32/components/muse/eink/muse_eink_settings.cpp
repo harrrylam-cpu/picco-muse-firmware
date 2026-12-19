@@ -48,6 +48,7 @@ extern "C" {
 #include "muse_voice.h"
 #include "muse_wifi.h"
 #include "network_proxy.h"
+#include "picco/picco_settings.h"
 }
 
 namespace muse_eink {
@@ -557,6 +558,7 @@ static void on_action(const ActionEvent &e, void *)
     int64_t now = esp_timer_get_time();
     switch (e.action) {
     case ACT_NAV:
+        if (!picco_settings_choice_ok(e.value, PAGE_COUNT)) break;
         g_app->clearTapFlash();
         show((Page)e.value);
         break;
@@ -664,11 +666,14 @@ static void on_action(const ActionEvent &e, void *)
     case ACT_BLE_FORGET: muse_ble_forget_all(); break;
     case ACT_SPK_SW: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;
     case ACT_VOLUME:
-        muse_settings_set_volume(e.value);
+        muse_settings_set_volume(picco_settings_volume_stop_pct(e.value));   /* stops are 5% each */
         muse_voice_request_chirp();
         break;
     case ACT_GAIN: muse_settings_set_mic_gain(e.value * 3); break;
-    case ACT_SLEEP_CHOICE: muse_settings_set_sleep_s(SLEEP_CHOICES[e.value]); break;
+    case ACT_SLEEP_CHOICE:
+        if (picco_settings_choice_ok(e.value, SLEEP_COUNT))
+            muse_settings_set_sleep_s(SLEEP_CHOICES[e.value]);
+        break;
     case ACT_SLEEP_NOW: muse_state_set_asleep(true); break;
     case ACT_BATT_RESET:
         muse_battery_reset();

@@ -318,25 +318,35 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
  * loses only the final step, never resets to a default. */
 static esp_timer_handle_t s_fl_save_timer;
 static volatile bool s_fl_dirty;
+static SemaphoreHandle_t s_fl_save_lock;
 static void fl_save_now(void)
 {
-    if (!s_fl_dirty) return;
-    nvs_handle_t h;
-    esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
-    if (e == ESP_OK) {
-        e = nvs_set_u8(h, "fl_bri", s_fl_brightness);
-        if (e == ESP_OK) e = nvs_set_u8(h, "fl_warm", s_fl_warm);
-        if (e == ESP_OK) e = nvs_commit(h);
-        nvs_close(h);
+    /* The debounce timer and the sleep flush can both land here:
+     * serialize, or the older snapshot can commit after the newer
+     * one and the level reverts at the next boot. */
+    if (s_fl_save_lock) xSemaphoreTake(s_fl_save_lock, portMAX_DELAY);
+    if (s_fl_dirty) {
+        uint8_t bri = s_fl_brightness, warm = s_fl_warm;
+        nvs_handle_t h;
+        esp_err_t e = nvs_open("picco", NVS_READWRITE, &h);
+        if (e == ESP_OK) {
+            e = nvs_set_u8(h, "fl_bri", bri);
+            if (e == ESP_OK) e = nvs_set_u8(h, "fl_warm", warm);
+            if (e == ESP_OK) e = nvs_commit(h);
+            nvs_close(h);
+        }
+        if (e != ESP_OK) {
+            /* Keep dirty: the sleep flush (or next change) retries instead
+             * of the level silently reverting at the next boot. */
+            ESP_LOGW(TAG, "frontlight save failed (%s); will retry", esp_err_to_name(e));
+        } else {
+            /* A change that landed mid-save restarted the debounce
+             * timer; only clear dirty when the snapshot is current. */
+            if (s_fl_brightness == bri && s_fl_warm == warm) s_fl_dirty = false;
+            ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", bri, warm);
+        }
     }
-    if (e != ESP_OK) {
-        /* Keep dirty: the sleep flush (or next change) retries instead
-         * of the level silently reverting at the next boot. */
-        ESP_LOGW(TAG, "frontlight save failed (%s); will retry", esp_err_to_name(e));
-        return;
-    }
-    s_fl_dirty = false;
-    ESP_LOGI(TAG, "frontlight saved: %u%% warm %u%%", s_fl_brightness, s_fl_warm);
+    if (s_fl_save_lock) xSemaphoreGive(s_fl_save_lock);
 }
 static void fl_save_cb(void *arg) { (void)arg; fl_save_now(); }
 void picco_frontlight_flush(void)
@@ -1332,6 +1342,7 @@ static esp_err_t init(void)
 
     /* 4. Shared I2C0 bus (SDA7 / SCL8 @ 400 kHz): Touch, Frontlight, Charger, RTC */
     s_i2c_lock = xSemaphoreCreateMutex();
+    s_fl_save_lock = xSemaphoreCreateMutex();
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = PICCO_GPIO_I2C_SDA,

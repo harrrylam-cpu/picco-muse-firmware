@@ -30,6 +30,7 @@
 #endif
 
 #include "muse_link.h"
+#include "picco/picco_settings.h"
 #include "muse_owner_keys.h"
 #include "muse_server_hosts.h"
 
@@ -104,11 +105,21 @@ static int clampi(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-/* Missing keys leave the default in place. */
+/* Missing keys leave the default in place. Read through a scratch
+ * copy: an over-long stored string fails the read, and a partial
+ * copy must not replace the default (or leave it unterminated). */
 static void load_str(const char *key, char *out, size_t len)
 {
+    char tmp[65];
+    if (len > sizeof(tmp)) {
+        out[len - 1] = '\0';
+        return;
+    }
     size_t n = len;
-    nvs_get_str(s_nvs, key, out, &n);
+    if (nvs_get_str(s_nvs, key, tmp, &n) == ESP_OK) {
+        memcpy(out, tmp, n);   /* n counts the terminator */
+        out[len - 1] = '\0';
+    }
 }
 
 static void load_u8(const char *key, uint8_t *out)
@@ -116,16 +127,20 @@ static void load_u8(const char *key, uint8_t *out)
     nvs_get_u8(s_nvs, key, out);
 }
 
+/* A failed save must at least say so in the log: the setting looks
+ * applied all session, then silently reverts at the next boot. */
 static void save_u8(const char *key, uint8_t v)
 {
-    nvs_set_u8(s_nvs, key, v);
-    nvs_commit(s_nvs);
+    esp_err_t err = nvs_set_u8(s_nvs, key, v);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGW(TAG, "setting %s not saved: %s", key, esp_err_to_name(err));
 }
 
 static void save_str(const char *key, const char *v)
 {
-    nvs_set_str(s_nvs, key, v);
-    nvs_commit(s_nvs);
+    esp_err_t err = nvs_set_str(s_nvs, key, v);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGW(TAG, "setting %s not saved: %s", key, esp_err_to_name(err));
 }
 
 /* A hand-set token, checked: an error means the store doesn't hold it. REMOVE_FAILED: NVS stored the new value;
@@ -221,6 +236,7 @@ esp_err_t muse_settings_init(void)
 #endif
     load_u8("bright", &s.brightness);
     nvs_get_u16(s_nvs, "sleep_s", &s.sleep_s);
+    s.sleep_s = (uint16_t)picco_settings_sleep_s_clamp(s.sleep_s);
     if (nvs_get_u8(s_nvs, "sleep_chg", &b) == ESP_OK) {
         s.sleep_charged = b != 0;
     }
@@ -594,9 +610,10 @@ void muse_settings_set_brightness(int pct)
 
 void muse_settings_set_sleep_s(int secs)
 {
-    s.sleep_s = clampi(secs, 0, 3600);
-    nvs_set_u16(s_nvs, "sleep_s", s.sleep_s);
-    nvs_commit(s_nvs);
+    s.sleep_s = (uint16_t)picco_settings_sleep_s_clamp(secs);
+    esp_err_t err = nvs_set_u16(s_nvs, "sleep_s", s.sleep_s);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGW(TAG, "setting sleep_s not saved: %s", esp_err_to_name(err));
     notify(MUSE_SETTING_SLEEP);
 }
 
@@ -697,7 +714,7 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
         if (have + add > MUSE_TOKEN_MAX) {
             err = ESP_ERR_INVALID_SIZE;
         } else if (append) {
-            memcpy(s.token + have, token, add);
+            if (add) memcpy(s.token + have, token, add);
             s.token[have + add] = '\0';
             err = token_store(s.token);
             if (err != ESP_OK) {
@@ -707,7 +724,7 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
             err = token_store(token ? token : "");
             if (err == ESP_OK) {
                 memset(s.token, 0, sizeof(s.token));   /* none of the old token stays past the new one */
-                memcpy(s.token, token, add);
+                if (add) memcpy(s.token, token, add);
                 s.token[add] = '\0';
             }
         }

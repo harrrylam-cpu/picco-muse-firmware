@@ -19,6 +19,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "muse_battery.h"
 }
 #include "picco_ui.h"
+#include "picco_settings.h"
 #include "picco_hw.h"
 #include "picco_muse_text.h"
 #include "picco_opds.h"
@@ -9081,13 +9082,15 @@ static const char *setting_value(int row)
         return buf;
     }
     case SET_NIGHT_START: {
-        static char buf[40];
-        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)", s_night_start / 60, s_night_start % 60);
+        static char buf[56];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)%s", s_night_start / 60, s_night_start % 60,
+                 s_night_on ? "" : " - schedule off");
         return buf;
     }
     case SET_NIGHT_END: {
-        static char buf[40];
-        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)", s_night_end / 60, s_night_end % 60);
+        static char buf[56];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)%s", s_night_end / 60, s_night_end % 60,
+                 s_night_on ? "" : " - schedule off");
         return buf;
     }
     case SET_DIAG:
@@ -9228,6 +9231,9 @@ static void activate_setting(int row, bool reverse)
     apply_cfg();
     night_apply();
     if (!saved) toast("Couldn't save - try again");
+    else if (!own_toast && picco_settings_night_never(s_night_on, s_night_start, s_night_end) &&
+             (row == SET_NIGHT || row == SET_NIGHT_START || row == SET_NIGHT_END))
+        toast("Saved - but start = end, so it never dims");
     else if (!own_toast) toast("Saved");
 }
 
