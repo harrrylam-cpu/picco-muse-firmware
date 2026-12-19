@@ -482,12 +482,16 @@ bool picco_api_parse_stocks(const char *text)
             if (c1 && c2 && c1 > line && c1 - line <= 8) {
                 char *end = NULL;
                 double price = strtod(c1 + 1, &end);
+                bool price_ok = end == c2;   /* "1abc" is not a price */
                 long long epoch = strtoll(c2 + 1, &end, 10);
+                bool epoch_ok = end > c2 + 1 &&
+                    (*end == '\0' || (*end == '\r' && end[1] == '\0'));
                 bool sym_ok = true;
                 for (char *q = line; q < c1; q++)
                     if (!((*q >= 'A' && *q <= 'Z') || *q == '.' || *q == '-'))
                         sym_ok = false;
-                if (sym_ok && price > 0.01 && price < 100000.0 &&
+                if (sym_ok && price_ok && epoch_ok &&
+                    price > 0.01 && price < 100000.0 &&
                     epoch > 1700000000LL)
                     good++;
             }
@@ -607,7 +611,10 @@ static bool cache_epoch(const char *path, int64_t *epoch)
     head[got] = '\0';
     char *end = NULL;
     long long ep = strtoll(head, &end, 10);
-    if (end == head || ep < 1700000000LL) return false;
+    /* Same shape parse_cache requires: "1700000000junk" is corrupt,
+     * not fresh — else the card never refreshes. */
+    if (end == head || !end || *end != '\n' || ep < 1700000000LL)
+        return false;
     *epoch = (int64_t)ep;
     return true;
 }
@@ -688,6 +695,11 @@ static char *fetch_json(const char *url)
             if (total >= API_JSON_MAX) { ok = false; break; }   /* oversize: refuse whole */
         }
         if (n < 0 || total == 0) ok = false;
+        /* Server closed mid-body: a truncated body that still
+         * parses would cache a partial card as fresh. Chunked
+         * responses report -1 and keep the old behaviour. */
+        int64_t clen = esp_http_client_get_content_length(c);
+        if (ok && clen >= 0 && (int64_t)total != clen) ok = false;
     }
     if (c) esp_http_client_cleanup(c);
     s_last_bytes = total;
@@ -699,23 +711,42 @@ static char *fetch_json(const char *url)
     return buf;
 }
 
+/* rename(tmp,path), keeping the old cache if the fallback fails:
+ * park path at path.bak first, restore it on failure. (FAT
+ * rename-over usually works, so the fallback rarely runs.) */
+static bool rename_over(const char *tmp, const char *path)
+{
+    if (rename(tmp, path) == 0) return true;
+    char bak[140];
+    snprintf(bak, sizeof(bak), "%.120s.bak", path);
+    remove(bak);
+    if (rename(path, bak) != 0)
+        return rename(tmp, path) == 0;   /* no old cache to protect */
+    if (rename(tmp, path) == 0) {
+        remove(bak);
+        return true;
+    }
+    rename(bak, path);   /* previous good cache back in place */
+    return false;
+}
+
 static bool write_cache(const char *path, const char *body, const char *sub)
 {
     char tmp[128];
     snprintf(tmp, sizeof(tmp), "%.100s.part", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return false;
-    int wrote = fprintf(f, "%lld\n%.180s\n%.70s\n",
-                        (long long)time(NULL), body, sub);
-    bool ok = wrote > 0 && fclose(f) == 0;
+    long long now = (long long)time(NULL);
+    int expect = snprintf(NULL, 0, "%lld\n%.180s\n%.70s\n", now, body, sub);
+    int wrote = fprintf(f, "%lld\n%.180s\n%.70s\n", now, body, sub);
+    /* Short write (SD full mid-line) must not cache as fresh. */
+    bool ok = expect > 0 && wrote == expect && !ferror(f);
+    if (fclose(f) != 0) ok = false;
     if (!ok) {
         remove(tmp);
         return false;
     }
-    if (rename(tmp, path) != 0) {
-        remove(path);
-        ok = rename(tmp, path) == 0;
-    }
+    ok = rename_over(tmp, path);
     if (!ok) remove(tmp);
     return ok;
 }
@@ -745,11 +776,10 @@ static void fetch_task(void *arg)
                     snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
                     FILE *f = fopen(tmp, "wb");
                     if (f) {
-                        ok = fputs(text, f) >= 0 && fclose(f) == 0;
-                        if (ok && rename(tmp, src->path) != 0) {
-                            remove(src->path);
-                            ok = rename(tmp, src->path) == 0;
-                        }
+                        size_t len = strlen(text);
+                        ok = fwrite(text, 1, len, f) == len && !ferror(f);
+                        if (fclose(f) != 0) ok = false;
+                        if (ok) ok = rename_over(tmp, src->path);
                         if (!ok) remove(tmp);
                     }
                 }

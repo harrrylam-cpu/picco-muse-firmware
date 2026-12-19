@@ -111,6 +111,10 @@ int main(void)
         "AAPL,-1,1766000000\nMSFT,0,1766000000\n"
         "NVDA,181.22,123\nTSLA,402.00,1766000000\n"));
     CHECK(!picco_api_parse_stocks(NULL));
+    /* Junk suffixes are not prices/epochs ("1abc" must not pass). */
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.40x,1766000000\nMSFT,512.10,1766000000x\n"
+        "NVDA,181.22,1766000000\nTSLA,402.00,1766000000\n"));
 
     /* EC alerts: none is a real card; alert names the area. */
     CHECK(picco_api_parse_alerts("{\"type\":\"FeatureCollection\",\"features\":[]}",

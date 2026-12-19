@@ -225,6 +225,23 @@ int main(void)
         picco_cantonese_complete_lesson(&q, 20261231);
         picco_cantonese_complete_lesson(&q, 20270101);
         CHECK(q.streak == 2);
+        /* Stepped-back clock: streak display keeps, doesn't zero. */
+        CHECK(picco_cantonese_effective_streak(&q, 20261201) == 2);
+        /* Impossible dates are not sane stamps (Feb 31, Apr 31);
+         * Feb 29 counts only in leap years. */
+        picco_cantonese_progress_t r = {0};
+        picco_cantonese_complete_lesson(&r, 20260231);
+        CHECK(r.streak == 0 && r.last_day == 0);
+        picco_cantonese_complete_lesson(&r, 20260431);
+        CHECK(r.last_day == 0);
+        picco_cantonese_complete_lesson(&r, 20260229);   /* 2026: no */
+        CHECK(r.last_day == 0);
+        picco_cantonese_complete_lesson(&r, 20280229);   /* 2028: yes */
+        CHECK(r.last_day == 20280229);
+        /* Future xp_day (stepped back): bucket kept, like add_xp. */
+        picco_cantonese_progress_t s2 = {0};
+        picco_cantonese_add_xp(&s2, 20, 20261219);
+        CHECK(picco_cantonese_xp_today(&s2, 20261201) == 20);
     }
 
     if (failures) {

@@ -12197,6 +12197,9 @@ static void open_words(void)
         picco_words_init(&s_words, seed, stars);
         s_words_started = true;
     }
+    /* Left mid-celebrate: the done card would strand (taps ignored,
+     * tick only runs on-page). Deal the next card on re-entry. */
+    if (s_words.done) picco_words_next(&s_words);
     s_words_anim = 0;
     s_words_blink_next_us = esp_timer_get_time() + 2800000;
     enter_page(HUB_WORDS);

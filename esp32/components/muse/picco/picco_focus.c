@@ -91,6 +91,20 @@ int picco_pomo_xp(int cycles_done)
     return cycles_done % 4 == 0 ? 25 : 10;   /* set of four pays more */
 }
 
+/* Length minus a trailing partial UTF-8 sequence (cap cut into it). */
+static size_t utf8_trim_partial(const char *s, size_t o)
+{
+    size_t back = o;
+    while (back > 0 && o - back < 3 &&
+           ((unsigned char)s[back - 1] & 0xC0) == 0x80)
+        back--;
+    if (back == 0) return o;
+    unsigned char lead = (unsigned char)s[back - 1];
+    size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                  : lead >= 0xC0 ? 2 : 1;
+    return o - (back - 1) < need ? back - 1 : o;
+}
+
 size_t picco_highlight_clean(const char *in, char *out, size_t cap)
 {
     if (!in || !out || cap < 8) return 0;
@@ -130,13 +144,17 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
         truncated = *p != '\0' && o >= cap - 8;
     }
     if (truncated) {
+        size_t kept = o;
         while (o > 0 && out[o - 1] != ' ') o--;
         if (o > 0) o--;   /* the space itself */
+        else o = kept;    /* spaceless (CJK/URL): keep the prefix */
+        o = utf8_trim_partial(out, o);
         if (o + 4 < cap) {
             memcpy(out + o, "...", 3);
             o += 3;
         }
     }
+    if (!truncated) o = utf8_trim_partial(out, o);
     out[o] = '\0';
     return o;
 }
@@ -232,6 +250,7 @@ static int order_num(const char *s, const char *kw1, const char *kw2)
             bool match = true;
             for (size_t i = 0; i < kl; i++) {
                 char a = p[i], b = kw[i];
+                if (!a) { match = false; break; }   /* never past NUL */
                 if (a >= 'A' && a <= 'Z') a += 32;
                 if (a != b) { match = false; break; }
             }
@@ -247,7 +266,10 @@ static int order_num(const char *s, const char *kw1, const char *kw2)
             while (*q == '.' || *q == ' ' || *q == '_' || *q == '-') q++;
             if (*q < '0' || *q > '9') continue;
             int whole = 0;
-            while (*q >= '0' && *q <= '9') whole = whole * 10 + (*q++ - '0');
+            while (*q >= '0' && *q <= '9') {
+                if (whole < 999999) whole = whole * 10 + (*q - '0');
+                q++;   /* clamp: long digit runs (IDs) can't overflow */
+            }
             int frac = 0;
             if (*q == '.' && q[1] >= '0' && q[1] <= '9') {
                 q++;
@@ -267,6 +289,7 @@ static bool order_contains_ci(const char *s, const char *needle)
         bool m = true;
         for (size_t i = 0; i < nl; i++) {
             char a = p[i];
+            if (!a) { m = false; break; }   /* never past NUL */
             if (a >= 'A' && a <= 'Z') a += 32;
             if (a != needle[i]) { m = false; break; }
         }
@@ -312,8 +335,10 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
             while (*p && (*p < '0' || *p > '9')) p++;
             if (*p) {
                 int whole = 0;
-                while (*p >= '0' && *p <= '9')
-                    whole = whole * 10 + (*p++ - '0');
+                while (*p >= '0' && *p <= '9') {
+                    if (whole < 999999) whole = whole * 10 + (*p - '0');
+                    p++;
+                }
                 out->chap_x100 = whole * 100;
             }
         }
@@ -362,10 +387,12 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
 int picco_manga_order_cmp(const picco_manga_order_t *a,
                           const picco_manga_order_t *b)
 {
+    if (!a || !b) return a == b ? 0 : a ? 1 : -1;
     int c = 0;
-    const char *x = a->series, *y = b->series;
+    const unsigned char *x = (const unsigned char *)a->series;
+    const unsigned char *y = (const unsigned char *)b->series;
     while (*x && *y && !c) {
-        char ca = *x++, cb = *y++;
+        unsigned char ca = *x++, cb = *y++;
         if (ca >= 'A' && ca <= 'Z') ca += 32;
         if (cb >= 'A' && cb <= 'Z') cb += 32;
         c = (int)ca - (int)cb;

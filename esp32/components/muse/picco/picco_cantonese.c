@@ -202,6 +202,11 @@ static void show_card(picco_cantonese_t *s)
 {
     s->item = s->queue_item[s->queue_pos];
     s->kind = s->queue_kind[s->queue_pos];
+    /* Defensive: a tone card needs a tone digit (deal_choices'
+     * pool[5] assumes ans in 1..6); fall back to EN->JP. */
+    if (s->kind == PICCO_CAN_QUIZ_TONE &&
+        picco_cantonese_first_tone(s->item) == 0)
+        s->kind = PICCO_CAN_QUIZ_EN2JP;
     s->phase = PICCO_CAN_PHASE_CARD;
     s->chosen_pos = -1;
     s->last_correct = false;
@@ -328,8 +333,13 @@ static int32_t ymd_day_number(uint32_t ymd)
 
 static bool sane_day(uint32_t ymd)
 {
+    static const uint8_t mdays[12] =
+        {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     uint32_t y = ymd / 10000, m = (ymd / 100) % 100, d = ymd % 100;
-    return y >= 2025 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
+    if (y < 2025 || y > 2100 || m < 1 || m > 12 || d < 1) return false;
+    uint32_t dim = mdays[m - 1];
+    if (m == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) dim = 29;
+    return d <= dim;   /* Feb 31 would normalize to ~Mar 3 downstream */
 }
 
 void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
@@ -370,7 +380,8 @@ int picco_cantonese_effective_streak(const picco_cantonese_progress_t *p,
 {
     if (!sane_day(today_ymd) || !sane_day(p->last_day)) return p->streak;
     int32_t diff = ymd_day_number(today_ymd) - ymd_day_number(p->last_day);
-    return diff >= 0 && diff <= 1 ? p->streak : 0;
+    /* Stepped-back clock keeps the streak, like complete_lesson. */
+    return diff <= 1 ? p->streak : 0;
 }
 
 int picco_cantonese_xp_today(const picco_cantonese_progress_t *p,
@@ -379,5 +390,7 @@ int picco_cantonese_xp_today(const picco_cantonese_progress_t *p,
     if (sane_day(today_ymd) && sane_day(p->xp_day) &&
         ymd_day_number(today_ymd) > ymd_day_number(p->xp_day))
         return 0;   /* yesterday's XP doesn't count toward today */
+    /* Future xp_day = stepped-back clock: keep the bucket, same
+     * keep-don't-reset rule as add_xp/effective_streak. */
     return p->xp_today;
 }

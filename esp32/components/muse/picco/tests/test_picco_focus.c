@@ -1,0 +1,85 @@
+/* Host tests for picco_focus.c pure logic. Not built into firmware.
+ *   cc -Wall -Wextra -Werror -I.. test_picco_focus.c \
+ *      ../picco_focus.c -o /tmp/t && /tmp/t
+ */
+#include "picco_focus.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void)
+{
+    picco_manga_order_t a, b;
+
+    /* Normal Vol/Ch keys still parse, earliest first. */
+    CHECK(picco_manga_order_key("manga/Gantz/Vol.01 Ch.0001/001.jpg", &a));
+    CHECK(a.vol_x100 == 100 && a.chap_x100 == 100);
+    CHECK(picco_manga_order_key("manga/Gantz/Vol.01 Ch.0002/001.jpg", &b));
+    CHECK(picco_manga_order_cmp(&a, &b) < 0);
+
+    /* Partial keyword at end of string: no past-NUL match, no crash. */
+    CHECK(picco_manga_order_key("manga/Series/Ch", &a));
+    CHECK(a.chap_x100 == -1);
+    CHECK(picco_manga_order_key("manga/Series/Extr", &a));
+    CHECK(a.special == 0);
+    CHECK(picco_manga_order_key("manga/Series/Extra Ch.1/001.jpg", &a));
+    CHECK(a.special == 1);
+
+    /* Long digit runs clamp instead of overflowing int. */
+    CHECK(picco_manga_order_key(
+        "manga/Series/Ch.99999999999999999999/001.jpg", &a));
+    CHECK(a.chap_x100 > 0 && a.chap_x100 <= 99999999);
+    CHECK(picco_manga_order_key(
+        "manga/Series/Vol.99999999999999999 Ch.1/001.jpg", &a));
+    CHECK(a.vol_x100 > 0 && a.vol_x100 <= 99999900);
+
+    /* NULL-safe compare; UTF-8 series order by unsigned byte. */
+    CHECK(picco_manga_order_cmp(NULL, NULL) == 0);
+    CHECK(picco_manga_order_cmp(&a, NULL) > 0);
+    CHECK(picco_manga_order_cmp(NULL, &a) < 0);
+    CHECK(picco_manga_order_key("manga/Zoo/Ch.1/001.jpg", &a));
+    CHECK(picco_manga_order_key("manga/\xc3\xa9" "clair/Ch.1/001.jpg", &b));
+    CHECK(picco_manga_order_cmp(&a, &b) < 0);   /* 'Z'(0x5A) < 0xC3 */
+
+    /* Highlight: spaceless long quote keeps prefix, not just "...". */
+    {
+        char out[32];
+        char in[128];
+        memset(in, 'x', sizeof(in) - 1);
+        in[sizeof(in) - 1] = '\0';
+        size_t n = picco_highlight_clean(in, out, sizeof(out));
+        CHECK(n > 10);
+        CHECK(strcmp(out + n - 3, "...") == 0);
+    }
+    /* Highlight: cap cutting a UTF-8 sequence drops the partial. */
+    {
+        char out[16];
+        /* 10 ASCII + U+3042 (3 bytes) repeated; cap lands mid-seq. */
+        const char *in = "aaaaaaaaaa\xe3\x81\x82\xe3\x81\x82"
+                         "\xe3\x81\x82\xe3\x81\x82\xe3\x81\x82";
+        size_t n = picco_highlight_clean(in, out, sizeof(out));
+        CHECK(n == strlen(out));
+        /* No trailing lead/continuation byte before the ellipsis. */
+        CHECK(n >= 3 && strcmp(out + n - 3, "...") == 0);
+        CHECK(((unsigned char)out[n - 4] & 0xC0) != 0x80);
+        CHECK((unsigned char)out[n - 4] < 0xC0);
+    }
+    /* Highlight: word-boundary backoff unchanged. */
+    {
+        char out[24];
+        picco_highlight_clean("the quick brown fox jumps over", out,
+                              sizeof(out));
+        CHECK(strcmp(out, "the quick brown...") == 0);
+    }
+
+    if (failures) {
+        printf("picco_focus: %d failures\n", failures);
+        return 1;
+    }
+    printf("picco_focus: all ok\n");
+    return 0;
+}
