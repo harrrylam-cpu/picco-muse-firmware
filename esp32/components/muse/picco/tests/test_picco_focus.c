@@ -15,6 +15,24 @@ int main(void)
 {
     picco_manga_order_t a, b;
 
+    /* Night schedule: wrapping window, half-set never dims. */
+    CHECK(picco_night_active(true, 22 * 60, 7 * 60, 23 * 60));
+    CHECK(picco_night_active(true, 22 * 60, 7 * 60, 6 * 60 + 59));
+    CHECK(!picco_night_active(true, 22 * 60, 7 * 60, 7 * 60));
+    CHECK(!picco_night_active(true, 22 * 60, 7 * 60, 12 * 60));
+    CHECK(picco_night_active(true, 13 * 60, 15 * 60, 14 * 60));
+    CHECK(!picco_night_active(true, 13 * 60, 15 * 60, 15 * 60));
+    CHECK(!picco_night_active(true, 22 * 60, 22 * 60, 22 * 60));
+    CHECK(!picco_night_active(false, 22 * 60, 7 * 60, 23 * 60));
+    CHECK(picco_night_active(true, -120, 7 * 60, 23 * 60));
+    /* Night brightness: off stays off, dim-but-readable cap. */
+    CHECK(picco_night_brightness(0) == 0);
+    CHECK(picco_night_brightness(-5) == 0);
+    CHECK(picco_night_brightness(10) == 10);
+    CHECK(picco_night_brightness(15) == 15);
+    CHECK(picco_night_brightness(80) == 15);
+    CHECK(picco_night_brightness(100) == 15);
+
     /* Normal Vol/Ch keys still parse, earliest first. */
     CHECK(picco_manga_order_key("manga/Gantz/Vol.01 Ch.0001/001.jpg", &a));
     CHECK(a.vol_x100 == 100 && a.chap_x100 == 100);

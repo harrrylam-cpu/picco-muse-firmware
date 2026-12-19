@@ -1347,6 +1347,17 @@ static bool s_diag_on = true;   /* Harry: crash diagnostics auto-sent to dash */
 static int s_night_start = 22 * 60;
 static int s_night_end = 7 * 60;
 static bool s_night_dimmed = false;   /* we applied the dim (restore after) */
+static uint8_t s_night_dim_bri = 0;   /* level actually applied while dimmed */
+static bool s_night_override = false; /* Harry set brightness by hand tonight:
+                                       * his level wins until the window ends */
+static bool night_active_now(void);
+/* picco_frontlight_get returns Harry's SAVED level, not the dimmed
+ * hardware level: labels/sliders must show what the light is doing. */
+static uint8_t frontlight_shown_bri(uint8_t saved)
+{
+    return s_night_dimmed ? s_night_dim_bri : saved;
+}
+static void frontlight_user_set(uint8_t bri, uint8_t warm, bool bri_explicit);
 static int s_doc_left_chars = -1;   /* characters after the saved page, for "min left" */
 static uint8_t *s_cont_cover;       /* the Continue card's cover, 72 x 96 */
 static int s_cont_cover_state = 0;  /* 0 not tried, 1 ready, 2 none */
@@ -1552,7 +1563,7 @@ static int build_recent_favorites(void);   /* merged Favorites + Recent list int
 static bool md_cancel_if_downloading(void);   /* MangaDex download: nav cancels */
 extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
-static void activate_setting(int row);
+static void activate_setting(int row, bool reverse = false);
 static void note_reading_today(void);
 
 static const freeink::ui::KeyboardLayout &kb_layout_for_frame()
@@ -2654,8 +2665,18 @@ static void apply_light_switch(bool on)
     picco_frontlight_get(&bri, &warm);
     ESP_LOGI("picco.hub", "slide switch: light %s", on ? "on" : "off");
     if (on) {
-        /* Restore Harry's saved level (board NVS), not a default. */
-        picco_frontlight_apply_temp(bri ? bri : (s_fl_level ? s_fl_level : 50), warm);
+        /* Restore Harry's saved level (board NVS), not a default.
+         * Inside night hours (and no manual override) restore the
+         * dim, not full brightness: flipping the switch at 2 a.m.
+         * used to defeat the schedule until the next night. */
+        uint8_t level = bri ? bri : (s_fl_level ? s_fl_level : 50);
+        if (night_active_now() && !s_night_override) {
+            s_night_dim_bri = (uint8_t)picco_night_brightness(level);
+            s_night_dimmed = true;
+            picco_frontlight_apply_temp(s_night_dim_bri, warm);
+        } else {
+            picco_frontlight_apply_temp(level, warm);
+        }
     } else {
         if (bri > 0) s_fl_level = bri;
         picco_frontlight_apply_temp(0, warm);   /* never persist 0 over his level */
@@ -8139,6 +8160,14 @@ static bool save_cfg(void)
     if (!ok) ESP_LOGW("picco.cfg", "settings save failed");
     return ok;
 }
+/* For settings changed outside the Settings page (reader menu,
+ * auto-sync, books order): a failed save must not toast success. */
+static bool save_cfg_toast(void)
+{
+    bool ok = save_cfg();
+    if (!ok) toast("Couldn't save - try again");
+    return ok;
+}
 
 /* Night schedule: inside quiet hours (and the clock is set) dash
  * goes moon, the light dims via apply_temp (Harry's saved level is
@@ -8165,19 +8194,40 @@ static bool night_blocks_quiet(void)
 static void night_apply(void)
 {
     bool active = night_active_now();
-    if (active == s_night_dimmed) return;
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
-    if (active) {
-        if (bri > 0)
-            picco_frontlight_apply_temp(
-                (uint8_t)picco_night_brightness(bri), warm);
-        s_night_dimmed = true;
-    } else {
+    if (!active) {
+        s_night_override = false;   /* tonight's manual level expires */
+        if (!s_night_dimmed) return;
         if (bri > 0 && s_fl_level > 0)
             picco_frontlight_apply_temp(s_fl_level, warm);
         s_night_dimmed = false;
+        return;
     }
+    if (s_night_override || s_night_dimmed) return;
+    s_night_dim_bri = (uint8_t)picco_night_brightness(bri);
+    if (bri > 0) picco_frontlight_apply_temp(s_night_dim_bri, warm);
+    s_night_dimmed = true;
+}
+/* A brightness Harry set by hand: persists as his level and, inside
+ * night hours, overrides the dim until the window ends (the old
+ * code let the tap jump to the saved level, then never re-dimmed,
+ * with no sign why). A warmth-only change keeps the dim applied. */
+static void frontlight_user_set(uint8_t bri, uint8_t warm, bool bri_explicit)
+{
+    if (s_night_dimmed && !bri_explicit) {
+        uint8_t saved = 0, w0 = 0;
+        picco_frontlight_get(&saved, &w0);
+        picco_frontlight_set(saved, warm);   /* persist warmth + saved level */
+        picco_frontlight_apply_temp(s_night_dim_bri, warm);
+        return;
+    }
+    if (s_night_dimmed) {
+        s_night_dimmed = false;
+        s_night_override = true;
+    }
+    picco_frontlight_set(bri, warm);
+    if (bri > 0) s_fl_level = bri;
 }
 
 /* Tap zones over a reading page: prev/next by halves (left third / right two
@@ -8774,13 +8824,13 @@ static const char *setting_value(int row)
         return buf;
     }
     case SET_NIGHT_START: {
-        static char buf[32];
-        snprintf(buf, sizeof(buf), "%02d:%02d (tap: +1 hour)", s_night_start / 60, s_night_start % 60);
+        static char buf[40];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)", s_night_start / 60, s_night_start % 60);
         return buf;
     }
     case SET_NIGHT_END: {
-        static char buf[32];
-        snprintf(buf, sizeof(buf), "%02d:%02d (tap: +1 hour)", s_night_end / 60, s_night_end % 60);
+        static char buf[40];
+        snprintf(buf, sizeof(buf), "%02d:%02d (tap +1h, hold -1h)", s_night_end / 60, s_night_end % 60);
         return buf;
     }
     case SET_DIAG:
@@ -8788,8 +8838,16 @@ static const char *setting_value(int row)
                          : "Off";
     case SET_ANIM: {
         static char buf[72];
-        if (s_anim_pack[0])
-            snprintf(buf, sizeof(buf), "SD pack: %.31s", s_anim_pack);
+        if (s_anim_pack[0] && s_anim_pack_count < 0)
+            snprintf(buf, sizeof(buf), "SD pack: %.31s (card out)", s_anim_pack);
+        else if (s_anim_pack[0]) {
+            bool found = false;
+            for (int i = 0; i < s_anim_pack_count; i++)
+                if (strcmp(s_anim_packs[i], s_anim_pack) == 0) found = true;
+            snprintf(buf, sizeof(buf), found ? "SD pack: %.31s"
+                                             : "Pack missing: %.31s - tap",
+                     s_anim_pack);
+        }
         else if (s_anim_pack_count > 0)
             snprintf(buf, sizeof(buf), "Vector dash - %d pack(s) on card", s_anim_pack_count);
         else
@@ -8832,7 +8890,7 @@ static void render_settings(Screen &screen)
     }
 }
 
-static void activate_setting(int row)
+static void activate_setting(int row, bool reverse)
 {
     if (row < 0 || row >= SET_ROWS) return;
     sanitize_cfg();   /* corrupt RAM can't wedge a toggle (font 7 + size) */
@@ -8842,30 +8900,46 @@ static void activate_setting(int row)
     case SET_FONT: s_cfg.font = (uint8_t)((s_cfg.font + 1) % 2); break;
     case SET_SIZE:
         if (s_cfg.font == 1) { toast("Pixel font is fixed size"); return; }
-        s_cfg.size = (uint8_t)((s_cfg.size + 1) % 6);
+        s_cfg.size = (uint8_t)((s_cfg.size + (reverse ? 5 : 1)) % 6);
         break;
     case SET_LANDSCAPE: s_landscape_read = !s_landscape_read; break;
-    case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); break;
-    case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); break;
+    case SET_SPACING: s_cfg.spacing = (uint8_t)((s_cfg.spacing + (reverse ? 2 : 1)) % 3); break;
+    case SET_MARGINS: s_cfg.margins = (uint8_t)((s_cfg.margins + (reverse ? 2 : 1)) % 3); break;
     case SET_DARK: s_cfg.dark = (uint8_t)!s_cfg.dark; break;
-    case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + 1) % 3); break;
-    case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + 1) % 5); break;
-    case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + 1) % 5); break;
+    case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + (reverse ? 2 : 1)) % 3); break;
+    case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + (reverse ? 4 : 1)) % 5); break;
+    case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + (reverse ? 4 : 1)) % 5); break;
     case SET_ORDER:
-        s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
+        s_sort = (uint8_t)((s_sort + (reverse ? PICCO_SORT_COUNT - 1 : 1)) % PICCO_SORT_COUNT);
         picco_reader_set_sort((picco_sort_t)s_sort);
         break;
-    case SET_NIGHT: s_night_on = !s_night_on; break;
+    case SET_NIGHT: s_night_on = !s_night_on; s_night_override = false; break;
     case SET_DIAG: s_diag_on = !s_diag_on; break;
-    case SET_NIGHT_START: s_night_start = (s_night_start + 60) % 1440; break;
-    case SET_NIGHT_END: s_night_end = (s_night_end + 60) % 1440; break;
+    case SET_NIGHT_START: s_night_start = (s_night_start + (reverse ? 1380 : 60)) % 1440; s_night_override = false; break;
+    case SET_NIGHT_END: s_night_end = (s_night_end + (reverse ? 1380 : 60)) % 1440; s_night_override = false; break;
     case SET_ANIM: {
+        if (!picco_sd_mounted()) {
+            /* Card out is unknown, not "no packs": the old cycle
+             * cleared the selected pack and saved the clearing. */
+            toast("SD card is out - pack kept");
+            return;
+        }
         anim_scan_packs();
         int cur = -1;   /* -1 = vector dash */
         for (int i = 0; i < s_anim_pack_count; i++)
             if (strcmp(s_anim_packs[i], s_anim_pack) == 0) cur = i;
-        int next = cur + 1;
-        if (next >= s_anim_pack_count) {
+        if (s_anim_pack[0] && cur < 0) {
+            s_anim_pack[0] = '\0';
+            toast("That pack is gone - vector dash");
+            own_toast = true;
+            s_anim_loaded[0] = '\0';
+            s_anim_bw1_frame = -1;
+            s_anim_failed_frame = -1;
+            break;
+        }
+        int next = reverse ? cur - 1 : cur + 1;
+        if (next < -1) next = s_anim_pack_count - 1;
+        if (next >= s_anim_pack_count || next < 0) {
             s_anim_pack[0] = '\0';
             toast(s_anim_pack_count ? "Vector dash" : "No packs: /dash-anim/<pack>/NNN.png");
         } else {
@@ -8895,7 +8969,9 @@ static void activate_setting(int row)
 
 static void on_setting(const freeink::ui::ActionEvent &ev, void *)
 {
-    activate_setting((int)(ev.action - ACT_PICCO_SET_BASE));
+    /* Hold a row to cycle backwards (night times: -1 hour instead
+     * of 23 taps forward). */
+    activate_setting((int)(ev.action - ACT_PICCO_SET_BASE), ev.longPress);
 }
 
 /* ─── Lock cards: dash + clock + rotating cached cards ──────────────────
@@ -12512,9 +12588,12 @@ static void draw_reader_menu(Screen &screen, bool manga)
         uint8_t bri = 0, warm = 0;
         picco_frontlight_get(&bri, &warm);
         char bl[40];
-        snprintf(bl, sizeof(bl), "Brightness: %u%%", (unsigned)bri);
+        snprintf(bl, sizeof(bl), "Brightness: %u%%%s",
+                 (unsigned)frontlight_shown_bri(bri),
+                 s_night_dimmed ? " (night)" : "");
         draw_text(16, panel_h - 138, FONT_M14, bl, Color::DarkGray);
-        draw_slider(screen, panel_h - 118, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+        draw_slider(screen, panel_h - 118, frontlight_shown_bri(bri),
+                    ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
     }
     draw_wrapped(16, panel_h - 40, g_w - 32, FONT_M14, reader_help(manga), 2, 2, false, Color::DarkGray);
     /* Tapping below the menu closes it. */
@@ -12567,9 +12646,12 @@ static void draw_quick_settings(Screen &screen)
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
     char lbl[64];
-    snprintf(lbl, sizeof(lbl), "Brightness: %u%%", (unsigned)bri);
+    snprintf(lbl, sizeof(lbl), "Brightness: %u%%%s",
+             (unsigned)frontlight_shown_bri(bri),
+             s_night_dimmed ? " (night dim)" : "");
     draw_text(16, 66, FONT_M14, lbl, Color::DarkGray);
-    draw_slider(screen, 86, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+    draw_slider(screen, 86, frontlight_shown_bri(bri),
+                ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
     char ssid[33];
     bool online = wifi_online(ssid, sizeof(ssid));
     snprintf(lbl, sizeof(lbl), "Wi-Fi: %.24s", online ? (ssid[0] ? ssid : "online") : "offline");
@@ -12929,10 +13011,22 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     if (id == 10) { request_draw(); return; }   /* overlay tap-blocker gap */
     bool manga = s_page == HUB_MANGA_READ;
     switch (id) {
-    case 0: sanitize_cfg(); if (s_cfg.size > 0) s_cfg.size--; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
-    case 1: sanitize_cfg(); if (s_cfg.size < 5) s_cfg.size++; if (s_cfg.font == 1) s_cfg.font = 0; save_cfg(); fontmap_save(s_doc_path); break;
-    case 2: s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg(); break;
-    case 3: s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg(); break;
+    case 0:
+        sanitize_cfg();
+        if (s_cfg.font != 1 && s_cfg.size == 0) { toast("Smallest text"); break; }
+        if (s_cfg.size > 0) s_cfg.size--;
+        s_cfg.font = 0;
+        save_cfg_toast(); fontmap_save(s_doc_path);
+        break;
+    case 1:
+        sanitize_cfg();
+        if (s_cfg.font != 1 && s_cfg.size >= 5) { toast("Largest text"); break; }
+        if (s_cfg.size < 5) s_cfg.size++;
+        s_cfg.font = 0;
+        save_cfg_toast(); fontmap_save(s_doc_path);
+        break;
+    case 2: sanitize_cfg(); s_cfg.spacing = (uint8_t)((s_cfg.spacing + 1) % 3); save_cfg_toast(); break;
+    case 3: sanitize_cfg(); s_cfg.margins = (uint8_t)((s_cfg.margins + 1) % 3); save_cfg_toast(); break;
     case 4: case 5:
         s_rmenu = false;
         apply_key(id == 5 ? PICCO_KEY_NEXT_CHAPTER : PICCO_KEY_PREV_CHAPTER);
@@ -12947,16 +13041,20 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
             show_manga_page(picco_manga_current_page());
             return;
         }
+        sanitize_cfg();
         s_cfg.dark = !s_cfg.dark;
-        save_cfg();
+        save_cfg_toast();
         break;
-    case 9:   /* horizontal reading on/off; menu closes into it */
+    case 9: {   /* horizontal reading on/off; menu closes into it */
         s_landscape_read = !s_landscape_read;
-        save_cfg();
+        bool saved = save_cfg();
         s_rmenu = false;
         apply_orientation();
-        toast(s_landscape_read ? "Hold the Picco sideways" : "Upright reading");
+        toast(!saved ? "Couldn't save - try again"
+                     : s_landscape_read ? "Hold the Picco sideways"
+                                        : "Upright reading");
         break;
+    }
     default:   /* Close, or a tap below the menu */
         s_rmenu = false;
         break;
@@ -16651,9 +16749,10 @@ static void activate_sync_item(int item)
         else start_sync_toast("Syncing");
     } else if (item == 1) {
         s_autosync = (uint8_t)((s_autosync + 1) % 4);
-        save_cfg();
+        bool saved = save_cfg();
         s_next_auto_us = esp_timer_get_time() + 5000000;   /* look again soon with the new interval */
-        toast(s_autosync ? "Auto-sync on" : "Auto-sync off");
+        toast(!saved ? "Couldn't save - try again"
+                     : s_autosync ? "Auto-sync on" : "Auto-sync off");
     } else if (!picco_sync_configured()) {
         picco_pair_start();
         enter_page(HUB_PAIR);
@@ -16869,9 +16968,10 @@ static void on_slider(const freeink::ui::ActionEvent &ev, void *)
                                            : a - ACT_PICCO_FL_BRI_BASE;
     if (step < 0) step = 0;
     if (step > 20) step = 20;
-    if (a >= ACT_PICCO_FL_WARM_BASE) warm = (uint8_t)(step * 5);
+    bool bri_explicit = a < ACT_PICCO_FL_WARM_BASE;
+    if (!bri_explicit) warm = (uint8_t)(step * 5);
     else bri = (uint8_t)(step * 5);
-    picco_frontlight_set(bri, warm);
+    frontlight_user_set(bri, warm, bri_explicit);
     request_draw();
 }
 
@@ -16882,11 +16982,14 @@ static void render_frontlight(Screen &screen)
     picco_frontlight_get(&bri, &warm);
 
     char b_lbl[48], w_lbl[48];
-    snprintf(b_lbl, sizeof(b_lbl), "Brightness: %u%%", (unsigned)bri);
+    snprintf(b_lbl, sizeof(b_lbl), "Brightness: %u%%%s",
+             (unsigned)frontlight_shown_bri(bri),
+             s_night_dimmed ? " (night dim)" : "");
     snprintf(w_lbl, sizeof(w_lbl), "Warmth: %u%%", (unsigned)warm);
 
     draw_text_centered(g_w / 2, 120, FONT_M20, b_lbl);
-    draw_slider(screen, 170, bri, ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+    draw_slider(screen, 170, frontlight_shown_bri(bri),
+                ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
     draw_text_centered(g_w / 2, 330, FONT_M20, w_lbl);
     draw_slider(screen, 380, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
     draw_wrapped(30, 560, g_w - 60, FONT_M14, "Tap anywhere on a bar, or swipe left and right along it. Warmth mixes the warm "
@@ -17243,7 +17346,7 @@ static void activate_tile(int idx)
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
-    case HI_SETTINGS: s_set_focus = 0; enter_page(HUB_SETTINGS); break;
+    case HI_SETTINGS: s_set_focus = 0; s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
     case HI_SLEEP: begin_sleep(); break;
     default: break;
     }
@@ -17614,8 +17717,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_cur_lib == PICCO_LIB_BOOKS) {
             s_sort = (uint8_t)((s_sort + 1) % PICCO_SORT_COUNT);
             picco_reader_set_sort((picco_sort_t)s_sort);
-            save_cfg();
-            toast(s_sort == PICCO_SORT_AZ ? "Books A to Z" : "Recent books first");
+            bool saved = save_cfg();
+            toast(!saved ? "Couldn't save - try again"
+                         : s_sort == PICCO_SORT_AZ ? "Books A to Z"
+                                                   : "Recent books first");
         } else {
             bool latest = !picco_reader_manga_latest();
             picco_reader_set_manga_latest(latest);
@@ -17832,20 +17937,24 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_src_offset + SRC_PER_PAGE <= picco_sources_count()) s_src_offset += SRC_PER_PAGE;
         request_draw();
         break;
-    case ACT_PICCO_FL_BRI_DEC:
-        picco_frontlight_set(bri >= 10 ? (uint8_t)(bri - 10) : 0, warm);
+    case ACT_PICCO_FL_BRI_DEC: {
+        uint8_t shown = frontlight_shown_bri(bri);
+        frontlight_user_set(shown >= 10 ? (uint8_t)(shown - 10) : 0, warm, true);
         request_draw();
         break;
-    case ACT_PICCO_FL_BRI_INC:
-        picco_frontlight_set(bri <= 90 ? (uint8_t)(bri + 10) : 100, warm);
+    }
+    case ACT_PICCO_FL_BRI_INC: {
+        uint8_t shown = frontlight_shown_bri(bri);
+        frontlight_user_set(shown <= 90 ? (uint8_t)(shown + 10) : 100, warm, true);
         request_draw();
         break;
+    }
     case ACT_PICCO_FL_WARM_DEC:
-        picco_frontlight_set(bri, warm >= 10 ? (uint8_t)(warm - 10) : 0);
+        frontlight_user_set(bri, warm >= 10 ? (uint8_t)(warm - 10) : 0, false);
         request_draw();
         break;
     case ACT_PICCO_FL_WARM_INC:
-        picco_frontlight_set(bri, warm <= 90 ? (uint8_t)(warm + 10) : 100);
+        frontlight_user_set(bri, warm <= 90 ? (uint8_t)(warm + 10) : 100, false);
         request_draw();
         break;
     case ACT_PICCO_KB_KEY: {
@@ -18307,13 +18416,13 @@ static void apply_key(int key)
     if (s_quick) {   /* sides = brightness, Select closes */
         if (key == PICCO_KEY_SELECT) { quick_toggle(); return; }
         picco_frontlight_get(&bri, &warm);
+        bri = frontlight_shown_bri(bri);
         if (key == PICCO_KEY_UP || key == PICCO_KEY_PREV_CHAPTER)
             bri = bri <= 90 ? (uint8_t)(bri + 10) : 100;
         else if (key == PICCO_KEY_DOWN || key == PICCO_KEY_NEXT_CHAPTER)
             bri = bri >= 10 ? (uint8_t)(bri - 10) : 0;
         else return;
-        picco_frontlight_set(bri, warm);
-        if (bri > 0) s_fl_level = bri;
+        frontlight_user_set(bri, warm, true);
         request_draw();
         return;
     }
@@ -18444,12 +18553,10 @@ static void apply_key(int key)
         break;
     case HUB_FRONTLIGHT:
         picco_frontlight_get(&bri, &warm);
+        bri = frontlight_shown_bri(bri);
         if (key == PICCO_KEY_UP) bri = bri <= 90 ? (uint8_t)(bri + 10) : 100;
         else if (key == PICCO_KEY_DOWN) bri = bri >= 10 ? (uint8_t)(bri - 10) : 0;
-        if (key != PICCO_KEY_SELECT) {
-            picco_frontlight_set(bri, warm);
-            if (bri > 0) s_fl_level = bri;
-        }
+        if (key != PICCO_KEY_SELECT) frontlight_user_set(bri, warm, true);
         else { go_back(); return; }
         request_draw();
         break;
@@ -19638,10 +19745,10 @@ bool picco_hub_swipe(int dx, int dy, int y0)
             int delta = dx * 100 / (g_w - 2 * SLIDER_X);
             if (y0 >= 300) {
                 int v = warm + delta;
-                picco_frontlight_set(bri, (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v));
+                frontlight_user_set(bri, (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), false);
             } else {
-                int v = bri + delta;
-                picco_frontlight_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), warm);
+                int v = frontlight_shown_bri(bri) + delta;
+                frontlight_user_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v), warm, true);
             }
             request_draw();
         }
