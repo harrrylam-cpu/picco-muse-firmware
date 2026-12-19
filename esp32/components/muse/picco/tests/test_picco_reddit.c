@@ -208,6 +208,46 @@ int main(void)
         CHECK(picco_reddit_comment_page_end(huge, 2, 0, 500) == 1);
     }
 
+    /* Dupes (overlapping pages), short comments, controls, http img. */
+    {
+        static const char *DUP =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"abc123\",\"title\":\"Same?\"},"
+            "{\"id\":\"abc123\",\"title\":\"Same?\"},"
+            "{\"id\":\"def456\",\"title\":\"Http pic\","
+            "\"image\":\"http://i.example/a.jpg\"},"
+            "{\"id\":\"ghi789\",\"title\":\"Https pic\","
+            "\"image\":\"https://i.example/a.gif\"}]}";
+        n = picco_reddit_parse_gas(DUP, posts, 20);
+        CHECK(n == 3);
+        CHECK(posts[1].img[0] == '\0');   /* http downgrade dropped */
+        CHECK(strcmp(posts[2].img, "https://i.example/a.gif") == 0);
+        static const char *DUPC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"No\",\"author\":\"amy\"},"
+            "{\"text\":\"No\",\"author\":\"amy\"},"
+            "{\"text\":\"OK\",\"author\":\"ben\"},"
+            "{\"text\":\"!!!\",\"author\":\"cy\"},"
+            "{\"text\":\"a\\u0001b\\u007fc\",\"author\":\"dee\"}]}";
+        cn = picco_reddit_parse_gas_comments(DUPC, top, 8);
+        CHECK(cn == 3);   /* dup + punctuation-only dropped */
+        CHECK(strcmp(top[0].text, "No") == 0);
+        CHECK(strcmp(top[2].text, "abc") == 0);  /* controls gone */
+        static const char *DUPS =
+            "{\"ok\":true,\"subs\":["
+            "{\"name\":\"Manga\",\"subscribers\":5},"
+            "{\"name\":\"manga\",\"subscribers\":6},"
+            "{\"name\":\"anime\",\"subscribers\":7}]}";
+        picco_reddit_sub_t subs3[PICCO_REDDIT_MAX_SUBS];
+        CHECK(picco_reddit_parse_gas_subs(DUPS, subs3, 12) == 2);
+        static const char *DUPL =
+            "{\"posts\":["
+            "{\"post\":{\"id\":7,\"name\":\"One\"}},"
+            "{\"post\":{\"id\":7,\"name\":\"One again\"}},"
+            "{\"post\":{\"id\":8,\"name\":\"Two\"}}]}";
+        CHECK(picco_reddit_parse(DUPL, false, posts, 20) == 2);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

@@ -680,6 +680,7 @@ static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
 static EXT_RAM_BSS_ATTR picco_reddit_comment_t
     s_reddit_detail_comments[REDDIT_DETAIL_MAX_COMMENTS];
 static int s_reddit_detail_count = 0;
+static int s_reddit_detail_offset = 0;  /* raw comments fetched (dupes incl.) */
 static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
 static bool s_reddit_detail_more = false;
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
@@ -696,6 +697,7 @@ static bool s_reddit_read_loaded = false;
 static char s_reddit_after[24] = "";   /* endless pagination cursor */
 static int s_reddit_sort = 0;          /* 0 Top today, 1 Recent, 2 Hot */
 static bool s_reddit_sort_loaded = false;
+static int64_t s_reddit_clear_armed_until_us = 0;
 
 static void reddit_post_key(const picco_reddit_post_t &post, char *out,
                             size_t cap)
@@ -737,8 +739,7 @@ static void reddit_read_rewrite(void)
 }
 static void reddit_read_load(void)
 {
-    if (s_reddit_read_loaded) return;
-    s_reddit_read_loaded = true;
+    if (s_reddit_read_loaded && s_reddit_sort_loaded) return;
     if (!s_reddit_sort_loaded) {
         s_reddit_sort_loaded = true;
         nvs_handle_t h;
@@ -750,7 +751,12 @@ static void reddit_read_load(void)
         }
         picco_reddit_set_sort(s_reddit_sort);
     }
+    if (s_reddit_read_loaded) return;
+    /* Card out (USB drive): do not latch an empty read lane for
+     * the whole boot, or read posts resurrect after remount and a
+     * later rewrite clobbers the real file with the RAM subset. */
     if (!picco_sd_mounted()) return;
+    s_reddit_read_loaded = true;
     FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "rb");
     if (!f) return;
     char line[112];
@@ -837,10 +843,23 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
 }
 static void reddit_clear_read(void)
 {
+    if (!picco_sd_mounted()) {
+        toast("Insert the microSD to clear read");
+        return;
+    }
+    /* Two-tap, like Delete-all-read: one stray tap must not wipe
+     * the whole read lane (it resurrects every read headline). */
+    int64_t now = esp_timer_get_time();
+    if (now >= s_reddit_clear_armed_until_us) {
+        s_reddit_clear_armed_until_us = now + 4000000;
+        toast("Tap Clear read again to clear");
+        request_draw();
+        return;
+    }
+    s_reddit_clear_armed_until_us = 0;
     reddit_read_load();
     s_reddit_read_count = 0;
-    if (picco_sd_mounted())
-        remove("/sdcard/.picco_state/reddit-read.txt");
+    remove("/sdcard/.picco_state/reddit-read.txt");
     toast("Read column cleared");
     request_draw();
 }
@@ -3232,6 +3251,24 @@ static void reddit_worker(void *arg)
                                    [s_reddit_detail_count],
                                room, comments_offset, &more)
                          : 0;
+        if (n > 0) s_reddit_detail_offset = comments_offset + n;
+        if (n > 0 && comments_offset > 0) {
+            /* Offset paging over a live sort can repeat the tail
+             * of the previous batch: drop dupes already shown. */
+            int base = s_reddit_detail_count, w = 0;
+            for (int i = 0; i < n; i++) {
+                bool dup = false;
+                for (int j = 0; j < base && !dup; j++)
+                    dup = strcmp(s_reddit_detail_comments[base + i].author,
+                                 s_reddit_detail_comments[j].author) == 0 &&
+                          strcmp(s_reddit_detail_comments[base + i].text,
+                                 s_reddit_detail_comments[j].text) == 0;
+                if (!dup)
+                    s_reddit_detail_comments[base + w++] =
+                        s_reddit_detail_comments[base + i];
+            }
+            n = w;
+        }
         if (n > 0) {
             s_reddit_detail_count += n;
             s_reddit_detail_more = more &&
@@ -3251,6 +3288,14 @@ static void reddit_worker(void *arg)
             snprintf(s_reddit_status, sizeof(s_reddit_status),
                      "%d comments loaded%s", s_reddit_detail_count,
                      s_reddit_detail_more ? " - More for all" : "");
+            err[0] = '\0';
+        } else if (more && s_reddit_detail_count > 0) {
+            /* Whole batch was dupes of shown comments: More again
+             * fetches past them (offset already advanced). */
+            s_reddit_detail_more =
+                s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
+            strlcpy(s_reddit_status, "More comments below",
+                    sizeof(s_reddit_status));
             err[0] = '\0';
         } else {
             s_reddit_detail_more = false;
@@ -3314,9 +3359,17 @@ static void reddit_worker(void *arg)
             strlcpy(s_reddit_after, next_after,
                     sizeof(s_reddit_after));
             err[0] = '\0';
-            for (int i = 0; i < got && n < 20; i++)
-                if (!reddit_is_read(more[i]))
-                    s_reddit_posts[n++] = more[i];
+            for (int i = 0; i < got && n < 20; i++) {
+                if (reddit_is_read(more[i])) continue;
+                char k1[24], k2[24];
+                reddit_post_key(more[i], k1, sizeof(k1));
+                bool dup = false;
+                for (int j = 0; j < n && !dup; j++) {
+                    reddit_post_key(s_reddit_posts[j], k2, sizeof(k2));
+                    dup = strcmp(k1, k2) == 0;
+                }
+                if (!dup) s_reddit_posts[n++] = more[i];
+            }
             if (n >= 5 || !s_reddit_after[0]) break;
             /* mostly read already: pull the next page at once */
         }
@@ -3345,6 +3398,7 @@ static void reddit_worker(void *arg)
         int64_t img_t0 = esp_timer_get_time();
         int skipped = 0;
         for (int tries = 0; tries < 10 && !s_reddit_img_ok &&
+                            s_reddit_detail &&
                             s_reddit_at < s_reddit_count; tries++) {
             if (esp_timer_get_time() - img_t0 > 20000000LL) {
                 snprintf(s_reddit_status, sizeof(s_reddit_status),
@@ -3455,6 +3509,7 @@ static void open_reddit(int mode)
     s_reddit_list_page = 0;
     s_reddit_detail_at = -1;
     s_reddit_detail_count = 0;
+    s_reddit_detail_offset = 0;
     if (reddit_cat_mode() != mode)
         s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
     picco_reddit_set_sub(reddit_sub_name());
@@ -3475,6 +3530,7 @@ static void reddit_open_detail(int idx)
     s_reddit_detail = true;
     s_reddit_detail_at = idx;
     s_reddit_detail_count = 0;
+    s_reddit_detail_offset = 0;
     s_reddit_detail_more = false;
     s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
@@ -3486,8 +3542,10 @@ static void reddit_open_detail(int idx)
             for (int i = 0; i < c; i++)
                 s_reddit_detail_comments[i] = post.top[i];
             s_reddit_detail_count = c;
+            s_reddit_detail_offset = c;
             s_reddit_detail_more =
-                c >= PICCO_REDDIT_MAX_COMMENTS;
+                c >= PICCO_REDDIT_MAX_COMMENTS &&
+                (post.comments == 0 || post.comments > c);
         } else {
             start_reddit_job(false, false, 0);
         }
@@ -3499,6 +3557,7 @@ static void reddit_open_detail(int idx)
 /* Back/Next from detail: read -> right column (Harry). */
 static void reddit_close_detail(void)
 {
+    picco_reddit_image_cancel();  /* don't keep skipping behind list */
     if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
         reddit_mark_read(s_reddit_posts[s_reddit_at]);
     s_reddit_detail = false;
@@ -3513,7 +3572,10 @@ static void reddit_more_comments(void)
         toast("Comment limit reached");
         return;
     }
-    start_reddit_job(false, false, s_reddit_detail_count);
+    start_reddit_job(false, false,
+                     s_reddit_detail_offset > s_reddit_detail_count
+                         ? s_reddit_detail_offset
+                         : s_reddit_detail_count);
 }
 
 struct RedditSearchJob { char query[48]; };
@@ -3523,14 +3585,13 @@ static void reddit_search_worker(void *arg)
     char query[48];
     strlcpy(query, job->query, sizeof(query));
     delete job;
-    int n = picco_reddit_search_subs(query, s_reddit_sub_results,
-                                     PICCO_REDDIT_MAX_SUBS);
+    /* Render fits 10 rows: never fetch unreachable results. */
+    int n = picco_reddit_search_subs(query, s_reddit_sub_results, 10);
     if (n <= 0) {
         /* Fallback (Code.gs not redeployed / offline): filter the
          * built-in list locally, case-insensitive substring. */
         n = 0;
-        for (int i = 0; i < REDDIT_CAT_COUNT &&
-                        n < PICCO_REDDIT_MAX_SUBS; i++) {
+        for (int i = 0; i < REDDIT_CAT_COUNT && n < 10; i++) {
             const char *hay[2] = {REDDIT_CATS[i].label,
                                   REDDIT_CATS[i].sub};
             bool hit = false;
@@ -6100,13 +6161,18 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             s_sugg_cat = row; s_sugg_page = 0;
             s_reddit_show_results = false;
             request_draw();
-        } else if (!s_reddit_pick && row == 0) open_reddit(s_reddit_mode);
+        } else if (!s_reddit_pick && row == 0) {
+            if (s_reddit_busy) toast("Still loading posts");
+            else open_reddit(s_reddit_mode);
+        }
         else if (!s_reddit_pick && row == 1) reddit_clear_read();
         else if (!s_reddit_pick && row == 5 && s_reddit_detail)
             reddit_close_detail();   /* read -> right column */
         else if (!s_reddit_pick && row == 6 && s_reddit_detail)
             reddit_more_comments();
         else if (!s_reddit_pick && row >= 2 && row <= 4) {
+            if (s_reddit_busy) { toast("Still loading posts"); return; }
+            if (s_reddit_sort == row - 2) return;  /* no refetch */
             s_reddit_sort = row - 2;
             picco_reddit_set_sort(s_reddit_sort);
             nvs_handle_t h;
@@ -13092,10 +13158,13 @@ static void render_reddit(Screen &screen)
             draw_wrapped(318, 146, g_w - 332, FONT_M14,
                          "Read posts land here", 3, 2, false,
                          Color::DarkGray);
+        bool clear_armed =
+            esp_timer_get_time() < s_reddit_clear_armed_until_us;
         draw_button(screen, Rect{318, (int16_t)(g_h - 196),
                                  (int16_t)(g_w - 332), 48},
-                    "Clear read",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+                    clear_armed ? "Tap again" : "Clear read",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1),
+                    clear_armed);
     }
     /* Left lane: headlines only, >=5 tappable rows (Harry). */
     {

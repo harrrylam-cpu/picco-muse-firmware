@@ -19,6 +19,7 @@ static void clean_copy(char *dst, size_t cap, const char *src)
             space = w > 0;
             continue;
         }
+        if (c < 0x20 || c == 0x7F) continue;  /* tofu controls */
         if (space) {
             dst[w++] = ' ';
             space = false;
@@ -83,6 +84,29 @@ static bool id_fits(const char *s, size_t cap)
     return true;
 }
 
+/* Overlapping pages (sort shifting under endless scroll) and
+ * duplicate rows in one reply must not show twice. Identity is
+ * the rid / Lemmy id, falling back to the exact title. */
+static bool post_dup(const picco_reddit_post_t *out, int n,
+                     const picco_reddit_post_t *o)
+{
+    for (int i = 0; i < n; i++) {
+        if (o->rid[0] && strcmp(out[i].rid, o->rid) == 0) return true;
+        if (o->id > 0 && out[i].id == o->id) return true;
+        if (!o->rid[0] && o->id <= 0 &&
+            strcmp(out[i].title, o->title) == 0) return true;
+    }
+    return false;
+}
+static bool comment_dup(const picco_reddit_comment_t *out, int n,
+                        const picco_reddit_comment_t *o)
+{
+    for (int i = 0; i < n; i++)
+        if (strcmp(out[i].author, o->author) == 0 &&
+            strcmp(out[i].text, o->text) == 0) return true;
+    return false;
+}
+
 int picco_reddit_parse(const char *json, bool want_images,
                        picco_reddit_post_t *out, int max_posts)
 {
@@ -132,6 +156,7 @@ int picco_reddit_parse(const char *json, bool want_images,
             o->upvotes = num_field(counts, "upvotes", true);
             o->downvotes = num_field(counts, "downvotes", true);
             o->comments = num_field(counts, "comments", true);
+            if (post_dup(out, n, o)) continue;
             n++;
         }
     }
@@ -148,6 +173,9 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     int newlines = 0;
     for (const char *p = src; *p && w + 1 < cap; p++) {
         if (*p == '\r') continue;
+        if ((unsigned char)*p < 0x20 && *p != '\n' && *p != '\t')
+            continue;
+        if ((unsigned char)*p == 0x7F) continue;
         if (*p == '\n') {
             if (++newlines > 2) continue;
         } else {
@@ -195,9 +223,14 @@ static bool strip_links(char *text)
                 }
             }
         }
-        if (strncmp(p, "http://", 7) == 0 ||
-            strncmp(p, "https://", 8) == 0 ||
-            strncmp(p, "www.", 4) == 0) {
+        /* Bare URLs only at a word boundary: "awww." / "xhttps://"
+         * in ordinary text is not a link to eat. */
+        bool boundary = p == text || p[-1] == ' ' || p[-1] == '\n' ||
+                        p[-1] == '\t' || p[-1] == '(';
+        if (boundary &&
+            (strncmp(p, "http://", 7) == 0 ||
+             strncmp(p, "https://", 8) == 0 ||
+             strncmp(p, "www.", 4) == 0)) {
             while (*p && *p != ' ' && *p != '\n' && *p != '\t' &&
                    *p != ')' && *p != ']')
                 p++;
@@ -220,7 +253,7 @@ static bool strip_links(char *text)
             (c >= '0' && c <= '9') || c >= 0xC0)
             readable++;
     }
-    if (readable < 3) return false;
+    if (readable < 1) return false;  /* "No"/"OK" are real comments */
     strlcpy(text, out + lead, 640);
     return true;
 }
@@ -263,6 +296,7 @@ int picco_reddit_parse_comments(const char *json,
             o->score = num_field(counts, "score", false);
             o->upvotes = num_field(counts, "upvotes", true);
             o->downvotes = num_field(counts, "downvotes", true);
+            if (comment_dup(out, n, o)) continue;
             n++;
         }
     }
@@ -310,12 +344,15 @@ int picco_reddit_parse_gas(const char *json,
                  * wrong thing, and whitespace/controls break the
                  * proxy + request line. */
                 if (image && strlen(image) < sizeof(o->img) &&
-                    !strpbrk(image, " \t\r\n\"<>"))
+                    strncmp(image, "https://", 8) == 0 &&
+                    image[8] && image[8] != '/' &&
+                    !strpbrk(image, " \t\r\n\"<>\\"))
                     memcpy(o->img, image, strlen(image) + 1);
                 o->score = json_int(item, "score");
                 o->upvotes = json_count(item, "upvotes");
                 o->downvotes = json_count(item, "downvotes");
                 o->comments = json_count(item, "comments");
+                if (post_dup(out, n, o)) continue;
                 n++;
             }
         }
@@ -351,6 +388,7 @@ int picco_reddit_parse_gas_comments(const char *json,
                 o->score = json_int(item, "score");
                 o->upvotes = json_count(item, "upvotes");
                 o->downvotes = json_count(item, "downvotes");
+                if (comment_dup(out, n, o)) continue;
                 n++;
             }
         }
@@ -387,7 +425,19 @@ int picco_reddit_parse_gas_subs(const char *json,
                                          ? clamp_subs(sv->valuedouble)
                                          : 0;
                 }
-                n++;
+                bool dup = false;
+                for (int i = 0; i < n && !dup; i++) {
+                    const char *a = out[i].name, *b = o->name;
+                    dup = true;
+                    for (; *a && *b; a++, b++) {
+                        char x = *a, y = *b;
+                        if (x >= 'A' && x <= 'Z') x += 32;
+                        if (y >= 'A' && y <= 'Z') y += 32;
+                        if (x != y) { dup = false; break; }
+                    }
+                    if (*a || *b) dup = false;
+                }
+                if (!dup) n++;
             }
         }
     }
