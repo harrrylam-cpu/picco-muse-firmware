@@ -102,9 +102,15 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         e->lh_off = rd32(cd + pos + 42);
         uint32_t rec = 46u + nlen + elen + clen;
         if (pos + rec > cd_size) break;   /* torn record: stop, keep the rest */
-        size_t cp = nlen < sizeof(e->name) - 1 ? nlen : sizeof(e->name) - 1;
-        memcpy(e->name, cd + pos + 46, cp);
-        e->name[cp] = '\0';
+        if (nlen >= sizeof(e->name)) {
+            /* A truncated name is a wrong name: it could match a lookup
+             * it shouldn't, or pose as a page. Leave it unmatchable. */
+            e->name[0] = '\0';
+        } else {
+            memcpy(e->name, cd + pos + 46, nlen);
+            e->name[nlen] = '\0';
+            picco_zip_name_normalize(e->name);   /* Windows-made '\' separators, "./" prefixes */
+        }
         pos += rec;
         n++;
     }

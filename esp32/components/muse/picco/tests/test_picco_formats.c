@@ -66,6 +66,58 @@ int main(void)
     assert(picco_pdf_hex_decode("48zz", 4, out, sizeof(out)) == -1);
     assert(picco_pdf_hex_decode("48656C6C6F", 10, out, 4) == -1);
 
+    /* Entity bodies: plain "& Jerry;" must not eat the word. */
+    assert(picco_fmt_entity_body_ok("amp", 3));
+    assert(picco_fmt_entity_body_ok("#x1F600", 7));
+    assert(picco_fmt_entity_body_ok("thetasym", 8));
+    assert(!picco_fmt_entity_body_ok(" Jerry", 6));
+    assert(!picco_fmt_entity_body_ok("", 0));
+    assert(!picco_fmt_entity_body_ok("#", 1));
+    assert(!picco_fmt_entity_body_ok("a b", 3));
+    assert(!picco_fmt_entity_body_ok("toolongentity", 13));
+
+    /* ZIP names: Windows separators, "./" prefixes, doubled slashes. */
+    char z1[] = "ch01\\001.jpg";
+    assert(picco_zip_name_normalize(z1) == 12 && !strcmp(z1, "ch01/001.jpg"));
+    char z2[] = "./OEBPS/ch1.xhtml";
+    picco_zip_name_normalize(z2);
+    assert(!strcmp(z2, "OEBPS/ch1.xhtml"));
+    char z3[] = "/a//b///c.png";
+    picco_zip_name_normalize(z3);
+    assert(!strcmp(z3, "a/b/c.png"));
+    char z4[] = "plain.jpg";
+    picco_zip_name_normalize(z4);
+    assert(!strcmp(z4, "plain.jpg"));
+    char z5[] = "dir/";
+    picco_zip_name_normalize(z5);
+    assert(!strcmp(z5, "dir/"));
+    char z6[] = "a/./b/.hidden/c.jpg";
+    picco_zip_name_normalize(z6);
+    assert(!strcmp(z6, "a/b/.hidden/c.jpg"));
+
+    /* Decodable images: PNG + baseline JPEG yes, progressive no.
+     * APP0 segment payload contains a fake SOF2 marker that a naive
+     * scan would trip on; the segment walk must skip it. */
+    static const uint8_t png_sig[33] = {
+        0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+        0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    assert(picco_fmt_image_decodable(png_sig, sizeof(png_sig)));
+    assert(!picco_fmt_image_decodable(png_sig, 8));   /* truncated PNG */
+    static const uint8_t jpg_base[] = {
+        0xFF, 0xD8,                         /* SOI */
+        0xFF, 0xE0, 0x00, 0x08, 0xFF, 0xC2, 0x00, 0x00, 0x00, 0x00, /* APP0 w/ fake SOF2 */
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xDA};
+    assert(picco_fmt_image_decodable(jpg_base, sizeof(jpg_base)));
+    static const uint8_t jpg_prog[] = {
+        0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10,
+        0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
+    assert(!picco_fmt_image_decodable(jpg_prog, sizeof(jpg_prog)));
+    static const uint8_t jpg_noframe[] = {0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08};
+    assert(!picco_fmt_image_decodable(jpg_noframe, sizeof(jpg_noframe)));
+    assert(!picco_fmt_image_decodable((const uint8_t *)"GIF89a", 6));
+    assert(!picco_fmt_image_decodable(NULL, 0));
+
     /* Central-directory entry cap. */
     assert(picco_zip_cd_cap(65535, 460) == 10);
     assert(picco_zip_cd_cap(5, 4600) == 5);

@@ -167,6 +167,95 @@ static inline int picco_pdf_hex_decode(const char *s, size_t len, uint8_t *out, 
     return (int)o;
 }
 
+/* A well-formed entity body (between '&' and ';'): a name, or '#' plus
+ * digits/hex. Plain text like "Tom & Jerry; ..." contains a ';' soon
+ * after the '&', and treating "& Jerry;" as an entity ate the word. */
+static inline bool picco_fmt_entity_body_ok(const char *body, size_t len)
+{
+    if (!body || len < 1 || len > 10) return false;
+    if (body[0] == '#') {
+        if (len < 2) return false;
+        for (size_t i = 1; i < len; ++i) {
+            char c = body[i];
+            bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                         (c >= 'A' && c <= 'Z');
+            if (!alnum) return false;
+        }
+        return true;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        char c = body[i];
+        bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                     (c >= 'A' && c <= 'Z');
+        if (!alnum) return false;
+    }
+    return true;
+}
+
+/* ZIP entry names use '/' by spec, but Windows-made CBZ/EPUB files
+ * often carry '\' separators (and some tools prefix "./"): without
+ * normalizing, chapter folders vanish and EPUB lookups miss. Also
+ * collapses repeated separators. In place; returns the new length. */
+static inline size_t picco_zip_name_normalize(char *name)
+{
+    if (!name) return 0;
+    size_t r = 0, w = 0;
+    while (name[r] == '/' || name[r] == '\\' ||
+           (name[r] == '.' && (name[r + 1] == '/' || name[r + 1] == '\\')))
+        r += name[r] == '.' ? 2 : 1;
+    bool slash = false;
+    while (name[r]) {
+        if (slash && name[r] == '.' &&
+            (name[r + 1] == '/' || name[r + 1] == '\\')) {
+            r += 2;   /* "a/./b" is "a/b"; ".hidden" is a real name */
+            continue;
+        }
+        char c = name[r] == '\\' ? '/' : name[r];
+        r++;
+        if (c == '/') {
+            if (slash) continue;
+            slash = true;
+        } else {
+            slash = false;
+        }
+        name[w++] = c;
+    }
+    name[w] = '\0';
+    return w;
+}
+
+/* An image the on-device decoders can actually open: PNG, or baseline /
+ * extended-sequential JPEG. Progressive JPEG (SOF2) is common in
+ * scanlations and tjpgd cannot decode it; a CBZ cover scan that stops
+ * at a progressive first page shows no cover even when page 2 is fine.
+ * Walks JPEG header segments properly (no false markers in payloads). */
+static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
+{
+    static const uint8_t PNG_SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (!img) return false;
+    if (len >= 33 && !memcmp(img, PNG_SIG, 8))
+        return !memcmp(img + 12, "IHDR", 4) &&
+               img[8] == 0 && img[9] == 0 && img[10] == 0 && img[11] == 13;
+    if (len < 4 || img[0] != 0xFF || img[1] != 0xD8) return false;
+    size_t i = 2;
+    while (i + 3 < len) {
+        if (img[i] != 0xFF) return false;   /* segments are marker-led */
+        size_t j = i + 1;
+        while (j < len && img[j] == 0xFF) j++;   /* fill bytes */
+        if (j >= len) return false;
+        uint8_t m = img[j];
+        if (m == 0xDA || m == 0xD9) return false;   /* scan/end before any frame */
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD8)) { i = j + 1; continue; }
+        if (j + 2 >= len) return false;
+        size_t seg = ((size_t)img[j + 1] << 8) | img[j + 2];
+        if (seg < 2) return false;
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
+            return m == 0xC0 || m == 0xC1;
+        i = j + 1 + seg;
+    }
+    return false;
+}
+
 /* Entries a central directory of cd_size bytes can possibly hold (each
  * record is at least 46 bytes): an EOCD claiming 65535 entries in a
  * small directory must not size an 11 MB allocation. */
