@@ -11,6 +11,7 @@
 #include "picco_heavy.h"
 #include "picco_newsresume.h"
 
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,7 +126,16 @@ uint32_t picco_briefing_seq(void) { return s_seq; }
 const char *picco_briefing_text(void)
 {
     struct stat st;
-    if (stat(PICCO_BRIEFING_PATH, &st) != 0) return s_text ? s_text : "";
+    if (stat(PICCO_BRIEFING_PATH, &st) != 0) {
+        /* Deleted on the card (USB): don't serve the stale cache
+         * until reboot. SD out / transient error: keep it. */
+        if (errno == ENOENT && picco_sd_mounted() && s_text) {
+            s_text[0] = '\0';
+            s_text_mtime = 0;
+            s_text_size = -1;
+        }
+        return s_text ? s_text : "";
+    }
     if (s_text && s_text_mtime == st.st_mtime &&
         s_text_size == st.st_size) return s_text;
     if (!s_text)

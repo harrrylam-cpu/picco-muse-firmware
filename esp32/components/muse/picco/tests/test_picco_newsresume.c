@@ -72,6 +72,48 @@ int main(void)
     assert(picco_news_pref_apply(2147483647, 1) == 5);
     assert(picco_news_pref_apply(-2147483647, -1) == -5);
 
+    /* Whitespace-only body is no batch (zero-article crash) */
+    assert(!picco_news_has_text(NULL));
+    assert(!picco_news_has_text(""));
+    assert(!picco_news_has_text(" \t\r\n  \n"));
+    assert(picco_news_has_text(" \nHeadline\n- bullet"));
+
+    /* Seen-headline extraction */
+    char head[96];
+    assert(picco_news_seen_headline("Orcas return to Richmond",
+                                    25, head, sizeof(head)));
+    assert(strcmp(head, "Orcas return to Richmond") == 0);
+    assert(picco_news_seen_headline("**Orcas return**\r", 17,
+                                    head, sizeof(head)));
+    assert(strcmp(head, "Orcas return") == 0);
+    assert(picco_news_seen_headline("## Canada wins gold", 19,
+                                    head, sizeof(head)));
+    assert(strcmp(head, "Canada wins gold") == 0);
+    assert(!picco_news_seen_headline("- a bullet point here", 21,
+                                     head, sizeof(head)));
+    assert(!picco_news_seen_headline("OPTIONS:", 8, head, sizeof(head)));
+    assert(!picco_news_seen_headline("Options: 1. New items", 21,
+                                     head, sizeof(head)));
+    assert(!picco_news_seen_headline("SUGGESTIONS: Canada | BC", 24,
+                                     head, sizeof(head)));
+    assert(!picco_news_seen_headline("**SUGGESTIONS:** Canada", 23,
+                                     head, sizeof(head)));
+    assert(!picco_news_seen_headline("Short", 5, head, sizeof(head)));
+    assert(!picco_news_seen_headline(NULL, 0, head, sizeof(head)));
+    /* "Options trading" is a headline, not the marker */
+    assert(picco_news_seen_headline("Options trading surges today",
+                                    28, head, sizeof(head)));
+    /* Long headline truncates whole-UTF-8 instead of skipping */
+    char longs[160];
+    memset(longs, 'a', sizeof(longs));
+    memcpy(longs + 90, "\xc3\xa9", 2);   /* e-acute straddles cap 92 */
+    assert(picco_news_seen_headline(longs, 140, head, 92));
+    assert(strlen(head) == 90);
+    /* Tab inside cannot split the seen file record */
+    assert(picco_news_seen_headline("Canada\twins gold medal", 22,
+                                    head, sizeof(head)));
+    assert(strchr(head, '\t') == NULL);
+
     puts("newsresume ok");
     return 0;
 }

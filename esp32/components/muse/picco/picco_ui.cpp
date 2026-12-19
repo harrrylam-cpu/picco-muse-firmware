@@ -11970,7 +11970,11 @@ static bool open_neighbor_article(int dir)
         toast(dir > 0 ? "That was the last article" : "This is the newest article");
         return false;
     }
-    return open_article(next);
+    if (!open_article(next)) {
+        toast("Couldn't open that article");
+        return false;
+    }
+    return true;
 }
 
 /* The news list again, after articles went away (focus kept in range). */
@@ -11996,6 +12000,18 @@ static void trash_article(void)
     picco_reader_close_text();
     picco_news_delete_now(gone);
     relist_news();
+    struct stat gst;
+    if (stat(gone, &gst) == 0) {
+        /* Trash move + remove both failed: say so and put the
+         * article back instead of claiming a delete. */
+        if (open_article(gone)) {
+            toast("Couldn't delete - still there");
+            return;
+        }
+        enter_page(HUB_LIST);
+        toast("Couldn't delete that article");
+        return;
+    }
     if (next[0] && open_article(next)) {
         toast("Deleted");
         return;
@@ -12004,7 +12020,8 @@ static void trash_article(void)
     s_doc_title[0] = '\0';
     save_ui_state();
     enter_page(HUB_LIST);
-    toast("Deleted. No more articles");
+    toast(next[0] ? "Deleted - next article wouldn't open"
+                  : "Deleted. No more articles");
 }
 
 static void draw_trash_button(Screen &screen)
@@ -12069,8 +12086,14 @@ static void render_list(Screen &screen)
         screen.frame().hit(card, ACT_PICCO_DASH_NEWS);
     }
     if (s_item_count == 0) {
-        draw_text_centered(g_w / 2, 260, FONT_M20, "No news yet");
-        draw_text_centered(g_w / 2, 300, FONT_M14, "Sync brings the day's articles here", Color::DarkGray);
+        draw_text_centered(g_w / 2, 260, FONT_M20,
+                           picco_sd_mounted() ? "No news yet"
+                                              : "SD card is out");
+        draw_text_centered(g_w / 2, 300, FONT_M14,
+                           picco_sd_mounted()
+                               ? "Sync brings the day's articles here"
+                               : "Insert the card to see articles",
+                           Color::DarkGray);
         return;
     }
     /* Split screen: unread on the left, read cleared into the right column
@@ -12087,6 +12110,7 @@ static void render_list(Screen &screen)
     for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; ++i)
         if (s_items[i].is_dir) n_dir++;
     int bound = n_unread + n_dir > n_read ? n_unread + n_dir : n_read;
+    if (s_list_offset < 0) s_list_offset = 0;
     if (s_list_offset >= bound && bound > 0)
         s_list_offset = ((bound - 1) / per_page) * per_page;
     for (int i = 0; i < 14; i++) s_news_map[i] = -1;
@@ -12098,7 +12122,7 @@ static void render_list(Screen &screen)
     screen.frame().target().fill(Rect{(int16_t)(g_w / 2), 144, 2, (int16_t)(g_h - 212)},
                                  Paint::solid(Color::DarkGray));
     int shown[2] = {0, 0}, total[2] = {0, 0};
-    for (int i = 0; i < s_item_count; ++i) {
+    for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; ++i) {
         const picco_item_t &it = s_items[i];
         bool read = read_flags[i];
         int col = read ? 1 : 0;
@@ -12122,8 +12146,11 @@ static void render_list(Screen &screen)
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + slot));
         shown[col]++;
     }
-    if (shown[0] == 0 && s_list_offset == 0)
+    if (shown[0] == 0 && n_unread == 0 && n_dir == 0)
         draw_wrapped(14, top + 8, col_w - 8, FONT_M14, "All caught up.", 2, 2, false, Color::DarkGray);
+    if (shown[1] == 0 && n_read == 0)
+        draw_wrapped(22 + col_w, top + 8, col_w - 8, FONT_M14,
+                     "Nothing read yet.", 2, 2, false, Color::DarkGray);
     if (s_list_offset > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 60), 104, 48}, "Prev", ACT_PICCO_LIST_PREV);
     if (total[0] > s_list_offset + per_page || total[1] > s_list_offset + per_page)
@@ -13217,8 +13244,16 @@ static void news_thumb(int delta)
         toast("SD card out - topic not saved");
         return;
     }
-    const char *topic = s_news_sugg_count > 0 ? s_news_sugg[0]
-                                              : s_news_headline;
+    const char *raw_topic = s_news_sugg_count > 0 ? s_news_sugg[0]
+                                                  : s_news_headline;
+    /* A tab/control in the topic split the prefs file record
+     * (topic<TAB>score) and the pref vanished on reboot. */
+    char topic_buf[72];
+    strlcpy(topic_buf, raw_topic, sizeof(topic_buf));
+    for (char *c = topic_buf; *c; c++)
+        if ((unsigned char)*c < ' ') *c = ' ';
+    const char *topic = topic_buf;
+    while (*topic == ' ') topic++;
     if (!topic[0]) { toast("No topic yet"); return; }
     int idx = -1;
     for (int i = 0; i < s_news_pref_count; i++)
@@ -13530,9 +13565,10 @@ static void render_muse_chat(Screen &screen)
     bool live = reply[0] != '\0';
     const char *raw = live ? reply : picco_briefing_text();
     const char *body = news_body_and_options(raw, !st.busy);
+    bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
         if (s_news_append_pending && !st.busy && live &&
-            s_news_archive[0] && body[0] &&
+            s_news_archive[0] && body_has_text &&
             picco_news_hash(body) != s_news_old_hash) {
             /* Prefetched batch arrived: append, keep the place.
              * Archive full: replace with the new batch instead of
@@ -13550,7 +13586,7 @@ static void render_muse_chat(Screen &screen)
             s_news_append_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
             news_save_state();
-        } else if (s_news_expect_new && live && body[0] &&
+        } else if (s_news_expect_new && live && body_has_text &&
                    picco_news_hash(body) != s_news_old_hash) {
             /* New batch streaming in: position clears, page 1. */
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
@@ -13559,14 +13595,14 @@ static void render_muse_chat(Screen &screen)
             s_news_live_seen_hash = picco_news_hash(body);
             news_set_page(0);
             news_save_state();
-        } else if (s_news_adopting && live && body[0]) {
+        } else if (s_news_adopting && live && body_has_text) {
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
             s_news_live_seen_hash = picco_news_hash(body);
             if (!st.busy) {
                 s_news_adopting = false;
                 news_save_state();
             }
-        } else if (!s_news_archive[0] && body[0] && !s_news_expect_new) {
+        } else if (!s_news_archive[0] && body_has_text && !s_news_expect_new) {
             /* First open: adopt live reply / cached briefing. */
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
             s_news_page = s_news_resume_page;
@@ -13577,7 +13613,7 @@ static void render_muse_chat(Screen &screen)
                                             picco_news_hash(body),
                                             picco_news_hash(s_news_archive),
                                             s_news_live_seen_hash) &&
-                   body[0]) {
+                   body_has_text) {
             /* Late/orphaned reply (flags cleared by an overlap tap
              * or a timeout the reply beat): adopt it, once. */
             strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
@@ -13587,18 +13623,19 @@ static void render_muse_chat(Screen &screen)
             toast("dash reply arrived");
         }
         if (!st.busy && s_news_expect_new &&
-            (!live || (body[0] &&
-                       picco_news_hash(body) == s_news_old_hash)))
-            s_news_expect_new = false;   /* failed/dup: keep old batch */
+            (!live || !body_has_text ||
+             picco_news_hash(body) == s_news_old_hash))
+            s_news_expect_new = false;   /* failed/dup/blank: keep old */
         if (!st.busy && !live) s_news_adopting = false;
         if (!st.busy && s_news_append_pending &&
-            (!live || (body[0] &&
-                       picco_news_hash(body) == s_news_old_hash)))
+            (!live || !body_has_text ||
+             picco_news_hash(body) == s_news_old_hash))
             /* Failed prefetch (no reply) or duplicate batch: clear,
              * else prefetch never fires again and Next at the end
              * dead-ends instead of loading more. */
             s_news_append_pending = false;
         if (s_news_archive[0]) body = s_news_archive;
+        body_has_text = picco_news_has_text(body);
     }
     int n_opt = s_news_option_count;
     char stat[112];
@@ -13606,7 +13643,7 @@ static void render_muse_chat(Screen &screen)
         snprintf(stat, sizeof(stat), "%s (%us)", st.status, (unsigned)st.elapsed_s);
     else if (live)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "From dash");
-    else if (body[0])
+    else if (body_has_text)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
     else if (st.status[0])
         snprintf(stat, sizeof(stat), "%s", st.status);
@@ -13628,7 +13665,7 @@ static void render_muse_chat(Screen &screen)
     int opt_top = s_news_mode ? g_h - 56 - 4 * 62
                               : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
     const int top = 96, bottom = s_news_mode ? opt_top - 62 : opt_top - 8;   /* thumbs row reserved */
-    if (body[0]) {
+    if (body_has_text) {
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
          * 2-3 bullets under it, page counter so he knows where he is. */
@@ -13683,8 +13720,14 @@ static void render_muse_chat(Screen &screen)
             n_art--;
         }
         s_news_total = n_art;
+        if (n_art == 0) {   /* whitespace/markers only: no article */
+            s_news_page = 0;
+            s_news_has_next = false;
+            s_news_headline[0] = '\0';
+            s_news_sugg_count = 0;
+        }
         if (s_news_page < 0) s_news_page = 0;
-        if (s_news_page >= n_art) s_news_page = n_art - 1;
+        if (n_art > 0 && s_news_page >= n_art) s_news_page = n_art - 1;
         s_news_has_next = s_news_page + 1 < n_art;
         /* Per-article suggestions (Harry: orcas page showed Massey
          * options): generated from THIS article's headline. */
@@ -13741,6 +13784,12 @@ static void render_muse_chat(Screen &screen)
                     if (!dup) strlcpy(s_news_sugg[s_news_sugg_count++], w, 48);
                 }
             }
+            if (news_marker_len(head, "SUGGESTIONS") ||
+                !picco_news_has_text(head))
+                strlcpy(head, s_news_sugg_count > 0 ? s_news_sugg[0]
+                                                    : s_news_theme,
+                        sizeof(head));
+            strlcpy(s_news_headline, head, sizeof(s_news_headline));
             snprintf(s_news_options[0], 96, "Read more: %.*s",
                      (int)picco_news_utf8_fit(head, 70), head);
             snprintf(s_news_options[1], 96, "Related to: %.*s",
@@ -13750,13 +13799,16 @@ static void render_muse_chat(Screen &screen)
             s_news_option_count = 4;
             n_opt = 4;
         }
-        const char *art = starts[s_news_page];
-        const char *art_end = s_news_has_next ? starts[s_news_page + 1] : body + strlen(body);
+        const char *art = n_art > 0 ? starts[s_news_page] : "";
+        const char *art_end = n_art == 0 ? art
+            : s_news_has_next ? starts[s_news_page + 1]
+                              : body + strlen(body);
         static EXT_RAM_BSS_ATTR char buf[4096];   /* long articles
             * lost their last bullets at 1800; PSRAM, render-only */
         size_t alen = (size_t)(art_end - art);
-        if (alen >= sizeof(buf))
-            alen = picco_news_utf8_fit(art, sizeof(buf) - 1);
+        bool art_truncated = alen >= sizeof(buf);
+        if (art_truncated)
+            alen = picco_news_utf8_fit(art, sizeof(buf) - 32);
         memcpy(buf, art, alen); buf[alen] = '\0';
         while (alen && (buf[alen - 1] == '\n' || buf[alen - 1] == '\r' ||
                         buf[alen - 1] == ' '))
@@ -13777,10 +13829,20 @@ static void render_muse_chat(Screen &screen)
             picco_textnorm_utf8(buf, alen, norm, sizeof(norm));
             strlcpy(buf, norm, sizeof(buf));
         }
-        char counter[32];
-        snprintf(counter, sizeof(counter), "%d / %d", s_news_page + 1, n_art);
-        draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
+        if (art_truncated)   /* say so instead of silently dropping bullets */
+            strlcat(buf, "\n- (more - tap Read more)", sizeof(buf));
+        if (n_art > 0) {
+            char counter[32];
+            snprintf(counter, sizeof(counter), "%d / %d",
+                     s_news_page + 1, n_art);
+            draw_text(g_w - 70, 66, FONT_M14, counter, Color::DarkGray);
+        }
         int y = top;
+        if (!picco_news_has_text(buf))
+            draw_wrapped(30, top + 40, g_w - 60, FONT_M16,
+                         "No article text in this batch - tap a "
+                         "topic below, or Refresh.",
+                         4, 6, true, Color::DarkGray);
         char *line = buf;
         bool first = true;
         while (line && *line && y < bottom - 30) {
@@ -13809,6 +13871,12 @@ static void render_muse_chat(Screen &screen)
             line = nl ? nl + 1 : NULL;
         }
     } else if (!st.busy) {
+        if (s_news_mode) {
+            s_news_total = 0;
+            s_news_has_next = false;
+            s_news_headline[0] = '\0';
+            s_news_sugg_count = 0;
+        }
         char empty_msg[192];
         if (s_news_mode && news_themed())
             snprintf(empty_msg, sizeof(empty_msg),
@@ -13886,10 +13954,15 @@ static void render_muse_chat(Screen &screen)
     if (s_news_mode && s_news_hist_count > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 76, 40},
                     "< Back", ACT_PICCO_NEWS_BACK);
-    if (s_news_page > 0)
-        draw_button(screen, Rect{(int16_t)(s_news_mode && s_news_hist_count > 0 ? 96 : 14),
-                                 (int16_t)(g_h - 48), 84, 40},
+    if (s_news_page > 0) {
+        /* 96+84 overlapped the centered Refresh (x170) by 10 px
+         * whenever Back was also showing. */
+        bool with_back = s_news_mode && s_news_hist_count > 0;
+        draw_button(screen, Rect{(int16_t)(with_back ? 96 : 14),
+                                 (int16_t)(g_h - 48),
+                                 (int16_t)(with_back ? 68 : 84), 40},
                     "< Prev", ACT_PICCO_NEWS_PREV);
+    }
     {
         char lbl[40];
         if (st.busy)

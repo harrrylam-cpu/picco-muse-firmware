@@ -108,6 +108,83 @@ static inline int picco_news_pref_apply(int score, int delta)
     return score;
 }
 
+/* A reply/archive/briefing with only whitespace is no batch at
+ * all: adopting it blocked the briefing fallback, and rendering
+ * it computed zero articles and indexed starts[-1]. */
+static inline bool picco_news_has_text(const char *s)
+{
+    if (!s) return false;
+    for (; *s; s++)
+        if ((unsigned char)*s > ' ') return true;
+    return false;
+}
+
+/* Seen-headline extraction from one reply line: cleaned headline
+ * in out (markdown/bold stripped, CRLF/space trimmed, whole UTF-8
+ * at the cap), false for bullets, OPTIONS/SUGGESTIONS markers and
+ * fragments. Long headlines truncate instead of being skipped
+ * (a skipped headline could repeat next batch). */
+static inline bool picco_news_seen_headline(const char *line, size_t len,
+                                            char *out, size_t cap)
+{
+    if (!line || !out || cap < 16) return false;
+    out[0] = '\0';
+    size_t a = 0, b = len;
+    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
+                     line[b - 1] == '\r' || line[b - 1] == '\n' ||
+                     line[b - 1] == '\0')) b--;
+    while (a < b && line[a] == '#') a++;            /* markdown heading */
+    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    if (b - a >= 4 && line[a] == '*' && line[a + 1] == '*' &&
+        line[b - 2] == '*' && line[b - 1] == '*') { a += 2; b -= 2; }
+    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
+    if (b - a < 8) return false;
+    if (line[a] == '-' || line[a] == '*') return false;   /* bullet */
+    static const char *const markers[2] = {"OPTIONS", "SUGGESTIONS"};
+    for (int m = 0; m < 2; m++) {
+        size_t wl = m == 0 ? 7 : 11;
+        if (b - a < wl) continue;
+        bool same = true;
+        for (size_t i = 0; i < wl; i++) {
+            char c = line[a + i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            if (c != markers[m][i]) same = false;
+        }
+        /* Colon/end/bold-close only: "Options trading..." is a
+         * headline, not the marker. */
+        if (same && (b - a == wl || line[a + wl] == ':' ||
+                     line[a + wl] == '*'))
+            return false;
+    }
+    size_t n = b - a;
+    if (n >= cap) {
+        /* utf8_fit needs a NUL-terminated view of the slice: the
+         * byte at a+cap-1 may be mid-sequence, walk back here. */
+        n = cap - 1;
+        size_t i = n;
+        int cont = 0;
+        while (i > 0 && cont < 3 &&
+               ((unsigned char)line[a + i - 1] & 0xC0) == 0x80) {
+            i--; cont++;
+        }
+        if (i > 0) {
+            unsigned char lead = (unsigned char)line[a + i - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                        : lead >= 0xC0 ? 2 : 1;
+            if (want > 1 && (i - 1) + want > n) n = i - 1;
+        }
+    }
+    if (n < 8) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)line[a + i];
+        out[i] = c < ' ' ? ' ' : (char)c;   /* tab/control: one line */
+    }
+    out[n] = '\0';
+    return true;
+}
+
 #ifdef __cplusplus
 }
 #endif

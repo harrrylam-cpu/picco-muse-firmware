@@ -68,12 +68,12 @@ static void load(void)
     if (s_loaded || !picco_sd_mounted()) return;
     if (!s_read) s_read = (read_t *)heap_caps_calloc(MAX_READ, sizeof(read_t), MALLOC_CAP_SPIRAM);
     if (!s_read) return;
-    s_n = 0;
     FILE *f = fopen(READ_FILE, "r");
     if (!f) {
         if (errno == ENOENT) s_loaded = true;   /* genuinely no file yet; other errors retry */
-        return;
+        return;   /* transient error: keep the in-memory list whole */
     }
+    s_n = 0;
     s_loaded = true;
     char line[224];
     while (s_n < MAX_READ && fgets(line, sizeof(line), f)) {
@@ -119,6 +119,10 @@ static void load(void)
 
 static void save(void)
 {
+    /* Never overwrite the saved list with a partial/empty one
+     * after a failed load (SD hiccup, PSRAM OOM): the articles
+     * would resurrect as unread and never purge. */
+    if (!s_loaded) return;
     mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen(READ_FILE ".tmp", "w");
     if (!f) return;
@@ -250,6 +254,14 @@ static void trash_prune(void)
         /* A truncated name could remove a different file: skip
          * names we cannot name whole (they stay, bounded by hand). */
         if (strlen(e->d_name) >= 128) continue;
+        {
+            char full[256];
+            snprintf(full, sizeof(full), "/sdcard/trash/%s", e->d_name);
+            struct stat st;
+            /* Folders/non-files in trash occupied newest-100 slots
+             * forever (remove() cannot take a non-empty dir). */
+            if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        }
         long t = 0;
         const char *dash = strchr(e->d_name, '-');
         if (dash) {
@@ -328,7 +340,7 @@ void picco_news_delete_now(const char *path)
              (long)time(NULL), base ? base + 1 : path);
     /* Same-second (or same 180-char prefix) collision must not
      * delete the article trashed just before: walk to a free name. */
-    for (int k = 2; k < 20; k++) {
+    for (int k = 2; k < 100; k++) {   /* same-second burst: keep undo */
         struct stat tst;
         if (stat(trash, &tst) != 0) break;
         snprintf(trash, sizeof(trash), "/sdcard/trash/news-%ld-dup%d-%.173s",

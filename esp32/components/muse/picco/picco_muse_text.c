@@ -264,12 +264,16 @@ static void save_reply_locked(void)
                 while (*p) {
                     const char *eol = strchr(p, '\n');
                     size_t len = eol ? (size_t)(eol - p) : strlen(p);
-                    if (line_start && prev_blank && len >= 8 && len <= 90 &&
-                        p[0] != '-' && strncmp(p, "OPTIONS:", 8) != 0) {
-                        fwrite(p, 1, len, sf);
+                    char head[96];
+                    if (line_start && prev_blank &&
+                        picco_news_seen_headline(p, len, head,
+                                                 sizeof(head))) {
+                        fputs(head, sf);
                         fputc('\n', sf);
                     }
-                    prev_blank = (len == 0);
+                    /* CRLF blank line is "\r", not empty: without
+                     * this every CRLF headline was missed. */
+                    prev_blank = (len == 0 || (len == 1 && p[0] == '\r'));
                     line_start = true;
                     if (!eol) break;
                     p = eol + 1;
