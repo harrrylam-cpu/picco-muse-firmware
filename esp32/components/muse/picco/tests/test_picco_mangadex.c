@@ -216,6 +216,22 @@ int main(void)
     CHECK(!picco_md_page_url("https://no de.example", "abc", "1.jpg",
                              buf, sizeof(buf)));
 
+    /* Bearer token host pin: only https://api.mangadex.org. */
+    CHECK(picco_md_api_url_ok("https://api.mangadex.org/manga?x=1"));
+    CHECK(picco_md_api_url_ok("https://api.mangadex.org"));
+    CHECK(picco_md_api_url_ok("https://api.mangadex.org:443/manga"));
+    CHECK(picco_md_api_url_ok("HTTPS://API.MANGADEX.ORG/manga"));
+    CHECK(!picco_md_api_url_ok("http://api.mangadex.org/manga"));
+    CHECK(!picco_md_api_url_ok("https://api.mangadex.org.evil.com/manga"));
+    CHECK(!picco_md_api_url_ok("https://api.mangadex.org@evil.com/manga"));
+    CHECK(!picco_md_api_url_ok("https://evil.com/api.mangadex.org"));
+    CHECK(!picco_md_api_url_ok("https://auth.mangadex.org/token"));
+    CHECK(!picco_md_api_url_ok("https://api.mangadex.org:8443/manga"));
+    CHECK(!picco_md_api_url_ok("https://api.mangadex.org /manga"));
+    CHECK(!picco_md_api_url_ok("https://api.mangadex.org\\@evil.com"));
+    CHECK(!picco_md_api_url_ok(""));
+    CHECK(!picco_md_api_url_ok(NULL));
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

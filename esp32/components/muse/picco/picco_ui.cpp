@@ -3227,8 +3227,12 @@ static void md_worker(void *arg)
                     sizeof(s_md_status));
         } else {
             s_md_series_count = n;
-            if (n == 0) strlcpy(s_md_status, "No series found (English chapters only)",
-                                sizeof(s_md_status));
+            if (n == 0)
+                strlcpy(s_md_status,
+                        job->follows
+                            ? "No followed series with recent English chapters"
+                            : "No series found (English chapters only)",
+                        sizeof(s_md_status));
             else snprintf(s_md_status, sizeof(s_md_status),
                           "%d series - tap one for its English chapters", n);
         }
@@ -3261,6 +3265,21 @@ static void start_md_job(MdJob *job, const char *status_msg)
         s_md_chapters = (picco_md_chapter_t *)heap_caps_calloc(
             MD_CHAPTERS_MAX, sizeof(picco_md_chapter_t),
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Alloc + claim BEFORE touching mode/counts/flags: a refused job
+     * must leave the list on screen exactly as it was. */
+    if (!s_md_series || !s_md_chapters) {
+        delete job;
+        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
+        request_draw();
+        return;
+    }
+    if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
+        delete job;
+        strlcpy(s_md_status, "Busy - another download is running, try again",
+                sizeof(s_md_status));
+        request_draw();
+        return;
+    }
     if (job->download) {
         /* The chapter list stays exactly as it is behind the progress
          * status; only the cancel/download flags flip. */
@@ -3280,21 +3299,6 @@ static void start_md_job(MdJob *job, const char *status_msg)
         } else {
             s_md_series_count = 0;
         }
-    }
-    if (!s_md_series || !s_md_chapters) {
-        delete job;
-        s_md_downloading = false;
-        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
-        request_draw();
-        return;
-    }
-    if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
-        delete job;
-        s_md_downloading = false;
-        strlcpy(s_md_status, "Busy - another download is running, try again",
-                sizeof(s_md_status));
-        request_draw();
-        return;
     }
     s_md_busy = true;
     strlcpy(s_md_status, status_msg, sizeof(s_md_status));
@@ -14168,7 +14172,9 @@ static void render_mangadex(Screen &screen)
                     ACT_PICCO_OPDS_SEARCH, true);
     } else {
         draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
-                    "English chapters, no account", ACT_PICCO_OPDS_SEARCH);
+                    picco_md_has_creds() ? "English chapters - signed in"
+                                         : "English chapters, no account",
+                    ACT_PICCO_OPDS_SEARCH);
         draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
                     ACT_PICCO_OPDS_SEARCH, true);
     }
@@ -14179,7 +14185,8 @@ static void render_mangadex(Screen &screen)
     }
     {
         char st[160];
-        if (s_md_chapters_mode && !s_md_busy)
+        if (s_md_chapters_mode && !s_md_busy && s_md_chapter_count > 0 &&
+            s_md_status[0] >= '0' && s_md_status[0] <= '9')
             snprintf(st, sizeof(st), "%s - earliest first", s_md_status);
         else
             strlcpy(st, s_md_status, sizeof(st));

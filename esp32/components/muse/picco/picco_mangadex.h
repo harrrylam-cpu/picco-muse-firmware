@@ -95,6 +95,11 @@ typedef enum {
 } picco_md_img_t;
 picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len);
 
+/* True only for https://api.mangadex.org (optional :443) URLs.
+ * Every API request and every redirect hop must pass this, so the
+ * Bearer token can never be carried to another host or downgraded. */
+bool picco_md_api_url_ok(const char *url);
+
 /* One series from search. Title prefers English, then romaji, then
  * whatever localized title the API returns first. */
 typedef struct {

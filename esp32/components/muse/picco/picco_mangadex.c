@@ -369,6 +369,31 @@ picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len)
     return PICCO_MD_IMG_UNKNOWN;
 }
 
+/* The Bearer token may only ever go to this exact host. Redirects
+ * are followed manually (below) and every hop must pass this:
+ * esp_http_client_perform() would happily carry the Authorization
+ * header to a redirected cross-host (or downgraded) URL. */
+bool picco_md_api_url_ok(const char *url)
+{
+    static const char want[] = "https://api.mangadex.org";
+    if (!url) return false;
+    size_t i = 0;
+    for (; want[i]; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != want[i]) return false;
+    }
+    const char *rest = url + i;
+    if (strncmp(rest, ":443", 4) == 0) rest += 4;
+    if (*rest && *rest != '/' && *rest != '?' && *rest != '#')
+        return false; /* api.mangadex.org.evil.com, @evil, :8443... */
+    for (const char *t = url; *t; t++)
+        if ((unsigned char)*t <= ' ' || *t == 0x7f || *t == '"' ||
+            *t == '\\')
+            return false;
+    return true;
+}
+
 #ifdef ESP_PLATFORM
 /* Slice 1b: HTTPS search + English chapter feed. MangaDex requires a
  * legitimate, non-spoofed User-Agent. Auth (when SD credentials exist)
@@ -405,26 +430,32 @@ typedef struct {
     bool oom;     /* PSRAM realloc failed */
 } md_body_t;
 
+static bool md_body_append(md_body_t *b, const char *data, size_t len)
+{
+    if (b->len + len + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 16384;
+        while (nc < b->len + len + 1) nc *= 2;
+        if (nc > MD_BODY_MAX) { b->too_big = true; return false; }
+        char *nb = heap_caps_realloc(b->buf, nc,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!nb) { b->oom = true; return false; }
+        b->buf = nb;
+        b->cap = nc;
+    }
+    memcpy(b->buf + b->len, data, len);
+    b->len += len;
+    b->buf[b->len] = '\0';
+    return true;
+}
+
 static esp_err_t md_http_ev(esp_http_client_event_t *evt)
 {
     md_body_t *b = (md_body_t *)evt->user_data;
     if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
         return ESP_OK;
     if (picco_http_is_redirect(evt->client)) return ESP_OK;
-    if (b->len + (size_t)evt->data_len + 1 > b->cap) {
-        size_t nc = b->cap ? b->cap * 2 : 16384;
-        while (nc < b->len + (size_t)evt->data_len + 1) nc *= 2;
-        if (nc > MD_BODY_MAX) { b->too_big = true; return ESP_ERR_NO_MEM; }
-        char *nb = heap_caps_realloc(b->buf, nc,
-                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!nb) { b->oom = true; return ESP_ERR_NO_MEM; }
-        b->buf = nb;
-        b->cap = nc;
-    }
-    memcpy(b->buf + b->len, evt->data, (size_t)evt->data_len);
-    b->len += (size_t)evt->data_len;
-    b->buf[b->len] = '\0';
-    return ESP_OK;
+    return md_body_append(b, evt->data, (size_t)evt->data_len)
+               ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 
@@ -533,8 +564,11 @@ static size_t md_form_enc(char *out, size_t cap, const char *in)
 static const char *md_token(bool *guest, char *err, size_t err_cap)
 {
     *guest = false;
-    if (s_md_token[0] && esp_timer_get_time() < s_md_token_exp_us)
-        return s_md_token;
+    if (s_md_token[0] && esp_timer_get_time() < s_md_token_exp_us) {
+        if (picco_md_has_creds()) return s_md_token;
+        s_md_token[0] = '\0'; /* creds removed: stop using the token */
+        s_md_token_exp_us = 0;
+    }
     char cid[160], secret[160], user[96], pass[160];
     int rc = md_read_creds(cid, secret, user, pass);
     if (rc == 0) { *guest = true; return NULL; }
@@ -543,20 +577,27 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
         return NULL;
     }
     char e1[480], e2[480], e3[288], e4[480];
-    if (!md_form_enc(e1,sizeof(e1),cid) || !md_form_enc(e2,sizeof(e2),secret) ||
-        !md_form_enc(e3,sizeof(e3),user) || !md_form_enc(e4,sizeof(e4),pass)) {
+    bool enc_ok = md_form_enc(e1,sizeof(e1),cid) &&
+                  md_form_enc(e2,sizeof(e2),secret) &&
+                  md_form_enc(e3,sizeof(e3),user) &&
+                  md_form_enc(e4,sizeof(e4),pass);
+    char *form = enc_ok ? heap_caps_malloc(2048,
+                                           MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)
+                        : NULL;
+    int w = form ? snprintf(form, 2048,
+        "grant_type=password&username=%s&password=%s&client_id=%s&client_secret=%s",
+        e3, e4, e1, e2) : -1;
+    /* Credentials (raw and encoded) are wiped on every path. */
+    memset(e1,0,sizeof(e1)); memset(e2,0,sizeof(e2));
+    memset(e3,0,sizeof(e3)); memset(e4,0,sizeof(e4));
+    memset(cid,0,sizeof(cid)); memset(secret,0,sizeof(secret));
+    memset(user,0,sizeof(user)); memset(pass,0,sizeof(pass));
+    if (!enc_ok || w >= 2048) {
+        free(form);
         md_err(err, err_cap, "MangaDex credentials too long");
         return NULL;
     }
-    char *form = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if (!form) { md_err(err, err_cap, "Out of memory"); return NULL; }
-    int w = snprintf(form, 2048,
-        "grant_type=password&username=%s&password=%s&client_id=%s&client_secret=%s",
-        e3, e4, e1, e2);
-    memset(e1,0,sizeof(e1)); memset(e2,0,sizeof(e2));
-    memset(e3,0,sizeof(e3)); memset(e4,0,sizeof(e4));
-    memset(secret,0,sizeof(secret)); memset(pass,0,sizeof(pass));
-    if (w < 0 || w >= 2048) { free(form); md_err(err,err_cap,"MangaDex credentials too long"); return NULL; }
     static const char *alpn[] = {"http/1.1", NULL};
     md_body_t body = {0};
     esp_http_client_config_t cfg = {
@@ -577,7 +618,12 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     memset(form, 0, 2048); free(form);
     if (e != ESP_OK || code != 200 || !body.buf) {
         ESP_LOGW(MD_TAG, "auth failed HTTP %d", code);
-        if (err && err_cap)
+        if (body.oom) md_err(err, err_cap, "Out of memory");
+        else if (body.too_big) md_err(err, err_cap, "MangaDex login bad reply");
+        else if (code == 0)
+            md_err(err, err_cap,
+                   "MangaDex login unreachable - check Wi-Fi, tap again");
+        else if (err && err_cap)
             snprintf(err, err_cap, "MangaDex login failed HTTP %d - check mangadex.txt", code);
         free(body.buf);
         s_md_token[0] = '\0';
@@ -600,21 +646,32 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     }
     strlcpy(s_md_token, tok->valuestring, sizeof(s_md_token));
     int secs = 900;
-    if (cJSON_IsNumber(exp) && exp->valuedouble > 120 &&
+    if (cJSON_IsNumber(exp) && exp->valuedouble > 0 &&
         exp->valuedouble < 86400)
         secs = (int)exp->valuedouble;
-    s_md_token_exp_us = esp_timer_get_time() + (int64_t)(secs - 60) * 1000000;
+    /* A short-lived token must not be cached past its real expiry
+     * (the 401 refresh is the backstop, not the plan). */
+    int cache_secs = secs > 70 ? secs - 60 : 10;
+    s_md_token_exp_us = esp_timer_get_time() +
+                        (int64_t)cache_secs * 1000000;
     cJSON_Delete(root);
     ESP_LOGI(MD_TAG, "auth ok, token cached RAM");
     return s_md_token;
 }
 
 /* GET url, return the parsed JSON root (caller cJSON_Delete) or NULL.
- * HTTP 0 = transport never got a status (DNS/TLS/connect/timeout):
- * retry those up to 3 tries with backoff; a real HTTP status (429
- * included) is reported at once, never hammered. */
+ * Redirects are followed manually and every hop must stay on
+ * https://api.mangadex.org: perform() would carry the Bearer token
+ * to whatever host a redirect named. HTTP 0 = transport never got a
+ * status (DNS/TLS/connect/timeout): retry those up to 3 tries with
+ * backoff; a real HTTP status (429 included) is reported at once,
+ * never hammered. */
 static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool retried)
 {
+    if (!picco_md_api_url_ok(url)) {
+        md_err(err, err_cap, "Bad MangaDex address");
+        return NULL;
+    }
     bool guest = false;
     const char *tok = md_token(&guest, err, err_cap);
     if (!tok && !guest) return NULL;
@@ -624,15 +681,13 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
     md_body_t body = {0};
     esp_http_client_config_t cfg = {
         .url = url,
-        .event_handler = md_http_ev,
-        .user_data = &body,
         .user_agent = MD_UA,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .alpn_protos = alpn,
         .buffer_size = 8192,
         .buffer_size_tx = 4096,
         .timeout_ms = 30000,
-        .max_redirection_count = 5,
+        .max_redirection_count = 0, /* manual, host-pinned, below */
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) {
@@ -645,17 +700,57 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
         snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
         esp_http_client_set_header(cli, "Authorization", auth_hdr);
     }
-    esp_err_t e = esp_http_client_perform(cli);
-    int code = esp_http_client_get_status_code(cli);
+    int code = 0;
+    bool bad_redirect = false;
+    for (int hop = 0; hop < 6; hop++) {
+        if (esp_http_client_open(cli, 0) != ESP_OK) { code = 0; break; }
+        esp_http_client_fetch_headers(cli);
+        code = esp_http_client_get_status_code(cli);
+        if (code == 0) break;
+        if (!picco_http_is_redirect(cli)) break;
+        if (esp_http_client_set_redirection(cli) != ESP_OK) {
+            bad_redirect = true;
+            break;
+        }
+        char next[640];
+        if (esp_http_client_get_url(cli, next, sizeof(next)) != ESP_OK ||
+            !picco_md_api_url_ok(next)) {
+            /* The token does not leave api.mangadex.org, ever. */
+            ESP_LOGW(MD_TAG, "refused redirect off api.mangadex.org");
+            bad_redirect = true;
+            break;
+        }
+        esp_http_client_flush_response(cli, NULL);
+        esp_http_client_close(cli);
+        code = 0; /* next hop reopens; a failure there is transport */
+        if (hop == 5) bad_redirect = true; /* redirect loop */
+    }
+    bool truncated = false;
+    if (code == 200 && !bad_redirect) {
+        int64_t want = esp_http_client_get_content_length(cli);
+        if (want > MD_BODY_MAX) body.too_big = true;
+        char *chunk = body.too_big ? NULL
+            : heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!body.too_big && !chunk) body.oom = true;
+        int r = 0;
+        while (chunk && (r = esp_http_client_read(cli, chunk, 4096)) > 0) {
+            if (!md_body_append(&body, chunk, (size_t)r)) break;
+        }
+        if (chunk && r < 0) truncated = true;
+        if (want >= 0 && body.len != (size_t)want) truncated = true;
+        free(chunk);
+    }
     if (code == 401 && tok && !retried) {
         esp_http_client_cleanup(cli); free(body.buf);
         s_md_token[0] = '\0'; s_md_token_exp_us = 0;
         return md_get_json_auth(url, err, err_cap, true);
     }
-    if (e != ESP_OK || code != 200 || !body.buf) {
-        bool transport = code == 0 && !body.too_big && !body.oom;
-        ESP_LOGW(MD_TAG, "GET try %d: %s HTTP %d dma=%u",
-                 attempt + 1, esp_err_to_name(e), code,
+    if (bad_redirect || code != 200 || !body.buf || truncated ||
+        body.too_big || body.oom) {
+        bool transport = (code == 0 || truncated) && !bad_redirect &&
+                         !body.too_big && !body.oom;
+        ESP_LOGW(MD_TAG, "GET try %d: HTTP %d%s dma=%u",
+                 attempt + 1, code, bad_redirect ? " (bad redirect)" : "",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
         if (transport && attempt < 2) {
             esp_http_client_cleanup(cli);
@@ -666,14 +761,21 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
             md_err(err, err_cap, "MangaDex reply too large");
         } else if (body.oom) {
             md_err(err, err_cap, "Out of memory");
+        } else if (bad_redirect) {
+            md_err(err, err_cap, "MangaDex sent a bad redirect - tap again");
         } else if (code == 429) {
             char *retry = NULL;
             esp_http_client_get_header(cli, "X-RateLimit-Retry-After",
                                        &retry);
+            bool digits = retry && retry[0];
+            for (const char *t = retry; digits && *t; t++)
+                if (*t < '0' || *t > '9') digits = false;
             if (err && err_cap)
                 snprintf(err, err_cap, "MangaDex busy, retry after %s",
-                         retry ? retry : "a bit");
-        } else if (code == 0) {
+                         digits ? retry : "a bit");
+        } else if (code == 200) {
+            md_err(err, err_cap, "Bad MangaDex reply"); /* empty body */
+        } else if (code == 0 || truncated) {
             md_err(err, err_cap,
                    "MangaDex unreachable - check Wi-Fi, tap again");
         } else if (err && err_cap) {
@@ -752,15 +854,48 @@ static bool md_localized(char *dst, size_t cap, const cJSON *map)
     return english && dst[0];
 }
 
+/* Series title: English main title, else an English altTitle (it
+ * often lives only there), else romaji/first. It also becomes the
+ * library folder name at download time, so Follows must pick the
+ * same title search does or one series lands in two folders. */
+static void md_pick_title(char *dst, size_t cap, const cJSON *at)
+{
+    bool english = md_localized(
+        dst, cap, cJSON_GetObjectItemCaseSensitive(at, "title"));
+    if (english) return;
+    const cJSON *alts = cJSON_GetObjectItemCaseSensitive(at, "altTitles");
+    for (const cJSON *a = cJSON_IsArray(alts) ? alts->child : NULL;
+         a; a = a->next) {
+        char alt[96];
+        if (cap <= sizeof(alt) && md_localized(alt, cap, a) && alt[0]) {
+            strlcpy(dst, alt, cap);
+            return;
+        }
+    }
+}
+
+static void md_pick_year(picco_md_series_t *s, const cJSON *at)
+{
+    const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
+    if (cJSON_IsNumber(year) && year->valuedouble > 0 &&
+        year->valuedouble < 10000 &&
+        year->valuedouble == (int)year->valuedouble)
+        s->year = (uint16_t)year->valuedouble;
+}
+
 static int md_series_list(const char *url, picco_md_series_t *out,
                           size_t max_out, char *err, size_t err_cap)
 {
     cJSON *root = md_get_json(url, err, err_cap);
     if (!root) return -1;
-    size_t n = 0;
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
-         it && n < max_out; it = it->next) {
+    if (!cJSON_IsArray(data)) { /* an error body is not "no series" */
+        cJSON_Delete(root);
+        md_err(err, err_cap, "Bad MangaDex reply");
+        return -1;
+    }
+    size_t n = 0;
+    for (const cJSON *it = data->child; it && n < max_out; it = it->next) {
         const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
         if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring)) continue;
         bool dup = false;
@@ -771,34 +906,13 @@ static int md_series_list(const char *url, picco_md_series_t *out,
         picco_md_series_t *s = &out[n];
         memset(s, 0, sizeof(*s));
         strlcpy(s->id, id->valuestring, sizeof(s->id));
-        bool english = md_localized(
-            s->title, sizeof(s->title),
-            cJSON_GetObjectItemCaseSensitive(at, "title"));
-        if (!english) {
-            /* The English title often lives only in altTitles; prefer
-             * it over a romaji/Japanese main title (it also becomes
-             * the library folder name at download time). */
-            const cJSON *alts =
-                cJSON_GetObjectItemCaseSensitive(at, "altTitles");
-            for (const cJSON *a = cJSON_IsArray(alts) ? alts->child : NULL;
-                 a; a = a->next) {
-                char alt[sizeof(s->title)];
-                if (md_localized(alt, sizeof(alt), a) && alt[0]) {
-                    strlcpy(s->title, alt, sizeof(s->title));
-                    break;
-                }
-            }
-        }
+        md_pick_title(s->title, sizeof(s->title), at);
         if (!s->title[0]) continue;
         md_copy_str(s->status, sizeof(s->status),
                     cJSON_GetObjectItemCaseSensitive(at, "status"));
         md_copy_str(s->last_chapter, sizeof(s->last_chapter),
                     cJSON_GetObjectItemCaseSensitive(at, "lastChapter"));
-        const cJSON *year = cJSON_GetObjectItemCaseSensitive(at, "year");
-        if (cJSON_IsNumber(year) && year->valuedouble > 0 &&
-            year->valuedouble < 10000 &&
-            year->valuedouble == (int)year->valuedouble)
-            s->year = (uint16_t)year->valuedouble;
+        md_pick_year(s, at);
         n++;
     }
     cJSON_Delete(root);
@@ -904,10 +1018,14 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
                "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive"
                "&order%5BreadableAt%5D=desc", err, err_cap);
     if (!root) return -1;
-    size_t n = 0;
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
-         it && n < max_out; it = it->next) {
+    if (!cJSON_IsArray(data)) {
+        cJSON_Delete(root);
+        md_err(err, err_cap, "Bad MangaDex reply");
+        return -1;
+    }
+    size_t n = 0;
+    for (const cJSON *it = data->child; it && n < max_out; it = it->next) {
         const cJSON *rel = cJSON_GetObjectItemCaseSensitive(it,"relationships");
         const cJSON *manga = NULL;
         for (const cJSON *r = cJSON_IsArray(rel) ? rel->child : NULL; r; r = r->next) {
@@ -924,11 +1042,11 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
         memset(s, 0, sizeof(*s));
         strlcpy(s->id, id->valuestring, sizeof(s->id));
         const cJSON *at = cJSON_GetObjectItemCaseSensitive(manga,"attributes");
-        md_localized(s->title, sizeof(s->title),
-                     cJSON_GetObjectItemCaseSensitive(at,"title"));
+        md_pick_title(s->title, sizeof(s->title), at);
         if (!s->title[0]) continue;
         md_copy_str(s->status, sizeof(s->status),
                     cJSON_GetObjectItemCaseSensitive(at,"status"));
+        md_pick_year(s, at);
         const cJSON *cat = cJSON_GetObjectItemCaseSensitive(it,"attributes");
         md_copy_str(s->last_chapter, sizeof(s->last_chapter),
                     cJSON_GetObjectItemCaseSensitive(cat,"chapter"));
@@ -987,10 +1105,21 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
             tot->valuedouble < 1000000 &&
             tot->valuedouble == (int)tot->valuedouble)
             total = (int)tot->valuedouble;
-        size_t raw = 0;
         const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-        for (const cJSON *it = cJSON_IsArray(data) ? data->child : NULL;
-             it; it = it->next) {
+        if (!cJSON_IsArray(data)) {
+            cJSON_Delete(root);
+            if (!n) {
+                md_err(err, err_cap, "Bad MangaDex reply");
+                return -1;
+            }
+            md_err(err, err_cap,
+                   "Partial list - bad reply, earliest shown");
+            n = picco_md_dedupe_chapters(out, n);
+            picco_md_sort_chapters(out, n);
+            return (int)n;
+        }
+        size_t raw = 0;
+        for (const cJSON *it = data->child; it; it = it->next) {
             raw++;
             if (n >= max_out) continue;
             const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
@@ -1103,6 +1232,7 @@ static bool md_report_flush(md_reports_t *q)
             .buffer_size = 4096,
             .buffer_size_tx = 2048,
             .timeout_ms = 5000,
+            .max_redirection_count = 0,
         };
         esp_http_client_handle_t cli = esp_http_client_init(&cfg);
         bool ok = false;
@@ -1110,8 +1240,10 @@ static bool md_report_flush(md_reports_t *q)
             esp_http_client_set_header(cli, "Content-Type",
                                        "application/json");
             esp_http_client_set_post_field(cli, body, w);
+            int rc_code = 0;
             ok = esp_http_client_perform(cli) == ESP_OK &&
-                 esp_http_client_get_status_code(cli) < 400;
+                 (rc_code = esp_http_client_get_status_code(cli)) >= 200 &&
+                 rc_code < 400;
             esp_http_client_cleanup(cli);
         }
         if (!ok) { /* best-effort: never stall a chapter on reports */
