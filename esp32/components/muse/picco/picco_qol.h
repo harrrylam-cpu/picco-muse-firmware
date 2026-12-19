@@ -3,6 +3,7 @@
  * page-turn animation frames, resume-app validity. No ESP deps. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,23 @@ bool picco_qol_series_new(int64_t newest_mtime, int64_t seen_ts);
 /* Known-Wi-Fi sync: current SSID is in the saved list. Empty current
  * or empty list = not known (auto-sync waits; manual sync is free). */
 bool picco_qol_wifi_known(const char *ssid, const char *const *saved, int n);
+
+/* One honest Wi-Fi status line for Connect/quick settings. state
+ * mirrors muse_wifi_state_t (0 off, 1 no saved network, 2 joining,
+ * 3 connected, 4 failed, 5 not nearby); anything else reads
+ * "Offline". ssid/detail may be NULL/empty. The SSID is cut on a
+ * UTF-8 boundary, never mid-character, so a CJK network name can't
+ * turn into tofu at the truncation point. */
+void picco_qol_wifi_line(int state, const char *ssid, const char *detail,
+                         int rssi, char *out, size_t cap);
+/* Boot "no Wi-Fi" hint decision by the same state: 0 = say nothing
+ * yet (connected, or still joining - check again later), 1 = the
+ * generic how-to hint, 2 = joining failed, say so. */
+int picco_qol_wifi_hint(int state);
+/* Phone-upload server idle: true when nothing has happened for
+ * limit_us (a clock step backwards never counts as idle). */
+bool picco_qol_upload_idle(int64_t last_activity_us, int64_t now_us,
+                           int64_t limit_us);
 
 /* Prefetch picks: indices of the next `want` chapters after cur in a
  * list of `count` (dir flags: only dirs are chapters). Returns how

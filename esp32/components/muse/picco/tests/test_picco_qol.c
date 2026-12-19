@@ -2,6 +2,7 @@
  * cc -Wall -Wextra -Werror test_picco_qol.c ../picco_qol.c */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../picco_qol.h"
 
 int main(void)
@@ -36,6 +37,52 @@ int main(void)
     assert(!picco_qol_wifi_known("CoffeeShop", saved, 2));
     assert(!picco_qol_wifi_known("", saved, 2));
     assert(!picco_qol_wifi_known("H Wifi", saved, 0));
+    assert(!picco_qol_wifi_known("H Wifi", saved, -1));
+    assert(!picco_qol_wifi_known(NULL, saved, 2));
+    const char *with_null[] = {NULL, "", "H Wifi"};
+    assert(picco_qol_wifi_known("H Wifi", with_null, 3));
+
+    char line[96];
+    picco_qol_wifi_line(3, "H Wifi", "", -64, line, sizeof(line));
+    assert(strcmp(line, "H Wifi (-64 dBm)") == 0);
+    picco_qol_wifi_line(3, "H Wifi", "", 0, line, sizeof(line));
+    assert(strcmp(line, "H Wifi") == 0);
+    picco_qol_wifi_line(3, "", "", -64, line, sizeof(line));
+    assert(strcmp(line, "Online") == 0);
+    picco_qol_wifi_line(2, "H Wifi", "Joining...", 0, line, sizeof(line));
+    assert(strcmp(line, "Joining H Wifi...") == 0);
+    picco_qol_wifi_line(2, NULL, NULL, 0, line, sizeof(line));
+    assert(strcmp(line, "Joining...") == 0);
+    picco_qol_wifi_line(4, "H Wifi", "Can't join; retrying", 0, line, sizeof(line));
+    assert(strcmp(line, "Couldn't join H Wifi (Can't join; retrying)") == 0);
+    picco_qol_wifi_line(4, NULL, "", 0, line, sizeof(line));
+    assert(strcmp(line, "Couldn't join Wi-Fi") == 0);
+    picco_qol_wifi_line(0, "H Wifi", "", 0, line, sizeof(line));
+    assert(strcmp(line, "Wi-Fi is off") == 0);
+    picco_qol_wifi_line(1, "", "", 0, line, sizeof(line));
+    assert(strcmp(line, "No saved networks") == 0);
+    picco_qol_wifi_line(5, "H Wifi", "", 0, line, sizeof(line));
+    assert(strcmp(line, "No saved network nearby") == 0);
+    picco_qol_wifi_line(99, "H Wifi", "", 0, line, sizeof(line));
+    assert(strcmp(line, "Offline") == 0);
+    /* CJK SSID cut by a small buffer: never a split character. */
+    char small[13];
+    picco_qol_wifi_line(2, "\xe5\xae\xb6\xe5\xba\xadWiFi", "", 0, small, sizeof(small));
+    assert(strcmp(small, "Joining \xe5\xae\xb6") == 0);
+    picco_qol_wifi_line(3, "H Wifi", "", -64, NULL, 0);   /* no crash */
+    picco_qol_wifi_line(3, "H Wifi", "", -64, line, 1);
+    assert(line[0] == '\0');
+
+    assert(picco_qol_wifi_hint(2) == 0);   /* joining: wait */
+    assert(picco_qol_wifi_hint(3) == 0);   /* connected */
+    assert(picco_qol_wifi_hint(4) == 2);   /* failed */
+    assert(picco_qol_wifi_hint(0) == 1);
+    assert(picco_qol_wifi_hint(5) == 1);
+
+    assert(!picco_qol_upload_idle(1000000, 1000000 + 599000000LL, 600000000LL));
+    assert(picco_qol_upload_idle(1000000, 1000000 + 600000000LL, 600000000LL));
+    assert(!picco_qol_upload_idle(2000000, 1000000, 600000000LL));  /* clock back */
+    assert(!picco_qol_upload_idle(0, 999999999LL, 600000000LL));
 
     bool dirs[] = {true, false, true, true, false, true, true};
     int out[3];

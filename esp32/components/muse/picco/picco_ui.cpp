@@ -1625,6 +1625,8 @@ static bool wifi_known(void)
     if (!wifi_online(ssid, sizeof(ssid)) || !ssid[0]) return false;
     muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
     int n = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
+    if (n < 0) n = 0;
+    if (n > MUSE_WIFI_SAVED_MAX) n = MUSE_WIFI_SAVED_MAX;
     const char *names[MUSE_WIFI_SAVED_MAX];
     for (int i = 0; i < n; i++) names[i] = saved[i].ssid;
     return picco_qol_wifi_known(ssid, names, n);
@@ -4925,21 +4927,21 @@ static void render_connect(Screen &screen)
 {
     draw_header(screen, "Connect", true);
     auto &t = screen.frame().target();
-    char ssid[33];
-    bool online = wifi_online(ssid, sizeof(ssid));
     picco_update_status_t up = {};
     picco_update_get_status(&up);
-    char status[4][96];
+    char status[4][128];
     {
-        wifi_ap_record_t ap = {};
-        int rssi = (online && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? ap.rssi : 0;
-        if (online && rssi)
-            snprintf(status[0], sizeof(status[0]), "%s (%d dBm). %s",
-                     ssid[0] ? ssid : "Online", rssi, muse_status_text());
-        else
-            snprintf(status[0], sizeof(status[0]), "%s. %s",
-                     online ? (ssid[0] ? ssid : "Online") : "Offline",
-                     muse_status_text());
+        /* The real state, not a blanket "Offline": joining, failed
+         * (wrong password), off, and not-nearby each need a
+         * different next tap, and Harry shouldn't have to open
+         * Wi-Fi settings to learn which one it is. */
+        muse_wifi_status_t w = {};
+        muse_wifi_status(&w);
+        char wifi_line[72];
+        picco_qol_wifi_line((int)w.state, w.ssid, w.detail, w.rssi,
+                            wifi_line, sizeof(wifi_line));
+        snprintf(status[0], sizeof(status[0]), "%s. %s", wifi_line,
+                 muse_status_text());
     }
     picco_pair_status_t ps = {};
     picco_pair_get_status(&ps);
@@ -12815,9 +12817,22 @@ static void draw_quick_settings(Screen &screen)
     draw_text(16, 66, FONT_M14, lbl, Color::DarkGray);
     draw_slider(screen, 86, frontlight_shown_bri(bri),
                 ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
-    char ssid[33];
-    bool online = wifi_online(ssid, sizeof(ssid));
-    snprintf(lbl, sizeof(lbl), "Wi-Fi: %.24s", online ? (ssid[0] ? ssid : "online") : "offline");
+    {
+        /* Full SSID: draw_button ellipsizes by width. The old %.24s
+         * byte-cut split CJK names into tofu. */
+        muse_wifi_status_t w = {};
+        muse_wifi_status(&w);
+        if (w.state == MUSE_WIFI_CONNECTED)
+            snprintf(lbl, sizeof(lbl), "Wi-Fi: %s", w.ssid[0] ? w.ssid : "online");
+        else if (w.state == MUSE_WIFI_CONNECTING)
+            strlcpy(lbl, "Wi-Fi: joining...", sizeof(lbl));
+        else if (w.state == MUSE_WIFI_OFF)
+            strlcpy(lbl, "Wi-Fi: off", sizeof(lbl));
+        else if (w.state == MUSE_WIFI_FAILED)
+            strlcpy(lbl, "Wi-Fi: couldn't join", sizeof(lbl));
+        else
+            strlcpy(lbl, "Wi-Fi: offline", sizeof(lbl));
+    }
     const int bw = (g_w - 44) / 2, bh = 54;
     auto qbtn = [&](int col, int row, const char *label,
                     freeink::ui::ActionId id, bool filled = false) {
@@ -16792,7 +16807,12 @@ static void render_sync(Screen &screen)
             char url[48], last[64];
             picco_upload_url(url, sizeof(url));
             picco_upload_last(last, sizeof(last));
-            snprintf(up_line, sizeof(up_line), "%s  %d received", url, picco_upload_count());
+            if (url[0])
+                snprintf(up_line, sizeof(up_line), "%s  %d received", url, picco_upload_count());
+            else
+                snprintf(up_line, sizeof(up_line),
+                         "Wi-Fi dropped - tap to stop (%d received)",
+                         picco_upload_count());
             if (last[0]) { strlcat(up_line, " - ", sizeof(up_line)); strlcat(up_line, last, sizeof(up_line)); }
         } else {
             strlcpy(up_line, "Send manga/books from your phone browser, no computer", sizeof(up_line));
@@ -19618,10 +19638,38 @@ static bool hub_tick_inner(void)
         s_hint_until_us = 0;
         if (s_active && (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ)) return true;
     }
-    /* Thirty seconds after start-up and still offline: say how to get on Wi-Fi, once. */
+    /* Thirty seconds after start-up and still offline: say how to get
+     * on Wi-Fi, once. Still joining is not offline - check again in
+     * 30 s instead of a false alarm; a failed join says so. */
     if (s_net_hint_at_us && esp_timer_get_time() > s_net_hint_at_us) {
-        s_net_hint_at_us = 0;
-        if (!wifi_online(nullptr, 0) && s_active && s_page != HUB_SLEEP) toast("No Wi-Fi: Connect > Wi-Fi and Muse");
+        muse_wifi_status_t w = {};
+        muse_wifi_status(&w);
+        int hint = picco_qol_wifi_hint((int)w.state);
+        if (hint == 0 && w.state == MUSE_WIFI_CONNECTING) {
+            s_net_hint_at_us = esp_timer_get_time() + 30000000LL;
+        } else {
+            s_net_hint_at_us = 0;
+            if (hint && s_active && s_page != HUB_SLEEP) {
+                if (hint == 2 && w.ssid[0]) {
+                    char msg[96];
+                    snprintf(msg, sizeof(msg),
+                             "Couldn't join %s: Connect > Wi-Fi and Muse", w.ssid);
+                    toast(msg);
+                } else {
+                    toast("No Wi-Fi: Connect > Wi-Fi and Muse");
+                }
+            }
+        }
+    }
+    /* Phone upload is an unauthenticated LAN write page: never leave
+     * it running. Ten idle minutes (no file moving) stops it. */
+    if (picco_upload_running() &&
+        picco_qol_upload_idle(picco_upload_last_activity_us(),
+                              esp_timer_get_time(), 600000000LL)) {
+        picco_upload_stop();
+        ESP_LOGI("picco.hub", "phone upload idle 10 min: stopped");
+        if (s_active && s_page != HUB_SLEEP) toast("Phone upload off (idle)");
+        return true;
     }
     int64_t now_us = esp_timer_get_time();
     if (s_pending_key && now_us - s_pending_at_us >= 450000) {   /* single: page turn */

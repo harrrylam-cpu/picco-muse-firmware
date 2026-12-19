@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,10 @@ void picco_upload_url(char *out, size_t cap);
 /* Files received since the server started, and the last one's name. */
 int picco_upload_count(void);
 void picco_upload_last(char *out, size_t cap);
+/* esp_timer time of the last start/upload activity (0 if never):
+ * the UI idle-stops the server so an unauthenticated LAN write
+ * page is never left running indefinitely. */
+int64_t picco_upload_last_activity_us(void);
 
 #ifdef __cplusplus
 }

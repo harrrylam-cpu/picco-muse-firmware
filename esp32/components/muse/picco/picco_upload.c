@@ -21,11 +21,26 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 static const char *TAG = "picco.upload";
 static httpd_handle_t s_server;
+/* count/last/activity are written by the httpd task and read by the
+ * UI task: snapshot them under a spinlock so the Sync page never
+ * renders a half-written name. */
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static int s_count;
 static char s_last[96];
+static int64_t s_last_activity_us;
+
+static void note_activity(void)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_lock);
+    s_last_activity_us = now;
+    portEXIT_CRITICAL(&s_lock);
+}
 
 static const char PAGE[] =
     "<!doctype html><html><head><meta charset=utf-8>"
@@ -150,6 +165,7 @@ static esp_err_t post_put(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
         return ESP_FAIL;
     }
+    note_activity();
     int left = req->content_len;
     bool ok = true;
     while (left > 0) {
@@ -158,6 +174,7 @@ static esp_err_t post_put(httpd_req_t *req)
             ok = false;
             break;
         }
+        note_activity();   /* a long upload is not idle */
         if (fwrite(buf, 1, (size_t)got, f) != (size_t)got) {
             ok = false;
             break;
@@ -171,13 +188,29 @@ static esp_err_t post_put(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "incomplete");
         return ESP_FAIL;
     }
-    if (rename(part, dest) != 0 && (remove(dest), rename(part, dest) != 0)) {
+    /* FAT rename won't overwrite: park the old copy as .bak first,
+     * so a failed second rename restores it instead of the old
+     * remove-then-rename losing the original outright. */
+    char bak[264];
+    snprintf(bak, sizeof(bak), "%s.bak", dest);
+    struct stat dst;
+    bool had_dest = stat(dest, &dst) == 0;
+    if (had_dest) {
+        remove(bak);
+        if (rename(dest, bak) != 0) had_dest = false;   /* try plain rename below */
+    }
+    if (rename(part, dest) != 0) {
+        if (had_dest) rename(bak, dest);   /* put the original back */
         remove(part);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "rename");
         return ESP_FAIL;
     }
+    if (had_dest) remove(bak);
+    portENTER_CRITICAL(&s_lock);
     s_count++;
     strlcpy(s_last, name, sizeof(s_last));
+    s_last_activity_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_lock);
     ESP_LOGI(TAG, "received %s (%d bytes)", dest, req->content_len);
     httpd_resp_sendstr(req, "ok");
     return ESP_OK;
@@ -200,8 +233,11 @@ bool picco_upload_start(void)
     const httpd_uri_t put = {.uri = "/put", .method = HTTP_POST, .handler = post_put};
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &put);
+    portENTER_CRITICAL(&s_lock);
     s_count = 0;
     s_last[0] = '\0';
+    s_last_activity_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_lock);
     ESP_LOGI(TAG, "upload page up");
     return true;
 }
@@ -216,12 +252,37 @@ bool picco_upload_running(void) { return s_server != NULL; }
 
 void picco_upload_url(char *out, size_t cap)
 {
+    if (!out || cap == 0) return;
     out[0] = '\0';
     esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip = {0};
-    if (!s_server || !n || esp_netif_get_ip_info(n, &ip) != ESP_OK) return;
+    /* Wi-Fi dropped since start: no address, no bogus 0.0.0.0 URL. */
+    if (!s_server || !n || esp_netif_get_ip_info(n, &ip) != ESP_OK ||
+        ip.ip.addr == 0)
+        return;
     snprintf(out, cap, "http://" IPSTR "/", IP2STR(&ip.ip));
 }
 
-int picco_upload_count(void) { return s_count; }
-void picco_upload_last(char *out, size_t cap) { strlcpy(out, s_last, cap); }
+int picco_upload_count(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    int n = s_count;
+    portEXIT_CRITICAL(&s_lock);
+    return n;
+}
+
+void picco_upload_last(char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    portENTER_CRITICAL(&s_lock);
+    strlcpy(out, s_last, cap);
+    portEXIT_CRITICAL(&s_lock);
+}
+
+int64_t picco_upload_last_activity_us(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    int64_t t = s_last_activity_us;
+    portEXIT_CRITICAL(&s_lock);
+    return t;
+}
