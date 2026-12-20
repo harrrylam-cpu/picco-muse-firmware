@@ -1651,15 +1651,33 @@ function weatherText_(p) {
     const w = JSON.parse(r.getContentText());
     const c = w.current, d = w.daily;
     const t = function (x) { return Math.round(x) + 'C'; };   // the Picco's fonts may lack the degree sign
+    /* Open-Meteo fields can be null (rain probability and humidity
+     * especially): printing them raw put "rain null%" on the
+     * Weather page, and Math.round(null) invents a 0. Omit a null
+     * segment instead; a missing current temperature or daily row
+     * throws into the unavailable reply below, which the device
+     * refuses, keeping Harry's saved copy. */
+    if (c.temperature_2m == null || !d.time.length ||
+        d.temperature_2m_max[0] == null || d.temperature_2m_min[0] == null)
+      throw new Error('incomplete forecast');
+    const now = WMO_[c.weather_code];
     const lines = [city, '',
-      'Now: ' + t(c.temperature_2m) + ', ' + (WMO_[c.weather_code] || '') + ' (feels ' + t(c.apparent_temperature) + ')',
-      'Wind ' + Math.round(c.wind_speed_10m) + ' km/h, humidity ' + c.relative_humidity_2m + '%',
-      'Sunrise ' + String(d.sunrise[0]).slice(11) + ', sunset ' + String(d.sunset[0]).slice(11), ''];
+      'Now: ' + t(c.temperature_2m) + (now ? ', ' + now : '') +
+        (c.apparent_temperature == null ? '' : ' (feels ' + t(c.apparent_temperature) + ')')];
+    if (c.wind_speed_10m != null)
+      lines.push('Wind ' + Math.round(c.wind_speed_10m) + ' km/h' +
+        (c.relative_humidity_2m == null ? '' : ', humidity ' + c.relative_humidity_2m + '%'));
+    if (d.sunrise && d.sunrise[0] && d.sunset && d.sunset[0])
+      lines.push('Sunrise ' + String(d.sunrise[0]).slice(11) + ', sunset ' + String(d.sunset[0]).slice(11));
+    lines.push('');
     for (let i = 0; i < d.time.length; i++) {
+      if (d.temperature_2m_max[i] == null || d.temperature_2m_min[i] == null) continue;
       const day = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' :
           Utilities.formatDate(new Date(d.time[i] + 'T12:00:00'), Session.getScriptTimeZone(), 'EEEE');
-      lines.push(day + ': ' + t(d.temperature_2m_max[i]) + ' / ' + t(d.temperature_2m_min[i]) + ', ' +
-          (WMO_[d.weather_code[i]] || '') + ', rain ' + d.precipitation_probability_max[i] + '%');
+      const cond = WMO_[d.weather_code[i]];
+      const rain = d.precipitation_probability_max[i];
+      lines.push(day + ': ' + t(d.temperature_2m_max[i]) + ' / ' + t(d.temperature_2m_min[i]) +
+          (cond ? ', ' + cond : '') + (rain == null ? '' : ', rain ' + rain + '%'));
     }
     lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'));
     return lines.join('\n');
