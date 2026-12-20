@@ -849,6 +849,12 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
         }
         if (chunk && r < 0) truncated = true;
         if (want >= 0 && body.len != (size_t)want) truncated = true;
+        /* Chunked (want < 0): a dropped connection ends the read
+         * loop like a finished body; without this the partial JSON
+         * skips the transport retry and reports a bad reply. */
+        if (chunk && want < 0 &&
+            !esp_http_client_is_complete_data_received(cli))
+            truncated = true;
         free(chunk);
     }
     if (code == 401 && tok && !retried && !timed_out &&
@@ -1603,6 +1609,13 @@ static enum md_page_rc md_download_page(md_session_t *sess,
         }
     }
     if (r < 0) ok = false;
+    /* Chunked (want < 0): a connection dropped mid-page ends the
+     * read loop like a finished page. Saving it would leave a
+     * truncated image resume trusts forever; refuse so the .part
+     * is removed and tap-to-resume refetches. */
+    if (ok && !cancelled && want < 0 &&
+        !esp_http_client_is_complete_data_received(cli))
+        ok = false;
     if (fclose(f) != 0) ok = false;
     int dur = (int)((esp_timer_get_time() - t0) / 1000);
     md_report_queue(reports, url, ok && !cancelled, cached, got, dur);

@@ -1367,6 +1367,9 @@ static int64_t s_lock_panels_retry_us = 0;
 static bool s_lock_edit = false;      /* picker open on lock page */
 static int s_lock_panel_focus = 0;    /* highlighted slot (Next cycles) */
 static int64_t s_lock_idle_until_us = 0; /* idle -> sleep by itself */
+static int64_t s_lock_power_arm_us = 0;  /* double-Power = Home */
+static int64_t s_lock_side_arm_us = 0;
+static int s_lock_side_arm_key = 0;
 static int s_lock_full_panel = -1;  /* swipe: one panel full-screen, -1 grid */
 static char s_lock_dash_line[192] = "";  /* tap-dash speech, cached facts */
 static int64_t s_lock_dash_until_us = 0;
@@ -12618,6 +12621,8 @@ static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
 
 static void open_lock_editor(void)
 {
+    s_lock_power_arm_us = 0;
+    s_lock_side_arm_key = 0;
     lock_prefs_load();
     build_lock_cards();
     s_lock_edit = true;
@@ -12632,6 +12637,8 @@ static void open_lock_editor(void)
 
 static void open_lock(void)
 {
+    s_lock_power_arm_us = 0;
+    s_lock_side_arm_key = 0;
     lock_prefs_load();
     build_lock_cards();
     s_lock_idx = 0;
@@ -12773,9 +12780,6 @@ static void lock_pick_action(int panel)
  * redraw per card change or minute change, never per tick. Battery:
  * the page does no network/heavy work, and the normal idle auto-sleep
  * still takes the device down (begin_sleep via muse_state_asleep). */
-static int64_t s_lock_power_arm_us = 0;  /* double-Power = Home */
-static int64_t s_lock_side_arm_us = 0;
-static int s_lock_side_arm_key = 0;
 static bool lock_tick(void)
 {
     int64_t now_us = esp_timer_get_time();
