@@ -277,7 +277,20 @@ typedef struct {
     char *buf;
     size_t len;
     size_t cap;
+    int64_t deadline_us;   /* wall-clock: per-op timeout alone lets a
+                            * 10 B/s trickle hold the heavy slot for
+                            * hours (size cap bounds bytes, not time) */
+    bool timed_out;
 } http_buf_t;
+
+/* Deadline from the caller's per-op timeout: enough for a slow but
+ * real transfer, bounded against a trickle. */
+static int64_t http_deadline_us(int timeout_ms)
+{
+    int64_t ms = (timeout_ms > 0 ? timeout_ms : 20000) + 45000;
+    if (ms > 180000) ms = 180000;
+    return esp_timer_get_time() + ms * 1000;
+}
 
 static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 {
@@ -289,6 +302,10 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
     if (s_cancel && s_status.running) return ESP_FAIL;
     http_buf_t *b = (http_buf_t *)evt->user_data;
     if (!b) return ESP_OK;
+    if (b->deadline_us && esp_timer_get_time() > b->deadline_us) {
+        b->timed_out = true;
+        return ESP_ERR_TIMEOUT;
+    }
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0 && !picco_http_is_redirect(evt->client)) {
         if (b->len + evt->data_len + 1 > b->cap) {
             size_t new_cap = (b->cap ? b->cap * 2 : 8192);
@@ -311,6 +328,7 @@ char *picco_http_get(const char *url, int timeout_ms)
     s_last_http_code = 0;   /* a failure reason must be this fetch's */
     if (!url || !url[0]) return NULL;
     http_buf_t body = {0};
+    body.deadline_us = http_deadline_us(timeout_ms);
     esp_http_client_config_t cfg = {
         .url = url,
         .event_handler = http_ev_handler,
@@ -350,6 +368,8 @@ static char *http_get_reuse(const char *url, int timeout_ms)
 {
     s_last_http_code = 0;
     s_dl_body.len = 0;
+    s_dl_body.timed_out = false;
+    s_dl_body.deadline_us = http_deadline_us(timeout_ms);
     if (s_dl_body.buf) s_dl_body.buf[0] = '\0';
     if (!s_dl_cli) {
         esp_http_client_config_t cfg = {

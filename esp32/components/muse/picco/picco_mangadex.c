@@ -1477,6 +1477,10 @@ static enum md_page_rc md_download_page(md_session_t *sess,
     int r = 0;
     bool ok = true, cancelled = false;
     while ((r = esp_http_client_read(cli, (char *)io_buf, 4096)) > 0) {
+        /* Per-page wall clock: a trickling page held the heavy slot
+         * (and a sleep wake) indefinitely; cancel only lands after a
+         * chunk returns. 120 s is generous for a data-saver page. */
+        if (esp_timer_get_time() - t0 > 120000000LL) { ok = false; break; }
         if (fwrite(io_buf, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
         got += (size_t)r;
         if (got > MD_DL_PAGE_MAX) { ok = false; break; }

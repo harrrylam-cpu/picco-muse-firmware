@@ -544,6 +544,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     }
 
     int chapters = 0;
+    int spine_missing = 0;
     size_t extracted = 0;
     for (const char *p = find_tag((const char *)opf, "itemref"); p; p = find_tag(p + 1, "itemref")) {
         if (txt_expired(&t)) break;
@@ -554,8 +555,10 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
         char idref[48], linear[8] = {0};
         if (!tag_attr(p, end, "idref", idref, sizeof(idref))) continue;
         if (tag_attr(p, end, "linear", linear, sizeof(linear)) && strcmp(linear, "no") == 0) continue;
+        bool matched = false;
         for (int m = 0; m < mcount; ++m) {
             if (strcmp(man[m].id, idref) != 0) continue;
+            matched = true;
             if (strncasecmp(man[m].type, "image/", 6) == 0 ||
                 has_ext(man[m].href, ".jpg") || has_ext(man[m].href, ".jpeg") ||
                 has_ext(man[m].href, ".png")) {
@@ -582,12 +585,16 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             int hi = picco_zip_find(&z, full);
             if (hi < 0) {
                 ESP_LOGW(TAG, "EPUB chapter not in the book: %s", full);
+                spine_missing++;
                 break;
             }
             size_t html_len = 0;
             uint8_t *html = picco_zip_extract(&z, hi, &html_len);
             extracted += html_len;
-            if (!html) ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
+            if (!html) {
+                ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
+                spine_missing++;
+            }
             if (html) {
                 path_dir(full, t.chap_dir, sizeof(t.chap_dir));
                 fputc('\f', out);   /* chapter mark: the reader's long-press jumps here */
@@ -598,6 +605,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
             }
             break;
         }
+        if (!matched) spine_missing++;
     }
     ESP_LOGI(TAG, "EPUB %s: %d manifest items, %d chapters, %u chars, %d pictures", src, mcount, chapters,
              (unsigned)t.chars, t.images);
@@ -615,6 +623,13 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
         err = ESP_ERR_TIMEOUT;
     } else {
         err = (chapters > 0 && (t.chars > 0 || t.images > 0)) ? ESP_OK : ESP_FAIL;   /* picture-only books count */
+        if (err == ESP_OK && spine_missing > 0) {
+            /* Missing/failed spine chapters were silently dropped and
+             * the partial book cached as whole (false end = finished). */
+            txt_newline(&t, 2);
+            fprintf(out, "[Truncated: %d chapter%s couldn't be read from this book.]\n",
+                    spine_missing, spine_missing == 1 ? "" : "s");
+        }
         if (err == ESP_OK && (t.pictures_capped || manifest_capped)) {
             /* Caps dropped content silently before: say so in the book. */
             txt_newline(&t, 2);
@@ -1853,11 +1868,16 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
         }
         s_sort_zip = &z;
         qsort(idx, (size_t)n, sizeof(int), sort_zip_cmp);
-        for (int i = 0; i < n && !img; ++i) {
+        int attempts = 0;
+        for (int i = 0; i < n && !img && attempts < 24; ++i) {
             /* A WebP/BMP/progressive first page must not hide a cover
-             * behind it: keep scanning for a decodable page. */
+             * behind it: keep scanning for a decodable page, but bound
+             * the scan — a CBZ of 1,000 undecodable/huge pages must not
+             * extract every one on each cover-cache miss. */
+            if (z.ents[idx[i]].usize > 8u * 1024u * 1024u) continue;
             if (has_ext(z.ents[idx[i]].name, ".jpg") || has_ext(z.ents[idx[i]].name, ".jpeg") ||
                 has_ext(z.ents[idx[i]].name, ".png")) {
+                attempts++;
                 size_t len = 0;
                 img = picco_zip_extract(&z, idx[i], &len);
                 if (img && !picco_fmt_image_decodable(img, len)) {

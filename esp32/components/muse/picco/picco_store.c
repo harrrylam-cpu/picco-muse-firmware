@@ -15,6 +15,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "picco_http.h"
@@ -87,6 +88,9 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     bool hashing = sha && sha[0] && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
 
     esp_err_t err = ESP_FAIL;
+    /* Scaled by size cap: 30 s text, ~60 s catalog, 180 s install. */
+    int64_t deadline_us = esp_timer_get_time() +
+        (max <= 8192 ? 30000000LL : max <= 262144 ? 60000000LL : 180000000LL);
     size_t total = 0;
     int64_t want = -1;
     if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
@@ -96,6 +100,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
             int n;
             err = ESP_OK;
             while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
+                if (esp_timer_get_time() > deadline_us) { err = ESP_FAIL; break; }
                 total += (size_t)n;
                 if (total > max || fwrite(buf, 1, (size_t)n, f) != (size_t)n) { err = ESP_FAIL; break; }
                 if (hashing && psa_hash_update(&op, buf, (size_t)n) != PSA_SUCCESS) { err = ESP_FAIL; break; }

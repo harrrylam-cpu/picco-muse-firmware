@@ -1162,6 +1162,7 @@ static char *fetch_json(const char *url)
         .user_agent = "Picco e-reader (personal device)",
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    int64_t deadline_us = esp_timer_get_time() + 30000000LL;
     size_t total = 0;
     bool ok = false;
     int code = c ? picco_http_open_follow(c) : -1;
@@ -1176,6 +1177,7 @@ static char *fetch_json(const char *url)
         int n;
         ok = true;
         while ((n = esp_http_client_read(c, buf + total, API_JSON_MAX - total)) > 0) {
+            if (esp_timer_get_time() > deadline_us) { ok = false; break; }
             total += (size_t)n;
             if (total >= API_JSON_MAX) { ok = false; break; }   /* oversize: refuse whole */
         }

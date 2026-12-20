@@ -14,6 +14,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -463,6 +464,7 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return ESP_ERR_NO_MEM;
 
+    int64_t dl_start_us = esp_timer_get_time();
     int code = picco_http_open_follow(cli);   /* Gutenberg and others redirect downloads */
     if (code < 0) {
         esp_http_client_cleanup(cli);
@@ -546,7 +548,15 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     char magic[4] = {0, 0, 0, 0};
     size_t magic_want = is_pdf ? 4 : 2;
     size_t magic_got = 0;
+    /* Scaled wall clock (~16 KiB/s floor, 5-30 min): a flat cap would
+     * break a legit large CBZ on slow Wi-Fi, no cap let a trickling
+     * server hold the heavy slot for hours. */
+    int64_t dl_budget_us = want > 0 ? (want / 16384 + 60) * 1000000LL
+                                    : 600000000LL;
+    if (dl_budget_us < 300000000LL) dl_budget_us = 300000000LL;
+    if (dl_budget_us > 1800000000LL) dl_budget_us = 1800000000LL;
     while (ok && (r = esp_http_client_read(cli, (char *)buf, 4096)) > 0) {
+        if (esp_timer_get_time() - dl_start_us > dl_budget_us) { ok = false; break; }
         if (magic_got < magic_want) {
             size_t take = (size_t)r < magic_want - magic_got
                               ? (size_t)r : magic_want - magic_got;

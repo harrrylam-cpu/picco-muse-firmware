@@ -20,6 +20,7 @@
 #include <time.h>
 
 #include "esp_crt_bundle.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -47,6 +48,7 @@ static void fetch_task(void *arg)
         .buffer_size = 8192,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    int64_t deadline_us = esp_timer_get_time() + 45000000LL;
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.part", PICCO_BRIEFING_PATH);
     FILE *f = c ? fopen(tmp, "wb") : NULL;
@@ -62,6 +64,7 @@ static void fetch_task(void *arg)
         while (err == ESP_OK &&
                (n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
             total += (size_t)n;
+            if (esp_timer_get_time() > deadline_us) { err = ESP_FAIL; break; }
             if (total > BRIEFING_MAX || fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
                 err = ESP_FAIL;
                 break;

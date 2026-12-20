@@ -101,7 +101,12 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     }
 
     uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int total_eocd = total;
     total = picco_zip_cd_cap(total, cd_size);   /* EOCD count can lie huge */
+    if (total != total_eocd) {   /* more entries claimed than records can fit: corrupt */
+        free(cd);
+        goto fail;
+    }
     z->ents = (picco_zip_entry_t *)heap_caps_calloc((size_t)total, sizeof(picco_zip_entry_t),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!cd || !z->ents) {
@@ -128,7 +133,7 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         uint64_t lh = (uint64_t)rd32(cd + pos + 42) + shift;
         e->lh_off = lh > UINT32_MAX ? UINT32_MAX : (uint32_t)lh;
         uint32_t rec = 46u + nlen + elen + clen;
-        if (pos + rec > cd_size) break;   /* torn record: stop, keep the rest */
+        if (pos + rec > cd_size) break;   /* torn record: partial directory, rejected below */
         if (nlen >= sizeof(e->name) || disk_start != 0 ||
             !picco_zip_name_ok((const char *)cd + pos + 46, nlen)) {
             /* A truncated name is a wrong name: it could match a lookup
@@ -143,12 +148,15 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         n++;
     }
     free(cd);
-    if (n == 0) {
-        ESP_LOGW(TAG, "%s: no readable entries", path);
+    if (n != total || pos != cd_size) {
+        /* A partial central directory is a truncated archive, not a
+         * shorter book: serving the entries that survived hid missing
+         * chapters/pages and let cover scans cache a wrong cover. */
+        ESP_LOGW(TAG, "%s: partial central directory %d/%d entries (%u/%u bytes)",
+                 path, n, total, (unsigned)pos, (unsigned)cd_size);
         picco_zip_close(z);
         return ESP_FAIL;
     }
-    if (n < total) ESP_LOGW(TAG, "%s: partial central directory %d/%d entries", path, n, total);
     z->count = n;
     ESP_LOGI(TAG, "%s: %d entries", path, n);
     return ESP_OK;

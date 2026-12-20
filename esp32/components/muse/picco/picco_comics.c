@@ -226,6 +226,7 @@ int picco_comics_prefetch_num(int num, int dir, int latest)
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -329,6 +330,7 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) { comics_err(err, err_cap, "Out of memory"); return -1; }
+    int64_t deadline_us = esp_timer_get_time() + 45000000LL;
     int code = picco_http_open_follow(cli); /* https stays https */
     char *buf = NULL;
     size_t len = 0, cap = 0;
@@ -341,6 +343,7 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
         if (!io) { oom = true; read_ok = false; }
         int r = 0;
         while (read_ok && (r = esp_http_client_read(cli, (char *)io, 4096)) > 0) {
+            if (esp_timer_get_time() > deadline_us) { read_ok = false; break; }
             if (len + (size_t)r + 1 > cap) {
                 size_t nc = cap ? cap * 2 : 4096;
                 while (nc < len + (size_t)r + 1) nc *= 2;
@@ -406,6 +409,7 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) { comics_err(err, err_cap, "Out of memory"); return -1; }
+    int64_t deadline_us = esp_timer_get_time() + 120000000LL;
     int code = picco_http_open_follow(cli); /* https stays https */
     if (code != 200) {
         esp_http_client_close(cli);
@@ -439,6 +443,7 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     int r = 0;
     bool ok = true;
     while ((r = esp_http_client_read(cli, (char *)io, 4096)) > 0) {
+        if (esp_timer_get_time() > deadline_us) { ok = false; break; }
         if (fwrite(io, 1, (size_t)r, f) != (size_t)r) { ok = false; break; }
         got += (size_t)r;
         if (got > COMICS_IMG_MAX) { ok = false; break; }
