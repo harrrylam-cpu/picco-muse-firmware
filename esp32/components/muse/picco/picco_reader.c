@@ -11,6 +11,7 @@
 #include "picco_textnorm.h"
 #include "picco_natural.h"
 #include "picco_reader_logic.h"
+#include "picco_manga_seek.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -46,6 +47,8 @@ static int s_manga_count;
 static int s_manga_idx;
 static bool s_cbz_mode;
 static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
+static bool s_manga_preserve_pos; /* saved page past present count: don't persist clamp */
+static int s_manga_preserved_idx; /* clamped display page while preserving */
 static char s_manga_src[192];
 static char s_mpag_src[192];     /* chapter the saved .mpag total belongs to */
 static int s_mpag_count;
@@ -476,6 +479,12 @@ static unsigned state_read(const char *sp, const char *owner)
 static void manga_save_pos(void)
 {
     if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
+    /* Still sitting on the clamped page of a partially-synced
+     * chapter: persisting it (or the partial .mpag total) would
+     * wipe the real saved place. A page turn moves idx off the
+     * clamp and saves normally below. */
+    if (s_manga_preserve_pos && s_manga_idx == s_manga_preserved_idx)
+        return;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     state_write(sp, (unsigned)s_manga_idx, s_manga_src);
@@ -511,7 +520,8 @@ static void manga_save_pos(void)
             s_mpag_count = s_manga_count;
         }
     }
-    if (s_manga_idx >= s_manga_count - 1 && !s_manga_truncated) {
+    if (s_manga_idx >= s_manga_count - 1 && !s_manga_truncated &&
+        !s_manga_preserve_pos) {
         /* Last page reached: finished. Persisted for the Read lane;
          * nothing is ever auto-deleted. Value = total pages. A
          * truncated chapter's last KEPT page is not its end. */
@@ -528,12 +538,14 @@ static void manga_save_pos(void)
 
 static int manga_load_pos(void)
 {
+    s_manga_preserve_pos = false;
+    s_manga_preserved_idx = 0;
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    int pos = (int)state_read(sp, s_manga_src);
-    if (pos >= s_manga_count) pos = s_manga_count - 1;   /* chapter shrank since */
-    if (pos < 0) pos = 0;
+    int pos = picco_manga_resume_page((int)state_read(sp, s_manga_src),
+                                      s_manga_count, &s_manga_preserve_pos);
+    s_manga_preserved_idx = pos;
     ESP_LOGI(TAG, "manga resume %s page %d/%d", s_manga_src,
              pos + 1, s_manga_count);
     return pos;

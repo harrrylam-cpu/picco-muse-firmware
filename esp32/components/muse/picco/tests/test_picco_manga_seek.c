@@ -69,6 +69,32 @@ int main(void)
     assert(picco_manga_pct(-5, 44) == 2);
     assert(picco_manga_pct(9999, 44) == 100);
     assert(picco_manga_pct(INT_MAX, INT_MAX) == 100);
+    /* Resume vs a shrunken chapter: opening while sync is partial
+     * (saved page past the pages present) must clamp the display
+     * but preserve the stored place, not persist the clamp over
+     * it -- same wipe the book reader had (aeafec8). */
+    {
+        bool preserve = false;
+        assert(picco_manga_resume_page(40, 12, &preserve) == 11);
+        assert(preserve);
+        /* Normal resume: exact page, nothing to preserve. */
+        preserve = true;
+        assert(picco_manga_resume_page(40, 44, &preserve) == 40);
+        assert(!preserve);
+        /* Saved on the real last page: finished, not preserved. */
+        preserve = true;
+        assert(picco_manga_resume_page(43, 44, &preserve) == 43);
+        assert(!preserve);
+        /* Absent/corrupt saved place and empty chapter. */
+        preserve = true;
+        assert(picco_manga_resume_page(0, 44, &preserve) == 0);
+        assert(!preserve);
+        assert(picco_manga_resume_page(-3, 44, &preserve) == 0);
+        assert(!preserve);
+        assert(picco_manga_resume_page(40, 0, &preserve) == 0);
+        assert(!preserve);
+        assert(picco_manga_resume_page(40, 12, NULL) == 11);
+    }
     puts("manga_seek ok");
     return 0;
 }

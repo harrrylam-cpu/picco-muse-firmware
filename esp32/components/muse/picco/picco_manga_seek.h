@@ -21,6 +21,24 @@ static inline int picco_manga_page_for_step(int step, int count)
                  (PICCO_MANGA_SLIDER_STEPS - 1));
 }
 
+/* Display page for a saved place against the pages present now.
+ * Opening a chapter while sync is partial (or pages are temporarily
+ * missing) left the saved page past the current count: the old
+ * clamp-to-last then persisted on open and wiped the real place,
+ * same bug the book reader had. Clamp the display to the last
+ * present page and set *preserve_saved so the caller does not
+ * overwrite the stored place (or mark the chapter finished on the
+ * clamped page); once the missing pages land, resume is exact. */
+static inline int picco_manga_resume_page(int saved, int count,
+                                          bool *preserve_saved)
+{
+    if (preserve_saved) *preserve_saved = false;
+    if (count <= 0 || saved <= 0) return 0;
+    if (saved < count) return saved;
+    if (preserve_saved) *preserve_saved = true;
+    return count - 1;
+}
+
 /* Jump by delta pages (Harry: -10/+10), clamped to the chapter. */
 static inline int picco_manga_jump(int page, int delta, int count)
 {
