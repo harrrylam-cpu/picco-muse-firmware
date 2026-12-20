@@ -204,6 +204,20 @@ int main(void)
         CHECK(g.mode == PICCO_WORDS_LEARN && g.word != quiz_word);
     }
 
+    /* Corrupt quiz state must not wedge the card: wild answer_pos
+     * made every tap wrong with all slots tried. */
+    {
+        picco_words_t g;
+        picco_words_init(&g, 7, 0);
+        g.mode = PICCO_WORDS_QUIZ; g.done = false;
+        g.answer_pos = 99; g.tried_mask = ~0; g.choices[0] = -5;
+        g.choices[1] = 9999; g.last_learn = 12345; g.recent[0] = -99;
+        CHECK(picco_words_tap_choice(&g, 0) == PICCO_WORDS_CORRECT);
+        CHECK(g.tried_mask == 0x7 || g.done);
+        picco_words_next(&g);
+        CHECK(g.word >= 0 && g.word < PICCO_WORD_COUNT);
+    }
+
     if (failures) {
         printf("%d FAILURES\n", failures);
         return 1;

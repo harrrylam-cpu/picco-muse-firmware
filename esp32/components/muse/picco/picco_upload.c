@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -38,6 +39,11 @@ static int64_t s_last_activity_us;
  * not tear it down: deep sleep mid-write orphans the .part and the
  * phone sees a dropped connection with no explanation. */
 static _Atomic bool s_busy;
+/* Stop handshake: the handler sets s_busy BEFORE checking s_stopping,
+ * stop sets s_stopping BEFORE checking s_busy. With seq_cst atomics
+ * one side always sees the other, so httpd_stop can never tear down
+ * a transfer that slipped in between the busy check and the handler. */
+static _Atomic bool s_stopping;
 
 static void note_activity(void)
 {
@@ -74,6 +80,7 @@ static const char PAGE[] =
 
 static esp_err_t get_root(httpd_req_t *req)
 {
+    note_activity();   /* page open on the phone: not idle yet */
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
 }
@@ -123,6 +130,15 @@ static bool safe_dest(const char *name, char *out, size_t cap)
      * in the library. Reject both up front. */
     if (!picco_fat_rel_path_ok(name)) return false;
     if (name[0] == '.' || strstr(name, "/.")) return false;
+    /* The .part/.bak swap below would destroy a user file literally
+     * named "<dest>.part"/"<dest>.bak" on the next upload of <dest>;
+     * the library hides those suffixes anyway, so refuse them. */
+    {
+        size_t nl = strlen(name);
+        if ((nl > 5 && !strcasecmp(name + nl - 5, ".part")) ||
+            (nl > 4 && !strcasecmp(name + nl - 4, ".bak")))
+            return false;
+    }
     const char *dot = strrchr(name, '.');
     bool book = dot && (!strcasecmp(dot, ".epub") || !strcasecmp(dot, ".pdf") || !strcasecmp(dot, ".txt") ||
                         !strcasecmp(dot, ".cbz") || !strcasecmp(dot, ".zip"));
@@ -133,8 +149,10 @@ static bool safe_dest(const char *name, char *out, size_t cap)
 /* False when a parent component exists as a file (a stray "Vol.01"
  * file where the chapter folder must go): mkdir then fails and the
  * old code still marched on to a bare 500 at fopen. */
-static bool ensure_parents(const char *full)
+static bool ensure_parents(const char *full, char *first_created,
+                           size_t cap)
 {
+    if (cap) first_created[0] = '\0';
     char tmp[256];
     strlcpy(tmp, full, sizeof(tmp));
     for (char *p = tmp + 8; *p; ++p) {
@@ -143,11 +161,32 @@ static bool ensure_parents(const char *full)
             if (mkdir(tmp, 0755) != 0) {
                 struct stat st;
                 if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            } else if (cap && !first_created[0]) {
+                strlcpy(first_created, tmp, cap);
             }
             *p = '/';
         }
     }
     return true;
+}
+
+/* A failed upload must not leave the empty chapter folders it just
+ * created behind (they show as an empty series on the shelf).
+ * rmdir only succeeds on empty dirs, so anything that gained a file
+ * meanwhile is kept. */
+static void remove_created_parents(const char *dest,
+                                   const char *first_created)
+{
+    if (!first_created[0]) return;
+    char tmp[256];
+    strlcpy(tmp, dest, sizeof(tmp));
+    char *slash = strrchr(tmp, '/');
+    while (slash && slash > tmp) {
+        *slash = '\0';
+        if (rmdir(tmp) != 0) break;
+        if (strcmp(tmp, first_created) == 0) break;
+        slash = strrchr(tmp, '/');
+    }
 }
 
 static esp_err_t post_put_inner(httpd_req_t *req)
@@ -175,7 +214,9 @@ static esp_err_t post_put_inner(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad name or no SD");
         return ESP_FAIL;
     }
-    if (!ensure_parents(dest)) {
+    char first_created[256];
+    if (!ensure_parents(dest, first_created, sizeof(first_created))) {
+        remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "folder name taken by a file");
         return ESP_FAIL;
     }
@@ -185,6 +226,7 @@ static esp_err_t post_put_inner(httpd_req_t *req)
          * folder aside and strand it as "<name>.bak". Refuse. */
         struct stat dst;
         if (stat(dest, &dst) == 0 && S_ISDIR(dst.st_mode)) {
+            remove_created_parents(dest, first_created);
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name is a folder on the card");
             return ESP_FAIL;
         }
@@ -193,6 +235,7 @@ static esp_err_t post_put_inner(httpd_req_t *req)
     snprintf(part, sizeof(part), "%s.part", dest);
     FILE *f = fopen(part, "wb");
     if (!f) {
+        remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SD write");
         return ESP_FAIL;
     }
@@ -200,6 +243,7 @@ static esp_err_t post_put_inner(httpd_req_t *req)
     if (!buf) {
         fclose(f);
         remove(part);
+        remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
         return ESP_FAIL;
     }
@@ -232,6 +276,7 @@ static esp_err_t post_put_inner(httpd_req_t *req)
     if (fclose(f) != 0) ok = false;   /* SD-full flush error at close */
     if (!ok) {
         remove(part);
+        remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "incomplete");
         return ESP_FAIL;
     }
@@ -249,6 +294,7 @@ static esp_err_t post_put_inner(httpd_req_t *req)
     if (rename(part, dest) != 0) {
         if (had_dest) rename(bak, dest);   /* put the original back */
         remove(part);
+        if (!had_dest) remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "rename");
         return ESP_FAIL;
     }
@@ -266,6 +312,12 @@ static esp_err_t post_put_inner(httpd_req_t *req)
 static esp_err_t post_put(httpd_req_t *req)
 {
     atomic_store(&s_busy, true);
+    if (atomic_load(&s_stopping)) {
+        atomic_store(&s_busy, false);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "upload stopping, retry");
+        return ESP_FAIL;
+    }
     esp_err_t e = post_put_inner(req);
     atomic_store(&s_busy, false);
     note_activity();
@@ -280,6 +332,14 @@ bool picco_upload_start(void)
     esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip = {0};
     if (!n || esp_netif_get_ip_info(n, &ip) != ESP_OK || ip.ip.addr == 0) return false;
+    /* Reset BEFORE the server goes live: a fast first upload used
+     * to complete and then have its count/last wiped by this reset. */
+    atomic_store(&s_stopping, false);
+    portENTER_CRITICAL(&s_lock);
+    s_count = 0;
+    s_last[0] = '\0';
+    s_last_activity_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_lock);
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
@@ -295,27 +355,25 @@ bool picco_upload_start(void)
         s_server = NULL;
         return false;
     }
-    portENTER_CRITICAL(&s_lock);
-    s_count = 0;
-    s_last[0] = '\0';
-    s_last_activity_us = esp_timer_get_time();
-    portEXIT_CRITICAL(&s_lock);
     ESP_LOGI(TAG, "upload page up");
     return true;
 }
 
 void picco_upload_stop(void)
 {
+    atomic_store(&s_stopping, true);
     if (atomic_load(&s_busy)) {
         /* Mid-transfer: stopping the server under the handler drops
          * the file. The idle-stop retries next tick; a manual tap
          * gets the toast in the UI. Activity is fresh, so the idle
          * path will not spin on this. */
         ESP_LOGW(TAG, "stop refused: upload in progress");
+        atomic_store(&s_stopping, false);   /* transfer continues */
         return;
     }
     if (s_server) httpd_stop(s_server);
     s_server = NULL;
+    atomic_store(&s_stopping, false);
 }
 
 bool picco_upload_running(void) { return s_server != NULL; }

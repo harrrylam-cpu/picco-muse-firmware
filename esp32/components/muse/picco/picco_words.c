@@ -68,6 +68,8 @@ static int rng_below(picco_words_t *g, int n)
  * cards forever once round hit it). */
 #define WORDS_ROUND_CYCLE 999999
 
+static int clamp_word(int word);
+
 static void sanitize(picco_words_t *g)
 {
     if (g->stars < 0) g->stars = 0;
@@ -75,6 +77,18 @@ static void sanitize(picco_words_t *g)
     if (g->round < 0 || g->round >= WORDS_ROUND_CYCLE) g->round = 0;
     /* -1 is the no-card-yet sentinel init deals from. */
     if (g->word < -1 || g->word >= PICCO_WORD_COUNT) g->word = -1;
+    if (g->last_learn < -1 || g->last_learn >= PICCO_WORD_COUNT)
+        g->last_learn = -1;
+    for (int i = 0; i < 2; i++)
+        if (g->recent[i] < -1 || g->recent[i] >= PICCO_WORD_COUNT)
+            g->recent[i] = -1;
+    /* A wild answer_pos wedged the quiz: every tap was "wrong",
+     * all three slots tried, no way to finish the card. */
+    if (g->answer_pos < 0 || g->answer_pos > 2) g->answer_pos = 0;
+    g->tried_mask &= 0x7 & ~(1 << g->answer_pos);  /* answer untried */
+    for (int i = 0; i < 3; i++)
+        g->choices[i] = clamp_word(g->choices[i]);
+    if (g->mode != PICCO_WORDS_QUIZ) g->mode = PICCO_WORDS_LEARN;
 }
 
 int picco_words_count(void) { return PICCO_WORD_COUNT; }
