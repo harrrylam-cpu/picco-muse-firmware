@@ -9384,8 +9384,12 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
     if (focus < 0 || focus >= s_app_count) return;
     s_apps_focus = focus;
     if (ev.longPress) {   /* tooltip: name it, don't open it */
+        /* UTF-8-safe cut: %.40s split a CJK name mid-codepoint,
+         * leaving tofu before the suffix. */
+        char name[41];
+        picco_ai_copy_utf8(name, sizeof(name), s_apps[focus].name);
         char msg[72];
-        snprintf(msg, sizeof(msg), "%.40s - tap to open", s_apps[focus].name);
+        snprintf(msg, sizeof(msg), "%s - tap to open", name);
         toast(msg);
         request_draw();
         return;
@@ -12520,9 +12524,13 @@ static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
             if (i < nh)
                 read = picco_news_hash_is_read(s_news_read_hashes,
                                                s_news_read_count, hashes[i]);
+            /* UTF-8-safe cut: %.150s split a CJK headline
+             * mid-codepoint at the tail. */
+            char head_cut[151];
+            picco_ai_copy_utf8(head_cut, sizeof(head_cut), head);
             char line[176];
-            snprintf(line, sizeof(line), "%s %.150s", read ? "-" : "*",
-                     head);
+            snprintf(line, sizeof(line), "%s %s", read ? "-" : "*",
+                     head_cut);
             draw_wrapped(r.x + 16, y, r.width - 32, FONT_M16, line, 2, 4,
                          false, read ? Color::DarkGray : Color::Black);
             y += (line_height(FONT_M16) + 4) * 2 + 12;
