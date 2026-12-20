@@ -14,6 +14,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_crc.h"
 #include "miniz.h"
 
 static const char *TAG = "picco.zip";
@@ -26,6 +27,7 @@ static uint32_t rd32(const uint8_t *p)
 
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags)
 {
+    if ((!out && out_len) || (!in && in_len)) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
     tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!d) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
     tinfl_init(d);
@@ -72,9 +74,31 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
     int total = rd16(buf + eocd + 10);
     uint32_t cd_size = rd32(buf + eocd + 12);
     uint32_t cd_off = rd32(buf + eocd + 16);
+    bool eocd_ok = picco_zip_eocd_ok(rd16(buf + eocd + 4), rd16(buf + eocd + 6),
+                                     rd16(buf + eocd + 8), (unsigned)total);
+    uint64_t eocd_abs = (uint64_t)(fsz - tail + eocd);
     free(buf);
-    if (total <= 0 || cd_size == 0 || cd_size > 4 * 1024 * 1024) goto fail;
-    if ((uint64_t)cd_off > (uint64_t)fsz || (uint64_t)cd_size > (uint64_t)fsz - cd_off) goto fail;
+    if (!eocd_ok || cd_size == 0 || cd_size > 4 * 1024 * 1024) goto fail;
+    uint64_t shift = 0;
+    if (!picco_zip_shift(eocd_abs, cd_off, cd_size, &shift)) goto fail;
+    /* Trust the offsets as written when the directory signature is
+     * there (a ZIP64 locator between directory and EOCD is not a
+     * shift); only a missing signature means prepended data moved
+     * everything, and then the shifted offset must prove itself. */
+    uint8_t sig[4];
+    bool sig_ok = fseek(z->f, (long)cd_off, SEEK_SET) == 0 &&
+                  fread(sig, 1, 4, z->f) == 4 && rd32(sig) == 0x02014b50u;
+    if (!sig_ok) {
+        if (!shift) goto fail;
+        uint64_t shifted = (uint64_t)cd_off + shift;
+        if (shifted > (uint64_t)fsz ||
+            fseek(z->f, (long)shifted, SEEK_SET) != 0 ||
+            fread(sig, 1, 4, z->f) != 4 || rd32(sig) != 0x02014b50u)
+            goto fail;
+        cd_off = (uint32_t)shifted;
+    } else {
+        shift = 0;
+    }
 
     uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     total = picco_zip_cd_cap(total, cd_size);   /* EOCD count can lie huge */
@@ -96,13 +120,17 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         picco_zip_entry_t *e = &z->ents[n];
         e->flags = rd16(cd + pos + 8);
         e->method = rd16(cd + pos + 10);
+        e->crc = rd32(cd + pos + 16);
         e->csize = rd32(cd + pos + 20);
         e->usize = rd32(cd + pos + 24);
         uint16_t nlen = rd16(cd + pos + 28), elen = rd16(cd + pos + 30), clen = rd16(cd + pos + 32);
-        e->lh_off = rd32(cd + pos + 42);
+        uint16_t disk_start = rd16(cd + pos + 34);
+        uint64_t lh = (uint64_t)rd32(cd + pos + 42) + shift;
+        e->lh_off = lh > UINT32_MAX ? UINT32_MAX : (uint32_t)lh;
         uint32_t rec = 46u + nlen + elen + clen;
         if (pos + rec > cd_size) break;   /* torn record: stop, keep the rest */
-        if (nlen >= sizeof(e->name)) {
+        if (nlen >= sizeof(e->name) || disk_start != 0 ||
+            !picco_zip_name_ok((const char *)cd + pos + 46, nlen)) {
             /* A truncated name is a wrong name: it could match a lookup
              * it shouldn't, or pose as a page. Leave it unmatchable. */
             e->name[0] = '\0';
@@ -164,8 +192,29 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
         rd32(lh) != 0x04034b50u) {
         return NULL;
     }
+    /* The local header must describe the same entry the directory
+     * promised, or the bytes at its data offset are another file's. */
+    if (!picco_zip_local_ok(e->method, e->csize, e->usize, e->crc,
+                            rd16(lh + 8), rd16(lh + 6), rd32(lh + 18),
+                            rd32(lh + 22), rd32(lh + 14))) {
+        ESP_LOGW(TAG, "local header mismatch: %s", e->name);
+        return NULL;
+    }
     uint64_t data_off = (uint64_t)e->lh_off + 30 + rd16(lh + 26) + rd16(lh + 28);
     if (data_off + e->csize > (uint64_t)fsz) return NULL;   /* entry runs past EOF */
+    if (e->name[0] && rd16(lh + 26) < sizeof(e->name)) {
+        char lname[sizeof(e->name)];
+        uint16_t lnlen = rd16(lh + 26);
+        if (fseek(z->f, (long)e->lh_off + 30, SEEK_SET) != 0 ||
+            fread(lname, 1, lnlen, z->f) != lnlen)
+            return NULL;
+        lname[lnlen] = '\0';
+        picco_zip_name_normalize(lname);
+        if (strcasecmp(lname, e->name) != 0) {
+            ESP_LOGW(TAG, "local name mismatch: %s vs %s", lname, e->name);
+            return NULL;
+        }
+    }
     if (fseek(z->f, (long)data_off, SEEK_SET) != 0) return NULL;
 
     uint8_t *comp = (uint8_t *)heap_caps_malloc(e->csize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -176,6 +225,13 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     }
 
     if (e->method == 0) {
+        /* CRC-32/ISO-HDLC: esp_rom_crc32_le(0, ...) is the zip value.
+         * A zero central crc is unknown (some writers), not a fail. */
+        if (e->crc && esp_rom_crc32_le(0, comp, e->csize) != e->crc) {
+            ESP_LOGW(TAG, "crc mismatch: %s", e->name);
+            free(comp);
+            return NULL;
+        }
         comp[e->csize] = '\0';
         if (out_len) *out_len = e->csize;
         return comp;
@@ -192,6 +248,13 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
         /* Short inflate = truncated/corrupt entry: serving it as the
          * whole chapter/page hid the damage. (FAILED is SIZE_MAX.) */
         ESP_LOGW(TAG, "inflate short: %s (%u of %u)", e->name, (unsigned)got, (unsigned)e->usize);
+        free(out);
+        return NULL;
+    }
+    if (e->crc && esp_rom_crc32_le(0, out, (uint32_t)got) != e->crc) {
+        /* Inflated to the right length but wrong bytes: a corrupt
+         * page/chapter served as whole hid the damage. */
+        ESP_LOGW(TAG, "crc mismatch: %s", e->name);
         free(out);
         return NULL;
     }

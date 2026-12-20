@@ -20,6 +20,7 @@ typedef struct {
     uint32_t lh_off;
     uint32_t csize;
     uint32_t usize;
+    uint32_t crc;        /* central-directory CRC-32, 0 = unknown */
     uint16_t method;
     uint16_t flags;   /* general-purpose: bit 0 = encrypted */
 } picco_zip_entry_t;

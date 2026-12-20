@@ -123,6 +123,42 @@ int main(void)
     assert(picco_zip_cd_cap(5, 4600) == 5);
     assert(picco_zip_cd_cap(3, 10) == 1);
 
+    /* Multi-disk EOCD rejected; single-disk accepted. */
+    assert(picco_zip_eocd_ok(0, 0, 12, 12));
+    assert(!picco_zip_eocd_ok(1, 0, 12, 12));
+    assert(!picco_zip_eocd_ok(0, 1, 12, 12));
+    assert(!picco_zip_eocd_ok(0, 0, 11, 12));
+    assert(!picco_zip_eocd_ok(0, 0, 0, 0));
+
+    /* Prepended-data shift: directory ends at the EOCD only after
+     * adding the stub length; overlap is corrupt. */
+    uint64_t shift = 99;
+    assert(picco_zip_shift(1000, 600, 400, &shift) && shift == 0);
+    assert(picco_zip_shift(1000, 500, 400, &shift) && shift == 100);
+    assert(!picco_zip_shift(1000, 700, 400, &shift));
+    assert(!picco_zip_shift(1000, 0xFFFFFFF0u, 400, &shift));
+    assert(!picco_zip_shift(1000, 500, 400, NULL));
+
+    /* Entry names: embedded NUL/control unmatchable, UTF-8 fine. */
+    assert(picco_zip_name_ok("ch01/001.jpg", 12));
+    assert(picco_zip_name_ok("\xE3\x81\x82.jpg", 7));
+    assert(!picco_zip_name_ok("a\0b.jpg", 7));
+    assert(!picco_zip_name_ok("a\tb.jpg", 7));
+    assert(!picco_zip_name_ok(NULL, 0));
+
+    /* Local vs central header agreement. */
+    assert(picco_zip_local_ok(8, 100, 200, 0xDEADBEEF, 8, 0, 100, 200, 0xDEADBEEF));
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 0, 0, 100, 200, 1));      /* method */
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 8, 1, 100, 200, 1));      /* encrypted */
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 8, 0, 99, 200, 1));       /* csize */
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 8, 0, 100, 201, 1));      /* usize */
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 8, 0, 100, 200, 2));      /* crc */
+    /* Data descriptor: local zeros allowed, real-but-wrong refused. */
+    assert(picco_zip_local_ok(8, 100, 200, 1, 8, 8, 0, 0, 0));
+    assert(!picco_zip_local_ok(8, 100, 200, 1, 8, 8, 99, 0, 0));
+    /* ZIP64 sentinel and unknown crc defer to central. */
+    assert(picco_zip_local_ok(8, 100, 200, 0, 8, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 7));
+
     puts("all formats tests passed");
     return 0;
 }

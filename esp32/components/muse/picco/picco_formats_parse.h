@@ -265,3 +265,67 @@ static inline int picco_zip_cd_cap(int total, uint32_t cd_size)
     if (possible < 1) possible = 1;
     return total < possible ? total : possible;
 }
+
+/* Multi-disk archives: every offset in the file is relative to its
+ * own disk, so a split CBZ/EPUB parsed as one file extracts bytes
+ * from the wrong places. Reject at the EOCD instead. */
+static inline bool picco_zip_eocd_ok(unsigned disk, unsigned cd_disk,
+                                     unsigned entries_disk, unsigned total)
+{
+    return disk == 0 && cd_disk == 0 && entries_disk == total && total > 0;
+}
+
+/* Prepended data (self-extracting stub, concatenated file): the EOCD
+ * offsets still count from the original zip start, so everything is
+ * shifted by eocd_abs - cd_size - cd_off. False when the directory
+ * would overlap the EOCD itself (corrupt, not prepended). The caller
+ * still verifies the central-directory signature at the shifted
+ * offset before trusting the shift (a ZIP64 locator legitimately
+ * sits between directory and EOCD and must not become a shift). */
+static inline bool picco_zip_shift(uint64_t eocd_abs, uint32_t cd_off,
+                                   uint32_t cd_size, uint64_t *shift)
+{
+    if (!shift || (uint64_t)cd_off + cd_size > eocd_abs) return false;
+    *shift = eocd_abs - cd_size - cd_off;
+    return true;
+}
+
+/* Entry names with embedded NUL/control bytes: the stored C string
+ * truncates at the NUL, so "a\0b.jpg" would pose as "a" in lookups
+ * and page lists. Such names are unmatchable, like over-long ones. */
+static inline bool picco_zip_name_ok(const char *name, size_t len)
+{
+    if (!name) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F) return false;
+    }
+    return true;
+}
+
+/* Local header vs central directory for one entry. Extract used the
+ * central sizes/method at the local header's data offset without
+ * checking they describe the same entry: a torn/tampered archive
+ * served a different file's bytes under the requested name. With the
+ * data-descriptor flag (bit 3) local crc/sizes may be zero; a
+ * ZIP64 sentinel (0xFFFFFFFF) defers to the central values. A zero
+ * crc on either side is "unknown" (some writers leave it), not a
+ * mismatch. */
+static inline bool picco_zip_local_ok(uint16_t c_method, uint32_t c_csize,
+                                      uint32_t c_usize, uint32_t c_crc,
+                                      uint16_t l_method, uint16_t l_flags,
+                                      uint32_t l_csize, uint32_t l_usize,
+                                      uint32_t l_crc)
+{
+    if (l_method != c_method) return false;
+    if (l_flags & 0x1) return false;   /* encrypted local entry */
+    bool descriptor = (l_flags & 0x8) != 0;
+    if (!descriptor || l_csize) {
+        if (l_csize != 0xFFFFFFFFu && l_csize != c_csize) return false;
+    }
+    if (!descriptor || l_usize) {
+        if (l_usize != 0xFFFFFFFFu && l_usize != c_usize) return false;
+    }
+    if (l_crc && c_crc && l_crc != c_crc) return false;
+    return true;
+}
