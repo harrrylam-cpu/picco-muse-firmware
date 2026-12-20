@@ -174,3 +174,18 @@ static inline int picco_search_score(const char *name, const char *path,
         return 3;
     return all_word ? 2 : all_name ? 1 : 0;
 }
+
+/* A local add (MangaDex/Catalog download) is not in the sync-built
+ * index, so index-only search missed the new chapter until the next
+ * sync. While the index stamp is the one from add time (or was
+ * unknown then, stamp 0), search card-scans instead; once the stamp
+ * moves a sync has rebuilt the index and it is authoritative again.
+ * No index at all already card-scans, so this stays false there. */
+static inline bool picco_search_use_card_scan(bool local_dirty,
+                                              long long dirty_stamp,
+                                              bool index_ok,
+                                              long long index_stamp)
+{
+    if (!local_dirty || !index_ok) return false;
+    return dirty_stamp == 0 || dirty_stamp == index_stamp;
+}

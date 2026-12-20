@@ -649,6 +649,8 @@ static const OpdsPreset OPDS_PRESETS[15] = {
 };
 static bool s_opds_busy = false;
 static volatile bool s_counts_dirty = false;   /* a worker added a book/manga the index doesn't know */
+static volatile bool s_lib_local_dirty = false; /* same add: search card-scans until sync */
+static volatile int64_t s_lib_local_stamp = 0;  /* index stamp at add time (0 = unknown) */
 
 /* MangaDex (slices 1c/1d): search results, then one series' English
  * chapters; tapping a downloadable chapter downloads it (data-saver)
@@ -4203,7 +4205,16 @@ static void search_build_index(void)
     s_search_truncated = false;
     for (int i = 0; i < 4; i++) s_search_top[i] = -1;
     if (!s_search_idx || !picco_sd_mounted()) return;
-    if (index_load()) {
+    bool idx_ok = index_load();
+    /* A chapter/book downloaded on-device isn't in the sync index:
+     * card-scan (filenames) until a sync rebuilds it, or Search
+     * misses exactly what Harry just downloaded. */
+    bool card_scan = picco_search_use_card_scan(s_lib_local_dirty,
+                                                s_lib_local_stamp,
+                                                idx_ok, s_idx_stamp);
+    if (s_lib_local_dirty && idx_ok && !card_scan)
+        s_lib_local_dirty = false;   /* stamp moved: sync caught up */
+    if (idx_ok && !card_scan) {
         /* Books+manga from the index (series + title searchable);
          * only news still needs a card scan. */
         for (size_t i = 0; i < s_idx_n && s_search_n < SEARCH_INDEX_MAX; i++) {
@@ -4377,7 +4388,11 @@ static void opds_worker(void *arg)
             snprintf(s_opds_status, sizeof(s_opds_status), "%s: %.60s",
                      already ? "Already have it" : "Saved",
                      base ? base + 1 : saved);
-            if (!already) s_counts_dirty = true;
+            if (!already) {
+                s_counts_dirty = true;
+                s_lib_local_dirty = true;
+                s_lib_local_stamp = s_idx_stamp;
+            }
         } else {
             strlcpy(s_opds_status, "Download failed (check Wi-Fi/SD)", sizeof(s_opds_status));
         }
@@ -4495,6 +4510,11 @@ static void md_worker(void *arg)
                                            md_progress, nullptr, &res,
                                            err, sizeof(err));
         int have = res.saved + res.resumed;
+        if (have > 0) {   /* even cancelled-partial: pages are on the card */
+            s_counts_dirty = true;
+            s_lib_local_dirty = true;
+            s_lib_local_stamp = s_idx_stamp;
+        }
         if (rc == 0 && have > 0) {
             if (res.skipped > 0) {
                 snprintf(s_md_status, sizeof(s_md_status),

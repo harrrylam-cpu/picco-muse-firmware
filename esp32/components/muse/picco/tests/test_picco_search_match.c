@@ -64,6 +64,13 @@ int main(void)
     CHECK(picco_search_score("[Dune]", "/x", "dune") == 3);
     CHECK(picco_search_score("JoJo's Bizarre Adventure", "/x", "jojo s") >= 2);
     CHECK(picco_search_match("Tom & Jerry", "/x", "tom&jerry"));
+    /* Local add (MangaDex/Catalog download) the sync index doesn't
+     * know: search must card-scan until the index stamp moves. */
+    CHECK(picco_search_use_card_scan(true, 42, true, 42));
+    CHECK(!picco_search_use_card_scan(true, 42, true, 43)); /* synced */
+    CHECK(!picco_search_use_card_scan(false, 42, true, 42));
+    CHECK(picco_search_use_card_scan(true, 0, true, 42));  /* stamp unknown at add */
+    CHECK(!picco_search_use_card_scan(true, 42, false, 0)); /* no index: scan anyway */
     printf(fails ? "%d FAILURES\n" : "search match tests ok\n", fails);
     return fails != 0;
 }
