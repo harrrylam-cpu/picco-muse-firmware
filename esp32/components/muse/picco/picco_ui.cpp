@@ -1139,6 +1139,10 @@ static uint8_t s_lock_panels[PICCO_LOCK_PANELS_MAX] = {
     PICCO_LOCK_PANEL_STOCKS, PICCO_LOCK_PANEL_CONTINUE};
 static int s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
 static bool s_lock_panels_loaded = false;
+static bool s_lock_panels_no_save = false;  /* load hiccup: defaults
+                                             * must not wipe the pick */
+static bool s_lock_panels_dirty = false;    /* edited while blocked */
+static int64_t s_lock_panels_retry_us = 0;
 static bool s_lock_edit = false;      /* picker open on lock page */
 static int s_lock_panel_focus = 0;    /* highlighted slot (Next cycles) */
 static int64_t s_lock_idle_until_us = 0; /* idle -> sleep by itself */
@@ -1441,6 +1445,9 @@ struct RecentDest {
 };
 static RecentDest s_recent[4];
 static bool s_recent_loaded = false;
+static bool s_recent_no_save = false;  /* load hiccup: RAM stand-in,
+                                        * never overwrite stored strip */
+static int64_t s_recent_retry_us = 0;
 static const char *recent_canonical(const RecentDest &d, char *buf, size_t cap)
 {
     if (d.kind == 1) {
@@ -1470,15 +1477,55 @@ static const char *recent_canonical(const RecentDest &d, char *buf, size_t cap)
 }
 static void recent_load(void)
 {
-    if (s_recent_loaded) return;
-    s_recent_loaded = true;
+    /* A transient NVS error (anything but NOT_FOUND, a fresh strip)
+     * used to latch empty defaults, and the next recent_push then
+     * overwrote Harry's stored strip with one entry. Now the RAM
+     * strip is a stand-in with saving blocked, retried every 30 s;
+     * on recovery, pushes made meanwhile stay in front and the
+     * stored tail fills behind them. */
+    if (s_recent_loaded &&
+        (!s_recent_no_save || esp_timer_get_time() < s_recent_retry_us))
+        return;
+    bool retrying = s_recent_loaded && s_recent_no_save;
+    RecentDest ram[4];
+    memcpy(ram, s_recent, sizeof(ram));
+    RecentDest stored[4] = {};
+    bool ok = true;
     nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READONLY, &h) != ESP_OK) return;
-    size_t len = sizeof(s_recent);
-    if (nvs_get_blob(h, "recent", s_recent, &len) != ESP_OK ||
-        len != sizeof(s_recent))
-        memset(s_recent, 0, sizeof(s_recent));
-    nvs_close(h);
+    esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t len = sizeof(stored);
+        err = nvs_get_blob(h, "recent", stored, &len);
+        if (err == ESP_OK && len != sizeof(stored))
+            memset(stored, 0, sizeof(stored));   /* old format: reset */
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    s_recent_loaded = true;
+    if (!ok) {
+        if (!s_recent_no_save)
+            ESP_LOGW("picco.hub", "recent load error: not saving over "
+                                  "the stored strip");
+        s_recent_no_save = true;
+        s_recent_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
+    s_recent_no_save = false;
+    memcpy(s_recent, stored, sizeof(s_recent));
+    if (retrying) {
+        /* RAM pushes (newest first) ahead of the stored tail; the
+         * compaction below drops canonical duplicates/holes. */
+        RecentDest merged[4] = {};
+        int w = 0;
+        for (int i = 0; i < 4 && w < 4; i++)
+            if (ram[i].kind) merged[w++] = ram[i];
+        for (int i = 0; i < 4 && w < 4; i++)
+            if (stored[i].kind) merged[w++] = stored[i];
+        memcpy(s_recent, merged, sizeof(s_recent));
+    }
     for (auto &r : s_recent) {
         r.app_id[sizeof(r.app_id) - 1] = '\0';
         r.label[sizeof(r.label) - 1] = '\0';
@@ -1519,10 +1566,12 @@ static void recent_push(const RecentDest &d)
     if (at == 0) return;   /* already current: no NVS churn */
     for (int i = (at < 4 ? at : 3); i > 0; i--) s_recent[i] = s_recent[i - 1];
     s_recent[0] = d;
+    if (s_recent_no_save) return;   /* RAM only until the load recovers */
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "recent", s_recent, sizeof(s_recent));
-        nvs_commit(h);
+        if (nvs_set_blob(h, "recent", s_recent, sizeof(s_recent)) != ESP_OK ||
+            nvs_commit(h) != ESP_OK)
+            ESP_LOGW("picco.hub", "recent save failed");
         nvs_close(h);
     }
 }
@@ -1868,6 +1917,7 @@ static AnimFrame *s_anim_frames;            /* PSRAM, sorted, real filenames kep
 static int s_anim_frame_count = 0;
 static picco_anim_cfg_t s_anim_cfg = {2, PICCO_ANIM_LOOP};
 static char s_anim_loaded[PICCO_ANIM_NAME_MAX];
+static int64_t s_anim_retry_us = 0;   /* failed pack load: retry, throttled */
 static int64_t s_anim_start_us = 0;
 static uint8_t *s_anim_bw1;                 /* PSRAM cached frame bitmap */
 static int s_anim_bw1_frame = -1, s_anim_bw1_w = 0, s_anim_bw1_h = 0;
@@ -6374,6 +6424,11 @@ static bool anim_load_pack(void)
         return false;
     }
     if (strcmp(s_anim_loaded, s_anim_pack) == 0) return s_anim_frame_count > 0;
+    /* A failed load (OOM, SD hiccup) used to latch s_anim_loaded
+     * before trying, so the pack stayed vector until reselection
+     * or reboot. Failures now clear the latch and retry at most
+     * every 30 s (draw ticks must not hammer opendir). */
+    if (esp_timer_get_time() < s_anim_retry_us) return false;
     strlcpy(s_anim_loaded, s_anim_pack, sizeof(s_anim_loaded));
     s_anim_frame_count = 0;
     s_anim_cfg = picco_anim_parse_cfg(nullptr);
@@ -6383,11 +6438,19 @@ static bool anim_load_pack(void)
     if (!s_anim_frames)
         s_anim_frames = (AnimFrame *)heap_caps_malloc(
             sizeof(AnimFrame) * PICCO_ANIM_MAX_FRAMES, MALLOC_CAP_SPIRAM);
-    if (!s_anim_frames) return false;
+    if (!s_anim_frames) {
+        s_anim_loaded[0] = '\0';
+        s_anim_retry_us = esp_timer_get_time() + 30000000LL;
+        return false;
+    }
     char dir[96];
     snprintf(dir, sizeof(dir), PICCO_ANIM_DIR "/%.31s", s_anim_pack);
     DIR *d = opendir(dir);
-    if (!d) return false;
+    if (!d) {
+        s_anim_loaded[0] = '\0';
+        s_anim_retry_us = esp_timer_get_time() + 30000000LL;
+        return false;
+    }
     struct dirent *e;
     int scanned = 0;
     while ((e = readdir(d)) != NULL && scanned < 4096) {
@@ -6657,6 +6720,9 @@ struct AppUse { uint32_t hash; uint16_t count; uint16_t pad; };
 static AppUse s_app_uses[PICCO_APP_MAX];
 static int s_app_use_n = 0;
 static bool s_app_uses_loaded = false;
+static bool s_app_uses_no_save = false;  /* load hiccup: RAM counts
+                                          * must not wipe stored ones */
+static int64_t s_app_uses_retry_us = 0;
 static uint32_t s_apps_order[PICCO_APP_MAX];
 static int s_apps_order_n = 0;
 static uint32_t app_identity_hash(const AppEntry &a)
@@ -6673,15 +6739,66 @@ static uint32_t app_identity_hash(const AppEntry &a)
 }
 static void app_uses_load(void)
 {
-    if (s_app_uses_loaded) return;
-    s_app_uses_loaded = true;
+    /* Transient NVS error: keep counting in RAM with saving blocked
+     * (retried every 30 s) instead of latching zero counts that the
+     * next bump would write over the stored most-used history. On
+     * recovery the RAM bumps add onto the stored counts. */
+    if (s_app_uses_loaded &&
+        (!s_app_uses_no_save || esp_timer_get_time() < s_app_uses_retry_us))
+        return;
+    bool retrying = s_app_uses_loaded && s_app_uses_no_save;
+    AppUse ram[PICCO_APP_MAX];
+    int ram_n = retrying ? s_app_use_n : 0;
+    memcpy(ram, s_app_uses, sizeof(ram));
+    bool ok = true;
+    int stored_n = 0;
     nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READONLY, &h) != ESP_OK) return;
-    size_t len = sizeof(s_app_uses);
-    if (nvs_get_blob(h, "appuse", s_app_uses, &len) == ESP_OK)
-        s_app_use_n = (int)(len / sizeof(AppUse));
+    esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t len = sizeof(s_app_uses);
+        err = nvs_get_blob(h, "appuse", s_app_uses, &len);
+        if (err == ESP_OK)
+            stored_n = (int)(len / sizeof(AppUse));
+        else if (err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    s_app_uses_loaded = true;
+    if (!ok) {
+        if (!s_app_uses_no_save)
+            ESP_LOGW("picco.hub", "app-use load error: not saving over "
+                                  "stored counts");
+        s_app_uses_no_save = true;
+        s_app_uses_retry_us = esp_timer_get_time() + 30000000LL;
+        if (retrying) {   /* the failed get may have scribbled RAM */
+            memcpy(s_app_uses, ram, sizeof(s_app_uses));
+            s_app_use_n = ram_n;
+        } else {
+            memset(s_app_uses, 0, sizeof(s_app_uses));
+            s_app_use_n = 0;
+        }
+        return;
+    }
+    s_app_uses_no_save = false;
+    s_app_use_n = stored_n;
     if (s_app_use_n > PICCO_APP_MAX) s_app_use_n = PICCO_APP_MAX;
-    nvs_close(h);
+    if (retrying) {
+        for (int i = 0; i < ram_n && ram[i].hash; i++) {
+            int at = -1;
+            for (int j = 0; j < s_app_use_n; j++)
+                if (s_app_uses[j].hash == ram[i].hash) at = j;
+            if (at < 0 && s_app_use_n < PICCO_APP_MAX) {
+                at = s_app_use_n++;
+                s_app_uses[at] = {ram[i].hash, 0, 0};
+            }
+            if (at >= 0) {
+                int sum = s_app_uses[at].count + ram[i].count;
+                s_app_uses[at].count = sum > 0xffff ? 0xffff : (uint16_t)sum;
+            }
+        }
+    }
     /* Merge duplicate-hash rows (older builds could store twins):
      * get() read the first, bump() the last, counts split. */
     int w = 0;
@@ -6721,11 +6838,13 @@ static void app_uses_bump(uint32_t hash)
         s_app_uses[slot] = {hash, 0, 0};
     }
     if (s_app_uses[slot].count < 0xffff) s_app_uses[slot].count++;
+    if (s_app_uses_no_save) return;   /* RAM only until load recovers */
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "appuse", s_app_uses,
-                     (size_t)s_app_use_n * sizeof(AppUse));
-        nvs_commit(h);
+        if (nvs_set_blob(h, "appuse", s_app_uses,
+                         (size_t)s_app_use_n * sizeof(AppUse)) != ESP_OK ||
+            nvs_commit(h) != ESP_OK)
+            ESP_LOGW("picco.hub", "app-use save failed");
         nvs_close(h);
     }
 }
@@ -10407,6 +10526,7 @@ static void activate_setting(int row, bool reverse)
         }
         own_toast = true;
         s_anim_loaded[0] = '\0';   /* force reload */
+        s_anim_retry_us = 0;        /* a new pick retries at once */
         s_anim_bw1_frame = -1;
         s_anim_failed_frame = -1;
         break;
@@ -10745,21 +10865,58 @@ static void build_lock_cards(void)
  * All content is cached/local — no network on lock/sleep, ever. */
 static void lock_prefs_load(void)
 {
-    if (s_lock_panels_loaded) return;
-    s_lock_panels_loaded = true;
+    /* Transient NVS error: show defaults with saving blocked
+     * (retried every 30 s) instead of latching them over Harry's
+     * stored pick on the next edit. An edit made while blocked is
+     * his intent and wins on recovery; otherwise stored wins. */
+    if (s_lock_panels_loaded &&
+        (!s_lock_panels_no_save ||
+         esp_timer_get_time() < s_lock_panels_retry_us))
+        return;
+    bool retrying = s_lock_panels_loaded && s_lock_panels_no_save;
+    uint8_t ram[PICCO_LOCK_PANELS_MAX];
+    memcpy(ram, s_lock_panels, sizeof(ram));
+    int ram_n = s_lock_panel_count;
+    bool ok = true;
     nvs_handle_t h;
-    if (nvs_open("picco_lock", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t err = nvs_open("picco_lock", NVS_READONLY, &h);
+    if (err == ESP_OK) {
         uint8_t buf[PICCO_LOCK_PANELS_MAX];
         size_t len = sizeof(buf);
-        if (nvs_get_blob(h, "panels", buf, &len) == ESP_OK &&
-            len == sizeof(buf)) {
+        err = nvs_get_blob(h, "panels", buf, &len);
+        if (err == ESP_OK && len == sizeof(buf)) {
             memcpy(s_lock_panels, buf, sizeof(buf));
             s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
+        } else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+            ok = false;
         }
         uint8_t n = 0;
-        if (nvs_get_u8(h, "panel_n", &n) == ESP_OK && n <= PICCO_LOCK_PANELS_MAX)
+        err = nvs_get_u8(h, "panel_n", &n);
+        if (err == ESP_OK && n <= PICCO_LOCK_PANELS_MAX)
             s_lock_panel_count = n;
+        else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
         nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    s_lock_panels_loaded = true;
+    if (!ok) {
+        if (!s_lock_panels_no_save)
+            ESP_LOGW("picco.hub", "lock panel load error: not saving "
+                                  "over the stored pick");
+        s_lock_panels_no_save = true;
+        s_lock_panels_retry_us = esp_timer_get_time() + 30000000LL;
+        if (retrying) {
+            memcpy(s_lock_panels, ram, sizeof(ram));
+            s_lock_panel_count = ram_n;
+        }
+        return;
+    }
+    s_lock_panels_no_save = false;
+    if (retrying && s_lock_panels_dirty) {
+        memcpy(s_lock_panels, ram, sizeof(ram));
+        s_lock_panel_count = ram_n;
     }
     /* A stored pick may be mid-edit (<4): keep it as picked; the
      * sleep screen fills gaps from defaults at draw time. Only a
@@ -10786,6 +10943,13 @@ static void lock_prefs_load(void)
 
 static void lock_prefs_save(void)
 {
+    lock_prefs_load();   /* a due retry may unblock saving first */
+    if (s_lock_panels_no_save) {
+        s_lock_panels_dirty = true;   /* RAM pick wins on recovery */
+        toast("Couldn't save lock panels");
+        return;
+    }
+    s_lock_panels_dirty = false;
     nvs_handle_t h;
     if (nvs_open("picco_lock", NVS_READWRITE, &h) != ESP_OK) {
         toast("Couldn't save lock panels");
@@ -13837,6 +14001,10 @@ static void journal_action(int row)
 static picco_pomo_t s_pomo;
 static int s_timer_mode = 0;   /* Timer hub tabs: 0 Timer, 1 Stopwatch, 2 Focus */
 static bool s_pomo_loaded = false;
+static bool s_pomo_no_save = false;   /* load hiccup: defaults must
+                                       * not wipe the stored streak */
+static bool s_pomo_dirty = false;     /* streak earned while blocked */
+static int64_t s_pomo_retry_us = 0;
 static int s_pomo_streak = 0;
 static uint32_t s_pomo_last_day = 0;
 static int64_t s_pomo_last_us = 0;
@@ -13844,26 +14012,84 @@ static int s_pomo_shown_s = -1;
 
 static void pomo_load(void)
 {
-    if (s_pomo_loaded) return;
-    s_pomo_loaded = true;
-    picco_pomo_init(&s_pomo);
+    /* Transient NVS error: streak defaults stay RAM-only with
+     * saving blocked (retried every 30 s) instead of latching a
+     * zero streak that the next finished focus would write over
+     * the stored one. A streak earned while blocked merges on
+     * recovery (newer day wins, else the longer streak). */
+    if (s_pomo_loaded &&
+        (!s_pomo_no_save || esp_timer_get_time() < s_pomo_retry_us))
+        return;
+    bool retrying = s_pomo_loaded && s_pomo_no_save;
+    int ram_streak = s_pomo_streak;
+    uint32_t ram_day = s_pomo_last_day;
+    if (!s_pomo_loaded) picco_pomo_init(&s_pomo);
+    bool ok = true;
+    int streak = 0;
+    uint32_t day = 0;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
         int32_t v = 0;
-        if (nvs_get_i32(h, "pomo_streak", &v) == ESP_OK)
-            s_pomo_streak = v < 0 ? 0 : v > 36500 ? 36500 : (int)v;
-        if (nvs_get_u32(h, "pomo_day", &s_pomo_last_day) == ESP_OK) {
-            uint32_t y = s_pomo_last_day / 10000;
-            uint32_t m = s_pomo_last_day / 100 % 100;
-            uint32_t d = s_pomo_last_day % 100;
-            if (y < 2025 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31)
-                s_pomo_last_day = 0;   /* corrupt day would freeze the streak */
-        }
+        err = nvs_get_i32(h, "pomo_streak", &v);
+        if (err == ESP_OK)
+            streak = v < 0 ? 0 : v > 36500 ? 36500 : (int)v;
+        else if (err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
+        err = nvs_get_u32(h, "pomo_day", &day);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ok = false;
         nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    s_pomo_loaded = true;
+    if (!ok) {
+        if (!s_pomo_no_save)
+            ESP_LOGW("picco.hub", "pomo load error: not saving over "
+                                  "the stored streak");
+        s_pomo_no_save = true;
+        s_pomo_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
+    s_pomo_no_save = false;
+    /* Real calendar day (leap years included): Feb 31 used to pass
+     * and freeze the streak until it self-reset a day later. */
+    uint32_t y = day / 10000, m = day / 100 % 100, d = day % 100;
+    if (y < 2025 || y > 2100 ||
+        d < 1 || d > (uint32_t)picco_clock_days_in_month((int)y, (int)m))
+        day = 0;   /* corrupt day would freeze the streak */
+    s_pomo_streak = streak;
+    s_pomo_last_day = day;
+    if (retrying && s_pomo_dirty) {
+        if (ram_day > s_pomo_last_day) {
+            /* RAM earned today from a zero base; if the stored day
+             * was yesterday the true streak continues from it. */
+            uint32_t ry = ram_day / 10000, rm = ram_day / 100 % 100,
+                     rd = ram_day % 100;
+            uint32_t yday = rd > 1 ? ram_day - 1
+                : rm > 1 ? ry * 10000 + (rm - 1) * 100 +
+                           (uint32_t)picco_clock_days_in_month((int)ry,
+                                                               (int)rm - 1)
+                         : (ry - 1) * 10000 + 1231;
+            int cont = s_pomo_last_day == yday && s_pomo_streak < 36500
+                           ? s_pomo_streak + 1 : 1;
+            s_pomo_streak = ram_streak > cont ? ram_streak : cont;
+            s_pomo_last_day = ram_day;
+        } else if (ram_day == s_pomo_last_day &&
+                   ram_streak > s_pomo_streak) {
+            s_pomo_streak = ram_streak;
+        }
+        s_pomo_dirty = false;
     }
 }
 static void pomo_save(void)
 {
+    /* Mark dirty before a due retry-load merges, or the merge
+     * would adopt the stored streak over the one just earned. */
+    if (s_pomo_no_save) s_pomo_dirty = true;
+    pomo_load();   /* a due retry may unblock saving first */
+    if (s_pomo_no_save) return;
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
     if (nvs_set_i32(h, "pomo_streak", s_pomo_streak) != ESP_OK ||

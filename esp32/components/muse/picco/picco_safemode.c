@@ -135,6 +135,13 @@ void picco_safemode_clear_and_reboot(void)
     ESP_LOGW(TAG, "safe mode cleared by hand: restarting normally");
     s_active = false;
     s_bad = 0;
-    bad_store(0);
+    /* One retry: a transient NVS failure here used to reboot
+     * straight back into safe mode with no trace of why. */
+    if (!bad_store(0)) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (!bad_store(0))
+            ESP_LOGE(TAG, "counter clear failed twice; next boot may "
+                          "re-enter safe mode (clear again or revert)");
+    }
     esp_restart();
 }

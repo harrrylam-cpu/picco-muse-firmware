@@ -139,6 +139,13 @@ int main(void)
         CHECK(p.phase == PICCO_POMO_FOCUS);
         picco_pomo_reset(&p);
         CHECK(p.cycles == 2 && p.phase == PICCO_POMO_IDLE);
+        /* Short break clamps to 5 min, long break (4th) to 15. */
+        p = (picco_pomo_t){PICCO_POMO_BREAK, 999999, 2, true};
+        CHECK(picco_pomo_tick(&p, 1) == 0);
+        CHECK(p.remaining_s == PICCO_POMO_BREAK_S - 1);
+        p = (picco_pomo_t){PICCO_POMO_BREAK, 999999, 4, true};
+        CHECK(picco_pomo_tick(&p, 1) == 0);
+        CHECK(p.remaining_s == PICCO_POMO_LONG_BREAK_S - 1);
     }
 
     if (failures) {

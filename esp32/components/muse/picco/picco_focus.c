@@ -50,8 +50,13 @@ static void pomo_sanitize(picco_pomo_t *p)
         p->running = false;
         return;
     }
-    int total = p->phase == PICCO_POMO_BREAK ? PICCO_POMO_LONG_BREAK_S
-                                             : PICCO_POMO_FOCUS_S;
+    /* A break is long only after every 4th focus; clamping a short
+     * break to the long total let corrupt state stretch 5 min to 15. */
+    int total = p->phase == PICCO_POMO_BREAK
+                    ? (p->cycles > 0 && p->cycles % 4 == 0
+                           ? PICCO_POMO_LONG_BREAK_S
+                           : PICCO_POMO_BREAK_S)
+                    : PICCO_POMO_FOCUS_S;
     if (p->remaining_s < 1) p->remaining_s = 1;
     if (p->remaining_s > total) p->remaining_s = total;
 }
