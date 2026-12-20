@@ -2,6 +2,7 @@
  * BOOX Picco: safe-mode boot sequence (see picco_safemode.h).
  */
 #include "picco_safemode.h"
+#include "picco_safemode_logic.h"
 
 #include <stdio.h>
 
@@ -25,6 +26,7 @@ static const char *TAG = "picco.safe";
 static bool s_active;
 static bool s_cleared;        /* counter already cleared this boot */
 static uint8_t s_bad;
+static bool s_unreadable;
 static char s_reason[48];
 
 static bool bad_store(uint8_t bad)
@@ -32,6 +34,13 @@ static bool bad_store(uint8_t bad)
     nvs_handle_t h;
     if (nvs_open("picco_safe", NVS_READWRITE, &h) != ESP_OK) return false;
     esp_err_t e = nvs_set_u8(h, "bad", bad);
+    if (e == ESP_ERR_NVS_TYPE_MISMATCH) {
+        /* A wrong-typed entry (corruption / older build) made every
+         * store fail forever, so safe mode could never be cleared.
+         * Erase and rewrite it as the u8 it should be. */
+        e = nvs_erase_key(h, "bad");
+        if (e == ESP_OK) e = nvs_set_u8(h, "bad", bad);
+    }
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     if (e != ESP_OK)
@@ -62,10 +71,21 @@ bool picco_safemode_boot_check(void)
 {
     nvs_handle_t h;
     s_bad = 0;
-    if (nvs_open("picco_safe", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "bad", &s_bad);
+    picco_safe_stored_t stored = PICCO_SAFE_STORED_ABSENT;
+    esp_err_t open_err = nvs_open("picco_safe", NVS_READONLY, &h);
+    if (open_err == ESP_OK) {
+        esp_err_t get_err = nvs_get_u8(h, "bad", &s_bad);
+        if (get_err == ESP_OK) stored = PICCO_SAFE_STORED_OK;
+        else if (get_err != ESP_ERR_NVS_NOT_FOUND)
+            stored = PICCO_SAFE_STORED_UNREADABLE;
         nvs_close(h);
+    } else if (open_err != ESP_ERR_NVS_NOT_FOUND) {
+        stored = PICCO_SAFE_STORED_UNREADABLE;
     }
+    s_unreadable = stored == PICCO_SAFE_STORED_UNREADABLE;
+    if (s_unreadable)
+        ESP_LOGE(TAG, "bad-boot counter unreadable: entering safe mode "
+                      "rather than assuming 0");
     /* Only crash resets count toward safe mode. Power-on, external
      * reset (USB flash / reset button) and clean software restarts
      * during testing must not punish Harry into safe mode; a real
@@ -75,15 +95,15 @@ bool picco_safemode_boot_check(void)
     esp_reset_reason_t rr = esp_reset_reason();
     bool crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
                  rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
-    if (rr == ESP_RST_BROWNOUT) {
-        /* neutral */
-    } else if (crash) {
-        if (s_bad < 250) s_bad++;
-        bad_store(s_bad);
-    } else if (s_bad > 0 && s_bad < PICCO_SAFEMODE_BAD_LIMIT) {
-        s_bad = 0;   /* reached normal boot code cleanly: proven */
-        bad_store(0);
-    }
+    picco_safe_reset_t reset = crash ? PICCO_SAFE_RESET_CRASH
+                               : rr == ESP_RST_BROWNOUT
+                                   ? PICCO_SAFE_RESET_BROWNOUT
+                                   : PICCO_SAFE_RESET_CLEAN;
+    bool store_needed = false;
+    s_bad = picco_safemode_next_bad(stored, s_bad, reset,
+                                    PICCO_SAFEMODE_BAD_LIMIT,
+                                    &store_needed);
+    if (store_needed) bad_store(s_bad);
     ESP_LOGI(TAG, "reset reason %d (%s), bad-boot counter %d",
              (int)rr, crash ? "crash" : "clean", s_bad);
 
@@ -97,7 +117,7 @@ bool picco_safemode_boot_check(void)
     s_active = forced || s_bad >= PICCO_SAFEMODE_BAD_LIMIT;
     if (s_active) {
         snprintf(s_reason, sizeof(s_reason), "%s (%d unproven start-ups)",
-                 forced ? "side button held" : "boot loop", s_bad);
+                 forced ? "side button held" : s_unreadable ? "counter unreadable" : "boot loop", s_bad);
         ESP_LOGE(TAG, "SAFE MODE: %s; autosync/auto-update/pet/apps off, "
                       "OTA trial NOT marked healthy", s_reason);
     } else {

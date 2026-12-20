@@ -47,6 +47,7 @@ static sdmmc_card_t *s_card;
 static sdmmc_host_t s_host;
 static bool s_host_init;
 static volatile bool s_on;
+static bool s_driver_installed;  /* TinyUSB driver up (teardown step 1) */
 static volatile bool s_eject_pending;  /* host ejected: hand the card back */
 static volatile bool s_ejected;        /* handed back: UI should toast/relist */
 static volatile bool s_eject_task;     /* an eject task is already running */
@@ -160,6 +161,7 @@ static void card_deinit(void)
 static void storage_cb(tinyusb_msc_storage_handle_t handle, tinyusb_msc_event_t *event, void *arg)
 {
     (void)handle; (void)arg;
+    if (!event) return;
     if (event->id == TINYUSB_MSC_EVENT_MOUNT_COMPLETE &&
         event->mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP && s_on) {
         ESP_LOGI(TAG, "host ejected: handing the card back");
@@ -217,10 +219,36 @@ static esp_err_t drive_enable(const char **why)
     ESP_LOGI(TAG, "drive mode on: internal heap %u free",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
-    /* Unmount /sdcard and arm the board flag (hotplug + mount stay out). */
-    picco_usbmsc_set(true);
+    /* A previous failed enable/disable may have left TinyUSB pieces
+     * behind (kept deliberately rather than freed under the driver).
+     * Finish that teardown first; card_init/storage creation below
+     * would otherwise overwrite the only pointers to them. */
+    if (s_driver_installed && tinyusb_driver_uninstall() == ESP_OK)
+        s_driver_installed = false;
+    if (s_storage && tinyusb_msc_delete_storage(s_storage) == ESP_OK)
+        s_storage = NULL;
+    if (s_driver_installed || s_storage) {
+        picco_heavy_release(PICCO_HEAVY_SYNC);
+        ESP_LOGE(TAG, "drive mode refused: previous USB teardown incomplete");
+        if (why) *why = "USB drive couldn't start (see log)";
+        return ESP_ERR_INVALID_STATE;
+    }
+    card_deinit();   /* leftover card/host from a failed attempt, if any */
 
-    esp_err_t err = card_init();
+    /* Unmount /sdcard and arm the board flag (hotplug + mount stay
+     * out). The result matters: if arming failed the card is still
+     * mounted as /sdcard, and re-initializing the SDMMC host under
+     * it would give one card two FAT owners. */
+    esp_err_t err = picco_usbmsc_set(true);
+    if (err != ESP_OK) {
+        picco_heavy_release(PICCO_HEAVY_SYNC);
+        ESP_LOGE(TAG, "drive mode refused: /sdcard unmount failed: %s",
+                 esp_err_to_name(err));
+        if (why) *why = "USB drive couldn't start (see log)";
+        return err;
+    }
+
+    err = card_init();
     if (err != ESP_OK) goto fail;
     {
         tinyusb_msc_storage_config_t cfg = {
@@ -245,6 +273,7 @@ static esp_err_t drive_enable(const char **why)
         tusb.descriptor.string_count = sizeof(s_string_desc) / sizeof(s_string_desc[0]);
         err = tinyusb_driver_install(&tusb);
         if (err != ESP_OK) goto fail;
+        s_driver_installed = true;
     }
     s_on = true;
     s_generation++;
@@ -257,9 +286,20 @@ static esp_err_t drive_enable(const char **why)
 fail:
     picco_heavy_release(PICCO_HEAVY_SYNC);
     ESP_LOGE(TAG, "drive mode failed: %s", esp_err_to_name(err));
-    if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
-    card_deinit();
-    picco_usbmsc_set(false);   /* remount /sdcard */
+    if (s_driver_installed) {
+        if (tinyusb_driver_uninstall() == ESP_OK) s_driver_installed = false;
+    }
+    if (s_storage && tinyusb_msc_delete_storage(s_storage) == ESP_OK)
+        s_storage = NULL;
+    /* Only free the card once nothing references it; a failed
+     * storage delete leaves s_storage/s_card for the next attempt
+     * to retry instead of freeing under TinyUSB. */
+    if (!s_storage && !s_driver_installed) card_deinit();
+    /* Remount only once the computer definitely can't have the
+     * card: a still-installed driver keeps the USB flag armed and
+     * the next enable retries the teardown above. */
+    if (!s_driver_installed && picco_usbmsc_set(false) != ESP_OK)
+        ESP_LOGE(TAG, "drive mode fail: /sdcard remount failed");
     if (why) *why = "USB drive couldn't start (see log)";
     return err;
 }
@@ -267,12 +307,36 @@ fail:
 static esp_err_t drive_disable(void)
 {
     if (!s_on) return ESP_OK;
+    /* Stepwise and retryable: each step's flag clears only on
+     * success, and s_on stays true until the card is ours again,
+     * so the sync/OTA/sleep guards keep treating it as the
+     * computer's and a repeated toggle-off resumes where this
+     * attempt stopped. Remounting /sdcard after a failed uninstall
+     * (old code ignored both results) would give one card two FAT
+     * owners; freeing s_card after a failed storage delete would
+     * be a use-after-free inside TinyUSB. */
+    if (s_driver_installed) {
+        esp_err_t err = tinyusb_driver_uninstall();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "drive off: TinyUSB uninstall failed: %s",
+                     esp_err_to_name(err));
+            return err;
+        }
+        s_driver_installed = false;
+    }
+    if (s_storage) {
+        esp_err_t err = tinyusb_msc_delete_storage(s_storage);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "drive off: storage delete failed: %s",
+                     esp_err_to_name(err));
+            return err;
+        }
+        s_storage = NULL;
+    }
+    card_deinit();
     s_on = false;
     s_generation++;
     s_eject_pending = false;   /* manual off supersedes a queued eject */
-    tinyusb_driver_uninstall();
-    if (s_storage) { tinyusb_msc_delete_storage(s_storage); s_storage = NULL; }
-    card_deinit();
     esp_err_t err = picco_usbmsc_set(false);   /* flag off + remount /sdcard */
     ESP_LOGI(TAG, "drive mode off: /sdcard %s", picco_sd_mounted() ? "remounted" : "NOT remounted");
     return err;

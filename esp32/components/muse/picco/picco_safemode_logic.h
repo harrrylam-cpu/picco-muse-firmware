@@ -1,0 +1,57 @@
+/*
+ * BOOX Picco — pure safe-mode bad-boot counter logic (host-testable).
+ * picco_safemode.c owns NVS/GPIO; this header owns the decision of
+ * what the counter becomes on each boot.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum {
+    PICCO_SAFE_RESET_CLEAN = 0,   /* power-on, external, clean restart */
+    PICCO_SAFE_RESET_CRASH,       /* panic / watchdog: counts */
+    PICCO_SAFE_RESET_BROWNOUT,    /* power problem: neutral */
+} picco_safe_reset_t;
+
+typedef enum {
+    PICCO_SAFE_STORED_OK = 0,     /* counter read back fine */
+    PICCO_SAFE_STORED_ABSENT,     /* first boot / cleared: counter is 0 */
+    PICCO_SAFE_STORED_UNREADABLE, /* NVS error or wrong type stored */
+} picco_safe_stored_t;
+
+/* Next counter value; *store_needed says whether it differs from a
+ * readable stored value and must be written back. An unreadable
+ * counter must not read as 0: that silently disarmed safe mode, so a
+ * boot loop with a corrupt/wrong-typed NVS entry never landed here.
+ * Treat it as already at the limit (safe mode, explicit clear fixes
+ * the entry) whatever the reset reason. */
+static inline uint8_t picco_safemode_next_bad(picco_safe_stored_t stored,
+                                              uint8_t stored_bad,
+                                              picco_safe_reset_t reset,
+                                              uint8_t limit,
+                                              bool *store_needed)
+{
+    if (store_needed) *store_needed = false;
+    if (stored == PICCO_SAFE_STORED_UNREADABLE) return limit;
+    uint8_t bad = stored == PICCO_SAFE_STORED_ABSENT ? 0 : stored_bad;
+    switch (reset) {
+    case PICCO_SAFE_RESET_CRASH:
+        if (bad < 250) {
+            bad++;
+            if (store_needed) *store_needed = true;
+        }
+        return bad;
+    case PICCO_SAFE_RESET_BROWNOUT:
+        return bad;
+    case PICCO_SAFE_RESET_CLEAN:
+    default:
+        /* Reached normal boot code cleanly: proven, unless already
+         * in safe mode (leaving that is an explicit choice). */
+        if (bad > 0 && bad < limit) {
+            if (store_needed) *store_needed = true;
+            return 0;
+        }
+        return bad;
+    }
+}
