@@ -1,86 +1,97 @@
-dash briefing - Sat Dec 19, 2026, 2:53 p.m. MST
+dash briefing - Sat Dec 19, 2026, 5:10 p.m. MST
 
 Hey Harry - dash here, Saturday
-afternoon. The Whitecaps parade is
-rolling downtown now, police are
-warning about a west-side break-in
-suspect, Hormuz attacks have passed
-200, and Kagurabachi has a date.
+evening. Snow is due across Metro
+Vancouver tonight, the Whitecaps
+parade has wrapped downtown, and
+Jump Festa day one is in the books.
 
-- VANCOUVER: The Whitecaps are MLS Cup
-  champions for the first time,
+- VANCOUVER: The Whitecaps are MLS
+  Cup champions for the first time,
   beating the New England Revolution
   1-0 at BC Place. Mathias Laborda
   scored in the 63rd minute and was
   final MVP, before a record 54,620
-  (MLSSoccer.com, TSN). The victory
-  parade set off at 2 p.m. PT from
-  Davie St./Pacific Blvd. to Plaza
-  of Nations, with bus diversions
-  1:30-3 p.m. (Whitecaps FC, Daily
-  Hive, TransLink).
+  (MLSSoccer.com, TSN). Today's
+  victory parade ran from Davie St./
+  Pacific Blvd. to Plaza of Nations
+  (Whitecaps FC, Daily Hive).
 
-- VANCOUVER/RICHMOND: Vancouver
-  police seek the "Blue Glove Man,"
-  linked to at least 39 west-side
-  break-and-enters since 2025, often
-  late at night while people slept;
-  latest Dec. 15 on W. 59th Ave.
-  Lock doors even at home (Vancouver
-  Police Department). Richmond RCMP
+- RICHMOND/VANCOUVER WEATHER: A cold
+  front could bring snow across
+  Metro Vancouver from late Saturday
+  into next week; amounts are
+  uncertain, but snow may stick on
+  roads. Crews are prepping the Alex
+  Fraser and Port Mann bridges, among
+  others - winter tires and extra
+  time if you drive tonight (B.C.
+  Ministry of Transportation,
+  DriveBC, Canadian Press). Extra
+  Vancouver shelters stay open
+  through Dec. 21 (City of
+  Vancouver).
+
+- VANCOUVER/RICHMOND: Police seek
+  the "Blue Glove Man," linked to at
+  least 39 west-side break-and-enters
+  since 2025, often late at night
+  while people slept; latest Dec. 15
+  on W. 59th Ave. Lock doors even at
+  home (Vancouver Police
+  Department). Richmond RCMP
   arrested 21 people in Dec. 8 and
   11 retail-theft operations,
   recovering about $2,700 in goods
-  (CityNews Vancouver).
-
-- B.C.: The Coquihalla reopened both
-  ways Saturday after an overnight
-  Hope-Merritt closure; Hwy. 1
-  Revelstoke-Golden stayed closed
-  for avalanche control, and Hwy. 4
-  reopened single-lane after a
-  landslide (Canadian Press,
-  DriveBC). Avalanche Canada rates
-  coastal alpine danger high on a
-  thin, weak snowpack, with more
-  South Coast snow near Christmas
-  (Delta Optimist). Extra Vancouver
-  shelters open through Dec. 21
-  (City of Vancouver). Steveston
+  (CityNews Vancouver). Steveston
   Community Centre/library opens in
   spring, not December (City of
   Richmond, Richmond News).
 
-- CANADA: Two women were shot outside
-  a downtown Toronto hotel near
-  Richmond St. W./University Ave.
-  about 6:55 a.m. EST; one is
-  critical, the other expected to
-  recover (Toronto Police, CityNews
-  Toronto). PM Mark Carney says a
+- B.C. ROADS: The Coquihalla
+  reopened both ways Saturday after
+  an overnight Hope-Merritt closure;
+  Hwy. 1 Revelstoke-Golden stayed
+  closed for avalanche control, and
+  Hwy. 4 reopened single-lane after
+  a landslide (Canadian Press,
+  DriveBC). Avalanche Canada rates
+  coastal alpine danger high on a
+  thin, weak snowpack (Delta
+  Optimist).
+
+- CANADA: PM Mark Carney says a
   Canada-U.S. tariff deal is "almost
-  there," work continuing over the
-  holidays (CBC News, Bloomberg).
-  The Supreme Court struck down
-  Quebec's random traffic stop law
-  (Supreme Court of Canada,
-  Canadian Press).
+  there," with work over the holidays
+  (CBC News). Hanging over it: a
+  threatened Jan. 1 jump to 50%
+  tariffs on Canadian autos, which
+  U.S. Ambassador Pete Hoekstra says
+  could be delayed briefly if talks
+  progress (AP, Bloomberg). Two women
+  were shot outside a downtown
+  Toronto hotel Saturday morning;
+  one is critical (Toronto Police,
+  CityNews Toronto). The Supreme
+  Court struck down Quebec's random
+  traffic stop law (Supreme Court of
+  Canada, Canadian Press).
 
 - WORLD: France's cost-of-living
   protests drew an estimated 73,000
   people Saturday; 662 were arrested
-  by evening and tear gas was fired
-  (Reuters). Attacks on commercial
-  ships around the Strait of Hormuz
-  have passed 200 since the regional
-  war began, with at least 27
-  seafarers killed (AFP). Ukraine
-  says it struck the Ilsky oil
-  refinery in southern Russia,
-  starting fires (Ukraine General
-  Staff, Bloomberg); Russian strikes
-  killed one person in Zaporizhzhia
-  (regional governor, via AP).
+  by evening (Reuters). Attacks on
+  commercial ships around the Strait
+  of Hormuz have passed 200 since the
+  regional war began, with at least
+  27 seafarers killed (AFP). Romania
+  blames Russia for drone attacks on
+  three merchant ships in the Black
+  Sea, condemned by the European
+  Council. Ukraine charged a suspect
+  in the Kyiv car bombing that killed
+  a senior commander (Ukraine
+  Security Service).
 
 - TECH: OpenAI launched GPT-Live-1.2
   Dec. 18: ChatGPT voice can listen,
@@ -88,35 +99,38 @@ suspect, Hormuz attacks have passed
   once (OpenAI, TechCrunch). Google
   launched cheaper Gemini Helium
   Dec. 18 (CNBC Tech). Anthropic
-  released Rattle and will block
-  LLM-pretraining help in its next
-  Opus (Anthropic). The EU fined
+  will block LLM-pretraining help in
+  its next Opus, drawing open-science
+  backlash (Anthropic). Meta shipped
+  Muse Glimmer 1.5, an open 30B model
+  for laptops (Meta). The EU fined
   TikTok 1.91B euros over addictive
   design; TikTok will appeal
   (European Commission).
 
-- MANGA: Jump Festa '27: Kagurabachi
-  premieres April 3, 2027, with a
-  new trailer (Jump Festa live
-  coverage). A fifth My Hero
-  Academia film is in production,
-  original story by Kohei Horikoshi,
-  no date yet (Anime News Network).
-  Jujutsu Kaisen Season 4 premieres
-  October 2027 (Anime News Network).
-  Naruto gets a 25th-anniversary
-  anime and Masashi Kishimoto's
-  Shadow Rising manga in 2027
-  (Anime News Network). Sakamoto
-  Days Season 2 lands Jan. 18, 2027
-  on Netflix (Jump Festa coverage).
+- MANGA: Jump Festa day one:
+  Kagurabachi premieres April 3,
+  2027, with a new trailer. A fifth
+  My Hero Academia film is in
+  production, original story by Kohei
+  Horikoshi, no date yet. Jujutsu
+  Kaisen Season 4 premieres October
+  2027. Naruto gets a 25th-
+  anniversary anime and Masashi
+  Kishimoto's Shadow Rising manga in
+  2027. Sakamoto Days Season 2 lands
+  Jan. 18, 2027 on Netflix (Anime
+  News Network, Jump Festa coverage).
+  Day two Sunday brings One Piece,
+  Demon Slayer and Chainsaw Man.
 
-That's Saturday afternoon, Harry.
-Tap a branch and I'll dig in.
+That's Saturday evening, Harry.
+Snow tonight - stay cozy, and tap
+a branch and I'll dig in.
 - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Whitecaps parade: route and timing
-4. Jump Festa: Kagurabachi, Naruto, My Hero
+3. Snow tonight: Richmond roads and bridges
+4. Jump Festa day two: One Piece, Chainsaw Man
