@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 
 #include "esp_heap_caps.h"
@@ -33,6 +34,10 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static int s_count;
 static char s_last[96];
 static int64_t s_last_activity_us;
+/* A file is mid-transfer (httpd task). Sleep and the idle-stop must
+ * not tear it down: deep sleep mid-write orphans the .part and the
+ * phone sees a dropped connection with no explanation. */
+static _Atomic bool s_busy;
 
 static void note_activity(void)
 {
@@ -145,8 +150,9 @@ static bool ensure_parents(const char *full)
     return true;
 }
 
-static esp_err_t post_put(httpd_req_t *req)
+static esp_err_t post_put_inner(httpd_req_t *req)
 {
+    note_activity();
     char query[256] = {0};
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name?");
@@ -200,12 +206,21 @@ static esp_err_t post_put(httpd_req_t *req)
     note_activity();
     int left = req->content_len;
     bool ok = true;
+    int timeouts = 0;
     while (left > 0) {
         int got = httpd_req_recv(req, buf, left < 8192 ? left : 8192);
+        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+            /* Slow phone / Wi-Fi hiccup: the 5 s socket timeout is
+             * not a dropped connection. Retry a bounded while
+             * (~60 s of silence) instead of killing the upload. */
+            if (++timeouts > 12) { ok = false; break; }
+            continue;
+        }
         if (got <= 0) {
             ok = false;
             break;
         }
+        timeouts = 0;
         note_activity();   /* a long upload is not idle */
         if (fwrite(buf, 1, (size_t)got, f) != (size_t)got) {
             ok = false;
@@ -248,6 +263,17 @@ static esp_err_t post_put(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t post_put(httpd_req_t *req)
+{
+    atomic_store(&s_busy, true);
+    esp_err_t e = post_put_inner(req);
+    atomic_store(&s_busy, false);
+    note_activity();
+    return e;
+}
+
+bool picco_upload_busy(void) { return atomic_load(&s_busy); }
+
 bool picco_upload_start(void)
 {
     if (s_server) return true;
@@ -280,6 +306,14 @@ bool picco_upload_start(void)
 
 void picco_upload_stop(void)
 {
+    if (atomic_load(&s_busy)) {
+        /* Mid-transfer: stopping the server under the handler drops
+         * the file. The idle-stop retries next tick; a manual tap
+         * gets the toast in the UI. Activity is fresh, so the idle
+         * path will not spin on this. */
+        ESP_LOGW(TAG, "stop refused: upload in progress");
+        return;
+    }
     if (s_server) httpd_stop(s_server);
     s_server = NULL;
 }

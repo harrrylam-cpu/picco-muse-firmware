@@ -11,6 +11,7 @@
 #include "picco_safemode.h"
 #include "picco_sync.h"
 #include "picco_http.h"
+#include "picco_ring.h"
 #include "picco_task.h"
 #include "muse_state.h"
 
@@ -32,6 +33,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "log_tee.h"
+#include "freertos/FreeRTOS.h"
 
 #define RAM_RING (16 * 1024)
 #define RTC_RING 3000
@@ -51,26 +53,57 @@ typedef struct {
 } rtc_ring_t;
 static RTC_NOINIT_ATTR rtc_ring_t s_rtc;
 
-static char *s_prev;            /* the previous start-up's tail, after a crash */
+static char *s_prev;            /* the previous start-up's tail, after a crash.
+                                 * Never freed: the UI diagnostics path reads
+                                 * picco_logs_crash_tail() while an async
+                                 * upload may finish, so freeing it here was
+                                 * a use-after-free. 3 KB PSRAM until reboot. */
+static bool s_prev_pending;     /* crash tail not yet reported */
+static size_t s_prev_sent;      /* crash-tail bytes already sheet-appended */
+/* Ring metadata is written by any logging task (tee lock held) and
+ * read by the upload task: snapshot it under a spinlock so head/
+ * fill/total never tear (64-bit total on a 32-bit core). */
+static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static esp_reset_reason_t s_reason;
 
 static void ring_put(char *buf, size_t cap, size_t *head, size_t *fill, const char *t, size_t n)
 {
-    for (size_t i = 0; i < n; ++i) {
-        buf[*head] = t[i];
-        *head = (*head + 1) % cap;
-    }
-    *fill = (*fill + n > cap) ? cap : *fill + n;
+    picco_ring_put(buf, cap, head, fill, t, n);
 }
-
 static size_t ring_get(const char *buf, size_t cap, size_t head, size_t fill, char *out, size_t out_cap)
 {
-    if (!out || out_cap == 0 || cap == 0) return 0;
-    size_t n = fill < out_cap - 1 ? fill : out_cap - 1;
-    size_t start = (head + cap - n) % cap;
-    for (size_t i = 0; i < n; ++i) out[i] = buf[(start + i) % cap];
-    out[n] = '\0';
-    return n;
+    return picco_ring_get(buf, cap, head, fill, out, out_cap);
+}
+
+typedef struct { size_t head, fill; uint64_t total; } ring_snap_t;
+static ring_snap_t ring_snapshot(void)
+{
+    ring_snap_t sn;
+    portENTER_CRITICAL(&s_ring_lock);
+    sn.head = s_head; sn.fill = s_fill; sn.total = s_total;
+    portEXIT_CRITICAL(&s_ring_lock);
+    return sn;
+}
+/* Copy the newest `want` bytes (want <= fill at snapshot). Logging
+ * continues during the copy; if it wrapped far enough to overwrite
+ * the segment being copied, retry once with a fresh snapshot.
+ * Returns bytes copied; *snap_out is the snapshot actually used. */
+static size_t ring_copy_tail(char *out, size_t out_cap, size_t want,
+                             ring_snap_t *snap_out)
+{
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        ring_snap_t sn = ring_snapshot();
+        size_t seg = want < sn.fill ? want : sn.fill;
+        size_t n = ring_get(s_ring, RAM_RING, sn.head, seg, out, out_cap);
+        ring_snap_t after = ring_snapshot();
+        /* Segment covers totals [sn.total-seg, sn.total); it stays
+         * intact while after.total - (sn.total-seg) <= RAM_RING. */
+        if (after.total - (sn.total - seg) <= RAM_RING || attempt == 1) {
+            if (snap_out) *snap_out = sn;
+            return n;
+        }
+    }
+    return 0;
 }
 
 /* log_tee sink: runs with the tee's lock held. Copy, never block, never log. */
@@ -78,7 +111,12 @@ static void on_line(const char *text, size_t len, size_t full, uint32_t token)
 {
     (void)full;
     (void)token;
-    if (s_ring) { ring_put(s_ring, RAM_RING, &s_head, &s_fill, text, len); s_total += len; }
+    if (s_ring) {
+        portENTER_CRITICAL(&s_ring_lock);
+        ring_put(s_ring, RAM_RING, &s_head, &s_fill, text, len);
+        s_total += len;
+        portEXIT_CRITICAL(&s_ring_lock);
+    }
     size_t h = s_rtc.head, f = s_rtc.fill;
     ring_put(s_rtc.buf, RTC_RING, &h, &f, text, len);
     s_rtc.head = (uint32_t)h;
@@ -109,11 +147,17 @@ static bool crashed(esp_reset_reason_t r)
 
 void picco_logs_init(void)
 {
+    static bool s_inited;
+    if (s_inited) return;   /* second call would wipe the RTC crash ring */
+    s_inited = true;
     s_reason = esp_reset_reason();
     bool rtc_ok = s_rtc.magic == RTC_MAGIC && s_rtc.head < RTC_RING && s_rtc.fill <= RTC_RING;
     if (rtc_ok && crashed(s_reason)) {
         s_prev = (char *)heap_caps_malloc(RTC_RING + 1, MALLOC_CAP_SPIRAM);
-        if (s_prev) ring_get(s_rtc.buf, RTC_RING, s_rtc.head, s_rtc.fill, s_prev, RTC_RING + 1);
+        if (s_prev) {
+            ring_get(s_rtc.buf, RTC_RING, s_rtc.head, s_rtc.fill, s_prev, RTC_RING + 1);
+            s_prev_pending = s_prev[0] != '\0';
+        }
     }
     s_rtc.magic = RTC_MAGIC;
     s_rtc.head = s_rtc.fill = 0;
@@ -189,7 +233,7 @@ static void json_addf(char *json, size_t cap, size_t *o, const char *fmt, ...)
 static void sheet_sync(const char *gas, const char *tok)
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
-    if (s_sheet_started && !s_prev && now_ms - s_sheet_last_ms < 60000) return;
+    if (s_sheet_started && !s_prev_pending && now_ms - s_sheet_last_ms < 60000) return;
     if (!s_sheet_started) {
         char body[384];
         int n = snprintf(body, sizeof(body),
@@ -203,28 +247,49 @@ static void sheet_sync(const char *gas, const char *tok)
         s_sheet_started = true;
         s_sheet_sent = 0;
     }
-    uint64_t total = s_total;
-    if (total == s_sheet_sent && !s_prev) { s_sheet_last_ms = now_ms; return; }
+    ring_snap_t snap = ring_snapshot();
+    uint64_t total = snap.total;
+    bool prev_left = s_prev_pending && s_prev && s_prev[s_prev_sent];
+    if (total == s_sheet_sent && !prev_left) { s_sheet_last_ms = now_ms; return; }
 
-    /* Unsent segment of the ring (tail only if it wrapped past us). */
-    size_t avail = s_fill;
-    uint64_t want = total - s_sheet_sent;
-    size_t seg = want < avail ? (size_t)want : avail;
+    /* Unsent segment of the ring (tail only if it wrapped past us).
+     * s_sheet_sent can exceed total only if it was advanced past a
+     * snapshot that later... it can't; clamp anyway, never underflow. */
+    uint64_t want = total > s_sheet_sent ? total - s_sheet_sent : 0;
+    size_t seg = want < snap.fill ? (size_t)want : snap.fill;
     char *raw = (char *)heap_caps_malloc(seg + 1, MALLOC_CAP_SPIRAM);
-    char *json = (char *)heap_caps_malloc(seg * 2 + RTC_RING * 2 + 1024, MALLOC_CAP_SPIRAM);
+    /* Worst case per line: 400 chars escaped 6x + framing. The
+     * per-line reserve check below stops the batch before a line
+     * that cannot fit whole, so this cap only bounds batch size. */
+    size_t json_cap = seg * 2 + RTC_RING * 2 + 4096;
+    char *json = (char *)heap_caps_malloc(json_cap, MALLOC_CAP_SPIRAM);
     if (!raw || !json) { free(raw); free(json); return; }
-    ring_get(s_ring, RAM_RING, s_head, seg, raw, seg + 1);
+    if (seg) {
+        ring_snap_t used;
+        size_t got = ring_copy_tail(raw, seg + 1, seg, &used);
+        /* Copy may have retried on a newer snapshot: the segment is
+         * the newest `got` bytes ending at used.total. */
+        seg = got;
+        total = used.total;
+    } else {
+        raw[0] = '\0';
+    }
 
-    size_t cap = seg * 2 + RTC_RING * 2 + 1024, o = 0;
+    size_t cap = json_cap, o = 0;
     json_addf(json, cap, &o, "{\"lines\":[");
     int lines = 0;
     /* After a crash, the previous start-up's tail goes first. */
-    const char *srcs[2] = {s_prev, raw};
+    const char *srcs[2] = {prev_left ? s_prev + s_prev_sent : NULL, raw};
     size_t raw_consumed = 0;   /* bytes of raw actually put in this batch */
+    size_t prev_consumed = 0;  /* same, for the crash tail */
     for (int s = 0; s < 2; ++s) {
         const char *p = srcs[s];
         if (!p) continue;
-        while (*p && lines < 400 && o + 1024 < cap) {
+        /* Reserve: a 400-char line escapes to at most 2400 + framing.
+         * Stopping before a line that cannot fit whole keeps the
+         * JSON valid and the line for the next batch (it used to be
+         * truncated in the JSON yet counted as sent). */
+        while (*p && lines < 400 && o + 2600 < cap) {
             const char *eol = strchr(p, '\n');
             size_t ln = eol ? (size_t)(eol - p) : strlen(p);
             if (ln > 400) ln = 400;
@@ -242,17 +307,31 @@ static void sheet_sync(const char *gas, const char *tok)
                 json_addf(json, cap, &o, "\"}");
                 lines++;
             }
-            if (!eol) { if (s == 1) raw_consumed = seg; break; }
+            if (!eol) {
+                if (s == 1) raw_consumed = seg;
+                else prev_consumed = strlen(srcs[0]);
+                break;
+            }
             p = eol + 1;
             if (s == 1) raw_consumed = (size_t)(p - raw);
+            else prev_consumed = (size_t)(p - srcs[0]);
         }
     }
     json_addf(json, cap, &o, "]}");
-    if (lines && post_action(gas, tok, "log_append", json, o)) {
-        /* Only advance past raw bytes actually sent; lines past the
-         * 400-line/buffer cap go in the next batch, not dropped. */
+    /* Throttle even on failure: a dead script must not be retried
+     * on every sync-finish upload. */
+    s_sheet_last_ms = now_ms;
+    if (!lines) {
+        /* Only blank lines unsent: advance past them, nothing to post
+         * (used to rescan the same blanks on every upload forever). */
         s_sheet_sent = total - (seg - raw_consumed);
-        s_sheet_last_ms = now_ms;
+        s_prev_sent += prev_consumed;
+    } else if (post_action(gas, tok, "log_append", json, o)) {
+        /* Only advance past bytes actually sent; lines past the
+         * 400-line/buffer cap go in the next batch, not dropped.
+         * The crash tail resumes at s_prev_sent, not from the top. */
+        s_sheet_sent = total - (seg - raw_consumed);
+        s_prev_sent += prev_consumed;
     }
     free(raw);
     free(json);
@@ -287,27 +366,24 @@ bool picco_logs_upload(const char *why)
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), rssi);
-    if (s_prev && s_prev[0]) {
+    if (s_prev_pending && s_prev && s_prev[0]) {
         n += snprintf(body + n, cap - n, "\n--- before the crash ---\n%s\n--- this start-up ---\n", s_prev);
     } else {
         n += snprintf(body + n, cap - n, "\n");
     }
-    if (n < (int)cap) n += (int)ring_get(s_ring, RAM_RING, s_head, s_fill, body + n, cap - n);
+    if (n < (int)cap) n += (int)ring_copy_tail(body + n, cap - n, RAM_RING, NULL);
 
     if (n < 0) n = 0;
     if (n >= (int)cap) n = (int)cap - 1;
     bool ok = post_action(gas, tok, "log", body, (size_t)n);
     free(body);
     sheet_sync(gas, tok);   /* Logs tab mirror; failure never blocks the above */
-    if (ok && s_prev) {   /* the crash is reported: don't send it again */
-        free(s_prev);
-        s_prev = NULL;
-    }
+    if (ok) s_prev_pending = false;   /* reported; buffer kept, see s_prev */
     atomic_store(&s_uploading, false);
     return ok;
 }
 
-bool picco_logs_crash_pending(void) { return s_prev != NULL; }
+bool picco_logs_crash_pending(void) { return s_prev_pending; }
 const char *picco_logs_crash_tail(void) { return s_prev ? s_prev : ""; }
 const char *picco_logs_reset_reason(void) { return reason_text(s_reason); }
 

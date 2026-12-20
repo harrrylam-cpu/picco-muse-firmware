@@ -22242,7 +22242,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         activate_sync_item(1);
         break;
     case ACT_PICCO_UPLOAD:
-        if (picco_upload_running()) {
+        if (picco_upload_busy()) {
+            toast("Upload in progress - wait for it to finish");
+        } else if (picco_upload_running()) {
             picco_upload_stop();
             toast("Phone upload off");
         } else if (!picco_sd_mounted()) {
@@ -23786,7 +23788,7 @@ extern "C" bool picco_ui_sleep_blocked(void)
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) return true;
     if (s_del_job.active || s_md_busy || s_comic_busy || s_offline_comics_busy ||
         s_open_busy || s_story_waiting || picco_apicards_busy() ||
-        picco_briefing_busy()) return true;
+        picco_upload_busy() || picco_briefing_busy()) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -24068,6 +24070,7 @@ static bool hub_tick_inner(void)
         picco_sync_get_status(&sync_st);
         if (sync_st.running || s_md_busy || s_open_busy || s_del_job.active ||
             s_comic_busy || s_offline_comics_busy || s_story_waiting ||
+            picco_upload_busy() ||
             picco_apicards_busy() || picco_briefing_busy()) {
             /* SD/flash writers finish first: deep sleep mid-write
              * could tear the file it was writing. But the wait is
@@ -24186,7 +24189,7 @@ static bool hub_tick_inner(void)
     }
     /* Phone upload is an unauthenticated LAN write page: never leave
      * it running. Ten idle minutes (no file moving) stops it. */
-    if (picco_upload_running() &&
+    if (picco_upload_running() && !picco_upload_busy() &&
         picco_qol_upload_idle(picco_upload_last_activity_us(),
                               esp_timer_get_time(), 600000000LL)) {
         picco_upload_stop();

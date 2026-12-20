@@ -15,6 +15,8 @@ extern "C" {
 bool picco_upload_start(void);
 void picco_upload_stop(void);
 bool picco_upload_running(void);
+/* A file is mid-transfer: sleep/idle-stop must wait for it. */
+bool picco_upload_busy(void);
 /* "http://192.168.x.y/" while running, else "". */
 void picco_upload_url(char *out, size_t cap);
 /* Files received since the server started, and the last one's name. */
