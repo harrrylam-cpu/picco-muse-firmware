@@ -107,6 +107,29 @@ int main(void)
     assert(picco_home_shelf_visible(0, false, true));   /* unknown */
     assert(picco_home_shelf_visible(0, true, false));   /* card out */
 
+    {   /* Dash picks: unread pins News, time of day, 4 distinct */
+        int p[4];
+        picco_home_dash_picks(8, 5, p);
+        assert(p[0] == 4 && p[1] == 15);
+        picco_home_dash_picks(8, 0, p);
+        assert(p[0] == 15 && p[1] == 4);
+        picco_home_dash_picks(20, 0, p);
+        assert(p[0] == 2 && p[3] == 14);
+        picco_home_dash_picks(2, 3, p);
+        assert(p[0] == 4 && p[1] == 14);
+        picco_home_dash_picks(-1, 0, p);
+        assert(p[0] == 2);
+        for (int h = -2; h < 26; h++)
+            for (int u = 0; u < 2; u++) {
+                picco_home_dash_picks(h, u, p);
+                for (int i = 0; i < 4; i++) {
+                    assert(p[i] >= 0 && p[i] < 16);
+                    for (int j = i + 1; j < 4; j++)
+                        assert(p[i] != p[j]);
+                }
+            }
+    }
+
     printf("all home tests passed\n");
     return 0;
 }

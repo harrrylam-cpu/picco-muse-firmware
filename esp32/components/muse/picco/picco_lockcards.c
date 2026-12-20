@@ -1,6 +1,7 @@
 /* Lock / sleep screen cards: pure logic (see picco_lockcards.h). */
 #include "picco_lockcards.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -364,7 +365,7 @@ static const char *const LOCK_STYLE_NAMES[PICCO_LOCK_STYLE_COUNT] = {
     "Dash + cards", "Photo frame", "Smart sleep",
     "Weather", "Stocks", "Comic of the day",
     "Quote + fortune", "Photo slideshow", "Dash mood",
-    "News front page", "My 4 panels",
+    "News front page", "My 4 panels", "Rotate daily",
 };
 const char *picco_lock_style_name(int style)
 {
@@ -376,6 +377,49 @@ int picco_lock_style_cycle(int style, int dir)
     if (style < 0 || style >= PICCO_LOCK_STYLE_COUNT) style = 0;
     int n = PICCO_LOCK_STYLE_COUNT;
     return ((style + (dir < 0 ? -1 : 1)) % n + n) % n;
+}
+
+int picco_lock_rotate_style(uint32_t day)
+{
+    static const uint8_t ROTATION[] = {
+        PICCO_LOCK_STYLE_SMART, PICCO_LOCK_STYLE_WEATHER,
+        PICCO_LOCK_STYLE_FRONT_PAGE, PICCO_LOCK_STYLE_PANELS,
+        PICCO_LOCK_STYLE_DASH_MOOD, PICCO_LOCK_STYLE_QUOTE,
+        PICCO_LOCK_STYLE_COMIC, PICCO_LOCK_STYLE_STOCKS,
+    };
+    return ROTATION[day % (sizeof(ROTATION) / sizeof(ROTATION[0]))];
+}
+void picco_lock_dash_line(char *out, size_t cap, int unread,
+                          const char *headline, int battery_pct,
+                          bool charging, bool plugged, int doc_pct,
+                          const char *doc_title, int streak)
+{
+    if (!out || cap == 0) return;
+    if (battery_pct > 100) battery_pct = 100;
+    if (unread > 0 && headline && headline[0])
+        snprintf(out, cap, "%d unread. First: %.120s", unread, headline);
+    else if (unread > 0)
+        snprintf(out, cap, "%d unread articles waiting in Dash News",
+                 unread);
+    else if (battery_pct >= 0 && battery_pct <= 20 && !plugged &&
+             !charging)
+        snprintf(out, cap, "Battery %d%% - plug me in soon, please",
+                 battery_pct);
+    else if (charging && battery_pct >= 0)
+        snprintf(out, cap, "Charging: %d%%. News and books sync while "
+                           "I sip", battery_pct);
+    else if (doc_pct >= 0 && doc_pct < 100 && doc_title && doc_title[0])
+        snprintf(out, cap, "You're %d%% through %.80s", doc_pct,
+                 doc_title);
+    else if (streak > 1)
+        snprintf(out, cap, "%d-day reading streak. Keep it alive?",
+                 streak);
+    else if (battery_pct >= 0)
+        snprintf(out, cap, "Battery %d%%%s - all caught up",
+                 battery_pct, plugged ? ", plugged in" : "");
+    else
+        snprintf(out, cap, "Dash is keeping watch");
+    picco_lock_utf8_trim(out);
 }
 
 static const char *const LOCK_PANEL_NAMES[PICCO_LOCK_PANEL_COUNT] = {

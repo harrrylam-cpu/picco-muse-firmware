@@ -305,6 +305,39 @@ int main(void)
     CHECK(picco_lock_panel_pos(pick, n, PICCO_LOCK_PANEL_NEWS) == -1);
     CHECK(picco_lock_panel_toggle(pick, n, 99) == n);
 
+    /* Rotate daily: stable in a day, cycles, never keep-page/photo */
+    CHECK(picco_lock_rotate_style(0) == PICCO_LOCK_STYLE_SMART);
+    CHECK(picco_lock_rotate_style(8) == PICCO_LOCK_STYLE_SMART);
+    for (uint32_t d = 0; d < 64; d++) {
+        int s = picco_lock_rotate_style(d);
+        CHECK(s >= PICCO_LOCK_STYLE_SMART && s < PICCO_LOCK_STYLE_ROTATE);
+        CHECK(s != PICCO_LOCK_STYLE_SLIDESHOW);
+    }
+    CHECK(picco_lock_rotate_style(1) != picco_lock_rotate_style(2));
+    CHECK(strcmp(picco_lock_style_name(PICCO_LOCK_STYLE_ROTATE),
+                 "Rotate daily") == 0);
+
+    /* Tap-dash line priority */
+    char line[192];
+    picco_lock_dash_line(line, sizeof(line), 12, "Big story", 90,
+                         false, false, 40, "Book", 3);
+    CHECK(strstr(line, "12 unread") && strstr(line, "Big story"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 15,
+                         false, false, 40, "Book", 3);
+    CHECK(strstr(line, "Battery 15%"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 15,
+                         true, true, 40, "Book", 3);
+    CHECK(strstr(line, "Charging: 15%"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 90,
+                         false, false, 40, "Book", 3);
+    CHECK(strstr(line, "40% through Book"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 90,
+                         false, false, 100, "Book", 3);
+    CHECK(strstr(line, "3-day"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, -1,
+                         false, false, -1, NULL, 0);
+    CHECK(line[0]);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
     return failures ? 1 : 0;

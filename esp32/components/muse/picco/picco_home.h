@@ -122,6 +122,32 @@ static inline void picco_home_most_used_order(const uint16_t *counts,
     }
 }
 
+/* Dash decides Home's top row (Harry simplify): 4 picks by time of
+ * day, unread news pinned first. Grid indices 0..15 in canonical
+ * tile order (0 MangaDex, 1 Books, 2 Manga, 3 Fav/Recent,
+ * 4 Dash News, 5 Ask, 6 Dash, 7 Comics, 8 Catalog, 9 Apps,
+ * 10 Search, 11 Reddit, 12 AskReddit, 13 Timer, 14 Light,
+ * 15 Weather). hour < 0 / junk = daytime picks. Always 4 distinct. */
+static inline void picco_home_dash_picks(int hour, int unread,
+                                         int out[4])
+{
+    static const uint8_t MORNING[4] = {15, 4, 7, 5};
+    static const uint8_t DAY[4] = {2, 1, 11, 7};
+    static const uint8_t EVENING[4] = {2, 7, 12, 14};
+    static const uint8_t NIGHT[4] = {14, 1, 6, 13};
+    const uint8_t *base = DAY;
+    if (hour >= 5 && hour < 11) base = MORNING;
+    else if (hour >= 17 && hour < 23) base = EVENING;
+    else if (hour >= 23 || (hour >= 0 && hour < 5)) base = NIGHT;
+    int n = 0;
+    if (unread > 0) out[n++] = 4;   /* Dash News first */
+    for (int i = 0; i < 4 && n < 4; i++) {
+        bool seen = false;
+        for (int j = 0; j < n; j++) seen = seen || out[j] == base[i];
+        if (!seen) out[n++] = base[i];
+    }
+}
+
 /* Badge language everywhere: black pill = a count, dot = new /
  * waiting, nothing = neither. A count wins over the dot. */
 enum { PICCO_BADGE_NONE = 0, PICCO_BADGE_PILL = 1, PICCO_BADGE_DOT = 2 };

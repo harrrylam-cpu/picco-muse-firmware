@@ -141,11 +141,26 @@ enum {
     PICCO_LOCK_STYLE_DASH_MOOD,
     PICCO_LOCK_STYLE_FRONT_PAGE,    /* top headlines, newspaper */
     PICCO_LOCK_STYLE_PANELS,        /* Harry's picked 4 panels */
+    PICCO_LOCK_STYLE_ROTATE,        /* a different style each day */
     PICCO_LOCK_STYLE_COUNT
 };
 const char *picco_lock_style_name(int style);
 /* Next/prev style wrapping; junk clamps to cover first. */
 int picco_lock_style_cycle(int style, int dir);
+/* Rotate-daily: the style for a local day number. Only styles that
+ * render from cached data full-screen (never Keep-page/Photo, so a
+ * rotation day can't strand Harry on a blank/photo screen); day 0
+ * (clock unset) is Smart sleep. Stable within a day. */
+int picco_lock_rotate_style(uint32_t day);
+/* Tap-dash line: the one useful thing dash says on the lock screen,
+ * from cached facts only. Priority: unread news (with first
+ * headline), low battery unplugged, charging state, Continue
+ * progress, streak, battery. headline/doc_title may be NULL/"";
+ * battery_pct/doc_pct < 0 = unknown. Always writes a line. */
+void picco_lock_dash_line(char *out, size_t cap, int unread,
+                          const char *headline, int battery_pct,
+                          bool charging, bool plugged, int doc_pct,
+                          const char *doc_title, int streak);
 
 /* Panels for the 4-panel lock, in picker order. */
 enum {
