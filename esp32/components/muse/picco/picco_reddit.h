@@ -50,6 +50,15 @@ typedef struct {
     bool img_failed;  /* pics: download/decode failed, Prev skips */
 } picco_reddit_post_t;
 
+/* Pure (host-tested): read-lane identity. Reddit rid, else Lemmy
+ * "l<id>" (same-title Lemmy posts must not share a key), else a
+ * title hash. legacy_key is the old title-only hash, checked as a
+ * secondary so Lemmy posts read before the id key don't resurface. */
+void picco_reddit_post_key(const picco_reddit_post_t *post, char *out,
+                           size_t cap);
+void picco_reddit_legacy_key(const picco_reddit_post_t *post, char *out,
+                             size_t cap);
+
 /* Pure parser (host-tested): Lemmy post/list JSON -> posts.
  * want_images keeps only posts with a decodable https image URL
  * (jpg/jpeg/png); NSFW posts are always skipped. Returns count. */

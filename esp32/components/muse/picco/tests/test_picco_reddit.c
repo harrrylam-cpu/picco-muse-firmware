@@ -401,6 +401,29 @@ int main(void)
         CHECK(strcmp(top[2].text, "hi there") == 0);
     }
 
+    /* Read-lane identity: same-title Lemmy posts must not share a
+     * key (marking one read hid the other); rid wins; title hash
+     * only when neither id exists, and stays available as the
+     * legacy key so already-read Lemmy posts don't resurface. */
+    {
+        picco_reddit_post_t a = {0}, b = {0};
+        char ka[24], kb[24], legacy[24];
+        strcpy(a.title, "A cat"); a.id = 42;
+        strcpy(b.title, "A cat"); b.id = 43;
+        picco_reddit_post_key(&a, ka, sizeof(ka));
+        picco_reddit_post_key(&b, kb, sizeof(kb));
+        CHECK(strcmp(ka, "l42") == 0);
+        CHECK(strcmp(ka, kb) != 0);
+        picco_reddit_legacy_key(&a, legacy, sizeof(legacy));
+        CHECK(legacy[0] == 'h' && strcmp(legacy, ka) != 0);
+        strcpy(a.rid, "1abc");
+        picco_reddit_post_key(&a, ka, sizeof(ka));
+        CHECK(strcmp(ka, "1abc") == 0);
+        a.rid[0] = '\0'; a.id = 0;
+        picco_reddit_post_key(&a, ka, sizeof(ka));
+        CHECK(strcmp(ka, legacy) == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

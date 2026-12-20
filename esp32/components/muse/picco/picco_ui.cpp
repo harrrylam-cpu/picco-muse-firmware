@@ -1011,13 +1011,7 @@ static int64_t s_reddit_clear_armed_until_us = 0;
 static void reddit_post_key(const picco_reddit_post_t &post, char *out,
                             size_t cap)
 {
-    if (post.rid[0]) { strlcpy(out, post.rid, cap); return; }
-    uint32_t h = 2166136261u;
-    for (const char *c = post.title; *c; c++) {
-        h ^= (uint8_t)*c;
-        h *= 16777619u;
-    }
-    snprintf(out, cap, "h%08lx", (unsigned long)h);
+    picco_reddit_post_key(&post, out, cap);
 }
 /* Rewrite the read file from RAM (.bak swap: FAT rename does not
  * overwrite), so evictions/compaction actually persist. */
@@ -1214,10 +1208,17 @@ static void reddit_read_load(void)
 static bool reddit_is_read(const picco_reddit_post_t &post)
 {
     reddit_read_load();
-    char key[24];
+    char key[24], legacy[24];
     reddit_post_key(post, key, sizeof(key));
+    /* Lemmy posts read before the id key are stored under the old
+     * title hash; honour it so they don't resurface as unread. */
+    bool check_legacy = !post.rid[0] && post.id > 0;
+    if (check_legacy)
+        picco_reddit_legacy_key(&post, legacy, sizeof(legacy));
     for (int i = 0; i < s_reddit_read_count; i++)
-        if (strcmp(s_reddit_read[i].key, key) == 0) return true;
+        if (strcmp(s_reddit_read[i].key, key) == 0 ||
+            (check_legacy &&
+             strcmp(s_reddit_read[i].key, legacy) == 0)) return true;
     return false;
 }
 static void reddit_mark_read(const picco_reddit_post_t &post)

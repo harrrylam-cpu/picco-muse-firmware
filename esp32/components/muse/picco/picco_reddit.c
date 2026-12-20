@@ -762,6 +762,24 @@ bool picco_reddit_proxy_url(const char *img, char *out, size_t cap)
     return true;
 }
 
+void picco_reddit_legacy_key(const picco_reddit_post_t *post, char *out,
+                             size_t cap)
+{
+    uint32_t h = 2166136261u;
+    for (const char *c = post->title; *c; c++) {
+        h ^= (uint8_t)*c;
+        h *= 16777619u;
+    }
+    snprintf(out, cap, "h%08lx", (unsigned long)h);
+}
+void picco_reddit_post_key(const picco_reddit_post_t *post, char *out,
+                           size_t cap)
+{
+    if (post->rid[0]) { snprintf(out, cap, "%s", post->rid); return; }
+    if (post->id > 0) { snprintf(out, cap, "l%d", post->id); return; }
+    picco_reddit_legacy_key(post, out, cap);
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
