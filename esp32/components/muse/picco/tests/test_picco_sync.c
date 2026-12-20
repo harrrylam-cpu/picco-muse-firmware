@@ -216,6 +216,16 @@ int main(void)
         CHECK(strlen(status) == 15);
     }
 
+    /* RSS purge: only plain files under news/. */
+    CHECK(picco_sync_rss_purge_ok("news/2026-12-19.txt"));
+    CHECK(picco_sync_rss_purge_ok("news/feed/item.txt"));
+    CHECK(!picco_sync_rss_purge_ok("books/Dune.epub"));
+    CHECK(!picco_sync_rss_purge_ok("manga/One/001.jpg"));
+    CHECK(!picco_sync_rss_purge_ok(".picco_state/dash-news.txt"));
+    CHECK(!picco_sync_rss_purge_ok("news/../books/x.epub"));
+    CHECK(!picco_sync_rss_purge_ok("news"));
+    CHECK(!picco_sync_rss_purge_ok(NULL));
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

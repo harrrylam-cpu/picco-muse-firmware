@@ -101,6 +101,12 @@ int main(void)
     assert(!picco_pull_refresh(200, 10, 100, true));  /* short */
     assert(!picco_pull_refresh(200, 200, 160, true)); /* diagonal */
 
+    /* Empty shelves hide only on a scanned zero, mounted card. */
+    assert(!picco_home_shelf_visible(0, true, true));
+    assert(picco_home_shelf_visible(3, true, true));
+    assert(picco_home_shelf_visible(0, false, true));   /* unknown */
+    assert(picco_home_shelf_visible(0, true, false));   /* card out */
+
     printf("all home tests passed\n");
     return 0;
 }

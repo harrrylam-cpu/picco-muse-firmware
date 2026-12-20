@@ -153,3 +153,14 @@ static inline bool picco_pull_refresh(int y0, int dx, int dy, bool at_top)
     int adx = dx < 0 ? -dx : dx;
     return dy > adx;
 }
+
+/* Auto-hide empty shelves (Harry cleanup): a Books/Manga tile with
+ * a scanned zero count on a mounted card leaves the Home grid
+ * (Catalog/MangaDex still fetch more). Unknown counts (not scanned
+ * yet, card out) keep the tile -- hiding on a guess would strand
+ * Harry with no way into a shelf that has books. */
+static inline bool picco_home_shelf_visible(int count, bool scanned,
+                                            bool mounted)
+{
+    return !(scanned && mounted && count <= 0);
+}

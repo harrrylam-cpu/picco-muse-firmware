@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -856,6 +857,47 @@ static bool next_synced_line(FILE *f, char *line, size_t cap)
     return true;
 }
 
+/* Purge RSS-era news files (Harry cleanup): bounded walk of
+ * /sdcard/news only, regular files only, empty folders pruned.
+ * Dash News state is in .picco_state and never touched. Runs on a
+ * full sync whose manifest came through, so a dead script or a
+ * stopped sync never deletes anything. */
+static int purge_rss_dir(const char *dir, int depth, int *budget)
+{
+    if (depth > 4 || *budget <= 0 || s_cancel) return 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int removed = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && *budget > 0 && !s_cancel) {
+        if (e->d_name[0] == '.') continue;
+        (*budget)--;
+        char path[320];
+        if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >=
+                (int)sizeof(path))
+            continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            removed += purge_rss_dir(path, depth + 1, budget);
+            rmdir(path);   /* only lands when emptied */
+        } else if (S_ISREG(st.st_mode) &&
+                   picco_sync_rss_purge_ok(path + 8) &&
+                   remove(path) == 0) {
+            removed++;
+        }
+    }
+    closedir(d);
+    return removed;
+}
+static int purge_rss_news(void)
+{
+    int budget = 4096;
+    int removed = purge_rss_dir("/sdcard/news", 0, &budget);
+    if (removed) ESP_LOGI(TAG, "purged %d RSS-era news files", removed);
+    return removed;
+}
+
 /* Deletes what Drive no longer has, then records what it has now. */
 static int mirror_deletions(void)
 {
@@ -872,6 +914,7 @@ static int mirror_deletions(void)
              * trip the wrong-list guard and block news cleanup
              * (and the synced-list rewrite) forever. */
             if (!picco_sync_mirror_eligible(line)) continue;
+            if (picco_sync_rss_purge_ok(line)) continue;  /* purge owns RSS */
             listed++;
             if (!seen_has(line)) missing++;
         }
@@ -890,6 +933,7 @@ static int mirror_deletions(void)
              * the manual deletion queue; Drive gaps must not wipe.
              * Eligibility also keeps deletes inside /sdcard. */
             if (!picco_sync_mirror_eligible(line)) continue;
+            if (picco_sync_rss_purge_ok(line)) continue;
             char path[320];
             snprintf(path, sizeof(path), "/sdcard/%s", line);
             if (remove(path) == 0) {
@@ -1487,9 +1531,10 @@ static void sync_task(void *arg)
     s_status.rate_x10 = 0;
     s_sync_done_base = 0;
     /* Both passes counted now: progress/ETA cover news too. */
-    s_sync_news_expected = count_items(cJSON_GetObjectItem(root, "items"), true);
-    s_status.total = count_items(cJSON_GetObjectItem(root, "items"), false) +
-                     s_sync_news_expected;
+    /* RSS retired: news/ items are neither counted nor downloaded;
+     * the purge below removes the copies already on the card. */
+    s_sync_news_expected = 0;
+    s_status.total = count_items(cJSON_GetObjectItem(root, "items"), false);
     s_sync_started_us = esp_timer_get_time();
     seen_free();
     s_seen_failed = false;
@@ -1505,7 +1550,6 @@ static void sync_task(void *arg)
         return;
     }
 
-    if (!s_cancel) download_items(cJSON_GetObjectItem(root, "items"), true);    /* news */
     cJSON *items_arr = cJSON_GetObjectItem(root, "items");
     int items = cJSON_IsArray(items_arr) ? cJSON_GetArraySize(items_arr) : 0;
     cJSON_Delete(root);
@@ -1517,6 +1561,8 @@ static void sync_task(void *arg)
      * be deleted as if Drive had dropped them. */
     int removed = (!s_cancel && !s_dl_abort && items > 0 && !s_seen_failed &&
                    !s_item_prefix[0]) ? mirror_deletions() : 0;
+    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0])
+        removed += purge_rss_news();
     if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0])
         sizes_write();
     seen_free();

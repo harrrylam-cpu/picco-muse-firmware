@@ -1467,7 +1467,7 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 3, 0, 2, 0, 0, 0, 0};   /* Harry: Extra large, tight, narrow (locked default) */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_SYNC_PAGE, SET_UPDATES, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
@@ -1566,6 +1566,16 @@ static void news_grid_action(int idx);
 static const char *news_body_and_options(const char *reply, bool done,
                                          bool ask_defaults = false);
 static int s_set_focus = 0;
+static int s_set_group = 0;   /* Settings group: Display/Reading/Sync/About */
+static const int SET_GROUP_ROWS[4][8] = {
+    {SET_SIZE, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END,
+     SET_SLEEP, SET_DARK, SET_ANIM, SET_REFRESH},          /* Display */
+    {SET_FONT, SET_SPACING, SET_MARGINS, SET_LANDSCAPE,
+     SET_ZONES, SET_ORDER, -1, -1},                        /* Reading */
+    {SET_SYNC_PAGE, SET_UPDATES, SET_DIAG, -1, -1, -1, -1, -1}, /* Sync */
+    {SET_STATS, SET_DEVICE, -1, -1, -1, -1, -1, -1},      /* About */
+};
+static void open_sync_page(void);
 static int s_safe_focus = 0;   /* safe-mode row focus for the side buttons */
 
 /* Sync & Sources page, and auto-sync. */
@@ -5244,8 +5254,20 @@ static void render_home(Screen &screen)
         const int th = 108;
         int order[16];
         home_grid_order(order);   /* most-used first (Harry) */
-        for (int k = 0; k < 16; ++k) {
-            int i = HI_MANGADEX + order[k];
+        /* Empty shelves auto-hide (Harry cleanup): Books/Manga with
+         * a scanned zero leave the grid; the rest close ranks. */
+        int vis[16], vis_n = 0;
+        for (int k = 0; k < 16; k++) {
+            int tile = HI_MANGADEX + order[k];
+            bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
+            int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
+            if (shelf && !picco_home_shelf_visible(cnt, s_counts_scanned,
+                                                   picco_sd_mounted()))
+                continue;
+            vis[vis_n++] = order[k];
+        }
+        for (int k = 0; k < vis_n; ++k) {
+            int i = HI_MANGADEX + vis[k];
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
             bool f = keys && s_home_focus == i;
@@ -5257,7 +5279,7 @@ static void render_home(Screen &screen)
                                i == HI_DASH_NEWS ? PET_THINK : pet_mood());
             } else {
                 int bob = ((k + s_pet_frame) & 7) == 0 ? -2 : 0;   /* pose wave */
-                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12 + bob, 44, APP_ICONS[order[k]], f);
+                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12 + bob, 44, APP_ICONS[vis[k]], f);
             }
             char lab[32];
             ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], tw - 12);
@@ -5326,13 +5348,15 @@ static void render_home(Screen &screen)
         draw_text_centered(g_w / 2, 630, FONT_M14, nbuf, Color::DarkGray);
     }
 
-    /* Bottom strip (Harry): Connect Settings Sync Updates Sleep,
-     * five compact tappable buttons; freed grid spots went to
-     * Reddit / AskReddit / r/pics / Weather. */
+    /* Bottom strip (Harry cleanup): Connect Settings Sync Search
+     * Sleep. Updates moved to Control Center. */
     {
+        static const int STRIP_TILES[5] = {
+            HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_SEARCH, HI_SLEEP,
+        };
         static const uint8_t *const STRIP_ICONS[5] = {
             PICCO_ICON_WIFI, PICCO_ICON_GEAR, PICCO_ICON_SYNC,
-            PICCO_ICON_RECENT, PICCO_ICON_MOON,
+            PICCO_ICON_SEARCH, PICCO_ICON_MOON,
         };
         const int gap = 6;
         const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
@@ -5341,7 +5365,7 @@ static void render_home(Screen &screen)
         picco_update_status_t up = {};
         picco_update_get_status(&up);
         for (int k = 0; k < 5; k++) {
-            int i = HI_CONNECT + k;
+            int i = STRIP_TILES[k];
             /* 66 tall (656..722): at 56 the M14 label (y+38, ~18px line)
              * sat exactly on the bottom border and clipped (Harry photo).
              * Icon 32px at y+2, label y+40 ends ~y+58, 8px clear inside. */
@@ -5352,16 +5376,15 @@ static void render_home(Screen &screen)
             draw_icon(screen, r.x + (bw - 32) / 2, r.y + 2,
                       STRIP_ICONS[k], f);
             char lab[32];
-            /* Live strip: Sync says when it's running, Updates
-             * carries a dot when a build is waiting. */
+            /* Live strip: Sync says when it's running and carries
+             * the dot when a build is waiting in Control Center. */
             const char *label = i == HI_SYNC && sy.running ? "Syncing"
                                                           : HOME_LABELS[i];
             ellipsize_to(lab, sizeof(lab), FONT_M14, label, bw - 8);
             draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
                                f ? Color::White : Color::Black);
             /* Dot = new/waiting: update waiting, sync running. */
-            bool dot = (i == HI_UPDATES && up.update_available) ||
-                       (i == HI_SYNC && sy.running);
+            bool dot = i == HI_SYNC && (up.update_available || sy.running);
             if (picco_badge_kind(0, dot) == PICCO_BADGE_DOT)
                 t.fill(Rect{(int16_t)(r.x + bw - 18), (int16_t)(r.y + 8),
                             10, 10},
@@ -7733,6 +7756,12 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
     if (s_endcard) { endcard_action(row); return; }   /* before manga seek rows: star 5 is row 5 */
     if (row == 10) return;   /* overlay tap-blocker, no card up */
+    if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
+        s_set_group = row;
+        s_set_focus = SET_GROUP_ROWS[row][0];
+        request_draw();
+        return;
+    }
     if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(row); return; }
     if (s_page == HUB_OPDS) { opds_preset_tap(row); return; }
     if (s_page == HUB_KEYBOARD && s_kb_target == KB_LIBRARY_SEARCH) {
@@ -9981,7 +10010,8 @@ static void render_grid(Screen &screen, const char *title)
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
-                                                 "Dash animation", "Diagnostics to dash", "Device settings", "Stats"};
+                                                 "Dash animation", "Diagnostics to dash", "Device settings", "Stats",
+                                                 "Sync", "Updates"};
 
 static const char *setting_value(int row)
 {
@@ -10024,6 +10054,13 @@ static const char *setting_value(int row)
         return buf;
     }
     case SET_STATS: return "Reading, battery, undo delete";
+    case SET_SYNC_PAGE: return "Drive books and manga, phone upload";
+    case SET_UPDATES: {
+        picco_update_status_t up = {};
+        picco_update_get_status(&up);
+        return up.update_available ? "Update waiting - tap to install"
+                                   : "Check for a new build";
+    }
     case SET_DIAG:
         return s_diag_on ? "On: crash log auto-sent to dash"
                          : "Off";
@@ -10067,29 +10104,46 @@ static const char *setting_value(int row)
     }
 }
 
+/* Settings groups (Harry cleanup): Display / Reading / Sync /
+ * About chips filter the rows; bigger tap targets than the old
+ * 17-row single list. Group membership is the only ordering. */
+static int set_group_count(int g)
+{
+    int n = 0;
+    while (n < 8 && SET_GROUP_ROWS[g][n] >= 0) n++;
+    return n;
+}
 static void render_settings(Screen &screen)
 {
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
     if (s_anim_pack_count < 0) anim_scan_packs();
-    if (s_set_focus < 0 || s_set_focus >= SET_ROWS) s_set_focus = 0;
-    /* Weekly settings up top, rest below, About last (Harry). */
-    static const int ORDER[SET_ROWS] = {
-        SET_SIZE, SET_NIGHT, SET_SLEEP, SET_FONT, SET_DARK,
-        SET_LANDSCAPE, SET_SPACING, SET_MARGINS, SET_ORDER,
-        SET_ZONES, SET_REFRESH, SET_NIGHT_START, SET_NIGHT_END,
-        SET_ANIM, SET_DIAG, SET_STATS, SET_DEVICE};
-    for (int k = 0; k < SET_ROWS; ++k) {
-        int i = ORDER[k];
-        Rect r{14, (int16_t)(58 + k * 42), (int16_t)(g_w - 28), 40};   /* 17 rows fit 800 px */
+    if (s_set_group < 0 || s_set_group > 3) s_set_group = 0;
+    static const char *const GROUPS[4] = {"Display", "Reading", "Sync", "About"};
+    const int gap = 6, cw = (g_w - 28 - 3 * gap) / 4;
+    for (int g = 0; g < 4; g++) {
+        Rect r{(int16_t)(14 + g * (cw + gap)), 58, (int16_t)cw, 40};
+        bool on = g == s_set_group;
+        if (on) t.fill(r, Paint::solid(Color::Black), 12);
+        else t.stroke(r, Paint::solid(Color::Black), 2, 12);
+        char lab[24];
+        ellipsize_to(lab, sizeof(lab), FONT_M16, GROUPS[g], cw - 12);
+        draw_text_centered(r.x + cw / 2, r.y + 10, FONT_M16, lab,
+                           on ? Color::White : Color::Black);
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + g));
+    }
+    int n = set_group_count(s_set_group);
+    for (int k = 0; k < n; ++k) {
+        int i = SET_GROUP_ROWS[s_set_group][k];
+        Rect r{14, (int16_t)(112 + k * 62), (int16_t)(g_w - 28), 54};
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
         char lab[64], val[80];
         ellipsize_to(lab, sizeof(lab), FONT_M16, SET_LABELS[i], r.width - 32);
         ellipsize_to(val, sizeof(val), FONT_M14, setting_value(i), r.width - 32);
-        draw_text(r.x + 16, r.y + 4, FONT_M16, lab, f ? Color::White : Color::Black);
-        draw_text(r.x + 16, r.y + 23, FONT_M14, val, f ? Color::White : Color::DarkGray);
+        draw_text(r.x + 16, r.y + 7, FONT_M16, lab, f ? Color::White : Color::Black);
+        draw_text(r.x + 16, r.y + 31, FONT_M14, val, f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i));
     }
 }
@@ -10160,6 +10214,13 @@ static void activate_setting(int row, bool reverse)
         break;
     }
     case SET_STATS: s_stats_return = HUB_SETTINGS; open_stats(); return;
+    case SET_SYNC_PAGE: open_sync_page(); return;
+    case SET_UPDATES:
+        s_updates_return = HUB_SETTINGS;
+        s_upd_ver_off = 0;
+        picco_update_check_start();
+        enter_page(HUB_UPDATES);
+        return;
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
         else toast("Device settings unavailable");
@@ -14219,11 +14280,14 @@ static void reader_menu_button(Screen &screen, int col, int row, const char *lab
     draw_button(screen, r, label, (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + id));
 }
 
-/* The in-book menu: text size, spacing, margins, chapters, dark (books); zoom (manga). */
+/* One menu sheet for books and manga (Harry cleanup): same title,
+ * 2-column button grid, brightness slider and help line; only the
+ * buttons differ (size/spacing/margins/dark/highlight/translate
+ * for books, zoom/chapters/sideways/search for manga). */
 static void draw_reader_menu(Screen &screen, bool manga)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 60 + (manga ? 2 : 6) * 62 + 150;   /* manga: 2 button rows, not 4 rows of air */
+    const int panel_h = 60 + (manga ? 3 : 6) * 62 + 150;
     screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h},
                        (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 10));   /* blocker: gaps don't turn pages */
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
@@ -14240,6 +14304,16 @@ static void draw_reader_menu(Screen &screen, bool manga)
         reader_menu_button(screen, 1, 0, "Close", 7);
         reader_menu_button(screen, 0, 1, "< Chapter", 4);
         reader_menu_button(screen, 1, 1, "Chapter >", 5);
+        reader_menu_button(screen, 0, 2,
+                           s_landscape_read ? "Sideways: on" : "Sideways: off", 9);
+        {
+            const int w = (g_w - 44) / 2, h = 52;
+            Rect r{(int16_t)(14 + w + 16), (int16_t)(60 + 2 * 62),
+                   (int16_t)w, (int16_t)h};
+            draw_button(screen, r, "Search",
+                        (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE +
+                                                (int)HI_SEARCH));
+        }
     } else {
         snprintf(a, sizeof(a), "A-   %s", SIZES[s_cfg.size > 5 ? 3 : s_cfg.size]);
         reader_menu_button(screen, 0, 0, a, 0);
@@ -14392,10 +14466,10 @@ static void draw_quick_settings(Screen &screen)
     qbtn(0, 3, s_night_on ? "Night: on" : "Night: off",
          (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_NIGHT),
          s_night_on);
-    /* Search from anywhere (Harry); Updates rides Sync + Update
-     * above and its Home strip tile. */
-    qbtn(1, 3, "Search",
-         (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SEARCH));
+    /* Updates lives in Control Center now (Harry cleanup);
+     * Search took its Home strip slot. */
+    qbtn(1, 3, "Updates",
+         (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_UPDATES));
     qbtn(0, 4, "All settings", (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SETTINGS));
     qbtn(1, 4, "Close", (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 7));
     draw_text_centered(g_w / 2, panel_h - 34, FONT_M14,
@@ -20112,6 +20186,7 @@ static void activate_tile(int idx)
         enter_page(HUB_PET);
         break;
     case HI_SEARCH:
+        s_rmenu = false;   /* opened from the reader/manga sheet */
         /* From Control Center anywhere: Back returns to that page. */
         open_keyboard(KB_LIBRARY_SEARCH,
                       s_page == HUB_KEYBOARD ? HUB_HOME : s_page);
@@ -20149,7 +20224,7 @@ static void activate_tile(int idx)
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
-    case HI_SETTINGS: s_set_focus = 0; s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
+    case HI_SETTINGS: s_set_group = 0; s_set_focus = SET_SIZE; s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
     case HI_SLEEP: begin_sleep(); break;
     default: break;
     }
@@ -21476,15 +21551,25 @@ static void apply_key(int key)
          * strip -- not enum order once tiles have moved. */
         int order[16];
         home_grid_order(order);
-        int seq[HI_COUNT];
-        seq[0] = HI_CONTINUE;
-        for (int k = 0; k < 16; k++) seq[1 + k] = HI_MANGADEX + order[k];
-        for (int k = 0; k < 5; k++) seq[17 + k] = HI_CONNECT + k;
+        int seq[HI_COUNT], seq_n = 0;
+        seq[seq_n++] = HI_CONTINUE;
+        for (int k = 0; k < 16; k++) {
+            int tile = HI_MANGADEX + order[k];
+            bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
+            int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
+            if (shelf && !picco_home_shelf_visible(cnt, s_counts_scanned,
+                                                   picco_sd_mounted()))
+                continue;
+            seq[seq_n++] = tile;
+        }
+        static const int STRIP_SEQ[5] = {HI_CONNECT, HI_SETTINGS,
+                                         HI_SYNC, HI_SEARCH, HI_SLEEP};
+        for (int k = 0; k < 5; k++) seq[seq_n++] = STRIP_SEQ[k];
         int at = 0;
-        for (int k = 0; k < HI_COUNT; k++)
+        for (int k = 0; k < seq_n; k++)
             if (seq[k] == s_home_focus) at = k;
-        if (key == PICCO_KEY_UP) s_home_focus = seq[(at + HI_COUNT - 1) % HI_COUNT];
-        else if (key == PICCO_KEY_DOWN) s_home_focus = seq[(at + 1) % HI_COUNT];
+        if (key == PICCO_KEY_UP) s_home_focus = seq[(at + seq_n - 1) % seq_n];
+        else if (key == PICCO_KEY_DOWN) s_home_focus = seq[(at + 1) % seq_n];
         else { activate_tile(s_home_focus); return; }
         request_draw();
         break;
@@ -21615,12 +21700,17 @@ static void apply_key(int key)
     case HUB_SYNC:
         sync_key(key);
         break;
-    case HUB_SETTINGS:
-        if (key == PICCO_KEY_UP) { if (s_set_focus > 0) s_set_focus--; }
-        else if (key == PICCO_KEY_DOWN) { if (s_set_focus < SET_ROWS - 1) s_set_focus++; }
+    case HUB_SETTINGS: {
+        int n = set_group_count(s_set_group), at = 0;
+        for (int k = 0; k < n; k++)
+            if (SET_GROUP_ROWS[s_set_group][k] == s_set_focus) at = k;
+        if (key == PICCO_KEY_UP) at = (at + n - 1) % n;
+        else if (key == PICCO_KEY_DOWN) at = (at + 1) % n;
         else { activate_setting(s_set_focus); return; }
+        s_set_focus = SET_GROUP_ROWS[s_set_group][at];
         request_draw();
         break;
+    }
     case HUB_SLEEP:
         break;
     case HUB_OPENING:

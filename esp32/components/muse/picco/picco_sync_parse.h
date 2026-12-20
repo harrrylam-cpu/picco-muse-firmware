@@ -189,6 +189,17 @@ static inline bool picco_sync_mirror_eligible(const char *rel)
     return picco_sync_rel_path_ok(rel);
 }
 
+/* RSS-era news files (Harry cleanup): Dash News replaced the RSS
+ * lane, so a full sync purges /sdcard/news instead of downloading
+ * more of it. Only plain files under news/ qualify -- never
+ * books/manga (manual deletion queue), never .picco_state (Dash
+ * News archive/read state lives there), never escapes. */
+static inline bool picco_sync_rss_purge_ok(const char *rel)
+{
+    if (!rel || strncmp(rel, "news/", 5) != 0) return false;
+    return picco_sync_rel_path_ok(rel);
+}
+
 /* One download chunk reply's own bookkeeping (Code.gs sends
  * total/offset/length/eof beside data_b64). The client used to
  * trust only eof and the decoded length, so a file changed in
