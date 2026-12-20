@@ -5,6 +5,7 @@
 
 #include "picco_focus.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -139,6 +140,7 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
     if (!in || !out || cap < 8) return 0;
     size_t o = 0;
     bool pending_space = false;
+    bool cut = false;   /* quotable text remained past the cap */
     for (const char *p = in; *p; p++) {
         unsigned char c = (unsigned char)*p;
         if (c == 0x01) {   /* \x01IMG <path>: skip to end of line */
@@ -174,35 +176,28 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
                 valid = false;
         }
         if (pending_space) {
-            if (o + 1 >= cap - 4) break;
+            if (o + 1 >= cap - 4) { cut = true; break; }
             out[o++] = ' ';
             pending_space = false;
         }
         if (!valid) {
             if (o == 0 || out[o - 1] != '?') {
-                if (o + 1 >= cap - 4) break;
+                if (o + 1 >= cap - 4) { cut = true; break; }
                 out[o++] = '?';
             }
             continue;
         }
-        if (o + seq >= cap - 4) break;
+        if (o + seq >= cap - 4) { cut = true; break; }
         memcpy(out + o, p, seq);
         o += seq;
         p += seq - 1;
     }
-    /* Truncated mid-text: back off to a word boundary, add "...". */
-    bool truncated = false;
-    {
-        const char *p = in;
-        size_t seen = 0;
-        /* Cheap check: is there quotable text past what we kept? */
-        while (*p && seen <= o + 8) {
-            if ((unsigned char)*p >= 0x20) seen++;
-            p++;
-        }
-        truncated = *p != '\0' && o >= cap - 8;
-    }
-    if (truncated) {
+    /* Truncated mid-text: back off to a word boundary, add "...".
+     * The old length-guess missed cuts at small caps, serving a
+     * mid-word clip (or trailing space) as if it were the whole
+     * quote; the loop now records the cut itself. */
+    if (!cut) while (o > 0 && out[o - 1] == ' ') o--;
+    if (cut) {
         size_t kept = o;
         while (o > 0 && out[o - 1] != ' ') o--;
         if (o > 0) o--;   /* the space itself */
@@ -213,7 +208,7 @@ size_t picco_highlight_clean(const char *in, char *out, size_t cap)
             o += 3;
         }
     }
-    if (!truncated) o = utf8_trim_partial(out, o);
+    if (!cut) o = utf8_trim_partial(out, o);
     out[o] = '\0';
     return o;
 }
@@ -229,10 +224,42 @@ static size_t highlight_field(const char *in, char *out, size_t cap)
         unsigned char c = (unsigned char)*p;
         if (c == '|' || c < 0x20 || c == 0x7F) c = ' ';
         if (c == ' ') { pending_space = o > 0; continue; }
-        if (pending_space && o + 1 < cap) out[o++] = ' ';
+        /* Same UTF-8 rule as the quote cleaner: valid sequences
+         * whole, invalid bytes one collapsed '?' -- a torn title
+         * used to land raw in highlights.txt / the Drive export. */
+        size_t seq = 1;
+        bool valid = true;
+        if (c >= 0xC2 && c <= 0xDF) seq = 2;
+        else if (c >= 0xE0 && c <= 0xEF) seq = 3;
+        else if (c >= 0xF0 && c <= 0xF4) seq = 4;
+        else if (c >= 0x80) valid = false;
+        if (valid && seq > 1) {
+            for (size_t k = 1; k < seq; k++) {
+                if (((unsigned char)p[k] & 0xC0) != 0x80) {
+                    valid = false;
+                    break;
+                }
+            }
+            unsigned char c1 = (unsigned char)p[1];
+            if (valid && ((c == 0xE0 && c1 < 0xA0) ||
+                          (c == 0xED && c1 > 0x9F) ||
+                          (c == 0xF0 && c1 < 0x90) ||
+                          (c == 0xF4 && c1 > 0x8F)))
+                valid = false;
+        }
+        size_t need = (pending_space ? 1 : 0) + (valid ? seq : 1);
+        if (!valid && o > 0 && out[o - 1] == '?' && !pending_space)
+            continue;   /* collapse a run of invalid bytes */
+        if (o + need >= cap) break;   /* no trailing pending space */
+        if (pending_space) out[o++] = ' ';
         pending_space = false;
-        if (o + 1 >= cap) break;
-        out[o++] = (char)c;
+        if (valid) {
+            memcpy(out + o, p, seq);
+            o += seq;
+            p += seq - 1;
+        } else {
+            out[o++] = '?';
+        }
     }
     o = utf8_trim_partial(out, o);
     out[o] = '\0';
@@ -262,14 +289,14 @@ int picco_sync_eta(int done, int total, int elapsed_s, int *rate_x10)
 {
     if (rate_x10) *rate_x10 = 0;
     if (done <= 0 || total <= 0 || elapsed_s <= 0) return -1;
-    if (done >= total) {
-        if (rate_x10) *rate_x10 = done * 10 / elapsed_s;
-        return 0;
-    }
-    if (rate_x10) *rate_x10 = done * 10 / elapsed_s;
+    /* int64 throughout: done*10 and (total-done)*elapsed overflow
+     * 32-bit long on a big library after a long stall. */
+    int64_t rate = (int64_t)done * 10 / elapsed_s;
+    if (rate_x10) *rate_x10 = rate > INT_MAX ? INT_MAX : (int)rate;
+    if (done >= total) return 0;
     /* ETA from the average rate; downloads are bursty (skips fly,
      * pages crawl) so this is "about", and the text says so. */
-    long eta = (long)(total - done) * elapsed_s / done;
+    int64_t eta = (int64_t)(total - done) * elapsed_s / done;
     return eta > 86400 ? 86400 : (int)eta;
 }
 
@@ -277,6 +304,8 @@ size_t picco_sync_progress_text(char *out, size_t cap, int done,
                                 int total, int elapsed_s)
 {
     if (!out || cap < 16) return 0;
+    if (done < 0) done = 0;
+    if (total < 0) total = 0;
     int rate_x10 = 0;
     int eta = picco_sync_eta(done, total, elapsed_s, &rate_x10);
     int n;
@@ -383,26 +412,108 @@ static bool order_contains_ci(const char *s, const char *needle)
     return false;
 }
 
+/* Chapter archive/book file (not a page image): a bare number in
+ * its name is the chapter, never a page number. */
+static bool order_is_archive(const char *comp)
+{
+    static const char *const EXTS[] = {
+        ".cbz", ".zip", ".epub", ".pdf", ".mobi", ".azw3", ".azw",
+        ".fb2", ".cbr",
+    };
+    size_t n = strlen(comp);
+    for (size_t i = 0; i < sizeof(EXTS) / sizeof(EXTS[0]); i++) {
+        size_t el = strlen(EXTS[i]);
+        if (n <= el) continue;
+        bool m = true;
+        for (size_t k = 0; k < el; k++) {
+            char a = comp[n - el + k];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (a != EXTS[i][k]) { m = false; break; }
+        }
+        if (m) return true;
+    }
+    return false;
+}
+
+/* Last bare number in a name, x100 ("Series 010" -> 1000, "1.5" ->
+ * 150), -1 if none. Last, not first: "Kaiju No. 8 - 010" is
+ * chapter 10. The extension is excluded so ".cbz" digits (none)
+ * and a trailing ".5" of "1.5.cbz" parse as the fraction. */
+static int order_bare_last_num(const char *comp)
+{
+    size_t end = strlen(comp);
+    if (order_is_archive(comp)) {
+        const char *dot = strrchr(comp, '.');
+        if (dot) end = (size_t)(dot - comp);
+    }
+    /* A date name ("2024-01-15.cbz") is not chapter 15: leave it
+     * unknown so the caller's path tiebreak sorts dates in order. */
+    for (size_t i = 0; i + 10 <= end; i++) {
+        if ((comp[i] == '1' && comp[i + 1] == '9') ||
+            (comp[i] == '2' && comp[i + 1] == '0')) {
+            bool date = true;
+            for (size_t k = 0; k < 10; k++) {
+                char c = comp[i + k];
+                if (k == 4 || k == 7) { if (c != '-') date = false; }
+                else if (c < '0' || c > '9') date = false;
+            }
+            if (date) return -1;
+        }
+    }
+    int found = -1;
+    for (size_t i = 0; i < end; i++) {
+        if (comp[i] < '0' || comp[i] > '9') continue;
+        int whole = 0;
+        while (i < end && comp[i] >= '0' && comp[i] <= '9') {
+            if (whole < 999999) whole = whole * 10 + (comp[i] - '0');
+            i++;
+        }
+        int frac = 0;
+        if (i + 1 < end && comp[i] == '.' &&
+            comp[i + 1] >= '0' && comp[i + 1] <= '9') {
+            i++;
+            frac = (comp[i++] - '0') * 10;
+            if (i < end && comp[i] >= '0' && comp[i] <= '9')
+                frac += comp[i++] - '0';
+        }
+        found = whole * 100 + frac;
+        if (i >= end) break;
+        i--;   /* outer loop advances past the separator */
+    }
+    return found;
+}
+
 bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
 {
     if (!path || !out) return false;
     memset(out, 0, sizeof(*out));
     out->vol_x100 = -1;
     out->chap_x100 = -1;
-    if (strncmp(path, "manga/", 6) != 0) return false;
-    const char *rest = path + 6;
+    /* Manifest paths are "manga/..."; on-card scans hand over
+     * "/sdcard/manga/..." -- the duplicate finder keyed those and
+     * silently got chap=-1 for every file. Accept both. */
+    const char *base = path;
+    if (strncmp(base, "/sdcard/", 8) == 0) base += 8;
+    else if (strncmp(base, "sdcard/", 7) == 0) base += 7;
+    if (strncmp(base, "manga/", 6) != 0) return false;
+    const char *rest = base + 6;
     /* Chapter component: parent folder of a page file, else the file. */
-    const char *last = strrchr(path, '/');
-    const char *comp = last ? last + 1 : path;
+    const char *last = strrchr(base, '/');
+    const char *comp = last ? last + 1 : base;
     char parent[128] = "";
-    if (last && last != path) {
+    const char *parent_start = NULL;
+    /* A file directly under manga/ has no parent folder: the old
+     * walk named "manga" itself the parent, so loose chapter files
+     * lost their number and series. */
+    if (last && last >= rest) {
         const char *prev = last - 1;
-        while (prev > path && *prev != '/') prev--;
-        const char *start = (*prev == '/') ? prev + 1 : prev;
-        size_t pl = (size_t)(last - start);
+        while (prev > base && *prev != '/') prev--;
+        parent_start = (*prev == '/') ? prev + 1 : prev;
+        size_t pl = (size_t)(last - parent_start);
         if (pl >= sizeof(parent)) pl = sizeof(parent) - 1;
-        memcpy(parent, start, pl);
+        memcpy(parent, parent_start, pl);
         parent[pl] = '\0';
+        parent[utf8_trim_partial(parent, pl)] = '\0';
     }
     /* Prefer the component that actually carries Vol/Ch. */
     const char *src = parent;
@@ -410,30 +521,55 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
         order_num(comp, "ch", "chapter") >= 0)
         src = comp;
     if (!src[0]) src = comp;
+    /* Vol/chap may split across components ("Vol.2/001.cbz",
+     * "Series/Ch.5.cbz"): fall back src -> parent -> file. */
     out->vol_x100 = order_num(src, "vol", "volume");
+    if (out->vol_x100 < 0) out->vol_x100 = order_num(parent, "vol", "volume");
+    if (out->vol_x100 < 0) out->vol_x100 = order_num(comp, "vol", "volume");
     out->chap_x100 = order_num(src, "chapter", "ch");
-    if (out->chap_x100 < 0) {
-        /* Bare trailing number: "Series 001" / "001.cbz" (not a page
-         * number: only when src is the file itself). */
-        if (src == comp) {
-            const char *p = comp;
-            while (*p && (*p < '0' || *p > '9')) p++;
-            if (*p) {
-                int whole = 0;
-                while (*p >= '0' && *p <= '9') {
-                    if (whole < 999999) whole = whole * 10 + (*p - '0');
-                    p++;
-                }
-                out->chap_x100 = whole * 100;
-            }
-        }
-    }
+    if (out->chap_x100 < 0) out->chap_x100 = order_num(parent, "chapter", "ch");
+    if (out->chap_x100 < 0) out->chap_x100 = order_num(comp, "chapter", "ch");
+    if (out->chap_x100 < 0 && order_is_archive(comp))
+        /* Bare-number chapter file: "001.cbz", "Series 010.cbz",
+         * "1.5.cbz" in a series (or volume) folder. These all
+         * keyed chap=-1 before, so sync/shelf order was qsort's
+         * arbitrary tie order -- Ch.10 could land before Ch.1. */
+        out->chap_x100 = order_bare_last_num(comp);
+    if (out->chap_x100 < 0 && parent_start && parent_start > rest)
+        /* Bare-number chapter folder: "Series/010/001.jpg". Only
+         * when a series folder sits above it, so a series named
+         * with a number doesn't become its own chapter. */
+        out->chap_x100 = order_bare_last_num(parent);
+    if (out->chap_x100 < 0 && src == comp)
+        out->chap_x100 = order_bare_last_num(comp);
     /* Series = every folder above the chapter component, so nested
      * categories (manga/Cat/Series/Ch/page) group by Cat/Series and
      * chapters of one series never interleave with another's. A
      * trailing volume folder is dropped (vol is its own key). */
-    {
-        const char *unit = (src == parent && parent[0]) ? NULL : comp;
+    if (!parent[0]) {
+        /* Loose file under manga/: series is the stem minus its
+         * trailing chapter number ("Series 010.cbz" -> "Series",
+         * "001.cbz" -> "" so the chapter number orders them). */
+        size_t sl = strlen(comp);
+        if (order_is_archive(comp)) {
+            const char *dot = strrchr(comp, '.');
+            if (dot) sl = (size_t)(dot - comp);
+        }
+        while (sl > 0 && comp[sl - 1] >= '0' && comp[sl - 1] <= '9') sl--;
+        if (sl > 1 && comp[sl - 1] == '.' &&
+            comp[sl - 2] >= '0' && comp[sl - 2] <= '9') {
+            sl--;   /* "1.5" fraction dot */
+            while (sl > 0 && comp[sl - 1] >= '0' && comp[sl - 1] <= '9')
+                sl--;
+        }
+        while (sl > 0 && (comp[sl - 1] == ' ' || comp[sl - 1] == '-' ||
+                          comp[sl - 1] == '_' || comp[sl - 1] == '.'))
+            sl--;
+        if (sl >= sizeof(out->series)) sl = sizeof(out->series) - 1;
+        memcpy(out->series, comp, sl);
+        out->series[utf8_trim_partial(out->series, sl)] = '\0';
+    } else {
+        const char *unit = (src == parent) ? NULL : comp;
         const char *end;
         if (unit) {
             end = unit > rest + 1 ? unit - 1 : rest;
@@ -460,12 +596,16 @@ bool picco_manga_order_key(const char *path, picco_manga_order_t *out)
         }
         if (sl >= sizeof(out->series)) sl = sizeof(out->series) - 1;
         memcpy(out->series, rest, sl);
-        out->series[sl] = '\0';
+        out->series[utf8_trim_partial(out->series, sl)] = '\0';
     }
-    out->special = (order_contains_ci(src, "extra") ||
-                    order_contains_ci(src, "omake") ||
-                    order_contains_ci(src, "special") ||
-                    order_contains_ci(src, "bonus")) ? 1 : 0;
+    out->special = (order_contains_ci(parent, "extra") ||
+                    order_contains_ci(parent, "omake") ||
+                    order_contains_ci(parent, "special") ||
+                    order_contains_ci(parent, "bonus") ||
+                    order_contains_ci(comp, "extra") ||
+                    order_contains_ci(comp, "omake") ||
+                    order_contains_ci(comp, "special") ||
+                    order_contains_ci(comp, "bonus")) ? 1 : 0;
     return true;
 }
 

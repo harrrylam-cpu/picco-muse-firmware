@@ -148,6 +148,71 @@ int main(void)
         CHECK(p.remaining_s == PICCO_POMO_LONG_BREAK_S - 1);
     }
 
+    /* Bare-number chapter files/folders key their chapter (they
+     * all tied at -1 before, so order was arbitrary). */
+    CHECK(picco_manga_order_key("manga/Series/001.cbz", &a));
+    CHECK(a.chap_x100 == 100 && strcmp(a.series, "Series") == 0);
+    CHECK(picco_manga_order_key("manga/Series/002.cbz", &b));
+    CHECK(picco_manga_order_cmp(&a, &b) < 0);
+    CHECK(picco_manga_order_key("manga/Series/Series 010.cbz", &a));
+    CHECK(a.chap_x100 == 1000);
+    CHECK(picco_manga_order_key("manga/Series/1.5.cbz", &a));
+    CHECK(a.chap_x100 == 150);
+    CHECK(picco_manga_order_key("manga/Kaiju No. 8/010.cbz", &a));
+    CHECK(a.chap_x100 == 1000);   /* last number, not the series' 8 */
+    CHECK(picco_manga_order_key("manga/Series/Vol.2/001.cbz", &a));
+    CHECK(a.vol_x100 == 200 && a.chap_x100 == 100);
+    CHECK(strcmp(a.series, "Series") == 0);
+    CHECK(picco_manga_order_key("manga/Series/010/001.jpg", &a));
+    CHECK(a.chap_x100 == 1000 && strcmp(a.series, "Series") == 0);
+    /* Page numbers are not chapters; dates are not chapters. */
+    CHECK(picco_manga_order_key("manga/Series/001.jpg", &a));
+    CHECK(a.chap_x100 == -1);
+    CHECK(picco_manga_order_key("manga/Series/Ch.5/003.jpg", &a));
+    CHECK(a.chap_x100 == 500);
+    CHECK(picco_manga_order_key("manga/Series/2024-01-15.cbz", &a));
+    CHECK(a.chap_x100 == -1);
+    /* Loose files under manga/: number orders, stem is series. */
+    CHECK(picco_manga_order_key("manga/002.cbz", &a));
+    CHECK(picco_manga_order_key("manga/010.cbz", &b));
+    CHECK(a.chap_x100 == 200 && picco_manga_order_cmp(&a, &b) < 0);
+    CHECK(picco_manga_order_key("manga/Naruto 001.cbz", &a));
+    CHECK(strcmp(a.series, "Naruto") == 0 && a.chap_x100 == 100);
+    /* On-card scan paths key the same as manifest paths. */
+    CHECK(picco_manga_order_key("/sdcard/manga/Series/003.cbz", &a));
+    CHECK(a.chap_x100 == 300 && strcmp(a.series, "Series") == 0);
+    CHECK(!picco_manga_order_key("books/Series/001.cbz", &a));
+    CHECK(picco_manga_order_key("manga/Series/Extra.cbz", &a));
+    CHECK(a.special == 1);
+
+    /* Highlight cut at small caps still ellipsizes, no trailing
+     * space; invalid UTF-8 in a title becomes one '?'. */
+    {
+        char out[64];
+        picco_highlight_clean("hello world foo bar", out, 15);
+        CHECK(strcmp(out, "hello...") == 0);
+        picco_highlight_clean("hello world foo bar", out, 17);
+        CHECK(strcmp(out, "hello world...") == 0);
+        picco_highlight_clean("hello world", out, sizeof(out));
+        CHECK(strcmp(out, "hello world") == 0);
+        size_t n = picco_highlight_format("Bad \xff\xfe Title", 50,
+                                          "quote \xff here", out,
+                                          sizeof(out));
+        CHECK(n == strlen(out));
+        CHECK(strcmp(out, "Bad ? Title | 50% | quote ? here") == 0);
+    }
+    /* Sync ETA/rate survive big-library arithmetic. */
+    {
+        int rate = 0;
+        CHECK(picco_sync_eta(1, 100000000, 1000000, &rate) == 86400);
+        CHECK(picco_sync_eta(200000000, 200000001, 1, &rate) == 0);
+        CHECK(rate > 0);
+        char out[72];
+        picco_sync_progress_text(out, sizeof(out), -5, -1, 10);
+        CHECK(strstr(out, "-") == NULL || out[0] != '-');
+        CHECK(strncmp(out, "0 of 0", 6) == 0);
+    }
+
     if (failures) {
         printf("picco_focus: %d failures\n", failures);
         return 1;
