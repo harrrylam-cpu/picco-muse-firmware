@@ -1184,8 +1184,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
             if (sf) fclose(sf);
             picco_md_img_t kind = picco_md_sniff_image(head, hn);
             free(head);
-            if (kind != PICCO_MD_IMG_JPEG_OTHER &&
-                kind != PICCO_MD_IMG_PNG_INTERLACED)
+            if (kind != PICCO_MD_IMG_JPEG_OTHER) /* Adam7 decodes */
                 return true;
             ESP_LOGW(TAG, "cached image undecodable kind=%d, refetch",
                      (int)kind);
@@ -1234,8 +1233,7 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         picco_md_img_t kind = picco_md_sniff_image(head, hn);
         free(head);
         ESP_LOGI(TAG, "image sniff kind=%d", (int)kind);
-        if (kind == PICCO_MD_IMG_JPEG_OTHER ||
-            kind == PICCO_MD_IMG_PNG_INTERLACED) {
+        if (kind == PICCO_MD_IMG_JPEG_OTHER) {
             ESP_LOGW(TAG, "image undecodable kind=%d, %s",
                      (int)kind,
                      attempt == 0 ? "trying direct" : "skipping");

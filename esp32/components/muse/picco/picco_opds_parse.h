@@ -20,6 +20,14 @@ static inline void picco_opds_xml_decode(char *s)
         else if (!strcmp(ent, "gt")) cp = '>';
         else if (!strcmp(ent, "quot")) cp = '"';
         else if (!strcmp(ent, "apos")) cp = '\'';
+        else if (!strcmp(ent, "nbsp")) cp = ' ';
+        else if (!strcmp(ent, "mdash")) cp = 0x2014;
+        else if (!strcmp(ent, "ndash")) cp = 0x2013;
+        else if (!strcmp(ent, "hellip")) cp = 0x2026;
+        else if (!strcmp(ent, "lsquo")) cp = 0x2018;
+        else if (!strcmp(ent, "rsquo")) cp = 0x2019;
+        else if (!strcmp(ent, "ldquo")) cp = 0x201C;
+        else if (!strcmp(ent, "rdquo")) cp = 0x201D;
         else if (ent[0] == '#') {
             cp = 0;
             const char *p = ent + 1;
@@ -92,6 +100,13 @@ static inline void picco_opds_collapse_dots(char *url)
     char *path = scheme ? strchr(scheme + 3, '/') : url;
     if (!path) return;
     char *q = path + strcspn(path, "?#");
+    /* Count before detaching the query: an early return after
+     * *q='\0' would silently drop a signed URL's token. */
+    {
+        int slashes = 0;
+        for (const char *t = path; t < q; t++) if (*t == '/') slashes++;
+        if (slashes > 64) return;
+    }
     char query[256];
     size_t qlen = strlen(q);
     if (qlen >= sizeof(query)) return; /* leave as-is */
@@ -101,13 +116,7 @@ static inline void picco_opds_collapse_dots(char *url)
     char *segs[64];
     int nseg = 0;
     char *p = path;
-    /* More than 64 segments: leave the URL untouched rather than
-     * rebuilding it from the first 64 and silently dropping the tail. */
-    {
-        int slashes = 0;
-        for (const char *t = path; t < q; t++) if (*t == '/') slashes++;
-        if (slashes > 64) return;
-    }
+    /* >64 segments handled above: leave URL (and query) untouched. */
     while (*p && nseg < 64) {
         char *slash = strchr(p + 1, '/');
         segs[nseg++] = p;
@@ -158,11 +167,59 @@ static inline bool picco_opds_resolve(const char *base, const char *href,
 {
     out[0] = '\0';
     if (!base || !href || !href[0] || cap < 8) return false;
-    /* Spaces/controls in either URL would corrupt the request line. */
-    for (const char *t = href; *t; t++)
-        if ((unsigned char)*t <= ' ' || *t == 0x7f) return false;
     for (const char *t = base; *t; t++)
         if ((unsigned char)*t <= ' ' || *t == 0x7f) return false;
+    /* Self-hosted catalogs emit raw spaces/UTF-8 hrefs: percent-
+     * encode instead of dropping the entry. Fragment is never sent
+     * to a server, so strip it (a fragment-only href is this page). */
+    char enc_buf[512];
+    {
+        size_t j = 0;
+        for (const unsigned char *t = (const unsigned char *)href;
+             *t && *t != '#'; t++) {
+            if (*t < ' ' || *t == 0x7f) return false;
+            if (*t == ' ' || *t == '"' || *t == '<' || *t == '>' ||
+                *t >= 0x80) {
+                if (j + 3 >= sizeof(enc_buf)) return false;
+                static const char hexd[] = "0123456789ABCDEF";
+                enc_buf[j++] = '%';
+                enc_buf[j++] = hexd[*t >> 4];
+                enc_buf[j++] = hexd[*t & 15];
+            } else {
+                if (j + 1 >= sizeof(enc_buf)) return false;
+                enc_buf[j++] = (char)*t;
+            }
+        }
+        enc_buf[j] = '\0';
+        if (!j) return false;
+        href = enc_buf;
+    }
+    /* Foreign scheme (ftp:, urn:, mailto:) is not a relative path. */
+    {
+        const char *colon = strchr(href, ':');
+        const char *slash = strchr(href, '/');
+        const char *ques = strchr(href, '?');
+        if (colon && colon > href &&
+            (!slash || colon < slash) && (!ques || colon < ques)) {
+            bool scheme = (href[0] >= 'a' && href[0] <= 'z') ||
+                          (href[0] >= 'A' && href[0] <= 'Z');
+            for (const char *t = href + 1; scheme && t < colon; t++) {
+                char c = *t;
+                scheme = (c >= 'a' && c <= 'z') ||
+                         (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') ||
+                         c == '+' || c == '-' || c == '.';
+            }
+            if (scheme) {
+                size_t sl = (size_t)(colon - href);
+                bool http = (sl == 4 || sl == 5);
+                const char *want = sl == 5 ? "https" : "http";
+                for (size_t i = 0; http && i < sl; i++)
+                    if ((href[i] | 0x20) != want[i]) http = false;
+                if (!http) return false;
+            }
+        }
+    }
     char tmp[512];
     const char *scheme_end = strstr(base, "://");
     /* Scheme names are case-insensitive: "HTTPS://..." is absolute,
@@ -285,4 +342,74 @@ static inline const char *picco_opds_download_ext(const char *href)
         if (m) return exts[k];
     }
     return "epub";
+}
+
+/* Case-insensitive substring (MIME types / rels arrive in any case). */
+static inline bool picco_opds_contains_ci(const char *hay,
+                                          const char *needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nl = strlen(needle);
+    for (const char *h = hay; *h; h++) {
+        size_t i = 0;
+        while (i < nl && h[i] &&
+               (h[i] | 0x20) == (needle[i] | 0x20)) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+/* Rank a download link: higher wins, 0 = not a readable download.
+ * Open-access epub/cbz beats PDF beats a sample/borrow/buy link;
+ * DRM (.acsm), mobi and audio never win (they only failed the
+ * magic check as a mystery "Download failed"). */
+static inline int picco_opds_link_score(const char *type,
+                                        const char *rel,
+                                        const char *href)
+{
+    if (picco_opds_contains_ci(type, "acsm") ||
+        picco_opds_contains_ci(type, "adept") ||
+        picco_opds_contains_ci(href, ".acsm") ||
+        picco_opds_contains_ci(type, "mobi") ||
+        picco_opds_contains_ci(type, "audio") ||
+        picco_opds_contains_ci(type, "image/"))
+        return 0;
+    int score = 0;
+    if (picco_opds_contains_ci(type, "epub") ||
+        picco_opds_contains_ci(type, "cbz") ||
+        picco_opds_contains_ci(type, "comicbook"))
+        score = 40;
+    else if (picco_opds_contains_ci(type, "pdf"))
+        score = 30;
+    else if (picco_opds_contains_ci(rel, "acquisition")) {
+        const char *ext = picco_opds_download_ext(href);
+        /* download_ext defaults epub, so only trust an explicit
+         * suffix here. */
+        size_t hl = href ? strcspn(href, "?#") : 0;
+        if (hl >= 4 && href[hl - 4] == '.')
+            score = strcmp(ext, "pdf") == 0 ? 25 : 35;
+        else
+            score = 10; /* extensionless acquisition: try it */
+    }
+    if (!score) return 0;
+    if (picco_opds_contains_ci(rel, "open-access")) score += 5;
+    if (picco_opds_contains_ci(rel, "sample")) score -= 25;
+    if (picco_opds_contains_ci(rel, "borrow") ||
+        picco_opds_contains_ci(rel, "buy")) score -= 20;
+    return score > 0 ? score : 1;
+}
+
+/* Atom sub-feed fallback: a section link, never self/search/paging
+ * (tapping those reloaded the same list). No rel is accepted:
+ * some catalogs omit it on navigation links. */
+static inline bool picco_opds_atom_fallback_ok(const char *type,
+                                               const char *rel)
+{
+    if (!picco_opds_contains_ci(type, "atom+xml")) return false;
+    if (!rel || !rel[0]) return true;
+    if (picco_opds_contains_ci(rel, "subsection") ||
+        picco_opds_contains_ci(rel, "alternate") ||
+        picco_opds_contains_ci(rel, "catalog"))
+        return true;
+    return false;
 }

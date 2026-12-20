@@ -120,16 +120,16 @@ int main(void)
     CHECK(strcmp(buf, "Ch.0010.50 (en)") == 0);
     f = mk("", "Box", 3, false);
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
-    CHECK(strcmp(buf, "Oneshot (en) [Box]") == 0);
+    CHECK(strcmp(buf, "Oneshot - id--Box (en) [Box]") == 0);
     /* Named extras keep their name: no folder collision with the
      * oneshot or with each other. */
     f = mk("extra", "Box", 3, false);
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
-    CHECK(strcmp(buf, "Ch.extra (en) [Box]") == 0);
+    CHECK(strcmp(buf, "Ch.extra - id-extra (en) [Box]") == 0);
     f = mk("10a", "Box", 3, false);
     snprintf(f.volume, sizeof(f.volume), "2");
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
-    CHECK(strcmp(buf, "Vol.02 Ch.10a (en) [Box]") == 0);
+    CHECK(strcmp(buf, "Vol.02 Ch.10a - id-10a-B (en) [Box]") == 0);
     CHECK(!picco_md_chapter_folder(&f, buf, 4) && buf[0] == '\0');
 
     /* Page URLs: https only, single components only. */
@@ -236,6 +236,48 @@ int main(void)
     CHECK(!picco_md_api_url_ok("https://api.mangadex.org\\@evil.com"));
     CHECK(!picco_md_api_url_ok(""));
     CHECK(!picco_md_api_url_ok(NULL));
+
+    /* Three-decimal chapters are distinct from the whole chapter:
+     * no dedupe collapse, no shared folder, sort between. */
+    picco_md_chapter_t milli[3] = { mk("10", "A", 20, false),
+                                    mk("10.005", "A", 20, false),
+                                    mk("10.5", "A", 20, false) };
+    CHECK(picco_md_dedupe_chapters(milli, 3) == 3);
+    picco_md_sort_chapters(milli, 3);
+    CHECK(strcmp(milli[1].chapter, "10.005") == 0);
+    f = mk("10.005", "", 3, false);
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Ch.0010.005 (en)") == 0);
+    f = mk("10.", "", 3, false);
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Ch.10 - id-10.- (en)") == 0);
+
+    /* Oneshot/extra identity: title distinguishes folders and
+     * dedupe keys; same-label different-title extras both survive. */
+    picco_md_chapter_t ex[2] = { mk("extra", "Box", 10, false),
+                                 mk("extra", "Box", 12, false) };
+    snprintf(ex[0].title, sizeof(ex[0].title), "Beach Day");
+    snprintf(ex[1].title, sizeof(ex[1].title), "Pool Day");
+    snprintf(ex[1].id, sizeof(ex[1].id), "other-id");
+    CHECK(picco_md_dedupe_chapters(ex, 2) == 2);
+    CHECK(picco_md_chapter_folder(&ex[0], buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Ch.extra - Beach Day (en) [Box]") == 0);
+    f = mk("", "Box", 3, false);
+    snprintf(f.title, sizeof(f.title), "Side Story");
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Oneshot - Side Story (en) [Box]") == 0);
+
+    /* Sort total order with missing volumes (was non-transitive):
+     * no-vol first, then Vol.1, then Vol.2. */
+    picco_md_chapter_t cyc[3] = { mk("1", "A", 1, false),
+                                  mk("2", "A", 1, false),
+                                  mk("3", "A", 1, false) };
+    snprintf(cyc[0].volume, sizeof(cyc[0].volume), "2");
+    snprintf(cyc[2].volume, sizeof(cyc[2].volume), "1");
+    picco_md_sort_chapters(cyc, 3);
+    CHECK(strcmp(cyc[0].chapter, "2") == 0 && !cyc[0].volume[0]);
+    CHECK(strcmp(cyc[1].volume, "1") == 0);
+    CHECK(strcmp(cyc[2].volume, "2") == 0);
 
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;

@@ -485,7 +485,8 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
                         : "Out of memory");
         return -1;
     }
-    bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG;
+    bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
+                     img == PICCO_MD_IMG_PNG_INTERLACED; /* Adam7 ok */
     if (!decodable) {
         remove(part);
         comics_err(err, err_cap,
@@ -501,7 +502,9 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     /* Name it for what it is, not what the URL claimed. */
     {
         char *dot = strrchr(dest, '.');
-        const char *real_ext = img == PICCO_MD_IMG_PNG ? ".png" : ".jpg";
+        const char *real_ext = (img == PICCO_MD_IMG_PNG ||
+                                img == PICCO_MD_IMG_PNG_INTERLACED)
+                                   ? ".png" : ".jpg";
         if (!dot || strlcpy(dot, real_ext, dest_cap - (size_t)(dot - dest)) >=
                         dest_cap - (size_t)(dot - dest)) {
             remove(part);

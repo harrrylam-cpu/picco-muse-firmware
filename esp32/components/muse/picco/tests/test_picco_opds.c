@@ -62,7 +62,7 @@ int main(void)
     {
         char out[224];
         assert(!picco_opds_resolve(b, "https:///a.epub", out, sizeof(out)));
-        assert(!picco_opds_resolve(b, "a b.epub", out, sizeof(out)));
+        assert(picco_opds_resolve(b, "a b.epub", out, sizeof(out)));
     }
     /* >64 path segments: dots collapse must not drop the tail. */
     {
@@ -104,6 +104,46 @@ int main(void)
     assert(!strcmp(picco_opds_download_ext("https://h/a.epub"), "epub"));
     assert(!strcmp(picco_opds_download_ext("https://h/dl?id=3"), "epub"));
     assert(!strcmp(picco_opds_download_ext("https://h/x.pdfx"), "epub"));
+    /* >64 segments: query token survives dot-collapse bail-out. */
+    {
+        char href[512] = "";
+        for (int i = 0; i < 70; i++) strcat(href, "/s");
+        strcat(href, "/../x.epub?token=abc");
+        char out[512];
+        assert(picco_opds_resolve("https://h.example/", href, out, sizeof(out)));
+        assert(strstr(out, "?token=abc") != NULL);
+    }
+    /* Raw space/UTF-8 hrefs encode; foreign schemes and fragment-only
+     * hrefs reject; fragment stripped from real links. */
+    res(b, "my book.epub", "https://standardebooks.org/feeds/opds/my%20book.epub");
+    res(b, "book.epub#chap1", "https://standardebooks.org/feeds/opds/book.epub");
+    {
+        char out[224];
+        assert(!picco_opds_resolve(b, "ftp://x/y.epub", out, sizeof(out)));
+        assert(!picco_opds_resolve(b, "urn:isbn:123", out, sizeof(out)));
+        assert(!picco_opds_resolve(b, "#frag", out, sizeof(out)));
+    }
+    dec("a&nbsp;b &mdash; c &rsquo;d", "a b \xe2\x80\x94 c \xe2\x80\x99" "d");
+    /* Link ranking: open-access epub > pdf > sample; DRM/audio out;
+     * MIME case forgiven; atom self/search never a section. */
+    assert(picco_opds_link_score("application/epub+zip",
+        "http://opds-spec.org/acquisition/open-access", "a.epub") >
+        picco_opds_link_score("application/pdf",
+        "http://opds-spec.org/acquisition", "a.pdf"));
+    assert(picco_opds_link_score("Application/EPUB+ZIP",
+        "http://opds-spec.org/acquisition", "a") > 0);
+    assert(picco_opds_link_score("application/epub+zip",
+        "http://opds-spec.org/acquisition/sample", "a.epub") <
+        picco_opds_link_score("application/pdf",
+        "http://opds-spec.org/acquisition", "a.pdf"));
+    assert(picco_opds_link_score("application/vnd.adobe.adept+xml",
+        "http://opds-spec.org/acquisition", "a.acsm") == 0);
+    assert(picco_opds_link_score("audio/mpeg",
+        "http://opds-spec.org/acquisition", "a.mp3") == 0);
+    assert(picco_opds_atom_fallback_ok("application/atom+xml",
+        "subsection"));
+    assert(!picco_opds_atom_fallback_ok("application/atom+xml", "self"));
+    assert(!picco_opds_atom_fallback_ok("application/atom+xml", "search"));
     printf("opds parse tests ok\n");
     return 0;
 }

@@ -92,7 +92,7 @@ void picco_opds_init(void)
                                     tm->valuestring,
                                     sizeof(s_servers[s_server_count].search_tmpl));
                             tmpl_ok = true;
-                        } else if (!cJSON_IsString(tm) || !tm->valuestring[0]) {
+                        } else { /* invalid tmpl: default, don't drop catalog */
                             tmpl_ok = opds_default_tmpl(
                                 ur->valuestring,
                                 s_servers[s_server_count].search_tmpl,
@@ -264,6 +264,8 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
      * as MangaDex); a real status is reported at once. */
     static const char *alpn[] = {"http/1.1", NULL};
     opds_buf_t body = {0};
+    char final_url[640];
+    strlcpy(final_url, url, sizeof(final_url));
     for (int attempt = 0; attempt < 3; attempt++) {
         if (attempt) vTaskDelay(pdMS_TO_TICKS(attempt == 1 ? 800 : 2000));
         free(body.buf);
@@ -284,6 +286,14 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         if (!cli) { free(body.buf); return ESP_ERR_NO_MEM; }
         esp_err_t err = esp_http_client_perform(cli);
         int code = esp_http_client_get_status_code(cli);
+        /* Relative hrefs resolve against where redirects landed,
+         * not the pre-redirect catalog URL. */
+        if (err == ESP_OK && code == 200) {
+            char got[640];
+            if (esp_http_client_get_url(cli, got, sizeof(got)) == ESP_OK &&
+                picco_opds_url_ok(got))
+                strlcpy(final_url, got, sizeof(final_url));
+        }
         esp_http_client_cleanup(cli);
         if (err == ESP_OK && code == 200 && body.buf) break;
         ESP_LOGW(TAG, "fetch try %d %s: %s, HTTP %d", attempt + 1, url,
@@ -311,11 +321,12 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         picco_opds_clean_text(e->title);
         picco_opds_clean_text(e->author);
 
-        /* Prefer epub/cbz acquisition; a PDF/other acquisition link is
-         * only a fallback (keep scanning for epub/cbz), then sub-feed. */
+        /* Best-ranked readable download wins (open-access epub
+         * over sample/borrow/DRM), then a real sub-feed link. */
         const char *lp = p;
         char fallback_href[224] = {0};
         char acq_href[224] = {0};
+        int best_score = 0;
         while ((lp = find_tag(lp, end, "<link")) != NULL && lp < end) {
             const char *le = strchr(lp, '>');
             if (!le || le > end) break;
@@ -324,16 +335,17 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
             extract_attr(lp, le, "type", type, sizeof(type));
             extract_attr(lp, le, "rel", rel, sizeof(rel));
             if (fits && href[0]) {
-                if (strstr(type, "epub") || strstr(type, "cbz")) {
-                    if (picco_opds_resolve(url, href, e->href, sizeof(e->href))) {
-                        e->is_download = true;
-                        break;
-                    }
-                    /* unresolvable epub link: keep scanning */
-                } else if (!acq_href[0] && strstr(rel, "acquisition")) {
-                    picco_opds_resolve(url, href, acq_href, sizeof(acq_href));
-                } else if (!fallback_href[0] && strstr(type, "atom+xml")) {
-                    picco_opds_resolve(url, href, fallback_href, sizeof(fallback_href));
+                int score = picco_opds_link_score(type, rel, href);
+                char resolved[224];
+                if (score > best_score &&
+                    picco_opds_resolve(final_url, href, resolved,
+                                       sizeof(resolved))) {
+                    best_score = score;
+                    strlcpy(acq_href, resolved, sizeof(acq_href));
+                } else if (!fallback_href[0] &&
+                           picco_opds_atom_fallback_ok(type, rel)) {
+                    picco_opds_resolve(final_url, href, fallback_href,
+                                       sizeof(fallback_href));
                 }
             }
             lp = le + 1;
@@ -366,7 +378,8 @@ static bool url_encode(const char *src, char *dst, size_t cap)
         if (isalnum(c) || c == '-' || c == '_' || c == '.') {
             dst[j++] = (char)c;
         } else if (c == ' ') {
-            dst[j++] = '+';
+            /* %20, not '+': templates may put {q} in a path segment. */
+            dst[j++] = '%'; dst[j++] = '2'; dst[j++] = '0';
         } else {
             dst[j++] = '%';
             dst[j++] = hex[c >> 4];
@@ -436,8 +449,11 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     snprintf(path, sizeof(path), "/sdcard/%s/%s.%s",
              is_cbz ? "manga" : "books", safe, ext);
 
+    static const char *dl_alpn[] = {"http/1.1", NULL};
     esp_http_client_config_t cfg = {
         .url = entry->href,
+        .user_agent = "PiccoMuse/0.1 (BOOX Picco e-reader)",
+        .alpn_protos = dl_alpn,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
         .buffer_size_tx = 2048,
@@ -497,7 +513,10 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
     /* Same sanitized title but a different size = a different book: keep
      * both by suffixing a short href hash instead of overwriting. */
     struct stat st;
-    if (want > 0 && stat(path, &st) == 0 && st.st_size != (off_t)want) {
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+        (want <= 0 || st.st_size != (off_t)want)) {
+        /* Unknown length proves nothing: never overwrite a
+         * same-title copy on a guess. */
         uint32_t h = 2166136261u;
         for (const char *p = entry->href; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
         char alt[192];

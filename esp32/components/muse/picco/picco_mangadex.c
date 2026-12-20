@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int32_t chapter_x100(const char *s);
+static int32_t chapter_x1000(const char *s);
 
 /* Is candidate a better release of the same chapter than current? */
 static bool better(const picco_md_chapter_t *cand,
@@ -24,8 +24,8 @@ static bool better(const picco_md_chapter_t *cand,
 static bool volume_matches(const char *a, const char *b, bool exact_only)
 {
     if (!a[0] || !b[0]) return !exact_only;
-    int32_t ax = chapter_x100(a);
-    int32_t bx = chapter_x100(b);
+    int32_t ax = chapter_x1000(a);
+    int32_t bx = chapter_x1000(b);
     if (ax >= 0 && bx >= 0) return ax == bx;
     return strcmp(a, b) == 0;
 }
@@ -51,16 +51,19 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
             continue;
         }
         size_t slot = out;
-        int32_t ix = chapter_x100(ch[i].chapter);
+        int32_t ix = chapter_x1000(ch[i].chapter);
         /* Prefer an exact-volume slot; only fall back to a slot (or a
          * candidate) with no volume, so an unlabelled release cannot
          * swallow two different volumes' chapters. */
         for (int pass = 0; pass < 2 && slot == out; pass++) {
             for (size_t j = 0; j < out; j++) {
-                int32_t jx = chapter_x100(ch[j].chapter);
+                int32_t jx = chapter_x1000(ch[j].chapter);
                 bool same = (ix >= 0 && jx >= 0)
                                 ? ix == jx
-                                : strcmp(ch[j].chapter, ch[i].chapter) == 0;
+                                : strcmp(ch[j].chapter, ch[i].chapter) == 0 &&
+                                  strcmp(ch[j].title, ch[i].title) == 0;
+                /* Named extras: same label, different titles are
+                 * different chapters, not releases. */
                 if (same &&
                     volume_matches(ch[j].volume, ch[i].volume, pass == 0)) {
                     slot = j;
@@ -82,8 +85,11 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
     return out;
 }
 
-/* Chapter number x100, or -1 when not numeric. "10.5" -> 1050. */
-static int32_t chapter_x100(const char *s)
+/* Chapter number x1000, or -1 when not numeric. "10.5" -> 10500.
+ * Three decimals kept: "10.005" is a different chapter from "10",
+ * and collapsing them overwrote one folder with the other. A
+ * trailing dot with no digits ("10.") is not numeric. */
+static int32_t chapter_x1000(const char *s)
 {
     if (!s || !*s) return -1;
     int32_t whole = 0;
@@ -99,16 +105,17 @@ static int32_t chapter_x100(const char *s)
     if (*s == '.') {
         s++;
         int digits = 0;
-        while (*s >= '0' && *s <= '9' && digits < 2) {
+        while (*s >= '0' && *s <= '9' && digits < 3) {
             frac = frac * 10 + (*s - '0');
             s++;
             digits++;
         }
-        if (digits == 1) frac *= 10;
-        while (*s >= '0' && *s <= '9') s++; /* extra precision ignored */
+        if (!digits) return -1; /* "10." keeps its own folder */
+        while (digits++ < 3) frac *= 10;
+        if (*s >= '0' && *s <= '9') return -1; /* >3 decimals: named */
     }
     if (*s != '\0') return -1;
-    return whole * 100 + frac;
+    return whole * 1000 + frac;
 }
 
 /* Is a strictly before b? Numeric chapters first, ordered by volume
@@ -117,12 +124,16 @@ static int32_t chapter_x100(const char *s)
 static bool chapter_before(const picco_md_chapter_t *a,
                            const picco_md_chapter_t *b)
 {
-    int32_t ax = chapter_x100(a->chapter);
-    int32_t bx = chapter_x100(b->chapter);
+    int32_t ax = chapter_x1000(a->chapter);
+    int32_t bx = chapter_x1000(b->chapter);
     if (ax < 0 || bx < 0) return ax >= 0 && bx < 0;
-    int32_t av = chapter_x100(a->volume);
-    int32_t bv = chapter_x100(b->volume);
-    if (av >= 0 && bv >= 0 && av != bv) return av < bv;
+    int32_t av = chapter_x1000(a->volume);
+    int32_t bv = chapter_x1000(b->volume);
+    /* Total order, missing volume = 0: comparing only when both
+     * labelled was non-transitive and left Vol.1 chapters last. */
+    int32_t avo = av >= 0 ? av : 0;
+    int32_t bvo = bv >= 0 ? bv : 0;
+    if (avo != bvo) return avo < bvo;
     if (ax != bx) return ax < bx;
     /* Same chapter number: a labelled volume before an unlabelled one. */
     return av >= 0 && bv < 0;
@@ -209,7 +220,7 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
     char group[48];
     picco_md_safe_name(ch->group, group, sizeof(group));
     bool has_group = ch->group[0] != '\0';
-    int32_t cx = chapter_x100(ch->chapter);
+    int32_t cx = chapter_x1000(ch->chapter);
 
     /* "Vol.01 " prefix, or "" when the volume is unknown. Non-numeric
      * volumes pass through safe_name instead of atoi mangling. */
@@ -231,18 +242,37 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
     /* Chapter part. Only an empty chapter is a oneshot: a named extra
      * ("extra", "10a") keeps its name so two extras from one group do
      * not download into the same folder and overwrite each other. */
-    char chpart[40];
-    if (cx >= 0 && cx % 100 == 0)
-        snprintf(chpart, sizeof(chpart), "Ch.%04d", (int)(cx / 100));
-    else if (cx >= 0)
+    char chpart[80];
+    if (cx >= 0 && cx % 1000 == 0)
+        snprintf(chpart, sizeof(chpart), "Ch.%04d", (int)(cx / 1000));
+    else if (cx >= 0 && cx % 10 == 0)
+        /* Keep the established two-decimal folder ("Ch.0010.50")
+         * so already-downloaded chapters keep their place. */
         snprintf(chpart, sizeof(chpart), "Ch.%04d.%02d",
-                 (int)(cx / 100), (int)(cx % 100));
-    else if (ch->chapter[0]) {
-        char safe[24];
-        picco_md_safe_name(ch->chapter, safe, sizeof(safe));
-        snprintf(chpart, sizeof(chpart), "Ch.%s", safe);
-    } else {
-        snprintf(chpart, sizeof(chpart), "Oneshot");
+                 (int)(cx / 1000), (int)((cx % 1000) / 10));
+    else if (cx >= 0)
+        snprintf(chpart, sizeof(chpart), "Ch.%04d.%03d",
+                 (int)(cx / 1000), (int)(cx % 1000));
+    else {
+        /* Identity beyond the label: two oneshots from one group
+         * shared a folder, second tap opened first one's pages. */
+        char ident[32] = "";
+        if (ch->title[0])
+            picco_md_safe_name(ch->title, ident, sizeof(ident));
+        else if (ch->id[0])
+            snprintf(ident, sizeof(ident), "%.8s", ch->id);
+        if (ch->chapter[0]) {
+            char safe[24];
+            picco_md_safe_name(ch->chapter, safe, sizeof(safe));
+            if (ident[0])
+                snprintf(chpart, sizeof(chpart), "Ch.%s - %s", safe, ident);
+            else
+                snprintf(chpart, sizeof(chpart), "Ch.%s", safe);
+        } else if (ident[0]) {
+            snprintf(chpart, sizeof(chpart), "Oneshot - %s", ident);
+        } else {
+            snprintf(chpart, sizeof(chpart), "Oneshot");
+        }
     }
 
     int w = has_group
@@ -847,16 +877,33 @@ static void md_copy_str(char *dst, size_t cap, const cJSON *v)
     }
 }
 
-/* Localized map: prefer en, then ja-ro, then the first entry.
+static bool md_usable_str(const cJSON *v)
+{
+    if (!cJSON_IsString(v) || !v->valuestring) return false;
+    for (const char *t = v->valuestring; *t; t++)
+        if (*t != ' ' && *t != '\t' && *t != '\n' && *t != '\r')
+            return true;
+    return false;
+}
+
+/* Localized map: prefer en, then ja-ro, then first usable entry.
  * Returns true when the picked title is the English one. */
 static bool md_localized(char *dst, size_t cap, const cJSON *map)
 {
     dst[0] = '\0';
     if (!cJSON_IsObject(map)) return false;
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(map, "en");
-    bool english = cJSON_IsString(v) && v->valuestring[0];
-    if (!english) v = cJSON_GetObjectItemCaseSensitive(map, "ja-ro");
-    if (!cJSON_IsString(v)) v = map->child;
+    bool english = md_usable_str(v);
+    if (!english) {
+        v = cJSON_GetObjectItemCaseSensitive(map, "ja-ro");
+        if (!md_usable_str(v)) {
+            /* Empty/whitespace en must not shadow a real ja title
+             * and drop the series from results. */
+            v = NULL;
+            for (const cJSON *c = map->child; c; c = c->next)
+                if (md_usable_str(c)) { v = c; break; }
+        }
+    }
     md_copy_str(dst, cap, v);
     return english && dst[0];
 }
@@ -1316,7 +1363,10 @@ static picco_md_img_t md_sniff_file(const char *path, uint8_t *head,
 
 static bool md_img_decodable(picco_md_img_t img, bool jpeg_magic)
 {
-    if (img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG) return true;
+    /* Reader decodes Adam7 PNG; skipping interlaced deleted and
+     * refetched those pages on every resume, never saving. */
+    if (img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
+        img == PICCO_MD_IMG_PNG_INTERLACED) return true;
     /* Unproven but plausibly baseline (SOF past the sniff head). */
     return img == PICCO_MD_IMG_UNKNOWN && jpeg_magic;
 }
@@ -1467,7 +1517,8 @@ static enum md_page_rc md_download_page(md_session_t *sess,
         return MD_PAGE_OK;
     }
     /* Name it for what it is, not what the feed claimed. */
-    const char *ext = img == PICCO_MD_IMG_PNG ? "png" : "jpg";
+    const char *ext = (img == PICCO_MD_IMG_PNG ||
+                       img == PICCO_MD_IMG_PNG_INTERLACED) ? "png" : "jpg";
     char dest[200];
     w = snprintf(dest, sizeof(dest), "%s/%03d.%s", dir, page_no, ext);
     if (w < 0 || (size_t)w >= sizeof(dest)) {

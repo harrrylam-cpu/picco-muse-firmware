@@ -270,8 +270,8 @@ static HubPage s_kb_return = HUB_HOME;
 static KbTarget s_kb_target = KB_NONE;
 static void (*s_open_settings_cb)(void) = nullptr;
 
-static picco_lib_t s_cur_lib = PICCO_LIB_NEWS;
-static char s_cur_dir[192] = "/sdcard/news";
+static picco_lib_t s_cur_lib = PICCO_LIB_BOOKS;
+static char s_cur_dir[192] = "/sdcard/books";
 /* PSRAM, not internal BSS: these two lists were ~37 KB of internal
  * RAM, starving TLS DMA (link.register held). Allocated in hub setup. */
 static picco_item_t *s_items;
@@ -1147,7 +1147,7 @@ static void open_stocks(void);
 static void pet_load(void);            /* Dash World page (HUB_PET) */
 static void pet_flush(void);           /* persist throttled tap XP/stats */
 static void scan_apps(void);
-static bool open_app(int i);
+static bool open_app(int i, bool count_use = true);
 static void open_comics(void);
 static void open_reddit(int mode);
 static void start_reddit_search(const char *query);
@@ -1308,10 +1308,10 @@ static QueueHandle_t s_key_q = nullptr;
  * frees up (Ask stays) goes to Updates, previously buried in Connect. */
 enum HomeItem {
     HI_CONTINUE = 0,
-    HI_TODAY, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
+    HI_MANGADEX, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
     HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
     HI_CATALOG, HI_APPS_STORE, HI_SEARCH, HI_REDDIT,
-    HI_ASKREDDIT, HI_RPICS, HI_LIGHT, HI_WEATHER,
+    HI_ASKREDDIT, HI_TIMER, HI_LIGHT, HI_WEATHER,
     /* Bottom strip (Harry): Connect Settings Sync Updates Sleep */
     HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_UPDATES, HI_SLEEP,
     HI_COUNT
@@ -1334,7 +1334,7 @@ static int s_counts[3] = {0, 0, 0};     /* news, books, manga */
 static int s_connect_focus = 0;
 
 /* Apps and the Store */
-struct AppEntry { char path[96]; char name[48]; char type[16]; };
+struct AppEntry { char path[96]; char name[48]; char type[16]; uint16_t uses; };
 #define PICCO_APP_MAX 64
 static EXT_RAM_BSS_ATTR AppEntry s_apps[PICCO_APP_MAX];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
@@ -2055,7 +2055,7 @@ static bool s_counts_scan_mounted = false;
 static int s_counts_upload_seen = 0;
 static void refresh_counts(bool force_scan = false)
 {
-    { int b = 4096; s_counts[0] = count_recursive("/sdcard/news", 1, &b); }
+    s_counts[0] = 0; /* RSS lane removed: no news-folder scan */
     if (picco_upload_count() != s_counts_upload_seen) {
         s_counts_upload_seen = picco_upload_count();
         force_scan = true;   /* phone upload landed files */
@@ -2755,10 +2755,15 @@ static void load_ui_state(void)
     s_doc_left_chars = left < -1 ? -1 : left > 100000000 ? 100000000 : left;
     nvs_close(h);
 
-    s_cur_lib = (picco_lib_t)(lib <= PICCO_LIB_RECENT && lib != PICCO_LIB_MUSE ? lib : 0);
+    /* Today/RSS lane removed: old saved NEWS state lands in Books. */
+    s_cur_lib = (picco_lib_t)(lib <= PICCO_LIB_RECENT && lib != PICCO_LIB_MUSE &&
+                              lib != PICCO_LIB_NEWS ? lib : PICCO_LIB_BOOKS);
+    if (lib == PICCO_LIB_NEWS) strlcpy(s_cur_dir, "/sdcard/books", sizeof(s_cur_dir));
+    if (strncmp(s_doc_path, "/sdcard/news/", 13) == 0)
+        forget_continue_doc(); /* Continue must not reopen the removed lane */
     strlcpy(s_list_title,
             s_cur_lib == PICCO_LIB_BOOKS ? "Books" : s_cur_lib == PICCO_LIB_MANGA ? "Manga"
-            : s_cur_lib == PICCO_LIB_RECENT ? "Favorites + Recent" : "Today - News",
+            : s_cur_lib == PICCO_LIB_RECENT ? "Favorites + Recent" : "Books",
             sizeof(s_list_title));
     memset(s_item_fav, 0, sizeof(s_item_fav));
     s_home_focus = hf < HI_COUNT ? hf : 0;
@@ -2821,7 +2826,7 @@ static void load_ui_state(void)
             if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
                 strcmp(s_apps[i].type, s_resume_app) == 0) {
                 s_apps_focus = i;
-                opened = open_app(i);
+                opened = open_app(i, false); /* resume is not a use */
                 break;
             }
         }
@@ -3275,8 +3280,7 @@ static void search_build_index(void)
         search_scan_dir("/sdcard/books", 2);
         search_scan_dir("/sdcard/manga", 2);
     }
-    search_scan_dir("/sdcard/news", 1);
-    ESP_LOGI("picco.hub", "search index: %d entries (books+manga+news)", s_search_n);
+    ESP_LOGI("picco.hub", "search index: %d entries (books+manga)", s_search_n);
 }
 static void search_filter_live(void)
 {
@@ -4969,10 +4973,10 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
 
 static const char *const HOME_LABELS[HI_COUNT] = {
     "Continue",
-    "Today", "Books", "Manga", "Fav/Recent",
+    "MangaDex", "Books", "Manga", "Fav/Recent",
     "Dash News", "Ask", "Dash", "Comics",
     "Catalog", "Apps", "Search", "Reddit",
-    "AskReddit", "r/pics", "Light", "Weather",
+    "AskReddit", "Timer", "Light", "Weather",
     "Connect", "Settings", "Sync", "Updates", "Sleep",
 };
 
@@ -5091,16 +5095,16 @@ static void render_home(Screen &screen)
      * rounded tiles, glyph over label, count badge top-right. */
     {
         static const uint8_t *const APP_ICONS[16] = {
-            PICCO_ICON_NEWS, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
+            PICCO_ICON_MANGA, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
             PICCO_ICON_FACE, PICCO_ICON_MUSE, PICCO_ICON_FACE, PICCO_ICON_COMICS,
             PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_REDDIT,
-            PICCO_ICON_ASKREDDIT, PICCO_ICON_PICS, PICCO_ICON_LIGHT, PICCO_ICON_WEATHER,
+            PICCO_ICON_ASKREDDIT, PICCO_ICON_MOON, PICCO_ICON_LIGHT, PICCO_ICON_WEATHER,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
         const int th = 108;
         for (int k = 0; k < 16; ++k) {
-            int i = HI_TODAY + k;
+            int i = HI_MANGADEX + k;
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
             bool f = keys && s_home_focus == i;
@@ -5119,8 +5123,8 @@ static void render_home(Screen &screen)
             draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14, lab,
                                f ? Color::White : Color::Black);
             int badge_n = i == HI_DASH_NEWS ? news_unread_badge()
-                          : (i >= HI_TODAY && i <= HI_MANGA)
-                              ? s_counts[i - HI_TODAY] : 0;
+                          : i == HI_BOOKS ? s_counts[1]
+                          : i == HI_MANGA ? s_counts[2] : 0;
             if (picco_home_badge_visible(badge_n)) {
                 char cnt[16];
                 picco_home_badge(cnt, sizeof(cnt), badge_n);
@@ -6288,7 +6292,102 @@ static char *read_small_file(const char *path, size_t max)
 }
 
 static void open_dash_prompt(const char *title, const char *choice);
+
+/* Most-used Apps order (Harry): counts per app identity (builtin
+ * type / JSON basename), NVS blob, sorted only on Apps open so
+ * tiles never reshuffle while viewing. Snapshot order is reapplied
+ * after rescans (Back from a JSON app) until next Apps open. */
+struct AppUse { uint32_t hash; uint16_t count; uint16_t pad; };
+static AppUse s_app_uses[PICCO_APP_MAX];
+static int s_app_use_n = 0;
+static bool s_app_uses_loaded = false;
+static uint32_t s_apps_order[PICCO_APP_MAX];
+static int s_apps_order_n = 0;
+static uint32_t app_identity_hash(const AppEntry &a)
+{
+    const char *id = a.path[0] ? strrchr(a.path, '/') : nullptr;
+    id = a.path[0] ? (id ? id + 1 : a.path) : a.type;
+    uint32_t h = 2166136261u ^ (a.path[0] ? 0x6a6a6a6au : 0x62626262u);
+    for (const unsigned char *t = (const unsigned char *)id; *t; t++) {
+        h ^= *t; h *= 16777619u;
+    }
+    return h ? h : 1;
+}
+static void app_uses_load(void)
+{
+    if (s_app_uses_loaded) return;
+    s_app_uses_loaded = true;
+    nvs_handle_t h;
+    if (nvs_open("picco_ui", NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = sizeof(s_app_uses);
+    if (nvs_get_blob(h, "appuse", s_app_uses, &len) == ESP_OK)
+        s_app_use_n = (int)(len / sizeof(AppUse));
+    if (s_app_use_n > PICCO_APP_MAX) s_app_use_n = PICCO_APP_MAX;
+    nvs_close(h);
+}
+static uint16_t app_uses_get(uint32_t hash)
+{
+    app_uses_load();
+    for (int i = 0; i < s_app_use_n; i++)
+        if (s_app_uses[i].hash == hash) return s_app_uses[i].count;
+    return 0;
+}
+static void app_uses_bump(uint32_t hash)
+{
+    app_uses_load();
+    int slot = -1;
+    for (int i = 0; i < s_app_use_n; i++)
+        if (s_app_uses[i].hash == hash) slot = i;
+    if (slot < 0) {
+        if (s_app_use_n < PICCO_APP_MAX) slot = s_app_use_n++;
+        else { /* evict least-used stale entry */
+            slot = 0;
+            for (int i = 1; i < s_app_use_n; i++)
+                if (s_app_uses[i].count < s_app_uses[slot].count) slot = i;
+        }
+        s_app_uses[slot] = {hash, 0, 0};
+    }
+    if (s_app_uses[slot].count < 0xffff) s_app_uses[slot].count++;
+    nvs_handle_t h;
+    if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, "appuse", s_app_uses,
+                     (size_t)s_app_use_n * sizeof(AppUse));
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+static void apps_attach_uses_and_order(void)
+{
+    for (int i = 0; i < s_app_count; i++)
+        s_apps[i].uses = app_uses_get(app_identity_hash(s_apps[i]));
+    if (!s_apps_order_n) return;
+    /* Stable reapply of the Apps-open snapshot order. */
+    for (int i = 1; i < s_app_count; i++) {
+        AppEntry tmp = s_apps[i];
+        uint32_t th = app_identity_hash(tmp);
+        int tr = s_apps_order_n;
+        for (int k = 0; k < s_apps_order_n; k++)
+            if (s_apps_order[k] == th) { tr = k; break; }
+        int j = i - 1;
+        while (j >= 0) {
+            uint32_t jh = app_identity_hash(s_apps[j]);
+            int jr = s_apps_order_n;
+            for (int k = 0; k < s_apps_order_n; k++)
+                if (s_apps_order[k] == jh) { jr = k; break; }
+            if (jr <= tr) break;
+            s_apps[j + 1] = s_apps[j];
+            j--;
+        }
+        s_apps[j + 1] = tmp;
+    }
+}
+static void scan_apps_inner(void);
 static void scan_apps(void)
+{
+    scan_apps_inner();
+    apps_attach_uses_and_order();
+}
+static void scan_apps_inner(void)
 {
     /* Tetris, Words, Cantonese, Lock cards, Stocks and Story are firmware,
      * not card files: synthetic first tiles, so they are always in
@@ -6348,18 +6447,12 @@ static void scan_apps(void)
     sta.path[0] = '\0';
     strlcpy(sta.name, "Stats", sizeof(sta.name));
     strlcpy(sta.type, "stats", sizeof(sta.type));
-    AppEntry &map = s_apps[s_app_count++];
-    map.path[0] = '\0';
-    strlcpy(map.name, "Maps", sizeof(map.name));
-    strlcpy(map.type, "maps", sizeof(map.type));
+    /* Maps/Glasses tiles removed (Harry: dead ends) */
     AppEntry &ask = s_apps[s_app_count++];
     ask.path[0] = '\0';
     strlcpy(ask.name, "AskReddit", sizeof(ask.name));
     strlcpy(ask.type, "askreddit", sizeof(ask.type));
-    AppEntry &pics = s_apps[s_app_count++];
-    pics.path[0] = '\0';
-    strlcpy(pics.name, "r/pics", sizeof(pics.name));
-    strlcpy(pics.type, "rpics", sizeof(pics.type));
+    /* r/pics app removed (Harry); Reddit/AskReddit stay */
     AppEntry &red = s_apps[s_app_count++];
     red.path[0] = '\0';
     strlcpy(red.name, "Reddit", sizeof(red.name));
@@ -6540,7 +6633,16 @@ static bool save_app_state(void)
     return true;
 }
 
-static bool open_app(int i)
+static bool open_app_inner(int i);
+static bool open_app(int i, bool count_use)
+{
+    uint32_t hash = (i >= 0 && i < s_app_count)
+                        ? app_identity_hash(s_apps[i]) : 0;
+    bool ok = open_app_inner(i);
+    if (ok && count_use && hash) app_uses_bump(hash);
+    return ok;
+}
+static bool open_app_inner(int i)
 {
     if (i < 0 || i >= s_app_count) return false;
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
@@ -6855,11 +6957,24 @@ static void store_reload(void)
 
 static void open_apps_store(void)
 {
-    scan_apps_preserving();   /* reopen where Harry left the grid */
-    if (s_apps_focus < 0 && s_app_count > 0) {
-        s_apps_focus = 0;
-        s_apps_page = 0;
+    /* Most-used first across the 4x4 pages (Harry), stable ties in
+     * canonical order; resort only here, never while viewing. */
+    s_apps_order_n = 0;
+    scan_apps();
+    for (int i = 1; i < s_app_count; i++) {
+        AppEntry tmp = s_apps[i];
+        int j = i - 1;
+        while (j >= 0 && s_apps[j].uses < tmp.uses) {
+            s_apps[j + 1] = s_apps[j];
+            j--;
+        }
+        s_apps[j + 1] = tmp;
     }
+    s_apps_order_n = s_app_count;
+    for (int i = 0; i < s_app_count; i++)
+        s_apps_order[i] = app_identity_hash(s_apps[i]);
+    s_apps_focus = s_app_count > 0 ? 0 : -1;
+    s_apps_page = 0;
     enter_page(HUB_APPS);
 }
 
@@ -13816,8 +13931,7 @@ static bool quick_allowed(void)
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
     case HUB_TETRIS: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
-    case HUB_POMO: case HUB_HIGHLIGHTS: case HUB_STATS: case HUB_MAPS:
-    case HUB_OPENING:
+    case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
     default:
         return true;
@@ -13834,13 +13948,13 @@ static void quick_toggle(void)
 static void draw_quick_settings(Screen &screen)
 {
     auto &t = screen.frame().target();
-    const int panel_h = 548;
+    const int panel_h = 696; /* Control Center (Harry) */
     screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h},
                        (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 10));   /* blocker: gaps don't tap the page below */
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)panel_h}, Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)(panel_h - 3), (int16_t)g_w, 3}, Paint::solid(Color::Black));
     draw_dash_cute(screen, 14, 10, 4, PET_IDLE);
-    draw_text(66, 18, FONT_M20, "Quick settings");
+    draw_text(66, 18, FONT_M20, "Control Center");
     draw_clock_chip(screen, draw_battery_chip(screen, g_w - 14, 16), 16);
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
@@ -13851,6 +13965,9 @@ static void draw_quick_settings(Screen &screen)
     draw_text(16, 66, FONT_M14, lbl, Color::DarkGray);
     draw_slider(screen, 86, frontlight_shown_bri(bri),
                 ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
+    snprintf(lbl, sizeof(lbl), "Warmth: %u%%", (unsigned)warm);
+    draw_text(16, 150, FONT_M14, lbl, Color::DarkGray);
+    draw_slider(screen, 170, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
     {
         /* Full SSID: draw_button ellipsizes by width. The old %.24s
          * byte-cut split CJK names into tofu. */
@@ -13875,7 +13992,7 @@ static void draw_quick_settings(Screen &screen)
     const int bw = (g_w - 44) / 2, bh = 54;
     auto qbtn = [&](int col, int row, const char *label,
                     freeink::ui::ActionId id, bool filled = false) {
-        Rect r{(int16_t)(14 + col * (bw + 16)), (int16_t)(176 + row * (bh + 12)),
+        Rect r{(int16_t)(14 + col * (bw + 16)), (int16_t)(252 + row * (bh + 12)),
                (int16_t)bw, (int16_t)bh};
         draw_button(screen, r, label, id, filled);
     };
@@ -13887,7 +14004,7 @@ static void draw_quick_settings(Screen &screen)
     static const char *const WAKE[4] = {"Wake+sync: off", "Wake+sync: hourly",
                                         "Wake+sync: 3 h", "Wake+sync: 6 h"};
     qbtn(0, 1, WAKE[s_autosync & 3], ACT_PICCO_SYNC_AUTO);
-    qbtn(1, 1, "Sleep now",
+    qbtn(1, 1, "Lock / Sleep",
          (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SLEEP));
     static const char *const SIZES[6] = {"Small", "Medium", "Large",
                                          "Extra large", "Huge", "Giant"};
@@ -13897,8 +14014,13 @@ static void draw_quick_settings(Screen &screen)
     qbtn(1, 2, s_landscape_read ? "Sideways: on" : "Sideways: off",
          (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_LANDSCAPE),
          s_landscape_read);
-    qbtn(0, 3, "All settings", (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SETTINGS));
-    qbtn(1, 3, "Close", (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 7));
+    qbtn(0, 3, s_night_on ? "Night: on" : "Night: off",
+         (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_NIGHT),
+         s_night_on);
+    qbtn(1, 3, "Updates",
+         (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_UPDATES));
+    qbtn(0, 4, "All settings", (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + (int)HI_SETTINGS));
+    qbtn(1, 4, "Close", (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 7));
     draw_text_centered(g_w / 2, panel_h - 34, FONT_M14,
                        "Tap below to close", Color::DarkGray);
     screen.frame().hit(Rect{0, (int16_t)panel_h, (int16_t)g_w,
@@ -16597,6 +16719,13 @@ static void render_mangadex(Screen &screen)
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
     }
 
+    if (count == 0 && !s_md_busy)
+        draw_text_centered(g_w / 2, s_md_chapters_mode ? 220 : 360,
+                           FONT_M14,
+                           s_md_chapters_mode
+                               ? "No English chapters here"
+                               : "Nothing here yet - tap a chip above",
+                           Color::DarkGray);
     if (count > md_per_page()) {
         const int fy = g_h - 68;
         if (s_md_offset > 0) {
@@ -18872,13 +19001,12 @@ static void sync_row(Screen &screen, Rect r, bool focus, const char *title, cons
 
 static int sync_item_count(void)
 {
-    /* Sync now, Auto-sync, then each source and "Add" (or one Sign in row). */
-    return 2 + (picco_sync_configured() ? picco_sources_count() + 1 : 1);
+    return 2; /* Sync now, Auto-sync (Sources rows removed) */
 }
 
 static void render_sync(Screen &screen)
 {
-    draw_header(screen, "Sync & Sources", true);
+    draw_header(screen, "Sync", true);
     picco_sync_status_t st = {};
     picco_sync_get_status(&st);
     char last[48];
@@ -18932,94 +19060,18 @@ static void render_sync(Screen &screen)
                  ACT_PICCO_UPLOAD, picco_upload_running() ? 1 : 0);
     }
 
-    picco_sources_status_t ss = {};
-    picco_sources_get_status(&ss);
-    {
-        char head[48];
-        int on_n = 0, all_n = 0;
-        picco_sources_lock();
-        all_n = picco_sources_count();
-        for (int i = 0; i < all_n; i++) {
-            const picco_source_t *e = picco_sources_get(i);
-            if (e && e->on) on_n++;
-        }
-        picco_sources_unlock();
-        if (all_n > 0) snprintf(head, sizeof(head), "NEWS AND CATALOGS - %d of %d on", on_n, all_n);
-        else strlcpy(head, "NEWS AND CATALOGS", sizeof(head));
-        draw_text(16, 304, FONT_M14, head, Color::DarkGray);
-    }
-    if (ss.msg[0]) {
-        char mbuf[96];
-        ellipsize_to(mbuf, sizeof(mbuf), FONT_M14, ss.msg, 150);
-        int w = text_width(FONT_M14, mbuf);
-        draw_text(g_w - 16 - w, 304, FONT_M14, mbuf, Color::DarkGray);
-    }
-
-    const int top = 330, row_h = 60, gap = 6;
-    if (!picco_sync_configured()) {
-        sync_row(screen, Rect{14, (int16_t)top, (int16_t)(g_w - 28), 70}, s_keys_used && s_sync_focus == 2,
-                 "Sign in with Google", "Then pick news feeds here, and Drive syncs on its own",
-                 ACT_PICCO_SRC_SIGNIN, -1);
-        draw_wrapped(16, top + 96, g_w - 32, FONT_M14,
-                     "Built in, no sign-in needed: Standard Ebooks and Project Gutenberg, under Catalog on Home. "
-                     "After you sign in, Books and Manga in your Drive's Picco folder arrive by themselves.",
-                     6, 6, false, Color::DarkGray);
-        return;
-    }
-
-    picco_sources_lock();
-    int n = picco_sources_count();
-    /* A refresh can shrink the list under a deep page/focus. */
-    if (s_src_offset > n) s_src_offset = (n / SRC_PER_PAGE) * SRC_PER_PAGE;
-    if (s_sync_focus > n + 2) s_sync_focus = n + 2;   /* last item = Add */
-    for (int i = 0; i < SRC_PER_PAGE; ++i) {
-        int k = s_src_offset + i;
-        if (k > n) break;
-        Rect r{14, (int16_t)(top + i * (row_h + gap)), (int16_t)(g_w - 28), (int16_t)row_h};
-        bool f = s_keys_used && s_sync_focus == 2 + k;
-        auto act = (freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i);
-        if (k == n) {
-            sync_row(screen, r, f, "+ Add a feed or catalog", "Type an RSS, Atom or OPDS link", act, -1);
-            break;
-        }
-        const picco_source_t *src = picco_sources_get(k);
-        char title[64];
-        snprintf(title, sizeof(title), "%s%s%s", src->fav ? "* " : "", src->name,
-                 strcmp(src->kind, "catalog") == 0 ? "  (catalog)" : "");
-        sync_row(screen, r, f, title, src->note[0] ? src->note : src->url, act, src->on ? 1 : 0, 56);
-        /* Fav toggle pill on the right edge; registered after the row
-         * so it wins. Filled = favorite (shown first). */
-        Rect star{(int16_t)(r.x + r.width - 56), r.y, 56, (int16_t)r.height};
-        Rect pill{(int16_t)(star.x + 2), (int16_t)(r.y + 14), 48, 32};
-        auto &t = screen.frame().target();
-        if (src->fav) {
-            t.fill(pill, Paint::solid(f ? Color::White : Color::Black), 8);
-            draw_text(pill.x + 9, pill.y + 7, FONT_M14, "Fav", f ? Color::Black : Color::White);
-        } else {
-            t.stroke(pill, Paint::solid(f ? Color::White : Color::DarkGray), 1, 8);
-            draw_text(pill.x + 9, pill.y + 7, FONT_M14, "Fav", f ? Color::White : Color::DarkGray);
-        }
-        screen.frame().hit(star, (freeink::ui::ActionId)(ACT_PICCO_SRC_FAV_BASE + i));
-    }
-    picco_sources_unlock();
-    if (n == 0) {
-        draw_wrapped(16, top + row_h + 20, g_w - 32, FONT_M14,
-                     ss.busy ? "Getting suggestions from your script..."
-                             : "No sources loaded yet. Check Wi-Fi, then reopen this page to retry - or add a feed link above.",
-                     4, 6, false, Color::DarkGray);
-    }
-
-    if (s_src_offset > 0)
-        draw_button(screen, Rect{14, (int16_t)(g_h - 58), 120, 46}, "Prev", ACT_PICCO_SRC_PREV);
-    if (s_src_offset + SRC_PER_PAGE <= n)
-        draw_button(screen, Rect{(int16_t)(g_w - 134), (int16_t)(g_h - 58), 120, 46}, "More", ACT_PICCO_SRC_NEXT);
+    /* Sources removed (Harry): Sync page is sync + upload only.
+     * Existing catalogs still apply in Catalog; no rows here. */
+    draw_wrapped(16, 320, g_w - 32, FONT_M14,
+                 "Books and manga from your Drive arrive here. "
+                 "Fresh articles live in Dash News.",
+                 4, 6, false, Color::DarkGray);
 }
 
 static void open_sync_page(void)
 {
     s_sync_focus = 0;
     s_src_offset = 0;
-    if (picco_sync_configured()) picco_sources_refresh_start();   /* the latest list from your script */
     enter_page(HUB_SYNC);
 }
 
@@ -19641,7 +19693,7 @@ static void activate_tile(int idx)
         }
         break;
     }
-    case HI_TODAY: open_library(PICCO_LIB_NEWS, "/sdcard/news"); break;
+    case HI_MANGADEX: enter_page(HUB_MANGADEX); break; /* Today/RSS lane removed (Harry) */
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
     case HI_FAV_RECENT: open_recent_favorites(); break;
@@ -19688,7 +19740,7 @@ static void activate_tile(int idx)
         enter_page(HUB_REDDIT);
         break;
     case HI_ASKREDDIT: open_reddit(PICCO_REDDIT_ASK); break;
-    case HI_RPICS: open_reddit(PICCO_REDDIT_PICS); break;
+    case HI_TIMER: open_pomo(); break; /* r/pics removed (Harry) */
     case HI_WEATHER: {
         /* Vancouver weather app (built-in weather.json, GAS ->
          * Open-Meteo, cached fallback in store text). */
@@ -22481,9 +22533,7 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         if (vertical && dy < 0) { s_quick = false; apply_orientation(); request_draw(); }
         return true;
     }
-    if (vertical && dy > 0 && y0 < 80 &&
-        s_page != HUB_TEXT_READ && s_page != HUB_MANGA_READ &&
-        quick_allowed()) {
+    if (vertical && dy > 0 && y0 < 80 && quick_allowed()) {
         quick_toggle();   /* swipe down from the top: quick settings */
         return true;
     }
