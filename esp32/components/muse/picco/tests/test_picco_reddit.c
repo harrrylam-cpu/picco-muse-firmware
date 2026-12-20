@@ -348,10 +348,21 @@ int main(void)
         size_t tl = strlen(posts[0].title);
         CHECK(tl > 3 && strcmp(posts[0].title + tl - 3,
                                "\xe2\x80\xa6") == 0);
+        /* 1000-char comment fits whole now (Harry: comments cut
+         * short at the old 640 cap). */
         strcpy(big, "{\"ok\":true,\"comments\":[{\"text\":\"");
         for (int i = 0; i < 200; i++) strcat(big, "word ");
         strcat(big, "\",\"author\":\"amy\"}]}");
         cn = picco_reddit_parse_gas_comments(big, top, 8);
+        CHECK(cn == 1);
+        tl = strlen(top[0].text);
+        CHECK(tl == 999);
+        /* Past the 1536 cap it still ends with an ellipsis. */
+        static char big2[2600];
+        strcpy(big2, "{\"ok\":true,\"comments\":[{\"text\":\"");
+        for (int i = 0; i < 400; i++) strcat(big2, "word ");
+        strcat(big2, "\",\"author\":\"amy\"}]}");
+        cn = picco_reddit_parse_gas_comments(big2, top, 8);
         CHECK(cn == 1);
         tl = strlen(top[0].text);
         CHECK(tl > 3 && strcmp(top[0].text + tl - 3,

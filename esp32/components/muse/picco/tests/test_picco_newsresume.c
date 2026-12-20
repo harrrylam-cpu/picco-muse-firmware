@@ -300,6 +300,71 @@ int main(void)
     assert(!picco_news_option_ok("", 0));
     assert(!picco_news_option_ok(NULL, 1));
 
+    /* Article dates (Harry): device stamp on arrival, dash-supplied
+     * Date: kept, old articles never re-dated, OPTIONS tail kept. */
+    {
+        const char *batch =
+            "Newest story headline\n- a\n- b\n"
+            "SUGGESTIONS: Canada | BC\n\n"
+            "Dated by dash headline\nDate: Fri Dec 18\n- a\n\n"
+            "OPTIONS:\n1. New items\n2. Categories\n";
+        char out[2048], dv[32], head[64];
+        int n = picco_news_stamp_dates(out, sizeof(out), batch,
+                                       "Sat Dec 19");
+        assert(n == 2);
+        assert(strstr(out, "Newest story headline\nDate: Sat Dec 19\n"
+                           "- a") == out);
+        assert(strstr(out, "Date: Fri Dec 18") != NULL);
+        assert(strstr(out, "OPTIONS:\n1. New items") != NULL);
+        assert(picco_news_article_count(out) == 2);
+        assert(picco_news_date_at(out, 0, dv, sizeof(dv)) &&
+               strcmp(dv, "Sat Dec 19") == 0);
+        assert(picco_news_date_at(out, 1, dv, sizeof(dv)) &&
+               strcmp(dv, "Fri Dec 18") == 0);
+        assert(!picco_news_date_at(out, 2, dv, sizeof(dv)));
+        /* Headline identity unchanged by the stamp (dedupe/read). */
+        assert(picco_news_headline_at(out, 0, head, sizeof(head)) &&
+               strcmp(head, "Newest story headline") == 0);
+        uint32_t h1[4], h2[4];
+        assert(picco_news_article_hashes(batch, h1, 4) == 2);
+        assert(picco_news_article_hashes(out, h2, 4) == 2);
+        assert(h1[0] == h2[0] && h1[1] == h2[1]);
+        /* Re-stamp a day later: existing dates win, byte-identical. */
+        char out2[2048];
+        assert(picco_news_stamp_dates(out2, sizeof(out2), out,
+                                      "Sun Dec 20") == 2);
+        assert(strcmp(out, out2) == 0);
+        /* Merge prepend keeps each batch's own dates. */
+        char merged[4096];
+        int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged),
+                                "Sunday story headline\nDate: Sun Dec 20\n"
+                                "- a\n", out, 100, &fi) == 3);
+        assert(picco_news_date_at(merged, 0, dv, sizeof(dv)) &&
+               strcmp(dv, "Sun Dec 20") == 0);
+        assert(picco_news_date_at(merged, 1, dv, sizeof(dv)) &&
+               strcmp(dv, "Sat Dec 19") == 0);
+        /* Date: lines are not seen-headlines; lookalikes rejected. */
+        assert(!picco_news_seen_headline("Date: Sat Dec 19", 16,
+                                         head, sizeof(head)));
+        assert(picco_news_date_value("**Date:** Sat Dec 19", 20,
+                                     dv, sizeof(dv)) &&
+               strcmp(dv, "Sat Dec 19") == 0);
+        assert(!picco_news_date_value("Date: the movie", 15,
+                                      dv, sizeof(dv)));
+        assert(!picco_news_date_value("Dateline: Dec 19", 16,
+                                      dv, sizeof(dv)));
+        assert(!picco_news_date_value("- Date: Dec 19", 14,
+                                      dv, sizeof(dv)));
+        /* No articles / overflow are distinct, never a torn write. */
+        assert(picco_news_stamp_dates(out, sizeof(out),
+                                      "no bullets\n", "Sat Dec 19") == 0);
+        char tiny[48];
+        assert(picco_news_stamp_dates(tiny, sizeof(tiny), batch,
+                                      "Sat Dec 19") == -1);
+        assert(strlen(tiny) < sizeof(tiny));
+    }
+
     puts("newsresume ok");
     return 0;
 }

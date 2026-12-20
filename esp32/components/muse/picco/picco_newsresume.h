@@ -159,6 +159,52 @@ static inline bool picco_news_has_text(const char *s)
     return false;
 }
 
+/* Article date line (Harry: Dash News needs a date): "Date: Sat
+ * Dec 19" right after the headline, stamped device-side on
+ * arrival (batch/fetched date) or supplied by dash in the batch.
+ * It lives inside the article text, so the persisted archive
+ * keeps each article's own date as newer batches prepend.
+ * Extracts the value; false for any other line. A digit is
+ * required so a headline like "Date: the movie" is not a date. */
+static inline bool picco_news_date_value(const char *line, size_t len,
+                                         char *out, size_t cap)
+{
+    if (!line || !out || cap < 8) return false;
+    out[0] = '\0';
+    size_t a = 0, b = len;
+    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
+                     line[b - 1] == '\r' || line[b - 1] == '\n')) b--;
+    if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
+    static const char word[4] = {'D', 'A', 'T', 'E'};
+    if (b - a < 6) return false;
+    for (int i = 0; i < 4; i++) {
+        char c = line[a + i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c != word[i]) return false;
+    }
+    a += 4;
+    if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
+    if (a >= b || line[a] != ':') return false;
+    a++;
+    if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
+    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    if (b - a >= 2 && line[b - 2] == '*' && line[b - 1] == '*') b -= 2;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
+    size_t n = b - a;
+    if (n < 4 || n >= cap) return false;
+    bool digit = false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)line[a + i];
+        if (c >= '0' && c <= '9') digit = true;
+        if (c < ' ' || c == '|') return false;
+        out[i] = (char)c;
+    }
+    if (!digit) { out[0] = '\0'; return false; }
+    out[n] = '\0';
+    return true;
+}
+
 /* Seen-headline extraction from one reply line: cleaned headline
  * in out (markdown/bold stripped, CRLF/space trimmed, whole UTF-8
  * at the cap), false for bullets, OPTIONS/SUGGESTIONS markers and
@@ -182,6 +228,11 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
     if (b - a < 8) return false;
     if (line[a] == '-' || line[a] == '*') return false;   /* bullet */
+    {   /* a Date: line is not a headline to exclude next batch */
+        char dv[32];
+        if (picco_news_date_value(line, len, dv, sizeof(dv)))
+            return false;
+    }
     static const char *const markers[2] = {"OPTIONS", "SUGGESTIONS"};
     for (int m = 0; m < 2; m++) {
         size_t wl = m == 0 ? 7 : 11;
@@ -794,6 +845,118 @@ static inline bool picco_news_headline_at(const char *text, int idx,
         return len > 0;
     }
     return false;
+}
+
+/* Date value of article idx ("Sat Dec 19"), from its Date: line
+ * (first line, or the line right after the headline). */
+static inline bool picco_news_date_at(const char *text, int idx,
+                                      char *out, size_t cap)
+{
+    if (!text || !out || cap < 8 || idx < 0) return false;
+    out[0] = '\0';
+    const char *cur = text;
+    picco_news_span_t span;
+    int i = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (i++ != idx) continue;
+        const char *p = span.start;
+        const char *end = span.start + span.len;
+        for (int line_no = 0; line_no < 2 && p < end; line_no++) {
+            const char *nl = p;
+            while (nl < end && *nl != '\n') nl++;
+            if (picco_news_date_value(p, (size_t)(nl - p), out, cap))
+                return true;
+            p = nl < end ? nl + 1 : nl;
+        }
+        return false;
+    }
+    return false;
+}
+
+/* Stamp every article that lacks a Date: line with `date`
+ * (inserted right after its headline); articles dash already
+ * dated keep theirs, so re-stamping an archive never re-dates
+ * old articles. Intro blocks drop, the OPTIONS tail is kept.
+ * Returns articles written, 0 when text holds no articles, -1
+ * when cap cannot hold every article whole (out holds a valid
+ * prefix; callers that must not lose articles fall back to the
+ * unstamped text). out must not alias text. */
+static inline int picco_news_stamp_dates(char *out, size_t cap,
+                                         const char *text,
+                                         const char *date)
+{
+    if (!out || cap < 2) return 0;
+    out[0] = '\0';
+    if (!text || !date || !date[0]) return 0;
+    size_t dlen = 0;
+    while (date[dlen]) dlen++;
+    if (dlen > 24) return 0;
+    size_t used = 0;
+    int wrote = 0;
+    bool overflow = false;
+    const char *cur = text;
+    picco_news_span_t span;
+    while (picco_news__next_span(&cur, &span)) {
+        /* Already dated? (Date: as line 1 or right after headline) */
+        bool dated = false;
+        const char *p = span.start;
+        const char *end = span.start + span.len;
+        size_t head_len = 0;
+        for (int line_no = 0; line_no < 2 && p < end; line_no++) {
+            const char *nl = p;
+            while (nl < end && *nl != '\n') nl++;
+            if (line_no == 0) head_len = (size_t)(nl - span.start);
+            char dv[32];
+            if (picco_news_date_value(p, (size_t)(nl - p), dv,
+                                      sizeof(dv)))
+                dated = true;
+            p = nl < end ? nl + 1 : nl;
+        }
+        size_t add = dated ? 0 : dlen + 7;   /* "\nDate: " + date */
+        size_t joiner = used ? 2 : 0;
+        if (used + joiner + span.len + add + 1 > cap) {
+            overflow = true;
+            continue;   /* a smaller later article may still fit */
+        }
+        if (joiner) { out[used++] = '\n'; out[used++] = '\n'; }
+        if (dated) {
+            for (size_t k = 0; k < span.len; k++)
+                out[used++] = span.start[k];
+        } else {
+            for (size_t k = 0; k < head_len; k++)
+                out[used++] = span.start[k];
+            const char *tag = "\nDate: ";
+            for (int k = 0; k < 7; k++) out[used++] = tag[k];
+            for (size_t k = 0; k < dlen; k++) out[used++] = date[k];
+            for (size_t k = head_len; k < span.len; k++)
+                out[used++] = span.start[k];
+        }
+        out[used] = '\0';
+        wrote++;
+    }
+    if (!wrote) return 0;
+    /* Keep the OPTIONS tail (raw-adopted batches carry it). */
+    for (const char *r = text; *r; r++) {
+        if (r != text && r[-1] != '\n') continue;
+        const char *nl = r;
+        while (*nl && *nl != '\n') nl++;
+        if (!picco_news__marker_line(r, (size_t)(nl - r), "OPTIONS", 7))
+            continue;
+        size_t tlen = strlen(r);
+        while (tlen && (r[tlen - 1] == '\n' || r[tlen - 1] == '\r' ||
+                        r[tlen - 1] == ' '))
+            tlen--;
+        if (used + 2 + tlen + 1 <= cap) {
+            out[used++] = '\n';
+            out[used++] = '\n';
+            for (size_t k = 0; k < tlen; k++) out[used++] = r[k];
+            out[used] = '\0';
+        } else {
+            overflow = true;
+        }
+        break;
+    }
+    return overflow ? -1 : wrote;
 }
 
 #ifdef __cplusplus

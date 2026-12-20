@@ -19,9 +19,14 @@ extern "C" {
 #define PICCO_REDDIT_MAX_POSTS 60   /* endless doomscroll buffer */
 enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
 
-#define PICCO_REDDIT_MAX_COMMENTS 8
+#define PICCO_REDDIT_MAX_COMMENTS 32  /* per fetch batch (Harry: 8 was
+                                       * too few; device loops offset
+                                       * batches on old Code.gs) */
+#define PICCO_REDDIT_TOP_CACHE 4      /* per-post cached top comments */
 typedef struct {
-    char text[640];   /* exact comment text (wording untouched) */
+    char text[1536];  /* exact comment text (wording untouched;
+                       * longer than the old 640 cap that cut
+                       * comments short, Harry) */
     char author[48];
     int score;
     int upvotes;
@@ -29,7 +34,7 @@ typedef struct {
 } picco_reddit_comment_t;
 
 typedef struct {
-    char title[160];
+    char title[256];  /* full title, wrapped multi-line (Harry) */
     char body[320];   /* self-text, cleaned + truncated (Ask) */
     char img[224];    /* https image URL (Pics), "" for text posts */
     int id;           /* Lemmy post id, for the comments fetch */
@@ -39,7 +44,7 @@ typedef struct {
     int downvotes;
     int comments;
     /* Ask: exact top comments, fetched per shown thread. */
-    picco_reddit_comment_t top[PICCO_REDDIT_MAX_COMMENTS];
+    picco_reddit_comment_t top[PICCO_REDDIT_TOP_CACHE];
     int top_count;
     bool top_loaded;
     bool img_failed;  /* pics: download/decode failed, Prev skips */
@@ -130,11 +135,11 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
 void picco_reddit_image_cancel(void);
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap);
-/* Fetch exact top comments for one Ask thread (top sort, up to 8;
- * UI packs several short ones per page to fill the screen).
+/* Fetch exact top comments for one Ask thread (top sort, cached
+ * top few; UI packs several short ones per page to fill screen).
  * Returns count. Worker-task only (TLS). */
 int picco_reddit_fetch_comments(picco_reddit_post_t *post);
-/* One batch (<=8) of exact top comments at offset (Harry: "I want
+/* One batch of exact top comments at offset (Harry: "I want
  * all comments" - More comments appends the next batch). Writes
  * into out, returns count (negative on transport/error reply, so
  * More can retry); *more set when a full batch came back.

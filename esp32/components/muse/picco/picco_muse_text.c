@@ -41,8 +41,9 @@ const char *muse_chat_node_id(void);
 
 static const char *TAG = "picco.muse";
 
-#define REPLY_MAX 16384        /* committed finals + live delta, PSRAM:
-                                * 11k batch + OPTIONS + interim finals */
+#define REPLY_MAX 24576        /* committed finals + live delta, PSRAM:
+                                * 14k longer-article batch + OPTIONS +
+                                * interim finals (Harry: more text) */
 #define SUB_LINE_MAX 32768        /* one subscription NDJSON line, PSRAM:
                                 * a final event carries the whole reply
                                 * JSON-escaped; 16k overflow skipped it */
@@ -51,6 +52,10 @@ static const char *TAG = "picco.muse";
 #define TIMEOUT_US 360000000LL /* partial reply: cap only once events stop */
 #define TIMEOUT_QUIET_US 60000000LL /* ...for this long (deltas extend) */
 #define TIMEOUT_ABS_US 600000000LL /* absolute cap, partial or not */
+#define ACK_TIMEOUT_US 15000000LL /* post sent, no ack frame end: ack
+                                * lost, not the turn (Harry 22:14:
+                                * "Sending..." 1:55, batch replied in
+                                * chat, device said post failed) */
 #define NO_REPLY_TIMEOUT_US 150000000LL /* silent research/compose can pass
                                 * 90 s (Harry: batch fetched, reply in
                                 * chat, Picco showed nothing) */
@@ -94,6 +99,9 @@ static int64_t s_started_us, s_last_event_us;
  * would duplicate the turn in that other account). */
 static char s_stage[24] = "idle";
 static bool s_acked, s_retried, s_timeout_retried;
+static bool s_ack_assumed;     /* watchdog assumed a lost ack: a real
+                                * post error may still retry once */
+static int64_t s_post_sent_us;
 static int64_t s_retry_at_us;
 static EXT_RAM_BSS_ATTR char s_prompt_full[4096];
 static char s_prefs[512];   /* thumbs up/down topics, UI-owned text */
@@ -487,7 +495,7 @@ static void cancel_both(int64_t sub, int64_t post)
  * one re-send (tick fires it once Link is ready again). Caller holds lock. */
 static void fail_locked(const char *status, int64_t *cancel_sub, int64_t *cancel_post)
 {
-    if (!s_acked && !s_retried && s_prompt_full[0]) {
+    if ((!s_acked || s_ack_assumed) && !s_retried && s_prompt_full[0]) {
         s_retried = true;
         s_retry_at_us = esp_timer_get_time() + 3000000LL;
         char msg[80];
@@ -716,6 +724,7 @@ static bool claimed_locked(const char *msg)
 }
 
 static void parse_event_locked(const char *line, size_t len);
+static void flush_preack_mode_locked(int mode);
 
 /* Replay the quarantined pre-ack lines. Strict (ack named our
  * note id): first claim every msg id a buffered event tied to
@@ -730,6 +739,14 @@ static void parse_event_locked(const char *line, size_t len);
  * briefing cache. Caller holds the lock. */
 static void flush_preack_locked(bool strict)
 {
+    flush_preack_mode_locked(strict ? 2 : 0);
+}
+
+/* mode: 0 unfiltered, 1 post-sent lines only (ack watchdog),
+ * 2 strict id-filtered. Caller holds the lock. */
+static void flush_preack_mode_locked(int mode)
+{
+    bool strict = mode == 2;
     if (!s_preack || !s_preack_len) return;
     size_t total = s_preack_len;
     s_preack_len = 0;   /* parse below must not re-buffer */
@@ -763,13 +780,17 @@ static void flush_preack_locked(bool strict)
         s_strict_replay = true;
     }
     ESP_LOGI(TAG, "pre-ack flush %s (%uB buffered)",
-             strict ? "strict" : "unfiltered", (unsigned)total);
+             strict ? "strict" : mode == 1 ? "post-sent only"
+                                           : "unfiltered",
+             (unsigned)total);
     bool had_content = picco_muse_has_content(s_reply);
     bool had_final = s_have_final;
     for (size_t i = 0; i < total;) {
+        char tag = s_preack[i];
         const char *line = s_preack + i + 1;
         size_t n = strlen(line);
         i += 1 + n + 1;
+        if (mode == 1 && tag != 'A') continue;   /* pre-post replay */
         parse_event_locked(line, n);
     }
     /* Only an unfiltered flush that actually produced reply text
@@ -801,6 +822,10 @@ static void sub_line_locked(const char *line, size_t len)
         parse_event_locked(line, len);
         return;
     }
+    if (s_post_sent)
+        s_last_event_us = esp_timer_get_time();   /* dash is active:
+            * quarantined reply lines must not run the no-reply
+            * clock down to a false post failure (Harry 22:14) */
     s_preack[s_preack_len++] = s_post_sent ? 'A' : 'B';
     memcpy(s_preack + s_preack_len, line, len);
     s_preack_len += len;
@@ -1133,6 +1158,26 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     }
     s_post_id = 0;
     s_post_done = true;   /* send_turn must not adopt the dead id */
+    if (s_post_status != 200 && s_post_status < 400 && s_ack_len) {
+        /* Head status lost (0) or terminal error after the ack
+         * body: an ack carrying our message id proves the post
+         * landed - take the ack path, not "didn't take it (0)". */
+        cJSON *probe = s_ack_overflow ? NULL
+                                      : parse_strict(s_ack, s_ack_len);
+        const cJSON *pres = probe ? cJSON_GetObjectItem(probe, "result")
+                                  : NULL;
+        const cJSON *pr = cJSON_IsObject(pres) ? pres : probe;
+        char pid[32];
+        bool has_id = pr && (field_id(pr, "message_id", pid,
+                                      sizeof(pid))[0] ||
+                             field_id(pr, "id", pid, sizeof(pid))[0]);
+        cJSON_Delete(probe);
+        if (has_id) {
+            ESP_LOGW(TAG, "ack body salvaged over status %d",
+                     s_post_status);
+            s_post_status = 200;
+        }
+    }
     if (s_post_status != 200) {
         char msg[80];
         snprintf(msg, sizeof(msg), "dash didn't take it (%d) - %s",
@@ -1176,6 +1221,7 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         ESP_LOGW(TAG, "ack without message id - waiting with fallback matching");
     }
     s_acked = true;
+    s_ack_assumed = false;   /* real ack, not the watchdog guess */
     ESP_LOGI(TAG, "turn acked note=%s parent=%s, waiting on dash", s_note_id, s_parent_id);
     set_stage_locked("waiting", s_state.news ? "dash is researching fresh news..."
                                              : "dash is thinking...");
@@ -1366,6 +1412,8 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
     s_sub_resubscribes = 0;
     s_sub_retry_at_us = 0;
     s_acked = false;
+    s_ack_assumed = false;
+    s_post_sent_us = 0;
     if (!is_retry) { s_retried = false; s_timeout_retried = false; }
     s_retry_at_us = 0;
     if (prompt != s_prompt_full)
@@ -1429,7 +1477,10 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
              * subscription lines from here on may be this turn's
              * fast reply, not proven-foreign replay. */
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            if (s_state.busy && gen == s_gen) s_post_sent = true;
+            if (s_state.busy && gen == s_gen) {
+                s_post_sent = true;
+                s_post_sent_us = esp_timer_get_time();
+            }
             else ok = false;
             xSemaphoreGive(s_lock);
         }
@@ -1551,13 +1602,16 @@ esp_err_t picco_muse_fresh_news(void)
         "Fresh news doomscroll batch for my Picco e-ink reader - "
         "research what is actually new right now. Tap-driven, I will "
         "not type. Reply in EXACTLY this plain-text format, under "
-        "11000 characters, no markdown tables/links/images, NO intro "
+        "14000 characters, no markdown tables/links/images, NO intro "
         "line and NO title-only page - start immediately with the "
         "first headline:\n"
         "25 articles separated by a blank line. Each article: a short "
-        "headline line, then AT LEAST 5 short bullet points each "
-        "starting with '- ' (keep bullets tight, about 12 words, so "
-        "25 articles fit). More to read per article, not less. Cover "
+        "headline line, then one line exactly 'Date: Sat Dec 19' "
+        "(that article's date, same short format), then 7 to 9 "
+        "bullet points each "
+        "starting with '- ' (fuller sentences, about 18-24 words "
+        "each - Harry wants more of each article, real detail and "
+        "context, not headlines). Cover "
         "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
         "stocks and science. Name the source in a bullet; say so if "
         "unconfirmed. Never repeat an article or headline.\n"
@@ -1578,13 +1632,16 @@ esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
     static char q[4096];
     snprintf(q, sizeof(q),
              "[Tapped on my Picco] %.*s\nAnswer in the same doomscroll "
-             "format: articles one per page, headline + at least 5 short "
-             "bullets, blank line between, NO intro or title-only page, "
+             "format: articles one per page, headline + one 'Date: Sat "
+             "Dec 19' line (article date, same short format) + at "
+             "least 6 fuller "
+             "bullets (18-24 words each, real detail), blank line "
+             "between, NO intro or title-only page, "
              "then OPTIONS: with 4 choices (always New items and "
              "Categories). End each article with SUGGESTIONS: a | b | "
              "c | d | e | f | g | h (8 related categories/topics for "
              "that article, first 4 categories). Plain text "
-             "under 11000 characters. For a new "
+             "under 14000 characters. For a new "
              "batch give 25 articles. Never repeat a seen article.",
              (int)picco_news_utf8_fit(choice, 160), choice);
     append_prefs(q, sizeof(q));
@@ -1666,6 +1723,28 @@ void picco_muse_tick(void)
         send_turn_retry(s_prompt_full, s_news_turn, s_briefing_turn, true);
         return;
     }
+    /* Ack watchdog: post sent but no ack frame end in 15 s. The
+     * post usually landed and dash is already replying (events
+     * quarantined pre-ack); waiting for the ack ran the 150 s
+     * no-reply clock out, failed the turn, cancelled the
+     * subscription and dropped the batch (Harry 22:14, twice).
+     * Assume the ack, flush post-sent lines only (pre-post
+     * replay stays dropped), parse live from here. A real post
+     * error arriving later can still retry once (s_ack_assumed). */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state.busy && !s_queued && !s_acked && s_post_sent &&
+        s_post_sent_us &&
+        esp_timer_get_time() - s_post_sent_us > ACK_TIMEOUT_US) {
+        ESP_LOGW(TAG, "ack frame lost (>15s) - assuming post landed, "
+                      "flushing post-sent events");
+        s_acked = true;
+        s_ack_assumed = true;
+        set_stage_locked("waiting", s_state.news
+                             ? "dash is researching fresh news..."
+                             : "dash is thinking...");
+        flush_preack_mode_locked(1);
+    }
+    xSemaphoreGive(s_lock);
     /* Re-subscribe if the reply stream ended mid-turn. */
     bool fire_resub = false;
     uint32_t gen = 0;

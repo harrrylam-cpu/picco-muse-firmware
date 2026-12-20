@@ -263,6 +263,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_CHIP_BASE = 676,  /* topic chips: All/Canada/World/Manga */
     ACT_PICCO_NEWS_OPT_BASE = 680,   /* up to 5 tappable dash options */
     ACT_PICCO_NEWS_2MIN = 685,   /* 2-minute mode: top 5 unread, big text */
+    ACT_PICCO_NEWS_DOCK = 686,   /* Dash News selections dock toggle */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
     ACT_PICCO_MD_OPEN = 710,       /* Catalog -> MangaDex; on the page: back to results */
@@ -850,8 +851,9 @@ static int reddit_cat_mode(void)
 }
 static int s_reddit_count = 0;
 static int s_reddit_at = 0;
-static int s_reddit_sub = 0;   /* detail: 0 post, 1.. comment pages,
-                                * pages+1 = end-of-comments prompt */
+static int s_reddit_sub = 0;   /* detail page: 0 = post + first
+                                * comments, then comment pages; no
+                                * end prompt (Harry: Back when done) */
 /* Harry: left lane = headlines only (>=5), tap = FULL SCREEN post/
  * comments, Back = headline list, read -> right column. */
 static bool s_reddit_detail = false;
@@ -859,7 +861,7 @@ static bool s_reddit_detail = false;
 static int s_reddit_list_page = 0;
 static bool s_reddit_list_advance = false;
 static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
-#define REDDIT_DETAIL_MAX_COMMENTS 40
+#define REDDIT_DETAIL_MAX_COMMENTS 100  /* auto-loads in 32 batches */
 static EXT_RAM_BSS_ATTR picco_reddit_comment_t
     s_reddit_detail_comments[REDDIT_DETAIL_MAX_COMMENTS];
 static int s_reddit_detail_count = 0;
@@ -1306,49 +1308,130 @@ static void start_reddit_search(const char *query);
 /* AskReddit comment pages pack several exact top comments to fill
  * the screen (Harry): s_reddit_sub is a packed page number
  * (0 = question, 1..pages), not a single comment index. */
+static int reddit_title_lines(const picco_reddit_post_t &post)
+{
+    int lines = wrapped_lines(g_w - 28, FONT_M20, post.title);
+    if (lines < 1) lines = 1;
+    if (lines > 8) lines = 8;   /* full title, wrapped (Harry) */
+    return lines;
+}
+static int reddit_detail_top(void)
+{
+    /* y where comments/body start: title (full wrap) + meta. */
+    int y = 66;
+    if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
+        y += reddit_title_lines(s_reddit_posts[s_reddit_at]) *
+                 (line_height(FONT_M20) + 4) + 8;
+    return y + 30;
+}
 static int reddit_comment_budget(void)
 {
-    int b = (g_h - 130) - 196;   /* full-screen detail area */
+    int b = (g_h - 130) - reddit_detail_top();
     return b > 120 ? b : 120;
 }
-static int reddit_comment_height(const picco_reddit_comment_t &cm)
+static int reddit_first_budget(void)
 {
-    int lines = wrapped_lines(g_w - 28, FONT_M20, cm.text);
-    if (lines < 1) lines = 1;
-    return 26 + lines * (line_height(FONT_M20) + 4) + 16;
+    /* First detail page: body text first, comments fill the rest
+     * of the same page (Harry: no empty page / Next gate). */
+    int b = reddit_comment_budget();
+    if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count &&
+        s_reddit_posts[s_reddit_at].body[0]) {
+        int bl = wrapped_lines(g_w - 28, FONT_M20,
+                               s_reddit_posts[s_reddit_at].body);
+        if (bl > 10) bl = 10;
+        b -= bl * (line_height(FONT_M20) + 4) + 12;
+    }
+    return b;
 }
+/* Long comments paginate (Harry): a comment that runs past one
+ * page continues on the next, never truncated. Pages are built
+ * from segments (comment + line slice); page 0 shares space
+ * with the post body, later pages are comments only. */
+struct RedditSeg { int ci; int line0; int lines; int page; };
+#define REDDIT_MAX_SEGS 320
+static EXT_RAM_BSS_ATTR RedditSeg s_reddit_segs[REDDIT_MAX_SEGS];
+
+static int reddit_build_segs(int *n_segs)
+{
+    *n_segs = 0;
+    if (s_reddit_detail_count <= 0) return 1;
+    const int lh = line_height(FONT_M20) + 4;
+    int first = reddit_first_budget();
+    int page = first >= 80 ? 0 : 1;   /* page 0 body-only */
+    int budget = page == 0 ? first : reddit_comment_budget();
+    int used = 0;
+    for (int ci = 0; ci < s_reddit_detail_count; ci++) {
+        int total = wrapped_lines(
+            g_w - 28, FONT_M20, s_reddit_detail_comments[ci].text);
+        if (total < 1) total = 1;
+        int line0 = 0;
+        while (line0 < total) {
+            int avail = (budget - used - 26 - 16) / lh;
+            if (avail < 2 && used > 0) {
+                page++;
+                budget = reddit_comment_budget();
+                used = 0;
+                continue;
+            }
+            if (avail < 1) avail = 1;
+            int take = total - line0;
+            if (take > avail) take = avail;
+            if (*n_segs < REDDIT_MAX_SEGS) {
+                s_reddit_segs[*n_segs] = {ci, line0, take, page};
+                (*n_segs)++;
+            }
+            used += 26 + take * lh + 16;
+            line0 += take;
+            if (line0 < total) {
+                page++;
+                budget = reddit_comment_budget();
+                used = 0;
+            }
+        }
+    }
+    return page + 1;
+}
+
+/* Total detail pages incl. page 0 (post + first comments). */
 static int reddit_comment_pages(void)
 {
-    if (s_reddit_detail_count <= 0) return 0;
-    int heights[REDDIT_DETAIL_MAX_COMMENTS];
-    for (int i = 0; i < s_reddit_detail_count; i++)
-        heights[i] = reddit_comment_height(s_reddit_detail_comments[i]);
-    int pages = 0, at = 0;
-    while (at < s_reddit_detail_count) {
-        at = picco_reddit_comment_page_end(heights,
-                                           s_reddit_detail_count, at,
-                                           reddit_comment_budget());
-        pages++;
-    }
-    return pages;
+    int n = 0;
+    return reddit_build_segs(&n);
 }
-static void reddit_comment_range(int page, int *start, int *end)
+
+/* Start of wrapped line `skip` in text (word-boundary wrap at
+ * width, mirroring draw_wrapped's fit). */
+static const char *reddit_wrap_skip(const char *text, int width,
+                                    int skip)
 {
-    int heights[REDDIT_DETAIL_MAX_COMMENTS];
-    for (int i = 0; i < s_reddit_detail_count; i++)
-        heights[i] = reddit_comment_height(s_reddit_detail_comments[i]);
-    int at = 0;
-    for (int pg = 1; pg < page && at < s_reddit_detail_count; pg++)
-        at = picco_reddit_comment_page_end(heights,
-                                           s_reddit_detail_count, at,
-                                           reddit_comment_budget());
-    *start = at;
-    *end = picco_reddit_comment_page_end(heights,
-                                         s_reddit_detail_count, at,
-                                         reddit_comment_budget());
+    const char *p = text;
+    char buf[256];
+    for (int line = 0; line < skip && *p; line++) {
+        size_t len = strlen(p);
+        if (len < sizeof(buf)) {
+            memcpy(buf, p, len + 1);
+            if (text_width(FONT_M20, buf) <= width) return p + len;
+        }
+        size_t fit = 0, brk = 0;
+        for (size_t i = 0; p[i] && p[i] != '\n' && i < sizeof(buf) - 1;
+             i++) {
+            if (p[i] == ' ') brk = i;
+            memcpy(buf, p, i + 1);
+            buf[i + 1] = '\0';
+            if (text_width(FONT_M20, buf) > width && i > 0) {
+                fit = brk ? brk : i;
+                break;
+            }
+            fit = i + 1;
+        }
+        if (!fit) break;
+        p += fit + (p[fit] == ' ' || p[fit] == '\n' ? 1 : 0);
+    }
+    return p;
 }
 
 static void reddit_turn(int dir);
+static void reddit_maybe_prefetch_comments(void);
 static void manga_seek_to(int page);
 static void open_apps_store(void);
 static void open_says(bool restart);
@@ -1853,6 +1936,11 @@ static int64_t s_news_read_retry_us = 0;
 static bool s_news_lanes_view = false;
 static int s_news_topic_filter = 0;  /* PICCO_NEWS_TOPIC_* on unread lane */
 static bool s_news_2min = false;     /* top-5 unread, big text (Harry) */
+static bool s_news_dock_open = false; /* selections behind a dock (Harry):
+                                       * article gets the full screen */
+static int s_news_art_page = 0;      /* sub-page of a long article */
+static bool s_news_art_more = false; /* render: article continues below */
+static char s_news_art_for[72];      /* headline the sub-page belongs to */
 static int s_news_2min_left = 0;
 static int s_news_lane_offset = 0;
 static int s_news_lane_map[18];   /* lane slot -> article index */
@@ -4745,7 +4833,8 @@ static void comic_turn(int dir)
  * fetch list (or reuse it) then, for r/pics, download + decode the
  * shown image. Turning pages within the list never refetches it. */
 struct RedditJob { int mode; bool fetch_list; bool append;
-                   int comments_offset; };  /* >=0: More-comments batch */
+                   int comments_offset;   /* >=0: comments batch */
+                   bool auto_comments; }; /* prefetch: stay on page */
 static void reddit_worker(void *arg)
 {
     RedditJob *job = static_cast<RedditJob *>(arg);
@@ -4753,6 +4842,7 @@ static void reddit_worker(void *arg)
     bool fetch_list = job->fetch_list;
     bool append = job->append;
     int comments_offset = job->comments_offset;
+    bool auto_comments = job->auto_comments;
     delete job;
     char err[128] = {0};
     static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
@@ -4760,28 +4850,33 @@ static void reddit_worker(void *arg)
              (int)fetch_list);
     if (comments_offset >= 0 && s_reddit_at < s_reddit_count &&
         s_reddit_detail_at == s_reddit_at) {
-        /* More comments (Harry: all of them): append next batch. */
-        int room = REDDIT_DETAIL_MAX_COMMENTS - s_reddit_detail_count;
-        if (room > PICCO_REDDIT_MAX_COMMENTS)
-            room = PICCO_REDDIT_MAX_COMMENTS;
-        bool more = false;
-        int consumed = 0;
+        /* Comments in 32 batches (Harry: 8 was too few). Old
+         * Code.gs returns 8 per call, so loop offset batches
+         * until 32 new comments land or the thread ends. */
         int pages_before = reddit_comment_pages();
-        int n = room > 0 ? picco_reddit_fetch_comments_page(
-                               &s_reddit_posts[s_reddit_at],
-                               &s_reddit_detail_comments
-                                   [s_reddit_detail_count],
-                               room, comments_offset, &more, &consumed)
-                         : 0;
-        /* Advance past the raw batch, incl. link-only/dup
-         * comments that parsed away. */
-        if (consumed > 0)
-            s_reddit_detail_offset = comments_offset + consumed;
-        else if (n > 0) s_reddit_detail_offset = comments_offset + n;
-        if (n > 0 && comments_offset > 0) {
+        int added = 0, offset = comments_offset;
+        bool more = false, failed = false, dup_batch = false;
+        while (added < PICCO_REDDIT_MAX_COMMENTS &&
+               s_reddit_detail_count + added <
+                   REDDIT_DETAIL_MAX_COMMENTS) {
+            int room = PICCO_REDDIT_MAX_COMMENTS - added;
+            int cap_room = REDDIT_DETAIL_MAX_COMMENTS -
+                           s_reddit_detail_count - added;
+            if (room > cap_room) room = cap_room;
+            bool batch_more = false;
+            int consumed = 0;
+            int base = s_reddit_detail_count + added;
+            int n = picco_reddit_fetch_comments_page(
+                &s_reddit_posts[s_reddit_at],
+                &s_reddit_detail_comments[base], room, offset,
+                &batch_more, &consumed);
+            if (n < 0) { failed = true; break; }
+            if (consumed > 0) offset += consumed;
+            else if (n > 0) offset += n;
+            more = batch_more;
             /* Offset paging over a live sort can repeat the tail
              * of the previous batch: drop dupes already shown. */
-            int base = s_reddit_detail_count, w = 0;
+            int w = 0;
             for (int i = 0; i < n; i++) {
                 bool dup = false;
                 for (int j = 0; j < base && !dup; j++)
@@ -4793,29 +4888,35 @@ static void reddit_worker(void *arg)
                     s_reddit_detail_comments[base + w++] =
                         s_reddit_detail_comments[base + i];
             }
-            n = w;
+            if (n > 0 && w == 0) dup_batch = true;
+            added += w;
+            if (!more || consumed == 0) break;
         }
-        if (n > 0) {
-            s_reddit_detail_count += n;
+        s_reddit_detail_offset = offset;
+        if (added > 0) {
+            s_reddit_detail_count += added;
             s_reddit_detail_more = more &&
                 s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
             if (comments_offset == 0) {
-                /* Cache first batch on the post too. */
+                /* Cache the top few on the post too. */
                 picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
-                int c = n < PICCO_REDDIT_MAX_COMMENTS
-                            ? n : PICCO_REDDIT_MAX_COMMENTS;
+                int c = added < PICCO_REDDIT_TOP_CACHE
+                            ? added : PICCO_REDDIT_TOP_CACHE;
                 for (int i = 0; i < c; i++) post.top[i] =
                     s_reddit_detail_comments[i];
                 post.top_count = c;
                 post.top_loaded = true;
-            } else {
-                s_reddit_sub = pages_before + 1;  /* first new page */
+            } else if (!auto_comments) {
+                /* Manual More: jump to where the new comments
+                 * start. Auto-prefetch stays on Harry's page. */
+                s_reddit_sub = pages_before > 0 ? pages_before - 1 : 0;
             }
             snprintf(s_reddit_status, sizeof(s_reddit_status),
                      "%d comments loaded%s", s_reddit_detail_count,
-                     s_reddit_detail_more ? " - More for all" : "");
+                     s_reddit_detail_more ? " - loading more as you read"
+                                          : "");
             err[0] = '\0';
-        } else if (n < 0) {
+        } else if (failed) {
             /* Transport/error reply: keep More alive for a retry
              * instead of declaring the thread exhausted. */
             s_reddit_detail_more =
@@ -4824,9 +4925,7 @@ static void reddit_worker(void *arg)
                     "Comments didn't load - More to retry",
                     sizeof(s_reddit_status));
             err[0] = '\0';
-        } else if (more) {
-            /* Whole batch was dupes/link-only: More again
-             * fetches past them (offset already advanced). */
+        } else if (more || dup_batch) {
             s_reddit_detail_more =
                 s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
             strlcpy(s_reddit_status, "More comments below",
@@ -5053,13 +5152,19 @@ static void reddit_worker(void *arg)
         s_reddit_pending_turn = 0;
         reddit_turn(dir);   /* Next/Prev tapped during the fetch */
     }
+    reddit_maybe_prefetch_comments();   /* keep auto-loading */
     picco_task_exit();
 }
 
 static void start_reddit_job(bool fetch_list, bool append = false,
-                             int comments_offset = -1)
+                             int comments_offset = -1,
+                             bool auto_comments = false)
 {
-    if (s_reddit_busy) { toast("Still loading posts"); return; }
+    if (s_reddit_busy) {
+        if (!auto_comments) toast("Still loading posts");
+        return;
+    }
+    if (auto_comments && heavy_busy_what()) return;   /* quiet */
     if (!heavy_gate("Reddit")) return;
     if (!picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
@@ -5078,8 +5183,9 @@ static void start_reddit_job(bool fetch_list, bool append = false,
     strlcpy(s_reddit_job_sub, reddit_sub_name(),
             sizeof(s_reddit_job_sub));
     auto *job = new RedditJob{s_reddit_mode, fetch_list, append,
-                              comments_offset};
+                              comments_offset, auto_comments};
     s_reddit_busy = true;
+    if (!auto_comments)
     strlcpy(s_reddit_status,
             comments_offset >= 0 ? "Loading comments..."
             : fetch_list ? "Loading posts..." : "Loading image...",
@@ -5161,8 +5267,8 @@ static void reddit_open_detail(int idx)
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
         if (post.top_loaded && post.top_count > 0) {
             int c = post.top_count;
-            if (c > PICCO_REDDIT_MAX_COMMENTS)
-                c = PICCO_REDDIT_MAX_COMMENTS;
+            if (c > PICCO_REDDIT_TOP_CACHE)
+                c = PICCO_REDDIT_TOP_CACHE;
             for (int i = 0; i < c; i++)
                 s_reddit_detail_comments[i] = post.top[i];
             s_reddit_detail_count = c;
@@ -5201,6 +5307,29 @@ static void reddit_more_comments(void)
                      s_reddit_detail_offset > s_reddit_detail_count
                          ? s_reddit_detail_offset
                          : s_reddit_detail_count);
+}
+
+/* Auto-load (Harry): once he has scrolled past comment 4, fetch
+ * the next batch in the background - no More tap, no end prompt;
+ * he taps Back when done. Chains until the thread/cap ends. */
+static void reddit_maybe_prefetch_comments(void)
+{
+    if (!s_reddit_detail || s_reddit_busy ||
+        s_reddit_mode != PICCO_REDDIT_ASK || !s_reddit_detail_more ||
+        s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS)
+        return;
+    int n_segs = 0;
+    reddit_build_segs(&n_segs);
+    int cend = 0;
+    for (int i = 0; i < n_segs; i++)
+        if (s_reddit_segs[i].page == s_reddit_sub)
+            cend = s_reddit_segs[i].ci + 1;
+    if (cend <= 4) return;   /* not past comment 4 yet */
+    start_reddit_job(false, false,
+                     s_reddit_detail_offset > s_reddit_detail_count
+                         ? s_reddit_detail_offset
+                         : s_reddit_detail_count,
+                     true);
 }
 
 struct RedditSearchJob { char query[48]; };
@@ -5375,17 +5504,24 @@ static void reddit_turn(int dir)
         request_draw();
         return;
     }
-    /* Full-screen detail: post -> packed comment pages -> end prompt
-     * (More comments / Next post / Back to headlines). */
+    /* Full-screen detail: post + comments on page 0, then packed
+     * comment pages. No end prompt / forced next post (Harry:
+     * "I know when to go back") - comments auto-load, Back exits. */
     int pages = ask ? reddit_comment_pages() : 0;
     if (dir > 0) {
-        if (ask && s_reddit_sub < pages) {
+        if (ask && s_reddit_sub + 1 < pages) {
             s_reddit_sub++;
+            reddit_maybe_prefetch_comments();
             request_draw();
             return;
         }
-        if (ask && s_reddit_sub == pages) {
-            s_reddit_sub = pages + 1;   /* end-of-comments prompt */
+        if (ask) {
+            if (s_reddit_detail_more && !s_reddit_busy)
+                reddit_more_comments();
+            else if (s_reddit_busy)
+                toast("Loading more comments...");
+            else
+                toast("No more comments - Back when done");
             request_draw();
             return;
         }
@@ -5608,19 +5744,26 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
          * of the Home button so text never runs under it. */
         int bat_left = draw_battery_chip(screen, g_w - 96, 18);
         int clk_left = draw_clock_chip(screen, bat_left, 18);
+        bool syncing = false;
         {
             picco_sync_status_t sy = {};
             picco_sync_get_status(&sy);
+            syncing = sy.running;
             if (sy.running)
                 draw_text(clk_left - 24, 18, FONT_M16, LV_SYMBOL_REFRESH,
                           Color::DarkGray);
         }
-        /* ellipsize into the span between the pet and Home: a long
-         * news/book title used to run under Back/pet/Home (Harry 21:31). */
+        /* Ellipsize into the real span between the pet and the
+         * clock chip: a fixed 68px span truncated "Fresh news" to
+         * "Fres..." (Harry photo 22:15); a long title still never
+         * runs under Back/pet/clock/Home. */
         {
-            const int span_l = 140, span_r = g_w - 272, span_w = span_r - span_l;
+            const int span_l = 140;
+            int span_r = clk_left - (syncing ? 32 : 10);
+            if (span_r < span_l + 40) span_r = span_l + 40;
             char tbuf[96];
-            ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title, span_w);
+            ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title,
+                         span_r - span_l);
             draw_text_centered((span_l + span_r) / 2, 16, FONT_M20, tbuf);
         }
         /* Header tap: quick settings (id 7, page-checked in
@@ -17209,6 +17352,58 @@ static bool news_ensure_archive(void)
     return s_news_archive != nullptr;
 }
 
+/* Article date (Harry): stamp each undated article with the
+ * batch/fetched date on arrival, persisted inside the archive
+ * text so old articles keep their date. Dash-supplied Date:
+ * lines win. Clock unset: leave undated rather than invent one;
+ * the load path stamps later once NTP/epoch is known. */
+static bool news_format_date(int64_t epoch, char *out, size_t cap)
+{
+    if (epoch <= 1700000000LL) return false;
+    time_t t = (time_t)epoch;
+    struct tm lt;
+    localtime_r(&t, &lt);
+    static const char *const WDAY[7] = {"Sun", "Mon", "Tue", "Wed",
+                                        "Thu", "Fri", "Sat"};
+    static const char *const MON[12] = {"Jan", "Feb", "Mar", "Apr",
+                                        "May", "Jun", "Jul", "Aug",
+                                        "Sep", "Oct", "Nov", "Dec"};
+    if (lt.tm_wday < 0 || lt.tm_wday > 6 || lt.tm_mon < 0 ||
+        lt.tm_mon > 11)
+        return false;
+    snprintf(out, cap, "%s %s %d", WDAY[lt.tm_wday], MON[lt.tm_mon],
+             lt.tm_mday);
+    return true;
+}
+
+/* Stamped copy of body in a fresh PSRAM buffer (caller frees),
+ * or nullptr when unstamped is the right answer (themed batch,
+ * no clock, no articles, or stamping would drop articles). */
+static char *news_stamped_copy(const char *body, int64_t epoch)
+{
+    if (!body || !body[0] || news_themed()) return nullptr;
+    char date[24];
+    if (!news_format_date(epoch, date, sizeof(date))) return nullptr;
+    char *tmp = (char *)heap_caps_calloc(
+        1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) return nullptr;
+    if (picco_news_stamp_dates(tmp, NEWS_ARCHIVE_MAX, body, date) <= 0) {
+        free(tmp);
+        return nullptr;
+    }
+    return tmp;
+}
+
+/* Raw-adopt body into the archive, date-stamped. */
+static void news_adopt_raw(const char *body)
+{
+    if (!news_ensure_archive()) return;
+    char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
+    strlcpy(s_news_archive, stamped ? stamped : (body ? body : ""),
+            NEWS_ARCHIVE_MAX);
+    free(stamped);
+}
+
 static bool news_write_file(const char *path, const char *data)
 {
     char tmp[128];
@@ -17428,14 +17623,29 @@ static void news_load_state(void)
     s_news_resume_page = saved_page;
     s_news_page = saved_page;
     s_news_archive_epoch = saved_epoch;
-    for (int i = 0; i < hist_count; i++) {
-        char path[96];
-        news_hist_path(i, path, sizeof(path));
-        char *body = news_read_file(path);
-        if (!body) continue;   /* one torn hist file, keep the rest */
-        s_news_hist[s_news_hist_count].body = body;
-        s_news_hist[s_news_hist_count].page = hist_pages[i];
-        s_news_hist_count++;
+    /* Pre-date archives: stamp undated articles with the saved
+     * batch epoch (best known date), else today. Already-dated
+     * articles keep theirs; overflow keeps the raw archive. */
+    {
+        int64_t when = saved_epoch > 1700000000LL
+                           ? saved_epoch
+                           : (int64_t)time(nullptr);
+        char *stamped = news_stamped_copy(s_news_archive, when);
+        if (stamped) {
+            strlcpy(s_news_archive, stamped, NEWS_ARCHIVE_MAX);
+            free(stamped);
+        }
+        for (int i = 0; i < hist_count; i++) {
+            char path[96];
+            news_hist_path(i, path, sizeof(path));
+            char *body = news_read_file(path);
+            if (!body) continue;   /* one torn hist file, keep rest */
+            char *hs = news_stamped_copy(body, when);
+            if (hs) { free(body); body = hs; }
+            s_news_hist[s_news_hist_count].body = body;
+            s_news_hist[s_news_hist_count].page = hist_pages[i];
+            s_news_hist_count++;
+        }
     }
 }
 
@@ -17767,18 +17977,23 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     char *tmp = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!tmp) return false;
+    /* Date-stamp the incoming batch on arrival; articles already
+     * in the archive keep the date they landed with. */
+    char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
+    const char *src = stamped ? stamped : body;
     int first_included = 0, dropped = 0, added = 0, total = 0;
     if (prepend)
-        total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, body,
+        total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, src,
                                  s_news_archive,
                                  PICCO_NEWS_MAX_ARTICLES, &first_included);
     else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES)
         total = picco_news_merge_roll_append(
-            tmp, NEWS_ARCHIVE_MAX, s_news_archive, body,
+            tmp, NEWS_ARCHIVE_MAX, s_news_archive, src,
             PICCO_NEWS_MAX_ARTICLES, &dropped, &added);
     else
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, s_news_archive,
-                                 body, PICCO_NEWS_MAX_ARTICLES, NULL);
+                                 src, PICCO_NEWS_MAX_ARTICLES, NULL);
+    free(stamped);
     if (total <= 0 || !tmp[0]) { free(tmp); return false; }
     memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
     free(tmp);
@@ -17859,7 +18074,7 @@ static int news_preload_adopt(void)
                      news_archive_count());
             return news_archive_count();
         }
-        strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+        news_adopt_raw(body);
         time_t now = time(nullptr);
         if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
         news_set_page(0);
@@ -17929,6 +18144,11 @@ static void news_next_action(void)
     picco_muse_get_state(&ms);
     if (s_news_lanes_view) {   /* lane paging, not article turn */
         s_news_lane_offset += 9;
+        request_draw();
+        return;
+    }
+    if (s_news_mode && s_news_art_more) {
+        s_news_art_page++;   /* long article: next slice first */
         request_draw();
         return;
     }
@@ -18581,6 +18801,7 @@ static void news_grid_label(int idx, char *out, size_t cap)
 static void news_grid_action(int idx)
 {
     if (idx < 0 || idx >= 20) return;
+    s_news_dock_open = false;   /* selection made: words back full-screen */
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.pending) {
@@ -18789,7 +19010,7 @@ static void render_muse_chat(Screen &screen)
             if (news_merge_into_archive(body, true, jump)) {
                 toast(jump ? "Newest articles" : "Newest added at top");
             } else if (!s_news_archive[0]) {
-                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+                news_adopt_raw(body);
                 time_t now = time(nullptr);
                 if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
                 news_set_page(0);
@@ -18815,18 +19036,26 @@ static void render_muse_chat(Screen &screen)
                 /* Merge only failed on allocation: raw-append the
                  * real articles. A no-article reply is dropped,
                  * not glued onto the archive as a junk page. */
+                char *stamped = news_stamped_copy(
+                    body, (int64_t)time(nullptr));
+                const char *src = stamped ? stamped : body;
                 size_t used = strlen(s_news_archive);
-                if (picco_news_append_fits(used, strlen(body),
+                if (picco_news_append_fits(used, strlen(src),
                                            NEWS_ARCHIVE_MAX)) {
                     snprintf(s_news_archive + used,
-                             NEWS_ARCHIVE_MAX - used, "\n\n%s", body);
+                             NEWS_ARCHIVE_MAX - used, "\n\n%s", src);
                     news_save_state();
                 }
+                free(stamped);
             }
         } else if (s_news_expect_new && live && body_has_text &&
                    picco_news_hash(body) != s_news_old_hash) {
-            /* New batch streaming in: position clears, page 1. */
-            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            /* New batch streaming in: position clears, page 1.
+             * Raw while streaming; the settled adopt stamps dates. */
+            if (st.busy)
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            else
+                news_adopt_raw(body);
             s_news_expect_new = false;
             s_news_adopting = true;
             s_news_live_seen_hash = picco_news_hash(body);
@@ -18837,7 +19066,10 @@ static void render_muse_chat(Screen &screen)
             news_set_page(0);
             news_save_state();
         } else if (s_news_adopting && live && body_has_text) {
-            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            if (st.busy)
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            else
+                news_adopt_raw(body);   /* settled: stamp dates */
             s_news_live_seen_hash = picco_news_hash(body);
             if (!st.busy) {
                 s_news_adopting = false;
@@ -18848,7 +19080,10 @@ static void render_muse_chat(Screen &screen)
             /* First open: adopt live reply / cached briefing.
              * Briefing fallback keeps epoch 0 (stale: refresh
              * prepends on the next open). */
-            strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            if (st.busy)
+                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+            else
+                news_adopt_raw(body);
             if (live && !news_themed()) {
                 time_t now = time(nullptr);
                 if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
@@ -18872,7 +19107,7 @@ static void render_muse_chat(Screen &screen)
             if (news_merge_into_archive(body, true, false)) {
                 toast("dash reply arrived");
             } else if (!s_news_archive[0]) {
-                strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
+                news_adopt_raw(body);
                 news_set_page(0);
                 news_save_state();
                 toast("dash reply arrived");
@@ -18926,11 +19161,24 @@ static void render_muse_chat(Screen &screen)
     /* Dash News: 5x4 grid of 20 small buttons (topics + per-article
      * actions) in the options area; Ask keeps big option rows. */
     const bool two_min = s_news_mode && s_news_2min && !news_themed();
+    /* Harry: selections hidden behind a dock - article words get
+     * the full screen, tap the dock bar to reveal the grid +
+     * thumbs row above it. Ask dash keeps options at bottom;
+     * 2-minute keeps big article text with no grid/dock. */
+    const int dock_h = 54;
+    const int dock_y = g_h - 56 - dock_h;
+    const bool dock = s_news_mode && !two_min;
+    const int panel_h = 50 + 4 * 62;   /* thumbs row + grid */
+    const int panel_y = dock_y - panel_h;
     int opt_top = two_min ? g_h - 56
-                  : s_news_mode ? g_h - 56 - 4 * 62
-                              : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
-    const int top = 96, bottom = two_min ? g_h - 124
-                                 : s_news_mode ? opt_top - 62 : opt_top - 8;   /* thumbs row reserved */
+                  : dock ? panel_y + 50
+                         : g_h - 56 - (n_opt ? n_opt * (opt_h + opt_gap) + 4 : 0);
+    const int thumbs_y = panel_y;
+    const int top = 96;
+    const int bottom = two_min ? g_h - 124
+                       : dock ? (s_news_dock_open ? panel_y - 8
+                                                  : dock_y - 8)
+                              : opt_top - 8;
     if (body_has_text) {
         /* One article per page (Harry loses his place in a wall of text):
          * articles start at a blank line or a '- ' bullet; headline big,
@@ -19000,6 +19248,15 @@ static void render_muse_chat(Screen &screen)
         if (s_news_mode && n_art > 0) {
             char head[72];
             const char *a = starts[s_news_page];
+            {   /* a leading Date: line is not the headline */
+                char dv[32];
+                size_t ll = strcspn(a, "\r\n");
+                if (picco_news_date_value(a, ll, dv, sizeof(dv))) {
+                    const char *nl = a + ll;
+                    while (*nl == '\r' || *nl == '\n') nl++;
+                    if (*nl) a = nl;
+                }
+            }
             size_t hl = strcspn(a, "\r\n");
             if (hl >= sizeof(head))
                 hl = picco_news_utf8_fit(a, sizeof(head) - 1);
@@ -19117,16 +19374,28 @@ static void render_muse_chat(Screen &screen)
         }
         if (art_truncated)   /* say so instead of silently dropping bullets */
             strlcat(buf, "\n- (more - tap Read more)", sizeof(buf));
+        if (s_news_mode &&
+            strcmp(s_news_art_for, s_news_headline) != 0) {
+            strlcpy(s_news_art_for, s_news_headline,
+                    sizeof(s_news_art_for));
+            s_news_art_page = 0;
+        }
         if (n_art > 0) {
-            char counter[32];
+            char counter[40];
             if (two_min)
                 snprintf(counter, sizeof(counter), "%d left",
                          s_news_2min_left);
+            else if (s_news_art_page > 0 || s_news_art_more)
+                snprintf(counter, sizeof(counter), "%d / %d  p%d%s",
+                         s_news_page + 1, n_art, s_news_art_page + 1,
+                         s_news_art_more ? "+" : "");
             else
                 snprintf(counter, sizeof(counter), "%d / %d",
                          s_news_page + 1, n_art);
-            draw_text(s_news_mode ? g_w - 70 : g_w - 190, 66,
-                      FONT_M14, counter, Color::DarkGray);
+            char cfit[40];
+            ellipsize_to(cfit, sizeof(cfit), FONT_M14, counter, 110);
+            draw_text(g_w - 16 - text_width(FONT_M14, cfit), 66,
+                      FONT_M14, cfit, Color::DarkGray);
         }
         int y = top;
         if (!picco_news_has_text(buf))
@@ -19136,11 +19405,63 @@ static void render_muse_chat(Screen &screen)
                          4, 6, true, Color::DarkGray);
         char *line = buf;
         bool first = true;
-        while (line && *line && y < bottom - 30) {
+        /* Longer articles (Harry) paginate inside the article:
+         * lines are height-measured, sub-page N shows the slice
+         * starting at N page-heights; Next/Prev walk sub-pages
+         * before turning the article. */
+        const int page_h = bottom - top;
+        int cum_h = 0;
+        bool drew_any = false;
+        s_news_art_more = false;
+        while (line && *line) {
             char *nl = strchr(line, '\n');
             if (nl) *nl = '\0';
             if (line[0]) {
-                if (first && line[0] != '-') {
+                char dv0[32];
+                bool is_date0 = s_news_mode &&
+                    picco_news_date_value(line, strlen(line), dv0,
+                                          sizeof(dv0));
+                FontId hf0 = two_min ? FONT_M36 : FONT_M28;
+                FontId bf0 = two_min ? FONT_M28 : FONT_M20;
+                int lh;
+                if (is_date0)
+                    lh = line_height(FONT_M14) + 10;
+                else if (first && line[0] != '-') {
+                    int wl = wrapped_lines(g_w - 36, hf0, line);
+                    lh = (wl < 3 ? wl : 3) * (line_height(hf0) + 6) + 14;
+                } else {
+                    const char *tx = (line[0] == '-' && line[1] == ' ')
+                                         ? line + 2 : line;
+                    lh = wrapped_lines(g_w - 66, bf0, tx) *
+                             (line_height(bf0) + 3) + 8;
+                }
+                if (cum_h + lh <= s_news_art_page * page_h) {
+                    cum_h += lh;   /* on an earlier sub-page */
+                    if (!is_date0) first = false;
+                    line = nl ? nl + 1 : NULL;
+                    continue;
+                }
+                if (y + lh > bottom && y > top) {
+                    s_news_art_more = true;   /* continues next tap */
+                    break;
+                }
+                cum_h += lh;
+                drew_any = true;
+                char date_val[32];
+                bool is_date = s_news_mode &&
+                    picco_news_date_value(line, strlen(line), date_val,
+                                          sizeof(date_val));
+                if (is_date) {
+                    /* Article date (Harry): small, ellipsized,
+                     * in the headline area, clear of the menus.
+                     * A date before the headline keeps headline
+                     * styling for the next line. */
+                    char fit[40];
+                    ellipsize_to(fit, sizeof(fit), FONT_M14, date_val,
+                                 g_w - 36);
+                    draw_text(18, y, FONT_M14, fit, Color::DarkGray);
+                    y += line_height(FONT_M14) + 10;
+                } else if (first && line[0] != '-') {
                     FontId hf = two_min ? FONT_M36 : FONT_M28;
                     int remaining = (bottom - y) / (line_height(hf) + 6);
                     if (remaining <= 0) break;
@@ -19150,19 +19471,23 @@ static void render_muse_chat(Screen &screen)
                 } else {
                     const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
                     /* A long bullet wraps only into the space left above the
-                     * option rows (draw_wrapped dots the overflow).
+                     * footer nav (draw_wrapped dots the overflow).
                      * 2-minute mode: big bullets, grid hidden. */
                     FontId bf = two_min ? FONT_M28 : FONT_M20;
                     int remaining = (bottom - y) / (line_height(bf) + 3);
                     if (remaining <= 0) break;
                     draw_text(18, y, bf, "-");
                     int lines = draw_wrapped(48, y, g_w - 66, bf, txt,
-                                             remaining < 6 ? remaining : 6, 3, false);
+                                             remaining, 3, false);
                     y += lines * (line_height(bf) + 3) + 8;
                 }
-                first = false;
+                if (!is_date) first = false;
             }
             line = nl ? nl + 1 : NULL;
+        }
+        if (!drew_any && s_news_art_page > 0 && picco_news_has_text(buf)) {
+            s_news_art_page--;   /* dock toggle shrank the slice */
+            request_draw();
         }
     } else if (!st.busy) {
         if (s_news_mode) {
@@ -19186,7 +19511,7 @@ static void render_muse_chat(Screen &screen)
                     "No briefing yet. Fresh news asks dash to research "
                     "Richmond/Vancouver, Canada, world, tech and manga "
                     "right now.", sizeof(empty_msg));
-        draw_wrapped(30, 200, g_w - 60, FONT_M16, empty_msg,
+        draw_wrapped(30, top + 40, g_w - 60, FONT_M16, empty_msg,
                      6, 6, true, Color::DarkGray);
     }
     if (!s_news_mode)
@@ -19194,20 +19519,38 @@ static void render_muse_chat(Screen &screen)
          * rendered it: typed questions were unreachable from here. */
         draw_button(screen, Rect{(int16_t)(g_w - 114), 58, 100, 36},
                     "Type", ACT_PICCO_MUSE_TYPE);
-    if (s_news_mode && st.busy) {
-        /* Loading: cute dash + small text only (Harry: no owl). */
-        draw_dash_cute(screen, 14, bottom + 4, 3, PET_THINK);
-        draw_text(58, bottom + 16, FONT_M14, "dash is fetching...",
-                  Color::DarkGray);
-    }
     if (two_min) {
         char lbl[40];
         snprintf(lbl, sizeof(lbl), "2-MIN  %d left", s_news_2min_left);
         draw_text(16, g_h - 108, FONT_M20, lbl, Color::DarkGray);
+        if (st.busy)
+            draw_dash_cute(screen, g_w - 52, g_h - 116, 3, PET_THINK);
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 100, 40},
                     "Exit", ACT_PICCO_NEWS_2MIN);
     } else if (s_news_mode) {
         auto &t = screen.frame().target();
+        /* Dock bar (Harry): full-width finger target; tap reveals
+         * the selections panel above it, tap again hides it.
+         * Dash sits inside the dock right, clear of the label
+         * (he overlapped Read/Unread text before, photo 22:15). */
+        {
+            Rect bar{10, (int16_t)dock_y, (int16_t)(g_w - 20),
+                     (int16_t)dock_h};
+            if (s_news_dock_open)
+                t.fill(bar, Paint::solid(Color::Black), 14);
+            else
+                t.stroke(bar, Paint::solid(Color::Black), 2, 14);
+            Color fg = s_news_dock_open ? Color::White : Color::Black;
+            draw_text(28, dock_y + 15, FONT_M20,
+                      st.busy ? "dash is fetching..."
+                              : s_news_dock_open ? "Selections  v"
+                                                 : "Selections  ^",
+                      fg);
+            draw_dash_cute(screen, g_w - 58, dock_y + 7, 4,
+                           st.busy ? PET_THINK : PET_HAPPY);
+            screen.frame().hit(bar, ACT_PICCO_NEWS_DOCK);
+        }
+        if (s_news_dock_open) {
         /* 5x4 grid: 88x58 targets, dynamic categories last 3 rows. */
         for (int idx = 0; idx < 20; idx++) {
             int col = idx % 5, row = idx / 5;
@@ -19235,25 +19578,19 @@ static void render_muse_chat(Screen &screen)
                     idx < 10 ? ACT_PICCO_ROW_BASE + idx
                              : ACT_PICCO_APP_GRID_BASE + (idx - 10)));
         }
-        /* Dash bottom-right (Harry), overlaying the article corner
-         * clear of the grid/buttons, on a white backing disc. */
         if (!news_themed()) {
-            draw_button(screen, Rect{14, (int16_t)(opt_top - 54), 92, 44},
+            draw_button(screen, Rect{14, (int16_t)thumbs_y, 118, 44},
                         "Read/Unread", ACT_PICCO_NEWS_LANES);
-            draw_button(screen, Rect{114, (int16_t)(opt_top - 54), 84, 44},
+            draw_button(screen, Rect{140, (int16_t)thumbs_y, 84, 44},
                         "2-min", ACT_PICCO_NEWS_2MIN, true);
         }
-        draw_button(screen, Rect{(int16_t)(g_w - 198),
-                                 (int16_t)(opt_top - 54), 62, 44},
+        draw_button(screen, Rect{(int16_t)(g_w - 150),
+                                 (int16_t)thumbs_y, 68, 44},
                     "+ Like", ACT_PICCO_NEWS_LIKE);
-        draw_button(screen, Rect{(int16_t)(g_w - 130),
-                                 (int16_t)(opt_top - 54), 62, 44},
+        draw_button(screen, Rect{(int16_t)(g_w - 76),
+                                 (int16_t)thumbs_y, 68, 44},
                     "- Less", ACT_PICCO_NEWS_LESS);
-        Rect disc{(int16_t)(g_w - 62), (int16_t)(opt_top - 58), 52, 52};
-        t.fill(disc, Paint::solid(Color::White), 26);
-        t.stroke(disc, Paint::solid(Color::Black), 2, 26);
-        draw_dash_cute(screen, g_w - 52, opt_top - 50, 4,
-                       st.busy ? PET_THINK : PET_HAPPY);
+        }
     } else {
         for (int i = 0; i < n_opt; i++) {
             Rect r{14, (int16_t)(opt_top + i * (opt_h + opt_gap)), (int16_t)(g_w - 28), (int16_t)opt_h};
@@ -19270,7 +19607,7 @@ static void render_muse_chat(Screen &screen)
     if (s_news_mode && !two_min && s_news_hist_count > 0)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 76, 40},
                     "< Back", ACT_PICCO_NEWS_BACK);
-    if (!two_min && s_news_page > 0) {
+    if (!two_min && (s_news_page > 0 || s_news_art_page > 0)) {
         /* 96+84 overlapped the centered Refresh (x170) by 10 px
          * whenever Back was also showing. */
         bool with_back = s_news_mode && !two_min && s_news_hist_count > 0;
@@ -19294,9 +19631,10 @@ static void render_muse_chat(Screen &screen)
         draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 48), 140, 40},
                     lbl, ACT_PICCO_NEWS_REFRESH, true);
     }
-    if (two_min || s_news_has_next)
+    if (two_min || s_news_has_next || s_news_art_more)
         draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
-                    "Next >", ACT_PICCO_NEWS_NEXT);
+                    s_news_art_more && !two_min ? "More v" : "Next >",
+                    ACT_PICCO_NEWS_NEXT);
     else if (s_news_mode && s_news_total > 0)
         /* End of the cached run: loading more was swipe/side-key
          * only once Next vanished. Tap-driven (Harry). */
@@ -19514,12 +19852,13 @@ static void render_reddit_detail(Screen &screen)
     }
     const picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
     int pages = pics ? 0 : reddit_comment_pages();
-    bool end_prompt = !pics && s_reddit_sub > pages;
+    if (!pics && s_reddit_sub >= pages) s_reddit_sub = pages - 1;
+    if (s_reddit_sub < 0) s_reddit_sub = 0;
     int y = 66;
-    int title_lines = wrapped_lines(g_w - 28, FONT_M20, post.title);
-    if (title_lines < 1) title_lines = 1;
-    if (title_lines > 3) title_lines = 3;
-    draw_wrapped(14, y, g_w - 28, FONT_M20, post.title, 3, 4, false);
+    /* Full title wrapped, never truncated hiding the end (Harry). */
+    int title_lines = reddit_title_lines(post);
+    draw_wrapped(14, y, g_w - 28, FONT_M20, post.title,
+                 title_lines, 4, false);
     y += title_lines * (line_height(FONT_M20) + 4) + 8;
     char meta[96];
     snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
@@ -19527,26 +19866,7 @@ static void render_reddit_detail(Screen &screen)
     draw_wrapped(14, y, g_w - 28, FONT_M14, meta, 1, 0, false,
                  Color::DarkGray);
     y += 30;
-    if (end_prompt) {
-        draw_text_centered(g_w / 2, y + 60, FONT_M20,
-                           "End of comments");
-        char line[64];
-        snprintf(line, sizeof(line), "%d comments read",
-                 s_reddit_detail_count);
-        draw_text_centered(g_w / 2, y + 100, FONT_M16, line,
-                           Color::DarkGray);
-        int by = y + 160;
-        if (s_reddit_detail_more)
-            draw_button(screen, Rect{70, (int16_t)by, 340, 60},
-                        "More comments",
-                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6),
-                        true);
-        draw_button(screen, Rect{70, (int16_t)(by + 76), 340, 60},
-                    "Next post >", ACT_PICCO_READ_NEXT);
-        draw_button(screen, Rect{70, (int16_t)(by + 152), 340, 60},
-                    "Back to headlines",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
-    } else if (pics) {
+    if (pics) {
         if (s_reddit_img_ok && s_reddit_bw1) {
             freeink::ui::BitmapRef bmp;
             bmp.data = s_reddit_bw1;
@@ -19565,48 +19885,64 @@ static void render_reddit_detail(Screen &screen)
                                    : "No pic to show - Next >",
                                Color::DarkGray);
         }
-    } else if (s_reddit_sub == 0) {
-        if (post.body[0]) {
+    } else {
+        /* Page 0: post body, then comments immediately filling
+         * the rest of the page (Harry: no empty page / Next gate).
+         * Later pages: comments only. */
+        if (s_reddit_sub == 0 && post.body[0]) {
             int body_lines = wrapped_lines(g_w - 28, FONT_M20,
                                            post.body);
-            draw_wrapped(14, y, g_w - 28, FONT_M20, post.body, 10, 4,
-                         false);
-            if (body_lines > 10)
-                draw_text(14, y + 10 * (line_height(FONT_M20) + 4) + 6,
-                          FONT_M14,
-                          "(post continues - Next > for comments)",
+            int show = body_lines < 10 ? body_lines : 10;
+            draw_wrapped(14, y, g_w - 28, FONT_M20, post.body, show,
+                         4, false);
+            y += show * (line_height(FONT_M20) + 4) + 12;
+            if (body_lines > 10) {
+                draw_text(14, y, FONT_M14, "(post continues)",
                           Color::DarkGray);
-        }
-        else
+                y += 22;
+            }
+        } else if (s_reddit_sub == 0 && s_reddit_detail_count == 0) {
             draw_wrapped(14, y, g_w - 28, FONT_M16,
                          s_reddit_busy ? "Loading comments..."
-                         : s_reddit_detail_count
-                             ? "Next > for top comments"
-                             : "No comments loaded - More comments",
+                                       : "No comments loaded - More",
                          3, 4, false, Color::DarkGray);
-    } else {
-        int cstart = 0, cend = 0;
-        reddit_comment_range(s_reddit_sub, &cstart, &cend);
+            y += 70;
+        }
+        int n_segs = 0;
+        reddit_build_segs(&n_segs);
         int area_end = g_h - 130;
-        for (int ci = cstart; ci < cend && y + 40 < area_end; ci++) {
+        for (int si = 0; si < n_segs; si++) {
+            const RedditSeg &seg = s_reddit_segs[si];
+            if (seg.page != s_reddit_sub) continue;
+            if (y + 40 >= area_end) break;
             const picco_reddit_comment_t &cm =
-                s_reddit_detail_comments[ci];
+                s_reddit_detail_comments[seg.ci];
             char head[96];
             snprintf(head, sizeof(head),
-                     "Comment %d/%d - +%d / -%d%s%s", ci + 1,
-                     s_reddit_detail_count, cm.upvotes, cm.downvotes,
-                     cm.author[0] ? " - u/" : "", cm.author);
+                     "Comment %d/%d%s - +%d / -%d%s%s", seg.ci + 1,
+                     s_reddit_detail_count,
+                     seg.line0 > 0 ? " (cont.)" : "", cm.upvotes,
+                     cm.downvotes, cm.author[0] ? " - u/" : "",
+                     cm.author);
             char head_fit[96];
             ellipsize_to(head_fit, sizeof(head_fit), FONT_M14, head,
                          g_w - 28);
             draw_wrapped(14, y, g_w - 28, FONT_M14, head_fit, 1, 0,
                          false, Color::DarkGray);
             y += 26;
-            int max_lines = (area_end - y) /
-                            (line_height(FONT_M20) + 4);
-            if (max_lines < 1) max_lines = 1;
+            /* This segment's line slice only, so a continued
+             * comment resumes exactly where the page broke. */
+            const char *seg_start =
+                reddit_wrap_skip(cm.text, g_w - 28, seg.line0);
+            const char *seg_end = reddit_wrap_skip(
+                seg_start, g_w - 28, seg.lines);
+            static EXT_RAM_BSS_ATTR char seg_buf[1600];
+            size_t sl = (size_t)(seg_end - seg_start);
+            if (sl >= sizeof(seg_buf)) sl = sizeof(seg_buf) - 1;
+            memcpy(seg_buf, seg_start, sl);
+            seg_buf[sl] = '\0';
             int drawn = draw_wrapped(14, y, g_w - 28, FONT_M20,
-                                     cm.text, max_lines, 4, false);
+                                     seg_buf, seg.lines, 4, false);
             if (drawn < 1) drawn = 1;
             y += drawn * (line_height(FONT_M20) + 4) + 16;
         }
@@ -19623,7 +19959,7 @@ static void render_reddit_detail(Screen &screen)
     draw_button(screen, Rect{132, (int16_t)(g_h - 68), 104, 54},
                 "Headlines",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
-    if (!pics && s_reddit_detail_more && !end_prompt)
+    if (!pics && s_reddit_detail_more)
         draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
                     "More",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
@@ -19859,12 +20195,13 @@ static void render_reddit(Screen &screen)
             Rect row{14, (int16_t)(152 + k * 88), 286, 82};
             t.fill(row, Paint::solid(Color::White), 10);
             t.stroke(row, Paint::solid(Color::Black), 2, 10);
-            char title[160];
-            /* Row holds 2 lines: ellipsize for two, not one. */
-            ellipsize_to(title, sizeof(title), FONT_M16, post.title,
-                         262 * 2 - 16);
-            draw_wrapped(row.x + 10, row.y + 8, 262, FONT_M16,
-                         title, 2, 2, false);
+            char title[256];
+            /* Row holds 3 lines at M14: full title wraps, the
+             * end is not hidden behind dots (Harry). */
+            ellipsize_to(title, sizeof(title), FONT_M14, post.title,
+                         262 * 3 - 16);
+            draw_wrapped(row.x + 10, row.y + 6, 262, FONT_M14,
+                         title, 3, 2, false);
             char meta[64], meta_fit[64];
             snprintf(meta, sizeof(meta), "+%d votes - %d comments",
                      post.upvotes, post.comments);
@@ -22973,6 +23310,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_news_2min) news_2min_exit("2-minute off");
         else news_2min_enter();
         break;
+    case ACT_PICCO_NEWS_DOCK:
+        s_news_dock_open = !s_news_dock_open;
+        request_draw();
+        break;
     case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 0):
     case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 1):
     case (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 2):
@@ -23254,6 +23595,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         break;
     case ACT_PICCO_NEWS_PREV:
+        if (s_news_mode && s_news_art_page > 0) {
+            s_news_art_page--;
+            request_draw();
+            break;
+        }
         if (s_news_lanes_view) {
             s_news_lane_offset -= 9;
             if (s_news_lane_offset < 0) s_news_lane_offset = 0;

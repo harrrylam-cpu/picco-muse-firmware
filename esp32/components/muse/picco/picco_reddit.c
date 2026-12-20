@@ -390,7 +390,9 @@ static void exact_copy(char *dst, size_t cap, const char *src)
  * (link/image-only comment -> skipped). */
 static bool strip_links(char *text)
 {
-    char out[640];
+    /* Same cap as comment text: a 640 scratch silently re-cut
+     * every longer comment (Harry). Static: worker-task only. */
+    static char out[sizeof(((picco_reddit_comment_t *)0)->text)];
     size_t o = 0;
     const char *p = text;
     while (*p && o + 1 < sizeof(out)) {
@@ -443,7 +445,7 @@ static bool strip_links(char *text)
             readable++;
     }
     if (readable < 1) return false;  /* "No"/"OK" are real comments */
-    strlcpy(text, out + lead, 640);
+    strlcpy(text, out + lead, sizeof(out));
     return true;
 }
 
@@ -1335,7 +1337,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
             return 0;
         }
         int gn = picco_reddit_parse_gas_comments(
-            gas, post->top, PICCO_REDDIT_MAX_COMMENTS);
+            gas, post->top, PICCO_REDDIT_TOP_CACHE);
         free(gas);
         post->top_count = gn > 0 ? gn : 0;
         post->top_loaded = true;
@@ -1346,7 +1348,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
     snprintf(url, sizeof(url),
              "https://lemmy.world/api/v3/comment/list"
              "?post_id=%d&sort=Top&limit=%d&type_=All",
-             post->id, PICCO_REDDIT_MAX_COMMENTS);
+             post->id, PICCO_REDDIT_TOP_CACHE);
     char *json = picco_http_get(url, 15000);
     if (!json) {
         /* Transport failure: leave top_loaded false so revisiting the
@@ -1357,7 +1359,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
         return 0;
     }
     int n = picco_reddit_parse_comments(json, post->top,
-                                        PICCO_REDDIT_MAX_COMMENTS);
+                                        PICCO_REDDIT_TOP_CACHE);
     free(json);
     post->top_count = n;
     post->top_loaded = true;

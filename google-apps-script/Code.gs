@@ -829,7 +829,7 @@ function redditComments_(params) {
   listing.forEach(function (child) {
     const d = child && child.data;
     if (!d || child.kind !== 't1' || d.stickied ||
-        comments.length >= offset + 9) return;
+        comments.length >= offset + 33) return;
     const body = String(d.body || '');
     if (!body || body === '[deleted]' || body === '[removed]') return;
     comments.push({
@@ -840,9 +840,9 @@ function redditComments_(params) {
       downvotes: d.downs | 0,
     });
   });
-  const batch = comments.slice(offset, offset + 8);
+  const batch = comments.slice(offset, offset + 32);
   return { ok: batch.length > 0, source: 'reddit', offset: offset,
-           more: comments.length > offset + 8, comments: batch };
+           more: comments.length > offset + 32, comments: batch };
 }
 
 /**
