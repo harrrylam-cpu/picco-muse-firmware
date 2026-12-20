@@ -1,10 +1,10 @@
-dash briefing - Sun Dec 20, 2026, 2:15 p.m. MST
+dash briefing - Sun Dec 20, 2026, 2:23 p.m. MST
 
 Hey Harry - dash here, Sunday
 afternoon. Richmond is 3C and
 cloudy, a correction on
-St. Paul's below, and Starship's
-launch window is open now.
+St. Paul's below, and Starship
+scrubbed today's launch.
 
 - RICHMOND WEATHER: 3C, cloudy,
   humidity 87%, wind SW 6 km/h,
@@ -109,18 +109,19 @@ launch window is open now.
   ships, condemned by the
   European Council.
 
-- TECH: SpaceX Starship Flight 16
-  window opened at 2:00 p.m. MST,
-  liftoff targeted 2:01 p.m. from
-  Starbase, Texas, trying to catch
-  both Booster 23 (about 6.5
-  minutes after liftoff) and Ship
-  43 (about 22.5 hours later,
-  Monday) after deploying 24
-  Starlink V3 satellites; result
-  unconfirmed yet (Spaceflight Now,
-  NASASpaceFlight). OpenAI launched
-  GPT-Live-1.2 Dec. 18: ChatGPT
+- TECH: SpaceX scrubbed Starship
+  Flight 16 today: a ground-side
+  propellant leak stopped it in
+  the final minutes before liftoff
+  at Starbase, Texas. Next try
+  Monday Dec. 21, backup Dec. 22,
+  else stand-down to Jan. 4. It
+  aims to catch Booster 23 and
+  Ship 43 and deploy 24 Starlink
+  V3 satellites (SpaceX via
+  SpacePolicyOnline, Starlust).
+  OpenAI launched GPT-Live-1.2
+  Dec. 18: ChatGPT
   voice can listen, speak and
   watch camera/screen at once
   (OpenAI, TechCrunch). EU fined
@@ -153,5 +154,5 @@ dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Starship Flight 16: booster catch result
+3. Starship Flight 16: Monday retry
 4. Jump Festa: Naruto, One Piece, SPY x FAMILY
