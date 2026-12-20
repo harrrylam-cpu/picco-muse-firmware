@@ -224,8 +224,11 @@ static inline size_t picco_zip_name_normalize(char *name)
     return w;
 }
 
-/* An image the on-device decoders can actually open: PNG, or baseline /
- * extended-sequential JPEG. Progressive JPEG (SOF2) is common in
+/* An image the on-device decoders can actually open: PNG, or baseline
+ * JPEG only (tjpgd rejects SOF1 extended-sequential too, verified in
+ * its jd_prepare: claiming SOF1 decodable made a cover scan stop at
+ * an SOF1 first page and negative-cache the book instead of falling
+ * back to a baseline page behind it). Progressive JPEG (SOF2) is common in
  * scanlations and tjpgd cannot decode it; a CBZ cover scan that stops
  * at a progressive first page shows no cover even when page 2 is fine.
  * Walks JPEG header segments properly (no false markers in payloads). */
@@ -250,7 +253,7 @@ static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
         size_t seg = ((size_t)img[j + 1] << 8) | img[j + 2];
         if (seg < 2) return false;
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
-            return m == 0xC0 || m == 0xC1;
+            return m == 0xC0;
         i = j + 1 + seg;
     }
     return false;
@@ -393,4 +396,111 @@ static inline bool picco_zip_local_ok(uint16_t c_method, uint32_t c_csize,
     }
     if (l_crc && c_crc && l_crc != c_crc) return false;
     return true;
+}
+
+/* ZIP64 extra field (0x0001) in a central-directory record: the
+ * 64-bit values appear, in order, only for fields whose 32/16-bit
+ * central value is the sentinel (usize, csize, local-header offset,
+ * disk). Writers that force ZIP64 (or stream entries past 2 GB)
+ * leave sentinels in the central directory of an otherwise small
+ * archive; ignoring the extra made every such entry look 4 GB and
+ * unextractable. Values past 4 GB are returned as-is; the caller's
+ * size caps reject them. False when a needed value is missing. */
+static inline bool picco_zip64_extra(const uint8_t *extra, size_t elen,
+                                     uint32_t *usize, uint32_t *csize,
+                                     uint32_t *lh_off, uint16_t *disk)
+{
+    bool need_u = usize && *usize == 0xFFFFFFFFu;
+    bool need_c = csize && *csize == 0xFFFFFFFFu;
+    bool need_o = lh_off && *lh_off == 0xFFFFFFFFu;
+    bool need_d = disk && *disk == 0xFFFFu;
+    if (!need_u && !need_c && !need_o && !need_d) return true;
+    if (!extra) return false;
+    size_t pos = 0;
+    while (pos + 4 <= elen) {
+        unsigned tag = extra[pos] | (extra[pos + 1] << 8);
+        size_t n = extra[pos + 2] | (extra[pos + 3] << 8);
+        pos += 4;
+        if (n > elen - pos) return false;
+        if (tag == 0x0001) {
+            size_t q = pos, end = pos + n;
+            uint64_t v[3] = {0, 0, 0};
+            bool *need[3] = {&need_u, &need_c, &need_o};
+            for (int i = 0; i < 3; i++) {
+                if (!*need[i]) continue;
+                if (end - q < 8) return false;
+                for (int k = 0; k < 8; k++)
+                    v[i] |= (uint64_t)extra[q + k] << (8 * k);
+                q += 8;
+            }
+            if (need_d && end - q < 4) return false;
+            if (need_u) *usize = v[0] > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)v[0];
+            if (need_c) *csize = v[1] > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)v[1];
+            if (need_o) *lh_off = v[2] > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)v[2];
+            if (need_d) {
+                uint32_t dv = (uint32_t)extra[q] | ((uint32_t)extra[q + 1] << 8) |
+                              ((uint32_t)extra[q + 2] << 16) |
+                              ((uint32_t)extra[q + 3] << 24);
+                *disk = dv > 0xFFFFu ? 0xFFFFu : (uint16_t)dv;
+            }
+            return true;
+        }
+        pos += n;
+    }
+    return false;
+}
+
+/* EXIF orientation (1-8) from a JPEG's APP1 segment, 1 when absent
+ * or unparsable. Phone-photo pages in a CBZ/folder are stored
+ * sideways with orientation 6/8; tjpgd ignores EXIF, so they showed
+ * rotated. Walks header segments like picco_fmt_image_decodable. */
+static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
+{
+    if (!img || len < 4 || img[0] != 0xFF || img[1] != 0xD8) return 1;
+    size_t i = 2;
+    while (i + 3 < len) {
+        if (img[i] != 0xFF) return 1;
+        size_t j = i + 1;
+        while (j < len && img[j] == 0xFF) j++;
+        if (j >= len) return 1;
+        uint8_t m = img[j];
+        if (m == 0xDA || m == 0xD9) return 1;   /* scan/end: no EXIF */
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD8)) { i = j + 1; continue; }
+        if (j + 2 >= len) return 1;
+        size_t seg = ((size_t)img[j + 1] << 8) | img[j + 2];
+        if (seg < 2 || j + 1 + seg > len) return 1;
+        const uint8_t *d = img + j + 3;         /* segment payload */
+        size_t dn = seg - 2;
+        if (m == 0xE1 && dn >= 14 && !memcmp(d, "Exif\0\0", 6)) {
+            const uint8_t *t = d + 6;
+            size_t tn = dn - 6;
+            bool le;
+            if (tn >= 8 && t[0] == 'I' && t[1] == 'I') le = true;
+            else if (tn >= 8 && t[0] == 'M' && t[1] == 'M') le = false;
+            else return 1;
+            #define EX16(p) (le ? ((unsigned)(p)[0] | ((unsigned)(p)[1] << 8)) \
+                                : ((unsigned)(p)[1] | ((unsigned)(p)[0] << 8)))
+            #define EX32(p) (le ? ((uint32_t)(p)[0] | ((uint32_t)(p)[1] << 8) | \
+                                   ((uint32_t)(p)[2] << 16) | ((uint32_t)(p)[3] << 24)) \
+                                : ((uint32_t)(p)[0] << 24 | ((uint32_t)(p)[1] << 16) | \
+                                   ((uint32_t)(p)[2] << 8) | (uint32_t)(p)[3]))
+            if (EX16(t + 2) != 42) return 1;
+            size_t ifd = EX32(t + 4);
+            if (ifd + 2 > tn) return 1;
+            unsigned count = EX16(t + ifd);
+            for (unsigned k = 0; k < count; k++) {
+                size_t e = ifd + 2 + (size_t)k * 12;
+                if (e + 12 > tn) return 1;
+                if (EX16(t + e) != 0x0112) continue;   /* Orientation */
+                if (EX16(t + e + 2) != 3 || EX32(t + e + 4) < 1) return 1;
+                unsigned v = EX16(t + e + 8);
+                return v >= 1 && v <= 8 ? (int)v : 1;
+            }
+            #undef EX16
+            #undef EX32
+            return 1;
+        }
+        i = j + 1 + seg;
+    }
+    return 1;
 }

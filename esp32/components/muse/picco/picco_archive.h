@@ -1,6 +1,7 @@
 /*
  * BOOX Picco — minimal read-only ZIP reader (EPUB / CBZ containers).
- * Supports "stored" (0) and "deflate" (8) entries; no ZIP64, no encryption.
+ * Supports "stored" (0) and "deflate" (8) entries, ZIP64 directory
+ * records/extras for archives that fit the size caps; no encryption.
  */
 #pragma once
 
@@ -16,7 +17,7 @@ extern "C" {
 #define PICCO_ZIP_MAX_ENTRY_BYTES (8 * 1024 * 1024)
 
 typedef struct {
-    char name[160];
+    char name[256];   /* scanlation paths past 159 chars were blanked: page silently missing */
     uint32_t lh_off;
     uint32_t csize;
     uint32_t usize;

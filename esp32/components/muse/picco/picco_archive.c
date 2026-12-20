@@ -24,6 +24,10 @@ static uint32_t rd32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+static uint64_t rd64(const uint8_t *p)
+{
+    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+}
 
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags)
 {
@@ -82,14 +86,55 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         free(buf);
         goto fail;
     }
-    int total = rd16(buf + eocd + 10);
-    uint32_t cd_size = rd32(buf + eocd + 12);
-    uint32_t cd_off = rd32(buf + eocd + 16);
-    bool eocd_ok = picco_zip_eocd_ok(rd16(buf + eocd + 4), rd16(buf + eocd + 6),
-                                     rd16(buf + eocd + 8), (unsigned)total);
+    uint64_t total64 = rd16(buf + eocd + 10);
+    uint64_t cd_size64 = rd32(buf + eocd + 12);
+    uint64_t cd_off64 = rd32(buf + eocd + 16);
+    unsigned disk = rd16(buf + eocd + 4), cd_disk = rd16(buf + eocd + 6);
+    uint64_t entries_disk = rd16(buf + eocd + 8);
     uint64_t eocd_abs = (uint64_t)(fsz - tail + eocd);
+    /* ZIP64: sentinel fields in the EOCD mean the real values live
+     * in the ZIP64 record, located via the 20-byte locator just
+     * before the EOCD. Writers that force ZIP64 put sentinels in
+     * small archives too; without this the whole book was refused.
+     * The caps below still reject directories too big for PSRAM. */
+    if (total64 == 0xFFFF || entries_disk == 0xFFFF ||
+        cd_size64 == 0xFFFFFFFFull || cd_off64 == 0xFFFFFFFFull ||
+        disk == 0xFFFF || cd_disk == 0xFFFF) {
+        bool z64_ok = false;
+        if (eocd >= 20 && rd32(buf + eocd - 20) == 0x07064b50u &&
+            rd32(buf + eocd - 20 + 4) == 0 && rd32(buf + eocd - 20 + 16) == 1) {
+            uint64_t rec_off = rd64(buf + eocd - 20 + 8);
+            /* The record sits in the tail we already read when the
+             * archive is ordinary-sized; read it from disk either way. */
+            uint8_t rec[56];
+            if (rec_off + 56 <= (uint64_t)fsz &&
+                fseek(z->f, (long)rec_off, SEEK_SET) == 0 &&
+                fread(rec, 1, sizeof(rec), z->f) == sizeof(rec) &&
+                rd32(rec) == 0x06064b50u && rd64(rec + 4) >= 44) {
+                disk = rd32(rec + 16);
+                cd_disk = rd32(rec + 20);
+                entries_disk = rd64(rec + 24);
+                total64 = rd64(rec + 32);
+                cd_size64 = rd64(rec + 40);
+                cd_off64 = rd64(rec + 48);
+                z64_ok = true;
+            }
+        }
+        if (!z64_ok) {
+            free(buf);
+            goto fail;
+        }
+    }
     free(buf);
-    if (!eocd_ok || cd_size == 0 || cd_size > 4 * 1024 * 1024) goto fail;
+    bool eocd_ok = disk == 0 && cd_disk == 0 &&
+                   entries_disk == total64 && total64 > 0 &&
+                   total64 <= 0x7FFFFFFFull;
+    if (!eocd_ok || cd_size64 == 0 || cd_size64 > 4 * 1024 * 1024 ||
+        cd_off64 > 0xFFFFFFFFull)
+        goto fail;
+    int total = (int)total64;
+    uint32_t cd_size = (uint32_t)cd_size64;
+    uint32_t cd_off = (uint32_t)cd_off64;
     uint64_t shift = 0;
     if (!picco_zip_shift(eocd_abs, cd_off, cd_size, &shift)) goto fail;
     /* Trust the offsets as written when the directory signature is
@@ -141,7 +186,19 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         e->usize = rd32(cd + pos + 24);
         uint16_t nlen = rd16(cd + pos + 28), elen = rd16(cd + pos + 30), clen = rd16(cd + pos + 32);
         uint16_t disk_start = rd16(cd + pos + 34);
-        uint64_t lh = (uint64_t)rd32(cd + pos + 42) + shift;
+        uint32_t lh32 = rd32(cd + pos + 42);
+        uint32_t rec0 = 46u + nlen + elen + clen;
+        if (pos + rec0 <= cd_size &&
+            !picco_zip64_extra(cd + pos + 46 + nlen, elen,
+                               &e->usize, &e->csize, &lh32, &disk_start)) {
+            /* Sentinel sizes with no ZIP64 extra to resolve them:
+             * unmatchable, like a bad name (extract would refuse). */
+            e->name[0] = '\0';
+            pos += rec0;
+            n++;
+            continue;
+        }
+        uint64_t lh = (uint64_t)lh32 + shift;
         e->lh_off = lh > UINT32_MAX ? UINT32_MAX : (uint32_t)lh;
         uint32_t rec = 46u + nlen + elen + clen;
         if (pos + rec > cd_size) break;   /* torn record: partial directory, rejected below */

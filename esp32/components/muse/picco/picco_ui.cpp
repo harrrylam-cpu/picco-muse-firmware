@@ -961,6 +961,9 @@ static bool s_reddit_doom_comments = false; /* comments via dock */
 static bool s_reddit_dock_open = false;
 static bool s_reddit_doom_advance = false; /* open next after append */
 static int s_reddit_doom_tries = 0;
+static int s_reddit_doom_prefetch = 0; /* consecutive bg appends */
+static bool s_reddit_doom_empty_retry = false;
+static bool s_reddit_doom_refetch = false; /* sort changed mid-fetch */
 static bool s_reddit_pics_comments = false;  /* pics detail: comments
                                               * view instead of image */
 static bool reddit_comments_view(void)
@@ -1439,8 +1442,11 @@ static int reddit_first_budget(void)
         s_reddit_posts[s_reddit_at].body[0]) {
         int bl = wrapped_lines(g_w - 28, FONT_M20,
                                s_reddit_posts[s_reddit_at].body);
+        bool continues = bl > 10;   /* "(post continues)" line too,
+                                     * or comments overrun the dock */
         if (bl > 10) bl = 10;
-        b -= bl * (line_height(FONT_M20) + 4) + 12;
+        b -= bl * (line_height(FONT_M20) + 4) + 12 +
+             (continues ? 22 : 0);
     }
     return b;
 }
@@ -5117,6 +5123,12 @@ static void reddit_worker(void *arg)
             int added = 0;
             if (s_reddit_count > 40) {   /* slide window, keep place */
                 int drop = 30;
+                /* Doom prefetch can fire with the open post near
+                 * the front (rest image/read): sliding 30 swapped
+                 * the post on screen and orphaned its comments.
+                 * Never drop the open post itself. */
+                if (s_reddit_detail && drop > s_reddit_at)
+                    drop = s_reddit_at > 0 ? s_reddit_at : 0;
                 /* Anchor the headline page to its first unread
                  * post: sliding without this skipped ~5 pages. */
                 int anchor = -1, unread_dropped = 0;
@@ -5311,20 +5323,41 @@ static void reddit_worker(void *arg)
     picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;
     request_draw();
+    /* Harry left Reddit mid-fetch (Back to picker / Home): the
+     * queued turn/advance must not open posts behind his back. */
+    bool on_reddit = s_page == HUB_REDDIT && !s_reddit_pick;
+    if (!on_reddit) {
+        s_reddit_pending_turn = 0;
+        s_reddit_doom_advance = false;
+    }
     if (s_reddit_pending_turn) {
         int dir = s_reddit_pending_turn;
         s_reddit_pending_turn = 0;
+        /* The turn supersedes a queued advance: running both
+         * skipped the post the turn had just opened. The turn
+         * re-arms advance itself if it needs another page. */
+        s_reddit_doom_advance = false;
         reddit_turn(dir);   /* Next/Prev tapped during the fetch */
     }
-    if (s_reddit_doom && s_reddit_detail && !s_reddit_doom_advance &&
-        !s_reddit_busy && s_reddit_after[0]) {
+    if (on_reddit && s_reddit_doom && s_reddit_detail &&
+        !s_reddit_doom_advance && !s_reddit_busy &&
+        s_reddit_after[0] && s_reddit_doom_prefetch < 2) {
         int left = 0;   /* endless prefetch: swipe never waits */
         for (int j = s_reddit_at + 1; j < s_reddit_count; j++)
             if (reddit_is_text_post(j) &&
                 !reddit_is_read(s_reddit_posts[j])) left++;
-        if (left <= 4) start_reddit_job(true, true);
+        /* Cap consecutive appends: an all-image/read page (or a
+         * failed one, cursor unmoved) left `left` <= 4 forever
+         * and chained fetches endlessly behind one post. Next
+         * swipe still loads on demand via doom tries. */
+        if (left <= 4) {
+            s_reddit_doom_prefetch++;
+            start_reddit_job(true, true);
+            if (!s_reddit_busy) s_reddit_doom_prefetch = 2;
+        }
     }
-    if (s_reddit_doom && s_reddit_doom_advance && !s_reddit_busy) {
+    if (on_reddit && s_reddit_doom && s_reddit_doom_advance &&
+        !s_reddit_busy) {
         s_reddit_doom_advance = false;
         reddit_doom_enter();   /* endless: appended page arrived */
     }
@@ -5414,6 +5447,9 @@ static void open_reddit(int mode)
     s_reddit_doom_comments = false;
     s_reddit_dock_open = false;
     s_reddit_doom_advance = false;
+    s_reddit_doom_prefetch = 0;
+    s_reddit_doom_empty_retry = false;
+    s_reddit_doom_refetch = false;
     s_reddit_detail = false;
     s_reddit_pics_comments = false;
     s_reddit_list_page = 0;
@@ -5480,6 +5516,9 @@ static void reddit_close_detail(void)
     s_reddit_doom_comments = false;
     s_reddit_dock_open = false;
     s_reddit_doom_advance = false;
+    s_reddit_doom_prefetch = 0;
+    s_reddit_doom_empty_retry = false;
+    s_reddit_doom_refetch = false;
     s_reddit_sub = 0;
     request_draw();
 }
@@ -5491,12 +5530,22 @@ static void reddit_close_detail(void)
 static void reddit_doom_enter(void)
 {
     s_reddit_doom = true;
-    if (s_reddit_sort != 0) {   /* top posts */
+    if (s_reddit_doom_refetch && !s_reddit_busy) {
+        /* Sort/mode changed while a fetch was in flight: that
+         * fetch was the old sort, refetch Top before opening. */
+        s_reddit_doom_refetch = false;
+        open_reddit(PICCO_REDDIT_ASK);
+        s_reddit_doom = true;
+    } else if (s_reddit_sort != 0 ||
+               s_reddit_mode != PICCO_REDDIT_ASK) {
+        /* Top text posts: a pics feed in PICS mode ran the image
+         * worker over text posts and never showed the doom view. */
         s_reddit_sort = 0;
         picco_reddit_set_sort(0);
         s_reddit_shown_sub[0] = '\0';
         if (!s_reddit_busy) { open_reddit(PICCO_REDDIT_ASK);
                               s_reddit_doom = true; }
+        else s_reddit_doom_refetch = true;
     }
     if (s_reddit_busy) { s_reddit_doom_advance = true; return; }
     int start = s_reddit_detail ? s_reddit_at + 1 : 0;
@@ -5504,14 +5553,19 @@ static void reddit_doom_enter(void)
         if (!reddit_is_text_post(i) ||
             reddit_is_read(s_reddit_posts[i])) continue;
         s_reddit_doom_tries = 0;
+        s_reddit_doom_prefetch = 0;
+        s_reddit_doom_empty_retry = false;
         reddit_open_detail(i);
         /* Prefetch next page early so swipe never waits. */
         int left = 0;
         for (int j = i + 1; j < s_reddit_count; j++)
             if (reddit_is_text_post(j) &&
                 !reddit_is_read(s_reddit_posts[j])) left++;
-        if (left <= 4 && s_reddit_after[0] && !s_reddit_busy)
+        if (left <= 4 && s_reddit_after[0] && !s_reddit_busy) {
+            s_reddit_doom_prefetch++;
             start_reddit_job(true, true);
+            if (!s_reddit_busy) s_reddit_doom_prefetch = 2;
+        }
         return;
     }
     if (s_reddit_after[0] && s_reddit_doom_tries < 4) {
@@ -5519,19 +5573,35 @@ static void reddit_doom_enter(void)
         s_reddit_doom_advance = true;
         toast("Loading more top posts...");
         start_reddit_job(true, true);
-        if (!s_reddit_busy) s_reddit_doom_advance = false;
+        if (!s_reddit_busy) {
+            s_reddit_doom_advance = false;
+            /* Job never started (SD/heavy): don't leak doom onto
+             * the headline list, where a tap opened doom detail. */
+            if (!s_reddit_detail) s_reddit_doom = false;
+        }
         return;
     }
     s_reddit_doom_tries = 0;
-    if (s_reddit_count == 0) {  /* first fetch still needed */
+    if (s_reddit_count == 0 && !s_reddit_doom_empty_retry) {
+        /* First fetch still needed: retry once only. Re-entering
+         * here after an empty fetch used to refetch forever. */
+        s_reddit_doom_empty_retry = true;
         s_reddit_doom_advance = true;
         start_reddit_job(true);
-        if (!s_reddit_busy) s_reddit_doom_advance = false;
+        if (!s_reddit_busy) {
+            s_reddit_doom_advance = false;
+            s_reddit_doom_empty_retry = false;
+            s_reddit_doom = false;
+        }
         return;
     }
-    toast("No more text posts - Back to headlines");
+    s_reddit_doom_empty_retry = false;
+    toast(s_reddit_count == 0 ? "No posts - Refresh to retry"
+                              : "No more text posts - Back to headlines");
     s_reddit_detail = false;
     s_reddit_doom = false;
+    s_reddit_doom_comments = false;
+    s_reddit_dock_open = false;
     request_draw();
 }
 static void reddit_doom_toggle_comments(void)
@@ -6744,6 +6814,15 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         return;
     }
+    /* Side+Power Select reaches rows touch renders disabled:
+     * no install/revert/pin/version jump under a running update,
+     * no revert with no previous build. */
+    if (up.running || (row == 1 && !up.prev_available)) {
+        toast(up.running ? "Update already running"
+                         : "No previous build in the other slot");
+        request_draw();
+        return;
+    }
     if (row == 0) {
         if (up.update_available && up.ota_ready) {
             toast(picco_update_install_start(false) == ESP_OK
@@ -6844,6 +6923,27 @@ static void activate_safe(int row)
     s_safe_focus = row;
     picco_update_status_t up = {};
     picco_update_get_status(&up);
+    /* Side+Power Select reaches rows touch renders disabled:
+     * Clear & reboot under a running update/sync rebooted
+     * mid-flash/mid-write. Mirror render_safe's enabled set. */
+    {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        bool enabled = row == 4 || row == 5 ||
+            (row == 0 && up.prev_available && !up.running) ||
+            (row == 1 && !up.running && !up.pin_version[0]) ||
+            (row == 2 && !up.running) ||
+            (row == 3 && !up.running && !sy.running);
+        if (!enabled) {
+            toast(up.running ? "Update already running"
+                  : sy.running && row == 3 ? "Sync running - stop it first"
+                  : row == 0 ? "No previous build in the other slot"
+                  : row == 1 ? "Already pinned to this version"
+                             : "Not available right now");
+            request_draw();
+            return;
+        }
+    }
     switch (row) {
     case 0:
         if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
@@ -9002,8 +9102,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
     if (s_endcard) { endcard_action(row); return; }   /* before manga seek rows: star 5 is row 5 */
     if (row == 10 && s_page != HUB_LOCK && s_page != HUB_SLEEP &&
-        s_page != HUB_POMO && s_page != HUB_DAILY && s_page != HUB_ASSIST)
-        return;   /* end-card blocker row; real row-10 buttons dispatch by page */
+        s_page != HUB_POMO && s_page != HUB_DAILY &&
+        s_page != HUB_ASSIST && s_page != HUB_REDDIT)
+        return;   /* end-card blocker row; real row-10 buttons dispatch
+                   * by page (Reddit Doomscroll was dead without this) */
     if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
         s_set_group = row;
         s_set_focus = SET_GROUP_ROWS[row][0];
@@ -9021,7 +9123,8 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             open_search_entry(s_search_top[row]);
         return;
     }
-    if (s_page == HUB_MANGA_READ && row >= 5 && row <= 8) {
+    if (s_page == HUB_MANGA_READ && row >= 5 && row <= 9) {
+        /* row 9 = dock toggle: <= 8 made it unreachable, dock dead */
         int count = picco_manga_page_count();
         int page = picco_manga_current_page();
         if (row == 9) { s_manga_dock_open = !s_manga_dock_open; request_draw(); return; }
@@ -10320,7 +10423,8 @@ static void render_assist(Screen &screen)
         draw_text(r.x + 18, r.y + 14, FONT_M14, fit, Color::White);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
     }
-    draw_button(screen, Rect{14, (int16_t)(chips_top + 4 * 52), (int16_t)(g_w - 28), 48},
+    /* 10 px below the last chip: grown hits stole its bottom. */
+    draw_button(screen, Rect{14, (int16_t)(chips_top + 4 * 52 + 4), (int16_t)(g_w - 28), 44},
                 "Refresh follow-ups", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 4));
 }
 
@@ -12269,7 +12373,11 @@ static void lock_panel_text(int panel, char *body, size_t bcap,
  * that app. Cancels any sleep in progress. */
 static void lock_open_panel(int panel)
 {
+    /* Actually cancel it: a queued sleep request / quiet wake
+     * left latched re-slept the device right after the tap. */
+    s_sleep_req = false;
     s_sleeping = false;
+    s_living_wake = false;
     s_lock_edit = false;
     muse_state_set_asleep(false);
     switch (panel) {
@@ -12457,7 +12565,9 @@ static void open_lock_editor(void)
     lock_prefs_load();
     build_lock_cards();
     s_lock_edit = true;
+    s_sleep_req = false;
     s_sleeping = false;
+    s_living_wake = false;
     muse_state_set_asleep(false);
     lock_idle_reset();
     enter_page(HUB_LOCK);
@@ -17564,16 +17674,18 @@ static void draw_manga_footer(Screen &screen)
            Paint::solid(Color::White));
     t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 2},
            Paint::solid(Color::Black));
-    /* Jump row, centered for thumbs (Harry): |<  -10  +10  >| */
-    draw_button(screen, Rect{64, (int16_t)(bar_y + 6), 56, 44},
+    /* Jump row, centered for thumbs (Harry): |<  -10  +10  >|
+     * 40 high: 44 left a 6 px gap and the slider row's grown
+     * hits stole this row's bottom edge. */
+    draw_button(screen, Rect{64, (int16_t)(bar_y + 6), 56, 40},
                 "|<", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
-    draw_button(screen, Rect{128, (int16_t)(bar_y + 6), 104, 44},
+    draw_button(screen, Rect{128, (int16_t)(bar_y + 6), 104, 40},
                 "-10", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5),
                 true);
-    draw_button(screen, Rect{248, (int16_t)(bar_y + 6), 104, 44},
+    draw_button(screen, Rect{248, (int16_t)(bar_y + 6), 104, 40},
                 "+10", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6),
                 true);
-    draw_button(screen, Rect{360, (int16_t)(bar_y + 6), 56, 44},
+    draw_button(screen, Rect{360, (int16_t)(bar_y + 6), 56, 40},
                 ">|", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
     /* Slider row: < slider > with exact-partition tap steps. */
     draw_button(screen, Rect{8, (int16_t)(bar_y + 56), 56, 44},
@@ -17622,7 +17734,8 @@ static void draw_manga_footer(Screen &screen)
     ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, name_w);
     draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
     draw_text(sx + sw - stats_w, bar_y + 88, FONT_M14, stats);
-    screen.frame().hit(Rect{0, (int16_t)(bar_y + 100), (int16_t)g_w, 8},
+    /* Close strip: 8 px at the very edge was near-untappable. */
+    screen.frame().hit(Rect{0, (int16_t)(bar_y + 96), (int16_t)g_w, 12},
                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
 }
 
@@ -19662,8 +19775,10 @@ static void render_muse_chat(Screen &screen)
      * the full screen, tap the dock bar to reveal the grid +
      * thumbs row above it. Ask dash keeps options at bottom;
      * 2-minute keeps big article text with no grid/dock. */
-    const int dock_h = 54;
-    const int dock_y = g_h - 56 - dock_h;
+    const int dock_h = 50;
+    /* Bar ends at g_h-58: nav buttons' grown hits start at
+     * g_h-58 and used to steal the bar's bottom edge. */
+    const int dock_y = g_h - 58 - dock_h;
     const bool dock = s_news_mode && !two_min;
     const int panel_h = 50 + 4 * 62;   /* thumbs row + grid */
     const int panel_y = dock_y - panel_h;
@@ -20076,16 +20191,16 @@ static void render_muse_chat(Screen &screen)
                              : ACT_PICCO_APP_GRID_BASE + (idx - 10)));
         }
         if (!news_themed()) {
-            draw_button(screen, Rect{14, (int16_t)thumbs_y, 118, 44},
+            draw_button(screen, Rect{14, (int16_t)thumbs_y, 118, 40},
                         "Read/Unread", ACT_PICCO_NEWS_LANES);
-            draw_button(screen, Rect{140, (int16_t)thumbs_y, 84, 44},
+            draw_button(screen, Rect{140, (int16_t)thumbs_y, 84, 40},
                         "2-min", ACT_PICCO_NEWS_2MIN, true);
         }
         draw_button(screen, Rect{(int16_t)(g_w - 150),
-                                 (int16_t)thumbs_y, 68, 44},
+                                 (int16_t)thumbs_y, 68, 40},
                     "+ Like", ACT_PICCO_NEWS_LIKE);
         draw_button(screen, Rect{(int16_t)(g_w - 76),
-                                 (int16_t)thumbs_y, 68, 44},
+                                 (int16_t)thumbs_y, 68, 40},
                     "- Less", ACT_PICCO_NEWS_LESS);
         }
     } else {
@@ -20392,6 +20507,7 @@ static void render_reddit_detail(Screen &screen)
     } else if (s_reddit_doom && !s_reddit_doom_comments) {
         /* Dash News style: headline + body full screen, comments
          * live in the dock. */
+        bool continues = false;
         if (post.body[0]) {
             int body_lines = wrapped_lines(g_w - 28, FONT_M20,
                                            post.body);
@@ -20402,6 +20518,7 @@ static void render_reddit_detail(Screen &screen)
                          4, false);
             y += show * (line_height(FONT_M20) + 4) + 12;
             if (body_lines > show) {
+                continues = true;
                 draw_text(14, y, FONT_M14, "(post continues)",
                           Color::DarkGray);
                 y += 22;
@@ -20413,8 +20530,10 @@ static void render_reddit_detail(Screen &screen)
                          4, 4, false, Color::DarkGray);
             y += 90;
         }
-        draw_text(14, g_h - 150, FONT_M14,
-                  "Swipe up: next post", Color::DarkGray);
+        /* A full body puts "(post continues)" on this line. */
+        if (!continues)
+            draw_text(14, g_h - 150, FONT_M14,
+                      "Swipe up: next post", Color::DarkGray);
         /* Tap the post = next (swipe also works). */
         screen.frame().hit(
             Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 220)},
@@ -20503,16 +20622,18 @@ static void render_reddit_detail(Screen &screen)
         return;
     }
     if (s_reddit_doom) {
-        draw_button(screen, Rect{14, (int16_t)(g_h - 122), 110, 46},
+        /* 12 px gap to Hide below: draw_button hits grow 10 px,
+         * an 8 px gap let Hide steal this row's bottom edge. */
+        draw_button(screen, Rect{14, (int16_t)(g_h - 126), 110, 46},
                     "< Prev", ACT_PICCO_READ_PREV);
-        draw_button(screen, Rect{132, (int16_t)(g_h - 122), 104, 46},
+        draw_button(screen, Rect{132, (int16_t)(g_h - 126), 104, 46},
                     s_reddit_doom_comments ? "Post" : "Comments",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
-        draw_button(screen, Rect{244, (int16_t)(g_h - 122), 104, 46},
+        draw_button(screen, Rect{244, (int16_t)(g_h - 126), 104, 46},
                     "Headlines",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
         draw_button(screen, Rect{(int16_t)(g_w - 124),
-                                 (int16_t)(g_h - 122), 110, 46},
+                                 (int16_t)(g_h - 126), 110, 46},
                     "Next >", ACT_PICCO_READ_NEXT, true);
         draw_button(screen, Rect{14, (int16_t)(g_h - 68),
                                  (int16_t)(g_w - 28), 54},
@@ -23207,6 +23328,37 @@ static void go_back(void)
     if (s_page == HUB_JOURNAL && s_journal_note) {
         s_journal_note = false; request_draw(); return;
     }
+    /* Sub-views first (Back = previous content, like Story/Stocks):
+     * these used to overshoot straight to Apps/Home. */
+    if (s_page == HUB_DRAW && s_draw_gallery) {
+        s_draw_gallery = false; request_draw(); return;
+    }
+    if (s_page == HUB_CANTONESE && s_can_view == 2) {
+        /* Tone guide only: mid-lesson Back keeps the old Apps exit
+         * so reopening Cantonese resumes the lesson in place. */
+        s_can_view = 0;
+        request_draw();
+        return;
+    }
+    if (s_page == HUB_LOCK && s_lock_full_panel >= 0) {
+        s_lock_full_panel = -1;
+        lock_idle_reset();
+        request_draw();
+        return;
+    }
+    if (s_page == HUB_MANGA_READ && s_manga_zoom) {
+        s_manga_zoom = false;
+        zoom_remember_series();
+        show_manga_page(picco_manga_current_page());
+        toast("Fit page");
+        return;
+    }
+    if (s_page == HUB_COMICS && s_comic_zoom) {
+        s_comic_zoom = false;
+        if (!start_comic_job(0, 1, true)) s_comic_zoom = true;
+        request_draw();
+        return;
+    }
     if (picco_safemode_active()) {
         enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
     } else if (s_page == HUB_PAIR) {
@@ -23364,6 +23516,16 @@ static void go_home(void)
         remember_progress();
     }
     if (s_page == HUB_KEYBOARD) kb_save_draft();
+    if (s_page == HUB_SLEEP) {
+        /* Swipe-up Home from the awake sleep screen (quiet wake /
+         * writer wait): wake for real, like a panel tap. Without
+         * this the tick saw muse_state_asleep() and put the sleep
+         * screen straight back up - Home was a dead escape. */
+        s_sleep_req = false;
+        s_sleeping = false;
+        s_living_wake = false;
+        muse_state_set_asleep(false);
+    }
     tetris_pause();
     words_save_stars();
     says_save_best();
@@ -24833,7 +24995,15 @@ void picco_hub_go_home(void)
         s_active = true;
         navigation_changed();
     }
-    if (s_page != HUB_BOOT) go_home();
+    if (s_page == HUB_BOOT) {
+        /* Swipe-up Home during the wake animation = don't resume
+         * (Harry's escape when the resumed page is the problem).
+         * It used to be swallowed and resume proceeded anyway. */
+        s_resume_page = HUB_HOME;
+        finish_boot();
+        return;
+    }
+    go_home();
 }
 void picco_hub_set_active(bool active) { if (!active) tetris_pause(); s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }

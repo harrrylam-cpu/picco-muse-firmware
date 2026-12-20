@@ -196,6 +196,72 @@ int main(void)
     picco_cover_neg_record(NULL, 3, 42, 1000);
     picco_cover_neg_clear(NULL, 3, 42);
 
+    /* SOF1 (extended sequential) is rejected by tjpgd like SOF2:
+     * claiming it decodable blocked cover fallback. */
+    static const uint8_t jpg_sof1[] = {
+        0xFF, 0xD8, 0xFF, 0xC1, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10,
+        0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
+    assert(!picco_fmt_image_decodable(jpg_sof1, sizeof(jpg_sof1)));
+
+    /* ZIP64 extra: sentinel fields resolve in order; missing extra
+     * or truncated values fail; no sentinels is a no-op. */
+    {
+        /* extra: tag 0x0001, len 24, usize=123456, csize=789, lh=4096 */
+        uint8_t ex[28] = {0x01, 0x00, 24, 0};
+        uint64_t vals[3] = {123456, 789, 4096};
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 8; k++) ex[4 + i * 8 + k] = (uint8_t)(vals[i] >> (8 * k));
+        uint32_t u = 0xFFFFFFFFu, c = 0xFFFFFFFFu, o = 0xFFFFFFFFu;
+        uint16_t dk = 0;
+        assert(picco_zip64_extra(ex, sizeof(ex), &u, &c, &o, &dk));
+        assert(u == 123456 && c == 789 && o == 4096 && dk == 0);
+        /* Only usize sentinel: first value is usize. */
+        u = 0xFFFFFFFFu; c = 55; o = 66;
+        assert(picco_zip64_extra(ex, sizeof(ex), &u, &c, &o, &dk));
+        assert(u == 123456 && c == 55 && o == 66);
+        /* No sentinels: extra ignored entirely. */
+        u = 1; c = 2; o = 3;
+        assert(picco_zip64_extra(NULL, 0, &u, &c, &o, &dk));
+        assert(u == 1 && c == 2 && o == 3);
+        /* Sentinel with no/short extra fails. */
+        u = 0xFFFFFFFFu;
+        assert(!picco_zip64_extra(NULL, 0, &u, &c, &o, &dk));
+        assert(!picco_zip64_extra(ex, 10, &u, &c, &o, &dk));
+        /* A non-ZIP64 extra before it is skipped. */
+        uint8_t ex2[36] = {0x55, 0x54, 4, 0, 1, 2, 3, 4};
+        memcpy(ex2 + 8, ex, sizeof(ex));
+        u = 0xFFFFFFFFu; c = 0xFFFFFFFFu; o = 0xFFFFFFFFu;
+        assert(picco_zip64_extra(ex2, sizeof(ex2), &u, &c, &o, &dk));
+        assert(u == 123456 && c == 789 && o == 4096);
+    }
+
+    /* EXIF orientation: little- and big-endian TIFF, absent = 1. */
+    {
+        /* SOI, APP1 "Exif\0\0" + II*\0 IFD@8, 1 entry: 0x0112 type3
+         * count1 value6, then SOF0. */
+        static const uint8_t exif_le[] = {
+            0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22,
+            'E', 'x', 'i', 'f', 0, 0,
+            'I', 'I', 42, 0, 8, 0, 0, 0,
+            1, 0,
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0,
+            0, 0, 0, 0,
+            0xFF, 0xC0};
+        assert(picco_jpeg_exif_orientation(exif_le, sizeof(exif_le)) == 6);
+        static const uint8_t exif_be[] = {
+            0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22,
+            'E', 'x', 'i', 'f', 0, 0,
+            'M', 'M', 0, 42, 0, 0, 0, 8,
+            0, 1,
+            0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0,
+            0, 0, 0, 0,
+            0xFF, 0xC0};
+        assert(picco_jpeg_exif_orientation(exif_be, sizeof(exif_be)) == 8);
+        assert(picco_jpeg_exif_orientation(jpg_base, sizeof(jpg_base)) == 1);
+        assert(picco_jpeg_exif_orientation(NULL, 0) == 1);
+        assert(picco_jpeg_exif_orientation(exif_le, 10) == 1);   /* truncated */
+    }
+
     puts("all formats tests passed");
     return 0;
 }

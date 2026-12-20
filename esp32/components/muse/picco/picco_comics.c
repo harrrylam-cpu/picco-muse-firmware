@@ -1044,8 +1044,22 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
         return PICCO_COMIC_RENDER_TRANSIENT;   /* SD hiccup: keep the cache */
     if (size > COMICS_IMG_MAX)
         return PICCO_COMIC_RENDER_UNDECODABLE;   /* deterministically too big */
-    uint8_t *img = heap_caps_malloc((size_t)size,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* A PNG streams from SD (picco_fmt_png_file_sized): loading a
+     * multi-MB xkcd PNG whole beside the decode buffers OOM-failed
+     * strips the folder-manga path shows fine. JPEGs still load. */
+    bool is_png = false;
+    {
+        FILE *hf = fopen(img_path, "rb");
+        uint8_t sig[8];
+        if (hf) {
+            is_png = fread(sig, 1, 8, hf) == 8 &&
+                     memcmp(sig, "\x89PNG\r\n\x1a\n", 8) == 0;
+            fclose(hf);
+        }
+    }
+    uint8_t *img = is_png ? NULL
+                          : heap_caps_malloc((size_t)size,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const bool zoom = cx >= 0 && cy >= 0;
     const int dw = zoom ? w * 2 : w, dh = zoom ? h * 2 : h;
     uint8_t *gray = heap_caps_malloc((size_t)dw * dh,
@@ -1055,12 +1069,18 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
     int16_t *e1 = heap_caps_calloc(w + 2, sizeof(int16_t),
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     picco_comic_render_t rc = PICCO_COMIC_RENDER_TRANSIENT;   /* OOM until proven otherwise */
-    if (img && gray && e0 && e1) {
-        FILE *f = fopen(img_path, "rb");
-        bool read_ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
-        if (f) fclose(f);
+    if ((img || is_png) && gray && e0 && e1) {
+        bool read_ok = is_png;
+        if (!is_png) {
+            FILE *f = fopen(img_path, "rb");
+            read_ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
+            if (f) fclose(f);
+        }
         if (read_ok) {
-            if (picco_fmt_image_sized(img, (size_t)size, gray, dw, dh) != ESP_OK) {
+            esp_err_t derr = is_png
+                                 ? picco_fmt_png_file_sized(img_path, gray, dw, dh)
+                                 : picco_fmt_image_sized(img, (size_t)size, gray, dw, dh);
+            if (derr != ESP_OK) {
                 rc = PICCO_COMIC_RENDER_UNDECODABLE;
             } else { /* Floyd-Steinberg, same as the manga page dither */
                 int bpr = (w + 7) / 8;
