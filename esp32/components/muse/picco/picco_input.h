@@ -81,6 +81,86 @@ static inline bool picco_pending_key_stale(int pending_key, int pending_page,
     return pending_key != 0 && (pending_page != page || overlay);
 }
 
+/* Double-press is judged on the physical release times carried in
+ * the key queue, never on when a busy UI task drains it: two single
+ * presses 600 ms apart queued behind a refresh used to drain
+ * back-to-back and become a false double-press. */
+static inline bool picco_key_double_press(int pending_key, int key,
+                                          int64_t pending_at_us,
+                                          int64_t at_us)
+{
+    return pending_key != 0 && pending_key == key &&
+           at_us >= pending_at_us && at_us - pending_at_us < 450000;
+}
+
+/* Drag ownership is latched at touch-down. Re-asking "does the hub
+ * want drag?" on every move/release let a page change mid-gesture
+ * steal the release (a tap became a pan) or orphan the drag state
+ * (the next stroke joined the last one). */
+typedef enum {
+    PICCO_DRAG_NONE = 0,
+    PICCO_DRAG_START,
+    PICCO_DRAG_MOVE,
+    PICCO_DRAG_RELEASE,
+    PICCO_DRAG_CANCEL,   /* navigation changed under the finger */
+} picco_drag_action_t;
+
+typedef struct {
+    bool down;
+    bool owned;
+} picco_drag_owner_t;
+
+static inline picco_drag_action_t picco_drag_owner_feed(
+    picco_drag_owner_t *o, bool down, bool move, bool wants_drag,
+    bool epoch_ok)
+{
+    if (!o) return PICCO_DRAG_NONE;
+    if (!epoch_ok) {
+        bool was_owned = o->owned;
+        o->down = false;
+        o->owned = false;
+        return was_owned ? PICCO_DRAG_CANCEL : PICCO_DRAG_NONE;
+    }
+    if (down && !o->down) {
+        o->down = true;
+        o->owned = wants_drag;
+        return o->owned ? PICCO_DRAG_START : PICCO_DRAG_NONE;
+    }
+    if (down) {
+        return (move && o->owned) ? PICCO_DRAG_MOVE : PICCO_DRAG_NONE;
+    }
+    if (!o->down) return PICCO_DRAG_NONE;   /* orphan release */
+    bool was_owned = o->owned;
+    o->down = false;
+    o->owned = false;
+    return was_owned ? PICCO_DRAG_RELEASE : PICCO_DRAG_NONE;
+}
+
+/* Board power-off fallback: the Hub normally deep-sleeps itself.
+ * Force only after a grace period, never over a writer that became
+ * busy after the first check, and give a pending sleep screen time
+ * to finish (arm its timer) before forcing. USB drive mode refuses
+ * at the cap instead of vanishing the card. */
+typedef enum {
+    PICCO_POWER_OFF_WAIT = 0,
+    PICCO_POWER_OFF_FORCE,
+    PICCO_POWER_OFF_REFUSE,
+} picco_power_off_action_t;
+
+static inline picco_power_off_action_t picco_power_off_fallback(
+    int64_t waited_ms, int64_t unblocked_ms, bool blocked,
+    bool sleep_pending, bool usb_drive)
+{
+    const int64_t cap_ms = 65LL * 60 * 1000;
+    if (waited_ms >= cap_ms)
+        return usb_drive ? PICCO_POWER_OFF_REFUSE : PICCO_POWER_OFF_FORCE;
+    if (waited_ms < 5000 || blocked || usb_drive)
+        return PICCO_POWER_OFF_WAIT;
+    if (sleep_pending && unblocked_ms < 10000)
+        return PICCO_POWER_OFF_WAIT;
+    return PICCO_POWER_OFF_FORCE;
+}
+
 /* ─── Slide-switch debounce ──────────────────────────────────────────
  * The light switch bounces like any contact; acting on the first
  * sample flickered the frontlight and saved UI state per bounce.

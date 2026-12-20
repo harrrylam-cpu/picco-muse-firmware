@@ -50,6 +50,7 @@
 #include "muse_eink_priv.h"
 #if CONFIG_MUSE_PICCO_HUB
 #include "picco/picco_ui.h"
+#include "picco/picco_input.h"
 #endif
 #include "muse_eink_board.h"
 
@@ -139,6 +140,7 @@ static bool mic_available(void)
 
 struct TouchState {
     bool was_down, mic, swallow;
+    bool drag;   /* drag ownership latched at touch-down */
     int16_t x, y;
     uint32_t epoch;
 };
@@ -162,6 +164,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
     if (t.mic && !mic_available()) {
         muse_input_touch_talk(false);
         t.mic = false;
+        t.drag = false;
         t.swallow = true;   /* a held mic press must not become a Settings tap */
     }
     if (down && !t.was_down) {
@@ -177,6 +180,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
         muse_state_poke();
         t.swallow = false;
         t.mic = false;
+        t.drag = false;
         if (waking) {
             /* The waking touch only wakes, like the LVGL UI's sleep cover. */
             muse_state_set_asleep(false);
@@ -190,6 +194,11 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
                 t.mic = true;
             }
         }
+#if CONFIG_MUSE_PICCO_HUB
+        /* Drag ownership is decided once, here at touch-down: a page
+         * change mid-gesture must not start/stop move samples. */
+        t.drag = !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag();
+#endif
     }
     if (!down && t.was_down && t.mic) {
         muse_input_touch_talk(false);
@@ -222,7 +231,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
     /* Drawing pad: throttled move samples while held. Moves are
      * droppable and must never fill the queue ahead of the release
      * edge, so they only queue with headroom to spare. */
-    if (down && t.was_down && !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag()) {
+    if (down && t.was_down && !t.swallow && !t.mic && t.drag) {
         static int16_t last_mx, last_my;
         if ((abs(nx - last_mx) >= 4 || abs(ny - last_my) >= 4) &&
             uxQueueSpacesAvailable(s_touch_q) > 4) {
@@ -232,6 +241,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
         }
     }
 #endif
+    if (!down) t.drag = false;
     t.was_down = down;
 }
 
@@ -969,9 +979,19 @@ static void handle_touch(void)
     static int16_t down_x, down_y;
     static int64_t down_us;
     static bool down;
+#if CONFIG_MUSE_PICCO_HUB
+    static picco_drag_owner_t drag_owner;
+#endif
     TouchEvent e;
     while (xQueueReceive(s_touch_q, &e, 0) == pdTRUE) {
         if (e.epoch != s_navigation_epoch.load()) {
+#if CONFIG_MUSE_PICCO_HUB
+            /* Navigation changed under the finger: cancel the drag
+             * state, never deliver its release to the new page. */
+            if (picco_drag_owner_feed(&drag_owner, e.down, e.move,
+                                      false, false) == PICCO_DRAG_CANCEL)
+                muse_eink::picco_hub_drag_cancel();
+#endif
             down = false;
             continue;
         }
@@ -984,14 +1004,18 @@ static void handle_touch(void)
             down_y = e.y;
             down_us = e.time_us;
 #if CONFIG_MUSE_PICCO_HUB
-            if (muse_eink::picco_hub_wants_drag())
+            if (picco_drag_owner_feed(
+                    &drag_owner, true, false,
+                    muse_eink::picco_hub_wants_drag(), true) ==
+                PICCO_DRAG_START)
                 muse_eink::picco_hub_drag(e.x, e.y, true);
 #endif
             continue;
         }
         if (e.down) {
 #if CONFIG_MUSE_PICCO_HUB
-            if (e.move && muse_eink::picco_hub_wants_drag()) {
+            if (picco_drag_owner_feed(&drag_owner, true, e.move,
+                                      false, true) == PICCO_DRAG_MOVE) {
                 muse_eink::picco_hub_drag(e.x, e.y, true);
                 request_draw();
             }
@@ -1001,7 +1025,8 @@ static void handle_touch(void)
         if (!down) continue;   /* an orphan release cannot become a tap */
         down = false;
 #if CONFIG_MUSE_PICCO_HUB
-        if (muse_eink::picco_hub_wants_drag()) {
+        if (picco_drag_owner_feed(&drag_owner, false, false,
+                                  false, true) == PICCO_DRAG_RELEASE) {
             muse_eink::picco_hub_drag(e.x, e.y, false);
             request_draw();
             continue;   /* a drawing stroke is never a tap/swipe */
@@ -1092,6 +1117,15 @@ static void ui_task(void *arg)
             picco_ui_request_sleep();
             s_draw_now = true;
             asleep = false;
+        }
+        /* Hold Power: decide here, on the UI task, against the page
+         * actually showing (Settings over lock = power off). The
+         * input task only waits for this decision. */
+        if (muse_eink::picco_hub_power_long_service(s_settings) == 2) {
+            asleep = false;
+            s_dark = false;
+            s_need_clean = true;
+            s_draw_now = true;
         }
 #endif
         if (asleep && !s_dark) {
@@ -1461,7 +1495,7 @@ extern "C" bool picco_hub_power_select(void)
  * (Harry); anywhere else the caller powers off as before. */
 extern "C" bool picco_hub_power_long(void)
 {
-    if (!muse_eink::picco_hub_active()) return false;
+    /* No Hub-state reads here: the UI task decides (see service). */
     return muse_eink::picco_hub_power_long_pressed();
 }
 #endif

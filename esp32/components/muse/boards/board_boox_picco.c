@@ -1317,8 +1317,24 @@ static void wait_buttons(int timeout_ms)
 static uint64_t s_sleep_timer_us;
 void picco_sleep_set_timer(uint64_t us) { s_sleep_timer_us = us; }
 
+/* Exactly one task enters deep sleep. The Hub sleep screen and the
+ * board power-off fallback used to be able to arrive together
+ * (fallback grace expiring while a refresh held the UI task), both
+ * unmounting the SD and reconfiguring wake pins concurrently. The
+ * loser waits: the winner never returns. */
+static portMUX_TYPE s_deep_sleep_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_deep_sleep_claimed;
+
 void picco_enter_deep_sleep(void)
 {
+    portENTER_CRITICAL(&s_deep_sleep_mux);
+    bool claimed = s_deep_sleep_claimed;
+    s_deep_sleep_claimed = true;
+    portEXIT_CRITICAL(&s_deep_sleep_mux);
+    if (claimed) {
+        ESP_LOGW(TAG, "deep sleep already claimed; waiting for it");
+        for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
     ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)%s", s_sleep_timer_us ? "" : ", no timer wake");
     picco_frontlight_flush();   /* debounced save lands before sleep */
 
@@ -1381,6 +1397,8 @@ void picco_enter_deep_sleep(void)
 void picco_ui_request_sleep(void) __attribute__((weak));
 /* True while a sync or OTA install must finish before deep sleep. */
 bool picco_ui_sleep_blocked(void) __attribute__((weak));
+/* True while a Hub sleep transition is in flight. */
+bool picco_ui_sleep_pending(void) __attribute__((weak));
 
 static esp_err_t power_off(void)
 {
@@ -1402,16 +1420,30 @@ static esp_err_t power_off(void)
          * that also skipped arm_sleep_timer(), losing the hourly wake.
          * Wait while blocked, with a cap so a wedged flag can't drain the
          * battery forever. */
-        for (int waited_ms = 0;; waited_ms += 250) {
+        /* Recheck every poll, including the force moment: a writer
+         * or USB drive starting after an earlier unblocked check
+         * must not be force-slept over, and a pending sleep screen
+         * gets time to arm its timer and go down itself. */
+        int64_t unblocked_since_ms = -1;
+        for (int64_t waited_ms = 0;; waited_ms += 250) {
             vTaskDelay(pdMS_TO_TICKS(250));
             bool blocked = picco_ui_sleep_blocked && picco_ui_sleep_blocked();
-            if (waited_ms >= 5000 && !blocked) break;
-            if (waited_ms >= 65 * 60 * 1000) {
-                if (picco_usbmsc_active()) {
-                    ESP_LOGW(TAG, "USB drive became active; not force-sleeping");
-                    return ESP_ERR_INVALID_STATE;
-                }
-                ESP_LOGW(TAG, "sync/update still running after 65 min; sleeping anyway");
+            bool usb = picco_usbmsc_active();
+            bool pending = picco_ui_sleep_pending && picco_ui_sleep_pending();
+            if (blocked || usb) unblocked_since_ms = -1;
+            else if (unblocked_since_ms < 0) unblocked_since_ms = waited_ms;
+            int64_t unblocked_ms = unblocked_since_ms < 0
+                                       ? 0
+                                       : waited_ms - unblocked_since_ms;
+            picco_power_off_action_t action = picco_power_off_fallback(
+                waited_ms, unblocked_ms, blocked, pending, usb);
+            if (action == PICCO_POWER_OFF_REFUSE) {
+                ESP_LOGW(TAG, "USB drive became active; not force-sleeping");
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (action == PICCO_POWER_OFF_FORCE) {
+                if (blocked)
+                    ESP_LOGW(TAG, "sync/update still running after 65 min; sleeping anyway");
                 break;
             }
         }

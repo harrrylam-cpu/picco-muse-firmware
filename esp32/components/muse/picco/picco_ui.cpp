@@ -86,6 +86,7 @@ extern "C" {
 #include "cJSON.h"
 #include "picco_icons.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cctype>
 #include <cstdarg>
@@ -126,7 +127,7 @@ namespace muse_eink {
 
 /* Defined after the anonymous namespace, used inside it. */
 static void apply_key(int key);
-static void handle_key(int key);
+static void handle_key(int key, int64_t at_us);
 
 namespace {
 
@@ -1464,6 +1465,12 @@ static picco_slide_debounce_t s_slide_debounce = {};
 static int s_home_focus = 0;
 static int s_list_focus = 0;
 static bool s_keys_used = false;   /* show the focus once a physical key has been used */
+/* Keys carry their physical release time: double-press/pending
+ * decisions must not depend on when a busy UI task drains them. */
+struct PiccoKeyEvent {
+    uint8_t key;
+    int64_t at_us;
+};
 static QueueHandle_t s_key_q = nullptr;
 
 /* Home items, in focus order: Continue widget, 4x4 app-icon grid, Connect
@@ -1882,8 +1889,8 @@ static int64_t s_next_auto_us = 15000000;   /* first look ~15 s after start: Wi-
 static uint32_t s_sync_seq_seen = 0;
 static uint32_t s_src_seq_seen = 0;
 static int s_sleep_ticks = 0;
-static volatile bool s_sleep_req = false;
-static volatile bool s_sleeping = false;   /* sleep screen on its way: ask once */
+static std::atomic<bool> s_sleep_req{false};
+static std::atomic<bool> s_sleeping{false};   /* sleep screen on its way: ask once */
 static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per sleep attempt */
 static int64_t s_writer_wait_since = 0;   /* HUB_SLEEP writer wait cap; per attempt */
 
@@ -13987,11 +13994,33 @@ static bool hub_wants_drag_impl(void)
     if (s_page == HUB_COMICS && s_comic_zoom && !s_quick) return true;
     return s_page == HUB_MANGA_READ && s_manga_zoom && !s_rmenu && !s_quick;
 }
+/* Drag state at file scope so a cancelled gesture (navigation
+ * changed under the finger) can drop it instead of joining the
+ * next stroke/pan to this one. */
+static int s_comic_drag_sx = -1, s_comic_drag_sy = -1;
+static int s_comic_drag_lx = 0, s_comic_drag_ly = 0;
+static int64_t s_comic_drag_tap_us = 0;
+static int s_manga_drag_sx = -1, s_manga_drag_sy = -1;
+static int s_manga_drag_lx = 0, s_manga_drag_ly = 0;
+static int64_t s_manga_drag_tap_us = 0;
+
+static void hub_drag_cancel_impl(void)
+{
+    s_comic_drag_sx = -1;
+    s_manga_drag_sx = -1;
+    s_draw_last_x = -1;
+}
+
 static void hub_drag_impl(int x, int y, bool down)
 {
+    /* Ownership was latched at touch-down, but if the page/overlay
+     * changed under the finger the gesture is over: drop its state
+     * instead of panning/drawing on whatever replaced it. */
+    if (!hub_wants_drag_impl()) { hub_drag_cancel_impl(); return; }
     if (s_page == HUB_COMICS && s_comic_zoom) {
-        static int sx = -1, sy = -1, lx = 0, ly = 0;
-        static int64_t last_tap_us = 0;
+        int &sx = s_comic_drag_sx, &sy = s_comic_drag_sy;
+        int &lx = s_comic_drag_lx, &ly = s_comic_drag_ly;
+        int64_t &last_tap_us = s_comic_drag_tap_us;
         if (down && sx < 0) { sx = lx = x; sy = ly = y; return; }
         if (down) {
             picco_qol_zoom_pan(&s_comic_zoom_cx, &s_comic_zoom_cy,
@@ -13999,6 +14028,7 @@ static void hub_drag_impl(int x, int y, bool down)
             lx = x; ly = y;
             return;
         }
+        if (sx < 0) return;   /* release without a start: not ours */
         int moved = abs(x - sx) + abs(y - sy);
         sx = -1;
         if (moved < 24) {   /* tap: double-tap zooms back out */
@@ -14014,14 +14044,16 @@ static void hub_drag_impl(int x, int y, bool down)
         return;
     }
     if (s_page == HUB_MANGA_READ && s_manga_zoom) {
-        static int sx = -1, sy = -1, lx = 0, ly = 0;
-        static int64_t last_tap_us = 0;
+        int &sx = s_manga_drag_sx, &sy = s_manga_drag_sy;
+        int &lx = s_manga_drag_lx, &ly = s_manga_drag_ly;
+        int64_t &last_tap_us = s_manga_drag_tap_us;
         if (down && sx < 0) { sx = lx = x; sy = ly = y; return; }
         if (down) {
             picco_qol_zoom_pan(&s_zoom_cx, &s_zoom_cy, x - lx, y - ly, g_w, g_h);
             lx = x; ly = y;
             return;   /* render on release: e-ink can't chase the finger */
         }
+        if (sx < 0) return;   /* release without a start: not ours */
         int moved = abs(x - sx) + abs(y - sy);
         sx = -1;
         if (moved < 24) {   /* a tap: double-tap zooms back out */
@@ -23358,6 +23390,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 bool picco_hub_wants_drag(void) { return hub_wants_drag_impl(); }
 void picco_hub_note_tap(int x, int y) { s_last_tap_x = x; s_last_tap_y = y; }
 void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
+void picco_hub_drag_cancel(void) { hub_drag_cancel_impl(); }
 
 void picco_hub_setup(App &app)
 {
@@ -23375,7 +23408,7 @@ void picco_hub_setup(App &app)
         s_opds_scratch = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
     /* 16 deep: rapid side presses during a refresh (Tetris especially)
      * used to overflow 8 and vanish silently. */
-    if (!s_key_q) s_key_q = xQueueCreate(16, sizeof(uint8_t));
+    if (!s_key_q) s_key_q = xQueueCreate(16, sizeof(PiccoKeyEvent));
     /* Boot-loop guard first: count this start-up before anything that
      * could crash (SD/JSON parsing included), and skip the automatic
      * machinery in safe mode. NVS is already up (muse_settings). */
@@ -24128,7 +24161,7 @@ static void apply_key(int key)
     }
 }
 
-static volatile int64_t s_last_key_us = -100000000LL;
+static std::atomic<int64_t> s_last_key_us{-100000000LL};
 
 /* Side buttons (Harry 2026-12-17 late): single press turns pages again.
  *   Left (Up)        Prev page   long Left    Favorites + Recent
@@ -24164,11 +24197,11 @@ static void shortcut_now(int key)
     }
 }
 
-static void handle_key(int key)
+static void handle_key(int key, int64_t at_us)
 {
     s_keys_used = true;   /* focus rings show from the first press;
                            * nothing ever set this, so they never did */
-    s_last_key_us = esp_timer_get_time();
+    s_last_key_us = at_us;   /* physical release, not drain time */
     if (s_quick || s_endcard) {   /* overlay up: no double-press Search / long-press shortcuts behind it */
         s_pending_key = 0;
         apply_key(key);
@@ -24212,9 +24245,9 @@ static void handle_key(int key)
         return;
     }
     if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
-        int64_t now = esp_timer_get_time();
-        if (s_pending_key == key && s_pending_page == (int)s_page &&
-            now - s_pending_at_us < 450000) {
+        if (s_pending_page == (int)s_page &&
+            picco_key_double_press(s_pending_key, key,
+                                   s_pending_at_us, at_us)) {
             s_pending_key = 0;
             if (md_cancel_if_downloading()) return;
             /* Double-press = last app (Harry); Search lives in
@@ -24238,7 +24271,7 @@ static void handle_key(int key)
         flush_pending_key();   /* other side: fire it now (same page only) */
         s_pending_key = key;
         s_pending_page = (int)s_page;
-        s_pending_at_us = now;
+        s_pending_at_us = at_us;
         return;
     }
     if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
@@ -24255,25 +24288,87 @@ bool picco_hub_power_selects(void)
     if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ || s_page == HUB_SLEEP ||
         s_page == HUB_BOOT || s_page == HUB_LOCK)
         return false;
-    return s_keys_used && esp_timer_get_time() - s_last_key_us < 15000000LL;
+    return s_keys_used &&
+           esp_timer_get_time() - s_last_key_us.load() < 15000000LL;
 }
 
 /* Hold Power from the lock (or awake sleep) screen opens the
- * lock editor (Harry). Anywhere else: not ours, power off. */
+ * lock editor (Harry). Anywhere else: not ours, power off.
+ * The input task used to read s_page and open the editor itself,
+ * racing the UI task's render/touch handling (and Settings open
+ * over the lock page still counted as lock). Now it posts a
+ * request and waits for the UI task to decide against the page
+ * actually showing; timeout cancels by CAS, so a late UI service
+ * can never open the editor after power-off has started. */
+enum PowerLongState {
+    POWER_LONG_IDLE = 0,
+    POWER_LONG_REQUESTED,
+    POWER_LONG_CLAIMED,
+    POWER_LONG_EDITOR,
+    POWER_LONG_POWEROFF,
+};
+static std::atomic<int> s_power_long_state{POWER_LONG_IDLE};
+
 bool picco_hub_power_long_pressed(void)
 {
-    if (!s_active || (s_page != HUB_LOCK && s_page != HUB_SLEEP))
+    if (!s_key_q) return false;   /* Hub not set up yet */
+    int expected = POWER_LONG_IDLE;
+    if (!s_power_long_state.compare_exchange_strong(
+            expected, POWER_LONG_REQUESTED))
         return false;
-    open_lock_editor();
-    request_draw();
+    request_draw();   /* wake the UI task to service it */
+    /* Frame is 250 ms; a clean refresh can hold the UI task ~1 s. */
+    for (int waited_ms = 0; waited_ms < 1500; waited_ms += 5) {
+        int state = s_power_long_state.load();
+        if (state == POWER_LONG_EDITOR || state == POWER_LONG_POWEROFF) {
+            s_power_long_state.store(POWER_LONG_IDLE);
+            return state == POWER_LONG_EDITOR;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    expected = POWER_LONG_REQUESTED;
+    if (s_power_long_state.compare_exchange_strong(
+            expected, POWER_LONG_IDLE))
+        return false;   /* UI never claimed it: power off, no late editor */
+    /* Claimed: the UI is deciding/opening (SD prefs load can be
+     * slow). Never power off under it; wait for its decision, and
+     * if it wedges, swallow this hold rather than race it -- the
+     * next hold sees a non-idle state and powers off. */
+    for (int waited_ms = 0; waited_ms < 5000; waited_ms += 5) {
+        int state = s_power_long_state.load();
+        if (state == POWER_LONG_EDITOR || state == POWER_LONG_POWEROFF) {
+            s_power_long_state.store(POWER_LONG_IDLE);
+            return state == POWER_LONG_EDITOR;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGW("picco.hub", "power-long: UI claimed but never decided");
     return true;
+}
+
+int picco_hub_power_long_service(bool settings_open)
+{
+    int expected = POWER_LONG_REQUESTED;
+    if (!s_power_long_state.compare_exchange_strong(
+            expected, POWER_LONG_CLAIMED))
+        return 0;
+    bool editor = !settings_open && s_active &&
+                  (s_page == HUB_LOCK || s_page == HUB_SLEEP);
+    if (editor) {
+        s_sleep_req = false;   /* editor wins over a queued sleep */
+        open_lock_editor();
+        request_draw();
+    }
+    s_power_long_state.store(editor ? POWER_LONG_EDITOR
+                                    : POWER_LONG_POWEROFF);
+    return editor ? 2 : 1;
 }
 
 bool picco_hub_key(int key)
 {
     if (!s_key_q || (!s_active && key != PICCO_KEY_HOME)) return false;
-    uint8_t k = (uint8_t)key;
-    if (xQueueSend(s_key_q, &k, 0) != pdTRUE) return false;
+    PiccoKeyEvent ev{(uint8_t)key, esp_timer_get_time()};
+    if (xQueueSend(s_key_q, &ev, 0) != pdTRUE) return false;
     /* A frame would paint over a manga page: the UI tick picks the key up instead. */
     if (s_page != HUB_MANGA_READ) request_draw();
     return true;
@@ -24703,7 +24798,13 @@ static bool hub_tick_inner(void);
 /* Any power-off (menu, Settings, low battery, the board's power_off) asks for
  * the sleep screen first, so the panel never freezes on whatever page was up. */
 extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
-extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
+extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req.load(); }
+/* Board power-off fallback: a sleep transition is in flight (queued,
+ * latched, or the sleep screen is up waiting out writers). */
+extern "C" bool picco_ui_sleep_pending(void)
+{
+    return s_sleep_req.load() || s_sleeping.load() || s_page == HUB_SLEEP;
+}
 /* The board's power_off fallback polls this: never force deep sleep over a
  * running sync (SD writes), MangaDex download (SD writes) or OTA install
  * (flash writes). */
@@ -24747,16 +24848,16 @@ bool picco_hub_tick(void)
         }
     }
     bool keyed = false;
-    uint8_t k;
-    while (s_key_q && xQueueReceive(s_key_q, &k, 0) == pdTRUE) {
-        if (k == PICCO_KEY_HOME) {
+    PiccoKeyEvent ev;
+    while (s_key_q && xQueueReceive(s_key_q, &ev, 0) == pdTRUE) {
+        if (ev.key == PICCO_KEY_HOME) {
             if (!s_active) {
                 s_active = true;
                 navigation_changed();
                 keyed = true;
             }
         } else if (s_active) {
-            handle_key(k);
+            handle_key(ev.key, ev.at_us);
             keyed = s_page != HUB_MANGA_READ;
         }
     }

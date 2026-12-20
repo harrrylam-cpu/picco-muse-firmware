@@ -23,6 +23,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0); /* x0/y0: swipe start */
  * pad is up; a drag stroke never becomes a tap/swipe. */
 bool picco_hub_wants_drag(void);
 void picco_hub_drag(int x, int y, bool down);
+/* Navigation changed under a drag-owned finger: drop the drag state
+ * without firing a tap/pan/render on the new page. */
+void picco_hub_drag_cancel(void);
 /* Touch coords of the tap about to route (ActionEvent has none):
  * finger-centre manga zoom reads these. */
 void picco_hub_note_tap(int x, int y);
@@ -40,7 +43,13 @@ void picco_hub_go_home(void);
 /* A short Power press selects only right after Up/Down moved the focus (and
  * never in a book); otherwise it sleeps the Picco. */
 bool picco_hub_power_selects(void);
-/* Hold Power on lock/sleep screen: open lock editor. False elsewhere. */
+/* Hold Power on lock/sleep screen: open lock editor. False elsewhere.
+ * Called from the input task: it only posts a request and waits for
+ * the UI task's decision, never mutating Hub state itself. */
 bool picco_hub_power_long_pressed(void);
+/* UI task only: service a pending power-long request against the
+ * page actually showing (Settings open = not the lock screen).
+ * 0 = none, 1 = power off, 2 = lock editor opened. */
+int picco_hub_power_long_service(bool settings_open);
 
 }  // namespace muse_eink

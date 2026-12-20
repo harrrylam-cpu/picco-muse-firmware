@@ -89,6 +89,57 @@ int main(void)
     assert(!picco_pending_key_stale(1, 3, 3, false));
     assert(!picco_pending_key_stale(0, 3, 4, true));
 
+    /* Double-press uses physical times, not UI drain times. */
+    assert(picco_key_double_press(1, 1, 1000000, 1449999));
+    assert(!picco_key_double_press(1, 1, 1000000, 1450000));
+    assert(!picco_key_double_press(1, 1, 1000000, 1600000));
+    assert(!picco_key_double_press(1, 2, 1000000, 1100000));
+    assert(!picco_key_double_press(0, 1, 1000000, 1100000));
+    assert(!picco_key_double_press(1, 1, 1100000, 1000000));
+
+    /* Drag ownership latches at touch-down, whatever the page does. */
+    picco_drag_owner_t drag = {0};
+    assert(picco_drag_owner_feed(&drag, true, false, false, true) ==
+           PICCO_DRAG_NONE);
+    assert(picco_drag_owner_feed(&drag, true, true, true, true) ==
+           PICCO_DRAG_NONE);   /* became drag page mid-touch: no steal */
+    assert(picco_drag_owner_feed(&drag, false, false, true, true) ==
+           PICCO_DRAG_NONE);
+    assert(picco_drag_owner_feed(&drag, true, false, true, true) ==
+           PICCO_DRAG_START);
+    assert(picco_drag_owner_feed(&drag, true, true, false, true) ==
+           PICCO_DRAG_MOVE);   /* page changed: still the drag's move */
+    assert(picco_drag_owner_feed(&drag, false, false, false, true) ==
+           PICCO_DRAG_RELEASE);
+    assert(picco_drag_owner_feed(&drag, false, false, true, true) ==
+           PICCO_DRAG_NONE);   /* orphan release */
+    assert(picco_drag_owner_feed(&drag, true, false, true, true) ==
+           PICCO_DRAG_START);
+    assert(picco_drag_owner_feed(&drag, true, true, true, false) ==
+           PICCO_DRAG_CANCEL);   /* navigation under the finger */
+    assert(picco_drag_owner_feed(&drag, false, false, true, true) ==
+           PICCO_DRAG_NONE);
+    assert(picco_drag_owner_feed(NULL, true, false, true, true) ==
+           PICCO_DRAG_NONE);
+
+    /* Power-off fallback: grace, writers, pending sleep, USB, cap. */
+    assert(picco_power_off_fallback(4999, 4999, false, false, false) ==
+           PICCO_POWER_OFF_WAIT);
+    assert(picco_power_off_fallback(5000, 0, false, false, false) ==
+           PICCO_POWER_OFF_FORCE);
+    assert(picco_power_off_fallback(60000, 0, true, true, false) ==
+           PICCO_POWER_OFF_WAIT);
+    assert(picco_power_off_fallback(60000, 9999, false, true, false) ==
+           PICCO_POWER_OFF_WAIT);
+    assert(picco_power_off_fallback(60000, 10000, false, true, false) ==
+           PICCO_POWER_OFF_FORCE);
+    assert(picco_power_off_fallback(60000, 60000, false, false, true) ==
+           PICCO_POWER_OFF_WAIT);
+    assert(picco_power_off_fallback(65LL * 60 * 1000, 0, true, true,
+                                    false) == PICCO_POWER_OFF_FORCE);
+    assert(picco_power_off_fallback(65LL * 60 * 1000, 0, true, true,
+                                    true) == PICCO_POWER_OFF_REFUSE);
+
     /* Slide debounce: bounce never lands, a held change lands once. */
     picco_slide_debounce_t d = {0};
     assert(!picco_slide_debounce_feed(&d, true, 0));        /* prime */
