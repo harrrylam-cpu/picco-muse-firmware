@@ -35,6 +35,17 @@ int main(void)
     assert(!picco_app_builtin_file("my-app.json"));
     assert(!picco_app_builtin_file(NULL));
 
+    /* Play hub most-used: stable ties */
+    {
+        uint16_t counts[5] = {3, 9, 9, 0, 3};
+        int order[5];
+        picco_hub_most_used_order(counts, 5, order);
+        assert(order[0] == 1 && order[1] == 2 && order[2] == 0 &&
+               order[3] == 4 && order[4] == 3);
+        picco_hub_most_used_order(counts, 0, order);
+        picco_hub_most_used_order(NULL, 5, order);
+    }
+
     /* tile order */
     assert(picco_app_name_cmp("apple", "Banana") < 0);
     assert(picco_app_name_cmp("Banana", "apple") > 0);

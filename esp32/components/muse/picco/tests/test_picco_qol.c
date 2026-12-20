@@ -105,6 +105,9 @@ int main(void)
     assert(!picco_qol_resume_page(30));      /* BT Remote: no silent BLE */
     assert(!picco_qol_resume_page(38));      /* Glasses: no silent BLE */
     assert(picco_qol_resume_page(39));       /* Reddit picker resumes */
+    assert(picco_qol_resume_page(41));       /* Play hub */
+    assert(picco_qol_resume_page(42));       /* Photos hub */
+    assert(picco_qol_resume_page(43));       /* Journal hub */
     assert(picco_qol_resume_page(4));        /* Dash News wakes */
     assert(picco_qol_resume_page(11));       /* Settings wakes */
     assert(picco_qol_resume_page(22));       /* MangaDex wakes */

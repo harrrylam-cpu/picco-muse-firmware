@@ -171,6 +171,9 @@ enum HubPage {
     HUB_GLASSES,   /* MemoMind HUD + Maps share (Apps) */
     HUB_REDDIT,    /* AskReddit / r/pics doomscroll via Lemmy (Apps) */
     HUB_DAILY,     /* Daily: Quote / Fortune / Cards (Apps) */
+    HUB_PLAY,      /* Play: Tetris/Words/Cantonese/Says/Puzzle (Apps) */
+    HUB_PHOTOS,    /* Photos: Drawing/Gallery/Photo frame (Apps) */
+    HUB_JOURNAL,   /* Journal: Highlights/Notes/Stats (Apps) */
 };
 
 enum KbTarget {
@@ -1212,6 +1215,15 @@ static void open_stats(void);
 static void open_daily(void);
 static void render_daily(Screen &screen);
 static void daily_action(int row);
+static void open_play(void);
+static void open_photos(void);
+static void open_journal(void);
+static void render_play(Screen &screen);
+static void render_photos(Screen &screen);
+static void render_journal(Screen &screen);
+static void play_action(int row);
+static void photos_action(int row);
+static void journal_action(int row);
 static void stats_action(int row);
 static void note_page_turn(void);
 static void says_action(int row);
@@ -1421,6 +1433,7 @@ static int s_upd_ver_off = 0, s_upd_focus = 0, s_stats_focus = 0;   /* side-butt
 static HubPage s_reddit_return = HUB_APPS;
 static HubPage s_pet_return = HUB_HOME;
 static HubPage s_app_return = HUB_APPS;
+static HubPage s_sub_return = HUB_APPS; /* hub child Back target */
 static HubPage s_stats_return = HUB_APPS;
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
@@ -2225,7 +2238,7 @@ static void save_ui_state(void)
      * app from an earlier sleep would reopen instead of that page.
      * BT Remote/Glasses excluded: BLE must not silently re-advertise. */
     bool app_page = p == HUB_APP ||
-                    (p >= HUB_TETRIS && p <= HUB_REDDIT &&
+                    (p >= HUB_TETRIS && p <= HUB_JOURNAL &&
                      p != HUB_BTREMOTE && p != HUB_GLASSES);
     if (app_page && s_apps_focus >= 0 && s_apps_focus < s_app_count)
         strlcpy(s_resume_app, s_apps[s_apps_focus].path[0]
@@ -6582,18 +6595,11 @@ static void scan_apps_inner(void)
      * not card files: synthetic first tiles, so they are always in
      * Apps (even with no card) and can't be deleted. */
     s_app_count = 0;
-    AppEntry &tet = s_apps[s_app_count++];
-    tet.path[0] = '\0';
-    strlcpy(tet.name, "Tetris", sizeof(tet.name));
-    strlcpy(tet.type, "tetris", sizeof(tet.type));
-    AppEntry &wrd = s_apps[s_app_count++];
-    wrd.path[0] = '\0';
-    strlcpy(wrd.name, "Words", sizeof(wrd.name));
-    strlcpy(wrd.type, "words", sizeof(wrd.type));
-    AppEntry &can = s_apps[s_app_count++];
-    can.path[0] = '\0';
-    strlcpy(can.name, "Cantonese", sizeof(can.name));
-    strlcpy(can.type, "cantonese", sizeof(can.type));
+    /* Play hub (Harry combine): games live inside, most-used first. */
+    AppEntry &ply = s_apps[s_app_count++];
+    ply.path[0] = '\0';
+    strlcpy(ply.name, "Play", sizeof(ply.name));
+    strlcpy(ply.type, "play", sizeof(ply.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -6614,22 +6620,15 @@ static void scan_apps_inner(void)
     dw.path[0] = '\0';
     strlcpy(dw.name, "Timer", sizeof(dw.name));
     strlcpy(dw.type, "timerhub", sizeof(dw.type));
-    AppEntry &dsy = s_apps[s_app_count++];
-    dsy.path[0] = '\0';
-    strlcpy(dsy.name, "Dash Says", sizeof(dsy.name));
-    strlcpy(dsy.type, "says", sizeof(dsy.type));
-    AppEntry &puz = s_apps[s_app_count++];
-    puz.path[0] = '\0';
-    strlcpy(puz.name, "Daily Puzzle", sizeof(puz.name));
-    strlcpy(puz.type, "puzzle", sizeof(puz.type));
-    AppEntry &drw = s_apps[s_app_count++];
-    drw.path[0] = '\0';
-    strlcpy(drw.name, "Draw", sizeof(drw.name));
-    strlcpy(drw.type, "draw", sizeof(drw.type));
-    AppEntry &hil = s_apps[s_app_count++];
-    hil.path[0] = '\0';
-    strlcpy(hil.name, "Highlights", sizeof(hil.name));
-    strlcpy(hil.type, "highlights", sizeof(hil.type));
+    /* Photos + Journal hubs (Harry combine). */
+    AppEntry &pho = s_apps[s_app_count++];
+    pho.path[0] = '\0';
+    strlcpy(pho.name, "Photos", sizeof(pho.name));
+    strlcpy(pho.type, "photos", sizeof(pho.type));
+    AppEntry &jou = s_apps[s_app_count++];
+    jou.path[0] = '\0';
+    strlcpy(jou.name, "Journal", sizeof(jou.name));
+    strlcpy(jou.type, "journal", sizeof(jou.type));
     /* Stats lives in Settings > About now; Daily merges
      * Quote/Fortune/Flashcards (Harry debloat). */
     AppEntry &sta = s_apps[s_app_count++];
@@ -6872,6 +6871,9 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "askdash") == 0) {
         return open_assistant();
     }
+    if (builtin && strcmp(s_apps[i].type, "play") == 0) { open_play(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "photos") == 0) { open_photos(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "journal") == 0) { open_journal(); return true; }
     if (builtin && strcmp(s_apps[i].type, "daily") == 0) {
         open_daily(); return true;
     }
@@ -7076,6 +7078,9 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
     if (strcmp(type, "askdash") == 0) return PICCO_ICON_MUSE;
     if (strcmp(type, "daily") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "play") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "photos") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "journal") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     if (strcmp(type, "timerhub") == 0) return PICCO_ICON_FACE;
@@ -7795,6 +7800,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_DRAW) { draw_action(row); return; }
     if (s_page == HUB_POMO) { pomo_action(row); return; }
     if (s_page == HUB_DAILY) { daily_action(row); return; }
+    if (s_page == HUB_PLAY) { play_action(row); return; }
+    if (s_page == HUB_PHOTOS) { photos_action(row); return; }
+    if (s_page == HUB_JOURNAL) { journal_action(row); return; }
     if (s_page == HUB_HIGHLIGHTS) { highlights_action(row); return; }
     if (s_page == HUB_STATS) { stats_action(row); return; }
     if (s_page == HUB_MAPS) { maps_action(row); return; }
@@ -12732,6 +12740,222 @@ static void daily_action(int row)
     open_app(s_app_count);
 }
 
+
+/* ─── Play / Photos / Journal hubs (Harry combine) ──────────────────
+ * One Apps tile each; children keep their pages/state. Back from a
+ * child returns to its hub (s_sub_return), Back from hub = Apps. */
+static uint32_t hub_type_hash(const char *type)
+{
+    AppEntry a{};
+    strlcpy(a.type, type, sizeof(a.type));
+    return app_identity_hash(a);
+}
+static void hub_child_used(const char *type, const char *label,
+                           HubPage hub, const char *hub_type,
+                           const char *hub_label)
+{
+    app_uses_bump(hub_type_hash(type));
+    RecentDest d{};
+    d.kind = 2;
+    strlcpy(d.app_id, hub_type, sizeof(d.app_id));
+    strlcpy(d.label, hub_label, sizeof(d.label));
+    recent_push(d);
+    (void)label;
+    s_sub_return = hub;
+}
+struct HubRow { const char *type; const char *name; const char *sub; };
+static const HubRow PLAY_ROWS[5] = {
+    {"tetris", "Tetris", "Landscape blocks"},
+    {"words", "Words", "Toddler words with dash"},
+    {"cantonese", "Cantonese", "Lessons with dash"},
+    {"says", "Dash Says", "Memory game"},
+    {"puzzle", "Daily Puzzle", "One puzzle a day"},
+};
+static int s_play_order[5] = {0, 1, 2, 3, 4};
+static int s_hub_focus = 0;
+static void open_play(void)
+{
+    uint16_t counts[5];
+    for (int i = 0; i < 5; i++)
+        counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
+    picco_hub_most_used_order(counts, 5, s_play_order);
+    s_hub_focus = 0;
+    enter_page(HUB_PLAY);
+}
+static void render_hub_rows(Screen &screen, const char *title,
+                            const HubRow *rows, const int *order, int n)
+{
+    draw_header(screen, title, true);
+    draw_dash_cute(screen, 24, 70, 5, PET_HAPPY);
+    draw_text(96, 86, FONT_M14, "Tap one - Back returns here",
+              Color::DarkGray);
+    for (int i = 0; i < n; i++) {
+        const HubRow &r = rows[order ? order[i] : i];
+        row_box(screen, Rect{14, (int16_t)(140 + i * 76),
+                             (int16_t)(g_w - 28), 68},
+                s_keys_used && s_hub_focus == i, r.name, r.sub, i);
+    }
+}
+static void render_play(Screen &screen)
+{
+    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 5);
+}
+static bool hub_open_child(const char *type)
+{
+    if (strcmp(type, "tetris") == 0) {
+        hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
+        open_tetris(); return true;
+    }
+    if (strcmp(type, "words") == 0) {
+        hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
+        open_words(); return true;
+    }
+    if (strcmp(type, "cantonese") == 0) {
+        hub_child_used(type, "Cantonese", HUB_PLAY, "play", "Play");
+        open_cantonese(); return true;
+    }
+    if (strcmp(type, "says") == 0) {
+        hub_child_used(type, "Dash Says", HUB_PLAY, "play", "Play");
+        open_says(false); return true;
+    }
+    if (strcmp(type, "puzzle") == 0) {
+        hub_child_used(type, "Daily Puzzle", HUB_PLAY, "play", "Play");
+        open_puzzle(true); return true;
+    }
+    if (strcmp(type, "draw") == 0) {
+        hub_child_used(type, "Draw", HUB_PHOTOS, "photos", "Photos");
+        open_draw(); return s_page == HUB_DRAW;
+    }
+    if (strcmp(type, "highlights") == 0) {
+        hub_child_used(type, "Highlights", HUB_JOURNAL, "journal",
+                       "Journal");
+        open_highlights(); return true;
+    }
+    if (strcmp(type, "stats") == 0) {
+        hub_child_used(type, "Stats", HUB_JOURNAL, "journal", "Journal");
+        s_stats_return = HUB_JOURNAL;
+        open_stats(); return true;
+    }
+    return false;
+}
+static void play_action(int row)
+{
+    if (row < 0 || row >= 5) return;
+    s_hub_focus = row;
+    hub_open_child(PLAY_ROWS[s_play_order[row]].type);
+}
+static bool s_photos_frame = false;
+static void open_photos(void)
+{
+    s_photos_frame = false;
+    s_hub_focus = 0;
+    enter_page(HUB_PHOTOS);
+}
+static void render_photos(Screen &screen)
+{
+    if (s_photos_frame) {
+        draw_header(screen, "Photo frame", true);
+        if (!draw_photo_frame(screen, time(nullptr)))
+            draw_empty_state(screen, 240,
+                             "No saved drawings yet. Draw one and tap Save, "
+                             "then it can frame your sleep screen.",
+                             "Drawing pad", ACT_PICCO_ROW_BASE + 0);
+        else
+            draw_button(screen, Rect{24, 700, (int16_t)(g_w - 48), 56},
+                        s_cfg.sleep == 4 ? "Sleep screen: Photo frame"
+                                         : "Use for sleep screen",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3),
+                        s_cfg.sleep == 4);
+        return;
+    }
+    static const HubRow ROWS[3] = {
+        {"draw", "Drawing pad", "Draw for dash"},
+        {"gallery", "Gallery", "Saved drawings, newest first"},
+        {"frame", "Photo frame", "Sleep screen preview"},
+    };
+    render_hub_rows(screen, "Photos", ROWS, nullptr, 3);
+}
+static void photos_action(int row)
+{
+    if (s_photos_frame) {
+        if (row == 0) { s_photos_frame = false; hub_open_child("draw"); }
+        else if (row == 3) {
+            s_cfg.sleep = 4;
+            if (save_cfg()) toast("Sleep screen: Photo frame");
+            else toast("Couldn't save - check SD");
+            request_draw();
+        }
+        return;
+    }
+    if (row < 0 || row >= 3) return;
+    s_hub_focus = row;
+    if (row == 0) hub_open_child("draw");
+    else if (row == 1) {
+        hub_child_used("draw", "Gallery", HUB_PHOTOS, "photos", "Photos");
+        open_draw();
+        if (s_page == HUB_DRAW) {
+            draw_scan_gallery();
+            s_draw_gallery = true;
+            request_draw();
+        }
+    } else {
+        s_photos_frame = true;
+        request_draw();
+    }
+}
+static bool s_journal_note = false;
+static void open_journal(void)
+{
+    s_journal_note = false;
+    s_hub_focus = 0;
+    enter_page(HUB_JOURNAL);
+}
+static void render_journal(Screen &screen)
+{
+    if (s_journal_note) {
+        draw_header(screen, "Notes", true);
+        draw_dash_cute(screen, 24, 80, 6, PET_IDLE);
+        char clean[512] = "";
+        if (picco_sd_mounted()) {
+            FILE *nf = fopen("/sdcard/.picco_state/note.txt", "rb");
+            if (!nf) nf = fopen("/sdcard/.picco_state/note.txt.bak", "rb");
+            if (nf) {
+                char note[512];
+                size_t got = fread(note, 1, sizeof(note) - 1, nf);
+                fclose(nf);
+                note[got] = '\0';
+                picco_lock_clean_note(note, clean, sizeof(clean));
+            }
+        }
+        if (clean[0])
+            draw_wrapped(24, 190, g_w - 48, FONT_M20, clean, 12, 6, false);
+        else
+            draw_empty_state(screen, 240,
+                             "No note from dash yet. Notes left for you "
+                             "while you were away land here.",
+                             "Highlights", ACT_PICCO_ROW_BASE + 0);
+        return;
+    }
+    static const HubRow ROWS[3] = {
+        {"highlights", "Highlights", "Saved quotes from books"},
+        {"notes", "Notes", "Note dash left for you"},
+        {"stats", "Stats", "Pages, streak, battery, storage"},
+    };
+    render_hub_rows(screen, "Journal", ROWS, nullptr, 3);
+}
+static void journal_action(int row)
+{
+    if (s_journal_note) {
+        if (row == 0) { s_journal_note = false; hub_open_child("highlights"); }
+        return;
+    }
+    if (row < 0 || row >= 3) return;
+    s_hub_focus = row;
+    if (row == 0) hub_open_child("highlights");
+    else if (row == 1) { s_journal_note = true; request_draw(); }
+    else hub_open_child("stats");
+}
+
 /* ─── Pomodoro: 25/5 focus timer with cute dash ─────────────────────
  * Logic in picco_focus.c; this page owns rendering, the tick, XP and
  * the day streak (NVS). Side buttons pause/resume (handle_key
@@ -13061,7 +13285,7 @@ static void highlight_current_page(void)
         }
     }
     s_rmenu = false;
-    toast(ok ? "Highlighted! In Apps > Highlights" : "Couldn't save highlight");
+    toast(ok ? "Highlighted! In Journal > Highlights" : "Couldn't save highlight");
     request_draw();
 }
 
@@ -19929,6 +20153,12 @@ static void go_back(void)
     }
     if (s_open_loading) { toast("Opening your book..."); return; }
     if (md_cancel_if_downloading()) return;
+    if (s_page == HUB_PHOTOS && s_photos_frame) {
+        s_photos_frame = false; request_draw(); return;
+    }
+    if (s_page == HUB_JOURNAL && s_journal_note) {
+        s_journal_note = false; request_draw(); return;
+    }
     if (picco_safemode_active()) {
         enter_page(HUB_SAFE);   /* Back from Updates returns to safe mode, nowhere else */
     } else if (s_page == HUB_PAIR) {
@@ -19951,7 +20181,9 @@ static void go_back(void)
                s_page == HUB_DRAW || s_page == HUB_BTREMOTE ||
                s_page == HUB_POMO || s_page == HUB_DAILY || s_page == HUB_HIGHLIGHTS ||
                s_page == HUB_STATS || s_page == HUB_MAPS ||
-               s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps */
+               s_page == HUB_PLAY || s_page == HUB_PHOTOS ||
+               s_page == HUB_JOURNAL ||
+               s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
         tetris_pause();
@@ -19962,6 +20194,17 @@ static void go_back(void)
         stocks_save();
         if (s_page == HUB_STATS && s_stats_return == HUB_SETTINGS) {
             enter_page(HUB_SETTINGS);
+            return;
+        }
+        if ((s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+             s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
+             s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
+             s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
+            (s_sub_return == HUB_PLAY || s_sub_return == HUB_PHOTOS ||
+             s_sub_return == HUB_JOURNAL)) {
+            HubPage hub = s_sub_return;
+            s_sub_return = HUB_APPS;
+            enter_page(hub);
             return;
         }
         /* No scan_apps/store_reload here: the grid is unchanged by a
@@ -21465,6 +21708,9 @@ void picco_hub_screen(Screen &screen)
     case HUB_DRAW:       render_draw(screen); break;
     case HUB_POMO:       render_pomo(screen); break;
     case HUB_DAILY:      render_daily(screen); break;
+    case HUB_PLAY:       render_play(screen); break;
+    case HUB_PHOTOS:     render_photos(screen); break;
+    case HUB_JOURNAL:    render_journal(screen); break;
     case HUB_HIGHLIGHTS: render_highlights(screen); break;
     case HUB_STATS:      render_stats(screen); break;
     case HUB_MAPS:       render_maps(screen); break;
@@ -21920,6 +22166,20 @@ static void apply_key(int key)
                   : cur == 1 ? "Pen" : "Fat pen");
         } else draw_action(5);   /* Select = Save */
         break;
+    case HUB_PLAY:
+    case HUB_PHOTOS:
+    case HUB_JOURNAL: {
+        int n = s_page == HUB_PLAY ? 5 : 3;
+        if (key == PICCO_KEY_UP)
+            s_hub_focus = (s_hub_focus + n - 1) % n;
+        else if (key == PICCO_KEY_DOWN)
+            s_hub_focus = (s_hub_focus + 1) % n;
+        else if (s_page == HUB_PLAY) { play_action(s_hub_focus); return; }
+        else if (s_page == HUB_PHOTOS) { photos_action(s_hub_focus); return; }
+        else { journal_action(s_hub_focus); return; }
+        request_draw();
+        break;
+    }
     case HUB_MAPS:
         if (key == PICCO_KEY_UP) maps_action(20);
         else if (key == PICCO_KEY_DOWN) maps_action(21);
@@ -23388,6 +23648,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     case HUB_MANGADEX:
     case HUB_HIGHLIGHTS:
     case HUB_STATS:
+    case HUB_PLAY:
+    case HUB_PHOTOS:
+    case HUB_JOURNAL:
     case HUB_UPDATES:
     case HUB_SYNC:
     case HUB_ASSIST:

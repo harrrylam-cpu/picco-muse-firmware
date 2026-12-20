@@ -73,6 +73,23 @@ static inline bool picco_app_hub_type(const char *type)
            strcmp(type, "quotes") == 0 || strcmp(type, "flashcards") == 0;
 }
 
+/* Stable most-used order for hub rows (Play): indices sorted by
+ * count descending, ties keep canonical order. n small. */
+static inline void picco_hub_most_used_order(const uint16_t *counts, int n,
+                                             int *order)
+{
+    if (!counts || !order || n <= 0) return;
+    for (int i = 0; i < n; i++) order[i] = i;
+    for (int i = 1; i < n; i++) {
+        int tmp = order[i], j = i - 1;
+        while (j >= 0 && counts[order[j]] < counts[tmp]) {
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = tmp;
+    }
+}
+
 /* Case-insensitive tile order (then exact, so it is total): the grid
  * used raw readdir order, so tiles jumped around between scans and
  * the focus ring landed on a different app after Back. */
