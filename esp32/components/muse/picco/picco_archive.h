@@ -37,8 +37,14 @@ void picco_zip_close(picco_zip_t *z);
 /* Case-insensitive exact name lookup. Returns entry index or -1. */
 int picco_zip_find(const picco_zip_t *z, const char *name);
 
+/* Spare bytes every picco_inflate_mem output buffer must hold past
+ * out_len: the ROM tinfl writes 3 bytes past what it reports for
+ * length codes 286/287 (muse_ui_fb.c TINFL_OUT_SPARE). */
+#define PICCO_INFLATE_OUT_SPARE 8
 /* tinfl_decompress_mem_to_mem with its ~11 KB decompressor on the heap, not the
- * stack (the UI task's stack can't spare it). Same flags and return value. */
+ * stack (the UI task's stack can't spare it). out must have
+ * PICCO_INFLATE_OUT_SPARE spare bytes past out_len. A stream cut
+ * short fails (HAS_MORE_INPUT) instead of reading past its end. */
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags);
 
 /* Extract an entry into a NUL-terminated PSRAM buffer. Caller free()s it. */

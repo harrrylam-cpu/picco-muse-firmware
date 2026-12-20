@@ -74,6 +74,8 @@ int main(void)
     assert(picco_news_utf8_fit("caf\xc3\xa9x", 5) == 5);
     assert(picco_news_utf8_fit("a\xe4\xb8\xadx", 3) == 1);
     assert(picco_news_utf8_fit("a\xe4\xb8\xadx", 4) == 4);
+    assert(picco_news_utf8_fit("caf\xc3", 10) == 3);   /* already split */
+    assert(picco_news_utf8_fit("a\xe4\xb8", 10) == 1);
     assert(picco_news_utf8_fit(NULL, 4) == 0);
     assert(picco_news_utf8_fit("", 4) == 0);
 

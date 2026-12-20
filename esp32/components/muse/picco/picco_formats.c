@@ -915,7 +915,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                .deadline_us = esp_timer_get_time() + CONVERT_BUDGET_US};
 
     size_t cap = 256 * 1024;
-    char *buf = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *buf = (char *)heap_caps_malloc(cap + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int streams = 0;
     for (const char *p = pdf; buf && (p = mem_find(p, end, "stream")) != NULL;) {
         if (txt_expired(&t)) break;
@@ -942,7 +942,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                 for (;;) {
                     if (txt_expired(&t)) break;   /* corrupt streams must not burn past budget */
                     if (olen > cap) {
-                        char *nb = (char *)heap_caps_realloc(buf, olen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                        char *nb = (char *)heap_caps_realloc(buf, olen + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                         if (!nb) { olen = 0; break; }
                         buf = nb;
                         cap = olen;

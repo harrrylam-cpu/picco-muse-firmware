@@ -24920,12 +24920,24 @@ extern "C" bool picco_ui_sleep_pending(void)
 /* The board's power_off fallback polls this: never force deep sleep over a
  * running sync (SD writes), MangaDex download (SD writes) or OTA install
  * (flash writes). */
+/* Heavy SD writers beyond the busy flags below: store install/catalog,
+ * sources cache and the dash reply save run under their heavy claim;
+ * Reddit and Catalog keep UI busy flags. Deep sleep over any of them
+ * tears the write (or kills the turn with no partial save). */
+static bool heavy_writer_busy(void)
+{
+    if (s_reddit_busy || s_opds_busy) return true;
+    picco_heavy_t o = picco_heavy_owner();
+    return o == PICCO_HEAVY_STORE || o == PICCO_HEAVY_SOURCES ||
+           o == PICCO_HEAVY_DASH;
+}
 extern "C" bool picco_ui_sleep_blocked(void)
 {
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) return true;
     if (s_del_job.active || s_md_busy || s_comic_busy || s_offline_comics_busy ||
         s_open_busy || s_story_waiting || picco_apicards_busy() ||
-        picco_upload_busy() || picco_briefing_busy()) return true;
+        picco_upload_busy() || picco_briefing_busy() ||
+        heavy_writer_busy()) return true;
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
     if (sync_st.running) return true;
@@ -25069,6 +25081,11 @@ static bool finish_async_open(void)
 
 static bool hub_tick_inner(void)
 {
+    /* First, unconditionally: this tick alone drives queued-turn retry,
+     * queued/running timeouts and final settle. Page early-returns
+     * below (Sync/Connect watching progress) starved it, deadlocking a
+     * dash turn against the sync parked waiting for it. */
+    picco_muse_tick();
     {   /* night dim flips at the schedule edges (checked ~1/min) */
         static int64_t s_night_check_us = 0;
         int64_t now_us = esp_timer_get_time();
@@ -25204,11 +25221,12 @@ static bool hub_tick_inner(void)
         /* Never deep-sleep mid-sync: the sleep screen shows, syncing finishes
          * first, however long the chapter takes. Same for a MangaDex
          * chapter download (bounded pages, each with a timeout). */
+        picco_muse_tick();   /* settle a dash turn so sync can unpark */
         picco_sync_status_t sync_st = {};
         picco_sync_get_status(&sync_st);
         if (sync_st.running || s_md_busy || s_open_busy || s_del_job.active ||
             s_comic_busy || s_offline_comics_busy || s_story_waiting ||
-            picco_upload_busy() ||
+            picco_upload_busy() || heavy_writer_busy() ||
             picco_apicards_busy() || picco_briefing_busy()) {
             /* SD/flash writers finish first: deep sleep mid-write
              * could tear the file it was writing. But the wait is
@@ -25577,7 +25595,6 @@ static bool hub_tick_inner(void)
         }
         return false;
     }
-    picco_muse_tick();   /* settle/timeout for a live dash turn */
     if (story_tick()) return true;   /* land/fall back a story chapter */
     /* Articles update every hour (Harry), awake too: Dash News
      * left open past the archive's hour prepends a fresh batch in

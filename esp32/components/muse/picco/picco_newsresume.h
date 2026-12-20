@@ -94,7 +94,8 @@ static inline size_t picco_news_utf8_fit(const char *s, size_t max)
     if (!s) return 0;
     size_t len = 0;
     while (len < max && s[len]) len++;
-    if (len < max || !s[len]) return len;   /* whole string fits */
+    /* Even a string that fits may already end mid-sequence (an
+     * earlier snprintf/strlcpy cut it): walk back regardless. */
     /* Walk back over continuation bytes to the lead byte. */
     size_t i = len;
     int cont = 0;
@@ -198,10 +199,10 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
             return false;
     }
     size_t n = b - a;
-    if (n >= cap) {
+    if (n >= cap) n = cap - 1;
+    {   /* also when it fits: the slice may end mid-sequence */
         /* utf8_fit needs a NUL-terminated view of the slice: the
          * byte at a+cap-1 may be mid-sequence, walk back here. */
-        n = cap - 1;
         size_t i = n;
         int cont = 0;
         while (i > 0 && cont < 3 &&

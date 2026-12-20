@@ -28,12 +28,12 @@ static uint32_t rd32(const uint8_t *p)
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags)
 {
     if ((!out && out_len) || (!in && in_len)) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
-    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d) + 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!d) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
     tinfl_init(d);
     size_t in_sz = in_len, out_sz = out_len;
     tinfl_status st = tinfl_decompress(d, (const mz_uint8 *)in, &in_sz, (mz_uint8 *)out, (mz_uint8 *)out, &out_sz,
-                                       ((mz_uint32)flags & ~(mz_uint32)TINFL_FLAG_HAS_MORE_INPUT) |
+                                       ((mz_uint32)flags | (mz_uint32)TINFL_FLAG_HAS_MORE_INPUT) |
                                            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
     free(d);
     return st != TINFL_STATUS_DONE ? TINFL_DECOMPRESS_MEM_TO_MEM_FAILED : out_sz;
@@ -168,9 +168,11 @@ void picco_zip_close(picco_zip_t *z)
 
 int picco_zip_find(const picco_zip_t *z, const char *name)
 {
-    if (!z || !name) return -1;
+    /* Blanked entries (bad/long names) stay unmatchable: an empty
+     * lookup from a malformed href must not extract an arbitrary one. */
+    if (!z || !z->ents || !name || !name[0]) return -1;
     for (int i = 0; i < z->count; ++i) {
-        if (strcasecmp(z->ents[i].name, name) == 0) return i;
+        if (z->ents[i].name[0] && strcasecmp(z->ents[i].name, name) == 0) return i;
     }
     return -1;
 }
@@ -237,7 +239,7 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
         return comp;
     }
 
-    uint8_t *out = (uint8_t *)heap_caps_malloc(e->usize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *out = (uint8_t *)heap_caps_malloc(e->usize + 1 + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!out) {
         free(comp);
         return NULL;
