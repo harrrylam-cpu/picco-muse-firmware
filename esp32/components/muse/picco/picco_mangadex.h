@@ -139,8 +139,18 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
  * still reports the login failure. Follows returns followed
  * series with latest English chapters, newest first, deduped. */
 bool picco_md_has_creds(void);
-/* Login failed recently: public browsing runs as guest, auth
- * retries after a cooldown. UI labels this honestly. */
+/* Pure label rule: creds on file but the last login fell back to
+ * guest and no valid token is cached. Malformed-file and encode
+ * failures set the guest note with no retry window, so the window
+ * must not gate this — otherwise the header claims "signed in"
+ * while browsing as guest. */
+static inline bool picco_md_guest_label(bool guest_note, bool has_creds,
+                                        bool has_valid_token)
+{
+    return guest_note && has_creds && !has_valid_token;
+}
+/* Login failed: public browsing runs as guest. UI labels this
+ * honestly instead of claiming "signed in". */
 bool picco_md_login_failed(void);
 int picco_md_follows(picco_md_series_t *out, size_t max_out,
                      char *err, size_t err_cap);

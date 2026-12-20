@@ -279,6 +279,16 @@ int main(void)
     CHECK(strcmp(cyc[1].volume, "1") == 0);
     CHECK(strcmp(cyc[2].volume, "2") == 0);
 
+    /* Guest label: creds present but last login fell back to guest
+     * (malformed file / encode failure set the note with NO retry
+     * window — the header must still not claim "signed in"). A valid
+     * cached token or no creds file clears the label. */
+    CHECK(picco_md_guest_label(true, true, false));
+    CHECK(!picco_md_guest_label(true, true, true));
+    CHECK(!picco_md_guest_label(true, false, false));
+    CHECK(!picco_md_guest_label(false, true, false));
+    CHECK(!picco_md_guest_label(false, false, false));
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

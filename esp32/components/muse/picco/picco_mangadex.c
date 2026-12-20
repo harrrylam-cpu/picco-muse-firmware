@@ -652,7 +652,7 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
         *guest = true;
         return NULL;
     }
-    if (!form) { *guest = true; return NULL; }
+    if (!form) { s_md_guest_note = true; *guest = true; return NULL; }
     static const char *alpn[] = {"http/1.1", NULL};
     md_body_t body = {0};
     /* Small reply, 30 s per-op timeout: 45 s wall clock is generous
@@ -1145,8 +1145,9 @@ int picco_md_search(const char *query, picco_md_series_t *out,
 
 bool picco_md_login_failed(void)
 {
-    return s_md_guest_note &&
-           esp_timer_get_time() < s_md_auth_retry_us;
+    return picco_md_guest_label(
+        s_md_guest_note, picco_md_has_creds(),
+        s_md_token[0] && esp_timer_get_time() < s_md_token_exp_us);
 }
 
 int picco_md_follows(picco_md_series_t *out, size_t max_out,
