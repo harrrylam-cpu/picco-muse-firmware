@@ -365,6 +365,37 @@ int main(void)
         assert(strlen(tiny) < sizeof(tiny));
     }
 
+    /* Lane/lock headlines: a leading Date: line is not the
+     * headline (render + date_at already allow Date first), bold/
+     * markdown markers do not show, and truncation at the lane
+     * buffer never splits a UTF-8 sequence (tofu row). */
+    {
+        const char *arch =
+            "Date: Sun Dec 20\n**Orcas return to Richmond**\n- a\n\n"
+            "## Canada wins gold medal\nDate: Sun Dec 20\n- a\n";
+        char head[72];
+        assert(picco_news_headline_at(arch, 0, head, sizeof(head)));
+        assert(strcmp(head, "Orcas return to Richmond") == 0);
+        assert(picco_news_headline_at(arch, 1, head, sizeof(head)));
+        assert(strcmp(head, "Canada wins gold medal") == 0);
+        /* e-acute straddling the cap: cut before it, whole UTF-8 */
+        char longs[160];
+        memset(longs, 'a', sizeof(longs));
+        memcpy(longs + 70, "\xc3\xa9", 2);
+        memcpy(longs + 72, " tail headline\n- a\n", 19);
+        assert(picco_news_headline_at(longs, 0, head, sizeof(head)));
+        assert(strlen(head) == 70);
+        /* Date-first identity: articles sharing a date must not
+         * hash alike, or merge dedupe keeps only the first. */
+        uint32_t hh[4];
+        assert(picco_news_article_hashes(arch, hh, 4) == 2);
+        assert(hh[0] != hh[1]);
+        char merged[1024];
+        int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged), arch, NULL,
+                                100, &fi) == 2);
+    }
+
     puts("newsresume ok");
     return 0;
 }

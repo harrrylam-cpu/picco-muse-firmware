@@ -377,7 +377,7 @@ static inline bool picco_news__next_span(const char **cursor,
         const char *head = p;
         size_t head_len = 0;
         bool has_bullet = false;
-        bool first_line = true;
+        bool head_set = false;
         const char *end = p;
         bool stop_all = false;
         while (*p) {
@@ -390,7 +390,15 @@ static inline bool picco_news__next_span(const char **cursor,
                 stop_all = true;
                 break;
             }
-            if (first_line) { head = p; head_len = len; first_line = false; }
+            if (!head_set) {
+                /* A leading Date: line is not the headline: using
+                 * it as identity hashed every same-date article
+                 * alike, so merge dedupe kept only the first. */
+                char dv[32];
+                if (!picco_news_date_value(p, len, dv, sizeof(dv))) {
+                    head = p; head_len = len; head_set = true;
+                }
+            }
             const char *t = p;
             while (t < p + len && (*t == ' ' || *t == '\t')) t++;
             if ((size_t)(p + len - t) >= 2 && t[0] == '-' && t[1] == ' ')
@@ -834,12 +842,47 @@ static inline bool picco_news_headline_at(const char *text, int idx,
     int i = 0;
     while (picco_news__next_span(&cur, &span)) {
         if (i++ != idx) continue;
-        size_t len = 0;
-        while (len < span.len && span.start[len] != '\n') len++;
-        while (len && span.start[len - 1] == '\r') len--;
         const char *src = span.start;
+        const char *end = span.start + span.len;
+        size_t len = 0;
+        /* Skip a leading Date: line (not the headline), matching
+         * the article render; lane rows showed the date instead. */
+        for (;;) {
+            len = 0;
+            while (src + len < end && src[len] != '\n') len++;
+            while (len && src[len - 1] == '\r') len--;
+            char dv[32];
+            if (!picco_news_date_value(src, len, dv, sizeof(dv)) ||
+                src + len >= end)
+                break;
+            while (src < end && *src != '\n') src++;
+            if (src < end) src++;   /* past the newline */
+        }
+        while (len && (src[0] == ' ' || src[0] == '\t' || src[0] == '#')) {
+            src++; len--;
+        }
         if (len >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; len -= 2; }
+        if (len >= 2 && src[0] == '*' && src[1] == '*') { src += 2; len -= 2; }
+        while (len && (src[len - 1] == ' ' || src[len - 1] == '\t')) len--;
+        if (len >= 2 && src[len - 2] == '*' && src[len - 1] == '*')
+            len -= 2;
         if (len >= cap) len = cap - 1;
+        /* Whole UTF-8 at the cap: a split sequence is a tofu row.
+         * The slice is not NUL-terminated, so walk back here. */
+        {
+            size_t k = len;
+            int cont = 0;
+            while (k > 0 && cont < 3 &&
+                   ((unsigned char)src[k - 1] & 0xC0) == 0x80) {
+                k--; cont++;
+            }
+            if (k > 0) {
+                unsigned char lead = (unsigned char)src[k - 1];
+                size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                            : lead >= 0xC0 ? 2 : 1;
+                if (want > 1 && (k - 1) + want > len) len = k - 1;
+            }
+        }
         for (size_t k = 0; k < len; k++) out[k] = src[k];
         out[len] = '\0';
         return len > 0;
