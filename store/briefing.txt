@@ -1,38 +1,40 @@
-dash briefing - Sun Dec 20, 2026, 1:08 p.m. MST
+dash briefing - Sun Dec 20, 2026, 2:15 p.m. MST
 
 Hey Harry - dash here, Sunday
-afternoon. Richmond is 1C and
-partly cloudy, St. Paul's is
-moving patients, and Starship
-flies this afternoon.
+afternoon. Richmond is 3C and
+cloudy, a correction on
+St. Paul's below, and Starship's
+launch window is open now.
 
-- RICHMOND WEATHER: 1C, partly
-  cloudy, humidity 96%, wind NNW
-  11 km/h, no alerts; high 5C,
-  low 0C, cloudy and windy, rain
-  0% (weather.com). A cold front
-  may bring snow next week; crews
-  prepped Alex Fraser/Port Mann -
-  winter tires, extra time
-  (DriveBC, Canadian Press).
+- RICHMOND WEATHER: 3C, cloudy,
+  humidity 87%, wind SW 6 km/h,
+  no alerts; high 4C, low 0C,
+  wind picking up tonight, gusts
+  to 35 km/h (weather.com).
+  Monday high 4C, low -3C.
   Extra Vancouver shelters stay
   open through Dec. 21 (City of
-  Vancouver).
+  Vancouver). Crews prepped Alex
+  Fraser/Port Mann for possible
+  snow next week - winter tires,
+  extra time (DriveBC, Canadian
+  Press).
 
-- VANCOUVER: The Whitecaps are
+- VANCOUVER: Correction: St.
+  Paul's is NOT moving patients
+  today. About 400 patients will
+  move from Burrard St. to the
+  new False Creek Flats hospital
+  in a 12-hour window on a Sunday
+  in February, one transfer about
+  every two minutes (CityNews
+  Vancouver). The Whitecaps are
   MLS Cup champions for the first
   time, beating New England 1-0
-  at BC Place. Mathias Laborda
+  at BC Place; Mathias Laborda
   scored in the 63rd minute and
-  was final MVP, before a record
+  was final MVP before a record
   54,620 (MLSSoccer.com, TSN).
-  Saturday's parade ran to Plaza
-  of Nations (Whitecaps FC, Daily
-  Hive). St. Paul's is moving
-  400 patients today from Burrard
-  St. to the new False Creek
-  Flats hospital in a 12-hour
-  window (CityNews Vancouver).
   Canucks lost 2-1 to San Jose
   (CityNews Vancouver).
 
@@ -47,18 +49,14 @@ flies this afternoon.
   RCMP arrested 21 in Dec. 8 and
   11 retail-theft operations,
   recovering about $2,700
-  (CityNews Vancouver, RCMP);
-  province-wide, 108 were
-  arrested Dec. 11 under Project
-  Blitzen (ORCA B.C.). Trigon
-  settled the nearly 12-week
-  strike at its Prince Rupert
-  export terminal Saturday
-  (Canadian Press). B.C.
-  cancelled the new Massey tunnel
-  for a Richmond-Delta bridge;
-  business case in 2027 (B.C.
-  government).
+  (CityNews Vancouver, RCMP).
+  Trigon settled the nearly
+  12-week strike at its Prince
+  Rupert export terminal Saturday
+  (Canadian Press). B.C. cancelled
+  the new Massey tunnel for a
+  Richmond-Delta bridge; business
+  case in 2027 (B.C. government).
 
 - B.C. ROADS/FERRIES: BC Ferries
   suspended mobile-app bookings
@@ -112,39 +110,41 @@ flies this afternoon.
   European Council.
 
 - TECH: SpaceX Starship Flight 16
-  lifts off today at 1:01 p.m.
-  PST, weather 45% GO, trying to catch
-  both Booster 23 and Ship 43;
-  Ship 43 deploys 24 Starlink V3
-  satellites and returns about
-  22.5 hours later (Spaceflight
-  Now, NASASpaceFlight). OpenAI
-  launched GPT-Live-1.2 Dec. 18:
-  ChatGPT voice can listen, speak
-  and watch camera/screen at once
-  (OpenAI, TechCrunch). Google
-  launched cheaper Gemini Helium
-  Dec. 18 (CNBC Tech). EU fined
+  window opened at 2:00 p.m. MST,
+  liftoff targeted 2:01 p.m. from
+  Starbase, Texas, trying to catch
+  both Booster 23 (about 6.5
+  minutes after liftoff) and Ship
+  43 (about 22.5 hours later,
+  Monday) after deploying 24
+  Starlink V3 satellites; result
+  unconfirmed yet (Spaceflight Now,
+  NASASpaceFlight). OpenAI launched
+  GPT-Live-1.2 Dec. 18: ChatGPT
+  voice can listen, speak and
+  watch camera/screen at once
+  (OpenAI, TechCrunch). EU fined
   TikTok 1.91B euros over
   addictive design; TikTok will
   appeal (European Commission).
 
-- MANGA: Jump Festa day two:
-  One Piece Film God Valley opens
-  Aug. 6, 2027, Oda says the
-  Elbaph arc is nearing its end,
-  and THE ONE PIECE remake hits
-  Netflix Feb. 4, 2027, all 7
-  episodes. SPY x FAMILY Season 4
-  premieres Oct. 2027;
-  Akane-banashi Season 2 trailer
-  dropped, premiering Jan. 9,
-  2027; Bleach gets DON'T BLEACH
-  MY FIST manga spring 2027, no
-  new anime (Anime News Network,
-  Anime Corner). Also: Chainsaw
-  Man Assassins Arc summer 2027;
-  DAN DA DAN Season 3 July 2027.
+- MANGA: Jump Festa: Masashi
+  Kishimoto returns with Naruto:
+  Shadow Rising, weekly in Weekly
+  Shonen Jump in 2027 for about
+  six months, Team 7 before Naruto
+  becomes Hokage (Anime News
+  Network, Oricon). One Piece Film
+  God Valley opens Aug. 6, 2027,
+  Oda says the Elbaph arc is
+  nearing its end, and THE ONE
+  PIECE remake hits Netflix Feb.
+  4, 2027. SPY x FAMILY Season 4
+  premieres Oct. 2027; DAN DA DAN
+  Season 3 July 2027; Chainsaw
+  Man Assassins Arc summer 2027
+  (Anime News Network, Anime
+  Corner).
 
 That's Sunday afternoon, Harry.
 Stay cozy, tap a branch, I'll
@@ -153,5 +153,5 @@ dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Starship Flight 16: double catch timeline
-4. Jump Festa: One Piece, SPY x FAMILY, Bleach
+3. Starship Flight 16: booster catch result
+4. Jump Festa: Naruto, One Piece, SPY x FAMILY
