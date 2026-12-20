@@ -955,10 +955,17 @@ static int s_reddit_detail_count = 0;
 static int s_reddit_detail_offset = 0;  /* raw comments fetched (dupes incl.) */
 static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
 static bool s_reddit_detail_more = false;
+static bool s_reddit_doom = false;    /* doomscroll: top text posts,
+                                       * full-screen like Dash News */
+static bool s_reddit_doom_comments = false; /* comments via dock */
+static bool s_reddit_dock_open = false;
+static bool s_reddit_doom_advance = false; /* open next after append */
+static int s_reddit_doom_tries = 0;
 static bool s_reddit_pics_comments = false;  /* pics detail: comments
                                               * view instead of image */
 static bool reddit_comments_view(void)
 {
+    if (s_reddit_doom) return s_reddit_doom_comments;
     return s_reddit_mode == PICCO_REDDIT_ASK ||
            s_reddit_pics_comments;
 }
@@ -1525,6 +1532,15 @@ static const char *reddit_wrap_skip(const char *text, int width,
 }
 
 static void reddit_turn(int dir);
+static void reddit_doom_enter(void);
+static void start_reddit_job(bool fetch_list, bool append = false,
+                             int comments_offset = -1,
+                             bool auto_comments = false);
+static bool reddit_is_text_post(int i)
+{
+    return i >= 0 && i < s_reddit_count &&
+           !s_reddit_posts[i].img[0];   /* skip image/link posts */
+}
 static void reddit_maybe_prefetch_comments(void);
 static void manga_seek_to(int page);
 static void open_apps_store(void);
@@ -5300,13 +5316,24 @@ static void reddit_worker(void *arg)
         s_reddit_pending_turn = 0;
         reddit_turn(dir);   /* Next/Prev tapped during the fetch */
     }
+    if (s_reddit_doom && s_reddit_detail && !s_reddit_doom_advance &&
+        !s_reddit_busy && s_reddit_after[0]) {
+        int left = 0;   /* endless prefetch: swipe never waits */
+        for (int j = s_reddit_at + 1; j < s_reddit_count; j++)
+            if (reddit_is_text_post(j) &&
+                !reddit_is_read(s_reddit_posts[j])) left++;
+        if (left <= 4) start_reddit_job(true, true);
+    }
+    if (s_reddit_doom && s_reddit_doom_advance && !s_reddit_busy) {
+        s_reddit_doom_advance = false;
+        reddit_doom_enter();   /* endless: appended page arrived */
+    }
     reddit_maybe_prefetch_comments();   /* keep auto-loading */
     picco_task_exit();
 }
 
-static void start_reddit_job(bool fetch_list, bool append = false,
-                             int comments_offset = -1,
-                             bool auto_comments = false)
+static void start_reddit_job(bool fetch_list, bool append,
+                             int comments_offset, bool auto_comments)
 {
     if (s_reddit_busy) {
         if (!auto_comments) toast("Still loading posts");
@@ -5383,6 +5410,10 @@ static void open_reddit(int mode)
     }
     s_reddit_mode = mode;
     s_reddit_pick = false;
+    s_reddit_doom = false;
+    s_reddit_doom_comments = false;
+    s_reddit_dock_open = false;
+    s_reddit_doom_advance = false;
     s_reddit_detail = false;
     s_reddit_pics_comments = false;
     s_reddit_list_page = 0;
@@ -5412,6 +5443,8 @@ static void reddit_open_detail(int idx)
     s_reddit_detail_offset = 0;
     s_reddit_detail_more = false;
     s_reddit_pics_comments = false;
+    s_reddit_doom_comments = false;
+    s_reddit_dock_open = false;
     s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
@@ -5443,7 +5476,77 @@ static void reddit_close_detail(void)
         reddit_mark_read(s_reddit_posts[s_reddit_at]);
     s_reddit_detail = false;
     s_reddit_pics_comments = false;
+    s_reddit_doom = false;
+    s_reddit_doom_comments = false;
+    s_reddit_dock_open = false;
+    s_reddit_doom_advance = false;
     s_reddit_sub = 0;
+    request_draw();
+}
+/* Doomscroll (Harry: top posts, text only, like Dash News):
+ * full-screen headline+body, swipe/tap next, comments in dock.
+ * Entry forces Top sort; image/link posts are skipped; read
+ * posts go to the right lane and never repeat (dedupe in the
+ * append worker); endless via the pagination cursor. */
+static void reddit_doom_enter(void)
+{
+    s_reddit_doom = true;
+    if (s_reddit_sort != 0) {   /* top posts */
+        s_reddit_sort = 0;
+        picco_reddit_set_sort(0);
+        s_reddit_shown_sub[0] = '\0';
+        if (!s_reddit_busy) { open_reddit(PICCO_REDDIT_ASK);
+                              s_reddit_doom = true; }
+    }
+    if (s_reddit_busy) { s_reddit_doom_advance = true; return; }
+    int start = s_reddit_detail ? s_reddit_at + 1 : 0;
+    for (int i = start; i < s_reddit_count; i++) {
+        if (!reddit_is_text_post(i) ||
+            reddit_is_read(s_reddit_posts[i])) continue;
+        s_reddit_doom_tries = 0;
+        reddit_open_detail(i);
+        /* Prefetch next page early so swipe never waits. */
+        int left = 0;
+        for (int j = i + 1; j < s_reddit_count; j++)
+            if (reddit_is_text_post(j) &&
+                !reddit_is_read(s_reddit_posts[j])) left++;
+        if (left <= 4 && s_reddit_after[0] && !s_reddit_busy)
+            start_reddit_job(true, true);
+        return;
+    }
+    if (s_reddit_after[0] && s_reddit_doom_tries < 4) {
+        s_reddit_doom_tries++;
+        s_reddit_doom_advance = true;
+        toast("Loading more top posts...");
+        start_reddit_job(true, true);
+        if (!s_reddit_busy) s_reddit_doom_advance = false;
+        return;
+    }
+    s_reddit_doom_tries = 0;
+    if (s_reddit_count == 0) {  /* first fetch still needed */
+        s_reddit_doom_advance = true;
+        start_reddit_job(true);
+        if (!s_reddit_busy) s_reddit_doom_advance = false;
+        return;
+    }
+    toast("No more text posts - Back to headlines");
+    s_reddit_detail = false;
+    s_reddit_doom = false;
+    request_draw();
+}
+static void reddit_doom_toggle_comments(void)
+{
+    if (!s_reddit_doom || !s_reddit_detail) return;
+    if (s_reddit_busy && !s_reddit_doom_comments) {
+        toast("Still loading...");
+        return;
+    }
+    s_reddit_doom_comments = !s_reddit_doom_comments;
+    s_reddit_sub = 0;
+    if (s_reddit_doom_comments && s_reddit_detail_count == 0) {
+        s_reddit_detail_more = true;   /* retry stays armed */
+        start_reddit_job(false, false, 0);
+    }
     request_draw();
 }
 /* Pic post -> comments (Harry: "how to get comments?"): the
@@ -5675,6 +5778,41 @@ static void reddit_turn(int dir)
             toast("That's the top headline");
         }
         request_draw();
+        return;
+    }
+    if (s_reddit_doom && s_reddit_detail) {
+        if (dir > 0) {
+            if (s_reddit_doom_comments) {
+                int pages = reddit_comment_pages();
+                if (s_reddit_sub + 1 < pages) {
+                    s_reddit_sub++;
+                    reddit_maybe_prefetch_comments();
+                    request_draw();
+                    return;
+                }
+                if (s_reddit_detail_more && !s_reddit_busy) {
+                    reddit_more_comments();
+                    request_draw();
+                    return;
+                }
+                /* comments exhausted: fall through to next post */
+            }
+            if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
+                reddit_mark_read(s_reddit_posts[s_reddit_at]);
+            reddit_doom_enter();   /* next text post / endless */
+            return;
+        }
+        if (s_reddit_doom_comments && s_reddit_sub > 0) {
+            s_reddit_sub--; request_draw(); return;
+        }
+        if (s_reddit_doom_comments) {
+            reddit_doom_toggle_comments(); return;
+        }
+        for (int i = s_reddit_at - 1; i >= 0; i--)
+            if (reddit_is_text_post(i)) {
+                reddit_open_detail(i); return;
+            }
+        toast("Back returns to headlines");
         return;
     }
     /* Full-screen detail: post + comments on page 0, then packed
@@ -8934,6 +9072,26 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             reddit_more_comments();
         else if (!s_reddit_pick && row == 7 && s_reddit_detail)
             reddit_toggle_pics_comments();
+        else if (!s_reddit_pick && row == 8 && s_reddit_detail) {
+            s_reddit_dock_open = !s_reddit_dock_open;
+            request_draw();
+        }
+        else if (!s_reddit_pick && row == 9 && s_reddit_detail)
+            reddit_doom_toggle_comments();
+        else if (!s_reddit_pick && row == 11 && s_reddit_detail &&
+                 s_reddit_doom)
+            reddit_turn(1);   /* tap post = next */
+        else if (row == 10) {
+            /* Doomscroll entry (Reddit picker + AskReddit list):
+             * top text posts of the current/AskReddit feed. */
+            if (s_reddit_pick) {
+                s_reddit_cat = 0;   /* AskReddit */
+                picco_reddit_set_allow_nsfw(false);
+                open_reddit(PICCO_REDDIT_ASK);
+            }
+            s_reddit_detail = false;
+            reddit_doom_enter();
+        }
         else if (!s_reddit_pick && row >= 2 && row <= 4) {
             if (s_reddit_busy) { toast("Still loading posts"); return; }
             if (s_reddit_sort == row - 2) return;  /* no refetch */
@@ -20231,6 +20389,36 @@ static void render_reddit_detail(Screen &screen)
                                    : "No pic to show - Next >",
                                Color::DarkGray);
         }
+    } else if (s_reddit_doom && !s_reddit_doom_comments) {
+        /* Dash News style: headline + body full screen, comments
+         * live in the dock. */
+        if (post.body[0]) {
+            int body_lines = wrapped_lines(g_w - 28, FONT_M20,
+                                           post.body);
+            int maxl = (g_h - 170 - y) / (line_height(FONT_M20) + 4);
+            if (maxl < 4) maxl = 4;
+            int show = body_lines < maxl ? body_lines : maxl;
+            draw_wrapped(14, y, g_w - 28, FONT_M20, post.body, show,
+                         4, false);
+            y += show * (line_height(FONT_M20) + 4) + 12;
+            if (body_lines > show) {
+                draw_text(14, y, FONT_M14, "(post continues)",
+                          Color::DarkGray);
+                y += 22;
+            }
+        } else {
+            draw_wrapped(14, y, g_w - 28, FONT_M16,
+                         "Swipe up for the next top post, or tap "
+                         "the dock for comments.",
+                         4, 4, false, Color::DarkGray);
+            y += 90;
+        }
+        draw_text(14, g_h - 150, FONT_M14,
+                  "Swipe up: next post", Color::DarkGray);
+        /* Tap the post = next (swipe also works). */
+        screen.frame().hit(
+            Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 220)},
+            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
     } else {
         /* Page 0: post body, then comments immediately filling
          * the rest of the page (Harry: no empty page / Next gate).
@@ -20293,12 +20481,44 @@ static void render_reddit_detail(Screen &screen)
             y += drawn * (line_height(FONT_M20) + 4) + 16;
         }
     }
-    {
+    if (!s_reddit_doom) {
         char st_fit[128];
         ellipsize_to(st_fit, sizeof(st_fit), FONT_M14,
                      s_reddit_status, g_w - 28);
         draw_wrapped(14, g_h - 96, g_w - 28, FONT_M14, st_fit,
                      1, 0, false, Color::DarkGray);
+    }
+    if (s_reddit_doom && !s_reddit_dock_open) {
+        char dock[96], dock_fit[96];
+        snprintf(dock, sizeof(dock),
+                 "r/%.23s doomscroll %d/%d - tap for controls ^",
+                 reddit_sub_name(), s_reddit_at + 1, s_reddit_count);
+        ellipsize_to(dock_fit, sizeof(dock_fit), FONT_M16, dock,
+                     g_w - 48);
+        draw_button(screen, Rect{14, (int16_t)(g_h - 68),
+                                 (int16_t)(g_w - 28), 54},
+                    dock_fit,
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8),
+                    true);
+        return;
+    }
+    if (s_reddit_doom) {
+        draw_button(screen, Rect{14, (int16_t)(g_h - 122), 110, 46},
+                    "< Prev", ACT_PICCO_READ_PREV);
+        draw_button(screen, Rect{132, (int16_t)(g_h - 122), 104, 46},
+                    s_reddit_doom_comments ? "Post" : "Comments",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+        draw_button(screen, Rect{244, (int16_t)(g_h - 122), 104, 46},
+                    "Headlines",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+        draw_button(screen, Rect{(int16_t)(g_w - 124),
+                                 (int16_t)(g_h - 122), 110, 46},
+                    "Next >", ACT_PICCO_READ_NEXT, true);
+        draw_button(screen, Rect{14, (int16_t)(g_h - 68),
+                                 (int16_t)(g_w - 28), 54},
+                    "Hide controls v",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+        return;
     }
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 110, 54},
                 "< Prev", ACT_PICCO_READ_PREV);
@@ -20446,11 +20666,14 @@ static void render_reddit(Screen &screen)
         draw_button(screen, Rect{14, (int16_t)(g_h - 68), 90, 54},
                     "< Prev", (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 16));
-        draw_button(screen, Rect{112, (int16_t)(g_h - 68), 130, 54},
-                    "Search subs", (freeink::ui::ActionId)(
+        draw_button(screen, Rect{112, (int16_t)(g_h - 68), 104, 54},
+                    "Search", (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 18));
-        draw_button(screen, Rect{(int16_t)(g_w - 224),
-                                 (int16_t)(g_h - 68), 210, 54},
+        draw_button(screen, Rect{224, (int16_t)(g_h - 68), 118, 54},
+                    "Doomscroll",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10),
+                    true);
+        draw_button(screen, Rect{350, (int16_t)(g_h - 68), 116, 54},
                     more, (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 17),
                     true);   /* endless */
@@ -20578,12 +20801,13 @@ static void render_reddit(Screen &screen)
     }
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
                 "< Prev", ACT_PICCO_READ_PREV);
-    draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 68),
-                             140, 54},
-                "Refresh", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0),
+    draw_button(screen, Rect{152, (int16_t)(g_h - 68), 104, 54},
+                "Refresh", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+    draw_button(screen, Rect{264, (int16_t)(g_h - 68), 104, 54},
+                "Doomscroll",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10),
                 true);
-    draw_button(screen, Rect{(int16_t)(g_w - 144), (int16_t)(g_h - 68),
-                             130, 54},
+    draw_button(screen, Rect{376, (int16_t)(g_h - 68), 90, 54},
                 "Next >", ACT_PICCO_READ_NEXT);
 }
 
@@ -23081,6 +23305,9 @@ static void go_back(void)
         }
         toast("No previous articles - Home exits");
         request_draw();
+    } else if (s_page == HUB_REDDIT && s_reddit_detail &&
+               s_reddit_doom && s_reddit_doom_comments) {
+        reddit_doom_toggle_comments();   /* Back = the post first */
     } else if (s_page == HUB_REDDIT && s_reddit_detail &&
                s_reddit_pics_comments) {
         reddit_toggle_pics_comments();   /* Back = the pic first */
