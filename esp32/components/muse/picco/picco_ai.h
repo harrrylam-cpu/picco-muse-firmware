@@ -21,7 +21,7 @@ typedef struct {
     bool busy;
     bool ok;
     uint32_t seq;          /* bumps when anything changes */
-    char task[12];
+    char task[16];
     char status[64];
     uint32_t sugg_seq;     /* bumps when new suggestions arrive */
     uint32_t elapsed_s;    /* seconds thinking, while busy (not quiet) */

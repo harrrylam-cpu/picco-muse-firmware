@@ -29,7 +29,7 @@ static const char *TAG = "picco.ai";
 
 static picco_ai_status_t s_st;
 static bool s_busy;   /* claimed/released with __atomic builtins */
-static char s_task[12];
+static char s_task[16];
 static char *s_q, *s_ctx;      /* PSRAM copies for the worker */
 static char *s_text[2];        /* PSRAM double buffer: worker writes the
                                   inactive one, then swaps, so the UI
@@ -38,23 +38,6 @@ static int s_text_cur;         /* index the UI reads (atomic) */
 static char *s_sugg;           /* PSRAM: suggested questions, one per line */
 static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
 static int64_t s_started_us;   /* Thinking clock (non-quiet jobs) */
-
-static void url_encode(const char *in, char *out, size_t cap)
-{
-    static const char HEX[] = "0123456789ABCDEF";
-    size_t o = 0;
-    for (const unsigned char *p = (const unsigned char *)in; *p && o + 4 < cap; ++p) {
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
-            *p == '-' || *p == '_' || *p == '.' || *p == '~') {
-            out[o++] = (char)*p;
-        } else {
-            out[o++] = '%';
-            out[o++] = HEX[*p >> 4];
-            out[o++] = HEX[*p & 15];
-        }
-    }
-    out[o] = '\0';
-}
 
 static void set_status(const char *m)
 {
@@ -81,9 +64,9 @@ static void ai_task(void *arg)
         set_status("Out of memory");
     } else {
         body_buf[0] = '\0';
-        url_encode(s_q ? s_q : "", eq, AI_Q_MAX * 3 + 1);
-        url_encode(s_ctx ? s_ctx : "", ec, AI_CTX_MAX * 3 + 1);
-        url_encode(token, etok, 128 * 3 + 1);
+        picco_ai_url_encode(s_q ? s_q : "", eq, AI_Q_MAX * 3 + 1);
+        picco_ai_url_encode(s_ctx ? s_ctx : "", ec, AI_CTX_MAX * 3 + 1);
+        picco_ai_url_encode(token, etok, 128 * 3 + 1);
         if (!picco_ai_url_https(gas)) {
             /* The token rides in this URL: never send it over http. */
             set_status("Apps Script URL must start https://");
@@ -111,8 +94,14 @@ static void ai_task(void *arg)
          * the token in the URL; the follower rejects a downgrade
          * before any body is read. Oversize/truncated replies fail
          * honestly instead of parsing a clipped body. */
+        /* Per-read timeouts alone let a trickling server hold the
+         * heavy slot for hours: one byte just under each timeout.
+         * The whole reply gets a wall-clock deadline too. */
+        int64_t deadline_us = esp_timer_get_time() +
+                              (quiet ? 20000000LL : 60000000LL);
         int code = c ? picco_http_open_follow(c) : 0;
-        bool read_ok = code == 200;
+        bool timed_out = esp_timer_get_time() > deadline_us;
+        bool read_ok = code == 200 && !timed_out;
         if (read_ok) {
             int64_t want = esp_http_client_get_content_length(c);
             if (want > AI_REPLY_MAX - 1) { too_big = true; read_ok = false; }
@@ -121,6 +110,11 @@ static void ai_task(void *arg)
                        c, body_buf + body_len,
                        (int)(AI_REPLY_MAX - 1 - body_len))) > 0) {
                 body_len += (size_t)r;
+                if (esp_timer_get_time() > deadline_us) {
+                    timed_out = true;
+                    read_ok = false;
+                    break;
+                }
                 if (body_len >= AI_REPLY_MAX - 1) {
                     char extra;
                     if (esp_http_client_read(c, &extra, 1) > 0) too_big = true;
@@ -129,6 +123,11 @@ static void ai_task(void *arg)
             }
             if (r < 0) read_ok = false;
             if (want >= 0 && body_len != (size_t)want) read_ok = false;
+            /* Chunked replies have no length to check: a dropped
+             * connection mid-body must not parse as a whole answer. */
+            if (want < 0 && !too_big &&
+                !esp_http_client_is_complete_data_received(c))
+                read_ok = false;
             body_buf[body_len] = '\0';
         }
         if (c) {
@@ -139,6 +138,7 @@ static void ai_task(void *arg)
             ESP_LOGW(TAG, "ai request: HTTP %d, body %u B%s", code,
                      (unsigned)body_len, too_big ? " (too big)" : "");
             if (too_big) set_status("Reply too long for the Picco");
+            else if (timed_out) set_status("Apps Script took too long - try again");
             else {
                 char m[64];
                 picco_ai_http_message(code, m, sizeof(m));
@@ -205,10 +205,14 @@ done:
         if (quiet_ok) s_st.sugg_seq++;   /* failed fetch: no new suggestions */
     }
     s_quiet = false;
-    picco_heavy_release(PICCO_HEAVY_AI);   /* before busy clears: no second job under us */
-    __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+    /* Publish completion BEFORE releasing busy/heavy: the other way
+     * round, a queued tap could start the next job in the gap and
+     * this task's late busy/seq writes would clobber its status
+     * (the UI then saved the old answer as the new app/note). */
     s_st.busy = false;
     s_st.seq++;
+    picco_heavy_release(PICCO_HEAVY_AI);
+    __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     picco_task_exit();
 }
 
@@ -230,6 +234,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
         char m[80];
         snprintf(m, sizeof(m), "Busy: %s running - try again in a bit",
                  picco_heavy_name(picco_heavy_owner()));
+        s_st.ok = false;   /* a refusal is not a fresh completion */
         set_status(m);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_INVALID_STATE;
@@ -237,6 +242,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     if (!picco_ai_configured()) {
         picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        s_st.ok = false;
         set_status("Set up your Apps Script first (Connect)");
         return ESP_ERR_INVALID_STATE;
     }
@@ -246,10 +252,14 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
     if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
         picco_heavy_release(PICCO_HEAVY_AI);
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        s_st.ok = false;
+        set_status("Out of memory");
+        return ESP_ERR_NO_MEM; }
     if (question) picco_ai_copy_utf8(s_q, AI_Q_MAX + 1, question);
     if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
     s_st.busy = true;
+    s_st.ok = false;   /* the old answer is not this job's result */
     s_started_us = esp_timer_get_time();
     set_status("Thinking...");
     if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
@@ -257,6 +267,7 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
         picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
+        s_st.ok = false;
         set_status("Out of memory");
         return ESP_ERR_NO_MEM;
     }

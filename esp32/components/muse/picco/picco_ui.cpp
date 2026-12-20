@@ -8817,7 +8817,7 @@ static const AssistAction *assist_actions(int *n)
 
 /* A tap while the quiet suggestions fetch runs is queued, not dropped:
  * hub_tick sends it the moment the fetch ends (12 s cap in picco_ai). */
-static char s_assist_pend_task[12];
+static char s_assist_pend_task[16];
 static char s_assist_pend_q[400];
 static bool s_assist_pend = false;
 
@@ -9777,7 +9777,7 @@ static void render_pair(Screen &screen)
     auto &t = screen.frame().target();
     picco_pair_status_t st = {};
     picco_pair_get_status(&st);
-    if (st.url[0] && s_qr_size > 0) {
+    if (st.url[0] && s_qr_size > 0 && strcmp(s_qr_text, st.url) == 0) {
         int px = 300 / (s_qr_size + 8);
         if (px < 2) px = 2;
         int side = px * (s_qr_size + 8);

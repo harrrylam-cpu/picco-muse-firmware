@@ -18,7 +18,13 @@ int main(void)
     CHECK(!picco_ai_task_valid("ask&token=x"));
     CHECK(!picco_ai_task_valid("Ask"));
     CHECK(!picco_ai_task_valid("ask me"));
-    CHECK(!picco_ai_task_valid("abcdefghijkl"));   /* 12: no room for NUL */
+    CHECK(picco_ai_task_valid("translate-yue"));   /* reader Ask modes */
+    CHECK(picco_ai_task_valid("translate-en"));
+    CHECK(!picco_ai_task_valid("-ask"));
+    CHECK(!picco_ai_task_valid("ask-"));
+    CHECK(!picco_ai_task_valid("ask--me"));
+    CHECK(picco_ai_task_valid("abcdefghijklmno"));    /* 15 fits task[16] */
+    CHECK(!picco_ai_task_valid("abcdefghijklmnop"));  /* 16: no room for NUL */
 
     char buf[16];
     picco_ai_copy_utf8(buf, sizeof(buf), "hello");
@@ -92,6 +98,21 @@ int main(void)
     CHECK(!picco_ai_has_content("  \n\t\r\x7f "));
     CHECK(picco_ai_has_content(" x "));
     CHECK(picco_ai_has_content("\xe4\xb8\xad"));
+
+    /* URL encoding: an exactly-full buffer keeps the last byte
+     * (the old loop dropped it, splitting trailing UTF-8). */
+    char enc[16];
+    picco_ai_url_encode("ab cd", enc, 9);        /* "ab%20cd" + NUL */
+    CHECK(strcmp(enc, "ab%20cd") == 0);
+    picco_ai_url_encode("\xe4\xb8\xad", enc, 10);  /* 3 bytes -> 9 chars + NUL */
+    CHECK(strcmp(enc, "%E4%B8%AD") == 0);
+    picco_ai_url_encode("abcdef", enc, 4);       /* truncates whole bytes */
+    CHECK(strcmp(enc, "abc") == 0);
+    picco_ai_url_encode("%ab", enc, 5);          /* "%25ab" needs 6: no split escape */
+    CHECK(strcmp(enc, "%25a") == 0);
+    picco_ai_url_encode(NULL, enc, sizeof(enc));
+    CHECK(enc[0] == '\0');
+    picco_ai_url_encode("x", NULL, 0);           /* no crash */
 
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_ai: all ok\n");

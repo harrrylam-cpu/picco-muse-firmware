@@ -6,15 +6,46 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Task names go into the request URL unencoded: plain lowercase only,
- * so a stray "&"/"#" can never smuggle extra query parameters. */
+/* Task names go into the request URL unencoded: lowercase words joined
+ * by single hyphens only (translate-yue), so a stray "&"/"#" can never
+ * smuggle extra query parameters. */
 static inline bool picco_ai_task_valid(const char *task)
 {
     if (!task || !task[0]) return false;
     size_t n = 0;
-    for (const char *p = task; *p; p++, n++)
-        if (*p < 'a' || *p > 'z') return false;
-    return n < 12;   /* fits picco_ai_status_t.task */
+    bool hyphen = true;   /* also rejects a leading hyphen */
+    for (const char *p = task; *p; p++, n++) {
+        if (*p >= 'a' && *p <= 'z') hyphen = false;
+        else if (*p == '-' && !hyphen) hyphen = true;
+        else return false;
+    }
+    return !hyphen && n < 16;   /* fits picco_ai_status_t.task */
+}
+
+/* Percent-encode a query value, truncating only at a whole byte. The
+ * old loop reserved four bytes for every input byte, so an exactly
+ * full buffer silently dropped the last byte -- possibly half of a
+ * UTF-8 character at the end of the question/context. */
+static inline void picco_ai_url_encode(const char *in, char *out, size_t cap)
+{
+    static const char HEX[] = "0123456789ABCDEF";
+    if (!out || cap == 0) return;
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p; ++p) {
+        bool safe = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                    (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' ||
+                    *p == '.' || *p == '~';
+        size_t need = safe ? 1 : 3;
+        if (o + need >= cap) break;
+        if (safe) {
+            out[o++] = (char)*p;
+        } else {
+            out[o++] = '%';
+            out[o++] = HEX[*p >> 4];
+            out[o++] = HEX[*p & 15];
+        }
+    }
+    out[o] = '\0';
 }
 
 /* strlcpy that never leaves a split UTF-8 sequence at the cut, but
