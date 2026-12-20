@@ -5072,7 +5072,20 @@ static void render_home(Screen &screen)
     } else {
         strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
     }
-    draw_text(tx, card.y + 8, FONT_M14, sub, cf ? Color::White : Color::DarkGray);
+    {   /* One Continue stack (Harry): book/manga + article count. */
+        char stack[96];
+        int unread = news_unread_badge();
+        if (unread > 0)
+            snprintf(stack, sizeof(stack), "%s  ·  %d unread articles",
+                     sub, unread);
+        else
+            strlcpy(stack, sub, sizeof(stack));
+        char fit[96];
+        ellipsize_to(fit, sizeof(fit), FONT_M14, stack,
+                     card.x + card.width - tx - 16);
+        draw_text(tx, card.y + 8, FONT_M14, fit,
+                  cf ? Color::White : Color::DarkGray);
+    }
     char line[80];
     char nm[64];
     name_without_ext(s_doc_title[0] ? s_doc_title : "Open a book from Books", nm, sizeof(nm));
@@ -6517,6 +6530,14 @@ static void scan_apps_inner(void)
              * refused whole instead of truncating into a lookalike. */
             picco_app_json_string(head, "type", a.type, sizeof(a.type));
         }
+        /* Dashboard merged into Weather, Briefing is lock-only
+         * (Harry): their JSON files stay harmless on the card but
+         * no longer list as tiles. */
+        if (strcmp(a.type, "dashboard") == 0 ||
+            strcmp(a.type, "briefing") == 0 ||
+            picco_app_name_cmp(a.name, "Briefing") == 0 ||
+            picco_app_name_cmp(a.name, "Dashboard") == 0)
+            continue;
         s_app_count++;
     }
     closedir(d);
@@ -7327,19 +7348,41 @@ static void render_app(Screen &screen)
                          "(want YYYY-MM-DD).", 3, 6, true, Color::DarkGray);
         if (cJSON_IsString(label)) draw_wrapped(30, 360, g_w - 60, FONT_M20, label->valuestring, 3, 6, true);
     } else if (strcmp(type, "dashboard") == 0 || strcmp(type, "weather") == 0) {
+        /* One tile (Harry): Weather page carries the saved
+         * Dashboard text under the forecast. Dashboard JSON apps
+         * no longer list; opening one by old state lands here. */
         picco_store_status_t st = {};
-        picco_store_get_status_for(type, &st);
+        picco_store_get_status_for("weather", &st);
         draw_text(18, 66, FONT_M14, st.busy ? "Loading..."
                   : st.status[0] ? st.status : "Tap or Select: refresh", Color::DarkGray);
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-        const char *text = picco_store_text_for(type);
-        if (text[0]) draw_page(18, 96, g_w - 36, FONT_M16, text, 26, 6);
+        const char *text = picco_store_text_for("weather");
+        const int wy = 392;   /* weather above, dashboard below */
+        if (text[0]) draw_page(18, 96, g_w - 36, FONT_M16, text, 12, 6);
         else if (!st.busy)
-            draw_wrapped(30, 220, g_w - 60, FONT_M16,
-                         strcmp(type, "weather") == 0
-                             ? "No saved weather yet. Tap to load it."
-                             : "Nothing saved yet. Tap to load it.",
+            draw_wrapped(30, 140, g_w - 60, FONT_M16,
+                         "No saved weather yet. Tap to load it.",
                          3, 6, true, Color::DarkGray);
+        /* Saved dashboard (merged): read its file directly, the
+         * store text buffer is kind-owned by weather now. */
+        static EXT_RAM_BSS_ATTR char dash_buf[2048];
+        dash_buf[0] = '\0';
+        for (int att = 0; att < 2 && !dash_buf[0]; att++) {
+            FILE *df = fopen(att ? "/sdcard/store/dashboard.txt.bak"
+                                 : "/sdcard/store/dashboard.txt", "rb");
+            if (!df) continue;
+            size_t got = fread(dash_buf, 1, sizeof(dash_buf) - 1, df);
+            fclose(df);
+            dash_buf[got] = '\0';
+            trim_utf8_tail(dash_buf);
+        }
+        if (dash_buf[0]) {
+            auto &t = screen.frame().target();
+            t.fill(Rect{18, (int16_t)(wy + 8), (int16_t)(g_w - 36), 2},
+                   Paint::solid(Color::Black));
+            draw_text(18, wy + 16, FONT_M14, "Dashboard", Color::DarkGray);
+            draw_page(18, wy + 42, g_w - 36, FONT_M16, dash_buf, 8, 6);
+        }
     } else {
         draw_wrapped(30, 200, g_w - 60, FONT_M16, "This app type isn't supported by this firmware yet. Check for an update.", 4, 6, true);
     }
@@ -8698,7 +8741,7 @@ static void save_ai_app(const char *text)
      * save a dead tile. */
     static const char *const KNOWN[] = {
         "checklist", "flashcards", "timer", "stopwatch", "countdown",
-        "quotes", "dashboard", "weather",
+        "quotes", "weather",  /* dashboard merged into Weather */
     };
     bool known = false;
     if (cJSON_IsString(type))
@@ -9802,8 +9845,15 @@ static void render_settings(Screen &screen)
     auto &t = screen.frame().target();
     if (s_anim_pack_count < 0) anim_scan_packs();
     if (s_set_focus < 0 || s_set_focus >= SET_ROWS) s_set_focus = 0;
-    for (int i = 0; i < SET_ROWS; ++i) {
-        Rect r{14, (int16_t)(58 + i * 46), (int16_t)(g_w - 28), 43};   /* 16 rows fit 800 px */
+    /* Weekly settings up top, rest below, About last (Harry). */
+    static const int ORDER[SET_ROWS] = {
+        SET_SIZE, SET_NIGHT, SET_SLEEP, SET_FONT, SET_DARK,
+        SET_LANDSCAPE, SET_SPACING, SET_MARGINS, SET_ORDER,
+        SET_ZONES, SET_REFRESH, SET_NIGHT_START, SET_NIGHT_END,
+        SET_ANIM, SET_DIAG, SET_DEVICE};
+    for (int k = 0; k < SET_ROWS; ++k) {
+        int i = ORDER[k];
+        Rect r{14, (int16_t)(58 + k * 46), (int16_t)(g_w - 28), 43};   /* 16 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
@@ -16022,8 +16072,9 @@ static void render_muse_chat(Screen &screen)
     /* Ask mode: the cached briefing is not dash's answer to a typed
      * question — showing it under "Ask dash" while fetching (or
      * after a failure) read as a reply Harry never asked for. */
-    const char *raw = live ? reply
-                      : s_news_mode ? picco_briefing_text() : "";
+    /* Briefing is lock-screen only (Harry): Dash News shows its
+     * own archive/live reply, never the briefing text. */
+    const char *raw = live ? reply : "";
     const char *body = news_body_and_options(raw, !st.busy, !s_news_mode);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
@@ -16157,7 +16208,7 @@ static void render_muse_chat(Screen &screen)
     else if (live)
         snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "From dash");
     else if (body_has_text)
-        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached briefing");
+        snprintf(stat, sizeof(stat), "%s", st.status[0] ? st.status : "Cached articles");
     else if (st.status[0])
         snprintf(stat, sizeof(stat), "%s", st.status);
     else
@@ -22565,7 +22616,8 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         else reader_turn((vertical ? dy : dx) < 0 ? 1 : -1);                    /* a page */
         return true;
     case HUB_MANGA_READ:
-        if (!vertical) manga_turn(dx < 0 ? 1 : -1);
+        /* Same as every reader: swipe up/left next, down/right back. */
+        manga_turn((vertical ? dy : dx) < 0 ? 1 : -1);
         return true;
     case HUB_TETRIS:
         /* Landscape swipes, in portrait deltas: the holder's left is
@@ -22631,16 +22683,32 @@ bool picco_hub_swipe(int dx, int dy, int y0)
         request_draw();
         return true;
     case HUB_LIST:
-        if (vertical) {
+        {   /* Swipe any direction pages: up/left next, down/right prev. */
+            int dir = (vertical ? dy : dx) < 0 ? 1 : -1;
             int per = list_per_page();
             bool lanes = lane_view() && !compact_view();
             if (lanes) per = 9;
             int &off = lanes ? s_lane_offset : s_list_offset;
             int bound = lanes ? lane_page_count() : list_page_bound();
-            if (dy < 0 && off + per < bound) off += per;
-            else if (dy > 0) off = off >= per ? off - per : 0;
+            if (dir > 0 && off + per < bound) off += per;
+            else if (dir < 0) off = off >= per ? off - per : 0;
             request_draw();
         }
+        return true;
+    case HUB_APP:
+    case HUB_SETTINGS:
+    case HUB_CONNECT:
+    case HUB_OPDS:
+    case HUB_MANGADEX:
+    case HUB_HIGHLIGHTS:
+    case HUB_STATS:
+    case HUB_UPDATES:
+    case HUB_SYNC:
+    case HUB_ASSIST:
+        /* Consistency: swipe up/left = next/down, down/right =
+         * prev/up, same as side buttons on these pages. */
+        apply_key((vertical ? dy : dx) < 0 ? PICCO_KEY_DOWN
+                                            : PICCO_KEY_UP);
         return true;
     default:
         return true;
