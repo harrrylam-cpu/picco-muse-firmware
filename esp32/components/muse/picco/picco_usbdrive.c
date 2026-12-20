@@ -284,7 +284,6 @@ static esp_err_t drive_enable(const char **why)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
 fail:
-    picco_heavy_release(PICCO_HEAVY_SYNC);
     ESP_LOGE(TAG, "drive mode failed: %s", esp_err_to_name(err));
     if (s_driver_installed) {
         if (tinyusb_driver_uninstall() == ESP_OK) s_driver_installed = false;
@@ -300,6 +299,9 @@ fail:
      * the next enable retries the teardown above. */
     if (!s_driver_installed && picco_usbmsc_set(false) != ESP_OK)
         ESP_LOGE(TAG, "drive mode fail: /sdcard remount failed");
+    /* Release only after teardown/remount: freeing the slot first
+     * let a heavy starter run against a card mid-remount. */
+    picco_heavy_release(PICCO_HEAVY_SYNC);
     if (why) *why = "USB drive couldn't start (see log)";
     return err;
 }

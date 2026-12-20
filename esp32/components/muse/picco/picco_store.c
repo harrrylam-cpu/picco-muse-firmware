@@ -294,10 +294,13 @@ static bool catalog_file_ok(const char *tmp_path)
 
 static void finish(void)
 {
-    picco_heavy_release(PICCO_HEAVY_STORE);   /* before busy clears */
-    s_busy = false;
+    /* Publish completion before clearing the starter gate: clearing
+     * s_busy first let a new job spawn, then this finish overwrote
+     * its s_st.busy=false and UI saw "done" while it ran. */
     s_st.busy = false;
     s_st.seq++;
+    picco_heavy_release(PICCO_HEAVY_STORE);
+    __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
     picco_task_exit();
 }
 

@@ -1925,7 +1925,7 @@ static const char * heavy_busy_what(void)
     if (muse_ble_remote_on()) return "BT Remote";
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
-    if (ms.busy) return "dash";
+    if (ms.pending) return "dash";   /* incl. auto-retry gap */
     return nullptr;
 }
 static bool heavy_gate(const char *self)
@@ -12844,6 +12844,7 @@ static void render_stocks(Screen &screen)
  * page-checked in on_row. Chapter buffer is PSRAM, allocated once. */
 static picco_story_chapter_t *s_story_ch;   /* PSRAM */
 static bool s_story_waiting = false;        /* our live turn is out */
+static uint32_t s_story_turn = 0;           /* muse turn token we own */
 static uint32_t s_story_seq_drawn = 0;
 static bool s_story_saved = false;          /* a Continue exists */
 static picco_story_state_t s_story_saved_state = {};  /* its exact picks */
@@ -12916,13 +12917,15 @@ static bool story_load_state(picco_story_state_t *out)
     if (!picco_sd_mounted()) return false;
     char path[96];
     story_state_path(path, sizeof(path));
-    char *txt = read_small_file(path, 1024);
-    if (!txt) {   /* crash mid-swap parks the good copy in .bak */
-        char bak[112];
-        snprintf(bak, sizeof(bak), "%s.bak", path);
-        txt = read_small_file(bak, 1024);
-    }
-    if (!txt) return false;
+    /* Main, then .bak: crash mid-swap parks the good copy in .bak,
+     * and a torn main that reads but fails parse must fall back too
+     * (it used to report no Continue, so Start overwrote both). */
+    for (int attempt = 0; attempt < 2; attempt++) {
+    char cand[112];
+    if (attempt == 0) strlcpy(cand, path, sizeof(cand));
+    else snprintf(cand, sizeof(cand), "%s.bak", path);
+    char *txt = read_small_file(cand, 1024);
+    if (!txt) continue;
     /* Bounded manual parse: sscanf %u wraps "-1" huge and overflows on
      * a long digit run, and the uint8/uint16 casts then truncated
      * e.g. hero 261 -> 5, chapter 65537 -> 1 before clamp ever ran. */
@@ -12971,7 +12974,9 @@ static bool story_load_state(picco_story_state_t *out)
         picco_story_clamp(out);   /* strips \r / controls too */
     }
     free(txt);
-    return ok;
+    if (ok) return true;
+    }
+    return false;
 }
 
 /* Cache the shown chapter in the same format the parser reads. */
@@ -13022,16 +13027,42 @@ static bool story_load_cached(void)
     if (!picco_story_cache_name(&s_story, name, sizeof(name))) return false;
     char path[160];
     snprintf(path, sizeof(path), "/sdcard/stories/%s", name);
-    char *txt = read_small_file(path, 8192);
-    if (!txt) {
-        char bak[176];
-        snprintf(bak, sizeof(bak), "%s.bak", path);
-        txt = read_small_file(bak, 8192);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        char cand[176];
+        if (attempt == 0) strlcpy(cand, path, sizeof(cand));
+        else snprintf(cand, sizeof(cand), "%s.bak", path);
+        char *txt = read_small_file(cand, 8192);
+        if (!txt) continue;
+        bool ok = picco_story_parse(&s_story, txt, s_story_ch);
+        free(txt);
+        if (ok) return true;   /* corrupt main: good .bak still wins */
     }
-    if (!txt) return false;
-    bool ok = picco_story_parse(&s_story, txt, s_story_ch);
-    free(txt);
-    return ok;
+    return false;
+}
+
+/* The cache name carries no branch provenance: after advancing on a
+ * new choice, a previous run's chapter with the same name must not
+ * be Continue-loaded if we reboot/cancel before the reply lands. */
+static void story_invalidate_cache(void)
+{
+    if (!picco_sd_mounted()) return;
+    char name[64];
+    if (!picco_story_cache_name(&s_story, name, sizeof(name))) return;
+    char path[176];
+    snprintf(path, sizeof(path), "/sdcard/stories/%s", name);
+    remove(path);
+    strlcat(path, ".bak", sizeof(path));
+    remove(path);
+}
+
+/* Cancel only if the live muse turn is still ours: a queued story
+ * turn can be replaced by Ask/News, and cancelling then would kill
+ * that turn instead. */
+static void story_cancel_own(void)
+{
+    picco_muse_state_t ms = {};
+    picco_muse_get_state(&ms);
+    if (ms.turn == s_story_turn) picco_muse_cancel();
 }
 
 static void story_show(const char *status)
@@ -13062,7 +13093,7 @@ static void open_story(int mode)
         enter_page(HUB_STORY);
         return;
     }
-    if (s_story_waiting) { picco_muse_cancel(); s_story_waiting = false; }
+    if (s_story_waiting) { story_cancel_own(); s_story_waiting = false; }
     s_story_start_armed_until_us = 0;
     picco_story_state_t keep = s_story;
     picco_story_init(&s_story, mode);
@@ -13124,9 +13155,19 @@ static void story_choose(int i)
 {
     if (!s_story_ch || i < 0 || i >= s_story_ch->choice_count) return;
     if (s_story_waiting) { toast("dash is writing - Stop to cancel"); return; }
+    picco_muse_state_t ms0 = {};
+    picco_muse_get_state(&ms0);
+    if (ms0.pending) {
+        /* Another consumer's turn (or its auto-retry) is out: advancing
+         * now would send into a busy/queued slot, get rejected or
+         * replace their prompt, and cache an offline chapter anyway. */
+        toast("dash is busy - try again in a bit");
+        return;
+    }
     char choice[PICCO_STORY_CHOICE_MAX];
     strlcpy(choice, s_story_ch->choices[i], sizeof(choice));
     picco_story_advance(&s_story, choice);
+    story_invalidate_cache();   /* old branch's chapter must not load */
     story_save_state();   /* cancel/leave: Continue = this chapter */
     /* Live dash if the heavy-job gate is free; anything else (sync,
      * store, comics...) or a dead link = offline chapter at once,
@@ -13138,6 +13179,7 @@ static void story_choose(int i)
         s_story_waiting = true;
         picco_muse_state_t ms = {};
         picco_muse_get_state(&ms);
+        s_story_turn = ms.turn;
         s_story_seq_drawn = ms.seq;
         snprintf(s_story_status, sizeof(s_story_status),
                  "dash is writing %s %u...",
@@ -13157,7 +13199,18 @@ static bool story_tick(void)
     if (!s_story_waiting) return false;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
-    if (ms.busy) {
+    if (ms.turn != s_story_turn) {
+        /* Our queued turn was replaced by another sender: its reply
+         * is not ours to parse/cache. Land the offline chapter for
+         * the choice already taken instead of stealing theirs. */
+        s_story_waiting = false;
+        story_show_offline("dash got busy - offline chapter instead");
+        return s_page == HUB_STORY;
+    }
+    if (ms.pending) {
+        /* Includes the auto-retry gap (busy false, retry scheduled):
+         * falling back offline there orphaned the retry, whose reply
+         * then landed ownerless and the next choice was eaten. */
         if (ms.seq != s_story_seq_drawn) {
             s_story_seq_drawn = ms.seq;
             return s_page == HUB_STORY;
@@ -13225,7 +13278,7 @@ static void story_action(int row)
     if (row == 4) {                   /* Stop while writing, else setup */
         if (s_story_waiting) {
             s_story_waiting = false;
-            picco_muse_cancel();
+            story_cancel_own();
             /* The tap already advanced the chapter: show its offline
              * version so Stop never strands Harry on a stale page. */
             story_show_offline("Stopped - offline chapter instead");
@@ -18440,7 +18493,7 @@ static void news_grid_action(int idx)
     if (idx < 0 || idx >= 20) return;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
-    if (ms.busy) {
+    if (ms.pending) {
         /* A tap mid-fetch (prefetch/manual overlap) used to clear
          * append_pending via begin_new_batch, fail to send, and
          * orphan the in-flight reply: fetched, then nothing. */

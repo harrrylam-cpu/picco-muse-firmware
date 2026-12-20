@@ -146,6 +146,7 @@ static bool s_briefing_turn;   /* Fresh news only: themed batches must
 static bool s_heavy_held;          /* we own PICCO_HEAVY_DASH */
 static bool s_sync_paused_by_us;   /* sync parked for this turn */
 static bool s_queued;              /* turn waiting for heavy slot/link */
+static uint32_t s_turn;            /* ownership token, see picco_muse_state_t */
 /* Return-path counters (Harry re-paired 2026-12-18: turn landed in
  * this chat, dash replied, Picco showed nothing). Logged at finish
  * so the next log names the exact drop point. */
@@ -928,7 +929,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
                 copy_prompt_full(prompt);
             s_news_turn = news; s_state.news = news;
             s_briefing_turn = briefing;
-            if (!is_retry) { s_retried = false; s_timeout_retried = false; }
+            if (!is_retry) { s_retried = false; s_timeout_retried = false; s_turn++; }
             s_retry_at_us = esp_timer_get_time() + 1000000LL;
             s_queued = true;
             s_state.busy = true;
@@ -950,7 +951,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (prompt != s_prompt_full)
             copy_prompt_full(prompt);
-        s_news_turn = news; s_state.news = news; s_retried = false;
+        s_news_turn = news; s_state.news = news; s_retried = false; s_turn++;
         s_briefing_turn = briefing;
         s_timeout_retried = false; s_state.failed = false;
         s_queued = true;
@@ -1018,6 +1019,10 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
         return ESP_ERR_NO_MEM;
     }
     s_gen++;
+    uint32_t gen = s_gen;   /* this send's generation: callbacks may finish
+                             * the turn (and Harry start another) while the
+                             * subscribe/post below block up to 5 s each */
+    if (!is_retry) s_turn++;
     s_queued = false;
     s_committed[0] = s_delta[0] = s_reply[0] = '\0';
     s_line_len = 0;
@@ -1065,12 +1070,16 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
               muse_link_req_send(sub_id, "{}", 2, true, 5000);
     if (ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_sub_id = sub_id;
+        if (s_state.busy && gen == s_gen) s_sub_id = sub_id;
+        else ok = false;   /* turn already ended/replaced: don't adopt ids
+                            * into (or fail) a successor turn */
         xSemaphoreGive(s_lock);
+        if (!ok) muse_link_req_cancel(sub_id);
     }
     if (ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        set_stage_locked("post", "Sending to dash...");
+        if (s_state.busy && gen == s_gen)
+            set_stage_locked("post", "Sending to dash...");
         xSemaphoreGive(s_lock);
     }
     cJSON *body = NULL;
@@ -1087,8 +1096,10 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
              muse_link_req_send(post_id, json, strlen(json), true, 5000);
         if (ok) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_post_id = post_id;
+            if (s_state.busy && gen == s_gen) s_post_id = post_id;
+            else ok = false;
             xSemaphoreGive(s_lock);
+            if (!ok) muse_link_req_cancel(post_id);
         }
     }
     cJSON_Delete(body);
@@ -1096,7 +1107,7 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
     if (!ok) {
         int64_t cancel_sub = 0, cancel_post = 0;
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (s_state.busy) {
+        if (s_state.busy && gen == s_gen) {
             char msg[80];
             snprintf(msg, sizeof(msg), "Couldn't reach dash - %s",
                      below_locked());
@@ -1468,6 +1479,8 @@ void picco_muse_get_state(picco_muse_state_t *out)
     ensure_lock();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_state;
+    out->pending = s_state.busy || s_retry_at_us != 0;
+    out->turn = s_turn;
     out->connected = muse_link_req_ready();
     xSemaphoreGive(s_lock);
 }

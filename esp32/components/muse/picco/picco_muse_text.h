@@ -27,6 +27,13 @@ extern "C" {
 
 typedef struct {
     bool busy;          /* a turn is in flight (research can take minutes) */
+    bool pending;       /* busy, queued, or auto-retry scheduled: the turn
+                         * is not finished even while busy reads false
+                         * between a failure and its one auto-retry */
+    uint32_t turn;      /* ownership token: bumps per accepted new turn
+                         * (auto-retry keeps it); a consumer that sent a
+                         * turn must only consume/cancel while it matches,
+                         * a queued turn can be replaced by another sender */
     bool connected;     /* Link session ready to take a turn */
     bool ok;            /* last finished turn produced a reply */
     bool failed;        /* last turn failed/timed out (Retry tap) */

@@ -223,6 +223,14 @@ int main(void)
     CHECK(strstr(ch.body, "first") && !strstr(ch.body, "dupe"));
     CHECK(!strstr(ch.body, "twelve") && !strstr(ch.body, "zero"));
 
+    /* Marker-only replies are not chapters (title/panel/options). */
+    picco_story_init(&st, PICCO_STORY_MODE_STORY);
+    CHECK(!picco_story_parse(&st,
+        "TITLE: Only Title\nOPTIONS:\n1. Go on\n2. Stay\n3. Hide\n", &ch));
+    CHECK(!picco_story_parse(&st, "PANEL 1:\nOPTIONS:\n1. Go\n", &ch));
+    CHECK(!picco_story_parse(&st, "**\n", &ch));
+    CHECK(!picco_story_parse(&st, "TITLE:\nOPTIONS:\n1. Go\n", &ch));
+
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("picco_story: all ok\n");
     return 0;

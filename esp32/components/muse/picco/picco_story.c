@@ -310,6 +310,8 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
                 body_used += n;
                 out->body[body_used] = '\0';
             }
+        } else if (t >= eol) {
+            /* Decoration-only line ("**", "##"): not prose. */
         } else if (eol == p || (eol == p + 1 && *p == '\r')) {
             if (body_used) blank_pending = true;   /* paragraph break */
         } else if (eol > p) {
@@ -345,11 +347,10 @@ bool picco_story_parse(const picco_story_state_t *st, const char *reply,
     for (char *b = out->body; *b; b++)
         if ((unsigned char)*b < 0x20 && *b != '\n') *b = ' ';
         else if ((unsigned char)*b == 0x7F) *b = ' ';
-    if (!out->body[0] && !out->panel_count) {
-        /* A reply with only options/title is not a chapter. */
-        copy_trim(out->body, sizeof(out->body), reply, body_end);
-        if (!out->body[0]) return false;
-    }
+    if (!out->body[0] && !out->panel_count)
+        return false;   /* title/panel-marker/options only is not a
+                         * chapter: resurrecting the raw marker lines as
+                         * body cached garbage and ate the turn */
     if (!out->title[0])
         copy_trim(out->title, sizeof(out->title),
                   s.mode == PICCO_STORY_MODE_MANGA ? "Untitled scene"
