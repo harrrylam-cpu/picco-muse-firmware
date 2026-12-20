@@ -666,7 +666,13 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
         .timeout_ms = 30000, .max_redirection_count = 0,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    if (!cli) { free(form); md_err(err,err_cap,"Out of memory"); return NULL; }
+    if (!cli) {
+        /* Like every other login failure: guest browsing continues. */
+        free(form);
+        s_md_guest_note = true;
+        *guest = true;
+        return NULL;
+    }
     esp_http_client_set_header(cli, "Content-Type", "application/x-www-form-urlencoded");
     esp_http_client_set_header(cli, "Accept", "application/json");
     esp_http_client_set_post_field(cli, form, w);
@@ -912,7 +918,14 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
     esp_http_client_cleanup(cli);
     cJSON *root = cJSON_Parse(body.buf);
     free(body.buf);
-    if (!root) md_err(err, err_cap, "Bad MangaDex reply");
+    if (!root) {
+        md_err(err, err_cap, "Bad MangaDex reply");
+    } else if (err && err_cap) {
+        /* Success: drop any login-failure message md_token left in
+         * err before the guest fallback (the guest label already
+         * carries that note; callers show err over good results). */
+        err[0] = '\0';
+    }
     return root;
     }
     md_err(err, err_cap, "MangaDex unreachable - check Wi-Fi, tap again");
