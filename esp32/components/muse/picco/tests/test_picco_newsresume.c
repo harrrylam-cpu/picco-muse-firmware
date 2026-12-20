@@ -396,6 +396,24 @@ int main(void)
                                 100, &fi) == 2);
     }
 
+    /* Badge cache fingerprint: read hashes cap at 128 with
+     * shift+append, so count alone cannot key the unread badge —
+     * the fingerprint must change on that shift+append. */
+    {
+        uint32_t full[128], shifted[128];
+        for (int i = 0; i < 128; i++) full[i] = 1000u + (uint32_t)i;
+        memcpy(shifted, full + 1, 127 * sizeof(uint32_t));
+        shifted[127] = 9999u;
+        assert(picco_news_read_fingerprint(full, 128) ==
+               picco_news_read_fingerprint(full, 128));
+        assert(picco_news_read_fingerprint(full, 128) !=
+               picco_news_read_fingerprint(shifted, 128));
+        assert(picco_news_read_fingerprint(full, 127) !=
+               picco_news_read_fingerprint(full, 128));
+        assert(picco_news_read_fingerprint(NULL, 0) ==
+               picco_news_read_fingerprint(full, 0));
+    }
+
     puts("newsresume ok");
     return 0;
 }

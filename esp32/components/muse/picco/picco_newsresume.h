@@ -638,6 +638,28 @@ static inline bool picco_news_hash_is_read(const uint32_t *read_hashes, int n,
     return picco_news__hash_in(read_hashes, n, hash);
 }
 
+/* Order-sensitive fingerprint of the read-hash list, for cache
+ * keys: the list caps at 128 with shift+append, so its count
+ * stops changing once Harry has read 128 articles and a
+ * count-keyed unread badge went stale. FNV-1a over count+hashes. */
+static inline uint32_t picco_news_read_fingerprint(
+    const uint32_t *read_hashes, int n)
+{
+    uint32_t h = 2166136261u;
+    uint32_t count = n > 0 ? (uint32_t)n : 0;
+    for (int k = 0; k < 4; k++) {
+        h ^= (count >> (k * 8)) & 0xFFu;
+        h *= 16777619u;
+    }
+    if (!read_hashes) return h;
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < 4; k++) {
+            h ^= (read_hashes[i] >> (k * 8)) & 0xFFu;
+            h *= 16777619u;
+        }
+    return h;
+}
+
 /* Unread articles in the archive (badge + finish line). */
 static inline int picco_news_unread_count(const char *text,
                                           const uint32_t *read_hashes,

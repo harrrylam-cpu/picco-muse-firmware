@@ -18474,17 +18474,26 @@ static int news_unread_count(void)
 static int news_unread_badge(void)
 {
     news_load_state();
+    news_read_load();
     /* Home redraws for the pet animation: cache on the tuple that
-     * changes when articles land or get read/trimmed/deleted. */
+     * changes when articles land or get read/trimmed/deleted. The
+     * read list caps at 128 with shift+append, so its count alone
+     * stops changing — key on its fingerprint too, or the badge
+     * stays stale once Harry has read 128 articles. */
     static int cached = -1, c_count = -1, c_read = -1;
     static int64_t c_epoch = -1;
+    static uint32_t c_read_fp = 0;
     int count = news_archive_count();
+    uint32_t read_fp = picco_news_read_fingerprint(s_news_read_hashes,
+                                                   s_news_read_count);
     if (cached >= 0 && count == c_count &&
-        s_news_read_count == c_read && s_news_archive_epoch == c_epoch)
+        s_news_read_count == c_read && read_fp == c_read_fp &&
+        s_news_archive_epoch == c_epoch)
         return cached;
     cached = news_unread_count();
     c_count = count;
     c_read = s_news_read_count;
+    c_read_fp = read_fp;
     c_epoch = s_news_archive_epoch;
     return cached;
 }

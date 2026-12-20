@@ -398,8 +398,12 @@ static bool strip_links(char *text)
     while (*p && o + 1 < sizeof(out)) {
         if ((p[0] == '!' && p[1] == '[') || p[0] == '[') {
             bool img = p[0] == '!';
-            const char *close = strstr(p, "](");
-            if (close) {
+            /* Only a link/image when the FIRST ']' is immediately
+             * followed by '(': searching for any later "](" ate
+             * everything between a stray ![gif] / [not a link]
+             * and the next real link in the comment. */
+            const char *close = strchr(p, ']');
+            if (close && close[1] == '(') {
                 const char *end = strchr(close, ')');
                 if (end) {
                     if (!img) {

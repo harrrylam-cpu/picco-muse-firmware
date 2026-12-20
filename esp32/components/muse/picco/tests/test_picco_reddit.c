@@ -380,6 +380,27 @@ int main(void)
         CHECK(strstr(top[1].text, "http") == NULL);
     }
 
+    /* Bracketed text is only a markdown link/image when the first
+     * ']' is immediately followed by '(': a stray ![gif] or
+     * [not a link] before a real link must not eat the words
+     * between them. */
+    {
+        static const char *BRACKETS =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"![gif] that ending though "
+            "[source](https://x.example/a) wow\",\"author\":\"amy\"},"
+            "{\"text\":\"[not a link] hello "
+            "[real](https://x.example/b) end\",\"author\":\"ben\"},"
+            "{\"text\":\"![alt](https://x.example/c.png) hi there\","
+            "\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(BRACKETS, top, 8);
+        CHECK(cn == 3);
+        CHECK(strcmp(top[0].text,
+                     "![gif] that ending though source wow") == 0);
+        CHECK(strcmp(top[1].text, "[not a link] hello real end") == 0);
+        CHECK(strcmp(top[2].text, "hi there") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
