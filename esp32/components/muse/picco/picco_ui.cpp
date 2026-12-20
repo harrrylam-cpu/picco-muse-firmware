@@ -196,7 +196,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_HOME = 201,
     ACT_PICCO_ASSIST = 202,         /* tap dash: the assistant */
     ACT_PICCO_TILE_BASE = 210,      /* HI_COUNT home items */
-    ACT_PICCO_ITEM_BASE = 230,      /* up to 10 visible list rows */
+    ACT_PICCO_ITEM_BASE = 720,      /* up to 10 visible list rows (was 230: collided with HI_UPDATES/HI_SLEEP tiles) */
     ACT_PICCO_LIST_PREV = 245,
     ACT_PICCO_LIST_NEXT = 246,
     ACT_PICCO_LIST_FIRST = 253,  /* jump to earliest (manga menu/footer) */
@@ -248,9 +248,9 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_PET_TAP = 633,
     ACT_PICCO_SRC_FAV_BASE = 640,   /* SRC_PER_PAGE star toggles */
     ACT_PICCO_APP_GRID_BASE = 650,  /* 16 Apps grid tiles / Reddit sub chips */
-    ACT_PICCO_APPS_PREV = 666,
-    ACT_PICCO_APPS_NEXT = 667,
-    ACT_PICCO_DASH_NEWS = 668,   /* Fresh news: live dash briefing */
+    ACT_PICCO_APPS_PREV = 733,  /* was 666: Reddit picker buttons own APP_GRID+16..18 */
+    ACT_PICCO_APPS_NEXT = 734,
+    ACT_PICCO_DASH_NEWS = 735,   /* Fresh news: live dash briefing */
     ACT_PICCO_NEWS_PREV = 669,   /* briefing page back */
     ACT_PICCO_NEWS_NEXT = 670,   /* briefing page forward */
     ACT_PICCO_NEWS_REFRESH = 671,
@@ -7811,7 +7811,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
     if (s_endcard) { endcard_action(row); return; }   /* before manga seek rows: star 5 is row 5 */
-    if (row == 10) return;   /* overlay tap-blocker, no card up */
+    if (row == 10 && s_page != HUB_LOCK && s_page != HUB_SLEEP &&
+        s_page != HUB_POMO && s_page != HUB_DAILY && s_page != HUB_ASSIST)
+        return;   /* end-card blocker row; real row-10 buttons dispatch by page */
     if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
         s_set_group = row;
         s_set_focus = SET_GROUP_ROWS[row][0];
@@ -10630,12 +10632,19 @@ static void lock_prefs_load(void)
     /* A stored pick may be mid-edit (<4): keep it as picked; the
      * sleep screen fills gaps from defaults at draw time. Only a
      * fully junk pick resets. */
-    uint8_t probe[PICCO_LOCK_PANELS_MAX];
-    memcpy(probe, s_lock_panels, sizeof(probe));
+    /* Compact junk/dupes out of the stored pick itself, or the
+     * picker latches ("4 of 4" with one chip marked). A mid-edit
+     * pick (<4 valid unique) is kept as picked. */
     int kept = 0;
-    for (int i = 0; i < s_lock_panel_count; i++)
-        if (probe[i] < PICCO_LOCK_PANEL_COUNT) kept++;
-    if (s_lock_panel_count > 0 && kept == 0) {
+    for (int i = 0; i < s_lock_panel_count; i++) {
+        uint8_t v = s_lock_panels[i];
+        if (v >= PICCO_LOCK_PANEL_COUNT) continue;
+        bool dup = false;
+        for (int j = 0; j < kept; j++) if (s_lock_panels[j] == v) dup = true;
+        if (!dup) s_lock_panels[kept++] = v;
+    }
+    s_lock_panel_count = kept;
+    if (kept == 0) {
         picco_lock_panels_default(s_lock_panels);
         s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
     }
@@ -10919,10 +10928,6 @@ static void draw_lock_panel(Screen &screen, Rect r, int panel,
     draw_text(r.x + 16, r.y + 10, FONT_M14, title_fit, dim);
     if (panel == PICCO_LOCK_PANEL_DASH && r.height >= 120) {
         draw_dash_hero(screen, r.x + r.width - 92, r.y + 28, 6, pet_mood());
-        if (hit_row >= 0)   /* tap dash himself: one useful line */
-            screen.frame().hit(Rect{(int16_t)(r.x + r.width - 104),
-                                    (int16_t)(r.y + 16), 96, 96},
-                               (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
     }
     char body[192], sub[80];
     lock_panel_text(panel, body, sizeof(body), sub, sizeof(sub));
@@ -10938,6 +10943,12 @@ static void draw_lock_panel(Screen &screen, Rect r, int panel,
     }
     if (hit_row >= 0)
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
+    if (hit_row >= 0 && panel == PICCO_LOCK_PANEL_DASH && r.height >= 120)
+        /* Registered after the whole-panel hit: later hits win, so
+         * tapping dash himself says his line instead of opening. */
+        screen.frame().hit(Rect{(int16_t)(r.x + r.width - 104),
+                                (int16_t)(r.y + 16), 96, 96},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
 }
 
 /* Draw one lock style inside rect (preview + sleep screen share
@@ -13468,7 +13479,7 @@ static void daily_action(int row)
     strlcpy(a.name, s_daily_decks[i].name, sizeof(a.name));
     strlcpy(a.type, "flashcards", sizeof(a.type));
     s_app_return = HUB_DAILY;
-    open_app(s_app_count);
+    open_app(s_app_count++);   /* count it: open_app rejects i >= count */
 }
 
 
@@ -14933,6 +14944,7 @@ static void render_sleep(Screen &screen)
 
 static void begin_sleep(void)
 {
+    s_living_wake = false;   /* a manual sleep is not a quiet wake */
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         /* Refused: clear the latch, or every later power-off request
          * this boot would be ignored and the panel left frozen. */
@@ -22331,48 +22343,6 @@ void picco_hub_setup(App &app)
     static RTC_NOINIT_ATTR int64_t s_twake_first_us;
     bool timer_wake = (esp_sleep_get_wakeup_causes() &
                        (1u << ESP_SLEEP_WAKEUP_TIMER)) != 0;
-    if (timer_wake) {
-        int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
-        if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {
-            s_twake_magic = 0x7A3E5EEDu;
-            s_twake_first_us = now_us;
-            s_twake_count = 0;
-        }
-        if (++s_twake_count > 3) {
-            ESP_LOGW("picco.hub", "%u timer wakes in 2 minutes: starting normally", (unsigned)s_twake_count);
-            s_twake_magic = 0;
-            timer_wake = false;
-            /* Interactive start after all: the light was left dark for the
-             * quiet wake, so apply the slide switch now (safe mode already
-             * set its own moderate level above). */
-            if (!safe) apply_light_switch(s_last_slide_sw);
-        }
-    } else {
-        s_twake_magic = 0;
-    }
-    if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
-    if (timer_wake) {
-        muse_power_t pw = muse_state_power();
-        ESP_LOGI("picco.hub", "timer wake: battery %d%% %dmV %s",
-                 pw.battery_pct, pw.battery_mv,
-                 (pw.usb || pw.charging) ? "plugged" : "unplugged");
-        s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
-        s_page = HUB_SLEEP;
-        s_sleep_ticks = 0;
-        if (s_cfg.sleep != 2) lock_sleep_arm();
-        picco_eink_force_clean_next();
-        app.on(ACT_PICCO_BACK, on_back);
-        return;
-    }
-
-    /* Boot (or deep-sleep wake) animation, then the screen you left.
-     * Safe mode skips the animation and lands on its escape page. */
-    s_waking = esp_sleep_get_wakeup_causes() != 0;
-    s_boot_frames = s_waking ? 5 : 6;
-    s_boot_frame = 0;
-    s_page = safe ? HUB_SAFE : HUB_BOOT;
-    if (safe) picco_eink_force_clean_next();
-
     app.on(ACT_PICCO_BACK, on_back);
     app.on(ACT_PICCO_HOME, on_home);
     app.on(ACT_PICCO_ASSIST, on_assist);
@@ -22382,7 +22352,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < SAFE_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i), on_safe);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
     for (int i = 0; i < 12; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* 11 = tap dash on lock */
-    for (int i = 0; i < APPS_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);
+    for (int i = 0; i < APPS_PER_PAGE + 3; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);  /* +16..18 Reddit picker */
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
     for (int i = 0; i < 9; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_DEL_BASE + i), on_trash_tile);
@@ -22430,7 +22400,7 @@ void picco_hub_setup(App &app)
      * the build before headroom runs out. Keep in sync with the loops
      * above; the runtime overflow check below catches drift. */
     constexpr int kHubHandlers =
-        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 12 + 12 + 11 + 48 +
+        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 12 + (APPS_PER_PAGE + 3) + 10 + 48 +
         9 + 12 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 + 4 +
         (int)(sizeof(acts) / sizeof(acts[0]));
     constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
@@ -22441,6 +22411,46 @@ void picco_hub_setup(App &app)
                  kTotalHandlers);
     else
         ESP_LOGI("picco.hub", "handlers: %d/416", kTotalHandlers);
+    if (timer_wake) {
+        int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
+        if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {
+            s_twake_magic = 0x7A3E5EEDu;
+            s_twake_first_us = now_us;
+            s_twake_count = 0;
+        }
+        if (++s_twake_count > 3) {
+            ESP_LOGW("picco.hub", "%u timer wakes in 2 minutes: starting normally", (unsigned)s_twake_count);
+            s_twake_magic = 0;
+            timer_wake = false;
+            /* Interactive start after all: the light was left dark for the
+             * quiet wake, so apply the slide switch now (safe mode already
+             * set its own moderate level above). */
+            if (!safe) apply_light_switch(s_last_slide_sw);
+        }
+    } else {
+        s_twake_magic = 0;
+    }
+    if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
+    if (timer_wake) {
+        muse_power_t pw = muse_state_power();
+        ESP_LOGI("picco.hub", "timer wake: battery %d%% %dmV %s",
+                 pw.battery_pct, pw.battery_mv,
+                 (pw.usb || pw.charging) ? "plugged" : "unplugged");
+        s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
+        s_page = HUB_SLEEP;
+        s_sleep_ticks = 0;
+        if (s_cfg.sleep != 2) lock_sleep_arm();
+        picco_eink_force_clean_next();
+        return;   /* handlers registered above: panel tap-wake works */
+    }
+
+    /* Boot (or deep-sleep wake) animation, then the screen you left.
+     * Safe mode skips the animation and lands on its escape page. */
+    s_waking = esp_sleep_get_wakeup_causes() != 0;
+    s_boot_frames = s_waking ? 5 : 6;
+    s_boot_frame = 0;
+    s_page = safe ? HUB_SAFE : HUB_BOOT;
+    if (safe) picco_eink_force_clean_next();
 }
 
 void picco_hub_screen(Screen &screen)
@@ -23607,6 +23617,7 @@ extern "C" bool picco_ui_sleep_requested(void) { return s_sleep_req; }
  * (flash writes). */
 extern "C" bool picco_ui_sleep_blocked(void)
 {
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) return true;
     if (s_del_job.active || s_md_busy || s_comic_busy || s_offline_comics_busy ||
         s_open_busy || s_story_waiting || picco_apicards_busy() ||
         picco_briefing_busy()) return true;
@@ -23629,8 +23640,19 @@ bool picco_hub_tick(void)
             s_active = true;
             navigation_changed();
         }
-        begin_sleep();
-        return true;
+        if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+            /* Sleep refused while USB drive is on: toast at most
+             * every 30 s and fall through so keys still drain. */
+            static int64_t s_usb_sleep_toast_us = 0;
+            int64_t now_us = esp_timer_get_time();
+            if (now_us - s_usb_sleep_toast_us > 30000000) {
+                s_usb_sleep_toast_us = now_us;
+                begin_sleep();   /* toasts the refusal, clears latch */
+            }
+        } else {
+            begin_sleep();
+            return true;
+        }
     }
     bool keyed = false;
     uint8_t k;

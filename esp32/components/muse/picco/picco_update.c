@@ -877,12 +877,15 @@ static void task_install_version(void *arg)
     if (idx < 0 || idx >= s_st.version_count) {
         set_status("That version is no longer listed");
     } else {
-        strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url));
-        strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha));
-        s_size = s_ver_dl[idx].size;
+        /* Pin first: set_pin clears s_url (stale-offer guard), so
+         * copying the target before pinning erased it and every
+         * install-by-version silently did nothing but pin. */
         if (picco_update_set_pin(s_st.versions[idx].version) != ESP_OK)
             set_status("Couldn't pin that version; not installing");
-        else if (do_install_target(false) != ESP_OK)
+        else if ((strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url)),
+                  strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha)),
+                  s_size = s_ver_dl[idx].size,
+                  do_install_target(false)) != ESP_OK)
             s_st.progress = 0;
     }
     s_st.running = false;

@@ -34,15 +34,29 @@ static read_t *s_read;          /* PSRAM */
 static int s_n;
 static bool s_loaded;
 static SemaphoreHandle_t s_lock;
+static StaticSemaphore_t s_lock_buf;
+static portMUX_TYPE s_lock_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void lock(void)
 {
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();
-    if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);   /* OOM: proceed, don't crash */
+    /* Create once under a spinlock: sync task and UI can race the
+     * first call and end up holding different mutexes. */
+    if (!s_lock) {
+        portENTER_CRITICAL(&s_lock_mux);
+        if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+        portEXIT_CRITICAL(&s_lock_mux);
+    }
+    if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
 }
 static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
-static bool is_news(const char *path) { return path && strncmp(path, "/sdcard/news/", 13) == 0; }
+static bool is_news(const char *path)
+{
+    /* Reject ".." escapes: a corrupt/hand-edited state line must
+     * never let purge/trash remove a book. */
+    return path && strncmp(path, "/sdcard/news/", 13) == 0 &&
+           !strstr(path, "/../") && strcmp(path + strlen(path) - 3, "/..") != 0;
+}
 
 /* rename(tmp, dest) keeping the old file if the swap fails. FAT
  * rename does not overwrite an existing dest, so a plain
@@ -264,7 +278,7 @@ static void trash_prune(void)
 {
     DIR *d = opendir("/sdcard/trash");
     if (!d) return;
-    char (*names)[128] = (char (*)[128])heap_caps_malloc(160 * 128, MALLOC_CAP_SPIRAM);
+    char (*names)[224] = (char (*)[224])heap_caps_malloc(160 * 224, MALLOC_CAP_SPIRAM);
     long *when = (long *)heap_caps_malloc(160 * sizeof(long), MALLOC_CAP_SPIRAM);
     if (!names || !when) { free(names); free(when); closedir(d); return; }
     int n = 0;
@@ -274,7 +288,7 @@ static void trash_prune(void)
         if (e->d_name[0] == '.') continue;
         /* A truncated name could remove a different file: skip
          * names we cannot name whole (they stay, bounded by hand). */
-        if (strlen(e->d_name) >= 128) continue;
+        if (strlen(e->d_name) >= 224) continue;
         {
             char full[256];
             snprintf(full, sizeof(full), "/sdcard/trash/%s", e->d_name);
@@ -310,27 +324,27 @@ static void trash_prune(void)
             for (int i = 1; i < n; i++)
                 if (when[i] < when[oldest]) oldest = i;
             if (t <= when[oldest]) continue;
-            strlcpy(names[oldest], e->d_name, 128);
+            strlcpy(names[oldest], e->d_name, 224);
             when[oldest] = t;
             continue;
         }
-        strlcpy(names[n], e->d_name, 128);
+        strlcpy(names[n], e->d_name, 224);
         when[n] = t;
         n++;
     }
     closedir(d);
     /* newest first (insertion sort, n small) */
     for (int i = 1; i < n; i++) {
-        char nm[128]; long w = when[i];
-        strlcpy(nm, names[i], 128);
+        char nm[224]; long w = when[i];
+        strlcpy(nm, names[i], 224);
         int j = i - 1;
         while (j >= 0 && when[j] < w) {
             when[j + 1] = when[j];
-            strlcpy(names[j + 1], names[j], 128);
+            strlcpy(names[j + 1], names[j], 224);
             j--;
         }
         when[j + 1] = w;
-        strlcpy(names[j + 1], nm, 128);
+        strlcpy(names[j + 1], nm, 224);
     }
     for (int i = 0; i < n; i++) {
         if (i >= 100 || (now > 1700000000 && when[i] < (long)now - 30L * 86400)) {

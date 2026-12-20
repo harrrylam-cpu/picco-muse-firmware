@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
@@ -1251,7 +1252,7 @@ static int count_items(cJSON *items, bool news)
         cJSON *j_path = cJSON_GetObjectItem(it, "path");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if (!sync_rel_path_ok(j_path->valuestring)) continue;
-        if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
+        if ((strncasecmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
         if (!item_filter_ok(j_path->valuestring)) continue;
         todo++;
     }
@@ -1327,7 +1328,7 @@ static void download_items(cJSON *items, bool news)
                 if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path))
                     continue;
                 if (!sync_rel_path_ok(j_path->valuestring)) continue;
-                if (strncmp(j_path->valuestring, "news/", 5) == 0) continue;
+                if (strncasecmp(j_path->valuestring, "news/", 5) == 0) continue;
                 if (!item_filter_ok(j_path->valuestring)) continue;
                 sync_queue_t *q = &queue[qn++];
                 q->it = it;
@@ -1360,7 +1361,7 @@ static void download_items(cJSON *items, bool news)
         if (!cJSON_IsNumber(j_added)) j_added = cJSON_GetObjectItem(it, "updated");
         if (!cJSON_IsString(j_id) || !cJSON_IsString(j_path)) continue;
         if (!sync_rel_path_ok(j_path->valuestring)) continue;
-        if ((strncmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
+        if ((strncasecmp(j_path->valuestring, "news/", 5) == 0) != news) continue;
         if (!item_filter_ok(j_path->valuestring))
             continue;   /* item-only: not the tapped book/series */
         seen_add(j_path->valuestring);

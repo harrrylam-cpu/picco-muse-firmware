@@ -58,9 +58,14 @@ static char s_manga_src[192];
  * the UI task (open), before any prefetch task exists. */
 static StaticSemaphore_t s_manga_mu_buf;
 static SemaphoreHandle_t s_manga_mu;
+static portMUX_TYPE s_manga_mu_mux = portMUX_INITIALIZER_UNLOCKED;
 static void manga_lock(void)
 {
-    if (!s_manga_mu) s_manga_mu = xSemaphoreCreateMutexStatic(&s_manga_mu_buf);
+    if (!s_manga_mu) {
+        portENTER_CRITICAL(&s_manga_mu_mux);
+        if (!s_manga_mu) s_manga_mu = xSemaphoreCreateMutexStatic(&s_manga_mu_buf);
+        portEXIT_CRITICAL(&s_manga_mu_mux);
+    }
     if (s_manga_mu) xSemaphoreTake(s_manga_mu, portMAX_DELAY);
 }
 static void manga_unlock(void)

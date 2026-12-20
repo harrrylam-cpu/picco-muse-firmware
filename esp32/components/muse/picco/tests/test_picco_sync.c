@@ -225,6 +225,14 @@ int main(void)
     CHECK(!picco_sync_rss_purge_ok("news/../books/x.epub"));
     CHECK(!picco_sync_rss_purge_ok("news"));
     CHECK(!picco_sync_rss_purge_ok(NULL));
+    /* FAT is case-insensitive: capitalised lanes get same guards. */
+    CHECK(!picco_sync_rel_path_ok(".Picco_State/sync_key.json"));
+    CHECK(!picco_sync_mirror_eligible("Books/Dune.epub"));
+    CHECK(!picco_sync_mirror_eligible("MANGA/One/001.jpg"));
+    CHECK(picco_sync_rss_purge_ok("News/2026-12-19.txt"));
+    CHECK(picco_sync_rss_purge_ok("news/item.txt.part"));
+    CHECK(picco_sync_rss_purge_ok("news/item.txt.bak"));
+    CHECK(!picco_sync_rss_purge_ok("books/Dune.epub.part"));
 
     if (failures) {
         printf("%d failures\n", failures);

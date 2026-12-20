@@ -24,10 +24,10 @@ static inline bool picco_sync_rel_path_ok(const char *rel)
     if (!rel || !rel[0] || strlen(rel) > 240) return false;
     if (rel[0] == '/' || strchr(rel, '\\')) return false;
     if (!strchr(rel, '/')) return false;            /* folder/file, never a root file */
-    if (strncmp(rel, ".picco_state/", 13) == 0) return false;
+    if (strncasecmp(rel, ".picco_state/", 13) == 0) return false;  /* FAT is case-insensitive */
     size_t len = strlen(rel);
-    if ((len > 5 && strcmp(rel + len - 5, ".part") == 0) ||
-        (len > 4 && strcmp(rel + len - 4, ".bak") == 0))
+    if ((len > 5 && strcasecmp(rel + len - 5, ".part") == 0) ||
+        (len > 4 && strcasecmp(rel + len - 4, ".bak") == 0))
         return false;
     const char *p = rel;
     for (;;) {
@@ -184,8 +184,8 @@ static inline int64_t picco_sync_sizes_size(const char *line, size_t len)
 static inline bool picco_sync_mirror_eligible(const char *rel)
 {
     if (!rel) return false;
-    if (strncmp(rel, "books/", 6) == 0 ||
-        strncmp(rel, "manga/", 6) == 0) return false;
+    if (strncasecmp(rel, "books/", 6) == 0 ||
+        strncasecmp(rel, "manga/", 6) == 0) return false;  /* FAT case-insensitive */
     return picco_sync_rel_path_ok(rel);
 }
 
@@ -196,7 +196,19 @@ static inline bool picco_sync_mirror_eligible(const char *rel)
  * News archive/read state lives there), never escapes. */
 static inline bool picco_sync_rss_purge_ok(const char *rel)
 {
-    if (!rel || strncmp(rel, "news/", 5) != 0) return false;
+    if (!rel || strncasecmp(rel, "news/", 5) != 0) return false;
+    /* Interrupted RSS downloads leave .part/.bak behind: purge
+     * those too (validate the name with the suffix stripped). */
+    size_t len = strlen(rel);
+    if ((len > 5 && strcasecmp(rel + len - 5, ".part") == 0) ||
+        (len > 4 && strcasecmp(rel + len - 4, ".bak") == 0)) {
+        char buf[256];
+        size_t cut = len - (rel[len - 1] == 't' || rel[len - 1] == 'T' ? 5 : 4);
+        if (cut >= sizeof(buf)) return false;
+        memcpy(buf, rel, cut);
+        buf[cut] = '\0';
+        return picco_sync_rel_path_ok(buf);
+    }
     return picco_sync_rel_path_ok(rel);
 }
 
