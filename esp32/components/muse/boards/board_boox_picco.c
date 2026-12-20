@@ -271,11 +271,14 @@ static esp_err_t fl_apply_locked(uint8_t brightness_pct, uint8_t warm_pct)
 
     if (brightness_pct == 0) {
         ESP_LOGI(TAG, "frontlight off");
-        i2c_reg_update(s_dev_fl, 0x00, 0x14, 0x00);
-        i2c_reg_update(s_dev_fl, 0x00, 0x0b, 0x00);
-        i2c_reg_update(s_dev_fl, 0x00, 0x80, 0x80);  /* standby */
+        /* Checked like the on-path: discarding these recorded
+         * applied=0 while a NACK left the light burning, no retry. */
+        bool ok = i2c_reg_update(s_dev_fl, 0x00, 0x14, 0x00) == ESP_OK;
+        ok = (i2c_reg_update(s_dev_fl, 0x00, 0x0b, 0x00) == ESP_OK) && ok;
+        ok = (i2c_reg_update(s_dev_fl, 0x00, 0x80, 0x80) == ESP_OK) && ok;  /* standby */
         s_fl_configured = false;
-        return ESP_OK;
+        if (!ok) ESP_LOGW(TAG, "frontlight off I2C write failed");
+        return ok ? ESP_OK : ESP_FAIL;
     }
 
     if (!s_fl_configured) {
@@ -610,7 +613,17 @@ static bool touch_read(int16_t *x, int16_t *y)
      * report stream (see tma_read_report_locked's drain). */
     uint8_t buf[PICCO_TMA_MAX_REPORT];
     bool saw_live = false;
-    xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
+    /* Bounded like every other runtime taker: portMAX_DELAY here let
+     * a wedged holder pin the input task (buttons/sleep ride it).
+     * On timeout report last state; the next 15 ms poll retries --
+     * but a press with no live report inside the stale window is
+     * released, not held forever. */
+    if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(50)) != pdTRUE) {
+        if (s_was_pressed && esp_timer_get_time() - s_touch_seen_us > TOUCH_STALE_US)
+            s_was_pressed = false;
+        if (s_was_pressed) { *x = s_last_x; *y = s_last_y; }
+        return s_was_pressed;
+    }
     for (int n = 0; n < TOUCH_DRAIN_REPORTS; ++n) {
         if (n > 0 && gpio_get_level(PICCO_GPIO_TOUCH_INT) != 0) break;
         uint16_t len = tma_read_report_locked(buf, sizeof(buf));
@@ -630,6 +643,14 @@ static bool touch_read(int16_t *x, int16_t *y)
         s_touch_seen_us = esp_timer_get_time();
     }
     xSemaphoreGive(s_i2c_lock);
+
+    /* Stale check on the drain path too: INT stuck low / repeated
+     * I2C errors returned s_was_pressed regardless of age, so the
+     * finger stayed "down" forever and later touches merged into
+     * the stuck press. No live report in the window = released. */
+    if (s_was_pressed && !saw_live &&
+        esp_timer_get_time() - s_touch_seen_us > TOUCH_STALE_US)
+        s_was_pressed = false;
 
     /* A quick tap's press and lift-off often arrive in the same drain. Ending
      * on "released" dropped the press entirely, so only a firm hold worked.
@@ -708,6 +729,15 @@ static void sntp_sync_cb(struct timeval *tv)
             struct timeval back = {.tv_sec = timegm(&rtc_tm), .tv_usec = 0};
             settimeofday(&back, NULL);
             ESP_LOGW(TAG, "clock restored from RTC after bogus NTP");
+        } else {
+            /* No sane RTC to restore (fresh/VL/dead RTC -- exactly
+             * when NTP matters): SNTP already stepped us to the
+             * bogus epoch, and lower-bound-only "clock set" checks
+             * would believe e.g. year 2100. Park at epoch 0 so
+             * every unset-clock check fires instead. */
+            struct timeval zero = {.tv_sec = 0, .tv_usec = 0};
+            settimeofday(&zero, NULL);
+            ESP_LOGW(TAG, "clock parked unset after bogus NTP (no sane RTC)");
         }
         return;
     }
@@ -716,7 +746,20 @@ static void sntp_sync_cb(struct timeval *tv)
      * corrected UTC into the PCF8563 (RTC always holds UTC). */
     struct tm rtc_tm = {0};
     if (picco_rtc_read(&rtc_tm) == ESP_OK && rtc_tm.tm_year >= 125) {
-        int64_t drift = now - (int64_t)timegm(&rtc_tm);
+        int64_t rtc_epoch = (int64_t)timegm(&rtc_tm);
+        int64_t drift = now - rtc_epoch;
+        /* A plausible-window answer (2025-2099) is not proof: one
+         * rogue 2099 answer used to stamp last-sync, overwrite the
+         * RTC, and survive power loss. Against a sane RTC, a step
+         * beyond any real drift is rejected like a bogus answer;
+         * with no sane RTC the first plausible sync still wins. */
+        if (drift > 7LL * 86400 || drift < -7LL * 86400) {
+            struct timeval back = {.tv_sec = (time_t)rtc_epoch, .tv_usec = 0};
+            settimeofday(&back, NULL);
+            ESP_LOGW(TAG, "NTP step %lld s vs sane RTC rejected; clock restored",
+                     (long long)drift);
+            return;
+        }
         if (drift > 2 || drift < -2)
             ESP_LOGI(TAG, "RTC drift %lld s corrected by NTP", (long long)drift);
     }
@@ -749,6 +792,10 @@ void picco_ntp_sync_now(void)
         s_sntp_state = 1;
         action = 1;
     } else if (s_sntp_state == 2) {
+        /* Claim the restart too: UI tick + sync task both landing
+         * here on a Wi-Fi join ran esp_sntp_restart() concurrently
+         * (stop+init on shared lwIP state, not thread-safe). */
+        s_sntp_state = 3;
         action = 2;
     }
     portEXIT_CRITICAL(&s_sntp_mux);
@@ -763,6 +810,9 @@ void picco_ntp_sync_now(void)
         portEXIT_CRITICAL(&s_sntp_mux);
     } else if (action == 2) {
         esp_sntp_restart();
+        portENTER_CRITICAL(&s_sntp_mux);
+        s_sntp_state = 2;
+        portEXIT_CRITICAL(&s_sntp_mux);
     }
 }
 
@@ -970,21 +1020,27 @@ static void charger_ensure_locked(void)
      * REG05: WATCHDOG[1:0]=00 (D6:5) so expiry can't re-disable
      * charging / recycle power; keep EN_TERM + safety timer.
      * REG06: clear FET_DIS (D5, shipping/battery disconnect). */
-    i2c_reg_update(s_dev_charger, 0x01, 0x18, 0x00);
-    i2c_reg_update(s_dev_charger, 0x05, 0x60, 0x00);
-    i2c_reg_update(s_dev_charger, 0x06, 0x20, 0x00);
+    esp_err_t werr = ESP_OK;
+    esp_err_t e;
+    e = i2c_reg_update(s_dev_charger, 0x01, 0x18, 0x00); if (e != ESP_OK) werr = e;
+    e = i2c_reg_update(s_dev_charger, 0x05, 0x60, 0x00); if (e != ESP_OK) werr = e;
+    e = i2c_reg_update(s_dev_charger, 0x06, 0x20, 0x00); if (e != ESP_OK) werr = e;
     /* REG02: ICC default is only 128 mA (dead battery = all day);
      * 256 mA (n=31, 8+8n) with WD_RST set. Input limit stays at
      * the 500 mA default and PPM sheds charge current before the
      * system load, thermal regulation still guards the die. */
-    i2c_reg_write(s_dev_charger, 0x02, 0x40 | 31);
+    e = i2c_reg_write(s_dev_charger, 0x02, 0x40 | 31); if (e != ESP_OK) werr = e;
     uint8_t v01 = 0, v05 = 0, v06 = 0;
-    i2c_reg_read(s_dev_charger, 0x01, &v01, 1);
+    bool verify_ok = i2c_reg_read(s_dev_charger, 0x01, &v01, 1) == ESP_OK;
     i2c_reg_read(s_dev_charger, 0x05, &v05, 1);
     i2c_reg_read(s_dev_charger, 0x06, &v06, 1);
+    if (werr != ESP_OK)
+        ESP_LOGW(TAG, "charger: setup write failed (%s); drift check will retry",
+                 esp_err_to_name(werr));
     ESP_LOGI(TAG, "charger: id=0x%02x REG01 %02x->%02x (CEB=%d) "
                   "REG05 %02x->%02x REG06 %02x->%02x - charge %s",
              id, r01, v01, (v01 >> 3) & 1, r05, v05, r06, v06,
+             !verify_ok ? "UNVERIFIED (read-back failed)" :
              ((v01 >> 3) & 1) ? "STILL DISABLED" : "enabled");
 }
 
@@ -1061,8 +1117,17 @@ static esp_err_t read_power(muse_power_t *out)
         /* Bounded: a wedged I2C holder must not pin the input task
          * (buttons, sleep, low-battery shutdown all ride it). */
         if (xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
-            ESP_LOGW(TAG, "power: I2C busy, reading skipped");
-            return ESP_ERR_TIMEOUT;
+            /* Still report the ADC voltage just sampled: discarding
+             * it stalled the low-battery shutdown and the 50% sleep
+             * gate under lock contention, the paths the bound exists
+             * to protect. Charger fields unknown (false); pct on the
+             * discharge curve errs low while charging, the safe side. */
+            ESP_LOGW(TAG, "power: I2C busy, charger unknown, ADC only");
+            if (batt_mv >= 3000 && batt_mv <= 4500) {
+                out->battery_mv = (uint16_t)batt_mv;
+                out->battery_pct = picco_battery_pct(batt_mv, false);
+            }
+            return ESP_OK;
         }
         if (!s_dev_charger) {
             /* Missed at boot (rail still rising)? Retry discovery
@@ -1084,15 +1149,39 @@ static esp_err_t read_power(muse_power_t *out)
                  * expiry would re-disable charging later) or FET_DIS
                  * (REG06). Any drift re-asserts the whole setup.
                  * AW32001: no fault/drift reads, never written. */
-                uint8_t r01 = 0, r05 = 0, r06 = 0;
+                uint8_t r01 = 0, r02 = 0, r05 = 0, r06 = 0;
+                /* REG02 ICC too: its write used to be unchecked and
+                 * outside the drift set, so one transient I2C failure
+                 * left charge current at the 128 mA POR default until
+                 * reboot. Low 6 bits only (WD_RST self-clears). */
                 bool drift =
                     (i2c_reg_read(s_dev_charger, 0x01, &r01, 1) == ESP_OK && (r01 & 0x18)) ||
+                    (i2c_reg_read(s_dev_charger, 0x02, &r02, 1) == ESP_OK && (r02 & 0x3F) != 31) ||
                     (i2c_reg_read(s_dev_charger, 0x05, &r05, 1) == ESP_OK && (r05 & 0x60)) ||
                     (i2c_reg_read(s_dev_charger, 0x06, &r06, 1) == ESP_OK && (r06 & 0x20));
                 if (drift) charger_ensure_locked();
             }
         }
         xSemaphoreGive(s_i2c_lock);
+        /* A REG08 read error used to fabricate unplugged/not-charging
+         * and compute pct on the discharge curve (72% shown vs 50%
+         * charging at 3984 mV), overwriting good state and flapping
+         * sleep/OTA inputs. Reuse the last good status; with none
+         * yet, fail like the I2C-timeout path so the caller keeps
+         * its stale state. */
+        static uint8_t s_last_status;
+        static bool s_have_status;
+        if (chg_err == ESP_OK) {
+            s_last_status = status;
+            s_have_status = true;
+        } else if (s_dev_charger && s_have_status) {
+            status = s_last_status;
+            chg_err = ESP_OK;
+        } else if (s_dev_charger) {
+            ESP_LOGW(TAG, "power: charger status read failed (%s), no last-known",
+                     esp_err_to_name(chg_err));
+            return chg_err;
+        }
         if (chg_err == ESP_OK) {
             picco_charger_status_t cs = picco_charger_decode(status);
             out->usb = cs.usb;
@@ -1238,7 +1327,7 @@ void picco_enter_deep_sleep(void)
      * awake draining; the peripheral rail cut below turns both off
      * anyway. */
     if (s_i2c_lock && xSemaphoreTake(s_i2c_lock, pdMS_TO_TICKS(500)) == pdTRUE) {
-        fl_apply_locked(0, 0);
+        if (fl_apply_locked(0, 0) == ESP_OK) s_fl_applied_bri = 0;
         if (s_dev_touch) {
             const uint8_t sleep_cmd[] = {0x05, 0x00, 0x01, 0x08};
             i2c_master_transmit(s_dev_touch, sleep_cmd, sizeof(sleep_cmd), 50);
@@ -1295,6 +1384,15 @@ bool picco_ui_sleep_blocked(void) __attribute__((weak));
 
 static esp_err_t power_off(void)
 {
+    /* USB drive mode: the card belongs to the host. The wait cap
+     * below used to force-sleep after 65 min anyway, cutting the
+     * peripheral rail and vanishing the card mid-write -- the exact
+     * corruption the sleep-blocked guard exists to prevent. Refuse;
+     * eject first (begin_sleep already toasts that). */
+    if (picco_usbmsc_active()) {
+        ESP_LOGW(TAG, "power-off refused: USB drive mode active, eject first");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (picco_ui_request_sleep) {
         picco_ui_request_sleep();
         /* Normally the Hub deep-sleeps itself within ~2 s and this never
@@ -1309,6 +1407,10 @@ static esp_err_t power_off(void)
             bool blocked = picco_ui_sleep_blocked && picco_ui_sleep_blocked();
             if (waited_ms >= 5000 && !blocked) break;
             if (waited_ms >= 65 * 60 * 1000) {
+                if (picco_usbmsc_active()) {
+                    ESP_LOGW(TAG, "USB drive became active; not force-sleeping");
+                    return ESP_ERR_INVALID_STATE;
+                }
                 ESP_LOGW(TAG, "sync/update still running after 65 min; sleeping anyway");
                 break;
             }
@@ -1424,6 +1526,10 @@ static esp_err_t init(void)
             if (fl_err == ESP_OK) vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (fl_err == ESP_OK) fl_err = fl_apply_locked((uint8_t)fl_target, s_fl_warm);
+        /* Record what the panel actually shows: leaving applied=0
+         * made the first post-boot adjustment ramp from 0 (booted
+         * 100%, set 75% dipped through 25/50). */
+        if (fl_err == ESP_OK) s_fl_applied_bri = (uint8_t)fl_target;
         ESP_LOGI(TAG, "frontlight at 0x%02x: brightness %u%% warm %u%%%s -> %s", PICCO_I2C_ADDR_FL,
                  s_fl_brightness, s_fl_warm, quiet_wake ? " (dark: timer wake)" : "",
                  esp_err_to_name(fl_err));

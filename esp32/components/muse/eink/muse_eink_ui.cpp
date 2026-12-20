@@ -204,7 +204,15 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
          * long-press at the previous tap's point. Wait briefly for room
          * (the UI task drains between refreshes); a press that still
          * can't queue swallows its release instead of orphaning it. */
-        if (xQueueSend(s_touch_q, &e, pdMS_TO_TICKS(down ? 100 : 500)) == pdTRUE) {
+        /* Reserve release headroom: a press queued into the last
+         * slot left its release droppable after 500 ms, and the
+         * dropped release fired the NEXT tap at this tap's point.
+         * A press that can't leave a slot for its release swallows
+         * the whole gesture instead. */
+        bool queued = false;
+        if (!down || uxQueueSpacesAvailable(s_touch_q) >= 2)
+            queued = xQueueSend(s_touch_q, &e, pdMS_TO_TICKS(down ? 100 : 500)) == pdTRUE;
+        if (queued) {
             if (!down && s_task) xTaskNotifyGive(s_task);
         } else if (down) {
             t.swallow = true;

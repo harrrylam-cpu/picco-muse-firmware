@@ -85,7 +85,18 @@ static void picco_present(bool force_clean)
     }
     s_shown_once = true;
 
-    if (s_presented_frame) {
+    /* The driver returns no status and its BUSY waits break silently
+     * after 30 s: a refresh that took implausibly long may never
+     * have landed. Marking it the presented baseline froze the
+     * panel on a stale page (later presents diffed "unchanged"
+     * against a phantom). Invalidate + force one clean re-drive. */
+    int64_t present_ms = (esp_timer_get_time() - t0) / 1000;
+    if (present_ms > 5000) {
+        ESP_LOGW(TAG, "refresh took %lld ms; baseline invalidated, forcing clean",
+                 (long long)present_ms);
+        s_presented_valid = false;
+        s_force_clean_once = true;
+    } else if (s_presented_frame) {
         memcpy(s_presented_frame, frame, bytes);
         s_presented_valid = true;
     }
