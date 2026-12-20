@@ -182,6 +182,14 @@ int main(void)
         assert(n == 3 && added == 1 && dropped == 1);
         assert(strstr(out, "Older cached headline") == out);
         assert(strstr(out, "Newest story headline") != NULL);
+        /* Short headline (<8 chars) bold vs plain: same identity,
+         * so a repeat batch dedupes instead of doubling. */
+        n = picco_news_merge(out, sizeof(out),
+                             "**AI boom**\n- fresh copy\n\n"
+                             "Other story headline\n- a\n",
+                             "AI boom\n- stale copy\n", 100, &fi);
+        assert(n == 2);
+        assert(strstr(out, "stale copy") == NULL);
         /* 100 cap with generated batches: 60 + 60 -> 100, latest first */
         static char big1[32768], big2[32768], merged[65536];
         size_t u1 = 0, u2 = 0;

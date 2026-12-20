@@ -349,8 +349,22 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
         src = head;
         n = 0;
         while (head[n]) n++;
-    } else if (n >= sizeof(head)) {
-        n = sizeof(head) - 1;
+    } else {
+        /* Short headline (<8 cleaned chars) or fragment: seen_
+         * headline rejects it, but identity must still match the
+         * same headline written plain vs **bold** vs ## heading,
+         * or dedupe/read-lane tracking splits one article in two. */
+        while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
+        while (n && src[n - 1] == '\r') n--;
+        while (n && *src == '#') { src++; n--; }
+        while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
+        while (n >= 4 && src[0] == '*' && src[1] == '*' &&
+               src[n - 2] == '*' && src[n - 1] == '*') {
+            src += 2; n -= 4;
+        }
+        while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
+        while (n && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
+        if (n >= sizeof(head)) n = sizeof(head) - 1;
     }
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; i++) {
