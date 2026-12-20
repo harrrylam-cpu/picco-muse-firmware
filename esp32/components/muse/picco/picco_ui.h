@@ -18,7 +18,7 @@ bool picco_hub_tick(void);
 void picco_hub_on_button(unsigned btn_mask);
 void picco_hub_on_open_settings(void (*cb)(void));
 /* UI task: a swipe while the Hub is up (pages, news articles, list pages). */
-bool picco_hub_swipe(int dx, int dy, int y0);   /* y0: where the swipe started */
+bool picco_hub_swipe(int dx, int dy, int x0, int y0); /* x0/y0: swipe start */
 /* Drawing pad drag: touch task queues throttled moves only while the
  * pad is up; a drag stroke never becomes a tap/swipe. */
 bool picco_hub_wants_drag(void);

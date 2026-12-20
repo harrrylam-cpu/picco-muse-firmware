@@ -105,6 +105,11 @@ int main(void)
     assert(!picco_qol_resume_page(30));      /* BT Remote: no silent BLE */
     assert(!picco_qol_resume_page(38));      /* Glasses: no silent BLE */
     assert(picco_qol_resume_page(39));       /* Reddit picker resumes */
+    assert(picco_qol_resume_page(4));        /* Dash News wakes */
+    assert(picco_qol_resume_page(11));       /* Settings wakes */
+    assert(picco_qol_resume_page(22));       /* MangaDex wakes */
+    assert(!picco_qol_resume_page(8));       /* Keyboard never */
+    assert(!picco_qol_resume_page(12));      /* Sleep never */
     assert(!picco_qol_resume_page(9));       /* Boot */
     assert(!picco_qol_resume_page(99));
     puts("qol ok");

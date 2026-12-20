@@ -100,3 +100,56 @@ static inline int picco_home_continue_hours(int mins)
     if (mins <= 0) return 0;
     return (mins + 30) / 60;
 }
+
+/* Efficiency bundle (Harry): Home most-used, badge language,
+ * left-edge Back, pull-to-refresh -- pure decisions, host-tested. */
+
+/* Order n items most-used first into out[] (indices), stable:
+ * equal counts keep canonical order, so a fresh device shows the
+ * designed grid and tiles only move as Harry actually uses them. */
+static inline void picco_home_most_used_order(const uint16_t *counts,
+                                              int n, int *out)
+{
+    if (!counts || !out || n <= 0) return;
+    for (int i = 0; i < n; i++) out[i] = i;
+    for (int i = 1; i < n; i++) {
+        int v = out[i], j = i - 1;
+        while (j >= 0 && counts[out[j]] < counts[v]) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = v;
+    }
+}
+
+/* Badge language everywhere: black pill = a count, dot = new /
+ * waiting, nothing = neither. A count wins over the dot. */
+enum { PICCO_BADGE_NONE = 0, PICCO_BADGE_PILL = 1, PICCO_BADGE_DOT = 2 };
+static inline int picco_badge_kind(int count, bool is_new)
+{
+    if (count > 0) return PICCO_BADGE_PILL;
+    return is_new ? PICCO_BADGE_DOT : PICCO_BADGE_NONE;
+}
+
+/* Left-edge swipe = Back (iPhone style): starts in the left 36 px,
+ * moves right clearly more than vertically. Reader page-turn
+ * swipes start anywhere, so the edge zone is what makes it Back
+ * and not a page turn. */
+static inline bool picco_edge_back(int x0, int dx, int dy)
+{
+    if (x0 < 0 || x0 >= 36) return false;
+    if (dx < 80) return false;
+    int ady = dy < 0 ? -dy : dy;
+    return dx > ady;
+}
+
+/* Pull-to-refresh: a long downward pull starting below the
+ * Control Center zone (top 80 px is CC), only from the top of a
+ * list -- mid-list a downward swipe still pages back. */
+static inline bool picco_pull_refresh(int y0, int dx, int dy, bool at_top)
+{
+    if (!at_top || y0 < 80) return false;
+    if (dy < 140) return false;
+    int adx = dx < 0 ? -dx : dx;
+    return dy > adx;
+}

@@ -71,6 +71,36 @@ int main(void)
     assert(picco_home_continue_hours(150) == 3);   /* nearest, not floor */
     assert(picco_home_continue_hours(600) == 10);
 
+    {   /* most-used order: stable, canonical on ties/fresh */
+        uint16_t c[5] = {0, 0, 0, 0, 0};
+        int o[5];
+        picco_home_most_used_order(c, 5, o);
+        assert(o[0] == 0 && o[1] == 1 && o[4] == 4);
+        c[2] = 9; c[0] = 3; c[4] = 9;
+        picco_home_most_used_order(c, 5, o);
+        assert(o[0] == 2 && o[1] == 4 && o[2] == 0);
+        assert(o[3] == 1 && o[4] == 3);
+        picco_home_most_used_order(NULL, 5, o);   /* no crash */
+        picco_home_most_used_order(c, 0, o);
+    }
+    assert(picco_badge_kind(3, true) == PICCO_BADGE_PILL);
+    assert(picco_badge_kind(0, true) == PICCO_BADGE_DOT);
+    assert(picco_badge_kind(0, false) == PICCO_BADGE_NONE);
+    assert(picco_badge_kind(-1, false) == PICCO_BADGE_NONE);
+
+    assert(picco_edge_back(0, 120, 10));
+    assert(picco_edge_back(35, 80, 0));
+    assert(!picco_edge_back(36, 120, 0));    /* not the edge */
+    assert(!picco_edge_back(10, 79, 0));     /* too short */
+    assert(!picco_edge_back(10, 100, 100));  /* diagonal */
+    assert(!picco_edge_back(10, -120, 0));   /* leftward */
+
+    assert(picco_pull_refresh(200, 10, 160, true));
+    assert(!picco_pull_refresh(200, 10, 160, false)); /* mid-list */
+    assert(!picco_pull_refresh(40, 10, 160, true));   /* CC zone */
+    assert(!picco_pull_refresh(200, 10, 100, true));  /* short */
+    assert(!picco_pull_refresh(200, 200, 160, true)); /* diagonal */
+
     printf("all home tests passed\n");
     return 0;
 }
