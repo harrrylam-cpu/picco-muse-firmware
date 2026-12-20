@@ -97,6 +97,34 @@ static inline size_t picco_reader_prev_snap(const char *buf, size_t offset,
     return t;
 }
 
+/* Display offset for a saved place against the loaded window.
+ * Fragmented PSRAM can halve the window below the saved offset of
+ * a long novel: the old "past the end -> 0" then persisted 0 on
+ * open and wiped the reader's place. When the window is truncated
+ * and the saved place is beyond it, clamp the display to the last
+ * page-ish of the window and set *preserve_saved so the caller
+ * does not overwrite the stored place; a later open with RAM free
+ * resumes exactly. Whole book loaded and saved past the end is a
+ * stale place (book replaced/shortened): restart at 0. */
+static inline size_t picco_reader_resume_offset(const char *buf, size_t saved,
+                                                size_t len, bool truncated,
+                                                bool *preserve_saved)
+{
+    if (preserve_saved) *preserve_saved = false;
+    if (len == 0) return 0;
+    if (saved < len) return saved;
+    if (!truncated) return 0;
+    if (preserve_saved) *preserve_saved = true;
+    if (!buf) return 0;
+    size_t t = len > 1024 ? len - 1024 : 0;
+    while (t > 0 && ((unsigned char)buf[t] & 0xC0) == 0x80) t--;
+    for (size_t i = t; i > 0 && t - i < 48; --i) {
+        char c = buf[i - 1];
+        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') return i;
+    }
+    return t;
+}
+
 /* Manga chapter read state from its saved markers. mread_total is
  * the page count when the chapter was finished; actual_pages is the
  * count now (0 = unknown). A chapter that GREW after finishing

@@ -171,6 +171,34 @@ int main(void)
                                         cmp_int, &worst));
     }
 
+    /* Resume offset vs a truncated window: fragmented PSRAM can
+     * halve the loaded window below the saved place; resetting to
+     * 0 and persisting it wiped Harry's place in the book. The
+     * display offset clamps into the window, but the saved place
+     * must be preserved (not overwritten on open). */
+    {
+        static char book[4096];
+        for (size_t i = 0; i < sizeof(book) - 1; i++)
+            book[i] = (i % 8 == 7) ? ' ' : 'x';
+        book[sizeof(book) - 1] = '\0';
+        bool preserve = false;
+        size_t d = picco_reader_resume_offset(book, 6000, sizeof(book) - 1,
+                                              true, &preserve);
+        assert(preserve && d > 0 && d < sizeof(book) - 1);
+        assert(book[d - 1] == ' ');   /* starts a word */
+        /* Whole book loaded, saved past the end: stale, restart. */
+        preserve = true;
+        assert(picco_reader_resume_offset(book, 6000, sizeof(book) - 1,
+                                          false, &preserve) == 0);
+        assert(!preserve);
+        /* Normal resume, truncated or not: exact saved offset. */
+        preserve = true;
+        assert(picco_reader_resume_offset(book, 1234, sizeof(book) - 1,
+                                          true, &preserve) == 1234);
+        assert(!preserve);
+        assert(picco_reader_resume_offset(book, 0, 0, true, &preserve) == 0);
+    }
+
     printf("all reader_logic tests passed\n");
     return 0;
 }

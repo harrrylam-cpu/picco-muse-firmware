@@ -849,8 +849,10 @@ esp_err_t picco_reader_open_text(const char *file_path)
     picco_textnorm_utf8(raw_title, strlen(raw_title), s_doc_title, sizeof(s_doc_title));
 
     index_chapters();
-    s_doc_offset = load_offset(file_path);
-    if (s_doc_offset >= s_doc_len) s_doc_offset = 0;
+    bool preserve_saved = false;
+    s_doc_offset = picco_reader_resume_offset(s_doc_buf, load_offset(file_path),
+                                              s_doc_len, s_doc_truncated,
+                                              &preserve_saved);
     /* A pre-normalization offset can land mid-sequence; snap forward. */
     while (s_doc_offset < s_doc_len &&
            ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
@@ -858,8 +860,10 @@ esp_err_t picco_reader_open_text(const char *file_path)
     s_page_hist_len = 0;
     /* Save the place now, not only on the first turn: opening a
      * book and leaving/sleeping left no .pos, so the shelf called
-     * a started book unread. */
-    save_offset();
+     * a started book unread. Unless the window was truncated below
+     * the saved place: persisting the clamped display offset would
+     * wipe the real place (see picco_reader_resume_offset). */
+    if (!preserve_saved) save_offset();
     /* Recently-opened first on Books shelf: journal open_seq=now,
      * only once the book actually opened (a corrupt tap must not
      * promote itself). pct>=1 so merge never clears finished/fav. */
