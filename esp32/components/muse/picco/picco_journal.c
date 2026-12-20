@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* Strict unsigned field: digits only, no sign/overflow (sscanf %u on
  * a torn 20-digit run is UB, and %8x on a 9-digit hash shifts every
@@ -134,6 +135,17 @@ bool picco_journal_append(const char *file,
     if (!file || !e || e->path_hash == 0) return false;
     char line[96];
     if (picco_journal_format(e, line, sizeof(line)) == 0) return false;
+    /* The journal can be the first state write on a fresh card
+     * (open/finish before any marker): without the parent dir the
+     * append silently failed and, for a finish, was never retried
+     * once the marker existed. Best-effort, EEXIST is fine. */
+    const char *slash = strrchr(file, '/');
+    if (slash && slash != file && slash - file < 192) {
+        char dir[192];
+        memcpy(dir, file, (size_t)(slash - file));
+        dir[slash - file] = '\0';
+        mkdir(dir, 0775);
+    }
     FILE *f = fopen(file, "ab+");
     if (!f) return false;
     /* Torn last line (crash mid-append, USB edit without final

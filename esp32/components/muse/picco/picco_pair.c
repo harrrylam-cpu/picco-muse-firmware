@@ -226,8 +226,25 @@ done:
     picco_task_exit();
 }
 
+/* Save an approved-but-unconsumed token (UI task: internal stack).
+ * True if there was one. Every UI entry point that could discard
+ * or outlive it must consume first: pair_start used to wipe it,
+ * and leaving the page + sleeping lost it, after the status had
+ * already said "Linked". */
+static bool consume_pending(void)
+{
+    if (!s_pending_ready) return false;
+    s_pending_ready = false;
+    if (picco_sync_set_credentials(s_pending_gas, s_pending_token) != ESP_OK)
+        set_status("Linked for now, but saving failed: link again");
+    s_pending_token[0] = '\0';
+    s_pending_gas[0] = '\0';
+    return true;
+}
+
 esp_err_t picco_pair_start(void)
 {
+    (void)consume_pending();   /* never wipe an approved token */
     if (s_busy) return ESP_ERR_INVALID_STATE;
     /* No stale code/QR or unconsumed pending token may survive into
      * this attempt (a heavy-busy refusal used to leave the old QR
@@ -265,6 +282,9 @@ esp_err_t picco_pair_start(void)
 
 void picco_pair_cancel(void)
 {
+    /* Approval already arrived: leaving the page must save it,
+     * not cancel it (deep sleep after this would lose the token). */
+    if (consume_pending()) return;
     s_cancel = true;
     if (s_busy) set_status("Cancelling...");
 }
@@ -272,12 +292,7 @@ void picco_pair_cancel(void)
 void picco_pair_get_status(picco_pair_status_t *out)
 {
     if (!out) return;
-    if (s_pending_ready) {   /* UI task: safe to write NVS here */
-        s_pending_ready = false;
-        if (picco_sync_set_credentials(s_pending_gas, s_pending_token) != ESP_OK)
-            set_status("Linked for now, but saving failed: link again");
-        s_pending_token[0] = '\0';
-    }
+    (void)consume_pending();   /* UI task: safe to write NVS here */
     char gas[256] = {0}, tok[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), tok, sizeof(tok));
     s_st.linked = tok[0] != '\0';

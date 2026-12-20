@@ -16,6 +16,7 @@
 #include "picco_sync_parse.h"
 #include "picco_clock.h"
 #include "picco_fav.h"
+#include "picco_upload.h"
 #include "esp_timer.h"
 
 #include <ctype.h>
@@ -85,6 +86,10 @@ static void state_restore_bak(const char *path)
     char bak[288];
     if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
         return;
+    /* Only a regular file is a parked copy: a folder that happens
+     * to carry the .bak name must not be renamed into place as
+     * the state file (every later read/write then fails). */
+    if (stat(bak, &st) != 0 || !S_ISREG(st.st_mode)) return;
     if (rename(bak, path) == 0)
         ESP_LOGW(TAG, "restored %s from its .bak (crash mid-swap?)", path);
 }
@@ -554,6 +559,17 @@ static bool swap_in(const char *tmp, const char *dest)
         remove(tmp);
         return false;
     }
+    /* A folder sitting where the state file belongs: the swap
+     * below would rename it aside to .bak and strand it there
+     * (remove() can't clear a non-empty folder, so every later
+     * swap then fails on the occupied .bak). Refuse whole. */
+    {
+        struct stat dst;
+        if (stat(dest, &dst) == 0 && S_ISDIR(dst.st_mode)) {
+            remove(tmp);
+            return false;
+        }
+    }
     remove(bak);
     bool had_old = rename(dest, bak) == 0;
     if (rename(tmp, dest) != 0) {
@@ -612,6 +628,17 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
     char local_path[256];
     snprintf(local_path, sizeof(local_path), "/sdcard/%s", rel_path);
     ensure_parent_dirs(local_path);
+    /* Destination is an existing folder (made over USB, named like
+     * the Drive file): the .bak swap at the end would rename the
+     * whole folder aside and strand it as "<name>.bak". Refuse
+     * before downloading a byte (upload already guards this). */
+    {
+        struct stat dst;
+        if (stat(local_path, &dst) == 0 && S_ISDIR(dst.st_mode)) {
+            ESP_LOGW(TAG, "sync dest is a folder, skipping: %s", rel_path);
+            return false;
+        }
+    }
 
     /* Download to a .part file and rename at the end: a half-downloaded page
      * must never look like a finished one in the library. */
@@ -694,7 +721,12 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
                                  legacy_eof, known_total, &total) ||
             (chunk_rc == 0 && expected > 0 &&
              (int64_t)(offset + dec_len) > expected) ||
-            offset + dec_len > 128u * 1024u * 1024u) {
+            /* 512 MB, matching the manifest-size and upload caps:
+             * the old 128 MB ceiling made a bigger book/CBZ fail
+             * at 128 MB on every sync, re-downloading that much
+             * each time and never landing. Card-full still fails
+             * safe at fwrite/fclose with the old copy kept. */
+            offset + dec_len > 512u * 1024u * 1024u) {
             ESP_LOGW(TAG, "chunk reply disagrees (rc=%d off=%u dec=%u "
                           "total=%lld known=%lld): failing the file",
                      chunk_rc, (unsigned)offset, (unsigned)dec_len,
@@ -957,7 +989,13 @@ static int mirror_deletions(void)
             if (picco_sync_rss_purge_ok(line)) continue;
             char path[320];
             snprintf(path, sizeof(path), "/sdcard/%s", line);
-            if (remove(path) == 0) {
+            /* Only a regular file is mirror-deleted: the path may
+             * have become a folder over USB since it was synced,
+             * and remove() would take an empty one (and prune
+             * above it) as if Drive had dropped a file. */
+            struct stat pst;
+            if (stat(path, &pst) == 0 && S_ISREG(pst.st_mode) &&
+                remove(path) == 0) {
                 deleted++;
                 ESP_LOGI(TAG, "gone from Drive, deleted: %s", line);
                 prune_dirs(path);
@@ -1684,6 +1722,17 @@ static esp_err_t start_sync(bool automatic,
     if (picco_usbmsc_active()) {   /* the computer owns the card */
         atomic_store(&s_start_busy, false);
         set_status("USB drive is on: eject it first");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (picco_upload_running()) {
+        /* The phone upload page writes the same manga/books tree
+         * through the same "<dest>.part"/".bak" swap names: a sync
+         * (hourly/quiet-wake included) landing the same file at the
+         * same time interleaves two writers in one .part and swaps
+         * the mix over the good copy. One writer at a time, like
+         * USB drive mode already requires of upload. */
+        atomic_store(&s_start_busy, false);
+        set_status("Phone upload is on: stop it first");
         return ESP_ERR_INVALID_STATE;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {

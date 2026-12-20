@@ -10,6 +10,7 @@
 
 #include "picco_upload.h"
 #include "picco_hw.h"
+#include "picco_sync.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -329,6 +330,17 @@ bool picco_upload_busy(void) { return atomic_load(&s_busy); }
 bool picco_upload_start(void)
 {
     if (s_server) return true;
+    /* No card (or USB drive owns it): every upload would 400, and
+     * the unauthenticated page would sit open for nothing. A sync
+     * running writes the same tree through the same .part/.bak
+     * names (start_sync refuses while this page is on, so the two
+     * writers can never overlap). */
+    if (!picco_sd_mounted()) return false;
+    {
+        picco_sync_status_t sy = {};
+        picco_sync_get_status(&sy);
+        if (sy.running) return false;
+    }
     esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip = {0};
     if (!n || esp_netif_get_ip_info(n, &ip) != ESP_OK || ip.ip.addr == 0) return false;

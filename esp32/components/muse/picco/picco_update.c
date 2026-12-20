@@ -136,7 +136,7 @@ static void pin_write_cb(void *a)
     nvs_close(h);
 }
 
-esp_err_t picco_update_set_pin(const char *version)
+static esp_err_t set_pin_internal(const char *version)
 {
     /* A truncated pin never matches a downloadable build and would
      * silently hold auto-update off: reject instead of truncating.
@@ -159,6 +159,17 @@ esp_err_t picco_update_set_pin(const char *version)
     s_url[0] = '\0';
     ESP_LOGI(TAG, "%s", t.version[0] ? "pinned to a version" : "unpinned: following latest");
     return ESP_OK;
+}
+
+esp_err_t picco_update_set_pin(const char *version)
+{
+    /* External callers (UI) must not pin/unpin under a running
+     * check/install/revert: it would clear s_url mid-download and
+     * the install would still switch slots, straight past the pin
+     * just set (safe-mode page leaves the pin row enabled). The
+     * update task itself uses set_pin_internal. */
+    if (atomic_load(&s_busy)) return ESP_ERR_INVALID_STATE;
+    return set_pin_internal(version);
 }
 
 /* What is in the other slot? Read once at boot (flash read, UI task) and
@@ -199,7 +210,18 @@ static esp_err_t nvs_trial_set(uint8_t boots, const char *prev_label)
     esp_err_t e = nvs_open("picco_ota", NVS_READWRITE, &h);
     if (e != ESP_OK) return e;
     e = nvs_set_u8(h, "trial", boots);
+    if (e == ESP_ERR_NVS_TYPE_MISMATCH) {
+        /* Wrong-typed entry (corruption / older build): erase and
+         * rewrite, or every trial write fails forever - installs
+         * refuse to switch slots and mark_healthy never clears. */
+        e = nvs_erase_key(h, "trial");
+        if (e == ESP_OK) e = nvs_set_u8(h, "trial", boots);
+    }
     if (e == ESP_OK && prev_label) e = nvs_set_str(h, "prev", prev_label);
+    if (e == ESP_ERR_NVS_TYPE_MISMATCH && prev_label) {
+        e = nvs_erase_key(h, "prev");
+        if (e == ESP_OK) e = nvs_set_str(h, "prev", prev_label);
+    }
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
@@ -235,11 +257,29 @@ void picco_update_boot_check(void)
     nvs_handle_t h;
     uint8_t boots = 0;
     char prev[17] = {0};
-    if (nvs_open("picco_ota", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "trial", &boots);
+    bool trial_unreadable = false;
+    esp_err_t open_err = nvs_open("picco_ota", NVS_READONLY, &h);
+    if (open_err == ESP_OK) {
+        esp_err_t get_err = nvs_get_u8(h, "trial", &boots);
+        if (get_err != ESP_OK && get_err != ESP_ERR_NVS_NOT_FOUND)
+            trial_unreadable = true;
         size_t len = sizeof(prev);
         nvs_get_str(h, "prev", prev, &len);
         nvs_close(h);
+    } else if (open_err != ESP_ERR_NVS_NOT_FOUND) {
+        trial_unreadable = true;
+    }
+    if (trial_unreadable) {
+        /* An unreadable trial record must not read as "no trial"
+         * (old code): a crash-looping new build would never roll
+         * back and mark_healthy never repaired the entry. Stay on
+         * trial so a healthy boot clears/repairs it via
+         * nvs_trial_set; a crash loop still lands in safe mode.
+         * Not an immediate rollback: "prev" may be stale from a
+         * long-finished trial. */
+        ESP_LOGE(TAG, "trial record unreadable; staying on trial until proven healthy");
+        s_on_trial = true;
+        return;
     }
     if (!boots) return;
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
@@ -321,6 +361,9 @@ static void repo_write_cb(void *a)
 
 esp_err_t picco_update_set_repo(const char *owner_repo)
 {
+    /* Same race as set_pin: swapping the repo (and clearing the
+     * version list) under a running check/install-by-version. */
+    if (atomic_load(&s_busy)) return ESP_ERR_INVALID_STATE;
     if (!picco_update_repo_ok(owner_repo, sizeof(s_repo)))
         return ESP_ERR_INVALID_ARG;
     repo_arg_t t = {.err = ESP_FAIL};
@@ -509,7 +552,7 @@ static void fetch_remote_pin(void)
     }
     if (!want[0]) return;
     if (strcmp(want, "latest") == 0) {
-        if (s_st.pin_version[0]) picco_update_set_pin(NULL);
+        if (s_st.pin_version[0]) set_pin_internal(NULL);
         return;
     }
     if (s_st.pin_version[0] && same_build(want, s_st.pin_version)) return;
@@ -520,7 +563,7 @@ static void fetch_remote_pin(void)
         known = same_build(want, s_st.versions[i].version);
     if (known) {
         ESP_LOGW(TAG, "remote pin file: pinning to %s", want);
-        picco_update_set_pin(want);
+        set_pin_internal(want);
     } else {
         ESP_LOGW(TAG, "remote pin file names unknown build %s; ignored", want);
     }
@@ -549,6 +592,13 @@ static esp_err_t do_check(void)
                     s_url, sizeof(s_url), s_sha, &s_size)) {
         fetch_versions();
         fetch_remote_pin();
+        /* A remote pin/unpin goes through set_pin, which clears
+         * s_url as a stale-offer guard; refill it from the manifest
+         * just validated, or the pinned-to-latest / unpinned offer
+         * below is "ready" with no URL and the install tap has to
+         * recheck (and can fail on Wi-Fi) before it can proceed. */
+        (void)manifest_ok(j, s_st.latest_version, sizeof(s_st.latest_version),
+                          s_url, sizeof(s_url), s_sha, &s_size);
         const char *running = esp_app_get_description()->version;
         strlcpy(s_st.current_version, running, sizeof(s_st.current_version));
         if (s_st.pin_version[0] && same_build(s_st.pin_version, running)) {
@@ -696,6 +746,14 @@ static esp_err_t do_install_target(bool quiet)
         return ESP_FAIL;
     }
     set_status("Preparing the spare slot...");
+    /* ota_begin erases the spare slot: the boot-time prev-slot
+     * cache stops describing it from here on. Invalidate before
+     * the erase, or a failed/aborted install (or one held at the
+     * pre-switch battery gate after ota_end) leaves "Revert to
+     * previous" offering a slot that now holds a partial or the
+     * brand-new image, while pinning to the old prev version. */
+    s_st.prev_available = false;
+    s_st.prev_version[0] = '\0';
     if (ota_op(&oc, 0) != ESP_OK) {
         psa_hash_abort(&sha);
         esp_http_client_cleanup(c);
@@ -880,7 +938,7 @@ static void task_install_version(void *arg)
         /* Pin first: set_pin clears s_url (stale-offer guard), so
          * copying the target before pinning erased it and every
          * install-by-version silently did nothing but pin. */
-        if (picco_update_set_pin(s_st.versions[idx].version) != ESP_OK)
+        if (set_pin_internal(s_st.versions[idx].version) != ESP_OK)
             set_status("Couldn't pin that version; not installing");
         else if ((strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url)),
                   strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha)),
@@ -936,18 +994,18 @@ static void task_revert(void *arg)
         ota_call_t oc = {.part = next};
         char old_pin[40];
         strlcpy(old_pin, s_st.pin_version, sizeof(old_pin));
-        if (picco_update_set_pin(s_st.prev_version) != ESP_OK ||
+        if (set_pin_internal(s_st.prev_version) != ESP_OK ||
             !trial_write(&t)) {
             /* "Nothing changed" must be true: a pin left on the
              * previous build would let quiet auto-update download
              * and install it later despite the failed revert. */
             if (strcmp(s_st.pin_version, old_pin) != 0)
-                (void)picco_update_set_pin(old_pin[0] ? old_pin : NULL);
+                (void)set_pin_internal(old_pin[0] ? old_pin : NULL);
             set_status("Couldn't record the revert; nothing changed");
         } else if (ota_op(&oc, 4) != ESP_OK) {
             t.boots = 0;
             (void)trial_write(&t);
-            (void)picco_update_set_pin(old_pin[0] ? old_pin : NULL);
+            (void)set_pin_internal(old_pin[0] ? old_pin : NULL);
             set_status("Couldn't switch to the previous build");
         } else {
             set_status("Reverting. Restarting...");

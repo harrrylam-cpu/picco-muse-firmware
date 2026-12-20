@@ -47,6 +47,8 @@ static int s_manga_idx;
 static bool s_cbz_mode;
 static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
 static char s_manga_src[192];
+static char s_mpag_src[192];     /* chapter the saved .mpag total belongs to */
+static int s_mpag_count;
 
 /* One manga chapter state, two tasks: the UI turns/opens pages while
  * the prefetch task decodes neighbours. Every entry point that reads
@@ -255,15 +257,27 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
+static void journal_cleared(const char *path);   /* defined below */
+
 /* Drop saved position/finished state for a deleted book/chapter, so a
  * later re-add of the same path does not inherit the old place or land
  * straight in the Read lane. A directory (series folder) also forgets
  * its descendants, whose chapter state is keyed by their own paths;
  * nested manga (series > Vol > chapters) puts that state two levels
- * down, so recurse a bounded depth. */
+ * down, so recurse a bounded depth. The journal needs a tombstone
+ * too: markers alone left the journal's finished/progress entry to
+ * resurrect the Read lane on re-add via the index merge. Only index
+ * units (dirs, listable files) get one -- page images are not index
+ * records and a chapter holds hundreds. */
 static void reader_forget_depth(const char *path, int depth)
 {
     static const char *exts[] = {"pos", "bread", "mpos", "mread", "mpag"};
+    struct stat pst;
+    if (stat(path, &pst) == 0) {
+        const char *base = strrchr(path, '/');
+        if (picco_lib_listable(base ? base + 1 : path, S_ISDIR(pst.st_mode)))
+            journal_cleared(path);
+    }
     char sp[128];
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         state_path_ext(path, exts[i], sp, sizeof(sp));
@@ -277,7 +291,7 @@ static void reader_forget_depth(const char *path, int depth)
         snprintf(alt, sizeof(alt), "%s.tmp", sp);
         remove(alt);
     }
-    if (depth >= 3) return;
+    if (depth >= 6) return;
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *e;
@@ -291,9 +305,27 @@ static void reader_forget_depth(const char *path, int depth)
     closedir(d);
 }
 
+static bool at_or_under(const char *child, const char *parent)
+{
+    size_t pl = strlen(parent);
+    while (pl > 1 && parent[pl - 1] == '/') pl--;
+    return strncmp(child, parent, pl) == 0 &&
+           (child[pl] == '\0' || child[pl] == '/');
+}
+
 void picco_reader_forget(const char *path)
 {
     if (!path || !path[0]) return;
+    /* The deleted item may still be the open doc/chapter in RAM:
+     * the next close/page-turn would re-save its position (and
+     * finished marker) over the state just dropped. Detach the
+     * save keys; the in-RAM pages stay readable. */
+    if (s_doc_path[0] && at_or_under(s_doc_path, path)) s_doc_path[0] = '\0';
+    if (s_manga_src[0] && at_or_under(s_manga_src, path)) s_manga_src[0] = '\0';
+    if (s_mpag_src[0] && at_or_under(s_mpag_src, path)) {
+        s_mpag_src[0] = '\0';
+        s_mpag_count = 0;
+    }
     reader_forget_depth(path, 0);
 }
 
@@ -441,8 +473,6 @@ static unsigned state_read(const char *sp, const char *owner)
 }
 
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
-static char s_mpag_src[192];
-static int s_mpag_count;
 static void manga_save_pos(void)
 {
     if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
@@ -460,20 +490,26 @@ static void manga_save_pos(void)
         /* Chapter grew past its finished count: drop the stale
          * .mread so it leaves the Read lane until the new last
          * page. Checked only on chapter/total change, not per turn. */
+        bool clear_failed = false;
         if (s_manga_idx < s_manga_count - 1) {
             char rsp[128];
             state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
             unsigned done = state_read(rsp, s_manga_src);
             if (done > 0 && done < (unsigned)s_manga_count) {
                 journal_cleared(s_manga_src);
-                remove(rsp);
+                /* A failed remove leaves the stale .mread in the
+                 * Read lane; don't record the total as handled, or
+                 * no later save retries the clear. */
+                if (remove(rsp) != 0) clear_failed = true;
                 char bak[140];
                 snprintf(bak, sizeof(bak), "%s.bak", rsp);
                 remove(bak);
             }
         }
-        strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
-        s_mpag_count = s_manga_count;
+        if (!clear_failed) {
+            strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
+            s_mpag_count = s_manga_count;
+        }
     }
     if (s_manga_idx >= s_manga_count - 1 && !s_manga_truncated) {
         /* Last page reached: finished. Persisted for the Read lane;
@@ -512,7 +548,9 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n)
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && *n < 1024) {
+    /* Cap far past the reader's 1024 kept pages: capping the count
+     * at 1024 made a chapter that grew past it read as unchanged. */
+    while ((ent = readdir(d)) != NULL && *n < 100000) {
         if (ent->d_name[0] == '.') continue;
         char child[192];
         if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >=
@@ -537,6 +575,37 @@ static int manga_chapter_pages(const char *path)
     int n = 0;
     manga_chapter_pages_rec(path, 0, &n);
     return n;
+}
+
+/* Pages added inside a chapter subfolder (split chapters) change
+ * that subfolder's mtime, not the chapter folder's, so the mtime
+ * gate below missed the growth and the chapter stayed Read.
+ * Page-looking names are files; stat only the rest to find dirs,
+ * so the gate stays cheaper than counting every page. */
+static bool chapter_subdir_newer(const char *path, time_t ts)
+{
+    DIR *d = opendir(path);
+    if (!d) return true;   /* unreadable: count honestly */
+    bool newer = false;
+    struct dirent *ent;
+    while (!newer && (ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        const char *dot = strrchr(ent->d_name, '.');
+        if (dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
+                    !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
+                    !strcasecmp(dot, ".raw") || !strcasecmp(dot, ".webp") ||
+                    !strcasecmp(dot, ".gif") || !strcasecmp(dot, ".avif")))
+            continue;
+        char child[320];
+        if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >=
+            (int)sizeof(child)) continue;
+        struct stat st;
+        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode) &&
+            st.st_mtime > ts)
+            newer = true;
+    }
+    closedir(d);
+    return newer;
 }
 
 int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
@@ -572,9 +641,20 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
         char rsp[128];
         state_path_ext(chapter_path, "mread", rsp, sizeof(rsp));
         struct stat cst, rst;
-        need_actual = stat(chapter_path, &cst) != 0 ||
-                      stat(rsp, &rst) != 0 ||
-                      cst.st_mtime > rst.st_mtime;
+        bool have_stat = stat(chapter_path, &cst) == 0 &&
+                         stat(rsp, &rst) == 0;
+        need_actual = !have_stat || cst.st_mtime > rst.st_mtime;
+        if (have_stat && !need_actual && S_ISDIR(cst.st_mode))
+            need_actual = chapter_subdir_newer(chapter_path, rst.st_mtime);
+        if (have_stat && need_actual && S_ISREG(cst.st_mode) &&
+            cst.st_mtime > rst.st_mtime) {
+            /* A .cbz replaced since finishing may have grown; the
+             * saved .mpag total is the OLD count, so trusting it
+             * kept a grown chapter in the Read deletion queue.
+             * In progress until reopened recounts it. */
+            if (page) *page = have_pos ? (int)pos + 1 : (int)total;
+            return 1;
+        }
     }
     if (need_actual) {
         actual = manga_chapter_pages(chapter_path);
@@ -766,6 +846,10 @@ esp_err_t picco_reader_open_text(const char *file_path)
            ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
         s_doc_offset++;
     s_page_hist_len = 0;
+    /* Save the place now, not only on the first turn: opening a
+     * book and leaving/sleeping left no .pos, so the shelf called
+     * a started book unread. */
+    save_offset();
     /* Recently-opened first on Books shelf: journal open_seq=now,
      * only once the book actually opened (a corrupt tap must not
      * promote itself). pct>=1 so merge never clears finished/fav. */
@@ -869,6 +953,10 @@ static esp_err_t manga_open_cbz_locked(const char *cbz_path)
     }
     s_manga_count = picco_cbz_page_count();
     s_manga_idx = manga_load_pos();
+    /* Save on open like a turn would: a 1-page chapter (or leaving
+     * before any turn) otherwise never got .mpos/.mread, because
+     * the render/set-current paths skip saving the resumed page. */
+    manga_save_pos();
     journal_opened(s_manga_src);
     return ESP_OK;
 }
@@ -893,10 +981,28 @@ static int cmp_manga_path(const void *a, const void *b)
 /* Pages in dir_path and its subfolders (a chapter split into folders still
  * reads as one book), up to PICCO_MANGA_MAX_PAGES. */
 static int s_manga_worst;   /* index of latest kept page, -1 = unknown */
+
+/* Image extensions the page decoder cannot render: a chapter mixing
+ * these with JPEGs is missing pages, so its last kept page must not
+ * mark it finished (Delete-all-read would take the unseen pages). */
+static bool manga_image_ext(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
+                   !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
+                   !strcasecmp(dot, ".raw") || !strcasecmp(dot, ".webp") ||
+                   !strcasecmp(dot, ".avif") || !strcasecmp(dot, ".gif") ||
+                   !strcasecmp(dot, ".tif") || !strcasecmp(dot, ".tiff") ||
+                   !strcasecmp(dot, ".heic") || !strcasecmp(dot, ".heif"));
+}
+
 static void manga_scan(const char *dir_path, int depth)
 {
     DIR *d = opendir(dir_path);
-    if (!d) return;
+    if (!d) {
+        if (depth > 0) s_manga_truncated = true;   /* unreadable subfolder: pages missing */
+        return;
+    }
     struct dirent *ent;
     /* Scan the whole folder even past the cap: stopping at 1024 kept
      * an arbitrary readdir slice, so a big volume could lose its
@@ -907,12 +1013,7 @@ static void manga_scan(const char *dir_path, int depth)
         if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path) ||
             strlen(nm) >= sizeof(s_manga_pages[0].name)) {
             s_manga_skipped++;   /* path/name too long to hold whole */
-            const char *ldot = strrchr(nm, '.');
-            if (ldot && (!strcasecmp(ldot, ".jpg") ||
-                         !strcasecmp(ldot, ".jpeg") ||
-                         !strcasecmp(ldot, ".png") ||
-                         !strcasecmp(ldot, ".bmp") ||
-                         !strcasecmp(ldot, ".raw")))
+            if (manga_image_ext(nm))
                 s_manga_truncated = true;   /* a real page is missing */
             continue;
         }
@@ -921,15 +1022,24 @@ static void manga_scan(const char *dir_path, int depth)
         strlcat(path, "/", sizeof(path));
         strlcat(path, nm, sizeof(path));
         struct stat st;
-        if (stat(path, &st) != 0) { s_manga_skipped++; continue; }
+        if (stat(path, &st) != 0) {
+            s_manga_skipped++;
+            if (manga_image_ext(nm)) s_manga_truncated = true;
+            continue;
+        }
         if (S_ISDIR(st.st_mode)) {
             if (depth < 3) manga_scan(path, depth + 1);
+            else s_manga_truncated = true;   /* pages below the scan depth are unseen */
             continue;
         }
         const char *dot = strrchr(nm, '.');
         bool page = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") ||
                             !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
-        if (!page) { s_manga_skipped++; continue; }
+        if (!page) {
+            s_manga_skipped++;
+            if (manga_image_ext(nm)) s_manga_truncated = true;
+            continue;
+        }
         picco_item_t cand;
         memset(&cand, 0, sizeof(cand));
         strlcpy(cand.name, nm, sizeof(cand.name));
@@ -1001,6 +1111,7 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
     }
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
     s_manga_idx = manga_load_pos();
+    manga_save_pos();   /* see manga_open_cbz_locked */
     journal_opened(s_manga_src);
     ESP_LOGI(TAG, "manga folder %s: %d pages (%d skipped)", dir_path, s_manga_count, s_manga_skipped);
     return ESP_OK;
@@ -1112,7 +1223,8 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
          * No room for a palette before the pixels = grayscale. */
         uint8_t pal_gray[256];
         bool have_pal = false;
-        if (row && bpp == 8 && data_off >= 14 + dib_size + 256 * 4 &&
+        if (row && bpp == 8 &&
+            (uint64_t)data_off >= 14ull + dib_size + 256 * 4 &&
             fseek(f, (long)(14 + dib_size), SEEK_SET) == 0) {
             have_pal = true;
             for (int i = 0; i < 256 && have_pal; ++i) {

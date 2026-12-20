@@ -275,11 +275,15 @@ static esp_err_t drive_enable(const char **why)
         if (err != ESP_OK) goto fail;
         s_driver_installed = true;
     }
+    /* Clear stale eject state BEFORE s_on: storage_cb only sets
+     * s_eject_pending while s_on, so clearing after it (old order)
+     * could erase a real eject that landed in between and leave
+     * the card with the computer until a manual toggle. */
+    s_eject_pending = false;
+    s_ejected = false;   /* no stale toast from a previous session */
     s_on = true;
     s_generation++;
     picco_heavy_release(PICCO_HEAVY_SYNC);
-    s_eject_pending = false;
-    s_ejected = false;   /* no stale toast from a previous session */
     ESP_LOGI(TAG, "USB drive live: internal heap %u free",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
