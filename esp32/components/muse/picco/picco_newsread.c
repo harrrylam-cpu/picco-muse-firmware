@@ -163,6 +163,27 @@ static void save(void)
     if (!ok || !swap_in(READ_FILE ".tmp", READ_FILE)) remove(READ_FILE ".tmp");
 }
 
+/* Append one line, torn-tail safe: a crash mid-append (or a USB
+ * edit without a final newline) must not glue this deletion record
+ * onto the partial tail -- the glued line matches nothing and sync
+ * resurrects the deleted file. Checked fclose: a full card must
+ * not silently drop the record either. */
+static bool append_line(const char *file, const char *a, const char *b)
+{
+    FILE *f = fopen(file, "ab+");
+    if (!f) return false;
+    bool ok = true;
+    if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+        fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+        ok = fputc('\n', f) != EOF;
+    if (ok) ok = fputs(a, f) >= 0;
+    if (ok && b) ok = fputs(b, f) >= 0;
+    if (ok) ok = fputc('\n', f) != EOF;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) ESP_LOGW(TAG, "deleted-list append failed: %s", file);
+    return ok;
+}
+
 static void note_gone(const char *path)
 {
     if (strchr(path, '\n') || strchr(path, '\r')) return;   /* would split the list */
@@ -193,10 +214,7 @@ static void note_gone(const char *path)
         free(buf);
     }
     mkdir("/sdcard/.picco_state", 0775);
-    FILE *f = fopen(GONE_FILE, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", path + 8);   /* "news/...", as the sync list names it */
-    fclose(f);
+    append_line(GONE_FILE, path + 8, NULL);   /* "news/...", as sync names it */
 }
 
 void picco_news_mark_read(const char *path)
@@ -443,11 +461,8 @@ void picco_lib_note_deleted(const char *path, bool is_dir)
     lock();
     restore_bak(LIB_GONE_FILE);
     mkdir("/sdcard/.picco_state", 0775);
-    FILE *f = fopen(LIB_GONE_FILE, "a");
-    if (f) {
-        fprintf(f, "%s%s\n", path + 8, is_dir ? "/" : "");   /* a folder: everything inside it */
-        fclose(f);
-    }
+    /* A folder record ends '/': everything inside it stays deleted. */
+    append_line(LIB_GONE_FILE, path + 8, is_dir ? "/" : NULL);
     unlock();
 }
 

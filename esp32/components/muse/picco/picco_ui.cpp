@@ -517,8 +517,15 @@ static void series_mark_seen(const char *path)
         }
         free(buf);
     }
-    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "a");
-    if (f) { fprintf(f, "%lld %s\n", (long long)time(nullptr), path); fclose(f); }
+    FILE *f = fopen("/sdcard/.picco_state/seen.txt", "ab+");
+    if (f) {
+        /* Torn tail would glue this mark onto the partial line. */
+        if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+            fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+            fputc('\n', f);
+        fprintf(f, "%lld %s\n", (long long)time(nullptr), path);
+        fclose(f);
+    }
 }
 static bool index_load(void);
 static void books_recent_sort(void);
@@ -14139,14 +14146,23 @@ static void highlight_current_page(void)
     /* Checked append: buffered fprintf + unchecked fclose claimed
      * success on a full card and left a truncated record behind. */
     bool ok = false;
-    FILE *f = fopen(HIGHLIGHTS_FILE, "ab");
+    FILE *f = fopen(HIGHLIGHTS_FILE, "ab+");
     if (f) {
-        ok = fprintf(f, "%s\n", rec) >= 0;
+        /* Torn tail (crash mid-append) would glue this record onto
+         * the partial line and the shelf would lose both. */
+        ok = true;
+        if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+            fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+            ok = fputc('\n', f) != EOF;
+        if (ok) ok = fprintf(f, "%s\n", rec) >= 0;
         if (fclose(f) != 0) ok = false;
     }
     if (ok) {   /* USB-visible copy, best effort */
-        FILE *u = fopen("/sdcard/Highlights.txt", "ab");
+        FILE *u = fopen("/sdcard/Highlights.txt", "ab+");
         if (u) {
+            if (fseek(u, 0, SEEK_END) == 0 && ftell(u) > 0 &&
+                fseek(u, -1, SEEK_END) == 0 && fgetc(u) != '\n')
+                fputc('\n', u);
             if (fprintf(u, "%s\n", rec) < 0) { /* primary is authoritative */ }
             fclose(u);
         }
@@ -15756,16 +15772,26 @@ static int endcard_favorite(void)
 static void endcard_rate(int stars)
 {
     s_endcard_stars = stars;
+    bool saved = false;
     if (s_doc_path[0] && picco_sd_mounted()) {
         mkdir("/sdcard/.picco_state", 0775);
-        FILE *f = fopen("/sdcard/.picco_state/ratings.txt", "ab");
+        FILE *f = fopen("/sdcard/.picco_state/ratings.txt", "ab+");
         if (f) {
-            fprintf(f, "%d\t%s\n", stars, s_doc_path);
-            fclose(f);
+            /* Torn tail would glue this rating onto the partial line. */
+            saved = true;
+            if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+                fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+                saved = fputc('\n', f) != EOF;
+            if (saved)
+                saved = fprintf(f, "%d\t%s\n", stars, s_doc_path) >= 0;
+            if (fclose(f) != 0) saved = false;
         }
     }
     char msg[48];
-    snprintf(msg, sizeof(msg), "Rated %d star%s", stars, stars == 1 ? "" : "s");
+    if (saved)
+        snprintf(msg, sizeof(msg), "Rated %d star%s", stars, stars == 1 ? "" : "s");
+    else
+        strlcpy(msg, "Couldn't save rating", sizeof(msg));
     toast(msg);
     request_draw();
 }

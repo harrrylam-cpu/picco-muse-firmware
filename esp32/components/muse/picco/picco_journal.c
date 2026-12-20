@@ -123,9 +123,16 @@ bool picco_journal_append(const char *file,
     if (!file || !e || e->path_hash == 0) return false;
     char line[96];
     if (picco_journal_format(e, line, sizeof(line)) == 0) return false;
-    FILE *f = fopen(file, "ab");
+    FILE *f = fopen(file, "ab+");
     if (!f) return false;
-    bool ok = fputs(line, f) >= 0;
+    /* Torn last line (crash mid-append, USB edit without final
+     * newline): start fresh or this entry glues onto the tail and
+     * parse rejects both. Append mode still writes at the end. */
+    bool ok = true;
+    if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0 &&
+        fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+        ok = fputc('\n', f) != EOF;
+    if (ok) ok = fputs(line, f) >= 0;
     if (fclose(f) != 0) ok = false;
     return ok;
 }

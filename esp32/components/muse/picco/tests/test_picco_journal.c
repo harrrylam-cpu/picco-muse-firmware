@@ -108,6 +108,28 @@ int main(void)
     assert(picco_journal_parse(strict, strlen(strict), entries, 8) == 1);
     assert(entries[0].path_hash == 0xbbbb0004u);
 
+    /* Append after a torn tail starts a fresh line: the new entry
+     * must survive parse instead of gluing onto the partial line. */
+    const char *tmp2 = "/tmp/picco_journal_test.txt";
+    FILE *tf = fopen(tmp2, "wb");
+    assert(tf);
+    fputs("cccc0001 256 10", tf);   /* crash mid-append: no newline */
+    assert(fclose(tf) == 0);
+    picco_journal_entry_t app = {0xcccc0002u, PICCO_LIBIDX_F_FAV, 55, 3, 9000};
+    assert(picco_journal_append(tmp2, &app));
+    assert(picco_journal_append(tmp2, &app));   /* clean tail: no blank line */
+    tf = fopen(tmp2, "rb");
+    assert(tf);
+    char buf2[256];
+    size_t got = fread(buf2, 1, sizeof(buf2) - 1, tf);
+    fclose(tf);
+    buf2[got] = '\0';
+    assert(strstr(buf2, "\n\n") == NULL);
+    assert(picco_journal_parse(buf2, got, entries, 8) == 1);
+    assert(entries[0].path_hash == 0xcccc0002u);
+    assert(entries[0].flags & PICCO_LIBIDX_F_FAV);
+    remove(tmp2);
+
     printf("all picco_journal tests passed\n");
     return 0;
 }
