@@ -8983,7 +8983,23 @@ static void render_app(Screen &screen)
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
         const char *text = picco_store_text_for("weather");
         const int wy = 392;   /* weather above, dashboard below */
-        if (text[0]) draw_page(18, 96, g_w - 36, FONT_M16, text, 12, 6);
+        /* weatherText_ emits 13 lines (city..Updated); the old
+         * 12-line cap at y=96/6px spacing hid "Updated h:mm", so a
+         * stale saved copy looked fresh. Start higher, tighten
+         * spacing, and cap by what fits above the divider so a
+         * wrapped day line still can't draw over it. */
+        if (text[0]) {
+            const int lh = line_height(FONT_M16);
+            int top = 88, space = 2;
+            int wlines = (wy + 8 - top - lh) / (lh + space) + 1;
+            if (wlines < 13) {   /* taller font metrics: squeeze */
+                top = 84;
+                space = 0;
+                wlines = (wy + 8 - top - lh) / lh + 1;
+            }
+            if (wlines < 1) wlines = 1;
+            draw_page(18, top, g_w - 36, FONT_M16, text, wlines, space);
+        }
         else if (!st.busy)
             draw_wrapped(30, 140, g_w - 60, FONT_M16,
                          "No saved weather yet. Tap to load it.",
