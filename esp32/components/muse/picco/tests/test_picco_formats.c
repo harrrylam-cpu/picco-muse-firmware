@@ -168,6 +168,23 @@ int main(void)
     assert(picco_cbz_cap_count(-3, &trunc) == 0 && !trunc);
     assert(picco_cbz_cap_count(2000, NULL) == 1024);
 
+    /* CBZ page renderable: only JPEG/PNG the decoder takes, via an
+     * extractable entry. WebP/BMP pages, oversize, encrypted, and
+     * unsupported-method entries can never show, so the chapter must
+     * not mark itself finished over them. */
+    assert(picco_cbz_page_renderable("ch/001.jpg", 8, 0, 100, 200));
+    assert(picco_cbz_page_renderable("001.JPEG", 0, 0, 200, 200));
+    assert(picco_cbz_page_renderable("001.png", 8, 0, 100, 200));
+    assert(!picco_cbz_page_renderable("001.webp", 8, 0, 100, 200));
+    assert(!picco_cbz_page_renderable("001.bmp", 8, 0, 100, 200));
+    assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 100, 8u * 1024u * 1024u + 1u));
+    assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 8u * 1024u * 1024u + 1u, 200));
+    assert(!picco_cbz_page_renderable("001.jpg", 8, 1, 100, 200));   /* encrypted */
+    assert(!picco_cbz_page_renderable("001.jpg", 9, 0, 100, 200));   /* method */
+    assert(!picco_cbz_page_renderable("001.jpg", 0, 0, 100, 200));   /* stored size mismatch */
+    assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 0, 0));       /* empty */
+    assert(!picco_cbz_page_renderable(NULL, 8, 0, 100, 200));
+
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
      * re-recorded after a neighbour was cleared). */

@@ -1192,7 +1192,7 @@ void picco_fmt_forget(const char *src_path)
 static picco_zip_t s_cbz;
 static int *s_cbz_pages; /* entry indexes, natural-sorted */
 static int s_cbz_count;
-static bool s_cbz_truncated;   /* image pages past PICCO_CBZ_MAX_PAGES */
+static bool s_cbz_truncated;   /* pages past the cap, or kept pages that can never render */
 
 static bool is_image_name(const char *n)
 {
@@ -1253,6 +1253,20 @@ esp_err_t picco_cbz_open(const char *path)
     if (s_cbz_truncated)
         ESP_LOGW(TAG, "%s: %d image pages, keeping first %d", path, s_cbz_count, capped);
     s_cbz_count = capped;
+    /* Kept pages that can never render (WebP/BMP, oversize, encrypted,
+     * unsupported method) are unseen pages, same as the folder path's
+     * unrenderable images: report truncated so the last kept page
+     * cannot mark the chapter finished/.mread at open. */
+    for (int i = 0; i < s_cbz_count; ++i) {
+        const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[i]];
+        if (!picco_cbz_page_renderable(e->name, e->method, e->flags,
+                                       e->csize, e->usize)) {
+            if (!s_cbz_truncated)
+                ESP_LOGW(TAG, "%s: page %s can never render", path, e->name);
+            s_cbz_truncated = true;
+            break;
+        }
+    }
     return ESP_OK;
 }
 

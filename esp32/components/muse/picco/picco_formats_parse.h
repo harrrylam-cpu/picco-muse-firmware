@@ -317,6 +317,41 @@ static inline int picco_cbz_cap_count(int count, bool *truncated)
     return count > PICCO_CBZ_MAX_PAGES ? PICCO_CBZ_MAX_PAGES : count;
 }
 
+/* A kept CBZ page can actually show: JPEG/PNG (the page decoder takes
+ * nothing else — WebP/BMP entries are listed but refused at render)
+ * in an entry picco_zip_extract will serve (stored/deflate, not
+ * encrypted, sizes within PICCO_ZIP_MAX_ENTRY_BYTES, stored sizes
+ * agreeing, non-empty). A chapter holding a page that fails this has
+ * unseen pages, so it must report truncated like the folder path
+ * does for unrenderable images — otherwise its last kept page marks
+ * it finished and Delete-all-read takes pages never seen. */
+static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
+                                             uint16_t flags, uint32_t csize,
+                                             uint32_t usize)
+{
+    if (!name || !name[0]) return false;
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++)
+        if (*p == '.') dot = p;
+    if (!dot || dot == name) return false;
+    char ext[6];
+    size_t el = strlen(dot);
+    if (el >= sizeof(ext)) return false;
+    for (size_t i = 0; i < el; i++) {
+        char c = dot[i];
+        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    ext[el] = '\0';
+    if (strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") && strcmp(ext, ".png"))
+        return false;
+    if (method != 0 && method != 8) return false;
+    if (flags & 0x1) return false;   /* encrypted */
+    if (usize == 0 || csize == 0) return false;
+    if (usize > 8u * 1024u * 1024u || csize > 8u * 1024u * 1024u) return false;
+    if (method == 0 && csize != usize) return false;
+    return true;
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure
