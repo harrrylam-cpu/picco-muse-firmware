@@ -52,6 +52,14 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
     return false;
 }
 
+const char *picco_comics_bad_reason(const char *reason)
+{
+    if (!reason || !reason[0] || strstr(reason, "didn't decode") ||
+        strstr(reason, "decode failed") || strstr(reason, "Couldn't show"))
+        return "Image format the Picco can't show";
+    return reason;
+}
+
 void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
 {
     if (!out || cap == 0) return;
@@ -1088,8 +1096,7 @@ static void write_bad(int num, const char *reason)
         return;
     FILE *f = fopen(part, "wb");
     if (!f) return;
-    const char *r = reason && reason[0] ? reason
-                                        : "Image format the Picco can't show";
+    const char *r = picco_comics_bad_reason(reason);
     bool ok = fprintf(f, "%.90s\n", r) > 0;
     if (fclose(f) != 0) ok = false;
     if (!ok || !rename_swap(part, path))

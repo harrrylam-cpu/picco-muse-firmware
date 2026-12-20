@@ -299,6 +299,20 @@ int main(void)
                                      url, sizeof(url)));
         CHECK(!picco_comics_og_image(NULL, url, sizeof(url)));
     }
+    /* .bad reasons must survive read_bad's legacy-poison purge:
+     * a fresh "didn't decode" verdict is stored canonically, or
+     * the negative cache erases itself and every revisit
+     * re-downloads/re-decodes the same undecodable strip. */
+    CHECK(strcmp(picco_comics_bad_reason("This comic didn't decode"),
+                 "Image format the Picco can't show") == 0);
+    CHECK(strcmp(picco_comics_bad_reason("decode failed"),
+                 "Image format the Picco can't show") == 0);
+    CHECK(strcmp(picco_comics_bad_reason(NULL),
+                 "Image format the Picco can't show") == 0);
+    CHECK(strcmp(picco_comics_bad_reason(""),
+                 "Image format the Picco can't show") == 0);
+    CHECK(strcmp(picco_comics_bad_reason("Image too large to show"),
+                 "Image too large to show") == 0);
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
 

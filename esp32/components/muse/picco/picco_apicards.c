@@ -1022,7 +1022,7 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
     [PICCO_API_AIR] = {
         "/sdcard/.picco_state/card-air.txt",
         "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=49.28&longitude=-123.12"
-        "&current=us_aqi,pm2_5,uv_index",
+        "&current=us_aqi,pm2_5,uv_index&timezone=America%2FVancouver",
         3600, picco_api_parse_air,
     },
     [PICCO_API_MARKETS] = {

@@ -50,6 +50,14 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap);
  * leaving tofu (title/alt truncation). Pure, host-tested. */
 void picco_comics_copy_utf8(char *out, size_t cap, const char *src);
 
+/* Canonical .bad (negative-cache) reason. Legacy .bad files from
+ * the broken-inflate build hold generic decode verdicts and are
+ * purged on read so good strips retry; a fresh verdict stored
+ * verbatim in that wording would purge itself the same way and
+ * re-download/re-decode forever. Map those (and empty) to the
+ * format verdict that stays cached. Pure, host-tested. */
+const char *picco_comics_bad_reason(const char *reason);
+
 /* Parse a cache filename: "<num>.jpg|jpeg|png" (image),
  * "<num>.json" (sidecar) or "<num>.bad" (negative cache: the image
  * can't be shown, reason inside). Returns false for anything else
