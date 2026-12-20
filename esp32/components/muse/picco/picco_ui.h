@@ -22,6 +22,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0); /* x0/y0: swipe start */
 /* Drawing pad drag: touch task queues throttled moves only while the
  * pad is up; a drag stroke never becomes a tap/swipe. */
 bool picco_hub_wants_drag(void);
+bool picco_hub_wants_drag_at(int x, int y);
 void picco_hub_drag(int x, int y, bool down);
 /* Navigation changed under a drag-owned finger: drop the drag state
  * without firing a tap/pan/render on the new page. */

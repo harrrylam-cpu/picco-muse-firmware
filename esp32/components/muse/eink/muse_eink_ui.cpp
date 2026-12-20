@@ -197,7 +197,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
 #if CONFIG_MUSE_PICCO_HUB
         /* Drag ownership is decided once, here at touch-down: a page
          * change mid-gesture must not start/stop move samples. */
-        t.drag = !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag();
+        t.drag = !t.swallow && !t.mic && muse_eink::picco_hub_wants_drag_at(t.x, t.y);
 #endif
     }
     if (!down && t.was_down && t.mic) {
@@ -1037,7 +1037,7 @@ static void handle_touch(void)
 #if CONFIG_MUSE_PICCO_HUB
             if (picco_drag_owner_feed(
                     &drag_owner, true, false,
-                    muse_eink::picco_hub_wants_drag(), true) ==
+                    muse_eink::picco_hub_wants_drag_at(e.x, e.y), true) ==
                 PICCO_DRAG_START)
                 muse_eink::picco_hub_drag(e.x, e.y, true);
 #endif

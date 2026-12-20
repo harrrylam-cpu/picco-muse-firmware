@@ -667,6 +667,14 @@ static bool read_bad(int num, char *err, size_t err_cap)
     fclose(f);
     line[n] = '\0';
     line[strcspn(line, "\r\n")] = '\0';
+    /* A generic decode verdict from the broken-inflate build
+     * (dd3922c) poisoned good strips forever: purge and retry.
+     * Real format verdicts ("can't show") stay negative-cached. */
+    if (strstr(line, "didn't decode") || strstr(line, "decode failed") ||
+        strstr(line, "Couldn't show")) {
+        remove(path);
+        return false;
+    }
     /* Torn .bad: controls/invalid UTF-8 must not tofu the status. */
     if (err && err_cap) {
         picco_comics_copy_utf8(err, err_cap, line);

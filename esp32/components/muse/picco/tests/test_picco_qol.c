@@ -99,18 +99,21 @@ int main(void)
     assert(picco_qol_turn_fold(0) > 0 && picco_qol_turn_fold(2) > 0);
     assert(picco_qol_turn_fold(3) == 0 && picco_qol_turn_fold(-1) == 0);
 
-    assert(picco_qol_resume_page(24));       /* Tetris */
-    assert(picco_qol_resume_page(16));       /* mini-app */
+    assert(!picco_qol_resume_page(24));      /* Tetris: wake Home */
+    assert(!picco_qol_resume_page(16));      /* mini-app: wake Home */
     assert(!picco_qol_resume_page(0));       /* Home */
     assert(!picco_qol_resume_page(30));      /* BT Remote: no silent BLE */
     assert(!picco_qol_resume_page(38));      /* Glasses: no silent BLE */
-    assert(picco_qol_resume_page(39));       /* Reddit picker resumes */
-    assert(picco_qol_resume_page(41));       /* Play hub */
-    assert(picco_qol_resume_page(42));       /* Photos hub */
-    assert(picco_qol_resume_page(43));       /* Journal hub */
+    assert(picco_qol_resume_page(39));       /* Reddit resumes */
+    assert(picco_qol_resume_page(2));        /* reader resumes */
+    assert(picco_qol_resume_page(3));        /* manga resumes */
+    assert(!picco_qol_resume_page(33));      /* Drawing: wake Home */
+    assert(!picco_qol_resume_page(41));      /* Play hub: wake Home */
+    assert(!picco_qol_resume_page(42));      /* Photos/Drawing: wake Home */
+    assert(!picco_qol_resume_page(43));      /* Journal hub: wake Home */
     assert(picco_qol_resume_page(4));        /* Dash News wakes */
-    assert(picco_qol_resume_page(11));       /* Settings wakes */
-    assert(picco_qol_resume_page(22));       /* MangaDex wakes */
+    assert(!picco_qol_resume_page(11));      /* Settings: wake Home */
+    assert(!picco_qol_resume_page(22));      /* MangaDex: wake Home */
     assert(!picco_qol_resume_page(8));       /* Keyboard never */
     assert(!picco_qol_resume_page(12));      /* Sleep never */
     assert(!picco_qol_resume_page(9));       /* Boot */

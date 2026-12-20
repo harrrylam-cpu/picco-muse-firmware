@@ -510,6 +510,8 @@ static esp_err_t md_http_ev(esp_http_client_event_t *evt)
 #define MD_AUTH_URL "https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token"
 static EXT_RAM_BSS_ATTR char s_md_token[2048];
 static int64_t s_md_token_exp_us;
+static int64_t s_md_auth_retry_us;  /* login failed: guest until then */
+static bool s_md_guest_note;        /* last fetch fell back to guest */
 
 bool picco_md_has_creds(void)
 {
@@ -619,7 +621,13 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     int rc = md_read_creds(cid, secret, user, pass);
     if (rc == 0) { *guest = true; return NULL; }
     if (rc < 0) {
-        md_err(err, err_cap, "mangadex.txt needs 4 lines: id/secret/user/pass");
+        /* Malformed creds must not blank public browsing either. */
+        s_md_guest_note = true;
+        *guest = true;
+        return NULL;
+    }
+    if (esp_timer_get_time() < s_md_auth_retry_us) {
+        *guest = true;   /* recent login failure: browse as guest */
         return NULL;
     }
     char e1[480], e2[480], e3[288], e4[480];
@@ -640,10 +648,11 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     memset(user,0,sizeof(user)); memset(pass,0,sizeof(pass));
     if (!enc_ok || w >= 2048) {
         free(form);
-        md_err(err, err_cap, "MangaDex credentials too long");
+        s_md_guest_note = true;
+        *guest = true;
         return NULL;
     }
-    if (!form) { md_err(err, err_cap, "Out of memory"); return NULL; }
+    if (!form) { *guest = true; return NULL; }
     static const char *alpn[] = {"http/1.1", NULL};
     md_body_t body = {0};
     /* Small reply, 30 s per-op timeout: 45 s wall clock is generous
@@ -679,6 +688,9 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
             snprintf(err, err_cap, "MangaDex login failed HTTP %d - check mangadex.txt", code);
         free(body.buf);
         s_md_token[0] = '\0';
+        s_md_auth_retry_us = esp_timer_get_time() + 300000000LL;
+        s_md_guest_note = true;
+        *guest = true;   /* public browsing continues as guest */
         return NULL;
     }
     cJSON *root = cJSON_Parse(body.buf);
@@ -694,6 +706,9 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     if (!tok_ok) {
         if (root) cJSON_Delete(root);
         md_err(err, err_cap, "MangaDex login bad reply");
+        s_md_auth_retry_us = esp_timer_get_time() + 300000000LL;
+        s_md_guest_note = true;
+        *guest = true;
         return NULL;
     }
     strlcpy(s_md_token, tok->valuestring, sizeof(s_md_token));
@@ -707,6 +722,7 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     s_md_token_exp_us = esp_timer_get_time() +
                         (int64_t)cache_secs * 1000000;
     cJSON_Delete(root);
+    s_md_guest_note = false;
     ESP_LOGI(MD_TAG, "auth ok, token cached RAM");
     return s_md_token;
 }
@@ -731,6 +747,12 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
     bool guest = false;
     const char *tok = md_token(&guest, err, err_cap);
     if (!tok && !guest) return NULL;
+    if (!tok && strstr(url, "/user/")) {
+        md_err(err, err_cap,
+               "MangaDex login failed - Follows needs sign-in; "
+               "browsing as guest, auth retries in a few minutes");
+        return NULL;
+    }
     if (picco_http_deadline_expired(deadline_us)) {
         md_err(err, err_cap, "MangaDex timed out - check Wi-Fi, tap again");
         return NULL;
@@ -1119,6 +1141,12 @@ int picco_md_search(const char *query, picco_md_series_t *out,
         return -1;
     }
     return md_series_list(url, out, max_out, err, err_cap);
+}
+
+bool picco_md_login_failed(void)
+{
+    return s_md_guest_note &&
+           esp_timer_get_time() < s_md_auth_retry_us;
 }
 
 int picco_md_follows(picco_md_series_t *out, size_t max_out,

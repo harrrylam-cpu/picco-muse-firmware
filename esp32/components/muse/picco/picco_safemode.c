@@ -21,7 +21,7 @@ static const char *TAG = "picco.safe";
 #define GPIO_BTN_UP   GPIO_NUM_21
 /* Held this long through hub setup = deliberate. A wake-up tap is
  * released long before this; only a held button delays start-up. */
-#define FORCE_HOLD_MS 1200
+#define FORCE_HOLD_MS 700
 
 static bool s_active;
 static bool s_cleared;        /* counter already cleared this boot */

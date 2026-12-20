@@ -759,39 +759,88 @@ static char s_reddit_search_query[48];
 static bool s_reddit_show_results = false;
 /* Tap-only suggested subreddits (Harry: no typing). Categories:
  * 1 Fun, 2 Manga, 3 Tech, 4 News, 5 Local/Life; 0 = All (+recent). */
-struct RedditSugg { const char *label; const char *sub; int mode; int cat; };
+struct RedditSugg { const char *label; const char *sub; int mode; int cat; int pop_k; bool local; };
+/* pop_k = approx subscribers (thousands), for top-first order.
+ * cat 6 Adult: only under its labelled chip, never in All. */
 static const RedditSugg REDDIT_SUGG[] = {
-    {"AskReddit","AskReddit",PICCO_REDDIT_ASK,1},{"pics","pics",PICCO_REDDIT_PICS,1},
-    {"aww","aww",PICCO_REDDIT_PICS,1},{"funny","funny",PICCO_REDDIT_PICS,1},
-    {"TIL","todayilearned",PICCO_REDDIT_ASK,1},{"mildly","mildlyinteresting",PICCO_REDDIT_PICS,1},
-    {"damn","damnthatsinteresting",PICCO_REDDIT_PICS,1},{"wholesome","wholesomememes",PICCO_REDDIT_PICS,1},
-    {"memes","memes",PICCO_REDDIT_PICS,1},{"satisfying","oddlysatisfying",PICCO_REDDIT_PICS,1},
-    {"eyebleach","eyebleach",PICCO_REDDIT_PICS,1},{"explain","explainlikeimfive",PICCO_REDDIT_ASK,1},
-    {"manga","manga",PICCO_REDDIT_ASK,2},{"anime","anime",PICCO_REDDIT_ASK,2},
-    {"manhwa","manhwa",PICCO_REDDIT_ASK,2},{"lightnovels","LightNovels",PICCO_REDDIT_ASK,2},
-    {"collectors","MangaCollectors",PICCO_REDDIT_PICS,2},{"OnePiece","OnePiece",PICCO_REDDIT_ASK,2},
-    {"Berserk","Berserk",PICCO_REDDIT_ASK,2},{"ChainsawMan","ChainsawMan",PICCO_REDDIT_ASK,2},
-    {"Jujutsu","Jujutsufolk",PICCO_REDDIT_ASK,2},{"Naruto","Naruto",PICCO_REDDIT_ASK,2},
-    {"anime pics","awwnime",PICCO_REDDIT_PICS,2},{"figures","AnimeFigures",PICCO_REDDIT_PICS,2},
-    {"tech","technology",PICCO_REDDIT_ASK,3},{"gaming","gaming",PICCO_REDDIT_ASK,3},
-    {"pcgaming","pcgaming",PICCO_REDDIT_ASK,3},{"Switch","NintendoSwitch",PICCO_REDDIT_ASK,3},
-    {"PS5","PS5",PICCO_REDDIT_ASK,3},{"SteamDeck","SteamDeck",PICCO_REDDIT_ASK,3},
-    {"apple","apple",PICCO_REDDIT_ASK,3},{"android","Android",PICCO_REDDIT_ASK,3},
-    {"gadgets","gadgets",PICCO_REDDIT_ASK,3},{"future","Futurology",PICCO_REDDIT_ASK,3},
-    {"programming","programming",PICCO_REDDIT_ASK,3},{"AI","artificial",PICCO_REDDIT_ASK,3},
-    {"worldnews","worldnews",PICCO_REDDIT_ASK,4},{"news","news",PICCO_REDDIT_ASK,4},
-    {"science","science",PICCO_REDDIT_ASK,4},{"canada","canada",PICCO_REDDIT_ASK,4},
-    {"space","space",PICCO_REDDIT_ASK,4},{"history","history",PICCO_REDDIT_ASK,4},
-    {"economics","Economics",PICCO_REDDIT_ASK,4},{"environment","environment",PICCO_REDDIT_ASK,4},
-    {"vancouver","vancouver",PICCO_REDDIT_ASK,5},{"BC","britishcolumbia",PICCO_REDDIT_ASK,5},
-    {"richmond","richmondbc",PICCO_REDDIT_ASK,5},{"books","books",PICCO_REDDIT_ASK,5},
-    {"movies","movies",PICCO_REDDIT_ASK,5},{"music","music",PICCO_REDDIT_ASK,5},
-    {"food","food",PICCO_REDDIT_PICS,5},{"cooking","Cooking",PICCO_REDDIT_ASK,5},
-    {"fitness","fitness",PICCO_REDDIT_ASK,5},{"money","PersonalFinanceCanada",PICCO_REDDIT_ASK,5},
-    {"travel","travel",PICCO_REDDIT_ASK,5},{"DIY","DIY",PICCO_REDDIT_PICS,5},
+    {"vancouver","vancouver",PICCO_REDDIT_ASK,5,520,true}, {"BC","britishcolumbia",PICCO_REDDIT_ASK,5,210,true},
+    {"richmond","richmondbc",PICCO_REDDIT_ASK,5,18,true}, {"canada","canada",PICCO_REDDIT_ASK,4,3800,true},
+    {"VanFood","vancouverfood",PICCO_REDDIT_PICS,5,45,true}, {"VanJobs","vancouverjobs",PICCO_REDDIT_ASK,5,12,true},
+    {"BC Parks","bcparks",PICCO_REDDIT_PICS,5,9,true}, {"Canucks","canucks",PICCO_REDDIT_ASK,5,190,true},
+    {"Whitecaps","whitecapsfc",PICCO_REDDIT_ASK,5,28,true}, {"Lions","bclions",PICCO_REDDIT_ASK,5,14,true},
+    {"UBC","UBC",PICCO_REDDIT_ASK,5,95,true}, {"SFU","sfu",PICCO_REDDIT_ASK,5,32,true},
+    {"VanHousing","vancouverhousing",PICCO_REDDIT_ASK,5,22,true}, {"BC Ferries","bcferries",PICCO_REDDIT_ASK,5,6,true},
+    {"VanTransit","vancouvertransit",PICCO_REDDIT_ASK,5,8,true}, {"VanEvents","vancouverevents",PICCO_REDDIT_ASK,5,15,true},
+    {"AskVan","AskVancouver",PICCO_REDDIT_ASK,5,40,true}, {"VanPhotos","vancouverphotos",PICCO_REDDIT_PICS,5,11,true},
+    {"RichmondFood","richmondfood",PICCO_REDDIT_PICS,5,4,true}, {"Steveston","steveston",PICCO_REDDIT_PICS,5,3,true},
+    {"Burnaby","burnaby",PICCO_REDDIT_ASK,5,25,true}, {"SurreyBC","SurreyBC",PICCO_REDDIT_ASK,5,30,true},
+    {"VictoriaBC","VictoriaBC",PICCO_REDDIT_ASK,5,85,true}, {"Kelowna","kelowna",PICCO_REDDIT_ASK,5,35,true},
+    {"CanadaNews","CanadaPolitics",PICCO_REDDIT_ASK,4,260,true}, {"PersonalFinanceCA","PersonalFinanceCanada",PICCO_REDDIT_ASK,5,420,true},
+    {"funny","funny",PICCO_REDDIT_PICS,1,58000,false}, {"AskReddit","AskReddit",PICCO_REDDIT_ASK,1,47000,false},
+    {"pics","pics",PICCO_REDDIT_PICS,1,31000,false}, {"aww","aww",PICCO_REDDIT_PICS,1,38000,false},
+    {"memes","memes",PICCO_REDDIT_PICS,1,34000,false}, {"TIL","todayilearned",PICCO_REDDIT_ASK,1,34000,false},
+    {"explain","explainlikeimfive",PICCO_REDDIT_ASK,1,24000,false}, {"mildly","mildlyinteresting",PICCO_REDDIT_PICS,1,24000,false},
+    {"damn","damnthatsinteresting",PICCO_REDDIT_PICS,1,19000,false}, {"wholesome","wholesomememes",PICCO_REDDIT_PICS,1,16000,false},
+    {"satisfying","oddlysatisfying",PICCO_REDDIT_PICS,1,13000,false}, {"eyebleach","eyebleach",PICCO_REDDIT_PICS,1,9000,false},
+    {"interesting","interestingasfuck",PICCO_REDDIT_PICS,1,14000,false}, {"nextlevel","nextfuckinglevel",PICCO_REDDIT_PICS,1,11000,false},
+    {"Unexpected","Unexpected",PICCO_REDDIT_PICS,1,9000,false}, {"facepalm","facepalm",PICCO_REDDIT_PICS,1,8000,false},
+    {"NoStupidQ","NoStupidQuestions",PICCO_REDDIT_ASK,1,6000,false}, {"showerthoughts","Showerthoughts",PICCO_REDDIT_ASK,1,32000,false},
+    {"lifehacks","lifehacks",PICCO_REDDIT_PICS,1,7000,false}, {"dataisbeautiful","dataisbeautiful",PICCO_REDDIT_PICS,1,24000,false},
+    {"MapPorn","MapPorn",PICCO_REDDIT_PICS,1,3000,false}, {"EarthPorn","EarthPorn",PICCO_REDDIT_PICS,1,25000,false},
+    {"CozyPlaces","CozyPlaces",PICCO_REDDIT_PICS,1,4000,false}, {"aww2","rarepuppers",PICCO_REDDIT_PICS,1,4500,false},
+    {"cats","cats",PICCO_REDDIT_PICS,1,7000,false}, {"dogs","dogs",PICCO_REDDIT_PICS,1,3000,false},
+    {"ContagiousLaughter","ContagiousLaughter",PICCO_REDDIT_PICS,1,6000,false}, {"MadeMeSmile","MadeMeSmile",PICCO_REDDIT_PICS,1,7000,false},
+    {"HumansBeingBros","HumansBeingBros",PICCO_REDDIT_PICS,1,8000,false}, {"BeAmazed","BeAmazed",PICCO_REDDIT_PICS,1,9000,false},
+    {"manga","manga",PICCO_REDDIT_ASK,2,9000,false}, {"anime","anime",PICCO_REDDIT_ASK,2,11000,false},
+    {"OnePiece","OnePiece",PICCO_REDDIT_ASK,2,4500,false}, {"Naruto","Naruto",PICCO_REDDIT_ASK,2,2500,false},
+    {"Berserk","Berserk",PICCO_REDDIT_ASK,2,900,false}, {"ChainsawMan","ChainsawMan",PICCO_REDDIT_ASK,2,800,false},
+    {"Jujutsu","Jujutsufolk",PICCO_REDDIT_ASK,2,700,false}, {"manhwa","manhwa",PICCO_REDDIT_ASK,2,600,false},
+    {"lightnovels","LightNovels",PICCO_REDDIT_ASK,2,400,false}, {"collectors","MangaCollectors",PICCO_REDDIT_PICS,2,300,false},
+    {"anime pics","awwnime",PICCO_REDDIT_PICS,2,2500,false}, {"figures","AnimeFigures",PICCO_REDDIT_PICS,2,350,false},
+    {"DragonBall","dbz",PICCO_REDDIT_ASK,2,1800,false}, {"AttackOnTitan","ShingekiNoKyojin",PICCO_REDDIT_ASK,2,1500,false},
+    {"DemonSlayer","KimetsuNoYaiba",PICCO_REDDIT_ASK,2,900,false}, {"MHA","BokuNoHeroAcademia",PICCO_REDDIT_ASK,2,1600,false},
+    {"SoloLeveling","sololeveling",PICCO_REDDIT_ASK,2,500,false}, {"TowerOfGod","TowerOfGod",PICCO_REDDIT_ASK,2,200,false},
+    {"manga recs","MangaRecommendations",PICCO_REDDIT_ASK,2,150,false}, {"animemes","Animemes",PICCO_REDDIT_PICS,2,3000,false},
+    {"gaming","gaming",PICCO_REDDIT_ASK,3,44000,false}, {"tech","technology",PICCO_REDDIT_ASK,3,15000,false},
+    {"pcgaming","pcgaming",PICCO_REDDIT_ASK,3,3500,false}, {"apple","apple",PICCO_REDDIT_ASK,3,4500,false},
+    {"android","Android",PICCO_REDDIT_ASK,3,3000,false}, {"Switch","NintendoSwitch",PICCO_REDDIT_ASK,3,5000,false},
+    {"PS5","PS5",PICCO_REDDIT_ASK,3,4000,false}, {"SteamDeck","SteamDeck",PICCO_REDDIT_ASK,3,900,false},
+    {"gadgets","gadgets",PICCO_REDDIT_ASK,3,2500,false}, {"future","Futurology",PICCO_REDDIT_ASK,3,20000,false},
+    {"programming","programming",PICCO_REDDIT_ASK,3,6500,false}, {"AI","artificial",PICCO_REDDIT_ASK,3,1200,false},
+    {"ChatGPT","ChatGPT",PICCO_REDDIT_ASK,3,7000,false}, {"singularity","singularity",PICCO_REDDIT_ASK,3,3500,false},
+    {"pcmasterrace","pcmasterrace",PICCO_REDDIT_PICS,3,13000,false}, {"buildapc","buildapc",PICCO_REDDIT_ASK,3,7000,false},
+    {"xbox","xbox",PICCO_REDDIT_ASK,3,5000,false}, {"nintendo","nintendo",PICCO_REDDIT_ASK,3,4500,false},
+    {"Steam","Steam",PICCO_REDDIT_ASK,3,4000,false}, {"Linux","linux",PICCO_REDDIT_ASK,3,1800,false},
+    {"worldnews","worldnews",PICCO_REDDIT_ASK,4,34000,false}, {"news","news",PICCO_REDDIT_ASK,4,28000,false},
+    {"science","science",PICCO_REDDIT_ASK,4,33000,false}, {"space","space",PICCO_REDDIT_ASK,4,27000,false},
+    {"history","history",PICCO_REDDIT_ASK,4,19000,false}, {"economics","Economics",PICCO_REDDIT_ASK,4,5500,false},
+    {"environment","environment",PICCO_REDDIT_ASK,4,1200,false}, {"UpliftingNews","UpliftingNews",PICCO_REDDIT_ASK,4,8000,false},
+    {"nottheonion","nottheonion",PICCO_REDDIT_ASK,4,6000,false}, {"TrueReddit","TrueReddit",PICCO_REDDIT_ASK,4,900,false},
+    {"geopolitics","geopolitics",PICCO_REDDIT_ASK,4,1500,false}, {"energy","energy",PICCO_REDDIT_ASK,4,800,false},
+    {"climate","climate",PICCO_REDDIT_ASK,4,600,false}, {"health","Health",PICCO_REDDIT_ASK,4,2000,false},
+    {"books","books",PICCO_REDDIT_ASK,5,26000,false}, {"movies","movies",PICCO_REDDIT_ASK,5,34000,false},
+    {"music","music",PICCO_REDDIT_ASK,5,35000,false}, {"food","food",PICCO_REDDIT_PICS,5,27000,false},
+    {"cooking","Cooking",PICCO_REDDIT_ASK,5,4800,false}, {"fitness","fitness",PICCO_REDDIT_ASK,5,12000,false},
+    {"travel","travel",PICCO_REDDIT_ASK,5,11000,false}, {"DIY","DIY",PICCO_REDDIT_PICS,5,24000,false},
+    {"personalfinance","personalfinance",PICCO_REDDIT_ASK,5,20000,false}, {"Frugal","Frugal",PICCO_REDDIT_ASK,5,2800,false},
+    {"gardening","gardening",PICCO_REDDIT_PICS,5,6500,false}, {"houseplants","houseplants",PICCO_REDDIT_PICS,5,2500,false},
+    {"coffee","Coffee",PICCO_REDDIT_ASK,5,900,false}, {"tea","tea",PICCO_REDDIT_ASK,5,700,false},
+    {"hiking","hiking",PICCO_REDDIT_PICS,5,1800,false}, {"camping","CampingandHiking",PICCO_REDDIT_PICS,5,900,false},
+    {"photography","photography",PICCO_REDDIT_ASK,5,5500,false}, {"GetMotivated","GetMotivated",PICCO_REDDIT_PICS,5,20000,false},
+    {"LifeProTips","LifeProTips",PICCO_REDDIT_ASK,5,24000,false}, {"YouShouldKnow","YouShouldKnow",PICCO_REDDIT_ASK,5,5000,false},
+    {"AskRedditAfterDark","AskRedditAfterDark",PICCO_REDDIT_ASK,6,1800,false}, {"gonewild","gonewild",PICCO_REDDIT_PICS,6,4200,false},
+    {"NSFW","NSFW",PICCO_REDDIT_PICS,6,3900,false}, {"RealGirls","RealGirls",PICCO_REDDIT_PICS,6,2600,false},
+    {"OnOff","OnOff",PICCO_REDDIT_PICS,6,2200,false}, {"BustyPetite","BustyPetite",PICCO_REDDIT_PICS,6,1600,false},
+    {"nsfw_gifs","nsfw_gifs",PICCO_REDDIT_PICS,6,2400,false}, {"holdthemoan","holdthemoan",PICCO_REDDIT_PICS,6,2100,false},
+    {"PetiteGoneWild","PetiteGoneWild",PICCO_REDDIT_PICS,6,1500,false}, {"asstastic","asstastic",PICCO_REDDIT_PICS,6,1900,false},
+    {"booty","booty",PICCO_REDDIT_PICS,6,1700,false}, {"curvy","curvy",PICCO_REDDIT_PICS,6,900,false},
+    {"gonewildcurvy","gonewildcurvy",PICCO_REDDIT_PICS,6,1100,false}, {"Amateur","Amateur",PICCO_REDDIT_PICS,6,1300,false},
+    {"milf","milf",PICCO_REDDIT_PICS,6,1400,false}, {"thick","thick",PICCO_REDDIT_PICS,6,1200,false},
+    {"GirlsFinishingTheJob","GirlsFinishingTheJob",PICCO_REDDIT_PICS,6,1000,false}, {"hentai","hentai",PICCO_REDDIT_PICS,6,2800,false},
+    {"ecchi","ecchi",PICCO_REDDIT_PICS,6,800,false}, {"rule34","rule34",PICCO_REDDIT_PICS,6,2000,false},
 };
-static const char *const REDDIT_SUGG_CATS[6] =
-    {"All","Fun","Manga","Tech","News","Local"};
+static const char *const REDDIT_SUGG_CATS[7] =
+    {"All","Fun","Manga","Tech","News","Local","Adult"};
 static int s_sugg_cat = 0, s_sugg_page = 0;
 static struct { char name[24]; int mode; } s_reddit_recent[4];
 static int s_reddit_recent_count = 0;
@@ -814,30 +863,68 @@ static bool sugg_is_recent(const char *sub)
         if (strcasecmp(s_reddit_recent[i].name, sub) == 0) return true;
     return false;
 }
-static int sugg_count(void)
+static bool sugg_is_adult_sub(const char *sub)
 {
-    int n = s_sugg_cat == 0 ? s_reddit_recent_count : 0;
     for (auto &e : REDDIT_SUGG)
-        if ((s_sugg_cat == 0 || e.cat == s_sugg_cat) &&
-            !(s_sugg_cat == 0 && sugg_is_recent(e.sub))) n++;
-    return n;
+        if (e.cat == 6 && strcasecmp(e.sub, sub) == 0) return true;
+    return false;
+}
+/* One cycle of suggestions, ordered: All = recent, then local
+ * (Vancouver/Richmond/BC/Canada) by subscribers, then top global
+ * by subscribers, Adult excluded. A category = its subs by
+ * subscribers (Local: local first). Paging past the cycle rotates
+ * it (offset per cycle) so More never ends and never repeats
+ * within a cycle (Harry: endless, top first, local prominent). */
+static int sugg_cycle(RedditSugg *out, int max_out)
+{
+    int idx[256]; int n = 0;
+    for (int i = 0; i < (int)(sizeof(REDDIT_SUGG)/sizeof(REDDIT_SUGG[0])) && n < 256; i++) {
+        const RedditSugg &e = REDDIT_SUGG[i];
+        if (s_sugg_cat == 0) {
+            if (e.cat == 6 || sugg_is_recent(e.sub)) continue;
+        } else if (e.cat != s_sugg_cat) continue;
+        idx[n++] = i;
+    }
+    for (int i = 1; i < n; i++) {   /* insertion sort: local, pop desc */
+        int v = idx[i], j = i - 1;
+        auto before = [](const RedditSugg &a, const RedditSugg &b) {
+            if (a.local != b.local) return a.local;
+            return a.pop_k > b.pop_k;
+        };
+        while (j >= 0 && before(REDDIT_SUGG[v], REDDIT_SUGG[idx[j]])) {
+            idx[j+1] = idx[j]; j--;
+        }
+        idx[j+1] = v;
+    }
+    int m = n < max_out ? n : max_out;
+    for (int i = 0; i < m; i++) out[i] = REDDIT_SUGG[idx[i]];
+    return m;
+}
+static int sugg_count(void)   /* one cycle; paging is endless */
+{
+    RedditSugg tmp[256];
+    return (s_sugg_cat == 0 ? s_reddit_recent_count : 0) +
+           sugg_cycle(tmp, 256);
 }
 static bool sugg_at(int pos, RedditSugg *out)
 {
+    if (pos < 0) return false;
     if (s_sugg_cat == 0 && pos < s_reddit_recent_count) {
         out->label = s_reddit_recent[pos].name;
         out->sub = s_reddit_recent[pos].name;
         out->mode = s_reddit_recent[pos].mode;
-        out->cat = 0;
+        out->cat = sugg_is_adult_sub(out->sub) ? 6 : 0;
+        out->pop_k = 0; out->local = false;
         return true;
     }
     if (s_sugg_cat == 0) pos -= s_reddit_recent_count;
-    for (auto &e : REDDIT_SUGG) {
-        if (s_sugg_cat != 0 && e.cat != s_sugg_cat) continue;
-        if (s_sugg_cat == 0 && sugg_is_recent(e.sub)) continue;
-        if (pos-- == 0) { *out = e; return true; }
-    }
-    return false;
+    RedditSugg cyc[256];
+    int n = sugg_cycle(cyc, 256);
+    if (n <= 0) return false;
+    int cycle = pos / n, at = pos % n;
+    int rot = n > 16 ? (cycle * 7) % n : 0;   /* rotate each cycle */
+    *out = cyc[(at + rot) % n];
+    return true;
 }
 static const char *reddit_sub_name(void)
 {
@@ -868,6 +955,13 @@ static int s_reddit_detail_count = 0;
 static int s_reddit_detail_offset = 0;  /* raw comments fetched (dupes incl.) */
 static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
 static bool s_reddit_detail_more = false;
+static bool s_reddit_pics_comments = false;  /* pics detail: comments
+                                              * view instead of image */
+static bool reddit_comments_view(void)
+{
+    return s_reddit_mode == PICCO_REDDIT_ASK ||
+           s_reddit_pics_comments;
+}
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
 static char s_reddit_status[128] = "Loading posts...";
@@ -1458,6 +1552,7 @@ static void note_page_turn(void);
 static void says_action(int row);
 static void puzzle_action(int row);
 static void draw_action(int row);
+static void kb_apply_suggestion(int idx);
 static void pomo_action(int row);
 static void highlights_action(int row);
 static bool pomo_tick(void);
@@ -2826,6 +2921,7 @@ static void save_ui_state(void)
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, "page", (uint8_t)p);
+    nvs_set_i64(h, "epoch", (int64_t)time(nullptr));
     nvs_set_u8(h, "lib", w.lib);
     nvs_set_str(h, "dir", w.dir);
     nvs_set_i16(h, "lfocus", w.lfocus);
@@ -2883,6 +2979,7 @@ static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int 
  * reopened at start-up either. */
 static uint8_t *s_manga_bw1;       /* the page on screen, 480x800 BW1 (PSRAM) */
 static bool s_manga_bw1_ok = false;
+static bool s_manga_dock_open = false;   /* Harry: controls behind a dock */
 static bool s_manga_zoom = false;  /* twice the size, a quarter at a time */
 static int s_zoom_q = 0;           /* legacy quarter (pan order) */
 static int s_zoom_cx = 500, s_zoom_cy = 500;  /* zoom centre, permille */
@@ -3167,10 +3264,39 @@ static HubPage s_open_return = HUB_HOME;
 static int64_t s_open_started_us = 0;
 static bool s_open_loading = false;   /* HUB_OPENING is loading, not the fan transition */
 
+/* Book crash quarantine: opening writes opening.txt; success or
+ * graceful failure clears it. If the device rebooted mid-open the
+ * file survives, boot moves that path to opening_bad.txt, and
+ * tapping it again fails gracefully instead of rebooting again. */
+static void open_quarantine_mark(const char *path)
+{
+    mkdir("/sdcard/.picco_state", 0775);
+    FILE *f = fopen("/sdcard/.picco_state/opening.txt", "w");
+    if (f) { fprintf(f, "%s\n", path); fclose(f); }
+}
+static void open_quarantine_clear(void)
+{
+    remove("/sdcard/.picco_state/opening.txt");
+}
+static bool open_quarantined(const char *path)
+{
+    FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
+    if (!f) return false;
+    char line[224];
+    bool bad = false;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strcmp(line, path) == 0) bad = true;
+    }
+    fclose(f);
+    return bad;
+}
 static void open_worker(void *)
 {
     s_open_guard = OPEN_GUARD_MAGIC;
+    open_quarantine_mark(s_open_path);
     s_open_err = picco_reader_open_text(s_open_path);
+    open_quarantine_clear();   /* graceful either way: not a crash */
     s_open_guard = 0;
     s_open_done = true;   /* publish last; hub_tick picks it up */
     request_draw();
@@ -3188,7 +3314,7 @@ static bool start_async_open(const char *path)
     s_open_done = false;
     s_open_err = ESP_OK;
     s_open_busy = true;
-    if (!picco_task_spawn(open_worker, "picco_open", 10240, nullptr, 3)) {
+    if (!picco_task_spawn(open_worker, "picco_open", 16384, nullptr, 3)  /* EPUB convert stack headroom */) {
         s_open_busy = false;
         strlcpy(s_doc_title, s_open_prev_title, sizeof(s_doc_title));
         return false;   /* caller falls back to the old synchronous open */
@@ -3206,6 +3332,10 @@ static bool start_async_open(const char *path)
  * >= 0 = explicit page (chapter jump / fresh download). */
 static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
+    if (!manga_dir && open_quarantined(path)) {
+        toast("That book crashed the Picco - not reopening it");
+        return false;
+    }
     if (show_now && !manga_dir && !picco_fmt_is_cbz(path) &&
         strncmp(path, "/sdcard/news/", 13) != 0 && start_async_open(path))
         return true;   /* accepted: hub_tick lands in the reader or reports why not */
@@ -3457,9 +3587,11 @@ static void load_ui_state(void)
             transient = true;
     };
     uint8_t page = HUB_HOME, lib = 0, hf = 0, manga = 0, fl = 50;
+    int64_t saved_epoch = 0;
     int16_t lf = 0, mpage = 0, pct = -1;
     size_t len;
     note(nvs_get_u8(h, "page", &page));
+    nvs_get_i64(h, "epoch", &saved_epoch);
     note(nvs_get_u8(h, "lib", &lib));
     len = sizeof(s_cur_dir);
     note(nvs_get_str(h, "dir", s_cur_dir, &len));
@@ -3517,13 +3649,23 @@ static void load_ui_state(void)
         ESP_LOGW("picco.hub", "resume load error: not saving over "
                               "stored state");
     }
+    /* Long sleep (>12 h) wakes to Home even from a reader page:
+     * picking it up next day, Home + Continue beats mid-page. */
+    {
+        int64_t now = (int64_t)time(nullptr);
+        if (saved_epoch > 1700000000 && now > saved_epoch + 12 * 3600 &&
+            page != HUB_HOME) {
+            ESP_LOGI("picco.hub", "long sleep: wake to Home");
+            page = HUB_HOME;
+        }
+    }
+    if (!picco_qol_resume_page(page) &&
+        page != HUB_LIST && page != HUB_TEXT_READ &&
+        page != HUB_MANGA_READ)
+        page = HUB_HOME;   /* dead-end/game/drawing: wake Home */
     s_resume_page = HUB_HOME;
     if (!picco_sd_mounted()) {
-        /* Wake to last page even card-out for plain pages. */
-        if (page == HUB_SYNC || page == HUB_FRONTLIGHT ||
-            page == HUB_CONNECT || page == HUB_SETTINGS ||
-            page == HUB_UPDATES)
-            s_resume_page = (HubPage)page;
+        /* Card-out wakes Home (dead-end pages don't resume). */
         return;
     }
 
@@ -3554,6 +3696,18 @@ static void load_ui_state(void)
     }
     if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
         s_open_guard = 0;
+        {   /* quarantine the exact book that crashed the open */
+            FILE *f = fopen("/sdcard/.picco_state/opening.txt", "r");
+            if (f) {
+                char line[224] = {0};
+                if (fgets(line, sizeof(line), f) && line[0]) {
+                    FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "a");
+                    if (b) { fputs(line, b); fclose(b); }
+                }
+                fclose(f);
+                remove("/sdcard/.picco_state/opening.txt");
+            }
+        }
         ESP_LOGW("picco.hub", "opening %s crashed last time: not reopening it", s_doc_path);
         forget_continue_doc();
         if (page == HUB_TEXT_READ || page == HUB_MANGA_READ) page = HUB_LIST;
@@ -3589,19 +3743,13 @@ static void load_ui_state(void)
             }
         }
         if (!opened && page == HUB_COMICS) { open_comics(); opened = true; }
-        if (!opened && page == HUB_PET) { pet_load(); enter_page(HUB_PET); opened = true; }
-        if (!opened && page == HUB_APPS) { open_apps_store(); opened = true; }
+        if (!opened && page == HUB_REDDIT) {
+            s_reddit_pick = true; enter_page(HUB_REDDIT); opened = true;
+        }
         /* Wake to last page (Harry): Dash News / Ask reopen their
          * cached state; plain pages resume as themselves. */
         if (!opened && page == HUB_MUSE_CHAT) { open_dash_news(false); opened = true; }
-        if (!opened && page == HUB_ASSIST) { opened = open_assistant(); }
-        if (!opened && (page == HUB_OPDS || page == HUB_MANGADEX ||
-                        page == HUB_SYNC || page == HUB_FRONTLIGHT ||
-                        page == HUB_CONNECT || page == HUB_SETTINGS ||
-                        page == HUB_UPDATES)) {
-            enter_page((HubPage)page);
-            opened = true;
-        }
+
         if (opened) s_resume_page = s_page;
     }
 }
@@ -5236,6 +5384,7 @@ static void open_reddit(int mode)
     s_reddit_mode = mode;
     s_reddit_pick = false;
     s_reddit_detail = false;
+    s_reddit_pics_comments = false;
     s_reddit_list_page = 0;
     s_reddit_detail_at = -1;
     s_reddit_detail_count = 0;
@@ -5262,6 +5411,7 @@ static void reddit_open_detail(int idx)
     s_reddit_detail_count = 0;
     s_reddit_detail_offset = 0;
     s_reddit_detail_more = false;
+    s_reddit_pics_comments = false;
     s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
@@ -5292,13 +5442,39 @@ static void reddit_close_detail(void)
     if (s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
         reddit_mark_read(s_reddit_posts[s_reddit_at]);
     s_reddit_detail = false;
+    s_reddit_pics_comments = false;
     s_reddit_sub = 0;
+    request_draw();
+}
+/* Pic post -> comments (Harry: "how to get comments?"): the
+ * Comments button (or tapping the pic) swaps the image for the
+ * same packed comment pages AskReddit uses - 32 batches, auto-load
+ * past comment 4, long comments continue. Pic button / Back
+ * returns to the image, which stays decoded. */
+static void reddit_toggle_pics_comments(void)
+{
+    if (!s_reddit_detail || s_reddit_mode != PICCO_REDDIT_PICS)
+        return;
+    /* Leaving comments is always allowed, even mid-fetch: the
+     * worker lands its batch in the buffer and the pic (still
+     * decoded) shows again; prefetch won't chain behind it. */
+    if (s_reddit_busy && !s_reddit_pics_comments) {
+        toast("Still loading...");
+        return;
+    }
+    s_reddit_pics_comments = !s_reddit_pics_comments;
+    s_reddit_sub = 0;
+    if (s_reddit_pics_comments && s_reddit_detail_count == 0) {
+        /* Retry stays armed if the job can't start right now. */
+        s_reddit_detail_more = true;
+        start_reddit_job(false, false, 0);
+    }
     request_draw();
 }
 static void reddit_more_comments(void)
 {
     if (!s_reddit_detail || s_reddit_busy ||
-        s_reddit_mode != PICCO_REDDIT_ASK) return;
+        !reddit_comments_view()) return;
     if (s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS) {
         toast("Comment limit reached");
         return;
@@ -5315,7 +5491,7 @@ static void reddit_more_comments(void)
 static void reddit_maybe_prefetch_comments(void)
 {
     if (!s_reddit_detail || s_reddit_busy ||
-        s_reddit_mode != PICCO_REDDIT_ASK || !s_reddit_detail_more ||
+        !reddit_comments_view() || !s_reddit_detail_more ||
         s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS)
         return;
     int n_segs = 0;
@@ -5459,11 +5635,8 @@ static void reddit_turn(int dir)
 {
     if (s_reddit_pick) {
         if (s_reddit_show_results) return;  /* don't page behind results */
-        int pages = (sugg_count() + 15) / 16;
-        if (pages < 1) pages = 1;
-        s_sugg_page += dir;
+        s_sugg_page += dir;   /* endless: cycles rotate, never ends */
         if (s_sugg_page < 0) s_sugg_page = 0;
-        if (s_sugg_page >= pages) s_sugg_page = pages - 1;
         request_draw();
         return;
     }
@@ -5476,7 +5649,7 @@ static void reddit_turn(int dir)
         return;
     }
     if (s_reddit_count <= 0) { start_reddit_job(true); return; }
-    bool ask = s_reddit_mode == PICCO_REDDIT_ASK;
+    bool ask = reddit_comments_view();
     if (!s_reddit_detail) {
         /* Headline list paging; endless append at the end. */
         int pages = (reddit_unread_count() +
@@ -5556,6 +5729,10 @@ static void reddit_turn(int dir)
     if (s_reddit_sub > 0) {
         s_reddit_sub--;
         request_draw();
+        return;
+    }
+    if (s_reddit_pics_comments) {
+        reddit_toggle_pics_comments();   /* Prev = back to the pic */
         return;
     }
     if (s_reddit_at > 0) {
@@ -5762,9 +5939,13 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
             int span_r = clk_left - (syncing ? 32 : 10);
             if (span_r < span_l + 40) span_r = span_l + 40;
             char tbuf[96];
-            ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title,
+            FontId tf = FONT_M20;
+            if (text_width(tf, title) > span_r - span_l) tf = FONT_M16;
+            if (text_width(tf, title) > span_r - span_l) tf = FONT_M14;
+            ellipsize_to(tbuf, sizeof(tbuf), tf, title,
                          span_r - span_l);
-            draw_text_centered((span_l + span_r) / 2, 16, FONT_M20, tbuf);
+            draw_text_centered((span_l + span_r) / 2,
+                               tf == FONT_M20 ? 16 : 20, tf, tbuf);
         }
         /* Header tap: quick settings (id 7, page-checked in
          * on_reader_menu; swipe down from the top does the same). */
@@ -5820,10 +6001,12 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
     } else {
         t.stroke(r, Paint::solid(Color::Black), 2, 12);
     }
-    int ty = r.y + (r.height - line_height(FONT_M16)) / 2;
+    FontId bf = FONT_M16;
+    if (text_width(bf, label) > r.width - 12) bf = FONT_M14;
+    int ty = r.y + (r.height - line_height(bf)) / 2;
     char lbuf[96];
-    ellipsize_to(lbuf, sizeof(lbuf), FONT_M16, label, r.width - 16);
-    draw_text_centered(r.x + r.width / 2, ty, FONT_M16, lbuf, filled ? Color::White : Color::Black);
+    ellipsize_to(lbuf, sizeof(lbuf), bf, label, r.width - 12);
+    draw_text_centered(r.x + r.width / 2, ty, bf, lbuf, filled ? Color::White : Color::Black);
     /* The touch target is bigger than the drawn button: fingers land low on
      * the bottom-row buttons (a log showed repeated taps at y=793 on a Next
      * button ending at y=788, all "nothing there"). Grow by 10 px a side,
@@ -8691,6 +8874,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     }
     if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(row); return; }
     if (s_page == HUB_OPDS) { opds_preset_tap(row); return; }
+    if (s_page == HUB_KEYBOARD && row >= 5 && row <= 7) {
+        kb_apply_suggestion(row - 5);   /* suggestion bar */
+        return;
+    }
     if (s_page == HUB_KEYBOARD && s_kb_target == KB_LIBRARY_SEARCH) {
         if (row >= 0 && row < 4 && s_search_top[row] >= 0)
             open_search_entry(s_search_top[row]);
@@ -8699,6 +8886,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_MANGA_READ && row >= 5 && row <= 8) {
         int count = picco_manga_page_count();
         int page = picco_manga_current_page();
+        if (row == 9) { s_manga_dock_open = !s_manga_dock_open; request_draw(); return; }
         if (row == 5) manga_seek_to(picco_manga_jump(page, -10, count));
         else if (row == 6)
             manga_seek_to(picco_manga_jump(page, 10, count));
@@ -8731,7 +8919,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
     if (s_page == HUB_REDDIT) {
-        if (s_reddit_pick && row >= 0 && row < 6) {
+        if (s_reddit_pick && row >= 0 && row < 7) {
             s_sugg_cat = row; s_sugg_page = 0;
             s_reddit_show_results = false;
             request_draw();
@@ -8744,6 +8932,8 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             reddit_close_detail();   /* read -> right column */
         else if (!s_reddit_pick && row == 6 && s_reddit_detail)
             reddit_more_comments();
+        else if (!s_reddit_pick && row == 7 && s_reddit_detail)
+            reddit_toggle_pics_comments();
         else if (!s_reddit_pick && row >= 2 && row <= 4) {
             if (s_reddit_busy) { toast("Still loading posts"); return; }
             if (s_reddit_sort == row - 2) return;  /* no refetch */
@@ -8815,8 +9005,25 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             char sugg[4][72];
             int k = assist_suggestions(sugg);
             if (row - n < k) {
-                assist_send(s_assist_answering ? "follow" : "ask", sugg[row - n]);
-                request_draw();
+                const char *q = sugg[row - n];
+                if (!s_assist_answering &&
+                    strcmp(q, "Story mode") == 0) {
+                    open_story(PICCO_STORY_MODE_STORY);
+                } else if (!s_assist_answering &&
+                           strcmp(q, "AI Manga mode") == 0) {
+                    open_story(PICCO_STORY_MODE_MANGA);
+                } else if (!s_assist_answering &&
+                           strncmp(q, "Translate this page:", 20) == 0) {
+                    assist_send(strstr(q, "Cantonese")
+                                    ? "translate-yue" : "translate-en",
+                                strstr(q, "Cantonese")
+                                    ? "Translate this page into Cantonese. Traditional characters first, then Jyutping with tone numbers, line by line. Plain text."
+                                    : "Translate this page into plain English. If it is already English, rewrite it simply. Plain text.");
+                    request_draw();
+                } else {
+                    assist_send(s_assist_answering ? "follow" : "ask", q);
+                    request_draw();
+                }
             }
             return;
         }
@@ -8877,6 +9084,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
                         break;
                     }
                 strlcpy(s_reddit_custom, name, sizeof(s_reddit_custom));
+                picco_reddit_set_allow_nsfw(sugg_is_adult_sub(name));
                 s_reddit_cat = REDDIT_CAT_CUSTOM;
                 s_reddit_show_results = false;
                 s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
@@ -8894,6 +9102,8 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             if (idx < 0 || idx > 15 ||
                 !sugg_at(s_sugg_page * 16 + idx, &e)) return;
             strlcpy(s_reddit_custom, e.sub, sizeof(s_reddit_custom));
+            picco_reddit_set_allow_nsfw(e.cat == 6 ||
+                                        sugg_is_adult_sub(e.sub));
             s_reddit_cat = REDDIT_CAT_CUSTOM;
             s_reddit_show_results = false;
             s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
@@ -8901,6 +9111,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             open_reddit(e.mode);
             return;
         }
+        picco_reddit_set_allow_nsfw(false);
         s_reddit_cat = idx;
         s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
                 s_reddit_detail = false; s_reddit_list_page = 0;
@@ -8980,6 +9191,66 @@ static const char *const ASK_PROMPTS[] = {
     "What's a good habit to start?",
     "Explain how GPS knows where I am",
     "What manga has the best art?",
+    "Story mode",
+    "AI Manga mode",
+    "What would a medieval peasant think of Richmond?",
+    "Invent a holiday for ink drops",
+    "Why do cats knock things off tables?",
+    "Explain taxes using a lemonade stand",
+    "What is the weirdest law still on the books?",
+    "Give me a conspiracy theory about pigeons",
+    "How would dash survive a zombie movie?",
+    "What did people do before alarm clocks?",
+    "Teach me to say thank you in 5 languages",
+    "What is inside a black hole, honestly?",
+    "Invent a sport played on eReaders",
+    "Why does toast land butter-side down?",
+    "What was the first meme in history?",
+    "Plan a heist to steal the moon (fiction)",
+    "What do octopuses dream about?",
+    "Explain Wi-Fi to a Victorian inventor",
+    "What is the loneliest place on Earth?",
+    "Give me a 2-minute mystery to solve",
+    "Why do we yawn when others yawn?",
+    "What would trees say if they could talk?",
+    "Invent a new flavour of ice cream",
+    "How fast is the Earth actually moving?",
+    "What is the oldest joke ever recorded?",
+    "Teach me a magic trick with no props",
+    "Why is the ocean salty but lakes are not?",
+    "What happens if you fall into Jupiter?",
+    "Give me a fortune cookie fortune",
+    "What did dinosaurs sound like, really?",
+    "Explain gravity using a trampoline",
+    "What is a day like on the ISS?",
+    "Invent a superhero whose power is naps",
+    "Why do onions make us cry?",
+    "What is the deepest hole humans dug?",
+    "Tell me about a famous library fire",
+    "What would Vancouver look like in 2126?",
+    "How do bees decide where to live?",
+    "Give me a tongue twister in Cantonese",
+    "What is the speed of dark?",
+    "Why do we have eyebrows?",
+    "Invent a board game about Richmond",
+    "What is the rarest animal alive?",
+    "Explain evolution in 5 sentences",
+    "What did the first computer bug look like?",
+    "Tell me a story about a brave bookmark",
+    "Why does metal feel colder than wood?",
+    "What is the tallest wave ever surfed?",
+    "Give me a random skill to learn this week",
+    "How many books could fit in my house?",
+    "What is the quietest room on Earth?",
+    "Why do stars twinkle?",
+    "Invent a word for reading in bed too long",
+    "What was daily life in ancient Egypt?",
+    "Explain rain to someone from Mars",
+    "What is the fastest animal per body size?",
+    "Give me a plot twist for my life",
+    "Why do we forget dreams so fast?",
+    "What is inside the Great Pyramid?",
+    "Teach me to count to 10 in Cantonese",
 };
 static const char *const ASK_PROMPTS_READER[] = {
     "What just happened in this chapter?",
@@ -8994,6 +9265,14 @@ static const char *const ASK_PROMPTS_READER[] = {
     "What might happen next chapter?",
     "Who is the most interesting character?",
     "Explain this like I'm five",
+    "Translate this page: Cantonese",
+    "Translate this page: English",
+    "Story mode",
+    "AI Manga mode",
+    "Draw this scene in words",
+    "What would dash say to the hero?",
+    "Rate this chapter out of 10",
+    "Find a hidden detail on this page",
 };
 static const char *const ASK_FOLLOWUPS[] = {
     "Tell me more about that",
@@ -9012,6 +9291,14 @@ static const char *const ASK_FOLLOWUPS[] = {
     "Connect it to Vancouver",
     "What would dash do?",
     "Surprise me with a related fact",
+    "Make it weirder",
+    "Turn that into a haiku",
+    "Argue the opposite for fun",
+    "What would a cat think of that?",
+    "Give me the movie version",
+    "One more random fact, unrelated",
+    "Quiz me with 3 choices",
+    "Explain it as a weather forecast",
 };
 static char s_ask_prompts[4][72];
 static bool s_ask_prompts_set = false;
@@ -9019,6 +9306,9 @@ static int64_t s_ask_rotate_us = 0;
 
 static void ask_shuffle_prompts(bool followup)
 {
+    char prev[4][72];
+    bool have_prev = s_ask_prompts_set;
+    for (int i = 0; i < 4; i++) strlcpy(prev[i], s_ask_prompts[i], 72);
     const char *const *pool = followup ? ASK_FOLLOWUPS
         : s_assist_reader ? ASK_PROMPTS_READER : ASK_PROMPTS;
     int n = followup ? (int)(sizeof(ASK_FOLLOWUPS) / sizeof(char *))
@@ -9035,6 +9325,15 @@ static void ask_shuffle_prompts(bool followup)
         } while (dup);
         picked[i] = idx;
         strlcpy(s_ask_prompts[i], pool[idx], 72);
+        /* Refresh must visibly change the set (Harry: truly
+         * reshuffle): if the first pick repeats the old first
+         * prompt, nudge it to a different pool entry. */
+        if (i == 0 && have_prev &&
+            strcmp(s_ask_prompts[0], prev[0]) == 0 && n > 4) {
+            idx = (idx + 1 + (int)(esp_random() % (uint32_t)(n - 1))) % n;
+            picked[0] = idx;
+            strlcpy(s_ask_prompts[0], pool[idx], 72);
+        }
     }
     s_ask_prompts_set = true;
     s_ask_rotate_us = esp_timer_get_time();
@@ -9780,16 +10079,13 @@ static void pet_action(int id)
 
 static void render_assist(Screen &screen)
 {
-    draw_header(screen, "Ask", true);
+    draw_header(screen, "Ask dash", true);
     int n;
-    const AssistAction *acts = assist_actions(&n);
-    for (int i = 0; i < n; ++i) {
-        row_box(screen, Rect{14, (int16_t)(62 + i * 50), (int16_t)(g_w - 28), 44}, s_keys_used && s_assist_focus == i,
-                acts[i].label, "", i);
-    }
+    assist_actions(&n);   /* row ids only: ONE menu (Harry) - the
+                           * bottom prompts/follow-ups, no top menu */
     picco_ai_status_t st = {};
     picco_ai_get_status(&st);
-    const int top = 62 + n * 50 + 6;
+    const int top = 70;
     auto &t = screen.frame().target();
     t.fill(Rect{14, (int16_t)top, (int16_t)(g_w - 28), 2}, Paint::solid(Color::Black));
     if (st.busy || s_assist_pend) {
@@ -9823,16 +10119,19 @@ static void render_assist(Screen &screen)
         }
         char sugg[4][72];
         int k = assist_suggestions(sugg);
-        draw_text(22, top + 12, FONT_M14, "Try asking - tap one", Color::DarkGray);
+        draw_pet(screen, g_w / 2 - 50, top + 30, 10, PET_IDLE);
+        draw_text_centered(g_w / 2, top + 230, FONT_M16,
+                           "Tap one - or Refresh for weirder",
+                           Color::DarkGray);
         for (int i = 0; i < k; ++i) {
-            Rect r{14, (int16_t)(top + 38 + i * 56), (int16_t)(g_w - 28), 48};
+            Rect r{14, (int16_t)(top + 268 + i * 72), (int16_t)(g_w - 28), 62};
             t.stroke(r, Paint::solid(Color::Black), 1, 24);
             char fit[96];
-            ellipsize_to(fit, sizeof(fit), FONT_M14, sugg[i], r.width - 36);
-            draw_text(r.x + 18, r.y + 15, FONT_M14, fit);
+            ellipsize_to(fit, sizeof(fit), FONT_M16, sugg[i], r.width - 36);
+            draw_text(r.x + 18, r.y + 20, FONT_M16, fit);
             screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + i));
         }
-        draw_button(screen, Rect{14, (int16_t)(top + 38 + k * 56), (int16_t)(g_w - 28), 48},
+        draw_button(screen, Rect{14, (int16_t)(top + 268 + k * 72), (int16_t)(g_w - 28), 56},
                     "Refresh prompts", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 4), true);
         return;
     }
@@ -12150,9 +12449,19 @@ static void lock_pick_action(int panel)
  * redraw per card change or minute change, never per tick. Battery:
  * the page does no network/heavy work, and the normal idle auto-sleep
  * still takes the device down (begin_sleep via muse_state_asleep). */
+static int64_t s_lock_power_arm_us = 0;  /* double-Power = Home */
+static int64_t s_lock_side_arm_us = 0;
+static int s_lock_side_arm_key = 0;
 static bool lock_tick(void)
 {
     int64_t now_us = esp_timer_get_time();
+    /* Single Power on lock: sleep after the double-press window. */
+    if (s_lock_power_arm_us && now_us - s_lock_power_arm_us > 900000) {
+        s_lock_power_arm_us = 0;
+        s_lock_edit = false;
+        begin_sleep();
+        return true;
+    }
     /* Idle on the lock page: back to sleep by itself (Harry).
      * Any tap/key resets the deadline in lock_action/apply_key. */
     if (s_lock_idle_until_us && now_us >= s_lock_idle_until_us &&
@@ -12343,9 +12652,7 @@ static void render_lock(Screen &screen)
     draw_button(screen, Rect{(int16_t)(g_w - 164), 628, 140, 52}, "Next >",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
     draw_text_centered(g_w / 2, 644, FONT_M14,
-                       lock_effective_style() == PICCO_LOCK_STYLE_PANELS
-                           ? "Tap a panel - swipe up/down full-screen"
-                           : "Tap preview to open",
+                       "2x Power/side = Home - hold side at wake = safe",
                        Color::DarkGray);
     if (s_doc_path[0]) {
         char cont[96], nm[64], fit[96];
@@ -12357,7 +12664,7 @@ static void render_lock(Screen &screen)
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
     } else {
         draw_text_centered(g_w / 2, 708, FONT_M14,
-                           "Hold Power to edit - sleeps itself in 60s",
+                           "Hold Power: edit - keep holding: off",
                            Color::DarkGray);
     }
     (void)t;
@@ -14278,6 +14585,17 @@ static bool hub_wants_drag_impl(void)
     if (s_page == HUB_COMICS && s_comic_zoom && !s_quick) return true;
     return s_page == HUB_MANGA_READ && s_manga_zoom && !s_rmenu && !s_quick;
 }
+/* Position-aware: on the drawing pad only the canvas owns drags.
+ * Owning every touch ate Back/Home/button taps (Harry couldn't
+ * leave the draw menu): the release was consumed as a stroke. */
+static bool hub_wants_drag_at_impl(int x, int y)
+{
+    if (!s_active) return false;
+    if (s_page == HUB_DRAW && !s_draw_gallery)
+        return x >= DRAW_X && x < DRAW_X + PICCO_DRAW_W &&
+               y >= DRAW_Y && y < DRAW_Y + PICCO_DRAW_H;
+    return hub_wants_drag_impl();
+}
 /* Drag state at file scope so a cancelled gesture (navigation
  * changed under the finger) can drop it instead of joining the
  * next stroke/pan to this one. */
@@ -15954,7 +16272,7 @@ static void render_sleep(Screen &screen)
                         PICCO_LOCK_PANEL_CONTINUE, false, 8);
         draw_lock_dash_bubble(screen, 116);
         draw_text_centered(g_w / 2, g_h - 60, FONT_M14,
-                           "Press Power to wake - hold Power to edit",
+                           "Power: wake - hold: edit - keep holding: off",
                            Color::DarkGray);
         return;
     }
@@ -15979,11 +16297,11 @@ static void render_sleep(Screen &screen)
         char foot[96];
         if (pw.battery_pct >= 0)
             snprintf(foot, sizeof(foot),
-                     "Press Power to wake - %d%%%s - hold Power to edit",
+                     "Power wake - %d%%%s - hold edit, keep holding off",
                      pw.battery_pct > 100 ? 100 : pw.battery_pct,
                      power_suffix(pw));
         else
-            strlcpy(foot, "Press Power to wake - hold Power to edit",
+            strlcpy(foot, "Power wake - hold edit, keep holding off",
                     sizeof(foot));
         char fit[96];
         ellipsize_to(fit, sizeof(fit), FONT_M14, foot, g_w - 32);
@@ -17063,6 +17381,25 @@ static void on_manga_slider(const freeink::ui::ActionEvent &ev, void *)
  * in the bitmap, so nothing is cropped by the bar except its lowest strip. */
 static void draw_manga_footer(Screen &screen)
 {
+    if (!s_manga_dock_open) {
+        auto &t = screen.frame().target();
+        const int bar_y = g_h - 54;
+        t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 54},
+               Paint::solid(Color::White));
+        t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 2},
+               Paint::solid(Color::Black));
+        int count = picco_manga_page_count();
+        int page = picco_manga_current_page();
+        char stats[80];
+        snprintf(stats, sizeof(stats), "pg %d/%d%s %d%%  -  tap for controls ^",
+                 count > 0 ? page + 1 : 0, count,
+                 picco_manga_truncated() ? "+" : "",
+                 picco_manga_pct(page, count));
+        draw_text_centered(g_w / 2, bar_y + 16, FONT_M16, stats);
+        screen.frame().hit(Rect{0, (int16_t)bar_y, (int16_t)g_w, 54},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+        return;
+    }
     auto &t = screen.frame().target();
     const int bar_y = g_h - 108;
     t.fill(Rect{0, (int16_t)bar_y, (int16_t)g_w, 108},
@@ -17127,6 +17464,8 @@ static void draw_manga_footer(Screen &screen)
     ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, name_w);
     draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
     draw_text(sx + sw - stats_w, bar_y + 88, FONT_M14, stats);
+    screen.frame().hit(Rect{0, (int16_t)(bar_y + 100), (int16_t)g_w, 8},
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
 }
 
 static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
@@ -19654,10 +19993,9 @@ static void render_opds(Screen &screen)
     const picco_opds_server_t *srv = picco_opds_get_server(s_opds_srv);
     char srv_lbl[64];
     ellipsize_to(srv_lbl, sizeof(srv_lbl), FONT_M16,
-                 srv ? srv->name : "No catalog", 180);
-    draw_button(screen, Rect{14, 68, 196, 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
-    draw_button(screen, Rect{218, 68, 116, 48}, "MangaDex", ACT_PICCO_MD_OPEN, true);
-    draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH);
+                 srv ? srv->name : "No catalog", g_w - 170);
+    draw_button(screen, Rect{14, 68, (int16_t)(g_w - 28 - 122), 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
+    draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH, true);
 
     {
         const char *labels[15];
@@ -19729,8 +20067,11 @@ static void render_mangadex(Screen &screen)
                     ACT_PICCO_OPDS_SEARCH, true);
     } else {
         draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
-                    picco_md_has_creds() ? "English chapters - signed in"
-                                         : "English chapters, no account",
+                    picco_md_login_failed()
+                        ? "English chapters - guest (login retrying)"
+                        : picco_md_has_creds()
+                              ? "English chapters - signed in"
+                              : "English chapters, no account",
                     ACT_PICCO_OPDS_SEARCH);
         draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
                     ACT_PICCO_OPDS_SEARCH, true);
@@ -19843,7 +20184,8 @@ static void render_mangadex(Screen &screen)
  * end prompt More comments / Next post / Back to headlines. */
 static void render_reddit_detail(Screen &screen)
 {
-    bool pics = s_reddit_mode == PICCO_REDDIT_PICS;
+    bool pics = s_reddit_mode == PICCO_REDDIT_PICS &&
+                !s_reddit_pics_comments;
     auto &t = screen.frame().target();
     if (s_reddit_at < 0 || s_reddit_at >= s_reddit_count) {
         draw_empty_state(screen, 170, "No post here.",
@@ -19876,6 +20218,10 @@ static void render_reddit_detail(Screen &screen)
             bmp.progmem = false;
             t.bitmap(Rect{40, (int16_t)y, 400, 416}, bmp,
                      freeink::ui::BitmapMode::Stretch);
+            /* Tapping the pic opens its comments too. */
+            screen.frame().hit(
+                Rect{40, (int16_t)y, 400, 416},
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
         } else {
             draw_pet(screen, g_w / 2 - 40, y + 80, 10,
                      s_reddit_busy ? PET_THINK : PET_IDLE);
@@ -19904,7 +20250,7 @@ static void render_reddit_detail(Screen &screen)
         } else if (s_reddit_sub == 0 && s_reddit_detail_count == 0) {
             draw_wrapped(14, y, g_w - 28, FONT_M16,
                          s_reddit_busy ? "Loading comments..."
-                                       : "No comments loaded - More",
+                                       : "No comments loaded - Next > to retry",
                          3, 4, false, Color::DarkGray);
             y += 70;
         }
@@ -19959,7 +20305,15 @@ static void render_reddit_detail(Screen &screen)
     draw_button(screen, Rect{132, (int16_t)(g_h - 68), 104, 54},
                 "Headlines",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
-    if (!pics && s_reddit_detail_more)
+    if (pics)
+        draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
+                    "Comments",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
+    else if (s_reddit_pics_comments)
+        draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
+                    "Pic",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
+    else if (s_reddit_detail_more)
         draw_button(screen, Rect{244, (int16_t)(g_h - 68), 104, 54},
                     "More",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
@@ -19984,8 +20338,8 @@ static void render_reddit(Screen &screen)
                 true);
     if (s_reddit_pick) {
         auto &t = screen.frame().target();
-        int cw = (g_w - 28 - 5 * 6) / 6;
-        for (int i = 0; i < 6; i++) {
+        int cw = (g_w - 28 - 6 * 6) / 7;
+        for (int i = 0; i < 7; i++) {
             Rect chip{(int16_t)(14 + i * (cw + 6)), 66,
                       (int16_t)cw, 44};
             bool on = i == s_sugg_cat;
@@ -20056,11 +20410,7 @@ static void render_reddit(Screen &screen)
                                             ACT_PICCO_APP_GRID_BASE + 18));
             return;
         }
-        int total = sugg_count();
-        int pages = (total + 15) / 16;
-        if (pages < 1) pages = 1;
-        if (s_sugg_page >= pages) s_sugg_page = pages - 1;
-        if (s_sugg_page < 0) s_sugg_page = 0;
+        if (s_sugg_page < 0) s_sugg_page = 0;   /* endless paging */
         const int cols = 4, gap = 8, top = 122;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
         const int th = 132;
@@ -20091,8 +20441,8 @@ static void render_reddit(Screen &screen)
                 ACT_PICCO_APP_GRID_BASE + k));
         }
         char more[40];
-        snprintf(more, sizeof(more), "More suggestions %d/%d",
-                 s_sugg_page + 1, pages);
+        snprintf(more, sizeof(more), "More %d (%d/cycle)",
+                 s_sugg_page + 1, sugg_count());
         draw_button(screen, Rect{14, (int16_t)(g_h - 68), 90, 54},
                     "< Prev", (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 16));
@@ -20103,7 +20453,7 @@ static void render_reddit(Screen &screen)
                                  (int16_t)(g_h - 68), 210, 54},
                     more, (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 17),
-                    s_sugg_page + 1 < pages);
+                    true);   /* endless */
         return;
     }
     if (s_reddit_detail) { render_reddit_detail(screen); return; }
@@ -22407,6 +22757,45 @@ static void render_frontlight(Screen &screen)
                  "LEDs in: easiest to see with the light up.", 4, 4, true, Color::DarkGray);
 }
 
+/* iPhone-style suggestion bar (Harry): completions for the word
+ * being typed; tap replaces the partial word + space. Swipe-
+ * across-keys guessing is not tractable with the keyboard
+ * widget's tap actions (drag would steal key taps). */
+static const char *const KB_WORDS[] = { "the", "of", "and", "a", "to", "in", "is", "you", "that", "it", "he", "was", "for", "on", "are", "as", "with", "his", "they", "at", "be", "this", "have", "from", "or", "one", "had", "by", "word", "but", "not", "what", "all", "were", "we", "when", "your", "can", "said", "there", "use", "an", "each", "which", "she", "do", "how", "their", "if", "will", "up", "other", "about", "out", "many", "then", "them", "these", "so", "some", "her", "would", "make", "like", "him", "into", "time", "has", "look", "two", "more", "write", "go", "see", "number", "no", "way", "could", "people", "my", "than", "first", "water", "been", "call", "who", "its", "now", "find", "long", "down", "day", "did", "get", "come", "made", "may", "part", "over", "new", "sound", "take", "only", "little", "work", "know", "place", "year", "live", "me", "back", "give", "most", "very", "after", "thing", "our", "just", "name", "good", "sentence", "man", "think", "say", "great", "where", "help", "through", "much", "before", "line", "right", "too", "mean", "old", "any", "same", "tell", "follow", "came", "want", "show", "also", "around", "form", "three", "small", "set", "put", "end", "does", "another", "well", "large", "must", "big", "even", "such", "because", "turn", "here", "why", "ask", "went", "read", "need", "land", "different", "home", "move", "try", "kind", "hand", "picture", "again", "change", "off", "play", "spell", "air", "away", "animal", "house", "point", "page", "letter", "mother", "answer", "found", "study", "still", "learn", "should", "world", "high", "every", "near", "add", "food", "between", "own", "below", "country", "plant", "last", "school", "father", "keep", "tree", "never", "start", "city", "earth", "eye", "light", "thought", "head", "under", "story", "saw", "left", "few", "while", "along", "might", "close", "something", "seem", "next", "hard", "open", "example", "begin", "life", "always", "those", "both", "paper", "together", "got", "group", "often", "run", "manga", "anime", "book", "books", "chapter", "volume", "vancouver", "richmond", "canada", "news", "weather", "today", "tomorrow", "please", "thank", "thanks", "hello", "tell", "explain", "recommend", "surprise", "interesting", "question", "dash", "picco", "reading", "library", "search" };
+static int kb_suggestions(char out[3][32])
+{
+    size_t len = strlen(s_kb_buf);
+    size_t start = len;
+    while (start > 0 && isalpha((unsigned char)s_kb_buf[start - 1]))
+        start--;
+    size_t plen = len - start;
+    if (plen < 2) return 0;
+    int n = 0;
+    for (const char *w : KB_WORDS) {
+        if (n >= 3) break;
+        if (strlen(w) > plen &&
+            strncasecmp(w, s_kb_buf + start, plen) == 0)
+            strlcpy(out[n++], w, 32);
+    }
+    return n;
+}
+static void kb_apply_suggestion(int idx)
+{
+    char sugg[3][32];
+    if (idx < 0 || idx >= kb_suggestions(sugg)) return;
+    size_t len = strlen(s_kb_buf);
+    size_t start = len;
+    while (start > 0 && isalpha((unsigned char)s_kb_buf[start - 1]))
+        start--;
+    char next[256];
+    snprintf(next, sizeof(next), "%.*s%s ",
+             (int)start, s_kb_buf, sugg[idx]);
+    if (strlen(next) > kb_limit(s_kb_target)) return;
+    strlcpy(s_kb_buf, next, sizeof(s_kb_buf));
+    kb_reattach();
+    if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
+    request_draw();
+}
 static void render_keyboard(Screen &screen)
 {
     const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "Ask dash" :
@@ -22516,6 +22905,23 @@ static void render_keyboard(Screen &screen)
     }
 
     const int kb_w = g_w - 16, kb_h = kb_w * 206 / 384, kb_y = g_h - kb_h - 8;
+    {
+        char sugg[3][32];
+        int ns = kb_suggestions(sugg);
+        if (ns > 0) {
+            int sw = (g_w - 32 - 2 * 8) / 3;
+            for (int i = 0; i < ns; i++) {
+                Rect r{(int16_t)(16 + i * (sw + 8)),
+                       (int16_t)(kb_y - 64), (int16_t)sw, 52};
+                t.fill(r, Paint::solid(Color::LightGray), 12);
+                t.stroke(r, Paint::solid(Color::Black), 1, 12);
+                draw_text_centered(r.x + sw / 2, r.y + 16, FONT_M16,
+                                   sugg[i]);
+                screen.frame().hit(
+                    r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5 + i));
+            }
+        }
+    }
     freeink::ui::KeyboardProps kb;
     kb.layout = &kb_layout_for_frame();
     /* No globe/language key (Harry): English only, langKey off. */
@@ -22675,6 +23081,9 @@ static void go_back(void)
         }
         toast("No previous articles - Home exits");
         request_draw();
+    } else if (s_page == HUB_REDDIT && s_reddit_detail &&
+               s_reddit_pics_comments) {
+        reddit_toggle_pics_comments();   /* Back = the pic first */
     } else if (s_page == HUB_REDDIT && s_reddit_detail) {
         reddit_close_detail();   /* Back = headlines, read -> right */
     } else if (s_page == HUB_REDDIT && !s_reddit_pick) {
@@ -23260,6 +23669,7 @@ static void kb_submit(void)
             return;
         }
         strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
+        picco_reddit_set_allow_nsfw(sugg_is_adult_sub(nm));
         s_reddit_cat = REDDIT_CAT_CUSTOM;
         s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
         s_reddit_detail = false; s_reddit_list_page = 0;
@@ -23884,6 +24294,10 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
 }  // namespace
 
 bool picco_hub_wants_drag(void) { return hub_wants_drag_impl(); }
+bool picco_hub_wants_drag_at(int x, int y)
+{
+    return hub_wants_drag_at_impl(x, y);
+}
 void picco_hub_note_tap(int x, int y) { s_last_tap_x = x; s_last_tap_y = y; }
 void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
 void picco_hub_drag_cancel(void) { hub_drag_cancel_impl(); }
@@ -24120,7 +24534,7 @@ void picco_hub_screen(Screen &screen)
             draw_reader_menu(screen, true);
             break;
         }
-        add_reader_zones(screen, 60, g_h - 108);
+        add_reader_zones(screen, 60, g_h - (s_manga_dock_open ? 108 : 54));
         draw_manga_footer(screen);
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
         screen.frame().hit(Rect{(int16_t)(g_w - 96), 0, 96, 60}, ACT_PICCO_HOME);
@@ -24453,11 +24867,36 @@ static void apply_key(int key)
          * (handle_key bypasses them, like Words). */
         cantonese_action(0);
         break;
-    case HUB_LOCK:
-        /* Side buttons: Prev/Next cycle cards or the highlighted
-         * panel; Select opens the highlighted panel (4-panel
-         * style) or advances the card. */
+    case HUB_LOCK: {
+        /* Double Power (Select) or double side button = wake to
+         * Home, not resume (Harry). Single Power sleeps after the
+         * window (lock_tick); side buttons cycle as before. */
         lock_idle_reset();
+        int64_t now_us = esp_timer_get_time();
+        if (key == PICCO_KEY_SELECT && !s_lock_edit) {
+            if (s_lock_power_arm_us &&
+                now_us - s_lock_power_arm_us <= 900000) {
+                s_lock_power_arm_us = 0;
+                enter_page(HUB_HOME);
+                toast("Home");
+            } else {
+                s_lock_power_arm_us = now_us;
+                toast("Power again = Home, once = sleep");
+            }
+            break;
+        }
+        if ((key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) &&
+            !s_lock_edit && s_lock_side_arm_key == key &&
+            now_us - s_lock_side_arm_us <= 700000) {
+            s_lock_side_arm_key = 0;
+            enter_page(HUB_HOME);
+            toast("Home");
+            break;
+        }
+        if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
+            s_lock_side_arm_key = key;
+            s_lock_side_arm_us = now_us;
+        }
         if (key == PICCO_KEY_SELECT &&
             lock_effective_style() == PICCO_LOCK_STYLE_PANELS && !s_lock_edit) {
             uint8_t panels[PICCO_LOCK_PANELS_MAX];
@@ -24467,6 +24906,7 @@ static void apply_key(int key)
             lock_action(key == PICCO_KEY_UP ? 1 : 2);
         }
         break;
+    }
     case HUB_STOCKS:
         /* Side buttons move the watchlist selection (trade view:
          * switch stock); Select opens the trade view / holds. */
@@ -24782,8 +25222,9 @@ static void handle_key(int key, int64_t at_us)
 bool picco_hub_power_selects(void)
 {
     if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ || s_page == HUB_SLEEP ||
-        s_page == HUB_BOOT || s_page == HUB_LOCK)
+        s_page == HUB_BOOT)
         return false;
+    if (s_page == HUB_LOCK) return true;   /* double-Power = Home */
     return s_keys_used &&
            esp_timer_get_time() - s_last_key_us.load() < 15000000LL;
 }

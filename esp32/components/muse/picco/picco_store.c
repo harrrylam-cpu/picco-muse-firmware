@@ -23,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "psa/crypto.h"
+#include "muse_wifi.h"
 
 static const char *TAG = "picco.store";
 
@@ -503,9 +504,26 @@ static void text_task(void *arg)
     ensure_dirs();
     /* Cached fallback for THIS app shows instantly / offline. */
     if (strcmp(s_text_kind, kind) != 0) load_text_file(path, kind);
+    /* Weather must wake Wi-Fi itself (Harry: "couldn't load
+     * Wi-Fi"): radio may be napping after sleep. Un-nap, re-apply
+     * saved network, wait for association, then fetch; one retry
+     * after a fresh apply if the first attempt still fails. */
+    muse_wifi_nap(false);
+    muse_wifi_apply();
+    for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
+        vTaskDelay(pdMS_TO_TICKS(500));
     esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096,
                                 strcmp(kind, "weather") == 0 ? weather_file_ok
                                                               : dashboard_file_ok);
+    if (e != ESP_OK) {   /* one retry with Wi-Fi freshly woken */
+        muse_wifi_nap(false);
+        muse_wifi_apply();
+        for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
+            vTaskDelay(pdMS_TO_TICKS(500));
+        e = fetch_to_file(s_text_url, path, NULL, 4096,
+                          strcmp(kind, "weather") == 0 ? weather_file_ok
+                                                        : dashboard_file_ok);
+    }
     if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
     set_status_for(kind, e == ESP_OK ? "Updated"
                : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])

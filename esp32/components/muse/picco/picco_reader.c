@@ -796,12 +796,22 @@ esp_err_t picco_reader_open_text(const char *file_path)
     }
     /* Cap single-document RAM load to 4 MB in 8 MB PSRAM (long novels) */
     size_t to_read = (sz > 4 * 1024 * 1024) ? (4 * 1024 * 1024) : (size_t)sz;
-    s_doc_truncated = to_read < (size_t)sz;
-    s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Fragmented PSRAM (news archive + caches) can refuse one big
+     * block while plenty is free in pieces: halve the window until
+     * it fits instead of "Out of memory" on an ordinary novel.
+     * The truncated flag keeps a partial window from ever marking
+     * the book finished. */
+    s_doc_buf = NULL;
+    while (to_read >= 256 * 1024) {
+        s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_doc_buf) break;
+        to_read /= 2;
+    }
     if (!s_doc_buf) {
         fclose(f);
         return ESP_ERR_NO_MEM;
     }
+    s_doc_truncated = to_read < (size_t)sz;
     s_doc_len = fread(s_doc_buf, 1, to_read, f);
     fclose(f);
     if (s_doc_len < to_read) {

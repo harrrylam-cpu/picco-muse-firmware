@@ -25,6 +25,9 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "muse_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #endif
 
 /* ── Pure parsing ─────────────────────────────────────────────────── */
@@ -1370,6 +1373,13 @@ static void url_encode_tok(const char *in, char *out, size_t cap)
 static void fetch_task(void *arg)
 {
     (void)arg;
+    /* Wake Wi-Fi before card fetches (weather especially): a
+     * napping radio made every fetch fail and only stale cache
+     * showed. Wait for association, bounded. */
+    muse_wifi_nap(false);
+    muse_wifi_apply();
+    for (int w = 0; w < 40 && !muse_wifi_connected(); w++)
+        vTaskDelay(pdMS_TO_TICKS(500));
     mkdir("/sdcard/.picco_state", 0775);
     /* Date-bound cards first: a wake cut short (battery cap,
      * writer wait) must not spend its minutes on wiki/nasa

@@ -507,6 +507,7 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
         strlcpy(opf_path, decoded, sizeof(opf_path));
     }
     ESP_LOGI(TAG, "EPUB package: %s", opf_path);
+    free(container); container = NULL;   /* peak RAM: one XML at a time */
     int oi = picco_zip_find(&z, opf_path);
     if (oi < 0) { ESP_LOGW(TAG, "EPUB %s: the package file named in container.xml isn't in the book", src); goto done; }
     opf = picco_zip_extract(&z, oi, NULL);
@@ -515,13 +516,19 @@ static esp_err_t epub_to_text(const char *src, const char *dst)
     char opf_dir[200];
     path_dir(opf_path, opf_dir, sizeof(opf_dir));
 
-    man = (manifest_t *)heap_caps_calloc(EPUB_MAX_ITEMS, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Size the manifest to this book, not the 2000-item worst case
+     * (~480 KB): that calloc was the OOM opening ordinary novels
+     * when PSRAM was fragmented. Count <item tags first. */
+    int man_cap = 16;
+    for (const char *p = find_tag((const char *)opf, "item"); p && man_cap < EPUB_MAX_ITEMS;
+         p = find_tag(p + 1, "item")) man_cap++;
+    man = (manifest_t *)heap_caps_calloc((size_t)man_cap, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!man) { ESP_LOGW(TAG, "EPUB %s: out of memory (manifest)", src); goto done; }
     int mcount = 0;
     bool manifest_capped = false;
     for (const char *p = find_tag((const char *)opf, "item"); p;
          p = find_tag(p + 1, "item")) {
-        if (mcount >= EPUB_MAX_ITEMS) { manifest_capped = true; break; }
+        if (mcount >= man_cap) { manifest_capped = man_cap >= EPUB_MAX_ITEMS; break; }
         const char *end = strchr(p, '>');
         if (!end) break;
         if (tag_attr(p, end, "id", man[mcount].id, sizeof(man[mcount].id)) &&
@@ -1468,8 +1475,8 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     } else {
         g.total_rows = g.h;
     }
-    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
-    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE + 8, MALLOC_CAP_SPIRAM);
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d) + 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool ok = false;
     if (g.cur && g.prev && g.grow && g.acc && g.out && dict && d &&
         (!g.interlace || (g.acc2 && g.cnt2))) {
@@ -1571,9 +1578,9 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
     uint8_t *pal = NULL;
     uint8_t *pal_alpha = NULL;
-    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
+    uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE + 8, MALLOC_CAP_SPIRAM);
     uint8_t *inbuf = (uint8_t *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
-    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d) + 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool ok = false;
     if (g.interlace) {
         g.acc2 = (uint32_t *)heap_caps_calloc((size_t)g.ow * g.oh, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
@@ -1649,7 +1656,8 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
                         st = tinfl_decompress(
                             d, in, &in_bytes, dict, dict + dict_ofs,
                             &out_bytes,
-                            first ? TINFL_FLAG_PARSE_ZLIB_HEADER : 0);
+                            (first ? TINFL_FLAG_PARSE_ZLIB_HEADER : 0) |
+                                TINFL_FLAG_HAS_MORE_INPUT);
                         first = false;
                         in += in_bytes;
                         in_left -= in_bytes;

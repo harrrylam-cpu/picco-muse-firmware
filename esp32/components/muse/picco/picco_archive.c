@@ -33,10 +33,21 @@ size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_le
     tinfl_init(d);
     size_t in_sz = in_len, out_sz = out_len;
     tinfl_status st = tinfl_decompress(d, (const mz_uint8 *)in, &in_sz, (mz_uint8 *)out, (mz_uint8 *)out, &out_sz,
-                                       ((mz_uint32)flags | (mz_uint32)TINFL_FLAG_HAS_MORE_INPUT) |
+                                       ((mz_uint32)flags & ~(mz_uint32)TINFL_FLAG_HAS_MORE_INPUT) |
                                            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
     free(d);
-    return st != TINFL_STATUS_DONE ? TINFL_DECOMPRESS_MEM_TO_MEM_FAILED : out_sz;
+    /* HAS_MORE_INPUT must stay clear for a complete in-memory stream
+     * (upstream tinfl_decompress_mem_to_mem clears it too): set, the
+     * ROM tinfl can end a raw-deflate ZIP entry at NEEDS_MORE_INPUT
+     * instead of DONE, which broke every deflated EPUB/CBZ page
+     * (dd3922c). NEEDS_MORE_INPUT with all input consumed and the
+     * exact output produced is also a finished stream; callers
+     * verify length + CRC, so a torn stream still fails there. */
+    if (st == TINFL_STATUS_DONE) return out_sz;
+    if (st == TINFL_STATUS_NEEDS_MORE_INPUT && in_sz == in_len &&
+        out_sz == out_len)
+        return out_sz;
+    return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
 }
 
 esp_err_t picco_zip_open(picco_zip_t *z, const char *path)

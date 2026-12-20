@@ -160,22 +160,12 @@ int picco_qol_turn_fold(int frame)
 
 bool picco_qol_resume_page(int page)
 {
-    /* HubPage: LIST=1 TEXT=2 MANGA=3 APPS=14 APP=16 PET=19 COMICS=23
-     * TETRIS=24 WORDS=25 CANTONESE=26 LOCK=27 STOCKS=28 STORY=29
-     * SAYS=31 PUZZLE=32 DRAW=33 POMO=34 HIGHLIGHTS=35 STATS=36
-     * MAPS=37 REDDIT=39 DAILY=40 PLAY=41 PHOTOS=42 JOURNAL=43. Never boot/sleep/safe/keyboard/opening/pair/
-     * btremote(30)/glasses(38): BLE must not silently re-advertise
-     * after a crash. */
+    /* Wake where he left off only for reading-type pages (Harry):
+     * trapped in Drawing/games/settings on wake is not great.
+     * LIST=1 TEXT=2 MANGA=3 DashNews=4 COMICS=23 REDDIT=39.
+     * Everything else wakes to Home (Continue still offers it). */
     switch (page) {
-    /* Wake to last page (Harry): also Dash News chat(4), Catalog(5),
-     * Sync(6), Light(7), Connect(10), Settings(11), Ask(17),
-     * Updates(20), MangaDex(22). */
-    case 1: case 2: case 3: case 4: case 5: case 6: case 7:
-    case 10: case 11: case 14: case 16: case 17: case 19: case 20:
-    case 22: case 23:
-    case 24: case 25: case 26: case 27: case 28: case 29:
-    case 31: case 32: case 33: case 34: case 35: case 36: case 37:
-    case 39: case 40: case 41: case 42: case 43:
+    case 1: case 2: case 3: case 4: case 23: case 39:
         return true;
     default:
         return false;

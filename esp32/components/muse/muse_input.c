@@ -1225,6 +1225,8 @@ static bool update_wifi_nap(TickType_t now, bool paused)
  * click. LONG is supplied by the board only after a validated hold. In a
  * live call a press is volume down instead of sleep (a hold still powers off). */
 static bool s_power_down, s_power_swallow, s_power_call;
+static int64_t s_power_down_us;
+static bool s_power_verylong_done;
 #if CONFIG_MUSE_PICCO_HUB
 bool picco_hub_power_select(void);   /* eink/muse_eink_ui.cpp: the Picco Hub takes a short press as Select */
 bool picco_hub_power_long(void);     /* hold Power on lock screen: edit it, not power off */
@@ -1234,6 +1236,8 @@ static void power_release(void)
 {
     if (!s_power_down) return;
     s_power_down = false;
+    s_power_down_us = 0;
+    s_power_verylong_done = false;
 #if CONFIG_MUSE_PICCO_HUB
     if (!s_power_swallow && !s_power_call && picco_hub_power_select()) {
         s_power_swallow = s_power_call = false;
@@ -1261,6 +1265,8 @@ static void dedicated_buttons(unsigned ev)
     }
     if (!s_power_down && (ev & MUSE_BTN_POWER_PRESS)) {
         s_power_down = true;
+        s_power_down_us = esp_timer_get_time();
+        s_power_verylong_done = false;
         s_power_swallow = muse_state_asleep();
         muse_state_poke();
         if (s_power_swallow) set_asleep(false, muse_board->power_button);
@@ -1281,6 +1287,17 @@ static void dedicated_buttons(unsigned ev)
         }
 #endif
         s_power_swallow = true;   /* no sleep on release after shutdown/failure */
+        if (s_talk_down) talk_button(MUSE_BTN_TALK_RELEASE);
+        power_off();
+    }
+    /* Keep holding past sleep/editor (Harry): 2.5 s total always
+     * powers off, even if the 0.9 s hold opened the lock editor,
+     * the press woke the screen, or LONG was missed. */
+    if (s_power_down && !s_power_verylong_done && s_power_down_us &&
+        esp_timer_get_time() - s_power_down_us >= 2500000) {
+        s_power_verylong_done = true;
+        s_power_swallow = true;
+        ESP_LOGW(TAG, "power held 2.5s: powering off");
         if (s_talk_down) talk_button(MUSE_BTN_TALK_RELEASE);
         power_off();
     }

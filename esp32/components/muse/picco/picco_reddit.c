@@ -860,6 +860,8 @@ void picco_reddit_set_sub(const char *sub)
 }
 
 static int s_reddit_sort = 0;   /* 0 top, 1 new, 2 hot */
+static bool s_reddit_allow_nsfw = false;
+void picco_reddit_set_allow_nsfw(bool allow) { s_reddit_allow_nsfw = allow; }
 void picco_reddit_set_sort(int sort)
 {
     s_reddit_sort = sort < 0 ? 0 : sort > 2 ? 2 : sort;
@@ -890,13 +892,14 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         /* Cursor goes into the query unencoded: plain id only. */
         bool after_ok = after_in && after_in[0] &&
                         id_fits(after_in, 24);
-        snprintf(extra, sizeof(extra), "%s%s&sort=%s%s%s",
+        snprintf(extra, sizeof(extra), "%s%s&sort=%s%s%s%s",
                  s_reddit_sub[0] ? "&sub=" : "",
                  s_reddit_sub[0] ? s_reddit_sub : "",
                  s_reddit_sort == 1 ? "new"
                  : s_reddit_sort == 2 ? "hot" : "top",
                  after_ok ? "&after=" : "",
-                 after_ok ? after_in : "");
+                 after_ok ? after_in : "",
+                 s_reddit_allow_nsfw ? "&nsfw=1" : "");
         const char *ex = extra;
         if (after_out && after_cap) after_out[0] = '\0';
         ESP_LOGI(TAG, "fetch %s sub=%s mode=%d", action,

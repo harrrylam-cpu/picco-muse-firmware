@@ -1258,6 +1258,14 @@ static unsigned poll_buttons(void)
     if (s_boot_power_swallow) {
         if (pwr & MUSE_BTN_TALK_RELEASE) s_boot_power_swallow = false;
         pwr = 0;
+        /* Still holding Power well past boot (Harry: can't power
+         * off): hand the press over now, so hold-to-off can fire
+         * instead of the boot swallow eating the whole hold. */
+        if (s_boot_power_swallow && s_btn_power.pressed &&
+            esp_timer_get_time() >= 3500000) {
+            s_boot_power_swallow = false;
+            pwr = MUSE_BTN_TALK_PRESS;
+        }
     }
     unsigned mask = 0;
     if (pwr & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_POWER_PRESS;

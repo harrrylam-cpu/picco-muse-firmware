@@ -83,7 +83,7 @@ static void ai_task(void *arg)
         esp_http_client_config_t cfg = {
             .url = url,
             .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = quiet ? 12000 : 45000,   /* suggestions must never hold Ask hostage */
+            .timeout_ms = quiet ? 12000 : 60000,   /* suggestions must never hold Ask hostage */
             .max_redirection_count = 5,
             .buffer_size = 8192,
             .buffer_size_tx = 8192,
@@ -98,7 +98,7 @@ static void ai_task(void *arg)
          * heavy slot for hours: one byte just under each timeout.
          * The whole reply gets a wall-clock deadline too. */
         int64_t deadline_us = esp_timer_get_time() +
-                              (quiet ? 20000000LL : 60000000LL);
+                              (quiet ? 20000000LL : 90000000LL);
         int code = c ? picco_http_open_follow(c) : 0;
         bool timed_out = esp_timer_get_time() > deadline_us;
         bool read_ok = code == 200 && !timed_out;
@@ -125,9 +125,18 @@ static void ai_task(void *arg)
             if (want >= 0 && body_len != (size_t)want) read_ok = false;
             /* Chunked replies have no length to check: a dropped
              * connection mid-body must not parse as a whole answer. */
-            if (want < 0 && !too_big &&
-                !esp_http_client_is_complete_data_received(c))
-                read_ok = false;
+            /* Apps Script replies chunked and the completeness flag
+             * can stay false after the whole JSON arrived (Ask dash
+             * "doesn't work"): a body ending in } is whole; the JSON
+             * parse below is the real judge. */
+            if (want < 0 && !too_big && body_len > 0 &&
+                !esp_http_client_is_complete_data_received(c)) {
+                size_t e = body_len;
+                while (e > 0 && (body_buf[e-1] == ' ' ||
+                       body_buf[e-1] == '\n' || body_buf[e-1] == '\r' ||
+                       body_buf[e-1] == '\t')) e--;
+                if (e == 0 || body_buf[e-1] != '}') read_ok = false;
+            }
             body_buf[body_len] = '\0';
         }
         if (c) {

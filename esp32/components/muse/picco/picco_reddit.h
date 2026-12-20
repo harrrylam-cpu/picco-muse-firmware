@@ -118,6 +118,9 @@ bool picco_reddit_proxy_url(const char *img, char *out, size_t cap);
 void picco_reddit_set_sub(const char *sub);
 /* Sort: 0 Top today (default), 1 Recent (new), 2 Hot. */
 void picco_reddit_set_sort(int sort);
+/* Explicit Adult-category sub only: Code.gs keeps NSFW filtered
+ * unless this is set for the sub Harry tapped. */
+void picco_reddit_set_allow_nsfw(bool allow);
 
 int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                        char *err, size_t err_cap, bool *from_reddit);

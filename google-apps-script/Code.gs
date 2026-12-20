@@ -742,7 +742,7 @@ function redditSub_(sub, params) {
   const posts = [];
   children.forEach(function (child) {
     const d = child && child.data;
-    if (!d || d.stickied || d.over_18 || posts.length >= 20) return;
+    if (!d || d.stickied || (d.over_18 && !(params && params.nsfw === '1')) || posts.length >= 20) return;
     /* Prefer a ~480px preview over the multi-MB i.redd.it
      * original (Picco decode/download budget); skip galleries,
      * videos and external links outright. */
