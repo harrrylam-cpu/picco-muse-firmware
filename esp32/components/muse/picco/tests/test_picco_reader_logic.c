@@ -197,6 +197,15 @@ int main(void)
                                           true, &preserve) == 1234);
         assert(!preserve);
         assert(picco_reader_resume_offset(book, 0, 0, true, &preserve) == 0);
+        /* Closing (or opening another book, which closes first)
+         * must not persist the clamped display offset either:
+         * save is refused while still sitting on the clamp, and
+         * allowed again after a deliberate move off it. Without
+         * preservation every save is allowed. */
+        assert(!picco_reader_offset_save_ok(true, d, d));
+        assert(picco_reader_offset_save_ok(true, d + 500, d));
+        assert(picco_reader_offset_save_ok(true, 0, d));
+        assert(picco_reader_offset_save_ok(false, d, d));
     }
 
     printf("all reader_logic tests passed\n");

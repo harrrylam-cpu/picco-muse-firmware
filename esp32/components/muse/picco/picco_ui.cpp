@@ -12623,6 +12623,8 @@ static void open_lock_editor(void)
 {
     s_lock_power_arm_us = 0;
     s_lock_side_arm_key = 0;
+    /* Editor previews the 4-panel grid, not a swiped full panel. */
+    s_lock_full_panel = -1;
     lock_prefs_load();
     build_lock_cards();
     s_lock_edit = true;
@@ -12702,6 +12704,9 @@ static void lock_action(int row)
     }
     if (row == 5) {   /* Edit panels <-> Done */
         s_lock_edit = !s_lock_edit;
+        /* Both ways show the grid: editor preview, and Done/Back
+         * must not return to a stale swiped full panel. */
+        s_lock_full_panel = -1;
         if (!s_lock_edit) lock_prefs_save();
         request_draw();
         return;

@@ -35,6 +35,8 @@ static char *s_doc_buf;
 static size_t s_doc_len;
 static bool s_doc_truncated;   /* file longer than the 4 MB RAM cap */
 static size_t s_doc_offset;
+static bool s_doc_preserve_offset; /* saved place past truncated window */
+static size_t s_doc_preserved_offset; /* clamped display offset while preserving */
 static size_t s_page_history[64];
 static int s_page_hist_len;
 #define PICCO_MAX_CHAPTERS 1024
@@ -683,6 +685,12 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
 static void save_offset(void)
 {
     if (!s_doc_path[0] || !picco_sd_mounted()) return;
+    /* Still on the clamped display offset of a truncated window:
+     * persisting it (close, or opening another book) would wipe
+     * the real saved place beyond the window. */
+    if (!picco_reader_offset_save_ok(s_doc_preserve_offset, s_doc_offset,
+                                     s_doc_preserved_offset))
+        return;
     char sp[128];
     state_path_for(s_doc_path, sp, sizeof(sp));
     state_write(sp, (unsigned)s_doc_offset, s_doc_path);
@@ -732,6 +740,8 @@ void picco_reader_close_text(void)
     s_doc_len = 0;
     s_doc_truncated = false;
     s_doc_offset = 0;
+    s_doc_preserve_offset = false;
+    s_doc_preserved_offset = 0;
     s_page_hist_len = 0;
     s_doc_path[0] = '\0';
     s_doc_title[0] = '\0';
@@ -861,21 +871,23 @@ esp_err_t picco_reader_open_text(const char *file_path)
     picco_textnorm_utf8(raw_title, strlen(raw_title), s_doc_title, sizeof(s_doc_title));
 
     index_chapters();
-    bool preserve_saved = false;
     s_doc_offset = picco_reader_resume_offset(s_doc_buf, load_offset(file_path),
                                               s_doc_len, s_doc_truncated,
-                                              &preserve_saved);
+                                              &s_doc_preserve_offset);
     /* A pre-normalization offset can land mid-sequence; snap forward. */
     while (s_doc_offset < s_doc_len &&
            ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
         s_doc_offset++;
+    s_doc_preserved_offset = s_doc_offset;
     s_page_hist_len = 0;
     /* Save the place now, not only on the first turn: opening a
      * book and leaving/sleeping left no .pos, so the shelf called
      * a started book unread. Unless the window was truncated below
      * the saved place: persisting the clamped display offset would
-     * wipe the real place (see picco_reader_resume_offset). */
-    if (!preserve_saved) save_offset();
+     * wipe the real place (see picco_reader_resume_offset);
+     * save_offset() itself refuses while on the clamp, so close
+     * and page turns are covered by the same guard. */
+    save_offset();
     /* Recently-opened first on Books shelf: journal open_seq=now,
      * only once the book actually opened (a corrupt tap must not
      * promote itself). pct>=1 so merge never clears finished/fav. */

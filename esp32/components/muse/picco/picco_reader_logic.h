@@ -125,6 +125,19 @@ static inline size_t picco_reader_resume_offset(const char *buf, size_t saved,
     return t;
 }
 
+/* May the current display offset be persisted? While a truncated
+ * window is preserving a saved place beyond it, sitting on the
+ * clamped display offset must never save -- close (and opening
+ * another book, which closes first) would otherwise overwrite the
+ * real place with the clamp, the loss preserve_saved exists to
+ * prevent. A deliberate move off the clamp saves normally. */
+static inline bool picco_reader_offset_save_ok(bool preserve_saved,
+                                               size_t offset,
+                                               size_t preserved_offset)
+{
+    return !preserve_saved || offset != preserved_offset;
+}
+
 /* Manga chapter read state from its saved markers. mread_total is
  * the page count when the chapter was finished; actual_pages is the
  * count now (0 = unknown). A chapter that GREW after finishing
