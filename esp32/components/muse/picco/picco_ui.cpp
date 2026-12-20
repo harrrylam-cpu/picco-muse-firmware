@@ -1031,7 +1031,7 @@ static void reddit_clear_read(void)
     int64_t now = esp_timer_get_time();
     if (now >= s_reddit_clear_armed_until_us) {
         s_reddit_clear_armed_until_us = now + 4000000;
-        toast("Tap Clear read again to clear");
+        toast("Tap again to clear read");
         request_draw();
         return;
     }
@@ -1341,7 +1341,7 @@ static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_a
 static int s_apps_hidden = 0;   /* valid app files past the grid cap */
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static HubPage s_updates_return = HUB_CONNECT;
-static int s_upd_ver_off = 0;   /* Updates version-list paging offset */   /* Back from Updates: Connect, or Home via its tile */
+static int s_upd_ver_off = 0, s_upd_focus = 0, s_stats_focus = 0;   /* side-button focus */   /* Back from Updates: Connect, or Home via its tile */
 /* Back = one level up, Home = home grid (Harry: they did the same).
  * Pages reachable from both Home and Apps remember where they came from. */
 static HubPage s_reddit_return = HUB_APPS;
@@ -4863,6 +4863,24 @@ static void ellipsize_to(char *buf, size_t cap, int font, const char *src, int m
     strlcpy(buf, "...", cap);
 }
 
+/* Consistency (Harry): Back/Home drawn + hit geometry is identical
+ * on every page that shows them. */
+static void draw_back_home(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    Rect back_r{8, 6, 76, 44};
+    t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
+    draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12,
+                       FONT_M16, LV_SYMBOL_LEFT " Back");
+    screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
+    Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
+    t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
+    draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12,
+                       FONT_M16, "Home");
+    screen.frame().hit(Rect{(int16_t)(g_w - 96), 0, 96, 60},
+                       ACT_PICCO_HOME);
+}
+
 static void draw_header(Screen &screen, const char *title, bool show_back)
 {
     auto &t = screen.frame().target();
@@ -4870,18 +4888,12 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
     t.fill(Rect{0, 55, (int16_t)g_w, 2}, Paint::solid(Color::Black));
 
     if (show_back) {
-        Rect back_r{8, 6, 76, 44};
-        t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
-        draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12, FONT_M16, LV_SYMBOL_LEFT " Back");
-        screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);   /* bigger than the drawn button */
+        draw_back_home(screen);
         draw_pet(screen, 96, 12, 3, PET_IDLE);
         screen.frame().hit(Rect{90, 4, 44, 48}, ACT_PICCO_ASSIST);
-        Rect home_r{(int16_t)(g_w - 64), 6, 56, 44};
-        t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
-        draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12, FONT_M16, "Home");
-        screen.frame().hit(Rect{(int16_t)(g_w - 72), 0, 72, 60}, ACT_PICCO_HOME);
-        /* Clock + battery pinned top on every page (Harry). */
-        int bat_left = draw_battery_chip(screen, g_w - 72, 18);
+        /* Clock + battery pinned top on every page (Harry), left
+         * of the Home button so text never runs under it. */
+        int bat_left = draw_battery_chip(screen, g_w - 96, 18);
         int clk_left = draw_clock_chip(screen, bat_left, 18);
         {
             picco_sync_status_t sy = {};
@@ -4893,14 +4905,14 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
         /* ellipsize into the span between the pet and Home: a long
          * news/book title used to run under Back/pet/Home (Harry 21:31). */
         {
-            const int span_l = 140, span_r = g_w - 248, span_w = span_r - span_l;
+            const int span_l = 140, span_r = g_w - 272, span_w = span_r - span_l;
             char tbuf[96];
             ellipsize_to(tbuf, sizeof(tbuf), FONT_M20, title, span_w);
             draw_text_centered((span_l + span_r) / 2, 16, FONT_M20, tbuf);
         }
         /* Header tap: quick settings (id 7, page-checked in
          * on_reader_menu; swipe down from the top does the same). */
-        screen.frame().hit(Rect{140, 0, (int16_t)(g_w - 348), 60},
+        screen.frame().hit(Rect{140, 0, (int16_t)(g_w - 372), 60},
                            (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 7));
         return;
     }
@@ -5484,7 +5496,8 @@ static void render_updates(Screen &screen)
     for (int i = 0; i < n; ++i) {
         Rect r{14, (int16_t)(150 + i * 78), (int16_t)(g_w - 28), 70};
         if (r.y + r.height > g_h - 8) break;
-        t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray), 2, 12);
+        t.stroke(r, Paint::solid(rows[i].enabled ? Color::Black : Color::DarkGray),
+                 (s_keys_used && s_upd_focus == i) ? 5 : 2, 12);
         char lab[64], sub[96];
         ellipsize_to(lab, sizeof(lab), FONT_M16, rows[i].label, r.width - 32);
         ellipsize_to(sub, sizeof(sub), FONT_M14, rows[i].sub, r.width - 32);
@@ -6275,11 +6288,16 @@ static void draw_toast(Screen &screen)
 {
     if (!s_toast[0] || esp_timer_get_time() > s_toast_until_us) return;
     auto &t = screen.frame().target();
-    int w = text_width(FONT_M16, s_toast) + 40;
+    /* Same spot/style everywhere, above the bottom menus, and the
+     * text ellipsizes inside the pill: a long toast used to draw
+     * past the pill over the menu underneath (Harry). */
+    char fit[64];
+    ellipsize_to(fit, sizeof(fit), FONT_M16, s_toast, g_w - 80);
+    int w = text_width(FONT_M16, fit) + 40;
     if (w > g_w - 40) w = g_w - 40;
-    Rect r{(int16_t)((g_w - w) / 2), (int16_t)(g_h - 112), (int16_t)w, 48};
+    Rect r{(int16_t)((g_w - w) / 2), (int16_t)(g_h - 176), (int16_t)w, 48};
     t.fill(r, Paint::solid(Color::Black), 24);
-    draw_text_centered(g_w / 2, r.y + 13, FONT_M16, s_toast, Color::White);
+    draw_text_centered(g_w / 2, r.y + 13, FONT_M16, fit, Color::White);
 }
 
 /* ─── Apps ──────────────────────────────────────────────────────────────── */
@@ -7755,6 +7773,13 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
     int focus = s_apps_page * APPS_PER_PAGE + (int)(ev.action - ACT_PICCO_APP_GRID_BASE);
     if (focus < 0 || focus >= s_app_count) return;
     s_apps_focus = focus;
+    if (ev.longPress) {   /* tooltip: name it, don't open it */
+        char msg[72];
+        snprintf(msg, sizeof(msg), "%.40s - tap to open", s_apps[focus].name);
+        toast(msg);
+        request_draw();
+        return;
+    }
     apps_key(PICCO_KEY_SELECT);
 }
 
@@ -9352,7 +9377,7 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
     s_del_armed = idx;
     s_del_until_us = now + 4000000;
     char msg[64];
-    snprintf(msg, sizeof(msg), "Tap the trash again to delete it");
+    snprintf(msg, sizeof(msg), "Tap again to delete");
     toast(msg);
 }
 
@@ -11375,7 +11400,7 @@ static void story_start(bool cont)
         if (s_story_saved &&
             esp_timer_get_time() > s_story_start_armed_until_us) {
             s_story_start_armed_until_us = esp_timer_get_time() + 4000000LL;
-            toast("Start over? Tap Start again");
+            toast("Tap again to start over");
             request_draw();
             return;
         }
@@ -11532,7 +11557,7 @@ static void render_story_setup(Screen &screen)
     bool armed = s_story_saved &&
                  esp_timer_get_time() <= s_story_start_armed_until_us;
     draw_button(screen, Rect{14, 484, (int16_t)(g_w - 28), 64},
-                armed ? "Start over? Tap again"
+                armed ? "Tap again to start over"
                       : manga ? "Start scene 1 (instant)"
                               : "Start chapter 1 (instant)",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
@@ -11684,7 +11709,7 @@ static bool s_says_showing;
 static char s_says_msg[64] = "Watch dash, then tap it back";
 static picco_puzzle_t s_puzzle;
 static bool s_puzzle_daily;
-static int s_puzzle_picked;     /* -1 none */
+static int s_puzzle_picked, s_puzzle_focus = 0;
 static int s_puzzle_streak;
 static uint32_t s_puzzle_done_day;
 static uint32_t s_puzzle_try_day;   /* day of a wrong daily guess */
@@ -11833,6 +11858,7 @@ static void open_puzzle(bool daily)
     play_nvs_load();
     s_puzzle_daily = daily;
     s_puzzle_picked = -1;
+    s_puzzle_focus = 0;
     uint32_t seed = daily ? today_ymd()
                           : (uint32_t)esp_timer_get_time() ^ 0x9E37u;
     if (daily && (today_ymd() == 0 || s_puzzle_done_day == today_ymd())) {
@@ -11910,7 +11936,8 @@ static void render_puzzle(Screen &screen)
         bool picked = s_puzzle_picked == i;
         bool right = picco_puzzle_check(&s_puzzle, i);
         if (s_puzzle_picked >= 0 && right) t.fill(r, Paint::solid(Color::Black), 14);
-        else t.stroke(r, Paint::solid(Color::Black), picked ? 5 : 2, 14);
+        else t.stroke(r, Paint::solid(Color::Black),
+                      (picked || (s_keys_used && s_puzzle_focus == i)) ? 5 : 2, 14);
         char w[16];
         strlcpy(w, s_puzzle.choices[i], sizeof(w));
         for (char *p = w; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
@@ -12065,7 +12092,7 @@ static void draw_action(int row)
                 strlcpy(s_draw_load_armed, s_draw_names[row],
                         sizeof(s_draw_load_armed));
                 s_draw_load_armed_until_us = now + 4000000;
-                toast("Unsaved drawing - tap again to load");
+                toast("Tap again to load - unsaved drawing");
                 request_draw();
                 return;
             }
@@ -12089,7 +12116,7 @@ static void draw_action(int row)
             toast("Already a fresh page");
         } else if (now >= s_draw_clear_armed_until_us) {
             s_draw_clear_armed_until_us = now + 4000000;
-            toast("Tap Clear again to wipe it");
+            toast("Tap again to clear drawing");
         } else {
             s_draw_clear_armed_until_us = 0;
             picco_draw_clear(s_draw_bits);
@@ -12163,7 +12190,7 @@ static void render_draw(Screen &screen)
     t.stroke(canvas, Paint::solid(Color::Black), 2, 0);
     bool clear_armed = esp_timer_get_time() < s_draw_clear_armed_until_us;
     const char *const BTN[7] = {"Thin", "Pen", "Fat", "Erase",
-                                clear_armed ? "Sure?" : "Clear",
+                                clear_armed ? "Again" : "Clear",
                                 "Save", "Gallery"};
     for (int i = 0; i < 7; i++) {
         int bw = (g_w - 48 - 6 * 8) / 7;
@@ -13034,11 +13061,13 @@ static void render_stats(Screen &screen)
     }
     draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
                 "Undo delete (restore from trash)",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0),
+                s_keys_used && s_stats_focus == 0);
     y += 68;
     draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
                 "Find duplicates + broken files",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1),
+                s_keys_used && s_stats_focus == 1);
     y += 68;
     if (s_stats_note[0])
         draw_wrapped(24, y, g_w - 48, FONT_M14, s_stats_note, 5, 4, false,
@@ -13308,7 +13337,7 @@ static void highlights_action(int row)
         else {
             s_hl_del_arm = row;
             s_hl_del_arm_until_us = now + 4000000;   /* 4 s, like the rest */
-            toast("Tap again to delete this highlight");
+            toast("Tap again to delete");
         }
     }
     request_draw();
@@ -16607,7 +16636,7 @@ static void render_muse_chat(Screen &screen)
 
 static void render_opds(Screen &screen)
 {
-    draw_header(screen, "OPDS CATALOG", true);
+    draw_header(screen, "Catalog", true);
 
     if (s_opds_offset < 0) s_opds_offset = 0;
     if (s_opds_count > 0 && s_opds_offset >= s_opds_count)
@@ -16680,7 +16709,7 @@ static void render_opds(Screen &screen)
 
 static void render_mangadex(Screen &screen)
 {
-    draw_header(screen, "MANGADEX", true);
+    draw_header(screen, "MangaDex", true);
 
     if (s_md_chapters_mode) {
         draw_button(screen, Rect{14, 68, 130, 48}, "< Results", ACT_PICCO_MD_OPEN);
@@ -17127,7 +17156,7 @@ static void render_reddit(Screen &screen)
             esp_timer_get_time() < s_reddit_clear_armed_until_us;
         draw_button(screen, Rect{318, (int16_t)(g_h - 196),
                                  (int16_t)(g_w - 332), 48},
-                    clear_armed ? "Tap again" : "Clear read",
+                    clear_armed ? "Tap again to clear" : "Clear read",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1),
                     clear_armed);
     }
@@ -17204,7 +17233,7 @@ static void render_reddit(Screen &screen)
 
 static void render_comics(Screen &screen)
 {
-    draw_header(screen, "COMICS", true);
+    draw_header(screen, "Comics", true);
     auto &t = screen.frame().target();
     const int img_y = 62;
     int slot = s_comic_slot;
@@ -18279,17 +18308,7 @@ static void render_words(Screen &screen)
     /* Header: Back / Words / Home, no assistant pet hit — a stray
      * toddler tap on dash must not leave the game. */
     t.fill(Rect{0, 55, (int16_t)g_w, 2}, Paint::solid(Color::Black));
-    Rect back_r{8, 6, 76, 44};
-    t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
-    draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12,
-                       FONT_M16, LV_SYMBOL_LEFT " Back");
-    screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
-    Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
-    t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
-    draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12,
-                       FONT_M16, "Home");
-    screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60},
-                       ACT_PICCO_HOME);
+    draw_back_home(screen);
     draw_text_centered(g_w / 2, 16, FONT_M20, "Words");
 
     /* Stars collected (only ever goes up) + the category. */
@@ -18684,17 +18703,7 @@ static void can_header(Screen &screen, const char *title)
     auto &t = screen.frame().target();
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
     t.fill(Rect{0, 55, (int16_t)g_w, 2}, Paint::solid(Color::Black));
-    Rect back_r{8, 6, 76, 44};
-    t.stroke(back_r, Paint::solid(Color::Black), 2, 10);
-    draw_text_centered(back_r.x + back_r.width / 2, back_r.y + 12,
-                       FONT_M16, LV_SYMBOL_LEFT " Back");
-    screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
-    Rect home_r{(int16_t)(g_w - 84), 6, 76, 44};
-    t.stroke(home_r, Paint::solid(Color::Black), 2, 10);
-    draw_text_centered(home_r.x + home_r.width / 2, home_r.y + 12,
-                       FONT_M16, "Home");
-    screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60},
-                       ACT_PICCO_HOME);
+    draw_back_home(screen);
     draw_text_centered(g_w / 2, 16, FONT_M20, title);
 }
 
@@ -19373,7 +19382,7 @@ static void on_slider(const freeink::ui::ActionEvent &ev, void *)
 
 static void render_frontlight(Screen &screen)
 {
-    draw_header(screen, "FRONTLIGHT", true);
+    draw_header(screen, "Light", true);
     uint8_t bri = 0, warm = 0;
     picco_frontlight_get(&bri, &warm);
 
@@ -19394,15 +19403,15 @@ static void render_frontlight(Screen &screen)
 
 static void render_keyboard(Screen &screen)
 {
-    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "ASK MUSE" :
-        (s_kb_target == KB_LIBRARY_SEARCH) ? "SEARCH LIBRARY" :
-        (s_kb_target == KB_MANGADEX_SEARCH) ? "MANGADEX SEARCH" :
-        (s_kb_target == KB_REDDIT_SUB) ? "SUBREDDIT NAME" :
-        (s_kb_target == KB_REDDIT_SEARCH) ? "SEARCH SUBREDDITS" :
-        (s_kb_target == KB_AI_ASK) ? "ASK DASH" :
-        (s_kb_target == KB_AI_FOLLOW) ? "FOLLOW-UP" :
-        (s_kb_target == KB_AI_APP) ? "MAKE AN APP" :
-        (s_kb_target == KB_SOURCE_URL) ? "ADD A FEED LINK" : "CATALOG SEARCH";
+    const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "Ask dash" :
+        (s_kb_target == KB_LIBRARY_SEARCH) ? "Search" :
+        (s_kb_target == KB_MANGADEX_SEARCH) ? "MangaDex search" :
+        (s_kb_target == KB_REDDIT_SUB) ? "Subreddit" :
+        (s_kb_target == KB_REDDIT_SEARCH) ? "Search subreddits" :
+        (s_kb_target == KB_AI_ASK) ? "Ask dash" :
+        (s_kb_target == KB_AI_FOLLOW) ? "Follow-up" :
+        (s_kb_target == KB_AI_APP) ? "Make an app" :
+        (s_kb_target == KB_SOURCE_URL) ? "Add a link" : "Catalog search";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
@@ -19821,7 +19830,88 @@ static void activate_tile(int idx)
     }
 }
 
-static void on_tile(const freeink::ui::ActionEvent &ev, void *) { activate_tile((int)(ev.action - ACT_PICCO_TILE_BASE)); }
+/* Long-press a Home tile = its shortcut, with a tooltip toast
+ * naming it (Harry: long-press everywhere, consistent). */
+static void tile_long_press(int idx)
+{
+    s_home_focus = idx;
+    switch (idx) {
+    case HI_DASH_NEWS:
+        open_dash_news(false);
+        news_2min_enter();
+        break;
+    case HI_CONTINUE:
+    case HI_BOOKS:
+    case HI_MANGA:
+        toast("Favorites + Recent");
+        open_recent_favorites();
+        break;
+    case HI_FAV_RECENT:
+        toast("Continue");
+        activate_tile(HI_CONTINUE);
+        break;
+    case HI_CATALOG:
+        toast("MangaDex");
+        activate_tile(HI_MANGADEX);
+        break;
+    case HI_MANGADEX:
+        toast("Catalog");
+        activate_tile(HI_CATALOG);
+        break;
+    case HI_REDDIT:
+        toast("AskReddit");
+        activate_tile(HI_ASKREDDIT);
+        break;
+    case HI_ASKREDDIT:
+        toast("Reddit");
+        activate_tile(HI_REDDIT);
+        break;
+    case HI_TIMER:
+        s_timer_mode = 1;   /* Stopwatch tab */
+        toast("Stopwatch");
+        open_pomo();
+        break;
+    case HI_APPS_STORE:
+    case HI_SEARCH:
+        toast(idx == HI_SEARCH ? "Favorites + Recent" : "Search");
+        if (idx == HI_SEARCH) open_recent_favorites();
+        else open_keyboard(KB_LIBRARY_SEARCH, HUB_HOME);
+        break;
+    case HI_SYNC:
+        toast("Sync now");
+        start_sync_toast("Syncing");
+        request_draw();
+        break;
+    case HI_SETTINGS:
+    case HI_LIGHT:
+        toast("Control Center");
+        if (!s_quick) quick_toggle();
+        request_draw();
+        break;
+    case HI_SLEEP:
+        toast("Hold Power on lock screen to edit it");
+        request_draw();
+        break;
+    default: {
+        char msg[72];
+        snprintf(msg, sizeof(msg), "%.40s - tap to open",
+                 (idx >= 0 && idx < HI_COUNT) ? HOME_LABELS[idx] : "Tile");
+        toast(msg);
+        request_draw();
+        break;
+    }
+    }
+}
+
+static void on_tile(const freeink::ui::ActionEvent &ev, void *)
+{
+    int idx = (int)(ev.action - ACT_PICCO_TILE_BASE);
+    /* Control Center reuses tile ids: long-press there is a tap. */
+    if (ev.longPress && s_page == HUB_HOME && !s_quick)
+        tile_long_press(idx);
+    else
+        activate_tile(idx);
+}
 
 static void open_list_item(int idx)
 {
@@ -20114,7 +20204,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             int64_t now2 = esp_timer_get_time();
             if (now2 >= s_del_read_armed_until_us) {
                 s_del_read_armed_until_us = now2 + 4000000;
-                toast("Tap Delete all read again to delete them");
+                toast("Tap again to delete all read");
                 request_draw();
                 break;
             }
@@ -20130,7 +20220,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         int64_t now = esp_timer_get_time();
         if (now >= s_del_read_armed_until_us) {
             s_del_read_armed_until_us = now + 4000000;
-            toast("Tap Delete all read again to delete them");
+            toast("Tap again to delete all read");
             request_draw();
             break;
         }
@@ -20901,7 +20991,7 @@ void picco_hub_screen(Screen &screen)
         add_reader_zones(screen, 60, g_h - 108);
         draw_manga_footer(screen);
         screen.frame().hit(Rect{0, 0, 96, 60}, ACT_PICCO_BACK);
-        screen.frame().hit(Rect{(int16_t)(g_w - 110), 0, 110, 60}, ACT_PICCO_HOME);
+        screen.frame().hit(Rect{(int16_t)(g_w - 96), 0, 96, 60}, ACT_PICCO_HOME);
         draw_reader_hint(screen, true);
         break;
     case HUB_SETTINGS:   render_settings(screen); break;
@@ -21310,6 +21400,61 @@ static void apply_key(int key)
             pet_scene_action((s_dash_scene + 1) % PICCO_WORLD_COUNT);
         else if (key == PICCO_KEY_SELECT)
             pet_action(ACT_PICCO_PET_TAP);
+        break;
+    case HUB_OPDS:
+        /* Side buttons page the catalog, same as MangaDex. */
+        if (key == PICCO_KEY_UP)
+            s_opds_offset = s_opds_offset >= OPDS_PER_PAGE
+                                ? s_opds_offset - OPDS_PER_PAGE : 0;
+        else if (key == PICCO_KEY_DOWN) {
+            if (s_opds_offset + OPDS_PER_PAGE < s_opds_count)
+                s_opds_offset += OPDS_PER_PAGE;
+        } else { go_back(); return; }
+        request_draw();
+        break;
+    case HUB_UPDATES:
+        if (key == PICCO_KEY_UP) { if (s_upd_focus > 0) s_upd_focus--; }
+        else if (key == PICCO_KEY_DOWN) { if (s_upd_focus < 7) s_upd_focus++; }
+        else {
+            freeink::ui::ActionEvent ev{};
+            ev.action = (freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + s_upd_focus);
+            on_updates(ev, nullptr);
+            return;
+        }
+        request_draw();
+        break;
+    case HUB_STATS:
+        if (key == PICCO_KEY_UP) s_stats_focus = 0;
+        else if (key == PICCO_KEY_DOWN) s_stats_focus = 1;
+        else { stats_action(s_stats_focus); return; }
+        request_draw();
+        break;
+    case HUB_PUZZLE:
+        if (key == PICCO_KEY_UP)
+            s_puzzle_focus = (s_puzzle_focus + 3) % 4;
+        else if (key == PICCO_KEY_DOWN)
+            s_puzzle_focus = (s_puzzle_focus + 1) % 4;
+        else { puzzle_action(s_puzzle_focus); return; }
+        request_draw();
+        break;
+    case HUB_DRAW:
+        /* Sides cycle pen sizes; Select saves. Gallery: sides move. */
+        if (s_draw_gallery) {
+            if (key == PICCO_KEY_SELECT) { s_draw_gallery = false; request_draw(); }
+            else toast("Tap a drawing to load it");
+        } else if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
+            int cur = s_draw_erase ? 3 : s_draw_pen == 1 ? 0
+                      : s_draw_pen == 3 ? 1 : 2;
+            cur = (cur + (key == PICCO_KEY_DOWN ? 1 : 3)) % 4;
+            draw_action(cur);
+            toast(cur == 3 ? "Erase" : cur == 0 ? "Thin pen"
+                  : cur == 1 ? "Pen" : "Fat pen");
+        } else draw_action(5);   /* Select = Save */
+        break;
+    case HUB_MAPS:
+        if (key == PICCO_KEY_UP) maps_action(20);
+        else if (key == PICCO_KEY_DOWN) maps_action(21);
+        else { go_back(); return; }
         break;
     default:
         if (key == PICCO_KEY_SELECT) go_back();
