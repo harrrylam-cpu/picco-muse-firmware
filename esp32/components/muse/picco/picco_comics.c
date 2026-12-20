@@ -2,6 +2,7 @@
 #include "picco_comics.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool picco_comics_img_ext(const char *url, char *out, size_t cap)
@@ -218,6 +219,423 @@ int picco_comics_prefetch_num(int num, int dir, int latest)
     return next;
 }
 
+/* --- Feed comic sources: table + pure parser (host-tested) --- */
+
+static const struct { const char *name, *slug, *url; } FEED_SRC[] = {
+    { "Cyanide",      "cyanide",       "https://explosm.net/rss.xml" },
+    { "Calvin",       "calvin",        "https://comiccaster.xyz/rss/calvinandhobbes" },
+    { "Garfield",     "garfield",      "https://comiccaster.xyz/rss/garfield" },
+    { "Peanuts",      "peanuts",       "https://comiccaster.xyz/rss/peanuts" },
+    { "Oatmeal",      "oatmeal",       "https://theoatmeal.com/feed/rss" },
+    { "Poorly Drawn", "poorlydrawn",   "https://poorlydrawnlines.com/feed/" },
+    { "Extra Fab",    "extrafabulous", "https://www.extrafabulouscomics.com/blog-feed.xml" },
+};
+
+const char *picco_comics_feed_name(int feed)
+{
+    return feed >= 0 && feed < PICCO_COMIC_FEED_COUNT ? FEED_SRC[feed].name : "?";
+}
+const char *picco_comics_feed_slug(int feed)
+{
+    return feed >= 0 && feed < PICCO_COMIC_FEED_COUNT ? FEED_SRC[feed].slug : "feed";
+}
+const char *picco_comics_feed_url(int feed)
+{
+    return feed >= 0 && feed < PICCO_COMIC_FEED_COUNT ? FEED_SRC[feed].url : "";
+}
+const char *picco_comics_source_name(int src)
+{
+    if (src == 0) return "xkcd";
+    if (src == 1) return "SMBC";
+    return picco_comics_feed_name(src - 2);
+}
+
+void picco_comics_img_url_fix(char *url, size_t cap)
+{
+    if (!url || !cap) return;
+    if (strncmp(url, "http://", 7) == 0 && strlen(url) + 2 <= cap) {
+        memmove(url + 8, url + 7, strlen(url + 7) + 1);
+        memcpy(url, "https://", 8);
+    }
+    char *w = strstr(url, "width=2800");   /* GoComics optimizer */
+    if (w) memcpy(w, "width=1200", 10);
+    char *a;
+    while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
+        memmove(a, a + 9, strlen(a + 9) + 1);
+    while ((a = strstr(url, ",enc_avif")) != NULL)
+        memmove(a, a + 9, strlen(a + 9) + 1);
+}
+
+static char lower_c(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+static bool ci_starts(const char *p, const char *word)
+{
+    while (*word) {
+        if (lower_c(*p) != lower_c(*word)) return false;
+        p++; word++;
+    }
+    return true;
+}
+/* First case-insensitive needle in [s,e), or NULL. */
+static const char *find_ci(const char *s, const char *e, const char *needle)
+{
+    size_t n = strlen(needle);
+    if (!n || (size_t)(e - s) < n) return NULL;
+    for (const char *p = s; p + n <= e; p++)
+        if (ci_starts(p, needle)) return p;
+    return NULL;
+}
+
+/* Decode [s,e) into out: CDATA unwrapped, entities decoded, tags
+ * optionally stripped, whitespace collapsed. UTF-8 safe via
+ * picco_comics_copy_utf8 on the result. */
+static void decode_range(const char *s, const char *e, bool strip_tags,
+                         char *out, size_t cap)
+{
+    char tmp[640];
+    size_t o = 0;
+    if (!cap) return;
+    out[0] = '\0';
+    while (s < e && o + 8 < sizeof(tmp)) {
+        if (e - s >= 9 && strncmp(s, "<![CDATA[", 9) == 0) {
+            const char *end = find_ci(s + 9, e, "]]>");
+            if (!end) end = e;
+            for (const char *p = s + 9; p < end && o + 1 < sizeof(tmp); p++)
+                tmp[o++] = *p;
+            s = end < e ? end + 3 : e;
+            continue;
+        }
+        if (strip_tags && *s == '<') {
+            const char *gt = memchr(s, '>', (size_t)(e - s));
+            if (!gt) break;
+            s = gt + 1;
+            if (o && tmp[o - 1] != ' ') tmp[o++] = ' ';
+            continue;
+        }
+        if (*s == '&') {
+            const char *semi = memchr(s, ';', (size_t)(e - s) < 12 ?
+                                      (size_t)(e - s) : 12);
+            if (semi) {
+                char ent[16];
+                size_t n = (size_t)(semi - s - 1);
+                if (n < sizeof(ent)) {
+                    memcpy(ent, s + 1, n); ent[n] = '\0';
+                    long cp = -1;
+                    if (!strcmp(ent, "amp")) cp = '&';
+                    else if (!strcmp(ent, "lt")) cp = '<';
+                    else if (!strcmp(ent, "gt")) cp = '>';
+                    else if (!strcmp(ent, "quot")) cp = '"';
+                    else if (!strcmp(ent, "apos") || !strcmp(ent, "#39")) cp = '\'';
+                    else if (!strcmp(ent, "nbsp")) cp = ' ';
+                    else if (ent[0] == '#' && ent[1] == 'x')
+                        cp = strtol(ent + 2, NULL, 16);
+                    else if (ent[0] == '#')
+                        cp = strtol(ent + 1, NULL, 10);
+                    if (cp >= 0 && cp < 0x110000) {
+                        if (cp < 0x80) tmp[o++] = (char)cp;
+                        else if (cp < 0x800) {
+                            tmp[o++] = (char)(0xC0 | (cp >> 6));
+                            tmp[o++] = (char)(0x80 | (cp & 0x3F));
+                        } else if (cp < 0x10000) {
+                            tmp[o++] = (char)(0xE0 | (cp >> 12));
+                            tmp[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                            tmp[o++] = (char)(0x80 | (cp & 0x3F));
+                        } else {
+                            tmp[o++] = (char)(0xF0 | (cp >> 18));
+                            tmp[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                            tmp[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                            tmp[o++] = (char)(0x80 | (cp & 0x3F));
+                        }
+                        s = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        char c = *s++;
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
+        tmp[o++] = c;
+    }
+    while (o && tmp[o - 1] == ' ') o--;
+    tmp[o] = '\0';
+    picco_comics_copy_utf8(out, cap, tmp);
+}
+
+/* Text of <tag>...</tag> inside [s,e); false when absent. */
+static bool tag_text(const char *s, const char *e, const char *tag,
+                     char *out, size_t cap)
+{
+    char open[40], close[40];
+    snprintf(open, sizeof(open), "<%s", tag);
+    snprintf(close, sizeof(close), "</%s>", tag);
+    const char *p = s;
+    while ((p = find_ci(p, e, open)) != NULL) {
+        char after = p[strlen(open)];
+        if (after == '>' || after == ' ' || after == '\t' ||
+            after == '\n' || after == '/') break;
+        p++;
+    }
+    if (!p) return false;
+    const char *gt = memchr(p, '>', (size_t)(e - p));
+    if (!gt) return false;
+    if (gt > p && gt[-1] == '/') { if (cap) out[0] = '\0'; return true; }
+    const char *end = find_ci(gt + 1, e, close);
+    if (!end) end = e;
+    decode_range(gt + 1, end, true, out, cap);
+    return true;
+}
+
+/* Attribute name="value" (either quote, entity-decoded) in [s,e). */
+static bool attr_value(const char *s, const char *e, const char *name,
+                       char *out, size_t cap)
+{
+    const char *p = s;
+    size_t n = strlen(name);
+    while ((p = find_ci(p, e, name)) != NULL) {
+        /* Attribute name must stand alone (not data-src, srcset). */
+        bool before_ok = p == s || p[-1] == ' ' || p[-1] == '\t' ||
+                         p[-1] == '\n' || p[-1] == '<';
+        const char *q = p + n;
+        while (q < e && (*q == ' ' || *q == '\t')) q++;
+        if (before_ok && q < e && *q == '=') {
+            q++;
+            while (q < e && (*q == ' ' || *q == '\t')) q++;
+            if (q < e && (*q == '"' || *q == '\'')) {
+                char quote = *q++;
+                const char *end = memchr(q, quote, (size_t)(e - q));
+                if (!end) end = e;
+                decode_range(q, end, false, out, cap);
+                return out[0] != '\0';
+            }
+            const char *end = q;
+            while (end < e && *end != ' ' && *end != '>' && *end != '\t')
+                end++;
+            decode_range(q, end, false, out, cap);
+            return out[0] != '\0';
+        }
+        p += n;
+    }
+    if (cap) out[0] = '\0';
+    return false;
+}
+
+static void parse_feed_date(const char *text, int *y, int *m, int *d)
+{
+    static const char *months[] = { "Jan","Feb","Mar","Apr","May","Jun",
+                                    "Jul","Aug","Sep","Oct","Nov","Dec" };
+    *y = *m = *d = 0;
+    int a, b, c;
+    if (sscanf(text, "%d-%d-%d", &a, &b, &c) == 3 &&
+        a > 1990 && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
+        *y = a; *m = b; *d = c;   /* ISO: 2026-09-24T... */
+        return;
+    }
+    for (int i = 0; i < 12; i++) {
+        const char *p = strstr(text, months[i]);
+        if (!p) continue;
+        /* RFC 822: "Sun, 20 Dec 2026 ..." */
+        if (sscanf(p + 3, "%d", &a) == 1 && a > 1990) {
+            *y = a; *m = i + 1;
+            const char *q = p;
+            while (q > text && q[-1] == ' ') q--;
+            const char *day_end = q;
+            while (q > text && q[-1] >= '0' && q[-1] <= '9') q--;
+            if (q == day_end) q = p;
+            if (q < p && sscanf(q, "%d", &b) == 1 && b >= 1 && b <= 31)
+                *d = b;
+            return;
+        }
+    }
+}
+
+/* A strip image the Picco can plausibly show: https, no userinfo,
+ * jpg/png or extensionless (GoComics/Wix asset URLs); never
+ * gif/webp/svg/avif, never site furniture. */
+static bool feed_img_ok(const char *url)
+{
+    if (!ci_starts(url, "https://") || !url[8] || url[8] == '/')
+        return false;
+    for (const char *p = url + 8; *p && *p != '/' && *p != '?' && *p != '#'; p++)
+        if (*p == '@') return false;
+    for (const char *p = url; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == '"' || *p == '\\' ||
+            *p == '<' || *p == '>')
+            return false;
+    static const char *junk[] = { "favicon", "logo", "avatar",
+                                  "spacer", "sprite", "banner" };
+    for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++)
+        if (find_ci(url, url + strlen(url), junk[i])) return false;
+    char ext[8];
+    if (picco_comics_img_ext(url, ext, sizeof(ext))) return true;
+    /* Extensionless or Wix-style .png/v1/...: reject known-bad only. */
+    static const char *bad[] = { ".gif", ".webp", ".svg", ".avif",
+                                 ".mp4", ".ico" };
+    const char *end = url + strlen(url);
+    const char *q = strchr(url, '?');
+    if (q) end = q;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        size_t n = strlen(bad[i]);
+        if ((size_t)(end - url) > n && ci_starts(end - n, bad[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool feed_img_from(const char *s, const char *e,
+                          char *out, size_t cap)
+{
+    /* enclosure / media:content / media:thumbnail url= first. */
+    static const char *tags[] = { "<enclosure", "<media:content",
+                                  "<media:thumbnail" };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        const char *p = s;
+        while ((p = find_ci(p, e, tags[i])) != NULL) {
+            const char *gt = memchr(p, '>', (size_t)(e - p));
+            if (!gt) break;
+            if (attr_value(p, gt, "url", out, cap)) {
+                picco_comics_img_url_fix(out, cap);
+                if (feed_img_ok(out)) return true;
+            }
+            p = gt + 1;
+        }
+    }
+    /* Then <img src= (raw in CDATA or entity-escaped in description). */
+    const char *p = s;
+    while ((p = find_ci(p, e, "img")) != NULL) {
+        const char *limit = p + 600 < e ? p + 600 : e;
+        const char *src = find_ci(p, limit, "src=");
+        if (!src) src = find_ci(p, limit, "src=&quot;");
+        if (src) {
+            const char *v = src + 4;
+            if (ci_starts(v, "&quot;")) v += 6;
+            else if (*v == '"' || *v == '\'') v++;
+            const char *end = v;
+            while (end < e && *end != '"' && *end != '\'' &&
+                   *end != ' ' && *end != '<' && *end != '\t' &&
+                   !ci_starts(end, "&quot;") && !ci_starts(end, "&lt;"))
+                end++;
+            decode_range(v, end, false, out, cap);
+            picco_comics_img_url_fix(out, cap);
+            if (feed_img_ok(out)) return true;
+        }
+        p += 3;
+    }
+    if (cap) out[0] = '\0';
+    return false;
+}
+
+int picco_comics_feed_parse(const char *xml,
+                            picco_comic_feed_item_t *items, int max)
+{
+    if (!xml || !items || max <= 0) return 0;
+    const char *e = xml + strlen(xml);
+    const char *p = xml;
+    int count = 0;
+    while (count < max) {
+        const char *item = find_ci(p, e, "<item");
+        const char *entry = find_ci(p, e, "<entry");
+        const char *start;
+        const char *close_tag;
+        if (entry && (!item || entry < item)) {
+            start = entry; close_tag = "</entry>";
+        } else if (item) {
+            char after = item[5];
+            if (!(after == '>' || after == ' ' || after == '\t' ||
+                  after == '\n' || after == '/')) { p = item + 5; continue; }
+            start = item; close_tag = "</item>";
+        } else break;
+        const char *gt = memchr(start, '>', (size_t)(e - start));
+        if (!gt) break;
+        const char *end = find_ci(gt + 1, e, close_tag);
+        if (!end) end = e;
+        picco_comic_feed_item_t *it = &items[count];
+        memset(it, 0, sizeof(*it));
+        tag_text(gt + 1, end, "title", it->title, sizeof(it->title));
+        /* Explosm: "Comic for 2026.12.18 - Wise Men 2" -> "Wise Men 2". */
+        if (strncmp(it->title, "Comic for ", 10) == 0) {
+            char *dash = strstr(it->title, " - ");
+            if (dash && dash < it->title + 24)
+                memmove(it->title, dash + 3, strlen(dash + 3) + 1);
+        }
+        if (!tag_text(gt + 1, end, "link", it->link, sizeof(it->link)) ||
+            !it->link[0]) {
+            /* Atom: <link href="..."/> (skip rel="self"). */
+            const char *lp = gt + 1;
+            it->link[0] = '\0';
+            while ((lp = find_ci(lp, end, "<link")) != NULL) {
+                const char *lgt = memchr(lp, '>', (size_t)(end - lp));
+                if (!lgt) break;
+                char rel[24];
+                if (!attr_value(lp, lgt, "rel", rel, sizeof(rel)) ||
+                    strcmp(rel, "alternate") == 0) {
+                    if (attr_value(lp, lgt, "href", it->link,
+                                   sizeof(it->link)))
+                        break;
+                }
+                lp = lgt + 1;
+            }
+        }
+        picco_comics_img_url_fix(it->link, sizeof(it->link));
+        char date[64] = {0};
+        if (!tag_text(gt + 1, end, "pubDate", date, sizeof(date)) ||
+            !date[0])
+            if (!tag_text(gt + 1, end, "dc:date", date, sizeof(date)) ||
+                !date[0])
+                if (!tag_text(gt + 1, end, "published", date,
+                              sizeof(date)) || !date[0])
+                    tag_text(gt + 1, end, "updated", date, sizeof(date));
+        parse_feed_date(date, &it->year, &it->month, &it->day);
+        feed_img_from(gt + 1, end, it->img, sizeof(it->img));
+        p = end < e ? end + strlen(close_tag) : e;
+        if (!it->link[0] && !it->img[0]) continue;
+        bool dup = false;
+        for (int i = 0; i < count; i++)
+            if (it->link[0] && strcmp(items[i].link, it->link) == 0)
+                dup = true;
+        if (!dup) count++;
+    }
+    return count;
+}
+
+bool picco_comics_og_image(const char *html, char *out, size_t cap)
+{
+    if (!html || !out || !cap) return false;
+    out[0] = '\0';
+    const char *e = html + strlen(html);
+    static const char *props[] = { "og:image", "twitter:image" };
+    for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
+        const char *p = html;
+        while ((p = find_ci(p, e, props[i])) != NULL) {
+            /* content= may sit before or after the property attr:
+             * search the whole enclosing tag. */
+            const char *ts = p;
+            while (ts > html && p - ts < 400 && ts[-1] != '<') ts--;
+            const char *te = memchr(p, '>', (size_t)(e - p));
+            if (!te) break;
+            if (attr_value(ts, te, "content", out, cap)) {
+                picco_comics_img_url_fix(out, cap);
+                if (feed_img_ok(out)) return true;
+            }
+            p = te + 1;
+        }
+    }
+    const char *mc = find_ci(html, e, "main-comic");
+    if (mc) {
+        const char *ts = mc;
+        while (ts > html && mc - ts < 400 && ts[-1] != '<') ts--;
+        const char *te = memchr(mc, '>', (size_t)(e - mc));
+        if (te && attr_value(ts, te, "src", out, cap)) {
+            picco_comics_img_url_fix(out, cap);
+            if (feed_img_ok(out)) return true;
+        }
+    }
+    out[0] = '\0';
+    return false;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
@@ -316,7 +734,12 @@ static void restore_bak(const char *path)
  * redirects internally and would silently downgrade https -> http;
  * the follower rejects a downgrade before any body is read (the
  * rider download_image already had). */
-static int get_json(const char *url, char **out, char *err, size_t err_cap)
+/* label names the source in errors ("xkcd", "Calvin", ...).
+ * partial_ok: a body past max still succeeds with its first max
+ * bytes (comic pages: og:image lives in the head, Wix pages are
+ * megabytes of JS after it). */
+static int get_text(const char *url, size_t max, const char *label,
+                    bool partial_ok, char **out, char *err, size_t err_cap)
 {
     *out = NULL;
     esp_http_client_config_t cfg = {
@@ -337,7 +760,7 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
     bool too_big = false, oom = false, read_ok = code == 200;
     if (read_ok) {
         int64_t want = esp_http_client_get_content_length(cli);
-        if (want > COMICS_JSON_MAX) { too_big = true; read_ok = false; }
+        if (want > (int64_t)max && !partial_ok) { too_big = true; read_ok = false; }
         uint8_t *io = heap_caps_malloc(4096,
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!io) { oom = true; read_ok = false; }
@@ -347,7 +770,24 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
             if (len + (size_t)r + 1 > cap) {
                 size_t nc = cap ? cap * 2 : 4096;
                 while (nc < len + (size_t)r + 1) nc *= 2;
-                if (nc > COMICS_JSON_MAX + 1) { too_big = true; break; }
+                if (nc > max + 1) {
+                    if (!partial_ok) { too_big = true; break; }
+                    nc = max + 1;
+                    if (nc <= cap) { /* already full: stop, keep head */ }
+                    else {
+                        char *nb = heap_caps_realloc(buf, nc,
+                                                     MALLOC_CAP_SPIRAM |
+                                                         MALLOC_CAP_8BIT);
+                        if (!nb) { oom = true; break; }
+                        buf = nb;
+                        cap = nc;
+                    }
+                    size_t take = cap - 1 - len;
+                    if (take > (size_t)r) take = (size_t)r;
+                    memcpy(buf + len, io, take);
+                    len += take;
+                    break;
+                }
                 char *nb = heap_caps_realloc(buf, nc,
                                              MALLOC_CAP_SPIRAM |
                                                  MALLOC_CAP_8BIT);
@@ -358,24 +798,25 @@ static int get_json(const char *url, char **out, char *err, size_t err_cap)
             memcpy(buf + len, io, (size_t)r);
             len += (size_t)r;
         }
-        if (r < 0) read_ok = false;
-        if (want >= 0 && len != (size_t)want) read_ok = false;
+        if (r < 0 && !partial_ok) read_ok = false;
+        if (!partial_ok && want >= 0 && len != (size_t)want) read_ok = false;
         free(io);
         if (buf) buf[len] = '\0';
     }
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
     if (!read_ok || !buf) {
-        if (too_big) comics_err(err, err_cap, "xkcd reply too large");
+        if (too_big && err && err_cap)
+            snprintf(err, err_cap, "%s reply too large", label);
         else if (oom) comics_err(err, err_cap, "Out of memory");
-        else if (code == 429)
-            comics_err(err, err_cap, "xkcd is busy (429) - wait a bit");
+        else if (code == 429 && err && err_cap)
+            snprintf(err, err_cap, "%s is busy (429) - wait a bit", label);
         else if (code > 0 && code != 404 && err && err_cap)
-            snprintf(err, err_cap, "xkcd HTTP %d", code);
-        else if (code <= 0)
-            comics_err(err, err_cap, "Can't reach xkcd (check Wi-Fi)");
-        else
-            comics_err(err, err_cap, "xkcd reply interrupted");
+            snprintf(err, err_cap, "%s HTTP %d", label, code);
+        else if (code <= 0 && err && err_cap)
+            snprintf(err, err_cap, "Can't reach %s (check Wi-Fi)", label);
+        else if (err && err_cap)
+            snprintf(err, err_cap, "%s reply interrupted", label);
         ESP_LOGW(TAG, "GET %s: HTTP %d len %u", url, code, (unsigned)len);
         free(buf);
         /* A 200 with no usable body is a failed reply, not a
@@ -948,7 +1389,8 @@ static int load_locked(int num, picco_comic_t *out,
         else
             strlcpy(url, "https://xkcd.com/info.0.json", sizeof(url));
         char *json = NULL;
-        int code = get_json(url, &json, err, err_cap);
+        int code = get_text(url, COMICS_JSON_MAX, "xkcd", false,
+                            &json, err, err_cap);
         if (code == 404 && num > 0) {
             if (err && err_cap)
                 snprintf(err, err_cap, "xkcd #%d doesn't exist%s", num,
@@ -1147,10 +1589,10 @@ picco_comic_render_t picco_comics_render_bw1_zoom(const char *img_path,
 
 /* Newest-first image names in PICCO_SMBC_DIR. PSRAM list, caller
  * frees. Returns count (<= SMBC_MAX_LIST), -1 when no folder. */
-static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
+static int comic_dir_list(const char *dir, char (**names_out)[SMBC_NAME_MAX])
 {
     *names_out = NULL;
-    DIR *d = opendir(PICCO_SMBC_DIR);
+    DIR *d = opendir(dir);
     if (!d) return -1;
     char (*names)[SMBC_NAME_MAX] = heap_caps_malloc(
         SMBC_MAX_LIST * SMBC_NAME_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1205,6 +1647,11 @@ static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
     return w;
 }
 
+static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
+{
+    return comic_dir_list(PICCO_SMBC_DIR, names_out);
+}
+
 int picco_smbc_count(void)
 {
     char (*names)[SMBC_NAME_MAX] = NULL;
@@ -1225,11 +1672,12 @@ int picco_smbc_index_of(const char *name)
     return idx;
 }
 
-static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
+static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
+                            int n)
 {
     for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
         char path[160];
-        snprintf(path, sizeof(path), PICCO_SMBC_DIR "/%.127s", names[i]);
+        snprintf(path, sizeof(path), "%s/%.127s", dir, names[i]);
         /* Every extension for the stem, sidecar included: removing
          * only the listed ext would resurrect the strip next list
          * via its same-stem spare. */
@@ -1246,6 +1694,11 @@ static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
             remove(path);
         }
     }
+}
+
+static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
+{
+    comic_dir_prune(PICCO_SMBC_DIR, names, n);
 }
 
 int picco_smbc_load(int index, picco_comic_t *out,
@@ -1335,5 +1788,262 @@ int picco_smbc_load(int index, picco_comic_t *out,
     free(names);
     return 0;
 }
+
+/* --- Feed comic sources (Cyanide/Calvin/Garfield/Peanuts/
+ * Oatmeal/Poorly Drawn/Extra Fab): public RSS, strip cached on
+ * SD like SMBC so doomscroll works offline after first fetch. --- */
+
+#define FEED_MAX_ITEMS PICCO_COMICS_CACHE_KEEP
+#define FEED_TEXT_MAX (512 * 1024)
+
+static picco_comic_feed_item_t *s_feed_items;
+static int s_feed_cached = -1;
+static int s_feed_count;
+static int64_t s_feed_at_us;
+
+/* Parsed feed for `feed`, RAM-cached 1 h (turns/prefetch don't
+ * refetch). Caller holds the comics mutex. -1 + err on failure. */
+static int feed_items(int feed, char *err, size_t err_cap)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_feed_cached == feed && s_feed_count > 0 &&
+        now - s_feed_at_us < 3600000000LL)
+        return s_feed_count;
+    if (!s_feed_items) {
+        s_feed_items = heap_caps_malloc(
+            FEED_MAX_ITEMS * sizeof(*s_feed_items),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_feed_items) {
+            comics_err(err, err_cap, "Out of memory");
+            return -1;
+        }
+    }
+    char *xml = NULL;
+    if (get_text(picco_comics_feed_url(feed), FEED_TEXT_MAX,
+                 picco_comics_feed_name(feed), false,
+                 &xml, err, err_cap) != 200)
+        return -1;
+    int n = picco_comics_feed_parse(xml, s_feed_items, FEED_MAX_ITEMS);
+    free(xml);
+    if (n <= 0) {
+        if (err && err_cap)
+            snprintf(err, err_cap, "No %s strips in its feed",
+                     picco_comics_feed_name(feed));
+        return -1;
+    }
+    s_feed_cached = feed;
+    s_feed_count = n;
+    s_feed_at_us = now;
+    return n;
+}
+
+static uint32_t feed_hash(const char *s)
+{
+    uint32_t h = 2166136261u;   /* FNV-1a */
+    for (; *s; s++) { h ^= (uint8_t)*s; h *= 16777619u; }
+    return h;
+}
+
+/* Cache stem "<yyyymmdd>-<hash of link>": date-prefixed so the
+ * folder lists newest-first offline, hash-stable across feeds. */
+static void feed_stem(const picco_comic_feed_item_t *it,
+                      char *out, size_t cap)
+{
+    int y = it->year, m = it->month, d = it->day;
+    if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) {
+        y = 2100; m = 1; d = 1;   /* undated: sorts newest, still valid */
+    }
+    snprintf(out, cap, "%04d%02d%02d-%08x", y, m, d,
+             (unsigned)feed_hash(it->link[0] ? it->link : it->title));
+}
+
+static void feed_dir(int feed, char *out, size_t cap)
+{
+    snprintf(out, cap, "/sdcard/comics/%s", picco_comics_feed_slug(feed));
+}
+
+/* Cached strip image for a stem, either extension. */
+static bool feed_cached_image(const char *dir, const char *stem,
+                              char *out, size_t cap)
+{
+    static const char *const exts[3] = {"png", "jpg", "jpeg"};
+    for (int i = 0; i < 3; i++) {
+        if (snprintf(out, cap, "%s/%s.%s", dir, stem, exts[i]) >=
+                (int)cap)
+            return false;
+        restore_bak(out);
+        long size = 0;
+        if (file_size(out, &size) && size > 0) return true;
+    }
+    return false;
+}
+
+static void feed_write_sidecar(const char *dir, const char *stem,
+                               const picco_comic_feed_item_t *it)
+{
+    char path[160], part[168];
+    if (snprintf(path, sizeof(path), "%s/%s.txt", dir, stem) >=
+            (int)sizeof(path) ||
+        snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
+        return;
+    FILE *f = fopen(part, "wb");
+    if (!f) return;
+    fprintf(f, "%s\n%s\n", it->title, it->link);
+    if (fclose(f) == 0) rename_swap(part, path);
+    else remove(part);
+}
+
+/* Offline/no-feed path: index into the cached folder, newest
+ * first, title from the sidecar (same shape as SMBC). */
+static int feed_load_cached(int feed, int index, picco_comic_t *out,
+                            char *img_path, size_t img_cap,
+                            char *err, size_t err_cap)
+{
+    char dir[64];
+    feed_dir(feed, dir, sizeof(dir));
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int n = comic_dir_list(dir, &names);
+    if (n <= 0) {
+        free(names);
+        return -1;   /* caller keeps the network error */
+    }
+    comic_dir_prune(dir, names, n);
+    if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    out->total = n;
+    if (index >= n) {
+        free(names);
+        if (err && err_cap)
+            snprintf(err, err_cap, "That's the oldest %s on the card",
+                     picco_comics_feed_name(feed));
+        return 1;
+    }
+    bool is_image = false;
+    picco_comics_smbc_name(names[index], &is_image,
+                           &out->year, &out->month, &out->day);
+    out->num = index + 1;
+    snprintf(img_path, img_cap, "%s/%.127s", dir, names[index]);
+    char side[160];
+    strlcpy(side, img_path, sizeof(side));
+    char *dot = strrchr(side, '.');
+    if (dot) strlcpy(dot, ".txt", sizeof(side) - (size_t)(dot - side));
+    FILE *f = fopen(side, "rb");
+    if (f) {
+        char text[384];
+        size_t got = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        text[got] = '\0';
+        char *nl = strchr(text, '\n');
+        if (nl) *nl = '\0';
+        picco_comics_copy_utf8(out->title, sizeof(out->title), text);
+    }
+    if (!out->title[0])
+        snprintf(out->title, sizeof(out->title), "%s",
+                 picco_comics_feed_name(feed));
+    free(names);
+    return 0;
+}
+
+static int feed_load_locked(int feed, int index, picco_comic_t *out,
+                            char *img_path, size_t img_cap,
+                            char *err, size_t err_cap)
+{
+    if (feed < 0 || feed >= PICCO_COMIC_FEED_COUNT) return -1;
+    if (index < 0) index = 0;
+    char dir[64];
+    feed_dir(feed, dir, sizeof(dir));
+    if (!mkdir_p(dir)) {
+        comics_err(err, err_cap, "No microSD for comic cache");
+        return -1;
+    }
+    int n = feed_items(feed, err, err_cap);
+    if (n < 0) {
+        /* No network/feed: cached strips still doomscroll. */
+        char net_err[96];
+        strlcpy(net_err, err && err[0] ? err : "", sizeof(net_err));
+        int rc = feed_load_cached(feed, index, out, img_path, img_cap,
+                                  err, err_cap);
+        if (rc < 0) comics_err(err, err_cap, net_err);
+        return rc;
+    }
+    out->total = n;
+    if (index >= n) {
+        if (err && err_cap)
+            snprintf(err, err_cap, "That's the oldest %s in the feed",
+                     picco_comics_feed_name(feed));
+        return -1;   /* keep previous strip; rc 1 means undecodable */
+    }
+    picco_comic_feed_item_t it = s_feed_items[index];
+    out->num = index + 1;
+    out->year = it.year; out->month = it.month; out->day = it.day;
+    picco_comics_copy_utf8(out->title, sizeof(out->title),
+                           it.title[0] ? it.title
+                                       : picco_comics_feed_name(feed));
+    char stem[32];
+    feed_stem(&it, stem, sizeof(stem));
+    if (feed_cached_image(dir, stem, img_path, img_cap))
+        return 0;
+    if (!it.img[0]) {
+        /* Link-only feeds (Cyanide, Extra Fab): strip image is
+         * the comic page's og:image. */
+        char *html = NULL;
+        if (!it.link[0] ||
+            get_text(it.link, FEED_TEXT_MAX,
+                     picco_comics_feed_name(feed), true,
+                     &html, err, err_cap) != 200 ||
+            !picco_comics_og_image(html, it.img, sizeof(it.img))) {
+            free(html);
+            if (err && err_cap && (!err[0] || !it.link[0]))
+                snprintf(err, err_cap, "Couldn't find the %s strip image",
+                         picco_comics_feed_name(feed));
+            return -1;
+        }
+        free(html);
+        /* Remember it in the RAM feed so prefetch/retry is cheap. */
+        strlcpy(s_feed_items[index].img, it.img,
+                sizeof(s_feed_items[index].img));
+    }
+    char dest[160];
+    char ext[8] = "jpg";   /* extensionless assets sniff-rewritten */
+    picco_comics_img_ext(it.img, ext, sizeof(ext));
+    if (snprintf(dest, sizeof(dest), "%s/%s.%s", dir, stem, ext) >=
+            (int)sizeof(dest)) {
+        comics_err(err, err_cap, "Comic path too long");
+        return -1;
+    }
+    int rc = download_image(it.img, dest, sizeof(dest), err, err_cap);
+    if (rc != 0) return rc;   /* 1 undecodable, -1 failed */
+    feed_write_sidecar(dir, stem, &it);
+    strlcpy(img_path, dest, img_cap);
+    /* Prune oldest past the keep window (never the shown strip:
+     * it is within the feed's newest FEED_MAX_ITEMS). */
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int listed = comic_dir_list(dir, &names);
+    if (listed > 0) comic_dir_prune(dir, names, listed);
+    free(names);
+    return 0;
+}
+
+int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
+                          char *img_path, size_t img_path_cap,
+                          char *err, size_t err_cap)
+{
+    if (!out || !img_path || img_path_cap < 32) return -1;
+    memset(out, 0, sizeof(*out));
+    picco_comics_init();
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    int rc = feed_load_locked(feed, index, out, img_path,
+                              img_path_cap, err, err_cap);
+    if (s_mu) xSemaphoreGive(s_mu);
+    return rc;
+}
+
+void picco_feed_comic_prefetch(int feed, int index)
+{
+    picco_comic_t meta;
+    char path[160], err[64];
+    picco_feed_comic_load(feed, index, &meta, path, sizeof(path),
+                          err, sizeof(err));
+}
+
 
 #endif /* ESP_PLATFORM */

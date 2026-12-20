@@ -714,12 +714,21 @@ static int s_comic_prev_at = 0;       /* at before the last publish */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
-static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC (synced folder) */
+static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC, 2+ feed sources */
 static bool s_comic_src_loaded = false;
 static bool s_comic_src_dirty = false; /* toggled, save failed: RAM
                                         * wins over a retry load */
 static int s_smbc_at = 0;              /* SMBC index, 0 = newest */
 static char s_smbc_name[128] = {0};    /* shown strip filename: indices shift on sync */
+static int s_feed_at[PICCO_COMIC_FEED_COUNT] = {0};  /* per-feed index, 0 = newest */
+/* Shown index for index-based sources (SMBC + feeds), else 0. */
+static int comic_src_index(void)
+{
+    if (s_comic_src == 1) return s_smbc_at;
+    if (s_comic_src >= 2 && s_comic_src < PICCO_COMIC_SRC_COUNT)
+        return s_feed_at[s_comic_src - 2];
+    return 0;
+}
 static bool s_comic_zoom = false;
 static int s_comic_zoom_cx = 500, s_comic_zoom_cy = 500;  /* permille */
 static char s_comic_img_path[160] = {0};  /* published strip, for zoom */
@@ -4660,11 +4669,17 @@ static void comic_worker(void *arg)
         rc = picco_smbc_load(target, &meta, img_path, sizeof(img_path),
                              err, sizeof(err));
         if (rc == 1) rc = -1;   /* empty/oldest: keep previous, show err */
+    } else if (src >= 2) {
+        /* rc 1 = undecodable strip (meta filled, auto-skip below);
+         * oldest/failed is -1 and keeps the previous strip. */
+        rc = picco_feed_comic_load(src - 2, target, &meta, img_path,
+                                   sizeof(img_path), err, sizeof(err));
     } else {
         rc = picco_comics_load(target, &meta, img_path, sizeof(img_path),
                                err, sizeof(err));
     }
     int prefetch = 0;
+    int prefetch_feed = -1, prefetch_index = 0;
     if (rc == 0 || rc == 1) {
         int slot = 1 - s_comic_slot;
         bool img_ok = false;
@@ -4690,17 +4705,18 @@ static void comic_worker(void *arg)
                 /* Negative-cache it: no re-download/re-decode loop. */
                 if (src == 0 && !zoom_only) picco_comics_mark_bad(meta.num, err);
                 if (!zoom_only && skips < 2 &&
-                    (src == 1 || meta.num > 1)) {
+                    (src != 0 || meta.num > 1)) {
                     /* Auto-skip to the neighbouring comic with a note,
                      * instead of leaving Harry on a bad screen. SMBC
                      * steps by folder index (dir > 0 = older). */
-                    int next = src == 1 ? target + dir
+                    int next = src != 0 ? target + dir
                                         : picco_comics_neighbor_num(meta.num, dir);
-                    if (next >= (src == 1 ? 0 : 1)) {
+                    if (next >= (src != 0 ? 0 : 1)) {
                         char note[96];
-                        if (src == 1)
+                        if (src != 0)
                             snprintf(note, sizeof(note),
-                                     "That SMBC didn't decode - skipping it");
+                                     "That %s didn't decode - skipping it",
+                                     picco_comics_source_name(src));
                         else
                             snprintf(note, sizeof(note),
                                      "xkcd #%d didn't decode - showing #%d",
@@ -4743,6 +4759,8 @@ static void comic_worker(void *arg)
                 strlcpy(s_smbc_name, base ? base + 1 : img_path,
                         sizeof(s_smbc_name));
             }
+        } else if (src >= 2) {
+            if (!zoom_only) s_feed_at[src - 2] = target;
         } else {
             s_comic_prev_at = s_comic_at;
             s_comic_at = meta.num;
@@ -4762,13 +4780,14 @@ static void comic_worker(void *arg)
                         ? "Zoom 2x - drag to pan, double-tap out"
                         : "Fit comic - double-tap to zoom",
                     sizeof(s_comic_status));
-        else if (src == 1 && meta.total > 0)
+        else if (src != 0 && meta.total > 0)
             snprintf(s_comic_status, sizeof(s_comic_status),
-                     "SMBC %d of %d - Older to doomscroll",
-                     target + 1, meta.total);
-        else if (src == 1)
+                     "%s %d of %d - Older to doomscroll",
+                     picco_comics_source_name(src), target + 1, meta.total);
+        else if (src != 0)
             snprintf(s_comic_status, sizeof(s_comic_status),
-                     "SMBC - Older to doomscroll");
+                     "%s - Older to doomscroll",
+                     picco_comics_source_name(src));
         else snprintf(s_comic_status, sizeof(s_comic_status),
                       "xkcd #%d - Older to doomscroll", meta.num);
         s_comic_have = true;
@@ -4780,6 +4799,11 @@ static void comic_worker(void *arg)
                        ? picco_comics_prefetch_num(meta.num, dir,
                                                    s_comic_latest)
                        : 0;
+        if (src >= 2 && !zoom_only && dir > 0 &&
+            (meta.total <= 0 || target + 1 < meta.total)) {
+            prefetch_feed = src - 2;
+            prefetch_index = target + 1;
+        }
     } else {
         /* Missing (404) or failed: keep the previous comic on screen,
          * but step from the attempted number so Older/Newer escape. */
@@ -4790,6 +4814,8 @@ static void comic_worker(void *arg)
     }
     request_draw();
     if (prefetch) picco_comics_prefetch(prefetch);
+    if (prefetch_feed >= 0)
+        picco_feed_comic_prefetch(prefetch_feed, prefetch_index);
     picco_heavy_release(PICCO_HEAVY_COMICS);
     s_comic_busy = false;
     request_draw();
@@ -4824,8 +4850,9 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
     s_comic_shown_s = -1;
     if (zoom_only)
         strlcpy(s_comic_status, "Zooming...", sizeof(s_comic_status));
-    else if (s_comic_src == 1)
-        strlcpy(s_comic_status, "Loading SMBC...", sizeof(s_comic_status));
+    else if (s_comic_src != 0)
+        snprintf(s_comic_status, sizeof(s_comic_status),
+                 "Loading %s...", picco_comics_source_name(s_comic_src));
     else if (num > 0)
         snprintf(s_comic_status, sizeof(s_comic_status),
                  "Loading xkcd #%d...", num);
@@ -4878,7 +4905,7 @@ static void open_comics(void)
         if (err == ESP_OK) {
             uint8_t v = 0;
             err = nvs_get_u8(h, "comic_src", &v);
-            if (err == ESP_OK && v <= 1) s_comic_src = v;
+            if (err == ESP_OK && v < PICCO_COMIC_SRC_COUNT) s_comic_src = v;
             if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
                 s_comic_src_loaded = true;
             nvs_close(h);
@@ -4890,7 +4917,7 @@ static void open_comics(void)
      * Re-entering keeps the doomscroll spot. */
     resolve_smbc_at();
     if (!s_comic_have && !s_comic_busy)
-        start_comic_job(s_comic_src == 1 ? s_smbc_at : 0);
+        start_comic_job(comic_src_index());
 }
 
 /* ROW_BASE rows on Comics: 0 = source toggle, 1 = strip (double-tap
@@ -4899,7 +4926,8 @@ static void comics_action(int row)
 {
     if (row == 0) {
         if (s_comic_busy) { toast("Still loading the comic"); return; }
-        s_comic_src = s_comic_src == 1 ? 0 : 1;
+        /* Cycle every source: xkcd, SMBC, then the feed comics. */
+        s_comic_src = (s_comic_src + 1) % PICCO_COMIC_SRC_COUNT;
         s_comic_have = false;
         s_comic_zoom = false;
         s_comic_img_path[0] = '\0';
@@ -4913,11 +4941,16 @@ static void comics_action(int row)
         }
         s_comic_src_dirty = !saved;   /* retried on next Comics open */
         if (saved) s_comic_src_loaded = true;
-        toast(saved ? (s_comic_src == 1 ? "SMBC" : "xkcd")
-                    : (s_comic_src == 1 ? "SMBC (not remembered)"
-                                         : "xkcd (not remembered)"));
+        {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "%s%s",
+                     picco_comics_source_name(s_comic_src),
+                     saved ? " - tap again for next source"
+                           : " (not remembered)");
+            toast(msg);
+        }
         resolve_smbc_at();
-        start_comic_job(s_comic_src == 1 ? s_smbc_at : 0);
+        start_comic_job(comic_src_index());
         return;
     }
     if (row == 1) {
@@ -4933,7 +4966,8 @@ static void comics_action(int row)
             /* Placeholder (undecodable/transient): double-tap retries
              * the shown comic instead of doing nothing. */
             s_comic_zoom = false;
-            start_comic_job(s_comic_src == 1 ? s_smbc_at : s_comic_at);
+            start_comic_job(s_comic_src == 0 ? s_comic_at
+                                             : comic_src_index());
             return;
         }
         s_comic_zoom = !s_comic_zoom;
@@ -4958,14 +4992,28 @@ static void comic_turn(int dir)
     /* Validate first: a refused turn (newest/first) must not clear
      * zoom while the zoomed strip stays on screen. */
     bool was_zoom = s_comic_zoom;
-    if (s_comic_src == 1) {
+    if (s_comic_src != 0) {
         resolve_smbc_at();
-        int target = s_smbc_at + dir;
+        int at = comic_src_index();
+        int target = at + dir;
         if (target < 0) {
-            toast("That's the newest SMBC");
+            char msg[64];
+            snprintf(msg, sizeof(msg), "That's the newest %s",
+                     picco_comics_source_name(s_comic_src));
+            toast(msg);
             return;
         }
-        if (dir > 0 && s_smbc_at >= PICCO_COMICS_CACHE_KEEP) {
+        if (dir > 0 && s_comic_src >= 2 && s_comic_have &&
+            s_comic_meta[s_comic_slot].total > 0 &&
+            at + 1 >= s_comic_meta[s_comic_slot].total) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "That's the oldest %s in the feed",
+                     picco_comics_source_name(s_comic_src));
+            toast(msg);
+            return;
+        }
+        if (dir > 0 && s_comic_src == 1 &&
+            s_smbc_at >= PICCO_COMICS_CACHE_KEEP) {
             /* Shown strip was pushed past the loadable window by
              * newer syncs: Older is a dead end, Newer steps back in. */
             toast("That's the oldest SMBC on the card");
@@ -20980,14 +21028,15 @@ static void render_comics(Screen &screen)
     if (s_comic_have) {
         const picco_comic_t &m = s_comic_meta[slot];
         char line[160];
-        if (s_comic_src == 1) {
+        if (s_comic_src != 0) {
+            const char *src_name = picco_comics_source_name(s_comic_src);
             if (m.year > 0)
-                snprintf(line, sizeof(line), "SMBC  %s  (%d-%02d-%02d)",
-                         m.title[0] ? m.title : "SMBC",
+                snprintf(line, sizeof(line), "%s  %s  (%d-%02d-%02d)",
+                         src_name, m.title[0] ? m.title : src_name,
                          m.year, m.month, m.day);
             else
-                snprintf(line, sizeof(line), "SMBC  %s",
-                         m.title[0] ? m.title : "SMBC");
+                snprintf(line, sizeof(line), "%s  %s",
+                         src_name, m.title[0] ? m.title : src_name);
         } else if (m.year > 0)
             snprintf(line, sizeof(line), "#%d  %s  (%d-%02d-%02d)",
                      m.num, m.title[0] ? m.title : "xkcd",
@@ -21020,16 +21069,17 @@ static void render_comics(Screen &screen)
      * either end toast why (comic_turn). Older is the doomscroll. */
     draw_button(screen, Rect{14, (int16_t)(g_h - 68), 130, 54},
                 "< Newer", ACT_PICCO_READ_PREV,
-                s_comic_src == 1 ? s_smbc_at > 0 : s_comic_at > 0);
-    /* Source toggle: xkcd <-> SMBC, remembered across boots. */
+                s_comic_src != 0 ? comic_src_index() > 0
+                                 : s_comic_at > 0);
+    /* Source cycle: xkcd, SMBC, feed comics; remembered. */
     draw_button(screen, Rect{(int16_t)(g_w / 2 - 70), (int16_t)(g_h - 68),
                              140, 54},
-                s_comic_src == 1 ? "SMBC" : "xkcd",
+                picco_comics_source_name(s_comic_src),
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0), true);
     draw_button(screen, Rect{(int16_t)(g_w - 144), (int16_t)(g_h - 68),
                              130, 54},
                 "Older >", ACT_PICCO_READ_NEXT,
-                s_comic_src == 1 || s_comic_at > 1);
+                s_comic_src != 0 || s_comic_at > 1);
 }
 
 

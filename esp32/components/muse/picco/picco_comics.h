@@ -77,6 +77,56 @@ int picco_comics_neighbor_num(int num, int dir);
  * missing #404 is skipped both ways. Pure, host-tested. */
 int picco_comics_prefetch_num(int num, int dir, int latest);
 
+/* --- Feed comic sources (Harry: all of them) -----------------------
+ * xkcd (JSON) and SMBC (synced folder) above; the rest are public
+ * RSS/Atom feeds, verified live 2026-12-20:
+ *   Cyanide & Happiness  explosm.net/rss.xml (link only; the strip
+ *                        image comes from the comic page og:image)
+ *   Calvin and Hobbes / Garfield / Peanuts
+ *                        comiccaster.xyz/rss/<slug> (GoComics daily,
+ *                        image in the item; GoComics itself has no
+ *                        free RSS and a 14-day free archive)
+ *   The Oatmeal          theoatmeal.com/feed/rss (RSS 1.0, thumbnail)
+ *   Poorly Drawn Lines   poorlydrawnlines.com/feed/ (WordPress)
+ *   Extra Fabulous       extrafabulouscomics.com/blog-feed.xml (Wix;
+ *                        link only, og:image from the post page)
+ * Dilbert is NOT included: syndication ended Feb 2023, the reboot
+ * is paywalled, and no reliable free daily route exists.
+ * UI source ids: 0 xkcd, 1 SMBC, 2..2+COUNT-1 feed sources. */
+#define PICCO_COMIC_FEED_COUNT 7
+#define PICCO_COMIC_SRC_COUNT (2 + PICCO_COMIC_FEED_COUNT)
+
+typedef struct {
+    char title[96];
+    char link[224];   /* comic page (https) */
+    char img[320];    /* strip image (https), "" = fetch link page */
+    int year, month, day;
+} picco_comic_feed_item_t;
+
+/* Feed source table (index 0..PICCO_COMIC_FEED_COUNT-1). Pure. */
+const char *picco_comics_feed_name(int feed);  /* short, for buttons */
+const char *picco_comics_feed_slug(int feed);  /* cache folder name */
+const char *picco_comics_feed_url(int feed);
+/* UI source id (0 xkcd, 1 SMBC, 2+ feed) display name. Pure. */
+const char *picco_comics_source_name(int src);
+
+/* Parse RSS 2.0 / RSS 1.0 (RDF) / Atom items newest-first as they
+ * appear in the feed. Fills up to max items that have a title or a
+ * link; returns the count. Entities/CDATA decoded, http upgraded
+ * to https. Pure, host-tested. */
+int picco_comics_feed_parse(const char *xml,
+                            picco_comic_feed_item_t *items, int max);
+
+/* Strip image from a comic page's HTML: og:image, else
+ * twitter:image, else an img with id="main-comic" (Explosm).
+ * Pure, host-tested. */
+bool picco_comics_og_image(const char *html, char *out, size_t cap);
+
+/* Make a feed/page image URL device-friendly in place: http ->
+ * https, GoComics width=2800 -> width=1200 (bandwidth/decode),
+ * Wix enc_avif dropped (the Picco can't decode AVIF). Pure. */
+void picco_comics_img_url_fix(char *url, size_t cap);
+
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */
 void picco_comics_init(void);
@@ -138,6 +188,19 @@ int picco_smbc_count(void);
  * and Newer dead-ends. May return >= PICCO_COMICS_CACHE_KEEP for a
  * strip pushed past the loadable window. */
 int picco_smbc_index_of(const char *name);
+
+/* Feed source strip by index (0 = newest in the feed, Older = +1).
+ * Fetches/caches the feed (1 h RAM cache), downloads the strip to
+ * /sdcard/comics/<slug>/<yyyymmdd>-<hash>.<ext> + .txt sidecar,
+ * prunes to PICCO_COMICS_CACHE_KEEP; with no network it serves the
+ * cached folder newest-first. Same return contract as
+ * picco_comics_load: 0 ok, 1 undecodable, -1 failed. out->num is
+ * index+1, out->total the feed/cache size. */
+int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
+                          char *img_path, size_t img_path_cap,
+                          char *err, size_t err_cap);
+/* Warm the cache for the next Older strip (feed already parsed). */
+void picco_feed_comic_prefetch(int feed, int index);
 
 /* 2x zoom render centred at cx/cy permille of the fitted comic
  * (double-tap finger centre, like manga). Same tri-state. */

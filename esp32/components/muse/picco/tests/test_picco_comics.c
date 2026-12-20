@@ -187,6 +187,121 @@ int main(void)
         CHECK(strcmp(buf, "ok") == 0);
     }
 
+    /* Feed sources: table + parser against live-verified shapes
+     * (ComicCaster GoComics, Explosm, Oatmeal RSS 1.0, WordPress,
+     * Wix), checked 2026-12-20. */
+    CHECK(PICCO_COMIC_FEED_COUNT == 7);
+    CHECK(strcmp(picco_comics_source_name(0), "xkcd") == 0);
+    CHECK(strcmp(picco_comics_source_name(1), "SMBC") == 0);
+    CHECK(strcmp(picco_comics_source_name(3), "Calvin") == 0);
+    CHECK(strcmp(picco_comics_source_name(8), "Extra Fab") == 0);
+    for (int i = 0; i < PICCO_COMIC_FEED_COUNT; i++) {
+        CHECK(strncmp(picco_comics_feed_url(i), "https://", 8) == 0);
+        CHECK(picco_comics_feed_slug(i)[0] != '\0');
+    }
+    {
+        static const char calvin[] =
+            "<rss><channel><title>Calvin and Hobbes</title>"
+            "<item><title>Calvin and Hobbes - 2026-12-20</title>"
+            "<link>https://www.gocomics.com/calvinandhobbes/2026/12/20</link>"
+            "<description>&lt;img src=&quot;https://featureassets.gocomics.com/assets/1a021d00ca55013fd555005056a9545d?optimizer=image&amp;width=2800&amp;quality=85&quot;&gt;</description>"
+            "<pubDate>Sun, 20 Dec 2026 00:00:00 +0000</pubDate></item>"
+            "<item><title>Calvin and Hobbes - 2026-12-19</title>"
+            "<link>https://www.gocomics.com/calvinandhobbes/2026/12/19</link>"
+            "<enclosure url=\"https://featureassets.gocomics.com/assets/abc?width=2800\"/>"
+            "<pubDate>Sat, 19 Dec 2026 00:00:00 +0000</pubDate></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(calvin, items, 4);
+        CHECK(n == 2);
+        CHECK(items[0].year == 2026 && items[0].month == 12 &&
+              items[0].day == 20);
+        CHECK(strstr(items[0].img, "featureassets.gocomics.com") != NULL);
+        CHECK(strstr(items[0].img, "width=1200") != NULL); /* shrunk */
+        CHECK(strstr(items[1].img, "width=1200") != NULL);
+    }
+    {
+        static const char explosm[] =
+            "<rss><channel><item>"
+            "<title><![CDATA[Comic for 2026.12.18 - Wise Men 2]]></title>"
+            "<link>https://explosm.net/comics/wise-men-2</link>"
+            "<pubDate>Fri, 18 Dec 2026 00:00:00 +0000</pubDate>"
+            "</item></channel></rss>";
+        picco_comic_feed_item_t items[2];
+        int n = picco_comics_feed_parse(explosm, items, 2);
+        CHECK(n == 1);
+        CHECK(strcmp(items[0].title, "Wise Men 2") == 0);
+        CHECK(items[0].img[0] == '\0');  /* page og:image instead */
+        CHECK(items[0].day == 18);
+    }
+    {
+        static const char oatmeal[] =
+            "<rdf:RDF><channel><title>The Oatmeal</title></channel>"
+            "<item rdf:about=\"http://theoatmeal.com/comics/oracle_scars\">"
+            "<title>Scars</title>"
+            "<link>http://theoatmeal.com/comics/oracle_scars</link>"
+            "<description>&lt;img src=\"https://s3.amazonaws.com/theoatmeal-img/thumbnails/oracle_scars_big.png\" width=\"600\"&gt;</description>"
+            "<dc:date>2026-07-10T00:00:00Z</dc:date></item></rdf:RDF>";
+        picco_comic_feed_item_t items[2];
+        int n = picco_comics_feed_parse(oatmeal, items, 2);
+        CHECK(n == 1);
+        CHECK(strncmp(items[0].link, "https://", 8) == 0); /* upgraded */
+        CHECK(strstr(items[0].img, "oracle_scars_big.png") != NULL);
+        CHECK(items[0].month == 7 && items[0].day == 10);
+    }
+    {
+        static const char pdl[] =
+            "<rss><channel><item><title>Something Crazy</title>"
+            "<link>https://poorlydrawnlines.com/comic/something-crazy/</link>"
+            "<pubDate>Wed, 09 Dec 2026 00:00:00 +0000</pubDate>"
+            "<content:encoded><![CDATA[<p><img src=\"https://poorlydrawnlines.com/wp-content/uploads/2026/12/crazy.jpg\"/></p>]]></content:encoded>"
+            "</item>"
+            "<item><title>Something Crazy</title>"
+            "<link>https://poorlydrawnlines.com/comic/something-crazy/</link>"
+            "</item></channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(pdl, items, 4);
+        CHECK(n == 1);   /* duplicate link dropped */
+        CHECK(strstr(items[0].img, "crazy.jpg") != NULL);
+    }
+    {
+        /* Atom (Wix blog-feed shape) + junk image rejection. */
+        static const char wix[] =
+            "<feed><entry><title>87648</title>"
+            "<link rel=\"self\" href=\"https://www.extrafabulouscomics.com/blog-feed.xml\"/>"
+            "<link href=\"https://www.extrafabulouscomics.com/87648\"/>"
+            "<published>2025-09-04T00:00:00Z</published>"
+            "<content>&lt;img src=&quot;https://static.wixstatic.com/media/logo.png&quot;&gt;</content>"
+            "</entry></feed>";
+        picco_comic_feed_item_t items[2];
+        int n = picco_comics_feed_parse(wix, items, 2);
+        CHECK(n == 1);
+        CHECK(strcmp(items[0].link,
+                     "https://www.extrafabulouscomics.com/87648") == 0);
+        CHECK(items[0].img[0] == '\0');  /* logo is not the strip */
+        CHECK(items[0].year == 2025);
+    }
+    {
+        char url[320];
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://files.explosm.net/comics/Rob/wisemen.png\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "wisemen.png") != NULL);
+        CHECK(picco_comics_og_image(
+            "<meta content=\"https://static.wixstatic.com/media/904535_x~mv2.png/v1/fill/w_980,h_980,enc_avif,quality_auto/x.png\" property=\"og:image\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "enc_avif") == NULL);   /* AVIF dropped */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" src=\"http://files.explosm.net/comics/a.jpg\">",
+            url, sizeof(url)));
+        CHECK(strncmp(url, "https://", 8) == 0);
+        CHECK(!picco_comics_og_image("<html>no image</html>",
+                                     url, sizeof(url)));
+        CHECK(!picco_comics_og_image(NULL, url, sizeof(url)));
+    }
+    CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
+    CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;
