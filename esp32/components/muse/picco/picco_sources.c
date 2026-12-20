@@ -40,13 +40,33 @@ static bool s_arg_on;
 static bool s_arg_fav;   /* JOB_SET: favorite toggle instead of on/off */
 static char *s_arg_url;
 
+static int s_init_state;   /* 0 uninit, 1 creating, 2 ready (atomic) */
 static void ensure_init(void)
 {
-    if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
-    if (!s_call_lock) s_call_lock = xSemaphoreCreateMutexStatic(&s_call_buf);
-    if (!s_list) {
-        s_list = (picco_source_t *)heap_caps_calloc(PICCO_SOURCES_MAX, sizeof(picco_source_t),
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* First callers race (UI boot load vs sync-task refresh): a plain
+     * if(!s_lock) create reinitialised the static mutex buffers under
+     * a holder, and two s_list callocs leaked one list while readers
+     * could see the pointer swap. One creator (atomic claim, the
+     * muse_text pattern); the calloc stays outside any spinlock.
+     * A failed calloc resets to uninit so a later call retries. */
+    for (;;) {
+        int state = __atomic_load_n(&s_init_state, __ATOMIC_ACQUIRE);
+        if (state == 2) return;
+        if (state == 1) { vTaskDelay(1); continue; }
+        int expected = 0;
+        if (!__atomic_compare_exchange_n(&s_init_state, &expected, 1, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+        if (!s_call_lock) s_call_lock = xSemaphoreCreateMutexStatic(&s_call_buf);
+        if (!s_list) {
+            s_list = (picco_source_t *)heap_caps_calloc(
+                PICCO_SOURCES_MAX, sizeof(picco_source_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (!s_list) vTaskDelay(10);   /* don't let waiters spin on OOM */
+        __atomic_store_n(&s_init_state, s_list ? 2 : 0, __ATOMIC_RELEASE);
+        return;
     }
 }
 
@@ -154,7 +174,13 @@ static bool parse_list(const char *json)
         else
             memset(e, 0, sizeof(*e));
     }
-    if (n == 0 && s_count > 0) {
+    /* An empty array is a real "no sources" answer and clears the
+     * list; a non-empty array whose entries are ALL unusable is a
+     * broken answer: keep the old list and, in gas_list_call, keep
+     * the old cache file too (returning true here used to overwrite
+     * the good offline copy with the unusable one at boot, when
+     * s_count was still 0). */
+    if (n == 0 && cJSON_GetArraySize(arr) > 0) {
         set_msg("Script sent no usable sources");
         free(tmp);
         cJSON_Delete(root);
@@ -303,57 +329,68 @@ static void sources_task(void *arg)
     picco_task_exit();
 }
 
-static esp_err_t start_job(job_t job, const char *msg)
+/* Busy check-and-set under the lock. Starters that write the shared
+ * s_arg_* job arguments reserve FIRST: the old unlocked s_status.busy
+ * peek let a second starter overwrite s_arg_id / free s_arg_url under
+ * a running worker before start_job noticed busy and refused it. */
+static bool reserve_busy(void)
 {
     ensure_init();
-    if (!picco_sync_configured()) {
-        set_msg("Sign in with Google first");
-        return ESP_ERR_INVALID_STATE;
-    }
-    /* Busy check-and-set under the lock, before the claim: the
-     * unlocked check let a starter in while the previous worker
-     * was between busy=false and releasing the slot. */
     picco_sources_lock();
     bool already = s_status.busy;
     if (!already) s_status.busy = true;
     picco_sources_unlock();
-    if (already) return ESP_ERR_INVALID_STATE;
+    return !already;
+}
+static void unreserve_busy(void)
+{
+    picco_sources_lock();
+    s_status.busy = false;
+    picco_sources_unlock();
+}
+
+static esp_err_t start_job(job_t job, const char *msg, bool reserved)
+{
+    ensure_init();
+    if (!picco_sync_configured()) {
+        if (reserved) unreserve_busy();
+        set_msg("Sign in with Google first");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!reserved && !reserve_busy()) return ESP_ERR_INVALID_STATE;
     /* One heavy TLS job at a time: a sources fetch must not overlap
      * sync/dash/cards (opening Sync & Sources auto-refreshes). */
     if (!picco_heavy_claim(PICCO_HEAVY_SOURCES)) {
         char busy_msg[72];
         snprintf(busy_msg, sizeof(busy_msg), "Busy: %s running - try again in a bit",
                  picco_heavy_name(picco_heavy_owner()));
-        picco_sources_lock();
-        s_status.busy = false;
-        picco_sources_unlock();
+        unreserve_busy();
         set_msg(busy_msg);
         return ESP_ERR_INVALID_STATE;
     }
     set_msg(msg);
     if (!picco_task_spawn(sources_task, "picco_src", 6144, (void *)(intptr_t)job, 3)) {
         picco_heavy_release(PICCO_HEAVY_SOURCES);
-        picco_sources_lock();
-        s_status.busy = false;
-        picco_sources_unlock();
+        unreserve_busy();
         set_msg("Out of memory");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }
 
-esp_err_t picco_sources_refresh_start(void) { return start_job(JOB_REFRESH, "Getting your sources..."); }
+esp_err_t picco_sources_refresh_start(void) { return start_job(JOB_REFRESH, "Getting your sources...", false); }
 
 esp_err_t picco_sources_set_start(const char *id, bool on)
 {
     /* An over-long id truncated into s_arg_id would toggle a
      * different source on the script. */
-    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id) || s_status.busy)
+    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id))
         return ESP_ERR_INVALID_STATE;
     if (!picco_sync_configured()) {
         set_msg("Sign in with Google first");
         return ESP_ERR_INVALID_STATE;
     }
+    if (!reserve_busy()) return ESP_ERR_INVALID_STATE;
     strlcpy(s_arg_id, id, sizeof(s_arg_id));
     s_arg_on = on;
     s_arg_fav = false;
@@ -367,7 +404,7 @@ esp_err_t picco_sources_set_start(const char *id, bool on)
         }
     }
     picco_sources_unlock();
-    esp_err_t err = start_job(JOB_SET, on ? "Adding..." : "Removing...");
+    esp_err_t err = start_job(JOB_SET, on ? "Adding..." : "Removing...", true);
     if (err != ESP_OK) {   /* never sent: undo the optimistic flip */
         picco_sources_lock();
         for (int i = 0; i < s_count; ++i)
@@ -379,12 +416,13 @@ esp_err_t picco_sources_set_start(const char *id, bool on)
 
 esp_err_t picco_sources_fav_start(const char *id, bool fav)
 {
-    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id) || s_status.busy)
+    if (!id || !id[0] || strlen(id) >= sizeof(s_arg_id))
         return ESP_ERR_INVALID_STATE;
     if (!picco_sync_configured()) {
         set_msg("Sign in with Google first");
         return ESP_ERR_INVALID_STATE;
     }
+    if (!reserve_busy()) return ESP_ERR_INVALID_STATE;
     strlcpy(s_arg_id, id, sizeof(s_arg_id));
     s_arg_on = fav;
     s_arg_fav = true;
@@ -397,7 +435,7 @@ esp_err_t picco_sources_fav_start(const char *id, bool fav)
         }
     }
     picco_sources_unlock();
-    esp_err_t err = start_job(JOB_SET, fav ? "Favoriting..." : "Unfavoriting...");
+    esp_err_t err = start_job(JOB_SET, fav ? "Favoriting..." : "Unfavoriting...", true);
     if (err != ESP_OK) {
         picco_sources_lock();
         for (int i = 0; i < s_count; ++i)
@@ -409,16 +447,17 @@ esp_err_t picco_sources_fav_start(const char *id, bool fav)
 
 esp_err_t picco_sources_add_start(const char *url)
 {
-    if (!url || !url[0] || strlen(url) > 1024 || s_status.busy)
+    if (!url || !url[0] || strlen(url) > 1024)
         return ESP_ERR_INVALID_STATE;
     if (!picco_src_add_url_ok(url)) {
         set_msg("That does not look like a link");
         return ESP_ERR_INVALID_ARG;
     }
+    if (!reserve_busy()) return ESP_ERR_INVALID_STATE;
     free(s_arg_url);
     s_arg_url = strdup(url);
-    if (!s_arg_url) return ESP_ERR_NO_MEM;
-    esp_err_t err = start_job(JOB_ADD, "Reading that link...");
+    if (!s_arg_url) { unreserve_busy(); return ESP_ERR_NO_MEM; }
+    esp_err_t err = start_job(JOB_ADD, "Reading that link...", true);
     if (err != ESP_OK) { free(s_arg_url); s_arg_url = NULL; }
     return err;
 }

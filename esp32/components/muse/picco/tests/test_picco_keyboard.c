@@ -38,6 +38,12 @@ int main(void)
            strcmp(out, "AskReddit") == 0);
     assert(picco_kb_subreddit("a_b2", out, sizeof(out)));
     assert(picco_kb_subreddit("abcdefghijklmnopqrstu", out, sizeof(out)));
+    /* Longest typed forms the parser forgives (kb_limit is 25):
+     * a shorter limit truncated these into a different valid name. */
+    assert(picco_kb_subreddit("/r/abcdefghijklmnopqrstu/", out, sizeof(out)) &&
+           strcmp(out, "abcdefghijklmnopqrstu") == 0);
+    assert(picco_kb_subreddit("r/abcdefghijklmnopqrstu/", out, sizeof(out)) &&
+           strcmp(out, "abcdefghijklmnopqrstu") == 0);
     assert(!picco_kb_subreddit("a", out, sizeof(out)));          /* too short */
     assert(!picco_kb_subreddit("abcdefghijklmnopqrstuv", out, sizeof(out)));
     assert(!picco_kb_subreddit("has space", out, sizeof(out)));

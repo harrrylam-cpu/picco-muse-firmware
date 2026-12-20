@@ -712,6 +712,10 @@ static void draw_pairing(const Face &f)
 
 static SemaphoreHandle_t s_image_mutex;
 static uint16_t *s_image_buf;       /* RGB565, the screen's size */
+static int s_image_w, s_image_h;    /* dims s_image_buf/bits were built at:
+                                       an orientation flip must not let a
+                                       rect validated in portrait stride
+                                       into the buffer as landscape (OOB) */
 /* Dithered to four grays, once complete, as two 1-bit masks in screen
  * coordinates: ink in the LSB and the MSB plane of FreeInk's absolute
  * grayscale (black 00, dark 10, light 01, white 11, as LSB MSB). */
@@ -729,6 +733,7 @@ static void image_hide(void)
         heap_caps_free(s_image_bits);
         s_image_bits = nullptr;
     }
+    s_image_w = s_image_h = 0;
     bool shown = s_image_shown;
     s_image_shown = false;
     s_image_new = false;
@@ -744,20 +749,24 @@ static void image_hide(void)
  * black, 85, 170 or white, the panel's four tones. */
 static void dither_image(void)
 {
-    int stride = (g_w + 7) / 8;
-    size_t plane = (size_t)stride * g_h;
+    /* Snapshot dims once (caller holds s_image_mutex): re-reading
+     * g_w/g_h per row raced an orientation flip into OOB access. */
+    const int iw = s_image_w, ih = s_image_h;
+    if (!s_image_buf || iw <= 0 || ih <= 0) return;
+    int stride = (iw + 7) / 8;
+    size_t plane = (size_t)stride * ih;
     uint8_t *bits = (uint8_t *)heap_caps_calloc(2 * plane, 1, MALLOC_CAP_SPIRAM);
-    int16_t *err = (int16_t *)calloc(2 * (size_t)(g_w + 2), sizeof(int16_t));
+    int16_t *err = (int16_t *)calloc(2 * (size_t)(iw + 2), sizeof(int16_t));
     if (!bits || !err) {
         heap_caps_free(bits);
         free(err);
         return;
     }
-    int16_t *cur = err, *next = err + g_w + 2;
-    for (int y = 0; y < g_h; y++) {
-        memset(next, 0, (size_t)(g_w + 2) * sizeof(*next));
-        for (int x = 0; x < g_w; x++) {
-            uint16_t p = s_image_buf[(size_t)y * g_w + x];
+    int16_t *cur = err, *next = err + iw + 2;
+    for (int y = 0; y < ih; y++) {
+        memset(next, 0, (size_t)(iw + 2) * sizeof(*next));
+        for (int x = 0; x < iw; x++) {
+            uint16_t p = s_image_buf[(size_t)y * iw + x];
             int r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
             int v = ((77 * (r * 255 / 31) + 150 * (g * 255 / 63) + 29 * (b * 255 / 31)) >> 8) + cur[x + 1];
             int level = (v * 3 + 127) / 255;
@@ -789,7 +798,17 @@ static bool present_image(void)
     /* The command/fetch tasks can hide or replace either plane. Keep their
      * lifetime locked through presentation, not just while loading a pointer. */
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
-    if (!s_image_shown || !s_image_bits) {
+    if (!s_image_shown || !s_image_bits ||
+        s_image_w != g_w || s_image_h != g_h) {
+        /* Built at the other orientation: presenting it would stride
+         * the planes at the wrong width. Drop it. */
+        if (s_image_w != g_w || s_image_h != g_h) {
+            heap_caps_free(s_image_buf); s_image_buf = nullptr;
+            heap_caps_free(s_image_bits); s_image_bits = nullptr;
+            s_image_w = s_image_h = 0;
+            s_image_shown = false;
+            s_image_new = false;
+        }
         xSemaphoreGive(s_image_mutex);
         return false;
     }
@@ -798,7 +817,7 @@ static bool present_image(void)
     size_t fb_len = (size_t)s_display.getDisplayWidthBytes() * s_display.getDisplayHeight();
     static uint8_t *planes;
     if (!planes) planes = (uint8_t *)heap_caps_malloc(2 * fb_len, MALLOC_CAP_SPIRAM);
-    size_t plane = (size_t)((g_w + 7) / 8) * g_h;
+    size_t plane = (size_t)((s_image_w + 7) / 8) * s_image_h;
     for (int i = 0; i < 2; i++) {
         memset(fb, 0xFF, fb_len);
         BitmapRef ref;
@@ -875,11 +894,23 @@ bool landscape_on(void) { return s_landscape.load(); }
 void set_landscape(bool on)
 {
     if (!s_target || s_landscape.load() == on) return;
+    /* Flip under the image mutex and drop any image built at the old
+     * orientation: image_draw/dither run on other tasks and used to
+     * stride the buffer at the new width mid-draw (heap OOB). */
+    if (s_image_mutex) xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     s_landscape = on;
     s_target->setOrientation(on ? freeink::ui::Orientation::LandscapeCounterClockwise
                                  : freeink::ui::Orientation::Portrait);
     g_w = s_target->logicalWidth();
     g_h = s_target->logicalHeight();
+    if (s_image_buf || s_image_bits) {
+        heap_caps_free(s_image_buf); s_image_buf = nullptr;
+        heap_caps_free(s_image_bits); s_image_bits = nullptr;
+        s_image_w = s_image_h = 0;
+        s_image_shown = false;
+        s_image_new = false;
+    }
+    if (s_image_mutex) xSemaphoreGive(s_image_mutex);
     navigation_changed();   /* fence touches aimed at the old frame */
     s_need_clean = true;    /* rotated frame: full refresh, no ghosts */
     request_draw();
@@ -1396,8 +1427,10 @@ extern "C" void muse_ui_preview_brightness(int pct)
 extern "C" bool muse_ui_image_size(int *w, int *h)
 {
     if (!s_ready || !heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) return false;
-    *w = g_w;
+    if (s_image_mutex) xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    *w = g_w;   /* under the flip's mutex: never a torn 800x800 pair */
     *h = g_h;
+    if (s_image_mutex) xSemaphoreGive(s_image_mutex);
     return true;
 }
 
@@ -1408,21 +1441,36 @@ extern "C" int muse_ui_image_bits(void)
 
 extern "C" bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
 {
-    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > g_w || y + h > g_h) return false;
+    if (!s_ready || !pixels || x < 0 || y < 0 || w <= 0 || h <= 0) return false;
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     if (!s_image_buf) {
-        /* The first rectangle of an image: paper to draw onto. */
-        s_image_buf = (uint16_t *)heap_caps_malloc((size_t)g_w * g_h * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-        if (!s_image_buf) {
+        if (w > g_w - x || h > g_h - y) {
             xSemaphoreGive(s_image_mutex);
             return false;
         }
-        for (size_t i = 0; i < (size_t)g_w * g_h; i++) s_image_buf[i] = 0xFFFF;
+        /* The first rectangle of an image: paper to draw onto.
+         * Snapshot the dims it is built at. */
+        s_image_w = g_w;
+        s_image_h = g_h;
+        s_image_buf = (uint16_t *)heap_caps_malloc((size_t)s_image_w * s_image_h * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        if (!s_image_buf) {
+            s_image_w = s_image_h = 0;
+            xSemaphoreGive(s_image_mutex);
+            return false;
+        }
+        for (size_t i = 0; i < (size_t)s_image_w * s_image_h; i++) s_image_buf[i] = 0xFFFF;
         muse_state_set_asleep(false);
+    }
+    /* Validate against the buffer's own dims, inside the mutex: a
+     * flip since alloc (or a rect for the other orientation) is
+     * refused instead of striding out of the buffer. */
+    if (w > s_image_w - x || h > s_image_h - y) {
+        xSemaphoreGive(s_image_mutex);
+        return false;
     }
     const uint8_t *src = (const uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
-        uint16_t *dst = s_image_buf + (size_t)(y + row) * g_w + x;
+        uint16_t *dst = s_image_buf + (size_t)(y + row) * s_image_w + x;
         for (int i = 0; i < w; i++, src += 2) dst[i] = (uint16_t)(src[0] << 8 | src[1]);
     }
     xSemaphoreGive(s_image_mutex);

@@ -1426,7 +1426,7 @@ static bool s_kb_draft_restored = false;
 static size_t kb_limit(KbTarget target)
 {
     switch (target) {
-    case KB_REDDIT_SUB: return 23;      /* "r/" + 21 */
+    case KB_REDDIT_SUB: return 25;      /* "/r/" + 21 + "/" (parser forgives both) */
     case KB_REDDIT_SEARCH: return 47;   /* s_reddit_search_query[48] */
     case KB_MANGADEX_SEARCH: return 127;/* MdJob.query[128] */
     case KB_LIBRARY_SEARCH: return 127;
@@ -25337,7 +25337,8 @@ static bool hub_tick_inner(void)
     }
     int64_t now_us = esp_timer_get_time();
     if (picco_pending_key_stale(s_pending_key, s_pending_page, (int)s_page,
-                                s_quick || s_endcard || s_page == HUB_SLEEP))
+                                s_quick || s_endcard || s_page == HUB_SLEEP,
+                                now_us - s_pending_at_us))
         s_pending_key = 0;   /* touched away / overlay / sleep: never turn the new page */
     if (picco_pending_key_fires(s_pending_key, s_pending_page, (int)s_page,
                                 s_quick || s_endcard, now_us - s_pending_at_us)) {

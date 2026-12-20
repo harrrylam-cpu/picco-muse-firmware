@@ -75,6 +75,16 @@ int main(void)
     assert(!picco_fav_path_valid("/sdcard/manga//One/Ch 1"));
     assert(picco_fav_path_valid("/sdcard/manga/One/Ch 1/"));
 
+    /* FAT case-insensitivity + BOM after blanks + trailing // */
+    assert(picco_fav_line_matches("/sdcard/manga/one piece/ch 1",
+                                  "/sdcard/manga/One Piece/Ch 1"));
+    assert(picco_fav_rel_match("manga/one piece", "manga/One Piece/Ch 1"));
+    assert(picco_fav_path_valid("/SDCARD/Books/A.epub"));
+    assert(picco_fav_path_valid("/sdcard/manga/One/Ch 1//"));
+    {
+        char line[] = " \xef\xbb\xbf/sdcard/books/A.epub";
+        assert(picco_fav_path_valid(picco_fav_line_clean(line)));
+    }
     printf("all fav tests passed\n");
     return 0;
 }

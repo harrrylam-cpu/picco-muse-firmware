@@ -16,7 +16,9 @@ static inline bool picco_search_is_sep(char c)
     return c == ' ' || c == '_' || c == '-' || c == '\t' ||
            c == '.' || c == ':' || c == ';' || c == ',' ||
            c == '(' || c == ')' || c == '[' || c == ']' ||
-           c == '/' || c == '\\';
+           c == '/' || c == '\\' || c == '\'' || c == '&' ||
+           c == '!' || c == '?' || c == '"' || c == '+' ||
+           c == '{' || c == '}' || c == '<' || c == '>' || c == '=';
 }
 
 /* Leading/trailing separators are not part of the word:
@@ -38,19 +40,55 @@ static inline char picco_search_fold(char c)
     return c;
 }
 
+/* Match tok at hay[0..], separator/case-insensitively, collapsing
+ * separator RUNS on both sides ("piece-vol" finds "Piece - Vol").
+ * With exact_numeric, digit runs compare by value ("01" == "1",
+ * "1" != "10") so zero-padded volumes rank as exact; without it a
+ * digit token is a plain substring (live typing still finds Vol.10
+ * for "vol 1", it just scores lower). Returns hay bytes consumed,
+ * or -1. */
+static inline long picco_search_match_at(const char *hay, const char *tok,
+                                         size_t tlen, bool exact_numeric)
+{
+    size_t hi = 0, ti = 0;
+    while (ti < tlen) {
+        if (picco_search_is_sep(tok[ti])) {
+            if (!picco_search_is_sep(hay[hi])) return -1;
+            while (ti < tlen && picco_search_is_sep(tok[ti])) ti++;
+            while (picco_search_is_sep(hay[hi])) hi++;
+            continue;
+        }
+        if (!hay[hi] || picco_search_is_sep(hay[hi])) return -1;
+        if (exact_numeric && tok[ti] >= '0' && tok[ti] <= '9' &&
+            hay[hi] >= '0' && hay[hi] <= '9') {
+            size_t ts = ti, hs = hi;
+            while (ti < tlen && tok[ti] >= '0' && tok[ti] <= '9') ti++;
+            while (hay[hi] >= '0' && hay[hi] <= '9') hi++;
+            while (ts + 1 < ti && tok[ts] == '0') ts++;
+            while (hs + 1 < hi && hay[hs] == '0') hs++;
+            if (ti - ts != hi - hs) return -1;
+            for (size_t k = 0; k < ti - ts; k++)
+                if (tok[ts + k] != hay[hs + k]) return -1;
+            continue;
+        }
+        if (picco_search_fold(hay[hi]) != picco_search_fold(tok[ti]))
+            return -1;
+        hi++;
+        ti++;
+    }
+    return (long)hi;
+}
+
 /* Is token[0..tlen) a substring of hay, separator/case-insensitively? */
 static inline bool picco_search_token_in(const char *hay, const char *tok, size_t tlen)
 {
     if (!hay || !tok) return false;
     picco_search_token_trim(&tok, &tlen);
     if (tlen == 0) return false;
-    for (const char *h = hay; *h; h++) {
-        size_t i = 0;
-        while (i < tlen && h[i] &&
-               picco_search_fold(h[i]) == picco_search_fold(tok[i]))
-            i++;
-        if (i == tlen) return true;
-    }
+    for (const char *h = hay; *h; h++)
+        if (picco_search_match_at(h, tok, tlen, false) >= 0 ||
+            picco_search_match_at(h, tok, tlen, true) >= 0)
+            return true;   /* "01" also finds "1" */
     return false;
 }
 
@@ -91,11 +129,7 @@ static inline bool picco_search_word_start(const char *hay,
     for (const char *h = hay; *h; h++) {
         if (h != hay && !picco_search_is_sep(h[-1]))
             continue;
-        size_t i = 0;
-        while (i < tlen && h[i] &&
-               picco_search_fold(h[i]) == picco_search_fold(tok[i]))
-            i++;
-        if (i == tlen) return true;
+        if (picco_search_match_at(h, tok, tlen, true) >= 0) return true;
     }
     return false;
 }
@@ -127,19 +161,16 @@ static inline int picco_search_score(const char *name, const char *path,
     }
     if (!any) return -1;
     if (!name) return 0;
-    /* Whole-query name prefix (separators folded, edges trimmed). */
+    /* Whole-query name prefix (separator runs collapsed, edges
+     * trimmed, digit runs exact: "vol 1" is Vol.01, not Vol.10). */
     const char *q = query;
     while (*q && picco_search_is_sep(*q)) q++;
-    size_t i = 0;
-    while (q[i] && name[i] &&
-           picco_search_fold(name[i]) == picco_search_fold(q[i]))
-        i++;
-    if (i > 0) {
-        size_t j = i;
-        while (q[j] && picco_search_is_sep(q[j])) j++;
-        if (q[j] == '\0' && (q[i] == '\0' || picco_search_is_sep(q[i]) ||
-                             name[i] == '\0'))
-            return 3;
-    }
+    size_t qlen = 0;
+    while (q[qlen]) qlen++;
+    while (qlen > 0 && picco_search_is_sep(q[qlen - 1])) qlen--;
+    const char *nm = name;
+    while (*nm && picco_search_is_sep(*nm)) nm++;   /* "[Dune]" */
+    if (qlen > 0 && picco_search_match_at(nm, q, qlen, true) >= 0)
+        return 3;
     return all_word ? 2 : all_name ? 1 : 0;
 }

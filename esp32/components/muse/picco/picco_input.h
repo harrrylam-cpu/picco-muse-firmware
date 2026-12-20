@@ -21,9 +21,11 @@ typedef enum {
 
 static inline int16_t picco_tma_clamp_axis(uint16_t raw, int screen)
 {
+    if (screen < 1) return 0;
     int v = screen - (int)raw;
     if (v < 0) v = 0;
     if (v >= screen) v = screen - 1;
+    if (v > 32767) v = 32767;   /* int16 result must not wrap */
     return (int16_t)v;
 }
 
@@ -66,19 +68,26 @@ static inline size_t picco_tma_drain_bytes(size_t len, size_t cap)
 /* ─── Side-button pending press ──────────────────────────────────────
  * A short press waits 450 ms so a double-press can become Search.
  * It may only fire on the page it was pressed on: a touch in between
- * (Back, a tile, sleep) must not let it turn the new page. */
+ * (Back, a tile, sleep) must not let it turn the new page. It also
+ * expires: the tick that fires it is gated off in some states
+ * (device Settings), and a press left pending there used to fire
+ * minutes later on return. Two seconds is generous for a busy UI. */
+#define PICCO_PENDING_KEY_MAX_US 2000000
 static inline bool picco_pending_key_fires(int pending_key, int pending_page,
                                            int page, bool overlay,
                                            int64_t elapsed_us)
 {
     return pending_key != 0 && pending_page == page && !overlay &&
-           elapsed_us >= 450000;
+           elapsed_us >= 450000 && elapsed_us <= PICCO_PENDING_KEY_MAX_US;
 }
 
 static inline bool picco_pending_key_stale(int pending_key, int pending_page,
-                                           int page, bool overlay)
+                                           int page, bool overlay,
+                                           int64_t elapsed_us)
 {
-    return pending_key != 0 && (pending_page != page || overlay);
+    return pending_key != 0 &&
+           (pending_page != page || overlay ||
+            elapsed_us > PICCO_PENDING_KEY_MAX_US);
 }
 
 /* Double-press is judged on the physical release times carried in
@@ -117,7 +126,9 @@ static inline picco_drag_action_t picco_drag_owner_feed(
     if (!o) return PICCO_DRAG_NONE;
     if (!epoch_ok) {
         bool was_owned = o->owned;
-        o->down = false;
+        /* Swallow the rest of this gesture: clearing down let the
+         * same finger re-latch as a fresh drag on the next move. */
+        o->down = down;
         o->owned = false;
         return was_owned ? PICCO_DRAG_CANCEL : PICCO_DRAG_NONE;
     }

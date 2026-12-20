@@ -14,6 +14,7 @@
 
 static inline int picco_natural_cmp(const char *a, const char *b)
 {
+    if (!a || !b) return a == b ? 0 : a ? 1 : -1;
     const char *oa = a, *ob = b;
     int zero_tie = 0;
     while (*a && *b) {

@@ -84,10 +84,18 @@ int main(void)
     assert(picco_pending_key_fires(1, 3, 3, false, 450000));
     assert(!picco_pending_key_fires(1, 3, 4, false, 999999));
     assert(!picco_pending_key_fires(1, 3, 3, true, 999999));
-    assert(picco_pending_key_stale(1, 3, 4, false));
-    assert(picco_pending_key_stale(1, 3, 3, true));
-    assert(!picco_pending_key_stale(1, 3, 3, false));
-    assert(!picco_pending_key_stale(0, 3, 4, true));
+    assert(picco_pending_key_stale(1, 3, 4, false, 0));
+    assert(picco_pending_key_stale(1, 3, 3, true, 0));
+    assert(!picco_pending_key_stale(1, 3, 3, false, 0));
+    assert(!picco_pending_key_stale(0, 3, 4, true, 0));
+    /* Expired pending press (tick gated off in Settings) never fires. */
+    assert(picco_pending_key_fires(1, 3, 3, false, 2000000));
+    assert(!picco_pending_key_fires(1, 3, 3, false, 2000001));
+    assert(!picco_pending_key_fires(1, 3, 3, false, 60000000));
+    assert(picco_pending_key_stale(1, 3, 3, false, 60000000));
+    assert(picco_tma_clamp_axis(0, 0) == 0);
+    assert(picco_tma_clamp_axis(0, -5) == 0);
+    assert(picco_tma_clamp_axis(0, 40000) == 32767);
 
     /* Double-press uses physical times, not UI drain times. */
     assert(picco_key_double_press(1, 1, 1000000, 1449999));
@@ -117,8 +125,12 @@ int main(void)
            PICCO_DRAG_START);
     assert(picco_drag_owner_feed(&drag, true, true, true, false) ==
            PICCO_DRAG_CANCEL);   /* navigation under the finger */
+    assert(picco_drag_owner_feed(&drag, true, true, true, true) ==
+           PICCO_DRAG_NONE);   /* same finger must not re-latch */
     assert(picco_drag_owner_feed(&drag, false, false, true, true) ==
            PICCO_DRAG_NONE);
+    assert(picco_drag_owner_feed(&drag, true, false, true, true) ==
+           PICCO_DRAG_START);   /* next gesture is fresh */
     assert(picco_drag_owner_feed(NULL, true, false, true, true) ==
            PICCO_DRAG_NONE);
 

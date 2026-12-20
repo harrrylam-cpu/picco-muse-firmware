@@ -39,7 +39,8 @@ static inline int picco_manga_pct(int page, int count)
     if (count <= 0) return 0;
     if (page < 0) page = 0;
     if (page >= count) page = count - 1;
-    return (int)((long long)(page + 1) * 100 / count);
+    int pct = (int)((long long)(page + 1) * 100 / count);
+    return pct < 1 ? 1 : pct;   /* first page of 1000 is not 0% */
 }
 
 /* Same parent folder? Chapter siblings must share one: the list a
@@ -48,11 +49,24 @@ static inline int picco_manga_pct(int page, int count)
 static inline bool picco_manga_same_parent(const char *a, const char *b)
 {
     if (!a || !b) return false;
-    const char *sa = strrchr(a, '/');
-    const char *sb = strrchr(b, '/');
+    /* Trailing slashes don't change the folder. */
+    size_t na = strlen(a), nb = strlen(b);
+    while (na > 1 && a[na - 1] == '/') na--;
+    while (nb > 1 && b[nb - 1] == '/') nb--;
+    const char *sa = NULL, *sb = NULL;
+    for (size_t i = 0; i < na; i++) if (a[i] == '/') sa = a + i;
+    for (size_t i = 0; i < nb; i++) if (b[i] == '/') sb = b + i;
     if (!sa || !sb) return false;
     size_t la = (size_t)(sa - a), lb = (size_t)(sb - b);
-    return la == lb && strncmp(a, b, la) == 0;
+    if (la != lb || strncmp(a, b, la) != 0) return false;
+    /* Shelf-level chapters are not siblings: their parent is the
+     * shelf itself, so "next chapter" jumped to a different series. */
+    if ((la == 13 && strncmp(a, "/sdcard/manga", 13) == 0) ||
+        (la == 13 && strncmp(a, "/sdcard/books", 13) == 0) ||
+        (la == 5 && (strncmp(a, "manga", 5) == 0 ||
+                     strncmp(a, "books", 5) == 0)))
+        return false;
+    return true;
 }
 
 /* Per-series zoom key match: the key is the series folder (chapter
@@ -63,6 +77,16 @@ static inline bool picco_manga_zoom_key_matches(const char *key,
 {
     if (!key || !key[0] || !chapter || !chapter[0]) return false;
     size_t n = strlen(key);
+    while (n > 1 && key[n - 1] == '/') n--;   /* trailing slash forgiven */
+    /* A shelf/root key (stale zoom.txt, hand edit) would zoom every
+     * series; the writer only ever stores a series folder or a
+     * shelf-level chapter itself. */
+    if ((n == 7 && strncmp(key, "/sdcard", 7) == 0) ||
+        (n == 13 && (strncmp(key, "/sdcard/manga", 13) == 0 ||
+                     strncmp(key, "/sdcard/books", 13) == 0)) ||
+        (n == 5 && (strncmp(key, "manga", 5) == 0 ||
+                    strncmp(key, "books", 5) == 0)))
+        return false;
     return strncmp(chapter, key, n) == 0 &&
            (chapter[n] == '\0' || chapter[n] == '/');
 }

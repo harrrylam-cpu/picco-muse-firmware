@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_http_client.h"
 
@@ -25,8 +26,11 @@ static inline int picco_http_open_follow(esp_http_client_handle_t c)
     /* An https start must stay https across redirects: catalogs and other
      * unsigned bodies have no sha to catch a silent downgrade to http. */
     char scheme[16] = "";
+    /* Case-insensitive: an "HTTPS://" start (accepted by the URL
+     * validators) must get the same downgrade protection, and a
+     * redirect back to "HTTPS://" is not a downgrade. */
     bool started_https = esp_http_client_get_url(c, scheme, sizeof(scheme)) == ESP_OK &&
-                         strncmp(scheme, "https://", 8) == 0;
+                         strncasecmp(scheme, "https://", 8) == 0;
     for (int i = 0; i < 6; ++i) {
         if (esp_http_client_open(c, 0) != ESP_OK) return -1;
         esp_http_client_fetch_headers(c);
@@ -43,7 +47,7 @@ static inline int picco_http_open_follow(esp_http_client_handle_t c)
         if (started_https) {
             scheme[0] = '\0';
             if (esp_http_client_get_url(c, scheme, sizeof(scheme)) != ESP_OK ||
-                strncmp(scheme, "https://", 8) != 0) {
+                strncasecmp(scheme, "https://", 8) != 0) {
                 esp_http_client_flush_response(c, NULL);
                 esp_http_client_close(c);
                 return -1;

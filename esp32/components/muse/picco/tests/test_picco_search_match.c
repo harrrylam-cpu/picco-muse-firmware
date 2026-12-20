@@ -51,6 +51,19 @@ int main(void)
     CHECK(picco_search_score("Dune", "/x", "-dune") == 3);
     CHECK(picco_search_score("Dune Messiah", "/x", "dune mess") == 3);
     CHECK(picco_search_score("Dune", "/x", "---") == -1);
+    /* Separator runs collapse; zero-padded volumes rank exact. */
+    CHECK(picco_search_match("One Piece - Vol.01", "/x", "piece-vol"));
+    CHECK(picco_search_match("One Piece", "/x", "one__piece"));
+    CHECK(picco_search_match("Vol 01", "/x", "vol..01"));
+    CHECK(picco_search_score("One Piece - Vol.01", "/x", "one piece vol") == 3);
+    CHECK(picco_search_score("Vol.01", "/x", "vol 1") == 3);
+    CHECK(picco_search_score("Vol.10", "/x", "vol 1") < 3);
+    CHECK(picco_search_match("Ch 1", "/x", "ch 01"));
+    CHECK(picco_search_score("Ch 10", "/x", "ch 1") <
+          picco_search_score("Ch 1", "/x", "ch 1"));
+    CHECK(picco_search_score("[Dune]", "/x", "dune") == 3);
+    CHECK(picco_search_score("JoJo's Bizarre Adventure", "/x", "jojo s") >= 2);
+    CHECK(picco_search_match("Tom & Jerry", "/x", "tom&jerry"));
     printf(fails ? "%d FAILURES\n" : "search match tests ok\n", fails);
     return fails != 0;
 }
