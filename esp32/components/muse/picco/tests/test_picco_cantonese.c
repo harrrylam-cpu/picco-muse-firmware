@@ -192,9 +192,11 @@ int main(void)
         picco_cantonese_add_xp(&p, 5, 0);           /* clock unset: same bucket */
         CHECK(p.xp_today == 15);
         picco_cantonese_add_xp(&p, 5, 20261201);    /* stepped back: no reset */
-        CHECK(p.xp_today == 20 && p.xp_day == 20261219);
+        CHECK(p.xp_today == 20 && p.xp_day == 20261201);   /* restamped, kept */
+        picco_cantonese_add_xp(&p, 5, 20261202);    /* bucket unwedged */
+        CHECK(p.xp_today == 5 && p.xp_day == 20261202);
         picco_cantonese_add_xp(&p, -100, 20261220); /* negative ignored */
-        CHECK(p.xp_total == 75);
+        CHECK(p.xp_total == 80);
         /* Month/year boundary is one day, not a gap. */
         picco_cantonese_add_xp(&p, 1, 20261231);
         CHECK(p.xp_today == 1);
@@ -218,7 +220,7 @@ int main(void)
         picco_cantonese_complete_lesson(&p, 0);          /* no clock */
         CHECK(p.streak == 1 && p.last_day == 20261225);
         picco_cantonese_complete_lesson(&p, 20261220);   /* stepped back */
-        CHECK(p.streak == 1 && p.last_day == 20261225);
+        CHECK(p.streak == 1 && p.last_day == 20261220);   /* restamped, kept */
         CHECK(picco_cantonese_effective_streak(&p, 0) == 1);
         /* Dec 31 -> Jan 1 is consecutive. */
         picco_cantonese_progress_t q = {0};
@@ -227,6 +229,14 @@ int main(void)
         CHECK(q.streak == 2);
         /* Stepped-back clock: streak display keeps, doesn't zero. */
         CHECK(picco_cantonese_effective_streak(&q, 20261201) == 2);
+        /* Far-future stamp (fast clock): restamped, streak kept,
+         * and tomorrow counts again instead of freezing. */
+        picco_cantonese_progress_t r2 = {0};
+        r2.streak = 5; r2.last_day = 20270115;
+        picco_cantonese_complete_lesson(&r2, 20261219);
+        CHECK(r2.streak == 5 && r2.last_day == 20261219);
+        picco_cantonese_complete_lesson(&r2, 20261220);
+        CHECK(r2.streak == 6);
         /* Impossible dates are not sane stamps (Feb 31, Apr 31);
          * Feb 29 counts only in leap years. */
         picco_cantonese_progress_t r = {0};

@@ -34,6 +34,11 @@ int picco_says_next_level(picco_says_t *g);
 /* Tap a pad while repeating. Returns 1 correct-so-far, 2 level
  * complete, 0 wrong (game over), -1 ignored (bad pad / already over). */
 int picco_says_tap(picco_says_t *g, int pad);
+/* Replay the current sequence from the top (side-key replay /
+ * reopening mid-level): the points for pads already tapped this
+ * level are handed back, so replaying the same pads can't farm
+ * score (or a banked best) forever. */
+void picco_says_replay(picco_says_t *g);
 
 /* ─── Daily Puzzle: unscramble the word, same for everyone that day ── */
 enum { PICCO_PUZZLE_CHOICES = 4, PICCO_PUZZLE_WORD_MAX = 12 };

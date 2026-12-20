@@ -105,8 +105,13 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     }
     if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
     /* A truncated/empty catalog must not replace the previous good one
-     * (installs are sha-checked, catalogs are not). */
-    if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want))) err = ESP_FAIL;
+     * (installs are sha-checked, catalogs are not). Chunked bodies
+     * report want=-1: a dropped stream also ends read()==0, so ask
+     * the client whether the body actually completed. */
+    if (err == ESP_OK && (total == 0 || (want >= 0 && total != (size_t)want) ||
+                          (want < 0 &&
+                           !esp_http_client_is_complete_data_received(c))))
+        err = ESP_FAIL;
     esp_http_client_cleanup(c);
 
     if (hashing) {
@@ -161,8 +166,13 @@ static void ensure_dirs(void)
     mkdir(STORE_DIR "/sleep", 0775);
 }
 
-static int items_from_file(const char *path, picco_store_item_t *out, int max, int n)
+/* *parsed (optional): the file existed and was a catalog at all,
+ * even an empty one — so callers can tell "no items" from
+ * "corrupt/missing, try the .bak". */
+static int items_from_file(const char *path, picco_store_item_t *out, int max, int n,
+                           bool *parsed)
 {
+    if (parsed) *parsed = false;
     FILE *f = fopen(path, "rb");
     if (!f) return n;
     fseek(f, 0, SEEK_END);
@@ -179,6 +189,8 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
     free(buf);
     if (!root) return n;
     const cJSON *items = cJSON_GetObjectItem(root, "items");
+    if (!cJSON_IsArray(items)) { cJSON_Delete(root); return n; }
+    if (parsed) *parsed = true;
     const cJSON *e;
     cJSON_ArrayForEach(e, items) {
         if (n >= max) break;
@@ -232,13 +244,52 @@ static int items_from_file(const char *path, picco_store_item_t *out, int max, i
 
 int picco_store_items(picco_store_item_t *out, int max)
 {
-    int n = items_from_file(STORE_INDEX, out, max, 0);
+    /* Crash mid-swap parks the only catalog in .bak; a corrupt
+     * canonical (torn write, HTML error page saved by an older
+     * build) falls through to it too. A catalog that parses,
+     * even empty, never resurrects the stale .bak. */
+    bool parsed = false;
+    int n = items_from_file(STORE_INDEX, out, max, 0, &parsed);
+    if (!parsed) n = items_from_file(STORE_INDEX ".bak", out, max, n, NULL);
     for (int i = 1; i < STORE_MAX_SOURCES && n < max; ++i) {
-        char path[64];
+        char path[72];
         snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", i);
-        n = items_from_file(path, out, max, n);
+        parsed = false;
+        n = items_from_file(path, out, max, n, &parsed);
+        if (!parsed && n < max) {
+            snprintf(path, sizeof(path), STORE_DIR "/index_%d.json.bak", i);
+            n = items_from_file(path, out, max, n, NULL);
+        }
     }
     return n;
+}
+
+/* A downloaded catalog must parse as one (and fit the reader's
+ * 64 KB cap) before it may replace the previous good copy: an
+ * HTTP-200 HTML/truncated body used to evict it, leaving an
+ * empty store until the next successful refresh. */
+static bool catalog_file_ok(const char *tmp_path)
+{
+    FILE *f = fopen(tmp_path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 64 * 1024) { fclose(f); return false; }
+    char *buf = (char *)heap_caps_malloc((size_t)sz + 1,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return false; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    bool ok = false;
+    if (got == (size_t)sz) {
+        buf[got] = '\0';
+        cJSON *root = cJSON_Parse(buf);
+        ok = root && cJSON_IsArray(cJSON_GetObjectItem(root, "items"));
+        if (root) cJSON_Delete(root);
+    }
+    free(buf);
+    return ok;
 }
 
 static void finish(void)
@@ -254,31 +305,53 @@ static void refresh_task(void *arg)
 {
     ensure_dirs();
     set_status("Getting the catalog...");
-    /* Drop extra-source catalogs first: if sources.json shrank or a fetch
-     * fails, stale index_N.json files must not keep merging forever. */
-    for (int i = 1; i < STORE_MAX_SOURCES; ++i) {
-        char stale[64];
-        snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json", i);
-        remove(stale);
-    }
-    esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL, 128 * 1024, NULL);
+    esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL,
+                                128 * 1024, catalog_file_ok);
     int sources = 1;
     FILE *sf = fopen(STORE_SOURCES, "rb");
-    if (sf) {
+    if (!sf) {
+        /* No sources.json: extra catalogs are stale, stop merging. */
+        for (int i = 1; i < STORE_MAX_SOURCES; ++i) {
+            char stale[72];
+            snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json", i);
+            remove(stale);
+            snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json.bak", i);
+            remove(stale);
+        }
+    } else {
         char sbuf[2048];
         size_t got = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+        int extra = fgetc(sf);   /* over-long file: don't parse a prefix */
         fclose(sf);
         sbuf[got] = '\0';
-        cJSON *root = cJSON_Parse(sbuf);
+        cJSON *root = extra == EOF ? cJSON_Parse(sbuf) : NULL;
         const cJSON *arr = root ? cJSON_GetObjectItem(root, "sources") : NULL;
-        const cJSON *u;
-        cJSON_ArrayForEach(u, arr) {
-            if (sources >= STORE_MAX_SOURCES) break;
-            if (!cJSON_IsString(u)) continue;
-            char path[64];
-            snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
-            if (fetch_to_file(u->valuestring, path, NULL, 128 * 1024, NULL) == ESP_OK) sources++;
+        if (cJSON_IsArray(arr)) {
+            /* Fetch in place (a failed fetch keeps the old catalog);
+             * only slots past the parsed list are dropped, so a
+             * shrunk sources.json stops merging without a failed
+             * refresh wiping every extra source. */
+            const cJSON *u;
+            cJSON_ArrayForEach(u, arr) {
+                if (sources >= STORE_MAX_SOURCES) break;
+                if (!cJSON_IsString(u)) continue;
+                char path[64];
+                snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
+                fetch_to_file(u->valuestring, path, NULL, 128 * 1024,
+                              catalog_file_ok);
+                sources++;
+            }
+            for (int i = sources; i < STORE_MAX_SOURCES; ++i) {
+                char stale[72];
+                snprintf(stale, sizeof(stale), STORE_DIR "/index_%d.json", i);
+                remove(stale);
+                snprintf(stale, sizeof(stale),
+                         STORE_DIR "/index_%d.json.bak", i);
+                remove(stale);
+            }
         }
+        /* Unparseable sources.json: keep the extra catalogs as-is
+         * rather than deleting them on a guess. */
         if (root) cJSON_Delete(root);
     }
     char msg[96];
@@ -329,9 +402,20 @@ static bool load_text_file(const char *path, const char *kind)
     bool found = false;
     FILE *f = fopen(path, "rb");
     if (f) {
-        found = true;
         got = fread(tmp, 1, 4096, f);
+        /* Over-long (hand-placed) file: a truncated prefix is not
+         * the saved copy; and a canonical that fails the same
+         * judge fetch applies (HTML error page, torn write) must
+         * not stand in for it either. Both fall to the .bak. */
+        bool over = got == 4096 && fgetc(f) != EOF;
         fclose(f);
+        tmp[got] = '\0';
+        bool ok = !over && got > 0 &&
+                  (strcmp(kind, "weather") == 0
+                       ? picco_store_weather_text_ok(tmp)
+                       : picco_store_dashboard_text_ok(tmp));
+        if (ok) found = true;
+        else got = 0;
     }
     if (got == 0) {
         /* Crash mid-swap parks the only saved copy in .bak (and an
@@ -342,8 +426,15 @@ static bool load_text_file(const char *path, const char *kind)
             FILE *bf = fopen(bak, "rb");
             if (bf) {
                 got = fread(tmp, 1, 4096, bf);
+                bool over = got == 4096 && fgetc(bf) != EOF;
                 fclose(bf);
-                if (got) found = true;
+                tmp[got] = '\0';
+                bool ok = !over && got > 0 &&
+                          (strcmp(kind, "weather") == 0
+                               ? picco_store_weather_text_ok(tmp)
+                               : picco_store_dashboard_text_ok(tmp));
+                if (ok) found = true;
+                else got = 0;
             }
         }
     }

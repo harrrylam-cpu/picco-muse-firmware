@@ -1182,9 +1182,13 @@ static char *fetch_json(const char *url)
         if (n < 0 || total == 0) ok = false;
         /* Server closed mid-body: a truncated body that still
          * parses would cache a partial card as fresh. Chunked
-         * responses report -1 and keep the old behaviour. */
+         * responses report -1; is_complete tells a dropped
+         * chunked stream from a finished one (briefing/store
+         * already refuse the former). */
         int64_t clen = esp_http_client_get_content_length(c);
         if (ok && clen >= 0 && (int64_t)total != clen) ok = false;
+        if (ok && clen < 0 && !esp_http_client_is_complete_data_received(c))
+            ok = false;
     }
     if (c) esp_http_client_cleanup(c);
     s_last_bytes = total;
@@ -1201,9 +1205,12 @@ static char *fetch_json(const char *url)
  * rename-over usually works, so the fallback rarely runs.) */
 static bool rename_over(const char *tmp, const char *path)
 {
-    if (rename(tmp, path) == 0) return true;
     char bak[140];
     snprintf(bak, sizeof(bak), "%.120s.bak", path);
+    if (rename(tmp, path) == 0) {
+        remove(bak);   /* a stale .bak must not outlive a good cache */
+        return true;
+    }
     remove(bak);
     if (rename(path, bak) != 0)
         return rename(tmp, path) == 0;   /* no old cache to protect */
@@ -1230,6 +1237,22 @@ static bool write_cache(const char *path, const char *body, const char *sub)
         if (*p == '\n' || *p == '\r') *p = ' ';
     for (char *p = clean_sub; *p; p++)
         if (*p == '\n' || *p == '\r') *p = ' ';
+    /* The %.180s/%.70s cuts can split a UTF-8 sequence (degree
+     * signs, CJK lemmy titles): drop a partial tail instead of
+     * caching invalid bytes the renderer shows as tofu. */
+    for (int k = 0; k < 2; k++) {
+        char *s = k ? clean_sub : clean_body;
+        size_t len = strlen(s), i = len;
+        int cont = 0;
+        while (i > 0 && cont < 3 &&
+               ((unsigned char)s[i - 1] & 0xC0) == 0x80) { i--; cont++; }
+        if (i > 0) {
+            unsigned char lead = (unsigned char)s[i - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                          : lead >= 0xC0 ? 2 : 1;
+            if (want > 1 && (i - 1) + want > len) s[i - 1] = '\0';
+        }
+    }
     long long now = (long long)time(NULL);
     int expect = snprintf(NULL, 0, "%lld\n%s\n%s\n", now,
                           clean_body, clean_sub);

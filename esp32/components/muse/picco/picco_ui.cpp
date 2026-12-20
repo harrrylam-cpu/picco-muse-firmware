@@ -6862,11 +6862,16 @@ static bool anim_load_pack(void)
     return s_anim_frame_count > 0;
 }
 
-/* Current pack frame as a w x h BW1 bitmap, or nullptr to fall back.
- * One frame in memory; redecoded only when frame or size changes. */
-static const uint8_t *anim_frame_bw1(int w, int h)
+/* Current pack frame as a BW1 bitmap, or nullptr to fall back.
+ * Decoded once at a canonical size and stretched to whatever rect
+ * asks: Home draws the hero at 48px (header) and 60px (tiles) in
+ * the same render, and a per-size cache re-decoded the PNG on
+ * every size switch, three times a redraw. */
+#define ANIM_CANON_PX 144
+static const uint8_t *anim_frame_bw1(void)
 {
-    if (w < 8 || h < 8 || w > 1024 || h > 1024 || !anim_load_pack()) return nullptr;
+    const int w = ANIM_CANON_PX, h = ANIM_CANON_PX;
+    if (!anim_load_pack()) return nullptr;
     uint32_t elapsed = (uint32_t)((esp_timer_get_time() - s_anim_start_us) / 1000);
     int idx = picco_anim_frame_at(s_anim_frame_count, &s_anim_cfg, elapsed);
     if (idx < 0) return nullptr;
@@ -6999,12 +7004,12 @@ static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
 {
     if (u < 1) return;
     int w = 12 * u, h = 12 * u;
-    const uint8_t *bw1 = anim_frame_bw1(w, h);
+    const uint8_t *bw1 = anim_frame_bw1();
     if (bw1) {
         freeink::ui::BitmapRef bmp;
         bmp.data = bw1;
-        bmp.width = (int16_t)w;
-        bmp.height = (int16_t)h;
+        bmp.width = ANIM_CANON_PX;
+        bmp.height = ANIM_CANON_PX;
         bmp.format = freeink::ui::BitmapFormat::BW1;
         bmp.progmem = false;
         screen.frame().target().bitmap(
@@ -13554,7 +13559,7 @@ static void open_says(bool restart)
      * Only the Restart button (or a finished game) starts fresh. */
     bool resume = !restart && s_says.len > 0 && !s_says.over;
     if (resume) {
-        s_says.pos = 0;
+        picco_says_replay(&s_says);   /* no score farming by reopening */
         strlcpy(s_says_msg, "Watch again...", sizeof(s_says_msg));
     } else {
         picco_says_init(&s_says, (uint32_t)esp_timer_get_time() ^ 0xDA51u);
@@ -24018,7 +24023,7 @@ static void apply_key(int key)
          * Select still backs out. Pos resets, like reopening. */
         if ((key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) &&
             !s_says_showing && !s_says.over && s_says.len > 0) {
-            s_says.pos = 0;
+            picco_says_replay(&s_says);   /* replay hands the points back */
             s_says_showing = true;
             s_says_show_at = 0;
             s_says_flash = -1;

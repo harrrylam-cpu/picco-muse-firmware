@@ -389,6 +389,17 @@ static bool sane_day(uint32_t ymd)
     return d <= dim;   /* Feb 31 would normalize to ~Mar 3 downstream */
 }
 
+/* A stamp more than a day ahead of today is not a timezone step:
+ * it was written under a fast clock (or corrupt NVS) and would
+ * wedge the daily bucket / streak until real time caught up —
+ * xp_today never resetting, lessons never counting. One day of
+ * grace keeps the stepped-back-clock behaviour. */
+static bool future_bogus(uint32_t stamp, uint32_t today_ymd)
+{
+    return sane_day(stamp) && sane_day(today_ymd) &&
+           ymd_day_number(stamp) - ymd_day_number(today_ymd) > 1;
+}
+
 void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
                             uint32_t today_ymd)
 {
@@ -399,7 +410,11 @@ void picco_cantonese_add_xp(picco_cantonese_progress_t *p, int xp,
     if (p->xp_today > 10000000) p->xp_today = 10000000;
     if (p->xp_total < 0) p->xp_total = 0;
     if (p->xp_total > 100000000) p->xp_total = 100000000;
-    if (sane_day(today_ymd) && sane_day(p->xp_day) &&
+    if (future_bogus(p->xp_day, today_ymd)) {
+        /* Fast-clock stamp: restamp to today, keep the XP — the
+         * bucket unwedges (tomorrow resets) without erasing it. */
+        p->xp_day = today_ymd;
+    } else if (sane_day(today_ymd) && sane_day(p->xp_day) &&
         ymd_day_number(today_ymd) > ymd_day_number(p->xp_day)) {
         p->xp_today = 0;           /* a new day: goal resets */
         p->xp_day = today_ymd;
@@ -423,6 +438,13 @@ void picco_cantonese_complete_lesson(picco_cantonese_progress_t *p,
     if (p->streak < 0) p->streak = 0;
     if (p->streak > 36500) p->streak = 36500;
     if (!sane_day(today_ymd)) return;          /* no clock, no streak move */
+    if (future_bogus(p->last_day, today_ymd)) {
+        /* Fast-clock stamp: restamp to today, keep the streak —
+         * lessons count again from tomorrow instead of freezing
+         * until real time reaches the bogus date. */
+        p->last_day = today_ymd;
+        return;
+    }
     if (sane_day(p->last_day)) {
         int32_t diff = ymd_day_number(today_ymd) -
                        ymd_day_number(p->last_day);

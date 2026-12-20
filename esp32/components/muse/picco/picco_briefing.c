@@ -184,6 +184,22 @@ const char *picco_briefing_text(void)
         got = picco_news_utf8_fit(s_text, BRIEFING_MAX);
     }
     s_text[got] = '\0';
+    /* A complete canonical with no article in it is corrupt (torn
+     * write, HTML error page an older build saved): the fetch
+     * judge requires an article, so this never came from a good
+     * fetch. Drop it and serve the .bak instead of pinning the
+     * corrupt copy under its fresh mtime for 6 hours. Not while
+     * a fetch is swapping files underneath us. */
+    if (strcmp(path, PICCO_BRIEFING_PATH) == 0 && !atomic_load(&s_busy) &&
+        got == (size_t)(st.st_size > BRIEFING_MAX ? BRIEFING_MAX
+                                                  : st.st_size) &&
+        picco_news_article_count(s_text) < 1) {
+        remove(PICCO_BRIEFING_PATH);
+        s_text[0] = '\0';   /* don't serve the corrupt copy from RAM */
+        s_text_mtime = 0;
+        s_text_size = -1;
+        return picco_briefing_text();   /* now resolves to the .bak */
+    }
     /* Only cache under this mtime if the read was complete; a transient
      * short SD read must not pin a truncated briefing for the boot. */
     size_t want = st.st_size > BRIEFING_MAX ? BRIEFING_MAX : (size_t)st.st_size;
@@ -198,6 +214,10 @@ bool picco_briefing_stale(uint32_t max_age_s)
 {
     struct stat st;
     if (!briefing_path(&st)) return true;
+    /* Fresh mtime but no article: corrupt cache is stale now,
+     * not in 6 hours (text() drops it and serves the .bak). */
+    if (picco_news_article_count(picco_briefing_text()) < 1) return true;
+    if (!briefing_path(&st)) return true;   /* text() may have dropped it */
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
     if (st.st_mtime > now + 300) return true;   /* written under a fast clock: refresh */

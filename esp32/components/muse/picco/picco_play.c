@@ -80,6 +80,18 @@ int picco_says_tap(picco_says_t *g, int pad)
     return 1;
 }
 
+void picco_says_replay(picco_says_t *g)
+{
+    if (!g || g->over) return;
+    says_sanitize(g);
+    /* pos < len here in play (a completed level advances at once);
+     * clamp anyway so a corrupt pos can't mint or burn points. */
+    int tapped = g->pos < g->len ? g->pos : g->len;
+    g->score -= tapped * 10;
+    if (g->score < 0) g->score = 0;
+    g->pos = 0;
+}
+
 /* ─── Daily Puzzle ─────────────────────────────────────────────────── */
 
 static const char *const WORDS[] = {

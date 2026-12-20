@@ -80,6 +80,16 @@ int main(void)
     g.score = 99999995;
     assert(picco_says_tap(&g, g.seq[0]) == 1);
     assert(g.score == 100000000);
+    /* Replay hands back this level's points: no farming by
+     * tapping two pads, replaying, tapping them again. */
+    picco_says_init(&g, 42);
+    picco_says_next_level(&g);
+    assert(picco_says_tap(&g, g.seq[0]) == 1 && g.score == 10);
+    assert(picco_says_tap(&g, g.seq[1]) == 1 && g.score == 20);
+    picco_says_replay(&g);
+    assert(g.pos == 0 && g.score == 0);
+    assert(picco_says_tap(&g, g.seq[0]) == 1 && g.score == 10);
+    picco_says_replay(NULL);
     g.level = 2000000000;
     g.len = 999;
     assert(picco_says_next_level(&g) <= PICCO_SAYS_MAX);
