@@ -292,6 +292,8 @@ static int s_last_tap_x = 240, s_last_tap_y = 400;  /* finger coords (note_tap) 
 static int s_turn_frame = PICCO_QOL_TURN_FRAMES, s_turn_dir = 1;
 static int64_t s_turn_next_us = 0;
 static char s_resume_app[96];                 /* app path/type to reopen */
+static char s_current_app_id[48];             /* hub child / app actually up */
+static HubPage s_current_sub_return = HUB_APPS;
 static bool s_manga_hide_read = false;  /* menu toggle: split vs unread only */
 static bool s_manga_compact = false;    /* menu toggle: dense small-row list */
 static bool s_books_hide_read = false;  /* Books menu: split vs unread only */
@@ -1241,6 +1243,7 @@ static void open_stats(void);
 static void open_daily(void);
 static void render_daily(Screen &screen);
 static void daily_action(int row);
+static bool hub_open_child(const char *type);
 static void open_play(void);
 static void open_photos(void);
 static void open_journal(void);
@@ -1397,6 +1400,32 @@ static void home_grid_order(int out[16])
         if (!picked) out[n++] = used[i];
     }
 }
+static int s_home_order[16];
+static bool s_home_order_valid = false;
+static const int *home_order_snapshot(void)
+{
+    if (!s_home_order_valid) {
+        home_grid_order(s_home_order);
+        s_home_order_valid = true;
+    }
+    return s_home_order;
+}
+static int s_counts[3];
+static bool s_counts_scanned;
+static bool home_focus_visible(int idx)
+{
+    if (idx == HI_CONTINUE) return true;
+    if (idx == HI_CONNECT || idx == HI_SETTINGS || idx == HI_SYNC ||
+        idx == HI_SEARCH || idx == HI_SLEEP) return true;
+    if (idx < HI_MANGADEX || idx > HI_WEATHER) return false;
+    if (idx == HI_BOOKS)
+        return picco_home_shelf_visible(s_counts[1], s_counts_scanned,
+                                        picco_sd_mounted());
+    if (idx == HI_MANGA)
+        return picco_home_shelf_visible(s_counts[2], s_counts_scanned,
+                                        picco_sd_mounted());
+    return true;
+}
 struct RecentDest {
     uint8_t kind;        /* 0 none, 1 tile, 2 app */
     uint8_t tile;        /* HomeItem when kind == 1 */
@@ -1405,6 +1434,33 @@ struct RecentDest {
 };
 static RecentDest s_recent[4];
 static bool s_recent_loaded = false;
+static const char *recent_canonical(const RecentDest &d, char *buf, size_t cap)
+{
+    if (d.kind == 1) {
+        const char *k = nullptr;
+        switch (d.tile) {
+        case HI_ASK: k = "app:askdash"; break;
+        case HI_TIMER: k = "app:timerhub"; break;
+        case HI_REDDIT: k = "app:reddit"; break;
+        case HI_ASKREDDIT: k = "app:askreddit"; break;
+        case HI_WEATHER: k = "app:weather.json"; break;
+        default: break;
+        }
+        if (k) { strlcpy(buf, k, cap); return buf; }
+        snprintf(buf, cap, "tile:%d", d.tile);
+        return buf;
+    }
+    if (d.kind == 2) {
+        const char *id = d.app_id;
+        if (!strcasecmp(id, "weather")) id = "weather.json";
+        snprintf(buf, cap, "app:%s", id);
+        for (char *c = buf; *c; c++)
+            if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A';
+        return buf;
+    }
+    buf[0] = '\0';
+    return buf;
+}
 static void recent_load(void)
 {
     if (s_recent_loaded) return;
@@ -1423,17 +1479,36 @@ static void recent_load(void)
             (r.kind == 2 && !r.app_id[0]))
             r.kind = 0;
     }
+    /* Compact holes and canonical duplicates (tile vs app twin):
+     * a hole stopped the strip, twins made double-press a no-op. */
+    int w = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!s_recent[i].kind) continue;
+        char key[64];
+        recent_canonical(s_recent[i], key, sizeof(key));
+        bool dup = false;
+        for (int j = 0; j < w; j++) {
+            char k2[64];
+            recent_canonical(s_recent[j], k2, sizeof(k2));
+            if (strcmp(key, k2) == 0) dup = true;
+        }
+        if (!dup) s_recent[w++] = s_recent[i];
+    }
+    for (; w < 4; w++) s_recent[w] = RecentDest{};
 }
 static void recent_push(const RecentDest &d)
 {
     if (!d.kind) return;
     recent_load();
     int at = 4;
-    for (int i = 0; i < 4; i++)
-        if (s_recent[i].kind == d.kind &&
-            (d.kind == 1 ? s_recent[i].tile == d.tile
-                         : strcmp(s_recent[i].app_id, d.app_id) == 0))
-            at = i;
+    char key[64];
+    recent_canonical(d, key, sizeof(key));
+    for (int i = 0; i < 4; i++) {
+        if (!s_recent[i].kind) continue;
+        char k2[64];
+        recent_canonical(s_recent[i], k2, sizeof(k2));
+        if (strcmp(key, k2) == 0) { at = i; break; }
+    }
     if (at == 0) return;   /* already current: no NVS churn */
     for (int i = (at < 4 ? at : 3); i > 0; i--) s_recent[i] = s_recent[i - 1];
     s_recent[0] = d;
@@ -1458,7 +1533,7 @@ static int s_boot_frame = 0;
 static int s_boot_frames = 6;
 static bool s_waking = false;
 static uint8_t s_fl_level = 50;         /* the light's level while the slide switch has it on */
-static int s_counts[3] = {0, 0, 0};     /* news, books, manga */
+/* s_counts forward-declared above (news, books, manga) */
 static int s_connect_focus = 0;
 
 /* Apps and the Store */
@@ -1476,6 +1551,7 @@ static HubPage s_reddit_return = HUB_APPS;
 static HubPage s_pet_return = HUB_HOME;
 static HubPage s_app_return = HUB_APPS;
 static HubPage s_sub_return = HUB_APPS; /* hub child Back target */
+static HubPage s_md_return = HUB_HOME;   /* MangaDex Back target */
 static HubPage s_stats_return = HUB_APPS;
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
@@ -1874,6 +1950,14 @@ static void apply_orientation(void);   /* horizontal reading, below */
 
 static void enter_page(HubPage p)
 {
+    if (p != HUB_HOME) s_home_order_valid = false;
+    if (p == HUB_HOME && !home_focus_visible(s_home_focus))
+        s_home_focus = HI_CONTINUE;
+    if (p == HUB_HOME || p == HUB_APPS || p == HUB_PLAY ||
+        p == HUB_PHOTOS || p == HUB_JOURNAL) {
+        s_current_app_id[0] = '\0';   /* on a hub: resume the hub */
+        s_current_sub_return = HUB_APPS;
+    }
     s_quick = false;
     s_endcard = false;
     s_page = p;
@@ -2210,7 +2294,7 @@ static void books_recent_sort(void)
  * -- Home kept counting ghosts and missing new chapters until the
  * next sync rebuilt it. Those events force a card scan, and the
  * scanned counts stay until the index stamp moves (a sync). */
-static bool s_counts_scanned = false;
+/* s_counts_scanned forward-declared above */
 static int64_t s_counts_scan_stamp = 0;
 static bool s_counts_scan_mounted = false;
 static int s_counts_upload_seen = 0;
@@ -2239,10 +2323,10 @@ static void refresh_counts(bool force_scan = false)
         s_counts[1] = s_idx_books;
         s_counts[2] = s_idx_manga;
         if (!s_counts[1]) { int b = 4096; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
-        if (!s_counts[2]) { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
+        if (!s_counts[2]) { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 6, &b); }
     } else {
         { int b = 8192; s_counts[1] = count_recursive("/sdcard/books", 4, &b); }
-        { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 4, &b); }
+        { int b = 8192; s_counts[2] = count_manga_chapters("/sdcard/manga", 6, &b); }
         s_counts_scanned = true;
         s_counts_scan_stamp = idx ? s_idx_stamp : 0;
         s_counts_scan_mounted = mounted;
@@ -2282,7 +2366,9 @@ static void save_ui_state(void)
     bool app_page = p == HUB_APP ||
                     (p >= HUB_TETRIS && p <= HUB_JOURNAL &&
                      p != HUB_BTREMOTE && p != HUB_GLASSES);
-    if (app_page && s_apps_focus >= 0 && s_apps_focus < s_app_count)
+    if (app_page && s_current_app_id[0])
+        strlcpy(s_resume_app, s_current_app_id, sizeof(s_resume_app));
+    else if (app_page && s_apps_focus >= 0 && s_apps_focus < s_app_count)
         strlcpy(s_resume_app, s_apps[s_apps_focus].path[0]
                 ? s_apps[s_apps_focus].path : s_apps[s_apps_focus].type,
                 sizeof(s_resume_app));
@@ -2303,6 +2389,7 @@ static void save_ui_state(void)
     nvs_set_i32(h, "left", s_doc_left_chars);
     nvs_set_u8(h, "fl", s_fl_level);
     nvs_set_str(h, "app", s_resume_app);
+    nvs_set_u8(h, "subret", (uint8_t)s_current_sub_return);
     /* Books/manga view prefs (books4): Split/List/Grid + hide-read
      * reset every reboot, so Harry re-picked his view daily. */
     nvs_set_u8(h, "bview", s_books_view);
@@ -2902,6 +2989,10 @@ static void load_ui_state(void)
     nvs_get_u8(h, "fl", &fl);
     len = sizeof(s_resume_app);
     nvs_get_str(h, "app", s_resume_app, &len);
+    uint8_t subret = HUB_APPS;
+    nvs_get_u8(h, "subret", &subret);
+    if (subret == HUB_PLAY || subret == HUB_PHOTOS || subret == HUB_JOURNAL)
+        s_sub_return = (HubPage)subret;
     int32_t left = -1;
     nvs_get_i32(h, "left", &left);
     uint8_t bview = 0, bhide = 0, mhide = 0, mcomp = 0;
@@ -2990,7 +3081,12 @@ static void load_ui_state(void)
         s_open_guard != OPEN_GUARD_MAGIC) {
         scan_apps();
         bool opened = false;
-        for (int i = 0; i < s_app_count && s_resume_app[0]; i++) {
+        /* Hub child (Tetris/Draw/Highlights...): not an Apps tile
+         * any more, so reopen the child itself, Back to its hub. */
+        if ((s_sub_return == HUB_PLAY || s_sub_return == HUB_PHOTOS ||
+             s_sub_return == HUB_JOURNAL) && s_resume_app[0])
+            opened = hub_open_child(s_resume_app);
+        for (int i = 0; !opened && i < s_app_count && s_resume_app[0]; i++) {
             if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
                 strcmp(s_apps[i].type, s_resume_app) == 0) {
                 s_apps_focus = i;
@@ -5191,6 +5287,7 @@ static void current_version_display(char *out, size_t cap)
 
 static void render_home(Screen &screen)
 {
+    if (!home_focus_visible(s_home_focus)) s_home_focus = HI_CONTINUE;
     draw_header(screen, "Picco", false);
     auto &t = screen.frame().target();
     const bool keys = s_keys_used;
@@ -5316,8 +5413,7 @@ static void render_home(Screen &screen)
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
         const int th = 108;
-        int order[16];
-        home_grid_order(order);   /* most-used first (Harry) */
+        const int *order = home_order_snapshot();   /* snapshot: no reshuffle while viewing */
         /* Empty shelves auto-hide (Harry cleanup): Books/Manga with
          * a scanned zero leave the grid; the rest close ranks. */
         int vis[16], vis_n = 0;
@@ -6562,7 +6658,9 @@ static uint32_t app_identity_hash(const AppEntry &a)
     id = a.path[0] ? (id ? id + 1 : a.path) : a.type;
     uint32_t h = 2166136261u ^ (a.path[0] ? 0x6a6a6a6au : 0x62626262u);
     for (const unsigned char *t = (const unsigned char *)id; *t; t++) {
-        h ^= *t; h *= 16777619u;
+        unsigned char c = *t;   /* FAT names are case-insensitive */
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        h ^= c; h *= 16777619u;
     }
     return h ? h : 1;
 }
@@ -6577,6 +6675,21 @@ static void app_uses_load(void)
         s_app_use_n = (int)(len / sizeof(AppUse));
     if (s_app_use_n > PICCO_APP_MAX) s_app_use_n = PICCO_APP_MAX;
     nvs_close(h);
+    /* Merge duplicate-hash rows (older builds could store twins):
+     * get() read the first, bump() the last, counts split. */
+    int w = 0;
+    for (int i = 0; i < s_app_use_n; i++) {
+        if (!s_app_uses[i].hash) continue;
+        int at = -1;
+        for (int j = 0; j < w; j++)
+            if (s_app_uses[j].hash == s_app_uses[i].hash) at = j;
+        if (at < 0) s_app_uses[w++] = s_app_uses[i];
+        else {
+            int sum = s_app_uses[at].count + s_app_uses[i].count;
+            s_app_uses[at].count = sum > 0xffff ? 0xffff : (uint16_t)sum;
+        }
+    }
+    s_app_use_n = w;
 }
 static uint16_t app_uses_get(uint32_t hash)
 {
@@ -6890,6 +7003,15 @@ static bool open_app(int i, bool count_use)
     uint32_t hash = (i >= 0 && i < s_app_count)
                         ? app_identity_hash(s_apps[i]) : 0;
     bool ok = open_app_inner(i);
+    if (ok && i >= 0 && i < s_app_count) {
+        const char *id = s_apps[i].path[0]
+                             ? strrchr(s_apps[i].path, '/') : nullptr;
+        strlcpy(s_current_app_id,
+                s_apps[i].path[0] ? (id ? id + 1 : s_apps[i].path)
+                                  : s_apps[i].type,
+                sizeof(s_current_app_id));
+        s_current_sub_return = HUB_APPS;
+    }
     if (ok && count_use && hash) {
         app_uses_bump(hash);
         RecentDest d{};
@@ -7764,9 +7886,11 @@ static void translate_page(bool to_cantonese);
 
 /* Preset chips (MangaDex + Gutenberg): index 0..14, first 10 via
  * ROW_BASE, last 5 via NEWS_OPT_BASE. No typing (Harry). */
+static int s_md_preset = 0, s_opds_preset = 0;
 static void md_preset_tap(int i)
 {
     if (i < 0 || i >= 15 || s_md_busy || s_md_chapters_mode) return;
+    s_md_preset = i;
     const MdPreset &pr = MD_PRESETS[i];
     auto *job = new MdJob{};
     job->follows = pr.follows;
@@ -7782,6 +7906,7 @@ static void md_preset_tap(int i)
 static void opds_preset_tap(int i)
 {
     if (i < 0 || i >= 15 || s_opds_busy) return;
+    s_opds_preset = i;
     const OpdsPreset &pr = OPDS_PRESETS[i];
     auto *job = new OpdsJob{};
     job->srv_idx = 0;  /* Gutenberg presets */
@@ -13504,6 +13629,8 @@ static void hub_child_used(const char *type, const char *label,
     recent_push(d);
     (void)label;
     s_sub_return = hub;
+    strlcpy(s_current_app_id, type, sizeof(s_current_app_id));
+    s_current_sub_return = hub;
 }
 struct HubRow { const char *type; const char *name; const char *sub; };
 static const HubRow PLAY_ROWS[5] = {
@@ -13514,15 +13641,15 @@ static const HubRow PLAY_ROWS[5] = {
     {"puzzle", "Daily Puzzle", "One puzzle a day"},
 };
 static int s_play_order[5] = {0, 1, 2, 3, 4};
-static int s_hub_focus = 0;
+static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
+static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
 static void open_play(void)
 {
     uint16_t counts[5];
     for (int i = 0; i < 5; i++)
         counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
     picco_hub_most_used_order(counts, 5, s_play_order);
-    s_hub_focus = 0;
-    enter_page(HUB_PLAY);
+    enter_page(HUB_PLAY);   /* keep focus row across visits */
 }
 static void render_hub_rows(Screen &screen, const char *title,
                             const HubRow *rows, const int *order, int n)
@@ -13535,7 +13662,7 @@ static void render_hub_rows(Screen &screen, const char *title,
         const HubRow &r = rows[order ? order[i] : i];
         row_box(screen, Rect{14, (int16_t)(140 + i * 76),
                              (int16_t)(g_w - 28), 68},
-                s_keys_used && s_hub_focus == i, r.name, r.sub, i);
+                s_keys_used && hub_focus_ref() == i, r.name, r.sub, i);
     }
 }
 static void render_play(Screen &screen)
@@ -13583,14 +13710,13 @@ static bool hub_open_child(const char *type)
 static void play_action(int row)
 {
     if (row < 0 || row >= 5) return;
-    s_hub_focus = row;
+    s_play_focus = row;
     hub_open_child(PLAY_ROWS[s_play_order[row]].type);
 }
 static bool s_photos_frame = false;
 static void open_photos(void)
 {
     s_photos_frame = false;
-    s_hub_focus = 0;
     enter_page(HUB_PHOTOS);
 }
 static void render_photos(Screen &screen)
@@ -13630,7 +13756,7 @@ static void photos_action(int row)
         return;
     }
     if (row < 0 || row >= 3) return;
-    s_hub_focus = row;
+    s_photos_focus = row;
     if (row == 0) hub_open_child("draw");
     else if (row == 1) {
         hub_child_used("draw", "Gallery", HUB_PHOTOS, "photos", "Photos");
@@ -13649,7 +13775,6 @@ static bool s_journal_note = false;
 static void open_journal(void)
 {
     s_journal_note = false;
-    s_hub_focus = 0;
     enter_page(HUB_JOURNAL);
 }
 static void render_journal(Screen &screen)
@@ -13692,7 +13817,7 @@ static void journal_action(int row)
         return;
     }
     if (row < 0 || row >= 3) return;
-    s_hub_focus = row;
+    s_journal_focus = row;
     if (row == 0) hub_open_child("highlights");
     else if (row == 1) { s_journal_note = true; request_draw(); }
     else hub_open_child("stats");
@@ -21075,7 +21200,7 @@ static void go_back(void)
                  s_md_series_count);
         request_draw();
     } else if (s_page == HUB_MANGADEX) {
-        enter_page(HUB_OPDS);
+        enter_page(s_md_return);
     } else if (s_page == HUB_KEYBOARD) {
         kb_save_draft();   /* Back is not "throw it away" */
         enter_page(s_kb_return);
@@ -21110,6 +21235,27 @@ static void go_back(void)
         pet_flush();
         s_scene_xp_mask = 0;
         enter_page(s_pet_return);
+    } else if (s_page == HUB_LIST && s_cur_lib != PICCO_LIB_RECENT &&
+               strcmp(s_cur_dir, "/sdcard/books") != 0 &&
+               strcmp(s_cur_dir, "/sdcard/manga") != 0 &&
+               strncmp(s_cur_dir, "/sdcard/", 8) == 0) {
+        /* Nested folder (series/volume/category): Back = parent
+         * folder, not Home. Root shelf Back still goes Home. */
+        char parent[192];
+        strlcpy(parent, s_cur_dir, sizeof(parent));
+        char *sl = strrchr(parent, '/');
+        if (sl && sl != parent) {
+            *sl = '\0';
+            if (strcmp(parent, "/sdcard") == 0)
+                strlcpy(parent,
+                        s_cur_lib == PICCO_LIB_MANGA ? "/sdcard/manga"
+                                                     : "/sdcard/books",
+                        sizeof(parent));
+            open_library(s_cur_lib, parent);
+        } else {
+            refresh_counts();
+            enter_page(HUB_HOME);
+        }
     } else {
         refresh_counts();
         enter_page(HUB_HOME);
@@ -21149,9 +21295,10 @@ static void activate_tile(int idx)
 {
     if (idx < 0 || idx >= HI_COUNT) return;
     s_home_focus = idx;
+    HubPage before_page = s_page;
+    bool from_home = s_page == HUB_HOME && !s_quick;
     if (idx >= HI_MANGADEX && idx <= HI_WEATHER) {
-        app_uses_bump(home_tile_hash(idx));   /* Home most-used */
-        if (idx != HI_SEARCH && idx != HI_WEATHER) {
+        if (from_home && idx != HI_SEARCH && idx != HI_WEATHER) {
             RecentDest d{};
             d.kind = 1;
             d.tile = (uint8_t)idx;
@@ -21233,7 +21380,7 @@ static void activate_tile(int idx)
         }
         break;
     }
-    case HI_MANGADEX: enter_page(HUB_MANGADEX); break; /* Today/RSS lane removed (Harry) */
+    case HI_MANGADEX: s_md_return = HUB_HOME; enter_page(HUB_MANGADEX); break;
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
     case HI_FAV_RECENT: open_recent_favorites(); break;
@@ -21313,6 +21460,12 @@ static void activate_tile(int idx)
     case HI_SLEEP: begin_sleep(); break;
     default: break;
     }
+    /* Count a use only when the tile actually went somewhere:
+     * failed Weather/Continue and Control Center reuse of tile
+     * ids used to inflate most-used ordering. */
+    if (from_home && idx >= HI_MANGADEX && idx <= HI_WEATHER &&
+        s_page != before_page)
+        app_uses_bump(home_tile_hash(idx));
 }
 
 /* Long-press a Home tile = its shortcut, with a tooltip toast
@@ -22047,7 +22200,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_MD_OPEN:
         if (s_page == HUB_MANGADEX) go_back();   /* "< Results" */
-        else enter_page(HUB_MANGADEX);
+        else { s_md_return = HUB_OPDS; enter_page(HUB_MANGADEX); }
         break;
     case ACT_PICCO_OPDS_SEARCH:
         if (s_page == HUB_LIST && (s_cur_lib == PICCO_LIB_MANGA || s_cur_lib == PICCO_LIB_BOOKS)) {
@@ -22635,8 +22788,7 @@ static void apply_key(int key)
     case HUB_HOME: {
         /* Focus walks the visual order: Continue, most-used grid,
          * strip -- not enum order once tiles have moved. */
-        int order[16];
-        home_grid_order(order);
+        const int *order = home_order_snapshot();
         int seq[HI_COUNT], seq_n = 0;
         seq[seq_n++] = HI_CONTINUE;
         for (int k = 0; k < 16; k++) {
@@ -23020,13 +23172,22 @@ static void apply_key(int key)
     case HUB_PHOTOS:
     case HUB_JOURNAL: {
         int n = s_page == HUB_PLAY ? 5 : 3;
-        if (key == PICCO_KEY_UP)
-            s_hub_focus = (s_hub_focus + n - 1) % n;
-        else if (key == PICCO_KEY_DOWN)
-            s_hub_focus = (s_hub_focus + 1) % n;
-        else if (s_page == HUB_PLAY) { play_action(s_hub_focus); return; }
-        else if (s_page == HUB_PHOTOS) { photos_action(s_hub_focus); return; }
-        else { journal_action(s_hub_focus); return; }
+        int &hf = hub_focus_ref();
+        if (hf < 0 || hf >= n) hf = 0;
+        /* Sub-views: Select presses their one button, sides stay. */
+        if (s_page == HUB_PHOTOS && s_photos_frame) {
+            if (key == PICCO_KEY_SELECT) { photos_action(3); return; }
+            request_draw(); break;
+        }
+        if (s_page == HUB_JOURNAL && s_journal_note) {
+            if (key == PICCO_KEY_SELECT) { journal_action(0); return; }
+            request_draw(); break;
+        }
+        if (key == PICCO_KEY_UP) hf = (hf + n - 1) % n;
+        else if (key == PICCO_KEY_DOWN) hf = (hf + 1) % n;
+        else if (s_page == HUB_PLAY) { play_action(hf); return; }
+        else if (s_page == HUB_PHOTOS) { photos_action(hf); return; }
+        else { journal_action(hf); return; }
         request_draw();
         break;
     }
@@ -23373,7 +23534,7 @@ static bool quiet_sync_step(void)
                     picco_sync_configured() && picco_sd_mounted() &&
                     !night_blocks_quiet() &&
                     (plugged || pw.battery_pct < 0 || pw.battery_pct > 55);
-        if (full && !plugged && s_last_quiet_magic == 0x51EED001u) {
+        if (full && s_last_quiet_magic == 0x51EED001u) {
             time_t now_t = time(nullptr);
             int interval_s = AUTOSYNC_MIN[s_autosync] * 60;
             if (now_t > 1700000000 && s_last_quiet_epoch &&
@@ -23461,7 +23622,7 @@ static bool quiet_sync_step(void)
                 /* Unplugged sync cap 7 min (was 1 h!): the delta
                  * check is the point; a huge first sync finishes
                  * plugged in or awake. Plugged keeps 1 h. */
-                s_deadline = now + (plugged ? 3600000000LL : 420000000LL);
+                s_deadline = now + (plugged ? 900000000LL : 420000000LL);   /* inside quiet cap */
             }
             else s_state = 2;
         } else if (now > s_deadline) {
@@ -23503,7 +23664,7 @@ static bool quiet_sync_step(void)
          * so the wait is bounded by construction. */
         if (heavy_busy_what()) { s_state = 5; s_deadline = now + 600000000LL; return true; }   /* join, then cards/OTA */
         if (picco_apicards_refresh_start() == ESP_OK) {
-            s_state = 4;
+            s_state = 4; s_deadline = now + 300000000LL;
             return true;
         }
         if (quiet_news_start(plugged)) {
@@ -23518,7 +23679,11 @@ static bool quiet_sync_step(void)
         return false;
     }
     if (s_state == 5) {
-        if (s_offline_comics_busy || picco_briefing_busy()) return true;
+        if ((s_offline_comics_busy || picco_briefing_busy()) &&
+            now <= s_deadline) return true;
+        if (s_offline_comics_busy || picco_briefing_busy()) {
+            s_state = 2; return false;   /* join cap: sleep */
+        }
         /* Briefing held the slot when comics first tried: retry
          * once it frees, or a stale briefing starved the comics
          * warm-up on every wake it refreshed. */
@@ -23535,7 +23700,7 @@ static bool quiet_sync_step(void)
             return false;
         }
         if (picco_apicards_refresh_start() == ESP_OK) {
-            s_state = 4;
+            s_state = 4; s_deadline = now + 300000000LL;
             return true;
         }
         if (quiet_news_start(plugged)) {
@@ -23549,7 +23714,8 @@ static bool quiet_sync_step(void)
         return false;
     }
     if (s_state == 4) {
-        if (picco_apicards_busy()) return true;   /* join before OTA, no cap */
+        if (picco_apicards_busy() && now <= s_deadline) return true;
+        if (picco_apicards_busy()) { s_state = 2; return false; }   /* wedged: sleep, no OTA over writer */
         if (quiet_news_start(plugged)) {
             s_state = 6;
             s_quiet_news_batches = 0;
@@ -23911,7 +24077,9 @@ static bool hub_tick_inner(void)
              * exactly how a night in "sleep" drains it. */
             if (!s_writer_wait_since) s_writer_wait_since = esp_timer_get_time();
             muse_power_t pw = muse_state_power();
-            int64_t cap_us = (int64_t)picco_sleep_quiet_cap_s(pw.usb || pw.charging) * 1000000LL;
+            int64_t cap_us = s_living_wake
+                ? 60000000LL   /* quiet cap already spent: 60 s grace */
+                : (int64_t)picco_sleep_quiet_cap_s(pw.usb || pw.charging) * 1000000LL;
             int64_t waited = esp_timer_get_time() - s_writer_wait_since;
             if (waited > cap_us + 60000000LL) {
                 ESP_LOGW("picco.hub", "sleep: writer still busy past cap; sleeping anyway");
@@ -24395,11 +24563,14 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         switch (s_page) {
         case HUB_LIST: at_top = s_list_offset == 0 && s_lane_offset == 0; break;
         case HUB_APPS: at_top = s_apps_page == 0; break;
-        case HUB_REDDIT: at_top = !s_reddit_detail && s_reddit_list_page == 0; break;
-        case HUB_MUSE_CHAT: at_top = s_news_page == 0; break;
-        case HUB_COMICS: case HUB_SYNC: at_top = true; break;
-        case HUB_OPDS: at_top = s_opds_offset == 0; break;
-        case HUB_MANGADEX: at_top = s_md_offset == 0; break;
+        case HUB_REDDIT: at_top = !s_reddit_pick && !s_reddit_detail &&
+                                  s_reddit_list_page == 0; break;
+        case HUB_MUSE_CHAT: at_top = s_news_mode && s_news_page == 0; break;
+        case HUB_COMICS: at_top = !s_comic_zoom; break;
+        case HUB_SYNC: at_top = true; break;
+        case HUB_OPDS: at_top = s_opds_offset == 0 && !s_opds_busy; break;
+        case HUB_MANGADEX: at_top = s_md_offset == 0 && !s_md_busy &&
+                                    !s_md_chapters_mode; break;
         default: break;
         }
         if (picco_pull_refresh(y0, dx, dy, at_top)) {
@@ -24409,6 +24580,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
                     strncmp(s_list_title, "Search", 6) != 0) {
                     build_recent_favorites();
                     toast("Refreshed");
+                    request_draw();
+                } else if (s_cur_lib == PICCO_LIB_RECENT) {
+                    toast("Search again to refresh");
                     request_draw();
                 } else library_refresh();
                 break;
@@ -24420,9 +24594,17 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
             case HUB_REDDIT: toast("Refreshing"); open_reddit(s_reddit_mode); break;
             case HUB_MUSE_CHAT: toast("Fresh news"); open_dash_news(true); break;
             case HUB_COMICS: toast("Checking for new comic"); open_comics(); break;
-            case HUB_SYNC: start_sync_and_update(); request_draw(); break;
-            case HUB_OPDS: opds_preset_tap(0); break;
-            case HUB_MANGADEX: md_preset_tap(0); break;
+            case HUB_SYNC: {
+                picco_sync_status_t sy = {};
+                picco_sync_get_status(&sy);
+                if (sy.running) toast("Already syncing");
+                else start_sync_and_update();
+                request_draw();
+                break;
+            }
+            /* Reload the preset Harry is on, not preset 0. */
+            case HUB_OPDS: opds_preset_tap(s_opds_preset); break;
+            case HUB_MANGADEX: md_preset_tap(s_md_preset); break;
             default: break;
             }
             return true;
