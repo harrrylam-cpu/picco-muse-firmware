@@ -39,6 +39,40 @@ static inline bool picco_app_file_name(const char *name)
     return true;
 }
 
+/* Built-in JSON files seeded on the card: unused ones stay hidden
+ * (Harry debloat), opened ones keep their tile. Weather is exempt
+ * in the scan (Home tile). */
+static inline bool picco_app_builtin_file(const char *name)
+{
+    if (!name) return false;
+    static const char *const FILES[] = {
+        "morning-routine.json", "spanish-verbs.json", "dash-notes.json",
+        "french-basics.json", "reading-reset.json", "new-year.json",
+        "weather.json",
+    };
+    for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) {
+        const char *a = name, *b = FILES[i];
+        while (*a && *b) {
+            char ca = *a, cb = *b;
+            if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+            if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (*a == '\0' && *b == '\0') return true;
+    }
+    return false;
+}
+
+/* Types merged into hubs, never their own tile: timer/stopwatch in
+ * the Timer hub tabs, quotes/flashcards in Daily. */
+static inline bool picco_app_hub_type(const char *type)
+{
+    if (!type) return false;
+    return strcmp(type, "timer") == 0 || strcmp(type, "stopwatch") == 0 ||
+           strcmp(type, "quotes") == 0 || strcmp(type, "flashcards") == 0;
+}
+
 /* Case-insensitive tile order (then exact, so it is total): the grid
  * used raw readdir order, so tiles jumped around between scans and
  * the focus ring landed on a different app after Back. */

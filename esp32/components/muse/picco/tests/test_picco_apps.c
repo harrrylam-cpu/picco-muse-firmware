@@ -22,6 +22,18 @@ int main(void)
     assert(picco_app_file_name("my-timer.json"));
     assert(!picco_app_file_name(NULL));
     assert(!picco_app_file_name(""));
+    /* Debloat: hub-merged types + seeded builtins */
+    assert(picco_app_hub_type("timer"));
+    assert(picco_app_hub_type("stopwatch"));
+    assert(picco_app_hub_type("quotes"));
+    assert(picco_app_hub_type("flashcards"));
+    assert(!picco_app_hub_type("checklist"));
+    assert(!picco_app_hub_type(NULL));
+    assert(picco_app_builtin_file("spanish-verbs.json"));
+    assert(picco_app_builtin_file("Spanish-Verbs.JSON"));
+    assert(picco_app_builtin_file("weather.json"));
+    assert(!picco_app_builtin_file("my-app.json"));
+    assert(!picco_app_builtin_file(NULL));
 
     /* tile order */
     assert(picco_app_name_cmp("apple", "Banana") < 0);

@@ -170,6 +170,7 @@ enum HubPage {
     HUB_MAPS,      /* cached map packs from /sdcard/maps (Apps) */
     HUB_GLASSES,   /* MemoMind HUD + Maps share (Apps) */
     HUB_REDDIT,    /* AskReddit / r/pics doomscroll via Lemmy (Apps) */
+    HUB_DAILY,     /* Daily: Quote / Fortune / Cards (Apps) */
 };
 
 enum KbTarget {
@@ -1208,6 +1209,9 @@ static void open_draw(void);
 static void open_pomo(void);
 static void open_highlights(void);
 static void open_stats(void);
+static void open_daily(void);
+static void render_daily(Screen &screen);
+static void daily_action(int row);
 static void stats_action(int row);
 static void note_page_turn(void);
 static void says_action(int row);
@@ -1417,6 +1421,7 @@ static int s_upd_ver_off = 0, s_upd_focus = 0, s_stats_focus = 0;   /* side-butt
 static HubPage s_reddit_return = HUB_APPS;
 static HubPage s_pet_return = HUB_HOME;
 static HubPage s_app_return = HUB_APPS;
+static HubPage s_stats_return = HUB_APPS;
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
 static cJSON *s_app;                        /* the running app's JSON */
@@ -1462,7 +1467,7 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 3, 0, 2, 0, 0, 0, 0};   /* Harry: Extra large, tight, narrow (locked default) */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
@@ -6574,14 +6579,12 @@ static void scan_apps_inner(void)
     stk.path[0] = '\0';
     strlcpy(stk.name, "Stocks", sizeof(stk.name));
     strlcpy(stk.type, "stocks", sizeof(stk.type));
+    /* Story/AI Manga/Translate are Ask modes now (Harry debloat):
+     * one Ask dash tile instead of three. */
     AppEntry &sty = s_apps[s_app_count++];
     sty.path[0] = '\0';
-    strlcpy(sty.name, "Story", sizeof(sty.name));
-    strlcpy(sty.type, "story", sizeof(sty.type));
-    AppEntry &aim = s_apps[s_app_count++];
-    aim.path[0] = '\0';
-    strlcpy(aim.name, "AI Manga", sizeof(aim.name));
-    strlcpy(aim.type, "aimanga", sizeof(aim.type));
+    strlcpy(sty.name, "Ask dash", sizeof(sty.name));
+    strlcpy(sty.type, "askdash", sizeof(sty.type));
     /* BT Remote removed (Harry: memory/stability, pairing BLE only) */
     /* Timer hub replaces Dash World (Harry): Timer/Stopwatch/Focus tabs */
     AppEntry &dw = s_apps[s_app_count++];
@@ -6604,10 +6607,12 @@ static void scan_apps_inner(void)
     hil.path[0] = '\0';
     strlcpy(hil.name, "Highlights", sizeof(hil.name));
     strlcpy(hil.type, "highlights", sizeof(hil.type));
+    /* Stats lives in Settings > About now; Daily merges
+     * Quote/Fortune/Flashcards (Harry debloat). */
     AppEntry &sta = s_apps[s_app_count++];
     sta.path[0] = '\0';
-    strlcpy(sta.name, "Stats", sizeof(sta.name));
-    strlcpy(sta.type, "stats", sizeof(sta.type));
+    strlcpy(sta.name, "Daily", sizeof(sta.name));
+    strlcpy(sta.type, "daily", sizeof(sta.type));
     /* Maps/Glasses tiles removed (Harry: dead ends) */
     AppEntry &ask = s_apps[s_app_count++];
     ask.path[0] = '\0';
@@ -6681,7 +6686,11 @@ static void scan_apps_inner(void)
         /* Dashboard merged into Weather, Briefing is lock-only
          * (Harry): their JSON files stay harmless on the card but
          * no longer list as tiles. */
-        if (strcmp(a.type, "dashboard") == 0 ||
+        if (picco_app_hub_type(a.type) ||
+            (picco_app_builtin_file(e->d_name) &&
+             picco_app_name_cmp(e->d_name, "weather.json") != 0 &&
+             app_uses_get(app_identity_hash(a)) == 0) ||
+            strcmp(a.type, "dashboard") == 0 ||
             strcmp(a.type, "briefing") == 0 ||
             picco_app_name_cmp(a.name, "Briefing") == 0 ||
             picco_app_name_cmp(a.name, "Dashboard") == 0)
@@ -6837,18 +6846,18 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
     if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return true; }
-    if (builtin && strcmp(s_apps[i].type, "story") == 0) {
-        open_story(PICCO_STORY_MODE_STORY); return true;
+    if (builtin && strcmp(s_apps[i].type, "askdash") == 0) {
+        return open_assistant();
     }
-    if (builtin && strcmp(s_apps[i].type, "aimanga") == 0) {
-        open_story(PICCO_STORY_MODE_MANGA); return true;
+    if (builtin && strcmp(s_apps[i].type, "daily") == 0) {
+        open_daily(); return true;
     }
     if (builtin && strcmp(s_apps[i].type, "timerhub") == 0) { open_pomo(); return true; }
     if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(false); return true; }
     if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return true; }
     if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return true; }
     if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return true; }
-    if (builtin && strcmp(s_apps[i].type, "stats") == 0) { open_stats(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "stats") == 0) { s_stats_return = HUB_APPS; open_stats(); return true; }
     if (builtin && strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return true; }
     if (builtin && strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return true; }
     if (builtin && strcmp(s_apps[i].type, "rpics") == 0) { open_reddit(PICCO_REDDIT_PICS); return true; }
@@ -7042,7 +7051,8 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
-    if (strcmp(type, "story") == 0) return PICCO_ICON_BOOK;
+    if (strcmp(type, "askdash") == 0) return PICCO_ICON_MUSE;
+    if (strcmp(type, "daily") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     if (strcmp(type, "timerhub") == 0) return PICCO_ICON_FACE;
@@ -7755,6 +7765,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_PUZZLE) { puzzle_action(row); return; }
     if (s_page == HUB_DRAW) { draw_action(row); return; }
     if (s_page == HUB_POMO) { pomo_action(row); return; }
+    if (s_page == HUB_DAILY) { daily_action(row); return; }
     if (s_page == HUB_HIGHLIGHTS) { highlights_action(row); return; }
     if (s_page == HUB_STATS) { stats_action(row); return; }
     if (s_page == HUB_MAPS) { maps_action(row); return; }
@@ -7950,14 +7961,18 @@ struct AssistAction { const char *label; const char *task; bool keyboard; };
 static const AssistAction READER_ACTIONS[] = {
     {"Explain this page", "explain", false},
     {"Recap the story so far", "recap", false},
-    {"Define the hard words", "define", false},
-    {"Quiz me on this book", "ask", false},
+    {"Translate: Cantonese", "translate-yue", false},
+    {"Translate: English", "translate-en", false},
+    {"Story mode", "story", false},
+    {"AI Manga mode", "aimanga", false},
 };
 static const AssistAction GENERAL_ACTIONS[] = {
     {"Today's news, briefly", "news", false},
     {"What should I read next?", "next", false},
     {"Surprise me", "ask", false},
     {"Tell me a short story", "ask", false},
+    {"Story mode", "story", false},
+    {"AI Manga mode", "aimanga", false},
 };
 static char s_last_q[160];   /* the last question asked, for a follow-up */
 static uint32_t s_sugg_seen = 0;
@@ -8068,10 +8083,10 @@ static int assist_suggestions(char out[4][72])
 /* The actions, with "Follow up" first once there's an answer to follow up on. */
 static const AssistAction *assist_actions(int *n)
 {
-    static AssistAction list[5];
+    static AssistAction list[6];
     const AssistAction *base = s_assist_reader ? READER_ACTIONS : GENERAL_ACTIONS;
     int k = 0;
-    for (int i = 0; i < 4; ++i) list[k++] = base[i];
+    for (int i = 0; i < 6; ++i) list[k++] = base[i];
     *n = k;
     return list;
 }
@@ -8236,6 +8251,8 @@ static void run_assist(int i)
     int n;
     const AssistAction *acts = assist_actions(&n);
     if (i < 0 || i >= n) return;
+    if (strcmp(acts[i].task, "story") == 0) { open_story(PICCO_STORY_MODE_STORY); return; }
+    if (strcmp(acts[i].task, "aimanga") == 0) { open_story(PICCO_STORY_MODE_MANGA); return; }
     if (!picco_ai_configured()) {
         toast("Set up your Apps Script and Gemini key first");
         return;
@@ -8250,6 +8267,10 @@ static void run_assist(int i)
         q = "Surprise me with one interesting thing I probably don't know. Short.";
     else if (strcmp(acts[i].label, "Tell me a short story") == 0)
         q = "Tell me a short original story, about 200 words, with dash the ink drop in it.";
+    else if (strcmp(acts[i].task, "translate-yue") == 0)
+        q = "Translate this page into Cantonese. Traditional characters first, then Jyutping with tone numbers, line by line. Plain text.";
+    else if (strcmp(acts[i].task, "translate-en") == 0)
+        q = "Translate this page into plain English. If it is already English, rewrite it simply. Plain text.";
     else if (strcmp(acts[i].label, "Quiz me on this book") == 0)
         q = "Quiz me on this book so far: ask one question, wait for my tap choices.";
     assist_send(acts[i].task, q);
@@ -8796,12 +8817,12 @@ static void render_assist(Screen &screen)
     int n;
     const AssistAction *acts = assist_actions(&n);
     for (int i = 0; i < n; ++i) {
-        row_box(screen, Rect{14, (int16_t)(66 + i * 60), (int16_t)(g_w - 28), 52}, s_keys_used && s_assist_focus == i,
+        row_box(screen, Rect{14, (int16_t)(62 + i * 50), (int16_t)(g_w - 28), 44}, s_keys_used && s_assist_focus == i,
                 acts[i].label, "", i);
     }
     picco_ai_status_t st = {};
     picco_ai_get_status(&st);
-    const int top = 66 + n * 60 + 10;
+    const int top = 62 + n * 50 + 6;
     auto &t = screen.frame().target();
     t.fill(Rect{14, (int16_t)top, (int16_t)(g_w - 28), 2}, Paint::solid(Color::Black));
     if (st.busy || s_assist_pend) {
@@ -9960,7 +9981,7 @@ static void render_grid(Screen &screen, const char *title)
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
-                                                 "Dash animation", "Diagnostics to dash", "Device settings"};
+                                                 "Dash animation", "Diagnostics to dash", "Device settings", "Stats"};
 
 static const char *setting_value(int row)
 {
@@ -10002,6 +10023,7 @@ static const char *setting_value(int row)
                  s_night_on ? "" : " - schedule off");
         return buf;
     }
+    case SET_STATS: return "Reading, battery, undo delete";
     case SET_DIAG:
         return s_diag_on ? "On: crash log auto-sent to dash"
                          : "Off";
@@ -10056,10 +10078,10 @@ static void render_settings(Screen &screen)
         SET_SIZE, SET_NIGHT, SET_SLEEP, SET_FONT, SET_DARK,
         SET_LANDSCAPE, SET_SPACING, SET_MARGINS, SET_ORDER,
         SET_ZONES, SET_REFRESH, SET_NIGHT_START, SET_NIGHT_END,
-        SET_ANIM, SET_DIAG, SET_DEVICE};
+        SET_ANIM, SET_DIAG, SET_STATS, SET_DEVICE};
     for (int k = 0; k < SET_ROWS; ++k) {
         int i = ORDER[k];
-        Rect r{14, (int16_t)(58 + k * 46), (int16_t)(g_w - 28), 43};   /* 16 rows fit 800 px */
+        Rect r{14, (int16_t)(58 + k * 42), (int16_t)(g_w - 28), 40};   /* 17 rows fit 800 px */
         bool f = s_keys_used && s_set_focus == i;
         if (f) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::Black), 2, 12);
@@ -10067,7 +10089,7 @@ static void render_settings(Screen &screen)
         ellipsize_to(lab, sizeof(lab), FONT_M16, SET_LABELS[i], r.width - 32);
         ellipsize_to(val, sizeof(val), FONT_M14, setting_value(i), r.width - 32);
         draw_text(r.x + 16, r.y + 4, FONT_M16, lab, f ? Color::White : Color::Black);
-        draw_text(r.x + 16, r.y + 26, FONT_M14, val, f ? Color::White : Color::DarkGray);
+        draw_text(r.x + 16, r.y + 23, FONT_M14, val, f ? Color::White : Color::DarkGray);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i));
     }
 }
@@ -10137,6 +10159,7 @@ static void activate_setting(int row, bool reverse)
         s_anim_failed_frame = -1;
         break;
     }
+    case SET_STATS: s_stats_return = HUB_SETTINGS; open_stats(); return;
     case SET_DEVICE:
         if (s_open_settings_cb) s_open_settings_cb();
         else toast("Device settings unavailable");
@@ -12554,6 +12577,98 @@ static bool draw_photo_frame(Screen &screen, time_t now)
     draw_dash_cute(screen, 24, 640, 6, PET_DREAM);
     draw_text(120, 660, FONT_M16, "Your drawing, framed by dash", Color::DarkGray);
     return true;
+}
+
+
+/* ─── Daily: Quote / Fortune / Cards merged (Harry debloat) ─────── */
+static int s_daily_tab = 0;   /* 0 Quote, 1 Fortune, 2 Cards */
+struct DailyDeck { char path[96]; char name[48]; };
+static DailyDeck s_daily_decks[8];
+static int s_daily_deck_n = 0;
+static void daily_scan_decks(void)
+{
+    s_daily_deck_n = 0;
+    DIR *d = opendir(PICCO_APPS_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s_daily_deck_n < 8) {
+        if (!picco_app_file_name(e->d_name)) continue;
+        char path[96];
+        if (snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s", e->d_name) >=
+            (int)sizeof(path)) continue;
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        static EXT_RAM_BSS_ATTR char head[2048];
+        size_t got = fread(head, 1, sizeof(head) - 1, f);
+        fclose(f);
+        head[got] = '\0';
+        char type[16] = "", name[48] = "";
+        picco_app_json_string(head, "type", type, sizeof(type));
+        if (strcmp(type, "flashcards") != 0) continue;
+        picco_app_json_string(head, "name", name, sizeof(name));
+        DailyDeck &dk = s_daily_decks[s_daily_deck_n++];
+        strlcpy(dk.path, path, sizeof(dk.path));
+        strlcpy(dk.name, name[0] ? name : e->d_name, sizeof(dk.name));
+    }
+    closedir(d);
+}
+static void open_daily(void)
+{
+    daily_scan_decks();
+    enter_page(HUB_DAILY);
+}
+static void render_daily(Screen &screen)
+{
+    draw_header(screen, "Daily", true);
+    static const char *TABS[3] = {"Quote", "Fortune", "Cards"};
+    for (int i = 0; i < 3; i++) {
+        Rect r{(int16_t)(14 + i * 154), 66, 146, 52};
+        draw_button(screen, r, TABS[i],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
+                    s_daily_tab == i);
+    }
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    uint32_t day = lt.tm_year + 1900 >= 2025
+        ? picco_lock_local_day((int64_t)now, lt.tm_hour, lt.tm_min, lt.tm_sec)
+        : 0;
+    if (s_daily_tab == 0) {
+        draw_pet(screen, g_w / 2 - 50, 150, 10, PET_IDLE);
+        draw_wrapped(30, 320, g_w - 60, FONT_M20, picco_lock_quote(day),
+                     6, 6, true);
+        char author[80];
+        snprintf(author, sizeof(author), "- %s", picco_lock_quote_author(day));
+        draw_text_centered(g_w / 2, 560, FONT_M16, author, Color::DarkGray);
+    } else if (s_daily_tab == 1) {
+        draw_pet(screen, g_w / 2 - 50, 150, 10, PET_HAPPY);
+        draw_wrapped(30, 320, g_w - 60, FONT_M20, picco_lock_fortune(day),
+                     6, 6, true);
+        draw_text_centered(g_w / 2, 560, FONT_M16, "dash fortune",
+                           Color::DarkGray);
+    } else if (!s_daily_deck_n) {
+        draw_empty_state(screen, 220, "No flashcard decks on the card.",
+                         "Ask dash", ACT_PICCO_ASSIST);
+    } else {
+        for (int i = 0; i < s_daily_deck_n; i++)
+            row_box(screen, Rect{14, (int16_t)(140 + i * 64),
+                                 (int16_t)(g_w - 28), 56},
+                    false, s_daily_decks[i].name, "Flashcards", 3 + i);
+    }
+}
+static void daily_action(int row)
+{
+    if (row >= 0 && row < 3) { s_daily_tab = row; request_draw(); return; }
+    int i = row - 3;
+    if (s_daily_tab != 2 || i < 0 || i >= s_daily_deck_n) return;
+    if (s_app_count >= PICCO_APP_MAX) { toast("Apps full - reopen Daily"); return; }
+    AppEntry &a = s_apps[s_app_count];
+    memset(&a, 0, sizeof(a));
+    strlcpy(a.path, s_daily_decks[i].path, sizeof(a.path));
+    strlcpy(a.name, s_daily_decks[i].name, sizeof(a.name));
+    strlcpy(a.type, "flashcards", sizeof(a.type));
+    s_app_return = HUB_DAILY;
+    open_app(s_app_count);
 }
 
 /* ─── Pomodoro: 25/5 focus timer with cute dash ─────────────────────
@@ -19694,7 +19809,7 @@ static void render_keyboard(Screen &screen)
     const int kb_w = g_w - 16, kb_h = kb_w * 206 / 384, kb_y = g_h - kb_h - 8;
     freeink::ui::KeyboardProps kb;
     kb.layout = &kb_layout_for_frame();
-    kb.langAction = ACT_PICCO_KB_LANG;
+    /* No globe/language key (Harry): English only, langKey off. */
     kb.keyAction = ACT_PICCO_KB_KEY;
     kb.shiftAction = ACT_PICCO_KB_SHIFT;
     kb.modeAction = ACT_PICCO_KB_MODE;
@@ -19760,7 +19875,7 @@ static void go_back(void)
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
                s_page == HUB_DRAW || s_page == HUB_BTREMOTE ||
-               s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS ||
+               s_page == HUB_POMO || s_page == HUB_DAILY || s_page == HUB_HIGHLIGHTS ||
                s_page == HUB_STATS || s_page == HUB_MAPS ||
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
@@ -19771,6 +19886,10 @@ static void go_back(void)
         says_save_best();
         cantonese_save();
         stocks_save();
+        if (s_page == HUB_STATS && s_stats_return == HUB_SETTINGS) {
+            enter_page(HUB_SETTINGS);
+            return;
+        }
         /* No scan_apps/store_reload here: the grid is unchanged by a
          * game, and rescanning on exit was the Words-Back reboot
          * path (SD scan + catalog reload on the UI task). Apps
@@ -19778,6 +19897,10 @@ static void go_back(void)
         enter_page(HUB_APPS);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
         if (s_app) { cJSON_Delete(s_app); s_app = nullptr; }
+        if (s_page == HUB_APP && s_app_return == HUB_DAILY) {
+            enter_page(HUB_DAILY);
+            return;
+        }
         if (s_page == HUB_APP && s_app_return == HUB_HOME) {
             enter_page(HUB_HOME);   /* Weather tile: Back = Home */
             return;
@@ -21266,6 +21389,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_PUZZLE:     render_puzzle(screen); break;
     case HUB_DRAW:       render_draw(screen); break;
     case HUB_POMO:       render_pomo(screen); break;
+    case HUB_DAILY:      render_daily(screen); break;
     case HUB_HIGHLIGHTS: render_highlights(screen); break;
     case HUB_STATS:      render_stats(screen); break;
     case HUB_MAPS:       render_maps(screen); break;
