@@ -1830,6 +1830,12 @@ static int feed_items(int feed, char *err, size_t err_cap)
                  picco_comics_feed_name(feed), false,
                  &xml, err, err_cap) != 200)
         return -1;
+    /* Parsing overwrites the shared items buffer: drop the cached
+     * feed identity first, or a parse that finds nothing leaves the
+     * previous source marked cached over this feed's (partial)
+     * items for up to an hour. */
+    s_feed_cached = -1;
+    s_feed_count = 0;
     int n = picco_comics_feed_parse(xml, s_feed_items, FEED_MAX_ITEMS);
     free(xml);
     if (n <= 0) {

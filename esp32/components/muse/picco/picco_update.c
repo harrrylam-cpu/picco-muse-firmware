@@ -431,7 +431,11 @@ static char *http_get_text(const char *url, size_t max_len)
                 if (n == 0) break;
                 total += (size_t)n;
             }
-            if (bad || total == 0 || (clen >= 0 && (int64_t)total != clen)) {
+            /* Chunked (clen < 0): a dropped connection must not pass
+             * a truncated manifest/pin off as complete -- every other
+             * fetcher already refuses this. */
+            if (bad || total == 0 || (clen >= 0 && (int64_t)total != clen) ||
+                (clen < 0 && !esp_http_client_is_complete_data_received(c))) {
                 if (total) ESP_LOGW(TAG, "text fetch incomplete (%u of %lld); discarded",
                                     (unsigned)total, (long long)clen);
                 free(out); out = NULL;
