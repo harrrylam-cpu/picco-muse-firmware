@@ -303,6 +303,71 @@ static inline bool picco_zip_name_ok(const char *name, size_t len)
     return true;
 }
 
+/* CBZ pages kept, mirroring the manga-folder cap: the first 1024 in
+ * natural order stay readable, the rest are reported truncated
+ * instead of sizing unbounded page tables / counts. */
+#define PICCO_CBZ_MAX_PAGES 1024
+static inline int picco_cbz_cap_count(int count, bool *truncated)
+{
+    if (truncated) *truncated = count > PICCO_CBZ_MAX_PAGES;
+    if (count < 0) return 0;
+    return count > PICCO_CBZ_MAX_PAGES ? PICCO_CBZ_MAX_PAGES : count;
+}
+
+/* Cover negative cache (RAM, caller-owned slots): a book/chapter with
+ * no decodable cover was rescanned on every grid revisit, sleep-cover
+ * retry and chapter prefetch. Entries expire so a transient failure
+ * (SD hiccup, pages synced into a subfolder whose parent stat did not
+ * change) self-heals instead of hiding a cover forever. Key 0 is the
+ * empty slot. All access is serialized by the cover mutex. */
+typedef struct {
+    uint32_t key;
+    int64_t until_us;
+} picco_cover_neg_t;
+
+static inline uint32_t picco_cover_neg_key(uint32_t key)
+{
+    return key ? key : 1u;
+}
+
+static inline bool picco_cover_neg_hit(const picco_cover_neg_t *slots, int n,
+                                       uint32_t key, int64_t now_us)
+{
+    if (!slots || n <= 0) return false;
+    key = picco_cover_neg_key(key);
+    for (int i = 0; i < n; i++)
+        if (slots[i].key == key) return now_us < slots[i].until_us;
+    return false;
+}
+
+static inline void picco_cover_neg_record(picco_cover_neg_t *slots, int n,
+                                          uint32_t key, int64_t until_us)
+{
+    if (!slots || n <= 0) return;
+    key = picco_cover_neg_key(key);
+    int victim = -1;
+    for (int i = 0; i < n; i++)
+        if (slots[i].key == key) { victim = i; break; }
+    if (victim < 0) {
+        victim = 0;
+        for (int i = 0; i < n; i++) {
+            if (slots[i].key == 0) { victim = i; break; }
+            if (slots[i].until_us < slots[victim].until_us) victim = i;
+        }
+    }
+    slots[victim].key = key;
+    slots[victim].until_us = until_us;
+}
+
+static inline void picco_cover_neg_clear(picco_cover_neg_t *slots, int n,
+                                         uint32_t key)
+{
+    if (!slots || n <= 0) return;
+    key = picco_cover_neg_key(key);
+    for (int i = 0; i < n; i++)
+        if (slots[i].key == key) slots[i].key = 0;
+}
+
 /* Local header vs central directory for one entry. Extract used the
  * central sizes/method at the local header's data offset without
  * checking they describe the same entry: a torn/tampered archive

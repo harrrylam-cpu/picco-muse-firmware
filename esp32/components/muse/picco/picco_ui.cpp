@@ -2755,13 +2755,25 @@ static RTC_NOINIT_ATTR uint32_t s_open_guard;
 /* Covers too: a cover whose decoding crashed turns covers off until the next
  * start, and the last document is forgotten (the Continue card draws its cover). */
 #define COVER_GUARD_MAGIC 0xC0E7C0E7u
-static bool s_covers_off = false;
+static volatile bool s_covers_off = false;   /* read by chapter prefetch too */
 static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
 {
     if (s_covers_off) return ESP_ERR_NOT_SUPPORTED;
-    s_open_guard = COVER_GUARD_MAGIC;
+    /* Claim the crash guard only when free, clear only our own claim:
+     * chapter prefetch runs this on its task while the UI may hold
+     * OPEN_GUARD for a document open — overwriting/clearing that
+     * would lose the open-crash record (or blame covers for it). */
+    static portMUX_TYPE guard_mux = portMUX_INITIALIZER_UNLOCKED;
+    portENTER_CRITICAL(&guard_mux);
+    bool claimed = s_open_guard == 0;
+    if (claimed) s_open_guard = COVER_GUARD_MAGIC;
+    portEXIT_CRITICAL(&guard_mux);
     esp_err_t err = picco_fmt_cover_bw1(path, is_dir, bw1, w, h);
-    s_open_guard = 0;
+    if (claimed) {
+        portENTER_CRITICAL(&guard_mux);
+        if (s_open_guard == COVER_GUARD_MAGIC) s_open_guard = 0;
+        portEXIT_CRITICAL(&guard_mux);
+    }
     return err;
 }
 
@@ -2990,7 +3002,12 @@ static void chapter_prefetch_task(void *arg)
     uint8_t *buf = (uint8_t *)heap_caps_malloc(THUMB_BYTES, MALLOC_CAP_SPIRAM);
     int ok = 0;
     for (int i = 0; buf && i < job->n; i++)
-        if (picco_fmt_cover_bw1(job->paths[i], true, buf, THUMB_W, THUMB_H) == ESP_OK) ok++;
+        /* Guarded like every other cover: this task used to bypass
+         * the crash guard and s_covers_off, so a cover that crashed
+         * the Picco in prefetch was retried (and re-crashed) with
+         * covers supposedly off. picco_fmt_cover_bw1's mutex
+         * serializes against UI cover work. */
+        if (guarded_cover(job->paths[i], true, buf, THUMB_W, THUMB_H) == ESP_OK) ok++;
     ESP_LOGI("picco.hub", "prefetch next chapters: %d/%d warm", ok, job->n);
     free(buf);
     free(job);

@@ -178,9 +178,15 @@ static bool post_action(const char *gas, const char *tok, const char *action,
     char url[512];
     int un = snprintf(url, sizeof(url), "%s?action=%s&token=%s&device=Picco", gas, action, tok);
     if (un < 0 || un >= (int)sizeof(url)) return false;   /* truncated token: fail loudly */
+    /* Handler-less POST: a trickling reply resets the 20 s per-op
+     * timeout on every chunk and holds the upload task (and its
+     * heavy-slot claim) without limit. 65 s wall clock ends it. */
+    picco_http_deadline_t dl = { picco_http_deadline_in_ms(65000), false };
     esp_http_client_config_t cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
+        .event_handler = picco_http_deadline_ev,
+        .user_data = &dl,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
         .buffer_size_tx = 2048,

@@ -162,12 +162,23 @@ typedef struct {
     char *buf;
     size_t len;
     size_t cap;
+    int64_t deadline_us;   /* whole-fetch wall clock (see fetch) */
+    bool timed_out;
 } opds_buf_t;
 
 static esp_err_t opds_http_ev(esp_http_client_event_t *evt)
 {
     opds_buf_t *b = (opds_buf_t *)evt->user_data;
-    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) return ESP_OK;
+    if (!b) return ESP_OK;
+    /* Every event, not just data: a trickling header/body stream
+     * keeps resetting the per-op timeout, so only the wall clock
+     * ends it. Expiry is flagged so the retry loop below does not
+     * spend the same budget again on a fresh attempt. */
+    if (picco_http_deadline_expired(b->deadline_us)) {
+        b->timed_out = true;
+        return ESP_ERR_TIMEOUT;
+    }
+    if (evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) return ESP_OK;
     if (picco_http_is_redirect(evt->client)) return ESP_OK;
     if (b->len + evt->data_len + 1 > b->cap) {
         size_t nc = b->cap ? b->cap * 2 : 16384;
@@ -267,10 +278,16 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
     opds_buf_t body = {0};
     char final_url[640];
     strlcpy(final_url, url, sizeof(final_url));
+    /* One budget for the whole fetch, retries included: 256 KB cap
+     * at a slow-but-real rate plus redirect hops fits in 120 s,
+     * while three trickling attempts would otherwise hold the
+     * heavy slot for as long as the server cares to drip. */
+    int64_t deadline_us = picco_http_deadline_in_ms(120000);
     for (int attempt = 0; attempt < 3; attempt++) {
         if (attempt) vTaskDelay(pdMS_TO_TICKS(attempt == 1 ? 800 : 2000));
         free(body.buf);
         memset(&body, 0, sizeof(body));
+        body.deadline_us = deadline_us;
         esp_http_client_config_t cfg = {
             .url = url,
             .event_handler = opds_http_ev,
@@ -299,10 +316,19 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         if (err == ESP_OK && code == 200 && body.buf) break;
         ESP_LOGW(TAG, "fetch try %d %s: %s, HTTP %d", attempt + 1, url,
                  esp_err_to_name(err), code);
-        bool retryable = code == 0 || code == 429 || code == 502 ||
-                         code == 503 || code == 504;
+        /* Deadline expiry is never retryable: the budget is spent,
+         * and a fresh attempt against a trickling server just
+         * spends it again. A 200 cut short by the deadline lands
+         * here too (err != ESP_OK), not in the success break. */
+        bool retryable = !body.timed_out &&
+                         !picco_http_deadline_expired(deadline_us) &&
+                         (code == 0 || code == 429 || code == 502 ||
+                          code == 503 || code == 504);
         if (!retryable || attempt == 2) {
+            bool timed_out = body.timed_out ||
+                             picco_http_deadline_expired(deadline_us);
             free(body.buf);
+            if (timed_out) return ESP_ERR_TIMEOUT;
             return code == 401 || code == 403 ? ESP_ERR_NOT_ALLOWED
                                               : ESP_FAIL;
         }

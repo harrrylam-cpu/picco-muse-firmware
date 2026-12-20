@@ -1616,9 +1616,19 @@ static void sync_task(void *arg)
                 if (hbuf && fread(hbuf, 1, (size_t)hsz, hf) == (size_t)hsz) {
                     hbuf[hsz] = '\0';
                     char *url = gas_url_build("highlights", NULL);
+                    /* Handler-less POST: without a deadline handler
+                     * a trickling reply (each chunk resetting the
+                     * 30 s per-op timeout) holds the sync task and
+                     * the heavy slot at the very end of a sync.
+                     * 75 s matches http_deadline_us(30000) and is
+                     * generous for a <=1 MB upload + 302. */
+                    picco_http_deadline_t dl = {
+                        picco_http_deadline_in_ms(75000), false };
                     esp_http_client_config_t cfg = {
                         .url = url,
                         .method = HTTP_METHOD_POST,
+                        .event_handler = picco_http_deadline_ev,
+                        .user_data = &dl,
                         .crt_bundle_attach = esp_crt_bundle_attach,
                         .buffer_size = 8192,
                         .buffer_size_tx = 2048,
@@ -1636,8 +1646,9 @@ static void sync_task(void *arg)
                         esp_err_t he = esp_http_client_perform(c);
                         int hcode = esp_http_client_get_status_code(c);
                         if (he != ESP_OK || (hcode != 200 && hcode != 302))
-                            ESP_LOGW(TAG, "highlights export: %s http %d",
-                                     esp_err_to_name(he), hcode);
+                            ESP_LOGW(TAG, "highlights export: %s http %d%s",
+                                     esp_err_to_name(he), hcode,
+                                     dl.timed_out ? " (deadline)" : "");
                         esp_http_client_cleanup(c);
                     }
                     free(url);

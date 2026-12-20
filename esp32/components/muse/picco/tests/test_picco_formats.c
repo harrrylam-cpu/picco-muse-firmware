@@ -159,6 +159,43 @@ int main(void)
     /* ZIP64 sentinel and unknown crc defer to central. */
     assert(picco_zip_local_ok(8, 100, 200, 0, 8, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 7));
 
+    /* CBZ page cap: first 1024 kept, rest truncated; junk counts safe. */
+    bool trunc = true;
+    assert(picco_cbz_cap_count(0, &trunc) == 0 && !trunc);
+    assert(picco_cbz_cap_count(1024, &trunc) == 1024 && !trunc);
+    assert(picco_cbz_cap_count(1025, &trunc) == 1024 && trunc);
+    assert(picco_cbz_cap_count(65535, &trunc) == 1024 && trunc);
+    assert(picco_cbz_cap_count(-3, &trunc) == 0 && !trunc);
+    assert(picco_cbz_cap_count(2000, NULL) == 1024);
+
+    /* Cover negative cache: hit until expiry, refresh, clear, and
+     * oldest-expiry eviction when full (no duplicate slot for a key
+     * re-recorded after a neighbour was cleared). */
+    picco_cover_neg_t neg[3] = {{0, 0}, {0, 0}, {0, 0}};
+    assert(!picco_cover_neg_hit(neg, 3, 42, 100));
+    picco_cover_neg_record(neg, 3, 42, 1000);
+    assert(picco_cover_neg_hit(neg, 3, 42, 999));
+    assert(!picco_cover_neg_hit(neg, 3, 42, 1000));   /* expiry self-heals */
+    assert(!picco_cover_neg_hit(neg, 3, 43, 100));
+    picco_cover_neg_record(neg, 3, 42, 2000);          /* refresh in place */
+    assert(picco_cover_neg_hit(neg, 3, 42, 1500));
+    picco_cover_neg_record(neg, 3, 7, 500);
+    picco_cover_neg_record(neg, 3, 8, 600);
+    picco_cover_neg_record(neg, 3, 9, 700);            /* evicts 7 (oldest) */
+    assert(!picco_cover_neg_hit(neg, 3, 7, 100));
+    assert(picco_cover_neg_hit(neg, 3, 8, 100));
+    assert(picco_cover_neg_hit(neg, 3, 42, 100));
+    picco_cover_neg_clear(neg, 3, 8);
+    assert(!picco_cover_neg_hit(neg, 3, 8, 100));
+    picco_cover_neg_record(neg, 3, 42, 3000);
+    picco_cover_neg_clear(neg, 3, 42);
+    assert(!picco_cover_neg_hit(neg, 3, 42, 100));
+    picco_cover_neg_record(neg, 3, 0, 1000);           /* key 0 = empty slot */
+    assert(picco_cover_neg_hit(neg, 3, 0, 100));
+    assert(!picco_cover_neg_hit(NULL, 3, 42, 100));
+    picco_cover_neg_record(NULL, 3, 42, 1000);
+    picco_cover_neg_clear(NULL, 3, 42);
+
     puts("all formats tests passed");
     return 0;
 }

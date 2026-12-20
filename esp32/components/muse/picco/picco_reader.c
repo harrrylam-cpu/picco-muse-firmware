@@ -860,7 +860,7 @@ static esp_err_t manga_open_cbz_locked(const char *cbz_path)
         return err;
     }
     s_cbz_mode = true;
-    s_manga_truncated = false;
+    s_manga_truncated = picco_cbz_truncated();
     strlcpy(s_manga_src, cbz_path, sizeof(s_manga_src));
     {   /* key normalization: trailing slash must not split .mpos */
         size_t n = strlen(s_manga_src);

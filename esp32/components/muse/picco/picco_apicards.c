@@ -1146,9 +1146,22 @@ bool picco_apicards_read(picco_api_kind_t kind, char *body, size_t body_cap,
     return false;
 }
 
-/* One bounded GET into a PSRAM buffer. NULL on any failure. */
-static char *fetch_json(const char *url)
+/* One bounded GET into a PSRAM buffer. NULL on any failure.
+ * The slice is the earlier of 30 s and the whole-task budget;
+ * *budget_cut reports a failure caused by the task budget
+ * truncating that slice (not the source's fault, so the caller
+ * must not put the card into failure backoff for it). */
+static char *fetch_json(const char *url, int64_t task_deadline_us,
+                        bool *budget_cut)
 {
+    *budget_cut = false;
+    int64_t slice_us = picco_http_deadline_in_ms(30000);
+    bool truncated_slice = task_deadline_us < slice_us;
+    int64_t deadline_us = truncated_slice ? task_deadline_us : slice_us;
+    if (picco_http_deadline_expired(deadline_us)) {
+        *budget_cut = truncated_slice;
+        return NULL;
+    }
     char *buf = (char *)heap_caps_calloc(1, API_JSON_MAX + 1,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return NULL;
@@ -1162,7 +1175,6 @@ static char *fetch_json(const char *url)
         .user_agent = "Picco e-reader (personal device)",
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    int64_t deadline_us = esp_timer_get_time() + 30000000LL;
     size_t total = 0;
     bool ok = false;
     int code = c ? picco_http_open_follow(c) : -1;
@@ -1174,10 +1186,23 @@ static char *fetch_json(const char *url)
          * card_result line names the source instead. */
         ESP_LOGW(TAG, "card fetch failed HTTP %d", code);
     if (c && code == 200) {
-        int n;
+        int n = 0;
         ok = true;
-        while ((n = esp_http_client_read(c, buf + total, API_JSON_MAX - total)) > 0) {
-            if (esp_timer_get_time() > deadline_us) { ok = false; break; }
+        while (ok) {
+            /* Check before the read too: open_follow may already
+             * have spent the slice on redirect hops, and one more
+             * read would add a full per-op timeout past it. */
+            if (picco_http_deadline_expired(deadline_us)) {
+                ok = false;
+                break;
+            }
+            n = esp_http_client_read(c, buf + total,
+                                     API_JSON_MAX - total);
+            if (n <= 0) break;
+            if (picco_http_deadline_expired(deadline_us)) {
+                ok = false;
+                break;
+            }
             total += (size_t)n;
             if (total >= API_JSON_MAX) { ok = false; break; }   /* oversize: refuse whole */
         }
@@ -1195,6 +1220,9 @@ static char *fetch_json(const char *url)
     if (c) esp_http_client_cleanup(c);
     s_last_bytes = total;
     if (!ok) {
+        if (truncated_slice &&
+            picco_http_deadline_expired(deadline_us))
+            *budget_cut = true;
         free(buf);
         return NULL;
     }
@@ -1298,10 +1326,27 @@ static void fetch_task(void *arg)
         PICCO_API_AIR, PICCO_API_MARKETS, PICCO_API_STOCKS,
         PICCO_API_LEMMY, PICCO_API_WIKI, PICCO_API_NASA,
     };
+    /* Whole-task budget: 9 cards (10 fetches with tides) at up to
+     * 30 s each plus redirect hops held the heavy slot — and a
+     * sleep wake — for 5+ minutes when several sources trickled.
+     * 150 s covers a slow-but-real refresh of every card; past
+     * it the remaining cards stay stale for the next wake (the
+     * date-bound ones already went first) and are NOT put into
+     * failure backoff for a budget they did not spend. */
+    int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
     for (int oi = 0; oi < PICCO_API_COUNT; oi++) {
         int i = ORDER[oi];
         const api_src_t *src = &SOURCES[i];
         if (!src_stale_idx(i, src)) continue;
+        /* Don't start a card on a slice too small to finish:
+         * the fetch would fail on budget, not on the source. */
+        if (task_deadline_us - esp_timer_get_time() < 15000000LL) {
+            ESP_LOGW(TAG, "card refresh budget spent: %s and later "
+                          "stay stale for the next wake",
+                     CARD_NAMES[i]);
+            break;
+        }
+        bool budget_cut = false;
         if (i == PICCO_API_STOCKS) {
             /* Live quotes via Harry's Apps Script GOOGLEFINANCE.
              * Pre-deploy the action is unknown: validation fails
@@ -1318,7 +1363,9 @@ static void fetch_task(void *arg)
                              gas, strchr(gas, '?') ? "&" : "?", etok) >=
                     (int)sizeof(url))
                     url[0] = '\0';
-                char *text = url[0] ? fetch_json(url) : NULL;
+                char *text = url[0]
+                    ? fetch_json(url, task_deadline_us, &budget_cut)
+                    : NULL;
                 if (text && picco_api_parse_stocks(text, (int64_t)time(NULL))) {
                     char tmp[128];
                     snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
@@ -1333,6 +1380,12 @@ static void fetch_task(void *arg)
                 }
                 free(text);
             }
+            if (budget_cut && !ok) {
+                ESP_LOGW(TAG, "card %s cut by refresh budget: "
+                              "no backoff, retry next wake",
+                         CARD_NAMES[i]);
+                break;
+            }
             card_result(i, ok, gas[0] && token[0] ? "fetch/validate"
                                                   : "not linked");
             continue;
@@ -1342,7 +1395,8 @@ static void fetch_task(void *arg)
              * Keyless; any failure keeps the old cache. */
             bool ok = false;
             char *st = fetch_json(
-                "https://api-iwls.dfo-mpo.gc.ca/api/v1/stations?code=07735");
+                "https://api-iwls.dfo-mpo.gc.ca/api/v1/stations?code=07735",
+                task_deadline_us, &budget_cut);
             char id[64] = {0};
             if (st && picco_api_parse_tide_station(st, id, sizeof(id))) {
                 time_t now = time(NULL);
@@ -1359,7 +1413,8 @@ static void fetch_task(void *arg)
                          id, a.tm_year + 1900, a.tm_mon + 1, a.tm_mday,
                          a.tm_hour, a.tm_min, b.tm_year + 1900, b.tm_mon + 1,
                          b.tm_mday, b.tm_hour, b.tm_min);
-                char *json = fetch_json(url);
+                char *json = fetch_json(url, task_deadline_us,
+                                        &budget_cut);
                 char body[192], sub[80];
                 ok = json && picco_api_parse_tides(json, (int64_t)now,
                                                    body, sizeof(body),
@@ -1368,15 +1423,28 @@ static void fetch_task(void *arg)
                 free(json);
             }
             free(st);
+            if (budget_cut && !ok) {
+                ESP_LOGW(TAG, "card %s cut by refresh budget: "
+                              "no backoff, retry next wake",
+                         CARD_NAMES[i]);
+                break;
+            }
             card_result(i, ok, "fetch/parse");
             continue;
         }
-        char *json = fetch_json(src->url);
+        char *json = fetch_json(src->url, task_deadline_us, &budget_cut);
         char body[192], sub[80];
         bool ok = json && src->parse(json, body, sizeof(body), sub, sizeof(sub)) &&
                   write_cache(src->path, body, sub);
-        card_result(i, ok, json ? "parse/write" : "fetch");
+        bool had_json = json != NULL;
         free(json);
+        if (budget_cut && !ok) {
+            ESP_LOGW(TAG, "card %s cut by refresh budget: "
+                          "no backoff, retry next wake",
+                     CARD_NAMES[i]);
+            break;
+        }
+        card_result(i, ok, had_json ? "parse/write" : "fetch");
     }
     picco_heavy_release(PICCO_HEAVY_CARDS);
     atomic_store(&s_busy, false);

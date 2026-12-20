@@ -465,6 +465,8 @@ typedef struct {
     size_t cap;
     bool too_big; /* body exceeded MD_BODY_MAX */
     bool oom;     /* PSRAM realloc failed */
+    int64_t deadline_us; /* wall clock for perform() transfers */
+    bool timed_out;      /* expiry: never retryable (budget spent) */
 } md_body_t;
 
 static bool md_body_append(md_body_t *b, const char *data, size_t len)
@@ -488,7 +490,14 @@ static bool md_body_append(md_body_t *b, const char *data, size_t len)
 static esp_err_t md_http_ev(esp_http_client_event_t *evt)
 {
     md_body_t *b = (md_body_t *)evt->user_data;
-    if (!b || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
+    if (!b) return ESP_OK;
+    /* Every event: the per-op timeout resets on each trickled
+     * chunk, so only the wall clock ends a drip-fed reply. */
+    if (picco_http_deadline_expired(b->deadline_us)) {
+        b->timed_out = true;
+        return ESP_ERR_TIMEOUT;
+    }
+    if (evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0)
         return ESP_OK;
     if (picco_http_is_redirect(evt->client)) return ESP_OK;
     return md_body_append(b, evt->data, (size_t)evt->data_len)
@@ -637,6 +646,9 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     if (!form) { md_err(err, err_cap, "Out of memory"); return NULL; }
     static const char *alpn[] = {"http/1.1", NULL};
     md_body_t body = {0};
+    /* Small reply, 30 s per-op timeout: 45 s wall clock is generous
+     * and ends a trickle the size cap alone never would. */
+    body.deadline_us = picco_http_deadline_in_ms(45000);
     esp_http_client_config_t cfg = {
         .url = MD_AUTH_URL, .method = HTTP_METHOD_POST,
         .event_handler = md_http_ev, .user_data = &body,
@@ -654,8 +666,11 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
     esp_http_client_cleanup(cli);
     memset(form, 0, 2048); free(form);
     if (e != ESP_OK || code != 200 || !body.buf) {
-        ESP_LOGW(MD_TAG, "auth failed HTTP %d", code);
-        if (body.oom) md_err(err, err_cap, "Out of memory");
+        ESP_LOGW(MD_TAG, "auth failed HTTP %d%s", code,
+                 body.timed_out ? " (deadline)" : "");
+        if (body.timed_out)
+            md_err(err, err_cap, "MangaDex login timed out - tap again");
+        else if (body.oom) md_err(err, err_cap, "Out of memory");
         else if (body.too_big) md_err(err, err_cap, "MangaDex login bad reply");
         else if (code == 0)
             md_err(err, err_cap,
@@ -702,8 +717,12 @@ static const char *md_token(bool *guest, char *err, size_t err_cap)
  * to whatever host a redirect named. HTTP 0 = transport never got a
  * status (DNS/TLS/connect/timeout): retry those up to 3 tries with
  * backoff; a real HTTP status (429 included) is reported at once,
- * never hammered. */
-static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool retried)
+ * never hammered. One wall-clock budget covers the whole call —
+ * attempts, redirect hops, body trickle and the 401 re-auth
+ * recursion share it, and expiry is never retryable: a fresh
+ * attempt against a drip-feeding server just spends it again. */
+static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
+                               bool retried, int64_t deadline_us)
 {
     if (!picco_md_api_url_ok(url)) {
         md_err(err, err_cap, "Bad MangaDex address");
@@ -712,9 +731,17 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
     bool guest = false;
     const char *tok = md_token(&guest, err, err_cap);
     if (!tok && !guest) return NULL;
+    if (picco_http_deadline_expired(deadline_us)) {
+        md_err(err, err_cap, "MangaDex timed out - check Wi-Fi, tap again");
+        return NULL;
+    }
     static const char *alpn[] = {"http/1.1", NULL};
     for (int attempt = 0; attempt < 3; attempt++) {
     if (attempt) vTaskDelay(pdMS_TO_TICKS(attempt == 1 ? 800 : 2000));
+    if (picco_http_deadline_expired(deadline_us)) {
+        md_err(err, err_cap, "MangaDex timed out - check Wi-Fi, tap again");
+        return NULL;
+    }
     md_body_t body = {0};
     esp_http_client_config_t cfg = {
         .url = url,
@@ -739,12 +766,23 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
     }
     int code = 0;
     bool bad_redirect = false;
+    bool timed_out = false;
     for (int hop = 0; hop < 6; hop++) {
+        if (picco_http_deadline_expired(deadline_us)) {
+            timed_out = true;
+            code = 0;
+            break;
+        }
         if (esp_http_client_open(cli, 0) != ESP_OK) { code = 0; break; }
         esp_http_client_fetch_headers(cli);
         code = esp_http_client_get_status_code(cli);
         if (code == 0) break;
         if (!picco_http_is_redirect(cli)) break;
+        if (picco_http_deadline_expired(deadline_us)) {
+            timed_out = true;
+            code = 0;
+            break;
+        }
         if (esp_http_client_set_redirection(cli) != ESP_OK) {
             bad_redirect = true;
             break;
@@ -757,7 +795,12 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
             bad_redirect = true;
             break;
         }
-        esp_http_client_flush_response(cli, NULL);
+        /* Bounded drain: flush_response on a trickling redirect
+         * body never returns. Slice is the earlier of the call
+         * budget and 10 s; close() discards whatever remains. */
+        int64_t flush_dl = picco_http_deadline_in_ms(10000);
+        if (flush_dl > deadline_us) flush_dl = deadline_us;
+        picco_http_flush_bounded(cli, flush_dl);
         esp_http_client_close(cli);
         code = 0; /* next hop reopens; a failure there is transport */
         if (hop == 5) bad_redirect = true; /* redirect loop */
@@ -770,31 +813,47 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
             : heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!body.too_big && !chunk) body.oom = true;
         int r = 0;
-        while (chunk && (r = esp_http_client_read(cli, chunk, 4096)) > 0) {
+        while (chunk) {
+            /* 512 KB cap bounds bytes, not time: without this a
+             * byte-per-timeout drip holds the heavy slot for days. */
+            if (picco_http_deadline_expired(deadline_us)) {
+                timed_out = true;
+                truncated = true;
+                break;
+            }
+            r = esp_http_client_read(cli, chunk, 4096);
+            if (r <= 0) break;
             if (!md_body_append(&body, chunk, (size_t)r)) break;
         }
         if (chunk && r < 0) truncated = true;
         if (want >= 0 && body.len != (size_t)want) truncated = true;
         free(chunk);
     }
-    if (code == 401 && tok && !retried) {
+    if (code == 401 && tok && !retried && !timed_out &&
+        !picco_http_deadline_expired(deadline_us)) {
         esp_http_client_cleanup(cli); free(body.buf);
         s_md_token[0] = '\0'; s_md_token_exp_us = 0;
-        return md_get_json_auth(url, err, err_cap, true);
+        return md_get_json_auth(url, err, err_cap, true, deadline_us);
     }
-    if (bad_redirect || code != 200 || !body.buf || truncated ||
-        body.too_big || body.oom) {
-        bool transport = (code == 0 || truncated) && !bad_redirect &&
-                         !body.too_big && !body.oom;
-        ESP_LOGW(MD_TAG, "GET try %d: HTTP %d%s dma=%u",
+    if (timed_out || bad_redirect || code != 200 || !body.buf ||
+        truncated || body.too_big || body.oom) {
+        /* Expiry is not transport: retrying spends the spent
+         * budget again against the same trickling server. */
+        bool transport = (code == 0 || truncated) && !timed_out &&
+                         !bad_redirect && !body.too_big && !body.oom;
+        ESP_LOGW(MD_TAG, "GET try %d: HTTP %d%s%s dma=%u",
                  attempt + 1, code, bad_redirect ? " (bad redirect)" : "",
+                 timed_out ? " (deadline)" : "",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
         if (transport && attempt < 2) {
             esp_http_client_cleanup(cli);
             free(body.buf);
             continue;
         }
-        if (body.too_big) {
+        if (timed_out) {
+            md_err(err, err_cap,
+                   "MangaDex timed out - check Wi-Fi, tap again");
+        } else if (body.too_big) {
             md_err(err, err_cap, "MangaDex reply too large");
         } else if (body.oom) {
             md_err(err, err_cap, "Out of memory");
@@ -833,7 +892,12 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap, bool 
 }
 
 static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
-{ return md_get_json_auth(url, err, err_cap, false); }
+{
+    /* 90 s whole-call: a 512 KB reply at ~8 KB/s plus TLS, hops
+     * and a re-auth fits; a trickle does not get to hold the slot. */
+    return md_get_json_auth(url, err, err_cap, false,
+                            picco_http_deadline_in_ms(90000));
+}
 
 static bool md_uuid_ok(const char *s)
 {
@@ -1267,7 +1331,18 @@ typedef struct {
 static bool md_report_flush(md_reports_t *q)
 {
     if (!q->items || q->broken) { q->count = 0; return false; }
+    /* Whole-flush budget: up to 32 handler-less POSTs in a row,
+     * each with only a per-op timeout, let a trickling report
+     * host stall the chapter (mid-download flushes included)
+     * without limit. Reports are best-effort etiquette; past
+     * 20 s the rest are dropped like a failed report. */
+    int64_t flush_deadline_us = picco_http_deadline_in_ms(20000);
     for (int i = 0; i < q->count; i++) {
+        if (picco_http_deadline_expired(flush_deadline_us)) {
+            q->broken = true;
+            q->count = 0;
+            return false;
+        }
         const md_report_t *r = &q->items[i];
         /* url is validated quote/backslash-free before queueing. */
         char body[512];
@@ -1278,9 +1353,18 @@ static bool md_report_flush(md_reports_t *q)
                          r->cached ? "true" : "false",
                          (unsigned)r->bytes, r->duration_ms);
         if (w < 0 || (size_t)w >= sizeof(body)) continue;
+        /* No body handler on this POST: the deadline handler is
+         * what ends a trickling reply. Slice is the earlier of
+         * 10 s and the whole-flush budget. */
+        picco_http_deadline_t dl = { picco_http_deadline_in_ms(10000),
+                                     false };
+        if (dl.deadline_us > flush_deadline_us)
+            dl.deadline_us = flush_deadline_us;
         esp_http_client_config_t cfg = {
             .url = "https://api.mangadex.network/report",
             .method = HTTP_METHOD_POST,
+            .event_handler = picco_http_deadline_ev,
+            .user_data = &dl,
             .user_agent = MD_UA,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .buffer_size = 4096,

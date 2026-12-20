@@ -161,6 +161,44 @@ static int64_t s_last_seq_row;
 static bool s_sub_ended;
 static int s_sub_resubscribes;
 static int64_t s_sub_retry_at_us;
+static bool s_had_resub;   /* replay after a re-subscribe is expected */
+/* Frame tokens (see on_sub_frame): only the current token per slot
+ * is accepted. Invalidated at finish so a cancelled request's late
+ * frames cannot land in a queued successor turn. */
+static uint32_t s_sub_token, s_post_token, s_frame_epoch;
+/* Pre-ack quarantine: subscribe opens before the post, so a replay
+ * burst (or another chat's traffic) can arrive before the ack names
+ * our note id. Provisional acceptance committed that replay as this
+ * turn's reply, irreversibly. Buffer raw lines instead and filter
+ * them against the ack ids; overflow degrades to the old live
+ * provisional parse rather than losing a fast real reply. */
+#define PREACK_MAX 131072
+static char *s_preack;         /* PSRAM: [tag][line][NUL] entries,
+                                * tag 'B' = arrived before post sent,
+                                * 'A' = after post, before ack */
+static size_t s_preack_len;
+static bool s_preack_overflow; /* buffer full/OOM: parse live again */
+static bool s_preack_unfiltered; /* flushed without id filtering:
+                                * never replaces the briefing cache */
+static bool s_post_sent, s_post_done;
+static bool s_strict_replay;   /* flushing buffered lines post-ack */
+static char s_claimed[16][80]; /* msg ids a buffered event tied to
+                                * our note/parent id */
+static int s_claimed_n;
+static picco_muse_seen_t s_rejected; /* msg ids proven foreign:
+                                * seen before the post was even sent
+                                * with no tie to this turn; their
+                                * later parentless deltas (replay
+                                * continuing post-ack) drop too */
+/* Committed-final ids beyond the 16-entry seen ring: a replayed
+ * final evicted from the ring appended the whole text twice. */
+static char s_commit_ids[48][80];
+static int s_commit_ids_next;
+/* Last delta segment committed on a message switch, replaceable by
+ * that message's real final instead of the final dropping as seen. */
+static char s_delta_commit_msg[80];
+static size_t s_delta_commit_off;
+static bool s_delta_commit_valid;
 
 /* First callers race (UI send/cancel/get_state vs Link frame
  * callbacks): a plain if(!s_lock) create made two mutexes, one leaked,
@@ -420,6 +458,12 @@ static void finish_locked(bool ok, bool complete, const char *status,
     *cancel_sub = s_sub_id;
     *cancel_post = s_post_id;
     s_sub_id = s_post_id = 0;
+    /* Late frames from the cancelled requests must not be adopted
+     * by a queued successor (busy again before it opens its own
+     * requests): drop them by token, and discard any unflushed
+     * pre-ack lines with the turn that owned them. */
+    s_sub_token = s_post_token = 0;
+    s_preack_len = 0;
     ESP_LOGI(TAG, "turn end ok=%d events=%d accepted=%d dropped=%d resub=%d reply=%uB",
              (int)ok, s_ev_seen, s_ev_accepted, s_ev_dropped,
              s_sub_resubscribes, (unsigned)(s_reply ? strlen(s_reply) : 0));
@@ -504,17 +548,50 @@ static bool fallback_locked(const char *event, const char *msg)
 
 static bool seen_locked(const char *msg)
 {
-    return picco_muse_seen_contains(&s_seen, msg);
+    if (picco_muse_seen_contains(&s_seen, msg)) return true;
+    if (!msg || !msg[0]) return false;
+    char slot[80];
+    picco_muse_seen_slot(msg, slot);
+    for (int i = 0; i < 48; i++)
+        if (s_commit_ids[i][0] && strcmp(s_commit_ids[i], slot) == 0)
+            return true;
+    return false;
 }
 
-static void commit_final_locked(const char *msg, const char *text)
+static void seen_add_locked(const char *msg)
+{
+    if (!msg || !msg[0]) return;
+    picco_muse_seen_add(&s_seen, msg);
+    char slot[80];
+    picco_muse_seen_slot(msg, slot);
+    for (int i = 0; i < 48; i++)
+        if (strcmp(s_commit_ids[i], slot) == 0) return;
+    memcpy(s_commit_ids[s_commit_ids_next], slot, sizeof(slot));
+    s_commit_ids_next = (s_commit_ids_next + 1) % 48;
+}
+
+/* from_delta: an un-finalized streaming segment committed because a
+ * new message started. It is not a final (no settle/cache credit)
+ * and stays replaceable: if that message's real final arrives
+ * later, it swaps the segment instead of dropping as already-seen
+ * and leaving the partial text as the reply. */
+static void commit_final_locked(const char *msg, const char *text,
+                                bool from_delta)
 {
     /* Blank final: not a reply, and not recorded seen — the same
      * message's real final must still land after it. */
     if (!picco_muse_has_content(text)) return;
+    bool replace = false;
     if (msg[0]) {
-        if (seen_locked(msg)) return;
-        picco_muse_seen_add(&s_seen, msg);
+        if (seen_locked(msg)) {
+            if (!from_delta && s_delta_commit_valid &&
+                id_eq(s_delta_commit_msg, msg))
+                replace = true;
+            else
+                return;
+        } else {
+            seen_add_locked(msg);
+        }
     } else {
         /* Id-less final: dedupe repeats by text hash, else a
          * re-delivered final appended the whole batch twice. */
@@ -522,15 +599,28 @@ static void commit_final_locked(const char *msg, const char *text)
         snprintf(synth, sizeof(synth), "txt:%08x",
                  (unsigned)picco_news_hash(text));
         if (seen_locked(synth)) return;
-        picco_muse_seen_add(&s_seen, synth);
+        seen_add_locked(synth);
     }
+    if (replace) {
+        s_committed[s_delta_commit_off] = '\0';
+        s_delta_commit_valid = false;
+    } else if (s_delta_commit_valid &&
+               !id_eq(s_delta_commit_msg, msg)) {
+        s_delta_commit_valid = false;   /* segment no longer tail */
+    }
+    size_t off = strlen(s_committed);
     if (s_committed[0]) append_text(s_committed, REPLY_MAX, "\n\n");
     append_text(s_committed, REPLY_MAX, text);
+    if (from_delta && msg[0]) {
+        store_id(s_delta_commit_msg, msg);
+        s_delta_commit_off = off;
+        s_delta_commit_valid = true;
+    }
     if (id_eq(s_delta_msg, msg)) {
         s_delta[0] = '\0';
         s_delta_msg[0] = '\0';
     }
-    s_have_final = true;
+    if (!from_delta) s_have_final = true;
     set_status_locked("dash is writing...");
     rebuild_reply_locked();
 }
@@ -579,31 +669,157 @@ static const char *field2(const cJSON *a, const cJSON *b, const char *key)
     return v[0] ? v : field_str(b, key);
 }
 
-static void parse_event_locked(const char *line)
+/* Strict whole-buffer JSON: cJSON_Parse stops at the first value
+ * (or an embedded NUL) and silently ignores the rest, so a torn or
+ * concatenated line parsed as a plausible event and the remainder
+ * vanished. Require the value to consume the buffer bar trailing
+ * whitespace; an embedded NUL fails the end check. */
+static cJSON *parse_strict(const char *s, size_t len)
 {
-    cJSON *root = cJSON_Parse(line);
-    if (!root) {
-        s_ev_dropped++;
-        ESP_LOGW(TAG, "event DROPPED (bad JSON, %uB): %.120s",
-                 (unsigned)strlen(line), line);
-        return;
+    const char *end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(s, len, &end, false);
+    if (!root) return NULL;
+    while (end && end < s + len &&
+           (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n'))
+        end++;
+    if (end != s + len) {
+        cJSON_Delete(root);
+        return NULL;
     }
+    return root;
+}
+
+static const cJSON *event_ids(const cJSON *root, const char **event,
+                              const char **msg, const char **reply_to,
+                              char *msg_buf, char *reply_buf)
+{
     const cJSON *payload = cJSON_GetObjectItem(root, "payload");
     const cJSON *p = cJSON_IsObject(payload) ? payload : root;
-    const char *event = field2(root, p, "event");
-    if (!event[0]) event = field2(root, p, "event_name");
+    *event = field2(root, p, "event");
+    if (!(*event)[0]) *event = field2(root, p, "event_name");
+    *msg = field2_id(p, root, "message_id", msg_buf, 32);
+    if (!(*msg)[0]) *msg = field2_id(p, root, "id", msg_buf, 32);
+    *reply_to = field2_id(p, root, "reply_to_message_id", reply_buf, 32);
+    if (!(*reply_to)[0])
+        *reply_to = field2_id(p, root, "parent_message_id", reply_buf, 32);
+    if (!(*reply_to)[0])
+        *reply_to = field2_id(p, root, "thread_id", reply_buf, 32);
+    return p;
+}
+
+static bool claimed_locked(const char *msg)
+{
+    if (!msg || !msg[0]) return false;
+    for (int i = 0; i < s_claimed_n; i++)
+        if (id_eq(s_claimed[i], msg)) return true;
+    return false;
+}
+
+static void parse_event_locked(const char *line, size_t len);
+
+/* Replay the quarantined pre-ack lines. Strict (ack named our
+ * note id): first claim every msg id a buffered event tied to
+ * note/parent, and reject msg ids seen before the post was sent
+ * with no such tie (they cannot be this turn's reply — dash had
+ * not seen the prompt; a retry's late original reply is the one
+ * casualty, and the retry turn gets its own answer). Then parse
+ * in wire order with the parent/thread fallback disabled, so
+ * replay cannot commit, enter the seen set, or advance seq.
+ * Unfiltered (no id to filter with, or salvage/timeout): the old
+ * provisional behaviour, but marked so it cannot replace the
+ * briefing cache. Caller holds the lock. */
+static void flush_preack_locked(bool strict)
+{
+    if (!s_preack || !s_preack_len) return;
+    size_t total = s_preack_len;
+    s_preack_len = 0;   /* parse below must not re-buffer */
+    strict = strict && s_note_id[0];
+    if (strict) {
+        for (size_t i = 0; i < total;) {
+            char tag = s_preack[i];
+            const char *line = s_preack + i + 1;
+            size_t n = strlen(line);
+            i += 1 + n + 1;
+            cJSON *root = parse_strict(line, n);
+            if (!root) continue;
+            const char *event, *msg, *reply_to;
+            char msg_buf[32], reply_buf[32];
+            event_ids(root, &event, &msg, &reply_to, msg_buf, reply_buf);
+            bool tied = reply_to[0] &&
+                        (id_eq(reply_to, s_note_id) ||
+                         id_eq(reply_to, s_parent_id));
+            if (tied && msg[0] && !id_eq(msg, s_note_id) &&
+                strcmp(event, "message.user") != 0 &&
+                !claimed_locked(msg) &&
+                s_claimed_n < (int)(sizeof(s_claimed) / sizeof(s_claimed[0])))
+                store_id(s_claimed[s_claimed_n++], msg);
+            if (tag == 'B' && !tied && msg[0] &&
+                !id_eq(msg, s_note_id) &&
+                (strncmp(event, "delta.", 6) == 0 ||
+                 strcmp(event, "message.assistant") == 0))
+                picco_muse_seen_add(&s_rejected, msg);
+            cJSON_Delete(root);
+        }
+        s_strict_replay = true;
+    }
+    ESP_LOGI(TAG, "pre-ack flush %s (%uB buffered)",
+             strict ? "strict" : "unfiltered", (unsigned)total);
+    bool had_content = picco_muse_has_content(s_reply);
+    bool had_final = s_have_final;
+    for (size_t i = 0; i < total;) {
+        const char *line = s_preack + i + 1;
+        size_t n = strlen(line);
+        i += 1 + n + 1;
+        parse_event_locked(line, n);
+    }
+    /* Only an unfiltered flush that actually produced reply text
+     * taints the briefing cache; a status-only overflow flush
+     * must not block a later clean final from caching. */
+    if (!strict && ((!had_content && picco_muse_has_content(s_reply)) ||
+                    (!had_final && s_have_final)))
+        s_preack_unfiltered = true;
+    s_strict_replay = false;
+    s_claimed_n = 0;
+}
+
+/* One complete subscription line: quarantine until the ack, then
+ * parse live. Overflow/OOM flushes what is held (unfiltered, the
+ * old behaviour) and parses live from then on, preserving order
+ * and never losing a fast real reply to the buffer cap. */
+static void sub_line_locked(const char *line, size_t len)
+{
+    if (s_acked || s_preack_overflow) {
+        parse_event_locked(line, len);
+        return;
+    }
+    if (!s_preack) s_preack = psram(PREACK_MAX);
+    if (!s_preack || s_preack_len + len + 2 > PREACK_MAX) {
+        ESP_LOGW(TAG, "pre-ack buffer %s - parsing live (provisional)",
+                 s_preack ? "full" : "OOM");
+        s_preack_overflow = true;
+        flush_preack_locked(false);
+        parse_event_locked(line, len);
+        return;
+    }
+    s_preack[s_preack_len++] = s_post_sent ? 'A' : 'B';
+    memcpy(s_preack + s_preack_len, line, len);
+    s_preack_len += len;
+    s_preack[s_preack_len++] = '\0';
+}
+
+static void parse_event_locked(const char *line, size_t len)
+{
+    cJSON *root = parse_strict(line, len);
+    if (!root) {
+        s_ev_dropped++;
+        ESP_LOGW(TAG, "event DROPPED (bad/trailing JSON, %uB): %.120s",
+                 (unsigned)len, line);
+        return;
+    }
+    const char *event, *msg, *reply_to;
     char msg_buf[32], reply_buf[32];
-    const char *msg = field2_id(p, root, "message_id",
-                                msg_buf, sizeof(msg_buf));
-    if (!msg[0]) msg = field2_id(p, root, "id", msg_buf, sizeof(msg_buf));
-    const char *reply_to = field2_id(p, root, "reply_to_message_id",
-                                     reply_buf, sizeof(reply_buf));
-    if (!reply_to[0])
-        reply_to = field2_id(p, root, "parent_message_id",
-                             reply_buf, sizeof(reply_buf));
-    if (!reply_to[0])
-        reply_to = field2_id(p, root, "thread_id",
-                             reply_buf, sizeof(reply_buf));
+    const cJSON *p = event_ids(root, &event, &msg, &reply_to,
+                               msg_buf, reply_buf);
     const char *text = field2(p, root, "display_text");
     if (!text[0]) text = field2(p, root, "content");
     if (!text[0]) text = field2(p, root, "text");
@@ -612,16 +828,22 @@ static void parse_event_locked(const char *line)
     bool is_ready = !cJSON_IsBool(ready) || cJSON_IsTrue(ready);
     const cJSON *seqj = cJSON_GetObjectItem(root, "seq");
     double seqd = cJSON_IsNumber(seqj) ? seqj->valuedouble : 0;
-    /* A huge/NaN seq cast to int64 is UB; junk seq = no dedupe. */
-    int64_t seq = (seqd > 0 && seqd < 9.0e18) ? (int64_t)seqd : 0;
+    /* A huge/NaN/fractional seq cast to int64 is UB or a lie;
+     * junk seq = no dedupe. */
+    int64_t seq = (seqd > 0 && seqd < 9.0e18 &&
+                   seqd == (double)(int64_t)seqd) ? (int64_t)seqd : 0;
 
     s_ev_seen++;
     bool row_space = strncmp(event, "message.", 8) == 0;
     int64_t *last_seq = row_space ? &s_last_seq_row : &s_last_seq_live;
-    /* The assistant final is never seq-deduped: losing it loses the
-     * whole reply; a repeat final is harmless (same text wins). */
+    /* The assistant final is not seq-deduped on first delivery:
+     * losing it loses the whole reply, and the seen set catches
+     * repeats. After a re-subscribe, though, replay is expected
+     * and a final at/below the accepted row seq is that replay
+     * (a final from the disconnect gap carries a higher seq), so
+     * drop it even if the seen ring has evicted its id. */
     bool is_final = strcmp(event, "message.assistant") == 0;
-    if (!is_final && seq > 0 && seq <= *last_seq) {
+    if (seq > 0 && seq <= *last_seq && (!is_final || s_had_resub)) {
         s_ev_dropped++;
         ESP_LOGI(TAG, "event %s DROPPED (duplicate %s seq %lld <= %lld)",
                  event, row_space ? "row" : "live",
@@ -629,7 +851,9 @@ static void parse_event_locked(const char *line)
         cJSON_Delete(root);
         return;
     }
-    if (seq > 0 && seq > *last_seq) *last_seq = seq;
+    /* last_seq advances only on acceptance below: a foreign or
+     * replayed event with a high seq used to poison the dedupe
+     * window and drop this turn's real deltas as duplicates. */
 
     if (strcmp(event, "agent.status") == 0) {
         /* A status naming a different turn (other chat/device on
@@ -641,7 +865,9 @@ static void parse_event_locked(const char *line)
             cJSON_Delete(root);
             return;
         }
-        /* Dash is alive and working: keep the turn open, say so. */
+        /* Dash is alive and working: keep the turn open, say so.
+         * No seq advance: an id-less replayed status must not
+         * poison the live dedupe window for real deltas. */
         s_ev_accepted++;
         s_last_event_us = esp_timer_get_time();
         const char *act = field2(p, root, "activity_code");
@@ -652,8 +878,13 @@ static void parse_event_locked(const char *line)
         return;
     }
     if (strcmp(event, "message.user") == 0) {
-        /* Our own turn echoing back: proof the post landed. */
+        /* Our own turn echoing back: proof the post landed. Only
+         * our echo advances the row seq; a replayed foreign echo
+         * must not poison the window for the assistant final. */
         s_ev_accepted++;
+        if (msg[0] && (id_eq(msg, s_note_id) || id_eq(msg, s_parent_id)) &&
+            seq > *last_seq)
+            *last_seq = seq;
         if (msg[0] && (id_eq(msg, s_note_id) ||
                        id_eq(msg, s_parent_id)))
             s_acked = true;
@@ -668,10 +899,25 @@ static void parse_event_locked(const char *line)
         return;
     }
 
-    /* Id-less events still count when reply_to names our turn. */
-    bool related = (msg[0] || reply_to[0]) &&
-                   related_locked(msg, reply_to);
-    bool fallback = !related && fallback_locked(event, msg);
+    /* Id-less events still count when reply_to names our turn.
+     * Strict pre-ack replay: only an event tied to note/parent
+     * (directly, or via a claimed msg id) counts — unparented and
+     * thread-mismatched buffered events are replay until proven
+     * otherwise, and the fallback stays off. Live, a msg proven
+     * foreign pre-post stays rejected even parentless. */
+    bool rejected = msg[0] &&
+                    picco_muse_seen_contains(&s_rejected, msg);
+    bool related;
+    if (s_strict_replay)
+        related = !rejected && !id_eq(msg, s_note_id) &&
+                  ((reply_to[0] && (id_eq(reply_to, s_note_id) ||
+                                    id_eq(reply_to, s_parent_id))) ||
+                   claimed_locked(msg));
+    else
+        related = !rejected && (msg[0] || reply_to[0]) &&
+                  related_locked(msg, reply_to);
+    bool fallback = !related && !rejected && !s_strict_replay &&
+                    fallback_locked(event, msg);
     if (strcmp(event, "delta.text_append") != 0 || fallback)
         ESP_LOGI(TAG, "event %s msg=%s reply_to=%s note=%s parent=%s %s",
                  event[0] ? event : "(none)", msg, reply_to,
@@ -684,6 +930,8 @@ static void parse_event_locked(const char *line)
         return;
     }
     s_ev_accepted++;
+    int64_t prev_seq = *last_seq;
+    if (seq > *last_seq) *last_seq = seq;
     s_last_event_us = esp_timer_get_time();
     if ((strcmp(event, "delta.message_start") == 0 ||
          strcmp(event, "delta.text_append") == 0) && seen_locked(msg)) {
@@ -694,7 +942,7 @@ static void parse_event_locked(const char *line)
     } else if (strcmp(event, "delta.message_start") == 0) {
         if (!id_eq(s_delta_msg, msg)) {
             if (s_delta[0] && s_delta_msg[0])
-                commit_final_locked(s_delta_msg, s_delta);
+                commit_final_locked(s_delta_msg, s_delta, true);
             s_delta[0] = '\0';
             store_id(s_delta_msg, msg);
         }
@@ -704,7 +952,7 @@ static void parse_event_locked(const char *line)
             /* A new streaming message: commit any un-finalized delta
              * of the previous one rather than losing it. */
             if (s_delta[0] && s_delta_msg[0])
-                commit_final_locked(s_delta_msg, s_delta);
+                commit_final_locked(s_delta_msg, s_delta, true);
             s_delta[0] = '\0';
             store_id(s_delta_msg, msg);
         }
@@ -718,6 +966,7 @@ static void parse_event_locked(const char *line)
             /* Persisted row before its text is ready: keep streaming,
              * remember the message so its final is related. */
             if (!s_delta_msg[0]) store_id(s_delta_msg, msg);
+            *last_seq = prev_seq;   /* ready re-delivery may reuse seq */
             ESP_LOGI(TAG, "event message.assistant msg=%s not ready yet", msg);
             set_status_locked("dash is writing...");
             cJSON_Delete(root);
@@ -732,11 +981,15 @@ static void parse_event_locked(const char *line)
             if (copy) strcpy(copy, s_delta);
             final = copy ? copy : "";
         }
-        if (picco_muse_has_content(final)) commit_final_locked(msg, final);
-        else ESP_LOGW(TAG, "event %s msg=%s DROPPED (empty final, no delta)",
+        if (picco_muse_has_content(final)) commit_final_locked(msg, final, false);
+        else {
+            *last_seq = prev_seq;   /* a filled re-delivery must land */
+            ESP_LOGW(TAG, "event %s msg=%s DROPPED (empty final, no delta)",
                       event, msg);
+        }
         free(copy);
     } else {
+        *last_seq = prev_seq;   /* unhandled type must not poison seq */
         s_ev_dropped++;
         ESP_LOGI(TAG, "event %s DROPPED (unhandled type)", event);
     }
@@ -750,10 +1003,17 @@ static void parse_event_locked(const char *line)
 static bool salvage_reply_locked(const char *what, int64_t *cancel_sub,
                                  int64_t *cancel_post)
 {
+    /* Text may still be quarantined pre-ack: flush it (unfiltered
+     * — the turn is ending either way) before deciding there is
+     * nothing to salvage. Unfiltered text never replaces the
+     * briefing cache. */
+    flush_preack_locked(false);
     if (!picco_muse_has_content(s_reply)) return false;
     char msg[80];
     snprintf(msg, sizeof(msg), "%s - here's what arrived", what);
-    finish_locked(true, s_have_final && !s_truncated, msg, cancel_sub, cancel_post);
+    finish_locked(true, s_have_final && !s_truncated &&
+                            !s_preack_unfiltered,
+                  msg, cancel_sub, cancel_post);
     return true;
 }
 
@@ -761,20 +1021,23 @@ static bool salvage_reply_locked(const char *what, int64_t *cancel_sub,
  * static ctx was mutated in place by open_req, so a queued frame
  * from the previous turn (cancel is async) arrived carrying the new
  * generation and was parsed into the new turn. Token = gen<<8 |
- * per-open epoch; only the current token per slot is accepted. */
-static uint32_t s_sub_token, s_post_token, s_frame_epoch;
-
+ * per-open epoch; only the current token per slot is accepted.
+ * A queued turn owns no requests yet, so frames arriving while
+ * queued are a predecessor's and drop regardless of token. */
 static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
 {
     uint32_t token = (uint32_t)(uintptr_t)ctx;
     ensure_lock();
     int64_t cancel_sub = 0, cancel_post = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (token != s_sub_token || !s_state.busy) {
+    if (token != s_sub_token || !s_state.busy || s_queued) {
         xSemaphoreGive(s_lock);
         return;
     }
-    if (status) s_sub_status = status;
+    /* Latch the head status only: a terminal -1/-2/-3 overwriting
+     * a latched 200 gated the final chunk (and its unterminated
+     * last line) out of the parser entirely. */
+    if (status > 0) s_sub_status = status;
     if (s_sub_status >= 400) {
         char msg[80];
         snprintf(msg, sizeof(msg), "dash reply failed (%d) - %s",
@@ -795,10 +1058,19 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
             if (c == '\n') {
                 if (!s_line_overflow && s_line_len > 0) {
                     s_line[s_line_len] = '\0';
-                    parse_event_locked(s_line);
+                    sub_line_locked(s_line, s_line_len);
                 }
                 s_line_len = 0;
                 s_line_overflow = false;
+            } else if (c == '\0') {
+                /* Raw NUL is never valid JSON (text carries
+                 * \\u0000): it would truncate the line at the
+                 * parser and silently drop the remainder. Skip
+                 * the whole line like an overflow. */
+                if (!s_line_overflow)
+                    ESP_LOGW(TAG, "event line embedded NUL - skipping line");
+                s_line_overflow = true;
+                s_truncated = true;   /* a final may be in that line */
             } else if (s_line_len + 1 < SUB_LINE_MAX) {
                 s_line[s_line_len++] = c;
             } else {
@@ -815,7 +1087,7 @@ static void on_sub_frame(void *ctx, int status, const uint8_t *data, size_t len,
         /* Final frame without its trailing newline (stream cut right
          * after the JSON): parse it instead of discarding the reply. */
         s_line[s_line_len] = '\0';
-        parse_event_locked(s_line);
+        sub_line_locked(s_line, s_line_len);
         s_line_len = 0;
     }
     if ((end || status < 0) && s_state.busy && !s_have_final) {
@@ -838,7 +1110,7 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     ensure_lock();
     int64_t cancel_sub = 0, cancel_post = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (token != s_post_token || !s_state.busy) {
+    if (token != s_post_token || !s_state.busy || s_queued) {
         xSemaphoreGive(s_lock);
         return;
     }
@@ -860,6 +1132,7 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
         return;
     }
     s_post_id = 0;
+    s_post_done = true;   /* send_turn must not adopt the dead id */
     if (s_post_status != 200) {
         char msg[80];
         snprintf(msg, sizeof(msg), "dash didn't take it (%d) - %s",
@@ -876,7 +1149,12 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
              (unsigned)s_ack_len, s_ack);
     if (s_ack_overflow)
         ESP_LOGW(TAG, "ack truncated at %dB - id may be missing", ACK_MAX);
-    cJSON *root = s_ack_overflow ? NULL : cJSON_Parse(s_ack);
+    /* Strict: trailing junk or an embedded NUL must not yield a
+     * plausible-but-wrong id from a torn ack; no id falls back to
+     * parent/thread matching below. */
+    cJSON *root = s_ack_overflow ? NULL : parse_strict(s_ack, s_ack_len);
+    if (!root && !s_ack_overflow && s_ack_len)
+        ESP_LOGW(TAG, "ack not strict JSON - id ignored");
     const cJSON *result = root ? cJSON_GetObjectItem(root, "result") : NULL;
     const cJSON *r = cJSON_IsObject(result) ? result : root;
     char id_buf[32];
@@ -901,6 +1179,10 @@ static void on_post_frame(void *ctx, int status, const uint8_t *data, size_t len
     ESP_LOGI(TAG, "turn acked note=%s parent=%s, waiting on dash", s_note_id, s_parent_id);
     set_stage_locked("waiting", s_state.news ? "dash is researching fresh news..."
                                              : "dash is thinking...");
+    /* Filter the quarantined pre-ack lines against these ids
+     * (strict only when the ack actually named our note). Events
+     * accepted here update the status past "thinking" as needed. */
+    flush_preack_locked(s_note_id[0] != '\0');
     xSemaphoreGive(s_lock);
 }
 
@@ -1063,6 +1345,19 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
     s_sub_status = s_post_status = 0;
     s_note_id[0] = s_parent_id[0] = s_delta_msg[0] = '\0';
     picco_muse_seen_clear(&s_seen);
+    picco_muse_seen_clear(&s_rejected);
+    memset(s_commit_ids, 0, sizeof(s_commit_ids));
+    s_commit_ids_next = 0;
+    s_delta_commit_valid = false;
+    s_claimed_n = 0;
+    s_strict_replay = false;
+    s_preack_len = 0;
+    s_preack_overflow = false;
+    s_preack_unfiltered = false;
+    s_post_sent = false;
+    s_post_done = false;
+    s_had_resub = false;
+    s_sub_token = s_post_token = 0;
     s_have_final = false;
     s_truncated = false;
     s_ev_seen = s_ev_accepted = s_ev_dropped = 0;
@@ -1102,8 +1397,12 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
               muse_link_req_send(sub_id, "{}", 2, true, 5000);
     if (ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (s_state.busy && gen == s_gen) s_sub_id = sub_id;
-        else ok = false;   /* turn already ended/replaced: don't adopt ids
+        if (s_state.busy && gen == s_gen) {
+            /* Stream may have ended during the send: adopting the
+             * dead id would leak it and hide the ended state from
+             * tick's re-subscribe. Keep s_sub_ended instead. */
+            if (!s_sub_ended) s_sub_id = sub_id;
+        } else ok = false;   /* turn already ended/replaced: don't adopt ids
                             * into (or fail) a successor turn */
         xSemaphoreGive(s_lock);
         if (!ok) muse_link_req_cancel(sub_id);
@@ -1124,12 +1423,26 @@ static esp_err_t send_turn_retry(const char *prompt, bool news,
             cJSON_AddStringToObject(body, "output_modality", "text");
             json = cJSON_PrintUnformatted(body);
         }
-        ok = json && open_req(false, "/chat/stream", &post_id) &&
-             muse_link_req_send(post_id, json, strlen(json), true, 5000);
+        ok = json && open_req(false, "/chat/stream", &post_id);
+        if (ok) {
+            /* Mark the post as sent before the send blocks:
+             * subscription lines from here on may be this turn's
+             * fast reply, not proven-foreign replay. */
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (s_state.busy && gen == s_gen) s_post_sent = true;
+            else ok = false;
+            xSemaphoreGive(s_lock);
+        }
+        if (ok)
+            ok = muse_link_req_send(post_id, json, strlen(json), true, 5000);
         if (ok) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            if (s_state.busy && gen == s_gen) s_post_id = post_id;
-            else ok = false;
+            if (s_state.busy && gen == s_gen) {
+                /* Ack may have been processed during the send:
+                 * adopting the finished id leaks a dead request
+                 * that finish would later cancel by stale id. */
+                if (!s_post_done) s_post_id = post_id;
+            } else ok = false;
             xSemaphoreGive(s_lock);
             if (!ok) muse_link_req_cancel(post_id);
         }
@@ -1292,6 +1605,8 @@ void picco_muse_cancel(void)
          * BEFORE unparking it. Unparking first (the old order) let
          * sync wake and start TLS while dash still owned the slot. */
         bool heavy_held = s_heavy_held;
+        /* Reply text may still be quarantined pre-ack. */
+        if (!s_queued) flush_preack_locked(false);
         /* Queued news turn: s_reply is still the PREVIOUS batch.
          * Counting it as this turn's salvage re-saved the old
          * reply (and its seen headlines) as a new archive file. */
@@ -1361,6 +1676,12 @@ void picco_muse_tick(void)
         s_sub_resubscribes++;
         s_line_len = 0;          /* a partial line from the dead stream */
         s_line_overflow = false; /* must not prefix the new stream */
+        /* Reset the latched status BEFORE the new stream's frames
+         * can arrive (open_req arms the token immediately): the
+         * dead stream's status must not gate the new body chunks.
+         * Resetting only at adoption was too late. */
+        s_sub_status = 0;
+        s_sub_id = 0;
         gen = s_gen;
         fire_resub = true;
     }
@@ -1370,18 +1691,28 @@ void picco_muse_tick(void)
         bool ok = open_req(true, "/chat/subscribe", &sub_id) &&
                   muse_link_req_send(sub_id, "{}", 2, true, 5000);
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (ok && s_state.busy && gen == s_gen) {
+        if (ok && s_state.busy && gen == s_gen && !s_sub_ended) {
             s_sub_id = sub_id;
-            s_sub_status = 0;
+            s_had_resub = true;
             ESP_LOGI(TAG, "re-subscribed (%d) - reply path reopened",
                      s_sub_resubscribes);
             set_status_locked(s_state.news ? "dash is researching fresh news..."
                                            : "dash is thinking...");
             xSemaphoreGive(s_lock);
+        } else if (ok && s_state.busy && gen == s_gen && s_sub_ended) {
+            /* The new stream already ended during open/send:
+             * adopting its dead id and clearing the ended state
+             * left the turn waiting on a corpse until timeout.
+             * Keep s_sub_ended/s_sub_retry_at_us from the frame;
+             * tick re-subscribes again. Nothing to cancel. */
+            s_had_resub = true;
+            ESP_LOGW(TAG, "re-subscribe stream ended during open - will retry");
+            xSemaphoreGive(s_lock);
         } else {
             if (s_state.busy && gen == s_gen) {
                 s_sub_ended = true;   /* tick tries again / times out */
                 s_sub_retry_at_us = esp_timer_get_time() + 3000000LL;
+                s_sub_token = 0;      /* cancelled req frames drop */
             }
             xSemaphoreGive(s_lock);
             if (sub_id) muse_link_req_cancel(sub_id);
@@ -1447,8 +1778,10 @@ void picco_muse_tick(void)
         if (s_have_final && s_acked && now - s_last_event_us > SETTLE_US) {
             /* Ack gate: a pre-ack replay final must not settle the
              * turn before dash even took it. Truncated replies are
-             * shown/saved but never replace the briefing cache. */
-            finish_locked(true, !s_truncated,
+             * shown/saved but never replace the briefing cache;
+             * neither does a reply flushed without id filtering
+             * (ack carried no note id). */
+            finish_locked(true, !s_truncated && !s_preack_unfiltered,
                               s_state.news ? "Fresh from dash"
                                            : "dash replied",
                               &cancel_sub, &cancel_post);
@@ -1464,6 +1797,10 @@ void picco_muse_tick(void)
              * the clock, so real research isn't cut off), or a
              * partial reply whose events stopped: finish/retry with
              * the reason logged, never a silent fetching-forever. */
+            /* Ack never arrived but reply text may be quarantined:
+             * flush unfiltered before deciding nothing arrived
+             * (shown/saved incomplete, never cached as briefing). */
+            if (!s_acked) flush_preack_locked(false);
             ESP_LOGW(TAG, "turn timeout elapsed=%us acked=%d final=%d "
                           "events=%d accepted=%d dropped=%d reply=%uB",
                      (unsigned)elapsed, (int)s_acked, (int)s_have_final,

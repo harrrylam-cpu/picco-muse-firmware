@@ -47,6 +47,8 @@ esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H);
 esp_err_t picco_cbz_open(const char *path);
 void picco_cbz_close(void);
 int picco_cbz_page_count(void);
+/* Image pages past the 1024-page cap were dropped on open. */
+bool picco_cbz_truncated(void);
 const char *picco_cbz_page_name(int idx);   /* entry basename, "" if none */
 /* Decode page idx into a caller-supplied 480*800 8-bit grayscale buffer. */
 esp_err_t picco_cbz_render_page(int idx, uint8_t *gray_480x800);

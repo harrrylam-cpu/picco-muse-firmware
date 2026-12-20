@@ -24,6 +24,8 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "miniz.h"
 #include "rom/tjpgd.h"
 
@@ -1043,6 +1045,7 @@ void picco_fmt_forget(const char *src_path)
 static picco_zip_t s_cbz;
 static int *s_cbz_pages; /* entry indexes, natural-sorted */
 static int s_cbz_count;
+static bool s_cbz_truncated;   /* image pages past PICCO_CBZ_MAX_PAGES */
 
 static bool is_image_name(const char *n)
 {
@@ -1067,7 +1070,10 @@ void picco_cbz_close(void)
     free(s_cbz_pages);
     s_cbz_pages = NULL;
     s_cbz_count = 0;
+    s_cbz_truncated = false;
 }
+
+bool picco_cbz_truncated(void) { return s_cbz_truncated; }
 
 esp_err_t picco_cbz_open(const char *path)
 {
@@ -1091,6 +1097,15 @@ esp_err_t picco_cbz_open(const char *path)
         return ESP_ERR_NOT_FOUND;
     }
     qsort(s_cbz_pages, (size_t)s_cbz_count, sizeof(int), cbz_sort_cmp);
+    /* Same cap as a manga folder: keep the first 1024 natural-sorted
+     * pages readable and report the rest truncated, so the last kept
+     * page is not mistaken for the end of the book. Sorting first
+     * (allocation is already bounded by the archive directory cap)
+     * keeps page 1, not an arbitrary central-directory slice. */
+    int capped = picco_cbz_cap_count(s_cbz_count, &s_cbz_truncated);
+    if (s_cbz_truncated)
+        ESP_LOGW(TAG, "%s: %d image pages, keeping first %d", path, s_cbz_count, capped);
+    s_cbz_count = capped;
     return ESP_OK;
 }
 
@@ -1797,8 +1812,12 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
     path_dir(opf_path, opf_dir, sizeof(opf_dir));
 
     /* EPUB 2: <meta name="cover" content="ID">; EPUB 3: properties="cover-image";
-     * else an image item whose id or href says "cover". */
-    char cover_id[64] = {0}, href[160] = {0};
+     * else an image item whose id or href says "cover"; else any
+     * JPEG/PNG image item. Each pass tries candidates in manifest
+     * order until one extracts AND decodes: a designated cover that
+     * is progressive/missing/corrupt must not hide a usable image
+     * behind it (the old single-pick returned no cover at all). */
+    char cover_id[64] = {0};
     for (const char *m = find_tag((const char *)opf, "meta"); m; m = find_tag(m + 1, "meta")) {
         const char *me = strchr(m, '>');
         char name[32];
@@ -1806,49 +1825,55 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
             tag_attr(m, me, "content", cover_id, sizeof(cover_id)))
             break;
     }
-    for (const char *it = find_tag((const char *)opf, "item"); it && !href[0]; it = find_tag(it + 1, "item")) {
-        const char *ie = strchr(it, '>');
-        if (!ie) break;
-        char id[64] = {0}, props[64] = {0}, h[160] = {0}, type[48] = {0};
-        tag_attr(it, ie, "id", id, sizeof(id));
-        tag_attr(it, ie, "properties", props, sizeof(props));
-        tag_attr(it, ie, "href", h, sizeof(h));
-        tag_attr(it, ie, "media-type", type, sizeof(type));
-        /* An SVG/WebP cover can't decode: don't let it block the
-         * fallback scan for a JPEG/PNG cover behind it. */
-        if (((cover_id[0] && strcmp(id, cover_id) == 0) || strstr(props, "cover-image")) &&
-            (has_ext(h, ".jpg") || has_ext(h, ".jpeg") || has_ext(h, ".png")))
-            strlcpy(href, h, sizeof(href));
-    }
-    if (!href[0]) {
-        for (const char *it = find_tag((const char *)opf, "item"); it && !href[0]; it = find_tag(it + 1, "item")) {
+    int tried[8];
+    int attempts = 0;
+    for (int pass = 0; pass < 3 && !img && attempts < 8; pass++) {
+        int ordinal = -1;
+        for (const char *it = find_tag((const char *)opf, "item"); it && !img && attempts < 8;
+             it = find_tag(it + 1, "item")) {
             const char *ie = strchr(it, '>');
             if (!ie) break;
-            char id[64] = {0}, h[160] = {0}, type[48] = {0};
+            ordinal++;
+            char id[64] = {0}, props[64] = {0}, h[160] = {0}, type[48] = {0};
             tag_attr(it, ie, "id", id, sizeof(id));
+            tag_attr(it, ie, "properties", props, sizeof(props));
             tag_attr(it, ie, "href", h, sizeof(h));
             tag_attr(it, ie, "media-type", type, sizeof(type));
-            if (strncasecmp(type, "image/jp", 8) == 0 && (strcasestr(id, "cover") || strcasestr(h, "cover")))
-                strlcpy(href, h, sizeof(href));
+            /* An SVG/WebP cover can't decode: don't let it block the
+             * fallback scan for a JPEG/PNG cover behind it. */
+            if (!(has_ext(h, ".jpg") || has_ext(h, ".jpeg") || has_ext(h, ".png")))
+                continue;
+            bool designated = (cover_id[0] && strcmp(id, cover_id) == 0) ||
+                              strstr(props, "cover-image") != NULL;
+            bool named = (strncasecmp(type, "image/jp", 8) == 0 ||
+                          strncasecmp(type, "image/png", 9) == 0) &&
+                         (strcasestr(id, "cover") || strcasestr(h, "cover"));
+            if ((pass == 0 && !designated) || (pass == 1 && !named))
+                continue;
+            bool seen = false;
+            for (int t = 0; t < attempts; t++)
+                if (tried[t] == ordinal) seen = true;
+            if (seen) continue;
+            tried[attempts++] = ordinal;
+            char full[256];
+            join_path(opf_dir, h, full, sizeof(full));
+            int hi = picco_zip_find(&z, full);
+            if (hi < 0 || z.ents[hi].usize > 8u * 1024u * 1024u) continue;
+            size_t len = 0;
+            img = picco_zip_extract(&z, hi, &len);
+            if (img && !picco_fmt_image_decodable(img, len)) {
+                free(img);
+                img = NULL;
+            } else if (img && out_len) {
+                *out_len = len;
+            }
         }
-    }
-    if (href[0]) {
-        char full[256];
-        join_path(opf_dir, href, full, sizeof(full));
-        int hi = picco_zip_find(&z, full);
-        if (hi >= 0) img = picco_zip_extract(&z, hi, out_len);
     }
 done:
     free(container);
     free(opf);
     picco_zip_close(&z);
     return img;
-}
-
-static picco_zip_t *s_sort_zip;
-static int sort_zip_cmp(const void *x, const void *y)
-{
-    return natural_cmp(s_sort_zip->ents[*(const int *)x].name, s_sort_zip->ents[*(const int *)y].name);
 }
 
 static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
@@ -1859,36 +1884,41 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
         picco_zip_close(&z);
         return NULL;
     }
-    int *idx = (int *)heap_caps_malloc(sizeof(int) * (size_t)z.count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Keep only the 32 natural-first decodable-type pages, insertion
+     * sorted: no full-archive index allocation/sort for a cover, and
+     * no shared sort state for a concurrent cover call to clobber
+     * (the old s_sort_zip global raced UI thumbs vs chapter
+     * prefetch). A WebP/BMP/progressive/huge first page must not hide
+     * a cover behind it, but extraction attempts stay bounded — a
+     * CBZ of 1,000 undecodable pages must not extract every one on
+     * each cover-cache miss. */
+    int cand[32];
+    int n = 0;
+    for (int i = 0; i < z.count; ++i) {
+        const char *name = z.ents[i].name;
+        if (!is_image_name(name) || z.ents[i].usize > 8u * 1024u * 1024u)
+            continue;
+        if (!(has_ext(name, ".jpg") || has_ext(name, ".jpeg") || has_ext(name, ".png")))
+            continue;
+        int pos = n;
+        while (pos > 0 && natural_cmp(name, z.ents[cand[pos - 1]].name) < 0)
+            pos--;
+        if (pos >= 32) continue;
+        int top = n < 32 ? n : 31;
+        for (int j = top; j > pos; j--) cand[j] = cand[j - 1];
+        cand[pos] = i;
+        if (n < 32) n++;
+    }
     uint8_t *img = NULL;
-    if (idx) {
-        int n = 0;
-        for (int i = 0; i < z.count; ++i) {
-            if (is_image_name(z.ents[i].name)) idx[n++] = i;
+    for (int i = 0; i < n && !img; ++i) {
+        size_t len = 0;
+        img = picco_zip_extract(&z, cand[i], &len);
+        if (img && !picco_fmt_image_decodable(img, len)) {
+            free(img);
+            img = NULL;
+        } else if (img && out_len) {
+            *out_len = len;
         }
-        s_sort_zip = &z;
-        qsort(idx, (size_t)n, sizeof(int), sort_zip_cmp);
-        int attempts = 0;
-        for (int i = 0; i < n && !img && attempts < 24; ++i) {
-            /* A WebP/BMP/progressive first page must not hide a cover
-             * behind it: keep scanning for a decodable page, but bound
-             * the scan — a CBZ of 1,000 undecodable/huge pages must not
-             * extract every one on each cover-cache miss. */
-            if (z.ents[idx[i]].usize > 8u * 1024u * 1024u) continue;
-            if (has_ext(z.ents[idx[i]].name, ".jpg") || has_ext(z.ents[idx[i]].name, ".jpeg") ||
-                has_ext(z.ents[idx[i]].name, ".png")) {
-                attempts++;
-                size_t len = 0;
-                img = picco_zip_extract(&z, idx[i], &len);
-                if (img && !picco_fmt_image_decodable(img, len)) {
-                    free(img);
-                    img = NULL;
-                } else if (img && out_len) {
-                    *out_len = len;
-                }
-            }
-        }
-        free(idx);
     }
     picco_zip_close(&z);
     return img;
@@ -1914,37 +1944,77 @@ static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len)
     return b;
 }
 
+/* Bounded natural-first candidate names, heap-held: the recursion
+ * below runs on the 12 KB prefetch stack, so candidate arrays must
+ * not multiply per depth level. */
+typedef struct {
+    char images[8][96];
+    int n_images;
+    char dirs[4][96];
+    int n_dirs;
+} cover_cands_t;
+
+static void cover_cand_add(char (*names)[96], int *count, int cap, const char *name)
+{
+    int pos = *count;
+    while (pos > 0 && natural_cmp(name, names[pos - 1]) < 0) pos--;
+    if (pos >= cap) return;
+    int top = *count < cap ? *count : cap - 1;
+    for (int j = top; j > pos; j--) memcpy(names[j], names[j - 1], 96);
+    strlcpy(names[pos], name, 96);
+    if (*count < cap) (*count)++;
+}
+
 static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
 {
     if (depth > 8) return NULL;   /* deep SD tree must not overflow the cover task stack */
     DIR *d = opendir(dir);
     if (!d) return NULL;
-    char best[96] = {0}, first_dir[96] = {0};
+    cover_cands_t *c = (cover_cands_t *)heap_caps_calloc(1, sizeof(*c),
+                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!c) {
+        closedir(d);
+        return NULL;
+    }
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
         /* A name that doesn't fit would truncate into a wrong path:
          * skip it and let a shorter cover candidate win. */
-        if (strlen(e->d_name) >= sizeof(best)) continue;
+        if (strlen(e->d_name) >= 96) continue;
         if (e->d_type == DT_DIR) {   /* a series: its first chapter's first page is the cover */
-            if (!first_dir[0] || natural_cmp(e->d_name, first_dir) < 0) strlcpy(first_dir, e->d_name, sizeof(first_dir));
+            cover_cand_add(c->dirs, &c->n_dirs, 4, e->d_name);
             continue;
         }
         if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg") || has_ext(e->d_name, ".png"))) continue;
-        if (!best[0] || natural_cmp(e->d_name, best) < 0) strlcpy(best, e->d_name, sizeof(best));
+        cover_cand_add(c->images, &c->n_images, 8, e->d_name);
     }
     closedir(d);
-    if (!best[0] && first_dir[0]) {
-        char sub[300];
-        if (snprintf(sub, sizeof(sub), "%s/%s", dir, first_dir) >= (int)sizeof(sub))
-            return NULL;
-        return dir_first_jpeg(sub, out_len, depth + 1);
+    /* Next-candidate fallback: a first page that is oversize,
+     * unreadable or progressive must not hide page 2 (or the next
+     * chapter folder when this one has no usable page). */
+    uint8_t *img = NULL;
+    for (int i = 0; i < c->n_images && !img; i++) {
+        char path[300];
+        if (snprintf(path, sizeof(path), "%s/%s", dir, c->images[i]) >= (int)sizeof(path))
+            continue;
+        size_t len = 0;
+        img = file_bytes(path, 4 * 1024 * 1024, &len);
+        if (img && !picco_fmt_image_decodable(img, len)) {
+            free(img);
+            img = NULL;
+        } else if (img && out_len) {
+            *out_len = len;
+        }
     }
-    if (!best[0]) return NULL;
-    char path[300];
-    if (snprintf(path, sizeof(path), "%s/%s", dir, best) >= (int)sizeof(path))
-        return NULL;
-    return file_bytes(path, 4 * 1024 * 1024, out_len);
+    for (int i = 0; i < c->n_dirs && !img; i++) {
+        char sub[300];
+        if (snprintf(sub, sizeof(sub), "%s/%s", dir, c->dirs[i]) >= (int)sizeof(sub))
+            continue;
+        img = dir_first_jpeg(sub, out_len, depth + 1);
+    }
+    free(c);
+    return img;
 }
 
 /* Crop-to-fill (like a book cover tile), then Floyd-Steinberg to 1 bit. */
@@ -1988,9 +2058,37 @@ static void gray_to_bw1_cover(const uint8_t *src, int sw, int sh, uint8_t *bw1, 
     free(err);
 }
 
-esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
+/* One cover decode at a time: UI thumbs/Continue/sleep cover and the
+ * chapter-prefetch task all land here, and concurrent calls raced
+ * the same cache file (torn .bw1) and shared scan state. Static
+ * storage + critical-section creation, as in picco_reader.c: the
+ * first caller may be either task. */
+static StaticSemaphore_t s_cover_mu_buf;
+static SemaphoreHandle_t s_cover_mu;
+static portMUX_TYPE s_cover_mu_mux = portMUX_INITIALIZER_UNLOCKED;
+static void cover_lock(void)
 {
-    if (!path || !bw1 || w <= 0 || h <= 0) return ESP_ERR_INVALID_ARG;
+    if (!s_cover_mu) {
+        portENTER_CRITICAL(&s_cover_mu_mux);
+        if (!s_cover_mu) s_cover_mu = xSemaphoreCreateMutexStatic(&s_cover_mu_buf);
+        portEXIT_CRITICAL(&s_cover_mu_mux);
+    }
+    if (s_cover_mu) xSemaphoreTake(s_cover_mu, portMAX_DELAY);
+}
+static void cover_unlock(void)
+{
+    if (s_cover_mu) xSemaphoreGive(s_cover_mu);
+}
+
+/* No-cover results, remembered briefly (see picco_formats_parse.h).
+ * Keyed without w/h: no cover at thumb size is no cover at any size,
+ * so Continue/sleep/grid don't each rescan the same book. */
+#define COVER_NEG_SLOTS 128
+#define COVER_NEG_TTL_US (15LL * 60LL * 1000000LL)
+static picco_cover_neg_t s_cover_neg[COVER_NEG_SLOTS];
+
+static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
+{
     const size_t bytes = (size_t)((w + 7) / 8) * h;
 
     char cache[80];
@@ -1999,22 +2097,35 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
         hs ^= (uint8_t)*p;
         hs *= 16777619u;
     }
-    hs ^= (uint32_t)(w * 1000 + h);
     struct stat cst;
-    if (stat(path, &cst) == 0) {   /* replaced book/cover at same path must not serve stale cover */
+    bool have_stat = stat(path, &cst) == 0;
+    uint32_t neg_key = hs ^ (is_dir ? 0x64697200u : 0x66696c00u);
+    hs ^= (uint32_t)(w * 1000 + h);
+    if (have_stat) {   /* replaced book/cover at same path must not serve stale cover */
         hs *= 16777619u;
         hs ^= (uint32_t)cst.st_size;
         hs *= 16777619u;
         hs ^= (uint32_t)cst.st_mtime;
+        neg_key *= 16777619u;
+        neg_key ^= (uint32_t)cst.st_size;
+        neg_key *= 16777619u;
+        neg_key ^= (uint32_t)cst.st_mtime;
     }
     hs ^= 0x76350000u;
     snprintf(cache, sizeof(cache), CACHE_DIR "/%08lx.bw1", (unsigned long)hs);
     FILE *f = fopen(cache, "rb");
     if (f) {
         size_t got = fread(bw1, 1, bytes, f);
+        bool exact = got == bytes && fgetc(f) == EOF;   /* longer = not this cover */
         fclose(f);
-        if (got == bytes) return ESP_OK;
+        if (exact) {
+            picco_cover_neg_clear(s_cover_neg, COVER_NEG_SLOTS, neg_key);
+            return ESP_OK;
+        }
     }
+    int64_t now = esp_timer_get_time();
+    if (have_stat && picco_cover_neg_hit(s_cover_neg, COVER_NEG_SLOTS, neg_key, now))
+        return ESP_ERR_NOT_FOUND;
 
     size_t len = 0;
     uint8_t *jpg = NULL;
@@ -2022,21 +2133,50 @@ esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w
     else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len);
     else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len);
     else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);
-    if (!jpg) return ESP_ERR_NOT_FOUND;
+    if (!jpg) {
+        /* Only a source that stat'ed can be negative-cached: with the
+         * card out / file missing, the retry after remount must run. */
+        if (have_stat)
+            picco_cover_neg_record(s_cover_neg, COVER_NEG_SLOTS, neg_key,
+                                   now + COVER_NEG_TTL_US);
+        return ESP_ERR_NOT_FOUND;
+    }
 
     int gw = 0, gh = 0;
     uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh);
     free(jpg);
-    if (!gray) return ESP_ERR_NOT_SUPPORTED;
+    if (!gray) {
+        if (have_stat)
+            picco_cover_neg_record(s_cover_neg, COVER_NEG_SLOTS, neg_key,
+                                   now + COVER_NEG_TTL_US);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     gray_to_bw1_cover(gray, gw, gh, bw1, w, h);
     free(gray);
+    picco_cover_neg_clear(s_cover_neg, COVER_NEG_SLOTS, neg_key);
 
+    /* Atomic cache write, like text conversion: .part + rename, so a
+     * crash/power loss mid-write never truncates the previous good
+     * cover or leaves a torn file for the next reader. */
     mkdir(CACHE_DIR, 0775);
-    f = fopen(cache, "wb");
-    if (f) {
-        bool ok = fwrite(bw1, 1, bytes, f) == bytes;
-        if (fclose(f) != 0) ok = false;
-        if (!ok) remove(cache);   /* never leave a truncated cover cache */
+    char part[96];
+    if (part_path_for(cache, part, sizeof(part))) {
+        f = fopen(part, "wb");
+        if (f) {
+            bool ok = fwrite(bw1, 1, bytes, f) == bytes;
+            if (fclose(f) != 0) ok = false;
+            if (!ok) remove(part);
+            else commit_part(part, cache);
+        }
     }
     return ESP_OK;
+}
+
+esp_err_t picco_fmt_cover_bw1(const char *path, bool is_dir, uint8_t *bw1, int w, int h)
+{
+    if (!path || !bw1 || w <= 0 || h <= 0) return ESP_ERR_INVALID_ARG;
+    cover_lock();
+    esp_err_t err = cover_bw1_locked(path, is_dir, bw1, w, h);
+    cover_unlock();
+    return err;
 }
