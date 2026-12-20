@@ -2269,9 +2269,26 @@ static bool fav_line_read(FILE *f, char *buf, size_t cap)
     return true;
 }
 
+/* Crash mid-swap (dest renamed to .bak, tmp not yet renamed in)
+ * orphans journal/favorites in .bak. Restore before any read or
+ * append, or the next append creates a fresh one-entry file and
+ * the next compaction/unpin deletes the .bak with all prior
+ * read state/pins. Same pattern as newsread/sync state restore. */
+static void restore_state_bak(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+    char bak[224];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
+        return;
+    if (stat(bak, &st) == 0) rename(bak, path);
+}
+
 static bool index_load(void)
 {
     if (!picco_sd_mounted()) { s_idx_ok = false; return false; }
+    restore_state_bak(PICCO_JOURNAL_FILE);
+    restore_state_bak("/sdcard/.picco_state/favorites.txt");
     /* Crash mid-swap parks the index in .bak: read that instead of
      * degrading to a card scan until the next sync. */
     const char *idx_path = "/sdcard/.picco_state/library.idx";
@@ -2294,27 +2311,40 @@ static bool index_load(void)
         ? ((int64_t)fst0.st_size << 32) | (uint32_t)fst0.st_mtime : 0;
     if (s_idx_ok && stamp == s_idx_stamp && jstamp == s_idx_jstamp &&
         fstamp == s_idx_fstamp) return true;
+    /* Reload failure keeps serving the previous merged index
+     * (stamps stay stale, so the next call retries) instead of
+     * dropping to a card scan that loses journal state. */
+    bool have_stale = s_idx_ok && s_idx_recs != nullptr;
     uint8_t *buf = (uint8_t *)heap_caps_malloc((size_t)st.st_size,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) { s_idx_ok = false; return false; }
+    if (!buf) { if (!have_stale) s_idx_ok = false; return have_stale; }
     FILE *f = fopen(idx_path, "rb");
     bool read_ok = f && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
     if (f) fclose(f);
     picco_libidx_view_t view;
     if (!read_ok || !picco_libidx_open(buf, (size_t)st.st_size, &view)) {
         free(buf);
-        s_idx_ok = false;
-        ESP_LOGW("picco.hub", "library.idx unreadable: card-scan fallback");
-        return false;
+        if (!have_stale) s_idx_ok = false;
+        ESP_LOGW("picco.hub", "library.idx unreadable: %s",
+                 have_stale ? "serving stale index" : "card-scan fallback");
+        return have_stale;
     }
     picco_libidx_rec_t *recs = (picco_libidx_rec_t *)heap_caps_malloc(
         (view.rec_count ? view.rec_count : 1) * sizeof(picco_libidx_rec_t),
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!recs) { free(buf); s_idx_ok = false; return false; }
+    if (!recs) {
+        free(buf);
+        if (!have_stale) s_idx_ok = false;
+        return have_stale;
+    }
     memcpy(recs, view.recs, view.rec_count * sizeof(picco_libidx_rec_t));
     /* Journal merge: read lane survives sync + marker loss. */
     size_t matched = 0;
     struct stat jst;
+    bool journal_ok = true;
+    if (stat(PICCO_JOURNAL_FILE, &jst) == 0 && jst.st_size > 0) {
+        if (jst.st_size > 4 * 1024 * 1024) journal_ok = false;
+    }
     if (stat(PICCO_JOURNAL_FILE, &jst) == 0 && jst.st_size > 0 &&
         jst.st_size <= 4 * 1024 * 1024) {
         char *jtext = (char *)heap_caps_malloc((size_t)jst.st_size + 1,
@@ -2323,8 +2353,10 @@ static bool index_load(void)
             heap_caps_malloc(8192 * sizeof(picco_journal_entry_t),
                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         FILE *jf = jtext ? fopen(PICCO_JOURNAL_FILE, "rb") : nullptr;
+        if (!jf || !entries) journal_ok = false;
         if (jf && entries) {
             size_t rd = fread(jtext, 1, (size_t)jst.st_size, jf);
+            if (rd != (size_t)jst.st_size) journal_ok = false;
             size_t en = picco_journal_parse(jtext, rd, entries, 8192);
             matched = picco_journal_merge(recs, view.rec_count, entries, en);
             /* Compaction: journal is append-only (every open/finish);
@@ -2377,12 +2409,23 @@ static bool index_load(void)
         free(entries);
     }
     /* favorites.txt pins (chapter-end card) count as journal favs. */
+    bool fav_ok = true;
     {
         FILE *ff = fopen("/sdcard/.picco_state/favorites.txt", "rb");
+        if (!ff) {
+            struct stat fst1;
+            if (stat("/sdcard/.picco_state/favorites.txt", &fst1) == 0 &&
+                fst1.st_size > 0)
+                fav_ok = false; /* exists but unreadable: retry later */
+        }
         if (ff) {
             char line[192];
             while (fav_line_read(ff, line, sizeof(line))) {
                 if (!picco_fav_path_valid(line)) continue;
+                /* Trailing-slash folder pin is the same item:
+                 * strip before hash/compare or FAV never sets. */
+                size_t ln = strlen(line);
+                while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
                 uint32_t h = picco_libidx_path_hash(line + 8);
                 for (size_t i = 0; i < view.rec_count; i++) {
                     /* Hash is only a filter: a collision (or duplicate
@@ -2405,8 +2448,11 @@ static bool index_load(void)
     s_idx_view.recs = recs;
     s_idx_n = view.rec_count;
     s_idx_stamp = stamp;
-    s_idx_jstamp = jstamp;
-    s_idx_fstamp = fstamp;
+    /* A transient journal/favorites read failure must not cache
+     * as success for the session: poison the stamp so the next
+     * index_load retries the merge. */
+    s_idx_jstamp = journal_ok ? jstamp : -1;
+    s_idx_fstamp = fav_ok ? fstamp : -1;
     s_idx_books = s_idx_manga = 0;
     for (size_t i = 0; i < s_idx_n; i++) {
         if (recs[i].kind == PICCO_LIB_KIND_BOOK) s_idx_books++;
@@ -3651,8 +3697,19 @@ static int build_recent_favorites(void)
                 strlcpy(it->path, path, sizeof(it->path));
                 const char *title = s_idx_view.pool + r->title_off;
                 const char *series = s_idx_view.pool + r->series_off;
-                if (series[0])
-                    snprintf(it->name, sizeof(it->name), "%.40s - %.50s", series, title);
+                if (series[0]) {
+                    /* Per-half UTF-8 trim: a 40-byte cut through a
+                     * CJK series left an invalid sequence mid-name
+                     * that trim_utf8_tail (end only) cannot fix. */
+                    char sbuf[48], tbuf[64];
+                    strlcpy(sbuf, series, sizeof(sbuf));
+                    trim_utf8_tail(sbuf);
+                    strlcpy(tbuf, title, sizeof(tbuf));
+                    trim_utf8_tail(tbuf);
+                    strlcpy(it->name, sbuf, sizeof(it->name));
+                    strlcat(it->name, " - ", sizeof(it->name));
+                    strlcat(it->name, tbuf, sizeof(it->name));
+                }
                 else
                     strlcpy(it->name, title, sizeof(it->name));
                 trim_utf8_tail(it->name);   /* byte cuts split CJK */
@@ -16509,6 +16566,7 @@ static bool endcard_is_favorite(void)
 {
     if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
         return false;
+    restore_state_bak("/sdcard/.picco_state/favorites.txt");
     FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
     if (!f) return false;
     char line[192];
@@ -16585,6 +16643,7 @@ static int endcard_favorite(void)
 {
     if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
         return 0;
+    restore_state_bak("/sdcard/.picco_state/favorites.txt");
     if (endcard_is_favorite()) return 2;
     mkdir("/sdcard/.picco_state", 0775);
     /* A torn last line (crash mid-append, USB edit without final

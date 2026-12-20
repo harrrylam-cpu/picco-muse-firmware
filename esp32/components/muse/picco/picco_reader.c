@@ -328,6 +328,15 @@ static void state_write(const char *sp, unsigned pos, const char *owner)
 
 /* Journal the finish so the read lane survives sync/index rebuilds
  * even if the .mread/.bread marker is mirrored away. Best-effort. */
+/* Sane wall clock only: a future-skewed open_seq is kept as the
+ * max forever and would pin the item atop Recent permanently; a
+ * pre-NTP epoch buries it. Out-of-range reads as unknown (0). */
+static uint32_t journal_now(void)
+{
+    time_t now = time(NULL);
+    return (now > 1700000000 && now < 2000000000) ? (uint32_t)now : 0;
+}
+
 static void journal_finished(const char *path)
 {
     if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
@@ -336,7 +345,43 @@ static void journal_finished(const char *path)
         .flags = PICCO_LIBIDX_F_FINISHED,
         .progress_pct = 100,
         .open_seq = 0,
-        .opened_ts = (uint32_t)time(NULL),
+        .opened_ts = journal_now(),
+    };
+    picco_journal_append(PICCO_JOURNAL_FILE, &e);
+}
+
+/* Chapter grew past its finished count: tombstone the journal
+ * finish too, or the index overlay keeps it in the Read lane and
+ * Delete-all-read deletes the new unread pages. */
+static void journal_cleared(const char *path)
+{
+    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
+    picco_journal_entry_t e = {
+        .path_hash = picco_libidx_path_hash(path + 8),
+        .flags = 0,
+        .progress_pct = 0,
+        .open_seq = 0,
+        .opened_ts = journal_now(),
+    };
+    picco_journal_append(PICCO_JOURNAL_FILE, &e);
+}
+
+/* Recent ordering: every successful library open (book, manga
+ * chapter folder, .cbz on either shelf) journals open_seq=now.
+ * Manga opens used to append nothing, so Fav/Recent ordered manga
+ * by sync added-time and a chapter read yesterday sank below
+ * every newly synced unread chapter. pct>=1: never a tombstone. */
+static void journal_opened(const char *path)
+{
+    if (!path || (strncmp(path, "/sdcard/books/", 14) != 0 &&
+                  strncmp(path, "/sdcard/manga/", 14) != 0))
+        return;
+    uint32_t now = journal_now();
+    picco_journal_entry_t e = {
+        .path_hash = picco_libidx_path_hash(path + 8),
+        .flags = 0, .progress_pct = 1,
+        .open_seq = now,
+        .opened_ts = now,
     };
     picco_journal_append(PICCO_JOURNAL_FILE, &e);
 }
@@ -420,6 +465,7 @@ static void manga_save_pos(void)
             state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
             unsigned done = state_read(rsp, s_manga_src);
             if (done > 0 && done < (unsigned)s_manga_count) {
+                journal_cleared(s_manga_src);
                 remove(rsp);
                 char bak[140];
                 snprintf(bak, sizeof(bak), "%s.bak", rsp);
@@ -435,8 +481,12 @@ static void manga_save_pos(void)
          * truncated chapter's last KEPT page is not its end. */
         state_path_ext(s_manga_src, "mread", sp, sizeof(sp));
         bool first_finish = state_read(sp, s_manga_src) == 0;
-        state_write(sp, (unsigned)s_manga_count, s_manga_src);
+        /* Journal first: if the marker write then fails, the next
+         * last-page save retries both (duplicate journal lines
+         * accumulate harmlessly). Marker-first lost the journal
+         * entry forever on a torn append. */
         if (first_finish) journal_finished(s_manga_src);
+        state_write(sp, (unsigned)s_manga_count, s_manga_src);
     }
 }
 
@@ -719,15 +769,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
     /* Recently-opened first on Books shelf: journal open_seq=now,
      * only once the book actually opened (a corrupt tap must not
      * promote itself). pct>=1 so merge never clears finished/fav. */
-    if (strncmp(file_path, "/sdcard/books/", 14) == 0) {
-        picco_journal_entry_t je = {
-            .path_hash = picco_libidx_path_hash(file_path + 8),
-            .flags = 0, .progress_pct = 1,
-            .open_seq = (uint32_t)time(NULL),
-            .opened_ts = (uint32_t)time(NULL),
-        };
-        picco_journal_append(PICCO_JOURNAL_FILE, &je);
-    }
+    journal_opened(file_path);
     ESP_LOGI(TAG, "Opened %s (%u bytes, offset %u)", s_doc_title, (unsigned)s_doc_len, (unsigned)s_doc_offset);
     return ESP_OK;
 }
@@ -772,8 +814,8 @@ void picco_reader_next_page(size_t chars_shown)
             char sp[128];
             state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
             bool first_finish = state_read(sp, s_doc_path) == 0;
-            state_write(sp, (unsigned)s_doc_len, s_doc_path);
             if (first_finish) journal_finished(s_doc_path);
+            state_write(sp, (unsigned)s_doc_len, s_doc_path);
         }
         return;
     }
@@ -827,6 +869,7 @@ static esp_err_t manga_open_cbz_locked(const char *cbz_path)
     }
     s_manga_count = picco_cbz_page_count();
     s_manga_idx = manga_load_pos();
+    journal_opened(s_manga_src);
     return ESP_OK;
 }
 
@@ -958,6 +1001,7 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
     }
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
     s_manga_idx = manga_load_pos();
+    journal_opened(s_manga_src);
     ESP_LOGI(TAG, "manga folder %s: %d pages (%d skipped)", dir_path, s_manga_count, s_manga_skipped);
     return ESP_OK;
 }

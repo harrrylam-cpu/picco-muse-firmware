@@ -204,7 +204,49 @@ int main(void)
     check("Series #1-3.cbz", NULL, PICCO_LIB_KIND_MANGA,
           "Series", "", "", "", -1, 100);
     check("Series Ch 1 - Dawn.cbz", NULL, PICCO_LIB_KIND_MANGA,
-          "Series - Dawn", "", "", "", -1, 100);
+          "Series", "Dawn", "", "", -1, 100);
+    /* Titled chapter in its series folder: parent is the series,
+     * remainder is the chapter title (was: title became series). */
+    check("Vol.01 Ch.0001 - Zebra Title", "One Piece",
+          PICCO_LIB_KIND_MANGA, "One Piece", "Zebra Title", "", "",
+          100, 100);
+    check("One Piece Ch. 1100 - The Island", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "The Island", "", "", -1, 110000);
+    check("Ch.0001 Zebra Title", "One Piece", PICCO_LIB_KIND_MANGA,
+          "One Piece", "Zebra Title", "", "", -1, 100);
+    /* Bracketed markers/specials are not group/author tags. */
+    check("Series [Vol.01].cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", 100, -1);
+    check("Series (Vol.1).cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", 100, -1);
+    check("Series [Ch.1].cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
+    /* Leading Special/Extra is a series name, not a bucket. */
+    check("Special A", NULL, PICCO_LIB_KIND_MANGA,
+          "", "Special A", "", "", -1, -1);
+    check("Extra Ordinary Ch 1", NULL, PICCO_LIB_KIND_MANGA,
+          "Extra Ordinary", "", "", "", -1, 100);
+    /* Dash range bundles take the first chapter. */
+    check("Series - 001-003.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
+    check("Series 001-003.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
+    /* Ordinal title is not a range tail. */
+    check("Series Ch 1 - 2nd Part.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "2nd Part", "", "", -1, 100);
+    /* Book volume: author split before the marker. */
+    check("Author - Series Vol.1.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "Series", "", "Author", "", 100, -1);
+    /* Parentheticals that are not (Series #n) stay in the title. */
+    check("Title (C# Programming).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Title (C# Programming)", "", "", -1, -1);
+    check("Dune (Deluxe Edition).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Dune", "", "", -1, -1);
+    /* Non-Latin bare trailing chapter. */
+    check("\xe3\x82\xb7\xe3\x83\xaa\xe3\x83\xbc\xe3\x82\xba 001", NULL,
+          PICCO_LIB_KIND_MANGA,
+          "\xe3\x82\xb7\xe3\x83\xaa\xe3\x83\xbc\xe3\x82\xba", "",
+          "", "", -1, 100);
 
     /* Listable rows: junk never lists, books always do. */
     CHECK(!picco_lib_listable("cover.jpg", false));

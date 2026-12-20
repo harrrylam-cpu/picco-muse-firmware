@@ -95,7 +95,8 @@ int main(void)
     assert(entries[0].progress_pct == 100 && entries[0].open_seq == 9);
     assert(entries[1].flags & PICCO_LIBIDX_F_FINISHED);
     assert(entries[1].open_seq == 4 && entries[1].opened_ts == 2000);
-    assert(entries[2].flags == 0 && entries[2].progress_pct == 0);
+    assert(entries[2].flags == PICCO_JOURNAL_F_CLEARED &&
+           entries[2].progress_pct == 0);
 
     /* Strict fields: overflow/shifted/CRLF handling. */
     const char *strict =
@@ -129,6 +130,32 @@ int main(void)
     assert(entries[0].path_hash == 0xcccc0002u);
     assert(entries[0].flags & PICCO_LIBIDX_F_FAV);
     remove(tmp2);
+
+    /* Tombstone then reopen: clear must survive the partial open
+     * line (grown chapter leaves the read lane for good), and a
+     * later finish reinstates it. */
+    {
+        const char *txt =
+            "aaaa0001 256 100 5 100\n"   /* finished */
+            "aaaa0001 0 0 0 0\n"         /* tombstone */
+            "aaaa0001 0 1 9 200\n";      /* reopen */
+        size_t n = picco_journal_parse(txt, strlen(txt), entries, 8);
+        assert(n == 1);
+        assert(entries[0].flags & PICCO_JOURNAL_F_CLEARED);
+        picco_libidx_rec_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.path_hash = 0xaaaa0001u;
+        rec.flags = PICCO_LIBIDX_F_FINISHED;
+        rec.progress_pct = 100;
+        assert(picco_journal_merge(&rec, 1, entries, n) == 1);
+        assert(!(rec.flags & PICCO_LIBIDX_F_FINISHED));
+        const char *txt2 =
+            "aaaa0001 0 0 0 0\n"
+            "aaaa0001 256 100 0 300\n";
+        n = picco_journal_parse(txt2, strlen(txt2), entries, 8);
+        assert(n == 1 && (entries[0].flags & PICCO_LIBIDX_F_FINISHED));
+        assert(!(entries[0].flags & PICCO_JOURNAL_F_CLEARED));
+    }
 
     printf("all picco_journal tests passed\n");
     return 0;

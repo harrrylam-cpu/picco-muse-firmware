@@ -31,6 +31,11 @@ extern "C" {
 
 #define PICCO_JOURNAL_FILE "/sdcard/.picco_state/journal.txt"
 
+/* Entry-only bit (serialized in flags): an explicit clear happened
+ * and a later partial open line must not resurrect FINISHED/FAV
+ * preset on the record. A later finish/fav line clears it. */
+#define PICCO_JOURNAL_F_CLEARED (1u << 12)
+
 typedef struct {
     uint32_t path_hash;
     uint32_t flags;        /* PICCO_LIBIDX_F_FINISHED | _FAV */

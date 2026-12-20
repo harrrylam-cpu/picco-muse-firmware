@@ -68,6 +68,13 @@ int main(void)
     assert(!picco_fav_rel_match("/", "books/A.epub"));
     assert(!picco_fav_rel_match(NULL, "books/A.epub"));
 
+    /* Empty components must not validate: "books//" would sync-
+     * match the whole shelf; "manga//One" never matches canonical. */
+    assert(!picco_fav_path_valid("/sdcard/books//"));
+    assert(!picco_fav_path_valid("/sdcard/manga//"));
+    assert(!picco_fav_path_valid("/sdcard/manga//One/Ch 1"));
+    assert(picco_fav_path_valid("/sdcard/manga/One/Ch 1/"));
+
     printf("all fav tests passed\n");
     return 0;
 }

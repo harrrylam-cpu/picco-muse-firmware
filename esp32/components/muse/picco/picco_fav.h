@@ -48,6 +48,13 @@ static inline bool picco_fav_path_valid(const char *path)
         /* Dot component: "/." at a component start (covers ".",
          * "..", ".picco_state", hidden files). */
         if (c == '/' && path[i + 1] == '.') return false;
+        /* Empty component ("books//", "manga//One"): the bare-root
+         * rejection above is bypassed by "//", and sync rel-match
+         * would strip it to the whole shelf; a mid-path "//" pin
+         * never matches the canonical path. One trailing slash
+         * (folder pin) stays allowed. */
+        if (c == '/' && path[i + 1] == '/' && i + 2 < n) return false;
+        if (c == '/' && path[i + 1] == '/' && i + 2 == n) return false;
     }
     return true;
 }

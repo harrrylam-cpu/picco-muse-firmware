@@ -68,16 +68,23 @@ size_t picco_journal_parse(const char *text, size_t len,
                 picco_journal_entry_t e = {
                     .path_hash = hash,
                     .flags = flags & (PICCO_LIBIDX_F_FINISHED |
-                                      PICCO_LIBIDX_F_FAV),
+                                      PICCO_LIBIDX_F_FAV |
+                                      PICCO_JOURNAL_F_CLEARED),
                     .progress_pct = (uint8_t)(pct > 100 ? 100 : pct),
                     .open_seq = seq,
                     .opened_ts = ts,
                 };
+                /* CLEARED only counts alone: an all-bits junk
+                 * flags field is fin|fav, not a tombstone. */
+                if (e.flags & (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV))
+                    e.flags &= ~PICCO_JOURNAL_F_CLEARED;
                 size_t slot = n;
                 for (size_t j = 0; j < n; j++)
                     if (out[j].path_hash == e.path_hash) { slot = j; break; }
                 if (slot == n) {
                     if (n >= cap) { i = line_end + 1; continue; }
+                    if (e.flags == 0 && e.progress_pct == 0)
+                        e.flags = PICCO_JOURNAL_F_CLEARED;
                     out[n++] = e;
                 } else {
                     /* Appenders write partial entries (open: flags=0
@@ -87,10 +94,14 @@ size_t picco_journal_parse(const char *text, size_t len,
                      * not erase open_seq. An explicit clear line
                      * (flags==0 && pct==0) is the tombstone. */
                     picco_journal_entry_t *o = &out[slot];
-                    if (e.flags == 0 && e.progress_pct == 0) {
-                        o->flags = 0;
-                        o->progress_pct = 0;
+                    if ((e.flags & PICCO_JOURNAL_F_CLEARED) ||
+                        (e.flags == 0 && e.progress_pct == 0)) {
+                        o->flags = PICCO_JOURNAL_F_CLEARED;
+                        o->progress_pct = e.progress_pct;
                     } else {
+                        if (e.flags & (PICCO_LIBIDX_F_FINISHED |
+                                       PICCO_LIBIDX_F_FAV))
+                            o->flags &= ~PICCO_JOURNAL_F_CLEARED;
                         o->flags |= e.flags;
                         if (e.progress_pct > o->progress_pct)
                             o->progress_pct = e.progress_pct;
@@ -147,10 +158,11 @@ size_t picco_journal_merge(picco_libidx_rec_t *recs, size_t rec_count,
         for (size_t j = 0; j < entry_count; j++) {
             if (entries[j].path_hash != recs[i].path_hash) continue;
             const picco_journal_entry_t *e = &entries[j];
-            if (e->flags == 0 && e->progress_pct == 0) {
+            if ((e->flags & PICCO_JOURNAL_F_CLEARED) ||
+                (e->flags == 0 && e->progress_pct == 0)) {
                 recs[i].flags &= ~(PICCO_LIBIDX_F_FINISHED |
                                    PICCO_LIBIDX_F_FAV);
-                recs[i].progress_pct = 0;
+                recs[i].progress_pct = e->progress_pct;
             } else {
                 recs[i].flags |= e->flags;
                 if (e->progress_pct > recs[i].progress_pct)

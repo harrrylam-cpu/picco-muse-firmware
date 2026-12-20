@@ -162,7 +162,7 @@ int main(void)
         "manga/S/Ch.3/001.jpg", "manga/S/Ch.3/002.jpg",
         "manga/S/Ch.1/002.jpg", "manga/S/Ch.2/002.jpg",
     };
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 6; ++i) {
         picco_libidx_entry_t ue = { us_paths[i], 10, 1 };
         CHECK(picco_libidx_add(&ub, &ue));
     }
@@ -303,6 +303,65 @@ int main(void)
           order[3] == 0 && order[4] == 4);
     picco_libidx_recent_order(NULL, 5, order);   /* no crash */
     picco_libidx_recent_order(rr, 0, order);
+
+    /* Audit bundle: stray art, case, volume folders, duplicate
+     * book, add-after-sort, CRC/sanity on open. */
+    {
+        static picco_libidx_rec_t ar[16];
+        static char ap[4096];
+        static uint32_t as[32];
+        picco_libidx_builder_t ab;
+        picco_libidx_builder_init(&ab, ar, 16, ap, sizeof(ap), as, 32);
+        const char *paths[] = {
+            "manga/S/front.jpg",            /* stray: no series ghost */
+            "manga/S/thumb.png",
+            "manga/S/001.jpg",              /* loose page in series */
+            "Manga/Gantz/Vol.02/Ch.0001/001.jpg",
+            "manga/gantz/Vol.01/Ch.0002/001.jpg",
+            "manga/Berserk/Volume 01/Ch.0001/001.jpg",
+            "manga/Gantz/Volume 01/Ch.0003/001.jpg",
+            "manga/S/Ch.0001/cover.jpg",    /* chapter cover = page */
+            "manga/S/Ch.0001/001.jpg",
+            "books/Dune.epub",
+            "books/Dune.epub",              /* duplicate: size once */
+            "BOOKS/Other.epub",
+            "books/Extensionless",
+            "manga/S/Ch.0002/._002.jpg",    /* AppleDouble: not a page */
+            "books/._Ghost.epub",
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+            picco_libidx_entry_t e = { paths[i], 100, 1 };
+            CHECK(picco_libidx_add(&ab, &e));
+        }
+        CHECK(ab.rec_count == 8);
+        picco_libidx_sort(&ab);
+        /* Vol.01 Ch.2 before Vol.02 Ch.1 (volume kept). */
+        int g1 = -1, g2 = -1;
+        for (size_t i = 0; i < ab.rec_count; i++) {
+            if (strstr(ap + ar[i].path_off, "Vol.02")) g2 = (int)i;
+            if (strstr(ap + ar[i].path_off, "Vol.01/Ch.0002")) g1 = (int)i;
+            if (strcmp(ap + ar[i].path_off, "books/Dune.epub") == 0)
+                CHECK(ar[i].size == 100);
+            if (strstr(ap + ar[i].path_off, "Ch.0001") &&
+                strstr(ap + ar[i].path_off, "manga/S/"))
+                CHECK(ar[i].pages == 2);
+        }
+        CHECK(g1 >= 0 && g2 > g1);
+        /* Add after sort must not duplicate the unit. */
+        picco_libidx_entry_t e = { "manga/S/Ch.0001/002.jpg", 100, 2 };
+        CHECK(picco_libidx_add(&ab, &e));
+        CHECK(ab.rec_count == 8);
+        /* Serialize/open round-trip; corrupt record rejected. */
+        static uint8_t buf[8192];
+        size_t n = picco_libidx_serialize(&ab, 7, buf, sizeof(buf));
+        CHECK(n > 32);
+        picco_libidx_view_t v;
+        CHECK(picco_libidx_open(buf, n, &v));
+        CHECK(v.rec_count == 8 && v.built_seq == 7);
+        buf[32 + 20] ^= 0xFF; /* flip a record byte: CRC catches */
+        CHECK(!picco_libidx_open(buf, n, &v));
+        CHECK(v.recs == NULL && v.rec_count == 0);
+    }
 
     if (failures)
         printf("%d failures\n", failures);

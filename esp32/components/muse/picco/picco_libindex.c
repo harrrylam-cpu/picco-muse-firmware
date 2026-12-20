@@ -27,8 +27,45 @@ static void copy_trunc_utf8(char *dst, size_t cap, const char *src, size_t len)
     dst[n] = '\0';
 }
 
+static int ci_cmp_n(const char *a, const char *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (!ca) return 0;
+    }
+    return 0;
+}
+
+static int ci_strcmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (!ca) return 0;
+    }
+}
+
+/* CRC32 (IEEE) for the serialized index: a same-length torn/corrupt
+ * library.idx must not put a wrong path in the delete lane. */
+static uint32_t libidx_crc32(const uint8_t *data, size_t len, uint32_t crc)
+{
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; k++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return ~crc;
+}
+
 uint32_t picco_libidx_path_hash(const char *rel_path)
 {
+    if (!rel_path) return 0;
     uint32_t h = 2166136261u;
     for (const char *p = "/sdcard/"; *p; ++p) {
         h ^= (uint8_t)*p;
@@ -46,6 +83,7 @@ void picco_libidx_builder_init(picco_libidx_builder_t *b,
                                char *pool, size_t pool_cap,
                                uint32_t *slots, size_t slot_cap)
 {
+    if (!b) return;
     memset(b, 0, sizeof(*b));
     b->recs = recs;
     b->rec_cap = rec_cap;
@@ -90,7 +128,7 @@ static uint32_t pool_add_series(picco_libidx_builder_t *b, const char *s,
         return 0;
     for (size_t i = 0; i < b->rec_count; ++i) {
         if (b->recs[i].series_id == series_id && b->recs[i].series_off &&
-            strcmp(b->pool + b->recs[i].series_off, s) == 0)
+            ci_strcmp(b->pool + b->recs[i].series_off, s) == 0)
             return b->recs[i].series_off;
     }
     return pool_add(b, s, strlen(s));
@@ -118,7 +156,7 @@ static bool is_page_image(const char *name, size_t len)
      * webp: a BMP/raw-page chapter used to be invisible to the
      * index (search/favorites/counts) while opening fine. */
     return has_ext(name, len, ".jpg") || has_ext(name, len, ".jpeg") ||
-           has_ext(name, len, ".png") || has_ext(name, len, ".webp") ||
+           has_ext(name, len, ".png") ||
            has_ext(name, len, ".bmp") || has_ext(name, len, ".raw");
 }
 
@@ -130,7 +168,7 @@ static bool is_book_file(const char *name, size_t len, bool manga)
      * manga shelf (reader counts it there), a stray archive among
      * books is not a book. */
     return has_ext(name, len, ".epub") || has_ext(name, len, ".pdf") ||
-           has_ext(name, len, ".cbz") || has_ext(name, len, ".txt") ||
+           has_ext(name, len, ".cbz") || has_ext(name, len, ".cbr") || has_ext(name, len, ".txt") ||
            has_ext(name, len, ".mobi") || has_ext(name, len, ".azw3") ||
            has_ext(name, len, ".azw") || has_ext(name, len, ".fb2") ||
            (manga && has_ext(name, len, ".zip"));
@@ -143,7 +181,10 @@ static bool is_book_file(const char *name, size_t len, bool manga)
  * page, not cover art: the stem must end at a separator/digit/dot. */
 static bool is_cover_art(const char *name, size_t len)
 {
-    static const char *const stems[] = { "cover", "folder", "poster" };
+    static const char *const stems[] = {
+        "cover", "folder", "poster", "front", "back", "thumb",
+        "thumbnail", "spine", "banner", "artwork",
+    };
     for (size_t s = 0; s < sizeof(stems) / sizeof(stems[0]); s++) {
         size_t sl = strlen(stems[s]);
         if (len <= sl)
@@ -197,7 +238,7 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
             continue;
         }
         const char *have = b->pool + b->recs[idx].path_off;
-        if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
+        if (strlen(have) == unit_len && ci_cmp_n(have, unit, unit_len) == 0)
             return &b->recs[idx];
         at = (at + 1) & mask;
     }
@@ -207,7 +248,7 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
     if (!empty_slot || b->rec_count >= b->slot_cap) {
         for (size_t i = 0; i < b->rec_count; ++i) {
             const char *have = b->pool + b->recs[i].path_off;
-            if (strlen(have) == unit_len && memcmp(have, unit, unit_len) == 0)
+            if (strlen(have) == unit_len && ci_cmp_n(have, unit, unit_len) == 0)
                 return &b->recs[i];
         }
     }
@@ -250,6 +291,66 @@ static void drop_created(picco_libidx_builder_t *b, picco_libidx_rec_t *r,
      * returns earlier offsets). */
     if (pool_snapshot >= 1 && pool_snapshot < b->pool_len)
         b->pool_len = pool_snapshot;
+}
+
+/* A volume/season/part folder ("Vol.02", "Volume 01", "v03",
+ * "Season 1"): not the series, but its number is the volume.
+ * Returns vol_x100 or -1 when the folder is not one. */
+static int32_t volume_folder(const char *comp, size_t len)
+{
+    static const char *const words[] = {
+        "volume", "vol", "season", "part", "v",
+    };
+    char buf[64];
+    if (len == 0 || len >= sizeof(buf)) return -1;
+    memcpy(buf, comp, len);
+    buf[len] = '\0';
+    for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+        size_t wl = strlen(words[w]);
+        if (len <= wl || ci_cmp_n(buf, words[w], wl) != 0) continue;
+        size_t j = wl;
+        if (wl == 1) {
+            if (buf[j] == '.') j++;
+        } else {
+            while (buf[j] == '.' || buf[j] == ' ' || buf[j] == '-' ||
+                   buf[j] == '_')
+                j++;
+        }
+        /* Whole folder must be word+number ("Volcano" is a series). */
+        bool digits = false, dot = false;
+        int32_t whole = 0, frac = 0, fdig = 0;
+        size_t k = j;
+        for (; buf[k]; k++) {
+            if (buf[k] >= '0' && buf[k] <= '9') {
+                digits = true;
+                if (!dot) {
+                    if (whole < 100000) whole = whole * 10 + (buf[k] - '0');
+                } else if (fdig == 0) {
+                    frac = (buf[k] - '0') * 10; fdig++;
+                } else if (fdig == 1) {
+                    frac += buf[k] - '0'; fdig++;
+                }
+            } else if (buf[k] == '.' && !dot && digits) {
+                dot = true;
+            } else {
+                break;
+            }
+        }
+        if (digits && buf[k] == '\0') return whole * 100 + frac;
+    }
+    return -1;
+}
+
+/* Does this folder name parse as a chapter unit (marker, special,
+ * or bare number)? Used to tell a loose chapter / chapter cover
+ * from stray art in a series folder. */
+static bool folder_is_chapter(const char *comp, size_t len)
+{
+    char buf[192];
+    copy_trunc_utf8(buf, sizeof(buf), comp, len);
+    picco_lib_parsed_t p;
+    picco_lib_parse_name(buf, "Series", PICCO_LIB_KIND_MANGA, &p);
+    return p.chapter_x100 >= 0 || p.vol_x100 >= 0;
 }
 
 /* Fill parse-derived fields once, when the unit is first seen.
@@ -325,24 +426,44 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         for (size_t i = 0; i <= len; ++i) {
             if (path[i] != '/' && path[i] != '\0') continue;
             size_t cl = (size_t)(path + i - cs);
-            if (cl == 0 || (cl == 1 && cs[0] == '.') ||
-                (cl == 2 && cs[0] == '.' && cs[1] == '.'))
+            /* Any leading-dot component: hidden/AppleDouble files
+             * ("._002.jpg", ".picco_state") are never library units,
+             * matching the shelf listable rule. */
+            if (cl == 0 || cs[0] == '.')
                 return true;
             cs = path + i + 1;
         }
     }
 
-    bool manga = clen[0] == 5 && memcmp(comp[0], "manga", 5) == 0;
-    bool books = clen[0] == 5 && memcmp(comp[0], "books", 5) == 0;
+    /* FAT is case-insensitive and sync treats Books//Manga/ as the
+     * shelves: match case-insensitively or those libraries vanish
+     * from search/counts while listing fine on the shelf. */
+    bool manga = clen[0] == 5 && ci_cmp_n(comp[0], "manga", 5) == 0;
+    bool books = clen[0] == 5 && ci_cmp_n(comp[0], "books", 5) == 0;
     if (!manga && !books)
         return true; /* news/comics/etc. are not library units */
 
     char name[192], parent[128];
+    int32_t parent_vol = -1;
     bool created = false;
     picco_libidx_rec_t *r = NULL;
 
-    if (manga && ncomp >= 3 && !is_cover_art(last, last_len) &&
-        is_page_image(last, last_len)) {
+    if (manga && ncomp >= 3 && is_page_image(last, last_len)) {
+        /* Stray art in a series folder (front.jpg, thumb.png, a
+         * loose page beside chapter subfolders) must not become a
+         * record whose path is the whole series folder: marking it
+         * finished would put the entire series in the delete lane.
+         * A loose chapter folder (manga/<chapter>/<page>) parses
+         * as a chapter; a series folder does not. Cover art inside
+         * a real chapter folder counts as a page (reader shows it). */
+        {
+            const char *uc = ncomp == 3 ? comp[1] : ncomp == 4 ? comp[2] : prev;
+            size_t ul = ncomp == 3 ? clen[1] : ncomp == 4 ? clen[2] : prev_len;
+            if (is_cover_art(last, last_len) && !folder_is_chapter(uc, ul))
+                return true;
+            if (ncomp == 3 && !folder_is_chapter(uc, ul))
+                return true;
+        }
         /* manga/<series>/<chapter>/<page>, or a loose chapter directly
          * on the shelf manga/<chapter>/<page>: unit is the chapter
          * folder. Deeper nesting (a volume folder above chapters) uses
@@ -367,15 +488,16 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                  * series: step one more up. */
                 const char *pc = prev2;
                 size_t pl0 = prev2_len;
-                if (pc && pl0 >= 3 && (memcmp(pc, "Vol", 3) == 0 ||
-                                       memcmp(pc, "vol", 3) == 0 ||
-                                       memcmp(pc, "VOL", 3) == 0) &&
-                    (pl0 == 3 || pc[3] == '.' || pc[3] == ' ' ||
-                     pc[3] == '-' || pc[3] == '_' ||
-                     (pc[3] >= '0' && pc[3] <= '9')) &&
-                    prev3) {
+                int32_t pvol = pc ? volume_folder(pc, pl0) : -1;
+                if (pvol >= 0 && prev3) {
+                    /* Series is above the volume folder; keep the
+                     * volume number (discarding it sorted Vol.02
+                     * Ch.1 before Vol.01 Ch.2, and "Volume 01" /
+                     * "v03" parents merged different series). */
                     pc = prev3;
                     pl0 = prev3_len;
+                    if (r->vol_x100 < 0) { /* set after fill below */ }
+                    parent_vol = pvol;
                 }
                 if (pc) {
                     copy_trunc_utf8(parent, sizeof(parent), pc, pl0);
@@ -387,11 +509,16 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                 b->dropped++;
                 return false;
             }
+            if (r->vol_x100 < 0 && parent_vol >= 0)
+                r->vol_x100 = parent_vol;
             r->flags |= PICCO_LIBIDX_F_PAGES;
         }
         if (r->pages < UINT16_MAX)
             r->pages++;
-    } else if (is_book_file(last, last_len, manga)) {
+    } else if (is_book_file(last, last_len, manga) ||
+               (books && !memchr(last, '.', last_len))) {
+        /* Extensionless books list/open on the shelf (text reader),
+         * so they index too; a dotted unknown extension does not. */
         /* A book file, or a .cbz chapter on either shelf. */
         size_t pool_snap = b->pool_len;
         r = unit_rec(b, path, len, &created);
@@ -399,11 +526,25 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
             b->dropped++;
             return false;
         }
+        if (!created) {
+            /* Duplicate manifest entry for the same book file:
+             * counting its size again inflates the record. */
+            if (e->added_ts > r->added_ts) r->added_ts = e->added_ts;
+            return true;
+        }
         if (created) {
             copy_trunc_utf8(name, sizeof(name), last, last_len);
             const char *par = NULL;
             if (ncomp >= 3) { /* folder above the file may name a series */
-                copy_trunc_utf8(parent, sizeof(parent), prev, prev_len);
+                const char *pc = prev;
+                size_t pl0 = prev_len;
+                int32_t pvol = volume_folder(pc, pl0);
+                if (pvol >= 0 && prev2) {
+                    pc = prev2;
+                    pl0 = prev2_len;
+                    parent_vol = pvol;
+                }
+                copy_trunc_utf8(parent, sizeof(parent), pc, pl0);
                 par = parent;
             }
             picco_lib_kind_t kind = manga ? PICCO_LIB_KIND_MANGA
@@ -413,6 +554,8 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                 b->dropped++;
                 return false;
             }
+            if (r->vol_x100 < 0 && parent_vol >= 0)
+                r->vol_x100 = parent_vol;
         }
     } else {
         return true; /* cover art, metadata, stray files: not units */
@@ -438,8 +581,11 @@ static int rec_cmp(const picco_libidx_rec_t *a, const picco_libidx_rec_t *c)
         return a_series ? -1 : 1; /* series groups before standalones */
     if (a_series && a->series_id != c->series_id) {
         /* Display-name order; series_id breaks normalized-key ties. */
-        int d = strcmp(s_sort_b->pool + a->series_off,
-                       s_sort_b->pool + c->series_off);
+        /* Case-folded: case-sensitive compare split one series
+         * ("Gantz"/"gantz") around another and sorted "berserk"
+         * after "Zebra". */
+        int d = ci_strcmp(s_sort_b->pool + a->series_off,
+                          s_sort_b->pool + c->series_off);
         if (d)
             return d;
         return a->series_id < c->series_id ? -1 : 1;
@@ -454,8 +600,8 @@ static int rec_cmp(const picco_libidx_rec_t *a, const picco_libidx_rec_t *c)
     int32_t cc = c->chapter_x100 < 0 ? INT32_MAX : c->chapter_x100;
     if (ac != cc)
         return ac < cc ? -1 : 1;
-    int d = strcmp(s_sort_b->pool + a->title_off,
-                   s_sort_b->pool + c->title_off);
+    int d = ci_strcmp(s_sort_b->pool + a->title_off,
+                      s_sort_b->pool + c->title_off);
     if (d)
         return d;
     return strcmp(s_sort_b->pool + a->path_off, s_sort_b->pool + c->path_off);
@@ -463,6 +609,7 @@ static int rec_cmp(const picco_libidx_rec_t *a, const picco_libidx_rec_t *c)
 
 void picco_libidx_sort(picco_libidx_builder_t *b)
 {
+    if (!b || !b->recs) return;
     /* Insertion sort: index builds are incremental-ish and mostly
      * pre-grouped by the manifest; n is thousands, worst case still
      * well under a second, and it needs no scratch or qsort_r. */
@@ -477,6 +624,21 @@ void picco_libidx_sort(picco_libidx_builder_t *b)
         b->recs[j] = tmp;
     }
     s_sort_b = NULL;
+    /* Slots pointed at pre-sort indices: an add after sort probed
+     * the wrong records and duplicated an existing unit. Rebuild. */
+    if (b->slots && b->slot_cap) {
+        memset(b->slots, 0xff, b->slot_cap * sizeof(*b->slots));
+        size_t mask = b->slot_cap - 1;
+        for (size_t i = 0; i < b->rec_count; i++) {
+            size_t at = b->recs[i].path_hash & mask;
+            size_t probe = 0;
+            while (probe < b->slot_cap && b->slots[at] != UINT32_MAX) {
+                at = (at + 1) & mask;
+                probe++;
+            }
+            if (probe < b->slot_cap) b->slots[at] = (uint32_t)i;
+        }
+    }
 }
 
 static const picco_libidx_rec_t *s_recent_recs;
@@ -509,6 +671,7 @@ void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
 
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
 {
+    if (!b || !b->recs) return 0;
     size_t n = 0;
     for (size_t i = 0; i < b->rec_count; ++i) {
         if (!b->recs[i].series_id)
@@ -526,6 +689,7 @@ size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
 
 size_t picco_libidx_serialized_size(const picco_libidx_builder_t *b)
 {
+    if (!b) return 0;
     return LIBIDX_HEADER_LEN + b->rec_count * sizeof(picco_libidx_rec_t) +
            b->pool_len;
 }
@@ -548,13 +712,27 @@ size_t picco_libidx_serialize(const picco_libidx_builder_t *b,
     memcpy(out + LIBIDX_HEADER_LEN +
                b->rec_count * sizeof(picco_libidx_rec_t),
            b->pool, b->pool_len);
+    /* CRC over records+pool in the reserved header word. Old
+     * readers ignore it; new readers verify when nonzero (an
+     * index written before CRC existed has 0 and still opens,
+     * guarded by the record sanity checks in open). */
+    uint32_t crc = libidx_crc32(out + LIBIDX_HEADER_LEN,
+                                need - LIBIDX_HEADER_LEN, 0);
+    if (crc == 0) crc = 1;
+    memcpy(out + 7 * sizeof(uint32_t), &crc, sizeof(crc));
     return need;
 }
 
 bool picco_libidx_open(const uint8_t *buf, size_t len,
                        picco_libidx_view_t *view)
 {
-    if (!buf || !view || len < LIBIDX_HEADER_LEN)
+    if (!view) return false;
+    memset(view, 0, sizeof(*view)); /* never leave a usable-looking view */
+    if (!buf || len < LIBIDX_HEADER_LEN)
+        return false;
+    /* Records are cast in place: an unaligned buffer is UB and
+     * faults on ESP32 unaligned loads. */
+    if ((uintptr_t)buf & 3u)
         return false;
     uint32_t hdr[8];
     memcpy(hdr, buf, sizeof(hdr));
@@ -578,7 +756,12 @@ bool picco_libidx_open(const uint8_t *buf, size_t len,
     view->pool_len = pool_len;
     view->built_seq = hdr[5];
     if (view->pool[0] != '\0' || view->pool[pool_len - 1] != '\0')
-        return false;
+        goto fail;
+    if (hdr[7] != 0 &&
+        libidx_crc32(buf + LIBIDX_HEADER_LEN, len - LIBIDX_HEADER_LEN, 0) != hdr[7] &&
+        !(hdr[7] == 1 &&
+          libidx_crc32(buf + LIBIDX_HEADER_LEN, len - LIBIDX_HEADER_LEN, 0) == 0))
+        goto fail;
     for (size_t i = 0; i < rec_count; ++i) {
         const picco_libidx_rec_t *r = &view->recs[i];
         const uint32_t offs[5] = { r->title_off, r->series_off,
@@ -586,10 +769,23 @@ bool picco_libidx_open(const uint8_t *buf, size_t len,
         for (int k = 0; k < 5; ++k) {
             if (offs[k] >= pool_len ||
                 !memchr(view->pool + offs[k], '\0', pool_len - offs[k]))
-                return false;
+                goto fail;
         }
+        /* Record sanity: a corrupt record must not reach the
+         * finished/delete lane with a borrowed path. */
+        if ((r->kind != PICCO_LIB_KIND_MANGA &&
+             r->kind != PICCO_LIB_KIND_BOOK) ||
+            r->progress_pct > 100 || r->vol_x100 < -1 ||
+            r->chapter_x100 < -1 || !view->pool[r->path_off] ||
+            (r->flags & ~(PICCO_LIBIDX_F_SPECIAL | PICCO_LIBIDX_F_LANG_EN |
+                          PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV |
+                          PICCO_LIBIDX_F_NEW | PICCO_LIBIDX_F_PAGES)))
+            goto fail;
     }
     return true;
+fail:
+    memset(view, 0, sizeof(*view));
+    return false;
 }
 
 const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
