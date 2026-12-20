@@ -65,6 +65,27 @@ int main(void)
     assert(!picco_stats_trash_parse("news-1766000000-a/b.txt",
                                     lib, sizeof(lib), &rest, NULL));
     assert(!picco_stats_trash_parse(NULL, lib, sizeof(lib), &rest, NULL));
+    /* Pending turns counted while NVS was unreadable merge back. */
+    {
+        uint32_t td = 10, tt = 100;
+        int32_t dy = 20001;
+        picco_stats_merge_pending(&td, &tt, &dy, 3, 3, 20001);
+        assert(td == 13 && tt == 103 && dy == 20001);
+        /* Pending day newer: stored "today" was yesterday's. */
+        td = 10; tt = 100; dy = 20001;
+        picco_stats_merge_pending(&td, &tt, &dy, 2, 5, 20002);
+        assert(td == 2 && tt == 105 && dy == 20002);
+        /* Unset-clock pending turns join the stored day. */
+        td = 10; tt = 100; dy = 20001;
+        picco_stats_merge_pending(&td, &tt, &dy, 4, 4, 0);
+        assert(td == 14 && tt == 104 && dy == 20001);
+        /* Saturates instead of wrapping. */
+        td = PICCO_STATS_PAGES_MAX; tt = PICCO_STATS_PAGES_MAX; dy = 1;
+        picco_stats_merge_pending(&td, &tt, &dy, 9, 9, 1);
+        assert(td == PICCO_STATS_PAGES_MAX &&
+               tt == PICCO_STATS_PAGES_MAX);
+        picco_stats_merge_pending(NULL, &tt, &dy, 1, 1, 1);  /* no crash */
+    }
     puts("stats ok");
     return 0;
 }

@@ -86,6 +86,7 @@ extern "C" {
 #include "cJSON.h"
 #include "picco_icons.h"
 
+#include <cerrno>
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
@@ -713,6 +714,8 @@ static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
 static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC (synced folder) */
 static bool s_comic_src_loaded = false;
+static bool s_comic_src_dirty = false; /* toggled, save failed: RAM
+                                        * wins over a retry load */
 static int s_smbc_at = 0;              /* SMBC index, 0 = newest */
 static char s_smbc_name[128] = {0};    /* shown strip filename: indices shift on sync */
 static bool s_comic_zoom = false;
@@ -878,9 +881,13 @@ struct RedditRead { char key[24]; char title[64]; };
 static EXT_RAM_BSS_ATTR RedditRead s_reddit_read[128];
 static int s_reddit_read_count = 0;
 static bool s_reddit_read_loaded = false;
+static bool s_reddit_read_no_save = false; /* partial/failed load:
+                                            * rewrite would clobber */
+static int64_t s_reddit_read_retry_us = 0;
 static char s_reddit_after[24] = "";   /* endless pagination cursor */
 static int s_reddit_sort = 0;          /* 0 Top today, 1 Recent, 2 Hot */
 static bool s_reddit_sort_loaded = false;
+static bool s_reddit_sort_dirty = false; /* changed, save failed */
 static int64_t s_reddit_clear_armed_until_us = 0;
 
 static void reddit_post_key(const picco_reddit_post_t &post, char *out,
@@ -898,7 +905,7 @@ static void reddit_post_key(const picco_reddit_post_t &post, char *out,
  * overwrite), so evictions/compaction actually persist. */
 static void reddit_read_rewrite(void)
 {
-    if (!picco_sd_mounted()) return;
+    if (!picco_sd_mounted() || s_reddit_read_no_save) return;
     mkdir("/sdcard/.picco_state", 0777);
     const char *path = "/sdcard/.picco_state/reddit-read.txt";
     char tmp[80], bak[80];
@@ -923,15 +930,32 @@ static void reddit_read_rewrite(void)
 }
 static void reddit_read_load(void)
 {
-    if (s_reddit_read_loaded && s_reddit_sort_loaded) return;
-    if (!s_reddit_sort_loaded) {
-        s_reddit_sort_loaded = true;
+    if (s_reddit_sort_dirty) {
+        /* Sort changed but its save failed: retry the save, never
+         * let a retry load revert Harry's pick. */
         nvs_handle_t h;
-        if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
-            uint8_t v = 0;
-            if (nvs_get_u8(h, "reddit_sort", &v) == ESP_OK && v <= 2)
-                s_reddit_sort = v;
+        if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+            s_reddit_sort_dirty =
+                !(nvs_set_u8(h, "reddit_sort",
+                             (uint8_t)s_reddit_sort) == ESP_OK &&
+                  nvs_commit(h) == ESP_OK);
             nvs_close(h);
+            if (!s_reddit_sort_dirty) s_reddit_sort_loaded = true;
+        }
+    } else if (!s_reddit_sort_loaded) {
+        /* Latch only on a reliable read: a transient NVS error
+         * used to pin Top-today for the whole boot. */
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            uint8_t v = 0;
+            err = nvs_get_u8(h, "reddit_sort", &v);
+            if (err == ESP_OK && v <= 2) s_reddit_sort = v;
+            if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
+                s_reddit_sort_loaded = true;
+            nvs_close(h);
+        } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+            s_reddit_sort_loaded = true;   /* fresh namespace */
         }
         picco_reddit_set_sort(s_reddit_sort);
     }
@@ -940,11 +964,55 @@ static void reddit_read_load(void)
      * the whole boot, or read posts resurrect after remount and a
      * later rewrite clobbers the real file with the RAM subset. */
     if (!picco_sd_mounted()) return;
-    s_reddit_read_loaded = true;
+    if (s_reddit_read_no_save &&
+        esp_timer_get_time() < s_reddit_read_retry_us)
+        return;   /* failed load: retry at most every 30 s */
+    bool retrying = s_reddit_read_no_save;
+    /* Marks made while blocked live in RAM (and appended to the
+     * file); snapshot them so the stored lane can load underneath
+     * and the RAM marks merge back on top, newest last. */
+    RedditRead *ram = nullptr;
+    int ram_n = 0;
+    if (retrying && s_reddit_read_count > 0) {
+        ram = (RedditRead *)heap_caps_malloc(
+            sizeof(RedditRead) * 128, MALLOC_CAP_SPIRAM);
+        if (!ram) {   /* cannot merge safely: stay blocked */
+            s_reddit_read_retry_us = esp_timer_get_time() + 30000000LL;
+            return;
+        }
+        memcpy(ram, s_reddit_read, sizeof(RedditRead) * 128);
+        ram_n = s_reddit_read_count;
+    }
     FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "rb");
-    if (!f)  /* crash mid-rewrite parks the lane in .bak */
+    int open_errno = f ? 0 : errno;
+    if (!f) {   /* crash mid-rewrite parks the lane in .bak */
         f = fopen("/sdcard/.picco_state/reddit-read.txt.bak", "rb");
-    if (!f) return;
+        if (!f && errno == ENOENT && open_errno == ENOENT) {
+            /* Genuinely no lane yet: fresh, saveable. RAM marks
+             * (appended while blocked) are the whole lane. */
+            s_reddit_read_loaded = true;
+            s_reddit_read_no_save = false;
+            free(ram);
+            if (ram_n) reddit_read_rewrite();  /* RAM marks persist */
+            return;
+        }
+        if (!f) open_errno = errno;
+    }
+    if (!f) {
+        /* Transient SD error, not a fresh lane: keep the RAM
+         * stand-in, block rewrites, retry in 30 s. Latching empty
+         * here resurrected every read post and the next eviction
+         * rewrite clobbered the real file with the RAM subset. */
+        if (!s_reddit_read_no_save)
+            ESP_LOGW("picco.hub", "reddit read load error %d: not "
+                                  "saving over the stored lane",
+                     open_errno);
+        s_reddit_read_no_save = true;
+        s_reddit_read_retry_us = esp_timer_get_time() + 30000000LL;
+        free(ram);
+        return;
+    }
+    s_reddit_read_count = 0;
     char line[112];
     bool compact = false;
     int scanned = 0;
@@ -989,8 +1057,41 @@ static void reddit_read_load(void)
         trim_utf8_tail(s_reddit_read[s_reddit_read_count].title);
         s_reddit_read_count++;
     }
+    bool read_err = ferror(f) != 0;
     fclose(f);
-    if (compact) reddit_read_rewrite();
+    if (read_err) {
+        /* Partial lane: show it, but rewrites stay blocked and
+         * the load retries; RAM marks merge on the retry. */
+        if (!s_reddit_read_no_save)
+            ESP_LOGW("picco.hub", "reddit read load truncated: not "
+                                  "saving over the stored lane");
+        s_reddit_read_no_save = true;
+        s_reddit_read_retry_us = esp_timer_get_time() + 30000000LL;
+        free(ram);
+        return;
+    }
+    s_reddit_read_loaded = true;
+    s_reddit_read_no_save = false;
+    for (int i = 0; i < ram_n; i++) {
+        /* RAM marks are newest: dedupe to the newest slot. */
+        for (int j = 0; j < s_reddit_read_count; j++) {
+            if (strcmp(s_reddit_read[j].key, ram[i].key) == 0) {
+                memmove(&s_reddit_read[j], &s_reddit_read[j + 1],
+                        (s_reddit_read_count - j - 1) *
+                            sizeof(RedditRead));
+                s_reddit_read_count--;
+                break;
+            }
+        }
+        if (s_reddit_read_count >= 128) {
+            memmove(&s_reddit_read[0], &s_reddit_read[1],
+                    127 * sizeof(RedditRead));
+            s_reddit_read_count = 127;
+        }
+        s_reddit_read[s_reddit_read_count++] = ram[i];
+    }
+    free(ram);
+    if (compact || ram_n) reddit_read_rewrite();
 }
 static bool reddit_is_read(const picco_reddit_post_t &post)
 {
@@ -1052,6 +1153,10 @@ static void reddit_clear_read(void)
     s_reddit_clear_armed_until_us = 0;
     reddit_read_load();
     s_reddit_read_count = 0;
+    /* Explicit clear wins even over a blocked load: a retry must
+     * not resurrect the lane Harry just cleared. */
+    s_reddit_read_loaded = true;
+    s_reddit_read_no_save = false;
     remove("/sdcard/.picco_state/reddit-read.txt");
     remove("/sdcard/.picco_state/reddit-read.txt.bak");
     remove("/sdcard/.picco_state/reddit-read.txt.part");
@@ -1721,6 +1826,9 @@ static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
 static uint32_t s_news_read_hashes[128];
 static int s_news_read_count = 0;
 static bool s_news_read_loaded = false;
+static bool s_news_read_no_save = false; /* failed/partial load:
+                                          * save would clobber */
+static int64_t s_news_read_retry_us = 0;
 static bool s_news_lanes_view = false;
 static int s_news_topic_filter = 0;  /* PICCO_NEWS_TOPIC_* on unread lane */
 static bool s_news_2min = false;     /* top-5 unread, big text (Harry) */
@@ -1927,6 +2035,13 @@ static int s_streak = 0;        /* days in a row with reading */
 static int effective_streak(void);  /* 0 once a day has been missed */
 static void dash_award_read_day(void);  /* Dash World XP for a reading day */
 static uint32_t s_last_read_day = 0;
+static bool s_streak_loaded = false;
+static bool s_streak_no_save = false;  /* load hiccup: a RAM streak
+                                        * of 1 must not wipe stored */
+static int64_t s_streak_retry_us = 0;
+static uint32_t s_streak_pending_day = 0;  /* latest read while blocked */
+static uint32_t s_streak_pending_first = 0;
+static int s_streak_pending_days = 0;
 static bool s_pair_face = false;   /* the face is up for a pairing prompt */
 static HubPage s_open_target = HUB_TEXT_READ;
 static int s_open_frame = 0;
@@ -2410,6 +2525,98 @@ static void remember_progress(void)
     }
 }
 
+/* Resume-state load latch guard: a transient NVS error at boot
+ * used to leave defaults in RAM, and the first save_ui_state
+ * (enter_page calls it on every navigation) overwrote the stored
+ * Continue doc, view prefs and frontlight level with those
+ * defaults. Now the loaded RAM values are snapshotted, and the
+ * first save that can read the store back merges: fields Harry
+ * changed since the failed load win, unchanged fields take the
+ * stored values. While the store stays unreadable, saves are
+ * skipped entirely (stale resume beats wiped resume). */
+struct UiSnap {
+    uint8_t lib;
+    char dir[192];
+    int16_t lfocus;
+    uint8_t hfocus;
+    char doc[192];
+    char title[64];
+    uint8_t manga;
+    int16_t mpage;
+    int16_t pct;
+    int32_t left;
+    uint8_t fl;
+    char app[96];
+    uint8_t subret;
+    uint8_t bview, bhide, mhide, mcomp;
+};
+static bool s_ui_no_save = false;
+static UiSnap s_ui_snap;
+
+static UiSnap ui_snap_current(void)
+{
+    UiSnap o = {};
+    o.lib = (uint8_t)s_cur_lib;
+    strlcpy(o.dir, s_cur_dir, sizeof(o.dir));
+    o.lfocus = (int16_t)s_list_focus;
+    o.hfocus = (uint8_t)s_home_focus;
+    strlcpy(o.doc, s_doc_path, sizeof(o.doc));
+    strlcpy(o.title, s_doc_title, sizeof(o.title));
+    o.manga = s_doc_manga ? 1 : 0;
+    o.mpage = (int16_t)s_manga_page_saved;
+    o.pct = (int16_t)s_doc_pct;
+    o.left = s_doc_left_chars;
+    o.fl = s_fl_level;
+    strlcpy(o.app, s_resume_app, sizeof(o.app));
+    o.subret = (uint8_t)s_current_sub_return;
+    o.bview = s_books_view;
+    o.bhide = s_books_hide_read ? 1 : 0;
+    o.mhide = s_manga_hide_read ? 1 : 0;
+    o.mcomp = s_manga_compact ? 1 : 0;
+    return o;
+}
+
+/* Read the stored resume fields into o, seeded from the snapshot
+ * so a missing/corrupt key keeps the snapshot value instead of a
+ * bare default. Returns false when the store could not be read
+ * reliably (transient error, not a fresh namespace). */
+static bool ui_state_read_stored(UiSnap &o)
+{
+    o = s_ui_snap;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &h);
+    if (err != ESP_OK) return err == ESP_ERR_NVS_NOT_FOUND;
+    bool transient = false;
+    auto note = [&](esp_err_t e) {
+        if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND &&
+            e != ESP_ERR_NVS_INVALID_LENGTH)
+            transient = true;
+    };
+    note(nvs_get_u8(h, "lib", &o.lib));
+    size_t len = sizeof(o.dir);
+    note(nvs_get_str(h, "dir", o.dir, &len));
+    note(nvs_get_i16(h, "lfocus", &o.lfocus));
+    note(nvs_get_u8(h, "hfocus", &o.hfocus));
+    len = sizeof(o.doc);
+    note(nvs_get_str(h, "doc", o.doc, &len));
+    len = sizeof(o.title);
+    note(nvs_get_str(h, "title", o.title, &len));
+    note(nvs_get_u8(h, "manga", &o.manga));
+    note(nvs_get_i16(h, "mpage", &o.mpage));
+    note(nvs_get_i16(h, "pct", &o.pct));
+    note(nvs_get_i32(h, "left", &o.left));
+    note(nvs_get_u8(h, "fl", &o.fl));
+    len = sizeof(o.app);
+    note(nvs_get_str(h, "app", o.app, &len));
+    note(nvs_get_u8(h, "subret", &o.subret));
+    note(nvs_get_u8(h, "bview", &o.bview));
+    note(nvs_get_u8(h, "bhide", &o.bhide));
+    note(nvs_get_u8(h, "mhide", &o.mhide));
+    note(nvs_get_u8(h, "mcomp", &o.mcomp));
+    nvs_close(h);
+    return !transient;
+}
+
 static void save_ui_state(void)
 {
     stats_flush_if_dirty();   /* sleep/crash path: keep page counts */
@@ -2431,28 +2638,58 @@ static void save_ui_state(void)
                 sizeof(s_resume_app));
     else
         s_resume_app[0] = '\0';
+    UiSnap w = ui_snap_current();
+    if (s_ui_no_save) {
+        UiSnap stored;
+        if (!ui_state_read_stored(stored)) return;  /* keep stored */
+        /* Unchanged since the failed load: stored wins. Changed:
+         * Harry's session intent wins. */
+        if (w.lib == s_ui_snap.lib) w.lib = stored.lib;
+        if (strcmp(w.dir, s_ui_snap.dir) == 0)
+            strlcpy(w.dir, stored.dir, sizeof(w.dir));
+        if (w.lfocus == s_ui_snap.lfocus) w.lfocus = stored.lfocus;
+        if (w.hfocus == s_ui_snap.hfocus) w.hfocus = stored.hfocus;
+        if (strcmp(w.doc, s_ui_snap.doc) == 0)
+            strlcpy(w.doc, stored.doc, sizeof(w.doc));
+        if (strcmp(w.title, s_ui_snap.title) == 0)
+            strlcpy(w.title, stored.title, sizeof(w.title));
+        if (w.manga == s_ui_snap.manga) w.manga = stored.manga;
+        if (w.mpage == s_ui_snap.mpage) w.mpage = stored.mpage;
+        if (w.pct == s_ui_snap.pct) w.pct = stored.pct;
+        if (w.left == s_ui_snap.left) w.left = stored.left;
+        if (w.fl == s_ui_snap.fl) w.fl = stored.fl;
+        if (strcmp(w.app, s_ui_snap.app) == 0)
+            strlcpy(w.app, stored.app, sizeof(w.app));
+        if (w.subret == s_ui_snap.subret) w.subret = stored.subret;
+        if (w.bview == s_ui_snap.bview) w.bview = stored.bview;
+        if (w.bhide == s_ui_snap.bhide) w.bhide = stored.bhide;
+        if (w.mhide == s_ui_snap.mhide) w.mhide = stored.mhide;
+        if (w.mcomp == s_ui_snap.mcomp) w.mcomp = stored.mcomp;
+        s_ui_no_save = false;
+        ESP_LOGI("picco.hub", "resume state read back; merged");
+    }
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, "page", (uint8_t)p);
-    nvs_set_u8(h, "lib", (uint8_t)s_cur_lib);
-    nvs_set_str(h, "dir", s_cur_dir);
-    nvs_set_i16(h, "lfocus", (int16_t)s_list_focus);
-    nvs_set_u8(h, "hfocus", (uint8_t)s_home_focus);
-    nvs_set_str(h, "doc", s_doc_path);
-    nvs_set_str(h, "title", s_doc_title);
-    nvs_set_u8(h, "manga", s_doc_manga ? 1 : 0);
-    nvs_set_i16(h, "mpage", (int16_t)s_manga_page_saved);
-    nvs_set_i16(h, "pct", (int16_t)s_doc_pct);
-    nvs_set_i32(h, "left", s_doc_left_chars);
-    nvs_set_u8(h, "fl", s_fl_level);
-    nvs_set_str(h, "app", s_resume_app);
-    nvs_set_u8(h, "subret", (uint8_t)s_current_sub_return);
+    nvs_set_u8(h, "lib", w.lib);
+    nvs_set_str(h, "dir", w.dir);
+    nvs_set_i16(h, "lfocus", w.lfocus);
+    nvs_set_u8(h, "hfocus", w.hfocus);
+    nvs_set_str(h, "doc", w.doc);
+    nvs_set_str(h, "title", w.title);
+    nvs_set_u8(h, "manga", w.manga);
+    nvs_set_i16(h, "mpage", w.mpage);
+    nvs_set_i16(h, "pct", w.pct);
+    nvs_set_i32(h, "left", w.left);
+    nvs_set_u8(h, "fl", w.fl);
+    nvs_set_str(h, "app", w.app);
+    nvs_set_u8(h, "subret", w.subret);
     /* Books/manga view prefs (books4): Split/List/Grid + hide-read
      * reset every reboot, so Harry re-picked his view daily. */
-    nvs_set_u8(h, "bview", s_books_view);
-    nvs_set_u8(h, "bhide", s_books_hide_read ? 1 : 0);
-    nvs_set_u8(h, "mhide", s_manga_hide_read ? 1 : 0);
-    nvs_set_u8(h, "mcomp", s_manga_compact ? 1 : 0);
+    nvs_set_u8(h, "bview", w.bview);
+    nvs_set_u8(h, "bhide", w.bhide);
+    nvs_set_u8(h, "mhide", w.mhide);
+    nvs_set_u8(h, "mcomp", w.mcomp);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -3002,8 +3239,11 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
             nvs_handle_t hh;
             uint8_t n = 0;
             if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
-                nvs_get_u8(hh, "hints", &n);
-                if (n < 3) {
+                /* Transient get error must not reset the count
+                 * to 1 and resurrect hints Harry already saw. */
+                esp_err_t herr = nvs_get_u8(hh, "hints", &n);
+                if ((herr == ESP_OK ||
+                     herr == ESP_ERR_NVS_NOT_FOUND) && n < 3) {
                     s_hint_until_us = esp_timer_get_time() + 5000000;
                     nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
                     nvs_commit(hh);
@@ -3026,37 +3266,54 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
 static void load_ui_state(void)
 {
     nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READONLY, &h) != ESP_OK) return;
+    esp_err_t open_err = nvs_open("picco_ui", NVS_READONLY, &h);
+    if (open_err != ESP_OK) {
+        if (open_err != ESP_ERR_NVS_NOT_FOUND) {
+            /* Defaults in RAM must not overwrite stored resume
+             * state on the first save: snapshot + merge there. */
+            s_ui_snap = ui_snap_current();
+            s_ui_no_save = true;
+            ESP_LOGW("picco.hub", "resume load error: not saving "
+                                  "over stored state");
+        }
+        return;
+    }
+    bool transient = false;
+    auto note = [&](esp_err_t e) {
+        if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND &&
+            e != ESP_ERR_NVS_INVALID_LENGTH)
+            transient = true;
+    };
     uint8_t page = HUB_HOME, lib = 0, hf = 0, manga = 0, fl = 50;
     int16_t lf = 0, mpage = 0, pct = -1;
     size_t len;
-    nvs_get_u8(h, "page", &page);
-    nvs_get_u8(h, "lib", &lib);
+    note(nvs_get_u8(h, "page", &page));
+    note(nvs_get_u8(h, "lib", &lib));
     len = sizeof(s_cur_dir);
-    nvs_get_str(h, "dir", s_cur_dir, &len);
-    nvs_get_i16(h, "lfocus", &lf);
-    nvs_get_u8(h, "hfocus", &hf);
+    note(nvs_get_str(h, "dir", s_cur_dir, &len));
+    note(nvs_get_i16(h, "lfocus", &lf));
+    note(nvs_get_u8(h, "hfocus", &hf));
     len = sizeof(s_doc_path);
-    nvs_get_str(h, "doc", s_doc_path, &len);
+    note(nvs_get_str(h, "doc", s_doc_path, &len));
     len = sizeof(s_doc_title);
-    nvs_get_str(h, "title", s_doc_title, &len);
-    nvs_get_u8(h, "manga", &manga);
-    nvs_get_i16(h, "mpage", &mpage);
-    nvs_get_i16(h, "pct", &pct);
-    nvs_get_u8(h, "fl", &fl);
+    note(nvs_get_str(h, "title", s_doc_title, &len));
+    note(nvs_get_u8(h, "manga", &manga));
+    note(nvs_get_i16(h, "mpage", &mpage));
+    note(nvs_get_i16(h, "pct", &pct));
+    note(nvs_get_u8(h, "fl", &fl));
     len = sizeof(s_resume_app);
-    nvs_get_str(h, "app", s_resume_app, &len);
+    note(nvs_get_str(h, "app", s_resume_app, &len));
     uint8_t subret = HUB_APPS;
-    nvs_get_u8(h, "subret", &subret);
+    note(nvs_get_u8(h, "subret", &subret));
     if (subret == HUB_PLAY || subret == HUB_PHOTOS || subret == HUB_JOURNAL)
         s_sub_return = (HubPage)subret;
     int32_t left = -1;
-    nvs_get_i32(h, "left", &left);
+    note(nvs_get_i32(h, "left", &left));
     uint8_t bview = 0, bhide = 0, mhide = 0, mcomp = 0;
-    nvs_get_u8(h, "bview", &bview);
-    nvs_get_u8(h, "bhide", &bhide);
-    nvs_get_u8(h, "mhide", &mhide);
-    nvs_get_u8(h, "mcomp", &mcomp);
+    note(nvs_get_u8(h, "bview", &bview));
+    note(nvs_get_u8(h, "bhide", &bhide));
+    note(nvs_get_u8(h, "mhide", &mhide));
+    note(nvs_get_u8(h, "mcomp", &mcomp));
     s_books_view = bview <= 2 ? bview : 0;
     s_books_hide_read = bhide != 0;
     s_manga_hide_read = mhide != 0;
@@ -3080,6 +3337,14 @@ static void load_ui_state(void)
     s_manga_page_saved = mpage > 0 ? mpage : 0;
     s_doc_pct = pct < -1 ? -1 : pct > 100 ? 100 : pct;
     s_fl_level = !fl ? 50 : fl > 100 ? 100 : fl;
+    if (transient) {
+        /* Snapshot before resume side effects (enter_page saves):
+         * the merge in save_ui_state protects stored fields. */
+        s_ui_snap = ui_snap_current();
+        s_ui_no_save = true;
+        ESP_LOGW("picco.hub", "resume load error: not saving over "
+                              "stored state");
+    }
     s_resume_page = HUB_HOME;
     if (!picco_sd_mounted()) {
         /* Wake to last page even card-out for plain pages. */
@@ -4239,14 +4504,33 @@ static void resolve_smbc_at(void)
 static void open_comics(void)
 {
     enter_page(HUB_COMICS);
-    if (!s_comic_src_loaded) {
-        s_comic_src_loaded = true;
+    if (s_comic_src_dirty) {
+        /* A toggle whose save failed: retry the save, never let a
+         * retry load revert Harry's pick to the stored source. */
         nvs_handle_t h;
-        if (nvs_open("picco_ui", NVS_READONLY, &h) == ESP_OK) {
-            uint8_t v = 0;
-            if (nvs_get_u8(h, "comic_src", &v) == ESP_OK && v <= 1)
-                s_comic_src = v;
+        if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
+            s_comic_src_dirty =
+                !(nvs_set_u8(h, "comic_src", (uint8_t)s_comic_src) ==
+                      ESP_OK &&
+                  nvs_commit(h) == ESP_OK);
             nvs_close(h);
+            if (!s_comic_src_dirty) s_comic_src_loaded = true;
+        }
+    } else if (!s_comic_src_loaded) {
+        /* Latch only on a reliable read (stored value or genuinely
+         * absent): a transient NVS error used to pin the xkcd
+         * default for the whole boot, ignoring the stored source. */
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            uint8_t v = 0;
+            err = nvs_get_u8(h, "comic_src", &v);
+            if (err == ESP_OK && v <= 1) s_comic_src = v;
+            if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
+                s_comic_src_loaded = true;
+            nvs_close(h);
+        } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+            s_comic_src_loaded = true;   /* fresh namespace */
         }
     }
     /* First thing seen is a comic: latest xkcd / newest SMBC.
@@ -4274,6 +4558,8 @@ static void comics_action(int row)
                     nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
+        s_comic_src_dirty = !saved;   /* retried on next Comics open */
+        if (saved) s_comic_src_loaded = true;
         toast(saved ? (s_comic_src == 1 ? "SMBC" : "xkcd")
                     : (s_comic_src == 1 ? "SMBC (not remembered)"
                                          : "xkcd (not remembered)"));
@@ -6161,16 +6447,8 @@ static int effective_streak(void)
     return diff >= 0 && diff <= 1 ? s_streak : 0;   /* future lastday (TZ/clock step) shows 0 */
 }
 
-static void note_reading_today(void)
+static void streak_save(void)
 {
-    uint32_t d = today_ymd();
-    if (!d || d == s_last_read_day) return;
-    if (s_last_read_day && d < s_last_read_day) return;   /* clock stepped back */
-    bool consecutive = s_last_read_day &&
-                       ymd_day_number(d) - ymd_day_number(s_last_read_day) == 1;
-    /* Stored as i16: cap instead of truncating a huge streak. */
-    s_streak = consecutive ? (s_streak >= 32767 ? 32767 : s_streak + 1) : 1;
-    s_last_read_day = d;
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
         bool ok = nvs_set_i16(h, "streak", (int16_t)s_streak) == ESP_OK;
@@ -6179,6 +6457,103 @@ static void note_reading_today(void)
         nvs_close(h);
         if (!ok) ESP_LOGW("picco.hub", "streak save failed");
     }
+}
+
+/* Boot load, retried from note_reading_today after a hiccup: a
+ * transient NVS error used to latch streak 0 / no last day, and
+ * the day's first read then saved streak 1 over Harry's run. */
+static void streak_load(void)
+{
+    if (s_streak_loaded &&
+        (!s_streak_no_save || esp_timer_get_time() < s_streak_retry_us))
+        return;
+    bool ok = true;
+    int streak = 0;
+    uint32_t last_day = 0;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        int16_t st = 0;
+        err = nvs_get_i16(h, "streak", &st);
+        if (err == ESP_OK) streak = st > 0 ? st : 0;
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_u32(h, "lastday", &last_day);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
+    }
+    s_streak_loaded = true;
+    if (!ok) {
+        if (!s_streak_no_save)
+            ESP_LOGW("picco.hub", "streak load error: not saving "
+                                  "over the stored streak");
+        s_streak_no_save = true;
+        s_streak_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
+    s_streak_no_save = false;
+    uint32_t ld = last_day;   /* drop corrupt/implausible stored day */
+    if (ld && (ld < 20250101u || ld > 21001231u || (ld / 100) % 100 < 1 ||
+               (ld / 100) % 100 > 12 || ld % 100 < 1 || ld % 100 > 31)) {
+        last_day = 0;
+        streak = 0;
+    }
+    s_streak = streak;
+    s_last_read_day = last_day;
+    if (s_streak_pending_day) {
+        /* Read while blocked (XP already awarded then): continue
+         * the stored streak if the first blocked day followed the
+         * stored one; blocked days after that each add one. */
+        uint32_t d = s_streak_pending_day;
+        uint32_t first = s_streak_pending_first;
+        int days = s_streak_pending_days;
+        s_streak_pending_day = s_streak_pending_first = 0;
+        s_streak_pending_days = 0;
+        if (d > s_last_read_day) {
+            int add = days;
+            if (s_last_read_day == first) add = days - 1;
+            bool consecutive = s_last_read_day &&
+                (s_last_read_day == first ||
+                 ymd_day_number(first) -
+                         ymd_day_number(s_last_read_day) == 1);
+            int merged = consecutive ? s_streak + add : days;
+            s_streak = merged > 32767 ? 32767 : merged;
+            s_last_read_day = d;
+            streak_save();
+        }
+    }
+}
+
+static void note_reading_today(void)
+{
+    uint32_t d = today_ymd();
+    if (!d || d == s_last_read_day || d == s_streak_pending_day) return;
+    streak_load();   /* a due retry may unblock first */
+    if (d == s_last_read_day) return;
+    if (s_streak_no_save) {
+        /* Don't save a RAM streak of 1 over the stored run; the
+         * pending day merges on recovery. XP still awards once. */
+        if (d > s_streak_pending_day) {
+            if (!s_streak_pending_first ||
+                ymd_day_number(d) -
+                        ymd_day_number(s_streak_pending_day) != 1) {
+                s_streak_pending_first = d;   /* gap: run restarts */
+                s_streak_pending_days = 0;
+            }
+            s_streak_pending_day = d;
+            s_streak_pending_days++;
+            dash_award_read_day();
+        }
+        return;
+    }
+    if (s_last_read_day && d < s_last_read_day) return;   /* clock stepped back */
+    bool consecutive = s_last_read_day &&
+                       ymd_day_number(d) - ymd_day_number(s_last_read_day) == 1;
+    /* Stored as i16: cap instead of truncating a huge streak. */
+    s_streak = consecutive ? (s_streak >= 32767 ? 32767 : s_streak + 1) : 1;
+    s_last_read_day = d;
+    streak_save();
     dash_award_read_day();   /* dash grows by reading: +XP once a day */
 }
 
@@ -8132,12 +8507,16 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             s_reddit_sort = row - 2;
             s_reddit_shown_sub[0] = '\0';  /* old sort != current */
             picco_reddit_set_sort(s_reddit_sort);
+            bool saved = false;
             nvs_handle_t h;
             if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-                nvs_set_u8(h, "reddit_sort", (uint8_t)s_reddit_sort);
-                nvs_commit(h);
+                saved = nvs_set_u8(h, "reddit_sort",
+                                   (uint8_t)s_reddit_sort) == ESP_OK &&
+                        nvs_commit(h) == ESP_OK;
                 nvs_close(h);
             }
+            s_reddit_sort_dirty = !saved;  /* retried on next load */
+            if (saved) s_reddit_sort_loaded = true;
             open_reddit(s_reddit_mode);   /* refetch in new sort */
         }
         return;
@@ -13025,6 +13404,10 @@ static int s_puzzle_streak;
 static uint32_t s_puzzle_done_day;
 static uint32_t s_puzzle_try_day;   /* day of a wrong daily guess */
 static bool s_play_loaded;          /* RAM mirrors NVS; saves are safe */
+static bool s_play_no_save;         /* load hiccup: RAM stand-in,
+                                     * never overwrite stored play */
+static bool s_play_dirty;           /* earned while blocked */
+static int64_t s_play_retry_us;
 static uint8_t *s_draw_bits;    /* PSRAM canvas */
 static int s_draw_pen = 3;      /* brush radius */
 static bool s_draw_erase;
@@ -13039,22 +13422,92 @@ static int64_t s_draw_load_armed_until_us;
 #define DRAW_X 20
 #define DRAW_Y 150
 
+static void play_nvs_save(void);
 static void play_nvs_load(void)
 {
+    /* Transient NVS error: keep playing in RAM with saving blocked
+     * (retried every 30 s) instead of latching zero best/streak
+     * that the next save would write over the stored ones. On
+     * recovery the RAM best wins by max; a puzzle day earned while
+     * blocked is newer than stored and wins, with its streak
+     * continued from a stored yesterday. */
+    if (s_play_loaded &&
+        (!s_play_no_save || esp_timer_get_time() < s_play_retry_us))
+        return;
+    bool retrying = s_play_loaded && s_play_no_save;
+    int ram_best = s_says_best, ram_streak = s_puzzle_streak;
+    uint32_t ram_done = s_puzzle_done_day, ram_try = s_puzzle_try_day;
+    bool ok = true;
+    int best = 0, streak = 0;
+    uint32_t done_day = 0, try_day = 0;
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return;
-    int32_t v = 0;
-    if (nvs_get_i32(h, "says_best", &v) == ESP_OK) {
-        int best = v < 0 ? 0 : (v > 100000000 ? 100000000 : (int)v);
-        if (best > s_says_best) s_says_best = best;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        int32_t v = 0;
+        err = nvs_get_i32(h, "says_best", &v);
+        if (err == ESP_OK)
+            best = v < 0 ? 0 : (v > 100000000 ? 100000000 : (int)v);
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_i32(h, "puz_streak", &v);
+        if (err == ESP_OK)
+            streak = v < 0 ? 0 : (v > 36500 ? 36500 : (int)v);
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_u32(h, "puz_day", &done_day);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_u32(h, "puz_try", &try_day);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
     }
-    if (nvs_get_i32(h, "puz_streak", &v) == ESP_OK)
-        s_puzzle_streak = v < 0 ? 0 : (v > 36500 ? 36500 : (int)v);
-    uint32_t d = 0;
-    if (nvs_get_u32(h, "puz_day", &d) == ESP_OK) s_puzzle_done_day = d;
-    if (nvs_get_u32(h, "puz_try", &d) == ESP_OK) s_puzzle_try_day = d;
-    nvs_close(h);
     s_play_loaded = true;
+    if (!ok) {
+        if (!s_play_no_save)
+            ESP_LOGW("picco.hub", "play load error: not saving over "
+                                  "the stored best/streak");
+        s_play_no_save = true;
+        s_play_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
+    s_play_no_save = false;
+    s_says_best = best;
+    s_puzzle_streak = streak;
+    s_puzzle_done_day = done_day;
+    s_puzzle_try_day = try_day;
+    if (retrying && s_play_dirty) {
+        if (ram_best > s_says_best) s_says_best = ram_best;
+        if (ram_try > s_puzzle_try_day) s_puzzle_try_day = ram_try;
+        if (ram_done > s_puzzle_done_day) {
+            /* RAM solved a newer day from a zero base; if the
+             * stored day was the day before, the streak continues
+             * from it instead of restarting at the RAM value. */
+            struct tm lt = {};
+            time_t now = time(nullptr);
+            localtime_r(&now, &lt);
+            uint32_t today = (uint32_t)((lt.tm_year + 1900) * 10000 +
+                                        (lt.tm_mon + 1) * 100 +
+                                        lt.tm_mday);
+            int cont = ram_streak;
+            if (ram_done == today && s_puzzle_done_day != 0) {
+                time_t y = now - 86400;
+                struct tm yt = {};
+                localtime_r(&y, &yt);
+                uint32_t yday = (uint32_t)((yt.tm_year + 1900) * 10000 +
+                                           (yt.tm_mon + 1) * 100 +
+                                           yt.tm_mday);
+                if (s_puzzle_done_day == yday && streak < 36500 &&
+                    streak + 1 > cont)
+                    cont = streak + 1;
+            }
+            s_puzzle_streak = cont;
+            s_puzzle_done_day = ram_done;
+        } else if (ram_done == s_puzzle_done_day &&
+                   ram_streak > s_puzzle_streak) {
+            s_puzzle_streak = ram_streak;
+        }
+        s_play_dirty = false;
+        play_nvs_save();   /* merged values land at once */
+    }
 }
 static void play_nvs_save(void)
 {
@@ -13062,6 +13515,11 @@ static void play_nvs_save(void)
     if (s_says_best > 100000000) s_says_best = 100000000;
     if (s_puzzle_streak < 0) s_puzzle_streak = 0;
     if (s_puzzle_streak > 36500) s_puzzle_streak = 36500;
+    if (s_play_no_save) {
+        s_play_dirty = true;   /* merge on recovery, don't clobber */
+        play_nvs_load();       /* a due retry may unblock first */
+        return;
+    }
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -14473,6 +14931,11 @@ static void highlights_load(void)
 static uint32_t s_pages_today = 0, s_pages_total = 0;
 static int32_t s_pages_day = 0;
 static bool s_stats_loaded = false, s_stats_dirty = false;
+static bool s_stats_no_save = false;  /* load hiccup: RAM counters
+                                       * must not wipe stored ones */
+static int64_t s_stats_retry_us = 0;
+static uint32_t s_stats_pending_today = 0, s_stats_pending_total = 0;
+static int32_t s_stats_pending_day = 0;
 /* Local calendar day (Harry's midnight, not UTC's 4 p.m. flip);
  * 0 while the clock is unset. */
 static int32_t stats_today_day(void)
@@ -14493,23 +14956,67 @@ static void stats_roll_day(void)
         s_stats_dirty = true;
     }
 }
+static void stats_save(void);
 static void stats_load(void)
 {
-    if (s_stats_loaded) return;   /* reopening Stats must not reload
-                                   * stale NVS over unsaved turns */
-    s_stats_loaded = true;
+    /* Transient NVS error: keep counting in RAM with saving blocked
+     * (retried every 30 s) instead of latching zero counters that
+     * the next save would write over Harry's lifetime total. Turns
+     * counted while blocked merge onto the stored counters on
+     * recovery (picco_stats_merge_pending). */
+    if (s_stats_loaded &&
+        (!s_stats_no_save || esp_timer_get_time() < s_stats_retry_us))
+        return;   /* reopening Stats must not reload stale NVS over
+                   * unsaved turns */
+    bool retrying = s_stats_loaded && s_stats_no_save;
+    bool ok = true;
+    uint32_t today = 0, total = 0;
+    int32_t day = 0;
     nvs_handle_t h;
-    if (nvs_open("picco_stats", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, "today", &s_pages_today);
-        nvs_get_u32(h, "total", &s_pages_total);
-        nvs_get_i32(h, "day", &s_pages_day);
+    esp_err_t err = nvs_open("picco_stats", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u32(h, "today", &today);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_u32(h, "total", &total);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        err = nvs_get_i32(h, "day", &day);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) ok = false;
         nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ok = false;
     }
-    picco_stats_sanitize(&s_pages_today, &s_pages_total);
+    s_stats_loaded = true;
+    if (!ok) {
+        if (!s_stats_no_save)
+            ESP_LOGW("picco.hub", "stats load error: not saving over "
+                                  "the stored counters");
+        s_stats_no_save = true;
+        s_stats_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
+    s_stats_no_save = false;
+    picco_stats_sanitize(&today, &total);
+    s_pages_today = today;
+    s_pages_total = total;
+    s_pages_day = day;
+    if (retrying && s_stats_pending_total) {
+        picco_stats_merge_pending(&s_pages_today, &s_pages_total,
+                                  &s_pages_day, s_stats_pending_today,
+                                  s_stats_pending_total,
+                                  s_stats_pending_day);
+        s_stats_pending_today = s_stats_pending_total = 0;
+        s_stats_pending_day = 0;
+        s_stats_dirty = true;
+    }
     stats_roll_day();
+    if (s_stats_dirty) stats_save();   /* merged turns land at once */
 }
 static void stats_save(void)
 {
+    if (s_stats_no_save) {
+        stats_load();   /* a due retry may unblock saving first */
+        if (s_stats_no_save) return;   /* dirty stays: flush retries */
+    }
     nvs_handle_t h;
     if (nvs_open("picco_stats", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW("picco.hub", "stats save failed (open)");
@@ -14533,6 +15040,15 @@ static void note_page_turn(void)
     stats_roll_day();   /* crossed local midnight mid-book */
     s_pages_today = picco_stats_bump(s_pages_today);
     s_pages_total = picco_stats_bump(s_pages_total);
+    if (s_stats_no_save) {   /* merge these onto stored on recovery */
+        int32_t today = stats_today_day();
+        if (today > 0 && s_stats_pending_day > 0 &&
+            today != s_stats_pending_day)
+            s_stats_pending_today = 0;   /* crossed midnight blocked */
+        if (today > 0) s_stats_pending_day = today;
+        s_stats_pending_today = picco_stats_bump(s_stats_pending_today);
+        s_stats_pending_total = picco_stats_bump(s_stats_pending_total);
+    }
     s_stats_dirty = true;
     if (s_pages_total % 10 == 0) stats_save();   /* NVS wear: every 10 */
     /* Crash recovery same page: resume state refreshed on turns too,
@@ -16590,10 +17106,18 @@ static void news_save_state(void)
     news_save_pos();
 }
 
-static char *news_read_one(const char *path)
+/* *missing (when given) is set only for a genuinely absent or
+ * empty file: callers that rewrite the file must tell that apart
+ * from a transient SD/OOM failure, or a failed load latches empty
+ * state and the next save clobbers the stored copy. */
+static char *news_read_one(const char *path, bool *missing = nullptr)
 {
+    if (missing) *missing = false;
     FILE *f = fopen(path, "rb");
-    if (!f) return nullptr;
+    if (!f) {
+        if (missing && errno == ENOENT) *missing = true;
+        return nullptr;
+    }
     char *buf = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) { fclose(f); return nullptr; }
@@ -16602,7 +17126,11 @@ static char *news_read_one(const char *path)
      * but a truncated history body would adopt as-is). */
     if (fseek(f, 0, SEEK_END) != 0) { free(buf); fclose(f); return nullptr; }
     long sz = ftell(f);
-    if (sz <= 0 || sz >= NEWS_ARCHIVE_MAX ||
+    if (sz == 0) {   /* empty state file: genuinely nothing stored */
+        if (missing) *missing = true;
+        free(buf); fclose(f); return nullptr;
+    }
+    if (sz < 0 || sz >= NEWS_ARCHIVE_MAX ||
         fseek(f, 0, SEEK_SET) != 0) {
         free(buf); fclose(f); return nullptr;
     }
@@ -16616,13 +17144,16 @@ static char *news_read_one(const char *path)
 /* Crash mid-swap parks the only copy in .bak (main renamed away,
  * .part not yet in): fall back to it instead of losing the
  * archive/history/position/prefs until the next batch. */
-static char *news_read_file(const char *path)
+static char *news_read_file(const char *path, bool *missing = nullptr)
 {
-    char *buf = news_read_one(path);
+    bool main_missing = false, bak_missing = false;
+    char *buf = news_read_one(path, &main_missing);
     if (buf) return buf;
     char bak[128];
     snprintf(bak, sizeof(bak), "%s.bak", path);
-    return news_read_one(bak);
+    buf = news_read_one(bak, &bak_missing);
+    if (missing) *missing = !buf && main_missing && bak_missing;
+    return buf;
 }
 
 /* Once per boot: restore archive + page + history from SD so
@@ -16785,9 +17316,14 @@ static int news_archive_count(void)
     return s_news_archive ? picco_news_article_count(s_news_archive) : 0;
 }
 
+static void news_read_load(void);
 static void news_read_save(void)
 {
     if (!picco_sd_mounted()) return;
+    if (s_news_read_no_save) {
+        news_read_load();   /* a due retry may unblock saving first */
+        if (s_news_read_no_save) return;
+    }
     mkdir("/sdcard/.picco_state", 0777);
     char buf[128 * 10];
     buf[0] = '\0';
@@ -16803,9 +17339,37 @@ static void news_read_save(void)
 static void news_read_load(void)
 {
     if (s_news_read_loaded || !picco_sd_mounted()) return;
+    if (s_news_read_no_save &&
+        esp_timer_get_time() < s_news_read_retry_us)
+        return;   /* failed load: retry at most every 30 s */
+    bool retrying = s_news_read_no_save;
+    /* Marks made while blocked merge back over the stored lane. */
+    uint32_t ram[128];
+    int ram_n = retrying ? s_news_read_count : 0;
+    memcpy(ram, s_news_read_hashes, sizeof(ram));
+    bool missing = false;
+    char *txt = news_read_file("/sdcard/.picco_state/dash-news-read.txt",
+                               &missing);
+    if (!txt && !missing) {
+        /* Transient SD/OOM failure, not a fresh lane: latching
+         * empty here resurrected every read article, and the next
+         * mark's save clobbered the stored hashes with one entry. */
+        if (!s_news_read_no_save)
+            ESP_LOGW("picco.hub", "news read load error: not saving "
+                                  "over the stored lane");
+        s_news_read_no_save = true;
+        s_news_read_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
     s_news_read_loaded = true;
-    char *txt = news_read_file("/sdcard/.picco_state/dash-news-read.txt");
-    if (!txt) return;
+    s_news_read_no_save = false;
+    s_news_read_count = 0;
+    if (!txt) {   /* fresh lane: RAM marks are the whole lane */
+        memcpy(s_news_read_hashes, ram, sizeof(ram));
+        s_news_read_count = ram_n;
+        if (ram_n) news_read_save();
+        return;
+    }
     const char *p = txt;
     while (*p && s_news_read_count < 128) {
         unsigned long v = 0;
@@ -16827,6 +17391,20 @@ static void news_read_load(void)
         if (*p == '\n') p++;
     }
     free(txt);
+    bool merged = false;
+    for (int i = 0; i < ram_n; i++) {
+        if (picco_news_hash_is_read(s_news_read_hashes,
+                                    s_news_read_count, ram[i]))
+            continue;
+        if (s_news_read_count >= 128) {
+            memmove(&s_news_read_hashes[0], &s_news_read_hashes[1],
+                    127 * sizeof(uint32_t));
+            s_news_read_count = 127;
+        }
+        s_news_read_hashes[s_news_read_count++] = ram[i];
+        merged = true;
+    }
+    if (merged) news_read_save();
 }
 
 static int news_unread_count(void)
@@ -16960,6 +17538,13 @@ static void news_2min_exit(const char *msg)
 static void news_delete_all_read(void)
 {
     news_read_load();
+    if (s_news_read_no_save) {
+        /* Partial lane: deleting from it would drop only the RAM
+         * subset, then the empty save would wipe stored hashes
+         * for articles still in the archive. */
+        toast("Read list still loading - try again");
+        return;
+    }
     if (!s_news_archive || !s_news_archive[0] || s_news_read_count == 0) {
         toast("Nothing read yet");
         return;
@@ -17286,6 +17871,14 @@ struct NewsPref { char topic[48]; int score; };
 static EXT_RAM_BSS_ATTR NewsPref s_news_prefs[NEWS_PREF_MAX];
 static int s_news_pref_count = 0;
 static bool s_news_prefs_loaded = false;
+static bool s_news_prefs_no_save = false; /* failed/partial load:
+                                           * rewrite would clobber */
+static int64_t s_news_prefs_retry_us = 0;
+/* Thumb deltas taken while blocked, applied over the stored
+ * scores on recovery (RAM scores alone can't tell Harry's delta
+ * apart from a partially loaded stored score). */
+static EXT_RAM_BSS_ATTR NewsPref s_news_prefs_pending[NEWS_PREF_MAX];
+static int s_news_prefs_pending_count = 0;
 
 static void news_prefs_publish(void)
 {
@@ -17310,18 +17903,50 @@ static void news_prefs_publish(void)
     picco_muse_set_prefs(buf);
 }
 
+static void news_prefs_save(void)
+{
+    if (!picco_sd_mounted() || s_news_prefs_no_save) return;
+    mkdir("/sdcard/.picco_state", 0777);
+    char buf[NEWS_PREF_MAX * 56];
+    buf[0] = '\0';
+    for (int i = 0; i < s_news_pref_count; i++) {
+        char line[64];
+        snprintf(line, sizeof(line), "%.47s\t%d\n",
+                 s_news_prefs[i].topic, s_news_prefs[i].score);
+        strlcat(buf, line, sizeof(buf));
+    }
+    news_write_file("/sdcard/.picco_state/dash-news-prefs.txt", buf);
+}
+
 static void news_prefs_load(void)
 {
     if (s_news_prefs_loaded) return;
-    if (picco_sd_mounted()) {
-        /* Latch only with the card in: SD-out load published empty
-         * prefs and a later thumb overwrote the file with just
-         * the in-memory subset. */
-        s_news_prefs_loaded = true;
+    if (picco_sd_mounted() &&
+        !(s_news_prefs_no_save &&
+          esp_timer_get_time() < s_news_prefs_retry_us)) {
+        /* Latch only on a reliable read with the card in: SD-out
+         * or a transient SD error used to publish empty prefs and
+         * a later thumb overwrote the file with just the
+         * in-memory subset. Blocked loads retry every 30 s;
+         * thumbs meanwhile accumulate as pending deltas. */
         FILE *f = fopen("/sdcard/.picco_state/dash-news-prefs.txt", "rb");
-        if (!f)   /* crash mid-swap parked the only copy in .bak */
+        int open_errno = f ? 0 : errno;
+        if (!f) {   /* crash mid-swap parked the only copy in .bak */
             f = fopen("/sdcard/.picco_state/dash-news-prefs.txt.bak", "rb");
-        if (f) {
+            if (!f && !(errno == ENOENT && open_errno == ENOENT))
+                open_errno = errno;
+            else if (!f)
+                open_errno = 0;   /* genuinely no prefs yet */
+        }
+        if (!f && open_errno != 0) {
+            if (!s_news_prefs_no_save)
+                ESP_LOGW("picco.hub", "news prefs load error %d: not "
+                                      "saving over stored prefs",
+                         open_errno);
+            s_news_prefs_no_save = true;
+            s_news_prefs_retry_us = esp_timer_get_time() + 30000000LL;
+        } else if (f) {
+            s_news_pref_count = 0;   /* reload replaces the stand-in */
             char line[96];
             while (s_news_pref_count < NEWS_PREF_MAX &&
                    fgets(line, sizeof(line), f)) {
@@ -17360,7 +17985,53 @@ static void news_prefs_load(void)
                     picco_news_pref_apply(0, score);
                 s_news_pref_count++;
             }
+            bool read_err = ferror(f) != 0;
             fclose(f);
+            if (read_err) {
+                /* Partial prefs: show them, rewrites stay blocked,
+                 * load retries; pending deltas merge then. */
+                if (!s_news_prefs_no_save)
+                    ESP_LOGW("picco.hub", "news prefs load truncated: "
+                                          "not saving over stored prefs");
+                s_news_prefs_no_save = true;
+                s_news_prefs_retry_us =
+                    esp_timer_get_time() + 30000000LL;
+            } else {
+                s_news_prefs_loaded = true;
+                s_news_prefs_no_save = false;
+            }
+        } else {
+            /* Fresh prefs file: RAM stand-in (pending thumbs) is
+             * the whole set; stored scores are all zero. */
+            s_news_pref_count = 0;
+            s_news_prefs_loaded = true;
+            s_news_prefs_no_save = false;
+        }
+        if (s_news_prefs_loaded && s_news_prefs_pending_count) {
+            for (int i = 0; i < s_news_prefs_pending_count; i++) {
+                int idx = -1;
+                for (int j = 0; j < s_news_pref_count; j++)
+                    if (!strcasecmp(s_news_prefs[j].topic,
+                                    s_news_prefs_pending[i].topic))
+                        idx = j;
+                if (idx < 0) {
+                    if (s_news_pref_count == NEWS_PREF_MAX) {
+                        memmove(&s_news_prefs[0], &s_news_prefs[1],
+                                (NEWS_PREF_MAX - 1) * sizeof(NewsPref));
+                        s_news_pref_count--;
+                    }
+                    idx = s_news_pref_count++;
+                    strlcpy(s_news_prefs[idx].topic,
+                            s_news_prefs_pending[i].topic,
+                            sizeof(s_news_prefs[idx].topic));
+                    s_news_prefs[idx].score = 0;
+                }
+                s_news_prefs[idx].score = picco_news_pref_apply(
+                    s_news_prefs[idx].score,
+                    s_news_prefs_pending[i].score);
+            }
+            s_news_prefs_pending_count = 0;
+            news_prefs_save();
         }
     }
     news_prefs_publish();
@@ -17369,10 +18040,13 @@ static void news_prefs_load(void)
 static void news_thumb(int delta)
 {
     news_prefs_load();
-    if (!s_news_prefs_loaded) {
+    if (!s_news_prefs_loaded && !s_news_prefs_no_save) {
         toast("SD card out - topic not saved");
         return;
     }
+    /* Blocked load (card in, read failed): the thumb still counts
+     * in RAM and as a pending delta merged over stored scores on
+     * recovery, instead of rewriting the file from the subset. */
     const char *raw_topic = s_news_sugg_count > 0 ? s_news_sugg[0]
                                                   : s_news_headline;
     /* A tab/control in the topic split the prefs file record
@@ -17407,18 +18081,26 @@ static void news_thumb(int delta)
     }
     s_news_prefs[idx].score =
         picco_news_pref_apply(s_news_prefs[idx].score, delta);
-    if (picco_sd_mounted()) {
-        mkdir("/sdcard/.picco_state", 0777);
-        char buf[NEWS_PREF_MAX * 56];
-        buf[0] = '\0';
-        for (int i = 0; i < s_news_pref_count; i++) {
-            char line[64];
-            snprintf(line, sizeof(line), "%.47s\t%d\n",
-                     s_news_prefs[i].topic, s_news_prefs[i].score);
-            strlcat(buf, line, sizeof(buf));
+    if (s_news_prefs_no_save) {
+        int pidx = -1;
+        for (int i = 0; i < s_news_prefs_pending_count; i++)
+            if (!strcasecmp(s_news_prefs_pending[i].topic,
+                            s_news_prefs[idx].topic))
+                pidx = i;
+        if (pidx < 0 && s_news_prefs_pending_count < NEWS_PREF_MAX) {
+            pidx = s_news_prefs_pending_count++;
+            strlcpy(s_news_prefs_pending[pidx].topic,
+                    s_news_prefs[idx].topic,
+                    sizeof(s_news_prefs_pending[pidx].topic));
+            s_news_prefs_pending[pidx].score = 0;
         }
-        news_write_file("/sdcard/.picco_state/dash-news-prefs.txt", buf);
+        if (pidx >= 0) {
+            int s = s_news_prefs_pending[pidx].score + delta;
+            s_news_prefs_pending[pidx].score =
+                s > 10 ? 10 : s < -10 ? -10 : s;
+        }
     }
+    news_prefs_save();   /* no-op while blocked */
     news_prefs_publish();
     char msg[80];
     snprintf(msg, sizeof(msg), "%s %.*s",
@@ -22728,22 +23410,7 @@ void picco_hub_setup(App &app)
         refresh_counts();
     }
 
-    {
-        nvs_handle_t h;
-        if (nvs_open("picco_ui", NVS_READONLY, &h) == ESP_OK) {
-            int16_t st = 0;
-            nvs_get_i16(h, "streak", &st);
-            nvs_get_u32(h, "lastday", &s_last_read_day);
-            s_streak = st > 0 ? st : 0;
-            uint32_t ld = s_last_read_day;   /* drop corrupt/implausible stored day */
-            if (ld && (ld < 20250101u || ld > 21001231u || (ld / 100) % 100 < 1 ||
-                       (ld / 100) % 100 > 12 || ld % 100 < 1 || ld % 100 > 31)) {
-                s_last_read_day = 0;
-                s_streak = 0;
-            }
-            nvs_close(h);
-        }
-    }
+    streak_load();   /* transient-error safe: see streak_load */
     /* Timer wakes come at most every 30 minutes: several within two minutes are a
      * loop (a timer left armed), so start normally instead of sleeping again. */
     static RTC_NOINIT_ATTR uint32_t s_twake_magic, s_twake_count;
@@ -24163,8 +24830,9 @@ static bool finish_async_open(void)
         nvs_handle_t hh;
         uint8_t n = 0;
         if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
-            nvs_get_u8(hh, "hints", &n);
-            if (n < 3) {
+            esp_err_t herr = nvs_get_u8(hh, "hints", &n);
+            if ((herr == ESP_OK ||
+                 herr == ESP_ERR_NVS_NOT_FOUND) && n < 3) {
                 s_hint_until_us = esp_timer_get_time() + 5000000;
                 nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
                 nvs_commit(hh);

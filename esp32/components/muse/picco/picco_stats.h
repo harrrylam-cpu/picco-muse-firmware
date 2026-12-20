@@ -49,6 +49,35 @@ static inline bool picco_stats_roll_day(int32_t stored_day, int32_t today_day,
     return today_day > stored_day;
 }
 
+/* Merge page turns counted in RAM while the stored counters were
+ * unreadable (transient NVS error) back onto the stored values once
+ * they read again. Pending turns always add to the lifetime total;
+ * they add to "today" only when they were counted on the stored
+ * day, or on an unset-clock day (pending_day 0) that cannot be told
+ * apart from it. A pending day newer than the stored day means the
+ * stored "today" is yesterday's: it resets to the pending count.
+ * Saturates at PICCO_STATS_PAGES_MAX like picco_stats_bump. */
+static inline void picco_stats_merge_pending(uint32_t *today, uint32_t *total,
+                                             int32_t *day,
+                                             uint32_t pending_today,
+                                             uint32_t pending_total,
+                                             int32_t pending_day)
+{
+    if (!today || !total || !day) return;
+    uint64_t t = (uint64_t)*total + pending_total;
+    *total = t > PICCO_STATS_PAGES_MAX ? PICCO_STATS_PAGES_MAX
+                                       : (uint32_t)t;
+    if (pending_day > *day) {
+        *today = pending_today;
+        *day = pending_day;
+    } else {
+        uint64_t d = (uint64_t)*today + pending_today;
+        *today = d > PICCO_STATS_PAGES_MAX ? PICCO_STATS_PAGES_MAX
+                                           : (uint32_t)d;
+    }
+    picco_stats_sanitize(today, total);
+}
+
 /* Parse a trash entry name: <lib>-<epoch>[-dup<k>]-<name>, as
  * written by picco_news_delete_now (legacy same-second collisions
  * used -<k>- instead of -dup<k>-; those parse as part of the name,
