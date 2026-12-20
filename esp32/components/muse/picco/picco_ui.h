@@ -40,5 +40,7 @@ void picco_hub_go_home(void);
 /* A short Power press selects only right after Up/Down moved the focus (and
  * never in a book); otherwise it sleeps the Picco. */
 bool picco_hub_power_selects(void);
+/* Hold Power on lock/sleep screen: open lock editor. False elsewhere. */
+bool picco_hub_power_long_pressed(void);
 
 }  // namespace muse_eink

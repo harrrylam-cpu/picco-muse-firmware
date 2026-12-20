@@ -357,3 +357,84 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
     out[n] = '\0';
     return n >= 8;
 }
+
+/* ── Lock/sleep styles + 4-panel picker ─────────────────────────── */
+static const char *const LOCK_STYLE_NAMES[PICCO_LOCK_STYLE_COUNT] = {
+    "Book / manga cover", "Clock", "Keep the page",
+    "Dash + cards", "Photo frame", "Smart sleep",
+    "Weather", "Stocks", "Comic of the day",
+    "Quote + fortune", "Photo slideshow", "Dash mood",
+    "News front page", "My 4 panels",
+};
+const char *picco_lock_style_name(int style)
+{
+    if (style < 0 || style >= PICCO_LOCK_STYLE_COUNT) style = 0;
+    return LOCK_STYLE_NAMES[style];
+}
+int picco_lock_style_cycle(int style, int dir)
+{
+    if (style < 0 || style >= PICCO_LOCK_STYLE_COUNT) style = 0;
+    int n = PICCO_LOCK_STYLE_COUNT;
+    return ((style + (dir < 0 ? -1 : 1)) % n + n) % n;
+}
+
+static const char *const LOCK_PANEL_NAMES[PICCO_LOCK_PANEL_COUNT] = {
+    "Weather", "News", "Stocks", "Continue", "Comic", "Quote",
+    "Photo", "Dash mood", "Front page", "Clock", "Cover",
+};
+const char *picco_lock_panel_name(int panel)
+{
+    if (panel < 0 || panel >= PICCO_LOCK_PANEL_COUNT) return "?";
+    return LOCK_PANEL_NAMES[panel];
+}
+void picco_lock_panels_default(uint8_t out[PICCO_LOCK_PANELS_MAX])
+{
+    out[0] = PICCO_LOCK_PANEL_WEATHER;
+    out[1] = PICCO_LOCK_PANEL_NEWS;
+    out[2] = PICCO_LOCK_PANEL_STOCKS;
+    out[3] = PICCO_LOCK_PANEL_CONTINUE;
+}
+int picco_lock_panel_pos(const uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                         int count, int panel)
+{
+    if (count > PICCO_LOCK_PANELS_MAX) count = PICCO_LOCK_PANELS_MAX;
+    for (int i = 0; i < count; i++)
+        if (panels[i] == panel) return i;
+    return -1;
+}
+int picco_lock_panels_sanitize(uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                               int count)
+{
+    uint8_t clean[PICCO_LOCK_PANELS_MAX];
+    int n = 0;
+    if (count > PICCO_LOCK_PANELS_MAX) count = PICCO_LOCK_PANELS_MAX;
+    if (count < 0) count = 0;
+    for (int i = 0; i < count && n < PICCO_LOCK_PANELS_MAX; i++) {
+        int p = panels[i];
+        if (p < 0 || p >= PICCO_LOCK_PANEL_COUNT) continue;
+        if (picco_lock_panel_pos(clean, n, p) >= 0) continue;
+        clean[n++] = (uint8_t)p;
+    }
+    uint8_t def[PICCO_LOCK_PANELS_MAX];
+    picco_lock_panels_default(def);
+    for (int i = 0; n < PICCO_LOCK_PANELS_MAX && i < PICCO_LOCK_PANELS_MAX; i++)
+        if (picco_lock_panel_pos(clean, n, def[i]) < 0)
+            clean[n++] = def[i];
+    for (int i = 0; i < PICCO_LOCK_PANELS_MAX; i++) panels[i] = clean[i];
+    return n;
+}
+int picco_lock_panel_toggle(uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                            int count, int panel)
+{
+    if (panel < 0 || panel >= PICCO_LOCK_PANEL_COUNT) return count;
+    if (count > PICCO_LOCK_PANELS_MAX) count = PICCO_LOCK_PANELS_MAX;
+    if (count < 0) count = 0;
+    int at = picco_lock_panel_pos(panels, count, panel);
+    if (at >= 0) {
+        for (int i = at; i + 1 < count; i++) panels[i] = panels[i + 1];
+        return count - 1;
+    }
+    if (count >= PICCO_LOCK_PANELS_MAX) return -1;
+    panels[count] = (uint8_t)panel;
+    return count + 1;
+}

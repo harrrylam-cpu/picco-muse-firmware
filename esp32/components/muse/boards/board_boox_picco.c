@@ -1166,6 +1166,23 @@ static unsigned poll_buttons(void)
     unsigned mask = 0;
     if (pwr & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_POWER_PRESS;
     if (pwr & MUSE_BTN_TALK_RELEASE) mask |= MUSE_BTN_POWER_RELEASE;
+    /* Hold Power (Harry: edit lock screen from lock): emit LONG
+     * once at 900 ms held. muse_input decides editor vs power-off. */
+    {
+        static int64_t s_pwr_down_us;
+        static bool s_pwr_long_sent;
+        int64_t now = esp_timer_get_time();
+        if (pwr & MUSE_BTN_TALK_PRESS) {
+            s_pwr_down_us = now;
+            s_pwr_long_sent = false;
+        }
+        if ((pwr & MUSE_BTN_TALK_RELEASE) || !s_pwr_down_us) {
+            if (pwr & MUSE_BTN_TALK_RELEASE) s_pwr_down_us = 0;
+        } else if (!s_pwr_long_sent && now - s_pwr_down_us >= 900000) {
+            s_pwr_long_sent = true;
+            mask |= MUSE_BTN_POWER_LONG;
+        }
+    }
     /* Up/Down act on release: a short press turns a page (UP/DOWN), a hold of
      * 0.6 s or more jumps a chapter (LEFT/RIGHT, the Hub's chapter keys). */
     static int64_t s_up_at, s_dn_at;

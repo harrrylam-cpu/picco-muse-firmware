@@ -119,3 +119,65 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* ── Lock/sleep styles + 4-panel picker (Harry) ───────────────────
+ * Style values are the persisted s_cfg.sleep byte: 0..4 are the
+ * original modes (never renumber), 5.. are the new styles. */
+enum {
+    PICCO_LOCK_STYLE_COVER = 0,     /* book/manga cover */
+    PICCO_LOCK_STYLE_CLOCK,
+    PICCO_LOCK_STYLE_KEEP_PAGE,
+    PICCO_LOCK_STYLE_DASH_CARDS,
+    PICCO_LOCK_STYLE_PHOTO,
+    PICCO_LOCK_STYLE_SMART,         /* first unread + Continue + battery */
+    PICCO_LOCK_STYLE_WEATHER,
+    PICCO_LOCK_STYLE_STOCKS,
+    PICCO_LOCK_STYLE_COMIC,
+    PICCO_LOCK_STYLE_QUOTE,         /* quote + fortune, daily */
+    PICCO_LOCK_STYLE_SLIDESHOW,     /* photo/drawing slideshow */
+    PICCO_LOCK_STYLE_DASH_MOOD,
+    PICCO_LOCK_STYLE_FRONT_PAGE,    /* top headlines, newspaper */
+    PICCO_LOCK_STYLE_PANELS,        /* Harry's picked 4 panels */
+    PICCO_LOCK_STYLE_COUNT
+};
+const char *picco_lock_style_name(int style);
+/* Next/prev style wrapping; junk clamps to cover first. */
+int picco_lock_style_cycle(int style, int dir);
+
+/* Panels for the 4-panel lock, in picker order. */
+enum {
+    PICCO_LOCK_PANEL_WEATHER = 0,
+    PICCO_LOCK_PANEL_NEWS,
+    PICCO_LOCK_PANEL_STOCKS,
+    PICCO_LOCK_PANEL_CONTINUE,
+    PICCO_LOCK_PANEL_COMIC,
+    PICCO_LOCK_PANEL_QUOTE,
+    PICCO_LOCK_PANEL_PHOTO,
+    PICCO_LOCK_PANEL_DASH,
+    PICCO_LOCK_PANEL_FRONT_PAGE,
+    PICCO_LOCK_PANEL_CLOCK,
+    PICCO_LOCK_PANEL_COVER,
+    PICCO_LOCK_PANEL_COUNT
+};
+#define PICCO_LOCK_PANELS_MAX 4
+const char *picco_lock_panel_name(int panel);
+/* Default four: Weather / News / Stocks / Continue. */
+void picco_lock_panels_default(uint8_t out[PICCO_LOCK_PANELS_MAX]);
+/* Sanitize a stored pick in place: drop junk/dupes, keep order,
+ * fill from the defaults until exactly 4. Always returns 4. */
+int picco_lock_panels_sanitize(uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                               int count);
+/* Position of panel in the pick, or -1. */
+int picco_lock_panel_pos(const uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                         int count, int panel);
+/* Tap-toggle in the picker: present -> remove (order of the rest
+ * kept), absent -> append if a slot is free. Returns new count,
+ * or -1 when full (caller toasts; pick unchanged). */
+int picco_lock_panel_toggle(uint8_t panels[PICCO_LOCK_PANELS_MAX],
+                            int count, int panel);
+#ifdef __cplusplus
+}
+#endif

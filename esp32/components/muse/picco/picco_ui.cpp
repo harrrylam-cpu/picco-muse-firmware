@@ -1123,6 +1123,26 @@ static int64_t s_lock_built_us = 0;  /* last build_lock_cards (SD scans) */
 static void open_lock(void);
 static void lock_action(int row);    /* ROW_BASE rows, page-checked */
 static void build_lock_cards(void);
+/* Lock styles + 4-panel pick (Harry): panels persisted in NVS
+ * "picco_lock"; style is s_cfg.sleep (picco_lockcards.h values). */
+static uint8_t s_lock_panels[PICCO_LOCK_PANELS_MAX] = {
+    PICCO_LOCK_PANEL_WEATHER, PICCO_LOCK_PANEL_NEWS,
+    PICCO_LOCK_PANEL_STOCKS, PICCO_LOCK_PANEL_CONTINUE};
+static int s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
+static bool s_lock_panels_loaded = false;
+static bool s_lock_edit = false;      /* picker open on lock page */
+static int s_lock_panel_focus = 0;    /* highlighted slot (Next cycles) */
+static int64_t s_lock_idle_until_us = 0; /* idle -> sleep by itself */
+static void lock_prefs_load(void);
+static void open_lock_editor(void);   /* hold Power from lock */
+static void lock_pick_action(int panel);
+static void stocks_load_prices(void);
+static void stocks_load_game(void);
+static void activate_tile(int idx);
+static void news_read_load(void);
+static int news_archive_count(void);
+static void lock_clock_str(char *out, size_t cap, const struct tm &lt,
+                           time_t now);
 
 /* Stocks paper game: logic in picco_stocks.c; this page owns the
  * views (watchlist / trade / reset confirm), NVS persistence and
@@ -7791,7 +7811,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
-    if (s_page == HUB_LOCK) { lock_action(row); return; }
+    if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
     if (s_page == HUB_STOCKS) { stocks_action(row); return; }
     if (s_page == HUB_STORY) { story_action(row); return; }
     if (s_page == HUB_BTREMOTE) { btremote_action(row); return; }
@@ -7917,6 +7937,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
+    if (s_page == HUB_LOCK && s_lock_edit) {
+        lock_pick_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE));
+        return;
+    }
     if (s_page == HUB_MUSE_CHAT && s_news_mode) {
         news_grid_action(10 + (int)(ev.action - ACT_PICCO_APP_GRID_BASE));
         return;
@@ -9145,7 +9169,7 @@ static void sanitize_cfg(void)
     if (s_cfg.size > 5) s_cfg.size = 3;
     if (s_cfg.zones > 2) s_cfg.zones = 0;
     if (s_cfg.refresh > 4) s_cfg.refresh = 2;
-    if (s_cfg.sleep > 4) s_cfg.sleep = 0;
+    if (s_cfg.sleep >= PICCO_LOCK_STYLE_COUNT) s_cfg.sleep = 0;
     if (s_cfg.spacing > 2) s_cfg.spacing = 0;
     if (s_cfg.margins > 2) s_cfg.margins = 0;
     if (s_cfg.dark > 1) s_cfg.dark = 0;
@@ -10027,7 +10051,8 @@ static const char *setting_value(int row)
     static const char *const SIZES[] = {"Small", "Medium", "Large", "Extra large", "Huge", "Giant (large print)"};
     static const char *const ZONES[] = {"Left / right", "Top / bottom", "Off: buttons only"};
     static const char *const REFRESH[] = {"Every page", "Every 5 pages", "Every 10 pages", "Every 20 pages", "Never"};
-    static const char *const SLEEP[] = {"Book cover", "Clock", "Keep the page", "Dash + cards (updates asleep)", "Photo frame (drawings)"};
+    /* Style names live in picco_lockcards (one list, Settings +
+     * lock editor + sleep screen agree). */
     switch (row) {
     case SET_FONT: return FONTS[s_cfg.font > 1 ? 0 : s_cfg.font];
     case SET_SIZE: return s_cfg.font == 1 ? "Fixed (pixel font)" : SIZES[s_cfg.size > 5 ? 3 : s_cfg.size];
@@ -10037,7 +10062,7 @@ static const char *setting_value(int row)
     case SET_DARK: return s_cfg.dark ? "On: white text on black" : "Off";
     case SET_ZONES: return ZONES[s_cfg.zones % 3];
     case SET_REFRESH: return REFRESH[s_cfg.refresh % 5];
-    case SET_SLEEP: return SLEEP[s_cfg.sleep > 4 ? 0 : s_cfg.sleep];
+    case SET_SLEEP: return picco_lock_style_name(s_cfg.sleep);
     case SET_ORDER: return s_sort == PICCO_SORT_AZ ? "A to Z (series in order)" : "Recent / newest first";
     case SET_NIGHT: {
         static char buf[64];
@@ -10175,7 +10200,7 @@ static void activate_setting(int row, bool reverse)
     case SET_DARK: s_cfg.dark = (uint8_t)!s_cfg.dark; break;
     case SET_ZONES: s_cfg.zones = (uint8_t)((s_cfg.zones + (reverse ? 2 : 1)) % 3); s_last_page_valid = false; break;
     case SET_REFRESH: s_cfg.refresh = (uint8_t)((s_cfg.refresh + (reverse ? 4 : 1)) % 5); break;
-    case SET_SLEEP: s_cfg.sleep = (uint8_t)((s_cfg.sleep + (reverse ? 4 : 1)) % 5); break;
+    case SET_SLEEP: s_cfg.sleep = (uint8_t)picco_lock_style_cycle(s_cfg.sleep, reverse ? -1 : 1); break;
     case SET_ORDER:
         s_sort = (uint8_t)((s_sort + (reverse ? PICCO_SORT_COUNT - 1 : 1)) % PICCO_SORT_COUNT);
         picco_reader_set_sort((picco_sort_t)s_sort);
@@ -10529,37 +10554,501 @@ static void build_lock_cards(void)
     s_lock_built_us = esp_timer_get_time();
 }
 
+/* ─── Lock styles + 4-panel picker (Harry) ─────────────────────────
+ * Style = s_cfg.sleep. Panels persist in NVS "picco_lock" (own
+ * namespace: a torn pick can never take reading settings with it).
+ * All content is cached/local — no network on lock/sleep, ever. */
+static void lock_prefs_load(void)
+{
+    if (s_lock_panels_loaded) return;
+    s_lock_panels_loaded = true;
+    nvs_handle_t h;
+    if (nvs_open("picco_lock", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t buf[PICCO_LOCK_PANELS_MAX];
+        size_t len = sizeof(buf);
+        if (nvs_get_blob(h, "panels", buf, &len) == ESP_OK &&
+            len == sizeof(buf)) {
+            memcpy(s_lock_panels, buf, sizeof(buf));
+            s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
+        }
+        uint8_t n = 0;
+        if (nvs_get_u8(h, "panel_n", &n) == ESP_OK && n <= PICCO_LOCK_PANELS_MAX)
+            s_lock_panel_count = n;
+        nvs_close(h);
+    }
+    /* A stored pick may be mid-edit (<4): keep it as picked; the
+     * sleep screen fills gaps from defaults at draw time. Only a
+     * fully junk pick resets. */
+    uint8_t probe[PICCO_LOCK_PANELS_MAX];
+    memcpy(probe, s_lock_panels, sizeof(probe));
+    int kept = 0;
+    for (int i = 0; i < s_lock_panel_count; i++)
+        if (probe[i] < PICCO_LOCK_PANEL_COUNT) kept++;
+    if (s_lock_panel_count > 0 && kept == 0) {
+        picco_lock_panels_default(s_lock_panels);
+        s_lock_panel_count = PICCO_LOCK_PANELS_MAX;
+    }
+    if (s_lock_panel_focus < 0 || s_lock_panel_focus >= PICCO_LOCK_PANELS_MAX)
+        s_lock_panel_focus = 0;
+}
+
+static void lock_prefs_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_lock", NVS_READWRITE, &h) != ESP_OK) {
+        toast("Couldn't save lock panels");
+        return;
+    }
+    bool ok = nvs_set_blob(h, "panels", s_lock_panels,
+                           sizeof(s_lock_panels)) == ESP_OK;
+    ok = (nvs_set_u8(h, "panel_n", (uint8_t)s_lock_panel_count) == ESP_OK) && ok;
+    ok = (nvs_commit(h) == ESP_OK) && ok;
+    nvs_close(h);
+    if (!ok) toast("Couldn't save lock panels");
+}
+
+/* The 4 slots actually shown: Harry's pick, gaps filled from the
+ * defaults in order (mid-edit picks still show four panels). */
+static void lock_effective_panels(uint8_t out[PICCO_LOCK_PANELS_MAX])
+{
+    lock_prefs_load();
+    memcpy(out, s_lock_panels, sizeof(s_lock_panels));
+    picco_lock_panels_sanitize(out, s_lock_panel_count);
+}
+
+static uint32_t lock_day_now(void)
+{
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    if (lt.tm_year + 1900 < 2025) return 0;
+    return picco_lock_local_day((int64_t)now, lt.tm_hour, lt.tm_min, lt.tm_sec);
+}
+
+static void lock_idle_reset(void)
+{
+    /* Idle on the lock page: back to sleep by itself (60 s). */
+    s_lock_idle_until_us = esp_timer_get_time() + 60000000LL;
+}
+
+/* One panel's text from cached/local data only. */
+static void lock_panel_text(int panel, char *body, size_t bcap,
+                            char *sub, size_t scap)
+{
+    body[0] = sub[0] = '\0';
+    time_t now = time(nullptr);
+    switch (panel) {
+    case PICCO_LOCK_PANEL_WEATHER: {
+        char b[192], s[80];
+        int64_t epoch = 0;
+        if (picco_sd_mounted() &&
+            picco_apicards_read(PICCO_API_WEATHER, b, sizeof(b), s,
+                                sizeof(s), &epoch) &&
+            picco_lock_card_fresh(epoch, (int64_t)now, 48 * 3600) &&
+            picco_lock_clean_note(b, body, bcap)) {
+            char age[24];
+            picco_api_age_label(epoch, (int64_t)now, age, sizeof(age));
+            snprintf(sub, scap, "Vancouver - %s", age);
+        } else {
+            strlcpy(body, "No weather yet - it lands on the next sync", bcap);
+            strlcpy(sub, "Vancouver", scap);
+        }
+        break;
+    }
+    case PICCO_LOCK_PANEL_NEWS:
+    case PICCO_LOCK_PANEL_FRONT_PAGE: {
+        int unread = news_unread_badge();
+        news_read_load();
+        int first = s_news_archive
+            ? picco_news_first_unread(s_news_archive, s_news_read_hashes,
+                                      s_news_read_count) : -1;
+        char head[160];
+        if (first >= 0 &&
+            picco_news_headline_at(s_news_archive, first, head, sizeof(head)))
+            strlcpy(body, head, bcap);
+        else if (unread > 0)
+            strlcpy(body, "Fresh articles waiting in Dash News", bcap);
+        else
+            strlcpy(body, "All caught up. Dash is watching for more", bcap);
+        snprintf(sub, scap, "%d unread", unread);
+        break;
+    }
+    case PICCO_LOCK_PANEL_STOCKS: {
+        static int64_t loaded_us = 0;
+        if (!loaded_us || esp_timer_get_time() - loaded_us > 60000000LL) {
+            stocks_load_prices();
+            if (!s_stk_started) stocks_load_game();
+            loaded_us = esp_timer_get_time();
+        }
+        char total[24], pnl[24];
+        picco_stocks_format_cents(picco_stocks_total_cents(&s_stk, &s_stk_prices),
+                                  total, sizeof(total));
+        picco_stocks_format_cents(picco_stocks_pnl_cents(&s_stk, &s_stk_prices),
+                                  pnl, sizeof(pnl));
+        snprintf(body, bcap, "Portfolio %s (%s)", total, pnl);
+        /* Top mover vs game start, labelled with quote age. */
+        int best = -1;
+        int64_t best_bp = 0;
+        for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+            int64_t start = s_stk.start_price_cents[i];
+            if (start <= 0) continue;
+            int64_t bp = ((int64_t)s_stk_prices.price_cents[i] - start) *
+                         10000 / start;
+            if (best < 0 || bp > best_bp) { best = i; best_bp = bp; }
+        }
+        char age[24];
+        picco_api_age_label(s_stk_prices.epoch, (int64_t)now, age, sizeof(age));
+        if (best >= 0)
+            snprintf(sub, scap, "%s %+.1f%% - %s", picco_stocks_symbol(best),
+                     (double)best_bp / 100.0, age);
+        else
+            strlcpy(sub, age, scap);
+        break;
+    }
+    case PICCO_LOCK_PANEL_CONTINUE:
+    case PICCO_LOCK_PANEL_COVER: {
+        if (s_doc_title[0]) {
+            char title[64];
+            name_without_ext(s_doc_title, title, sizeof(title));
+            strlcpy(body, title, bcap);
+            if (s_doc_pct >= 0)
+                snprintf(sub, scap, "%s - %d%% read",
+                         s_doc_manga ? "Manga" : "Book", s_doc_pct);
+            else
+                strlcpy(sub, s_doc_manga ? "Manga" : "Book", scap);
+        } else {
+            strlcpy(body, "Nothing open yet - pick a book or manga", bcap);
+            strlcpy(sub, "Continue", scap);
+        }
+        break;
+    }
+    case PICCO_LOCK_PANEL_COMIC: {
+        int num = 0;
+        if (picco_sd_mounted() && lock_comic_title(body, bcap, &num))
+            snprintf(sub, scap, "xkcd #%d", num);
+        else {
+            strlcpy(body, "Today's comic lands on the next sync", bcap);
+            strlcpy(sub, "Comics", scap);
+        }
+        break;
+    }
+    case PICCO_LOCK_PANEL_QUOTE: {
+        uint32_t day = lock_day_now();
+        strlcpy(body, picco_lock_quote(day), bcap);
+        snprintf(sub, scap, "- %.40s", picco_lock_quote_author(day));
+        break;
+    }
+    case PICCO_LOCK_PANEL_PHOTO:
+        strlcpy(body, "Your drawings, framed by dash", bcap);
+        strlcpy(sub, "Tap for Photos", scap);
+        break;
+    case PICCO_LOCK_PANEL_DASH: {
+        pet_load();
+        int streak = effective_streak();
+        if (s_pet.energy < 25)
+            strlcpy(body, "Dash is sleepy. Nap time?", bcap);
+        else if (s_pet.hunger < 30)
+            strlcpy(body, "Dash's tummy is rumbling", bcap);
+        else if (s_pet.happy > 75)
+            strlcpy(body, "Dash is having the best day", bcap);
+        else
+            strlcpy(body, "Dash is keeping watch", bcap);
+        if (streak > 1)
+            snprintf(sub, scap, "%d-day reading streak", streak);
+        else
+            snprintf(sub, scap, "Tummy %d - Happy %d - Energy %d",
+                     s_pet.hunger, s_pet.happy, s_pet.energy);
+        break;
+    }
+    case PICCO_LOCK_PANEL_CLOCK: {
+        struct tm lt = {};
+        localtime_r(&now, &lt);
+        if (lt.tm_year + 1900 >= 2025) {
+            char clk[16];
+            lock_clock_str(clk, sizeof(clk), lt, now);
+            strlcpy(body, clk, bcap);
+            strftime(sub, scap, "%A, %B %d", &lt);
+        } else {
+            strlcpy(body, "Dash is keeping watch", bcap);
+            strlcpy(sub, "Clock sets on Wi-Fi", scap);
+        }
+        break;
+    }
+    default:
+        strlcpy(body, "Dash is keeping watch", bcap);
+        break;
+    }
+    picco_lock_utf8_trim(body);
+    picco_lock_utf8_trim(sub);
+}
+
+/* Tap a panel (lock page, or the awake sleep screen): wake into
+ * that app. Cancels any sleep in progress. */
+static void lock_open_panel(int panel)
+{
+    s_sleeping = false;
+    s_lock_edit = false;
+    muse_state_set_asleep(false);
+    switch (panel) {
+    case PICCO_LOCK_PANEL_WEATHER: activate_tile(HI_WEATHER); break;
+    case PICCO_LOCK_PANEL_NEWS:
+    case PICCO_LOCK_PANEL_FRONT_PAGE: open_dash_news(false); break;
+    case PICCO_LOCK_PANEL_STOCKS: open_stocks(); break;
+    case PICCO_LOCK_PANEL_CONTINUE:
+    case PICCO_LOCK_PANEL_COVER: activate_tile(HI_CONTINUE); break;
+    case PICCO_LOCK_PANEL_COMIC: open_comics(); break;
+    case PICCO_LOCK_PANEL_QUOTE: open_daily(); break;
+    case PICCO_LOCK_PANEL_PHOTO: open_photos(); break;
+    case PICCO_LOCK_PANEL_DASH: activate_tile(HI_FACE); break;
+    case PICCO_LOCK_PANEL_CLOCK: enter_page(HUB_HOME); break;
+    default: enter_page(HUB_HOME); break;
+    }
+    request_draw();
+}
+
+static void draw_lock_panel(Screen &screen, Rect r, int panel,
+                            bool focused, int hit_row)
+{
+    auto &t = screen.frame().target();
+    if (focused) t.fill(r, Paint::solid(Color::Black), 16);
+    else t.stroke(r, Paint::solid(Color::Black), 3, 16);
+    const Color fg = focused ? Color::White : Color::Black;
+    const Color dim = focused ? Color::White : Color::DarkGray;
+    char title_fit[48];
+    ellipsize_to(title_fit, sizeof(title_fit), FONT_M14,
+                 picco_lock_panel_name(panel), r.width - 32);
+    draw_text(r.x + 16, r.y + 10, FONT_M14, title_fit, dim);
+    if (panel == PICCO_LOCK_PANEL_DASH && r.height >= 120)
+        draw_dash_hero(screen, r.x + r.width - 92, r.y + 28, 6, pet_mood());
+    char body[192], sub[80];
+    lock_panel_text(panel, body, sizeof(body), sub, sizeof(sub));
+    int lines = (r.height - 76) / (line_height(FONT_M16) + 6);
+    if (lines > 4) lines = 4;
+    if (lines < 1) lines = 1;
+    draw_wrapped(r.x + 16, r.y + 38, r.width - 32, FONT_M16, body,
+                 lines, 6, false, fg);
+    if (sub[0]) {
+        char sub_fit[96];
+        ellipsize_to(sub_fit, sizeof(sub_fit), FONT_M14, sub, r.width - 32);
+        draw_text(r.x + 16, r.y + r.height - 30, FONT_M14, sub_fit, dim);
+    }
+    if (hit_row >= 0)
+        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
+}
+
+/* Draw one lock style inside rect (preview + sleep screen share
+ * this, so the preview is honest). Tappable: panel slots hit
+ * ROW_BASE+7..10, a single-style tap hits ROW_BASE+0. */
+static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
+{
+    auto &t = screen.frame().target();
+    if (style == PICCO_LOCK_STYLE_PANELS) {
+        uint8_t panels[PICCO_LOCK_PANELS_MAX];
+        lock_effective_panels(panels);
+        int gap = 12;
+        int cw = (r.width - gap) / 2, ch = (r.height - gap) / 2;
+        for (int i = 0; i < PICCO_LOCK_PANELS_MAX; i++) {
+            Rect slot{(int16_t)(r.x + (i % 2) * (cw + gap)),
+                      (int16_t)(r.y + (i / 2) * (ch + gap)),
+                      (int16_t)cw, (int16_t)ch};
+            draw_lock_panel(screen, slot, panels[i],
+                            tappable && i == s_lock_panel_focus,
+                            tappable ? 7 + i : -1);
+        }
+        return;
+    }
+    if (style == PICCO_LOCK_STYLE_SMART) {
+        /* First unread + Continue + battery, stacked. */
+        int gap = 12;
+        int h1 = (r.height - gap * 2) * 2 / 5;
+        int h2 = (r.height - gap * 2) / 3;
+        int h3 = r.height - gap * 2 - h1 - h2;
+        draw_lock_panel(screen, Rect{r.x, r.y, r.width, (int16_t)h1},
+                        PICCO_LOCK_PANEL_NEWS, false, tappable ? 7 : -1);
+        draw_lock_panel(screen,
+                        Rect{r.x, (int16_t)(r.y + h1 + gap), r.width, (int16_t)h2},
+                        PICCO_LOCK_PANEL_CONTINUE, false, tappable ? 8 : -1);
+        Rect br{r.x, (int16_t)(r.y + h1 + h2 + gap * 2), r.width, (int16_t)h3};
+        t.stroke(br, Paint::solid(Color::Black), 3, 16);
+        muse_power_t pw = muse_state_power();
+        char line[96];
+        if (pw.battery_pct >= 0)
+            snprintf(line, sizeof(line), "Battery %d%%%s - %d unread",
+                     pw.battery_pct > 100 ? 100 : pw.battery_pct,
+                     power_suffix(pw), news_unread_badge());
+        else
+            snprintf(line, sizeof(line), "%d unread articles",
+                     news_unread_badge());
+        char fit[96];
+        ellipsize_to(fit, sizeof(fit), FONT_M16, line, br.width - 32);
+        draw_text_centered(br.x + br.width / 2,
+                           br.y + (br.height - line_height(FONT_M16)) / 2,
+                           FONT_M16, fit);
+        return;
+    }
+    if (style == PICCO_LOCK_STYLE_FRONT_PAGE) {
+        t.stroke(r, Paint::solid(Color::Black), 3, 16);
+        draw_text_centered(r.x + r.width / 2, r.y + 14, FONT_M20,
+                           "The Daily Dash");
+        t.fill(Rect{(int16_t)(r.x + 16), (int16_t)(r.y + 52),
+                    (int16_t)(r.width - 32), 3}, Paint::solid(Color::Black));
+        news_unread_badge();   /* loads the archive */
+        news_read_load();
+        int y = r.y + 68;
+        int shown = 0;
+        int total = news_archive_count();
+        for (int i = 0; i < total && shown < 5; i++) {
+            char head[160];
+            if (!picco_news_headline_at(s_news_archive, i, head, sizeof(head)))
+                continue;
+            bool read = false;
+            uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+            int nh = picco_news_article_hashes(s_news_archive, hashes,
+                                               PICCO_NEWS_MAX_ARTICLES);
+            if (i < nh)
+                read = picco_news_hash_is_read(s_news_read_hashes,
+                                               s_news_read_count, hashes[i]);
+            char line[176];
+            snprintf(line, sizeof(line), "%s %.150s", read ? "-" : "*",
+                     head);
+            draw_wrapped(r.x + 16, y, r.width - 32, FONT_M16, line, 2, 4,
+                         false, read ? Color::DarkGray : Color::Black);
+            y += (line_height(FONT_M16) + 4) * 2 + 12;
+            if (y > r.y + r.height - 40) break;
+            shown++;
+        }
+        if (!shown)
+            draw_wrapped(r.x + 16, y, r.width - 32, FONT_M16,
+                         "All caught up. Dash is watching for more.",
+                         3, 6, false);
+        if (tappable)
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+        return;
+    }
+    /* Single-panel styles map onto a panel kind. */
+    int panel = PICCO_LOCK_PANEL_DASH;
+    switch (style) {
+    case PICCO_LOCK_STYLE_WEATHER: panel = PICCO_LOCK_PANEL_WEATHER; break;
+    case PICCO_LOCK_STYLE_STOCKS: panel = PICCO_LOCK_PANEL_STOCKS; break;
+    case PICCO_LOCK_STYLE_COMIC: panel = PICCO_LOCK_PANEL_COMIC; break;
+    case PICCO_LOCK_STYLE_QUOTE: panel = PICCO_LOCK_PANEL_QUOTE; break;
+    case PICCO_LOCK_STYLE_PHOTO:
+    case PICCO_LOCK_STYLE_SLIDESHOW: panel = PICCO_LOCK_PANEL_PHOTO; break;
+    case PICCO_LOCK_STYLE_COVER: panel = PICCO_LOCK_PANEL_COVER; break;
+    case PICCO_LOCK_STYLE_CLOCK: panel = PICCO_LOCK_PANEL_CLOCK; break;
+    default: panel = PICCO_LOCK_PANEL_DASH; break;
+    }
+    draw_lock_panel(screen, r, panel, false, tappable ? 0 : -1);
+    if (style == PICCO_LOCK_STYLE_QUOTE && r.height >= 220) {
+        char fort[160];
+        snprintf(fort, sizeof(fort), "Dash fortune: %.110s",
+                 picco_lock_fortune(lock_day_now()));
+        draw_wrapped(r.x + 16, r.y + r.height - 84, r.width - 32,
+                     FONT_M14, fort, 2, 4, false, Color::DarkGray);
+    }
+}
+
+static void open_lock_editor(void)
+{
+    lock_prefs_load();
+    build_lock_cards();
+    s_lock_edit = true;
+    s_sleeping = false;
+    muse_state_set_asleep(false);
+    lock_idle_reset();
+    enter_page(HUB_LOCK);
+    toast("Lock screen: pick a style + 4 panels");
+}
+
 static void open_lock(void)
 {
+    lock_prefs_load();
     build_lock_cards();
     s_lock_idx = 0;
+    s_lock_edit = false;
+    s_lock_panel_focus = 0;
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
     s_lock_minute = lt.tm_year + 1900 >= 2025
                         ? lt.tm_hour * 60 + lt.tm_min : -1;
     s_lock_next_us = esp_timer_get_time() + 15000000LL;
+    lock_idle_reset();
     enter_page(HUB_LOCK);
 }
 
-/* ROW_BASE rows on the lock page: 0 = card (next), 1 = Prev, 2 = Next.
- * A manual cycle restarts the 15 s rotation clock. */
+/* ROW_BASE rows on the lock page: 0 = preview tap (open its app,
+ * or next card on Dash+cards), 1 = Prev, 2 = Next (cycles cards,
+ * or the highlighted panel on My 4 panels), 3 = Continue,
+ * 4 = style cycle, 5 = Edit panels / Done, 6 = Sleep now,
+ * 7..10 = panel slots. Picker chips reuse APP_GRID ids. */
 static void lock_action(int row)
 {
+    lock_idle_reset();
+    if (row >= 7 && row <= 10) {   /* panel slot tap: wake into it */
+        int slot = row - 7;
+        if (s_cfg.sleep == PICCO_LOCK_STYLE_SMART) {
+            lock_open_panel(slot == 0 ? PICCO_LOCK_PANEL_NEWS
+                                      : PICCO_LOCK_PANEL_CONTINUE);
+            return;
+        }
+        uint8_t panels[PICCO_LOCK_PANELS_MAX];
+        lock_effective_panels(panels);
+        s_lock_panel_focus = slot;
+        lock_open_panel(panels[slot]);
+        return;
+    }
+    if (row == 4) {   /* style button: cycle + preview at once */
+        s_cfg.sleep = (uint8_t)picco_lock_style_cycle(s_cfg.sleep, 1);
+        save_cfg_toast();
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Lock style: %s",
+                 picco_lock_style_name(s_cfg.sleep));
+        toast(msg);
+        request_draw();
+        return;
+    }
+    if (row == 5) {   /* Edit panels <-> Done */
+        s_lock_edit = !s_lock_edit;
+        if (!s_lock_edit) lock_prefs_save();
+        request_draw();
+        return;
+    }
+    if (row == 6) {   /* Sleep now */
+        s_lock_edit = false;
+        begin_sleep();
+        return;
+    }
     if (row == 3) {   /* lock-screen Continue: straight back to the book */
-        if (s_doc_path[0] && !picco_sd_mounted()) {
-            toast("Insert a microSD card to keep reading");
-        } else if (s_doc_path[0]) {
-            char path[192];
-            strlcpy(path, s_doc_path, sizeof(path));
-            struct stat st;
-            if (stat(path, &st) != 0)
-                /* Swapped card: keep the doc, the other card may
-                 * hold it (same wording as Home Continue). */
-                toast("That book isn't on this card");
-            else if (!open_document(path, s_doc_manga, -1, true))
-                toast("Couldn't reopen that book");
-        } else toast("Nothing to continue yet");
+        lock_open_panel(PICCO_LOCK_PANEL_CONTINUE);
+        return;
+    }
+    if (row == 0 && !s_lock_edit) {
+        /* Preview tap opens that style's app; Dash+cards keeps its
+         * tap-to-next-card behaviour. */
+        switch (s_cfg.sleep) {
+        case PICCO_LOCK_STYLE_WEATHER: lock_open_panel(PICCO_LOCK_PANEL_WEATHER); return;
+        case PICCO_LOCK_STYLE_STOCKS: lock_open_panel(PICCO_LOCK_PANEL_STOCKS); return;
+        case PICCO_LOCK_STYLE_COMIC: lock_open_panel(PICCO_LOCK_PANEL_COMIC); return;
+        case PICCO_LOCK_STYLE_QUOTE: lock_open_panel(PICCO_LOCK_PANEL_QUOTE); return;
+        case PICCO_LOCK_STYLE_PHOTO:
+        case PICCO_LOCK_STYLE_SLIDESHOW: lock_open_panel(PICCO_LOCK_PANEL_PHOTO); return;
+        case PICCO_LOCK_STYLE_COVER: lock_open_panel(PICCO_LOCK_PANEL_COVER); return;
+        case PICCO_LOCK_STYLE_FRONT_PAGE: lock_open_panel(PICCO_LOCK_PANEL_FRONT_PAGE); return;
+        case PICCO_LOCK_STYLE_DASH_MOOD: lock_open_panel(PICCO_LOCK_PANEL_DASH); return;
+        case PICCO_LOCK_STYLE_CLOCK: lock_open_panel(PICCO_LOCK_PANEL_CLOCK); return;
+        default: break;   /* cards / keep-page: next card below */
+        }
+    }
+    if ((row == 1 || row == 2) &&
+        s_cfg.sleep == PICCO_LOCK_STYLE_PANELS && !s_lock_edit) {
+        /* Next/Prev cycles the highlighted panel; Select (row 2
+         * via side key mapping below) opens it — see apply_key. */
+        int dir = row == 1 ? -1 : 1;
+        s_lock_panel_focus = (s_lock_panel_focus + dir +
+                              PICCO_LOCK_PANELS_MAX) % PICCO_LOCK_PANELS_MAX;
+        pet_frame_advance();
+        request_draw();
         return;
     }
     if (s_lock_count <= 0) build_lock_cards();
@@ -10570,6 +11059,31 @@ static void lock_action(int row)
     request_draw();
 }
 
+/* Picker chip tap (APP_GRID ids on the lock page, edit mode). */
+static void lock_pick_action(int panel)
+{
+    lock_idle_reset();
+    lock_prefs_load();
+    int n = picco_lock_panel_toggle(s_lock_panels, s_lock_panel_count, panel);
+    if (n < 0) {
+        toast("4 panels max - tap one off first");
+        request_draw();
+        return;
+    }
+    s_lock_panel_count = n;
+    lock_prefs_save();
+    char msg[64];
+    int pos = picco_lock_panel_pos(s_lock_panels, n, panel);
+    if (pos >= 0)
+        snprintf(msg, sizeof(msg), "%s is panel %d of 4",
+                 picco_lock_panel_name(panel), pos + 1);
+    else
+        snprintf(msg, sizeof(msg), "%s removed (%d of 4 picked)",
+                 picco_lock_panel_name(panel), n);
+    toast(msg);
+    request_draw();
+}
+
 /* Awake-idle rotation + clock minute. Partial-refresh friendly: one
  * redraw per card change or minute change, never per tick. Battery:
  * the page does no network/heavy work, and the normal idle auto-sleep
@@ -10577,6 +11091,15 @@ static void lock_action(int row)
 static bool lock_tick(void)
 {
     int64_t now_us = esp_timer_get_time();
+    /* Idle on the lock page: back to sleep by itself (Harry).
+     * Any tap/key resets the deadline in lock_action/apply_key. */
+    if (s_lock_idle_until_us && now_us >= s_lock_idle_until_us &&
+        !picco_ui_sleep_blocked()) {
+        s_lock_idle_until_us = 0;
+        s_lock_edit = false;
+        begin_sleep();
+        return true;
+    }
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
@@ -10654,7 +11177,8 @@ static void lock_clock_str(char *out, size_t cap, const struct tm &lt,
 static void render_lock(Screen &screen)
 {
     auto &t = screen.frame().target();
-    draw_header(screen, "Lock cards", true);
+    lock_prefs_load();
+    draw_header(screen, s_lock_edit ? "Edit lock screen" : "Lock screen", true);
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
@@ -10663,45 +11187,111 @@ static void render_lock(Screen &screen)
         char clk[16], date[48];
         lock_clock_str(clk, sizeof(clk), lt, now);
         strftime(date, sizeof(date), "%A, %B %d", &lt);
-        draw_text_centered(g_w / 2, 72, FONT_M28, clk);
-        draw_text_centered(g_w / 2, 116, FONT_M16, date, Color::DarkGray);
+        char line[80];
+        snprintf(line, sizeof(line), "%s  %s", clk, date);
+        draw_text_centered(g_w / 2, 64, FONT_M20, line);
     } else {
-        draw_text_centered(g_w / 2, 84, FONT_M20, "Dash is keeping watch");
+        draw_text_centered(g_w / 2, 64, FONT_M20, "Dash is keeping watch");
     }
-    /* Dash large, transforming with the card (form cycles on rotation). */
-    draw_dash_hero(screen, (g_w - 156) / 2, 148, 13, pet_mood());
     if (s_lock_count <= 0) build_lock_cards();
-    if (s_lock_count > 0) {
-        if (s_lock_idx < 0 || s_lock_idx >= s_lock_count) s_lock_idx = 0;
-        draw_lock_card(screen, Rect{24, 336, (int16_t)(g_w - 48), 300},
-                       &s_lock_cards[s_lock_idx], true);
-        /* Dots: where you are in the rotation. */
-        int step = s_lock_count > 12 ? 14 : 18;   /* 18 cards must fit */
-        int dots_w = s_lock_count * step - (step - 12);
-        for (int i = 0; i < s_lock_count; ++i) {
-            Rect dot{(int16_t)((g_w - dots_w) / 2 + i * step), 652, 12, 12};
-            if (i == s_lock_idx) t.fill(dot, Paint::solid(Color::Black), 6);
-            else t.stroke(dot, Paint::solid(Color::Black), 2, 6);
+
+    if (!s_lock_edit) {
+        /* Honest preview: exactly what sleep will show. */
+        if (s_cfg.sleep == PICCO_LOCK_STYLE_DASH_CARDS) {
+            draw_dash_hero(screen, (g_w - 156) / 2, 96, 10, pet_mood());
+            if (s_lock_count > 0) {
+                if (s_lock_idx < 0 || s_lock_idx >= s_lock_count) s_lock_idx = 0;
+                draw_lock_card(screen, Rect{24, 252, (int16_t)(g_w - 48), 236},
+                               &s_lock_cards[s_lock_idx], true);
+            }
+        } else if (s_cfg.sleep == PICCO_LOCK_STYLE_KEEP_PAGE) {
+            draw_dash_hero(screen, (g_w - 156) / 2, 110, 12, PET_DREAM);
+            draw_wrapped(30, 300, g_w - 60, FONT_M20,
+                         "Keep the page: sleep holds whatever you were "
+                         "reading. Only Power wakes it.",
+                         4, 8, true);
+        } else {
+            draw_lock_style(screen, Rect{24, 100, (int16_t)(g_w - 48), 388},
+                            s_cfg.sleep, true);
         }
+    } else {
+        draw_lock_style(screen, Rect{24, 96, (int16_t)(g_w - 48), 216},
+                        s_cfg.sleep, false);
     }
-    draw_button(screen, Rect{24, 680, 140, 52}, "< Prev",
+
+    char style_lbl[80];
+    snprintf(style_lbl, sizeof(style_lbl), "Style: %s >",
+             picco_lock_style_name(s_cfg.sleep));
+    draw_button(screen, Rect{24, (int16_t)(s_lock_edit ? 324 : 500),
+                             (int16_t)(g_w - 48), 52},
+                style_lbl, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4),
+                true);
+
+    if (s_lock_edit) {
+        char pick_lbl[80];
+        snprintf(pick_lbl, sizeof(pick_lbl),
+                 "Pick 4 panels (%d of 4) - tap order = slot order",
+                 s_lock_panel_count);
+        draw_text_centered(g_w / 2, 388, FONT_M14, pick_lbl, Color::DarkGray);
+        /* 11 chips, 3 across; picked chips filled with slot number. */
+        const int cw = (g_w - 48 - 16) / 3, ch = 50;
+        for (int i = 0; i < PICCO_LOCK_PANEL_COUNT; i++) {
+            int col = i % 3, row = i / 3;
+            Rect r{(int16_t)(24 + col * (cw + 8)),
+                   (int16_t)(412 + row * (ch + 8)),
+                   (int16_t)cw, (int16_t)ch};
+            int pos = picco_lock_panel_pos(s_lock_panels,
+                                           s_lock_panel_count, i);
+            char lbl[40];
+            if (pos >= 0)
+                snprintf(lbl, sizeof(lbl), "%d %s", pos + 1,
+                         picco_lock_panel_name(i));
+            else
+                strlcpy(lbl, picco_lock_panel_name(i), sizeof(lbl));
+            draw_button(screen, r, lbl,
+                        (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i),
+                        pos >= 0);
+        }
+        draw_button(screen, Rect{24, 652, 208, 52}, "Done",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5), true);
+        draw_button(screen, Rect{(int16_t)(g_w - 232), 652, 208, 52},
+                    "Sleep now",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
+        draw_text_centered(g_w / 2, 724, FONT_M14,
+                           "Hold Power on lock screen to edit",
+                           Color::DarkGray);
+        return;
+    }
+
+    draw_button(screen, Rect{24, 564, 208, 52}, "Edit panels",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+    draw_button(screen, Rect{(int16_t)(g_w - 232), 564, 208, 52},
+                "Sleep now",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 6));
+    draw_button(screen, Rect{24, 628, 140, 52}, "< Prev",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
-    draw_button(screen, Rect{(int16_t)(g_w - 164), 680, 140, 52}, "Next >",
+    draw_button(screen, Rect{(int16_t)(g_w - 164), 628, 140, 52}, "Next >",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+    draw_text_centered(g_w / 2, 644, FONT_M14,
+                       s_cfg.sleep == PICCO_LOCK_STYLE_PANELS
+                           ? "Tap a panel to open it"
+                           : "Tap preview to open",
+                       Color::DarkGray);
     if (s_doc_path[0]) {
         char cont[96], nm[64], fit[96];
         name_without_ext(s_doc_title, nm, sizeof(nm));
         snprintf(cont, sizeof(cont), "Continue: %s", nm);
         ellipsize_to(fit, sizeof(fit), FONT_M16, cont, g_w - 80);
         strlcpy(cont, fit, sizeof(cont));
-        draw_button(screen, Rect{24, 740, (int16_t)(g_w - 48), 48}, cont,
+        draw_button(screen, Rect{24, 692, (int16_t)(g_w - 48), 48}, cont,
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3), true);
     } else {
-    draw_text_centered(g_w / 2, 748, FONT_M14, "Swipe or tap the card - rotates every 15s",
-                       Color::DarkGray);
+        draw_text_centered(g_w / 2, 708, FONT_M14,
+                           "Hold Power to edit - sleeps itself in 60s",
+                           Color::DarkGray);
     }
+    (void)t;
 }
-
 
 /* ─── BT Remote, BLE HID keyboard / media remote ────────────────────
  * Harry: "Do it" (Bluetooth remote, no ring). The HID service rides
@@ -12557,7 +13147,7 @@ static void hub_drag_impl(int x, int y, bool down)
 }
 /* Photo-frame sleep: cycle saved drawings (then photos) by time slot
  * so quiet wakes advance the frame. False = nothing to show. */
-static bool draw_photo_frame(Screen &screen, time_t now)
+static bool draw_photo_frame(Screen &screen, time_t now, int slot_s = 900)
 {
     if (!picco_sd_mounted()) return false;
     /* The sleep screen redraws every ~10 s while sync/OTA runs:
@@ -12581,7 +13171,7 @@ static bool draw_photo_frame(Screen &screen, time_t now)
         frame_bits = (uint8_t *)heap_caps_calloc(
             1, PICCO_DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!frame_bits) { framed_name[0] = '\0'; return false; }
-    int idx = picco_lock_slot_index((int64_t)now, 900, s_draw_count);
+    int idx = picco_lock_slot_index((int64_t)now, slot_s, s_draw_count);
     /* Same name, replaced file (USB/sync): mtime catches it, the
      * name alone showed the old drawing indefinitely. */
     bool ok = false;
@@ -13974,7 +14564,39 @@ static void render_sleep(Screen &screen)
     strftime(date, sizeof(date), "%A, %B %d", &lt);
     bool clock_set = lt.tm_year + 1900 >= 2025;   /* pre-NTP: no 1970 clock/date */
 
-    if (s_cfg.sleep == 4 && draw_photo_frame(screen, now)) {
+    if (s_cfg.sleep >= PICCO_LOCK_STYLE_SMART &&
+        s_cfg.sleep != PICCO_LOCK_STYLE_SLIDESHOW) {
+        /* Smart / Weather / Stocks / Comic / Quote / Dash mood /
+         * Front page / My 4 panels: same drawing as the lock
+         * preview, full screen. Panels stay tappable while the
+         * sleep screen is awake (tap wakes into that app). */
+        if (clock_set) {
+            draw_text_centered(g_w / 2, 36, FONT_M28, clk);
+            draw_text_centered(g_w / 2, 76, FONT_M16, date, Color::DarkGray);
+        } else {
+            draw_text_centered(g_w / 2, 48, FONT_M20,
+                               "Dash is keeping watch");
+        }
+        draw_lock_style(screen, Rect{24, 116, (int16_t)(g_w - 48), 560},
+                        s_cfg.sleep, true);
+        muse_power_t pw = muse_state_power();
+        char foot[96];
+        if (pw.battery_pct >= 0)
+            snprintf(foot, sizeof(foot),
+                     "Press Power to wake - %d%%%s - hold Power to edit",
+                     pw.battery_pct > 100 ? 100 : pw.battery_pct,
+                     power_suffix(pw));
+        else
+            strlcpy(foot, "Press Power to wake - hold Power to edit",
+                    sizeof(foot));
+        char fit[96];
+        ellipsize_to(fit, sizeof(fit), FONT_M14, foot, g_w - 32);
+        draw_text_centered(g_w / 2, g_h - 60, FONT_M14, fit, Color::DarkGray);
+        return;
+    }
+    if ((s_cfg.sleep == 4 || s_cfg.sleep == PICCO_LOCK_STYLE_SLIDESHOW) &&
+        draw_photo_frame(screen, now,
+                         s_cfg.sleep == PICCO_LOCK_STYLE_SLIDESHOW ? 300 : 900)) {
         if (clock_set) draw_text_centered(g_w / 2, 716, FONT_M20, clk);
         muse_power_t pw = muse_state_power();
         char foot[64];
@@ -14153,7 +14775,7 @@ static void begin_sleep(void)
     s_page = HUB_SLEEP;
     apply_orientation();   /* sideways reading must not clip sleep */
     s_sleep_ticks = 0;
-    if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
+    if (s_cfg.sleep != 2) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh OTA wait cap for this sleep attempt */
     s_writer_wait_since = 0;   /* fresh writer cap too */
     picco_eink_force_clean_next();   /* a crisp full refresh for the sleep screen */
@@ -20153,6 +20775,13 @@ static void go_back(void)
     }
     if (s_open_loading) { toast("Opening your book..."); return; }
     if (md_cancel_if_downloading()) return;
+    if (s_page == HUB_LOCK && s_lock_edit) {
+        s_lock_edit = false;
+        lock_prefs_save();
+        lock_idle_reset();
+        request_draw();
+        return;
+    }
     if (s_page == HUB_PHOTOS && s_photos_frame) {
         s_photos_frame = false; request_draw(); return;
     }
@@ -21529,7 +22158,7 @@ void picco_hub_setup(App &app)
         s_living_wake = true;   /* the sleep timer: sync and/or dash's next card, then back to sleep */
         s_page = HUB_SLEEP;
         s_sleep_ticks = 0;
-        if (s_cfg.sleep == 3 || s_cfg.sleep == 4) lock_sleep_arm();
+        if (s_cfg.sleep != 2) lock_sleep_arm();
         picco_eink_force_clean_next();
         app.on(ACT_PICCO_BACK, on_back);
         return;
@@ -22007,8 +22636,18 @@ static void apply_key(int key)
         cantonese_action(0);
         break;
     case HUB_LOCK:
-        /* Side buttons cycle cards: Left/Prev, Right/Next, Select next. */
-        lock_action(key == PICCO_KEY_UP ? 1 : 2);
+        /* Side buttons: Prev/Next cycle cards or the highlighted
+         * panel; Select opens the highlighted panel (4-panel
+         * style) or advances the card. */
+        lock_idle_reset();
+        if (key == PICCO_KEY_SELECT &&
+            s_cfg.sleep == PICCO_LOCK_STYLE_PANELS && !s_lock_edit) {
+            uint8_t panels[PICCO_LOCK_PANELS_MAX];
+            lock_effective_panels(panels);
+            lock_open_panel(panels[s_lock_panel_focus]);
+        } else {
+            lock_action(key == PICCO_KEY_UP ? 1 : 2);
+        }
         break;
     case HUB_STOCKS:
         /* Side buttons move the watchlist selection (trade view:
@@ -22321,6 +22960,17 @@ bool picco_hub_power_selects(void)
     return s_keys_used && esp_timer_get_time() - s_last_key_us < 15000000LL;
 }
 
+/* Hold Power from the lock (or awake sleep) screen opens the
+ * lock editor (Harry). Anywhere else: not ours, power off. */
+bool picco_hub_power_long_pressed(void)
+{
+    if (!s_active || (s_page != HUB_LOCK && s_page != HUB_SLEEP))
+        return false;
+    open_lock_editor();
+    request_draw();
+    return true;
+}
+
 bool picco_hub_key(int key)
 {
     if (!s_key_q || (!s_active && key != PICCO_KEY_HOME)) return false;
@@ -22347,7 +22997,11 @@ static void arm_sleep_timer(void)
      * Plugged in they turn every 30 min; unplugged every 2 h - a
      * boot + Wi-Fi join just to change a dream is the expensive
      * part, and Harry's target is a week at >=50%. */
-    if (s_cfg.sleep == 3 || s_cfg.sleep == 4)
+    if (s_cfg.sleep == 3 || s_cfg.sleep == 4 ||
+        s_cfg.sleep == PICCO_LOCK_STYLE_SLIDESHOW ||
+        s_cfg.sleep == PICCO_LOCK_STYLE_PANELS ||
+        s_cfg.sleep == PICCO_LOCK_STYLE_SMART ||
+        s_cfg.sleep == PICCO_LOCK_STYLE_FRONT_PAGE)
         next_us = (uint64_t)(plugged ? 30 : 120) * 60 * 1000000;
     if (s_autosync && s_autosync <= 3 && s_cfg.sleep != 2 && picco_sync_configured()) {
         uint64_t a = (uint64_t)AUTOSYNC_MIN[s_autosync] * 60 * 1000000;

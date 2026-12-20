@@ -256,6 +256,55 @@ int main(void)
     CHECK(!picco_lock_card_fresh(1800000000LL - 36 * 3600 - 1, 1800000000LL, 36 * 3600));
     CHECK(!picco_lock_card_fresh(1800000000LL + 7200, 1800000000LL, 36 * 3600));
 
+
+    /* Styles: names for all, cycle wraps, junk clamps */
+    for (int i = 0; i < PICCO_LOCK_STYLE_COUNT; i++)
+        CHECK(picco_lock_style_name(i) && picco_lock_style_name(i)[0]);
+    CHECK(picco_lock_style_cycle(0, -1) == PICCO_LOCK_STYLE_COUNT - 1);
+    CHECK(picco_lock_style_cycle(PICCO_LOCK_STYLE_COUNT - 1, 1) == 0);
+    CHECK(picco_lock_style_cycle(99, 1) == 1);
+    CHECK(strcmp(picco_lock_style_name(PICCO_LOCK_STYLE_SMART),
+                 "Smart sleep") == 0);
+    CHECK(strcmp(picco_lock_style_name(PICCO_LOCK_STYLE_PANELS),
+                 "My 4 panels") == 0);
+
+    /* Panels: default Weather/News/Stocks/Continue */
+    uint8_t pan[PICCO_LOCK_PANELS_MAX];
+    picco_lock_panels_default(pan);
+    CHECK(pan[0] == PICCO_LOCK_PANEL_WEATHER &&
+          pan[1] == PICCO_LOCK_PANEL_NEWS &&
+          pan[2] == PICCO_LOCK_PANEL_STOCKS &&
+          pan[3] == PICCO_LOCK_PANEL_CONTINUE);
+    for (int i = 0; i < PICCO_LOCK_PANEL_COUNT; i++)
+        CHECK(picco_lock_panel_name(i)[0] != '?');
+
+    /* Sanitize: junk/dupes dropped, order kept, filled to 4 */
+    uint8_t bad[4] = {PICCO_LOCK_PANEL_COMIC, 99,
+                      PICCO_LOCK_PANEL_COMIC, PICCO_LOCK_PANEL_QUOTE};
+    CHECK(picco_lock_panels_sanitize(bad, 4) == 4);
+    CHECK(bad[0] == PICCO_LOCK_PANEL_COMIC &&
+          bad[1] == PICCO_LOCK_PANEL_QUOTE &&
+          bad[2] == PICCO_LOCK_PANEL_WEATHER &&
+          bad[3] == PICCO_LOCK_PANEL_NEWS);
+    uint8_t none[4] = {0, 0, 0, 0};
+    CHECK(picco_lock_panels_sanitize(none, 0) == 4);
+    CHECK(none[0] == PICCO_LOCK_PANEL_WEATHER);
+
+    /* Toggle: remove keeps order, append at end, full refuses */
+    uint8_t pick[4];
+    picco_lock_panels_default(pick);
+    CHECK(picco_lock_panel_toggle(pick, 4, PICCO_LOCK_PANEL_CLOCK) == -1);
+    CHECK(pick[3] == PICCO_LOCK_PANEL_CONTINUE);   /* unchanged */
+    int n = picco_lock_panel_toggle(pick, 4, PICCO_LOCK_PANEL_NEWS);
+    CHECK(n == 3 && pick[0] == PICCO_LOCK_PANEL_WEATHER &&
+          pick[1] == PICCO_LOCK_PANEL_STOCKS &&
+          pick[2] == PICCO_LOCK_PANEL_CONTINUE);
+    n = picco_lock_panel_toggle(pick, n, PICCO_LOCK_PANEL_CLOCK);
+    CHECK(n == 4 && pick[3] == PICCO_LOCK_PANEL_CLOCK);
+    CHECK(picco_lock_panel_pos(pick, n, PICCO_LOCK_PANEL_CLOCK) == 3);
+    CHECK(picco_lock_panel_pos(pick, n, PICCO_LOCK_PANEL_NEWS) == -1);
+    CHECK(picco_lock_panel_toggle(pick, n, 99) == n);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
     return failures ? 1 : 0;

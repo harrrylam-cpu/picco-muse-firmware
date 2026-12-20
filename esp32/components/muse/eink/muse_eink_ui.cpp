@@ -1449,6 +1449,13 @@ extern "C" bool picco_hub_power_select(void)
     }
     return muse_eink::picco_hub_key(muse_eink::PICCO_KEY_SELECT);
 }
+/* Hold Power: on the lock/sleep screen it opens the lock editor
+ * (Harry); anywhere else the caller powers off as before. */
+extern "C" bool picco_hub_power_long(void)
+{
+    if (!muse_eink::picco_hub_active()) return false;
+    return muse_eink::picco_hub_power_long_pressed();
+}
 #endif
 
 extern "C" bool muse_menu_is_open(void)

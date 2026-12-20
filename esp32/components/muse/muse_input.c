@@ -1227,6 +1227,7 @@ static bool update_wifi_nap(TickType_t now, bool paused)
 static bool s_power_down, s_power_swallow, s_power_call;
 #if CONFIG_MUSE_PICCO_HUB
 bool picco_hub_power_select(void);   /* eink/muse_eink_ui.cpp: the Picco Hub takes a short press as Select */
+bool picco_hub_power_long(void);     /* hold Power on lock screen: edit it, not power off */
 #endif
 
 static void power_release(void)
@@ -1273,6 +1274,12 @@ static void dedicated_buttons(unsigned ev)
 #endif
     }
     if (s_power_down && !s_power_swallow && (ev & MUSE_BTN_POWER_LONG)) {
+#if CONFIG_MUSE_PICCO_HUB
+        if (picco_hub_power_long()) {
+            s_power_swallow = true;   /* editor took it: no sleep on release */
+            return;
+        }
+#endif
         s_power_swallow = true;   /* no sleep on release after shutdown/failure */
         if (s_talk_down) talk_button(MUSE_BTN_TALK_RELEASE);
         power_off();
