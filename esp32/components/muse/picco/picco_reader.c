@@ -8,6 +8,7 @@
 #include <time.h>
 #include "picco_hw.h"
 #include "picco_formats.h"
+#include "picco_formats_parse.h"
 #include "picco_textnorm.h"
 #include "picco_natural.h"
 #include "picco_reader_logic.h"
@@ -1078,6 +1079,12 @@ static void manga_scan(const char *dir_path, int depth)
             if (manga_image_ext(nm)) s_manga_truncated = true;
             continue;
         }
+        /* Kept page the decoder can never show (0-byte sync stub,
+         * over-cap JPEG, sub-header BMP/PNG/raw): unseen page, so
+         * the chapter must not mark itself finished over it. */
+        if (st.st_size < 0 ||
+            !picco_folder_page_renderable(nm, (uint64_t)st.st_size))
+            s_manga_truncated = true;
         picco_item_t cand;
         memset(&cand, 0, sizeof(cand));
         strlcpy(cand.name, nm, sizeof(cand.name));

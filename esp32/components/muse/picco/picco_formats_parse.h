@@ -352,6 +352,38 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
     return true;
 }
 
+/* Folder twin of picco_cbz_page_renderable: a loose page file the
+ * decoder deterministically refuses from name+size alone — empty or
+ * sub-header files an interrupted sync leaves behind, JPEGs over the
+ * 8 MiB whole-file cap, BMPs under the 54-byte header read whole,
+ * PNGs under the 33-byte signature+IHDR (streamed, so no size cap),
+ * raw pages under one 480-byte row. A chapter holding one has unseen
+ * pages and must report truncated, or its last kept page marks it
+ * finished and Delete-all-read takes pages never seen. */
+static inline bool picco_folder_page_renderable(const char *name,
+                                                uint64_t size)
+{
+    if (!name || !name[0]) return false;
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++)
+        if (*p == '.') dot = p;
+    if (!dot || dot == name) return false;
+    char ext[6];
+    size_t el = strlen(dot);
+    if (el >= sizeof(ext)) return false;
+    for (size_t i = 0; i < el; i++) {
+        char c = dot[i];
+        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    ext[el] = '\0';
+    if (!strcmp(ext, ".jpg") || !strcmp(ext, ".jpeg"))
+        return size >= 3 && size <= 8u * 1024u * 1024u;
+    if (!strcmp(ext, ".png")) return size >= 33;
+    if (!strcmp(ext, ".bmp")) return size >= 54;
+    if (!strcmp(ext, ".raw")) return size >= 480;
+    return false;
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure

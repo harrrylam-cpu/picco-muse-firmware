@@ -185,6 +185,28 @@ int main(void)
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 0, 0));       /* empty */
     assert(!picco_cbz_page_renderable(NULL, 8, 0, 100, 200));
 
+    /* Folder page renderable: same unseen-page guard for loose files.
+     * An interrupted sync leaves 0-byte pages; the decoder also refuses
+     * JPEGs over its 8 MiB whole-file cap, BMPs under the 54-byte
+     * header it reads whole, PNGs under the 33-byte signature+IHDR,
+     * and raw pages under one 480-byte row. Any of those in a chapter
+     * means unseen pages, so it must not mark itself finished. */
+    assert(picco_folder_page_renderable("001.jpg", 200000));
+    assert(picco_folder_page_renderable("001.JPEG", 8u * 1024u * 1024u));
+    assert(!picco_folder_page_renderable("001.jpg", 0));
+    assert(!picco_folder_page_renderable("001.jpg", 2));
+    assert(!picco_folder_page_renderable("001.jpg", 8u * 1024u * 1024u + 1u));
+    assert(picco_folder_page_renderable("001.png", 33));
+    assert(picco_folder_page_renderable("001.png", 64u * 1024u * 1024u));
+    assert(!picco_folder_page_renderable("001.png", 32));
+    assert(!picco_folder_page_renderable("001.png", 0));
+    assert(picco_folder_page_renderable("001.bmp", 54));
+    assert(!picco_folder_page_renderable("001.bmp", 53));
+    assert(picco_folder_page_renderable("001.raw", 480));
+    assert(!picco_folder_page_renderable("001.raw", 479));
+    assert(!picco_folder_page_renderable("001.webp", 200000));
+    assert(!picco_folder_page_renderable(NULL, 200000));
+
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
      * re-recorded after a neighbour was cleared). */
