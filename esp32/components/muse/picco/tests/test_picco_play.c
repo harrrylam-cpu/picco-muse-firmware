@@ -93,6 +93,44 @@ int main(void)
     g.level = 2000000000;
     g.len = 999;
     assert(picco_says_next_level(&g) <= PICCO_SAYS_MAX);
+    /* Replay after completing a level hands the bonus back too:
+     * complete -> replay -> re-complete must net zero, not farm
+     * level*5 per cycle. */
+    picco_says_init(&g, 42);
+    picco_says_next_level(&g);
+    for (int i = 0; i < g.len; i++) picco_says_tap(&g, g.seq[i]);
+    int done_score = g.score;   /* 3 taps + level-1 bonus */
+    assert(done_score == 35);
+    picco_says_replay(&g);
+    assert(g.pos == 0 && g.score == 0);
+    for (int i = 0; i < g.len; i++) picco_says_tap(&g, g.seq[i]);
+    assert(g.score == done_score);
+    /* Corrupt high level with a short sequence must not jump
+     * straight to the cap: level derives from len below the cap. */
+    picco_says_init(&g, 42);
+    picco_says_next_level(&g);
+    for (int i = 0; i < g.len; i++) picco_says_tap(&g, g.seq[i]);
+    g.level = 50000;
+    assert(picco_says_next_level(&g) == 4 && g.level == 2);
+    /* Puzzle: future stamps (clock stepped back) earn no streak
+     * credit; yesterday's stamps still do. Corrupt choices must
+     * not mark a wrong word correct. */
+    assert(picco_puzzle_streak_credit(true, 20261219, 20261218, 0));
+    assert(picco_puzzle_streak_credit(true, 20261219, 0, 20261218));
+    assert(!picco_puzzle_streak_credit(true, 20261219, 20261220, 0));
+    assert(!picco_puzzle_streak_credit(true, 20261219, 0, 20261220));
+    assert(!picco_puzzle_streak_credit(true, 20261219, 20261219, 0));
+    {
+        picco_puzzle_t p;
+        picco_puzzle_make(&p, 20261219);
+        assert(picco_puzzle_check(&p, p.answer_pos));
+        strcpy(p.choices[p.answer_pos], "WRONG");
+        assert(!picco_puzzle_check(&p, p.answer_pos));
+        memset(p.answer, 'A', sizeof(p.answer));   /* no NUL */
+        memset(p.choices[p.answer_pos], 'A',
+               sizeof(p.choices[p.answer_pos]));
+        assert(!picco_puzzle_check(&p, p.answer_pos));
+    }
 
     /* Drawing: stamp/line/erase/ink, .pdr roundtrip + rejection. */
     static uint8_t bits[PICCO_DRAW_BYTES];
@@ -135,6 +173,15 @@ int main(void)
     assert(!picco_draw_name_valid("sub/draw.pdr"));
     assert(!picco_draw_name_valid("sub\\draw.pdr"));
     assert(!picco_draw_name_valid("draw\n.pdr"));
+    /* FAT-illegal chars and FAT-stripped stem endings: the listed
+     * name must be the file that actually opens. */
+    assert(!picco_draw_name_valid("draw:1.pdr"));
+    assert(!picco_draw_name_valid("draw?.pdr"));
+    assert(!picco_draw_name_valid("draw*.pdr"));
+    assert(!picco_draw_name_valid("draw .pdr"));
+    assert(!picco_draw_name_valid("draw..pdr"));
+    assert(!picco_draw_name_valid(" draw.pdr"));
+    assert(picco_draw_name_valid("my draw 1.pdr"));
     {
         char long_name[80];
         memset(long_name, 'a', sizeof(long_name));

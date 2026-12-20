@@ -1435,18 +1435,32 @@ static size_t kb_limit(KbTarget target)
 }
 static void kb_save_draft(void)
 {
-    if (picco_kb_blank(s_kb_buf)) {
+    /* Blank on another target keeps the stored draft (see
+     * picco_kb_draft_on_leave): opening Search and backing out
+     * used to erase an unsubmitted Ask question. */
+    switch (picco_kb_draft_on_leave(picco_kb_blank(s_kb_buf),
+                                    (int)s_kb_draft_target,
+                                    (int)s_kb_target)) {
+    case PICCO_KB_DRAFT_KEEP:
+        return;
+    case PICCO_KB_DRAFT_CLEAR:
         s_kb_draft[0] = '\0';
         s_kb_draft_target = KB_NONE;
         return;
+    case PICCO_KB_DRAFT_SAVE:
+        break;
     }
     strlcpy(s_kb_draft, s_kb_buf, sizeof(s_kb_draft));
     s_kb_draft_target = s_kb_target;
 }
 static void kb_clear_draft(void)
 {
-    s_kb_draft[0] = '\0';
-    s_kb_draft_target = KB_NONE;
+    /* A successful submit clears only its own target's draft. */
+    if (picco_kb_draft_clearable((int)s_kb_draft_target,
+                                 (int)s_kb_target)) {
+        s_kb_draft[0] = '\0';
+        s_kb_draft_target = KB_NONE;
+    }
     s_kb_draft_restored = false;
 }
 /* Re-sync the entry after editing s_kb_buf behind its back (trim,
@@ -23388,9 +23402,16 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_KB_KEY: {
+        bool was_shifted = s_kb_entry.shifted;
         bool typed = s_kb_entry.key(ev.value, ev.longPress);
-        if (!typed && strlen(s_kb_buf) >= kb_limit(s_kb_target))
+        if (!typed) {
+            /* Refused (full, or a multi-byte alt that doesn't fit
+             * the last byte): say so instead of silently eating
+             * the key, and keep the shift the entry auto-released
+             * for a letter that never landed. */
+            s_kb_entry.shifted = was_shifted;
             toast("Full - OK to send, or delete some");
+        }
         if (s_kb_target == KB_LIBRARY_SEARCH) search_filter_live();
         ESP_LOGI("picco.hub", "key %d%s -> %s (%u chars)", ev.value, ev.longPress ? " (long)" : "",
                  typed ? "typed" : "nothing", (unsigned)strlen(s_kb_buf));

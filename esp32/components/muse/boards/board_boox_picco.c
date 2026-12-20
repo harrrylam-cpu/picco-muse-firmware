@@ -632,7 +632,14 @@ static bool touch_read(int16_t *x, int16_t *y)
         picco_tma_result_t r = picco_tma_parse(buf, len, SCREEN_W, SCREEN_H, &px, &py);
         if (r == PICCO_TMA_NONE) continue;   /* not a touch report */
         if (r == PICCO_TMA_LIFT) {
+            bool ended = s_was_pressed || saw_live;
             s_was_pressed = false;
+            /* More reports queued behind this lift belong to the
+             * next gesture: stop here so the UI sees this release
+             * edge before that press (see picco_tma_drain_stop). */
+            if (picco_tma_drain_stop(ended,
+                                     gpio_get_level(PICCO_GPIO_TOUCH_INT) == 0))
+                break;
             continue;
         }
         if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();

@@ -65,6 +65,46 @@ static inline size_t picco_tma_drain_bytes(size_t len, size_t cap)
     return left > 512 ? 512 : left;
 }
 
+/* Stop draining touch reports at a lift that ended a gesture when
+ * more reports are already queued: draining on into the next press
+ * merged two quick taps (or a release+re-press between polls) into
+ * one held press, so the second tap fired as a long-press/swipe
+ * from the first tap's point. The queued reports are read on the
+ * next poll, after the UI has seen the release edge. A lift that
+ * ends nothing (already released, no live report this drain) does
+ * not stop the drain: the press behind it is a fresh gesture the
+ * UI is already idle for. */
+static inline bool picco_tma_drain_stop(bool gesture_ended,
+                                        bool more_pending)
+{
+    return gesture_ended && more_pending;
+}
+
+/* ─── Gesture classification ─────────────────────────────────────────
+ * Release displacement decides tap vs swipe. A diagonal release
+ * past the threshold on both axes is a swipe, never a tap: the
+ * strict > comparisons in the caller let dx == dy == 80 fall
+ * through both swipe branches and tap whatever was under the
+ * touch-down point. */
+typedef enum {
+    PICCO_GESTURE_TAP = 0,
+    PICCO_GESTURE_SWIPE_V,
+    PICCO_GESTURE_SWIPE_H,
+    PICCO_GESTURE_SWIPE_DIAG,   /* past threshold both axes, no winner */
+} picco_gesture_t;
+
+static inline picco_gesture_t picco_gesture_classify(int dx, int dy,
+                                                     int swipe_px)
+{
+    if (swipe_px < 1) swipe_px = 1;
+    int64_t adx = dx < 0 ? -(int64_t)dx : dx;
+    int64_t ady = dy < 0 ? -(int64_t)dy : dy;
+    if (adx < swipe_px && ady < swipe_px) return PICCO_GESTURE_TAP;
+    if (ady > adx) return PICCO_GESTURE_SWIPE_V;
+    if (adx > ady) return PICCO_GESTURE_SWIPE_H;
+    return PICCO_GESTURE_SWIPE_DIAG;
+}
+
 /* ─── Side-button pending press ──────────────────────────────────────
  * A short press waits 450 ms so a double-press can become Search.
  * It may only fire on the page it was pressed on: a touch in between
@@ -203,6 +243,13 @@ static inline bool picco_slide_debounce_feed(picco_slide_debounce_t *d,
     }
     if (raw != d->candidate) {
         d->candidate = raw;
+        d->candidate_since_us = now_us;
+        return false;
+    }
+    /* A backwards timestamp (clock source swapped across sleep)
+     * restarts the settle window instead of parking the candidate
+     * until the clock catches up with its own future. */
+    if (now_us < d->candidate_since_us) {
         d->candidate_since_us = now_us;
         return false;
     }

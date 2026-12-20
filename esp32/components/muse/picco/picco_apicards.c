@@ -229,15 +229,32 @@ bool picco_api_parse_fx(const char *json, char *body, size_t body_cap,
     if (!json || !body || !sub || body_cap < 32 || sub_cap < 16) return false;
     cJSON *root = cJSON_Parse(json);
     if (!root) return false;
-    /* Frankfurter v2 /rates: [{"date":..,"base":"CAD","quote":"USD","rate":..}] */
-    const cJSON *row = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : NULL;
+    /* Frankfurter v2 /rates: [{"date":..,"base":"CAD","quote":"USD","rate":..}]
+     * Scan for the CAD/USD row: another pair listed first must not
+     * fail (or worse, be taken as) the loonie rate. */
+    const cJSON *row = NULL;
     double rate = 0;
-    const cJSON *base = row ? cJSON_GetObjectItemCaseSensitive(row, "base") : NULL;
-    const cJSON *quote = row ? cJSON_GetObjectItemCaseSensitive(row, "quote") : NULL;
+    if (cJSON_IsArray(root)) {
+        const cJSON *cand;
+        cJSON_ArrayForEach(cand, root) {
+            const cJSON *base =
+                cJSON_GetObjectItemCaseSensitive(cand, "base");
+            const cJSON *quote =
+                cJSON_GetObjectItemCaseSensitive(cand, "quote");
+            double r = 0;
+            if (cJSON_IsString(base) &&
+                strcmp(base->valuestring, "CAD") == 0 &&
+                cJSON_IsString(quote) &&
+                strcmp(quote->valuestring, "USD") == 0 &&
+                num_field(cand, "rate", &r) && r > 0.1 && r < 10) {
+                row = cand;
+                rate = r;
+                break;
+            }
+        }
+    }
     const cJSON *date = row ? cJSON_GetObjectItemCaseSensitive(row, "date") : NULL;
-    bool ok = row && num_field(row, "rate", &rate) && rate > 0.1 && rate < 10 &&
-              cJSON_IsString(base) && strcmp(base->valuestring, "CAD") == 0 &&
-              cJSON_IsString(quote) && strcmp(quote->valuestring, "USD") == 0;
+    bool ok = row != NULL;
     if (ok) {
         snprintf(body, body_cap, "CAD/USD %.4f. One loonie buys %.1f US cents.",
                  rate, rate * 100.0);
@@ -359,6 +376,8 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
          * malformed feature must not hide either. */
         ok = false;
         int best_score = -1;
+        bool any_ended = false;  /* named but ended: evidence of none */
+        bool any_unusable = false; /* nameless/unreadable: not evidence */
         int usable = 0;          /* distinct active alerts, for "(+more)" */
         char first_name[128] = "";
         char best_body[192] = "", best_type[32] = "";
@@ -367,7 +386,7 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
             const cJSON *props =
                 cJSON_GetObjectItemCaseSensitive(feat, "properties");
             const char *name = str_field(props, "alert_name_en");
-            if (!name) continue;
+            if (!name) { any_unusable = true; continue; }
             /* The collection keeps ended alerts (status_en
              * "ended"): one listed first read as a live warning
              * on the lock card, and ate a limit=3 slot. */
@@ -380,12 +399,14 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
                 if (strcmp(sclean, "ended") == 0 ||
                     strcmp(sclean, "cancelled") == 0 ||
                     strcmp(sclean, "canceled") == 0 ||
-                    strcmp(sclean, "expired") == 0)
+                    strcmp(sclean, "expired") == 0) {
+                    any_ended = true;
                     continue;
+                }
             }
             char clean[128];
             card_text(clean, sizeof(clean), name);
-            if (!clean[0]) continue;
+            if (!clean[0]) { any_unusable = true; continue; }
             /* Same alert issued for several areas counts once:
              * only "is there a second distinct alert" matters
              * for the "(+more nearby)" label. */
@@ -443,18 +464,13 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
                      best_type[0] ? best_type : "alert",
                      usable > 1 ? " (+more nearby)" : "");
         } else {
-            /* Features existed but every one was ended/unusable:
+            /* Features existed but every named one had ended:
              * that is "no alerts", not a parse failure that keeps
-             * yesterday's warning cached as current. Only a reply
-             * with no readable name at all stays a failure. */
-            bool any_name = false;
-            const cJSON *feat2;
-            cJSON_ArrayForEach(feat2, feats) {
-                const cJSON *props =
-                    cJSON_GetObjectItemCaseSensitive(feat2, "properties");
-                if (str_field(props, "alert_name_en")) any_name = true;
-            }
-            if (any_name) {
+             * yesterday's warning cached as current. A name that
+             * merely cleans to nothing (whitespace, CJK-only) is
+             * not evidence of none: that stays a failure, so the
+             * old cache survives instead of an all-clear. */
+            if (any_ended && !any_unusable) {
                 snprintf(body, body_cap,
                          "No weather alerts for Metro Vancouver.");
                 snprintf(sub, sub_cap, "Environment Canada");
@@ -483,6 +499,13 @@ bool picco_api_parse_lemmy(const char *json, char *body, size_t body_cap,
         cJSON_ArrayForEach(cand, posts) {
             const cJSON *post =
                 cJSON_GetObjectItemCaseSensitive(cand, "post");
+            /* A deleted/removed top post is not AskLemmy's top
+             * post any more, however hot it was. */
+            if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    post, "deleted")) ||
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                    post, "removed")))
+                continue;
             const char *name = str_field(post, "name");
             if (!name) continue;
             card_text(body, body_cap, name);
@@ -548,10 +571,20 @@ static bool xml_tag_text(const char *from, const char *tag,
     if (n >= cap) n = cap - 1;
     memcpy(out, a, n);
     out[n] = '\0';
-    if (strncmp(out, "<![CDATA[", 9) == 0) {
-        memmove(out, out + 9, strlen(out + 9) + 1);
-        char *end = strstr(out, "]]>");
-        if (end) *end = '\0';
+    /* CDATA, possibly after whitespace ("<title>\n<![CDATA[..]]>"):
+     * unwrapped only when nothing but blanks precede it, else the
+     * stripper would swallow the whole section as one tag. */
+    const char *cd = strstr(out, "<![CDATA[");
+    if (cd) {
+        bool blanks = true;
+        for (const char *p = out; p < cd; p++)
+            if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+                blanks = false;
+        if (blanks) {
+            memmove(out, cd + 9, strlen(cd + 9) + 1);
+            char *end = strstr(out, "]]>");
+            if (end) *end = '\0';
+        }
     }
     return out[0] != '\0';
 }
@@ -676,15 +709,21 @@ bool picco_api_parse_tide_station(const char *json, char *id, size_t id_cap)
     cJSON *root = cJSON_Parse(json);
     if (!root) return false;
     /* Scan for the Vancouver row: a reply listing another
-     * station first must not fail (or worse, be taken) whole. */
+     * station first must not fail (or worse, be taken) whole.
+     * An exact code match anywhere beats a codeless row listed
+     * before it; codeless is only a fallback (the query already
+     * asked for code=07735, so a lone codeless row is it). */
     const cJSON *row = root;
     if (cJSON_IsArray(root)) {
         row = NULL;
+        const cJSON *fallback = NULL;
         const cJSON *cand;
         cJSON_ArrayForEach(cand, root) {
             const char *cc = str_field(cand, "code");
-            if (!cc || strcmp(cc, "07735") == 0) { row = cand; break; }
+            if (cc && strcmp(cc, "07735") == 0) { row = cand; break; }
+            if (!cc && !fallback) fallback = cand;
         }
+        if (!row) row = fallback;
     }
     const char *v = str_field(row, "id");
     const char *code = str_field(row, "code");
@@ -1241,6 +1280,13 @@ static bool rename_over(const char *tmp, const char *path)
         remove(bak);   /* a stale .bak must not outlive a good cache */
         return true;
     }
+    /* No canonical cache: the .bak may be the only copy left
+     * (crash mid-swap parked it there). Deleting it to chase a
+     * swap that already failed once would lose the card whole;
+     * just retry the plain rename and keep the .bak. */
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return rename(tmp, path) == 0;
     remove(bak);
     if (rename(path, bak) != 0)
         return rename(tmp, path) == 0;   /* no old cache to protect */
@@ -1284,6 +1330,14 @@ static bool write_cache(const char *path, const char *body, const char *sub)
         }
     }
     long long now = (long long)time(NULL);
+    /* Never stamp a cache the reader would reject: a clock that
+     * fell back mid-refresh wrote an epoch parse_cache refuses,
+     * so the card read as missing and refetched every wake. */
+    if (now < 1700000000LL || now > 4102444800LL) {
+        fclose(f);
+        remove(tmp);
+        return false;
+    }
     int expect = snprintf(NULL, 0, "%lld\n%s\n%s\n", now,
                           clean_body, clean_sub);
     int wrote = fprintf(f, "%lld\n%s\n%s\n", now,

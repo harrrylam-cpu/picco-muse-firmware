@@ -52,6 +52,17 @@ int main(void)
     w = picco_eink_compute_window(shown, next, 100, 480);
     assert(!w.full && w.x == 792 && w.y == 479 && w.w == 8 && w.h == 1);
 
+    /* Absurd geometry saturates, never wraps negative; a window
+     * claiming changed with no changed bytes burns no budget. */
+    w = picco_eink_compute_window(NULL, NULL, 1000000000, 1000000000);
+    assert(w.full && w.w > 0 && w.h > 0 && w.changed_bytes > 0);
+    w = picco_eink_compute_window(shown, next, -5, -5);
+    assert(w.full && w.w == 0 && w.h == 0);
+    picco_eink_window_t bogus = {0, 0, 800, 480, true, true, -3};
+    assert(picco_eink_clean_frac(bogus, 100, 480) == 0.0f);
+    bogus.changed_bytes = 0;
+    assert(picco_eink_clean_frac(bogus, 100, 480) == 0.0f);
+
     printf("all eink window tests passed\n");
     return 0;
 }

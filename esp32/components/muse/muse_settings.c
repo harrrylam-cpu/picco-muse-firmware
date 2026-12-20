@@ -144,8 +144,9 @@ static void save_str(const char *key, const char *v)
 }
 
 /* A hand-set token, checked: an error means the store doesn't hold it. REMOVE_FAILED: NVS stored the new value;
- * only removing the old record failed. */
-static esp_err_t token_store(const char *v)
+ * only removing the old record failed. On any other error the pending value is rolled back to the old token:
+ * RAM keeps the old one, and a later unrelated settings commit must not persist the rejected token at reboot. */
+static esp_err_t token_store(const char *v, const char *old)
 {
     esp_err_t err = nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, v);
     if (err == ESP_ERR_NVS_REMOVE_FAILED) {
@@ -155,6 +156,7 @@ static esp_err_t token_store(const char *v)
         err = nvs_commit(s_nvs);
     }
     if (err != ESP_OK) {
+        nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, old);
         ESP_LOGE(TAG, "token not saved: %s", esp_err_to_name(err));
     }
     return err;
@@ -186,9 +188,11 @@ static void load_text_size(void)
 {
     static const uint8_t FROM_THREE[] = { MUSE_TEXT_XSMALL, MUSE_TEXT_SMALL, MUSE_TEXT_LARGE };
     uint8_t v;
-    if (nvs_get_u8(s_nvs, TEXT_SIZE_KEY, &v) == ESP_OK) {
-        s.text_size = v < MUSE_TEXT_SIZES ? v : TEXT_SIZE_UNSET;
+    if (nvs_get_u8(s_nvs, TEXT_SIZE_KEY, &v) == ESP_OK && v < MUSE_TEXT_SIZES) {
+        s.text_size = v;
     } else if (nvs_get_u8(s_nvs, "text_size", &v) == ESP_OK && v < sizeof(FROM_THREE)) {
+        /* Also when the five-size key holds an unreadable value:
+         * the older choice still beats silently resetting. */
         s.text_size = FROM_THREE[v];
     }
 }
@@ -657,10 +661,25 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
         return;
     }
     LOCKED({
+        char old_ssid[sizeof(s.ssid)];
+        char old_pass[sizeof(s.pass)];
+        strlcpy(old_ssid, s.ssid, sizeof(old_ssid));
+        strlcpy(old_pass, s.pass, sizeof(old_pass));
         strlcpy(s.ssid, ssid ? ssid : "", sizeof(s.ssid));
         strlcpy(s.pass, s.ssid[0] && pass ? pass : "", sizeof(s.pass));
-        save_str(MUSE_SETTINGS_KEY_SSID, s.ssid);
-        save_str(MUSE_SETTINGS_KEY_PASS, s.pass);
+        /* One commit for the pair: saving (and committing) the
+         * SSID first left a new network with the old password
+         * stored when the password save then failed. On failure
+         * the pending pair rolls back, so a later unrelated
+         * commit cannot persist half of it either. */
+        esp_err_t err = nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_SSID, s.ssid);
+        if (err == ESP_OK) err = nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_PASS, s.pass);
+        if (err == ESP_OK) err = nvs_commit(s_nvs);
+        if (err != ESP_OK) {
+            nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_SSID, old_ssid);
+            nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_PASS, old_pass);
+            ESP_LOGW(TAG, "wifi credentials not saved: %s", esp_err_to_name(err));
+        }
     });
     ESP_LOGI(TAG, "wifi network: %s", s.ssid[0] ? s.ssid : "(forgotten)");
     notify(MUSE_SETTING_WIFI);
@@ -687,6 +706,12 @@ bool muse_settings_set_hatch_host(const char *host)
 
 void muse_settings_set_hatch_vm(const char *vm)
 {
+    /* An over-long VM id truncated is a different Muse, silently:
+     * keep the current one instead. */
+    if (vm && strlen(vm) > MUSE_VM_MAX) {
+        ESP_LOGW(TAG, "VM id too long; keeping the current one");
+        return;
+    }
     bool changes = false;
     LOCKED({ changes = strncmp(s.vm, vm ? vm : "", sizeof(s.vm) - 1) != 0; });
     /* Another VM is another Muse to send to: notes saved for the last one never go to this one. */
@@ -711,17 +736,21 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
     LOCKED({
         size_t have = append ? strlen(s.token) : 0;
         size_t add = strlen(token ? token : "");
+        /* The token as stored, for rolling a failed save's pending
+         * value back (append extends s.token before storing it). */
+        static char old_token[MUSE_TOKEN_MAX + 1];
+        strlcpy(old_token, s.token, sizeof(old_token));
         if (have + add > MUSE_TOKEN_MAX) {
             err = ESP_ERR_INVALID_SIZE;
         } else if (append) {
             if (add) memcpy(s.token + have, token, add);
             s.token[have + add] = '\0';
-            err = token_store(s.token);
+            err = token_store(s.token, old_token);
             if (err != ESP_OK) {
                 memset(s.token + have, 0, add + 1);   /* the token before this part */
             }
         } else {
-            err = token_store(token ? token : "");
+            err = token_store(token ? token : "", old_token);
             if (err == ESP_OK) {
                 memset(s.token, 0, sizeof(s.token));   /* none of the old token stays past the new one */
                 if (add) memcpy(s.token, token, add);
@@ -749,7 +778,9 @@ static bool s_wakeword_on, s_wakeword_loaded;
 
 bool muse_settings_wakeword_on(void)
 {
-    if (!s_wakeword_loaded) {
+    /* Before init there is no handle to read: don't cache that
+     * failure as "loaded, off" for the whole boot. */
+    if (!s_wakeword_loaded && s_nvs) {
         uint8_t b = 0;
         s_wakeword_on = nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD, &b) == ESP_OK && b;
         s_wakeword_loaded = true;
@@ -778,7 +809,9 @@ static atomic_bool s_photo_notes, s_photo_notes_loaded;
 
 bool muse_settings_photo_notes(void)
 {
-    if (!atomic_load(&s_photo_notes_loaded)) {
+    /* Before init there is no handle to read: don't cache that
+     * failure as "loaded, off" for the whole boot. */
+    if (!atomic_load(&s_photo_notes_loaded) && s_nvs) {
         uint8_t b = 0;
         atomic_store(&s_photo_notes, nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_PHOTO_NOTES, &b) == ESP_OK && b);
         atomic_store(&s_photo_notes_loaded, true);

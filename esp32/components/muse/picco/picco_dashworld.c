@@ -139,6 +139,10 @@ picco_pet_stamp_t picco_pet_stamp_action(int64_t now, int64_t last,
     if (!picco_pet_clock_sane(now)) return PICCO_PET_STAMP_WAIT;
     if (last <= 0 || last > now + 3600) return PICCO_PET_STAMP_RESET;
     if (now <= last) return PICCO_PET_STAMP_WAIT;
+    /* A stamp from before the sane window was never written by a
+     * sane clock: corrupt, not "away for years" — resetting loses
+     * nothing, decaying would floor dash's stats on junk. */
+    if (!picco_pet_clock_sane(last)) return PICCO_PET_STAMP_RESET;
     int64_t hours = (now - last) / 3600;
     if (hours <= 0) return PICCO_PET_STAMP_WAIT;
     if (hours_out) *hours_out = hours;
@@ -147,8 +151,12 @@ picco_pet_stamp_t picco_pet_stamp_action(int64_t now, int64_t last,
 
 int32_t picco_dash_xp_add(int32_t xp, int award)
 {
-    if (award <= 0) return xp < 0 ? 0 : xp;
-    int64_t total = (int64_t)(xp < 0 ? 0 : xp) + award;
+    /* Clamp both ends even for a zero/negative award: a corrupt
+     * over-cap total used to pass straight through and persist. */
+    if (xp < 0) xp = 0;
+    if (xp > PICCO_DASH_XP_MAX) xp = PICCO_DASH_XP_MAX;
+    if (award <= 0) return xp;
+    int64_t total = (int64_t)xp + award;
     if (total > PICCO_DASH_XP_MAX) total = PICCO_DASH_XP_MAX;
     return (int32_t)total;
 }

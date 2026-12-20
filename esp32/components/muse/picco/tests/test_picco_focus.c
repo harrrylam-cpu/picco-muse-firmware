@@ -146,6 +146,16 @@ int main(void)
         p = (picco_pomo_t){PICCO_POMO_BREAK, 999999, 4, true};
         CHECK(picco_pomo_tick(&p, 1) == 0);
         CHECK(p.remaining_s == PICCO_POMO_LONG_BREAK_S - 1);
+        /* Saturated cycles: plain break + plain XP every time,
+         * not the set-of-four reward on repeat. */
+        p = (picco_pomo_t){PICCO_POMO_FOCUS, 1, 100000, true};
+        CHECK(picco_pomo_tick(&p, 1) == 1);
+        CHECK(p.remaining_s == PICCO_POMO_BREAK_S);
+        CHECK(picco_pomo_xp(4) == 25 && picco_pomo_xp(5) == 10);
+        CHECK(picco_pomo_xp(100000) == 10);
+        p = (picco_pomo_t){PICCO_POMO_BREAK, 999999, 100000, true};
+        CHECK(picco_pomo_tick(&p, 1) == 0);
+        CHECK(p.remaining_s == PICCO_POMO_BREAK_S - 1);
     }
 
     /* Bare-number chapter files/folders key their chapter (they

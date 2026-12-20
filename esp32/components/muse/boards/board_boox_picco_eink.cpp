@@ -151,12 +151,22 @@ esp_err_t picco_eink_present_gray4(const uint8_t *gray8_480x800)
         }
     }
     s_panel->setCustomLUT(false);
+    int64_t t0 = esp_timer_get_time();
     s_panel->displayBuffer(EInkDisplay::FULL_REFRESH, true);
+    s_shown_once = true;
+    /* Same phantom-baseline guard as picco_present: a refresh that
+     * hung past the driver's silent BUSY timeout may never have
+     * landed, so don't record it as shown or spend the clean. */
+    if ((esp_timer_get_time() - t0) / 1000 > 5000) {
+        ESP_LOGW(TAG, "gray4 refresh too slow; baseline invalidated");
+        s_presented_valid = false;
+        s_force_clean_once = true;
+        return ESP_OK;
+    }
     if (s_presented_frame) {
         memcpy(s_presented_frame, fb, bytes);
         s_presented_valid = true;
     }
-    s_shown_once = true;
     s_force_clean_once = false;   /* this was the clean refresh */
     s_fast_area = 0;
     return ESP_OK;

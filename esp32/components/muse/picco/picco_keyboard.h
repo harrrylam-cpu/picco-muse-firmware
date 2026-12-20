@@ -53,6 +53,31 @@ static inline bool picco_kb_has_space(const char *s)
     return false;
 }
 
+/* The one draft slot is shared by every keyboard target. Leaving a
+ * different target's keyboard blank must not erase the stored draft
+ * (open Search, Back, and the Ask draft was gone), and a successful
+ * submit on one target must not clear another target's draft either.
+ * Blank on the draft's own target does clear it: the user deleted
+ * the text on purpose. Targets are the caller's enum, as ints. */
+typedef enum {
+    PICCO_KB_DRAFT_KEEP = 0,   /* leave the stored draft alone */
+    PICCO_KB_DRAFT_SAVE,       /* store the current text */
+    PICCO_KB_DRAFT_CLEAR,      /* drop the stored draft */
+} picco_kb_draft_action_t;
+
+static inline picco_kb_draft_action_t picco_kb_draft_on_leave(
+    bool blank, int draft_target, int target)
+{
+    if (!blank) return PICCO_KB_DRAFT_SAVE;
+    return draft_target == target ? PICCO_KB_DRAFT_CLEAR
+                                  : PICCO_KB_DRAFT_KEEP;
+}
+
+static inline bool picco_kb_draft_clearable(int draft_target, int target)
+{
+    return draft_target == target;
+}
+
 /* Parse a typed subreddit: optional "r/" or "/r/" prefix and one
  * trailing slash are forgiven, then [A-Za-z0-9_]{2,21} exactly
  * (Reddit's own rule). On success the bare name lands in out. */

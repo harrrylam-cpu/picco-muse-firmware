@@ -221,6 +221,35 @@ int main(void)
     CHECK(g.next >= 0 && g.next < PICCO_TET_PIECES);
     CHECK(g.rot >= 0 && g.rot <= 3);
 
+    /* Corrupt bag/board: bag repairs to a permutation (no piece
+     * dealt seven times), board cells fold back to 1..7. */
+    picco_tetris_init(&g, 7);
+    for (int i = 0; i < PICCO_TET_PIECES; i++) g.bag[i] = 3;
+    g.bag_pos = 0;
+    g.board[0][0] = 200;
+    g.board[0][1] = 255;
+    picco_tetris_move(&g, 1);   /* sanitize runs */
+    {
+        int seen[PICCO_TET_PIECES] = {0};
+        for (int i = 0; i < PICCO_TET_PIECES; i++) {
+            CHECK(g.bag[i] < PICCO_TET_PIECES);
+            seen[g.bag[i]]++;
+        }
+        for (int i = 0; i < PICCO_TET_PIECES; i++) CHECK(seen[i] == 1);
+    }
+    CHECK(g.board[0][0] >= 1 && g.board[0][0] <= PICCO_TET_PIECES);
+    CHECK(g.board[0][1] >= 1 && g.board[0][1] <= PICCO_TET_PIECES);
+
+    /* Overlapping lock must not repaint settled cells, and the
+     * ghost must not teleport through the stack. */
+    picco_tetris_init(&g, 7);
+    for (int x = 0; x < PICCO_TET_W - 1; x++) g.board[10][x] = 5;
+    place(&g, 1, 0, 4, 10);     /* O overlapping the settled row */
+    CHECK(picco_tetris_ghost_y(&g) == 10);
+    ev = picco_tetris_hard_drop(&g);
+    CHECK(ev & PICCO_TET_EV_OVER);
+    for (int x = 0; x < PICCO_TET_W - 1; x++) CHECK(g.board[10][x] == 5);
+
     if (failures) {
         printf("%d tetris test failure(s)\n", failures);
         return 1;

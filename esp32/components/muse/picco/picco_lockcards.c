@@ -470,9 +470,9 @@ int picco_lock_panels_sanitize(uint8_t panels[PICCO_LOCK_PANELS_MAX],
 int picco_lock_panel_toggle(uint8_t panels[PICCO_LOCK_PANELS_MAX],
                             int count, int panel)
 {
-    if (panel < 0 || panel >= PICCO_LOCK_PANEL_COUNT) return count;
     if (count > PICCO_LOCK_PANELS_MAX) count = PICCO_LOCK_PANELS_MAX;
     if (count < 0) count = 0;
+    if (panel < 0 || panel >= PICCO_LOCK_PANEL_COUNT) return count;
     int at = picco_lock_panel_pos(panels, count, panel);
     if (at >= 0) {
         for (int i = at; i + 1 < count; i++) panels[i] = panels[i + 1];

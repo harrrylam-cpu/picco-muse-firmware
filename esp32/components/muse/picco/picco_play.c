@@ -33,8 +33,14 @@ static void says_sanitize(picco_says_t *g)
     if (g->len > PICCO_SAYS_MAX) g->len = PICCO_SAYS_MAX;
     if (g->level < 0) g->level = 0;
     if (g->level > 100000) g->level = 100000;
-    if (g->len < PICCO_SAYS_MAX && g->level < g->len - 2)
-        g->level = g->len - 2 > 0 ? g->len - 2 : 0;
+    /* Below the cap len == level + 2 is the invariant next_level
+     * maintains; a corrupt high level otherwise jumps the sequence
+     * straight to the cap (and its bonus) in one call. At the cap
+     * the level keeps counting past 62, so only floor it there. */
+    if (g->len < PICCO_SAYS_MAX)
+        g->level = g->len > 2 ? g->len - 2 : 0;
+    else if (g->level < PICCO_SAYS_MAX - 2)
+        g->level = PICCO_SAYS_MAX - 2;
     if (g->pos < 0) g->pos = 0;
     if (g->pos > g->len) g->pos = g->len;
     if (g->score < 0) g->score = 0;
@@ -82,12 +88,17 @@ int picco_says_tap(picco_says_t *g, int pad)
 
 void picco_says_replay(picco_says_t *g)
 {
-    if (!g || g->over) return;
+    if (!g) return;
     says_sanitize(g);
-    /* pos < len here in play (a completed level advances at once);
-     * clamp anyway so a corrupt pos can't mint or burn points. */
+    if (g->over) return;
+    /* Hand back this level's tap points — and, if the level was
+     * already completed, its completion bonus too. Deducting only
+     * the taps let complete -> replay -> re-complete farm the
+     * bonus (and a banked best) forever. */
     int tapped = g->pos < g->len ? g->pos : g->len;
-    g->score -= tapped * 10;
+    int back = tapped * 10;
+    if (g->len > 0 && g->pos >= g->len) back += g->level * 5;
+    g->score -= back;
     if (g->score < 0) g->score = 0;
     g->pos = 0;
 }
@@ -210,14 +221,29 @@ void picco_puzzle_make(picco_puzzle_t *p, uint32_t seed)
 
 bool picco_puzzle_check(const picco_puzzle_t *p, int choice)
 {
-    return p && choice >= 0 && choice < PICCO_PUZZLE_CHOICES &&
-           choice == p->answer_pos;
+    if (!p || choice < 0 || choice >= PICCO_PUZZLE_CHOICES ||
+        choice != p->answer_pos)
+        return false;
+    /* A corrupt answer_pos/choices pair must not mark a wrong word
+     * correct: the tapped choice has to actually be the answer.
+     * Bounded compare — a torn struct may hold no NUL at all. */
+    for (int i = 0; i <= PICCO_PUZZLE_WORD_MAX; i++) {
+        if (p->choices[choice][i] != p->answer[i]) return false;
+        if (p->answer[i] == '\0') return i > 0;
+    }
+    return false;   /* no terminator inside the slot: not a word */
 }
 
 bool picco_puzzle_streak_credit(bool daily, uint32_t today,
                                 uint32_t done_day, uint32_t try_day)
 {
-    return daily && today != 0 && done_day != today && try_day != today;
+    /* Stamps from the future mean the clock stepped back after a
+     * solve/try: no credit today (the hub then re-stamps done_day
+     * to today and the streak survives) instead of crediting a
+     * second solve and resetting the streak to 1. */
+    return daily && today != 0 &&
+           (done_day == 0 || done_day < today) &&
+           (try_day == 0 || try_day < today);
 }
 
 /* ─── Drawing canvas ───────────────────────────────────────────────── */
@@ -323,12 +349,20 @@ bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits)
 
 bool picco_draw_name_valid(const char *name)
 {
-    if (!name || name[0] == '.') return false;
+    if (!name || name[0] == '.' || name[0] == ' ') return false;
     size_t len = strlen(name);
     if (len < 5 || len >= 64) return false;
+    /* A space/dot just before ".pdr" is stripped by FAT, so the
+     * listed name would open a different file than it shows. */
+    if (name[len - 5] == ' ' || name[len - 5] == '.') return false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
-        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') return false;
+        /* FAT-illegal set included: such a name can never be
+         * opened/created on the card, only fail confusingly. */
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\' ||
+            c == ':' || c == '*' || c == '?' || c == '"' ||
+            c == '<' || c == '>' || c == '|')
+            return false;
     }
     const char *ext = name + len - 4;
     return ext[0] == '.' &&

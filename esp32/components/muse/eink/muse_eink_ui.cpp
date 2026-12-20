@@ -50,8 +50,8 @@
 #include "muse_eink_priv.h"
 #if CONFIG_MUSE_PICCO_HUB
 #include "picco/picco_ui.h"
-#include "picco/picco_input.h"
 #endif
+#include "picco/picco_input.h"   /* pure gesture/touch logic, host-tested */
 #include "muse_eink_board.h"
 
 extern "C" {
@@ -1080,7 +1080,14 @@ static void handle_touch(void)
             break;
         }
 #endif
-        if (abs(dy) >= SWIPE_PX && abs(dy) > abs(dx)) {
+        picco_gesture_t gesture = picco_gesture_classify(dx, dy, SWIPE_PX);
+        if (gesture == PICCO_GESTURE_SWIPE_DIAG) {
+            /* Past the threshold on both axes with no winner: a
+             * swipe that goes nowhere, never a tap on the
+             * touch-down point (dx == dy used to fall through). */
+            continue;
+        }
+        if (gesture == PICCO_GESTURE_SWIPE_V) {
             /* Up and down page through a long Settings page. */
             if (s_settings && !settings_typing()) {
                 settings_scroll(dy);
@@ -1089,7 +1096,7 @@ static void handle_touch(void)
             }
             continue;
         }
-        if (abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
+        if (gesture == PICCO_GESTURE_SWIPE_H) {
             /* Swipes move between Muse and Settings, as the LVGL tileview. */
             if (s_image_shown) continue;
 #if CONFIG_MUSE_PICCO_HUB

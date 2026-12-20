@@ -54,6 +54,15 @@ int main(void)
     assert(!picco_kb_subreddit("pics", out, 4));                 /* no room */
     assert(!picco_kb_subreddit("pics", NULL, 24));
 
+    /* Draft slot: blank on another target keeps the stored draft,
+     * blank on its own target clears it, text always saves. */
+    assert(picco_kb_draft_on_leave(true, 3, 5) == PICCO_KB_DRAFT_KEEP);
+    assert(picco_kb_draft_on_leave(true, 3, 3) == PICCO_KB_DRAFT_CLEAR);
+    assert(picco_kb_draft_on_leave(false, 3, 5) == PICCO_KB_DRAFT_SAVE);
+    assert(picco_kb_draft_on_leave(false, 3, 3) == PICCO_KB_DRAFT_SAVE);
+    assert(picco_kb_draft_clearable(3, 3));
+    assert(!picco_kb_draft_clearable(3, 5));
+
     puts("all keyboard tests passed");
     return 0;
 }

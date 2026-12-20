@@ -24,7 +24,17 @@ static inline picco_eink_window_t picco_eink_compute_window(const uint8_t *shown
                                                             const uint8_t *next,
                                                             int row_bytes, int rows)
 {
-    picco_eink_window_t full = {0, 0, row_bytes * 8, rows, true, true, row_bytes * rows};
+    /* Saturate instead of overflowing int on absurd geometry: the
+     * caller only needs "full" back, never a wrapped negative size
+     * handed to the panel driver. */
+    int64_t full_w = row_bytes > 0 ? (int64_t)row_bytes * 8 : 0;
+    int64_t full_bytes = (row_bytes > 0 && rows > 0)
+                             ? (int64_t)row_bytes * rows : 0;
+    picco_eink_window_t full = {0, 0,
+                                full_w > INT32_MAX ? INT32_MAX : (int)full_w,
+                                rows > 0 ? rows : 0, true, true,
+                                full_bytes > INT32_MAX ? INT32_MAX
+                                                       : (int)full_bytes};
     if (!shown || !next || row_bytes <= 0 || rows <= 0) return full;
     int left = row_bytes, right = -1, top = rows, bottom = -1, changed = 0;
     for (int y = 0; y < rows; ++y) {
@@ -43,7 +53,11 @@ static inline picco_eink_window_t picco_eink_compute_window(const uint8_t *shown
         picco_eink_window_t none = {0, 0, 0, 0, false, false, 0};
         return none;
     }
-    picco_eink_window_t w = {left * 8, top, (right - left + 1) * 8,
+    int64_t win_x = (int64_t)left * 8;
+    int64_t win_w = (int64_t)(right - left + 1) * 8;
+    picco_eink_window_t w = {win_x > INT32_MAX ? INT32_MAX : (int)win_x,
+                             top,
+                             win_w > INT32_MAX ? INT32_MAX : (int)win_w,
                              bottom - top + 1, true, false, changed};
     if ((int64_t)w.w * w.h * 4 > (int64_t)full.w * full.h * 3) {
         full.changed_bytes = changed;
@@ -62,7 +76,8 @@ static inline picco_eink_window_t picco_eink_compute_window(const uint8_t *shown
  * even a one-digit clock update counting a little. */
 static inline float picco_eink_clean_frac(picco_eink_window_t win, int row_bytes, int rows)
 {
-    if (!win.changed || row_bytes <= 0 || rows <= 0) return 0.0f;
+    if (!win.changed || win.changed_bytes <= 0 ||
+        row_bytes <= 0 || rows <= 0) return 0.0f;
     float frac = (float)win.changed_bytes / (float)((int64_t)row_bytes * rows) * 6.0f;
     if (frac < 0.01f) frac = 0.01f;
     if (frac > 1.0f) frac = 1.0f;

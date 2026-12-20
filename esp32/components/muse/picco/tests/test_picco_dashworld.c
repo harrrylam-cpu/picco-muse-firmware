@@ -89,6 +89,9 @@ int main(void)
     CHECK(picco_dash_xp_add(-5, 10) == 10);
     CHECK(picco_dash_xp_add(100, 0) == 100);
     CHECK(picco_dash_xp_add(100, -3) == 100);
+    /* Over-cap corrupt total clamps even with no award. */
+    CHECK(picco_dash_xp_add(2000000000, 0) == PICCO_DASH_XP_MAX);
+    CHECK(picco_dash_xp_add(2000000000, -5) == PICCO_DASH_XP_MAX);
     CHECK(picco_dash_levels_up(49, 1));
     CHECK(!picco_dash_levels_up(50, 1));
     CHECK(!picco_dash_levels_up(2200, 100));
@@ -150,6 +153,12 @@ int main(void)
               PICCO_PET_STAMP_DECAY && hours == 5);
         CHECK(picco_pet_stamp_action(now, now - 3600, NULL) ==
               PICCO_PET_STAMP_DECAY);
+        /* A pre-2025 stamp is corrupt, not years away: reset
+         * instead of flooring dash's stats. */
+        CHECK(picco_pet_stamp_action(now, 1000000000LL, &hours) ==
+              PICCO_PET_STAMP_RESET);
+        CHECK(picco_pet_stamp_action(now, 1735689600LL, &hours) ==
+              PICCO_PET_STAMP_DECAY);   /* 2025-01-01: sane, decays */
     }
 
     if (failures) { printf("%d failures\n", failures); return 1; }

@@ -304,6 +304,10 @@ int main(void)
     CHECK(picco_lock_panel_pos(pick, n, PICCO_LOCK_PANEL_CLOCK) == 3);
     CHECK(picco_lock_panel_pos(pick, n, PICCO_LOCK_PANEL_NEWS) == -1);
     CHECK(picco_lock_panel_toggle(pick, n, 99) == n);
+    /* A corrupt count is clamped even for an invalid panel, so
+     * the caller never stores 99 as its panel count. */
+    CHECK(picco_lock_panel_toggle(pick, 99, 99) == PICCO_LOCK_PANELS_MAX);
+    CHECK(picco_lock_panel_toggle(pick, -3, 99) == 0);
 
     /* Rotate daily: stable in a day, cycles, never keep-page/photo */
     CHECK(picco_lock_rotate_style(0) == PICCO_LOCK_STYLE_SMART);

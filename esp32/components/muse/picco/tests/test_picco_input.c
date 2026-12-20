@@ -78,6 +78,22 @@ int main(void)
     assert(picco_tma_drain_bytes(317, 128) == 189);
     assert(picco_tma_drain_bytes(65535, 128) == 512);
 
+    /* Drain stops at a gesture-ending lift with more queued, so
+     * two quick taps never merge into one held press. */
+    assert(picco_tma_drain_stop(true, true));
+    assert(!picco_tma_drain_stop(true, false));
+    assert(!picco_tma_drain_stop(false, true));
+    assert(!picco_tma_drain_stop(false, false));
+
+    /* Gesture: diagonal past threshold both axes is never a tap. */
+    assert(picco_gesture_classify(0, 0, 80) == PICCO_GESTURE_TAP);
+    assert(picco_gesture_classify(79, -79, 80) == PICCO_GESTURE_TAP);
+    assert(picco_gesture_classify(80, 80, 80) == PICCO_GESTURE_SWIPE_DIAG);
+    assert(picco_gesture_classify(-120, 120, 80) == PICCO_GESTURE_SWIPE_DIAG);
+    assert(picco_gesture_classify(10, -80, 80) == PICCO_GESTURE_SWIPE_V);
+    assert(picco_gesture_classify(-80, 79, 80) == PICCO_GESTURE_SWIPE_H);
+    assert(picco_gesture_classify(0, 0, 0) == PICCO_GESTURE_TAP);
+
     /* Pending side press: fires only on its own page, after 450 ms. */
     assert(!picco_pending_key_fires(0, 3, 3, false, 999999));
     assert(!picco_pending_key_fires(1, 3, 3, false, 449999));
@@ -164,6 +180,12 @@ int main(void)
     assert(!d.accepted);
     assert(!picco_slide_debounce_feed(&d, false, 300000));  /* no repeat */
     assert(!picco_slide_debounce_feed(NULL, true, 0));
+    /* Backwards timestamp restarts the settle window, then lands. */
+    assert(!picco_slide_debounce_feed(&d, true, 400000));
+    assert(!picco_slide_debounce_feed(&d, true, 100000));   /* clock went back */
+    assert(!picco_slide_debounce_feed(&d, true, 200000));   /* 100 ms held */
+    assert(picco_slide_debounce_feed(&d, true, 220000));    /* settled */
+    assert(d.accepted);
 
     printf("all input tests passed\n");
     return 0;

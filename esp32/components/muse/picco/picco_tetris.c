@@ -46,8 +46,31 @@ static void sanitize(picco_tetris_t *g)
     if (g->last_clear > 4) g->last_clear = 4;
     if (g->bag_pos < 0) g->bag_pos = 0;
     if (g->bag_pos > PICCO_TET_PIECES) g->bag_pos = PICCO_TET_PIECES;
-    for (int i = 0; i < PICCO_TET_PIECES; i++)
-        if (g->bag[i] >= PICCO_TET_PIECES) g->bag[i] = 0;
+    /* Board cells are piece+1 (1..7): fold corrupt values back
+     * into that range so the renderer never indexes by junk. */
+    for (int y = 0; y < PICCO_TET_H; y++)
+        for (int x = 0; x < PICCO_TET_W; x++)
+            if (g->board[y][x] > PICCO_TET_PIECES)
+                g->board[y][x] =
+                    (uint8_t)((g->board[y][x] - 1) % PICCO_TET_PIECES + 1);
+    /* The bag is a permutation of 0..6; range-clamping alone let
+     * a corrupt bag deal the same piece seven times. Keep the
+     * first occurrence of each piece, refill duplicate/invalid
+     * slots with the pieces that are missing. */
+    bool seen[PICCO_TET_PIECES] = {false};
+    for (int i = 0; i < PICCO_TET_PIECES; i++) {
+        if (g->bag[i] < PICCO_TET_PIECES && !seen[g->bag[i]])
+            seen[g->bag[i]] = true;
+        else
+            g->bag[i] = PICCO_TET_PIECES;   /* refill marker */
+    }
+    int missing = 0;
+    for (int i = 0; i < PICCO_TET_PIECES; i++) {
+        if (g->bag[i] != PICCO_TET_PIECES) continue;
+        while (missing < PICCO_TET_PIECES && seen[missing]) missing++;
+        g->bag[i] = (uint8_t)missing;
+        seen[missing] = true;
+    }
 }
 
 static int deal(picco_tetris_t *g)
@@ -128,6 +151,10 @@ int picco_tetris_ghost_y(const picco_tetris_t *g)
 {
     if (!g) return 0;
     int y = g->y < -8 ? -8 : g->y > PICCO_TET_H ? PICCO_TET_H : g->y;
+    /* A piece that doesn't fit where it sits (corrupt overlap) has
+     * no ghost below it: descending from here would teleport it
+     * through the stack to the first row that happens to fit. */
+    if (!picco_tetris_fits(g, g->x, y, g->rot)) return y;
     while (picco_tetris_fits(g, g->x, y + 1, g->rot)) y++;
     return y;
 }
@@ -175,6 +202,10 @@ static int lock_piece(picco_tetris_t *g)
         int cx = g->x + cells[i][0], cy = g->y + cells[i][1];
         if (cy < 0 || cx < 0 || cx >= PICCO_TET_W ||
             cy >= PICCO_TET_H) topped_out = true;
+        /* Never overwrite a settled cell: a corrupt overlapping
+         * lock used to repaint the stack (and could complete a
+         * row it never landed in). Overlap = topped out. */
+        else if (g->board[cy][cx]) topped_out = true;
         else g->board[cy][cx] = (uint8_t)(g->piece + 1);
     }
 

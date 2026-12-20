@@ -1,6 +1,8 @@
 /* BOOX Picco — Words logic. See picco_words.h. */
 #include "picco_words.h"
 
+#include <string.h>
+
 struct word_def { const char *text; uint8_t cat; };
 
 /* Order must match the PICCO_WORD_PIC_* ids in the header. Short,
@@ -89,6 +91,27 @@ static void sanitize(picco_words_t *g)
     for (int i = 0; i < 3; i++)
         g->choices[i] = clamp_word(g->choices[i]);
     if (g->mode != PICCO_WORDS_QUIZ) g->mode = PICCO_WORDS_LEARN;
+    if (g->mode == PICCO_WORDS_QUIZ) {
+        /* The answer slot must show the asked word, and the three
+         * pictures must differ: corrupt choices otherwise made the
+         * picture of the right word tap "wrong" (or two slots show
+         * it and only one counts). Repair in place, deterministically. */
+        g->word = clamp_word(g->word);
+        g->choices[g->answer_pos] = g->word;
+        for (int i = 0; i < 3; i++) {
+            if (i == g->answer_pos) continue;
+            bool dup = g->choices[i] == g->word;
+            for (int j = 0; j < i && !dup; j++)
+                if (g->choices[i] == g->choices[j]) dup = true;
+            if (!dup) continue;
+            for (int w = 0; w < PICCO_WORD_COUNT; w++) {
+                bool used = w == g->word;
+                for (int j = 0; j < 3 && !used; j++)
+                    if (j != i && g->choices[j] == w) used = true;
+                if (!used) { g->choices[i] = w; break; }
+            }
+        }
+    }
 }
 
 int picco_words_count(void) { return PICCO_WORD_COUNT; }
@@ -180,6 +203,9 @@ static void deal(picco_words_t *g)
 void picco_words_init(picco_words_t *g, uint32_t seed, int stars)
 {
     if (!g) return;
+    /* deal()->sanitize() reads mode/choices/tried_mask: without
+     * this, init on a fresh struct read uninitialised memory. */
+    memset(g, 0, sizeof(*g));
     g->rng = seed ? seed : 0xC47u;
     g->stars = stars > 0 ? (stars > 1000000 ? 1000000 : stars) : 0;
     g->round = 0;
@@ -199,8 +225,12 @@ void picco_words_next(picco_words_t *g)
 
 bool picco_words_tap_learn(picco_words_t *g)
 {
-    if (!g || g->mode != PICCO_WORDS_LEARN || g->done) return false;
-    sanitize(g);
+    if (!g) return false;
+    sanitize(g);   /* first: a corrupt mode must not wedge the card */
+    if (g->mode != PICCO_WORDS_LEARN || g->done) return false;
+    /* word -1 is init's no-card sentinel; on a live learn card the
+     * hub renders word 0, so credit/remember that word, not -1. */
+    if (g->word < 0) g->word = 0;
     g->done = true;
     if (g->stars < 1000000) g->stars++;
     g->recent[1] = g->recent[0];
@@ -211,9 +241,10 @@ bool picco_words_tap_learn(picco_words_t *g)
 
 int picco_words_tap_choice(picco_words_t *g, int pos)
 {
-    if (!g || g->mode != PICCO_WORDS_QUIZ || g->done || pos < 0 || pos > 2)
-        return PICCO_WORDS_IGNORED;
+    if (!g || pos < 0 || pos > 2) return PICCO_WORDS_IGNORED;
     sanitize(g);
+    if (g->mode != PICCO_WORDS_QUIZ || g->done)
+        return PICCO_WORDS_IGNORED;
     if (g->tried_mask & (1 << pos)) return PICCO_WORDS_IGNORED;
     if (pos == g->answer_pos) {
         g->done = true;
@@ -227,8 +258,13 @@ int picco_words_tap_choice(picco_words_t *g, int pos)
 int picco_words_tried_count(const picco_words_t *g)
 {
     if (!g) return 0;
+    /* Contract is 0..2 wrong taps: a corrupt mask with the answer
+     * bit set must not report 3 (the hub hints at exactly 2). */
+    int mask = g->tried_mask & 0x7;
+    if (g->answer_pos >= 0 && g->answer_pos <= 2)
+        mask &= ~(1 << g->answer_pos);
     int n = 0;
     for (int i = 0; i < 3; i++)
-        if (g->tried_mask & (1 << i)) n++;
-    return n;
+        if (mask & (1 << i)) n++;
+    return n > 2 ? 2 : n;
 }

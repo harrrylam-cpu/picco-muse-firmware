@@ -218,6 +218,36 @@ int main(void)
         CHECK(g.word >= 0 && g.word < PICCO_WORD_COUNT);
     }
 
+    /* Corrupt quiz choices: the answer slot must show the asked
+     * word and all three pictures must differ, or the right
+     * picture taps "wrong". */
+    {
+        picco_words_t g;
+        picco_words_init(&g, 7, 0);
+        g.mode = PICCO_WORDS_QUIZ; g.done = false;
+        g.word = 0; g.answer_pos = 1; g.tried_mask = 0x7;
+        g.choices[0] = 0; g.choices[1] = 1; g.choices[2] = 0;
+        CHECK(picco_words_tried_count(&g) == 2);   /* answer excluded */
+        CHECK(picco_words_tap_choice(&g, 0) == PICCO_WORDS_IGNORED);
+        CHECK(g.choices[g.answer_pos] == g.word);
+        CHECK(g.choices[0] != g.choices[1] &&
+              g.choices[1] != g.choices[2] &&
+              g.choices[0] != g.choices[2]);
+        CHECK(picco_words_tap_choice(&g, 1) == PICCO_WORDS_CORRECT);
+    }
+    /* Init on a garbage struct (uninitialised reads before), and
+     * a learn card with the -1 sentinel credits the shown word. */
+    {
+        picco_words_t g;
+        memset(&g, 0xA5, sizeof(g));
+        picco_words_init(&g, 7, 3);
+        CHECK(g.mode == PICCO_WORDS_LEARN && g.stars == 3);
+        CHECK(g.word >= 0 && g.word < PICCO_WORD_COUNT);
+        g.word = -1; g.done = false;
+        CHECK(picco_words_tap_learn(&g));
+        CHECK(g.word == 0 && g.recent[0] == 0 && g.last_learn == 0);
+    }
+
     if (failures) {
         printf("%d FAILURES\n", failures);
         return 1;

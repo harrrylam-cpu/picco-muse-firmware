@@ -466,6 +466,59 @@ int main(void)
         "{\"eventDate\":\"2026-12-19T03:49:00Z\",\"value\":2.12}]",
         1797616800LL, body, sizeof(body), sub, sizeof(sub)));
 
+    /* Alerts: an unreadable active name is not an all-clear.
+     * Whitespace/CJK-only names (and nameless features) must fail
+     * the parse so the old cache survives, even beside an ended
+     * alert; only all-ended is "no alerts". */
+    CHECK(!picco_api_parse_alerts(
+        "{\"features\":[{\"properties\":{\"alert_name_en\":\"   \","
+        "\"alert_type\":\"warning\",\"status_en\":\"active\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"ended\"}},"
+        "{\"properties\":{\"alert_name_en\":\"\\u4e2d\\u6587\","
+        "\"alert_type\":\"warning\",\"status_en\":\"active\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(!picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"ended\"}},"
+        "{\"properties\":{}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    /* FX: the CAD/USD row wins wherever it is listed. */
+    CHECK(picco_api_parse_fx(
+        "[{\"date\":\"2026-12-18\",\"base\":\"CAD\",\"quote\":\"EUR\",\"rate\":0.64},"
+        "{\"date\":\"2026-12-18\",\"base\":\"CAD\",\"quote\":\"USD\",\"rate\":0.6923}]",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "CAD/USD 0.6923") != NULL);
+    /* Lemmy: a deleted/removed top post yields to the next. */
+    CHECK(picco_api_parse_lemmy(
+        "{\"posts\":[{\"post\":{\"name\":\"Deleted top post\",\"deleted\":true},"
+        "\"counts\":{\"score\":999,\"comments\":999}},"
+        "{\"post\":{\"name\":\"Removed too\",\"removed\":true},"
+        "\"counts\":{\"score\":888,\"comments\":888}},"
+        "{\"post\":{\"name\":\"Third post wins here\"},"
+        "\"counts\":{\"score\":42,\"comments\":7}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Third post") != NULL);
+    /* NASA: CDATA after whitespace unwraps instead of vanishing. */
+    CHECK(picco_api_parse_nasa(
+        "<rss><channel><item>"
+        "<title>\n  <![CDATA[Orion over the valley]]>\n</title>"
+        "<description>\n<![CDATA[A nebula glows.]]>\n</description>"
+        "</item></channel></rss>",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Orion over the valley") != NULL);
+    CHECK(strstr(body, "nebula") != NULL);
+    /* Tides: an exact station code beats a codeless row first. */
+    CHECK(picco_api_parse_tide_station(
+        "[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaa\"},"
+        "{\"id\":\"5cebf1e43d0f4a073c4bc44d\",\"code\":\"07735\"}]",
+        tid, sizeof(tid)));
+    CHECK(strcmp(tid, "5cebf1e43d0f4a073c4bc44d") == 0);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all apicards tests passed\n");
     return failures ? 1 : 0;

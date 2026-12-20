@@ -54,7 +54,8 @@ static void pomo_sanitize(picco_pomo_t *p)
     /* A break is long only after every 4th focus; clamping a short
      * break to the long total let corrupt state stretch 5 min to 15. */
     int total = p->phase == PICCO_POMO_BREAK
-                    ? (p->cycles > 0 && p->cycles % 4 == 0
+                    ? (p->cycles > 0 && p->cycles % 4 == 0 &&
+                               p->cycles < 100000
                            ? PICCO_POMO_LONG_BREAK_S
                            : PICCO_POMO_BREAK_S)
                     : PICCO_POMO_FOCUS_S;
@@ -99,7 +100,11 @@ int picco_pomo_tick(picco_pomo_t *p, int elapsed_s)
     if (p->phase == PICCO_POMO_FOCUS) {
         if (p->cycles < 100000) p->cycles++;
         p->phase = PICCO_POMO_BREAK;
-        p->remaining_s = (p->cycles % 4 == 0)
+        /* At the cycle cap the count stops moving, so %4==0 would
+         * pay the long break (and set-of-four XP) on every focus
+         * forever — including from a corrupt cycles value clamped
+         * to the cap. Saturated cycles earn the plain break. */
+        p->remaining_s = (p->cycles % 4 == 0 && p->cycles < 100000)
                              ? PICCO_POMO_LONG_BREAK_S
                              : PICCO_POMO_BREAK_S;
         if (leftover < p->remaining_s) p->remaining_s -= leftover;
@@ -116,6 +121,8 @@ int picco_pomo_tick(picco_pomo_t *p, int elapsed_s)
 int picco_pomo_xp(int cycles_done)
 {
     if (cycles_done <= 0) return 0;
+    /* Saturated count (see tick): no set-of-four bonus on repeat. */
+    if (cycles_done >= 100000) return 10;
     return cycles_done % 4 == 0 ? 25 : 10;   /* set of four pays more */
 }
 
