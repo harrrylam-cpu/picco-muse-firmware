@@ -33,6 +33,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_hop.h"
 #include "picco_mine.h"
 #include "picco_2048.h"
+#include "picco_sol.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
@@ -183,6 +184,7 @@ enum HubPage {
     HUB_HOP,       /* Hop Frog landscape game (Play + Apps tile) */
     HUB_MINE,      /* Minesweeper landscape game (Play + Apps tile) */
     HUB_2048,      /* 2048 landscape game (Play + Apps tile) */
+    HUB_SOL,       /* Solitaire landscape game (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1399,6 +1401,32 @@ static void open_2048(void);
 static void g2048_pause(void);
 static void g2048_action(int row);
 static void render_2048(Screen &screen);
+
+/* Solitaire (landscape): logic in picco_sol.h; this page owns the
+ * selection/hint, timer and NVS best/wins + saved game. The undo
+ * history makes the state ~11 KB, so it lives in PSRAM. */
+static EXT_RAM_BSS_ATTR picco_sol_t s_sol;
+static bool s_sol_started = false;
+static int s_sol_best = 0;          /* fewest moves in a win */
+static int s_sol_wins = 0;
+static bool s_sol_best_dirty = false;
+static bool s_sol_no_save = false;
+static bool s_sol_new_best = false;
+static bool s_sol_win_counted = false;
+static int s_sol_draw_pref = 1;
+static int s_sol_sel_src = -1, s_sol_sel_index = -1;
+static int s_sol_hint_src = -1, s_sol_hint_index = -1, s_sol_hint_dst = -1;
+static int64_t s_sol_last_tap_us = 0;
+static int s_sol_last_src = -1, s_sol_last_index = -1;
+static int s_sol_elapsed_s = 0;
+static int64_t s_sol_run_since_us = 0;
+static int64_t s_sol_new_armed_until_us = 0;
+static char s_sol_msg[32] = "";
+static void open_sol(void);
+static void sol_pause(void);
+static void sol_action(int row);
+static void render_sol(Screen &screen);
+static bool sol_tick(void);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -8242,6 +8270,10 @@ static void scan_apps_inner(void)
     g24.path[0] = '\0';
     strlcpy(g24.name, "2048", sizeof(g24.name));
     strlcpy(g24.type, "2048", sizeof(g24.type));
+    AppEntry &sol = s_apps[s_app_count++];
+    sol.path[0] = '\0';
+    strlcpy(sol.name, "Solitaire", sizeof(sol.name));
+    strlcpy(sol.type, "sol", sizeof(sol.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8518,6 +8550,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "hop") == 0) { open_hop(); return true; }
     if (builtin && strcmp(s_apps[i].type, "mine") == 0) { open_mine(); return true; }
     if (builtin && strcmp(s_apps[i].type, "2048") == 0) { open_2048(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "sol") == 0) { open_sol(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -8729,6 +8762,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "hop") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "mine") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "2048") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "sol") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9487,6 +9521,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_HOP) { hop_action(row); return; }
     if (s_page == HUB_MINE) { mine_action(row); return; }
     if (s_page == HUB_2048) { g2048_action(row); return; }
+    if (s_page == HUB_SOL) { sol_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15530,7 +15565,12 @@ static void hub_child_used(const char *type, const char *label,
     s_current_sub_return = hub;
 }
 struct HubRow { const char *type; const char *name; const char *sub; };
-static const HubRow PLAY_ROWS[8] = {
+/* Play grows with every game Harry picks: rows page 7 at a time
+ * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
+ * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
+#define PLAY_ROW_COUNT 9
+#define PLAY_PER_PAGE 7
+static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
     {"words", "Words", "Toddler words with dash"},
     {"cantonese", "Cantonese", "Lessons with dash"},
@@ -15539,35 +15579,61 @@ static const HubRow PLAY_ROWS[8] = {
     {"hop", "Hop Frog", "Cross road and river"},
     {"mine", "Minesweeper", "Flag the mines"},
     {"2048", "2048", "Merge dash tiles"},
+    {"sol", "Solitaire", "Klondike cards"},
 };
-static int s_play_order[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
 static void open_play(void)
 {
-    uint16_t counts[8];
-    for (int i = 0; i < 8; i++)
+    uint16_t counts[PLAY_ROW_COUNT];
+    for (int i = 0; i < PLAY_ROW_COUNT; i++)
         counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
-    picco_hub_most_used_order(counts, 8, s_play_order);
+    picco_hub_most_used_order(counts, PLAY_ROW_COUNT, s_play_order);
+    if (s_play_focus < 0 || s_play_focus >= PLAY_ROW_COUNT)
+        s_play_focus = 0;
+    s_play_page = s_play_focus / PLAY_PER_PAGE;
     enter_page(HUB_PLAY);   /* keep focus row across visits */
 }
 static void render_hub_rows(Screen &screen, const char *title,
-                            const HubRow *rows, const int *order, int n)
+                            const HubRow *rows, const int *order, int n,
+                            int start = 0)
 {
     draw_header(screen, title, true);
     draw_dash_cute(screen, 24, 70, 5, PET_HAPPY);
     draw_text(96, 86, FONT_M14, "Tap one - Back returns here",
               Color::DarkGray);
     for (int i = 0; i < n; i++) {
-        const HubRow &r = rows[order ? order[i] : i];
+        const HubRow &r = rows[order ? order[start + i] : start + i];
         row_box(screen, Rect{14, (int16_t)(140 + i * 76),
                              (int16_t)(g_w - 28), 68},
-                s_keys_used && hub_focus_ref() == i, r.name, r.sub, i);
+                s_keys_used && hub_focus_ref() == start + i,
+                r.name, r.sub, i);
     }
 }
 static void render_play(Screen &screen)
 {
-    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 8);
+    int pages = (PLAY_ROW_COUNT + PLAY_PER_PAGE - 1) / PLAY_PER_PAGE;
+    if (s_play_page < 0) s_play_page = 0;
+    if (s_play_page >= pages) s_play_page = pages - 1;
+    int start = s_play_page * PLAY_PER_PAGE;
+    int shown = PLAY_ROW_COUNT - start;
+    if (shown > PLAY_PER_PAGE) shown = PLAY_PER_PAGE;
+    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, shown,
+                    start);
+    /* Pager footer: big Prev/Next, page count between. Both stay
+     * tappable at the ends (clamped) so neither is a dead tap. */
+    draw_button(screen, Rect{14, 684, 150, 56}, "< Prev",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7),
+                s_play_page > 0);
+    draw_button(screen, Rect{(int16_t)(g_w - 164), 684, 150, 56},
+                "Next >",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8),
+                s_play_page < pages - 1);
+    char pg[16];
+    snprintf(pg, sizeof(pg), "%d / %d", s_play_page + 1, pages);
+    draw_text_centered(g_w / 2, 700, FONT_M16, pg, Color::DarkGray);
 }
 static bool hub_open_child(const char *type)
 {
@@ -15586,6 +15652,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "2048") == 0) {
         hub_child_used(type, "2048", HUB_PLAY, "play", "Play");
         open_2048(); return true;
+    }
+    if (strcmp(type, "sol") == 0) {
+        hub_child_used(type, "Solitaire", HUB_PLAY, "play", "Play");
+        open_sol(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -15622,9 +15692,23 @@ static bool hub_open_child(const char *type)
 }
 static void play_action(int row)
 {
-    if (row < 0 || row >= 8) return;
-    s_play_focus = row;
-    hub_open_child(PLAY_ROWS[s_play_order[row]].type);
+    int pages = (PLAY_ROW_COUNT + PLAY_PER_PAGE - 1) / PLAY_PER_PAGE;
+    if (row == 7 || row == 8) {          /* pager */
+        int np = s_play_page + (row == 8 ? 1 : -1);
+        if (np < 0) np = 0;
+        if (np >= pages) np = pages - 1;
+        if (np != s_play_page) {
+            s_play_page = np;
+            s_play_focus = np * PLAY_PER_PAGE;
+            request_draw();
+        }
+        return;
+    }
+    if (row < 0 || row >= PLAY_PER_PAGE) return;
+    int idx = s_play_page * PLAY_PER_PAGE + row;
+    if (idx >= PLAY_ROW_COUNT) return;   /* empty slot, last page */
+    s_play_focus = idx;
+    hub_open_child(PLAY_ROWS[s_play_order[idx]].type);
 }
 static bool s_photos_frame = false;
 static void open_photos(void)
@@ -17121,7 +17205,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -17588,7 +17672,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -22656,6 +22740,587 @@ static void render_2048(Screen &screen)
     }
 }
 
+/* ─── Solitaire (Klondike), landscape ────────────────────────────────
+ * Harry's pick, generic. Tap a card/stack to select (thick frame),
+ * tap a destination to move — no drag, misclick-safe. Double-tap a
+ * top card or AUTO sends cards home; HINT frames the move. Stock
+ * tap draws (1 or 3) / recycles. Rows: 0 board 1 undo 2 hint
+ * 3 auto 4 new 5 exit 6 draw toggle 7 draw stock (side key).
+ * Game + best/wins persist in NVS; sleep/exit/reboot resume. */
+#define SOL_CARD_W 80
+#define SOL_CARD_H 104
+#define SOL_COL_X(i) (176 + (i) * 88)
+#define SOL_TOP_Y 14
+#define SOL_TAB_Y 132
+
+static int sol_seconds(void)
+{
+    int s = s_sol_elapsed_s;
+    if (s_sol_run_since_us)
+        s += (int)((esp_timer_get_time() - s_sol_run_since_us) / 1000000);
+    return s > 359999 ? 359999 : s;
+}
+static void sol_timer_stop(void)
+{
+    if (s_sol_run_since_us) {
+        s_sol_elapsed_s = sol_seconds();
+        s_sol_run_since_us = 0;
+    }
+}
+static void sol_timer_start(void)
+{
+    if (!s_sol_run_since_us && !s_sol.won)
+        s_sol_run_since_us = esp_timer_get_time();
+}
+static bool sol_tick(void)
+{
+    if (!s_sol_run_since_us) return false;
+    static int shown = -1;
+    int s = sol_seconds();
+    if (s == shown) return false;
+    shown = s;
+    return true;   /* 1 Hz timer redraw while running */
+}
+
+static void sol_save(void)
+{
+    if (s_sol_started && s_sol.won && !s_sol_win_counted) {
+        s_sol_win_counted = true;
+        s_sol_wins++;
+        if (!s_sol_best || s_sol.moves < s_sol_best) {
+            s_sol_best = s_sol.moves;
+            s_sol_new_best = true;
+        }
+        s_sol_best_dirty = true;
+        sol_timer_stop();
+    }
+    if (s_sol_no_save) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        if (s_sol_best_dirty) {
+            err = nvs_set_i32(h, "sol_hi", s_sol_best);
+            if (err == ESP_OK) err = nvs_set_i32(h, "sol_wins", s_sol_wins);
+            if (err == ESP_OK) err = nvs_set_u8(h, "sol_draw",
+                                                (uint8_t)s_sol_draw_pref);
+            if (err == ESP_OK) s_sol_best_dirty = false;
+        }
+        if (err == ESP_OK && s_sol_started) {
+            uint8_t buf[PICCO_SOL_SAVE_SIZE];
+            if (picco_sol_pack(&s_sol, buf, sizeof(buf)))
+                err = nvs_set_blob(h, "sol_bd", buf, sizeof(buf));
+        }
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "solitaire save failed: %s",
+                 esp_err_to_name(err));
+}
+static void sol_pause(void)
+{
+    sol_timer_stop();
+    sol_save();
+}
+
+static void sol_clear_marks(void)
+{
+    s_sol_sel_src = s_sol_sel_index = -1;
+    s_sol_hint_src = s_sol_hint_index = s_sol_hint_dst = -1;
+}
+
+static void sol_new_game(void)
+{
+    sol_save();   /* bank a win/best before discarding the game */
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0x50117u;
+    picco_sol_init(&s_sol, seed, s_sol_draw_pref);
+    s_sol_started = true;
+    s_sol_new_best = false;
+    s_sol_win_counted = false;
+    s_sol_new_armed_until_us = 0;
+    s_sol_elapsed_s = 0;
+    s_sol_run_since_us = 0;
+    sol_clear_marks();
+    strlcpy(s_sol_msg, "TAP A CARD", sizeof(s_sol_msg));
+    sol_save();
+    request_draw();
+}
+
+static void open_sol(void)
+{
+    /* Best/wins/board load retried on entry, like 2048: a load
+     * hiccup must not let RAM defaults overwrite the stored game. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        int32_t hi = 0, wins = 0;
+        uint8_t dr = 1;
+        esp_err_t e1 = nvs_get_i32(h, "sol_hi", &hi);
+        esp_err_t e2 = nvs_get_i32(h, "sol_wins", &wins);
+        esp_err_t e3 = nvs_get_u8(h, "sol_draw", &dr);
+        uint8_t buf[PICCO_SOL_SAVE_SIZE];
+        size_t len = sizeof(buf);
+        esp_err_t e4 = nvs_get_blob(h, "sol_bd", buf, &len);
+        nvs_close(h);
+        bool ok = (e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
+                  (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) &&
+                  (e3 == ESP_OK || e3 == ESP_ERR_NVS_NOT_FOUND) &&
+                  (e4 == ESP_OK || e4 == ESP_ERR_NVS_NOT_FOUND);
+        if (ok) {
+            s_sol_no_save = false;
+            if (hi > 0 && hi < 100000 &&
+                (!s_sol_best || hi < s_sol_best) && !s_sol_best_dirty)
+                s_sol_best = (int)hi;
+            if (wins > s_sol_wins && wins < 1000000 && !s_sol_best_dirty)
+                s_sol_wins = (int)wins;
+            if (dr == 3 || dr == 1) s_sol_draw_pref = dr;
+            if (!s_sol_started && e4 == ESP_OK) {
+                uint32_t seed = (uint32_t)esp_timer_get_time() ^ 0x50117u;
+                if (picco_sol_unpack(&s_sol, buf, (int)len, seed)) {
+                    s_sol_started = true;   /* resume saved game */
+                    s_sol_win_counted = s_sol.won != 0;
+                    strlcpy(s_sol_msg, "WELCOME BACK",
+                            sizeof(s_sol_msg));
+                }
+            }
+            if (s_sol_best_dirty) sol_save();
+        } else {
+            s_sol_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_sol_no_save = false;
+        if (s_sol_best_dirty) sol_save();
+    } else {
+        s_sol_no_save = true;
+    }
+    if (!s_sol_started) sol_new_game();
+    enter_page(HUB_SOL);
+}
+
+/* Tableau card overlap for a column: fits the column under the
+ * top row, never more than 30 px (rank strip stays tappable). */
+static int sol_tab_offset(int t)
+{
+    int n = s_sol.n[PICCO_SOL_TAB(t)];
+    if (n <= 1) return 0;
+    int off = (480 - 8 - SOL_TAB_Y - SOL_CARD_H) / (n - 1);
+    return off > 30 ? 30 : off < 10 ? 10 : off;
+}
+
+static void sol_after_move(int ev)
+{
+    if (!ev) return;
+    sol_clear_marks();
+    sol_timer_start();
+    if (ev & PICCO_SOL_EV_WIN)
+        strlcpy(s_sol_msg, "DASH WINS!", sizeof(s_sol_msg));
+    else if (ev & PICCO_SOL_EV_FLIP)
+        strlcpy(s_sol_msg, "FLIPPED ONE", sizeof(s_sol_msg));
+    sol_save();
+    request_draw();
+}
+
+/* Try to send the selected top card home; true if it went. */
+static bool sol_try_home(int src, int index)
+{
+    for (int f = 0; f < 4; f++) {
+        int ev = picco_sol_move(&s_sol, src, index,
+                                PICCO_SOL_FOUND(f));
+        if (ev) { sol_after_move(ev); return true; }
+    }
+    return false;
+}
+
+static void sol_board_tap(int u, int v)
+{
+    if (!s_sol_started || s_sol.won) return;
+    /* Which pile did the finger land on? */
+    int pile = -1, index = -1;
+    if (v < SOL_TAB_Y - 6) {                    /* top row */
+        if (u >= SOL_COL_X(0) && u < SOL_COL_X(0) + SOL_CARD_W)
+            pile = PICCO_SOL_STOCK;
+        else if (u >= SOL_COL_X(1) && u < SOL_COL_X(2) + 44)
+            pile = PICCO_SOL_WASTE;             /* incl. the fan */
+        else
+            for (int f = 0; f < 4; f++)
+                if (u >= SOL_COL_X(3 + f) &&
+                    u < SOL_COL_X(3 + f) + SOL_CARD_W)
+                    pile = PICCO_SOL_FOUND(f);
+        if (pile >= PICCO_SOL_WASTE && s_sol.n[pile])
+            index = s_sol.n[pile] - 1;
+    } else {                                    /* tableau */
+        for (int t = 0; t < 7; t++)
+            if (u >= SOL_COL_X(t) - 4 &&
+                u < SOL_COL_X(t) + SOL_CARD_W + 4) {
+                pile = PICCO_SOL_TAB(t);
+                int n = s_sol.n[pile];
+                if (n) {
+                    int off = sol_tab_offset(t);
+                    index = off ? (v - SOL_TAB_Y) / off : 0;
+                    if (index >= n) index = n - 1;
+                    if (index < 0) index = 0;
+                }
+            }
+    }
+    if (pile < 0) { sol_clear_marks(); request_draw(); return; }
+
+    if (pile == PICCO_SOL_STOCK) {
+        int ev = picco_sol_draw(&s_sol);
+        if (ev) {
+            strlcpy(s_sol_msg, s_sol.n[PICCO_SOL_STOCK]
+                        ? "DREW" : "RECYCLED", sizeof(s_sol_msg));
+            sol_after_move(ev);
+        }
+        return;
+    }
+
+    int64_t now = esp_timer_get_time();
+    bool double_tap = pile == s_sol_last_src &&
+                      index == s_sol_last_index &&
+                      now - s_sol_last_tap_us < 700000;
+    s_sol_last_tap_us = now;
+    s_sol_last_src = pile;
+    s_sol_last_index = index;
+
+    /* A selection is live: this tap is its destination. */
+    if (s_sol_sel_src >= 0 &&
+        !(pile == s_sol_sel_src && index == s_sol_sel_index)) {
+        int ev = picco_sol_move(&s_sol, s_sol_sel_src,
+                                s_sol_sel_index, pile);
+        if (ev) { sol_after_move(ev); return; }
+        /* Illegal destination: fall through and select what was
+         * tapped instead, so one misclick never traps Harry. */
+        strlcpy(s_sol_msg, "CANT GO THERE", sizeof(s_sol_msg));
+    } else if (s_sol_sel_src >= 0 && double_tap) {
+        if (sol_try_home(pile, index)) return;
+        sol_clear_marks();
+        request_draw();
+        return;
+    } else if (s_sol_sel_src >= 0) {
+        sol_clear_marks();                      /* tap again: let go */
+        request_draw();
+        return;
+    }
+
+    /* Select the tapped card/stack if it can move at all. */
+    s_sol_hint_src = s_sol_hint_dst = -1;
+    if (index >= 0 && picco_sol_movable(&s_sol, pile, index)) {
+        s_sol_sel_src = pile;
+        s_sol_sel_index = index;
+        if (double_tap && sol_try_home(pile, index)) return;
+    } else {
+        s_sol_sel_src = s_sol_sel_index = -1;
+        if (index >= 0)
+            strlcpy(s_sol_msg, "FACE DOWN", sizeof(s_sol_msg));
+    }
+    request_draw();
+}
+
+static void sol_action(int row)
+{
+    if (s_page != HUB_SOL) return;
+    if (row == 5) { go_back(); return; }                 /* Exit */
+    if (row == 0) {                                      /* board */
+        /* Portrait finger coords -> landscape (u, v), like Mine. */
+        sol_board_tap(s_last_tap_y, g_w - s_last_tap_x);
+        return;
+    }
+    if (!s_sol_started) return;
+    if (row == 7) {                                      /* draw */
+        if (!s_sol.won) {
+            int ev = picco_sol_draw(&s_sol);
+            if (ev) sol_after_move(ev);
+        }
+        return;
+    }
+    if (row == 1) {                                      /* undo */
+        if (picco_sol_undo(&s_sol)) {
+            sol_clear_marks();
+            strlcpy(s_sol_msg, "UNDONE", sizeof(s_sol_msg));
+            sol_save();
+            request_draw();
+        }
+        return;
+    }
+    if (row == 2) {                                      /* hint */
+        picco_sol_hint_t h;
+        sol_clear_marks();
+        if (picco_sol_hint(&s_sol, &h)) {
+            s_sol_hint_src = h.src;
+            s_sol_hint_index = h.index;
+            s_sol_hint_dst = h.dst;
+            if (h.src == PICCO_SOL_STOCK)
+                strlcpy(s_sol_msg, s_sol.n[PICCO_SOL_STOCK]
+                            ? "DRAW STOCK" : "RECYCLE WASTE",
+                        sizeof(s_sol_msg));
+            else if (h.dst >= PICCO_SOL_FOUND(0) &&
+                     h.dst <= PICCO_SOL_FOUND(3))
+                strlcpy(s_sol_msg, "SEND IT HOME", sizeof(s_sol_msg));
+            else
+                strlcpy(s_sol_msg, "MOVE THE FRAME", sizeof(s_sol_msg));
+        } else {
+            strlcpy(s_sol_msg, "NO MOVES - NEW?", sizeof(s_sol_msg));
+        }
+        request_draw();
+        return;
+    }
+    if (row == 3) {                                      /* auto */
+        int moved = picco_sol_auto(&s_sol);
+        if (moved) {
+            char m[32];
+            snprintf(m, sizeof(m), "AUTO: %d HOME", moved);
+            strlcpy(s_sol_msg, m, sizeof(s_sol_msg));
+            sol_after_move(PICCO_SOL_EV_MOVED |
+                           (s_sol.won ? PICCO_SOL_EV_WIN : 0));
+        } else {
+            strlcpy(s_sol_msg, "NONE CAN GO HOME", sizeof(s_sol_msg));
+            request_draw();
+        }
+        return;
+    }
+    if (row == 6) {                                      /* draw 1/3 */
+        s_sol_draw_pref = s_sol_draw_pref == 1 ? 3 : 1;
+        s_sol_best_dirty = true;
+        if (s_sol.moves == 0 && !s_sol.won) {
+            sol_new_game();       /* untouched: redeal at new draw */
+            return;
+        }
+        strlcpy(s_sol_msg, "NEXT GAME DRAWS", sizeof(s_sol_msg));
+        sol_save();
+        request_draw();
+        return;
+    }
+    if (row == 4) {                                      /* new */
+        if (!s_sol.won && s_sol.moves > 0 &&
+            esp_timer_get_time() >= s_sol_new_armed_until_us) {
+            s_sol_new_armed_until_us = esp_timer_get_time() + 4000000;
+            request_draw();
+            return;
+        }
+        sol_new_game();
+        return;
+    }
+}
+
+/* Suit pips from rects: spade/heart/diamond/club silhouettes.
+ * Red suits draw DarkGray, black suits Black (4-gray panel). */
+static void sol_suit(Screen &screen, int cx, int cy, int s, int suit,
+                     Color ink)
+{
+    auto &t = screen.frame().target();
+    if (suit == 2) {                            /* diamond */
+        for (int i = 0; i < s; i++) {
+            int w = i < s / 2 ? 2 * i + 2 : 2 * (s - i) - 2;
+            tet_fill(screen, cx - w / 2, cy - s / 2 + i, w, 1, ink);
+        }
+        return;
+    }
+    if (suit == 3) {                            /* club: three lobes */
+        int r = s / 3;
+        t.fill(tet_rect(cx - r, cy - s / 2, 2 * r, 2 * r),
+               Paint::solid(ink), (uint8_t)r);
+        t.fill(tet_rect(cx - s / 2, cy - r, 2 * r, 2 * r),
+               Paint::solid(ink), (uint8_t)r);
+        t.fill(tet_rect(cx + s / 2 - 2 * r, cy - r, 2 * r, 2 * r),
+               Paint::solid(ink), (uint8_t)r);
+        tet_fill(screen, cx - 2, cy, 4, s / 2, ink);
+        return;
+    }
+    /* Spade (point up) / heart (point down): two lobes + wedge. */
+    int r = s / 3;
+    int ly = suit == 0 ? cy + s / 6 - r : cy - s / 6 - r;
+    t.fill(tet_rect(cx - s / 2, ly, 2 * r, 2 * r),
+           Paint::solid(ink), (uint8_t)r);
+    t.fill(tet_rect(cx + s / 2 - 2 * r, ly, 2 * r, 2 * r),
+           Paint::solid(ink), (uint8_t)r);
+    for (int i = 0; i < s / 2; i++) {
+        int w = suit == 0 ? 2 * i + 2 : s - 2 * i;
+        int y = suit == 0 ? cy - s / 2 + i : cy + i;
+        tet_fill(screen, cx - w / 2, y, w, 1, ink);
+    }
+    if (suit == 0) tet_fill(screen, cx - 2, cy + s / 4, 4, s / 4, ink);
+}
+
+static const char *sol_rank_label(int card)
+{
+    static const char *R[14] = {"", "A", "2", "3", "4", "5", "6",
+                                "7", "8", "9", "10", "J", "Q", "K"};
+    return R[picco_sol_rank(card)];
+}
+
+static void sol_card(Screen &screen, int u, int v, int card,
+                     bool face_up, bool marked)
+{
+    auto &t = screen.frame().target();
+    if (!face_up) {
+        t.fill(tet_rect(u, v, SOL_CARD_W, SOL_CARD_H),
+               Paint::solid(Color::Black), 8);
+        t.stroke(tet_rect(u + 4, v + 4, SOL_CARD_W - 8,
+                          SOL_CARD_H - 8),
+                 Paint::solid(Color::White), 2, 6);
+        g2048_dash(screen, u + 16, v + 22, 48, Color::White);
+        if (marked)
+            t.stroke(tet_rect(u - 3, v - 3, SOL_CARD_W + 6,
+                              SOL_CARD_H + 6),
+                     Paint::solid(Color::Black), 5, 10);
+        return;
+    }
+    Color ink = picco_sol_red(card) ? Color::DarkGray : Color::Black;
+    t.fill(tet_rect(u, v, SOL_CARD_W, SOL_CARD_H),
+           Paint::solid(Color::White), 8);
+    t.stroke(tet_rect(u, v, SOL_CARD_W, SOL_CARD_H),
+             Paint::solid(Color::Black), marked ? 6 : 2, 8);
+    tet_text(screen, u + 6, v + 5, 3, sol_rank_label(card), ink);
+    sol_suit(screen, u + SOL_CARD_W - 16, v + 14, 18,
+             picco_sol_suit(card), ink);
+    sol_suit(screen, u + SOL_CARD_W / 2, v + SOL_CARD_H / 2 + 8, 44,
+             picco_sol_suit(card), ink);
+    if (picco_sol_rank(card) > 10)      /* face cards carry dash */
+        g2048_dash(screen, u + 26, v + SOL_CARD_H - 40, 28,
+                   Color::LightGray);
+}
+
+static void sol_empty(Screen &screen, int u, int v, const char *label,
+                      bool marked)
+{
+    auto &t = screen.frame().target();
+    t.stroke(tet_rect(u, v, SOL_CARD_W, SOL_CARD_H),
+             Paint::solid(marked ? Color::Black : Color::LightGray),
+             marked ? 5 : 2, 8);
+    tet_text_centered(screen, u + SOL_CARD_W / 2,
+                      v + SOL_CARD_H / 2 - 10, 4, label,
+                      Color::DarkGray);
+}
+
+static void render_sol(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char num[32];
+
+    /* Left panel: title, stats, big buttons. */
+    tet_text(screen, 18, 12, 4, "SOLI");
+    tet_text(screen, 18, 36, 4, "TAIRE");
+    tet_text(screen, 18, 68, 2, "MOVES");
+    snprintf(num, sizeof(num), "%d", s_sol_started ? s_sol.moves : 0);
+    tet_text(screen, 92, 62, 3, num);
+    tet_text(screen, 18, 92, 2, "TIME");
+    int sec = sol_seconds();
+    snprintf(num, sizeof(num), "%d:%02d", sec / 60, sec % 60);
+    tet_text(screen, 92, 86, 3, num);
+    tet_text(screen, 18, 116, 2, "BEST");
+    if (s_sol_best) snprintf(num, sizeof(num), "%d", s_sol_best);
+    else strlcpy(num, "-", sizeof(num));
+    tet_text(screen, 92, 110, 3, num);
+    tet_text(screen, 18, 140, 2, "WINS");
+    snprintf(num, sizeof(num), "%d", s_sol_wins);
+    tet_text(screen, 92, 134, 3, num);
+    int draw_shown = s_sol_started && s_sol.moves > 0 ? s_sol.draw
+                                                      : s_sol_draw_pref;
+    snprintf(num, sizeof(num), "DRAW %d", draw_shown);
+    tet_button(screen, 18, 164, 140, 46, num, 6, draw_shown == 3);
+    tet_button(screen, 18, 216, 140, 46, "UNDO", 1,
+               s_sol_started && s_sol.hist_n > 0);
+    tet_button(screen, 18, 268, 140, 46, "HINT", 2);
+    tet_button(screen, 18, 320, 140, 46, "AUTO", 3);
+    tet_button(screen, 18, 372, 140, 46,
+               esp_timer_get_time() < s_sol_new_armed_until_us
+                   ? "SURE?" : "NEW", 4,
+               esp_timer_get_time() < s_sol_new_armed_until_us);
+    tet_button(screen, 18, 424, 140, 46, "EXIT", 5);
+    if (s_sol_msg[0])
+        tet_text_centered(screen, 88, 146, 2, s_sol_msg);
+
+    if (!s_sol_started) return;
+
+    /* Top row: stock, waste (fanned), foundations. */
+    if (s_sol.n[PICCO_SOL_STOCK]) {
+        sol_card(screen, SOL_COL_X(0), SOL_TOP_Y, 0, false,
+                 s_sol_hint_src == PICCO_SOL_STOCK);
+        snprintf(num, sizeof(num), "%d", s_sol.n[PICCO_SOL_STOCK]);
+        tet_text_centered(screen, SOL_COL_X(0) + SOL_CARD_W / 2,
+                          SOL_TOP_Y + SOL_CARD_H - 22, 3, num,
+                          Color::White);
+    } else {
+        sol_empty(screen, SOL_COL_X(0), SOL_TOP_Y, "RE",
+                  s_sol_hint_src == PICCO_SOL_STOCK);
+    }
+    int wn = s_sol.n[PICCO_SOL_WASTE];
+    if (wn) {
+        int fan = wn < 3 ? wn : 3;
+        for (int i = 0; i < fan; i++) {
+            int idx = wn - fan + i;
+            sol_card(screen, SOL_COL_X(1) + i * 22, SOL_TOP_Y,
+                     s_sol.pile[PICCO_SOL_WASTE][idx], true,
+                     (s_sol_sel_src == PICCO_SOL_WASTE ||
+                      s_sol_hint_src == PICCO_SOL_WASTE) &&
+                         i == fan - 1);
+        }
+    } else {
+        sol_empty(screen, SOL_COL_X(1), SOL_TOP_Y, "-", false);
+    }
+    for (int f = 0; f < 4; f++) {
+        int p = PICCO_SOL_FOUND(f);
+        int u = SOL_COL_X(3 + f);
+        if (s_sol.n[p])
+            sol_card(screen, u, SOL_TOP_Y,
+                     s_sol.pile[p][s_sol.n[p] - 1], true,
+                     (s_sol_sel_src == p || s_sol_hint_src == p ||
+                      s_sol_hint_dst == p));
+        else
+            sol_empty(screen, u, SOL_TOP_Y, "A", s_sol_hint_dst == p);
+    }
+
+    /* Tableau columns. */
+    for (int tcol = 0; tcol < 7; tcol++) {
+        int p = PICCO_SOL_TAB(tcol);
+        int u = SOL_COL_X(tcol);
+        int n = s_sol.n[p];
+        if (!n) {
+            sol_empty(screen, u, SOL_TAB_Y, "K",
+                      s_sol_hint_dst == p);
+            continue;
+        }
+        int off = sol_tab_offset(tcol);
+        for (int i = 0; i < n; i++) {
+            bool up = i >= n - s_sol.up[tcol];
+            bool marked =
+                (s_sol_sel_src == p && i >= s_sol_sel_index) ||
+                (s_sol_hint_src == p && i >= s_sol_hint_index) ||
+                (s_sol_hint_dst == p && i == n - 1);
+            sol_card(screen, u, SOL_TAB_Y + i * off,
+                     s_sol.pile[p][i], up, marked);
+        }
+    }
+
+    /* One board hit; finger coords pick the pile (Mine pattern).
+     * Registered after the panel buttons, board area only, so it
+     * never steals a button tap. */
+    screen.frame().hit(tet_rect(168, 6, 624, 468),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+
+    /* Win card over the tableau; buttons stay live around it. */
+    if (s_sol.won) {
+        int cu = 300, cv = 190;
+        t.fill(tet_rect(cu, cv, 360, 150), Paint::solid(Color::White),
+               12);
+        t.stroke(tet_rect(cu, cv, 360, 150),
+                 Paint::solid(Color::Black), 3, 12);
+        g2048_dash(screen, cu + 24, cv + 30, 80, Color::Black);
+        tet_text(screen, cu + 130, cv + 24, 5, "DASH");
+        tet_text(screen, cu + 130, cv + 56, 5, "WINS!");
+        snprintf(num, sizeof(num), "%d MOVES %d:%02d", s_sol.moves,
+                 sec / 60, sec % 60);
+        tet_text(screen, cu + 130, cv + 96, 3, num);
+        tet_text(screen, cu + 130, cv + 122, 2,
+                  s_sol_new_best ? "NEW BEST! TAP NEW" : "TAP NEW");
+        screen.frame().hit(tet_rect(cu, cv, 360, 150),
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 4));
+    }
+}
+
 /* ─── Words, the toddler game ────────────────────────────────────────────
  * Harry: "Make a toddler word learning game, With dash himself."
  * Portrait, huge everything, one idea per screen. Learn cards: dash
@@ -24584,7 +25249,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -24596,7 +25261,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -24615,7 +25280,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -24749,7 +25414,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -26173,6 +26838,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_HOP:        render_hop(screen); break;
     case HUB_MINE:       render_mine(screen); break;
     case HUB_2048:       render_2048(screen); break;
+    case HUB_SOL:        render_sol(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -26232,7 +26898,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -26518,6 +27184,12 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_DOWN) g2048_action(1);
         else g2048_action(2);
         break;
+    case HUB_SOL:
+        /* Side buttons undo / draw stock, Select = AUTO sweep. */
+        if (key == PICCO_KEY_UP) sol_action(1);
+        else if (key == PICCO_KEY_DOWN) sol_action(7);
+        else sol_action(3);
+        break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
          * the learn card. No Search/Favorites shortcuts in here
@@ -26730,7 +27402,7 @@ static void apply_key(int key)
     case HUB_PLAY:
     case HUB_PHOTOS:
     case HUB_JOURNAL: {
-        int n = s_page == HUB_PLAY ? 8 : 3;
+        int n = s_page == HUB_PLAY ? PLAY_ROW_COUNT : 3;
         int &hf = hub_focus_ref();
         if (hf < 0 || hf >= n) hf = 0;
         /* Sub-views: Select presses their one button, sides stay. */
@@ -26744,7 +27416,13 @@ static void apply_key(int key)
         }
         if (key == PICCO_KEY_UP) hf = (hf + n - 1) % n;
         else if (key == PICCO_KEY_DOWN) hf = (hf + 1) % n;
-        else if (s_page == HUB_PLAY) { play_action(hf); return; }
+        else if (s_page == HUB_PLAY) {
+            /* Select opens the focused row (global index), not the
+             * page-relative tap row play_action expects. */
+            hub_open_child(PLAY_ROWS[s_play_order[hf]].type);
+            return;
+        }
+        if (s_page == HUB_PLAY) s_play_page = hf / PLAY_PER_PAGE;
         else if (s_page == HUB_PHOTOS) { photos_action(hf); return; }
         else { journal_action(hf); return; }
         request_draw();
@@ -26848,7 +27526,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -27617,6 +28295,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_HOP && hop_tick()) return true;
     if (s_active && s_page == HUB_MINE && mine_tick()) return true;
+    if (s_active && s_page == HUB_SOL && sol_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
@@ -28179,6 +28858,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_2048) {
         if (btn_mask & MUSE_BTN_UP) g2048_action(0);
         else if (btn_mask & MUSE_BTN_DOWN) g2048_action(1);
+    } else if (s_page == HUB_SOL) {
+        if (btn_mask & MUSE_BTN_UP) sol_action(1);        /* undo */
+        else if (btn_mask & MUSE_BTN_DOWN) sol_action(7); /* draw */
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -28270,7 +28952,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -28366,6 +29048,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         if (abs(dy) >= abs(dx)) g2048_action(dy < 0 ? 0 : 1);
         else g2048_action(dx < 0 ? 3 : 2);
         return true;
+    case HUB_SOL:
+        return true;   /* taps only: a swipe must not move cards */
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
         return true;
