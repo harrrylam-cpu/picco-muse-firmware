@@ -1091,17 +1091,17 @@ static void manga_scan(const char *dir_path, int depth)
             if (manga_image_ext(nm)) s_manga_truncated = true;
             continue;
         }
-        /* Kept page the decoder can never show (0-byte sync stub,
-         * over-cap JPEG, sub-header BMP/PNG/raw): unseen page, so
-         * the chapter must not mark itself finished over it. */
-        if (st.st_size < 0 ||
-            !picco_folder_page_renderable(nm, (uint64_t)st.st_size))
-            s_manga_truncated = true;
+        /* A page the decoder can never show (0-byte sync stub,
+         * over-cap JPEG, sub-header BMP/PNG/raw) is an unseen page,
+         * but only if it survives same-stem dedupe: a stale stub
+         * beside its converted copy is dropped there and must not
+         * keep the chapter truncated. Checked post-dedupe in
+         * manga_open_dir_locked, mirroring the CBZ path. */
         picco_item_t cand;
         memset(&cand, 0, sizeof(cand));
         strlcpy(cand.name, nm, sizeof(cand.name));
         strlcpy(cand.path, path, sizeof(cand.path));
-        cand.size = (size_t)st.st_size;
+        cand.size = st.st_size < 0 ? 0 : (size_t)st.st_size;
         cand.mtime = (uint32_t)st.st_mtime;
         if (s_manga_count < PICCO_MANGA_MAX_PAGES) {
             s_manga_pages[s_manga_count++] = cand;
@@ -1191,6 +1191,14 @@ static void manga_dedupe_same_stem(void)
     s_manga_count = out;
 }
 
+static void manga_kept_page(void *ctx, int i,
+                            const char **name, uint64_t *size)
+{
+    (void)ctx;
+    *name = s_manga_pages[i].name;
+    *size = (uint64_t)s_manga_pages[i].size;
+}
+
 static esp_err_t manga_open_dir_locked(const char *dir_path)
 {
     if (!dir_path || !dir_path[0] || strlen(dir_path) >= sizeof(s_manga_src))
@@ -1232,6 +1240,11 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
     }
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
     manga_dedupe_same_stem();
+    /* Kept page the decoder can never show = unseen page: the
+     * chapter must not mark itself finished over it. Post-dedupe,
+     * so a dropped stale duplicate does not count. */
+    if (picco_manga_kept_unseen(NULL, s_manga_count, manga_kept_page))
+        s_manga_truncated = true;
     s_manga_idx = manga_load_pos();
     manga_save_pos();   /* see manga_open_cbz_locked */
     journal_opened(s_manga_src);

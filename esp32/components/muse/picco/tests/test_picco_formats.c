@@ -4,6 +4,18 @@
 #include <string.h>
 #include "../picco_formats_parse.h"
 
+struct kept_pages {
+    const char *names[4];
+    uint64_t sizes[4];
+};
+
+static void kept_page(void *ctx, int i, const char **name, uint64_t *size)
+{
+    const struct kept_pages *k = (const struct kept_pages *)ctx;
+    *name = k->names[i];
+    *size = k->sizes[i];
+}
+
 int main(void)
 {
     /* PNG chunk bounds, incl. the 32-bit wrap a hostile length aims for. */
@@ -279,6 +291,21 @@ int main(void)
     assert(!picco_folder_page_renderable("001.raw", 479));
     assert(!picco_folder_page_renderable("001.webp", 200000));
     assert(!picco_folder_page_renderable(NULL, 200000));
+
+    /* Kept-page unseen check runs post-dedupe: the stale 0-byte
+     * 01.jpg beside converted 01.png is dropped by dedupe, so the
+     * kept list alone decides — good kept pages are not truncated,
+     * a kept stub still is. */
+    {
+        struct kept_pages good = {{"01.png", "02.jpg"}, {200000, 200000}};
+        struct kept_pages stub = {{"01.png", "02.jpg"}, {200000, 0}};
+        struct kept_pages over = {{"01.jpg"}, {8u * 1024u * 1024u + 1u}};
+        assert(!picco_manga_kept_unseen(&good, 2, kept_page));
+        assert(picco_manga_kept_unseen(&stub, 2, kept_page));
+        assert(picco_manga_kept_unseen(&over, 1, kept_page));
+        assert(!picco_manga_kept_unseen(&good, 0, kept_page));
+        assert(!picco_manga_kept_unseen(&good, 2, NULL));
+    }
 
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key

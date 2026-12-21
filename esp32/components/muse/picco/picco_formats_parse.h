@@ -531,6 +531,28 @@ static inline bool picco_folder_page_renderable(const char *name,
     return false;
 }
 
+/* Kept-page unseen check, run AFTER same-stem dedupe: a stale
+ * unrenderable duplicate (0-byte 01.jpg beside the converted 01.png
+ * sync left behind) is dropped by dedupe and must not leave the
+ * chapter truncated forever — it would never mark itself finished.
+ * Only pages still kept after dedupe count as unseen. The accessor
+ * yields kept page i's name+size, so the reader's item array and a
+ * host test's plain arrays share this loop. */
+typedef void (*picco_manga_page_fn)(void *ctx, int i,
+                                    const char **name, uint64_t *size);
+static inline bool picco_manga_kept_unseen(void *ctx, int n,
+                                           picco_manga_page_fn page)
+{
+    if (!page || n <= 0) return false;
+    for (int i = 0; i < n; i++) {
+        const char *name = NULL;
+        uint64_t size = 0;
+        page(ctx, i, &name, &size);
+        if (!picco_folder_page_renderable(name, size)) return true;
+    }
+    return false;
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure
