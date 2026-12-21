@@ -3028,8 +3028,12 @@ static void start_sync_toast(const char *ok_msg)
 }
 
 /* One-tap Sync + Update (Harry): sync first (one heavy job at a
- * time), update check queued for the sync-finish tick. If sync
- * refuses / is already running, still queue the check. */
+ * time), then INSTALL any update, not just check for one — a
+ * check-only tap left the device stuck on an old build until he
+ * found the Updates page and tapped again. install_start checks
+ * first and is a no-op when up to date / pinned, and keeps its
+ * battery/USB/heavy-job gates. If sync refuses / is already
+ * running, still install right away / at the sync-finish tick. */
 static bool s_update_after_sync = false;
 static void start_sync_and_update(void)
 {
@@ -3037,14 +3041,16 @@ static void start_sync_and_update(void)
     picco_sync_get_status(&sy);
     s_update_after_sync = true;
     if (sy.running) {
-        toast("Syncing - update check next");
+        toast("Syncing - update next");
         return;
     }
-    start_sync_toast("Syncing - update check next");
+    start_sync_toast("Syncing - update next");
     picco_sync_get_status(&sy);
-    if (!sy.running) {   /* refused: check updates right away */
+    if (!sy.running) {   /* refused: install any update right away */
         s_update_after_sync = false;
-        picco_update_check_start();
+        toast(picco_update_install_start(false) == ESP_OK
+                  ? "Installing any update"
+                  : "Update busy - try again in a bit");
     }
 }
 
@@ -50608,8 +50614,10 @@ static bool hub_tick_inner(void)
             s_sync_seq_seen = st.seq;
             if (s_update_after_sync) {
                 s_update_after_sync = false;
-                picco_update_check_start();
-                toast("Sync done - checking updates");
+                /* Install, not just check: one tap means updated. */
+                toast(picco_update_install_start(false) == ESP_OK
+                          ? "Sync done - installing any update"
+                          : "Sync done - update busy, try again");
             }
             /* Counts too when nothing downloaded: a mirror pass that
              * only deleted left Home's badges counting ghosts. A
