@@ -2927,3 +2927,339 @@ static inline int picco_cr_unpack(picco_cr_t *g, const uint8_t *buf,
     *g = t;
     return 1;
 }
+
+/* ─── Keno: pick 1-10 spots, 20 drawn from 80 ───────────────────
+ * Paper chips, shared bankroll. Bet is staged (not deducted)
+ * until DRAW; picks + bet stay for repeat draws. The 20 numbers
+ * are drawn into state DRAWING and saved before the stepped
+ * reveal, so sleep/exit mid-draw settles exactly once. Editing
+ * picks after DONE clears the draw back to BETTING.
+ * Paytable stores TWICE the return multiple (stake included),
+ * so half multiples like 3.5x are exact; the odd half chip
+ * carries to the next win (carry field), never rounded away.
+ * Exact RTP by spot count (hypergeometric): 1:87.5% 2:89.1%
+ * 3:90.2% 4:87.0% 5:91.7% 6:86.1% 7:88.0% 8:87.1% 9:90.3%
+ * 10:89.6% — host test recomputes every row. */
+#define PICCO_KN_BETTING 0
+#define PICCO_KN_DRAWING 1
+#define PICCO_KN_DONE    2
+#define PICCO_KN_MAX_SPOTS 10
+#define PICCO_KN_DRAWN     20
+#define PICCO_KN_SAVE_MAX  192
+
+typedef struct {
+    int32_t bankroll;             /* shared, uncommitted chips */
+    int32_t bet;                  /* staged / last bet */
+    int8_t state;                 /* PICCO_KN_* */
+    int8_t chip_idx;              /* UI chip selector 0..4 */
+    uint8_t picks[PICCO_KN_MAX_SPOTS];
+    int8_t npicks;
+    uint8_t drawn[PICCO_KN_DRAWN];
+    int8_t ndrawn;                /* 0 or 20 */
+    int8_t last_hits;
+    int8_t carry;                 /* half chip owed 0..1 */
+    uint32_t rng;
+    int32_t last_net;
+    int32_t draws, wins, refills, biggest_win, best_hits;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_kn_t;
+
+/* Twice the return multiple for spots/hits (0 = no pay). */
+static inline int picco_kn_pay2(int spots, int hits)
+{
+    static const int32_t PAY[10][11] = {
+        {0, 7},                                  /* 1 spot  */
+        {0, 2, 17},                              /* 2       */
+        {0, 0, 5, 80},                           /* 3       */
+        {0, 0, 2, 12, 260},                      /* 4       */
+        {0, 0, 0, 6, 30, 1500},                  /* 5       */
+        {0, 0, 0, 2, 16, 200, 3000},             /* 6       */
+        {0, 0, 0, 2, 7, 56, 500, 8000},          /* 7       */
+        {0, 0, 0, 0, 4, 24, 240, 2000, 20000},   /* 8       */
+        {0, 0, 0, 0, 3, 11, 70, 700, 8000, 40000}, /* 9     */
+        {0, 0, 0, 0, 0, 6, 40, 300, 3000, 20000, 100000}, /* 10 */
+    };
+    if (spots < 1 || spots > 10 || hits < 0 || hits > spots)
+        return 0;
+    return PAY[spots - 1][hits];
+}
+
+static inline uint32_t kn_rng(picco_kn_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void picco_kn_init(picco_kn_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_KN_BETTING;
+    g->chip_idx = 1;              /* 10 */
+    g->rng = seed ? seed : 0xCE110u;
+}
+
+static inline int picco_kn_is_picked(const picco_kn_t *g, int n)
+{
+    for (int i = 0; i < g->npicks; i++)
+        if (g->picks[i] == n) return 1;
+    return 0;
+}
+
+static inline int picco_kn_is_drawn(const picco_kn_t *g, int n)
+{
+    for (int i = 0; i < g->ndrawn; i++)
+        if (g->drawn[i] == n) return 1;
+    return 0;
+}
+
+/* Toggle a spot: 1 picked, 0 unpicked, -1 refused. */
+static inline int picco_kn_toggle(picco_kn_t *g, int n)
+{
+    if (g->state == PICCO_KN_DRAWING) return -1;
+    if (n < 1 || n > 80) return -1;
+    for (int i = 0; i < g->npicks; i++) {
+        if (g->picks[i] == n) {
+            for (int j = i + 1; j < g->npicks; j++)
+                g->picks[j - 1] = g->picks[j];
+            g->npicks--;
+            if (g->state == PICCO_KN_DONE) {
+                g->state = PICCO_KN_BETTING;
+                g->ndrawn = 0;
+            }
+            return 0;
+        }
+    }
+    if (g->npicks >= PICCO_KN_MAX_SPOTS) return -1;
+    g->picks[g->npicks++] = (uint8_t)n;
+    if (g->state == PICCO_KN_DONE) {
+        g->state = PICCO_KN_BETTING;
+        g->ndrawn = 0;
+    }
+    return 1;
+}
+
+static inline void picco_kn_clear_picks(picco_kn_t *g)
+{
+    if (g->state == PICCO_KN_DRAWING) return;
+    g->npicks = 0;
+    if (g->state == PICCO_KN_DONE) {
+        g->state = PICCO_KN_BETTING;
+        g->ndrawn = 0;
+    }
+}
+
+/* Quick pick: replace picks with `spots` random numbers. */
+static inline int picco_kn_quick(picco_kn_t *g, int spots)
+{
+    if (g->state == PICCO_KN_DRAWING) return 0;
+    if (spots < 1 || spots > PICCO_KN_MAX_SPOTS) return 0;
+    uint8_t pool[80];
+    for (int i = 0; i < 80; i++) pool[i] = (uint8_t)(i + 1);
+    for (int i = 0; i < spots; i++) {
+        int j = i + (int)((kn_rng(g) >> 16) % (uint32_t)(80 - i));
+        uint8_t t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+        g->picks[i] = pool[i];
+    }
+    g->npicks = (int8_t)spots;
+    if (g->state == PICCO_KN_DONE) {
+        g->state = PICCO_KN_BETTING;
+        g->ndrawn = 0;
+    }
+    return 1;
+}
+
+static inline int picco_kn_add_bet(picco_kn_t *g, int32_t amt)
+{
+    if (g->state == PICCO_KN_DRAWING || amt <= 0) return 0;
+    if (g->bet + amt > g->bankroll) return 0;
+    g->bet += amt;
+    return 1;
+}
+
+static inline void picco_kn_clear_bet(picco_kn_t *g)
+{
+    if (g->state == PICCO_KN_DRAWING) return;
+    g->bet = 0;
+}
+
+static inline int picco_kn_can_refill(const picco_kn_t *g)
+{
+    return g->state != PICCO_KN_DRAWING &&
+           g->bankroll < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_kn_refill(picco_kn_t *g)
+{
+    if (!picco_kn_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    if (g->bet > g->bankroll) g->bet = 0;
+    g->refills++;
+    return 1;
+}
+
+/* Deduct the staged bet and draw 20 unique numbers. */
+static inline int picco_kn_draw(picco_kn_t *g)
+{
+    if (g->state == PICCO_KN_DRAWING) return 0;
+    if (g->npicks < 1 || g->bet < PICCO_CASINO_MIN_BET)
+        return 0;
+    if (g->bet > g->bankroll) return 0;
+    g->bankroll -= g->bet;
+    g->wagered += g->bet;
+    uint8_t pool[80];
+    for (int i = 0; i < 80; i++) pool[i] = (uint8_t)(i + 1);
+    for (int i = 0; i < PICCO_KN_DRAWN; i++) {
+        int j = i + (int)((kn_rng(g) >> 16) % (uint32_t)(80 - i));
+        uint8_t t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+        g->drawn[i] = pool[i];
+    }
+    g->ndrawn = PICCO_KN_DRAWN;
+    g->state = PICCO_KN_DRAWING;
+    return 1;
+}
+
+static inline int picco_kn_hits(const picco_kn_t *g)
+{
+    int hits = 0;
+    for (int i = 0; i < g->npicks; i++)
+        if (picco_kn_is_drawn(g, g->picks[i])) hits++;
+    return hits;
+}
+
+static inline int picco_kn_settle(picco_kn_t *g)
+{
+    if (g->state != PICCO_KN_DRAWING) return 0;
+    int hits = picco_kn_hits(g);
+    int pay2 = picco_kn_pay2(g->npicks, hits);
+    int64_t due = g->carry + (int64_t)g->bet * pay2;
+    g->carry = (int8_t)(due % 2);
+    int64_t credit = due / 2;
+    if (credit > 0) {
+        g->returned += credit;
+        g->bankroll = g->bankroll > 2147483647 - credit
+                          ? 2147483647
+                          : g->bankroll + (int32_t)credit;
+    }
+    g->last_hits = (int8_t)hits;
+    g->last_net = (int32_t)(credit - g->bet);
+    if (g->last_net > g->biggest_win)
+        g->biggest_win = g->last_net;
+    if (hits > g->best_hits) g->best_hits = hits;
+    if (g->last_net > 0) g->wins++;
+    g->draws++;
+    g->state = PICCO_KN_DONE;     /* picks + bet stay for repeat */
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "KN" v1: header + 13 i32 + picks/drawn + tail. */
+static inline int picco_kn_pack(const picco_kn_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 13 + PICCO_KN_MAX_SPOTS +
+               PICCO_KN_DRAWN + 8 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'K'; buf[o++] = 'N'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->bet);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->draws);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, g->best_hits);
+    bj_put32(buf, &o, (int32_t)g->rng);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    for (int i = 0; i < PICCO_KN_MAX_SPOTS; i++)
+        buf[o++] = g->picks[i];
+    for (int i = 0; i < PICCO_KN_DRAWN; i++)
+        buf[o++] = g->drawn[i];
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->chip_idx;
+    buf[o++] = (uint8_t)g->npicks;
+    buf[o++] = (uint8_t)g->ndrawn;
+    buf[o++] = (uint8_t)g->last_hits;
+    buf[o++] = (uint8_t)g->carry;
+    buf[o++] = 0;
+    buf[o++] = 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_kn_unpack(picco_kn_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 13 + PICCO_KN_MAX_SPOTS +
+               PICCO_KN_DRAWN + 8 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'K' || buf[1] != 'N' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++)
+        sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_kn_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.bet = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.draws = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    t.best_hits = bj_get32(buf, &o);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    for (int i = 0; i < PICCO_KN_MAX_SPOTS; i++)
+        t.picks[i] = buf[o++];
+    for (int i = 0; i < PICCO_KN_DRAWN; i++)
+        t.drawn[i] = buf[o++];
+    t.state = (int8_t)buf[o++];
+    t.chip_idx = (int8_t)buf[o++];
+    t.npicks = (int8_t)buf[o++];
+    t.ndrawn = (int8_t)buf[o++];
+    t.last_hits = (int8_t)buf[o++];
+    t.carry = (int8_t)buf[o++];
+    o += 2;
+    if (t.bankroll < 0 || t.bet < 0 || t.bet > 1000000 ||
+        t.state < 0 || t.state > 2 ||
+        t.chip_idx < 0 || t.chip_idx > 4 ||
+        t.npicks < 0 || t.npicks > PICCO_KN_MAX_SPOTS ||
+        (t.ndrawn != 0 && t.ndrawn != PICCO_KN_DRAWN) ||
+        t.last_hits < 0 || t.last_hits > PICCO_KN_MAX_SPOTS ||
+        t.carry < 0 || t.carry > 1 ||
+        t.best_hits < 0 || t.best_hits > PICCO_KN_MAX_SPOTS ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state == PICCO_KN_DRAWING &&
+        (t.npicks < 1 || t.ndrawn != PICCO_KN_DRAWN ||
+         t.bet < PICCO_CASINO_MIN_BET))
+        return 0;
+    for (int i = 0; i < t.npicks; i++) {
+        if (t.picks[i] < 1 || t.picks[i] > 80) return 0;
+        for (int j = i + 1; j < t.npicks; j++)
+            if (t.picks[i] == t.picks[j]) return 0;
+    }
+    for (int i = 0; i < t.ndrawn; i++) {
+        if (t.drawn[i] < 1 || t.drawn[i] > 80) return 0;
+        for (int j = i + 1; j < t.ndrawn; j++)
+            if (t.drawn[i] == t.drawn[j]) return 0;
+    }
+    *g = t;
+    return 1;
+}

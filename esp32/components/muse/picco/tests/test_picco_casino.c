@@ -1408,6 +1408,164 @@ int main(void)
     }
 
 
+    /* Keno: picks, draw, paytable, bet math, save, RTP. */
+    {
+        picco_kn_t g; picco_kn_init(&g, 777);
+        CHECK(g.bankroll == PICCO_CASINO_START && g.npicks == 0);
+        CHECK(picco_kn_toggle(&g, 7) == 1 && g.npicks == 1);
+        CHECK(picco_kn_toggle(&g, 7) == 0 && g.npicks == 0);
+        CHECK(picco_kn_toggle(&g, 0) < 0);
+        CHECK(picco_kn_toggle(&g, 81) < 0);
+        for (int n = 1; n <= 10; n++)
+            CHECK(picco_kn_toggle(&g, n) == 1);
+        CHECK(g.npicks == 10);
+        CHECK(picco_kn_toggle(&g, 11) < 0);      /* full */
+        CHECK(picco_kn_is_picked(&g, 5));
+        picco_kn_clear_picks(&g);
+        CHECK(g.npicks == 0 && !picco_kn_is_picked(&g, 5));
+        CHECK(picco_kn_quick(&g, 6));
+        CHECK(g.npicks == 6);
+        for (int i = 0; i < g.npicks; i++) {
+            CHECK(g.picks[i] >= 1 && g.picks[i] <= 80);
+            for (int j = i + 1; j < g.npicks; j++)
+                CHECK(g.picks[i] != g.picks[j]);
+        }
+        CHECK(!picco_kn_quick(&g, 0));
+        CHECK(!picco_kn_quick(&g, 11));
+
+        /* Paytable: twice-return multiples, RTP 85-92% exact via
+         * hypergeometric weights C(spots,h)*C(80-spots,20-h). */
+        CHECK(picco_kn_pay2(1, 1) == 7);         /* 3.5x */
+        CHECK(picco_kn_pay2(10, 10) == 100000);  /* 50000x */
+        CHECK(picco_kn_pay2(10, 4) == 0);
+        CHECK(picco_kn_pay2(0, 0) == 0);
+        CHECK(picco_kn_pay2(5, 6) == 0);
+        for (int spots = 1; spots <= 10; spots++) {
+            /* exact RTP with long double combinations */
+            long double rtp = 0;
+            for (int h = 0; h <= spots; h++) {
+                long double ways = 1;
+                for (int i = 0; i < h; i++)
+                    ways = ways * (spots - i) / (i + 1);
+                long double rest = 1;
+                for (int i = 0; i < 20 - h; i++)
+                    rest = rest * (80 - spots - i) / (i + 1);
+                long double total = 1;
+                for (int i = 0; i < 20; i++)
+                    total = total * (80 - i) / (i + 1);
+                rtp += ways * rest / total *
+                       picco_kn_pay2(spots, h) / 2.0L;
+            }
+            CHECK(rtp > 0.85L && rtp < 0.92L);
+        }
+
+        /* Bet math: staged bet capped by bankroll, draw deducts,
+         * settle credits bet*pay (half-chip carry exact). */
+        picco_kn_init(&g, 4242);
+        g.bankroll = 100;
+        CHECK(!picco_kn_draw(&g));               /* no picks/bet */
+        picco_kn_toggle(&g, 3);
+        CHECK(!picco_kn_draw(&g));               /* no bet */
+        CHECK(picco_kn_add_bet(&g, 25));
+        CHECK(g.bet == 25 && g.bankroll == 100); /* staged */
+        CHECK(!picco_kn_add_bet(&g, 100));       /* over bankroll */
+        CHECK(picco_kn_add_bet(&g, 75));
+        CHECK(g.bet == 100);
+        picco_kn_clear_bet(&g);
+        CHECK(g.bet == 0);
+        CHECK(picco_kn_add_bet(&g, 10));
+        CHECK(picco_kn_draw(&g));
+        CHECK(g.state == PICCO_KN_DRAWING);
+        CHECK(g.bankroll == 90 && g.wagered == 10);
+        CHECK(!picco_kn_draw(&g));               /* already drawing */
+        CHECK(picco_kn_toggle(&g, 4) < 0);       /* locked */
+        int seen[81] = {0};
+        for (int i = 0; i < 20; i++) {
+            CHECK(g.drawn[i] >= 1 && g.drawn[i] <= 80);
+            CHECK(!seen[g.drawn[i]]);
+            seen[g.drawn[i]] = 1;
+        }
+        int hits = picco_kn_hits(&g);
+        CHECK(hits == (seen[3] ? 1 : 0));
+        CHECK(picco_kn_settle(&g));
+        CHECK(g.state == PICCO_KN_DONE);
+        CHECK(g.last_hits == hits);
+        int32_t expect = hits ? 35 : 0;         /* 10 * 3.5x */
+        CHECK(g.bankroll == 90 + expect);
+        CHECK(g.last_net == expect - 10);
+        CHECK(!picco_kn_settle(&g));             /* settles once */
+        /* Repeat: same picks + bet draw again from DONE. */
+        g.bankroll = 100;
+        CHECK(picco_kn_draw(&g));
+        CHECK(g.bankroll == 90);
+        CHECK(picco_kn_settle(&g));
+        /* Editing picks from DONE clears the draw. */
+        CHECK(picco_kn_toggle(&g, 9) == 1);
+        CHECK(g.state == PICCO_KN_BETTING && g.ndrawn == 0);
+
+        /* Half-chip carry: 15-chip 1-spot hit pays 52 + carry,
+         * next identical win pays 53. */
+        picco_kn_init(&g, 99);
+        g.bankroll = 1000;
+        picco_kn_toggle(&g, 1);
+        picco_kn_add_bet(&g, 15);
+        int wins = 0;
+        for (int i = 0; i < 400 && wins < 2; i++) {
+            int32_t before = g.bankroll;
+            if (!picco_kn_draw(&g)) break;
+            picco_kn_settle(&g);
+            if (g.last_hits == 1) {
+                wins++;
+                CHECK(g.bankroll - before ==
+                      (wins == 1 ? 37 : 38));   /* -15 +52 / -15 +53 */
+            }
+        }
+        CHECK(wins == 2);
+
+        /* Refill only when broke. */
+        picco_kn_init(&g, 5);
+        CHECK(!picco_kn_refill(&g));
+        g.bankroll = 5; g.bet = 0;
+        CHECK(picco_kn_can_refill(&g));
+        CHECK(picco_kn_refill(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START && g.refills == 1);
+
+        /* Save roundtrip mid-draw + picks/bet resume. */
+        picco_kn_t s2; picco_kn_init(&s2, 31337);
+        s2.chip_idx = 2;
+        picco_kn_quick(&s2, 8);
+        picco_kn_add_bet(&s2, 50);
+        CHECK(picco_kn_draw(&s2));
+        uint8_t buf[PICCO_KN_SAVE_MAX];
+        int len = picco_kn_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_KN_SAVE_MAX);
+        picco_kn_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_kn_unpack(&h, buf, len));
+        CHECK(h.state == PICCO_KN_DRAWING && h.npicks == 8 &&
+              h.bet == 50 && h.chip_idx == 2);
+        CHECK(memcmp(h.picks, s2.picks, 8) == 0);
+        CHECK(memcmp(h.drawn, s2.drawn, 20) == 0);
+        CHECK(h.bankroll == s2.bankroll);
+        CHECK(picco_kn_settle(&h));
+        buf[10] ^= 0xFF;
+        CHECK(!picco_kn_unpack(&h, buf, len));
+        CHECK(!picco_kn_unpack(&h, buf, len - 1));
+
+        /* Simulation: 10 spots, RTP in band. */
+        picco_kn_t sim; picco_kn_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        picco_kn_quick(&sim, 10);
+        picco_kn_add_bet(&sim, 10);
+        for (int i = 0; i < 200000; i++) {
+            if (!picco_kn_draw(&sim)) { CHECK(0); break; }
+            picco_kn_settle(&sim);
+        }
+        double rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(rtp > 0.80 && rtp < 0.99);
+        CHECK(sim.draws == 200000);
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;
