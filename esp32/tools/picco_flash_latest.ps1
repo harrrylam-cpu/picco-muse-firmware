@@ -31,31 +31,33 @@ $env:IDF_TOOLS_PATH = "C:\esp\tools"
 . "C:\esp\idf\export.ps1" | Out-Null
 
 Step "Looking for the Picco on USB"
-$Port = $null
-for ($i = 0; $i -lt 30 -and -not $Port; $i++) {
+# A boot-looping Picco only exposes USB for ~2 s per cycle, so poll fast and
+# retry the connect many times instead of asking for a replug.
+function Find-PiccoPort {
     $dev = Get-PnpDevice -PresentOnly -Class Ports -ErrorAction SilentlyContinue |
         Where-Object { $_.InstanceId -match "VID_303A" -and $_.FriendlyName -match "\((COM\d+)\)" } |
         Select-Object -First 1
-    if ($dev) { $Port = $Matches[1] } else {
-        if ($i -eq 0) { Write-Host "Not found yet. Plug it in, or press Power if it's asleep..." }
-        Start-Sleep -Seconds 2
+    if ($dev) { return $Matches[1] }
+    return $null
+}
+$ota = Join-Path $Dir "otadata.bin"
+python -c "import binascii,struct,sys; seq=1; e=struct.pack('<I20sII',seq,b'',2,binascii.crc32(struct.pack('<I',seq),0xFFFFFFFF)%(1<<32)); open(sys.argv[1],'wb').write(e+b'\xff'*(8192-len(e)))" $ota
+if ($LASTEXITCODE -ne 0) { throw "Could not build otadata.bin" }
+$Port = $null
+$flashed = $false
+for ($try = 1; $try -le 60 -and -not $flashed; $try++) {
+    $Port = Find-PiccoPort
+    if (-not $Port) {
+        if ($try -eq 1) { Write-Host "Not found yet. Plug it in, or press Power if it's asleep..." }
+        Start-Sleep -Milliseconds 200
+        continue
     }
-}
-if (-not $Port) { throw "No Picco found on USB." }
-
-Step "Flashing the app slot (0xE0000) on $Port"
-for ($try = 1; $try -le 3; $try++) {
-    # otadata: entry0 seq=1 (slot (1-1)%2 = ota_0), state=valid, crc of seq;
-    # entry1 erased. Written in the same esptool session as the app.
-    $ota = Join-Path $Dir "otadata.bin"
-    python -c "import binascii,struct,sys; seq=1; e=struct.pack('<I20sII',seq,b'',2,binascii.crc32(struct.pack('<I',seq),0xFFFFFFFF)%(1<<32)); open(sys.argv[1],'wb').write(e+b'\xff'*(8192-len(e)))" $ota
-    if ($LASTEXITCODE -ne 0) { throw "Could not build otadata.bin" }
+    Write-Host "Flashing on $Port (attempt $try)"
     esptool --chip esp32s3 -p $Port -b 921600 write-flash 0x15000 $ota 0xE0000 $bin
-    if ($LASTEXITCODE -eq 0) { break }
-    if ($try -eq 3) { throw "Flashing failed" }
-    Write-Host "Couldn't open $Port. Close any other window showing the Picco's log (Ctrl+])," -ForegroundColor Yellow
-    Read-Host "unplug and replug the Picco, then press Enter to try again"
+    if ($LASTEXITCODE -eq 0) { $flashed = $true }
+    else { Start-Sleep -Milliseconds 200 }
 }
+if (-not $flashed) { throw "No Picco found on USB / flashing failed. Close any log window (Ctrl+]), replug, try again." }
 
 Step "Log (Ctrl+] to quit)"
 Start-Sleep -Seconds 2
