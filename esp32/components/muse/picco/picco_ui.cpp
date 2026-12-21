@@ -31,6 +31,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_search_match.h"
 #include "picco_tetris.h"
 #include "picco_hop.h"
+#include "picco_mine.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
@@ -179,6 +180,7 @@ enum HubPage {
     HUB_PHOTOS,    /* Photos: Drawing/Gallery/Photo frame (Apps) */
     HUB_JOURNAL,   /* Journal: Highlights/Notes/Stats (Apps) */
     HUB_HOP,       /* Hop Frog landscape game (Play + Apps tile) */
+    HUB_MINE,      /* Minesweeper landscape game (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1361,6 +1363,24 @@ static int64_t s_hop_new_armed_until_us = 0;
 static void open_hop(void);
 static void hop_pause(void);
 static void hop_action(int row);
+
+/* Minesweeper (landscape): logic in picco_mine.h; this page owns
+ * the timer, flag mode and NVS best times per difficulty. */
+static picco_mine_t s_mine;
+static bool s_mine_started = false;   /* board exists */
+static bool s_mine_flag_mode = false;
+static int s_mine_diff = 0;
+static int s_mine_best[3] = {0, 0, 0};
+static bool s_mine_no_save = false;
+static bool s_mine_new_best = false;
+static int s_mine_elapsed_s = 0;      /* banked seconds */
+static int64_t s_mine_run_since_us = 0;  /* 0 = timer stopped */
+static int64_t s_mine_new_armed_until_us = 0;
+static void open_mine(void);
+static void mine_pause(void);
+static void mine_action(int row);
+static void render_mine(Screen &screen);
+static bool mine_tick(void);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -8196,6 +8216,10 @@ static void scan_apps_inner(void)
     hop.path[0] = '\0';
     strlcpy(hop.name, "Hop Frog", sizeof(hop.name));
     strlcpy(hop.type, "hop", sizeof(hop.type));
+    AppEntry &min = s_apps[s_app_count++];
+    min.path[0] = '\0';
+    strlcpy(min.name, "Minesweeper", sizeof(min.name));
+    strlcpy(min.type, "mine", sizeof(min.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8470,6 +8494,7 @@ static bool open_app_inner(int i)
     bool builtin = s_apps[i].path[0] == '\0';
     if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return true; }
     if (builtin && strcmp(s_apps[i].type, "hop") == 0) { open_hop(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "mine") == 0) { open_mine(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -8679,6 +8704,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "hop") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "mine") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9435,6 +9461,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     }
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_HOP) { hop_action(row); return; }
+    if (s_page == HUB_MINE) { mine_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15478,23 +15505,24 @@ static void hub_child_used(const char *type, const char *label,
     s_current_sub_return = hub;
 }
 struct HubRow { const char *type; const char *name; const char *sub; };
-static const HubRow PLAY_ROWS[6] = {
+static const HubRow PLAY_ROWS[7] = {
     {"tetris", "Tetris", "Landscape blocks"},
     {"words", "Words", "Toddler words with dash"},
     {"cantonese", "Cantonese", "Lessons with dash"},
     {"says", "Dash Says", "Memory game"},
     {"puzzle", "Daily Puzzle", "One puzzle a day"},
     {"hop", "Hop Frog", "Cross road and river"},
+    {"mine", "Minesweeper", "Flag the mines"},
 };
-static int s_play_order[6] = {0, 1, 2, 3, 4, 5};
+static int s_play_order[7] = {0, 1, 2, 3, 4, 5, 6};
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
 static void open_play(void)
 {
-    uint16_t counts[6];
-    for (int i = 0; i < 6; i++)
+    uint16_t counts[7];
+    for (int i = 0; i < 7; i++)
         counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
-    picco_hub_most_used_order(counts, 6, s_play_order);
+    picco_hub_most_used_order(counts, 7, s_play_order);
     enter_page(HUB_PLAY);   /* keep focus row across visits */
 }
 static void render_hub_rows(Screen &screen, const char *title,
@@ -15513,7 +15541,7 @@ static void render_hub_rows(Screen &screen, const char *title,
 }
 static void render_play(Screen &screen)
 {
-    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 6);
+    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 7);
 }
 static bool hub_open_child(const char *type)
 {
@@ -15524,6 +15552,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "hop") == 0) {
         hub_child_used(type, "Hop Frog", HUB_PLAY, "play", "Play");
         open_hop(); return true;
+    }
+    if (strcmp(type, "mine") == 0) {
+        hub_child_used(type, "Minesweeper", HUB_PLAY, "play", "Play");
+        open_mine(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -15560,7 +15592,7 @@ static bool hub_open_child(const char *type)
 }
 static void play_action(int row)
 {
-    if (row < 0 || row >= 6) return;
+    if (row < 0 || row >= 7) return;
     s_play_focus = row;
     hub_open_child(PLAY_ROWS[s_play_order[row]].type);
 }
@@ -17059,7 +17091,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -17526,7 +17558,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -22086,6 +22118,295 @@ static void render_hop(Screen &screen)
     }
 }
 
+/* ─── Minesweeper, landscape ───────────────────────────────────────────
+ * Harry's pick, generic, dash flags. Board right, controls left:
+ * big FLAG toggle (misclick-safe alternative to long-press), NEW,
+ * EXIT, difficulty. Cells >=36 px. One board hit (ROW 0) + finger
+ * coords from note_tap map to a cell — no per-cell handler ids.
+ * Rows: 0 board  1 flag toggle  2 new  3 exit  4/5/6 difficulty.
+ * Tap open number = chord. Side buttons toggle flag, Select new. */
+static int mine_cell_px(void)
+{
+    return s_mine_diff == 0 ? 48 : s_mine_diff == 1 ? 44 : 38;
+}
+static void mine_board_origin(int *bu, int *bv)
+{
+    int cell = mine_cell_px();
+    *bu = 184 + (604 - s_mine.cols * cell) / 2;
+    *bv = (480 - s_mine.rows * cell) / 2;
+}
+static int mine_seconds(void)
+{
+    int s = s_mine_elapsed_s;
+    if (s_mine_run_since_us)
+        s += (int)((esp_timer_get_time() - s_mine_run_since_us) / 1000000);
+    return s > 9999 ? 9999 : s;
+}
+static void mine_timer_stop(void)
+{
+    if (s_mine_run_since_us) {
+        s_mine_elapsed_s = mine_seconds();
+        s_mine_run_since_us = 0;
+    }
+}
+static void mine_pause(void) { mine_timer_stop(); }
+
+static void mine_save_best(void)
+{
+    if (s_mine_no_save) return;
+    char key[12];
+    snprintf(key, sizeof(key), "mine_b%d", s_mine_diff);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_i32(h, key, s_mine_best[s_mine_diff]);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "mine best save failed: %s",
+                 esp_err_to_name(err));
+}
+static void mine_new_game(int diff)
+{
+    s_mine_diff = diff;
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0x4D494E45u;
+    picco_mine_init(&s_mine, diff, seed);
+    s_mine_started = true;
+    s_mine_flag_mode = false;
+    s_mine_new_best = false;
+    s_mine_elapsed_s = 0;
+    s_mine_run_since_us = 0;
+    s_mine_new_armed_until_us = 0;
+    request_draw();
+}
+static void open_mine(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        s_mine_no_save = false;
+        for (int d = 0; d < 3; d++) {
+            char key[12];
+            snprintf(key, sizeof(key), "mine_b%d", d);
+            int32_t v = 0;
+            esp_err_t e = nvs_get_i32(h, key, &v);
+            if (e == ESP_OK && v > 0 && v < 100000 &&
+                (s_mine_best[d] == 0 || v < s_mine_best[d]))
+                s_mine_best[d] = (int)v;
+            else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND)
+                s_mine_no_save = true;
+        }
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        s_mine_no_save = true;
+    }
+    if (!s_mine_started) mine_new_game(s_mine_diff);
+    enter_page(HUB_MINE);
+}
+static void mine_after(int ev)
+{
+    if ((ev & PICCO_MINE_EV_WIN)) {
+        mine_timer_stop();
+        int t = mine_seconds();
+        if (s_mine_best[s_mine_diff] == 0 ||
+            t < s_mine_best[s_mine_diff]) {
+            s_mine_best[s_mine_diff] = t;
+            s_mine_new_best = true;
+            mine_save_best();
+        }
+    } else if (ev & PICCO_MINE_EV_BOOM) {
+        mine_timer_stop();
+    }
+    if (ev) request_draw();
+}
+static void mine_action(int row)
+{
+    if (s_page != HUB_MINE) return;
+    if (row == 3) { go_back(); return; }              /* Exit */
+    if (row == 1) {                                   /* flag toggle */
+        s_mine_flag_mode = !s_mine_flag_mode;
+        request_draw();
+        return;
+    }
+    if (row >= 4 && row <= 6) { mine_new_game(row - 4); return; }
+    if (row == 2) {                                   /* New */
+        if (s_mine_started && !s_mine.over && s_mine.revealed > 0 &&
+            esp_timer_get_time() >= s_mine_new_armed_until_us) {
+            s_mine_new_armed_until_us = esp_timer_get_time() + 4000000;
+            request_draw();
+            return;
+        }
+        mine_new_game(s_mine_diff);
+        return;
+    }
+    if (row != 0 || !s_mine_started) return;
+    /* Board tap: portrait finger coords -> landscape (u, v).
+     * tet_rect maps u->y, v->g_w-x, so u=tap_y, v=g_w-tap_x. */
+    int bu, bv;
+    mine_board_origin(&bu, &bv);
+    int cell = mine_cell_px();
+    int u = s_last_tap_y, v = g_w - s_last_tap_x;
+    int cx = (u - bu) / cell, cy = (v - bv) / cell;
+    if (u < bu || v < bv || cx < 0 || cy < 0 ||
+        cx >= s_mine.cols || cy >= s_mine.rows) return;
+    if (s_mine.over) return;
+    int ev;
+    if (s_mine_flag_mode) {
+        ev = picco_mine_flag(&s_mine, cx, cy);
+    } else if (s_mine.open[cy * s_mine.cols + cx]) {
+        ev = picco_mine_chord(&s_mine, cx, cy);
+    } else {
+        bool was_started = s_mine.started;
+        ev = picco_mine_reveal(&s_mine, cx, cy);
+        if (!was_started && s_mine.started && !s_mine.over)
+            s_mine_run_since_us = esp_timer_get_time();
+    }
+    mine_after(ev);
+}
+static bool mine_tick(void)
+{
+    if (!s_mine_run_since_us) return false;
+    static int shown = -1;
+    int s = mine_seconds();
+    if (s == shown) return false;
+    shown = s;
+    return true;   /* 1 Hz timer redraw while running */
+}
+/* dash flag: pole + black pennant, cute and readable at 36 px. */
+static void mine_flag_draw(Screen &screen, int u, int v, int cell)
+{
+    tet_fill(screen, u + cell / 2 - 2, v + 6, 4, cell - 12, Color::Black);
+    for (int i = 0; i < cell / 3; i++)
+        tet_fill(screen, u + cell / 2 + 2, v + 7 + i,
+                 cell / 3 - i / 2, 1, Color::Black);
+    tet_fill(screen, u + cell / 2 - 8, v + cell - 8, 16, 3, Color::Black);
+}
+static void mine_bomb_draw(Screen &screen, int u, int v, int cell,
+                           bool boom)
+{
+    auto &t = screen.frame().target();
+    if (boom) tet_fill(screen, u + 1, v + 1, cell - 2, cell - 2,
+                       Color::Black);
+    int c = cell / 2, r = cell / 4;
+    t.fill(tet_rect(u + c - r, v + c - r, 2 * r, 2 * r),
+           Paint::solid(boom ? Color::White : Color::Black), r);
+    Color spike = boom ? Color::White : Color::Black;
+    tet_fill(screen, u + c - 2, v + 4, 4, cell - 8, spike);
+    tet_fill(screen, u + 4, v + c - 2, cell - 8, 4, spike);
+    tet_fill(screen, u + c - 3, v + c - 3, 6, 6,
+             boom ? Color::Black : Color::White);
+}
+static void render_mine(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+    char num[24];
+
+    /* Left panel. */
+    tet_text(screen, 18, 16, 4, "MINE");
+    tet_text(screen, 18, 42, 3, "SWEEPER");
+    tet_text(screen, 18, 76, 2, "MINES");
+    snprintf(num, sizeof(num), "%d", s_mine.mines - s_mine.flags);
+    tet_text(screen, 92, 70, 4, num);
+    tet_text(screen, 18, 104, 2, "TIME");
+    snprintf(num, sizeof(num), "%d", mine_seconds());
+    tet_text(screen, 92, 98, 4, num);
+    tet_text(screen, 18, 132, 2, "BEST");
+    if (s_mine_best[s_mine_diff])
+        snprintf(num, sizeof(num), "%d", s_mine_best[s_mine_diff]);
+    else
+        strlcpy(num, "-", sizeof(num));
+    tet_text(screen, 92, 126, 4, num);
+    tet_button(screen, 18, 164, 140, 64,
+               s_mine_flag_mode ? "FLAG ON" : "FLAG", 1,
+               s_mine_flag_mode);
+    tet_button(screen, 18, 240, 140, 56,
+               esp_timer_get_time() < s_mine_new_armed_until_us
+                   ? "SURE?" : "NEW", 2,
+               esp_timer_get_time() < s_mine_new_armed_until_us);
+    /* Difficulty: three across, current filled. */
+    tet_button(screen, 18, 308, 44, 48, "EZ", 4, s_mine_diff == 0);
+    tet_button(screen, 66, 308, 44, 48, "MED", 5, s_mine_diff == 1);
+    tet_button(screen, 114, 308, 44, 48, "HRD", 6, s_mine_diff == 2);
+    tet_button(screen, 18, 368, 140, 56, "EXIT", 3);
+    if (s_mine_flag_mode)
+        tet_text(screen, 18, 436, 2, "TAP = FLAG");
+    else
+        tet_text(screen, 18, 436, 2, "TAP = OPEN");
+
+    /* Board. */
+    int bu, bv;
+    mine_board_origin(&bu, &bv);
+    int cell = mine_cell_px();
+    int bw = s_mine.cols * cell, bh = s_mine.rows * cell;
+    for (int y = 0; y < s_mine.rows; y++)
+        for (int x = 0; x < s_mine.cols; x++) {
+            int i = y * s_mine.cols + x;
+            int u = bu + x * cell, v = bv + y * cell;
+            bool open = s_mine.open[i];
+            bool show_mine = s_mine.over && s_mine.mine[i] &&
+                             !s_mine.flag[i];
+            if (!open && !show_mine) {
+                t.fill(tet_rect(u + 1, v + 1, cell - 2, cell - 2),
+                       Paint::solid(Color::LightGray), 4);
+                t.stroke(tet_rect(u + 1, v + 1, cell - 2, cell - 2),
+                         Paint::solid(Color::DarkGray), 2, 4);
+                if (s_mine.flag[i]) {
+                    mine_flag_draw(screen, u, v, cell);
+                    if (s_mine.over && !s_mine.mine[i]) {
+                        /* wrong flag: X over it */
+                        for (int k = 0; k < cell - 12; k += 3) {
+                            tet_fill(screen, u + 6 + k, v + 6 + k, 4, 4,
+                                     Color::Black);
+                            tet_fill(screen, u + cell - 10 - k, v + 6 + k,
+                                     4, 4, Color::Black);
+                        }
+                    }
+                }
+            } else if (show_mine || (open && s_mine.mine[i])) {
+                mine_bomb_draw(screen, u, v, cell,
+                               x == s_mine.boom_x && y == s_mine.boom_y);
+            } else {
+                t.stroke(tet_rect(u + 1, v + 1, cell - 2, cell - 2),
+                         Paint::solid(Color::LightGray), 1, 4);
+                int n = picco_mine_count(&s_mine, x, y);
+                if (n > 0) {
+                    char dgt[2] = {(char)('0' + n), '\0'};
+                    int scale = cell >= 44 ? 4 : 3;
+                    tet_text_centered(screen, u + cell / 2,
+                                      v + (cell - 5 * scale) / 2,
+                                      scale, dgt,
+                                      n >= 4 ? Color::Black
+                                             : Color::DarkGray);
+                }
+            }
+        }
+    t.stroke(tet_rect(bu - 3, bv - 3, bw + 6, bh + 6),
+             Paint::solid(Color::Black), 3, 6);
+    screen.frame().hit(tet_rect(bu, bv, bw, bh),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+
+    /* Win / lose card over the board (buttons stay live around it). */
+    if (s_mine.over) {
+        int cu = bu + bw / 2 - 150, cv = bv + bh / 2 - 55;
+        t.fill(tet_rect(cu, cv, 300, 110), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, 300, 110), Paint::solid(Color::Black),
+                 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 16, 4,
+                          s_mine.won ? "DASH WINS!" : "BOOM!");
+        snprintf(num, sizeof(num), "TIME %d", mine_seconds());
+        tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
+        tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                          s_mine.won && s_mine_new_best ? "NEW BEST!"
+                                                        : "TAP NEW");
+        /* Card tap = new game, registered last so it wins its area. */
+        screen.frame().hit(tet_rect(cu, cv, 300, 110),
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+    }
+}
+
 /* ─── Words, the toddler game ────────────────────────────────────────────
  * Harry: "Make a toddler word learning game, With dash himself."
  * Portrait, huge everything, one idea per screen. Learn cards: dash
@@ -24014,7 +24335,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -24026,7 +24347,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause();
+        tetris_pause(); hop_pause(); mine_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -24045,7 +24366,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -24179,7 +24500,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause();
+    tetris_pause(); hop_pause(); mine_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -25601,6 +25922,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_REDDIT:     render_reddit(screen); break;
     case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_HOP:        render_hop(screen); break;
+    case HUB_MINE:       render_mine(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -25660,7 +25982,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -25934,6 +26256,11 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_DOWN) hop_action(1);
         else hop_action(2);
         break;
+    case HUB_MINE:
+        /* Side buttons toggle flag mode, Select = new game. */
+        if (key == PICCO_KEY_SELECT) mine_action(2);
+        else mine_action(1);
+        break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
          * the learn card. No Search/Favorites shortcuts in here
@@ -26146,7 +26473,7 @@ static void apply_key(int key)
     case HUB_PLAY:
     case HUB_PHOTOS:
     case HUB_JOURNAL: {
-        int n = s_page == HUB_PLAY ? 6 : 3;
+        int n = s_page == HUB_PLAY ? 7 : 3;
         int &hf = hub_focus_ref();
         if (hf < 0 || hf >= n) hf = 0;
         /* Sub-views: Select presses their one button, sides stay. */
@@ -26257,7 +26584,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -27025,6 +27352,7 @@ static bool hub_tick_inner(void)
     if (pomo_tick()) return true;   /* Focus counts down off-page too */
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_HOP && hop_tick()) return true;
+    if (s_active && s_page == HUB_MINE && mine_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
@@ -27582,6 +27910,8 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_HOP) {
         if (btn_mask & MUSE_BTN_UP) hop_action(0);
         else if (btn_mask & MUSE_BTN_DOWN) hop_action(1);
+    } else if (s_page == HUB_MINE) {
+        if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) mine_action(1);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -27673,7 +28003,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -27762,6 +28092,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         if (abs(dy) >= abs(dx)) hop_action(dy < 0 ? 0 : 1);
         else hop_action(dx < 0 ? 3 : 2);
         return true;
+    case HUB_MINE:
+        return true;   /* swipes do nothing: taps only, no accidents */
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
         return true;
