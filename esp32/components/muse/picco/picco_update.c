@@ -60,7 +60,7 @@ typedef struct {
     esp_ota_handle_t h;
     const void *data;
     size_t len;
-    int op;   /* 0 begin, 1 write, 2 end, 3 abort, 4 set boot */
+    int op;   /* 0 begin, 1 write, 2 end, 3 abort, 4 set boot, 5 bless running */
 } ota_call_t;
 
 static void ota_call_cb(void *arg)
@@ -72,6 +72,20 @@ static void ota_call_cb(void *arg)
     case 2: c->err = esp_ota_end(c->h); break;
     case 3: c->err = esp_ota_abort(c->h); break;
     case 4: c->err = esp_ota_set_boot_partition(c->part); break;
+    case 5: {
+        /* Cancel bootloader rollback for the running image, but only
+         * when it is actually awaiting verification. Already-valid,
+         * factory, and no-otadata states read as ESP_OK here: they
+         * must not block clearing the Picco trial record. Only a
+         * confirmed PENDING_VERIFY whose bless write fails is an
+         * error worth retrying. */
+        esp_ota_img_states_t state;
+        c->err = ESP_OK;
+        if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+            state == ESP_OTA_IMG_PENDING_VERIFY)
+            c->err = esp_ota_mark_app_valid_cancel_rollback();
+        break;
+    }
     }
 }
 
@@ -321,6 +335,20 @@ void picco_update_mark_healthy(void)
     int64_t now_us = esp_timer_get_time();
     if (last_try_us && now_us - last_try_us < 10000000) return;
     last_try_us = now_us;
+    /* A Picco-installed build boots PENDING_VERIFY, and the bootloader
+     * reverts it at the next reset — including a sleep wake — unless
+     * something marks it valid. Until now only the Muse control WS /
+     * BLE setup did, so a healthy build that slept before the WS came
+     * up silently reverted. This build has proven itself (60 s up or
+     * a good sync, never safe mode — see callers), so bless it before
+     * clearing the trial; s_on_trial gating means a Muse Wi-Fi OTA
+     * still awaiting its WS gate is never blessed here. If the bless
+     * write fails, keep s_on_trial and retry on the 10 s throttle. */
+    ota_call_t oc = {0};
+    if (ota_op(&oc, 5) != ESP_OK) {
+        ESP_LOGW(TAG, "bootloader bless failed; keeping trial for retry");
+        return;
+    }
     trial_arg_t t = {0, NULL, ESP_FAIL};
     if (!trial_write(&t)) return;   /* keep s_on_trial: retry next call */
     s_on_trial = false;
