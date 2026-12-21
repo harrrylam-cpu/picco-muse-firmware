@@ -9988,17 +9988,21 @@ static bool open_app_inner(int i)
     return true;
 }
 
-static void row_box(Screen &screen, Rect r, bool focused, const char *title, const char *sub, int hit_row)
+static void row_box(Screen &screen, Rect r, bool focused, const char *title, const char *sub, int hit_row,
+                    const uint8_t *icon = nullptr)
 {
     auto &t = screen.frame().target();
     if (focused) t.fill(r, Paint::solid(Color::Black), 12);
     else t.stroke(r, Paint::solid(Color::Black), 2, 12);
+    /* Optional leading icon (Play rows): text shifts right, never under it. */
+    int tx = icon ? 56 : 16;
+    if (icon) draw_icon(screen, r.x + 12, r.y + (r.height - PICCO_ICON_SIZE) / 2, icon, focused);
     char tbuf[96], sbuf[128];
-    ellipsize_to(tbuf, sizeof(tbuf), FONT_M16, title, r.width - 32);
-    draw_text(r.x + 16, r.y + 10, FONT_M16, tbuf, focused ? Color::White : Color::Black);
+    ellipsize_to(tbuf, sizeof(tbuf), FONT_M16, title, r.width - tx - 16);
+    draw_text(r.x + tx, r.y + 10, FONT_M16, tbuf, focused ? Color::White : Color::Black);
     if (sub && sub[0]) {
-        ellipsize_to(sbuf, sizeof(sbuf), FONT_M14, sub, r.width - 32);
-        draw_text(r.x + 16, r.y + 38, FONT_M14, sbuf, focused ? Color::White : Color::DarkGray);
+        ellipsize_to(sbuf, sizeof(sbuf), FONT_M14, sub, r.width - tx - 16);
+        draw_text(r.x + tx, r.y + 38, FONT_M14, sbuf, focused ? Color::White : Color::DarkGray);
     }
     if (hit_row >= 0) screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
 }
@@ -10013,65 +10017,65 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "flashcards") == 0) return PICCO_ICON_CATALOG;
     if (strcmp(type, "weather") == 0) return PICCO_ICON_WEATHER;
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
-    if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
-    if (strcmp(type, "hop") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "mine") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "2048") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "sol") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "chess") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "checkers") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "c4") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "ttt") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "worddash") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "crossword") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "sudoku") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "casino") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "hangman") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "memory") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "climb") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "bubble") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "bomber") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "big2") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "mahjong") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "estates") == 0) return PICCO_ICON_STORE;
-    if (strcmp(type, "reversi") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "match3") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "piano") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "corners") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "tangram") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "slide") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "blockpuzzle") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "pentomino") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "headsup") == 0) return PICCO_ICON_FACE;
-    if (strcmp(type, "spire") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "pipe") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "flow") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "wordtiles") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "brain") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "hex") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "factory") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "street") == 0) return PICCO_ICON_FACE;
-    if (strcmp(type, "court") == 0) return PICCO_ICON_FACE;
-    if (strcmp(type, "packs") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
-    if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "tetris") == 0) return PICCO_ICON_G_TETRIS;
+    if (strcmp(type, "hop") == 0) return PICCO_ICON_G_HOP;
+    if (strcmp(type, "mine") == 0) return PICCO_ICON_G_MINE;
+    if (strcmp(type, "2048") == 0) return PICCO_ICON_G_N2048;
+    if (strcmp(type, "sol") == 0) return PICCO_ICON_G_SOL;
+    if (strcmp(type, "chess") == 0) return PICCO_ICON_G_CHESS;
+    if (strcmp(type, "checkers") == 0) return PICCO_ICON_G_CHECKERS;
+    if (strcmp(type, "c4") == 0) return PICCO_ICON_G_C4;
+    if (strcmp(type, "ttt") == 0) return PICCO_ICON_G_TTT;
+    if (strcmp(type, "worddash") == 0) return PICCO_ICON_G_WORDDASH;
+    if (strcmp(type, "crossword") == 0) return PICCO_ICON_G_CROSSWORD;
+    if (strcmp(type, "sudoku") == 0) return PICCO_ICON_G_SUDOKU;
+    if (strcmp(type, "casino") == 0) return PICCO_ICON_G_CASINO;
+    if (strcmp(type, "hangman") == 0) return PICCO_ICON_G_HANGMAN;
+    if (strcmp(type, "memory") == 0) return PICCO_ICON_G_MEMORY;
+    if (strcmp(type, "climb") == 0) return PICCO_ICON_G_CLIMB;
+    if (strcmp(type, "bubble") == 0) return PICCO_ICON_G_BUBBLE;
+    if (strcmp(type, "bomber") == 0) return PICCO_ICON_G_BOMBER;
+    if (strcmp(type, "big2") == 0) return PICCO_ICON_G_BIG2;
+    if (strcmp(type, "mahjong") == 0) return PICCO_ICON_G_MAHJONG;
+    if (strcmp(type, "estates") == 0) return PICCO_ICON_G_ESTATES;
+    if (strcmp(type, "reversi") == 0) return PICCO_ICON_G_REVERSI;
+    if (strcmp(type, "match3") == 0) return PICCO_ICON_G_MATCH3;
+    if (strcmp(type, "piano") == 0) return PICCO_ICON_G_PIANO;
+    if (strcmp(type, "corners") == 0) return PICCO_ICON_G_CORNERS;
+    if (strcmp(type, "tangram") == 0) return PICCO_ICON_G_TANGRAM;
+    if (strcmp(type, "slide") == 0) return PICCO_ICON_G_SLIDE;
+    if (strcmp(type, "blockpuzzle") == 0) return PICCO_ICON_G_BLOCKPUZZLE;
+    if (strcmp(type, "pentomino") == 0) return PICCO_ICON_G_PENTOMINO;
+    if (strcmp(type, "headsup") == 0) return PICCO_ICON_G_HEADSUP;
+    if (strcmp(type, "spire") == 0) return PICCO_ICON_G_SPIRE;
+    if (strcmp(type, "pipe") == 0) return PICCO_ICON_G_PIPE;
+    if (strcmp(type, "flow") == 0) return PICCO_ICON_G_FLOW;
+    if (strcmp(type, "wordtiles") == 0) return PICCO_ICON_G_WORDTILES;
+    if (strcmp(type, "brain") == 0) return PICCO_ICON_G_BRAIN;
+    if (strcmp(type, "hex") == 0) return PICCO_ICON_G_HEX;
+    if (strcmp(type, "factory") == 0) return PICCO_ICON_G_FACTORY;
+    if (strcmp(type, "street") == 0) return PICCO_ICON_G_STREET;
+    if (strcmp(type, "court") == 0) return PICCO_ICON_G_COURT;
+    if (strcmp(type, "packs") == 0) return PICCO_ICON_G_PACKS;
+    if (strcmp(type, "words") == 0) return PICCO_ICON_G_WORDS;
+    if (strcmp(type, "cantonese") == 0) return PICCO_ICON_G_CANTONESE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
     if (strcmp(type, "askdash") == 0) return PICCO_ICON_MUSE;
-    if (strcmp(type, "daily") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "daily") == 0) return PICCO_ICON_G_DAILY;
     if (strcmp(type, "play") == 0) return PICCO_ICON_COMICS;
-    if (strcmp(type, "photos") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "photos") == 0) return PICCO_ICON_G_PHOTOS;
     if (strcmp(type, "journal") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     if (strcmp(type, "timerhub") == 0) return PICCO_ICON_FACE;
-    if (strcmp(type, "says") == 0) return PICCO_ICON_FACE;
-    if (strcmp(type, "puzzle") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "says") == 0) return PICCO_ICON_G_SAYS;
+    if (strcmp(type, "puzzle") == 0) return PICCO_ICON_G_PUZZLE;
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "askreddit") == 0) return PICCO_ICON_ASKREDDIT;
     if (strcmp(type, "rpics") == 0) return PICCO_ICON_PICS;
     if (strcmp(type, "reddit") == 0) return PICCO_ICON_REDDIT;
-    if (strcmp(type, "trivia") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "trivia") == 0) return PICCO_ICON_G_TRIVIA;
     if (strcmp(type, "adventure") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "history") == 0) return PICCO_ICON_CATALOG;
     return PICCO_ICON_APPS;
@@ -17005,7 +17009,7 @@ static void render_hub_rows(Screen &screen, const char *title,
         row_box(screen, Rect{14, (int16_t)(140 + i * 76),
                              (int16_t)(g_w - 28), 68},
                 s_keys_used && hub_focus_ref() == start + i,
-                r.name, r.sub, i);
+                r.name, r.sub, i, app_icon_for(r.type));
     }
 }
 static void render_play(Screen &screen)
