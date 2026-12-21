@@ -25,9 +25,12 @@ int main(void)
     picco_wd_score("ABBEY", "BABES", m);
     CHECK(m[0]==1 && m[1]==1 && m[2]==2 && m[3]==2 && m[4]==0);
 
-    /* Word lists: sorted, answers subset of guesses, common words in. */
-    CHECK(PICCO_WD_ANSWER_COUNT > 500);
-    CHECK(PICCO_WD_GUESS_COUNT > PICCO_WD_ANSWER_COUNT);
+    /* Word lists: sorted, answers subset of guesses, common words in.
+     * Expanded from the Word Tiles curated lexicon: common words that
+     * used to be refused (ALONG, CHEST, COLOR...) must be accepted,
+     * and the everyday ones must be possible answers too. */
+    CHECK(PICCO_WD_ANSWER_COUNT >= 900);
+    CHECK(PICCO_WD_GUESS_COUNT >= 1600);
     for (int i = 1; i < PICCO_WD_GUESS_COUNT; i++)
         CHECK(memcmp(PICCO_WD_GUESSES + i * 5,
                      PICCO_WD_GUESSES + (i - 1) * 5, 5) > 0);
@@ -37,6 +40,48 @@ int main(void)
     }
     CHECK(picco_wd_valid("CRANE") && picco_wd_valid("slate"));
     CHECK(picco_wd_valid("AUDIO") && picco_wd_valid("ADIEU"));
+    const char *common[] = {
+        "ALONG", "AMONG", "CHEST", "COLOR", "COUNT", "COVER", "CRASH",
+        "CROWN", "DREAM", "DRIVE", "EMAIL", "EVERY", "EXACT", "FIRST",
+        "FLOOR", "FRESH", "FRUIT", "GIANT", "GLASS", "HAPPY", "HELLO",
+        "HOTEL", "JUICE", "KNIFE", "LAUGH", "LEARN", "LEVEL", "MUSIC",
+        "ONION", "PARTY", "PIANO", "PLACE", "PLANT", "POINT", "PRICE",
+        "PRINT", "REACH", "RELAX", "SHARP", "SHEEP", "SLEEP", "SMALL",
+        "SMILE", "SOLID", "SPEAK", "SPEED", "SPENT", "STORY", "STUDY",
+        "SWORD", "TEACH", "THIRD", "THREE", "TIGER", "TOOTH", "TOUCH",
+        "TRAIN", "UNDER", "UNTIL", "VALUE", "VISIT", "WATCH", "WATER",
+        "WHITE", "WOMAN", "WRITE", "WRONG", "YEARS",
+        /* inflections are valid guesses, just not answers */
+        "BACKS", "BEANS", "BOOTS", "CAKES", "DATES", "FACES", "GAMES",
+        "HILLS", "KICKS", "LIONS", "MOVED", "NOTES", "POEMS", "ROOMS",
+        "SHOES", "TREES", "WALKS",
+    };
+    for (unsigned i = 0; i < sizeof(common) / sizeof(common[0]); i++)
+        CHECK(picco_wd_valid(common[i]));
+    const char *everyday_answers[] = {
+        "ALONG", "CHEST", "COLOR", "COUNT", "COVER", "CRASH", "CROWN",
+        "DREAM", "DRIVE", "EMAIL", "EVERY", "FIRST", "FLOOR", "FRESH",
+        "FRUIT", "GIANT", "GLASS", "HAPPY", "HELLO", "HOTEL", "JUICE",
+        "KNIFE", "LAUGH", "LEARN", "LEVEL", "MUSIC", "ONION", "PARTY",
+        "PIANO", "PLACE", "PLANT", "POINT", "PRICE", "PRINT", "REACH",
+        "RELAX", "SHARP", "SHEEP", "SLEEP", "SMALL", "SMILE", "SOLID",
+        "SPEAK", "SPEED", "STORY", "STUDY", "SWORD", "TEACH", "THIRD",
+        "THREE", "TIGER", "TOOTH", "TOUCH", "TRAIN", "UNDER", "UNTIL",
+        "VALUE", "VISIT", "WATCH", "WATER", "WHITE", "WOMAN", "WRITE",
+        "WRONG",
+    };
+    for (unsigned i = 0;
+         i < sizeof(everyday_answers) / sizeof(everyday_answers[0]); i++) {
+        int found = 0;
+        for (int a = 0; a < PICCO_WD_ANSWER_COUNT; a++)
+            if (memcmp(PICCO_WD_ANSWERS + a * 5, everyday_answers[i], 5) == 0)
+                found = 1;
+        CHECK(found);
+    }
+    /* Answers stay sorted too (daily/practice index into them). */
+    for (int i = 1; i < PICCO_WD_ANSWER_COUNT; i++)
+        CHECK(memcmp(PICCO_WD_ANSWERS + i * 5,
+                     PICCO_WD_ANSWERS + (i - 1) * 5, 5) > 0);
     CHECK(!picco_wd_valid("ZZZZZ") && !picco_wd_valid("ABCDE"));
     CHECK(!picco_wd_valid("CRAN") && !picco_wd_valid("CRANES"));
     CHECK(!picco_wd_valid("CR4NE") && !picco_wd_valid(""));
