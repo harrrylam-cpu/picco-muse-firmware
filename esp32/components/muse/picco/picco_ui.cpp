@@ -63,6 +63,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_flow.h"
 #include "picco_wordtiles.h"
 #include "picco_brain.h"
+#include "picco_hex.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -255,6 +256,7 @@ enum HubPage {
     HUB_FLOW,      /* Flow Lines connect dots landscape (Play + Apps) */
     HUB_WT,        /* Word Tiles vs dash landscape (Play + Apps) */
     HUB_BRAIN,     /* Brain Training daily workout landscape (Play + Apps) */
+    HUB_HEX,       /* Hex Settlers island landscape (Play + Apps) */
 };
 
 enum KbTarget {
@@ -1940,6 +1942,22 @@ static void brain_pause(void);
 static void brain_action(int row);
 static bool brain_tick(void);
 static void render_brain(Screen &screen);
+
+/* Hex Settlers (landscape): logic in picco_hex.h. */
+static EXT_RAM_BSS_ATTR picco_hex_t s_hex;
+static bool s_hex_started = false;
+static bool s_hex_no_save = false;
+static char s_hex_msg[64] = "";
+static int s_hex_mode = 0;      /* 0 none 1 road 2 town 3 city 4 robber 5 trade */
+static int s_hex_preview = -1;
+static int s_hex_give = 0, s_hex_get = 4, s_hex_trade_step = 0;
+static bool s_hex_new_sure = false;
+static int64_t s_hex_due_us = 0;
+static void open_hex(void);
+static void hex_pause(void);
+static void hex_action(int row);
+static bool hex_tick(void);
+static void render_hex(Screen &screen);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -9013,6 +9031,10 @@ static void scan_apps_inner(void)
     brn.path[0] = '\0';
     strlcpy(brn.name, "Brain Training", sizeof(brn.name));
     strlcpy(brn.type, "brain", sizeof(brn.type));
+    AppEntry &hexa = s_apps[s_app_count++];
+    hexa.path[0] = '\0';
+    strlcpy(hexa.name, "Hex Settlers", sizeof(hexa.name));
+    strlcpy(hexa.type, "hex", sizeof(hexa.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -9320,6 +9342,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "flow") == 0) { open_flow(); return true; }
     if (builtin && strcmp(s_apps[i].type, "wordtiles") == 0) { open_wt(); return true; }
     if (builtin && strcmp(s_apps[i].type, "brain") == 0) { open_brain(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "hex") == 0) { open_hex(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9562,6 +9585,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "flow") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "wordtiles") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "brain") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "hex") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -10362,6 +10386,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_FLOW) { flow_action(row); return; }
     if (s_page == HUB_WT) { wt_action(row); return; }
     if (s_page == HUB_BRAIN) { brain_action(row); return; }
+    if (s_page == HUB_HEX) { hex_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -16408,7 +16433,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 39
+#define PLAY_ROW_COUNT 40
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -16450,8 +16475,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"flow", "Flow Lines", "Connect dots, fill the board"},
     {"wordtiles", "Word Tiles", "Tile words vs dash"},
     {"brain", "Brain Training", "Daily workout with dash"},
+    {"hex", "Hex Settlers", "Island vs 3 dash, first to 10"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16646,6 +16672,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "brain") == 0) {
         hub_child_used(type, "Brain Training", HUB_PLAY, "play", "Play");
         open_brain(); return true;
+    }
+    if (strcmp(type, "hex") == 0) {
+        hub_child_used(type, "Hex Settlers", HUB_PLAY, "play", "Play");
+        open_hex(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -18195,7 +18225,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18662,7 +18692,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -37667,6 +37697,825 @@ static void render_brain(Screen &screen)
 }
 
 
+
+/* ─── Hex Settlers, landscape ──────────────────────────────
+ * Harry's pick: Catan-style island vs three dash settlers.
+ * Bank trade only (4:1, ports 3:1/2:1), dev cards are
+ * knights + VP, robber on 7, longest road / largest army,
+ * first to 10 VP. Tap a build button, tap the board for a
+ * preview, tap the big primary to confirm - misclick-safe.
+ * Rows: 0 board+resource chips, 1 primary, 2 road, 3 town,
+ * 4 city, 5 dev, 6 knight, 7 trade, 8 hint, 9 new, 11 exit. */
+static const char *const HEX_RES_NAMES[5] = {
+    "WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"
+};
+static const char *const HEX_RES_SHORT[5] = {"WD", "BR", "SH", "WH", "OR"};
+
+static void hex_msg(const char *m)
+{
+    strlcpy(s_hex_msg, m, sizeof(s_hex_msg));
+}
+
+static const char *hex_who(int p)
+{
+    static const char *const NAMES[4] = {"YOU", "DASH-1", "DASH-2", "DASH-3"};
+    return NAMES[p & 3];
+}
+
+static void hex_event_msg(void)
+{
+    char buf[64];
+    int p = s_hex.ev_player;
+    switch (s_hex.ev) {
+    case PICCO_HEX_EV_SETUP_TOWN:
+        snprintf(buf, sizeof(buf), "%s PLACED A TOWN", hex_who(p)); break;
+    case PICCO_HEX_EV_SETUP_ROAD:
+        snprintf(buf, sizeof(buf), "%s PLACED A ROAD", hex_who(p)); break;
+    case PICCO_HEX_EV_ROLL:
+        snprintf(buf, sizeof(buf), "%s ROLLED %d", hex_who(p),
+                 (int)s_hex.ev_a); break;
+    case PICCO_HEX_EV_SEVEN:
+        snprintf(buf, sizeof(buf), "SEVEN! ROBBER WAKES"); break;
+    case PICCO_HEX_EV_DISCARD:
+        snprintf(buf, sizeof(buf), "DISCARD %d MORE",
+                 (int)s_hex.ev_b); break;
+    case PICCO_HEX_EV_ROBBER:
+        snprintf(buf, sizeof(buf), "%s MOVED THE ROBBER", hex_who(p)); break;
+    case PICCO_HEX_EV_STEAL:
+        snprintf(buf, sizeof(buf), "%s STOLE %s FROM %s", hex_who(p),
+                 HEX_RES_NAMES[s_hex.ev_b & 7], hex_who(s_hex.ev_a)); break;
+    case PICCO_HEX_EV_ROAD:
+        snprintf(buf, sizeof(buf), "%s BUILT A ROAD", hex_who(p)); break;
+    case PICCO_HEX_EV_TOWN:
+        snprintf(buf, sizeof(buf), "%s BUILT A TOWN", hex_who(p)); break;
+    case PICCO_HEX_EV_CITY:
+        snprintf(buf, sizeof(buf), "%s BUILT A CITY", hex_who(p)); break;
+    case PICCO_HEX_EV_DEV:
+        snprintf(buf, sizeof(buf), "%s BOUGHT A DEV CARD", hex_who(p)); break;
+    case PICCO_HEX_EV_KNIGHT:
+        snprintf(buf, sizeof(buf), "%s PLAYED A KNIGHT", hex_who(p)); break;
+    case PICCO_HEX_EV_TRADE:
+        snprintf(buf, sizeof(buf), "%s TRADED %s FOR %s", hex_who(p),
+                 HEX_RES_NAMES[s_hex.ev_a & 7],
+                 HEX_RES_NAMES[s_hex.ev_b & 7]); break;
+    case PICCO_HEX_EV_WIN:
+        snprintf(buf, sizeof(buf), "%s WINS WITH %d VP", hex_who(p),
+                 (int)s_hex.ev_a); break;
+    default:
+        if (s_hex.phase == PICCO_HEX_SETUP_TOWN)
+            snprintf(buf, sizeof(buf), "%s: TAP A CORNER FOR YOUR TOWN",
+                     hex_who(s_hex.current));
+        else if (s_hex.phase == PICCO_HEX_SETUP_ROAD)
+            snprintf(buf, sizeof(buf), "%s: TAP AN EDGE FOR YOUR ROAD",
+                     hex_who(s_hex.current));
+        else if (s_hex.current != 0)
+            snprintf(buf, sizeof(buf), "%s IS THINKING",
+                     hex_who(s_hex.current));
+        else if (s_hex.phase == PICCO_HEX_ROLL)
+            snprintf(buf, sizeof(buf), "YOUR TURN - TAP ROLL");
+        else
+            snprintf(buf, sizeof(buf), "BUILD, TRADE, OR END TURN");
+        break;
+    }
+    hex_msg(buf);
+}
+
+static void hex_save(void)
+{
+    if (s_hex_no_save || !s_hex_started) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_HEX_SAVE_MAX];
+        int len = picco_hex_pack(&s_hex, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "hex_bd", buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "hex save failed: %s",
+                 esp_err_to_name(err));
+}
+
+static void hex_pause(void) { hex_save(); }
+
+static void hex_sync_mode(void)
+{
+    if (s_hex.phase == PICCO_HEX_SETUP_TOWN) s_hex_mode = 2;
+    else if (s_hex.phase == PICCO_HEX_SETUP_ROAD) s_hex_mode = 1;
+    else if (s_hex.phase == PICCO_HEX_ROBBER &&
+             s_hex.current == 0) s_hex_mode = 4;
+    else if (s_hex_mode == 4) s_hex_mode = 0;
+    s_hex_preview = -1;
+}
+
+static void open_hex(void)
+{
+    /* Load retried on entry, like Brain: a load hiccup must
+     * not let RAM defaults overwrite the island. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_HEX_SAVE_MAX];
+        size_t len = sizeof(buf);
+        esp_err_t e2 = nvs_get_blob(h, "hex_bd", buf, &len);
+        nvs_close(h);
+        if (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) {
+            s_hex_no_save = false;
+            if (!s_hex_started && e2 == ESP_OK &&
+                picco_hex_unpack(&s_hex, buf, (int)len)) {
+                s_hex_started = true;
+            }
+        } else {
+            s_hex_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_hex_no_save = false;
+    } else {
+        s_hex_no_save = true;
+    }
+    if (!s_hex_started) {
+        picco_hex_init(&s_hex,
+                       (uint32_t)(esp_timer_get_time() >> 10) | 1u);
+        s_hex_started = true;
+        hex_save();
+    }
+    s_hex_new_sure = false;
+    hex_sync_mode();
+    hex_event_msg();
+    s_hex_due_us = esp_timer_get_time() + 900000;
+    enter_page(HUB_HEX);
+}
+
+static bool hex_ai_turn(void)
+{
+    if (s_hex.phase == PICCO_HEX_OVER) return false;
+    if (s_hex.phase == PICCO_HEX_DISCARD) return false;
+    if (s_hex.current != 0) return true;
+    return s_hex.phase == PICCO_HEX_SETUP_TOWN ||
+           s_hex.phase == PICCO_HEX_SETUP_ROAD
+               ? false : false;
+}
+
+static bool hex_tick(void)
+{
+    if (!s_hex_started || !hex_ai_turn()) return false;
+    if (esp_timer_get_time() < s_hex_due_us) return false;
+    s_hex_due_us = esp_timer_get_time() + 900000;
+    if (!picco_hex_ai_step(&s_hex)) {
+        /* Never stall: force the turn along. */
+        if (s_hex.phase == PICCO_HEX_BUILD) picco_hex_end_turn(&s_hex);
+        else if (s_hex.phase == PICCO_HEX_ROLL) picco_hex_roll(&s_hex);
+    }
+    hex_sync_mode();
+    hex_event_msg();
+    hex_save();
+    return true;
+}
+
+/* Board geometry: centre + lattice scales. */
+#define HEX_CU 222
+#define HEX_CV 238
+#define HEX_SX 35
+#define HEX_SY 20
+static void hex_v_px(int v, int *u, int *w)
+{
+    *u = HEX_CU + s_hex.vx[v] * HEX_SX;
+    *w = HEX_CV + s_hex.vy[v] * HEX_SY;
+}
+static void hex_h_px(int h, int *u, int *w)
+{
+    *u = HEX_CU + (2 * s_hex.hex_q[h] + s_hex.hex_r[h]) * HEX_SX;
+    *w = HEX_CV + 3 * s_hex.hex_r[h] * HEX_SY;
+}
+
+static bool hex_preview_legal(void)
+{
+    if (s_hex_preview < 0) return false;
+    switch (s_hex_mode) {
+    case 1:
+        if (s_hex.phase == PICCO_HEX_SETUP_ROAD) {
+            int e = s_hex_preview;
+            return s_hex.e_owner[e] < 0 &&
+                   (s_hex.edge_v[e][0] == s_hex.setup_town ||
+                    s_hex.edge_v[e][1] == s_hex.setup_town);
+        }
+        return picco_hex_road_legal(&s_hex, 0, s_hex_preview) &&
+               picco_hex_afford(&s_hex, 0, 0);
+    case 2:
+        if (s_hex.phase == PICCO_HEX_SETUP_TOWN)
+            return picco_hex_town_legal(&s_hex, 0, s_hex_preview, 1);
+        return picco_hex_town_legal(&s_hex, 0, s_hex_preview, 0) &&
+               picco_hex_afford(&s_hex, 0, 1);
+    case 3: {
+        int v = s_hex_preview;
+        return s_hex.v_owner[v] == 0 && s_hex.v_level[v] == 1 &&
+               picco_hex_afford(&s_hex, 0, 2);
+    }
+    case 4:
+        return s_hex_preview != s_hex.robber;
+    default:
+        return false;
+    }
+}
+
+static void hex_board_tap(int u, int v)
+{
+    /* Resource chips in the panel: discard / trade select. */
+    if (u >= 430 && v >= 88 && v < 132) {
+        int r = (u - 430) / 73;
+        if (r < 0 || r > 4) { hex_msg("TAP A RESOURCE CHIP"); return; }
+        if (s_hex.phase == PICCO_HEX_DISCARD) {
+            if (picco_hex_discard_one(&s_hex, r)) {
+                hex_sync_mode();
+                hex_event_msg();
+                if (s_hex.phase == PICCO_HEX_ROBBER)
+                    hex_msg("TAP A HEX FOR THE ROBBER");
+                hex_save();
+            } else {
+                hex_msg("NONE OF THOSE TO DISCARD");
+            }
+            return;
+        }
+        if (s_hex.phase == PICCO_HEX_BUILD && s_hex.current == 0) {
+            s_hex_mode = 5;
+            s_hex_preview = -1;
+            if (s_hex_trade_step == 0) {
+                s_hex_give = r;
+                s_hex_trade_step = 1;
+                char buf[64];
+                snprintf(buf, sizeof(buf),
+                         "GIVE %s X%d - TAP WHAT YOU WANT",
+                         HEX_RES_NAMES[r],
+                         picco_hex_trade_rate(&s_hex, 0, r));
+                hex_msg(buf);
+            } else {
+                s_hex_get = r;
+                s_hex_trade_step = 0;
+                char buf[64];
+                snprintf(buf, sizeof(buf), "TRADE %s X%d FOR %s?",
+                         HEX_RES_NAMES[s_hex_give],
+                         picco_hex_trade_rate(&s_hex, 0, s_hex_give),
+                         HEX_RES_NAMES[r]);
+                hex_msg(buf);
+            }
+            return;
+        }
+        hex_msg("RESOURCES ARE FOR TRADING");
+        return;
+    }
+    if (s_hex.current != 0) { hex_msg("WAIT FOR DASH"); return; }
+    if (s_hex.phase == PICCO_HEX_DISCARD) {
+        hex_msg("TAP RESOURCE CHIPS TO DISCARD");
+        return;
+    }
+    if (s_hex.phase == PICCO_HEX_OVER) {
+        hex_msg("GAME OVER - TAP NEW GAME");
+        return;
+    }
+    if (s_hex_mode == 4 || s_hex.phase == PICCO_HEX_ROBBER) {
+        s_hex_mode = 4;
+        int best = -1, best_d = 1 << 30;
+        for (int h = 0; h < 19; h++) {
+            int hu, hv;
+            hex_h_px(h, &hu, &hv);
+            int d = (u - hu) * (u - hu) + (v - hv) * (v - hv);
+            if (d < best_d) { best_d = d; best = h; }
+        }
+        s_hex_preview = best;
+        hex_msg(best == s_hex.robber
+                    ? "ROBBER MUST MOVE - TAP ANOTHER HEX"
+                    : "ROBBER HERE? TAP PLACE");
+        return;
+    }
+    if (s_hex_mode == 1) {
+        int best = -1, best_d = 1 << 30;
+        for (int e = 0; e < s_hex.ne; e++) {
+            int au, av, bu, bv;
+            hex_v_px(s_hex.edge_v[e][0], &au, &av);
+            hex_v_px(s_hex.edge_v[e][1], &bu, &bv);
+            int mu = (au + bu) / 2, mv = (av + bv) / 2;
+            int d = (u - mu) * (u - mu) + (v - mv) * (v - mv);
+            if (d < best_d) { best_d = d; best = e; }
+        }
+        s_hex_preview = best;
+        hex_msg(hex_preview_legal() ? "ROAD HERE? TAP PLACE"
+                                    : "CANT BUILD A ROAD THERE");
+        return;
+    }
+    if (s_hex_mode == 2 || s_hex_mode == 3) {
+        int best = -1, best_d = 1 << 30;
+        for (int i = 0; i < s_hex.nv; i++) {
+            int vu, vv;
+            hex_v_px(i, &vu, &vv);
+            int d = (u - vu) * (u - vu) + (v - vv) * (v - vv);
+            if (d < best_d) { best_d = d; best = i; }
+        }
+        s_hex_preview = best;
+        hex_msg(hex_preview_legal()
+                    ? (s_hex_mode == 2 ? "TOWN HERE? TAP PLACE"
+                                       : "CITY HERE? TAP PLACE")
+                    : (s_hex_mode == 2
+                           ? "CANT BUILD A TOWN THERE"
+                           : "CITY NEEDS YOUR TOWN + 2WH 3OR"));
+        return;
+    }
+    hex_msg("PICK ROAD, TOWN OR CITY FIRST");
+}
+
+static void hex_primary(void)
+{
+    if (s_hex.phase == PICCO_HEX_OVER) {
+        picco_hex_new_game(&s_hex,
+                           (uint32_t)(esp_timer_get_time() >> 10) | 1u);
+        s_hex_new_sure = false;
+        hex_sync_mode();
+        hex_msg("NEW ISLAND - TAP A CORNER");
+        hex_save();
+        return;
+    }
+    if (s_hex.current != 0) { hex_msg("WAIT FOR DASH"); return; }
+    if (s_hex_preview >= 0 && s_hex_mode >= 1 && s_hex_mode <= 4) {
+        int ok = 0;
+        if (s_hex.phase == PICCO_HEX_SETUP_TOWN)
+            ok = picco_hex_place_town(&s_hex, s_hex_preview);
+        else if (s_hex.phase == PICCO_HEX_SETUP_ROAD)
+            ok = picco_hex_place_setup_road(&s_hex, s_hex_preview);
+        else if (s_hex_mode == 4)
+            ok = picco_hex_move_robber(&s_hex, s_hex_preview);
+        else if (s_hex_mode == 1)
+            ok = picco_hex_build_road(&s_hex, s_hex_preview);
+        else if (s_hex_mode == 2)
+            ok = picco_hex_build_town(&s_hex, s_hex_preview);
+        else if (s_hex_mode == 3)
+            ok = picco_hex_build_city(&s_hex, s_hex_preview);
+        if (ok) {
+            hex_sync_mode();
+            hex_event_msg();
+            hex_save();
+        } else {
+            hex_msg("CANT PLACE THERE");
+        }
+        return;
+    }
+    if (s_hex_mode == 5 && s_hex.phase == PICCO_HEX_BUILD) {
+        if (picco_hex_bank_trade(&s_hex, s_hex_give, s_hex_get)) {
+            hex_event_msg();
+            hex_save();
+        } else {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "NEED %d %s TO TRADE",
+                     picco_hex_trade_rate(&s_hex, 0, s_hex_give),
+                     HEX_RES_NAMES[s_hex_give]);
+            hex_msg(buf);
+        }
+        return;
+    }
+    if (s_hex.phase == PICCO_HEX_ROLL) {
+        picco_hex_roll(&s_hex);
+        hex_sync_mode();
+        hex_event_msg();
+        if (s_hex.phase == PICCO_HEX_DISCARD) {
+            char buf[64];
+            snprintf(buf, sizeof(buf),
+                     "SEVEN! DISCARD %d - TAP CHIPS",
+                     s_hex.discard_left[0]);
+            hex_msg(buf);
+        } else if (s_hex.phase == PICCO_HEX_ROBBER) {
+            hex_msg("SEVEN! TAP A HEX FOR THE ROBBER");
+        }
+        hex_save();
+        return;
+    }
+    if (s_hex.phase == PICCO_HEX_BUILD) {
+        picco_hex_end_turn(&s_hex);
+        s_hex_mode = 0;
+        s_hex_preview = -1;
+        hex_event_msg();
+        s_hex_due_us = esp_timer_get_time() + 900000;
+        hex_save();
+        return;
+    }
+    if (s_hex.phase == PICCO_HEX_DISCARD)
+        hex_msg("TAP RESOURCE CHIPS TO DISCARD");
+    else if (s_hex.phase == PICCO_HEX_ROBBER)
+        hex_msg("TAP A HEX, THEN PLACE");
+    else
+        hex_msg("TAP THE BOARD FIRST");
+}
+
+static void hex_action(int row)
+{
+    if (s_page != HUB_HEX) return;
+    if (row == 11) { hex_pause(); go_back(); return; }
+    if (!s_hex_started) { open_hex(); return; }
+    if (row == 0) {
+        hex_board_tap(s_last_tap_y, g_w - s_last_tap_x);
+        return;
+    }
+    if (row == 9) {
+        if (s_hex.phase != PICCO_HEX_OVER && !s_hex_new_sure) {
+            s_hex_new_sure = true;
+            hex_msg("NEW ISLAND? TAP NEW AGAIN");
+            return;
+        }
+        s_hex_new_sure = false;
+        picco_hex_new_game(&s_hex,
+                           (uint32_t)(esp_timer_get_time() >> 10) | 1u);
+        hex_sync_mode();
+        hex_msg("NEW ISLAND - TAP A CORNER");
+        hex_save();
+        return;
+    }
+    s_hex_new_sure = false;
+    if (row == 1) { hex_primary(); return; }
+    if (s_hex.current != 0 && s_hex.phase != PICCO_HEX_OVER) {
+        hex_msg("WAIT FOR DASH");
+        return;
+    }
+    switch (row) {
+    case 2: case 3: case 4:
+        if (s_hex.phase == PICCO_HEX_SETUP_TOWN && row != 3) {
+            hex_msg("TOWN FIRST IN SETUP");
+            return;
+        }
+        if (s_hex.phase == PICCO_HEX_SETUP_ROAD && row != 2) {
+            hex_msg("ROAD FIRST IN SETUP");
+            return;
+        }
+        if (s_hex.phase != PICCO_HEX_BUILD &&
+            s_hex.phase != PICCO_HEX_SETUP_TOWN &&
+            s_hex.phase != PICCO_HEX_SETUP_ROAD) {
+            hex_msg("ROLL FIRST");
+            return;
+        }
+        s_hex_mode = row - 1;
+        s_hex_preview = -1;
+        hex_msg(row == 2 ? "ROAD: TAP AN EDGE (WD+BR)"
+                : row == 3 ? "TOWN: TAP A CORNER (WD BR SH WH)"
+                           : "CITY: TAP YOUR TOWN (2WH+3OR)");
+        return;
+    case 5:
+        if (picco_hex_buy_dev(&s_hex)) {
+            hex_event_msg();
+            hex_save();
+        } else if (s_hex.phase != PICCO_HEX_BUILD) {
+            hex_msg("ROLL FIRST");
+        } else if (s_hex.dev_left == 0) {
+            hex_msg("DEV DECK EMPTY");
+        } else {
+            hex_msg("DEV NEEDS SH+WH+OR");
+        }
+        return;
+    case 6:
+        if (picco_hex_play_knight(&s_hex)) {
+            s_hex_mode = 4;
+            s_hex_preview = -1;
+            hex_msg("KNIGHT! TAP A HEX FOR THE ROBBER");
+            hex_save();
+        } else if (s_hex.pl[0].dev_knight == 0) {
+            hex_msg("NO KNIGHT CARDS");
+        } else if (s_hex.knight_played) {
+            hex_msg("ONE KNIGHT PER TURN");
+        } else {
+            hex_msg("KNIGHT NOT READY YET");
+        }
+        return;
+    case 7:
+        if (s_hex.phase != PICCO_HEX_BUILD) {
+            hex_msg("TRADE AFTER ROLLING");
+            return;
+        }
+        s_hex_mode = 5;
+        s_hex_preview = -1;
+        s_hex_trade_step = 0;
+        hex_msg("TRADE: TAP A CHIP TO GIVE");
+        return;
+    case 8: {
+        int mode = 6, target = -1;
+        picco_hex_hint(&s_hex, &mode, &target);
+        if (mode == 6) {
+            hex_msg(s_hex.phase == PICCO_HEX_ROLL
+                        ? "DASH SAYS: ROLL"
+                        : "DASH SAYS: END TURN");
+            return;
+        }
+        if (mode == 3) { hex_msg("DASH SAYS: BUY A DEV CARD"); return; }
+        if (mode == 5) {
+            s_hex_mode = 5;
+            s_hex_give = target / 5;
+            s_hex_get = target % 5;
+            s_hex_trade_step = 0;
+            char buf[64];
+            snprintf(buf, sizeof(buf), "DASH SAYS: TRADE %s FOR %s",
+                     HEX_RES_NAMES[s_hex_give],
+                     HEX_RES_NAMES[s_hex_get]);
+            hex_msg(buf);
+            return;
+        }
+        if (mode == 4) {
+            s_hex_mode = 4;
+            s_hex_preview = target;
+            hex_msg("DASH SAYS: ROBBER THERE - PLACE");
+            return;
+        }
+        s_hex_mode = mode + 1;
+        s_hex_preview = target;
+        hex_msg(mode == 0 ? "DASH SAYS: ROAD THERE - PLACE"
+                : mode == 1 ? "DASH SAYS: TOWN THERE - PLACE"
+                            : "DASH SAYS: CITY THERE - PLACE");
+        return;
+    }
+    default:
+        hex_msg("TAP A BUTTON");
+        return;
+    }
+}
+
+static void hex_line(Screen &screen, int u0, int v0, int u1, int v1,
+                     int thick, Color c)
+{
+    int steps = abs(u1 - u0) > abs(v1 - v0) ? abs(u1 - u0)
+                                             : abs(v1 - v0);
+    if (steps < 1) steps = 1;
+    for (int i = 0; i <= steps; i += 2) {
+        int u = u0 + (u1 - u0) * i / steps;
+        int v = v0 + (v1 - v0) * i / steps;
+        tet_fill(screen, u - thick / 2, v - thick / 2, thick, thick, c);
+    }
+}
+
+static Color hex_player_shade(int p)
+{
+    static const Color S[4] = {Color::Black, Color::DarkGray,
+                               Color::LightGray, Color::White};
+    return S[p & 3];
+}
+
+static void render_hex(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char buf[72];
+    tet_text(screen, 16, 12, 3, "HEX SETTLERS");
+    tet_text(screen, 250, 16, 2, "BANK TRADE ONLY - FIRST TO 10 VP");
+    g2048_dash(screen, 640, 6, 34, Color::Black);
+    tet_button(screen, 700, 6, 92, 40, "EXIT", 11);
+    screen.frame().hit(tet_rect(8, 48, 420, 392),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+
+    /* Hexes: shade + pattern per resource. */
+    static const Color TER_SHADE[6] = {
+        Color::DarkGray, Color::LightGray, Color::LightGray,
+        Color::White, Color::DarkGray, Color::White
+    };
+    for (int h = 0; h < 19; h++) {
+        int cu, cv;
+        hex_h_px(h, &cu, &cv);
+        int ter = s_hex.hex_terrain[h];
+        for (int dy = -38; dy <= 38; dy += 4) {
+            int ady = dy < 0 ? -dy : dy;
+            int half = ady <= 20 ? 34 : 34 * (40 - ady) / 20;
+            if (half < 2) continue;
+            tet_fill(screen, cu - half, cv + dy, half * 2, 4,
+                     TER_SHADE[ter]);
+        }
+        /* Pattern marks. */
+        if (ter == PICCO_HEX_WOOD) {
+            for (int i = -1; i <= 1; i++)
+                tet_fill(screen, cu + i * 16 - 2, cv - 26, 4, 20,
+                         Color::Black);
+        } else if (ter == PICCO_HEX_BRICK) {
+            for (int i = 0; i < 3; i++)
+                tet_fill(screen, cu - 20, cv - 26 + i * 8, 40, 3,
+                         Color::Black);
+        } else if (ter == PICCO_HEX_SHEEP) {
+            for (int i = 0; i < 4; i++)
+                tet_fill(screen, cu - 18 + (i % 2) * 28,
+                         cv - 26 + (i / 2) * 12, 8, 8, Color::Black);
+        } else if (ter == PICCO_HEX_WHEAT) {
+            for (int i = -1; i <= 1; i++)
+                hex_line(screen, cu + i * 14 - 6, cv - 6,
+                         cu + i * 14 + 6, cv - 28, 3, Color::Black);
+        } else if (ter == PICCO_HEX_ORE) {
+            for (int i = 0; i < 4; i++)
+                tet_fill(screen, cu - 16 + (i % 2) * 22,
+                         cv - 28 + (i / 2) * 12, 10, 10, Color::White);
+        }
+        /* Outline. */
+        for (int i = 0; i < 6; i++) {
+            int au, av, bu, bv;
+            hex_v_px(s_hex.hex_v[h][i], &au, &av);
+            hex_v_px(s_hex.hex_v[h][(i + 1) % 6], &bu, &bv);
+            hex_line(screen, au, av, bu, bv, 2, Color::Black);
+        }
+        tet_text_centered(screen, cu, cv - 2, 2,
+                          ter == PICCO_HEX_DESERT
+                              ? "DESERT" : HEX_RES_SHORT[ter],
+                          ter == PICCO_HEX_WOOD ||
+                                  ter == PICCO_HEX_ORE
+                              ? Color::White : Color::Black);
+        if (s_hex.hex_num[h]) {
+            bool red = s_hex.hex_num[h] == 6 || s_hex.hex_num[h] == 8;
+            t.fill(tet_rect(cu - 15, cv + 12, 30, 24),
+                   Paint::solid(red ? Color::Black : Color::White), 10);
+            t.stroke(tet_rect(cu - 15, cv + 12, 30, 24),
+                     Paint::solid(Color::Black), 2, 10);
+            snprintf(buf, sizeof(buf), "%d", s_hex.hex_num[h]);
+            tet_text_centered(screen, cu, cv + 16, 3, buf,
+                              red ? Color::White : Color::Black);
+        }
+        if (h == s_hex.robber) {
+            g2048_dash(screen, cu - 13, cv - 34, 26, Color::Black);
+            tet_text_centered(screen, cu, cv + 38 - 14, 2, "ROBBER");
+        }
+    }
+
+    /* Ports. */
+    for (int v = 0; v < s_hex.nv; v++) {
+        if (!s_hex.v_port[v]) continue;
+        int vu, vv;
+        hex_v_px(v, &vu, &vv);
+        int ou = vu < HEX_CU ? vu - 16 : vu + 4;
+        snprintf(buf, sizeof(buf), "%s",
+                 s_hex.v_port[v] == PICCO_HEX_PORT_ANY
+                     ? "3:1"
+                     : HEX_RES_SHORT[s_hex.v_port[v] - 2]);
+        tet_text(screen, ou, vv - 22, 2, buf);
+        if (s_hex.v_port[v] >= 2)
+            tet_text(screen, ou, vv - 12, 2, "2:1");
+    }
+
+    /* Legal target dots for the chosen build mode. */
+    if (s_hex.current == 0 &&
+        (s_hex_mode == 1 || s_hex_mode == 2 || s_hex_mode == 3)) {
+        if (s_hex_mode == 1) {
+            for (int e = 0; e < s_hex.ne; e++) {
+                bool legal = s_hex.phase == PICCO_HEX_SETUP_ROAD
+                    ? (s_hex.e_owner[e] < 0 &&
+                       (s_hex.edge_v[e][0] == s_hex.setup_town ||
+                        s_hex.edge_v[e][1] == s_hex.setup_town))
+                    : picco_hex_road_legal(&s_hex, 0, e);
+                if (!legal) continue;
+                int au, av, bu, bv;
+                hex_v_px(s_hex.edge_v[e][0], &au, &av);
+                hex_v_px(s_hex.edge_v[e][1], &bu, &bv);
+                tet_fill(screen, (au + bu) / 2 - 4, (av + bv) / 2 - 4,
+                         8, 8, Color::DarkGray);
+            }
+        } else {
+            for (int v = 0; v < s_hex.nv; v++) {
+                bool legal = s_hex_mode == 2
+                    ? picco_hex_town_legal(
+                          &s_hex, 0, v,
+                          s_hex.phase == PICCO_HEX_SETUP_TOWN)
+                    : (s_hex.v_owner[v] == 0 && s_hex.v_level[v] == 1);
+                if (!legal) continue;
+                int vu, vv;
+                hex_v_px(v, &vu, &vv);
+                t.stroke(tet_rect(vu - 8, vv - 8, 16, 16),
+                         Paint::solid(Color::DarkGray), 3, 8);
+            }
+        }
+    }
+
+    /* Roads. */
+    for (int e = 0; e < s_hex.ne; e++) {
+        int o = s_hex.e_owner[e];
+        if (o < 0) continue;
+        int au, av, bu, bv;
+        hex_v_px(s_hex.edge_v[e][0], &au, &av);
+        hex_v_px(s_hex.edge_v[e][1], &bu, &bv);
+        hex_line(screen, au, av, bu, bv, 9, Color::Black);
+        hex_line(screen, au, av, bu, bv, 6, hex_player_shade(o));
+        if (o == 3)
+            hex_line(screen, au, av, bu, bv, 2, Color::Black);
+    }
+    /* Towns and cities. */
+    for (int v = 0; v < s_hex.nv; v++) {
+        int o = s_hex.v_owner[v];
+        if (o < 0) continue;
+        int vu, vv;
+        hex_v_px(v, &vu, &vv);
+        int s = s_hex.v_level[v] == 2 ? 30 : 22;
+        t.fill(tet_rect(vu - s / 2, vv - s / 2, s, s),
+               Paint::solid(hex_player_shade(o)), 4);
+        t.stroke(tet_rect(vu - s / 2, vv - s / 2, s, s),
+                 Paint::solid(Color::Black), 3, 4);
+        if (s_hex.v_level[v] == 2)
+            tet_fill(screen, vu - 4, vv - s / 2 - 8, 8, 8,
+                     Color::Black);
+        snprintf(buf, sizeof(buf), "%d", o);
+        tet_text_centered(screen, vu, vv - 7, 3, buf,
+                          o == 0 || o == 1 ? Color::White
+                                           : Color::Black);
+    }
+    /* Preview ring. */
+    if (s_hex_preview >= 0 && s_hex_mode >= 1 && s_hex_mode <= 4) {
+        int pu, pv;
+        if (s_hex_mode == 1) {
+            int au, av, bu, bv;
+            hex_v_px(s_hex.edge_v[s_hex_preview][0], &au, &av);
+            hex_v_px(s_hex.edge_v[s_hex_preview][1], &bu, &bv);
+            pu = (au + bu) / 2; pv = (av + bv) / 2;
+            hex_line(screen, au, av, bu, bv, 5, Color::Black);
+        } else if (s_hex_mode == 4) {
+            hex_h_px(s_hex_preview, &pu, &pv);
+        } else {
+            hex_v_px(s_hex_preview, &pu, &pv);
+        }
+        t.stroke(tet_rect(pu - 20, pv - 20, 40, 40),
+                 Paint::solid(Color::Black), 4, 20);
+        if (!hex_preview_legal()) {
+            hex_line(screen, pu - 12, pv - 12, pu + 12, pv + 12, 4,
+                     Color::Black);
+            hex_line(screen, pu + 12, pv - 12, pu - 12, pv + 12, 4,
+                     Color::Black);
+        }
+    }
+
+    /* Panel: players + your resource chips. */
+    for (int p = 0; p < 4; p++) {
+        int v = 52 + p * 58;
+        if (p == s_hex.current &&
+            s_hex.phase != PICCO_HEX_OVER)
+            t.stroke(tet_rect(428, v - 4, 364, 54),
+                     Paint::solid(Color::Black), 3, 8);
+        g2048_dash(screen, 434, v, 30, hex_player_shade(p));
+        if (p == 3)
+            t.stroke(tet_rect(434, v, 30, 30),
+                     Paint::solid(Color::Black), 2, 8);
+        snprintf(buf, sizeof(buf), "%s VP%d", hex_who(p),
+                 picco_hex_vp(&s_hex, p));
+        tet_text(screen, 472, v + 2, 3, buf);
+        snprintf(buf, sizeof(buf), "CARDS %d DEV %d KN %d%s%s",
+                 picco_hex_hand(&s_hex, p),
+                 s_hex.pl[p].dev_knight + s_hex.pl[p].dev_vp,
+                 s_hex.pl[p].knights,
+                 s_hex.longest_holder == p ? " ROAD+2" : "",
+                 s_hex.army_holder == p ? " ARMY+2" : "");
+        tet_text(screen, 472, v + 24, 2, buf);
+        if (p == 0) {
+            for (int r = 0; r < 5; r++) {
+                int u = 430 + r * 73;
+                bool sel = s_hex_mode == 5 &&
+                           (r == s_hex_give || r == s_hex_get);
+                if (sel)
+                    t.fill(tet_rect(u, 88, 68, 42),
+                           Paint::solid(Color::Black), 8);
+                else
+                    t.stroke(tet_rect(u, 88, 68, 42),
+                             Paint::solid(Color::Black), 2, 8);
+                snprintf(buf, sizeof(buf), "%s %d", HEX_RES_SHORT[r],
+                         s_hex.pl[0].res[r]);
+                tet_text_centered(screen, u + 34, 100, 3, buf,
+                                  sel ? Color::White : Color::Black);
+            }
+            screen.frame().hit(
+                tet_rect(428, 86, 366, 46),
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+        }
+    }
+    if (s_hex.dice1) {
+        snprintf(buf, sizeof(buf), "DICE %d + %d = %d",
+                 s_hex.dice1, s_hex.dice2, s_hex.dice1 + s_hex.dice2);
+        tet_text(screen, 430, 262, 3, buf);
+    } else {
+        snprintf(buf, sizeof(buf), "WINS %d / %d",
+                 s_hex.wins, s_hex.played);
+        tet_text(screen, 430, 262, 3, buf);
+    }
+
+    /* Buttons 3x3. */
+    const char *primary = "ROLL";
+    if (s_hex.phase == PICCO_HEX_OVER) primary = "NEW GAME";
+    else if (s_hex_preview >= 0 && s_hex_mode >= 1 &&
+             s_hex_mode <= 4) primary = "PLACE";
+    else if (s_hex_mode == 5 &&
+             s_hex.phase == PICCO_HEX_BUILD) primary = "TRADE!";
+    else if (s_hex.phase == PICCO_HEX_BUILD) primary = "END TURN";
+    else if (s_hex.phase == PICCO_HEX_DISCARD) primary = "DISCARD";
+    else if (s_hex.phase == PICCO_HEX_ROBBER) primary = "PLACE";
+    else if (s_hex.phase == PICCO_HEX_SETUP_TOWN ||
+             s_hex.phase == PICCO_HEX_SETUP_ROAD) primary = "PLACE";
+    static const char *const LABELS[8] = {
+        "ROAD", "TOWN", "CITY", "DEV", "KNIGHT", "TRADE", "HINT", "NEW"
+    };
+    tet_button(screen, 430, 292, 116, 52, primary, 1, true);
+    for (int i = 0; i < 8; i++) {
+        int u = 430 + ((i + 1) % 3) * 122;
+        int v = 292 + ((i + 1) / 3) * 58;
+        bool lit = (i < 3 && s_hex_mode == i + 1) ||
+                   (i == 5 && s_hex_mode == 5) ||
+                   (i == 7 && s_hex_new_sure);
+        tet_button(screen, u, v, 116, 52, LABELS[i], 2 + i, lit);
+    }
+    if (s_hex_msg[0])
+        tet_text_centered(screen, 222, 448, 3, s_hex_msg);
+}
+
 /* ─── Casino hub + Blackjack, landscape ──────────────────────────────
  * Harry: casino games all, paper chips only, ONE bankroll shared
  * across every casino game (NVS "casino_bank"; future games read
@@ -43486,7 +44335,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -43498,7 +44347,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -43517,7 +44366,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -43651,7 +44500,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -45116,6 +45965,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_FLOW:       render_flow(screen); break;
     case HUB_WT:         render_wt(screen); break;
     case HUB_BRAIN:      render_brain(screen); break;
+    case HUB_HEX:        render_hex(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -45175,7 +46025,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -45584,6 +46434,11 @@ static void apply_key(int key)
         if (key == PICCO_KEY_UP) wt_action(2);       /* play */
         else if (key == PICCO_KEY_DOWN) wt_action(3); /* clear */
         else wt_action(6);                           /* hint */
+        break;
+    case HUB_HEX:
+        if (key == PICCO_KEY_UP) hex_action(8);      /* hint */
+        else if (key == PICCO_KEY_DOWN) hex_action(7); /* trade */
+        else hex_action(1);                          /* primary */
         break;
     case HUB_BRAIN:
         if (key == PICCO_KEY_DOWN) brain_action(7);  /* quit/menu */
@@ -46013,7 +46868,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -46807,6 +47662,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_PIPE && pipe_tick()) return true;
     if (s_active && s_page == HUB_WT && wt_tick()) return true;
     if (s_active && s_page == HUB_BRAIN && brain_tick()) return true;
+    if (s_active && s_page == HUB_HEX && hex_tick()) return true;
     if (s_active && s_page == HUB_HE && he_tick()) return true;
     if (s_active && s_page == HUB_SL && sl_tick()) return true;
     if (s_active && s_page == HUB_RO && ro_tick()) return true;
@@ -47454,6 +48310,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_WT) {
         if (btn_mask & MUSE_BTN_UP) wt_action(2);    /* play */
         else if (btn_mask & MUSE_BTN_DOWN) wt_action(3); /* clear */
+    } else if (s_page == HUB_HEX) {
+        if (btn_mask & MUSE_BTN_UP) hex_action(8);   /* hint */
+        else if (btn_mask & MUSE_BTN_DOWN) hex_action(1); /* primary */
     } else if (s_page == HUB_BRAIN) {
         if (btn_mask & MUSE_BTN_UP) brain_action(8); /* next */
         else if (btn_mask & MUSE_BTN_DOWN) brain_action(7); /* quit */
@@ -47580,7 +48439,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -47717,6 +48576,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;   /* taps only: a swipe must not stage tiles */
     case HUB_BRAIN:
         return true;   /* taps only: a swipe must not answer */
+    case HUB_HEX:
+        return true;   /* taps only: a swipe must not build */
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
     case HUB_2048:
