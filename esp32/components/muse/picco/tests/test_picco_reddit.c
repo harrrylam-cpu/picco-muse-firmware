@@ -506,6 +506,42 @@ int main(void)
     CHECK(!picco_reddit_lane_visible(NULL, "nsfw"));
     CHECK(!picco_reddit_lane_visible("nsfw", NULL));
 
+    /* Adult/empty audit (2026-12-21): an explicitly chosen sub
+     * that is not in the built-in Adult list (typed / recent)
+     * fetched with NSFW filtered, so an all-over_18 sub opened
+     * empty forever. A valid reply with zero raw posts retries
+     * once with nsfw=1; anything else must not un-filter. */
+    CHECK(picco_reddit_nsfw_retry(true, false, true, 0));
+    CHECK(!picco_reddit_nsfw_retry(true, true, true, 0));
+    CHECK(!picco_reddit_nsfw_retry(false, false, true, 0));
+    CHECK(!picco_reddit_nsfw_retry(true, false, false, 0));
+    CHECK(!picco_reddit_nsfw_retry(true, false, true, 3));
+    CHECK(!picco_reddit_nsfw_retry(true, false, true, -1));
+
+    /* Fetch failure wording: Code.gs v31 is deployed by dash, so
+     * the device must never tell Harry to redeploy it; the next
+     * action is Wi-Fi + Refresh. */
+    {
+        char msg[128];
+        picco_reddit_fetch_error("NSFW", PICCO_REDDIT_PICS,
+                                 "no reply",
+                                 msg, sizeof(msg));
+        CHECK(strstr(msg, "r/NSFW") != NULL);
+        CHECK(strstr(msg, "Refresh") != NULL);
+        CHECK(strstr(msg, "redeploy") == NULL);
+        CHECK(strstr(msg, "Code.gs") == NULL);
+        picco_reddit_fetch_error("", PICCO_REDDIT_ASK, NULL,
+                                 msg, sizeof(msg));
+        CHECK(strstr(msg, "r/AskReddit") != NULL);
+        picco_reddit_fetch_error(NULL, PICCO_REDDIT_PICS, "",
+                                 msg, sizeof(msg));
+        CHECK(strstr(msg, "r/pics") != NULL);
+        char tiny[8];
+        picco_reddit_fetch_error("NSFW", PICCO_REDDIT_PICS, "x",
+                                 tiny, sizeof(tiny));
+        CHECK(strlen(tiny) < sizeof(tiny));
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

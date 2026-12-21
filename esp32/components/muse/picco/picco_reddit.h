@@ -157,6 +157,20 @@ bool picco_reddit_gas_cacheable(bool has_after, int usable_posts);
 bool picco_reddit_cache_path(const char *label, int sort,
                              bool allow_nsfw, bool gas, char *out,
                              size_t cap);
+/* Pure (host-tested): retry an explicit sub's fetch once with
+ * nsfw=1 when the NSFW-filtered reply was valid but carried zero
+ * raw posts — an all-over_18 sub Harry typed/tapped that is not
+ * in the built-in Adult list otherwise opens empty forever.
+ * Never un-filters the default feeds, a failed reply, or a reply
+ * that had posts (all-video pics pages keep their Next > path). */
+bool picco_reddit_nsfw_retry(bool has_sub, bool allow_nsfw,
+                             bool reply_ok, int raw_posts);
+/* Pure (host-tested): user-facing fetch failure. Code.gs is
+ * deployed by dash (v31, 2026-12-20), so never tell Harry to
+ * redeploy it; name the sub and the action that can help. */
+void picco_reddit_fetch_error(const char *sub, int mode,
+                              const char *why, char *out,
+                              size_t cap);
 
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any
@@ -201,7 +215,7 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
                                      bool *more, int *consumed);
-/* Search subreddits via Code.gs. 0 if not redeployed/configured,
+/* Search subreddits via Code.gs. 0 if unreachable/configured,
  * negative for a valid reply with no matches. */
 int picco_reddit_search_subs(const char *query,
                              picco_reddit_sub_t *out, int max_subs);

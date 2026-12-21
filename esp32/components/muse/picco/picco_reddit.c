@@ -841,6 +841,27 @@ bool picco_reddit_cache_path(const char *label, int sort,
     return n > 0 && (size_t)n < cap;
 }
 
+bool picco_reddit_nsfw_retry(bool has_sub, bool allow_nsfw,
+                             bool reply_ok, int raw_posts)
+{
+    return has_sub && !allow_nsfw && reply_ok && raw_posts == 0;
+}
+
+void picco_reddit_fetch_error(const char *sub, int mode,
+                              const char *why, char *out,
+                              size_t cap)
+{
+    if (!out || !cap) return;
+    if (!sub || !sub[0])
+        sub = mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit";
+    if (!why || !why[0]) why = "no reply";
+    /* Callers pass a plain-English why ("no reply"); Harry gets
+     * the action that can help, not the plumbing. */
+    snprintf(out, cap,
+             "Couldn't fetch r/%s (%s) - check Wi-Fi, tap Refresh",
+             sub, why);
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -959,10 +980,12 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
 {
     if (mode < 0 || mode > 1) mode = 0;
     if (from_reddit) *from_reddit = false;
-    const char *gas_why = "no reply from Code.gs";
-    {
+    const char *gas_why = "no reply";
+    for (int attempt = 0; attempt < 2; attempt++) {
         /* Real Reddit first via Code.gs (Harry's installed app,
-         * client ID in Script Properties); Lemmy is the fallback. */
+         * client ID in Script Properties); Lemmy is the fallback.
+         * Attempt 2 is the NSFW retry below (explicit sub whose
+         * filtered reply was valid but empty). */
         char extra[96];
         const char *action = "reddit_ask";
         if (s_reddit_sub[0]) action = "reddit_sub";
@@ -987,6 +1010,23 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         ESP_LOGI(TAG, "gas %s: %s", action,
                  gas ? "reply" : "no reply");
         bool reply_ok = gas && picco_reddit_gas_reply_ok(gas);
+        int raw = gas ? picco_reddit_gas_array_count(gas, "posts")
+                      : -1;
+        if (attempt == 0 &&
+            picco_reddit_nsfw_retry(s_reddit_sub[0] != '\0',
+                                    s_reddit_allow_nsfw,
+                                    reply_ok, raw)) {
+            /* Harry explicitly chose this sub but it is not in
+             * the built-in Adult list (typed / recent), so NSFW
+             * was filtered and an all-over_18 sub read as empty.
+             * Retry the same page unfiltered; the flag stays on
+             * for this sub until the picker sets it again. */
+            ESP_LOGI(TAG, "empty filtered reply: retry r/%s nsfw",
+                     s_reddit_sub);
+            free(gas);
+            s_reddit_allow_nsfw = true;
+            continue;
+        }
         int gn = gas ? picco_reddit_parse_gas(gas, out, max_posts) : 0;
         if (gas && after_out && after_cap)
             picco_reddit_parse_gas_after(gas, after_out, after_cap);
@@ -1024,6 +1064,7 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
             return gn > 0 ? gn : -1;
         }
         free(gas);
+        break;
     }
     /* Lemmy fallback only matches AskReddit/pics; other subs get
      * their own cached Reddit JSON below, never the wrong feed. */
@@ -1097,10 +1138,8 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         }
     }
     if (err && err_cap)
-        snprintf(err, err_cap, "Couldn't fetch r/%s: %s - redeploy Code.gs?",
-                 s_reddit_sub[0] ? s_reddit_sub
-                 : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit",
-                 gas_why);
+        picco_reddit_fetch_error(s_reddit_sub, mode, gas_why,
+                                 err, err_cap);
     ESP_LOGW(TAG, "fetch mode %d: no network, no cache", mode);
     return 0;
 }
@@ -1294,8 +1333,8 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     snprintf(tmp, sizeof(tmp), "%s.part", img_path);
     /* Harry: compress to pixels - wsrv.nl proxy, 240px wide
      * grayscale q55 baseline JPEG (~tens of KB, upscaled on e-ink).
-     * Firmware-side so it works before any Code.gs redeploy and
-     * with huge original URLs. Direct is the fallback. */
+     * Firmware-side so it works with huge original URLs.
+     * Direct is the fallback. */
     char proxy[768];
     bool have_proxy = picco_reddit_proxy_url(post->img, proxy,
                                              sizeof(proxy));

@@ -6683,14 +6683,13 @@ static void reddit_search_worker(void *arg)
     delete job;
     /* Render fits 10 rows: never fetch unreachable results. */
     int n = picco_reddit_search_subs(query, s_reddit_sub_results, 10);
-    if (n < 0) {
-        /* Valid reply, no matches: not a redeploy problem. */
-        snprintf(s_reddit_status, sizeof(s_reddit_status),
-                 "No subreddits for \"%s\"", query);
-        n = 0;
-    } else if (n == 0) {
-        /* Fallback (Code.gs not redeployed / offline): filter the
-         * built-in list locally, case-insensitive substring. */
+    if (n <= 0) {
+        bool valid_empty = n < 0;
+        /* No online matches (valid empty or unreachable): filter
+         * the built-in list locally, case-insensitive substring.
+         * Online search drops over-18 subs, so Adult suggestions
+         * (gonewild, hentai...) were unfindable by search even
+         * though they sit in the picker. */
         n = 0;
         for (int i = 0; i < REDDIT_CAT_COUNT && n < 10; i++) {
             const char *hay[2] = {REDDIT_CATS[i].label,
@@ -6747,10 +6746,16 @@ static void reddit_search_worker(void *arg)
                     sizeof(s_reddit_sub_results[n].desc));
             n++;
         }
-        strlcpy(s_reddit_status,
-                n ? "Built-in matches only"
-                  : "No matches in the built-in list",
-                sizeof(s_reddit_status));
+        if (n)
+            strlcpy(s_reddit_status, "Built-in matches only",
+                    sizeof(s_reddit_status));
+        else if (valid_empty)
+            snprintf(s_reddit_status, sizeof(s_reddit_status),
+                     "No subreddits for \"%s\"", query);
+        else
+            strlcpy(s_reddit_status,
+                    "No matches in the built-in list",
+                    sizeof(s_reddit_status));
     } else {
         snprintf(s_reddit_status, sizeof(s_reddit_status),
                  "%d subreddits for \"%s\"", n, query);

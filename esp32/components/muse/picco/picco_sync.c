@@ -1584,7 +1584,7 @@ static void sync_task(void *arg)
         if (s_cancel)
             finish(false, "Sync stopped - tap Sync to resume");
         else if (s_last_http_code == 401 || s_last_http_code == 403)
-            finish(false, "Sync failed: script refused (redeploy Code.gs, sign in again)");
+            finish(false, "Sync failed: script refused - sign in again, or tell dash");
         else
             finish(false, "Sync failed: no connection to the script (gave up after 3 tries)");
         return;
@@ -1601,7 +1601,7 @@ static void sync_task(void *arg)
          * an up-to-date library: it used to report "Up to date, 0
          * files" and stamp a good sync time. */
         cJSON_Delete(root);
-        finish(false, "Sync failed: script reply had no file list (redeploy Code.gs?)");
+        finish(false, "Sync failed: script reply had no file list - tell dash");
         return;
     }
 
@@ -1632,7 +1632,7 @@ static void sync_task(void *arg)
         cJSON_Delete(root);
         seen_free();
         finish(false, s_cancel ? "Sync stopped - tap Sync to resume"
-                               : "Sync paused: downloads failing - redeploy Code.gs / check Wi-Fi, tap Sync to resume");
+                               : "Sync paused: downloads failing - check Wi-Fi, tap Sync to resume");
         return;
     }
 
@@ -1658,12 +1658,12 @@ static void sync_task(void *arg)
         return;
     }
     if (s_dl_abort) {
-        finish(false, "Sync paused: downloads failing - redeploy Code.gs / check Wi-Fi, tap Sync to resume");
+        finish(false, "Sync paused: downloads failing - check Wi-Fi, tap Sync to resume");
         return;
     }
     /* Highlights export: POST the card copy to Drive Picco/highlights.txt
      * (Code.gs action=highlights; an old script 302s the same way, so
-     * this silently no-ops until Harry redeploys). Bounded, fail-soft:
+     * this silently no-ops on a stale deploy). Bounded, fail-soft:
      * highlights must never fail a sync. */
     {
         FILE *hf = fopen("/sdcard/.picco_state/highlights.txt", "rb");
