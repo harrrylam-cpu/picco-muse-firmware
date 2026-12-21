@@ -48,6 +48,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_bomber.h"
 #include "picco_big2.h"
 #include "picco_mj.h"
+#include "picco_estates.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -225,6 +226,7 @@ enum HubPage {
     HUB_BOMBER,    /* Bomber maze landscape (Play + Apps tile) */
     HUB_BIG2,      /* Big 2 Tien Len landscape (Play + Apps tile) */
     HUB_MJ,        /* Mahjong Cantonese landscape (Play + Apps tile) */
+    HUB_EST,       /* Dash Estates property board landscape (Play + Apps) */
 };
 
 enum KbTarget {
@@ -1670,6 +1672,18 @@ static void mj_pause(void);
 static void mj_action(int row);
 static void render_mj(Screen &screen);
 static bool mj_tick(void);
+
+/* Dash Estates (landscape): logic in picco_estates.h. */
+static EXT_RAM_BSS_ATTR picco_est_t s_est;
+static bool s_est_started = false;
+static bool s_est_no_save = false;
+static int64_t s_est_next_us = 0;
+static int64_t s_est_new_armed_until_us = 0;
+static void open_est(void);
+static void est_pause(void);
+static void est_action(int row);
+static void render_est(Screen &screen);
+static bool est_tick(void);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -8683,6 +8697,10 @@ static void scan_apps_inner(void)
     mj.path[0] = '\0';
     strlcpy(mj.name, "Mahjong", sizeof(mj.name));
     strlcpy(mj.type, "mahjong", sizeof(mj.type));
+    AppEntry &est = s_apps[s_app_count++];
+    est.path[0] = '\0';
+    strlcpy(est.name, "Dash Estates", sizeof(est.name));
+    strlcpy(est.type, "estates", sizeof(est.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8975,6 +8993,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "bomber") == 0) { open_bomber(); return true; }
     if (builtin && strcmp(s_apps[i].type, "big2") == 0) { open_big2(); return true; }
     if (builtin && strcmp(s_apps[i].type, "mahjong") == 0) { open_mj(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "estates") == 0) { open_est(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9202,6 +9221,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "bomber") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "big2") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "mahjong") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "estates") == 0) return PICCO_ICON_STORE;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9986,6 +10006,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_BOMBER) { bomber_action(row); return; }
     if (s_page == HUB_BIG2) { big2_action(row); return; }
     if (s_page == HUB_MJ) { mj_action(row); return; }
+    if (s_page == HUB_EST) { est_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -16032,7 +16053,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 24
+#define PLAY_ROW_COUNT 25
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -16059,8 +16080,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"bomber", "Bomber", "Blast blocks, find the door"},
     {"big2", "Big 2", "Tien Len vs 3 dash"},
     {"mahjong", "Mahjong", "Cantonese vs 3 dash"},
+    {"estates", "Dash Estates", "Property board vs 3 dash"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16195,6 +16217,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "mahjong") == 0) {
         hub_child_used(type, "Mahjong", HUB_PLAY, "play", "Play");
         open_mj(); return true;
+    }
+    if (strcmp(type, "estates") == 0) {
+        hub_child_used(type, "Dash Estates", HUB_PLAY, "play", "Play");
+        open_est(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -17744,7 +17770,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18211,7 +18237,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -28821,6 +28847,534 @@ static void render_mj(Screen &screen)
     }
 }
 
+/* ─── Dash Estates (property board), landscape ─────────────────────
+ * Harry's property board pick: you vs 3 AI dash, 36-space loop,
+ * generic Vancouver-flavoured names (see picco_estates.h for the
+ * documented simplifications). Tap a space for its deed; big
+ * context buttons right. Declining a buy starts an auction.
+ * Rows: 0 board 1 roll/end 2 buy/bid+10 3 pass 4 build/bid+50
+ *       5 mortgage 6 jail pay/card 7 limit 8 new 9 rules 11 exit.
+ * Zero new handlers (ROW_BASE reuse). Side: Up/Select roll/end,
+ * Down pass; swipes taps-only. */
+#define EST_TICK_MS 950
+#define EST_BU 8
+#define EST_BV 8
+#define EST_CELL 46
+static int s_est_sel = 0;
+static bool s_est_rules = false;
+
+static void est_save(void)
+{
+    if (s_est_no_save || !s_est_started) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_EST_SAVE_LEN];
+        int len = picco_est_pack(&s_est, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "est_game", buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "estates save failed: %s",
+                 esp_err_to_name(err));
+}
+static void est_pause(void) { est_save(); }
+static void est_msg(const char *m) { picco_est_event(&s_est, m); }
+static void est_after_step(void)
+{
+    s_est_next_us = esp_timer_get_time() + EST_TICK_MS * 1000;
+    if (s_est_started && s_est.turn == 0)
+        s_est_sel = s_est.pl[0].pos;
+    est_save();
+    request_draw();
+}
+static void est_new_game(void)
+{
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0xE57A7Eu;
+    int limit = s_est_started ? s_est.limit : 60;
+    picco_est_new_game(&s_est, seed, limit);
+    s_est_started = true;
+    s_est_sel = 0;
+    s_est_rules = false;
+    s_est_new_armed_until_us = 0;
+    est_after_step();
+}
+static void open_est(void)
+{
+    if (!s_est_started) {
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            uint8_t buf[PICCO_EST_SAVE_LEN];
+            size_t len = sizeof(buf);
+            esp_err_t e = nvs_get_blob(h, "est_game", buf, &len);
+            nvs_close(h);
+            if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
+                s_est_no_save = false;
+                picco_est_t saved;
+                if (e == ESP_OK &&
+                    picco_est_unpack(&saved, buf, (int)len)) {
+                    s_est = saved;
+                    s_est_started = true;
+                }
+            } else {
+                s_est_no_save = true;
+            }
+        } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+            s_est_no_save = false;
+        } else {
+            s_est_no_save = true;
+        }
+        if (!s_est_started) {
+            picco_est_new_game(&s_est, 0xE57A7Eu, 60);
+            s_est_started = true;
+        }
+    }
+    s_est_sel = s_est.pl[0].pos;
+    s_est_rules = false;
+    s_est_next_us = esp_timer_get_time() + EST_TICK_MS * 1000;
+    enter_page(HUB_EST);
+}
+static bool est_human_waits(void)
+{
+    if (!s_est_started || s_est.phase == PICCO_EST_PH_OVER) return false;
+    if (s_est.phase == PICCO_EST_PH_AUCTION)
+        return s_est.auc_turn == 0;
+    return s_est.turn == 0;
+}
+static void est_action(int row)
+{
+    if (s_page != HUB_EST) return;
+    if (row == 11) { est_pause(); go_back(); return; }
+    if (!s_est_started) { est_new_game(); return; }
+    char m[72];
+    if (row == 8) {                               /* New game */
+        if (s_est.phase == PICCO_EST_PH_OVER ||
+            esp_timer_get_time() < s_est_new_armed_until_us) {
+            est_new_game();
+            return;
+        }
+        s_est_new_armed_until_us = esp_timer_get_time() + 4000000;
+        est_msg("TAP NEW AGAIN FOR A FRESH GAME");
+        request_draw();
+        return;
+    }
+    if (row == 9) {                               /* Rules card */
+        s_est_rules = !s_est_rules;
+        request_draw();
+        return;
+    }
+    if (row == 0) {                               /* board tap: deed */
+        int u = s_last_tap_y, v = g_w - s_last_tap_x;
+        int gx = (u - EST_BU) / EST_CELL;
+        int gy = (v - EST_BV) / EST_CELL;
+        int idx = -1;
+        if (gx >= 0 && gx < 10 && gy >= 0 && gy < 10) {
+            if (gy == 9) idx = 9 - gx;
+            else if (gx == 0) idx = 9 + (9 - gy);
+            else if (gy == 0) idx = 18 + gx;
+            else if (gx == 9) idx = 27 + gy;
+        }
+        if (idx >= 0) s_est_sel = idx;
+        else est_msg("TAP A SPACE FOR ITS DEED");
+        request_draw();
+        return;
+    }
+    if (row == 7) {                               /* turn limit */
+        static const int LIM[4] = {40, 60, 80, 0};
+        int cur = 1;
+        for (int i = 0; i < 4; i++)
+            if (LIM[i] == s_est.limit) cur = i;
+        s_est.limit = LIM[(cur + 1) % 4];
+        if (s_est.limit == 0)
+            est_msg("ENDLESS GAME - LAST SOLVENT WINS");
+        else {
+            snprintf(m, sizeof(m), "GAME ENDS AT %d TURNS (NOW %d)",
+                     s_est.limit, s_est.turn_count);
+            est_msg(m);
+        }
+        picco_est_check_over(&s_est);
+        est_after_step();
+        return;
+    }
+    if (s_est.phase == PICCO_EST_PH_OVER) {
+        est_msg("GAME OVER - TAP NEW");
+        request_draw();
+        return;
+    }
+    if (!est_human_waits()) {
+        est_msg("WAIT FOR DASH");
+        request_draw();
+        return;
+    }
+    switch (row) {
+    case 1:                                       /* roll / end */
+        if (s_est.phase == PICCO_EST_PH_ROLL) {
+            picco_est_roll(&s_est);
+            /* event already says the outcome; prepend dice if short */
+            if (strlen(s_est.event) < 34) {
+                char ev[36];
+                strlcpy(ev, s_est.event, sizeof(ev));
+                snprintf(m, sizeof(m), "YOU ROLL %d+%d - %s",
+                         s_est.dice[0], s_est.dice[1], ev);
+                est_msg(m);
+            }
+        } else if (s_est.phase == PICCO_EST_PH_END) {
+            picco_est_end_turn(&s_est);
+        } else {
+            est_msg(s_est.phase == PICCO_EST_PH_BUY
+                        ? "BUY OR PASS TO AUCTION"
+                        : "BID OR PASS THE AUCTION");
+            request_draw();
+            return;
+        }
+        break;
+    case 2:                                       /* buy / bid+10 */
+        if (s_est.phase == PICCO_EST_PH_BUY) {
+            if (picco_est_buy(&s_est) != PICCO_EST_OK)
+                est_msg("NOT ENOUGH CASH - PASS TO AUCTION");
+        } else if (s_est.phase == PICCO_EST_PH_AUCTION) {
+            if (picco_est_auction_bid(&s_est, 10) != PICCO_EST_OK)
+                est_msg("BID TOO HIGH FOR YOUR CASH");
+        } else {
+            est_msg("NOTHING TO BUY NOW");
+            request_draw();
+            return;
+        }
+        break;
+    case 3:                                       /* pass / decline */
+        if (s_est.phase == PICCO_EST_PH_BUY) {
+            picco_est_decline(&s_est);
+        } else if (s_est.phase == PICCO_EST_PH_AUCTION) {
+            picco_est_auction_pass(&s_est);
+        } else {
+            est_msg("NOTHING TO PASS NOW");
+            request_draw();
+            return;
+        }
+        break;
+    case 4:                                       /* build / bid+50 */
+        if (s_est.phase == PICCO_EST_PH_AUCTION) {
+            if (picco_est_auction_bid(&s_est, 50) != PICCO_EST_OK)
+                est_msg("BID TOO HIGH FOR YOUR CASH");
+        } else if (picco_est_build(&s_est, 0) < 0) {
+            est_msg("BUILD NEEDS A FULL SET + CASH");
+            request_draw();
+            return;
+        }
+        break;
+    case 5:                                       /* mortgage deed */
+        if (picco_est_mortgage_toggle(&s_est, 0, s_est_sel) !=
+            PICCO_EST_OK) {
+            est_msg("MORTGAGE: TAP YOUR DEED FIRST");
+            request_draw();
+            return;
+        }
+        break;
+    case 6:                                       /* jail pay / card */
+        if (!s_est.pl[0].jailed || s_est.phase != PICCO_EST_PH_ROLL) {
+            est_msg("JAIL BUTTON WORKS IN JAIL");
+            request_draw();
+            return;
+        }
+        if (s_est.pl[0].gojail > 0) picco_est_jail_card(&s_est);
+        else picco_est_jail_pay(&s_est);
+        break;
+    default:
+        request_draw();
+        return;
+    }
+    est_after_step();
+}
+static bool est_tick(void)
+{
+    if (!s_est_started || s_est.phase == PICCO_EST_PH_OVER)
+        return false;
+    if (est_human_waits()) return false;
+    if (esp_timer_get_time() < s_est_next_us) return false;
+    if (!picco_est_auto_step(&s_est)) {
+        /* Never stall: force the turn along. */
+        if (s_est.phase == PICCO_EST_PH_AUCTION)
+            picco_est_auction_pass(&s_est);
+        else if (s_est.phase == PICCO_EST_PH_BUY)
+            picco_est_decline(&s_est);
+        else if (s_est.phase == PICCO_EST_PH_END)
+            picco_est_end_turn(&s_est);
+        else
+            picco_est_roll(&s_est);
+    }
+    est_after_step();
+    return true;
+}
+
+static void est_cell_xy(int i, int *gx, int *gy)
+{
+    if (i <= 9) { *gx = 9 - i; *gy = 9; }
+    else if (i <= 18) { *gx = 0; *gy = 18 - i; }
+    else if (i <= 27) { *gx = i - 18; *gy = 0; }
+    else { *gx = 9; *gy = i - 27; }
+}
+static void render_est(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char num[96];
+
+    /* Board loop. */
+    for (int i = 0; i < PICCO_EST_SPACES; i++) {
+        const picco_est_space_t *s = picco_est_space(i);
+        int gx, gy;
+        est_cell_xy(i, &gx, &gy);
+        int u = EST_BU + gx * EST_CELL, v = EST_BV + gy * EST_CELL;
+        bool sel = i == s_est_sel;
+        t.stroke(tet_rect(u, v, EST_CELL, EST_CELL),
+                 Paint::solid(Color::Black), sel ? 5 : 2, 4);
+        if (s->kind == PICCO_EST_STREET) {
+            static const Color BAND[4] = {Color::Black, Color::DarkGray,
+                                          Color::LightGray, Color::White};
+            t.fill(tet_rect(u + 2, v + 2, EST_CELL - 4, 9),
+                   Paint::solid(BAND[s->group % 4]), 2);
+            for (int d = 0; d <= s->group / 2; d++)
+                t.fill(tet_rect(u + 4 + d * 7, v + 4, 4, 4),
+                       Paint::solid(s->group % 4 >= 2 ? Color::Black
+                                                       : Color::White), 1);
+        }
+        tet_text_centered(screen, u + EST_CELL / 2, v + 13, 2, s->abbr);
+        if (s_est_started && picco_est_buyable(i)) {
+            if (s_est.owner[i] >= 0) {
+                if (s_est.owner[i] == 0)
+                    snprintf(num, sizeof(num), "YOU");
+                else
+                    snprintf(num, sizeof(num), "D%d", s_est.owner[i]);
+                if (s_est.mort[i])
+                    snprintf(num, sizeof(num), "MORT");
+                tet_text_centered(screen, u + EST_CELL / 2, v + 24, 2,
+                                  num);
+                for (int hnum = 0; hnum < s_est.houses[i]; hnum++)
+                    t.fill(tet_rect(u + 5 + hnum * 8, v + 36, 6, 6),
+                           Paint::solid(s_est.houses[i] >= 5
+                                            ? Color::Black
+                                            : Color::DarkGray), 1);
+            } else {
+                snprintf(num, sizeof(num), "$%d", s->price);
+                tet_text_centered(screen, u + EST_CELL / 2, v + 24, 2,
+                                  num);
+            }
+        }
+        /* Tokens: numbered squares in the cell corners. */
+        if (s_est_started) {
+            for (int p = 0; p < 4; p++) {
+                if (s_est.pl[p].bankrupt || s_est.pl[p].pos != i)
+                    continue;
+                int tu = u + 3 + (p % 2) * 13;
+                int tv = v + EST_CELL - 16 + (p / 2) * 0;
+                if (p >= 2) tu = u + EST_CELL - 16 - (p % 2) * 13;
+                bool turn = s_est.turn == p &&
+                            s_est.phase != PICCO_EST_PH_OVER;
+                t.fill(tet_rect(tu, tv, 13, 13),
+                       Paint::solid(p == 0 ? Color::Black
+                                           : Color::White), 3);
+                t.stroke(tet_rect(tu, tv, 13, 13),
+                         Paint::solid(Color::Black), turn ? 3 : 1, 3);
+                snprintf(num, sizeof(num), "%d", p);
+                tet_text(screen, tu + 3, tv + 2, 2, num,
+                         p == 0 ? Color::White : Color::Black);
+            }
+        }
+    }
+    screen.frame().hit(tet_rect(EST_BU, EST_BV, 10 * EST_CELL,
+                                10 * EST_CELL),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+
+    /* Board centre: title, dice, event. */
+    climb_dash(screen, 196, 120, 64, 1);
+    tet_text_centered(screen, 238, 192, 4, "DASH ESTATES");
+    if (s_est_started && (s_est.dice[0] || s_est.dice[1])) {
+        snprintf(num, sizeof(num), "DICE %d + %d",
+                 s_est.dice[0], s_est.dice[1]);
+        tet_text_centered(screen, 238, 224, 3, num);
+    }
+    if (s_est_started) {
+        /* Event wrapped at 34 chars, up to 3 lines. */
+        const char *e = s_est.event;
+        int line = 0;
+        while (*e && line < 3) {
+            int n = (int)strlen(e);
+            if (n > 34) {
+                n = 34;
+                while (n > 0 && e[n] != ' ') n--;
+                if (n == 0) n = 34;
+            }
+            char buf[40];
+            memcpy(buf, e, (size_t)n);
+            buf[n] = '\0';
+            tet_text_centered(screen, 238, 252 + line * 20, 2, buf);
+            e += n;
+            while (*e == ' ') e++;
+            line++;
+        }
+        if (s_est.phase == PICCO_EST_PH_AUCTION) {
+            snprintf(num, sizeof(num), "BID $%d  %s TO BID",
+                     s_est.auc_bid,
+                     picco_est_pname(s_est.auc_turn));
+            tet_text_centered(screen, 238, 322, 3, num);
+        } else if (s_est.phase == PICCO_EST_PH_OVER) {
+            snprintf(num, sizeof(num), "%s WINS!",
+                     picco_est_pname(s_est.winner));
+            tet_text_centered(screen, 238, 322, 4, num);
+        }
+    }
+
+    /* Right panel: players, deed, buttons. */
+    int pu = 484;
+    tet_text(screen, pu, 6, 4, "ESTATES");
+    snprintf(num, sizeof(num), "TURN %d%s", s_est_started ?
+             s_est.turn_count : 0,
+             s_est_started && s_est.limit ? "" : " ENDLESS");
+    if (s_est_started && s_est.limit)
+        snprintf(num, sizeof(num), "TURN %d/%d", s_est.turn_count,
+                 s_est.limit);
+    tet_text(screen, pu + 150, 12, 2, num);
+    for (int p = 0; p < 4; p++) {
+        int v = 38 + p * 26;
+        bool turn = s_est_started && s_est.turn == p &&
+                    s_est.phase != PICCO_EST_PH_OVER;
+        if (turn)
+            t.stroke(tet_rect(pu, v - 3, 304, 25),
+                     Paint::solid(Color::Black), 3, 6);
+        if (p > 0) climb_dash(screen, pu + 4, v, 20, 1);
+        else tet_text(screen, pu + 4, v + 2, 2, "YOU");
+        if (!s_est_started) continue;
+        if (s_est.pl[p].bankrupt)
+            snprintf(num, sizeof(num), "%s BANKRUPT",
+                     picco_est_pname(p));
+        else
+            snprintf(num, sizeof(num), "%s $%d WORTH $%d%s",
+                     picco_est_pname(p), s_est.pl[p].cash,
+                     picco_est_net_worth(&s_est, p),
+                     s_est.pl[p].jailed ? " JAIL" : "");
+        tet_text(screen, pu + 34, v + 2, 2, num);
+    }
+    /* Selected deed. */
+    {
+        const picco_est_space_t *s = picco_est_space(s_est_sel);
+        tet_text(screen, pu, 148, 3, s->name);
+        if (s_est_started && picco_est_buyable(s_est_sel)) {
+            if (s_est.owner[s_est_sel] >= 0)
+                snprintf(num, sizeof(num),
+                         "%s RENT $%d%s HOUSES %d",
+                         picco_est_pname(s_est.owner[s_est_sel]),
+                         picco_est_rent(&s_est, s_est_sel,
+                                        s_est.dice[0] + s_est.dice[1]),
+                         s_est.mort[s_est_sel] ? " MORT" : "",
+                         s_est.houses[s_est_sel]);
+            else
+                snprintf(num, sizeof(num), "FOR SALE $%d RENT $%d",
+                         s->price,
+                         picco_est_rent(&s_est, s_est_sel, 7) ?
+                             s->rent0 : s->rent0);
+            tet_text(screen, pu, 170, 2, num);
+            if (s->kind == PICCO_EST_STREET) {
+                snprintf(num, sizeof(num),
+                         "SET %d/%d HOUSE $%d MORT $%d",
+                         picco_est_group_owned(&s_est, 0, s->group),
+                         picco_est_group_size(s->group),
+                         PICCO_EST_HOUSE_COST[s->group], s->price / 2);
+                tet_text(screen, pu, 188, 2, num);
+            }
+        } else if (s->kind == PICCO_EST_TAX) {
+            snprintf(num, sizeof(num), "PAY $%d TAX", s->rent0);
+            tet_text(screen, pu, 170, 2, num);
+        }
+    }
+
+    /* Big context buttons, 2 cols x 5 rows. */
+    bool human = est_human_waits();
+    const char *primary = "WAIT";
+    bool primary_lit = false;
+    if (s_est_started && s_est.phase == PICCO_EST_PH_OVER) {
+        primary = "NEW GAME";
+    } else if (human && s_est.phase == PICCO_EST_PH_ROLL) {
+        primary = s_est.pl[0].jailed ? "ROLL JAIL" : "ROLL";
+        primary_lit = true;
+    } else if (human && s_est.phase == PICCO_EST_PH_END) {
+        primary = "END TURN";
+        primary_lit = true;
+    }
+    char buy_lbl[16], lim_lbl[16];
+    if (s_est_started && s_est.phase == PICCO_EST_PH_AUCTION)
+        snprintf(buy_lbl, sizeof(buy_lbl), "BID+10");
+    else if (s_est_started && s_est.phase == PICCO_EST_PH_BUY &&
+             s_est.turn == 0)
+        snprintf(buy_lbl, sizeof(buy_lbl), "BUY $%d",
+                 picco_est_space(s_est.pl[0].pos)->price);
+    else
+        snprintf(buy_lbl, sizeof(buy_lbl), "BUY");
+    if (s_est_started && s_est.limit)
+        snprintf(lim_lbl, sizeof(lim_lbl), "LIM %d", s_est.limit);
+    else
+        snprintf(lim_lbl, sizeof(lim_lbl), "ENDLESS");
+    struct Btn { const char *label; int row; bool lit; };
+    const Btn btns[10] = {
+        {primary, 1, primary_lit},
+        {buy_lbl, 2, human && (s_est.phase == PICCO_EST_PH_BUY ||
+                               s_est.phase == PICCO_EST_PH_AUCTION)},
+        {"PASS", 3, human && (s_est.phase == PICCO_EST_PH_BUY ||
+                              s_est.phase == PICCO_EST_PH_AUCTION)},
+        {s_est_started && s_est.phase == PICCO_EST_PH_AUCTION
+             ? "BID+50" : "BUILD",
+         4, human},
+        {"MORTGAGE", 5, s_est_started &&
+                            s_est.owner[s_est_sel] == 0},
+        {s_est_started && s_est.pl[0].gojail > 0 ? "JAIL CARD"
+                                                 : "JAIL $50",
+         6, human && s_est.pl[0].jailed &&
+                s_est.phase == PICCO_EST_PH_ROLL},
+        {lim_lbl, 7, false},
+        {esp_timer_get_time() < s_est_new_armed_until_us ? "SURE?"
+                                                         : "NEW",
+         8, s_est_started && s_est.phase == PICCO_EST_PH_OVER},
+        {"RULES", 9, s_est_rules},
+        {"EXIT", 11, false},
+    };
+    for (int i = 0; i < 10; i++) {
+        int u = pu + (i % 2) * 156;
+        int v = 214 + (i / 2) * 52;
+        tet_button(screen, u, v, 148, 48, btns[i].label, btns[i].row,
+                   btns[i].lit);
+    }
+
+    if (s_est_rules) {
+        int cu = 70, cv = 60, cw = 660, ch = 360;
+        t.fill(tet_rect(cu, cv, cw, ch), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, cw, ch), Paint::solid(Color::Black),
+                 4, 12);
+        tet_text_centered(screen, 400, cv + 14, 4, "DASH ESTATES RULES");
+        static const char *LINES[] = {
+            "36 SPACES. START $1500. PASS GO +$200.",
+            "LAND ON A DEED: BUY IT OR PASS TO AUCTION.",
+            "AUCTION: EVERYONE MAY BID, LAST BIDDER WINS.",
+            "FULL COLOUR SET DOUBLES RENT. BUILD HOUSES",
+            "WITH BUILD (EVEN BUILDING, HOTEL IS 5TH).",
+            "TAP YOUR DEED + MORTGAGE FOR HALF PRICE.",
+            "UNMORTGAGE COSTS 110%. NO HOUSES IN GROUP.",
+            "DEBT SELLS HOUSES, MORTGAGES, THEN BANKRUPT.",
+            "JAIL: PAY $50, CARD, OR ROLL DOUBLES IN 3.",
+            "3 DOUBLES IN A ROW GOES TO JAIL.",
+            "FREE REST PAYS NOTHING. NO TRADING.",
+            "LAST SOLVENT WINS, OR NET WORTH AT LIMIT.",
+            "TAP RULES AGAIN TO CLOSE.",
+        };
+        for (int i = 0; i < 13; i++)
+            tet_text_centered(screen, 400, cv + 56 + i * 22, 2,
+                              LINES[i]);
+    }
+}
+
 /* ─── Crossword, landscape ───────────────────────────────────────────
  * Harry: daily mini crossword, BIG keyboard (misclicks). 5x5 grid
  * left (52px cells), clue + 64x58 keys right. Tap a cell for its
@@ -35590,7 +36144,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -35602,7 +36156,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -35621,7 +36175,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -35755,7 +36309,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -37205,6 +37759,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_BOMBER:     render_bomber(screen); break;
     case HUB_BIG2:       render_big2(screen); break;
     case HUB_MJ:         render_mj(screen); break;
+    case HUB_EST:        render_est(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -37264,7 +37819,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -37607,6 +38162,10 @@ static void apply_key(int key)
         if (key == PICCO_KEY_UP) mj_action(6);       /* hint */
         else if (key == PICCO_KEY_DOWN) mj_action(5); /* pass claim */
         else mj_action(1);                           /* Select wins */
+        break;
+    case HUB_EST:
+        if (key == PICCO_KEY_DOWN) est_action(3);    /* pass/decline */
+        else est_action(1);                          /* roll/end */
         break;
     case HUB_XW:
         if (key == PICCO_KEY_SELECT) xw_action(9);   /* Next clue */
@@ -38029,7 +38588,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -38813,6 +39372,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_BOMBER && bomber_tick()) return true;
     if (s_active && s_page == HUB_BIG2 && big2_tick()) return true;
     if (s_active && s_page == HUB_MJ && mj_tick()) return true;
+    if (s_active && s_page == HUB_EST && est_tick()) return true;
     if (s_active && s_page == HUB_HE && he_tick()) return true;
     if (s_active && s_page == HUB_SL && sl_tick()) return true;
     if (s_active && s_page == HUB_RO && ro_tick()) return true;
@@ -39418,6 +39978,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_MJ) {
         if (btn_mask & MUSE_BTN_UP) mj_action(6);
         else if (btn_mask & MUSE_BTN_DOWN) mj_action(5);
+    } else if (s_page == HUB_EST) {
+        if (btn_mask & MUSE_BTN_UP) est_action(1);
+        else if (btn_mask & MUSE_BTN_DOWN) est_action(3);
     } else if (s_page == HUB_BJ) {
         if (btn_mask & MUSE_BTN_UP) bj_action(0);        /* hit */
         else if (btn_mask & MUSE_BTN_DOWN) bj_action(1); /* stand */
@@ -39541,7 +40104,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -39646,6 +40209,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;
     case HUB_BIG2:
     case HUB_MJ:
+    case HUB_EST:
         return true;   /* taps only: a swipe must not play cards/tiles */
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
