@@ -30,6 +30,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_natural.h"
 #include "picco_search_match.h"
 #include "picco_tetris.h"
+#include "picco_hop.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
@@ -177,6 +178,7 @@ enum HubPage {
     HUB_PLAY,      /* Play: Tetris/Words/Cantonese/Says/Puzzle (Apps) */
     HUB_PHOTOS,    /* Photos: Drawing/Gallery/Photo frame (Apps) */
     HUB_JOURNAL,   /* Journal: Highlights/Notes/Stats (Apps) */
+    HUB_HOP,       /* Hop Frog landscape game (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1342,6 +1344,23 @@ static int64_t s_tet_new_armed_until_us = 0;  /* NEW two-tap confirm */
 static void open_tetris(void);
 static void tetris_pause(void);
 static void tetris_action(int row);  /* ROW_BASE rows, page-checked */
+
+/* Hop Frog (landscape): logic in picco_hop.h; this page owns the
+ * tick deadline, pause state and the NVS high score. */
+static picco_hop_t s_hop;
+static bool s_hop_started = false;
+static bool s_hop_paused = true;
+static int s_hop_best = 0;
+static bool s_hop_no_save = false;
+static bool s_hop_best_dirty = false;
+static bool s_hop_new_best = false;
+static int64_t s_hop_next_us = 0;
+static char s_hop_msg[24];
+static int64_t s_hop_msg_until_us = 0;
+static int64_t s_hop_new_armed_until_us = 0;
+static void open_hop(void);
+static void hop_pause(void);
+static void hop_action(int row);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -8173,6 +8192,10 @@ static void scan_apps_inner(void)
     ply.path[0] = '\0';
     strlcpy(ply.name, "Play", sizeof(ply.name));
     strlcpy(ply.type, "play", sizeof(ply.type));
+    AppEntry &hop = s_apps[s_app_count++];
+    hop.path[0] = '\0';
+    strlcpy(hop.name, "Hop Frog", sizeof(hop.name));
+    strlcpy(hop.type, "hop", sizeof(hop.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8446,6 +8469,7 @@ static bool open_app_inner(int i)
      * not be hijacked by the tile dispatch below. */
     bool builtin = s_apps[i].path[0] == '\0';
     if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "hop") == 0) { open_hop(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -8654,6 +8678,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "weather") == 0) return PICCO_ICON_WEATHER;
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "hop") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9409,6 +9434,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         return;
     }
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
+    if (s_page == HUB_HOP) { hop_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15452,22 +15478,23 @@ static void hub_child_used(const char *type, const char *label,
     s_current_sub_return = hub;
 }
 struct HubRow { const char *type; const char *name; const char *sub; };
-static const HubRow PLAY_ROWS[5] = {
+static const HubRow PLAY_ROWS[6] = {
     {"tetris", "Tetris", "Landscape blocks"},
     {"words", "Words", "Toddler words with dash"},
     {"cantonese", "Cantonese", "Lessons with dash"},
     {"says", "Dash Says", "Memory game"},
     {"puzzle", "Daily Puzzle", "One puzzle a day"},
+    {"hop", "Hop Frog", "Cross road and river"},
 };
-static int s_play_order[5] = {0, 1, 2, 3, 4};
+static int s_play_order[6] = {0, 1, 2, 3, 4, 5};
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
 static void open_play(void)
 {
-    uint16_t counts[5];
-    for (int i = 0; i < 5; i++)
+    uint16_t counts[6];
+    for (int i = 0; i < 6; i++)
         counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
-    picco_hub_most_used_order(counts, 5, s_play_order);
+    picco_hub_most_used_order(counts, 6, s_play_order);
     enter_page(HUB_PLAY);   /* keep focus row across visits */
 }
 static void render_hub_rows(Screen &screen, const char *title,
@@ -15486,13 +15513,17 @@ static void render_hub_rows(Screen &screen, const char *title,
 }
 static void render_play(Screen &screen)
 {
-    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 5);
+    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 6);
 }
 static bool hub_open_child(const char *type)
 {
     if (strcmp(type, "tetris") == 0) {
         hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
         open_tetris(); return true;
+    }
+    if (strcmp(type, "hop") == 0) {
+        hub_child_used(type, "Hop Frog", HUB_PLAY, "play", "Play");
+        open_hop(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -15529,7 +15560,7 @@ static bool hub_open_child(const char *type)
 }
 static void play_action(int row)
 {
-    if (row < 0 || row >= 5) return;
+    if (row < 0 || row >= 6) return;
     s_play_focus = row;
     hub_open_child(PLAY_ROWS[s_play_order[row]].type);
 }
@@ -17028,7 +17059,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -17495,7 +17526,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -21725,6 +21756,336 @@ static void render_tetris(Screen &screen)
     }
 }
 
+/* ─── Hop Frog, landscape ──────────────────────────────────────────────
+ * Harry's Frogger pick, generic name/art, dash is the frog.
+ * Board centre (15x13 cells), score/lives/dash left, big direction
+ * pad right (misclick-proof: >=70 px targets, spaced). Tick 300 ms:
+ * lanes move a few 16ths, so partial-refresh diffs stay small.
+ * Controls reuse ROW_BASE actions (already registered, no new ids):
+ *   0 Left  1 Right  2 Up (also tap board)  3 Down
+ *   4 Start/Pause/Resume  5 New  6 Exit
+ * Side buttons hop left/right, Select up, long Left down, long
+ * Right up; swipes hop in the swipe direction. */
+#define HOP_TICK_MS 300
+
+static void hop_save_best(void)
+{
+    if (s_hop_started && s_hop.score > s_hop_best) {
+        s_hop_best = s_hop.score;
+        s_hop_new_best = true;
+        s_hop_best_dirty = true;
+    }
+    if (!s_hop_best_dirty || s_hop_no_save) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_i32(h, "hop_hi", s_hop_best);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "hop best save failed: %s",
+                 esp_err_to_name(err));
+    else
+        s_hop_best_dirty = false;
+}
+
+static void hop_pause(void)
+{
+    if (s_hop_started && !s_hop.over) s_hop_paused = true;
+    hop_save_best();
+}
+
+static void hop_new_game(void)
+{
+    hop_save_best();
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0x40F1u;
+    picco_hop_init(&s_hop, seed);
+    s_hop_started = true;
+    s_hop_new_best = false;
+    s_hop_paused = false;
+    s_hop_new_armed_until_us = 0;
+    s_hop_msg[0] = '\0';
+    s_hop_next_us = esp_timer_get_time() + HOP_TICK_MS * 1000;
+    request_draw();
+}
+
+static void open_hop(void)
+{
+    /* Best load retried on entry, like Tetris: a hiccup must not
+     * let a lower RAM best overwrite the stored one. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        int32_t hi = 0;
+        err = nvs_get_i32(h, "hop_hi", &hi);
+        nvs_close(h);
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
+            int best = hi > 100000000 ? 100000000 : hi > 0 ? (int)hi : 0;
+            s_hop_no_save = false;
+            if (best >= s_hop_best) {
+                s_hop_best = best;
+                s_hop_best_dirty = false;
+            } else if (s_hop_best_dirty) {
+                hop_save_best();
+            }
+        } else {
+            s_hop_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_hop_no_save = false;
+        if (s_hop_best_dirty) hop_save_best();
+    } else {
+        s_hop_no_save = true;
+    }
+    if (!s_hop_started) picco_hop_init(&s_hop, 0x40F1u);
+    s_hop_paused = true;   /* always land paused: tap START/RESUME */
+    enter_page(HUB_HOP);
+}
+
+static void hop_after(int ev)
+{
+    if (ev & PICCO_HOP_EV_BAY) {
+        strlcpy(s_hop_msg, (ev & PICCO_HOP_EV_LEVEL)
+                                ? "DASH: LEVEL UP!" : "DASH: HOME!",
+                sizeof(s_hop_msg));
+        s_hop_msg_until_us = esp_timer_get_time() + 2500000;
+    } else if (ev & PICCO_HOP_EV_DIED) {
+        strlcpy(s_hop_msg, s_hop.over ? "DASH: OH NO!" : "DASH: OUCH!",
+                sizeof(s_hop_msg));
+        s_hop_msg_until_us = esp_timer_get_time() + 2500000;
+    }
+    if (ev & PICCO_HOP_EV_OVER) hop_save_best();
+    request_draw();
+}
+
+static void hop_action(int row)
+{
+    if (s_page != HUB_HOP) return;
+    if (row == 6) { go_back(); return; }          /* Exit -> Play/Apps */
+    if (row == 5) {                               /* New */
+        if (s_hop_started && !s_hop.over && s_hop.score > 0 &&
+            esp_timer_get_time() >= s_hop_new_armed_until_us) {
+            s_hop_new_armed_until_us = esp_timer_get_time() + 4000000;
+            strlcpy(s_hop_msg, "NEW AGAIN?", sizeof(s_hop_msg));
+            s_hop_msg_until_us = s_hop_new_armed_until_us;
+            request_draw();
+            return;
+        }
+        hop_new_game();
+        return;
+    }
+    if (row == 4) {                               /* Start/Pause/Resume */
+        if (!s_hop_started || s_hop.over) { hop_new_game(); return; }
+        s_hop_paused = !s_hop_paused;
+        if (!s_hop_paused)
+            s_hop_next_us = esp_timer_get_time() + HOP_TICK_MS * 1000;
+        request_draw();
+        return;
+    }
+    if (!s_hop_started || s_hop.over) {           /* direction tap starts */
+        hop_new_game();
+        return;
+    }
+    if (s_hop_paused) {                           /* tap resumes only */
+        s_hop_paused = false;
+        s_hop_next_us = esp_timer_get_time() + HOP_TICK_MS * 1000;
+        request_draw();
+        return;
+    }
+    int dx = row == 0 ? -1 : row == 1 ? 1 : 0;
+    int dy = row == 2 ? -1 : row == 3 ? 1 : 0;
+    if (dx || dy) hop_after(picco_hop_move(&s_hop, dx, dy));
+}
+
+static bool hop_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    bool msg_gone = false;
+    if (s_hop_msg[0] && now > s_hop_msg_until_us) {
+        s_hop_msg[0] = '\0';
+        msg_gone = true;
+    }
+    if (!s_hop_started || s_hop_paused || s_hop.over) return msg_gone;
+    if (now < s_hop_next_us) return msg_gone;
+    int ev = picco_hop_tick(&s_hop);
+    s_hop_next_us = now + HOP_TICK_MS * 1000;
+    hop_after(ev);
+    return true;
+}
+
+/* Dash the frog at landscape (u, v), size s: ink-drop body, eyes
+ * up, little feet — the original cute dash with frog stance. */
+static void hop_frog(Screen &screen, int u, int v, int s)
+{
+    auto &t = screen.frame().target();
+    tet_fill(screen, u + s / 2 - 2, v, 5, s / 4, Color::Black);
+    t.fill(tet_rect(u + 2, v + s / 5, s - 4, s - s / 5),
+           Paint::solid(Color::Black), (uint8_t)(s / 3));
+    tet_fill(screen, u + s / 4, v + s / 3, 4, 6, Color::White);
+    tet_fill(screen, u + s - s / 4 - 4, v + s / 3, 4, 6, Color::White);
+    tet_fill(screen, u + s / 2 - 4, v + s * 2 / 3, 8, 3, Color::White);
+    tet_fill(screen, u, v + s - 3, s / 3, 3, Color::Black);
+    tet_fill(screen, u + s - s / 3, v + s - 3, s / 3, 3, Color::Black);
+}
+
+static void render_hop(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+
+    const int cell = 29;
+    const int bu = 184, bv = 14;
+    const int bw = PICCO_HOP_COLS * cell, bh = PICCO_HOP_ROWS * cell;
+
+    /* Left panel: title, score, best, level, lives, dash, exit. */
+    tet_text(screen, 18, 22, 4, "HOP");
+    tet_text(screen, 18, 48, 4, "FROG");
+    char num[24];
+    tet_text(screen, 18, 92, 2, "SCORE");
+    snprintf(num, sizeof(num), "%d", s_hop_started ? s_hop.score : 0);
+    tet_text(screen, 18, 108, 4, num);
+    tet_text(screen, 18, 142, 2, "BEST");
+    snprintf(num, sizeof(num), "%d", s_hop_best);
+    tet_text(screen, 18, 158, 3, num);
+    tet_text(screen, 104, 142, 2, "LEVEL");
+    snprintf(num, sizeof(num), "%d", s_hop_started ? s_hop.level : 1);
+    tet_text(screen, 104, 158, 3, num);
+    tet_text(screen, 18, 192, 2, "LIVES");
+    int lives = s_hop_started ? s_hop.lives : 3;
+    for (int i = 0; i < lives && i < 5; i++)
+        hop_frog(screen, 18 + i * 34, 208, 28);
+    hop_frog(screen, 56, 262, 52);
+    if (s_hop_msg[0]) tet_text(screen, 18, 330, 2, s_hop_msg);
+    else {
+        tet_text(screen, 18, 326, 2, "CROSS THE ROAD");
+        tet_text(screen, 18, 342, 2, "RIDE THE LOGS");
+    }
+    tet_button(screen, 18, 396, 140, 64, "EXIT", 6);
+
+    /* Board lanes. */
+    for (int row = 0; row < PICCO_HOP_ROWS; row++) {
+        int v = bv + row * cell;
+        if (picco_hop_is_river(row))
+            tet_fill(screen, bu, v, bw, cell, Color::LightGray);
+        else if (picco_hop_is_road(row)) {
+            tet_fill(screen, bu, v, bw, cell, Color::White);
+            for (int c = 0; c < PICCO_HOP_COLS; c++)
+                tet_fill(screen, bu + c * cell + 8, v + cell - 2, 13, 2,
+                         Color::DarkGray);
+        } else {
+            tet_fill(screen, bu, v, bw, cell, Color::White);
+        }
+    }
+    /* Home bays in the hedge. */
+    tet_fill(screen, bu, bv, bw, cell, Color::Black);
+    for (int i = 0; i < PICCO_HOP_BAYS; i++) {
+        int u = bu + picco_hop_bay_col(i) * cell;
+        tet_fill(screen, u + 2, bv + 2, cell - 4, cell - 4, Color::White);
+        if (s_hop.bays & (1 << i)) hop_frog(screen, u + 3, bv + 3, cell - 6);
+    }
+    /* Lane objects, clipped to the board. */
+    for (int row = 1; row < PICCO_HOP_ROWS - 1; row++) {
+        if (row == 6) continue;   /* median */
+        int v = bv + row * cell;
+        int len16 = picco_hop_lane_len(row) * 16;
+        int period16 = picco_hop_lane_period(row) * 16;
+        int off = picco_hop_lane_offset(&s_hop, row);
+        for (int k = 0; k < 4; k++) {
+            int x16 = off + k * period16;
+            int u0 = bu + x16 * cell / 16;
+            int u1 = bu + (x16 + len16) * cell / 16;
+            if (u1 <= bu || u0 >= bu + bw) continue;
+            int cu0 = u0 < bu ? bu : u0;
+            int cu1 = u1 > bu + bw ? bu + bw : u1;
+            if (picco_hop_is_river(row)) {
+                if (picco_hop_is_turtle(row)) {
+                    /* A row of turtle shells. */
+                    for (int u = cu0 + 2; u + 20 <= cu1 + 18; u += 24) {
+                        int tw = 20;
+                        if (u + tw > cu1) tw = cu1 - u;
+                        if (tw < 6) break;
+                        t.fill(tet_rect(u, v + 5, tw, cell - 10),
+                               Paint::solid(Color::Black), 8);
+                        tet_fill(screen, u + tw / 2 - 3, v + cell / 2 - 3,
+                                 6, 6, Color::White);
+                    }
+                } else {
+                    t.fill(tet_rect(cu0 + 1, v + 4, cu1 - cu0 - 2, cell - 8),
+                           Paint::solid(Color::DarkGray), 8);
+                    for (int u = cu0 + 14; u < cu1 - 6; u += 28)
+                        tet_fill(screen, u, v + 7, 3, cell - 14,
+                                 Color::Black);
+                }
+            } else {
+                /* Vehicle: body, white windows, wheels. */
+                t.fill(tet_rect(cu0 + 1, v + 4, cu1 - cu0 - 2, cell - 10),
+                       Paint::solid(Color::Black), 6);
+                for (int u = cu0 + 8; u + 10 < cu1 - 4; u += 18)
+                    tet_fill(screen, u, v + 8, 10, 7, Color::White);
+                tet_fill(screen, cu0 + 6, v + cell - 7, 8, 5, Color::Black);
+                if (cu1 - cu0 > 40)
+                    tet_fill(screen, cu1 - 14, v + cell - 7, 8, 5,
+                             Color::Black);
+            }
+        }
+    }
+    /* The frog. */
+    if (s_hop_started && !s_hop.over) {
+        int fu = bu + s_hop.col16 * cell / 16;
+        int fv = bv + s_hop.row * cell;
+        hop_frog(screen, fu + 2, fv + 2, cell - 4);
+    }
+    t.stroke(tet_rect(bu - 3, bv - 3, bw + 6, bh + 6),
+             Paint::solid(Color::Black), 3, 6);
+    /* Tap board = hop up (registered before the card overlay). */
+    screen.frame().hit(tet_rect(bu, bv, bw, bh),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
+    /* Time bar under the board. */
+    int tw = s_hop_started
+                 ? bw * s_hop.time_left / PICCO_HOP_TIME_TICKS : bw;
+    if (tw < 0) tw = 0;
+    if (tw > bw) tw = bw;
+    tet_fill(screen, bu, bv + bh + 12, bw, 10, Color::LightGray);
+    tet_fill(screen, bu, bv + bh + 12, tw, 10, Color::Black);
+    tet_text(screen, bu, bv + bh + 28, 2, "TIME");
+
+    /* Right panel: big direction pad + start/new. */
+    tet_button(screen, 652, 14, 132, 78, "UP", 2, true);
+    tet_button(screen, 640, 104, 70, 78, "<", 0);
+    tet_button(screen, 722, 104, 70, 78, ">", 1);
+    tet_button(screen, 652, 194, 132, 78, "DOWN", 3);
+    tet_button(screen, 640, 284, 152, 78,
+               !s_hop_started || s_hop.over ? "START"
+               : s_hop_paused ? "RESUME" : "PAUSE", 4);
+    tet_button(screen, 640, 374, 152, 78,
+               esp_timer_get_time() < s_hop_new_armed_until_us
+                   ? "SURE?" : "NEW", 5,
+               esp_timer_get_time() < s_hop_new_armed_until_us);
+
+    /* Ready / paused / game-over card over the board. */
+    const char *card = nullptr;
+    if (!s_hop_started) card = "READY";
+    else if (s_hop.over) card = "GAME OVER";
+    else if (s_hop_paused) card = "PAUSED";
+    if (card) {
+        int cu = bu + 55, cv = bv + 140, cw = bw - 110, ch = 110;
+        t.fill(tet_rect(cu, cv, cw, ch), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, cw, ch), Paint::solid(Color::Black), 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 18, 4, card);
+        if (s_hop.over) {
+            snprintf(num, sizeof(num), "SCORE %d", s_hop.score);
+            tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
+            tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                              s_hop_new_best ? "NEW BEST!" : "TAP NEW");
+        } else {
+            tet_text_centered(screen, bu + bw / 2, cv + 58, 2,
+                              s_hop_started ? "TAP RESUME" : "TAP START");
+        }
+    }
+}
+
 /* ─── Words, the toddler game ────────────────────────────────────────────
  * Harry: "Make a toddler word learning game, With dash himself."
  * Portrait, huge everything, one idea per screen. Learn cards: dash
@@ -23653,7 +24014,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -23665,7 +24026,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause();
+        tetris_pause(); hop_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -23684,7 +24045,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -23818,7 +24179,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause();
+    tetris_pause(); hop_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -25239,6 +25600,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_COMICS:     render_comics(screen); break;
     case HUB_REDDIT:     render_reddit(screen); break;
     case HUB_TETRIS:     render_tetris(screen); break;
+    case HUB_HOP:        render_hop(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -25298,7 +25660,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) tetris_pause(); s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -25566,6 +25928,12 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_DOWN) tetris_action(1);
         else tetris_action(2);
         break;
+    case HUB_HOP:
+        /* Side buttons hop left/right (landscape), Select hops up. */
+        if (key == PICCO_KEY_UP) hop_action(0);
+        else if (key == PICCO_KEY_DOWN) hop_action(1);
+        else hop_action(2);
+        break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
          * the learn card. No Search/Favorites shortcuts in here
@@ -25778,7 +26146,7 @@ static void apply_key(int key)
     case HUB_PLAY:
     case HUB_PHOTOS:
     case HUB_JOURNAL: {
-        int n = s_page == HUB_PLAY ? 5 : 3;
+        int n = s_page == HUB_PLAY ? 6 : 3;
         int &hf = hub_focus_ref();
         if (hf < 0 || hf >= n) hf = 0;
         /* Sub-views: Select presses their one button, sides stay. */
@@ -25870,6 +26238,13 @@ static void handle_key(int key, int64_t at_us)
          * wiping the typed text and pointing Back at itself. */
         s_pending_key = 0;
         apply_key(key);
+        return;
+    }
+    if (s_page == HUB_HOP) {
+        s_pending_key = 0;
+        if (key == PICCO_KEY_PREV_CHAPTER) hop_action(3);       /* long Left: down */
+        else if (key == PICCO_KEY_NEXT_CHAPTER) hop_action(2);  /* long Right: up */
+        else apply_key(key);
         return;
     }
     if (s_page == HUB_TETRIS) {
@@ -26649,6 +27024,7 @@ static bool hub_tick_inner(void)
     }
     if (pomo_tick()) return true;   /* Focus counts down off-page too */
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
+    if (s_active && s_page == HUB_HOP && hop_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
@@ -27203,6 +27579,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_TETRIS) {
         if (btn_mask & MUSE_BTN_UP) tetris_action(0);
         else if (btn_mask & MUSE_BTN_DOWN) tetris_action(1);
+    } else if (s_page == HUB_HOP) {
+        if (btn_mask & MUSE_BTN_UP) hop_action(0);
+        else if (btn_mask & MUSE_BTN_DOWN) hop_action(1);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -27294,7 +27673,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -27377,6 +27756,11 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
          * up rotates. */
         if (abs(dy) >= abs(dx)) tetris_action(dy < 0 ? 0 : 1);
         else tetris_action(dx < 0 ? 3 : 2);
+        return true;
+    case HUB_HOP:
+        /* Landscape swipes, portrait deltas (like Tetris). */
+        if (abs(dy) >= abs(dx)) hop_action(dy < 0 ? 0 : 1);
+        else hop_action(dx < 0 ? 3 : 2);
         return true;
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
