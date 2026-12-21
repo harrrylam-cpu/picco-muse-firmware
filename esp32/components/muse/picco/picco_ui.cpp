@@ -32,6 +32,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_tetris.h"
 #include "picco_hop.h"
 #include "picco_mine.h"
+#include "picco_2048.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
@@ -181,6 +182,7 @@ enum HubPage {
     HUB_JOURNAL,   /* Journal: Highlights/Notes/Stats (Apps) */
     HUB_HOP,       /* Hop Frog landscape game (Play + Apps tile) */
     HUB_MINE,      /* Minesweeper landscape game (Play + Apps tile) */
+    HUB_2048,      /* 2048 landscape game (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1381,6 +1383,22 @@ static void mine_pause(void);
 static void mine_action(int row);
 static void render_mine(Screen &screen);
 static bool mine_tick(void);
+
+/* 2048 (landscape): logic in picco_2048.h; this page owns the
+ * NVS best + saved board (resume across sleep/exit/reboot). */
+static picco_2048_t s_2048;
+static bool s_2048_started = false;
+static int s_2048_best = 0;
+static bool s_2048_best_dirty = false;
+static bool s_2048_no_save = false;
+static bool s_2048_new_best = false;
+static int64_t s_2048_new_armed_until_us = 0;
+static char s_2048_msg[24] = "";
+static int64_t s_2048_msg_until_us = 0;
+static void open_2048(void);
+static void g2048_pause(void);
+static void g2048_action(int row);
+static void render_2048(Screen &screen);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -8220,6 +8238,10 @@ static void scan_apps_inner(void)
     min.path[0] = '\0';
     strlcpy(min.name, "Minesweeper", sizeof(min.name));
     strlcpy(min.type, "mine", sizeof(min.type));
+    AppEntry &g24 = s_apps[s_app_count++];
+    g24.path[0] = '\0';
+    strlcpy(g24.name, "2048", sizeof(g24.name));
+    strlcpy(g24.type, "2048", sizeof(g24.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8495,6 +8517,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "tetris") == 0) { open_tetris(); return true; }
     if (builtin && strcmp(s_apps[i].type, "hop") == 0) { open_hop(); return true; }
     if (builtin && strcmp(s_apps[i].type, "mine") == 0) { open_mine(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "2048") == 0) { open_2048(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -8705,6 +8728,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "hop") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "mine") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "2048") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9462,6 +9486,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_TETRIS) { tetris_action(row); return; }
     if (s_page == HUB_HOP) { hop_action(row); return; }
     if (s_page == HUB_MINE) { mine_action(row); return; }
+    if (s_page == HUB_2048) { g2048_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15505,7 +15530,7 @@ static void hub_child_used(const char *type, const char *label,
     s_current_sub_return = hub;
 }
 struct HubRow { const char *type; const char *name; const char *sub; };
-static const HubRow PLAY_ROWS[7] = {
+static const HubRow PLAY_ROWS[8] = {
     {"tetris", "Tetris", "Landscape blocks"},
     {"words", "Words", "Toddler words with dash"},
     {"cantonese", "Cantonese", "Lessons with dash"},
@@ -15513,16 +15538,17 @@ static const HubRow PLAY_ROWS[7] = {
     {"puzzle", "Daily Puzzle", "One puzzle a day"},
     {"hop", "Hop Frog", "Cross road and river"},
     {"mine", "Minesweeper", "Flag the mines"},
+    {"2048", "2048", "Merge dash tiles"},
 };
-static int s_play_order[7] = {0, 1, 2, 3, 4, 5, 6};
+static int s_play_order[8] = {0, 1, 2, 3, 4, 5, 6, 7};
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
 static void open_play(void)
 {
-    uint16_t counts[7];
-    for (int i = 0; i < 7; i++)
+    uint16_t counts[8];
+    for (int i = 0; i < 8; i++)
         counts[i] = app_uses_get(hub_type_hash(PLAY_ROWS[i].type));
-    picco_hub_most_used_order(counts, 7, s_play_order);
+    picco_hub_most_used_order(counts, 8, s_play_order);
     enter_page(HUB_PLAY);   /* keep focus row across visits */
 }
 static void render_hub_rows(Screen &screen, const char *title,
@@ -15541,7 +15567,7 @@ static void render_hub_rows(Screen &screen, const char *title,
 }
 static void render_play(Screen &screen)
 {
-    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 7);
+    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, 8);
 }
 static bool hub_open_child(const char *type)
 {
@@ -15556,6 +15582,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "mine") == 0) {
         hub_child_used(type, "Minesweeper", HUB_PLAY, "play", "Play");
         open_mine(); return true;
+    }
+    if (strcmp(type, "2048") == 0) {
+        hub_child_used(type, "2048", HUB_PLAY, "play", "Play");
+        open_2048(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -15592,7 +15622,7 @@ static bool hub_open_child(const char *type)
 }
 static void play_action(int row)
 {
-    if (row < 0 || row >= 7) return;
+    if (row < 0 || row >= 8) return;
     s_play_focus = row;
     hub_open_child(PLAY_ROWS[s_play_order[row]].type);
 }
@@ -17091,7 +17121,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -17558,7 +17588,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -22407,6 +22437,225 @@ static void render_mine(Screen &screen)
     }
 }
 
+/* ─── 2048, landscape ──────────────────────────────────────────────────
+ * Harry's pick, generic, dash tiles. Board left (104 px tiles,
+ * misclick-safe), score/best/dash + big direction pad right.
+ * Rows: 0 left  1 right  2 up  3 down  4 undo  5 new  6 exit.
+ * Swipe slides (Hop Frog mapping), side buttons left/right,
+ * Select/long Right up, long Left down. Board + best persist in
+ * NVS: sleep/exit/reboot resume the same game. Win at 2048 and
+ * keep going; New mid-game needs a second tap (SURE?). */
+static void g2048_save(void)
+{
+    if (s_2048_started && s_2048.score > s_2048_best) {
+        s_2048_best = s_2048.score;
+        s_2048_new_best = true;
+        s_2048_best_dirty = true;
+    }
+    if (s_2048_no_save) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        if (s_2048_best_dirty) {
+            err = nvs_set_i32(h, "g2048_hi", s_2048_best);
+            if (err == ESP_OK) s_2048_best_dirty = false;
+        }
+        if (err == ESP_OK && s_2048_started) {
+            uint8_t buf[PICCO_2048_SAVE_SIZE];
+            picco_2048_pack(&s_2048, buf, sizeof(buf));
+            err = nvs_set_blob(h, "g2048_bd", buf, sizeof(buf));
+        }
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "2048 save failed: %s",
+                 esp_err_to_name(err));
+}
+static void g2048_pause(void) { g2048_save(); }
+
+static void g2048_new_game(void)
+{
+    g2048_save();   /* bank a mid-game best before discarding it */
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0x2048u;
+    picco_2048_init(&s_2048, seed);
+    s_2048_started = true;
+    s_2048_new_best = false;
+    s_2048_new_armed_until_us = 0;
+    s_2048_msg[0] = '\0';
+    g2048_save();
+    request_draw();
+}
+static void open_2048(void)
+{
+    /* Best + board load retried on entry, like Hop Frog: a load
+     * hiccup must not let a lower RAM best (or a fresh board)
+     * overwrite the stored one. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        int32_t hi = 0;
+        esp_err_t e1 = nvs_get_i32(h, "g2048_hi", &hi);
+        uint8_t buf[PICCO_2048_SAVE_SIZE];
+        size_t len = sizeof(buf);
+        esp_err_t e2 = nvs_get_blob(h, "g2048_bd", buf, &len);
+        nvs_close(h);
+        bool ok1 = e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND;
+        bool ok2 = e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND;
+        if (ok1 && ok2) {
+            int best = hi > 100000000 ? 100000000 : hi > 0 ? (int)hi : 0;
+            s_2048_no_save = false;
+            if (best >= s_2048_best) {
+                s_2048_best = best;
+                s_2048_best_dirty = false;
+            }
+            if (!s_2048_started && e2 == ESP_OK) {
+                uint32_t seed = (uint32_t)esp_timer_get_time() ^ 0x2048u;
+                if (picco_2048_unpack(&s_2048, buf, (int)len, seed))
+                    s_2048_started = true;   /* resume saved board */
+            }
+            if (s_2048_best_dirty) g2048_save();
+        } else {
+            s_2048_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_2048_no_save = false;
+        if (s_2048_best_dirty) g2048_save();
+    } else {
+        s_2048_no_save = true;
+    }
+    if (!s_2048_started) g2048_new_game();
+    enter_page(HUB_2048);
+}
+static void g2048_action(int row)
+{
+    if (s_page != HUB_2048) return;
+    if (row == 6) { go_back(); return; }              /* Exit */
+    if (row == 5) {                                   /* New */
+        if (s_2048_started && !s_2048.over && s_2048.moves > 0 &&
+            esp_timer_get_time() >= s_2048_new_armed_until_us) {
+            s_2048_new_armed_until_us = esp_timer_get_time() + 4000000;
+            request_draw();
+            return;
+        }
+        g2048_new_game();
+        return;
+    }
+    if (row == 4) {                                   /* Undo */
+        if (s_2048_started && picco_2048_undo(&s_2048)) {
+            s_2048_msg[0] = '\0';
+            g2048_save();
+            request_draw();
+        }
+        return;
+    }
+    if (row < 0 || row > 3 || !s_2048_started) return;
+    if (s_2048.over) return;
+    int ev = picco_2048_move(&s_2048, row);
+    if (!ev) return;   /* stuck direction: no spawn, no redraw */
+    if (ev & PICCO_2048_EV_WIN) {
+        strlcpy(s_2048_msg, "2048! KEEP GOING", sizeof(s_2048_msg));
+        s_2048_msg_until_us = esp_timer_get_time() + 4000000;
+    } else if (ev & PICCO_2048_EV_OVER) {
+        s_2048_msg[0] = '\0';
+    }
+    g2048_save();
+    request_draw();
+}
+/* dash tile face: ink-drop dash scaled to the tile, eyes + smile.
+ * Bigger tiles get a bigger dash behind the number. */
+static void g2048_dash(Screen &screen, int u, int v, int s, Color ink)
+{
+    auto &t = screen.frame().target();
+    tet_fill(screen, u + s / 2 - 2, v, 5, s / 4, ink);
+    t.fill(tet_rect(u + 2, v + s / 5, s - 4, s - s / 5),
+           Paint::solid(ink), (uint8_t)(s / 3));
+}
+static void render_2048(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+    char num[24];
+
+    /* Board: 4x4 of 104 px tiles with 8 px gaps. */
+    const int cell = 104, gap = 8, bu = 20, bv = 20;
+    const int bw = 4 * cell + 3 * gap;   /* 440 */
+    tet_fill(screen, bu - 8, bv - 8, bw + 16, bw + 16, Color::DarkGray);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {
+            int u = bu + x * (cell + gap), v = bv + y * (cell + gap);
+            int e = s_2048_started ? s_2048.cell[y * 4 + x] : 0;
+            if (!e) {
+                t.fill(tet_rect(u, v, cell, cell),
+                       Paint::solid(Color::LightGray), 10);
+                continue;
+            }
+            /* Shade deepens with value; 2048+ is black with a
+             * white dash. Number always readable on top. */
+            Color bg = e <= 2 ? Color::White
+                     : e <= 5 ? Color::LightGray
+                     : e <= 8 ? Color::DarkGray : Color::Black;
+            Color ink = e >= 6 ? Color::White : Color::Black;
+            t.fill(tet_rect(u, v, cell, cell), Paint::solid(bg), 10);
+            t.stroke(tet_rect(u, v, cell, cell),
+                     Paint::solid(Color::Black), 3, 10);
+            if (e >= 11)   /* the prize tile carries dash himself */
+                g2048_dash(screen, u + 22, v + 8, 60, Color::White);
+            snprintf(num, sizeof(num), "%d", picco_2048_value(e));
+            int scale = strlen(num) <= 2 ? 9 : strlen(num) == 3 ? 8 : 7;
+            tet_text_centered(screen, u + cell / 2,
+                              v + (cell - 5 * scale) / 2 + (e >= 11 ? 18 : 0),
+                              scale, num,
+                              e >= 11 ? Color::Black : ink);
+        }
+
+    /* Right panel: title, score, best, dash, pad, undo/new/exit. */
+    const int px = 492, pw = 288;
+    tet_text_centered(screen, px + pw / 2, 16, 7, "2048");
+    tet_text(screen, px, 62, 2, "SCORE");
+    snprintf(num, sizeof(num), "%d", s_2048_started ? s_2048.score : 0);
+    tet_text(screen, px + 76, 56, 4, num);
+    tet_text(screen, px + 168, 62, 2, "BEST");
+    snprintf(num, sizeof(num), "%d", s_2048_best);
+    tet_text(screen, px + 168, 82, 3, num);
+    if (s_2048_msg[0] &&
+        esp_timer_get_time() < s_2048_msg_until_us)
+        tet_text_centered(screen, px + pw / 2, 112, 3, s_2048_msg);
+    else
+        tet_text_centered(screen, px + pw / 2, 112, 2,
+                          "SWIPE OR TAP PAD");
+    /* Direction pad: cross of 88 px buttons, 8 px spacing. */
+    tet_button(screen, px + 100, 140, 88, 72, "UP", 2, true);
+    tet_button(screen, px + 4, 220, 88, 72, "<", 0);
+    tet_button(screen, px + 100, 220, 88, 72, "DOWN", 3);
+    tet_button(screen, px + 196, 220, 88, 72, ">", 1);
+    tet_button(screen, px, 304, 140, 64, "UNDO", 4,
+               s_2048_started && s_2048.can_undo);
+    tet_button(screen, px + 148, 304, 140, 64,
+               esp_timer_get_time() < s_2048_new_armed_until_us
+                   ? "SURE?" : "NEW", 5,
+               esp_timer_get_time() < s_2048_new_armed_until_us);
+    tet_button(screen, px, 380, pw, 64, "EXIT", 6);
+
+    /* Game-over card over the board; pad/buttons stay live. */
+    if (s_2048_started && s_2048.over) {
+        int cu = bu + bw / 2 - 170, cv = bv + bw / 2 - 60;
+        t.fill(tet_rect(cu, cv, 340, 120), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, 340, 120), Paint::solid(Color::Black),
+                 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 14, 4, "GAME OVER");
+        snprintf(num, sizeof(num), "SCORE %d", s_2048.score);
+        tet_text_centered(screen, bu + bw / 2, cv + 50, 3, num);
+        tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                          s_2048_new_best ? "NEW BEST! TAP NEW"
+                                          : "TAP NEW OR UNDO");
+        /* Card tap = new game, registered last so it wins its area. */
+        screen.frame().hit(tet_rect(cu, cv, 340, 120),
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 5));
+    }
+}
+
 /* ─── Words, the toddler game ────────────────────────────────────────────
  * Harry: "Make a toddler word learning game, With dash himself."
  * Portrait, huge everything, one idea per screen. Learn cards: dash
@@ -24335,7 +24584,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -24347,7 +24596,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -24366,7 +24615,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -24500,7 +24749,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -25923,6 +26172,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_TETRIS:     render_tetris(screen); break;
     case HUB_HOP:        render_hop(screen); break;
     case HUB_MINE:       render_mine(screen); break;
+    case HUB_2048:       render_2048(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -25982,7 +26232,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -26261,6 +26511,13 @@ static void apply_key(int key)
         if (key == PICCO_KEY_SELECT) mine_action(2);
         else mine_action(1);
         break;
+    case HUB_2048:
+        /* Side buttons slide left/right (landscape), Select up.
+         * Down is swipe/pad only, like Hop Frog's hop. */
+        if (key == PICCO_KEY_UP) g2048_action(0);
+        else if (key == PICCO_KEY_DOWN) g2048_action(1);
+        else g2048_action(2);
+        break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
          * the learn card. No Search/Favorites shortcuts in here
@@ -26473,7 +26730,7 @@ static void apply_key(int key)
     case HUB_PLAY:
     case HUB_PHOTOS:
     case HUB_JOURNAL: {
-        int n = s_page == HUB_PLAY ? 7 : 3;
+        int n = s_page == HUB_PLAY ? 8 : 3;
         int &hf = hub_focus_ref();
         if (hf < 0 || hf >= n) hf = 0;
         /* Sub-views: Select presses their one button, sides stay. */
@@ -26581,6 +26838,13 @@ static void handle_key(int key, int64_t at_us)
         s_pending_key = 0;
         if (key == PICCO_KEY_PREV_CHAPTER) tetris_action(2);
         else if (key == PICCO_KEY_NEXT_CHAPTER) tetris_action(3);
+        else apply_key(key);
+        return;
+    }
+    if (s_page == HUB_2048) {
+        s_pending_key = 0;
+        if (key == PICCO_KEY_PREV_CHAPTER) g2048_action(3);       /* long Left: down */
+        else if (key == PICCO_KEY_NEXT_CHAPTER) g2048_action(2);  /* long Right: up */
         else apply_key(key);
         return;
     }
@@ -27912,6 +28176,9 @@ void picco_hub_on_button(unsigned btn_mask)
         else if (btn_mask & MUSE_BTN_DOWN) hop_action(1);
     } else if (s_page == HUB_MINE) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) mine_action(1);
+    } else if (s_page == HUB_2048) {
+        if (btn_mask & MUSE_BTN_UP) g2048_action(0);
+        else if (btn_mask & MUSE_BTN_DOWN) g2048_action(1);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -28003,7 +28270,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -28094,6 +28361,11 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
+    case HUB_2048:
+        /* Same portrait->landscape mapping as Hop Frog. */
+        if (abs(dy) >= abs(dx)) g2048_action(dy < 0 ? 0 : 1);
+        else g2048_action(dx < 0 ? 3 : 2);
+        return true;
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
         return true;
