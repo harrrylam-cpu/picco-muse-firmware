@@ -1950,6 +1950,7 @@ static HubPage s_app_return = HUB_APPS;
 static HubPage s_sub_return = HUB_APPS; /* hub child Back target */
 static HubPage s_md_return = HUB_HOME;   /* MangaDex Back target */
 static HubPage s_stats_return = HUB_APPS;
+static HubPage s_highlights_return = HUB_APPS; /* reader menu / Journal / Apps */
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
 static uint32_t s_store_seq_drawn = 0;
 static cJSON *s_app;                        /* the running app's JSON */
@@ -8294,7 +8295,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "says") == 0) { open_says(false); return true; }
     if (builtin && strcmp(s_apps[i].type, "puzzle") == 0) { open_puzzle(true); return true; }
     if (builtin && strcmp(s_apps[i].type, "draw") == 0) { open_draw(); return true; }
-    if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { open_highlights(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "highlights") == 0) { s_highlights_return = HUB_APPS; open_highlights(); return true; }
     if (builtin && strcmp(s_apps[i].type, "stats") == 0) { s_stats_return = HUB_APPS; open_stats(); return true; }
     if (builtin && strcmp(s_apps[i].type, "maps") == 0) { open_maps(); return true; }
     if (builtin && strcmp(s_apps[i].type, "askreddit") == 0) { open_reddit(PICCO_REDDIT_ASK); return true; }
@@ -9333,7 +9334,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     }
     if (s_page == HUB_TEXT_READ && s_rmenu) {   /* reader menu extra rows */
         if (row == 0) highlight_current_page();
-        else if (row == 1) open_highlights();
+        else if (row == 1) { s_highlights_return = HUB_TEXT_READ; open_highlights(); }
         else if (row == 2) translate_page(true);
         else if (row == 3) translate_page(false);
         return;
@@ -15339,6 +15340,7 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "highlights") == 0) {
         hub_child_used(type, "Highlights", HUB_JOURNAL, "journal",
                        "Journal");
+        s_highlights_return = HUB_JOURNAL;
         open_highlights(); return true;
     }
     if (strcmp(type, "stats") == 0) {
@@ -23511,6 +23513,15 @@ static void go_back(void)
         stocks_save();
         if (s_page == HUB_STATS && s_stats_return == HUB_SETTINGS) {
             enter_page(HUB_SETTINGS);
+            return;
+        }
+        if (s_page == HUB_HIGHLIGHTS) {
+            /* Back = where Highlights was opened from: the book page
+             * (reader menu), Journal, or Apps -- never a stale hub. */
+            HubPage back = s_highlights_return;
+            s_highlights_return = HUB_APPS;
+            s_sub_return = HUB_APPS;
+            enter_page(back);
             return;
         }
         if ((s_page == HUB_TETRIS || s_page == HUB_WORDS ||
