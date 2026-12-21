@@ -45,6 +45,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_mem.h"
 #include "picco_climb.h"
 #include "picco_bubble.h"
+#include "picco_bomber.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -219,6 +220,7 @@ enum HubPage {
     HUB_MM,        /* Memory Match pairs landscape (Play + Apps tile) */
     HUB_CLIMB,     /* Barrel Climb ladders landscape (Play + Apps tile) */
     HUB_BUBBLE,    /* Bubble Trap platformer landscape (Play + Apps tile) */
+    HUB_BOMBER,    /* Bomber maze landscape (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1619,6 +1621,23 @@ static void bubble_pause(void);
 static void bubble_action(int row);
 static void render_bubble(Screen &screen);
 static bool bubble_tick(void);
+
+/* Bomber (landscape): logic in picco_bomber.h. */
+static EXT_RAM_BSS_ATTR picco_bomber_t s_bomber;
+static bool s_bomber_started = false;
+static bool s_bomber_paused = true;
+static bool s_bomber_no_save = false;
+static bool s_bomber_new_best = false;
+static int s_bomber_best = 0;
+static int64_t s_bomber_next_us = 0;
+static int64_t s_bomber_msg_until_us = 0;
+static int64_t s_bomber_new_armed_until_us = 0;
+static char s_bomber_msg[24] = "";
+static void open_bomber(void);
+static void bomber_pause(void);
+static void bomber_action(int row);
+static void render_bomber(Screen &screen);
+static bool bomber_tick(void);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -8620,6 +8639,10 @@ static void scan_apps_inner(void)
     bb.path[0] = '\0';
     strlcpy(bb.name, "Bubble Trap", sizeof(bb.name));
     strlcpy(bb.type, "bubble", sizeof(bb.type));
+    AppEntry &bm = s_apps[s_app_count++];
+    bm.path[0] = '\0';
+    strlcpy(bm.name, "Bomber", sizeof(bm.name));
+    strlcpy(bm.type, "bomber", sizeof(bm.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8909,6 +8932,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "memory") == 0) { open_mm(); return true; }
     if (builtin && strcmp(s_apps[i].type, "climb") == 0) { open_climb(); return true; }
     if (builtin && strcmp(s_apps[i].type, "bubble") == 0) { open_bubble(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "bomber") == 0) { open_bomber(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9133,6 +9157,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "memory") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "climb") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "bubble") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "bomber") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9914,6 +9939,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_MM) { mm_action(row); return; }
     if (s_page == HUB_CLIMB) { climb_action(row); return; }
     if (s_page == HUB_BUBBLE) { bubble_action(row); return; }
+    if (s_page == HUB_BOMBER) { bomber_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15960,7 +15986,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 21
+#define PLAY_ROW_COUNT 22
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -15984,8 +16010,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"memory", "Memory", "Match the dash pairs"},
     {"climb", "Barrel Climb", "Climb ladders, jump barrels"},
     {"bubble", "Bubble Trap", "Trap critters in bubbles"},
+    {"bomber", "Bomber", "Blast blocks, find the door"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16108,6 +16135,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "bubble") == 0) {
         hub_child_used(type, "Bubble Trap", HUB_PLAY, "play", "Play");
         open_bubble(); return true;
+    }
+    if (strcmp(type, "bomber") == 0) {
+        hub_child_used(type, "Bomber", HUB_PLAY, "play", "Play");
+        open_bomber(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -17657,7 +17688,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18124,7 +18155,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -27252,6 +27283,393 @@ static void render_bubble(Screen &screen)
     }
 }
 
+
+/* ─── Bomber, landscape ────────────────────────────────────────────
+ * Harry's bomber-grid pick, generic name/art: dash drops bombs
+ * in a pillar maze, blasts blocks for powerups + the exit door,
+ * clears critters, steps through the door. Board centre,
+ * score/lives left, big pad right (misclick-proof >=64 px).
+ * Tick 280 ms stepped; tapped direction keeps walking, tap it
+ * again to stop. Bomb fuse counts down on the bomb itself.
+ * Rows: 0 Left 1 Right 2 Up 3 Down 4 Bomb 5 Start/Pause
+ *       6 New 7 Exit 8 board tap = Bomb
+ * Side buttons left/right, Select bomb, long Left up,
+ * long Right down; swipes move that way. Save/resume. */
+#define BOMBER_TICK_MS 280
+
+static void bomber_save(void)
+{
+    if (s_bomber_no_save || !s_bomber_started) return;
+    if (s_bomber.score > s_bomber_best) {
+        s_bomber_best = s_bomber.score;
+        s_bomber_new_best = true;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_BOMBER_SAVE_LEN];
+        int len = picco_bomber_pack(&s_bomber, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "bomber_game", buf, (size_t)len);
+        if (err == ESP_OK)
+            err = nvs_set_i32(h, "bomber_hi", s_bomber_best);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "bomber save failed: %s",
+                 esp_err_to_name(err));
+}
+static void bomber_pause(void)
+{
+    if (s_bomber_started && !s_bomber.over) s_bomber_paused = true;
+    bomber_save();
+}
+static void bomber_new_game(void)
+{
+    bomber_save();
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0xB04B3u;
+    picco_bomber_init(&s_bomber, seed);
+    s_bomber_started = true;
+    s_bomber_new_best = false;
+    s_bomber_paused = false;
+    s_bomber_new_armed_until_us = 0;
+    s_bomber_msg[0] = '\0';
+    s_bomber_next_us = esp_timer_get_time() + BOMBER_TICK_MS * 1000;
+    bomber_save();
+    request_draw();
+}
+static void open_bomber(void)
+{
+    /* Load saved game + best; a hiccup must not let RAM state
+     * overwrite the stored one (load-hiccup no-save guard). */
+    if (!s_bomber_started) {
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            uint8_t buf[PICCO_BOMBER_SAVE_LEN];
+            size_t len = sizeof(buf);
+            esp_err_t e = nvs_get_blob(h, "bomber_game", buf, &len);
+            int32_t hi = 0;
+            esp_err_t e2 = nvs_get_i32(h, "bomber_hi", &hi);
+            nvs_close(h);
+            if ((e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) &&
+                (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND)) {
+                s_bomber_no_save = false;
+                if (hi > s_bomber_best && hi <= 100000000)
+                    s_bomber_best = (int)hi;
+                picco_bomber_t saved;
+                if (e == ESP_OK &&
+                    picco_bomber_unpack(&saved, buf, (int)len)) {
+                    s_bomber = saved;
+                    s_bomber_started = true;
+                }
+            } else {
+                s_bomber_no_save = true;
+            }
+        } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+            s_bomber_no_save = false;
+        } else {
+            s_bomber_no_save = true;
+        }
+        if (!s_bomber_started) picco_bomber_init(&s_bomber, 0xB04B3u);
+    }
+    s_bomber_paused = true;   /* always land paused: tap START */
+    enter_page(HUB_BOMBER);
+}
+static void bomber_after(int ev)
+{
+    if (ev & PICCO_BOMBER_EV_LEVEL) {
+        strlcpy(s_bomber_msg, "LEVEL CLEAR!", sizeof(s_bomber_msg));
+        s_bomber_msg_until_us = esp_timer_get_time() + 2500000;
+        bomber_save();
+    } else if (ev & PICCO_BOMBER_EV_DIED) {
+        strlcpy(s_bomber_msg, s_bomber.over ? "OH NO!" : "OUCH!",
+                sizeof(s_bomber_msg));
+        s_bomber_msg_until_us = esp_timer_get_time() + 2500000;
+        bomber_save();
+    } else if (ev & PICCO_BOMBER_EV_DOOR) {
+        strlcpy(s_bomber_msg,
+                picco_bomber_enemies_left(&s_bomber) == 0
+                    ? "DOOR OPEN! GO!" : "DOOR FOUND!",
+                sizeof(s_bomber_msg));
+        s_bomber_msg_until_us = esp_timer_get_time() + 2500000;
+        bomber_save();
+    } else if (ev & PICCO_BOMBER_EV_KILL &&
+               picco_bomber_enemies_left(&s_bomber) == 0) {
+        strlcpy(s_bomber_msg,
+                s_bomber.door_open ? "DOOR OPEN! GO!" : "FIND THE DOOR",
+                sizeof(s_bomber_msg));
+        s_bomber_msg_until_us = esp_timer_get_time() + 2500000;
+        bomber_save();
+    } else if (ev & PICCO_BOMBER_EV_POWER) {
+        strlcpy(s_bomber_msg, "POWER UP!", sizeof(s_bomber_msg));
+        s_bomber_msg_until_us = esp_timer_get_time() + 1500000;
+        bomber_save();
+    }
+    request_draw();
+}
+static void bomber_action(int row)
+{
+    if (s_page != HUB_BOMBER) return;
+    if (row == 7) { bomber_pause(); go_back(); return; }
+    if (row == 6) {                               /* New */
+        if (s_bomber_started && !s_bomber.over && s_bomber.score > 0 &&
+            esp_timer_get_time() >= s_bomber_new_armed_until_us) {
+            s_bomber_new_armed_until_us = esp_timer_get_time() + 4000000;
+            strlcpy(s_bomber_msg, "NEW AGAIN?", sizeof(s_bomber_msg));
+            s_bomber_msg_until_us = s_bomber_new_armed_until_us;
+            request_draw();
+            return;
+        }
+        bomber_new_game();
+        return;
+    }
+    if (row == 5) {                               /* Start/Pause */
+        if (!s_bomber_started || s_bomber.over) {
+            bomber_new_game(); return;
+        }
+        s_bomber_paused = !s_bomber_paused;
+        if (!s_bomber_paused)
+            s_bomber_next_us = esp_timer_get_time() +
+                               BOMBER_TICK_MS * 1000;
+        else
+            bomber_save();
+        request_draw();
+        return;
+    }
+    if (!s_bomber_started || s_bomber.over) {
+        bomber_new_game(); return;
+    }
+    if (s_bomber_paused) {                        /* tap resumes only */
+        s_bomber_paused = false;
+        s_bomber_next_us = esp_timer_get_time() + BOMBER_TICK_MS * 1000;
+        request_draw();
+        return;
+    }
+    int ev = 0;
+    if (row == 0) ev = picco_bomber_dir(&s_bomber, PICCO_BOMBER_LEFT);
+    else if (row == 1) ev = picco_bomber_dir(&s_bomber, PICCO_BOMBER_RIGHT);
+    else if (row == 2) ev = picco_bomber_dir(&s_bomber, PICCO_BOMBER_UP);
+    else if (row == 3) ev = picco_bomber_dir(&s_bomber, PICCO_BOMBER_DOWN);
+    else if (row == 4 || row == 8) ev = picco_bomber_bomb(&s_bomber);
+    if (ev) bomber_after(ev);
+    else request_draw();   /* dead tap still answers with a redraw */
+}
+static bool bomber_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    bool msg_gone = false;
+    if (s_bomber_msg[0] && now > s_bomber_msg_until_us) {
+        s_bomber_msg[0] = '\0';
+        msg_gone = true;
+    }
+    if (!s_bomber_started || s_bomber_paused || s_bomber.over)
+        return msg_gone;
+    if (now < s_bomber_next_us) return msg_gone;
+    int ev = picco_bomber_tick(&s_bomber);
+    s_bomber_next_us = now + BOMBER_TICK_MS * 1000;
+    bomber_after(ev);
+    return true;
+}
+
+static void render_bomber(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    const int cell_w = 34, cell_h = 40;
+    const int bu = 164, bw = PICCO_BOMBER_COLS * cell_w;
+    const int top = 16;
+    auto px = [&](int x16) { return bu + x16 * cell_w / 16; };
+    auto py = [&](int y16) { return top + y16 * cell_h / 16; };
+
+    /* Left panel. */
+    tet_text(screen, 14, 16, 4, "BOMBER");
+    char num[24];
+    tet_text(screen, 14, 52, 2, "SCORE");
+    snprintf(num, sizeof(num), "%d",
+             s_bomber_started ? s_bomber.score : 0);
+    tet_text(screen, 14, 68, 4, num);
+    tet_text(screen, 14, 102, 2, "BEST");
+    snprintf(num, sizeof(num), "%d", s_bomber_best);
+    tet_text(screen, 14, 118, 3, num);
+    tet_text(screen, 92, 102, 2, "LEVEL");
+    snprintf(num, sizeof(num), "%d",
+             s_bomber_started ? s_bomber.level : 1);
+    tet_text(screen, 92, 118, 3, num);
+    tet_text(screen, 14, 146, 2, "LIVES");
+    int lives = s_bomber_started ? s_bomber.lives : 3;
+    for (int i = 0; i < lives && i < 5; i++)
+        climb_dash(screen, 14 + i * 30, 162, 26, 1);
+    int left = s_bomber_started
+                   ? picco_bomber_enemies_left(&s_bomber) : 0;
+    tet_text(screen, 14, 202, 2, "CRITTERS");
+    snprintf(num, sizeof(num), "%d", left);
+    tet_text(screen, 14, 218, 4, num);
+    if (s_bomber_started) {
+        snprintf(num, sizeof(num), "BOMB x%d", s_bomber.max_bombs);
+        tet_text(screen, 14, 252, 2, num);
+        snprintf(num, sizeof(num), "FIRE %d SPD %d", s_bomber.fire,
+                 s_bomber.speed);
+        tet_text(screen, 14, 268, 2, num);
+    }
+    if (s_bomber_msg[0]) tet_text(screen, 14, 292, 2, s_bomber_msg);
+    else {
+        tet_text(screen, 14, 288, 2, "BLAST BLOCKS");
+        tet_text(screen, 14, 304, 2, "FIND DOOR");
+        tet_text(screen, 14, 320, 2, "TAP DIR AGAIN");
+        tet_text(screen, 14, 336, 2, "TO STOP");
+    }
+    tet_button(screen, 14, 396, 132, 64, "EXIT", 7);
+
+    /* Maze cells. */
+    if (s_bomber_started) {
+        for (int y = 0; y < PICCO_BOMBER_ROWS; y++)
+            for (int x = 0; x < PICCO_BOMBER_COLS; x++) {
+                int ci = y * PICCO_BOMBER_COLS + x;
+                int u = bu + x * cell_w, v = top + y * cell_h;
+                int c = s_bomber.cells[ci];
+                if (c == PICCO_BOMBER_PILLAR) {
+                    t.fill(tet_rect(u + 1, v + 1, cell_w - 2,
+                                    cell_h - 2),
+                           Paint::solid(Color::Black), 4);
+                    tet_fill(screen, u + 8, v + 8, 6, 6, Color::White);
+                } else if (c == PICCO_BOMBER_BLOCK) {
+                    t.fill(tet_rect(u + 1, v + 1, cell_w - 2,
+                                    cell_h - 2),
+                           Paint::solid(Color::LightGray), 4);
+                    t.stroke(tet_rect(u + 1, v + 1, cell_w - 2,
+                                      cell_h - 2),
+                             Paint::solid(Color::Black), 2, 4);
+                    tet_fill(screen, u + 6, v + cell_h / 2 - 2,
+                             cell_w - 12, 4, Color::DarkGray);
+                } else {
+                    tet_fill(screen, u + cell_w / 2 - 1,
+                             v + cell_h / 2 - 1, 3, 3,
+                             Color::LightGray);
+                    /* Revealed door. */
+                    if (s_bomber.door_open && x == s_bomber.door_x &&
+                        y == s_bomber.door_y) {
+                        bool unlocked = left == 0;
+                        t.fill(tet_rect(u + 5, v + 3, cell_w - 10,
+                                        cell_h - 6),
+                               Paint::solid(unlocked ? Color::Black
+                                                     : Color::DarkGray),
+                               8);
+                        tet_fill(screen, u + cell_w - 13,
+                                 v + cell_h / 2 - 3, 6, 6,
+                                 Color::White);
+                        if (unlocked)
+                            tet_fill(screen, u + 10, v + 8, 8, 8,
+                                     Color::White);
+                    }
+                    /* Revealed powerup: badge + letter. */
+                    int p = s_bomber.power[ci];
+                    if (p != PICCO_BOMBER_POW_NONE) {
+                        t.fill(tet_rect(u + 4, v + 6, cell_w - 8,
+                                        cell_h - 12),
+                               Paint::solid(Color::White), 8);
+                        t.stroke(tet_rect(u + 4, v + 6, cell_w - 8,
+                                          cell_h - 12),
+                                 Paint::solid(Color::Black), 3, 8);
+                        const char *lab =
+                            p == PICCO_BOMBER_POW_BOMB ? "B"
+                            : p == PICCO_BOMBER_POW_FIRE ? "F"
+                            : p == PICCO_BOMBER_POW_SPEED ? "S" : "+";
+                        tet_text_centered(screen, u + cell_w / 2,
+                                          v + cell_h / 2 - 8, 3, lab);
+                    }
+                }
+                /* Flames over everything in the cell. */
+                if (s_bomber.flame[ci] > 0) {
+                    t.fill(tet_rect(u + 1, v + 1, cell_w - 2,
+                                    cell_h - 2),
+                           Paint::solid(s_bomber.flame[ci] >= 2
+                                            ? Color::Black
+                                            : Color::DarkGray),
+                           6);
+                    tet_fill(screen, u + cell_w / 2 - 5,
+                             v + cell_h / 2 - 5, 10, 10, Color::White);
+                }
+            }
+        /* Bombs: black ball, fuse countdown on it, ring when close. */
+        for (int i = 0; i < PICCO_BOMBER_BOMBS; i++) {
+            const picco_bomber_bomb_t *b = &s_bomber.bombs[i];
+            if (!b->active) continue;
+            int u = bu + b->x * cell_w, v = top + b->y * cell_h;
+            if (b->fuse <= 3)
+                t.stroke(tet_rect(u + 1, v + 3, cell_w - 2,
+                                  cell_h - 6),
+                         Paint::solid(Color::Black), 3, 10);
+            t.fill(tet_rect(u + 5, v + 8, cell_w - 10, cell_h - 14),
+                   Paint::solid(Color::Black), 12);
+            tet_fill(screen, u + cell_w / 2 - 2, v + 3, 4, 7,
+                     Color::Black);
+            snprintf(num, sizeof(num), "%d", b->fuse);
+            tet_text_centered(screen, u + cell_w / 2,
+                              v + cell_h / 2 - 6, 2, num, Color::White);
+        }
+        /* Critters. */
+        for (int i = 0; i < PICCO_BOMBER_ENEMIES; i++) {
+            const picco_bomber_enemy_t *e = &s_bomber.enemies[i];
+            if (!e->active) continue;
+            bubble_critter(screen, px(e->x16) - 14, py(e->y16) - 15,
+                           28, e->kind,
+                           e->dir == PICCO_BOMBER_LEFT ? -1 : 1);
+        }
+        /* Player (blink while invulnerable). */
+        if (!s_bomber.over &&
+            !(s_bomber.invuln > 0 && (s_bomber.tick % 2 == 0)))
+            climb_dash(screen, px(s_bomber.x16) - 14,
+                       py(s_bomber.y16) - 16, 28,
+                       s_bomber.dir == PICCO_BOMBER_LEFT ? -1 : 1);
+    }
+    /* Tap board = drop bomb. */
+    screen.frame().hit(tet_rect(bu, top, bw,
+                                PICCO_BOMBER_ROWS * cell_h),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+
+    /* Right pad: big spaced targets, D-pad over BOMB. */
+    tet_button(screen, 672, 14, 80, 64, "^", 2);
+    tet_button(screen, 632, 86, 76, 64, "<", 0);
+    tet_button(screen, 716, 86, 76, 64, ">", 1);
+    tet_button(screen, 672, 158, 80, 64, "v", 3);
+    tet_button(screen, 632, 232, 160, 72, "BOMB", 4, true);
+    tet_button(screen, 632, 314, 160, 60,
+               !s_bomber_started || s_bomber.over ? "START"
+               : s_bomber_paused ? "RESUME" : "PAUSE", 5);
+    tet_button(screen, 632, 382, 160, 60,
+               esp_timer_get_time() < s_bomber_new_armed_until_us
+                   ? "SURE?" : "NEW", 6,
+               esp_timer_get_time() < s_bomber_new_armed_until_us);
+
+    /* Ready / paused / game-over card. */
+    const char *card = nullptr;
+    if (!s_bomber_started) card = "READY";
+    else if (s_bomber.over) card = "GAME OVER";
+    else if (s_bomber_paused) card = "PAUSED";
+    if (card) {
+        int cu = bu + 84, cv = 180, cw = bw - 168, ch = 110;
+        t.fill(tet_rect(cu, cv, cw, ch), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, cw, ch), Paint::solid(Color::Black),
+                 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 18, 4, card);
+        if (s_bomber.over) {
+            snprintf(num, sizeof(num), "SCORE %d", s_bomber.score);
+            tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
+            tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                              s_bomber_new_best ? "NEW BEST!"
+                                                : "TAP NEW");
+        } else {
+            tet_text_centered(screen, bu + bw / 2, cv + 58, 2,
+                              s_bomber_started ? "TAP RESUME"
+                                               : "TAP START");
+        }
+    }
+}
+
 /* ─── Crossword, landscape ───────────────────────────────────────────
  * Harry: daily mini crossword, BIG keyboard (misclicks). 5x5 grid
  * left (52px cells), clue + 64x58 keys right. Tap a cell for its
@@ -34021,7 +34439,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -34033,7 +34451,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -34052,7 +34470,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -34186,7 +34604,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -35633,6 +36051,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_MM:         render_mm(screen); break;
     case HUB_CLIMB:      render_climb(screen); break;
     case HUB_BUBBLE:     render_bubble(screen); break;
+    case HUB_BOMBER:     render_bomber(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -35692,7 +36111,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -36020,6 +36439,11 @@ static void apply_key(int key)
         if (key == PICCO_KEY_UP) bubble_action(0);
         else if (key == PICCO_KEY_DOWN) bubble_action(1);
         else bubble_action(3);                       /* Select blows */
+        break;
+    case HUB_BOMBER:
+        if (key == PICCO_KEY_UP) bomber_action(0);
+        else if (key == PICCO_KEY_DOWN) bomber_action(1);
+        else bomber_action(4);                       /* Select bombs */
         break;
     case HUB_XW:
         if (key == PICCO_KEY_SELECT) xw_action(9);   /* Next clue */
@@ -36418,6 +36842,13 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
+    if (s_page == HUB_BOMBER) {
+        s_pending_key = 0;
+        if (key == PICCO_KEY_PREV_CHAPTER) bomber_action(2);
+        else if (key == PICCO_KEY_NEXT_CHAPTER) bomber_action(3);
+        else apply_key(key);
+        return;
+    }
     if (s_page == HUB_TETRIS) {
         /* Game keys are immediate: no 450 ms double-press wait, no
          * Search/Favorites shortcuts. Long Left rotates, long Right
@@ -36435,7 +36866,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -37216,6 +37647,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_MM && mm_tick()) return true;
     if (s_active && s_page == HUB_CLIMB && climb_tick()) return true;
     if (s_active && s_page == HUB_BUBBLE && bubble_tick()) return true;
+    if (s_active && s_page == HUB_BOMBER && bomber_tick()) return true;
     if (s_active && s_page == HUB_HE && he_tick()) return true;
     if (s_active && s_page == HUB_SL && sl_tick()) return true;
     if (s_active && s_page == HUB_RO && ro_tick()) return true;
@@ -37812,6 +38244,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_BUBBLE) {
         if (btn_mask & MUSE_BTN_UP) bubble_action(0);
         else if (btn_mask & MUSE_BTN_DOWN) bubble_action(1);
+    } else if (s_page == HUB_BOMBER) {
+        if (btn_mask & MUSE_BTN_UP) bomber_action(0);
+        else if (btn_mask & MUSE_BTN_DOWN) bomber_action(1);
     } else if (s_page == HUB_BJ) {
         if (btn_mask & MUSE_BTN_UP) bj_action(0);        /* hit */
         else if (btn_mask & MUSE_BTN_DOWN) bj_action(1); /* stand */
@@ -37935,7 +38370,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -38032,6 +38467,11 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         /* Landscape: sideways move, swipe up jumps, down blows. */
         if (abs(dy) >= abs(dx)) bubble_action(dy < 0 ? 0 : 1);
         else bubble_action(dx < 0 ? 3 : 2);
+        return true;
+    case HUB_BOMBER:
+        /* Landscape swipes move dash that way. */
+        if (abs(dy) >= abs(dx)) bomber_action(dy < 0 ? 0 : 1);
+        else bomber_action(dx < 0 ? 3 : 2);
         return true;
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
