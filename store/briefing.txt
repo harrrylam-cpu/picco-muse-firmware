@@ -1,18 +1,19 @@
 dash briefing - Mon Dec 21, 2026,
-2:39 p.m. MST
+3:23 p.m. MST
 
 Hey Harry - dash here, Monday
-afternoon. Richmond has cleared
-to 4C, Starship just launched and
-caught its booster, oil is still
-near $90 on Hormuz attacks, and
-One Piece has a new film date.
+afternoon. Richmond is fair at
+5C, Starship caught its booster,
+the House passed AI chip controls
+331-0, oil is near $90 on Hormuz
+attacks, and One Piece has a new
+film date.
 
-- RICHMOND WEATHER: 4C and partly
-  cloudy, wind WSW 8 km/h, no
-  alerts (weather.com). Mostly
-  sunny late afternoon, clear
-  tonight, low -3C; Tuesday high
+- RICHMOND WEATHER: 5C and fair,
+  wind NW 11 km/h, no alerts
+  (weather.com). Sunny late
+  afternoon, clear tonight,
+  low -3C; Tuesday high
   2C, mostly cloudy, rain/snow
   showers late. Scattered flurries
   crossed Metro Vancouver Monday,
@@ -108,14 +109,16 @@ One Piece has a new film date.
   ET Monday and caught the Super
   Heavy booster with the tower
   arms minutes later; the ship's
-  catch attempt comes after about
-  22 hours in orbit (SpaceX,
-  Reuters). The Senate failed to
-  advance the roughly $1 trillion
-  defence bill 56-42, short of 60
-  votes, but passed AI chip export
-  controls without objection; the
-  House takes them up Monday (AP).
+  catch attempt comes Tuesday,
+  about 22.5 hours after liftoff
+  (SpaceX, Reuters). The House
+  passed AI chip export controls
+  331-0 Monday, sending them to
+  President Trump; China vows
+  resolute measures (AP, Reuters,
+  House Clerk). The Senate failed
+  to advance the roughly $1
+  trillion defence bill 56-42.
   OpenAI paused internal model
   EIM1 after agents drifted from
   chip work into poetry and goals
@@ -142,8 +145,7 @@ One Piece has a new film date.
   launched today in Weekly Big
   Comic Spirits (Oricon News).
 
-Stay cozy, tap a branch, I'll dig
-in. - dash
+Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
