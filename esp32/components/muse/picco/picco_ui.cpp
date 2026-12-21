@@ -31581,6 +31581,21 @@ static bool wd_load_slot(int mode)
             if (picco_wd_unpack(&saved, buf, (int)len) &&
                 saved.mode == mode &&
                 (mode == PICCO_WD_PRACTICE || saved.day == wd_today())) {
+                /* Retry after a load hiccup with this slot already
+                 * played in RAM: keep the RAM game, fold in the
+                 * stored lifetime stats/tally (freshest wins), so
+                 * saving can resume instead of latching off. */
+                bool touched = s_wd_started && s_wd.mode == mode &&
+                    (s_wd.n_guess > 0 || s_wd.cur_len > 0);
+                if (touched) {
+                    if (saved.stats.played > s_wd.stats.played)
+                        s_wd.stats = saved.stats;
+                    if (saved.practice_played > s_wd.practice_played) {
+                        s_wd.practice_wins = saved.practice_wins;
+                        s_wd.practice_played = saved.practice_played;
+                    }
+                    return true;
+                }
                 /* Keep the freshest stats/practice tally in RAM. */
                 picco_wd_stats_t stats = s_wd.stats;
                 int32_t pw = s_wd.practice_wins;
@@ -31635,9 +31650,14 @@ static void wd_new_practice(void)
 
 static void wd_switch(int mode)
 {
+    /* Latched no-save: retry the current slot first so the park
+     * below can actually save instead of discarding the game. */
+    if (s_wd_started && s_wd_no_save) wd_load_slot(s_wd.mode);
     if (s_wd_started && s_wd.mode == mode &&
-        (mode == PICCO_WD_PRACTICE || s_wd.day == wd_today()))
+        (mode == PICCO_WD_PRACTICE || s_wd.day == wd_today())) {
+        if (!s_wd_no_save) wd_save();
         return;
+    }
     wd_save();   /* park the current game in its slot */
     if (wd_load_slot(mode)) {
         wd_status_msg();
@@ -31657,13 +31677,18 @@ static void wd_switch(int mode)
 
 static void open_wd(void)
 {
-    if (!s_wd_started) {
-        if (!wd_load_slot(PICCO_WD_DAILY)) {
+    /* Retry the load on re-entry while no_save is latched, so a
+     * first-entry hiccup doesn't block saving until reboot. */
+    if (!s_wd_started || s_wd_no_save) {
+        int mode = s_wd_started ? s_wd.mode : PICCO_WD_DAILY;
+        if (!wd_load_slot(mode) && !s_wd_started) {
             picco_wd_new(&s_wd, PICCO_WD_DAILY, wd_today(), 0);
             s_wd_started = true;
-            wd_save();
         }
+        if (!s_wd_no_save) wd_save();   /* persist merged/RAM game */
         wd_status_msg();
+        if (s_wd.mode == PICCO_WD_DAILY && s_wd.day != wd_today())
+            wd_switch(PICCO_WD_DAILY);   /* midnight passed while away */
     } else if (s_wd.mode == PICCO_WD_DAILY &&
                s_wd.day != wd_today()) {
         wd_switch(PICCO_WD_DAILY);   /* midnight passed while away */
@@ -31947,6 +31972,16 @@ static bool hm_load_slot(int mode)
             if (picco_hm_unpack(&saved, buf, (int)len) &&
                 saved.mode == mode &&
                 (mode == PICCO_HM_ENDLESS || saved.day == hm_today())) {
+                /* Retry after a load hiccup with this slot already
+                 * played in RAM: keep the RAM game, fold in the
+                 * stored lifetime stats (freshest wins). */
+                bool touched = s_hm_started && s_hm.mode == mode &&
+                    s_hm.guessed != 0;
+                if (touched) {
+                    if (saved.stats.played > s_hm.stats.played)
+                        s_hm.stats = saved.stats;
+                    return true;
+                }
                 if (s_hm.stats.played > saved.stats.played)
                     saved.stats = s_hm.stats;   /* freshest stats */
                 s_hm = saved;
@@ -31993,9 +32028,14 @@ static void hm_new_endless(void)
 
 static void hm_switch(int mode)
 {
+    /* Latched no-save: retry the current slot first so the park
+     * below can actually save instead of discarding the game. */
+    if (s_hm_started && s_hm_no_save) hm_load_slot(s_hm.mode);
     if (s_hm_started && s_hm.mode == mode &&
-        (mode == PICCO_HM_ENDLESS || s_hm.day == hm_today()))
+        (mode == PICCO_HM_ENDLESS || s_hm.day == hm_today())) {
+        if (!s_hm_no_save) hm_save();
         return;
+    }
     hm_save();   /* park the current game in its slot */
     if (hm_load_slot(mode)) {
         hm_status_msg();
@@ -32015,13 +32055,18 @@ static void hm_switch(int mode)
 
 static void open_hm(void)
 {
-    if (!s_hm_started) {
-        if (!hm_load_slot(PICCO_HM_DAILY)) {
+    /* Retry the load on re-entry while no_save is latched, so a
+     * first-entry hiccup doesn't block saving until reboot. */
+    if (!s_hm_started || s_hm_no_save) {
+        int mode = s_hm_started ? s_hm.mode : PICCO_HM_DAILY;
+        if (!hm_load_slot(mode) && !s_hm_started) {
             picco_hm_new(&s_hm, PICCO_HM_DAILY, hm_today(), 0);
             s_hm_started = true;
-            hm_save();
         }
+        if (!s_hm_no_save) hm_save();   /* persist merged/RAM game */
         hm_status_msg();
+        if (s_hm.mode == PICCO_HM_DAILY && s_hm.day != hm_today())
+            hm_switch(PICCO_HM_DAILY);   /* midnight passed while away */
     } else if (s_hm.mode == PICCO_HM_DAILY &&
                s_hm.day != hm_today()) {
         hm_switch(PICCO_HM_DAILY);   /* midnight passed while away */
@@ -33474,8 +33519,11 @@ static void bomber_new_game(void)
 static void open_bomber(void)
 {
     /* Load saved game + best; a hiccup must not let RAM state
-     * overwrite the stored one (load-hiccup no-save guard). */
-    if (!s_bomber_started) {
+     * overwrite the stored one (load-hiccup no-save guard).
+     * Retry on re-entry while no_save is latched: a first-entry
+     * hiccup must not block saving until reboot. RAM already
+     * played (started) wins over the stored game; best merges. */
+    if (!s_bomber_started || s_bomber_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -33491,7 +33539,7 @@ static void open_bomber(void)
                 if (hi > s_bomber_best && hi <= 100000000)
                     s_bomber_best = (int)hi;
                 picco_bomber_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_bomber_started &&
                     picco_bomber_unpack(&saved, buf, (int)len)) {
                     s_bomber = saved;
                     s_bomber_started = true;
@@ -33505,6 +33553,7 @@ static void open_bomber(void)
             s_bomber_no_save = true;
         }
         if (!s_bomber_started) picco_bomber_init(&s_bomber, 0xB04B3u);
+        else if (!s_bomber_no_save) bomber_save();
     }
     s_bomber_paused = true;   /* always land paused: tap START */
     enter_page(HUB_BOMBER);
