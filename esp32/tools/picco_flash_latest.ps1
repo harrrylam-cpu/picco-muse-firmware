@@ -4,7 +4,9 @@
 #
 # The cloud build has no private settings in it. Your Picco keeps the sync key and
 # Muse token in its own memory once you've flashed one build made by picco_all.ps1,
-# and Wi-Fi once you've joined it in Settings. Writes ONLY the app slot at 0xE0000.
+# and Wi-Fi once you've joined it in Settings. Writes the app slot at 0xE0000
+# (ota_0) and clears otadata so that slot is the one that boots (an OTA-installed
+# build may have left otadata pointing at ota_1).
 
 $ErrorActionPreference = "Stop"
 $Base = "https://github.com/harrrylam-cpu/picco-muse-firmware/releases/download/picco-latest"
@@ -43,7 +45,12 @@ if (-not $Port) { throw "No Picco found on USB." }
 Step "Flashing the app slot (0xE0000) on $Port"
 for ($try = 1; $try -le 3; $try++) {
     esptool --chip esp32s3 -p $Port -b 921600 write-flash 0xE0000 $bin
-    if ($LASTEXITCODE -eq 0) { break }
+    if ($LASTEXITCODE -eq 0) {
+        # Boot the slot just flashed: erased otadata makes the bootloader pick ota_0.
+        esptool --chip esp32s3 -p $Port -b 921600 erase-region 0x15000 0x2000
+        if ($LASTEXITCODE -ne 0) { throw "Flashed, but clearing otadata failed; run: esptool --chip esp32s3 -p $Port erase-region 0x15000 0x2000" }
+        break
+    }
     if ($try -eq 3) { throw "Flashing failed" }
     Write-Host "Couldn't open $Port. Close any other window showing the Picco's log (Ctrl+])," -ForegroundColor Yellow
     Read-Host "unplug and replug the Picco, then press Enter to try again"
