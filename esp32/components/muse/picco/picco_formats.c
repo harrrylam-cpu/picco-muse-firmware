@@ -207,8 +207,8 @@ static bool txt_expired(txt_t *t)
 }
 
 static bool epub_picture(txt_t *t, const char *src);   /* true when the picture page was written */
-static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh);
-static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh);
+static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom);
+static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom);
 
 static void txt_newline(txt_t *t, int want)
 {
@@ -899,7 +899,7 @@ static bool epub_picture(txt_t *t, const char *src)
         return false;
     }
     int gw = 0, gh = 0;
-    uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh);
+    uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh, NULL);
     free(jpg);
     if (!gray) return false;
     if (gw * gh < 96 * 96) {   /* an ornament or a drop cap, not a picture */
@@ -1267,14 +1267,61 @@ esp_err_t picco_cbz_open(const char *path)
         return ESP_ERR_NOT_FOUND;
     }
     qsort(s_cbz_pages, (size_t)s_cbz_count, sizeof(int), cbz_sort_cmp);
+    /* Duplicate first pages inside the archive (01.jpg progressive
+     * beside a converted/baseline 01.png): sync conversion never
+     * reaches inside a CBZ, and Harry hit both copies back to back
+     * in a folder chapter (2026-12-20). Same-stem neighbours are
+     * one page: extract only the duplicate candidates, keep the
+     * first decodable, drop the rest before the cap counts them. */
+    {
+        int out = 0;
+        for (int i = 0; i < s_cbz_count; ) {
+            int j = i + 1;
+            while (j < s_cbz_count &&
+                   picco_manga_same_stem(s_cbz.ents[s_cbz_pages[i]].name,
+                                         s_cbz.ents[s_cbz_pages[j]].name))
+                j++;
+            if (j == i + 1) {
+                s_cbz_pages[out++] = s_cbz_pages[i];
+                i = j;
+                continue;
+            }
+            int keep = i;
+            bool keep_ok = false;
+            for (int k = i; k < j; k++) {
+                const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[k]];
+                if (!picco_cbz_page_renderable(e->name, e->method,
+                                               e->flags, e->csize,
+                                               e->usize))
+                    continue;
+                size_t len = 0;
+                uint8_t *img = picco_zip_extract(&s_cbz, s_cbz_pages[k],
+                                                 &len);
+                if (!img) continue;
+                bool ok = picco_fmt_image_decodable(img, len);
+                free(img);
+                if (ok) { keep = k; keep_ok = true; break; }
+            }
+            ESP_LOGI(TAG, "%s: duplicate page %s, keeping %s (%s)", path,
+                     s_cbz.ents[s_cbz_pages[i]].name,
+                     s_cbz.ents[s_cbz_pages[keep]].name,
+                     keep_ok ? "decodable" : "none decodable");
+            if (!keep_ok) s_cbz_truncated = true;
+            s_cbz_pages[out++] = s_cbz_pages[keep];
+            i = j;
+        }
+        s_cbz_count = out;
+    }
     /* Same cap as a manga folder: keep the first 1024 natural-sorted
      * pages readable and report the rest truncated, so the last kept
      * page is not mistaken for the end of the book. Sorting first
      * (allocation is already bounded by the archive directory cap)
      * keeps page 1, not an arbitrary central-directory slice. */
+    bool dedupe_truncated = s_cbz_truncated;
     int capped = picco_cbz_cap_count(s_cbz_count, &s_cbz_truncated);
     if (s_cbz_truncated)
         ESP_LOGW(TAG, "%s: %d image pages, keeping first %d", path, s_cbz_count, capped);
+    s_cbz_truncated = s_cbz_truncated || dedupe_truncated;
     s_cbz_count = capped;
     /* Kept pages that can never render (WebP/BMP, oversize, encrypted,
      * unsupported method) are unseen pages, same as the folder path's
@@ -1338,13 +1385,14 @@ static UINT jpg_out(JDEC *jd, void *bitmap, JRECT *rect)
 }
 
 /* Decode a JPEG to 8-bit gray, downscaled 1/1..1/8 as far as it still covers min_w x min_h. */
-static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh)
+static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom)
 {
+    if (oom) *oom = false;
     if (len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) return NULL;
     const size_t pool_sz = 32 * 1024;
     void *pool = heap_caps_malloc(pool_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!pool) pool = heap_caps_malloc(pool_sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* slower, but works */
-    if (!pool) return NULL;
+    if (!pool) { if (oom) *oom = true; return NULL; }
     jpg_ctx_t ctx = {.data = jpg, .len = len, .pos = 0};
     JDEC jd;
     uint8_t *gray = NULL;
@@ -1372,6 +1420,7 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
         ctx.gh = jd.height >> scale;
         if (ctx.gw <= 0 || ctx.gh <= 0) { free(pool); return NULL; }
         gray = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!gray && oom) *oom = true;
         if (gray) {
             ctx.gray = gray;
             memset(gray, 0xFF, (size_t)ctx.gw * ctx.gh);
@@ -1680,8 +1729,9 @@ static int png_feed(png_t *g, png_inflate_t *z, const uint8_t **in,
     return 0;
 }
 
-static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int min_h, int *ow, int *oh)
+static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom)
 {
+    if (oom) *oom = false;
     static const uint8_t SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     if (len < 33 || memcmp(png, SIG, 8) != 0 || memcmp(png + 12, "IHDR", 4) != 0 ||
         be32(png + 8) != 13 || png[26] != 0 || png[27] != 0) return NULL;
@@ -1763,6 +1813,9 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
     uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE + 8, MALLOC_CAP_SPIRAM);
     tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d) + 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool ok = false;
+    if (!(g.cur && g.prev && g.grow && g.acc && g.out && dict && d &&
+          (!g.interlace || g.acc2)) && oom)
+        *oom = true;   /* alloc failure, not a bad page: caller retries */
     if (g.cur && g.prev && g.grow && g.acc && g.out && dict && d &&
         (!g.interlace || g.acc2)) {
         memset(g.out, 0xFF, (size_t)g.ow * g.oh);
@@ -1772,6 +1825,7 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
          * concatenated with the next IDAT's head before feeding,
          * so no bytes are dropped at chunk boundaries. */
         uint8_t *stage = (uint8_t *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+        if (!stage && oom) *oom = true;
         size_t stage_len = 0;
         bool done = !stage;
         for (size_t p = 8; p + 12 <= len && !done;) {
@@ -1816,18 +1870,19 @@ static uint8_t *png_decode_gray(const uint8_t *png, size_t len, int min_w, int m
 }
 
 /* A JPEG or a PNG, to gray (see jpeg_decode_gray / png_decode_gray). */
-static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh)
+static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom)
 {
-    if (len >= 8 && img[0] == 0x89 && img[1] == 'P') return png_decode_gray(img, len, min_w, min_h, ow, oh);
-    return jpeg_decode_gray(img, len, min_w, min_h, ow, oh);
+    if (len >= 8 && img[0] == 0x89 && img[1] == 'P') return png_decode_gray(img, len, min_w, min_h, ow, oh, oom);
+    return jpeg_decode_gray(img, len, min_w, min_h, ow, oh, oom);
 }
 
 esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
 {
     if (!jpg || !gray) return ESP_ERR_INVALID_ARG;
     int w = 0, h = 0;
-    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
-    if (!tmp) return ESP_FAIL;
+    bool oom = false;
+    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h, &oom);
+    if (!tmp) return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     fit_to_page(tmp, w, h, gray);
     free(tmp);
     return ESP_OK;
@@ -1995,8 +2050,12 @@ esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, i
 {
     if (!img || !gray) return ESP_ERR_INVALID_ARG;
     int w = 0, h = 0;
-    uint8_t *tmp = image_decode_gray(img, len, W, W, &w, &h);
-    if (!tmp) return ESP_FAIL;
+    bool oom = false;
+    uint8_t *tmp = image_decode_gray(img, len, W, W, &w, &h, &oom);
+    /* OOM is not a bad page: show_manga_page drops its prefetch
+     * cache and retries on NO_MEM, but a plain FAIL went straight
+     * to "couldn't show this page" for JPEG/CBZ pages. */
+    if (!tmp) return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     fit_to_size(tmp, w, h, gray, W, H);
     free(tmp);
     return ESP_OK;
@@ -2031,9 +2090,10 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
     uint8_t *jpg = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
     if (!jpg) return ESP_ERR_NO_MEM;
     int w = 0, h = 0;
-    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h);
+    bool oom = false;
+    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h, &oom);
     free(jpg);
-    if (!tmp) return ESP_FAIL;
+    if (!tmp) return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     fit_to_page(tmp, w, h, gray);
     free(tmp);
     return ESP_OK;
@@ -2438,7 +2498,7 @@ static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, i
     }
 
     int gw = 0, gh = 0;
-    uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh);
+    uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh, NULL);
     free(jpg);
     if (!gray) {
         if (have_stat)

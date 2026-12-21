@@ -100,9 +100,25 @@ int main(void)
      * scan would trip on; the segment walk must skip it. */
     static const uint8_t png_sig[33] = {
         0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
-        0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+        0, 0, 0, 13, 'I', 'H', 'D', 'R',
+        0, 0, 0x03, 0x41, 0, 0, 0x04, 0xB0, 8, 0, 0, 0, 0};  /* 833x1200 gray8 */
     assert(picco_fmt_image_decodable(png_sig, sizeof(png_sig)));
     assert(!picco_fmt_image_decodable(png_sig, 8));   /* truncated PNG */
+    /* Chapter-opening colour PNGs: RGB/RGBA/interlaced decode, but a
+     * bad depth/colour-type/dimension IHDR must not pass the sniff
+     * (dedupe would keep it over a decodable duplicate). */
+    uint8_t png_rgb[33];
+    memcpy(png_rgb, png_sig, sizeof(png_rgb));
+    png_rgb[25] = 6; png_rgb[28] = 1;                /* RGBA, Adam7 */
+    assert(picco_fmt_image_decodable(png_rgb, sizeof(png_rgb)));
+    png_rgb[24] = 4;                                 /* RGBA depth 4: invalid */
+    assert(!picco_fmt_image_decodable(png_rgb, sizeof(png_rgb)));
+    memcpy(png_rgb, png_sig, sizeof(png_rgb));
+    png_rgb[25] = 1;                                 /* no such colour type */
+    assert(!picco_fmt_image_decodable(png_rgb, sizeof(png_rgb)));
+    memcpy(png_rgb, png_sig, sizeof(png_rgb));
+    png_rgb[28] = 2;                                 /* no such interlace */
+    assert(!picco_fmt_image_decodable(png_rgb, sizeof(png_rgb)));
     static const uint8_t jpg_base[] = {
         0xFF, 0xD8,                         /* SOI */
         0xFF, 0xE0, 0x00, 0x08, 0xFF, 0xC2, 0x00, 0x00, 0x00, 0x00, /* APP0 w/ fake SOF2 */
@@ -117,6 +133,36 @@ int main(void)
     assert(!picco_fmt_image_decodable(jpg_noframe, sizeof(jpg_noframe)));
     assert(!picco_fmt_image_decodable((const uint8_t *)"GIF89a", 6));
     assert(!picco_fmt_image_decodable(NULL, 0));
+    /* Baseline SOF0 is not enough: tjpgd also refuses 12-bit and
+     * 4-component CMYK/YCCK colour covers (chapter-opening pages). */
+    static const uint8_t jpg_cmyk[] = {
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0E, 0x08, 0x04, 0xB0, 0x03, 0x41,
+        0x04, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+        0x04, 0x11, 0x00, 0xFF, 0xDA};
+    assert(!picco_fmt_image_decodable(jpg_cmyk, sizeof(jpg_cmyk)));
+    static const uint8_t jpg_12bit[] = {
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x0C, 0x04, 0xB0, 0x03, 0x41,
+        0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
+    assert(!picco_fmt_image_decodable(jpg_12bit, sizeof(jpg_12bit)));
+
+    /* Duplicate first pages: sync conversion renames a progressive
+     * 01.jpg to 01.png but the stale 01.jpg stays on card (manga is
+     * never mirror-deleted), so Harry hit both copies back to back
+     * (pg 89 01.jpg, pg 90 01.png, 2026-12-20). Same directory +
+     * stem, different extension = one page, keep the decodable. */
+    assert(picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.jpg",
+                                 "/sdcard/manga/G/Ch.2/01.png"));
+    assert(picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.JPG",
+                                 "/sdcard/manga/G/Ch.2/01.jpeg"));
+    assert(!picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.jpg",
+                                  "/sdcard/manga/G/Ch.2/02.png"));
+    assert(!picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.jpg",
+                                  "/sdcard/manga/G/Ch.3/01.png"));
+    assert(!picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.jpg",
+                                  "/sdcard/manga/G/Ch.2/01.jpg"));
+    assert(picco_manga_same_stem("01.jpg", "01.png"));
+    assert(!picco_manga_same_stem(NULL, "01.png"));
+    assert(!picco_manga_same_stem("/a/01", "/a/01.png"));
 
     /* Central-directory entry cap. */
     assert(picco_zip_cd_cap(65535, 460) == 10);

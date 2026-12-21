@@ -236,9 +236,29 @@ static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
 {
     static const uint8_t PNG_SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     if (!img) return false;
-    if (len >= 33 && !memcmp(img, PNG_SIG, 8))
-        return !memcmp(img + 12, "IHDR", 4) &&
-               img[8] == 0 && img[9] == 0 && img[10] == 0 && img[11] == 13;
+    if (len >= 33 && !memcmp(img, PNG_SIG, 8)) {
+        if (memcmp(img + 12, "IHDR", 4) ||
+            img[8] != 0 || img[9] != 0 || img[10] != 0 || img[11] != 13)
+            return false;
+        /* Mirror the PNG decoder's IHDR gate (picco_formats.c): a
+         * colour first page with an invalid depth/colour-type or
+         * absurd dimensions passed this sniff, won duplicate-page
+         * dedupe over a decodable copy, then failed at render. */
+        uint32_t w = ((uint32_t)img[16] << 24) | ((uint32_t)img[17] << 16) |
+                     ((uint32_t)img[18] << 8) | img[19];
+        uint32_t h = ((uint32_t)img[20] << 24) | ((uint32_t)img[21] << 16) |
+                     ((uint32_t)img[22] << 8) | img[23];
+        int depth = img[24], ctype = img[25];
+        bool depth_ok = depth == 1 || depth == 2 || depth == 4 ||
+                        depth == 8 || depth == 16;
+        bool ctype_ok = ctype == 0 || ctype == 2 || ctype == 3 ||
+                        ctype == 4 || ctype == 6;
+        if (ctype != 0 && ctype != 3 && depth < 8) depth_ok = false;
+        if (ctype == 3 && depth > 8) depth_ok = false;
+        return w > 0 && w <= 16384 && h > 0 && h <= 16384 &&
+               depth_ok && ctype_ok && img[26] == 0 && img[27] == 0 &&
+               img[28] <= 1;
+    }
     if (len < 4 || img[0] != 0xFF || img[1] != 0xD8) return false;
     size_t i = 2;
     while (i + 3 < len) {
@@ -252,11 +272,53 @@ static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
         if (j + 2 >= len) return false;
         size_t seg = ((size_t)img[j + 1] << 8) | img[j + 2];
         if (seg < 2) return false;
-        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
-            return m == 0xC0;
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+            if (m != 0xC0) return false;   /* progressive/extended/etc */
+            /* SOF0 payload: precision, height, width, components.
+             * tjpgd is 8-bit, 1 or 3 components: 12-bit and CMYK/
+             * YCCK colour covers prepare-fail at render, so they
+             * must not pass here either. Segment must hold them. */
+            if (seg < 8 || j + 1 + seg > len) return false;
+            int precision = img[j + 3];
+            int comps = img[j + 8];
+            return precision == 8 && (comps == 1 || comps == 3);
+        }
         i = j + 1 + seg;
     }
     return false;
+}
+
+/* Same page twice under two extensions: sync conversion renames a
+ * progressive 01.jpg to 01.png, but manga is never mirror-deleted,
+ * so the stale original stays beside the converted copy and Harry
+ * hit both placeholders back to back (pg 89 01.jpg, pg 90 01.png,
+ * 2026-12-20). Same directory and stem, different extension. */
+static inline bool picco_manga_same_stem(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    const char *da = NULL, *db = NULL;
+    for (const char *p = a; *p; p++)
+        if (*p == '.') da = p;
+    for (const char *p = b; *p; p++)
+        if (*p == '.') db = p;
+    if (!da || !db || da == a || db == b) return false;
+    /* The dot must be in the basename, not a parent folder. */
+    for (const char *p = da; *p; p++)
+        if (*p == '/') return false;
+    for (const char *p = db; *p; p++)
+        if (*p == '/') return false;
+    size_t la = (size_t)(da - a), lb = (size_t)(db - b);
+    if (la != lb || memcmp(a, b, la) != 0) return false;
+    /* Extensions must actually differ (case-insensitively). */
+    const char *ea = da + 1, *eb = db + 1;
+    while (*ea && *eb) {
+        char ca = *ea, cb = *eb;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return true;
+        ea++; eb++;
+    }
+    return *ea != *eb;
 }
 
 /* Entries a central directory of cd_size bytes can possibly hold (each

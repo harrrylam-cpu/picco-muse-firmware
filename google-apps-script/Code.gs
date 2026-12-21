@@ -289,14 +289,20 @@ function piccoName_(name) {
   return convertExt_(name) ? name.slice(0, name.lastIndexOf('.')) + '.png' : name;
 }
 
-/* Progressive JPEGs (SOF2) can't be decoded by the Picco's baseline-only
- * decoder. Probe the first 64 KB of new/changed JPGs (verdict cached 6 h)
- * and route progressive ones through the same conversion as WebP. */
+/* JPEGs the Picco's baseline-only decoder (tjpgd) can't open:
+ * progressive (SOF2) and friends, 12-bit, and 4-component CMYK/YCCK
+ * colour covers -- exactly the chapter-opening pages Harry hit as
+ * "couldn't show this page / 01.jpg" while later pages worked.
+ * Probe the first 64 KB of new/changed JPGs (verdict cached 6 h)
+ * and route those through the same conversion as WebP. The walk
+ * must skip segment payloads: the old byte scan found the baseline
+ * SOF0 of an embedded EXIF thumbnail inside APP1 and called a
+ * progressive cover decodable, so it was never converted. */
 function isProgressiveJpeg_(file) {
   const name = file.getName().toLowerCase();
   if (!/\.jpe?g$/.test(name)) return false;
   const cache = CacheService.getScriptCache();
-  const key = 'prog_' + file.getId() + '_' + Math.floor(file.getLastUpdated().getTime() / 1000);
+  const key = 'prog2_' + file.getId() + '_' + Math.floor(file.getLastUpdated().getTime() / 1000);
   const hit = cache.get(key);
   if (hit !== null) return hit === '1';
   let prog = false;
@@ -308,11 +314,28 @@ function isProgressiveJpeg_(file) {
     const code = resp.getResponseCode();
     if (code === 200 || code === 206) {
       const b = resp.getBlob().getBytes();
-      for (let i = 2; i + 1 < b.length; i++) {
-        if ((b[i] & 0xff) !== 0xff) continue;
-        const m = b[i + 1] & 0xff;
-        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) { prog = (m === 0xc2); break; }
-        if (m === 0xda) break;
+      const u8 = function (i) { return b[i] & 0xff; };
+      if (b.length >= 4 && u8(0) === 0xff && u8(1) === 0xd8) {
+        let i = 2;
+        while (i + 3 < b.length) {
+          if (u8(i) !== 0xff) break;          /* segments are marker-led */
+          let j = i + 1;
+          while (j < b.length && u8(j) === 0xff) j++;   /* fill bytes */
+          if (j >= b.length) break;
+          const m = u8(j);
+          if (m === 0xda || m === 0xd9) break;  /* scan/end before any frame */
+          if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { i = j + 1; continue; }
+          if (j + 2 >= b.length) break;
+          const seg = (u8(j + 1) << 8) | u8(j + 2);
+          if (seg < 2) break;
+          if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+            /* SOF payload: precision, height, width, components. */
+            prog = !(m === 0xc0 && seg >= 8 && j + 8 < b.length &&
+                     u8(j + 3) === 8 && (u8(j + 8) === 1 || u8(j + 8) === 3));
+            break;
+          }
+          i = j + 1 + seg;
+        }
       }
     }
   } catch (err) {

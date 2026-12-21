@@ -3272,13 +3272,25 @@ static void chapter_prefetch_task(void *arg)
     ChPrefetch *job = (ChPrefetch *)arg;
     uint8_t *buf = (uint8_t *)heap_caps_malloc(THUMB_BYTES, MALLOC_CAP_SPIRAM);
     int ok = 0;
-    for (int i = 0; buf && i < job->n; i++)
+    for (int i = 0; buf && i < job->n; i++) {
+        /* A cover decode loads the next chapter's whole first page
+         * (up to 4 MB) beside Harry's own first page turns, which
+         * need up to ~1.5 MB of decode buffers: ungated, warming
+         * covers starved the new chapter's first pages into OOM
+         * placeholders while later pages (prefetch done) worked.
+         * Same headroom idea as manga page prefetch, with room for
+         * the cover file itself. Covers are a nicety; pages aren't. */
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000) {
+            ESP_LOGI("picco.hub", "prefetch next chapters: low PSRAM, stopping");
+            break;
+        }
         /* Guarded like every other cover: this task used to bypass
          * the crash guard and s_covers_off, so a cover that crashed
          * the Picco in prefetch was retried (and re-crashed) with
          * covers supposedly off. picco_fmt_cover_bw1's mutex
          * serializes against UI cover work. */
         if (guarded_cover(job->paths[i], true, buf, THUMB_W, THUMB_H) == ESP_OK) ok++;
+    }
     ESP_LOGI("picco.hub", "prefetch next chapters: %d/%d warm", ok, job->n);
     free(buf);
     free(job);

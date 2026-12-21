@@ -1115,6 +1115,70 @@ static void manga_scan(const char *dir_path, int depth)
     closedir(d);
 }
 
+/* Sniff one duplicate candidate's header: JPEG/PNG via the shared
+ * decodable check (baseline 8-bit 1/3-component, valid PNG IHDR),
+ * BMP/raw via their renderable predicate. Header buffer is the
+ * caller's, reused across candidates. */
+static bool manga_page_sniff_decodable(const picco_item_t *it,
+                                       uint8_t *head, size_t head_cap)
+{
+    const char *dot = strrchr(it->name, '.');
+    if (dot && (!strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw")))
+        return picco_folder_page_renderable(it->name, it->size);
+    FILE *f = fopen(it->path, "rb");
+    if (!f) return false;
+    size_t n = fread(head, 1, head_cap, f);
+    fclose(f);
+    return picco_fmt_image_decodable(head, n);
+}
+
+/* One page, two files: sync conversion renames a progressive
+ * chapter-opening 01.jpg to 01.png, but manga is never
+ * mirror-deleted, so the stale undecodable original stays beside
+ * the converted copy and Harry hit both placeholders back to back
+ * (pg 89 01.jpg, pg 90 01.png, 2026-12-20) while later baseline
+ * pages worked. After sorting, same-stem neighbours are one page:
+ * keep the first decodable copy, drop the rest. No decodable copy
+ * keeps the first (one placeholder, chapter truncated: unseen). */
+static void manga_dedupe_same_stem(void)
+{
+    if (s_manga_count < 2) return;
+    uint8_t *head = NULL;   /* allocated only if a duplicate exists */
+    int out = 0;
+    for (int i = 0; i < s_manga_count; ) {
+        int j = i + 1;
+        while (j < s_manga_count &&
+               picco_manga_same_stem(s_manga_pages[i].path,
+                                     s_manga_pages[j].path))
+            j++;
+        if (j == i + 1) {
+            s_manga_pages[out++] = s_manga_pages[i];
+            i = j;
+            continue;
+        }
+        if (!head)
+            head = (uint8_t *)heap_caps_malloc(256 * 1024, MALLOC_CAP_SPIRAM);
+        int keep = i;
+        bool keep_ok = false;
+        for (int k = i; k < j && head; k++) {
+            if (manga_page_sniff_decodable(&s_manga_pages[k], head,
+                                           256 * 1024)) {
+                keep = k;
+                keep_ok = true;
+                break;
+            }
+        }
+        ESP_LOGI(TAG, "manga duplicate page %s: keeping %s (%s)",
+                 s_manga_pages[i].name, s_manga_pages[keep].name,
+                 keep_ok ? "decodable" : "none decodable");
+        if (!keep_ok) s_manga_truncated = true;
+        s_manga_pages[out++] = s_manga_pages[keep];
+        i = j;
+    }
+    free(head);
+    s_manga_count = out;
+}
+
 static esp_err_t manga_open_dir_locked(const char *dir_path)
 {
     if (!dir_path || !dir_path[0] || strlen(dir_path) >= sizeof(s_manga_src))
@@ -1155,6 +1219,7 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
         return ESP_ERR_NOT_FOUND;
     }
     qsort(s_manga_pages, (size_t)s_manga_count, sizeof(picco_item_t), cmp_manga_path);
+    manga_dedupe_same_stem();
     s_manga_idx = manga_load_pos();
     manga_save_pos();   /* see manga_open_cbz_locked */
     journal_opened(s_manga_src);
