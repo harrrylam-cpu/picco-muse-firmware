@@ -62,6 +62,7 @@ extern "C" {
 #include "picco_sources.h"
 #include "picco_update.h"
 #include "picco_sleep_policy.h"
+#include "picco_power_long.h"
 #include "picco_clock.h"
 #include "picco_store.h"
 #include "picco_ai.h"
@@ -25820,22 +25821,27 @@ bool picco_hub_power_selects(void)
  * request and waits for the UI task to decide against the page
  * actually showing; timeout cancels by CAS, so a late UI service
  * can never open the editor after power-off has started. */
-enum PowerLongState {
-    POWER_LONG_IDLE = 0,
-    POWER_LONG_REQUESTED,
-    POWER_LONG_CLAIMED,
-    POWER_LONG_EDITOR,
-    POWER_LONG_POWEROFF,
-};
+/* States/entry decision: picco_power_long.h. */
 static std::atomic<int> s_power_long_state{POWER_LONG_IDLE};
 
 bool picco_hub_power_long_pressed(void)
 {
     if (!s_key_q) return false;   /* Hub not set up yet */
-    int expected = POWER_LONG_IDLE;
-    if (!s_power_long_state.compare_exchange_strong(
-            expected, POWER_LONG_REQUESTED))
-        return false;
+    for (;;) {
+        int expected = POWER_LONG_IDLE;
+        if (s_power_long_state.compare_exchange_strong(
+                expected, POWER_LONG_REQUESTED))
+            break;
+        /* A terminal state here is stale: the UI decided after the
+         * previous hold stopped waiting, so nobody cleared it.
+         * Reset it and serve this hold; only a request genuinely
+         * in flight keeps the power-off wedge escape. */
+        if (picco_power_long_entry(expected) !=
+                PICCO_POWER_LONG_CLEAR_STALE ||
+            !s_power_long_state.compare_exchange_strong(
+                expected, POWER_LONG_IDLE))
+            return false;
+    }
     request_draw();   /* wake the UI task to service it */
     /* Frame is 250 ms; a clean refresh can hold the UI task ~1 s. */
     for (int waited_ms = 0; waited_ms < 1500; waited_ms += 5) {
@@ -25846,14 +25852,15 @@ bool picco_hub_power_long_pressed(void)
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
-    expected = POWER_LONG_REQUESTED;
+    int expected = POWER_LONG_REQUESTED;
     if (s_power_long_state.compare_exchange_strong(
             expected, POWER_LONG_IDLE))
         return false;   /* UI never claimed it: power off, no late editor */
     /* Claimed: the UI is deciding/opening (SD prefs load can be
      * slow). Never power off under it; wait for its decision, and
      * if it wedges, swallow this hold rather than race it -- the
-     * next hold sees a non-idle state and powers off. */
+     * next hold powers off while it stays claimed, and clears a
+     * late terminal state instead of sticking on it. */
     for (int waited_ms = 0; waited_ms < 5000; waited_ms += 5) {
         int state = s_power_long_state.load();
         if (state == POWER_LONG_EDITOR || state == POWER_LONG_POWEROFF) {
