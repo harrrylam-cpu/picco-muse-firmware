@@ -52,6 +52,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_reversi.h"
 #include "picco_match3.h"
 #include "picco_piano.h"
+#include "picco_corners.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -233,6 +234,7 @@ enum HubPage {
     HUB_REV,       /* Reversi vs dash landscape (Play + Apps tile) */
     HUB_M3,        /* Match-3 gem swap landscape (Play + Apps) */
     HUB_PIANO,     /* Piano Notes landscape (Play + Apps tile) */
+    HUB_BC,        /* Block Corners landscape (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1745,6 +1747,22 @@ static void pn_pause(void);
 static void pn_action(int row);
 static void render_pn(Screen &screen);
 static bool pn_tick(void);
+
+/* Block Corners (landscape): logic in picco_corners.h. */
+static EXT_RAM_BSS_ATTR picco_bc_t s_bc;
+static bool s_bc_started = false;
+static bool s_bc_no_save = false;
+static bool s_bc_counted = false;
+static char s_bc_msg[56] = "";
+static int s_bc_sel = -1, s_bc_orient = 0, s_bc_ox = 0, s_bc_oy = 0;
+static bool s_bc_preview = false;
+static int64_t s_bc_ai_at_us = 0;
+static int64_t s_bc_new_armed_until_us = 0;
+static void open_bc(void);
+static void bc_pause(void);
+static void bc_action(int row);
+static void render_bc(Screen &screen);
+static bool bc_tick(void);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -8774,6 +8792,10 @@ static void scan_apps_inner(void)
     pno.path[0] = '\0';
     strlcpy(pno.name, "Piano Notes", sizeof(pno.name));
     strlcpy(pno.type, "piano", sizeof(pno.type));
+    AppEntry &bcr = s_apps[s_app_count++];
+    bcr.path[0] = '\0';
+    strlcpy(bcr.name, "Block Corners", sizeof(bcr.name));
+    strlcpy(bcr.type, "corners", sizeof(bcr.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -9070,6 +9092,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "reversi") == 0) { open_rev(); return true; }
     if (builtin && strcmp(s_apps[i].type, "match3") == 0) { open_m3(); return true; }
     if (builtin && strcmp(s_apps[i].type, "piano") == 0) { open_pn(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "corners") == 0) { open_bc(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9301,6 +9324,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "reversi") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "match3") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "piano") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "corners") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -10090,6 +10114,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_REV) { rev_action(row); return; }
     if (s_page == HUB_M3) { m3_action(row); return; }
     if (s_page == HUB_PIANO) { pn_action(row); return; }
+    if (s_page == HUB_BC) { bc_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -16136,7 +16161,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 28
+#define PLAY_ROW_COUNT 29
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -16167,8 +16192,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"reversi", "Reversi", "Flip discs vs dash"},
     {"match3", "Match 3", "Swap gems, cascades"},
     {"piano", "Piano Notes", "Learn the notes"},
+    {"corners", "Block Corners", "Corner-touch vs 3 dash"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16319,6 +16345,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "piano") == 0) {
         hub_child_used(type, "Piano Notes", HUB_PLAY, "play", "Play");
         open_pn(); return true;
+    }
+    if (strcmp(type, "corners") == 0) {
+        hub_child_used(type, "Block Corners", HUB_PLAY, "play", "Play");
+        open_bc(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -17868,7 +17898,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18335,7 +18365,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -26614,6 +26644,461 @@ static void render_pn(Screen &screen)
                                 PN_KH),
                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
 }
+
+
+/* ─── Block Corners vs 3 dash, landscape ───────────────────────────
+ * Harry's pick (polyomino corner-touch, generic). 20x20 board of
+ * 22px cells left, piece tray + big buttons right. Tap a piece,
+ * ROTATE/FLIP, tap the board for a preview, PLACE confirms (the
+ * preview step is the misclick guard). Rows: 0 board 1 tray
+ * 2 rotate 3 flip 4 place 5 hint 6 pass 7 new 8 exit.
+ * Game + wins persist in NVS. */
+#define BC_BU 4                     /* board left (landscape u) */
+#define BC_BV 4                     /* board top (landscape v) */
+#define BC_CELL 22
+#define BC_TU 452                   /* tray left */
+#define BC_TV 128                   /* tray top */
+#define BC_SLOT 48                  /* tray slot, 7x3 */
+
+static void bc_msg(const char *m)
+{
+    strlcpy(s_bc_msg, m, sizeof(s_bc_msg));
+}
+
+static void bc_save(void)
+{
+    if (s_bc_no_save || !s_bc_started) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_BC_SAVE_MAX];
+        int len = picco_bc_pack(&s_bc, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "bc_bd", buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "corners save failed: %s",
+                 esp_err_to_name(err));
+}
+
+static void bc_pause(void)
+{
+    bc_save();
+}
+
+static void bc_select_largest(void)
+{
+    s_bc_sel = -1;
+    for (int p = PICCO_BC_PIECES - 1; p >= 0; p--)
+        if (!s_bc.used[0][p]) { s_bc_sel = p; break; }
+    s_bc_orient = 0;
+    s_bc_preview = false;
+}
+
+static void bc_status_msg(void)
+{
+    char buf[56];
+    if (s_bc.over) {
+        int w = picco_bc_winner(&s_bc);
+        if (w == 0)
+            snprintf(buf, sizeof(buf), "YOU WIN! %d LEFT",
+                     picco_bc_squares_left(&s_bc, 0));
+        else
+            snprintf(buf, sizeof(buf), "DASH-%d WINS - YOU %d LEFT", w,
+                     picco_bc_squares_left(&s_bc, 0));
+    } else if (s_bc.turn == 0) {
+        if (!picco_bc_has_move(&s_bc, 0))
+            snprintf(buf, sizeof(buf), "NO MOVE LEFT - TAP PASS");
+        else if (s_bc.last_piece[0] < 0)
+            snprintf(buf, sizeof(buf), "YOUR CORNER IS TOP-LEFT");
+        else
+            snprintf(buf, sizeof(buf), "YOUR TURN - CORNERS TOUCH");
+    } else {
+        snprintf(buf, sizeof(buf), "DASH-%d THINKS...", s_bc.turn);
+    }
+    bc_msg(buf);
+}
+
+static void bc_after_move(void)
+{
+    if (s_bc.over && !s_bc_counted) {
+        s_bc_counted = true;
+        s_bc.played++;
+        if (picco_bc_winner(&s_bc) == 0) s_bc.wins++;
+    }
+    if (s_bc.turn == 0 && !s_bc.over &&
+        (s_bc_sel < 0 || s_bc.used[0][s_bc_sel]))
+        bc_select_largest();
+    s_bc_ai_at_us = esp_timer_get_time() + 900000;
+    bc_status_msg();
+    bc_save();
+    request_draw();
+}
+
+static void bc_new_game(void)
+{
+    picco_bc_init(&s_bc, (uint32_t)esp_timer_get_time() | 1u);
+    s_bc_started = true;
+    s_bc_counted = false;
+    s_bc_new_armed_until_us = 0;
+    bc_select_largest();
+    bc_after_move();
+}
+
+static void open_bc(void)
+{
+    /* Load retried on entry, like Piano: a load hiccup must not
+     * let RAM defaults overwrite the stored game. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_BC_SAVE_MAX];
+        size_t len = sizeof(buf);
+        esp_err_t e2 = nvs_get_blob(h, "bc_bd", buf, &len);
+        nvs_close(h);
+        if (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) {
+            s_bc_no_save = false;
+            if (!s_bc_started && e2 == ESP_OK &&
+                picco_bc_unpack(&s_bc, buf, (int)len)) {
+                s_bc_started = true;   /* resume saved game */
+                s_bc_counted = s_bc.over != 0;
+                bc_select_largest();
+                bc_msg("WELCOME BACK");
+            }
+        } else {
+            s_bc_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_bc_no_save = false;
+    } else {
+        s_bc_no_save = true;
+    }
+    if (!s_bc_started) bc_new_game();
+    else {
+        s_bc_ai_at_us = esp_timer_get_time() + 900000;
+        if (!s_bc_msg[0]) bc_status_msg();
+    }
+    enter_page(HUB_BC);
+}
+
+/* One AI dash move per tick so Harry can follow the board. */
+static bool bc_tick(void)
+{
+    if (!s_bc_started || s_bc.over || s_bc.turn == 0) return false;
+    if (esp_timer_get_time() < s_bc_ai_at_us) return false;
+    int who = s_bc.turn;
+    int before = picco_bc_squares_left(&s_bc, who);
+    picco_bc_ai_move(&s_bc);
+    int placed = before - picco_bc_squares_left(&s_bc, who);
+    bc_after_move();
+    if (!s_bc.over && s_bc.turn == 0) {
+        char buf[56];
+        if (placed > 0)
+            snprintf(buf, sizeof(buf), "DASH-%d PLACED %d - YOUR TURN",
+                     who, placed);
+        else
+            snprintf(buf, sizeof(buf), "DASH-%d PASSES - YOUR TURN",
+                     who);
+        if (picco_bc_has_move(&s_bc, 0)) bc_msg(buf);
+    }
+    return true;
+}
+
+static void bc_action(int row)
+{
+    if (s_page != HUB_BC) return;
+    if (row == 8) { bc_pause(); go_back(); return; }   /* Exit */
+    if (!s_bc_started) { open_bc(); return; }
+    if (row == 7) {                                    /* New */
+        bool fresh = s_bc.over ||
+                     picco_bc_pieces_left(&s_bc, 0) == PICCO_BC_PIECES;
+        if (!fresh &&
+            esp_timer_get_time() > s_bc_new_armed_until_us) {
+            s_bc_new_armed_until_us = esp_timer_get_time() + 3000000;
+            bc_msg("TAP NEW AGAIN TO RESTART");
+            request_draw();
+            return;
+        }
+        bc_new_game();
+        return;
+    }
+    if (s_bc.over) {
+        bc_msg("GAME OVER - TAP NEW");
+        request_draw();
+        return;
+    }
+    if (s_bc.turn != 0) {
+        bc_msg("WAIT FOR DASH");
+        request_draw();
+        return;
+    }
+    if (row == 1) {                                    /* tray */
+        int u = s_last_tap_y, v = g_w - s_last_tap_x;
+        int col = (u - BC_TU) / BC_SLOT;
+        int r = (v - BC_TV) / BC_SLOT;
+        if (col < 0 || col > 6 || r < 0 || r > 2) return;
+        int piece = r * 7 + col;
+        if (s_bc.used[0][piece]) {
+            bc_msg("THAT PIECE IS USED");
+            request_draw();
+            return;
+        }
+        s_bc_sel = piece;
+        s_bc_orient = 0;
+        s_bc_preview = false;
+        char buf[56];
+        snprintf(buf, sizeof(buf), "PIECE OF %d - TAP THE BOARD",
+                 picco_bc_piece_size(piece));
+        bc_msg(buf);
+        request_draw();
+        return;
+    }
+    if (row == 2) {                                    /* rotate */
+        s_bc_orient = (s_bc_orient & 4) | ((s_bc_orient + 1) & 3);
+        request_draw();
+        return;
+    }
+    if (row == 3) {                                    /* flip */
+        s_bc_orient ^= 4;
+        request_draw();
+        return;
+    }
+    if (row == 5) {                                    /* hint */
+        int piece, o, ox, oy;
+        if (picco_bc_hint(&s_bc, &piece, &o, &ox, &oy)) {
+            s_bc_sel = piece;
+            s_bc_orient = o;
+            s_bc_ox = ox;
+            s_bc_oy = oy;
+            s_bc_preview = true;
+            bc_msg("DASH SUGGESTS THIS - PLACE?");
+        } else {
+            bc_msg("NO MOVE - TAP PASS");
+        }
+        request_draw();
+        return;
+    }
+    if (row == 6) {                                    /* pass */
+        if (picco_bc_pass(&s_bc)) {
+            bc_after_move();
+            if (!s_bc.over) bc_msg("YOU PASS");
+        } else {
+            bc_msg("YOU HAVE A MOVE - TRY HINT");
+            request_draw();
+        }
+        return;
+    }
+    if (row == 0) {                                    /* board */
+        if (s_bc_sel < 0) {
+            bc_msg("PICK A PIECE FIRST");
+            request_draw();
+            return;
+        }
+        int u = s_last_tap_y, v = g_w - s_last_tap_x;
+        int bx = (u - BC_BU) / BC_CELL;
+        int by = (v - BC_BV) / BC_CELL;
+        if (bx < 0 || bx >= PICCO_BC_N || by < 0 || by >= PICCO_BC_N)
+            return;
+        /* Centre the piece on the tapped cell for the preview. */
+        int8_t cells[5][2];
+        int n = picco_bc_piece_cells(s_bc_sel, s_bc_orient, cells);
+        int mw = 0, mh = 0;
+        for (int i = 0; i < n; i++) {
+            if (cells[i][0] > mw) mw = cells[i][0];
+            if (cells[i][1] > mh) mh = cells[i][1];
+        }
+        s_bc_ox = bx - mw / 2;
+        s_bc_oy = by - mh / 2;
+        if (s_bc_ox < 0) s_bc_ox = 0;
+        if (s_bc_oy < 0) s_bc_oy = 0;
+        if (s_bc_ox + mw >= PICCO_BC_N) s_bc_ox = PICCO_BC_N - 1 - mw;
+        if (s_bc_oy + mh >= PICCO_BC_N) s_bc_oy = PICCO_BC_N - 1 - mh;
+        s_bc_preview = true;
+        if (picco_bc_legal(&s_bc, 0, s_bc_sel, s_bc_orient,
+                           s_bc_ox, s_bc_oy))
+            bc_msg("LOOKS GOOD - TAP PLACE");
+        else if (s_bc.last_piece[0] < 0)
+            bc_msg("FIRST PIECE COVERS YOUR CORNER");
+        else
+            bc_msg("CORNERS TOUCH, EDGES NEVER");
+        request_draw();
+        return;
+    }
+    if (row == 4) {                                    /* place */
+        if (s_bc_sel < 0 || !s_bc_preview) {
+            bc_msg("TAP THE BOARD TO PREVIEW");
+            request_draw();
+            return;
+        }
+        if (!picco_bc_place(&s_bc, 0, s_bc_sel, s_bc_orient,
+                            s_bc_ox, s_bc_oy)) {
+            bc_msg("CANT PLACE THERE");
+            request_draw();
+            return;
+        }
+        s_bc_preview = false;
+        bc_after_move();
+        return;
+    }
+}
+
+/* Player shades: tellable apart in 4 grays, centre mark differs. */
+static const Color BC_SHADE[4] = {
+    Color::Black, Color::DarkGray, Color::LightGray, Color::White
+};
+
+static void bc_cell(Screen &screen, int x, int y, int player,
+                    bool last)
+{
+    auto &t = screen.frame().target();
+    int u = BC_BU + x * BC_CELL, v = BC_BV + y * BC_CELL;
+    t.fill(tet_rect(u + 1, v + 1, BC_CELL - 2, BC_CELL - 2),
+           Paint::solid(BC_SHADE[player]), 3);
+    t.stroke(tet_rect(u + 1, v + 1, BC_CELL - 2, BC_CELL - 2),
+             Paint::solid(Color::Black), last ? 4 : 2, 3);
+    Color mark = player < 2 ? Color::White : Color::Black;
+    if (player == 1 || player == 2)
+        t.fill(tet_rect(u + BC_CELL / 2 - 3, v + BC_CELL / 2 - 3, 6, 6),
+               Paint::solid(mark), 3);
+    else if (player == 3)
+        t.stroke(tet_rect(u + 6, v + 6, BC_CELL - 12, BC_CELL - 12),
+                 Paint::solid(Color::Black), 2, 3);
+}
+
+static void render_bc(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char buf[64];
+
+    /* Board: grid, start-corner rings, placed cells, preview. */
+    for (int y = 0; y < PICCO_BC_N; y++)
+        for (int x = 0; x < PICCO_BC_N; x++) {
+            int u = BC_BU + x * BC_CELL, v = BC_BV + y * BC_CELL;
+            t.stroke(tet_rect(u, v, BC_CELL, BC_CELL),
+                     Paint::solid(Color::LightGray), 1, 0);
+            int who = s_bc.board[y][x];
+            if (who) {
+                bool last = false;
+                for (int i = 0; i < s_bc.last_n; i++)
+                    if (s_bc.last_cells[i][0] == x &&
+                        s_bc.last_cells[i][1] == y)
+                        last = true;
+                bc_cell(screen, x, y, who - 1, last);
+            }
+        }
+    for (int p = 0; p < PICCO_BC_PLAYERS; p++) {
+        int cx = PICCO_BC_CORNER[p][0], cy = PICCO_BC_CORNER[p][1];
+        if (!s_bc.board[cy][cx])
+            t.stroke(tet_rect(BC_BU + cx * BC_CELL + 3,
+                              BC_BV + cy * BC_CELL + 3,
+                              BC_CELL - 6, BC_CELL - 6),
+                     Paint::solid(Color::Black), 3, 4);
+    }
+    if (s_bc_preview && s_bc_sel >= 0 && !s_bc.over &&
+        s_bc.turn == 0) {
+        int8_t cells[5][2];
+        int n = picco_bc_piece_cells(s_bc_sel, s_bc_orient, cells);
+        bool ok = picco_bc_legal(&s_bc, 0, s_bc_sel, s_bc_orient,
+                                 s_bc_ox, s_bc_oy);
+        for (int i = 0; i < n; i++) {
+            int x = s_bc_ox + cells[i][0], y = s_bc_oy + cells[i][1];
+            int u = BC_BU + x * BC_CELL, v = BC_BV + y * BC_CELL;
+            if (ok) {
+                t.fill(tet_rect(u + 2, v + 2, BC_CELL - 4,
+                                BC_CELL - 4),
+                       Paint::solid(Color::Black), 3);
+                t.fill(tet_rect(u + BC_CELL / 2 - 4,
+                                v + BC_CELL / 2 - 4, 8, 8),
+                       Paint::solid(Color::White), 4);
+            } else {
+                t.stroke(tet_rect(u + 2, v + 2, BC_CELL - 4,
+                                  BC_CELL - 4),
+                         Paint::solid(Color::Black), 3, 3);
+                tet_text_centered(screen, u + BC_CELL / 2, v + 4, 3,
+                                  "X");
+            }
+        }
+    }
+    screen.frame().hit(tet_rect(BC_BU, BC_BV, PICCO_BC_N * BC_CELL,
+                                PICCO_BC_N * BC_CELL),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+    if (s_bc_msg[0])
+        tet_text(screen, 8, 450, 2, s_bc_msg);
+
+    /* Right panel: title, players, tray, buttons. */
+    tet_text(screen, 452, 12, 3, "BLOCK CORNERS");
+    tet_button(screen, 700, 6, 92, 46, "EXIT", 8);
+    static const char *NAMES[4] = {"YOU", "DASH-1", "DASH-2", "DASH-3"};
+    for (int p = 0; p < PICCO_BC_PLAYERS; p++) {
+        int u = 452 + (p % 2) * 172, v = 60 + (p / 2) * 30;
+        t.fill(tet_rect(u, v, 18, 18), Paint::solid(BC_SHADE[p]), 3);
+        t.stroke(tet_rect(u, v, 18, 18), Paint::solid(Color::Black),
+                 s_bc.turn == p && !s_bc.over ? 4 : 2, 3);
+        snprintf(buf, sizeof(buf), "%s %d", NAMES[p],
+                 picco_bc_squares_left(&s_bc, p));
+        tet_text(screen, u + 24, v + 2, 2, buf);
+        if (p > 0)
+            g2048_dash(screen, u + 118, v - 4, 26, Color::Black);
+    }
+    snprintf(buf, sizeof(buf), "WINS %d/%d  LEFT = SQUARES",
+             s_bc.wins, s_bc.played);
+    tet_text(screen, 452, 122 - 18, 2, buf);
+
+    /* Tray: 21 pieces, used dimmed with X, selected ringed. */
+    for (int piece = 0; piece < PICCO_BC_PIECES; piece++) {
+        int col = piece % 7, r = piece / 7;
+        int u = BC_TU + col * BC_SLOT, v = BC_TV + r * BC_SLOT;
+        bool used = s_bc.used[0][piece];
+        t.stroke(tet_rect(u + 2, v + 2, BC_SLOT - 4, BC_SLOT - 4),
+                 Paint::solid(used ? Color::LightGray : Color::Black),
+                 piece == s_bc_sel ? 5 : 2, 6);
+        int8_t cells[5][2];
+        int n = picco_bc_piece_cells(piece,
+                                     piece == s_bc_sel
+                                         ? s_bc_orient : 0,
+                                     cells);
+        int mw = 0, mh = 0;
+        for (int i = 0; i < n; i++) {
+            if (cells[i][0] > mw) mw = cells[i][0];
+            if (cells[i][1] > mh) mh = cells[i][1];
+        }
+        const int mini = 7;
+        int ou = u + (BC_SLOT - (mw + 1) * mini) / 2;
+        int ov = v + (BC_SLOT - (mh + 1) * mini) / 2;
+        for (int i = 0; i < n; i++)
+            t.fill(tet_rect(ou + cells[i][0] * mini,
+                            ov + cells[i][1] * mini, mini - 1, mini - 1),
+                   Paint::solid(used ? Color::LightGray
+                                     : Color::Black),
+                   1);
+        if (used)
+            tet_text_centered(screen, u + BC_SLOT / 2, v + 14, 4, "X",
+                              Color::DarkGray);
+    }
+    screen.frame().hit(tet_rect(BC_TU, BC_TV, 7 * BC_SLOT,
+                                3 * BC_SLOT),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+
+    /* Big spaced buttons. */
+    bool my_turn = !s_bc.over && s_bc.turn == 0;
+    bool can_place = my_turn && s_bc_preview && s_bc_sel >= 0 &&
+                     picco_bc_legal(&s_bc, 0, s_bc_sel, s_bc_orient,
+                                    s_bc_ox, s_bc_oy);
+    tet_button(screen, 452, 282, 164, 56, "ROTATE", 2);
+    tet_button(screen, 624, 282, 164, 56, "FLIP", 3);
+    tet_button(screen, 452, 346, 164, 56, "PLACE", 4, can_place);
+    tet_button(screen, 624, 346, 164, 56, "HINT", 5);
+    tet_button(screen, 452, 410, 164, 56, "PASS", 6,
+               my_turn && !picco_bc_has_move(&s_bc, 0));
+    bool armed = esp_timer_get_time() < s_bc_new_armed_until_us;
+    tet_button(screen, 624, 410, 164, 56, armed ? "SURE?" : "NEW", 7,
+               armed);
+}
+
 
 /* ─── Tic-Tac-Toe vs dash, landscape ─────────────────────────────────
  * Harry's pick. Huge 140px cells, misclick-proof. You are X, dash
@@ -37601,7 +38086,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -37613,7 +38098,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -37632,7 +38117,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -37766,7 +38251,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -39220,6 +39705,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_REV:        render_rev(screen); break;
     case HUB_M3:         render_m3(screen); break;
     case HUB_PIANO:      render_pn(screen); break;
+    case HUB_BC:         render_bc(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -39279,7 +39765,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -39639,6 +40125,11 @@ static void apply_key(int key)
     case HUB_PIANO:
         if (key == PICCO_KEY_DOWN) pn_action(5);     /* labels */
         else pn_action(6);                           /* lesson */
+        break;
+    case HUB_BC:
+        if (key == PICCO_KEY_UP) bc_action(2);       /* rotate */
+        else if (key == PICCO_KEY_DOWN) bc_action(3); /* flip */
+        else bc_action(4);                           /* Select places */
         break;
     case HUB_XW:
         if (key == PICCO_KEY_SELECT) xw_action(9);   /* Next clue */
@@ -40061,7 +40552,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -40849,6 +41340,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_REV && rev_tick()) return true;
     if (s_active && s_page == HUB_M3 && m3_tick()) return true;
     if (s_active && s_page == HUB_PIANO && pn_tick()) return true;
+    if (s_active && s_page == HUB_BC && bc_tick()) return true;
     if (s_active && s_page == HUB_HE && he_tick()) return true;
     if (s_active && s_page == HUB_SL && sl_tick()) return true;
     if (s_active && s_page == HUB_RO && ro_tick()) return true;
@@ -41466,6 +41958,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_PIANO) {
         if (btn_mask & MUSE_BTN_UP) pn_action(6);    /* lesson */
         else if (btn_mask & MUSE_BTN_DOWN) pn_action(5); /* labels */
+    } else if (s_page == HUB_BC) {
+        if (btn_mask & MUSE_BTN_UP) bc_action(2);    /* rotate */
+        else if (btn_mask & MUSE_BTN_DOWN) bc_action(3); /* flip */
     } else if (s_page == HUB_BJ) {
         if (btn_mask & MUSE_BTN_UP) bj_action(0);        /* hit */
         else if (btn_mask & MUSE_BTN_DOWN) bj_action(1); /* stand */
@@ -41589,7 +42084,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -41702,6 +42197,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;
     case HUB_PIANO:
         return true;   /* taps only: a swipe must not hit keys */
+    case HUB_BC:
+        return true;   /* taps only: a swipe must not place pieces */
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
     case HUB_2048:
