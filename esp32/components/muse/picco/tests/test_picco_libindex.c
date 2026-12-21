@@ -363,6 +363,44 @@ int main(void)
         CHECK(v.recs == NULL && v.rec_count == 0);
     }
 
+    /* Unseen-format pages (webp/gif/avif/tif/heic): the reader counts
+     * them as pages it cannot show (chapter never marks read), so the
+     * index must count them too — a webp-only chapter used to be
+     * invisible to search/counts/Fav-Recent while listing on the
+     * shelf, and a mixed chapter's page count under-reported. */
+    {
+        static picco_libidx_rec_t ur[16];
+        static char up[4096];
+        static uint32_t us[32];
+        picco_libidx_builder_t ub;
+        picco_libidx_builder_init(&ub, ur, 16, up, sizeof(up), us, 32);
+        const char *paths[] = {
+            "manga/Web Series/Ch.0001/001.webp",
+            "manga/Web Series/Ch.0001/002.WEBP",
+            "manga/Web Series/Ch.0002/001.jpg",
+            "manga/Web Series/Ch.0002/002.gif",
+            "manga/Web Series/Ch.0002/003.avif",
+            "manga/Web Series/Ch.0003/001.heic",
+            "manga/Web Series/Ch.0003/002.tif",
+            "manga/Web Series/Ch.0003/003.tiff",
+            "manga/Web Series/Ch.0003/004.heif",
+            "manga/Web Series/cover.webp",  /* stray art: no ghost */
+            "manga/Web Series/001.webp",    /* loose page: no ghost */
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+            picco_libidx_entry_t e = { paths[i], 100, 1 };
+            CHECK(picco_libidx_add(&ub, &e));
+        }
+        CHECK(ub.rec_count == 3);
+        picco_libidx_sort(&ub);
+        if (ub.rec_count == 3) {
+            CHECK(ur[0].pages == 2);   /* webp-only chapter */
+            CHECK(ur[1].pages == 3);   /* jpg + gif + avif */
+            CHECK(ur[2].pages == 4);   /* heic/tif/tiff/heif */
+            CHECK(ur[0].flags & PICCO_LIBIDX_F_PAGES);
+        }
+    }
+
     if (failures)
         printf("%d failures\n", failures);
     else

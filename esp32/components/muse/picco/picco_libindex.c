@@ -152,13 +152,20 @@ static bool has_ext(const char *name, size_t len, const char *ext)
 
 static bool is_page_image(const char *name, size_t len)
 {
-    /* The page set the manga reader keeps (picco_reader.c): a
-     * BMP/raw-page chapter used to be invisible to the index
-     * (search/favorites/counts) while opening fine. WebP/GIF/AVIF
-     * pages stay out — the reader refuses them as unseen pages. */
+    /* The page set the manga reader counts (picco_reader.c
+     * manga_image_ext): renderable pages plus the unseen formats
+     * (webp/gif/avif/tif/heic) it refuses to show but still counts
+     * against finishing the chapter. Indexing only the renderable
+     * set made a webp-only chapter invisible to search/favorites/
+     * counts while listing on the shelf, and under-counted mixed
+     * chapters. */
     return has_ext(name, len, ".jpg") || has_ext(name, len, ".jpeg") ||
            has_ext(name, len, ".png") ||
-           has_ext(name, len, ".bmp") || has_ext(name, len, ".raw");
+           has_ext(name, len, ".bmp") || has_ext(name, len, ".raw") ||
+           has_ext(name, len, ".webp") || has_ext(name, len, ".gif") ||
+           has_ext(name, len, ".avif") || has_ext(name, len, ".tif") ||
+           has_ext(name, len, ".tiff") || has_ext(name, len, ".heic") ||
+           has_ext(name, len, ".heif");
 }
 
 static bool is_book_file(const char *name, size_t len, bool manga)

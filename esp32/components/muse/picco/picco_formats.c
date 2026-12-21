@@ -57,7 +57,7 @@ static void cache_path_for(const char *src, size_t size, long mtime, char *out, 
     h ^= (uint32_t)size;
     h *= 16777619u;
     h ^= (uint32_t)mtime;   /* replaced book at same path/size must not serve stale text */
-    h ^= 0x76360000u;   /* cache format v6: v5 + <pre> line breaks/indent kept */
+    h ^= 0x76370000u;   /* cache format v7: v6 + scene breaks (<hr>/<br><br>) */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
 }
 
