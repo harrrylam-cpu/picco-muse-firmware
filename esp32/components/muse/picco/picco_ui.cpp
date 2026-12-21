@@ -67,6 +67,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_factory.h"
 #include "picco_street.h"
 #include "picco_court.h"
+#include "picco_packs.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -263,6 +264,7 @@ enum HubPage {
     HUB_FACTORY,   /* Factory automation landscape (Play + Apps) */
     HUB_STREET,    /* Street RPG landscape (Play + Apps) */
     HUB_COURT,     /* Courtroom adventure landscape (Play + Apps) */
+    HUB_PACKS,     /* Card Pack Ripping landscape (Play + Apps) */
 };
 
 enum KbTarget {
@@ -2004,6 +2006,17 @@ static void open_court(void);
 static void ct_pause(void);
 static void ct_action(int row);
 static void render_court(Screen &screen);
+
+/* Card Pack Ripping (landscape): logic in picco_packs.h. */
+static EXT_RAM_BSS_ATTR picco_packs_t s_pk;
+static bool s_pk_started = false;
+static bool s_pk_no_save = false;
+static char s_pk_msg[72] = "";
+static void open_packs(void);
+static void pk_pause(void);
+static void pk_action(int row);
+static void pk_swipe_reveal(void);
+static void render_packs(Screen &screen);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -9093,6 +9106,10 @@ static void scan_apps_inner(void)
     crt.path[0] = '\0';
     strlcpy(crt.name, "Courtroom", sizeof(crt.name));
     strlcpy(crt.type, "court", sizeof(crt.type));
+    AppEntry &pk = s_apps[s_app_count++];
+    pk.path[0] = '\0';
+    strlcpy(pk.name, "Card Packs", sizeof(pk.name));
+    strlcpy(pk.type, "packs", sizeof(pk.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -9404,6 +9421,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "factory") == 0) { open_factory(); return true; }
     if (builtin && strcmp(s_apps[i].type, "street") == 0) { open_street(); return true; }
     if (builtin && strcmp(s_apps[i].type, "court") == 0) { open_court(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "packs") == 0) { open_packs(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9650,6 +9668,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "factory") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "street") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "court") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "packs") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -10454,6 +10473,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_FACTORY) { fac_action(row); return; }
     if (s_page == HUB_STREET) { st_action(row); return; }
     if (s_page == HUB_COURT) { ct_action(row); return; }
+    if (s_page == HUB_PACKS) { pk_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -16500,7 +16520,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 43
+#define PLAY_ROW_COUNT 44
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -16546,8 +16566,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"factory", "Factory", "Miners, belts, contracts"},
     {"street", "Street RPG", "Train, work, spar, quests"},
     {"court", "Courtroom", "Defend 3 clients with dash"},
+    {"packs", "Card Packs", "Rip packs, fill the album"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16758,6 +16779,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "court") == 0) {
         hub_child_used(type, "Courtroom", HUB_PLAY, "play", "Play");
         open_court(); return true;
+    }
+    if (strcmp(type, "packs") == 0) {
+        hub_child_used(type, "Card Packs", HUB_PLAY, "play", "Play");
+        open_packs(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -18307,7 +18332,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18774,7 +18799,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_STREET: case HUB_COURT: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_STREET: case HUB_COURT: case HUB_PACKS: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -40214,6 +40239,652 @@ static void render_court(Screen &screen)
 }
 
 
+/* ─── Card Pack Ripping, landscape ───────────────────────────────
+ * Harry: card pack ripping collection, generic dash/manga cards.
+ * Paper coins only, earned in-game (daily claim, duplicate
+ * refunds); duplicates also become dust, dust crafts missing
+ * cards. Tap or drag to reveal five cards one by one; pity
+ * guarantees epic-or-better in 10 packs, legendary in 40.
+ * Rows (ROW_BASE, zero new handlers): 0 main coord panel,
+ * 2 primary, 3 album/reveal-all, 4 daily/craft, 11 exit. */
+#define PK_RU 502                 /* buttons column */
+#define PK_TOP 54
+
+static void pk_save(void)
+{
+    if (s_pk_no_save || !s_pk_started) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_PK_SAVE_MAX];
+        int len = picco_packs_pack(&s_pk, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "pk_bd", buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "packs save failed: %s",
+                 esp_err_to_name(err));
+}
+
+static void pk_pause(void) { pk_save(); }
+
+static void pk_status_msg(void)
+{
+    char buf[72];
+    switch (s_pk.phase) {
+    case PICCO_PK_PACK: {
+        int left = 0;
+        for (int i = 0; i < PICCO_PK_PER_PACK; i++)
+            if (!(s_pk.revealed_mask & (1u << i))) left++;
+        if (left)
+            snprintf(buf, sizeof(buf),
+                     "TAP OR DRAG - %d CARDS TO RIP", left);
+        else
+            snprintf(buf, sizeof(buf), "PACK DONE - TAP DONE");
+        break;
+    }
+    case PICCO_PK_ALBUM:
+        snprintf(buf, sizeof(buf), "ALBUM %d OF %d - TAP A CARD",
+                 picco_packs_owned(&s_pk), PICCO_PK_CARDS);
+        break;
+    default:
+        snprintf(buf, sizeof(buf), "ALBUM %d OF %d - RIP A PACK!",
+                 picco_packs_owned(&s_pk), PICCO_PK_CARDS);
+        break;
+    }
+    strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+}
+
+static void open_packs(void)
+{
+    /* Load retried on entry, like Courtroom: a load hiccup must
+     * not let RAM defaults overwrite the collection. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_PK_SAVE_MAX];
+        size_t len = sizeof(buf);
+        esp_err_t e2 = nvs_get_blob(h, "pk_bd", buf, &len);
+        nvs_close(h);
+        if (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) {
+            s_pk_no_save = false;
+            if (!s_pk_started && e2 == ESP_OK &&
+                picco_packs_unpack(&s_pk, buf, (int)len)) {
+                s_pk_started = true;
+                pk_status_msg();
+            }
+        } else {
+            s_pk_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_pk_no_save = false;
+    } else {
+        s_pk_no_save = true;
+    }
+    if (!s_pk_started) {
+        uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                        ((uint32_t)time(nullptr) << 16) ^ 0x9AC5u;
+        picco_packs_init(&s_pk, seed);
+        s_pk_started = true;
+        pk_status_msg();
+        pk_save();
+    } else if (!s_pk_msg[0]) {
+        pk_status_msg();
+    }
+    enter_page(HUB_PACKS);
+}
+
+static void pk_after(bool acted)
+{
+    if (acted) pk_save();
+    request_draw();
+}
+
+static void pk_msg(const char *m)
+{
+    strlcpy(s_pk_msg, m, sizeof(s_pk_msg));
+    request_draw();
+}
+
+static void pk_reveal_slot(int slot)
+{
+    int id = (slot >= 0 && slot < PICCO_PK_PER_PACK)
+                 ? s_pk.pack[slot] : -1;
+    int coins0 = s_pk.coins, dust0 = s_pk.dust;
+    bool bonus0 = s_pk.complete_bonus;
+    int res = picco_packs_reveal(&s_pk, slot);
+    if (res == PICCO_PK_NONE) {
+        pk_msg(s_pk.phase == PICCO_PK_PACK
+                   ? "ALREADY RIPPED - TAP A FACE-DOWN CARD"
+                   : "RIP A PACK FIRST");
+        return;
+    }
+    char buf[72];
+    int rarity = picco_packs_rarity(id);
+    if (!bonus0 && s_pk.complete_bonus)
+        snprintf(buf, sizeof(buf), "ALBUM COMPLETE! +%d COINS",
+                 PICCO_PK_COMPLETE_COINS);
+    else if (res == PICCO_PK_NEW)
+        snprintf(buf, sizeof(buf), "NEW! %s - %s",
+                 PICCO_PK_NAMES[id], PICCO_PK_RARITY_NAMES[rarity]);
+    else
+        snprintf(buf, sizeof(buf), "DUP %s +%d DUST +%d COINS",
+                 PICCO_PK_NAMES[id], (int)(s_pk.dust - dust0),
+                 (int)(s_pk.coins - coins0));
+    strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+    pk_after(true);
+}
+
+static void pk_reveal_next(void)
+{
+    for (int i = 0; i < PICCO_PK_PER_PACK; i++)
+        if (!(s_pk.revealed_mask & (1u << i))) {
+            pk_reveal_slot(i);
+            return;
+        }
+    pk_msg("PACK DONE - TAP DONE");
+}
+
+static void pk_swipe_reveal(void)
+{
+    if (s_page != HUB_PACKS || !s_pk_started ||
+        s_pk.phase != PICCO_PK_PACK)
+        return;   /* drag only rips cards; elsewhere taps only */
+    pk_reveal_next();
+}
+
+static void pk_buy(void)
+{
+    if (picco_packs_buy(&s_pk)) {
+        pk_status_msg();
+        pk_after(true);
+    } else if (s_pk.phase == PICCO_PK_PACK) {
+        pk_msg("FINISH THIS PACK FIRST");
+    } else {
+        char buf[72];
+        snprintf(buf, sizeof(buf),
+                 "NEED %d COINS - CLAIM DAILY, DUPES PAY",
+                 PICCO_PK_PACK_COST);
+        pk_msg(buf);
+    }
+}
+
+static void pk_daily(void)
+{
+    uint32_t ymd = today_ymd();
+    if (!ymd) {
+        pk_msg("CLOCK NOT SET - NO DAILY YET");
+    } else if (picco_packs_claim_daily(&s_pk, ymd)) {
+        char buf[72];
+        snprintf(buf, sizeof(buf), "DAILY +%d COINS! RIP A PACK",
+                 PICCO_PK_DAILY_COINS);
+        strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+        pk_after(true);
+    } else {
+        pk_msg("DAILY CLAIMED - COME BACK TOMORROW");
+    }
+}
+
+static void pk_craft_selected(void)
+{
+    int id = s_pk.selected;
+    if (id >= PICCO_PK_CARDS) {
+        pk_msg("TAP A MISSING CARD FIRST");
+        return;
+    }
+    if (s_pk.owned[id]) {
+        pk_msg("ALREADY IN YOUR ALBUM");
+        return;
+    }
+    int cost = picco_packs_craft_cost(picco_packs_rarity(id));
+    if (s_pk.dust < cost) {
+        char buf[72];
+        snprintf(buf, sizeof(buf),
+                 "NEED %d DUST - DUPES MAKE DUST", cost);
+        pk_msg(buf);
+        return;
+    }
+    bool bonus0 = s_pk.complete_bonus;
+    if (picco_packs_craft(&s_pk, id)) {
+        char buf[72];
+        if (!bonus0 && s_pk.complete_bonus)
+            snprintf(buf, sizeof(buf), "ALBUM COMPLETE! +%d COINS",
+                     PICCO_PK_COMPLETE_COINS);
+        else
+            snprintf(buf, sizeof(buf), "CRAFTED %s!",
+                     PICCO_PK_NAMES[id]);
+        strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+        pk_after(true);
+    } else {
+        pk_msg("CANT CRAFT THAT ONE");
+    }
+}
+
+static void pk_next_missing(void)
+{
+    int start = s_pk.selected < PICCO_PK_CARDS ? s_pk.selected : -1;
+    for (int k = 1; k <= PICCO_PK_CARDS; k++) {
+        int id = (start + k) % PICCO_PK_CARDS;
+        if (!s_pk.owned[id]) {
+            s_pk.selected = (uint8_t)id;
+            char buf[72];
+            snprintf(buf, sizeof(buf), "MISSING: %s - CRAFT %d DUST",
+                     PICCO_PK_NAMES[id],
+                     picco_packs_craft_cost(picco_packs_rarity(id)));
+            strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+            pk_after(true);
+            return;
+        }
+    }
+    pk_msg("ALBUM COMPLETE - NOTHING MISSING");
+}
+
+static void pk_primary(void)
+{
+    switch (s_pk.phase) {
+    case PICCO_PK_PACK:
+        if (s_pk.revealed_mask ==
+            (1u << PICCO_PK_PER_PACK) - 1) {
+            picco_packs_finish(&s_pk);
+            pk_status_msg();
+            pk_after(true);
+        } else {
+            pk_reveal_next();
+        }
+        return;
+    case PICCO_PK_ALBUM:
+        pk_craft_selected();
+        return;
+    default:
+        pk_buy();
+        return;
+    }
+}
+
+static void pk_action(int row)
+{
+    if (s_page != HUB_PACKS) return;
+    if (row == 11) { pk_pause(); go_back(); return; }  /* Exit */
+    if (!s_pk_started) { open_packs(); return; }
+    if (row == 2) { pk_primary(); return; }
+    if (row == 3) {                    /* album / reveal all */
+        if (s_pk.phase == PICCO_PK_PACK) {
+            int coins0 = s_pk.coins, dust0 = s_pk.dust;
+            bool bonus0 = s_pk.complete_bonus;
+            int n = picco_packs_reveal_all(&s_pk);
+            if (!n) {
+                pk_msg("PACK DONE - TAP DONE");
+                return;
+            }
+            char buf[72];
+            if (!bonus0 && s_pk.complete_bonus)
+                snprintf(buf, sizeof(buf),
+                         "ALBUM COMPLETE! +%d COINS",
+                         PICCO_PK_COMPLETE_COINS);
+            else
+                snprintf(buf, sizeof(buf),
+                         "RIPPED %d - +%d DUST +%d COINS", n,
+                         (int)(s_pk.dust - dust0), (int)(s_pk.coins - coins0));
+            strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+            pk_after(true);
+        } else if (picco_packs_set_phase(
+                       &s_pk,
+                       s_pk.phase == PICCO_PK_ALBUM
+                           ? PICCO_PK_MENU : PICCO_PK_ALBUM)) {
+            pk_status_msg();
+            pk_after(true);
+        } else {
+            pk_msg("FINISH THIS PACK FIRST");
+        }
+        return;
+    }
+    if (row == 4) {                    /* daily / craft / finish */
+        if (s_pk.phase == PICCO_PK_ALBUM) pk_craft_selected();
+        else if (s_pk.phase == PICCO_PK_PACK) {
+            if (picco_packs_finish(&s_pk)) {
+                pk_status_msg();
+                pk_after(true);
+            } else {
+                pk_msg("RIP EVERY CARD FIRST");
+            }
+        } else {
+            pk_daily();
+        }
+        return;
+    }
+    if (row != 0) { pk_status_msg(); request_draw(); return; }
+
+    int u = s_last_tap_y, v = g_w - s_last_tap_x;
+
+    if (s_pk.phase == PICCO_PK_PACK) {
+        /* Five big cards across the top. */
+        if (v >= 64 && v < 64 + 240 && u >= 26 && u < 26 + 5 * 152) {
+            int i = (u - 26) / 152;
+            if (u - 26 - i * 152 >= 140) {
+                pk_msg("TAP A CARD TO RIP IT");
+                return;
+            }
+            pk_reveal_slot(i);
+            return;
+        }
+        if (v >= 366 && v < 414) {
+            if (u >= 14 && u < 254) { pk_action(3); return; }
+            if (u >= 270 && u < 486) { pk_reveal_next(); return; }
+            if (u >= PK_RU && u < PK_RU + 284) {
+                pk_primary();
+                return;
+            }
+        }
+        pk_msg("TAP OR DRAG A CARD TO RIP IT");
+        return;
+    }
+
+    if (s_pk.phase == PICCO_PK_ALBUM) {
+        /* Album grid: 8 x 5 big cells. */
+        if (u >= 14 && u < 14 + 8 * 58 && v >= PK_TOP &&
+            v < PK_TOP + 5 * 58) {
+            int cx = (u - 14) / 58, cy = (v - PK_TOP) / 58;
+            if (u - 14 - cx * 58 >= 54 || v - PK_TOP - cy * 58 >= 54) {
+                pk_msg("TAP A CARD IN THE ALBUM");
+                return;
+            }
+            int id = cy * 8 + cx;
+            s_pk.selected = (uint8_t)id;
+            char buf[72];
+            if (s_pk.owned[id])
+                snprintf(buf, sizeof(buf), "%s - %s, IN ALBUM",
+                         PICCO_PK_NAMES[id],
+                         PICCO_PK_RARITY_NAMES[picco_packs_rarity(id)]);
+            else
+                snprintf(buf, sizeof(buf),
+                         "MISSING %s - CRAFT %d DUST",
+                         PICCO_PK_NAMES[id],
+                         picco_packs_craft_cost(
+                             picco_packs_rarity(id)));
+            strlcpy(s_pk_msg, buf, sizeof(s_pk_msg));
+            pk_after(true);
+            return;
+        }
+        if (u >= PK_RU && u < PK_RU + 284) {
+            if (v >= 366 && v < 414) { pk_craft_selected(); return; }
+            if (v >= PK_TOP + 158 && v < PK_TOP + 158 + 3 * 50) {
+                int i = (v - PK_TOP - 158) / 50;
+                if (v - PK_TOP - 158 - i * 50 >= 44) {
+                    pk_msg("TAP A BIG BUTTON");
+                    return;
+                }
+                if (i == 0) pk_next_missing();
+                else if (i == 1) pk_daily();
+                else pk_action(3);      /* menu */
+                return;
+            }
+        }
+        pk_msg("TAP A CARD, OR CRAFT A MISSING ONE");
+        return;
+    }
+
+    /* Menu: pack visual left, big buttons right. */
+    if (u >= PK_RU && u < PK_RU + 284) {
+        if (v >= 366 && v < 414) { pk_buy(); return; }
+        if (v >= PK_TOP && v < PK_TOP + 4 * 76) {
+            int i = (v - PK_TOP) / 76;
+            if (v - PK_TOP - i * 76 >= 68) {
+                pk_msg("TAP A BIG BUTTON");
+                return;
+            }
+            if (i == 0) pk_buy();
+            else if (i == 1) pk_daily();
+            else if (i == 2) pk_action(3);
+            else {
+                char buf[72];
+                snprintf(buf, sizeof(buf),
+                         "PACKS %d PULLS %d DUPES %d CRAFTED %d",
+                         (int)s_pk.packs, (int)s_pk.pulls,
+                         (int)s_pk.dupes, (int)s_pk.crafted);
+                pk_msg(buf);
+            }
+            return;
+        }
+        pk_msg("TAP A BIG BUTTON");
+        return;
+    }
+    if (u >= 14 && u < 486 && v >= PK_TOP && v < PK_TOP + 300) {
+        pk_buy();                       /* tap the pack itself */
+        return;
+    }
+    pk_status_msg();
+    request_draw();
+}
+
+/* One card face: shade deepens with rarity, dash wears a
+ * different accessory per card so the album reads at a glance. */
+static void pk_card_art(Screen &screen, int u, int v, int w, int h,
+                        int id, bool owned)
+{
+    auto &t = screen.frame().target();
+    int rarity = picco_packs_rarity(id);
+    if (rarity < 0) rarity = 0;
+    static const Color SHADE[4] = {Color::White, Color::LightGray,
+                                   Color::DarkGray, Color::Black};
+    Color bg = owned ? SHADE[rarity] : Color::White;
+    Color ink = owned && rarity >= PICCO_PK_EPIC ? Color::White
+                                                 : Color::Black;
+    if (!owned) ink = Color::DarkGray;
+    t.fill(tet_rect(u, v, w, h), Paint::solid(bg), 10);
+    t.stroke(tet_rect(u, v, w, h),
+             Paint::solid(owned ? Color::Black : Color::DarkGray),
+             rarity == PICCO_PK_LEGENDARY && owned ? 5 : 3, 10);
+    int s = (w < h ? w : h) * 3 / 5;
+    if (s < 18) s = 18;
+    int du = u + (w - s) / 2, dv = v + h / 2 - s / 2;
+    if (owned) {
+        g2048_dash(screen, du, dv, s, ink);
+        /* Accessory by card: sparkle, ears, halo, crown, scarf,
+         * star. Rects only, readable in four grays. */
+        switch (id % 6) {
+        case 0:
+            tet_fill(screen, u + w - 18, v + 10, 4, 14, ink);
+            tet_fill(screen, u + w - 23, v + 15, 14, 4, ink);
+            break;
+        case 1:
+            tet_fill(screen, du + 2, dv - 8, 8, 12, ink);
+            tet_fill(screen, du + s - 10, dv - 8, 8, 12, ink);
+            break;
+        case 2:
+            t.stroke(tet_rect(du + s / 4, dv - 12, s / 2, 10),
+                     Paint::solid(ink), 3, 5);
+            break;
+        case 3:
+            tet_fill(screen, du + s / 4, dv - 10, s / 2, 8, ink);
+            tet_fill(screen, du + s / 4, dv - 16, 6, 8, ink);
+            tet_fill(screen, du + s / 2 - 3, dv - 16, 6, 8, ink);
+            tet_fill(screen, du + 3 * s / 4 - 6, dv - 16, 6, 8, ink);
+            break;
+        case 4:
+            tet_fill(screen, du, dv + s - 8, s, 6, ink);
+            break;
+        default:
+            tet_fill(screen, u + 12, v + 12, 10, 10, ink);
+            tet_fill(screen, u + w - 22, v + 12, 10, 10, ink);
+            break;
+        }
+        /* Rarity pips along the bottom. */
+        for (int i = 0; i <= rarity; i++)
+            tet_fill(screen, u + w / 2 - (rarity + 1) * 7 + i * 14,
+                     v + h - 16, 8, 8, ink);
+    } else {
+        tet_text_centered(screen, u + w / 2, v + h / 2 - 14, 5, "?",
+                          Color::DarkGray);
+    }
+}
+
+static void render_packs(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char buf[96];
+
+    tet_text(screen, 16, 12, 3, "CARD PACKS");
+    snprintf(buf, sizeof(buf), "COINS %d  DUST %d",
+             (int)s_pk.coins, (int)s_pk.dust);
+    tet_text_centered(screen, 400, 14, 3, buf);
+    g2048_dash(screen, 640, 6, 34, Color::Black);
+    tet_button(screen, 700, 6, 92, 40, "EXIT", 11);
+
+    if (s_pk.phase == PICCO_PK_PACK) {
+        for (int i = 0; i < PICCO_PK_PER_PACK; i++) {
+            int u = 26 + i * 152, v = 64;
+            int id = s_pk.pack[i];
+            bool revealed = (s_pk.revealed_mask & (1u << i)) != 0;
+            if (!revealed) {
+                t.fill(tet_rect(u, v, 140, 240),
+                       Paint::solid(Color::Black), 12);
+                g2048_dash(screen, u + 35, v + 62, 70, Color::White);
+                tet_text_centered(screen, u + 70, v + 160, 3, "DASH",
+                                  Color::White);
+                tet_text_centered(screen, u + 70, v + 196, 2, "TAP",
+                                  Color::White);
+            } else {
+                pk_card_art(screen, u, v, 140, 240, id, true);
+                int rarity = picco_packs_rarity(id);
+                Color ink = rarity >= PICCO_PK_EPIC ? Color::White
+                                                    : Color::Black;
+                int scale = tet_text_w(PICCO_PK_NAMES[id], 2) > 128
+                                ? 1 : 2;
+                tet_text_centered(screen, u + 70, v + 14, scale,
+                                  PICCO_PK_NAMES[id], ink);
+                tet_text_centered(screen, u + 70, v + 196, 2,
+                                  PICCO_PK_RARITY_NAMES[rarity], ink);
+                tet_text_centered(
+                    screen, u + 70, v + 218, 2,
+                    s_pk.result[i] == PICCO_PK_NEW ? "NEW!" : "DUP",
+                    ink);
+            }
+        }
+        snprintf(buf, sizeof(buf),
+                 "EPIC PITY %d/%d  LEGENDARY PITY %d/%d",
+                 (int)s_pk.pity_epic, PICCO_PK_PITY_EPIC,
+                 (int)s_pk.pity_leg, PICCO_PK_PITY_LEG);
+        tet_text_centered(screen, 400, 322, 2, buf, Color::DarkGray);
+        ct_big_button(screen, 14, 366, 240, 48, "REVEAL ALL",
+                      nullptr, false, false);
+        ct_big_button(screen, 270, 366, 216, 48, "RIP NEXT",
+                      nullptr, false, false);
+        bool done = s_pk.revealed_mask ==
+                    (1u << PICCO_PK_PER_PACK) - 1;
+        ct_big_button(screen, PK_RU, 366, 284, 48, "DONE",
+                      nullptr, done, !done);
+    } else if (s_pk.phase == PICCO_PK_ALBUM) {
+        for (int id = 0; id < PICCO_PK_CARDS; id++) {
+            int u = 14 + (id % 8) * 58, v = PK_TOP + (id / 8) * 58;
+            pk_card_art(screen, u, v, 54, 54, id, s_pk.owned[id]);
+            if (s_pk.selected == id)
+                t.stroke(tet_rect(u - 2, v - 2, 58, 58),
+                         Paint::solid(Color::Black), 4, 8);
+            snprintf(buf, sizeof(buf), "%d", id + 1);
+            tet_text(screen, u + 4, v + 4, 1, buf,
+                     s_pk.owned[id] &&
+                             picco_packs_rarity(id) >= PICCO_PK_EPIC
+                         ? Color::White : Color::Black);
+        }
+        /* Detail + actions right. */
+        int id = s_pk.selected < PICCO_PK_CARDS ? s_pk.selected : 0;
+        pk_card_art(screen, PK_RU + 72, PK_TOP, 140, 110, id,
+                    s_pk.owned[id]);
+        int scale = tet_text_w(PICCO_PK_NAMES[id], 2) > 272 ? 1 : 2;
+        tet_text_centered(screen, PK_RU + 142, PK_TOP + 116, scale,
+                          PICCO_PK_NAMES[id]);
+        snprintf(buf, sizeof(buf), "%s%s",
+                 PICCO_PK_RARITY_NAMES[picco_packs_rarity(id)],
+                 s_pk.owned[id] ? " - OWNED" : " - MISSING");
+        tet_text_centered(screen, PK_RU + 142, PK_TOP + 136, 2, buf,
+                          Color::DarkGray);
+        ct_big_button(screen, PK_RU, PK_TOP + 158, 284, 44,
+                      "NEXT MISSING", nullptr, false, false);
+        bool claimed = today_ymd() != 0 &&
+                       s_pk.last_claim_ymd == today_ymd();
+        ct_big_button(screen, PK_RU, PK_TOP + 208, 284, 44,
+                      "DAILY +200", nullptr, !claimed, claimed);
+        ct_big_button(screen, PK_RU, PK_TOP + 258, 284, 44,
+                      "MENU", nullptr, false, false);
+        int cost = picco_packs_craft_cost(picco_packs_rarity(id));
+        bool can = !s_pk.owned[id] && s_pk.dust >= cost;
+        snprintf(buf, sizeof(buf), "CRAFT %d DUST", cost);
+        ct_big_button(screen, PK_RU, 366, 284, 48,
+                      s_pk.owned[id] ? "OWNED" : buf, nullptr,
+                      can, !can);
+        snprintf(buf, sizeof(buf), "ALBUM %d OF %d",
+                 picco_packs_owned(&s_pk), PICCO_PK_CARDS);
+        tet_text(screen, 14, 366, 3, buf);
+        /* Progress bar under the grid. */
+        t.stroke(tet_rect(14, 402, 460, 12),
+                 Paint::solid(Color::Black), 2, 6);
+        int fillw = 456 * picco_packs_owned(&s_pk) / PICCO_PK_CARDS;
+        if (fillw > 0)
+            tet_fill(screen, 16, 404, fillw, 8, Color::Black);
+    } else {
+        /* Menu: the pack itself, big, tap to rip. */
+        t.stroke(tet_rect(14, PK_TOP, 472, 300),
+                 Paint::solid(Color::Black), 3, 12);
+        t.fill(tet_rect(150, 74, 200, 220),
+               Paint::solid(Color::Black), 14);
+        g2048_dash(screen, 205, 104, 90, Color::White);
+        tet_text_centered(screen, 250, 216, 3, "DASH PACK",
+                          Color::White);
+        tet_text_centered(screen, 250, 246, 2, "5 CARDS",
+                          Color::White);
+        snprintf(buf, sizeof(buf), "ALBUM %d OF %d",
+                 picco_packs_owned(&s_pk), PICCO_PK_CARDS);
+        tet_text_centered(screen, 250, 306, 2, buf);
+        t.stroke(tet_rect(74, 330, 352, 12),
+                 Paint::solid(Color::Black), 2, 6);
+        int fillw = 348 * picco_packs_owned(&s_pk) / PICCO_PK_CARDS;
+        if (fillw > 0)
+            tet_fill(screen, 76, 332, fillw, 8, Color::Black);
+
+        snprintf(buf, sizeof(buf), "%d COINS", PICCO_PK_PACK_COST);
+        ct_big_button(screen, PK_RU, PK_TOP, 284, 68, "RIP PACK!",
+                      buf, s_pk.coins >= PICCO_PK_PACK_COST,
+                      s_pk.coins < PICCO_PK_PACK_COST);
+        bool claimed = today_ymd() != 0 &&
+                       s_pk.last_claim_ymd == today_ymd();
+        ct_big_button(screen, PK_RU, PK_TOP + 76, 284, 68,
+                      "DAILY +200",
+                      claimed ? "CLAIMED TODAY" : "FREE COINS",
+                      !claimed, claimed);
+        snprintf(buf, sizeof(buf), "%d OF %d CARDS",
+                 picco_packs_owned(&s_pk), PICCO_PK_CARDS);
+        ct_big_button(screen, PK_RU, PK_TOP + 152, 284, 68,
+                      "ALBUM", buf, false, false);
+        snprintf(buf, sizeof(buf), "BEST %s  PACKS %d",
+                 PICCO_PK_RARITY_NAMES[s_pk.best_rarity],
+                 (int)s_pk.packs);
+        ct_big_button(screen, PK_RU, PK_TOP + 228, 284, 68,
+                      "STATS", buf, false, false);
+        ct_big_button(screen, PK_RU, 366, 284, 48, "RIP PACK!",
+                      nullptr, s_pk.coins >= PICCO_PK_PACK_COST,
+                      s_pk.coins < PICCO_PK_PACK_COST);
+        snprintf(buf, sizeof(buf),
+                 "EPIC IN %d  LEGENDARY IN %d PACKS",
+                 PICCO_PK_PITY_EPIC - s_pk.pity_epic,
+                 PICCO_PK_PITY_LEG - s_pk.pity_leg);
+        tet_text(screen, 14, 366, 2, buf, Color::DarkGray);
+    }
+
+    tet_text(screen, 14, 426, 2, s_pk_msg);
+    tet_text(screen, 14, 452, 2,
+             "PAPER COINS ONLY - DUPES MAKE DUST, DUST CRAFTS",
+             Color::DarkGray);
+
+    /* Whole main area is one hit; coords pick the button. */
+    screen.frame().hit(tet_rect(14, PK_TOP, 772, 360),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+}
+
+
 /* ─── Casino hub + Blackjack, landscape ──────────────────────────────
  * Harry: casino games all, paper chips only, ONE bankroll shared
  * across every casino game (NVS "casino_bank"; future games read
@@ -46033,7 +46704,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_PACKS || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -46045,7 +46716,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -46064,7 +46735,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_PACKS || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -46198,7 +46869,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -47667,6 +48338,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_FACTORY:    render_factory(screen); break;
     case HUB_STREET:     render_street(screen); break;
     case HUB_COURT:      render_court(screen); break;
+    case HUB_PACKS:      render_packs(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -47726,7 +48398,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -48156,6 +48828,11 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_DOWN) ct_action(4); /* menu */
         else ct_action(2);                           /* primary */
         break;
+    case HUB_PACKS:
+        if (key == PICCO_KEY_UP) pk_action(3);       /* album/menu */
+        else if (key == PICCO_KEY_DOWN) pk_action(4); /* daily/craft */
+        else pk_action(2);                           /* primary */
+        break;
     case HUB_BRAIN:
         if (key == PICCO_KEY_DOWN) brain_action(7);  /* quit/menu */
         else if (s_brain.mode == PICCO_BRAIN_PLAY &&
@@ -48584,7 +49261,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_COURT || s_page == HUB_PACKS || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -50039,6 +50716,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_COURT) {
         if (btn_mask & MUSE_BTN_UP) ct_action(2);    /* primary */
         else if (btn_mask & MUSE_BTN_DOWN) ct_action(3); /* press */
+    } else if (s_page == HUB_PACKS) {
+        if (btn_mask & MUSE_BTN_UP) pk_action(2);    /* primary */
+        else if (btn_mask & MUSE_BTN_DOWN) pk_action(3); /* album */
     } else if (s_page == HUB_BRAIN) {
         if (btn_mask & MUSE_BTN_UP) brain_action(8); /* next */
         else if (btn_mask & MUSE_BTN_DOWN) brain_action(7); /* quit */
@@ -50165,7 +50845,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_FACTORY && s_page != HUB_STREET && s_page != HUB_COURT && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_FACTORY && s_page != HUB_STREET && s_page != HUB_COURT && s_page != HUB_PACKS && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -50310,6 +50990,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;   /* taps only: a swipe must not act */
     case HUB_COURT:
         return true;   /* taps only: a swipe must not present */
+    case HUB_PACKS:
+        pk_swipe_reveal();   /* drag rips the next card open */
+        return true;
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
     case HUB_2048:
