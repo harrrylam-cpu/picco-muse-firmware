@@ -20682,6 +20682,12 @@ static bool news_merge_into_archive(const char *body, bool prepend,
  * stays on screen meanwhile, never a blank fetching page. */
 static bool news_start_prepend(bool jump)
 {
+    /* Offline (Harry reads news outside): never queue a dash turn
+     * that cannot land - it sits busy up to the 10-minute queue
+     * cap over readable cached articles and holds the device
+     * awake. The dash link itself needs Wi-Fi, so this blocks no
+     * working path; foreground callers toast on false. */
+    if (!wifi_online(nullptr, 0)) return false;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.busy || s_news_prepend_pending || s_news_append_pending)
@@ -20764,6 +20770,7 @@ static void news_more_prompt(char *out, size_t cap)
  * attempt cap stops a duplicate/short reply chain-fetching. */
 static bool news_start_topup(void)
 {
+    if (!wifi_online(nullptr, 0)) return false;   /* offline: see prepend */
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.busy || s_news_append_pending || s_news_prepend_pending)
@@ -21157,6 +21164,16 @@ static void open_dash_news(bool force)
     s_news_theme_prompt[0] = '\0';
     bool have_batch = s_news_archive && s_news_archive[0] && !was_themed;
     if (was_themed && s_news_archive && s_news_archive[0]) {
+        if (!wifi_online(nullptr, 0)) {
+            /* Offline: keep the themed batch readable instead of
+             * queueing a news turn that cannot land. */
+            strlcpy(s_news_theme, prev_theme, sizeof(s_news_theme));
+            strlcpy(s_news_theme_prompt, prev_prompt,
+                    sizeof(s_news_theme_prompt));
+            toast("Offline - showing cached batch");
+            enter_page(HUB_MUSE_CHAT);
+            return;
+        }
         /* Archive holds a Trivia/Adventure/History batch: push it
          * to Back history and fetch news, never top it up with
          * news articles or show it as Fresh news. */
@@ -21198,6 +21215,11 @@ static void open_dash_news(bool force)
             news_start_prepend(false);
         else
             news_maybe_prefetch();
+    } else if (!st.busy && !have_batch && !wifi_online(nullptr, 0)) {
+        /* Empty archive offline: fresh news and the briefing
+         * refresh are both network-only; say so instead of
+         * queueing a turn that cannot land. */
+        toast("Offline - no cached news yet");
     } else if (!st.busy && !have_batch) {
         /* Sync pauses / cards finish first: the turn queues inside
          * picco_muse_text instead of silently showing cache. */
