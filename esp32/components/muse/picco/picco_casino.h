@@ -1771,3 +1771,331 @@ static inline int picco_sl_unpack(picco_sl_t *g, const uint8_t *buf, int len)
     *g = t;
     return 1;
 }
+
+/* ─── Roulette: European single-zero ────────────────────────────────
+ * Bets: even-money (red/black/even/odd/low/high) pay 1:1, dozens
+ * and columns 2:1, straight number 35:1; zero kills every outside
+ * bet. Multiple bets merge by type+number (max PICCO_RO_MAX_BETS
+ * spots), staged against the shared bankroll and deducted once at
+ * spin; the result locks in state SPINNING so a mid-spin save
+ * resumes and settles exactly once. Bets stay on the felt after
+ * settle for REPEAT; CLEAR/UNDO edit them. Chip selector index is
+ * UI denominations 5/10/25/50/100, persisted with the game. */
+#define PICCO_RO_BETTING  0
+#define PICCO_RO_SPINNING 1
+#define PICCO_RO_DONE     2
+#define PICCO_RO_MAX_BETS 12
+#define PICCO_RO_HIST     12
+#define PICCO_RO_SAVE_MAX 320
+
+enum {
+    PICCO_RO_RED = 0, PICCO_RO_BLACK, PICCO_RO_EVEN, PICCO_RO_ODD,
+    PICCO_RO_LOW, PICCO_RO_HIGH, PICCO_RO_DOZEN1, PICCO_RO_DOZEN2,
+    PICCO_RO_DOZEN3, PICCO_RO_COL1, PICCO_RO_COL2, PICCO_RO_COL3,
+    PICCO_RO_STRAIGHT
+};
+
+typedef struct {
+    int8_t type;                  /* PICCO_RO_* bet type */
+    int8_t num;                   /* straight number, else 0 */
+    int32_t amt;
+} picco_ro_bet_t;
+
+typedef struct {
+    int32_t bankroll;             /* shared across casino games */
+    int8_t state;                 /* PICCO_RO_* */
+    int8_t chip_idx;              /* UI chip selector 0..4 */
+    int8_t nbets;
+    int8_t result;                /* locked pocket 0..36, -1 none */
+    picco_ro_bet_t bets[PICCO_RO_MAX_BETS];
+    int8_t history[PICCO_RO_HIST]; /* newest first */
+    int8_t nhist;
+    uint32_t rng;
+    int32_t last_net, last_payout, last_stake;
+    int32_t spins, wins, refills, biggest_win;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_ro_t;
+
+/* European wheel order, clockwise from zero. */
+static inline int picco_ro_wheel(int i)
+{
+    static const int8_t W[37] = {0, 32, 15, 19, 4, 21, 2, 25, 17, 34,
+        6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14,
+        31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26};
+    return (i >= 0 && i < 37) ? W[i] : -1;
+}
+
+static inline int picco_ro_is_red(int n)
+{
+    static const int8_t RED[18] = {1, 3, 5, 7, 9, 12, 14, 16, 18,
+        19, 21, 23, 25, 27, 30, 32, 34, 36};
+    for (int i = 0; i < 18; i++) if (RED[i] == n) return 1;
+    return 0;
+}
+
+/* Chips returned (stake included) for one bet on pocket `res`. */
+static inline int32_t picco_ro_bet_return(int type, int num,
+                                          int32_t amt, int res)
+{
+    if (amt <= 0 || res < 0 || res > 36) return 0;
+    switch (type) {
+    case PICCO_RO_STRAIGHT:
+        return res == num ? amt * 36 : 0;
+    case PICCO_RO_RED:   return picco_ro_is_red(res) ? amt * 2 : 0;
+    case PICCO_RO_BLACK:
+        return res != 0 && !picco_ro_is_red(res) ? amt * 2 : 0;
+    case PICCO_RO_EVEN:
+        return res != 0 && res % 2 == 0 ? amt * 2 : 0;
+    case PICCO_RO_ODD:   return res % 2 == 1 ? amt * 2 : 0;
+    case PICCO_RO_LOW:   return res >= 1 && res <= 18 ? amt * 2 : 0;
+    case PICCO_RO_HIGH:  return res >= 19 ? amt * 2 : 0;
+    case PICCO_RO_DOZEN1: return res >= 1 && res <= 12 ? amt * 3 : 0;
+    case PICCO_RO_DOZEN2: return res >= 13 && res <= 24 ? amt * 3 : 0;
+    case PICCO_RO_DOZEN3: return res >= 25 ? amt * 3 : 0;
+    case PICCO_RO_COL1:
+        return res != 0 && res % 3 == 1 ? amt * 3 : 0;
+    case PICCO_RO_COL2:
+        return res != 0 && res % 3 == 2 ? amt * 3 : 0;
+    case PICCO_RO_COL3:
+        return res != 0 && res % 3 == 0 ? amt * 3 : 0;
+    default:
+        return 0;
+    }
+}
+
+static inline int32_t picco_ro_total(const picco_ro_t *g)
+{
+    int32_t total = 0;
+    for (int i = 0; i < g->nbets; i++) total += g->bets[i].amt;
+    return total;
+}
+
+static inline int32_t picco_ro_bet_amt(const picco_ro_t *g, int type,
+                                       int num)
+{
+    for (int i = 0; i < g->nbets; i++)
+        if (g->bets[i].type == type &&
+            (type != PICCO_RO_STRAIGHT || g->bets[i].num == num))
+            return g->bets[i].amt;
+    return 0;
+}
+
+static inline uint32_t ro_rng(picco_ro_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void picco_ro_init(picco_ro_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_RO_BETTING;
+    g->chip_idx = 1;              /* 10 */
+    g->result = -1;
+    g->rng = seed ? seed : 0x20137u;
+}
+
+static inline int picco_ro_add_bet(picco_ro_t *g, int type, int num,
+                                   int32_t amt)
+{
+    if (g->state == PICCO_RO_SPINNING || amt <= 0) return 0;
+    if (type < PICCO_RO_RED || type > PICCO_RO_STRAIGHT) return 0;
+    if (type == PICCO_RO_STRAIGHT && (num < 0 || num > 36)) return 0;
+    if (picco_ro_total(g) + amt > g->bankroll) return 0;
+    for (int i = 0; i < g->nbets; i++) {
+        if (g->bets[i].type == type &&
+            (type != PICCO_RO_STRAIGHT || g->bets[i].num == num)) {
+            g->bets[i].amt += amt;
+            g->state = PICCO_RO_BETTING;
+            return 1;
+        }
+    }
+    if (g->nbets >= PICCO_RO_MAX_BETS) return 0;
+    g->bets[g->nbets].type = (int8_t)type;
+    g->bets[g->nbets].num = (int8_t)(type == PICCO_RO_STRAIGHT
+                                         ? num : 0);
+    g->bets[g->nbets].amt = amt;
+    g->nbets++;
+    g->state = PICCO_RO_BETTING;
+    return 1;
+}
+
+/* Undo removes the most recently placed spot (misclick escape). */
+static inline int picco_ro_undo(picco_ro_t *g)
+{
+    if (g->state == PICCO_RO_SPINNING || g->nbets <= 0) return 0;
+    g->nbets--;
+    g->state = PICCO_RO_BETTING;
+    return 1;
+}
+
+static inline void picco_ro_clear(picco_ro_t *g)
+{
+    if (g->state == PICCO_RO_SPINNING) return;
+    g->nbets = 0;
+    g->state = PICCO_RO_BETTING;
+}
+
+static inline int picco_ro_can_refill(const picco_ro_t *g)
+{
+    return g->state != PICCO_RO_SPINNING &&
+           g->bankroll + picco_ro_total(g) < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_ro_refill(picco_ro_t *g)
+{
+    if (!picco_ro_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->nbets = 0;
+    g->state = PICCO_RO_BETTING;
+    g->refills++;
+    return 1;
+}
+
+/* Deduct the felt total, lock the pocket. From DONE this is the
+ * REPEAT spin with the same bets. */
+static inline int picco_ro_spin(picco_ro_t *g)
+{
+    if (g->state == PICCO_RO_SPINNING) return 0;
+    int32_t total = picco_ro_total(g);
+    if (total < PICCO_CASINO_MIN_BET || total > g->bankroll) return 0;
+    g->bankroll -= total;
+    g->last_stake = total;
+    g->result = (int8_t)(ro_rng(g) % 37u);
+    g->state = PICCO_RO_SPINNING;
+    return 1;
+}
+
+static inline int picco_ro_settle(picco_ro_t *g)
+{
+    if (g->state != PICCO_RO_SPINNING) return 0;
+    int32_t payout = 0;
+    for (int i = 0; i < g->nbets; i++)
+        payout += picco_ro_bet_return(g->bets[i].type,
+                                      g->bets[i].num,
+                                      g->bets[i].amt, g->result);
+    g->last_payout = payout;
+    g->bankroll = g->bankroll > 2147483647 - payout
+                      ? 2147483647 : g->bankroll + payout;
+    g->last_net = payout - g->last_stake;
+    if (g->last_net > g->biggest_win) g->biggest_win = g->last_net;
+    g->spins++;
+    g->wagered += g->last_stake;
+    g->returned += payout;
+    if (g->last_net > 0) g->wins++;
+    for (int i = PICCO_RO_HIST - 1; i > 0; i--)
+        g->history[i] = g->history[i - 1];
+    g->history[0] = g->result;
+    if (g->nhist < PICCO_RO_HIST) g->nhist++;
+    g->state = PICCO_RO_DONE;     /* bets stay for REPEAT */
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "RO" v1: header + 13 i32 + bets(12 x 6) + history + tail. */
+static inline int picco_ro_pack(const picco_ro_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 13 + PICCO_RO_MAX_BETS * 6 + PICCO_RO_HIST +
+               4 + 4 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'R'; buf[o++] = 'O'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_payout);
+    bj_put32(buf, &o, g->last_stake);
+    bj_put32(buf, &o, g->spins);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    bj_put32(buf, &o, (int32_t)g->rng);
+    for (int i = 0; i < PICCO_RO_MAX_BETS; i++) {
+        buf[o++] = (uint8_t)g->bets[i].type;
+        buf[o++] = (uint8_t)g->bets[i].num;
+        bj_put32(buf, &o, g->bets[i].amt);
+    }
+    for (int i = 0; i < PICCO_RO_HIST; i++)
+        buf[o++] = (uint8_t)g->history[i];
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->chip_idx;
+    buf[o++] = (uint8_t)g->nbets;
+    buf[o++] = (uint8_t)g->result;
+    buf[o++] = (uint8_t)g->nhist;
+    buf[o++] = 0; buf[o++] = 0; buf[o++] = 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_ro_unpack(picco_ro_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 13 + PICCO_RO_MAX_BETS * 6 + PICCO_RO_HIST +
+               4 + 4 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'R' || buf[1] != 'O' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_ro_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_payout = bj_get32(buf, &o);
+    t.last_stake = bj_get32(buf, &o);
+    t.spins = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    for (int i = 0; i < PICCO_RO_MAX_BETS; i++) {
+        t.bets[i].type = (int8_t)buf[o++];
+        t.bets[i].num = (int8_t)buf[o++];
+        t.bets[i].amt = bj_get32(buf, &o);
+    }
+    for (int i = 0; i < PICCO_RO_HIST; i++)
+        t.history[i] = (int8_t)buf[o++];
+    t.state = (int8_t)buf[o++];
+    t.chip_idx = (int8_t)buf[o++];
+    t.nbets = (int8_t)buf[o++];
+    t.result = (int8_t)buf[o++];
+    t.nhist = (int8_t)buf[o++];
+    if (t.bankroll < 0 || t.state < 0 || t.state > 2 ||
+        t.chip_idx < 0 || t.chip_idx > 4 ||
+        t.nbets < 0 || t.nbets > PICCO_RO_MAX_BETS ||
+        t.nhist < 0 || t.nhist > PICCO_RO_HIST ||
+        t.result < -1 || t.result > 36 ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state == PICCO_RO_SPINNING && t.result < 0) return 0;
+    for (int i = 0; i < t.nbets; i++) {
+        if (t.bets[i].type < PICCO_RO_RED ||
+            t.bets[i].type > PICCO_RO_STRAIGHT ||
+            t.bets[i].amt <= 0 || t.bets[i].amt > 100000)
+            return 0;
+        if (t.bets[i].type == PICCO_RO_STRAIGHT &&
+            (t.bets[i].num < 0 || t.bets[i].num > 36))
+            return 0;
+    }
+    for (int i = 0; i < t.nhist; i++)
+        if (t.history[i] < 0 || t.history[i] > 36) return 0;
+    *g = t;
+    return 1;
+}

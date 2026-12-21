@@ -869,6 +869,142 @@ int main(void)
     }
 
 
+    /* ─── Roulette: European single-zero ─── */
+    {
+        /* Wheel order + colours: 37 pockets, 18 red / 18 black / 0. */
+        static const int WHEEL[37] = {0,32,15,19,4,21,2,25,17,34,6,27,
+            13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,
+            28,12,35,3,26};
+        int reds = 0, blacks = 0, seen[37] = {0};
+        for (int i = 0; i < 37; i++) {
+            CHECK(picco_ro_wheel(i) == WHEEL[i]);
+            CHECK(!seen[WHEEL[i]]); seen[WHEEL[i]] = 1;
+            if (picco_ro_is_red(WHEEL[i])) reds++;
+            else if (WHEEL[i] != 0) blacks++;
+        }
+        CHECK(reds == 18 && blacks == 18);
+        CHECK(!picco_ro_is_red(0));
+        CHECK(picco_ro_is_red(1) && picco_ro_is_red(36));
+        CHECK(!picco_ro_is_red(2) && !picco_ro_is_red(35));
+        CHECK(picco_ro_wheel(-1) == -1 && picco_ro_wheel(37) == -1);
+
+        /* Settlement, return incl. stake: straight 36, dozen/col 3,
+         * even-money 2. Zero kills every outside bet. */
+        CHECK(picco_ro_bet_return(PICCO_RO_STRAIGHT, 17, 10, 17) == 360);
+        CHECK(picco_ro_bet_return(PICCO_RO_STRAIGHT, 0, 10, 0) == 360);
+        CHECK(picco_ro_bet_return(PICCO_RO_STRAIGHT, 17, 10, 18) == 0);
+        CHECK(picco_ro_bet_return(PICCO_RO_RED, 0, 25, 1) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_RED, 0, 25, 2) == 0);
+        CHECK(picco_ro_bet_return(PICCO_RO_BLACK, 0, 25, 2) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_EVEN, 0, 25, 36) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_ODD, 0, 25, 35) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_LOW, 0, 25, 18) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_HIGH, 0, 25, 19) == 50);
+        CHECK(picco_ro_bet_return(PICCO_RO_DOZEN1, 0, 10, 12) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_DOZEN2, 0, 10, 24) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_DOZEN3, 0, 10, 25) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_DOZEN3, 0, 10, 24) == 0);
+        CHECK(picco_ro_bet_return(PICCO_RO_COL1, 0, 10, 34) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_COL2, 0, 10, 35) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_COL3, 0, 10, 36) == 30);
+        CHECK(picco_ro_bet_return(PICCO_RO_COL3, 0, 10, 35) == 0);
+        for (int t = PICCO_RO_RED; t <= PICCO_RO_COL3; t++)
+            CHECK(picco_ro_bet_return(t, 0, 10, 0) == 0);
+
+        /* Multiple bets merge, total, undo, clear, bankroll gate. */
+        picco_ro_t g; picco_ro_init(&g, 4242);
+        CHECK(g.bankroll == PICCO_CASINO_START);
+        CHECK(!picco_ro_spin(&g));              /* no bets */
+        CHECK(picco_ro_add_bet(&g, PICCO_RO_RED, 0, 25));
+        CHECK(picco_ro_add_bet(&g, PICCO_RO_RED, 0, 25));
+        CHECK(g.nbets == 1 && picco_ro_total(&g) == 50);
+        CHECK(picco_ro_add_bet(&g, PICCO_RO_STRAIGHT, 17, 10));
+        CHECK(g.nbets == 2 && picco_ro_total(&g) == 60);
+        CHECK(!picco_ro_add_bet(&g, PICCO_RO_STRAIGHT, 37, 10));
+        CHECK(!picco_ro_add_bet(&g, PICCO_RO_RED, 0, 0));
+        CHECK(picco_ro_undo(&g));               /* straight bet off */
+        CHECK(g.nbets == 1 && picco_ro_total(&g) == 50);
+        CHECK(picco_ro_add_bet(&g, PICCO_RO_DOZEN2, 0, 10));
+        picco_ro_clear(&g);
+        CHECK(g.nbets == 0 && picco_ro_total(&g) == 0);
+        CHECK(!picco_ro_undo(&g));
+        g.bankroll = 30;
+        CHECK(!picco_ro_add_bet(&g, PICCO_RO_RED, 0, 50));
+        CHECK(picco_ro_add_bet(&g, PICCO_RO_RED, 0, 25));
+        CHECK(!picco_ro_add_bet(&g, PICCO_RO_BLACK, 0, 10));
+
+        /* Spin deducts once, settle pays once, repeat re-bets. */
+        picco_ro_init(&g, 99);
+        picco_ro_add_bet(&g, PICCO_RO_RED, 0, 50);
+        picco_ro_add_bet(&g, PICCO_RO_STRAIGHT, 7, 10);
+        CHECK(picco_ro_spin(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START - 60);
+        CHECK(g.state == PICCO_RO_SPINNING && g.result >= 0 &&
+              g.result <= 36);
+        CHECK(!picco_ro_spin(&g));
+        CHECK(!picco_ro_add_bet(&g, PICCO_RO_BLACK, 0, 10));
+        int32_t expect = picco_ro_bet_return(PICCO_RO_RED, 0, 50,
+                                             g.result) +
+                         picco_ro_bet_return(PICCO_RO_STRAIGHT, 7, 10,
+                                             g.result);
+        int32_t first_result = g.result;
+        CHECK(picco_ro_settle(&g));
+        CHECK(g.last_payout == expect);
+        CHECK(g.last_net == expect - 60);
+        CHECK(g.bankroll == PICCO_CASINO_START - 60 + expect);
+        CHECK(g.spins == 1 && g.wagered == 60 &&
+              g.returned == expect);
+        CHECK(g.nhist == 1 && g.history[0] == first_result);
+        CHECK(!picco_ro_settle(&g));            /* settle once */
+        CHECK(g.nbets == 2);                    /* kept for repeat */
+        if (g.bankroll >= 60) {
+            int32_t before = g.bankroll;
+            CHECK(picco_ro_spin(&g));           /* repeat */
+            CHECK(g.bankroll == before - 60);
+            CHECK(picco_ro_settle(&g));
+            CHECK(g.nhist == 2 && g.history[1] == first_result);
+        }
+        /* Refill only when broke. */
+        CHECK(!picco_ro_refill(&g));
+        picco_ro_clear(&g);
+        g.bankroll = 5;
+        CHECK(picco_ro_can_refill(&g) && picco_ro_refill(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START && g.refills == 1);
+
+        /* Save roundtrip mid-spin + staged bets; corrupt rejected. */
+        picco_ro_t s2; picco_ro_init(&s2, 31337);
+        s2.chip_idx = 3;
+        picco_ro_add_bet(&s2, PICCO_RO_BLACK, 0, 50);
+        picco_ro_add_bet(&s2, PICCO_RO_STRAIGHT, 0, 10);
+        CHECK(picco_ro_spin(&s2));
+        uint8_t buf[PICCO_RO_SAVE_MAX];
+        int len = picco_ro_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_RO_SAVE_MAX);
+        picco_ro_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_ro_unpack(&h, buf, len));
+        CHECK(h.state == PICCO_RO_SPINNING && h.nbets == 2 &&
+              h.chip_idx == 3 && h.result == s2.result);
+        CHECK(picco_ro_total(&h) == 60);
+        CHECK(picco_ro_settle(&h));
+        CHECK(h.bankroll == s2.bankroll + h.last_payout);
+        buf[12] ^= 0xFF;
+        CHECK(!picco_ro_unpack(&h, buf, len));
+        CHECK(!picco_ro_unpack(&h, buf, len - 1));
+
+        /* Simulation: 100k spins, red return ~ 36/37 of stake. */
+        picco_ro_t sim; picco_ro_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        picco_ro_add_bet(&sim, PICCO_RO_RED, 0, 10);
+        for (int i = 0; i < 100000; i++) {
+            if (!picco_ro_spin(&sim)) { CHECK(0); break; }
+            picco_ro_settle(&sim);
+        }
+        double rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(rtp > 0.94 && rtp < 1.0);
+        CHECK(sim.nhist == PICCO_RO_HIST);
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;
