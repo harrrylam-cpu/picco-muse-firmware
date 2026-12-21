@@ -1335,8 +1335,13 @@ if __name__ == "__main__":
 
 class HarryFeedback2Test(unittest.TestCase):
     def test_weather_gated_and_cached(self):
-        self.assertIn("static char s_weather_url[512];", UI)
+        self.assertIn("static char s_weather_url[768];", UI)
         self.assertIn('heavy_gate("Weather")', UI)
+        store = (ROOT / "components/muse/picco/picco_store.c").read_text()
+        # Offline open: no association after the Wi-Fi wake wait
+        # means no doomed fetch holding the heavy slot over the
+        # saved copy (two 20 s timeouts before this guard).
+        self.assertIn("if (!muse_wifi_connected()) continue;", store)
     def test_manga_compact_and_parsed_sort(self):
         self.assertIn("render_manga_compact", UI)
         self.assertIn("ACT_PICCO_MANGA_COMPACT = 259", UI)

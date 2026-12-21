@@ -519,18 +519,18 @@ static void text_task(void *arg)
      * Wi-Fi"): radio may be napping after sleep. Un-nap, re-apply
      * saved network, wait for association, then fetch; one retry
      * after a fresh apply if the first attempt still fails. */
-    muse_wifi_nap(false);
-    muse_wifi_apply();
-    for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
-        vTaskDelay(pdMS_TO_TICKS(500));
-    esp_err_t e = fetch_to_file(s_text_url, path, NULL, 4096,
-                                strcmp(kind, "weather") == 0 ? weather_file_ok
-                                                              : dashboard_file_ok);
-    if (e != ESP_OK) {   /* one retry with Wi-Fi freshly woken */
+    esp_err_t e = ESP_FAIL;
+    for (int attempt = 0; attempt < 2 && e != ESP_OK; attempt++) {
         muse_wifi_nap(false);
         muse_wifi_apply();
         for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
             vTaskDelay(pdMS_TO_TICKS(500));
+        /* No association after the wake wait (offline outside):
+         * a fetch can only burn its 20 s timeout holding the
+         * heavy slot over the readable saved copy. Skip it; the
+         * second attempt still re-applies in case association
+         * just needed another nudge. */
+        if (!muse_wifi_connected()) continue;
         e = fetch_to_file(s_text_url, path, NULL, 4096,
                           strcmp(kind, "weather") == 0 ? weather_file_ok
                                                         : dashboard_file_ok);
