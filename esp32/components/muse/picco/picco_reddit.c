@@ -780,6 +780,25 @@ void picco_reddit_post_key(const picco_reddit_post_t *post, char *out,
     picco_reddit_legacy_key(post, out, cap);
 }
 
+picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
+                                                      int raw,
+                                                      int parsed,
+                                                      int room)
+{
+    picco_reddit_lemmy_window_t w = {0, 0, 0, false};
+    if (offset < 0) offset = 0;
+    if (raw < 0) raw = 0;
+    if (parsed < 0) parsed = 0;
+    if (room < 0) room = 0;
+    int in_page = offset % PICCO_REDDIT_MAX_COMMENTS;
+    w.skip = in_page < parsed ? in_page : parsed;
+    int avail = parsed - w.skip;
+    w.copy = avail < room ? avail : room;
+    w.consumed = raw > in_page ? raw - in_page : 0;
+    w.more = raw >= PICCO_REDDIT_MAX_COMMENTS;
+    return w;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -1315,19 +1334,35 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
         return gn > 0 ? gn : 0;
     }
     if (post->id <= 0) return 0;
+    /* Fixed-size Lemmy pages: limit must not follow the caller's
+     * shrinking room, or page windows misalign and raw comments
+     * are skipped for good. Offset may start mid-page (cached
+     * top few), so parse the whole page and copy the window. */
     char url[192];
     snprintf(url, sizeof(url),
              "https://lemmy.world/api/v3/comment/list"
              "?post_id=%d&sort=Top&limit=%d&page=%d&type_=All",
-             post->id, max_comments, offset / max_comments + 1);
+             post->id, PICCO_REDDIT_MAX_COMMENTS,
+             offset / PICCO_REDDIT_MAX_COMMENTS + 1);
     char *json = picco_http_get(url, 15000);
     if (!json) return -1;
-    int n = picco_reddit_parse_comments(json, out, max_comments);
+    picco_reddit_comment_t *tmp = heap_caps_malloc(
+        PICCO_REDDIT_MAX_COMMENTS * sizeof(*tmp),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) { free(json); return -1; }
+    int parsed = picco_reddit_parse_comments(
+        json, tmp, PICCO_REDDIT_MAX_COMMENTS);
     int raw = picco_reddit_gas_array_count(json, "comments");
     free(json);
-    if (consumed) *consumed = raw > n ? raw : n;
-    if (more && raw >= max_comments) *more = true;
-    return n;
+    if (raw < parsed) raw = parsed;
+    picco_reddit_lemmy_window_t w =
+        picco_reddit_lemmy_window(offset, raw, parsed, max_comments);
+    if (w.copy > 0)
+        memcpy(out, tmp + w.skip, w.copy * sizeof(*out));
+    free(tmp);
+    if (consumed) *consumed = w.consumed;
+    if (more) *more = w.more;
+    return w.copy;
 }
 
 int picco_reddit_fetch_comments(picco_reddit_post_t *post)

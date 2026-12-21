@@ -424,6 +424,41 @@ int main(void)
         CHECK(strcmp(ka, legacy) == 0);
     }
 
+    /* Lemmy comment paging: fixed 32-raw pages, offset may start
+     * mid-page from the cached top few. The window must skip the
+     * already-shown parsed comments, copy the rest of the page,
+     * and land offset on the next page boundary — never skip
+     * raw comments permanently. */
+    {
+        picco_reddit_lemmy_window_t w;
+        /* Seeded with top 4, full first page, 2 deleted. */
+        w = picco_reddit_lemmy_window(4, 32, 30, 32);
+        CHECK(w.skip == 4 && w.copy == 26 && w.consumed == 28 &&
+              w.more);
+        /* First page, thread ends inside it. */
+        w = picco_reddit_lemmy_window(0, 10, 9, 32);
+        CHECK(w.skip == 0 && w.copy == 9 && w.consumed == 10 &&
+              !w.more);
+        /* Aligned second page, room truncates at the cap. */
+        w = picco_reddit_lemmy_window(32, 32, 32, 10);
+        CHECK(w.skip == 0 && w.copy == 10 && w.consumed == 32 &&
+              w.more);
+        /* Mid second page (36 = 32 + 4 seeded into it). */
+        w = picco_reddit_lemmy_window(36, 32, 28, 32);
+        CHECK(w.skip == 4 && w.copy == 24 && w.consumed == 28 &&
+              w.more);
+        /* Page shorter than the seeded offset: nothing new, no
+         * negative advance, no more. */
+        w = picco_reddit_lemmy_window(4, 3, 3, 32);
+        CHECK(w.skip == 3 && w.copy == 0 && w.consumed == 0 &&
+              !w.more);
+        /* Exact end on a page boundary is not "more" once the
+         * next page comes back empty. */
+        w = picco_reddit_lemmy_window(32, 0, 0, 32);
+        CHECK(w.skip == 0 && w.copy == 0 && w.consumed == 0 &&
+              !w.more);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

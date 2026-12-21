@@ -5170,6 +5170,12 @@ static void reddit_worker(void *arg)
             }
             if (n > 0 && w == 0) dup_batch = true;
             added += w;
+            /* Lemmy pages are fixed-size and offset already
+             * advanced past this page: a second batch in this
+             * job would copy only the shrinking room and drop
+             * the rest of its page. One Lemmy batch per job;
+             * More/auto-prefetch fetches the next page. */
+            if (!s_reddit_posts[s_reddit_at].rid[0]) break;
             if (!more || consumed == 0) break;
         }
         s_reddit_detail_offset = offset;
@@ -5865,8 +5871,8 @@ static void reddit_search_worker(void *arg)
             n++;
         }
         strlcpy(s_reddit_status,
-                n ? "Built-in matches (redeploy Code.gs for full search)"
-                  : "No matches - redeploy Code.gs for full search",
+                n ? "Built-in matches only"
+                  : "No matches in the built-in list",
                 sizeof(s_reddit_status));
     } else {
         snprintf(s_reddit_status, sizeof(s_reddit_status),

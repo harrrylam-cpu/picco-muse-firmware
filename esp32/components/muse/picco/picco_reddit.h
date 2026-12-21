@@ -59,6 +59,27 @@ void picco_reddit_post_key(const picco_reddit_post_t *post, char *out,
 void picco_reddit_legacy_key(const picco_reddit_post_t *post, char *out,
                              size_t cap);
 
+/* Pure (host-tested): Lemmy comment paging window. Lemmy pages are
+ * fixed PICCO_REDDIT_MAX_COMMENTS raw entries (page =
+ * offset / PICCO_REDDIT_MAX_COMMENTS + 1); offset may start
+ * mid-page (detail seeding caches the top few parsed comments).
+ * Given that page's raw/parsed counts and the caller's room,
+ * returns how many parsed comments to skip (already shown), how
+ * many to copy, how far offset advances (to the next page
+ * boundary, or the raw end), and whether a further page may
+ * exist. Varying limit with room misaligns the windows and
+ * permanently skips raw comments. */
+typedef struct {
+    int skip;
+    int copy;
+    int consumed;
+    bool more;
+} picco_reddit_lemmy_window_t;
+picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
+                                                      int raw,
+                                                      int parsed,
+                                                      int room);
+
 /* Pure parser (host-tested): Lemmy post/list JSON -> posts.
  * want_images keeps only posts with a decodable https image URL
  * (jpg/jpeg/png); NSFW posts are always skipped. Returns count. */
