@@ -1735,12 +1735,12 @@ static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
         if (!dot) { remove(path); continue; }
         /* Swap leftovers too, or a .bak resurrects the pruned
          * strip's title/image on a later read. */
-        static const char *const exts[13] = {
+        static const char *const exts[15] = {
             ".png", ".jpg", ".jpeg", ".txt",
             ".png.bak", ".jpg.bak", ".jpeg.bak", ".txt.bak",
-            ".png.part", ".txt.part",
+            ".png.part", ".jpg.part", ".jpeg.part", ".txt.part",
             ".bad", ".bad.bak", ".bad.part"};
-        for (int k = 0; k < 13; k++) {
+        for (int k = 0; k < 15; k++) {
             strlcpy(dot, exts[k], sizeof(path) - (size_t)(dot - path));
             remove(path);
         }

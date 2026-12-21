@@ -881,6 +881,38 @@ class BugBundleTest(unittest.TestCase):
                       go_home)
         self.assertNotIn("reddit_close_detail()", go_home)
 
+    def test_casino_header_text_clears_exit(self):
+        # Chips/stats lines start x=420, EXIT at x=688: scale down
+        # when the text would reach EXIT as numbers grow (Hold'em
+        # "BANK 123456 STK 123456" at scale 4 ends inside EXIT).
+        hdr = UI[UI.index("static void casino_header(Screen &screen"):]
+        hdr = hdr[:hdr.index("\n}\n")]
+        self.assertIn("tet_text_w(num, cscale) > 688 - 420 - 8", hdr)
+        self.assertIn("tet_text_w(num, sscale) > 688 - 420 - 8", hdr)
+
+    def test_tet_button_label_fits_width(self):
+        # Scale was picked by label length only: MED/HRD at scale 4
+        # are 44px in a 44px button, flush against both borders.
+        btn = UI[UI.index("static void tet_button(Screen &screen"):]
+        btn = btn[:btn.index("\n}\n")]
+        self.assertIn("while (scale > 2 && tet_text_w(label, scale) > w - 12)",
+                      btn)
+
+    def test_words_learn_footer_clears_card(self):
+        # Learn card bottom was 206+248=454, footer text top at
+        # g_h-26=454: text sat exactly on the card border.
+        self.assertIn("Rect card{36, 206, 380, 232}", UI)
+        self.assertNotIn("Rect card{36, 206, 380, 248}", UI)
+
+    def test_comics_prune_removes_jpg_part(self):
+        # Prune removed .png.part/.txt.part but not .jpg.part /
+        # .jpeg.part, leaving orphan partials for jpg strips.
+        comics = (ROOT / "components/muse/picco/picco_comics.c").read_text()
+        prune = comics[comics.index("static void comic_dir_prune"):]
+        prune = prune[:prune.index("\n}\n")]
+        self.assertIn('".jpg.part"', prune)
+        self.assertIn('".jpeg.part"', prune)
+
     def test_api_lock_cards_cached_only(self):
         # Cards join rotation only from SD cache; fetching is gated.
         self.assertIn("picco_apicards_read(ac.api", UI)

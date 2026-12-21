@@ -23291,6 +23291,8 @@ static void tet_button(Screen &screen, int u, int v, int w, int h,
     if (filled) t.fill(r, Paint::solid(Color::Black), 12);
     else t.stroke(r, Paint::solid(Color::Black), 3, 12);
     int scale = strlen(label) > 4 ? 3 : 4;
+    /* Length alone overflows narrow buttons (MED/HRD 44px in 44px). */
+    while (scale > 2 && tet_text_w(label, scale) > w - 12) scale--;
     tet_text_centered(screen, u + w / 2, v + (h - 5 * scale) / 2, scale,
                       label, filled ? Color::White : Color::Black);
     screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + row));
@@ -42016,7 +42018,11 @@ static void casino_header(Screen &screen, const char *title)
                        : s_page == HUB_BG ? s_bg.bankroll
                        : s_page == HUB_SC ? s_sc.bankroll
                                           : s_bj.bankroll));
-    tet_text(screen, 420, 10, 4, num);
+    /* EXIT sits at x=688: shrink as bankroll numbers grow so the
+     * chips line never runs under it (Hold'em BANK/STK). */
+    int cscale = 4;
+    while (cscale > 2 && tet_text_w(num, cscale) > 688 - 420 - 8) cscale--;
+    tet_text(screen, 420, 10, cscale, num);
     if (s_page == HUB_HE)
         snprintf(num, sizeof(num), "HANDS %d WON %d BIG POT %d",
                  (int)s_he.hands, (int)s_he.wins, (int)s_he.biggest_pot);
@@ -42052,7 +42058,9 @@ static void casino_header(Screen &screen, const char *title)
     else
         snprintf(num, sizeof(num), "HANDS %d WON %d BJ %d",
                  (int)s_bj.hands, (int)s_bj.wins, (int)s_bj.blackjacks);
-    tet_text(screen, 420, 34, 2, num);
+    int sscale = 2;
+    while (sscale > 1 && tet_text_w(num, sscale) > 688 - 420 - 8) sscale--;
+    tet_text(screen, 420, 34, sscale, num);
     tet_button(screen, 688, 8, 100, 46, "EXIT", 11);
 }
 
@@ -46406,7 +46414,7 @@ static void render_words(Screen &screen)
          * below the header is one big tap target. */
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-        Rect card{36, 206, 380, 248};
+        Rect card{36, 206, 380, 232};  /* footer at g_h-26 clears it */
         t.stroke(card, Paint::solid(Color::Black), 4, 24);
         draw_word_pic(screen, s_words.word, card.x + 75,
                       card.y + 14 + bounce, 230);
