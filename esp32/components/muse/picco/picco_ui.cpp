@@ -18872,12 +18872,15 @@ static void draw_quick_settings(Screen &screen)
     snprintf(lbl, sizeof(lbl), "Brightness: %u%%%s",
              (unsigned)frontlight_shown_bri(bri),
              s_night_dimmed ? " (night dim)" : "");
-    draw_text(16, 66, FONT_M14, lbl, Color::DarkGray);
-    draw_slider(screen, 86, frontlight_shown_bri(bri),
+    /* Slider endpoint labels sit at slider_y+66: keep them clear of
+     * the next label (Dim/Bright at 144, Warmth label at 162;
+     * Cool/Warm at 246, buttons from 266). */
+    draw_text(16, 60, FONT_M14, lbl, Color::DarkGray);
+    draw_slider(screen, 78, frontlight_shown_bri(bri),
                 ACT_PICCO_FL_BRI_BASE, "Dim", "Bright");
     snprintf(lbl, sizeof(lbl), "Warmth: %u%%", (unsigned)warm);
-    draw_text(16, 150, FONT_M14, lbl, Color::DarkGray);
-    draw_slider(screen, 170, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
+    draw_text(16, 162, FONT_M14, lbl, Color::DarkGray);
+    draw_slider(screen, 180, warm, ACT_PICCO_FL_WARM_BASE, "Cool", "Warm");
     {
         /* Full SSID: draw_button ellipsizes by width. The old %.24s
          * byte-cut split CJK names into tofu. */
@@ -18902,7 +18905,7 @@ static void draw_quick_settings(Screen &screen)
     const int bw = (g_w - 44) / 2, bh = 54;
     auto qbtn = [&](int col, int row, const char *label,
                     freeink::ui::ActionId id, bool filled = false) {
-        Rect r{(int16_t)(14 + col * (bw + 16)), (int16_t)(252 + row * (bh + 12)),
+        Rect r{(int16_t)(14 + col * (bw + 16)), (int16_t)(266 + row * (bh + 12)),
                (int16_t)bw, (int16_t)bh};
         draw_button(screen, r, label, id, filled);
     };
@@ -50847,16 +50850,16 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (s_quick) {
         /* Dragging a slider is the natural gesture (Harry 2026-12-20:
          * "Cant control brightness from control center"): a horizontal
-         * swipe starting on the brightness (y86) or warmth (y170) bar
+         * swipe starting on the brightness (y78) or warmth (y180) bar
          * sets it from the finger's end position, like the Light page.
          * The tap zones were fine (last-registered wins over the
          * blocker); every swipe was swallowed here. */
-        if (!vertical && ((y0 >= 82 && y0 < 156) || (y0 >= 166 && y0 < 240))) {
+        if (!vertical && ((y0 >= 74 && y0 < 160) || (y0 >= 176 && y0 < 252))) {
             uint8_t bri = 0, warm = 0;
             picco_frontlight_get(&bri, &warm);
             int v = (x0 + dx - SLIDER_X) * 100 / (g_w - 2 * SLIDER_X);
             v = v < 0 ? 0 : v > 100 ? 100 : v;
-            if (y0 < 156) frontlight_user_set((uint8_t)v, warm, true);
+            if (y0 < 160) frontlight_user_set((uint8_t)v, warm, true);
             else frontlight_user_set(bri, (uint8_t)v, false);
             request_draw();
             return true;
