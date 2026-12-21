@@ -657,7 +657,11 @@ static const char *md_token(bool *guest, char *err, size_t err_cap,
         has_token = false;
     }
     if (!picco_md_login_needed(user_endpoint, has_token)) {
-        if (picco_md_has_creds()) s_md_guest_note = true;
+        /* Guest-first by design is not a login failure: do not set
+         * s_md_guest_note, or a credentialed user who has only
+         * browsed public lists gets labelled "guest" in the UI
+         * (picco_md_login_failed) though no login was attempted.
+         * A note from an earlier real failure stays set. */
         *guest = true;
         return NULL;
     }

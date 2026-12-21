@@ -305,7 +305,10 @@ int main(void)
     /* Guest label: creds present but last login fell back to guest
      * (malformed file / encode failure set the note with NO retry
      * window — the header must still not claim "signed in"). A valid
-     * cached token or no creds file clears the label. */
+     * cached token or no creds file clears the label. Guest-first
+     * public browsing sets no note (no login attempted), so a
+     * credentialed user with no cached token is not labelled guest:
+     * that is the (false, true, false) case below. */
     CHECK(picco_md_guest_label(true, true, false));
     CHECK(!picco_md_guest_label(true, true, true));
     CHECK(!picco_md_guest_label(true, false, false));
