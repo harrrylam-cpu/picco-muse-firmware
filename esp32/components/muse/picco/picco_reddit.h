@@ -137,6 +137,19 @@ int picco_reddit_gas_array_count(const char *json, const char *key);
  * image URL. False when it would not fit whole (a truncated
  * suffix silently fetches the full-size original instead). */
 bool picco_reddit_proxy_url(const char *img, char *out, size_t cap);
+/* Pure (host-tested): only a first-page Code.gs reply with usable
+ * posts may replace the offline cache — paging or one empty /
+ * all-unusable refresh must not erase the cached first page. */
+bool picco_reddit_gas_cacheable(bool has_after, int usable_posts);
+/* Pure (host-tested): offline cache file for a feed label, keyed
+ * by sort (0 top, 1 new, 2 hot; clamped) and NSFW allowance, so a
+ * hot/NSFW reply never surfaces offline under top/NSFW-off. gas
+ * selects the Code.gs (-gas) vs Lemmy file. False on a bad label
+ * or a buffer too small for the whole path (never truncate into
+ * another feed's file). */
+bool picco_reddit_cache_path(const char *label, int sort,
+                             bool allow_nsfw, bool gas, char *out,
+                             size_t cap);
 
 #ifdef ESP_PLATFORM
 /* Fetch (manual open) with cache fallback: network first, on any

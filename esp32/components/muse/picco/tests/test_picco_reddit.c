@@ -459,6 +459,42 @@ int main(void)
               !w.more);
     }
 
+    /* Offline cache identity: a later page or an empty/all-unusable
+     * reply must not overwrite the cached first page, and the
+     * cache file must be keyed by sort + NSFW so a hot/NSFW reply
+     * never surfaces offline under top/NSFW-off. */
+    {
+        char p[80], q[80];
+        CHECK(picco_reddit_gas_cacheable(false, 5));
+        CHECK(!picco_reddit_gas_cacheable(true, 5));   /* page 2+ */
+        CHECK(!picco_reddit_gas_cacheable(false, 0));  /* empty */
+        CHECK(picco_reddit_cache_path("AskReddit", 0, false, true,
+                                      p, sizeof(p)));
+        CHECK(strcmp(p, "/sdcard/.picco_state/"
+                        "reddit-AskReddit-top-gas.json") == 0);
+        CHECK(picco_reddit_cache_path("AskReddit", 2, false, true,
+                                      q, sizeof(q)));
+        CHECK(strcmp(p, q) != 0);                      /* hot != top */
+        CHECK(picco_reddit_cache_path("AskReddit", 0, true, true,
+                                      q, sizeof(q)));
+        CHECK(strcmp(p, q) != 0);                      /* nsfw != sfw */
+        CHECK(picco_reddit_cache_path("ask", 1, false, false,
+                                      q, sizeof(q)));
+        CHECK(strcmp(q, "/sdcard/.picco_state/"
+                        "reddit-ask-new.json") == 0);
+        /* Bad labels / tiny buffers fail closed, never truncate
+         * into another sub's cache file. */
+        CHECK(!picco_reddit_cache_path("../etc", 0, false, true,
+                                       p, sizeof(p)));
+        CHECK(!picco_reddit_cache_path("", 0, false, true,
+                                       p, sizeof(p)));
+        CHECK(!picco_reddit_cache_path("AskReddit", 0, false, true,
+                                       p, 20));
+        CHECK(picco_reddit_cache_path("AskReddit", 99, false, true,
+                                      p, sizeof(p)));
+        CHECK(strstr(p, "-hot-") != NULL);             /* sort clamp */
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

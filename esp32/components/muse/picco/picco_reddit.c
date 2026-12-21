@@ -799,6 +799,33 @@ picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
     return w;
 }
 
+bool picco_reddit_gas_cacheable(bool has_after, int usable_posts)
+{
+    return !has_after && usable_posts > 0;
+}
+
+bool picco_reddit_cache_path(const char *label, int sort,
+                             bool allow_nsfw, bool gas, char *out,
+                             size_t cap)
+{
+    if (!label || !label[0] || strlen(label) > 23 || !out || !cap)
+        return false;
+    for (const char *c = label; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') ||
+                  (*c >= 'A' && *c <= 'Z') ||
+                  (*c >= '0' && *c <= '9') || *c == '_';
+        if (!ok) return false;
+    }
+    sort = sort < 0 ? 0 : sort > 2 ? 2 : sort;
+    int n = snprintf(out, cap,
+                     "/sdcard/.picco_state/reddit-%s-%s%s%s.json",
+                     label,
+                     sort == 1 ? "new" : sort == 2 ? "hot" : "top",
+                     allow_nsfw ? "-nsfw" : "",
+                     gas ? "-gas" : "");
+    return n > 0 && (size_t)n < cap;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <sys/stat.h>
@@ -821,11 +848,6 @@ static const char *const URLS[2] = {
     "https://lemmy.world/api/v3/post/list"
     "?community_name=pics&sort=TopDay&limit=20",
 };
-static const char *const CACHE[2] = {
-    "/sdcard/.picco_state/reddit-ask.json",
-    "/sdcard/.picco_state/reddit-pics.json",
-};
-
 static char *read_cache_file(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -966,12 +988,17 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
              * the caller advances the cursor instead of falling
              * back to stale Lemmy/cache posts under this sub. */
             ESP_LOGI(TAG, "reddit posts: %d", gn);
+            /* Only a usable first page replaces the offline
+             * cache: paging or an empty refresh used to erase it,
+             * so the next offline open showed page 2 or nothing. */
             char cpath[80];
-            snprintf(cpath, sizeof(cpath),
-                     "/sdcard/.picco_state/reddit-%.24s-gas.json",
-                     s_reddit_sub[0] ? s_reddit_sub
-                     : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit");
-            write_cache(cpath, gas);
+            if (picco_reddit_gas_cacheable(after_ok, gn) &&
+                picco_reddit_cache_path(
+                    s_reddit_sub[0] ? s_reddit_sub
+                    : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit",
+                    s_reddit_sort, s_reddit_allow_nsfw, true,
+                    cpath, sizeof(cpath)))
+                write_cache(cpath, gas);
             free(gas);
             if (from_reddit) *from_reddit = true;
             if (gn == 0 && err && err_cap)
@@ -1006,13 +1033,19 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
                  : 0;
+    /* Lemmy cache keyed by sort too: a hot/new fetch used to
+     * overwrite the file an offline Top open then read. */
+    char lpath[80];
+    bool lpath_ok = picco_reddit_cache_path(
+        mode == PICCO_REDDIT_PICS ? "pics" : "ask", s_reddit_sort,
+        false, false, lpath, sizeof(lpath));
     if (n > 0) {
-        write_cache(CACHE[mode], json);
+        if (lpath_ok) write_cache(lpath, json);
         free(json);
         return n;
     }
     free(json);
-    json = lemmy_ok ? read_cache(CACHE[mode]) : NULL;
+    json = lemmy_ok && lpath_ok ? read_cache(lpath) : NULL;
     n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                   out, max_posts)
              : 0;
@@ -1024,11 +1057,13 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
     }
     {
         char cpath[80];
-        snprintf(cpath, sizeof(cpath),
-                 "/sdcard/.picco_state/reddit-%.24s-gas.json",
-                 s_reddit_sub[0] ? s_reddit_sub
-                 : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit");
-        json = read_cache(cpath);
+        json = picco_reddit_cache_path(
+                   s_reddit_sub[0] ? s_reddit_sub
+                   : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit",
+                   s_reddit_sort, s_reddit_allow_nsfw, true,
+                   cpath, sizeof(cpath))
+                   ? read_cache(cpath)
+                   : NULL;
         n = json ? picco_reddit_parse_gas(json, out, max_posts) : 0;
         free(json);
         if (n > 0 && mode == PICCO_REDDIT_PICS) {
