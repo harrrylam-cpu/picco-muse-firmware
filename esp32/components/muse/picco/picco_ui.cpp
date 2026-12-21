@@ -14286,9 +14286,18 @@ static void render_lock(Screen &screen)
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
     draw_button(screen, Rect{(int16_t)(g_w - 164), 628, 140, 52}, "Next >",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2));
-    draw_text_centered(g_w / 2, 644, FONT_M14,
-                       "2x Power/side = Home - hold side at wake = safe",
-                       Color::DarkGray);
+    /* Hint sits in the gap between Prev (ends x164) and Next (starts
+     * g_w-164): two short lines, each ellipsized to the gap width so
+     * the text can never draw over either button. */
+    {
+        char hint[40];
+        ellipsize_to(hint, sizeof(hint), FONT_M14, "2x Power/side = Home",
+                     g_w - 336);
+        draw_text_centered(g_w / 2, 634, FONT_M14, hint, Color::DarkGray);
+        ellipsize_to(hint, sizeof(hint), FONT_M14, "hold side = safe",
+                     g_w - 336);
+        draw_text_centered(g_w / 2, 654, FONT_M14, hint, Color::DarkGray);
+    }
     if (s_doc_path[0]) {
         char cont[96], nm[64], fit[96];
         name_without_ext(s_doc_title, nm, sizeof(nm));
