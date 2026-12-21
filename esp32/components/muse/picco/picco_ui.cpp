@@ -202,6 +202,7 @@ enum HubPage {
     HUB_SUD,       /* Sudoku daily + practice landscape (Play + Apps tile) */
     HUB_CASINO,    /* Casino hub landscape (Play + Apps tile) */
     HUB_BJ,        /* Blackjack vs dash dealer landscape (Casino) */
+    HUB_VP,        /* Video Poker Jacks or Better landscape (Casino) */
 };
 
 enum KbTarget {
@@ -1552,13 +1553,21 @@ static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
 static bool s_bj_started = false;
 static bool s_bj_no_save = false;
 static char s_bj_msg[48] = "";
+static EXT_RAM_BSS_ATTR picco_vp_t s_vp;
+static bool s_vp_started = false;
+static bool s_vp_no_save = false;
+static char s_vp_msg[48] = "";
 static void open_casino(void);
 static void open_bj(void);
+static void open_vp(void);
+static void vp_load(void);
 static void casino_pause(void);
 static void casino_action(int row);
 static void bj_action(int row);
+static void vp_action(int row);
 static void render_casino(Screen &screen);
 static void render_bj(Screen &screen);
+static void render_vp(Screen &screen);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -9711,6 +9720,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_SUD) { sud_action(row); return; }
     if (s_page == HUB_CASINO) { casino_action(row); return; }
     if (s_page == HUB_BJ) { bj_action(row); return; }
+    if (s_page == HUB_VP) { vp_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -17901,7 +17911,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_CASINO: case HUB_BJ: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -26497,9 +26507,11 @@ static const char *const CASINO_GAMES[10] = {
     "BACCARAT", "CRAPS", "KENO", "BINGO", "SCRATCH",
 };
 
+static void vp_save(void);
 static void bj_save(void)
 {
     if (s_bj_no_save || !s_bj_started) return;
+    if (s_vp_started) s_vp.bankroll = s_bj.bankroll;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -26516,7 +26528,7 @@ static void bj_save(void)
         ESP_LOGW("picco.hub", "casino save failed: %s",
                  esp_err_to_name(err));
 }
-static void casino_pause(void) { bj_save(); }
+static void casino_pause(void) { bj_save(); vp_save(); }
 
 /* Load save + shared bankroll; a load hiccup sets no-save so a
  * transient NVS error never overwrites the real bankroll. */
@@ -26555,6 +26567,7 @@ static void bj_load(void)
 static void open_casino(void)
 {
     bj_load();
+    vp_load();
     enter_page(HUB_CASINO);
 }
 static void open_bj(void)
@@ -26568,7 +26581,8 @@ static void casino_action(int row)
     if (s_page != HUB_CASINO) return;
     if (row == 11) { go_back(); return; }          /* Exit */
     if (row == 0) { open_bj(); return; }           /* Blackjack */
-    if (row >= 1 && row <= 9) {
+    if (row == 1) { open_vp(); return; }           /* Video Poker */
+    if (row >= 2 && row <= 9) {
         char msg[40];
         snprintf(msg, sizeof(msg), "%s COMING SOON",
                  CASINO_GAMES[row]);
@@ -26683,10 +26697,15 @@ static void casino_header(Screen &screen, const char *title)
     char num[48];
     tet_text(screen, 12, 10, 4, title);
     g2048_dash(screen, 330, 2, 44, Color::Black);
-    snprintf(num, sizeof(num), "CHIPS %d", (int)s_bj.bankroll);
+    snprintf(num, sizeof(num), "CHIPS %d",
+             (int)(s_page == HUB_VP ? s_vp.bankroll : s_bj.bankroll));
     tet_text(screen, 420, 10, 4, num);
-    snprintf(num, sizeof(num), "HANDS %d WON %d BJ %d",
-             (int)s_bj.hands, (int)s_bj.wins, (int)s_bj.blackjacks);
+    if (s_page == HUB_VP)
+        snprintf(num, sizeof(num), "HANDS %d WON %d ROYAL %d",
+                 (int)s_vp.hands, (int)s_vp.wins, (int)s_vp.royals);
+    else
+        snprintf(num, sizeof(num), "HANDS %d WON %d BJ %d",
+                 (int)s_bj.hands, (int)s_bj.wins, (int)s_bj.blackjacks);
     tet_text(screen, 420, 34, 2, num);
     tet_button(screen, 688, 8, 100, 46, "EXIT", 11);
 }
@@ -26699,13 +26718,13 @@ static void render_casino(Screen &screen)
     casino_header(screen, "CASINO");
     tet_text(screen, 12, 58, 2,
              "PAPER CHIPS - ONE BANKROLL EVERY GAME");
-    /* 2x5 big tiles: Blackjack live, the rest greyed SOON but
+    /* 2x5 big tiles: Blackjack + Video Poker live, rest SOON but
      * still tappable (toast), never dead. */
     for (int i = 0; i < 10; i++) {
         int u = 12 + (i % 2) * 392;
         int v = 84 + (i / 2) * 68;
         Rect r = tet_rect(u, v, 380, 60);
-        bool live = i == 0;
+        bool live = i <= 1;
         if (live) t.fill(r, Paint::solid(Color::Black), 12);
         else t.stroke(r, Paint::solid(Color::LightGray), 3, 12);
         tet_text(screen, u + 20, v + 18, 4, CASINO_GAMES[i],
@@ -26716,7 +26735,7 @@ static void render_casino(Screen &screen)
                                   ACT_PICCO_ROW_BASE + i));
     }
     tet_text_centered(screen, 400, 432, 2,
-                      "BLACKJACK PAYS 3:2 - DASH STANDS ON 17");
+                      "BLACKJACK 3:2 - VIDEO POKER JACKS OR BETTER");
 }
 
 /* One row of big cards, overlapping when the hand grows. */
@@ -26805,6 +26824,282 @@ static void render_bj(Screen &screen)
         tet_button(screen, 332, 386, 300, 64, "NEW BET", 1);
         snprintf(num, sizeof(num), "NET %d", (int)s_bj.last_net);
         tet_text(screen, 656, 406, 3, num);
+    }
+}
+
+/* ─── Video Poker: Jacks or Better, landscape ────────────────────────
+ * Rows (ROW_BASE, zero new handlers): betting 0..3 chips
+ * 10/25/50/100, 4 clear, 5 deal, 6 refill, 7 max bet, 11 exit;
+ * hold 0..4 tap card = HOLD toggle, 5 draw, 6 hold all,
+ * 7 clear holds, 11 exit; done 0..4 cards (message), 5 again /
+ * refill, 6 new bet, 11 exit. Disabled-looking buttons still
+ * answer with a message: no dead taps. Bankroll is the shared
+ * casino_bank, mirrored with Blackjack after every action. */
+static void vp_save(void)
+{
+    if (s_vp_no_save || !s_vp_started) return;
+    if (s_bj_started) s_bj.bankroll = s_vp.bankroll;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_VP_SAVE_MAX];
+        int len = picco_vp_pack(&s_vp, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "vp_save", buf, (size_t)len);
+        if (err == ESP_OK)
+            err = nvs_set_i32(h, "casino_bank", s_vp.bankroll);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "video poker save failed: %s",
+                 esp_err_to_name(err));
+}
+
+static void vp_load(void)
+{
+    if (s_vp_started) return;
+    picco_vp_init(&s_vp, (uint32_t)esp_timer_get_time() ^ 0x90CE5u);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_VP_SAVE_MAX];
+        size_t len = sizeof(buf);
+        esp_err_t e = nvs_get_blob(h, "vp_save", buf, &len);
+        if (e == ESP_OK) {
+            picco_vp_t saved;
+            if (picco_vp_unpack(&saved, buf, (int)len))
+                s_vp = saved;
+        } else if (e != ESP_ERR_NVS_NOT_FOUND) {
+            s_vp_no_save = true;
+        }
+        int32_t bank = 0;
+        e = nvs_get_i32(h, "casino_bank", &bank);
+        if (e == ESP_OK && bank >= 0)
+            s_vp.bankroll = bank;   /* shared key wins */
+        else if (e != ESP_ERR_NVS_NOT_FOUND)
+            s_vp_no_save = true;
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        s_vp_no_save = true;
+    }
+    s_vp_started = true;
+    if (s_vp.state == PICCO_VP_HOLD)
+        strlcpy(s_vp_msg, "HAND RESUMED - TAP HOLDS", sizeof(s_vp_msg));
+}
+
+static void open_vp(void)
+{
+    bj_load();
+    vp_load();
+    if (!s_bj_no_save) s_vp.bankroll = s_bj.bankroll;
+    enter_page(HUB_VP);
+}
+
+static void vp_result_msg(void)
+{
+    if (s_vp.state != PICCO_VP_DONE) return;
+    if (s_vp.last_cat == PICCO_VP_NONE)
+        strlcpy(s_vp_msg, "NO WIN - DASH COLLECTS", sizeof(s_vp_msg));
+    else
+        snprintf(s_vp_msg, sizeof(s_vp_msg), "%s PAYS %d",
+                 picco_vp_cat_name(s_vp.last_cat),
+                 (int)s_vp.last_payout);
+}
+
+static void vp_action(int row)
+{
+    if (s_page != HUB_VP) return;
+    if (row == 11) {               /* Exit: mid-hand saved */
+        casino_pause();
+        enter_page(HUB_CASINO);
+        return;
+    }
+    if (!s_vp_started) return;
+    bool acted = false;
+    if (s_vp.state == PICCO_VP_BETTING) {
+        static const int CHIPS[4] = {10, 25, 50, 100};
+        if (row >= 0 && row <= 3) {
+            if (picco_vp_add_chip(&s_vp, CHIPS[row])) acted = true;
+            else if (s_vp.bet + CHIPS[row] > PICCO_VP_MAX_BET)
+                strlcpy(s_vp_msg, "MAX BET IS 500", sizeof(s_vp_msg));
+            else
+                strlcpy(s_vp_msg, "NOT ENOUGH CHIPS", sizeof(s_vp_msg));
+        } else if (row == 4) {
+            picco_vp_clear_bet(&s_vp);
+            acted = true;
+        } else if (row == 5) {
+            if (picco_vp_deal(&s_vp)) {
+                strlcpy(s_vp_msg, "TAP CARDS TO HOLD", sizeof(s_vp_msg));
+                acted = true;
+            } else {
+                strlcpy(s_vp_msg, "PLACE A BET FIRST", sizeof(s_vp_msg));
+            }
+        } else if (row == 6) {
+            if (picco_vp_refill(&s_vp)) {
+                strlcpy(s_vp_msg, "DASH FRONTS YOU 1000",
+                         sizeof(s_vp_msg));
+                acted = true;
+            } else {
+                strlcpy(s_vp_msg, "REFILL WHEN BROKE", sizeof(s_vp_msg));
+            }
+        } else if (row == 7) {
+            if (picco_vp_set_max_bet(&s_vp)) {
+                strlcpy(s_vp_msg, "MAX BET - ROYAL PAYS 800X",
+                         sizeof(s_vp_msg));
+                acted = true;
+            } else {
+                strlcpy(s_vp_msg, "BROKE - TAP REFILL", sizeof(s_vp_msg));
+            }
+        }
+    } else if (s_vp.state == PICCO_VP_HOLD) {
+        if (row >= 0 && row <= 4) {
+            acted = picco_vp_toggle_hold(&s_vp, row);
+        } else if (row == 5) {
+            acted = picco_vp_draw(&s_vp);
+        } else if (row == 6) {
+            s_vp.hold_mask = 0x1F;
+            acted = true;
+        } else if (row == 7) {
+            s_vp.hold_mask = 0;
+            acted = true;
+        }
+    } else {                       /* DONE */
+        if (row >= 0 && row <= 4) {
+            strlcpy(s_vp_msg, "AGAIN OR NEW BET", sizeof(s_vp_msg));
+        } else if (row == 5) {
+            if (picco_vp_again(&s_vp)) {
+                strlcpy(s_vp_msg, "TAP CARDS TO HOLD", sizeof(s_vp_msg));
+                acted = true;
+            } else if (s_vp.bankroll < PICCO_CASINO_MIN_BET) {
+                picco_vp_new_bet(&s_vp);
+                if (picco_vp_refill(&s_vp))
+                    strlcpy(s_vp_msg, "DASH FRONTS YOU 1000",
+                             sizeof(s_vp_msg));
+                else
+                    strlcpy(s_vp_msg, "BROKE - TAP REFILL",
+                             sizeof(s_vp_msg));
+                acted = true;
+            } else {
+                picco_vp_new_bet(&s_vp);
+                strlcpy(s_vp_msg, "PLACE YOUR BET", sizeof(s_vp_msg));
+                acted = true;
+            }
+        } else if (row == 6) {
+            picco_vp_new_bet(&s_vp);
+            strlcpy(s_vp_msg, "PLACE YOUR BET", sizeof(s_vp_msg));
+            acted = true;
+        } else if (row == 7) {
+            strlcpy(s_vp_msg, "AGAIN OR NEW BET", sizeof(s_vp_msg));
+        }
+    }
+    vp_result_msg();
+    if (acted) vp_save();
+    request_draw();
+}
+
+static void render_vp(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    casino_header(screen, "VIDEO POKER");
+    if (!s_vp_started) return;
+    char num[64];
+
+    if (s_vp.state == PICCO_VP_BETTING) {
+        /* Paytable, left: what each hand pays at this bet. */
+        tet_text(screen, 12, 62, 3, "JACKS OR BETTER PAYS");
+        static const int CATS[9] = {
+            PICCO_VP_ROYAL, PICCO_VP_STRAIGHT_FLUSH, PICCO_VP_QUADS,
+            PICCO_VP_FULL_HOUSE, PICCO_VP_FLUSH, PICCO_VP_STRAIGHT,
+            PICCO_VP_TRIPS, PICCO_VP_TWO_PAIR, PICCO_VP_JACKS};
+        for (int i = 0; i < 9; i++) {
+            int v = 92 + i * 30;
+            bool royal = CATS[i] == PICCO_VP_ROYAL;
+            tet_text(screen, 12, v, 3, picco_vp_cat_name(CATS[i]));
+            if (royal)
+                snprintf(num, sizeof(num), "%s",
+                         s_vp.max_bet ? "800X" : "250X");
+            else
+                snprintf(num, sizeof(num), "%dX",
+                         (int)picco_vp_mult(CATS[i], s_vp.max_bet));
+            tet_text(screen, 330, v, 3, num);
+        }
+        /* Bet panel, right. */
+        snprintf(num, sizeof(num), "BET %d", (int)s_vp.bet);
+        tet_text_centered(screen, 604, 110, 7, num);
+        tet_text_centered(screen, 604, 176, 3,
+                          s_vp.max_bet ? "MAX BET - ROYAL 800X"
+                                       : "MAX BET: ROYAL 800X");
+        tet_text_centered(screen, 604, 214, 2,
+                          "TAP CHIPS OR MAX, THEN DEAL");
+        if (s_vp_msg[0])
+            tet_text_centered(screen, 604, 262, 3, s_vp_msg);
+        if (picco_vp_can_refill(&s_vp))
+            tet_button(screen, 504, 300, 200, 56, "REFILL", 6, true);
+        static const char *const LBL[7] = {"10", "25", "50", "100",
+                                           "CLEAR", "DEAL", "MAX"};
+        static const int ROWS[7] = {0, 1, 2, 3, 4, 5, 7};
+        for (int i = 0; i < 7; i++)
+            tet_button(screen, 4 + i * 114, 386, 106, 64, LBL[i],
+                       ROWS[i],
+                       (i == 5 && s_vp.bet >= PICCO_CASINO_MIN_BET) ||
+                           (i == 6 && s_vp.max_bet));
+        return;
+    }
+
+    /* HOLD / DONE: five big cards, fat hit rects incl. HOLD label. */
+    snprintf(num, sizeof(num), "BET %d%s", (int)s_vp.stake,
+             s_vp.max_bet ? " MAX" : "");
+    tet_text(screen, 12, 62, 3, num);
+    if (s_vp.state == PICCO_VP_HOLD) {
+        int cat = picco_vp_eval(s_vp.hand);
+        if (cat != PICCO_VP_NONE)
+            snprintf(num, sizeof(num), "YOU HAVE %s",
+                     picco_vp_cat_name(cat));
+        else
+            snprintf(num, sizeof(num), "TAP CARDS TO HOLD");
+        tet_text(screen, 220, 62, 3, num);
+    }
+    for (int i = 0; i < 5; i++) {
+        int u = 52 + i * 148;
+        bool held = (s_vp.hold_mask & (1u << i)) != 0;
+        sol_card(screen, u, 96, s_vp.hand[i], true,
+                 held && s_vp.state == PICCO_VP_HOLD);
+        if (s_vp.state == PICCO_VP_HOLD) {
+            Rect r = tet_rect(u - 28, 208, 136, 48);
+            if (held) t.fill(r, Paint::solid(Color::Black), 10);
+            else t.stroke(r, Paint::solid(Color::Black), 3, 10);
+            tet_text_centered(screen, u + SOL_CARD_W / 2, 220, 4,
+                              "HOLD",
+                              held ? Color::White : Color::Black);
+        }
+        /* Whole card + label is one big tap target. */
+        screen.frame().hit(tet_rect(u - 28, 88, 136, 176),
+                           (freeink::ui::ActionId)(
+                               ACT_PICCO_ROW_BASE + i));
+    }
+
+    if (s_vp.state == PICCO_VP_DONE) {
+        snprintf(num, sizeof(num), "%s", picco_vp_cat_name(s_vp.last_cat));
+        tet_text_centered(screen, 400, 272, 5, num);
+        if (s_vp.last_payout > 0)
+            snprintf(num, sizeof(num), "PAYS %d  NET %+d",
+                     (int)s_vp.last_payout, (int)s_vp.last_net);
+        else
+            snprintf(num, sizeof(num), "NET %d", (int)s_vp.last_net);
+        tet_text_centered(screen, 400, 312, 4, num);
+        bool broke = s_vp.bankroll < PICCO_CASINO_MIN_BET;
+        tet_button(screen, 12, 386, 380, 64,
+                   broke ? "REFILL" : "AGAIN", 5, true);
+        tet_button(screen, 408, 386, 380, 64, "NEW BET", 6);
+    } else {
+        if (s_vp_msg[0])
+            tet_text_centered(screen, 400, 292, 3, s_vp_msg);
+        tet_button(screen, 12, 386, 226, 64, "HOLD ALL", 6);
+        tet_button(screen, 250, 386, 300, 64, "DRAW", 5, true);
+        tet_button(screen, 562, 386, 226, 64, "CLEAR", 7);
     }
 }
 
@@ -28736,7 +29031,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_BJ) {
+    } else if (s_page == HUB_BJ || s_page == HUB_VP) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
     } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_CASINO || s_page == HUB_WORDS ||
@@ -30338,6 +30633,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_SUD:        render_sud(screen); break;
     case HUB_CASINO:     render_casino(screen); break;
     case HUB_BJ:         render_bj(screen); break;
+    case HUB_VP:         render_vp(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -30726,6 +31022,13 @@ static void apply_key(int key)
         else if (key == PICCO_KEY_UP) bj_action(0);  /* hit */
         else bj_action(1);                           /* stand */
         break;
+    case HUB_VP:
+        if (key == PICCO_KEY_SELECT) vp_action(5);   /* deal/draw/again */
+        else if (key == PICCO_KEY_UP)
+            vp_action(s_vp.state == PICCO_VP_BETTING ? 1 : 6);
+        else
+            vp_action(s_vp.state == PICCO_VP_BETTING ? 4 : 7);
+        break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
          * the learn card. No Search/Favorites shortcuts in here
@@ -31062,7 +31365,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -32421,6 +32724,11 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_BJ) {
         if (btn_mask & MUSE_BTN_UP) bj_action(0);        /* hit */
         else if (btn_mask & MUSE_BTN_DOWN) bj_action(1); /* stand */
+    } else if (s_page == HUB_VP) {
+        if (btn_mask & MUSE_BTN_UP)
+            vp_action(s_vp.state == PICCO_VP_BETTING ? 1 : 6);
+        else if (btn_mask & MUSE_BTN_DOWN)
+            vp_action(s_vp.state == PICCO_VP_BETTING ? 4 : 7);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -32512,7 +32820,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -32626,6 +32934,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;   /* taps only: a swipe must not place digits */
     case HUB_CASINO:
     case HUB_BJ:
+    case HUB_VP:
         return true;   /* taps only: a swipe must not bet or hit */
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */

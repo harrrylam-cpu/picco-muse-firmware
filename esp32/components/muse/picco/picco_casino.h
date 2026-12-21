@@ -1,4 +1,5 @@
-/* Casino: shared paper-chip bankroll + Blackjack, pure logic, no
+/* Casino: shared paper-chip bankroll + Blackjack + Video Poker,
+ * pure logic, no
  * platform deps. Host-tested in tests/test_picco_casino.c.
  * Harry: casino games all, paper chips only, one bankroll shared
  * across every casino game (UI persists it under one NVS key).
@@ -420,6 +421,317 @@ static inline int picco_bj_unpack(picco_bj_t *g, const uint8_t *buf, int len)
     for (int i = 0; i < t.n[0]; i++) if (t.hand[0][i] > 51) return 0;
     for (int i = 0; i < t.n[1]; i++) if (t.hand[1][i] > 51) return 0;
     for (int i = 0; i < t.dn; i++) if (t.dealer[i] > 51) return 0;
+    *g = t;
+    return 1;
+}
+
+/* ─── Video Poker: Jacks or Better ────────────────────────────────
+ * Same shared bankroll (UI mirrors it with Blackjack + the
+ * "casino_bank" NVS key). Fresh shuffled deck every hand, like a
+ * machine. Bet: chips stack to PICCO_VP_MAX_BET; MAX BET stakes
+ * min(bankroll, cap) and unlocks the 800x royal (250x otherwise).
+ * Paytable (x stake): Jacks+ 1, two pair 2, trips 3, straight 4,
+ * flush 6, full house 9, quads 25, straight flush 50, royal
+ * 250 / 800 at max bet. Payout includes the stake back (a pair
+ * of Jacks returns exactly the bet). */
+#define PICCO_VP_BETTING 0
+#define PICCO_VP_HOLD    1
+#define PICCO_VP_DONE    2
+#define PICCO_VP_MAX_BET 500
+#define PICCO_VP_SAVE_MAX 160
+
+enum {
+    PICCO_VP_NONE = 0, PICCO_VP_JACKS, PICCO_VP_TWO_PAIR,
+    PICCO_VP_TRIPS, PICCO_VP_STRAIGHT, PICCO_VP_FLUSH,
+    PICCO_VP_FULL_HOUSE, PICCO_VP_QUADS, PICCO_VP_STRAIGHT_FLUSH,
+    PICCO_VP_ROYAL
+};
+
+typedef struct {
+    int32_t bankroll;             /* shared across casino games */
+    int32_t bet;                  /* staged bet while BETTING */
+    int32_t stake;                /* bet in play (deducted) */
+    int8_t state;                 /* PICCO_VP_* */
+    int8_t max_bet;               /* royal pays 800x */
+    uint8_t hand[5];
+    uint8_t hold_mask;            /* bit i = card i held */
+    uint8_t deck[52];
+    int8_t pos;                   /* next card to draw */
+    uint32_t rng;
+    int32_t last_net, last_payout, last_bet;
+    int8_t last_cat, last_max;
+    int32_t hands, wins, losses, royals, refills, best_win;
+} picco_vp_t;
+
+static inline int picco_vp_eval(const uint8_t h[5])
+{
+    int cnt[14] = {0};
+    int flush = 1;
+    for (int i = 0; i < 5; i++) {
+        cnt[picco_bj_rank(h[i])]++;
+        if (picco_bj_suit(h[i]) != picco_bj_suit(h[0])) flush = 0;
+    }
+    int pairs = 0, trips = 0, quads = 0, high_pair = 0;
+    int distinct = 0, lo = 14, hi = 0;
+    for (int r = 1; r <= 13; r++) {
+        if (!cnt[r]) continue;
+        distinct++;
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
+        if (cnt[r] == 2) {
+            pairs++;
+            if (r == 1 || r >= 11) high_pair = 1;
+        } else if (cnt[r] == 3) trips++;
+        else if (cnt[r] == 4) quads++;
+    }
+    int broadway = cnt[1] && cnt[10] && cnt[11] && cnt[12] && cnt[13];
+    int straight = distinct == 5 &&
+        (hi - lo == 4 || broadway ||
+         (cnt[1] && cnt[2] && cnt[3] && cnt[4] && cnt[5])); /* wheel */
+    if (straight && flush)
+        return broadway ? PICCO_VP_ROYAL : PICCO_VP_STRAIGHT_FLUSH;
+    if (quads) return PICCO_VP_QUADS;
+    if (trips && pairs) return PICCO_VP_FULL_HOUSE;
+    if (flush) return PICCO_VP_FLUSH;
+    if (straight) return PICCO_VP_STRAIGHT;
+    if (trips) return PICCO_VP_TRIPS;
+    if (pairs == 2) return PICCO_VP_TWO_PAIR;
+    if (pairs == 1 && high_pair) return PICCO_VP_JACKS;
+    return PICCO_VP_NONE;
+}
+
+static inline int32_t picco_vp_mult(int cat, int max_bet)
+{
+    static const int16_t M[10] = {0, 1, 2, 3, 4, 6, 9, 25, 50, 250};
+    if (cat < 0 || cat > PICCO_VP_ROYAL) return 0;
+    if (cat == PICCO_VP_ROYAL && max_bet) return 800;
+    return M[cat];
+}
+
+static inline const char *picco_vp_cat_name(int cat)
+{
+    static const char *const N[10] = {
+        "NO WIN", "JACKS OR BETTER", "TWO PAIR", "THREE OF A KIND",
+        "STRAIGHT", "FLUSH", "FULL HOUSE", "FOUR OF A KIND",
+        "STRAIGHT FLUSH", "ROYAL FLUSH"};
+    return (cat >= 0 && cat <= PICCO_VP_ROYAL) ? N[cat] : "NO WIN";
+}
+
+static inline uint32_t vp_rng(picco_vp_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void vp_shuffle(picco_vp_t *g)
+{
+    for (int i = 0; i < 52; i++) g->deck[i] = (uint8_t)i;
+    for (int i = 51; i > 0; i--) {
+        int j = (int)(vp_rng(g) % (uint32_t)(i + 1));
+        uint8_t t = g->deck[i]; g->deck[i] = g->deck[j]; g->deck[j] = t;
+    }
+    g->pos = 0;
+}
+
+static inline void picco_vp_init(picco_vp_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_VP_BETTING;
+    g->rng = seed ? seed : 0x51DEu;
+    vp_shuffle(g);
+}
+
+static inline int picco_vp_add_chip(picco_vp_t *g, int32_t amt)
+{
+    if (g->state != PICCO_VP_BETTING || amt <= 0) return 0;
+    if (g->bet + amt > g->bankroll) return 0;
+    if (g->bet + amt > PICCO_VP_MAX_BET) return 0;
+    g->bet += amt;
+    g->max_bet = 0;               /* hand-built bet: no royal bonus */
+    return 1;
+}
+
+static inline void picco_vp_clear_bet(picco_vp_t *g)
+{
+    if (g->state == PICCO_VP_BETTING) { g->bet = 0; g->max_bet = 0; }
+}
+
+static inline int picco_vp_set_max_bet(picco_vp_t *g)
+{
+    if (g->state != PICCO_VP_BETTING) return 0;
+    int32_t amt = g->bankroll < PICCO_VP_MAX_BET ? g->bankroll
+                                                 : PICCO_VP_MAX_BET;
+    if (amt < PICCO_CASINO_MIN_BET) return 0;
+    g->bet = amt;
+    g->max_bet = 1;
+    return 1;
+}
+
+static inline int picco_vp_can_refill(const picco_vp_t *g)
+{
+    return g->state == PICCO_VP_BETTING &&
+           g->bankroll + g->bet < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_vp_refill(picco_vp_t *g)
+{
+    if (!picco_vp_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->bet = 0;
+    g->max_bet = 0;
+    g->refills++;
+    return 1;
+}
+
+static inline int picco_vp_deal(picco_vp_t *g)
+{
+    if (g->state != PICCO_VP_BETTING) return 0;
+    if (g->bet < PICCO_CASINO_MIN_BET || g->bet > g->bankroll) return 0;
+    vp_shuffle(g);                /* fresh deck every hand */
+    g->bankroll -= g->bet;
+    g->stake = g->bet;
+    g->last_bet = g->bet;
+    g->last_max = g->max_bet;
+    g->bet = 0;
+    g->hold_mask = 0;
+    for (int i = 0; i < 5; i++) g->hand[i] = g->deck[g->pos++];
+    g->state = PICCO_VP_HOLD;
+    return 1;
+}
+
+static inline int picco_vp_toggle_hold(picco_vp_t *g, int i)
+{
+    if (g->state != PICCO_VP_HOLD || i < 0 || i > 4) return 0;
+    g->hold_mask = (uint8_t)(g->hold_mask ^ (1u << i));
+    return 1;
+}
+
+static inline int picco_vp_draw(picco_vp_t *g)
+{
+    if (g->state != PICCO_VP_HOLD) return 0;
+    for (int i = 0; i < 5; i++)
+        if (!(g->hold_mask & (1u << i)))
+            g->hand[i] = g->deck[g->pos++];   /* same deck: no dupes */
+    int cat = picco_vp_eval(g->hand);
+    g->last_cat = (int8_t)cat;
+    g->last_payout = g->stake * picco_vp_mult(cat, g->max_bet);
+    /* Saturate: a lifetime of royals must not overflow the bank. */
+    g->bankroll = g->bankroll > 2147483647 - g->last_payout
+                      ? 2147483647
+                      : g->bankroll + g->last_payout;
+    g->last_net = g->last_payout - g->stake;
+    if (g->last_net > g->best_win) g->best_win = g->last_net;
+    g->hands++;
+    if (cat != PICCO_VP_NONE) g->wins++; else g->losses++;
+    if (cat == PICCO_VP_ROYAL) g->royals++;
+    g->state = PICCO_VP_DONE;
+    return 1;
+}
+
+static inline void picco_vp_new_bet(picco_vp_t *g)
+{
+    if (g->state != PICCO_VP_DONE) return;
+    g->state = PICCO_VP_BETTING;
+    g->bet = 0;
+    g->stake = 0;
+    g->max_bet = 0;
+    g->hold_mask = 0;
+}
+
+static inline int picco_vp_again(picco_vp_t *g)
+{
+    if (g->state != PICCO_VP_DONE) return 0;
+    if (g->last_bet < PICCO_CASINO_MIN_BET ||
+        g->last_bet > g->bankroll) return 0;
+    picco_vp_new_bet(g);
+    g->bet = g->last_bet;
+    g->max_bet = g->last_max;
+    return picco_vp_deal(g);
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "VP" v1, 120 bytes. */
+static inline int picco_vp_pack(const picco_vp_t *g, uint8_t *buf, int cap)
+{
+    int need = 4 + 4 * 12 + 6 + 5 + 52 + 4 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'V'; buf[o++] = 'P'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->bet);
+    bj_put32(buf, &o, g->stake);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_payout);
+    bj_put32(buf, &o, g->last_bet);
+    bj_put32(buf, &o, g->hands);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->losses);
+    bj_put32(buf, &o, g->royals);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->best_win);
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->max_bet;
+    buf[o++] = g->hold_mask;
+    buf[o++] = (uint8_t)g->pos;
+    buf[o++] = (uint8_t)g->last_cat;
+    buf[o++] = (uint8_t)g->last_max;
+    for (int i = 0; i < 5; i++) buf[o++] = g->hand[i];
+    for (int i = 0; i < 52; i++) buf[o++] = g->deck[i];
+    bj_put32(buf, &o, (int32_t)g->rng);
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_vp_unpack(picco_vp_t *g, const uint8_t *buf, int len)
+{
+    int need = 4 + 4 * 12 + 6 + 5 + 52 + 4 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'V' || buf[1] != 'P' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_vp_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.bet = bj_get32(buf, &o);
+    t.stake = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_payout = bj_get32(buf, &o);
+    t.last_bet = bj_get32(buf, &o);
+    t.hands = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.losses = bj_get32(buf, &o);
+    t.royals = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.best_win = bj_get32(buf, &o);
+    t.state = (int8_t)buf[o++];
+    t.max_bet = (int8_t)buf[o++];
+    t.hold_mask = buf[o++];
+    t.pos = (int8_t)buf[o++];
+    t.last_cat = (int8_t)buf[o++];
+    t.last_max = (int8_t)buf[o++];
+    for (int i = 0; i < 5; i++) t.hand[i] = buf[o++];
+    for (int i = 0; i < 52; i++) t.deck[i] = buf[o++];
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    if (t.bankroll < 0 || t.bet < 0 || t.bet > PICCO_VP_MAX_BET ||
+        t.stake < 0 || t.stake > PICCO_VP_MAX_BET ||
+        t.state < 0 || t.state > 2 || t.hold_mask > 0x1F ||
+        t.pos < 0 || t.pos > 52 ||
+        t.last_cat < 0 || t.last_cat > PICCO_VP_ROYAL)
+        return 0;
+    uint64_t seen = 0;
+    for (int i = 0; i < 52; i++) {
+        if (t.deck[i] > 51 || (seen & (1ull << t.deck[i]))) return 0;
+        seen |= 1ull << t.deck[i];
+    }
+    for (int i = 0; i < 5; i++) if (t.hand[i] > 51) return 0;
     *g = t;
     return 1;
 }
