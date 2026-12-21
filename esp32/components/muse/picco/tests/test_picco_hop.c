@@ -120,6 +120,18 @@ int main(void)
     ev = picco_hop_tick(&g);
     assert(ev & PICCO_HOP_EV_DIED);
 
+    /* Lane offset for every row: rows 11/12 shift the seed by 33/36
+     * unmasked (UB). Offset stays in [-period16, 0) and object_at
+     * agrees with it; run under UBSan to catch a regression. */
+    picco_hop_init(&g, 0xDEADBEEFu);
+    for (int r = 0; r < PICCO_HOP_ROWS; r++) {
+        int period16 = picco_hop_lane_period(r) * 16;
+        int off = picco_hop_lane_offset(&g, r);
+        assert(off >= -period16 && off < 0);
+        assert(picco_hop_object_at(&g, r, off + period16 + 8) ==
+               (picco_hop_lane_len(r) * 16 > 8));
+    }
+
     printf("all hop tests passed\n");
     return 0;
 }

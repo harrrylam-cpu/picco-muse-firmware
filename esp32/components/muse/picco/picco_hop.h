@@ -84,7 +84,9 @@ static inline int picco_hop_lane_period(int row)
 static inline int picco_hop_lane_offset(const picco_hop_t *g, int row)
 {
     int period16 = picco_hop_lane_period(row) * 16;
-    int phase = (int)((g->seed >> (row * 3)) & 0x3F) * 4;
+    /* Mask the shift: row 11/12 would shift a 32-bit seed by 33/36
+     * (UB; Xtensa masked it to 1/4, so &31 keeps device phases). */
+    int phase = (int)((g->seed >> ((row * 3) & 31)) & 0x3F) * 4;
     int64_t pos = (int64_t)phase +
                   (int64_t)picco_hop_lane_speed(g, row) * (int64_t)g->tick;
     int off = (int)(pos % period16);
