@@ -234,6 +234,14 @@ int main(void)
     CHECK(picco_sync_rss_purge_ok("news/item.txt.bak"));
     CHECK(!picco_sync_rss_purge_ok("books/Dune.epub.part"));
 
+    /* Failed re-download: a non-empty old copy stays in the index
+     * (recorded at its old size, so the next sync retries); no old
+     * copy means the pass cannot prove the item, index incomplete. */
+    CHECK(picco_sync_failed_keep_old(12345));
+    CHECK(picco_sync_failed_keep_old(1));
+    CHECK(!picco_sync_failed_keep_old(0));
+    CHECK(!picco_sync_failed_keep_old(-1));
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

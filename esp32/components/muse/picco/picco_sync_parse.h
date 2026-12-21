@@ -344,3 +344,15 @@ static inline void picco_sync_status_sane(int *downloaded, int *total,
         }
     }
 }
+
+/* A download that failed (or landed unprovable): a non-empty old
+ * copy on the card is still readable, so it stays in the library
+ * index and sizes index at its OLD size — stored != manifest size,
+ * so the next sync retries the download. With no old copy the pass
+ * cannot prove the item either way, so the index must stay
+ * incomplete and keep the previous one instead of replacing it
+ * minus items that may still be on the card. */
+static inline bool picco_sync_failed_keep_old(int64_t old_size)
+{
+    return old_size > 0;
+}

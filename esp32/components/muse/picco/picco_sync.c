@@ -58,6 +58,8 @@ static volatile bool s_paused;       /* parked for dash, TLS closed */
 static volatile int s_last_http_code;  /* for give-up reasons */
 static bool s_dl_abort;                /* consecutive download failures */
 static int s_dl_fail_streak;
+static int s_dl_failed_any;            /* failures this sync, for the finish line */
+static bool s_dl_index_incomplete;     /* a failure left an item unprovable */
 
 /* Backoff that Stop interrupts immediately (100 ms slices). */
 static bool wait_cancel(int ms)
@@ -1486,14 +1488,36 @@ static void download_items(cJSON *items, bool news)
                 stamp_added(local_path, &st, j_added);
                 sizes_record(j_path->valuestring, st.st_size);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
+            } else {
+                /* Landed but unprovable: replacing the index would
+                 * drop it from counts/Search/lanes. Keep the
+                 * previous index; next sync stats and proves it. */
+                s_dl_failed_any++;
+                s_dl_index_incomplete = true;
             }
-        } else if (!s_cancel && ++s_dl_fail_streak >= 20) {
+        } else if (!s_cancel) {
+            s_dl_failed_any++;
+            /* The failed download never touched the old copy
+             * (.part swap): a readable old book/page stays in the
+             * index at its old size so it doesn't vanish from
+             * counts/Search/lanes, and stored != want retries it
+             * next sync. No old copy: the item is unprovable, so
+             * the index stays incomplete (previous one kept). */
+            if (stat(local_path, &st) == 0 && S_ISREG(st.st_mode) &&
+                picco_sync_failed_keep_old(st.st_size)) {
+                sizes_record(j_path->valuestring, st.st_size);
+                if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
+            } else {
+                s_dl_index_incomplete = true;
+            }
+            if (++s_dl_fail_streak >= 20) {
             /* Per-file skip first (one bad file must not pause all);
              * only a long streak = dead script/network. Resume: tap
              * Sync again, finished files are skipped by size. */
-            ESP_LOGW(TAG, "20 downloads failed in a row (last http=%d): pausing", s_last_http_code);
-            s_dl_abort = true;
-            break;
+                ESP_LOGW(TAG, "20 downloads failed in a row (last http=%d): pausing", s_last_http_code);
+                s_dl_abort = true;
+                break;
+            }
         }
       }
     }
@@ -1583,6 +1607,8 @@ static void sync_task(void *arg)
 
     s_dl_abort = false;
     s_dl_fail_streak = 0;
+    s_dl_failed_any = 0;
+    s_dl_index_incomplete = false;
     s_status.total = 0;
     s_status.downloaded = 0;
     s_status.done = 0;
@@ -1599,7 +1625,8 @@ static void sync_task(void *arg)
     s_seen_failed = false;
     libidx_begin();
     download_items(cJSON_GetObjectItem(root, "items"), false);   /* books, manga, the inbox */
-    libidx_finish(!s_cancel && !s_dl_abort && !s_item_prefix[0] &&
+    libidx_finish(!s_cancel && !s_dl_abort && !s_dl_index_incomplete &&
+                  !s_item_prefix[0] &&
                   cJSON_IsArray(cJSON_GetObjectItem(root, "items")));
     if (s_cancel || s_dl_abort) {
         cJSON_Delete(root);
@@ -1704,8 +1731,15 @@ static void sync_task(void *arg)
         snprintf(done, sizeof(done), "%s", s_item_prefix[0]
                      ? "That item isn't in Drive - nothing downloaded"
                      : "Script listed no files - nothing synced");
-    else if (s_status.downloaded || removed)
-        snprintf(done, sizeof(done), "%d new, %d removed, %d files in all", s_status.downloaded, removed, s_status.total);
+    else if (s_status.downloaded || removed || s_dl_failed_any) {
+        int w = snprintf(done, sizeof(done), "%d new, %d removed, %d files in all",
+                         s_status.downloaded, removed, s_status.total);
+        /* A few failed downloads used to hide behind "Up to date":
+         * say so, the old copies are kept and Sync retries them. */
+        if (s_dl_failed_any && w > 0 && w < (int)sizeof(done))
+            snprintf(done + w, sizeof(done) - (size_t)w,
+                     ", %d failed - tap Sync to retry", s_dl_failed_any);
+    }
     else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
     finish(true, done);
 }
