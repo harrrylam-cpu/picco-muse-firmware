@@ -2099,3 +2099,407 @@ static inline int picco_ro_unpack(picco_ro_t *g, const uint8_t *buf,
     *g = t;
     return 1;
 }
+
+/* ─── Baccarat: Player vs Banker (dash deals) ──────────────────────
+ * Standard punto banco tableau, 8-deck shoe (reshuffled with a
+ * deck to spare), natural 8/9 stops drawing. Player pays 1:1,
+ * Banker 1:1 minus 5% commission, Tie 8:1; Player/Banker bets
+ * push on a tie. Commission is exact: dues accumulate in
+ * twentieths of a chip (5% of a bet = bet/20 chips) and whole
+ * chips are charged as they accrue, the remainder carried in
+ * commission_carry -- a 10-chip Banker win owes half a chip,
+ * charged on the next Banker win. Bets stage against the shared
+ * bankroll, deducted once at deal, stay on the felt for AGAIN.
+ * The hand is fully dealt into state DEALING so a mid-reveal save
+ * resumes and settles exactly once. The shoe regenerates from
+ * shoe_seed on unpack, so the save stays small. */
+#define PICCO_BA_BETTING 0
+#define PICCO_BA_DEALING 1
+#define PICCO_BA_DONE    2
+#define PICCO_BA_HIST    36       /* bead-plate road, newest first */
+#define PICCO_BA_SAVE_MAX 320
+#define PICCO_BA_SHOE    416      /* 8 decks */
+
+enum { PICCO_BA_PLAYER = 0, PICCO_BA_BANKER = 1, PICCO_BA_TIE = 2 };
+
+typedef struct {
+    int32_t bankroll;             /* shared across casino games */
+    int8_t state;                 /* PICCO_BA_* */
+    int8_t chip_idx;              /* UI chip selector 0..4 */
+    int32_t bets[3];              /* staged: player/banker/tie */
+    int8_t last_side;             /* undo: last chip placed */
+    int32_t last_amt;
+    uint8_t player[3], banker[3];
+    int8_t pn, bn;
+    int8_t outcome;               /* PICCO_BA_* once dealt, else -1 */
+    int8_t commission_carry;      /* twentieths of a chip owed 0..19 */
+    uint8_t deck[PICCO_BA_SHOE];
+    int16_t pos;                  /* next card to draw */
+    uint32_t shoe_seed;           /* regenerates deck[] exactly */
+    uint32_t rng;
+    int8_t history[PICCO_BA_HIST];/* outcomes, newest first */
+    int8_t nhist;
+    int32_t last_net, last_payout, last_stake, last_commission;
+    int32_t hands, wins, refills, biggest_win;
+    int32_t player_wins, banker_wins, ties;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_ba_t;
+
+static inline int picco_ba_card_value(int card)
+{
+    int r = card % 13 + 1;        /* A=1 .. K=13 */
+    return r >= 10 ? 0 : r;
+}
+
+static inline int picco_ba_value(const uint8_t *h, int n)
+{
+    int total = 0;
+    for (int i = 0; i < n; i++) total += picco_ba_card_value(h[i]);
+    return total % 10;
+}
+
+static inline int picco_ba_player_draws(int total)
+{
+    return total <= 5;            /* stand 6-7; 8/9 natural earlier */
+}
+
+/* Banker tableau. player_drew=0: Player stood, draw 0-5.
+ * player_drew=1: p_third is Player's third-card value 0-9. */
+static inline int picco_ba_banker_draws(int total, int player_drew,
+                                        int p_third)
+{
+    if (!player_drew) return total <= 5;
+    switch (total) {
+    case 0: case 1: case 2: return 1;
+    case 3: return p_third != 8;
+    case 4: return p_third >= 2 && p_third <= 7;
+    case 5: return p_third >= 4 && p_third <= 7;
+    case 6: return p_third == 6 || p_third == 7;
+    default: return 0;            /* 7 stands */
+    }
+}
+
+static inline int picco_ba_outcome(int pv, int bv)
+{
+    return pv > bv ? PICCO_BA_PLAYER
+                   : bv > pv ? PICCO_BA_BANKER : PICCO_BA_TIE;
+}
+
+/* Chips returned (stake included) for one bet. Banker wins charge
+ * 5% commission through *carry (twentieths); other results leave
+ * the carry untouched. */
+static inline int32_t picco_ba_bet_return(int side, int32_t amt,
+                                          int outcome, int *carry)
+{
+    if (amt <= 0) return 0;
+    if (outcome == PICCO_BA_TIE)
+        return side == PICCO_BA_TIE ? amt * 9 : amt;  /* push */
+    if (side != outcome) return 0;
+    if (side == PICCO_BA_PLAYER) return amt * 2;
+    /* Banker win: commission due grows by amt twentieths. */
+    int due = (carry ? *carry : 0) + (int)amt;
+    int32_t charged = due / 20;
+    if (carry) *carry = due % 20;
+    return amt * 2 - charged;
+}
+
+static inline int32_t picco_ba_total(const picco_ba_t *g)
+{
+    return g->bets[0] + g->bets[1] + g->bets[2];
+}
+
+static inline uint32_t ba_rng(picco_ba_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+/* Deterministic shoe from seed alone, so unpack can rebuild it. */
+static inline void ba_build_shoe(picco_ba_t *g)
+{
+    for (int i = 0; i < PICCO_BA_SHOE; i++)
+        g->deck[i] = (uint8_t)(i % 52);
+    uint32_t x = g->shoe_seed ? g->shoe_seed : 0xBACCAu;
+    for (int i = PICCO_BA_SHOE - 1; i > 0; i--) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        int j = (int)(x % (uint32_t)(i + 1));
+        uint8_t t = g->deck[i]; g->deck[i] = g->deck[j];
+        g->deck[j] = t;
+    }
+    g->pos = 0;
+}
+
+static inline void picco_ba_init(picco_ba_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_BA_BETTING;
+    g->chip_idx = 1;              /* 10 */
+    g->outcome = -1;
+    g->last_side = -1;
+    g->rng = seed ? seed : 0xBACCAu;
+    g->shoe_seed = ba_rng(g);
+    ba_build_shoe(g);
+}
+
+static inline int picco_ba_add_bet(picco_ba_t *g, int side,
+                                   int32_t amt)
+{
+    if (g->state == PICCO_BA_DEALING || amt <= 0) return 0;
+    if (side < 0 || side > 2) return 0;
+    if (picco_ba_total(g) + amt > g->bankroll) return 0;
+    g->bets[side] += amt;
+    g->last_side = (int8_t)side;
+    g->last_amt = amt;
+    g->state = PICCO_BA_BETTING;
+    return 1;
+}
+
+/* Undo removes the last chip placed (misclick escape). */
+static inline int picco_ba_undo(picco_ba_t *g)
+{
+    if (g->state == PICCO_BA_DEALING || g->last_side < 0 ||
+        g->last_amt <= 0)
+        return 0;
+    if (g->bets[g->last_side] < g->last_amt) return 0;
+    g->bets[g->last_side] -= g->last_amt;
+    g->last_side = -1;
+    g->last_amt = 0;
+    g->state = PICCO_BA_BETTING;
+    return 1;
+}
+
+static inline void picco_ba_clear(picco_ba_t *g)
+{
+    if (g->state == PICCO_BA_DEALING) return;
+    g->bets[0] = g->bets[1] = g->bets[2] = 0;
+    g->last_side = -1;
+    g->last_amt = 0;
+    g->state = PICCO_BA_BETTING;
+}
+
+static inline int picco_ba_can_refill(const picco_ba_t *g)
+{
+    return g->state != PICCO_BA_DEALING &&
+           g->bankroll + picco_ba_total(g) < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_ba_refill(picco_ba_t *g)
+{
+    if (!picco_ba_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->bets[0] = g->bets[1] = g->bets[2] = 0;
+    g->last_side = -1;
+    g->last_amt = 0;
+    g->state = PICCO_BA_BETTING;
+    g->refills++;
+    return 1;
+}
+
+/* Deduct the felt total and deal the whole hand by the tableau.
+ * From DONE this is AGAIN with the same bets. */
+static inline int picco_ba_deal(picco_ba_t *g)
+{
+    if (g->state == PICCO_BA_DEALING) return 0;
+    int32_t total = picco_ba_total(g);
+    if (total < PICCO_CASINO_MIN_BET || total > g->bankroll) return 0;
+    if (g->pos > PICCO_BA_SHOE - 52) {   /* cut card: fresh shoe */
+        g->shoe_seed = ba_rng(g);
+        ba_build_shoe(g);
+    }
+    g->bankroll -= total;
+    g->last_stake = total;
+    g->player[0] = g->deck[g->pos++];
+    g->banker[0] = g->deck[g->pos++];
+    g->player[1] = g->deck[g->pos++];
+    g->banker[1] = g->deck[g->pos++];
+    g->pn = 2; g->bn = 2;
+    int pv = picco_ba_value(g->player, 2);
+    int bv = picco_ba_value(g->banker, 2);
+    if (pv < 8 && bv < 8) {              /* no natural */
+        int p_drew = 0, p_third = -1;
+        if (picco_ba_player_draws(pv)) {
+            g->player[2] = g->deck[g->pos++];
+            g->pn = 3;
+            p_drew = 1;
+            p_third = picco_ba_card_value(g->player[2]);
+            pv = picco_ba_value(g->player, 3);
+        }
+        if (picco_ba_banker_draws(bv, p_drew, p_third)) {
+            g->banker[2] = g->deck[g->pos++];
+            g->bn = 3;
+            bv = picco_ba_value(g->banker, 3);
+        }
+    }
+    g->outcome = (int8_t)picco_ba_outcome(pv, bv);
+    g->state = PICCO_BA_DEALING;
+    return 1;
+}
+
+static inline int picco_ba_settle(picco_ba_t *g)
+{
+    if (g->state != PICCO_BA_DEALING) return 0;
+    int carry = g->commission_carry;
+    int32_t payout = 0;
+    for (int side = 0; side < 3; side++)
+        payout += picco_ba_bet_return(side, g->bets[side],
+                                      g->outcome, &carry);
+    /* Commission actually charged this hand (for the message). */
+    g->last_commission = g->outcome == PICCO_BA_BANKER &&
+                                 g->bets[PICCO_BA_BANKER] > 0
+        ? (g->commission_carry + (int)g->bets[PICCO_BA_BANKER]) / 20
+        : 0;
+    g->commission_carry = (int8_t)carry;
+    g->last_payout = payout;
+    g->bankroll = g->bankroll > 2147483647 - payout
+                      ? 2147483647 : g->bankroll + payout;
+    g->last_net = payout - g->last_stake;
+    if (g->last_net > g->biggest_win) g->biggest_win = g->last_net;
+    g->hands++;
+    g->wagered += g->last_stake;
+    g->returned += payout;
+    if (g->last_net > 0) g->wins++;
+    if (g->outcome == PICCO_BA_PLAYER) g->player_wins++;
+    else if (g->outcome == PICCO_BA_BANKER) g->banker_wins++;
+    else g->ties++;
+    for (int i = PICCO_BA_HIST - 1; i > 0; i--)
+        g->history[i] = g->history[i - 1];
+    g->history[0] = g->outcome;
+    if (g->nhist < PICCO_BA_HIST) g->nhist++;
+    g->state = PICCO_BA_DONE;     /* bets stay for AGAIN */
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "BA" v1: header + 16 i32 + bets/cards/history + tail. The shoe
+ * rebuilds from shoe_seed; pos says where dealing resumes. */
+static inline int picco_ba_pack(const picco_ba_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 22 + 6 + PICCO_BA_HIST + 12 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'B'; buf[o++] = 'A'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->bets[0]);
+    bj_put32(buf, &o, g->bets[1]);
+    bj_put32(buf, &o, g->bets[2]);
+    bj_put32(buf, &o, g->last_amt);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_payout);
+    bj_put32(buf, &o, g->last_stake);
+    bj_put32(buf, &o, g->last_commission);
+    bj_put32(buf, &o, g->hands);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, g->player_wins);
+    bj_put32(buf, &o, g->banker_wins);
+    bj_put32(buf, &o, g->ties);
+    for (int i = 0; i < 3; i++) buf[o++] = g->player[i];
+    for (int i = 0; i < 3; i++) buf[o++] = g->banker[i];
+    for (int i = 0; i < PICCO_BA_HIST; i++)
+        buf[o++] = (uint8_t)g->history[i];
+    bj_put32(buf, &o, (int32_t)g->shoe_seed);
+    bj_put32(buf, &o, (int32_t)g->rng);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->chip_idx;
+    buf[o++] = (uint8_t)g->pn;
+    buf[o++] = (uint8_t)g->bn;
+    buf[o++] = (uint8_t)g->outcome;
+    buf[o++] = (uint8_t)g->commission_carry;
+    buf[o++] = (uint8_t)g->nhist;
+    buf[o++] = (uint8_t)g->last_side;
+    buf[o++] = (uint8_t)(g->pos & 0xFF);
+    buf[o++] = (uint8_t)((g->pos >> 8) & 0xFF);
+    buf[o++] = 0; buf[o++] = 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_ba_unpack(picco_ba_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 22 + 6 + PICCO_BA_HIST + 12 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'B' || buf[1] != 'A' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_ba_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.bets[0] = bj_get32(buf, &o);
+    t.bets[1] = bj_get32(buf, &o);
+    t.bets[2] = bj_get32(buf, &o);
+    t.last_amt = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_payout = bj_get32(buf, &o);
+    t.last_stake = bj_get32(buf, &o);
+    t.last_commission = bj_get32(buf, &o);
+    t.hands = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    t.player_wins = bj_get32(buf, &o);
+    t.banker_wins = bj_get32(buf, &o);
+    t.ties = bj_get32(buf, &o);
+    for (int i = 0; i < 3; i++) t.player[i] = buf[o++];
+    for (int i = 0; i < 3; i++) t.banker[i] = buf[o++];
+    for (int i = 0; i < PICCO_BA_HIST; i++)
+        t.history[i] = (int8_t)buf[o++];
+    t.shoe_seed = (uint32_t)bj_get32(buf, &o);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    t.state = (int8_t)buf[o++];
+    t.chip_idx = (int8_t)buf[o++];
+    t.pn = (int8_t)buf[o++];
+    t.bn = (int8_t)buf[o++];
+    t.outcome = (int8_t)buf[o++];
+    t.commission_carry = (int8_t)buf[o++];
+    t.nhist = (int8_t)buf[o++];
+    t.last_side = (int8_t)buf[o++];
+    t.pos = (int16_t)(buf[o] | (buf[o + 1] << 8));
+    o += 4;
+    if (t.bankroll < 0 || t.state < 0 || t.state > 2 ||
+        t.chip_idx < 0 || t.chip_idx > 4 ||
+        t.pn < 0 || t.pn > 3 || t.bn < 0 || t.bn > 3 ||
+        t.outcome < -1 || t.outcome > 2 ||
+        t.commission_carry < 0 || t.commission_carry > 19 ||
+        t.nhist < 0 || t.nhist > PICCO_BA_HIST ||
+        t.last_side < -1 || t.last_side > 2 ||
+        t.pos < 0 || t.pos > PICCO_BA_SHOE ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state == PICCO_BA_DEALING &&
+        (t.outcome < 0 || t.pn < 2 || t.bn < 2))
+        return 0;
+    for (int i = 0; i < 3; i++)
+        if (t.bets[i] < 0 || t.bets[i] > 100000) return 0;
+    for (int i = 0; i < t.pn; i++)
+        if (t.player[i] > 51) return 0;
+    for (int i = 0; i < t.bn; i++)
+        if (t.banker[i] > 51) return 0;
+    for (int i = 0; i < t.nhist; i++)
+        if (t.history[i] < 0 || t.history[i] > 2) return 0;
+    ba_build_shoe(&t);            /* exact shoe from seed */
+    t.pos = (int16_t)(buf[len - 5] | (buf[len - 4] << 8));
+    if (t.pos < 0 || t.pos > PICCO_BA_SHOE) return 0;
+    *g = t;
+    return 1;
+}

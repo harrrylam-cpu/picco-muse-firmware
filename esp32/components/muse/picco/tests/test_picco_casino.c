@@ -1005,6 +1005,202 @@ int main(void)
     }
 
 
+
+    /* ─── Baccarat ─── */
+    {
+        /* Card values: ace 1, 2-9 face, 10/J/Q/K zero, mod 10. */
+        CHECK(picco_ba_card_value(C(1)) == 1);
+        CHECK(picco_ba_card_value(C(9)) == 9);
+        CHECK(picco_ba_card_value(C(10)) == 0);
+        CHECK(picco_ba_card_value(C(11)) == 0);
+        CHECK(picco_ba_card_value(C(13)) == 0);
+        { uint8_t h[] = {C(9), C(8)}; CHECK(picco_ba_value(h, 2) == 7); }
+        { uint8_t h[] = {C(13), C(8)}; CHECK(picco_ba_value(h, 2) == 8); }
+        { uint8_t h[] = {C(5), C(5), C(5)}; CHECK(picco_ba_value(h, 3) == 5); }
+        { uint8_t h[] = {C(1), C(1)}; CHECK(picco_ba_value(h, 2) == 2); }
+
+        /* Player tableau: draw 0-5, stand 6-7 (8/9 natural handled
+         * before any draw). */
+        for (int t = 0; t <= 5; t++) CHECK(picco_ba_player_draws(t));
+        CHECK(!picco_ba_player_draws(6));
+        CHECK(!picco_ba_player_draws(7));
+
+        /* Banker tableau when Player stands: draw 0-5, stand 6-7. */
+        for (int t = 0; t <= 5; t++)
+            CHECK(picco_ba_banker_draws(t, 0, -1));
+        CHECK(!picco_ba_banker_draws(6, 0, -1));
+        CHECK(!picco_ba_banker_draws(7, 0, -1));
+
+        /* Banker tableau vs Player third card value v:
+         * 0,1,2 always draw; 3 draws unless v=8; 4 draws v 2-7;
+         * 5 draws v 4-7; 6 draws v 6-7; 7 stands. */
+        for (int v = 0; v <= 9; v++) {
+            CHECK(picco_ba_banker_draws(0, 1, v));
+            CHECK(picco_ba_banker_draws(1, 1, v));
+            CHECK(picco_ba_banker_draws(2, 1, v));
+            CHECK(picco_ba_banker_draws(3, 1, v) == (v != 8));
+            CHECK(picco_ba_banker_draws(4, 1, v) == (v >= 2 && v <= 7));
+            CHECK(picco_ba_banker_draws(5, 1, v) == (v >= 4 && v <= 7));
+            CHECK(picco_ba_banker_draws(6, 1, v) == (v == 6 || v == 7));
+            CHECK(!picco_ba_banker_draws(7, 1, v));
+        }
+
+        /* Outcomes + payouts. */
+        CHECK(picco_ba_outcome(9, 8) == PICCO_BA_PLAYER);
+        CHECK(picco_ba_outcome(8, 9) == PICCO_BA_BANKER);
+        CHECK(picco_ba_outcome(7, 7) == PICCO_BA_TIE);
+        { int carry = 0;
+          CHECK(picco_ba_bet_return(PICCO_BA_PLAYER, 50,
+                                    PICCO_BA_PLAYER, &carry) == 100);
+          CHECK(picco_ba_bet_return(PICCO_BA_PLAYER, 50,
+                                    PICCO_BA_BANKER, &carry) == 0);
+          CHECK(picco_ba_bet_return(PICCO_BA_PLAYER, 50,
+                                    PICCO_BA_TIE, &carry) == 50);
+          CHECK(picco_ba_bet_return(PICCO_BA_BANKER, 50,
+                                    PICCO_BA_TIE, &carry) == 50);
+          CHECK(picco_ba_bet_return(PICCO_BA_TIE, 10,
+                                    PICCO_BA_TIE, &carry) == 90);
+          CHECK(picco_ba_bet_return(PICCO_BA_TIE, 10,
+                                    PICCO_BA_PLAYER, &carry) == 0);
+          CHECK(carry == 0); }
+        /* Banker commission 5%, exact via twentieths carry:
+         * bet 10 wins -> 0.5 due, charged 0, carry 10/20;
+         * next bet 10 wins -> 1.0 due total, charged 1. */
+        { int carry = 0;
+          CHECK(picco_ba_bet_return(PICCO_BA_BANKER, 10,
+                                    PICCO_BA_BANKER, &carry) == 20);
+          CHECK(carry == 10);
+          CHECK(picco_ba_bet_return(PICCO_BA_BANKER, 10,
+                                    PICCO_BA_BANKER, &carry) == 19);
+          CHECK(carry == 0); }
+        { int carry = 0;   /* bet 100: commission exactly 5 */
+          CHECK(picco_ba_bet_return(PICCO_BA_BANKER, 100,
+                                    PICCO_BA_BANKER, &carry) == 195);
+          CHECK(carry == 0); }
+        { int carry = 0;   /* bet 25: 1.25 due, charged 1 */
+          CHECK(picco_ba_bet_return(PICCO_BA_BANKER, 25,
+                                    PICCO_BA_BANKER, &carry) == 49);
+          CHECK(carry == 5); }
+
+        /* Betting flow: stage, undo, clear, min bet, deal deducts. */
+        picco_ba_t g; picco_ba_init(&g, 777);
+        g.bankroll = 200;
+        CHECK(!picco_ba_deal(&g));                 /* no bet */
+        CHECK(picco_ba_add_bet(&g, PICCO_BA_PLAYER, 5));
+        CHECK(!picco_ba_deal(&g));                 /* under min 10 */
+        CHECK(picco_ba_add_bet(&g, PICCO_BA_BANKER, 25));
+        CHECK(picco_ba_total(&g) == 30);
+        CHECK(!picco_ba_add_bet(&g, PICCO_BA_TIE, 1000));
+        CHECK(picco_ba_undo(&g));                  /* banker 25 off */
+        CHECK(picco_ba_total(&g) == 5);
+        CHECK(picco_ba_add_bet(&g, PICCO_BA_TIE, 10));
+        CHECK(picco_ba_deal(&g));
+        CHECK(g.state == PICCO_BA_DEALING);
+        CHECK(g.bankroll == 185);
+        CHECK(g.pn >= 2 && g.pn <= 3 && g.bn >= 2 && g.bn <= 3);
+        CHECK(!picco_ba_deal(&g));                 /* already dealing */
+        CHECK(!picco_ba_add_bet(&g, PICCO_BA_PLAYER, 10));
+        int32_t before = g.bankroll;
+        CHECK(picco_ba_settle(&g));
+        CHECK(g.state == PICCO_BA_DONE);
+        CHECK(g.bankroll == before + g.last_payout);
+        CHECK(g.last_net == g.last_payout - 15);
+        CHECK(g.nhist == 1 && g.history[0] == g.outcome);
+        CHECK(!picco_ba_settle(&g));               /* settles once */
+        /* Bets stay for AGAIN; deal repeats same felt. */
+        CHECK(picco_ba_total(&g) == 15);
+        CHECK(picco_ba_deal(&g));
+        CHECK(picco_ba_settle(&g));
+        CHECK(g.hands == 2 && g.nhist == 2);
+        picco_ba_clear(&g);
+        CHECK(picco_ba_total(&g) == 0);
+
+        /* Rigged shoe: naturals stop all drawing.
+         * Deal order P,B,P,B: P 9+K=9 natural, B 5+2=7. */
+        picco_ba_t n; picco_ba_init(&n, 42);
+        n.bankroll = 500;
+        { uint8_t rigged[] = {C(9), C(5), C(13), C(2), C(3), C(3)};
+          memcpy(n.deck, rigged, sizeof(rigged)); n.pos = 0; }
+        picco_ba_add_bet(&n, PICCO_BA_PLAYER, 50);
+        CHECK(picco_ba_deal(&n));
+        CHECK(n.pn == 2 && n.bn == 2);             /* natural: no draws */
+        CHECK(n.outcome == PICCO_BA_PLAYER);
+        CHECK(picco_ba_settle(&n));
+        CHECK(n.bankroll == 550 && n.last_net == 50);
+
+        /* Rigged tableau: P 2+3=5 draws 8 (total 3); B 3+K=3 vs
+         * third-card 8 stands. Player 3 beats Banker 3? tie. */
+        picco_ba_t tb; picco_ba_init(&tb, 43);
+        tb.bankroll = 500;
+        { uint8_t rigged[] = {C(2), C(3), C(3), C(13), C(8), C(9)};
+          memcpy(tb.deck, rigged, sizeof(rigged)); tb.pos = 0; }
+        picco_ba_add_bet(&tb, PICCO_BA_TIE, 10);
+        CHECK(picco_ba_deal(&tb));
+        CHECK(tb.pn == 3 && tb.bn == 2);
+        CHECK(tb.outcome == PICCO_BA_TIE);
+        CHECK(picco_ba_settle(&tb));
+        CHECK(tb.bankroll == 580);                 /* 500-10+90 */
+
+        /* Banker third card: P 6+K=6 stands; B 2+3=5 draws 4 -> 9. */
+        picco_ba_t bk; picco_ba_init(&bk, 44);
+        bk.bankroll = 500;
+        { uint8_t rigged[] = {C(6), C(2), C(13), C(3), C(4)};
+          memcpy(bk.deck, rigged, sizeof(rigged)); bk.pos = 0; }
+        picco_ba_add_bet(&bk, PICCO_BA_BANKER, 100);
+        CHECK(picco_ba_deal(&bk));
+        CHECK(bk.pn == 2 && bk.bn == 3);
+        CHECK(bk.outcome == PICCO_BA_BANKER);
+        CHECK(picco_ba_settle(&bk));
+        CHECK(bk.bankroll == 595);                 /* 500-100+195 */
+
+        /* Refill only when broke. */
+        picco_ba_t r; picco_ba_init(&r, 45);
+        CHECK(!picco_ba_refill(&r));
+        r.bankroll = 5;
+        CHECK(picco_ba_can_refill(&r));
+        CHECK(picco_ba_refill(&r));
+        CHECK(r.bankroll == PICCO_CASINO_START && r.refills == 1);
+
+        /* Save roundtrip mid-deal: shoe regenerates, settles once. */
+        picco_ba_t s2; picco_ba_init(&s2, 31337);
+        s2.chip_idx = 2;
+        picco_ba_add_bet(&s2, PICCO_BA_BANKER, 25);
+        picco_ba_add_bet(&s2, PICCO_BA_TIE, 10);
+        CHECK(picco_ba_deal(&s2));
+        uint8_t buf[PICCO_BA_SAVE_MAX];
+        int len = picco_ba_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_BA_SAVE_MAX);
+        picco_ba_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_ba_unpack(&h, buf, len));
+        CHECK(h.state == PICCO_BA_DEALING && h.chip_idx == 2);
+        CHECK(h.pos == s2.pos && h.outcome == s2.outcome);
+        CHECK(memcmp(h.deck, s2.deck, sizeof(h.deck)) == 0);
+        CHECK(picco_ba_total(&h) == 35);
+        CHECK(picco_ba_settle(&h));
+        CHECK(h.bankroll == s2.bankroll + h.last_payout);
+        buf[12] ^= 0xFF;
+        CHECK(!picco_ba_unpack(&h, buf, len));
+        CHECK(!picco_ba_unpack(&h, buf, len - 1));
+
+        /* Simulation: 100k hands betting Banker 10; return ratio
+         * near published ~98.94% (commission carry exact). */
+        picco_ba_t sim; picco_ba_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        picco_ba_add_bet(&sim, PICCO_BA_BANKER, 10);
+        for (int i = 0; i < 100000; i++) {
+            if (!picco_ba_deal(&sim)) { CHECK(0); break; }
+            picco_ba_settle(&sim);
+        }
+        double rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(rtp > 0.975 && rtp < 1.0);
+        CHECK(sim.nhist == PICCO_BA_HIST);
+        /* Outcome mix sanity: banker > player > tie. */
+        CHECK(sim.banker_wins > sim.player_wins);
+        CHECK(sim.player_wins > sim.ties);
+        CHECK(sim.player_wins + sim.banker_wins + sim.ties == 100000);
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;
