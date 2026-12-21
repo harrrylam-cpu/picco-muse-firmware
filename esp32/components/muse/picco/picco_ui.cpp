@@ -33702,9 +33702,10 @@ static void render_big2(Screen &screen)
  *       7 Next 8 New 11 Exit. Zero new handlers (ROW_BASE reuse).
  * Side: Select win, Up hint, Down pass; swipes taps-only. */
 #define MJ_TICK_MS 900
-#define MJ_HAND_V 354
-#define MJ_TILE_W 52
-#define MJ_TILE_STEP 55
+#define MJ_HAND_V 308
+#define MJ_TILE_W 54
+#define MJ_TILE_H 118
+#define MJ_TILE_STEP 56
 static int s_mj_sel = -1;
 static int s_mj_chow_preview = -1;
 static int s_mj_kong_preview = -1;
@@ -33789,47 +33790,134 @@ static void mj_tile_short(int t, char *buf, size_t cap)
         buf[2] = '\0';
     }
 }
+/* Pip layouts (3x3 grid cells) for dot/bamboo counts 1-9. */
+static const uint8_t MJ_PIPS[9][9] = {
+    {0,0,0, 0,1,0, 0,0,0}, {0,1,0, 0,0,0, 0,1,0},
+    {1,0,0, 0,1,0, 0,0,1}, {1,0,1, 0,0,0, 1,0,1},
+    {1,0,1, 0,1,0, 1,0,1}, {1,0,1, 1,0,1, 1,0,1},
+    {1,0,1, 1,1,1, 1,0,1}, {1,1,1, 1,0,1, 1,1,1},
+    {1,1,1, 1,1,1, 1,1,1},
+};
 static void mj_draw_tile(Screen &screen, int u, int v, int w, int h,
                          int tile, bool highlight)
 {
     auto &t = screen.frame().target();
-    t.fill(tet_rect(u, v, w, h), Paint::solid(Color::White), 6);
+    int r = w >= 44 ? 8 : 4;
+    /* Drop shadow + thick bottom edge: tiles read as physical pieces. */
+    if (w >= 44)
+        t.fill(tet_rect(u + 3, v + 5, w, h), Paint::solid(Color::Black), r);
+    t.fill(tet_rect(u, v, w, h), Paint::solid(Color::White), r);
     t.stroke(tet_rect(u, v, w, h), Paint::solid(Color::Black),
-             highlight ? 5 : 2, 6);
-    if (w >= 44) {
-        if (tile < 27) {
-            char num[4];
-            snprintf(num, sizeof(num), "%d", tile % 9 + 1);
-            tet_text_centered(screen, u + w / 2, v + 8, 5, num);
-            static const char *SUIT[3] = {"DOT", "BAM", "CHR"};
-            tet_text_centered(screen, u + w / 2, v + h - 24, 3,
-                              SUIT[tile / 9]);
-            /* Suit pips so kinds read at a glance in grayscale. */
-            if (tile / 9 == 0) {
-                t.stroke(tet_rect(u + w / 2 - 7, v + 38, 14, 14),
-                         Paint::solid(Color::Black), 3, 7);
-            } else if (tile / 9 == 1) {
-                tet_fill(screen, u + w / 2 - 8, v + 38, 4, 14,
-                         Color::Black);
-                tet_fill(screen, u + w / 2 + 4, v + 38, 4, 14,
-                         Color::Black);
-            } else {
-                tet_fill(screen, u + w / 2 - 9, v + 42, 18, 4,
-                         Color::Black);
-                tet_fill(screen, u + w / 2 - 2, v + 36, 4, 16,
-                         Color::Black);
-            }
-        } else {
-            char label[12];
-            mj_tile_label(tile, label, sizeof(label));
-            tet_text_centered(screen, u + w / 2, v + h / 2 - 14, 3,
-                              label);
-            climb_dash(screen, u + w / 2 - 11, v + 6, 22, 1);
-        }
-    } else {
+             highlight ? 6 : 3, r);
+    if (w < 44) {
         char label[6];
         mj_tile_short(tile, label, sizeof(label));
         tet_text_centered(screen, u + w / 2, v + (h - 10) / 2, 2, label);
+        return;
+    }
+    /* Inner bevel line. */
+    t.stroke(tet_rect(u + 5, v + 5, w - 10, h - 10),
+             Paint::solid(Color::Black), 1, 5);
+    int cx = u + w / 2;
+    if (tile < 27) {
+        int suit = tile / 9, n = tile % 9 + 1;
+        /* Corner rank, big enough to scan the hand by. */
+        char num[4];
+        snprintf(num, sizeof(num), "%d", n);
+        tet_text(screen, u + 8, v + 8, 3, num);
+        if (suit == 2) {
+            /* Characters: big rank over a bold wan-like glyph. */
+            tet_text_centered(screen, cx, v + 16, 7, num);
+            int gy = v + h - 52;
+            tet_fill(screen, cx - 14, gy, 28, 5, Color::Black);
+            tet_fill(screen, cx - 3, gy, 6, 34, Color::Black);
+            tet_fill(screen, cx - 12, gy + 14, 24, 5, Color::Black);
+            t.stroke(tet_rect(cx - 11, gy + 22, 22, 14),
+                     Paint::solid(Color::Black), 4, 2);
+            tet_text_centered(screen, cx, v + h - 16, 2, "CHR");
+        } else {
+            /* Dots: ring pips. Bamboo: segmented sticks. Count = rank. */
+            int gw = w - 16, gh = h - 44;
+            int cellw = gw / 3, cellh = gh / 3;
+            for (int i = 0; i < 9; i++) {
+                if (!MJ_PIPS[n - 1][i]) continue;
+                int px = u + 8 + (i % 3) * cellw + cellw / 2;
+                int py = v + 26 + (i / 3) * cellh + cellh / 2;
+                if (suit == 0) {
+                    int rad = n == 1 ? 15 : 7;
+                    t.stroke(tet_rect(px - rad, py - rad, rad * 2, rad * 2),
+                             Paint::solid(Color::Black), 4, rad);
+                    t.fill(tet_rect(px - 3, py - 3, 6, 6),
+                           Paint::solid(Color::Black), 3);
+                } else {
+                    int bh = n == 1 ? 44 : 20, bw = n == 1 ? 12 : 8;
+                    t.fill(tet_rect(px - bw / 2, py - bh / 2, bw, bh),
+                           Paint::solid(Color::Black), bw / 2);
+                    tet_fill(screen, px - bw / 2, py - 2, bw, 3,
+                             Color::White);
+                }
+            }
+            tet_text_centered(screen, cx, v + h - 16, 2,
+                              suit == 0 ? "DOT" : "BAM");
+        }
+    } else if (tile < 31) {
+        /* Winds: huge compass letter + name. */
+        char letter[2] = {"ESWN"[tile - 27], '\0'};
+        tet_text_centered(screen, cx, v + 22, 10, letter);
+        tet_text_centered(screen, cx, v + h - 34, 3,
+                          mj_wind_name(tile - 27));
+        tet_text_centered(screen, cx, v + h - 16, 2, "WIND");
+    } else if (tile < 34) {
+        int d = tile - 31;
+        if (d == 0) {          /* Red dragon: filled disc, white cross */
+            t.fill(tet_rect(cx - 17, v + 24, 34, 34),
+                   Paint::solid(Color::Black), 17);
+            tet_fill(screen, cx - 11, v + 38, 22, 5, Color::White);
+            tet_fill(screen, cx - 3, v + 30, 6, 22, Color::White);
+        } else if (d == 1) {   /* Green dragon: bamboo cluster */
+            for (int i = -1; i <= 1; i++) {
+                t.fill(tet_rect(cx + i * 14 - 5, v + 24, 10, 40),
+                       Paint::solid(Color::Black), 5);
+                tet_fill(screen, cx + i * 14 - 5, v + 42, 10, 3,
+                         Color::White);
+            }
+        } else {               /* White dragon: double frame */
+            t.stroke(tet_rect(cx - 16, v + 24, 32, 40),
+                     Paint::solid(Color::Black), 4, 3);
+            t.stroke(tet_rect(cx - 9, v + 31, 18, 26),
+                     Paint::solid(Color::Black), 3, 2);
+        }
+        static const char *DR[3] = {"RED", "GREEN", "WHITE"};
+        tet_text_centered(screen, cx, v + h - 34, 3, DR[d]);
+        tet_text_centered(screen, cx, v + h - 16, 2, "DRAGON");
+    } else {
+        /* Flowers/seasons: petal rosette or sun, with number. */
+        bool flower = tile < 38;
+        int n = flower ? tile - 33 : tile - 37;
+        if (flower) {
+            t.fill(tet_rect(cx - 6, v + 34, 12, 12),
+                   Paint::solid(Color::Black), 6);
+            static const int8_t PET[4][2] = {{0,-15},{15,0},{0,15},{-15,0}};
+            for (auto &q : PET)
+                t.stroke(tet_rect(cx + q[0] - 8, v + 40 + q[1] - 8, 16, 16),
+                         Paint::solid(Color::Black), 4, 8);
+        } else {
+            t.fill(tet_rect(cx - 11, v + 29, 22, 22),
+                   Paint::solid(Color::Black), 11);
+            tet_fill(screen, cx - 2, v + 16, 4, 8, Color::Black);
+            tet_fill(screen, cx - 2, v + 56, 4, 8, Color::Black);
+            tet_fill(screen, cx - 24, v + 38, 8, 4, Color::Black);
+            tet_fill(screen, cx + 16, v + 38, 8, 4, Color::Black);
+        }
+        char lab[16];
+        snprintf(lab, sizeof(lab), "%s %d", flower ? "FLW" : "SEA", n);
+        tet_text_centered(screen, cx, v + h - 34, 3, lab);
+        tet_text_centered(screen, cx, v + h - 16, 2,
+                          flower ? "FLOWER" : "SEASON");
+    }
+    if (highlight) {
+        /* Selected/drawn: black tab under the tile. */
+        tet_fill(screen, cx - 10, v + h - 7, 20, 5, Color::Black);
     }
 }
 static void mj_draw_melds(Screen &screen, int u, int v, int p,
@@ -34303,35 +34391,35 @@ static void render_mj(Screen &screen)
     snprintf(num, sizeof(num), "YOU %d PTS", s_mj_started ?
              s_mj.score[0] : 500);
     tet_text(screen, 190, 32, 2, num);
-    tet_button(screen, 540, 6, 104, 52,
+    tet_button(screen, 540, 4, 104, 46,
                esp_timer_get_time() < s_mj_new_armed_until_us
                    ? "SURE?" : "NEW", 8);
-    tet_button(screen, 656, 6, 130, 52, "EXIT", 11);
+    tet_button(screen, 656, 4, 130, 46, "EXIT", 11);
 
     /* Opponent panels with melds + bonus tiles. */
     for (int p = 1; p < 4; p++) {
-        int u = 14 + (p - 1) * 262, v = 62, w = 250, h = 66;
+        int u = 14 + (p - 1) * 262, v = 54, w = 250, h = 50;
         bool turn = s_mj_started &&
                     s_mj.phase != PICCO_MJ_PH_OVER && s_mj.turn == p;
         t.stroke(tet_rect(u, v, w, h), Paint::solid(Color::Black),
                  turn ? 6 : 2, 10);
-        climb_dash(screen, u + 8, v + 6, 40, 1);
+        climb_dash(screen, u + 6, v + 4, 28, 1);
         int seat = s_mj_started ? (p - s_mj.dealer + 4) % 4 : p;
         snprintf(num, sizeof(num), "%s %c%s", mj_name(p),
                  "ESWN"[seat],
                  s_mj_started && s_mj.dealer == p ? " DEALER" : "");
-        tet_text(screen, u + 56, v + 6, 3, num);
+        tet_text(screen, u + 40, v + 4, 3, num);
         snprintf(num, sizeof(num), "%d TILES %d PTS",
                  s_mj_started ? s_mj.n[p] : 13,
                  s_mj_started ? s_mj.score[p] : 500);
-        tet_text(screen, u + 56, v + 26, 2, num);
+        tet_text(screen, u + 40, v + 22, 2, num);
         if (s_mj_started)
-            mj_draw_melds(screen, u + 8, v + 38, p, 20, 24);
+            mj_draw_melds(screen, u + 8, v + 30, p, 15, 18);
     }
 
     /* Discard pools (last 13 per player) + last discard panel. */
     for (int p = 0; p < 4; p++) {
-        int v = 134 + p * 30;
+        int v = 108 + p * 27;
         tet_text(screen, 14, v + 6, 2, mj_name(p));
         if (!s_mj_started) continue;
         int from = s_mj.disc_n[p] > 13 ? s_mj.disc_n[p] - 13 : 0;
@@ -34339,26 +34427,26 @@ static void render_mj(Screen &screen)
             bool last = s_mj.phase == PICCO_MJ_PH_CLAIM &&
                         s_mj.last_from == p &&
                         i == s_mj.disc_n[p] - 1;
-            mj_draw_tile(screen, 84 + (i - from) * 27, v, 25, 27,
+            mj_draw_tile(screen, 84 + (i - from) * 27, v, 25, 25,
                          s_mj.disc[p][i], last);
         }
     }
     if (s_mj_started && s_mj.phase == PICCO_MJ_PH_CLAIM &&
         s_mj.last_tile >= 0) {
-        tet_text(screen, 470, 134, 2, "LAST DISCARD");
-        mj_draw_tile(screen, 470, 152, 62, 84, s_mj.last_tile, true);
+        tet_text(screen, 470, 108, 2, "LAST DISCARD");
+        mj_draw_tile(screen, 470, 124, 54, 78, s_mj.last_tile, true);
         char label[12];
         mj_tile_label(s_mj.last_tile, label, sizeof(label));
         snprintf(num, sizeof(num), "%s BY %s", label,
                  mj_name(s_mj.last_from));
-        tet_text(screen, 546, 170, 3, num);
+        tet_text(screen, 536, 140, 3, num);
     } else if (s_mj_started && s_mj.phase != PICCO_MJ_PH_OVER) {
         snprintf(num, sizeof(num), "%s TO %s", mj_name(s_mj.turn),
                  s_mj.phase == PICCO_MJ_PH_DRAW ? "DRAW" : "DISCARD");
-        tet_text(screen, 470, 160, 3, num);
+        tet_text(screen, 470, 128, 3, num);
     }
     if (s_mj_msg[0])
-        tet_text(screen, 470, 214, 2, s_mj_msg);
+        tet_text(screen, 470, 205, 2, s_mj_msg);
 
     /* Big claim/action buttons. */
     bool claim = s_mj_started &&
@@ -34386,7 +34474,7 @@ static void render_mj(Screen &screen)
                    s_mj_started &&
                    s_mj.phase == PICCO_MJ_PH_OVER};
     for (int i = 0; i < 7; i++)
-        tet_button(screen, 12 + i * 112, 256, 104, 60, labels[i],
+        tet_button(screen, 12 + i * 112, 218, 104, 54, labels[i],
                    i + 1, lit[i]);
 
     /* Your melds/bonus + shanten line. */
@@ -34394,8 +34482,8 @@ static void render_mj(Screen &screen)
         int seat = (0 - s_mj.dealer + 4) % 4;
         snprintf(num, sizeof(num), "YOU %c%s", "ESWN"[seat],
                  s_mj.dealer == 0 ? " DEALER" : "");
-        tet_text(screen, 14, 326, 3, num);
-        mj_draw_melds(screen, 170, 320, 0, 24, 30);
+        tet_text(screen, 14, 280, 3, num);
+        mj_draw_melds(screen, 170, 276, 0, 22, 27);
         int counts[34];
         picco_mj_counts(&s_mj, 0, counts);
         int sh = picco_mj_shanten(counts, s_mj.meld_n[0]);
@@ -34406,7 +34494,7 @@ static void render_mj(Screen &screen)
                 snprintf(num, sizeof(num), "TENPAI");
             else
                 snprintf(num, sizeof(num), "%d AWAY", sh);
-            tet_text(screen, 640, 326, 3, num);
+            tet_text(screen, 640, 280, 3, num);
         }
     }
 
@@ -34421,13 +34509,13 @@ static void render_mj(Screen &screen)
                          s_mj.turn == 0 && s_mj.last_drawn >= 0 &&
                          s_mj.hand[0][i] == s_mj.last_drawn && !sel;
             mj_draw_tile(screen, start + i * MJ_TILE_STEP,
-                         MJ_HAND_V - (sel ? 14 : 0), MJ_TILE_W, 80,
+                         MJ_HAND_V - (sel ? 16 : 0), MJ_TILE_W, MJ_TILE_H,
                          s_mj.hand[0][i], sel || drawn);
         }
-        screen.frame().hit(tet_rect(0, MJ_HAND_V - 20, 800, 104),
+        screen.frame().hit(tet_rect(0, MJ_HAND_V - 20, 800, MJ_TILE_H + 24),
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
     }
-    tet_text_centered(screen, 400, 446, 2,
+    tet_text_centered(screen, 400, 440, 2,
                       "HK RULES MIN 1 FAN  WIN>PONG/KONG>CHOW  "
                       "CHOW FROM LEFT ONLY");
 
