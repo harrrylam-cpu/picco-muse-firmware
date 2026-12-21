@@ -1566,6 +1566,224 @@ int main(void)
     }
 
 
+    /* Bingo: cards, caller, patterns, payout, save, RTP. */
+    {
+        picco_bg_t g; picco_bg_init(&g, 20261221);
+        CHECK(g.bankroll == PICCO_CASINO_START);
+        CHECK(g.ncards >= 1 && g.ncards <= 4);
+        CHECK(g.auto_daub == 1);          /* auto default */
+        /* Card generation: column ranges, unique, free centre. */
+        for (int seed = 1; seed <= 200; seed++) {
+            picco_bg_t t; picco_bg_init(&t, (uint32_t)seed * 7919);
+            for (int c = 0; c < 4; c++) {
+                CHECK(picco_bg_card_valid(t.cards[c]));
+                CHECK(t.cards[c][12] == 0);
+                for (int cell = 0; cell < 25; cell++) {
+                    int col = cell % 5, n = t.cards[c][cell];
+                    if (cell == 12) continue;
+                    CHECK(n >= col * 15 + 1 && n <= col * 15 + 15);
+                }
+            }
+        }
+        CHECK(picco_bg_ball_letter(1) == 'B');
+        CHECK(picco_bg_ball_letter(15) == 'B');
+        CHECK(picco_bg_ball_letter(16) == 'I');
+        CHECK(picco_bg_ball_letter(31) == 'N');
+        CHECK(picco_bg_ball_letter(46) == 'G');
+        CHECK(picco_bg_ball_letter(61) == 'O');
+        CHECK(picco_bg_ball_letter(75) == 'O');
+        CHECK(picco_bg_ball_letter(0) == '?');
+        CHECK(picco_bg_ball_letter(76) == '?');
+
+        /* Pattern detection on daub masks. */
+        uint32_t row0 = 0x1Fu;                       /* cells 0-4 */
+        uint32_t col0 = (1u<<0)|(1u<<5)|(1u<<10)|(1u<<15)|(1u<<20);
+        uint32_t diag = (1u<<0)|(1u<<6)|(1u<<12)|(1u<<18)|(1u<<24);
+        uint32_t corners = (1u<<0)|(1u<<4)|(1u<<20)|(1u<<24);
+        uint32_t full = (25 == 32 ? 0u : ((1u << 25) - 1u));
+        CHECK(picco_bg_pattern_complete(row0, PICCO_BG_LINE));
+        CHECK(picco_bg_pattern_complete(col0, PICCO_BG_LINE));
+        CHECK(picco_bg_pattern_complete(diag, PICCO_BG_LINE));
+        CHECK(!picco_bg_pattern_complete(row0 & ~1u, PICCO_BG_LINE));
+        CHECK(picco_bg_pattern_complete(corners, PICCO_BG_CORNERS));
+        CHECK(!picco_bg_pattern_complete(corners & ~1u,
+                                         PICCO_BG_CORNERS));
+        CHECK(!picco_bg_pattern_complete(row0, PICCO_BG_CORNERS));
+        CHECK(picco_bg_pattern_complete(full, PICCO_BG_FULL));
+        CHECK(!picco_bg_pattern_complete(full & ~(1u << 7),
+                                         PICCO_BG_FULL));
+        CHECK(picco_bg_pattern_complete(full, PICCO_BG_LINE));
+
+        /* Payout: earlier + harder pattern pays more; more cards
+         * raises per-winning-card return (total wager scales). */
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 20, 1) == 700);
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 42, 1) == 52);
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 42, 4) == 93);
+        CHECK(picco_bg_pay100(PICCO_BG_CORNERS, 35, 1) == 560);
+        CHECK(picco_bg_pay100(PICCO_BG_FULL, 62, 1) == 1750);
+        CHECK(picco_bg_pay100(PICCO_BG_FULL, 75, 1) == 35);
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 10, 2) >
+              picco_bg_pay100(PICCO_BG_LINE, 10, 1));
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 10, 1) >
+              picco_bg_pay100(PICCO_BG_LINE, 60, 1));
+        CHECK(picco_bg_pay100(9, 10, 1) == 0);
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 0, 1) == 0);
+        CHECK(picco_bg_pay100(PICCO_BG_LINE, 76, 1) == 0);
+
+        /* Betting: bet per card, total capped by bankroll. */
+        picco_bg_init(&g, 4242);
+        g.bankroll = 100;
+        CHECK(picco_bg_set_cards(&g, 4));
+        CHECK(!picco_bg_set_cards(&g, 0));
+        CHECK(!picco_bg_set_cards(&g, 5));
+        CHECK(picco_bg_add_bet(&g, 25));
+        CHECK(g.bet == 25 && picco_bg_total_bet(&g) == 100);
+        CHECK(!picco_bg_add_bet(&g, 5));    /* total over bankroll */
+        CHECK(picco_bg_set_cards(&g, 2));
+        CHECK(picco_bg_total_bet(&g) == 50);
+        picco_bg_clear_bet(&g);
+        CHECK(g.bet == 0);
+        CHECK(!picco_bg_start(&g));         /* no bet */
+        CHECK(picco_bg_add_bet(&g, 10));
+        CHECK(picco_bg_start(&g));
+        CHECK(g.state == PICCO_BG_CALLING);
+        CHECK(g.bankroll == 80 && g.wagered == 20);
+        CHECK(!picco_bg_start(&g));         /* already calling */
+        CHECK(!picco_bg_set_cards(&g, 3));  /* locked mid-game */
+        /* Caller: unique balls 1..75, auto-daub marks them. */
+        int seen[76] = {0};
+        for (int i = 0; i < 75; i++) CHECK(!seen[g.balls[i]] &&
+            g.balls[i] >= 1 && g.balls[i] <= 75 &&
+            (seen[g.balls[i]] = 1));
+        int guard = 0;
+        while (g.state == PICCO_BG_CALLING && guard++ < 80)
+            CHECK(picco_bg_call_next(&g) >= 1);
+        CHECK(g.state == PICCO_BG_DONE);
+        CHECK(g.ncalled >= 4 && g.ncalled <= 75);
+        CHECK(g.win_mask != 0);
+        CHECK(g.games == 1);
+        CHECK(g.last_credit >= 0);
+        CHECK(g.bankroll == 80 + g.last_credit);
+        CHECK(g.last_net == g.last_credit - 20);
+        CHECK(!picco_bg_call_next(&g));     /* settles once */
+
+        /* Manual daub: only called numbers, toggle fixes misclick,
+         * win only when daubed. Rig a line on card 0. */
+        picco_bg_init(&g, 99);
+        g.bankroll = 1000;
+        picco_bg_set_cards(&g, 1);
+        g.pattern = PICCO_BG_LINE;
+        picco_bg_add_bet(&g, 10);
+        CHECK(picco_bg_toggle_auto(&g) == 0);
+        CHECK(picco_bg_start(&g));
+        /* Force first five balls = top row of card 0. */
+        for (int i = 0; i < 5; i++) {
+            int want = g.cards[0][i];
+            for (int j = i; j < 75; j++)
+                if (g.balls[j] == want) {
+                    uint8_t tmp = g.balls[i];
+                    g.balls[i] = g.balls[j]; g.balls[j] = tmp;
+                    break;
+                }
+        }
+        CHECK(picco_bg_daub(&g, 0, 0) < 0);  /* not called yet */
+        for (int i = 0; i < 5; i++) picco_bg_call_next(&g);
+        CHECK(g.state == PICCO_BG_CALLING);  /* undaubed: no win */
+        CHECK(picco_bg_daub(&g, 0, 0) == 1);
+        CHECK(picco_bg_daub(&g, 0, 0) == 0); /* undaub misclick */
+        CHECK(picco_bg_daub(&g, 0, 0) == 1);
+        for (int i = 1; i < 4; i++)
+            CHECK(picco_bg_daub(&g, 0, i) == 1);
+        CHECK(g.state == PICCO_BG_CALLING);
+        CHECK(picco_bg_daub(&g, 0, 4) == 2); /* winning daub */
+        CHECK(g.state == PICCO_BG_DONE);
+        CHECK(g.win_balls == 5 && (g.win_mask & 1));
+        /* 10 bet, line in 5, 1 card: 700% = 70 credit. */
+        CHECK(g.last_credit == 70 && g.last_net == 60);
+        CHECK(g.bankroll == 1000 - 10 + 70);
+        CHECK(g.fastest_win == 5);
+
+        /* Auto toggle mid-game daubs everything called. */
+        picco_bg_init(&g, 7);
+        g.bankroll = 1000;
+        picco_bg_set_cards(&g, 2);
+        picco_bg_add_bet(&g, 10);
+        picco_bg_toggle_auto(&g);           /* manual */
+        CHECK(picco_bg_start(&g));
+        for (int i = 0; i < 10; i++) picco_bg_call_next(&g);
+        CHECK(picco_bg_toggle_auto(&g) == 1);
+        for (int c = 0; c < 2; c++)
+            for (int cell = 0; cell < 25; cell++) {
+                int n = g.cards[c][cell];
+                int called = 0;
+                for (int i = 0; i < g.ncalled; i++)
+                    if (g.balls[i] == n) called = 1;
+                if (called || cell == 12)
+                    CHECK(g.daub_mask[c] & (1u << cell));
+            }
+
+        /* Refill only when broke and not calling. */
+        picco_bg_init(&g, 5);
+        CHECK(!picco_bg_refill(&g));
+        g.bankroll = 5; g.bet = 0;
+        CHECK(picco_bg_can_refill(&g));
+        CHECK(picco_bg_refill(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START && g.refills == 1);
+
+        /* Save roundtrip mid-game: cards/balls/daubs resume. */
+        picco_bg_t s2; picco_bg_init(&s2, 31337);
+        s2.bankroll = 1000;
+        picco_bg_set_cards(&s2, 3);
+        s2.pattern = PICCO_BG_CORNERS;
+        picco_bg_add_bet(&s2, 25);
+        CHECK(picco_bg_start(&s2));
+        for (int i = 0; i < 12; i++) picco_bg_call_next(&s2);
+        uint8_t buf[PICCO_BG_SAVE_MAX];
+        int len = picco_bg_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_BG_SAVE_MAX);
+        picco_bg_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_bg_unpack(&h, buf, len));
+        CHECK(h.state == s2.state && h.ncards == 3 &&
+              h.pattern == PICCO_BG_CORNERS && h.bet == 25 &&
+              h.ncalled == s2.ncalled);
+        CHECK(memcmp(h.cards, s2.cards, sizeof(h.cards)) == 0);
+        CHECK(memcmp(h.balls, s2.balls, sizeof(h.balls)) == 0);
+        CHECK(memcmp(h.daub_mask, s2.daub_mask,
+                     sizeof(h.daub_mask)) == 0);
+        CHECK(h.bankroll == s2.bankroll);
+        guard = 0;
+        while (h.state == PICCO_BG_CALLING && guard++ < 80)
+            picco_bg_call_next(&h);
+        CHECK(h.state == PICCO_BG_DONE && h.games == 1);
+        buf[10] ^= 0xFF;
+        CHECK(!picco_bg_unpack(&h, buf, len));
+        CHECK(!picco_bg_unpack(&h, buf, len - 1));
+
+        /* Simulation: RTP in band for each pattern, 1 and 4 cards. */
+        for (int pat = 0; pat < 3; pat++) {
+            for (int nc = 1; nc <= 4; nc += 3) {
+                picco_bg_t sim; picco_bg_init(&sim, 1000 + pat * 17 + nc);
+                sim.bankroll = 2000000000;
+                picco_bg_set_cards(&sim, nc);
+                sim.pattern = (int8_t)pat;
+                picco_bg_add_bet(&sim, 10);
+                for (int i = 0; i < 20000; i++) {
+                    if (!picco_bg_start(&sim)) { CHECK(0); break; }
+                    guard = 0;
+                    while (sim.state == PICCO_BG_CALLING &&
+                           guard++ < 80)
+                        picco_bg_call_next(&sim);
+                    picco_bg_new_cards(&sim);
+                }
+                double rtp = (double)sim.returned /
+                             (double)sim.wagered;
+                CHECK(rtp > 0.70 && rtp < 1.05);
+                CHECK(sim.games == 20000);
+            }
+        }
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;

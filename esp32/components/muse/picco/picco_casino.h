@@ -3263,3 +3263,513 @@ static inline int picco_kn_unpack(picco_kn_t *g, const uint8_t *buf,
     *g = t;
     return 1;
 }
+
+/* ─── Bingo: 1-4 cards, 75-ball caller ───────────────────────────
+ * Paper chips, shared bankroll. Bet is per card (staged, not
+ * deducted until START; total = bet x cards). Cards are standard
+ * 5x5 B/I/N/G/O columns (1-15/16-30/31-45/46-60/61-75) with a
+ * free centre. The caller order is shuffled at START and saved,
+ * so sleep/exit mid-game resumes the exact same balls; dash
+ * calls one ball per UI tick. Auto-daub (default) marks called
+ * numbers; manual mode the player taps cells (tap again to
+ * undaub a misclick) and a pattern only wins once daubed.
+ * Patterns: any line (row/col/diag), four corners, full house.
+ * The game always ends in a win if daubed, so the return per
+ * winning card falls as balls-to-win rises (video-bingo style);
+ * more cards raise the per-winning-card return because the
+ * total wager scales with cards. pay100 = hundredths of the
+ * per-card bet returned per winning card; fractional chips
+ * carry (carry100) to the next win, never rounded away.
+ * Simulated RTP ~82-95% by pattern/cards (host test). */
+#define PICCO_BG_BETTING 0
+#define PICCO_BG_CALLING 1
+#define PICCO_BG_DONE    2
+#define PICCO_BG_LINE    0
+#define PICCO_BG_CORNERS 1
+#define PICCO_BG_FULL    2
+#define PICCO_BG_MAX_CARDS 4
+#define PICCO_BG_SAVE_MAX  384
+
+typedef struct {
+    int32_t bankroll;             /* shared, uncommitted chips */
+    int32_t bet;                  /* per card, staged / in play */
+    int8_t state;                 /* PICCO_BG_* */
+    int8_t ncards;                /* 1..4 */
+    int8_t pattern;               /* PICCO_BG_LINE/CORNERS/FULL */
+    int8_t auto_daub;             /* 1 auto (default), 0 manual */
+    int8_t chip_idx;              /* UI chip selector 0..4 */
+    int8_t paused;                /* caller paused (UI tick) */
+    uint8_t cards[PICCO_BG_MAX_CARDS][25]; /* row-major, 12 = free */
+    uint32_t daub_mask[PICCO_BG_MAX_CARDS]; /* bit per cell */
+    uint8_t balls[75];            /* caller order */
+    int8_t ncalled;               /* 0..75 */
+    int8_t win_mask;              /* winning cards bitmask */
+    int8_t win_balls;             /* balls called when won */
+    int8_t carry100;              /* fractional chip owed 0..99 */
+    uint32_t rng;
+    int32_t last_net;
+    int32_t last_credit;
+    int32_t games, wins, refills, biggest_win, fastest_win;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_bg_t;
+
+static inline char picco_bg_ball_letter(int n)
+{
+    if (n < 1 || n > 75) return '?';
+    return "BINGO"[(n - 1) / 15];
+}
+
+static inline const char *picco_bg_pattern_name(int pattern)
+{
+    return pattern == PICCO_BG_CORNERS ? "4 CORNERS"
+           : pattern == PICCO_BG_FULL  ? "FULL HOUSE"
+                                       : "ANY LINE";
+}
+
+/* Hundredths of per-card bet returned per winning card. */
+static inline int picco_bg_pay100(int pattern, int balls, int ncards)
+{
+    static const int8_t LIM[3][8] = {
+        {20, 25, 30, 35, 40, 45, 50, 75},   /* line    */
+        {35, 45, 55, 65, 70, 75, 0, 0},     /* corners */
+        {62, 66, 69, 71, 73, 75, 0, 0},     /* full    */
+    };
+    static const int16_t BASE[3][8] = {
+        {1000, 500, 250, 150, 100, 75, 50, 25},
+        {800, 350, 125, 65, 50, 25, 0, 0},
+        {2500, 1000, 350, 175, 100, 50, 0, 0},
+    };
+    static const int8_t FACTOR[4] = {70, 90, 110, 125};
+    if (pattern < 0 || pattern > 2 || balls < 1 || balls > 75 ||
+        ncards < 1 || ncards > PICCO_BG_MAX_CARDS)
+        return 0;
+    for (int i = 0; i < 8 && LIM[pattern][i]; i++)
+        if (balls <= LIM[pattern][i])
+            return BASE[pattern][i] * FACTOR[ncards - 1] / 100;
+    return 0;
+}
+
+static inline int picco_bg_card_valid(const uint8_t *card)
+{
+    if (!card || card[12] != 0) return 0;
+    for (int cell = 0; cell < 25; cell++) {
+        if (cell == 12) continue;
+        int col = cell % 5, n = card[cell];
+        if (n < col * 15 + 1 || n > col * 15 + 15) return 0;
+        for (int j = cell + 1; j < 25; j++)
+            if (card[j] == n) return 0;
+    }
+    return 1;
+}
+
+static inline int picco_bg_pattern_complete(uint32_t mask, int pattern)
+{
+    if (pattern == PICCO_BG_CORNERS) {
+        uint32_t c = (1u << 0) | (1u << 4) | (1u << 20) | (1u << 24);
+        return (mask & c) == c;
+    }
+    if (pattern == PICCO_BG_FULL) {
+        uint32_t full = (1u << 25) - 1u;
+        return (mask & full) == full;
+    }
+    if (pattern != PICCO_BG_LINE) return 0;
+    for (int r = 0; r < 5; r++) {
+        uint32_t line = 0x1Fu << (r * 5);
+        if ((mask & line) == line) return 1;
+    }
+    for (int c = 0; c < 5; c++) {
+        uint32_t line = 0;
+        for (int r = 0; r < 5; r++) line |= 1u << (r * 5 + c);
+        if ((mask & line) == line) return 1;
+    }
+    uint32_t d1 = (1u<<0)|(1u<<6)|(1u<<12)|(1u<<18)|(1u<<24);
+    uint32_t d2 = (1u<<4)|(1u<<8)|(1u<<12)|(1u<<16)|(1u<<20);
+    return (mask & d1) == d1 || (mask & d2) == d2;
+}
+
+static inline uint32_t bg_rng(picco_bg_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void bg_gen_cards(picco_bg_t *g)
+{
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++) {
+        for (int col = 0; col < 5; col++) {
+            uint8_t pool[15];
+            for (int i = 0; i < 15; i++)
+                pool[i] = (uint8_t)(col * 15 + i + 1);
+            for (int r = 0; r < 5; r++) {
+                int j = r + (int)((bg_rng(g) >> 16) %
+                                  (uint32_t)(15 - r));
+                uint8_t t = pool[r]; pool[r] = pool[j]; pool[j] = t;
+                g->cards[c][r * 5 + col] = pool[r];
+            }
+        }
+        g->cards[c][12] = 0;      /* free centre */
+        g->daub_mask[c] = 1u << 12;
+    }
+}
+
+static inline void picco_bg_init(picco_bg_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_BG_BETTING;
+    g->ncards = 2;
+    g->pattern = PICCO_BG_LINE;
+    g->auto_daub = 1;
+    g->chip_idx = 1;              /* 10 */
+    g->rng = seed ? seed : 0xB1660u;
+    bg_gen_cards(g);
+}
+
+/* Fresh cards; from DONE this also reopens betting (bet, cards
+ * count and pattern stay for a quick repeat). */
+static inline int picco_bg_new_cards(picco_bg_t *g)
+{
+    if (g->state == PICCO_BG_CALLING) return 0;
+    bg_gen_cards(g);
+    g->ncalled = 0;
+    g->win_mask = 0;
+    g->win_balls = 0;
+    g->paused = 0;
+    g->state = PICCO_BG_BETTING;
+    return 1;
+}
+
+static inline int32_t picco_bg_total_bet(const picco_bg_t *g)
+{
+    return g->bet * g->ncards;
+}
+
+static inline int picco_bg_set_cards(picco_bg_t *g, int n)
+{
+    if (g->state == PICCO_BG_CALLING) return 0;
+    if (n < 1 || n > PICCO_BG_MAX_CARDS) return 0;
+    if (g->bet * n > g->bankroll) return 0;
+    g->ncards = (int8_t)n;
+    if (g->state == PICCO_BG_DONE) picco_bg_new_cards(g);
+    return 1;
+}
+
+static inline int picco_bg_cycle_pattern(picco_bg_t *g)
+{
+    if (g->state == PICCO_BG_CALLING) return 0;
+    g->pattern = (int8_t)((g->pattern + 1) % 3);
+    if (g->state == PICCO_BG_DONE) picco_bg_new_cards(g);
+    return 1;
+}
+
+static inline int picco_bg_add_bet(picco_bg_t *g, int32_t amt)
+{
+    if (g->state == PICCO_BG_CALLING || amt <= 0) return 0;
+    if ((g->bet + amt) * g->ncards > g->bankroll) return 0;
+    g->bet += amt;
+    if (g->state == PICCO_BG_DONE) picco_bg_new_cards(g);
+    return 1;
+}
+
+static inline void picco_bg_clear_bet(picco_bg_t *g)
+{
+    if (g->state == PICCO_BG_CALLING) return;
+    g->bet = 0;
+}
+
+static inline int picco_bg_can_refill(const picco_bg_t *g)
+{
+    return g->state != PICCO_BG_CALLING &&
+           g->bankroll < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_bg_refill(picco_bg_t *g)
+{
+    if (!picco_bg_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    if (picco_bg_total_bet(g) > g->bankroll) g->bet = 0;
+    g->refills++;
+    return 1;
+}
+
+static inline int picco_bg_is_called(const picco_bg_t *g, int n)
+{
+    for (int i = 0; i < g->ncalled; i++)
+        if (g->balls[i] == n) return 1;
+    return 0;
+}
+
+/* Settle if any in-play card completes the pattern. Returns 1
+ * when the game just ended in a win. */
+static inline int bg_check_win(picco_bg_t *g)
+{
+    if (g->state != PICCO_BG_CALLING) return 0;
+    int mask = 0, winners = 0;
+    for (int c = 0; c < g->ncards; c++)
+        if (picco_bg_pattern_complete(g->daub_mask[c], g->pattern)) {
+            mask |= 1 << c;
+            winners++;
+        }
+    if (!winners) return 0;
+    int pay100 = picco_bg_pay100(g->pattern, g->ncalled, g->ncards);
+    int64_t due = g->carry100 +
+                  (int64_t)winners * g->bet * pay100;
+    g->carry100 = (int8_t)(due % 100);
+    int64_t credit = due / 100;
+    if (credit > 0) {
+        g->returned += credit;
+        g->bankroll = g->bankroll > 2147483647 - credit
+                          ? 2147483647
+                          : g->bankroll + (int32_t)credit;
+    }
+    g->win_mask = (int8_t)mask;
+    g->win_balls = g->ncalled;
+    g->last_credit = (int32_t)credit;
+    g->last_net = (int32_t)(credit - picco_bg_total_bet(g));
+    if (g->last_net > g->biggest_win)
+        g->biggest_win = g->last_net;
+    if (!g->fastest_win || g->ncalled < g->fastest_win)
+        g->fastest_win = g->ncalled;
+    g->wins++;
+    g->games++;
+    g->paused = 0;
+    g->state = PICCO_BG_DONE;
+    return 1;
+}
+
+static inline void bg_auto_daub(picco_bg_t *g)
+{
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++) {
+        g->daub_mask[c] = 1u << 12;
+        for (int cell = 0; cell < 25; cell++) {
+            int n = g->cards[c][cell];
+            if (n && picco_bg_is_called(g, n))
+                g->daub_mask[c] |= 1u << cell;
+        }
+    }
+}
+
+/* Toggle auto-daub. Turning it on daubs everything already
+ * called (and may win on the spot). Returns new mode, or -1. */
+static inline int picco_bg_toggle_auto(picco_bg_t *g)
+{
+    g->auto_daub = g->auto_daub ? 0 : 1;
+    if (g->auto_daub && g->state == PICCO_BG_CALLING) {
+        bg_auto_daub(g);
+        bg_check_win(g);
+    }
+    return g->auto_daub;
+}
+
+/* Deduct total bet, shuffle the caller, start calling. From
+ * DONE this is AGAIN: fresh cards, same bet/cards/pattern. */
+static inline int picco_bg_start(picco_bg_t *g)
+{
+    if (g->state == PICCO_BG_CALLING) return 0;
+    if (g->bet < PICCO_CASINO_MIN_BET) return 0;
+    if (picco_bg_total_bet(g) > g->bankroll) return 0;
+    if (g->state == PICCO_BG_DONE) bg_gen_cards(g);
+    g->bankroll -= picco_bg_total_bet(g);
+    g->wagered += picco_bg_total_bet(g);
+    for (int i = 0; i < 75; i++) g->balls[i] = (uint8_t)(i + 1);
+    for (int i = 74; i > 0; i--) {
+        int j = (int)((bg_rng(g) >> 16) % (uint32_t)(i + 1));
+        uint8_t t = g->balls[i]; g->balls[i] = g->balls[j];
+        g->balls[j] = t;
+    }
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++)
+        g->daub_mask[c] = 1u << 12;
+    g->ncalled = 0;
+    g->win_mask = 0;
+    g->win_balls = 0;
+    g->last_net = 0;
+    g->last_credit = 0;
+    g->paused = 0;
+    g->state = PICCO_BG_CALLING;
+    return 1;
+}
+
+/* Call the next ball. 1 = called, 2 = called and won,
+ * 0 = not calling / all 75 out (manual daub may still win). */
+static inline int picco_bg_call_next(picco_bg_t *g)
+{
+    if (g->state != PICCO_BG_CALLING || g->ncalled >= 75)
+        return 0;
+    g->ncalled++;
+    if (g->auto_daub) {
+        bg_auto_daub(g);
+        if (bg_check_win(g)) return 2;
+    }
+    return 1;
+}
+
+/* Manual daub toggle: 1 daubed, 0 undaubed, 2 winning daub,
+ * -1 refused (not calling, bad cell, number not called). */
+static inline int picco_bg_daub(picco_bg_t *g, int card, int cell)
+{
+    if (g->state != PICCO_BG_CALLING) return -1;
+    if (card < 0 || card >= g->ncards || cell < 0 || cell >= 25)
+        return -1;
+    if (cell == 12) return -1;    /* free centre stays daubed */
+    int n = g->cards[card][cell];
+    if (!picco_bg_is_called(g, n)) return -1;
+    if (g->daub_mask[card] & (1u << cell)) {
+        g->daub_mask[card] &= ~(1u << cell);
+        return 0;
+    }
+    g->daub_mask[card] |= 1u << cell;
+    if (bg_check_win(g)) return 2;
+    return 1;
+}
+
+/* End a manual game after all 75 balls with no daubed pattern:
+ * a loss. (Auto-daub always wins by 75.) */
+static inline int picco_bg_end_game(picco_bg_t *g)
+{
+    if (g->state != PICCO_BG_CALLING || g->ncalled < 75) return 0;
+    if (bg_check_win(g)) return 1;
+    g->win_mask = 0;
+    g->win_balls = 0;
+    g->last_credit = 0;
+    g->last_net = -picco_bg_total_bet(g);
+    g->games++;
+    g->paused = 0;
+    g->state = PICCO_BG_DONE;
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "BG" v1: header + 14 i32 + cards + balls + masks + tail. */
+static inline int picco_bg_pack(const picco_bg_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 14 + PICCO_BG_MAX_CARDS * 25 + 75 +
+               PICCO_BG_MAX_CARDS * 4 + 12 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'B'; buf[o++] = 'G'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->bet);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_credit);
+    bj_put32(buf, &o, g->games);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, g->fastest_win);
+    bj_put32(buf, &o, (int32_t)g->rng);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++)
+        for (int cell = 0; cell < 25; cell++)
+            buf[o++] = g->cards[c][cell];
+    for (int i = 0; i < 75; i++) buf[o++] = g->balls[i];
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++)
+        bj_put32(buf, &o, (int32_t)g->daub_mask[c]);
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->ncards;
+    buf[o++] = (uint8_t)g->pattern;
+    buf[o++] = (uint8_t)g->auto_daub;
+    buf[o++] = (uint8_t)g->chip_idx;
+    buf[o++] = (uint8_t)g->paused;
+    buf[o++] = (uint8_t)g->ncalled;
+    buf[o++] = (uint8_t)g->win_mask;
+    buf[o++] = (uint8_t)g->win_balls;
+    buf[o++] = (uint8_t)g->carry100;
+    buf[o++] = 0;
+    buf[o++] = 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_bg_unpack(picco_bg_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 14 + PICCO_BG_MAX_CARDS * 25 + 75 +
+               PICCO_BG_MAX_CARDS * 4 + 12 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'B' || buf[1] != 'G' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++)
+        sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_bg_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.bet = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_credit = bj_get32(buf, &o);
+    t.games = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    t.fastest_win = bj_get32(buf, &o);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++)
+        for (int cell = 0; cell < 25; cell++)
+            t.cards[c][cell] = buf[o++];
+    for (int i = 0; i < 75; i++) t.balls[i] = buf[o++];
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++)
+        t.daub_mask[c] = (uint32_t)bj_get32(buf, &o);
+    t.state = (int8_t)buf[o++];
+    t.ncards = (int8_t)buf[o++];
+    t.pattern = (int8_t)buf[o++];
+    t.auto_daub = (int8_t)buf[o++];
+    t.chip_idx = (int8_t)buf[o++];
+    t.paused = (int8_t)buf[o++];
+    t.ncalled = (int8_t)buf[o++];
+    t.win_mask = (int8_t)buf[o++];
+    t.win_balls = (int8_t)buf[o++];
+    t.carry100 = (int8_t)buf[o++];
+    o += 2;
+    if (t.bankroll < 0 || t.bet < 0 || t.bet > 1000000 ||
+        t.state < 0 || t.state > 2 ||
+        t.ncards < 1 || t.ncards > PICCO_BG_MAX_CARDS ||
+        t.pattern < 0 || t.pattern > 2 ||
+        t.auto_daub < 0 || t.auto_daub > 1 ||
+        t.chip_idx < 0 || t.chip_idx > 4 ||
+        t.paused < 0 || t.paused > 1 ||
+        t.ncalled < 0 || t.ncalled > 75 ||
+        t.win_mask < 0 || t.win_mask > 15 ||
+        t.win_balls < 0 || t.win_balls > 75 ||
+        t.carry100 < 0 || t.carry100 > 99 ||
+        t.fastest_win < 0 || t.fastest_win > 75 ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state == PICCO_BG_CALLING &&
+        t.bet < PICCO_CASINO_MIN_BET)
+        return 0;
+    for (int c = 0; c < PICCO_BG_MAX_CARDS; c++) {
+        if (!picco_bg_card_valid(t.cards[c])) return 0;
+        if (t.daub_mask[c] & ~((1u << 25) - 1u)) return 0;
+        if (!(t.daub_mask[c] & (1u << 12))) return 0;
+    }
+    /* Balls are a permutation of 1..75 once a game has started;
+     * before the first game they are all zero. */
+    int any_ball = 0;
+    for (int i = 0; i < 75; i++) if (t.balls[i]) any_ball = 1;
+    if (any_ball || t.state == PICCO_BG_CALLING) {
+        int seen[76] = {0};
+        for (int i = 0; i < 75; i++) {
+            if (t.balls[i] < 1 || t.balls[i] > 75) return 0;
+            if (seen[t.balls[i]]) return 0;
+            seen[t.balls[i]] = 1;
+        }
+    }
+    *g = t;
+    return 1;
+}
