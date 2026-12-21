@@ -111,6 +111,15 @@ void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
 /* Distinct series_id != 0 count. */
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
 
+/* May a finished pass replace the on-card index? Only a complete
+ * pass with nothing dropped. An empty result (valid manifest with
+ * items:[]) never replaces an existing index — an empty Drive reply
+ * is far more likely a script/account mismatch than a wiped library,
+ * and a 0-record index zeroes counts/search/lanes. With no previous
+ * index an empty write is harmless (first sync, empty Drive). */
+bool picco_libidx_replace_ok(bool complete, size_t rec_count,
+                             size_t dropped, bool prev_exists);
+
 /* Serialized form: 32-byte header, records, pool. Returns bytes
  * written, or 0 when out_cap is too small. */
 size_t picco_libidx_serialize(const picco_libidx_builder_t *b,

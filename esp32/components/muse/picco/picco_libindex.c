@@ -693,6 +693,16 @@ size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
     return n;
 }
 
+bool picco_libidx_replace_ok(bool complete, size_t rec_count,
+                             size_t dropped, bool prev_exists)
+{
+    if (!complete || dropped > 0)
+        return false;
+    if (rec_count == 0 && prev_exists)
+        return false;
+    return true;
+}
+
 /* ---- serialization ---- */
 
 size_t picco_libidx_serialized_size(const picco_libidx_builder_t *b)

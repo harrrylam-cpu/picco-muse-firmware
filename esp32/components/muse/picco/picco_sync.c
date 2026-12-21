@@ -1069,12 +1069,20 @@ static void libidx_finish(bool complete)
 {
     if (!s_libidx_on) return;
     s_libidx_on = false;
-    if (!complete || s_libidx.dropped > 0) {
-        /* A partial pass (cancel/abort/item-only/no items array) or a
-         * capacity overflow must not replace a good complete index:
-         * counts, search and the read/unread lanes are index-backed. */
-        ESP_LOGW(TAG, "library index: partial pass (dropped=%u), "
-                      "keeping previous index", (unsigned)s_libidx.dropped);
+    struct stat prev_st;
+    bool prev_exists = stat(LIBIDX_FILE, &prev_st) == 0 && prev_st.st_size > 0;
+    if (!picco_libidx_replace_ok(complete, s_libidx.rec_count,
+                                 s_libidx.dropped, prev_exists)) {
+        /* A partial pass (cancel/abort/item-only/no items array), a
+         * capacity overflow, or an empty-but-valid manifest must not
+         * replace a good complete index: counts, search and the
+         * read/unread lanes are index-backed, and items:[] once
+         * serialized a 0-record index over a real library. */
+        ESP_LOGW(TAG, "library index: %s pass (records=%u dropped=%u), "
+                      "keeping previous index",
+                 complete && s_libidx.rec_count == 0 ? "empty" : "partial",
+                 (unsigned)s_libidx.rec_count,
+                 (unsigned)s_libidx.dropped);
         free(s_libidx.recs);
         free(s_libidx.pool);
         free(s_libidx.slots);

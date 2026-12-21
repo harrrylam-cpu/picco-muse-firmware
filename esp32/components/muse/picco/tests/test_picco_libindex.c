@@ -401,6 +401,16 @@ int main(void)
         }
     }
 
+    /* Replace guard: an empty-but-valid manifest (items:[]) must not
+     * wipe a good index to 0 records; partial/dropped never replace;
+     * a first sync with no previous index may still write empty. */
+    CHECK(picco_libidx_replace_ok(true, 120, 0, true));
+    CHECK(!picco_libidx_replace_ok(true, 0, 0, true));
+    CHECK(picco_libidx_replace_ok(true, 0, 0, false));
+    CHECK(!picco_libidx_replace_ok(false, 120, 0, true));
+    CHECK(!picco_libidx_replace_ok(true, 120, 3, true));
+    CHECK(!picco_libidx_replace_ok(false, 0, 0, false));
+
     if (failures)
         printf("%d failures\n", failures);
     else

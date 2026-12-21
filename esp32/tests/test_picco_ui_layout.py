@@ -870,6 +870,17 @@ class BugBundleTest(unittest.TestCase):
         open_app = UI[UI.index("static bool open_app(int i, bool count_use)\n{"):]
         self.assertIn("s_sub_return = HUB_APPS", open_app[:1200])
 
+    def test_reddit_home_from_detail_marks_read(self):
+        # Back from a Reddit post marks it read; Home must too, or the
+        # post Harry just read reappears unread in the left lane.
+        # Mark only: detail/resume state stays for re-entry.
+        go_home = UI[UI.index("static void go_home(void)\n{"):]
+        go_home = go_home[:go_home.index("\n}\n")]
+        self.assertIn("s_page == HUB_REDDIT && s_reddit_detail", go_home)
+        self.assertIn("reddit_mark_read(s_reddit_posts[s_reddit_at])",
+                      go_home)
+        self.assertNotIn("reddit_close_detail()", go_home)
+
     def test_api_lock_cards_cached_only(self):
         # Cards join rotation only from SD cache; fetching is gated.
         self.assertIn("picco_apicards_read(ac.api", UI)

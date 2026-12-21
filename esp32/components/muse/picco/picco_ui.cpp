@@ -47887,6 +47887,11 @@ static void go_home(void)
         remember_progress();
     }
     if (s_page == HUB_KEYBOARD) kb_save_draft();
+    if (s_page == HUB_REDDIT && s_reddit_detail &&
+        s_reddit_at >= 0 && s_reddit_at < s_reddit_count)
+        /* Home from a post (incl. doomscroll) counts as read, like
+         * Back; mark only so re-entry resumes the same post. */
+        reddit_mark_read(s_reddit_posts[s_reddit_at]);
     if (s_page == HUB_SLEEP) {
         /* Swipe-up Home from the awake sleep screen (quiet wake /
          * writer wait): wake for real, like a panel tap. Without
