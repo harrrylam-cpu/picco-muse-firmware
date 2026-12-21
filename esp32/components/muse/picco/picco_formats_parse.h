@@ -571,3 +571,71 @@ static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
     }
     return 1;
 }
+
+/* <pre> handling for html_to_text: verse, plays, letters and code in
+ * EPUBs (Gutenberg poetry especially) carry their meaning in line
+ * breaks and indentation, which the flowing-text whitespace collapse
+ * destroys. Feed every text codepoint through here; outside <pre>
+ * everything is an ordinary char. */
+typedef struct {
+    int depth;      /* nested <pre> count */
+    int spaces;     /* current consecutive-space run (capped) */
+    bool skip_lf;   /* swallow one LF: after <pre> open, or the LF of CRLF */
+} picco_fmt_pre_t;
+
+typedef enum {
+    PICCO_PRE_NONE,     /* drop (markup newline / CRLF second half) */
+    PICCO_PRE_CHAR,     /* emit via the normal text path */
+    PICCO_PRE_SPACES,   /* emit *nspaces literal spaces */
+    PICCO_PRE_NEWLINE,  /* emit one forced line break */
+} picco_fmt_pre_action_t;
+
+#define PICCO_PRE_SPACE_CAP 16
+
+static inline void picco_fmt_pre_open(picco_fmt_pre_t *s)
+{
+    s->depth++;
+    s->spaces = 0;
+    s->skip_lf = true;   /* "<pre>\n" is markup, not a leading blank line */
+}
+
+/* True when a <pre> was actually open (caller emits the block break). */
+static inline bool picco_fmt_pre_close(picco_fmt_pre_t *s)
+{
+    if (s->depth <= 0) return false;
+    s->depth--;
+    s->spaces = 0;
+    s->skip_lf = false;
+    return true;
+}
+
+static inline picco_fmt_pre_action_t picco_fmt_pre_feed(picco_fmt_pre_t *s,
+                                                        uint32_t cp, int *nspaces)
+{
+    *nspaces = 0;
+    if (s->depth <= 0) return PICCO_PRE_CHAR;
+    if (s->skip_lf) {
+        s->skip_lf = false;
+        if (cp == '\n') return PICCO_PRE_NONE;
+        if (cp == '\r') { s->skip_lf = true; return PICCO_PRE_NONE; }
+    }
+    if (cp == '\r') {
+        s->spaces = 0;
+        s->skip_lf = true;   /* CRLF counts once */
+        return PICCO_PRE_NEWLINE;
+    }
+    if (cp == '\n') {
+        s->spaces = 0;
+        return PICCO_PRE_NEWLINE;
+    }
+    if (cp == ' ' || cp == '\t' || cp == 0xA0) {
+        int want = (cp == '\t') ? 4 : 1;
+        int room = PICCO_PRE_SPACE_CAP - s->spaces;
+        if (room < 0) room = 0;
+        *nspaces = want < room ? want : room;
+        s->spaces += *nspaces;
+        return PICCO_PRE_SPACES;
+    }
+    s->spaces = 0;
+    return PICCO_PRE_CHAR;
+}

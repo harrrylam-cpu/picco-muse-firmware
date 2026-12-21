@@ -57,7 +57,7 @@ static void cache_path_for(const char *src, size_t size, long mtime, char *out, 
     h ^= (uint32_t)size;
     h *= 16777619u;
     h ^= (uint32_t)mtime;   /* replaced book at same path/size must not serve stale text */
-    h ^= 0x76350000u;   /* cache format v5: v4 + mtime in hash, .part+rename writes */
+    h ^= 0x76360000u;   /* cache format v6: v5 + <pre> line breaks/indent kept */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
 }
 
@@ -248,6 +248,30 @@ static void txt_char(txt_t *t, uint32_t cp)
     }
 }
 
+/* One text codepoint, <pre>-aware: inside <pre> line breaks and
+ * indent are literal; outside, the flowing collapse in txt_char. */
+static void txt_pre_char(txt_t *t, picco_fmt_pre_t *pre, uint32_t cp)
+{
+    int nspaces = 0;
+    switch (picco_fmt_pre_feed(pre, cp, &nspaces)) {
+    case PICCO_PRE_NONE:
+        return;
+    case PICCO_PRE_NEWLINE:
+        fputc('\n', t->out);
+        t->newlines++;
+        t->space = true;
+        return;
+    case PICCO_PRE_SPACES:
+        for (int i = 0; i < nspaces; i++) fputc(' ', t->out);
+        if (nspaces > 0) t->space = true;
+        return;
+    case PICCO_PRE_CHAR:
+    default:
+        txt_char(t, cp);
+        return;
+    }
+}
+
 static uint32_t decode_entity(const char *p, size_t *consumed)
 {
     /* p points at '&' */
@@ -365,6 +389,7 @@ static void html_to_text(const char *html, txt_t *t)
     /* Skip anything before <body> if present. */
     const char *body = find_tag(html, "body");
     if (body) p = body;
+    picco_fmt_pre_t pre = {0};
 
     unsigned iter = 0;
     while (*p) {
@@ -378,7 +403,7 @@ static void html_to_text(const char *html, txt_t *t)
                 for (const char *a = p + 9; a < stop;) {
                     uint32_t cp;
                     size_t used = picco_textnorm_decode(a, (size_t)(stop - a) < 4 ? (size_t)(stop - a) : 4, &cp);
-                    txt_char(t, cp);
+                    txt_pre_char(t, &pre, cp);
                     a += used ? used : 1;
                 }
                 p = ce ? ce + 3 : stop;
@@ -455,6 +480,14 @@ static void html_to_text(const char *html, txt_t *t)
                     }
                 }
             }
+            if (strcasecmp(name, "pre") == 0) {
+                if (closing) {
+                    if (picco_fmt_pre_close(&pre)) txt_newline(t, 1);
+                } else if (!(end > p && end[-1] == '/')) {   /* not <pre/> */
+                    txt_newline(t, 1);
+                    picco_fmt_pre_open(&pre);
+                }
+            }
             if (is_block_tag(name)) {
                 bool heading = (name[0] == 'h' && isdigit((unsigned char)name[1]));
                 txt_newline(t, (closing && (heading || strcasecmp(name, "p") == 0)) ? 2 : 1);
@@ -463,7 +496,7 @@ static void html_to_text(const char *html, txt_t *t)
         } else if (*p == '&') {
             size_t used;
             uint32_t cp = decode_entity(p, &used);
-            txt_char(t, cp);
+            txt_pre_char(t, &pre, cp);
             p += used;
         } else {
             /* Decode one character (UTF-8, or a lone CP1252/Latin-1
@@ -471,7 +504,7 @@ static void html_to_text(const char *html, txt_t *t)
              * normalization applies to raw text too, not just entities. */
             uint32_t cp;
             size_t used = picco_textnorm_decode(p, strnlen(p, 4), &cp);
-            txt_char(t, cp);
+            txt_pre_char(t, &pre, cp);
             p += used ? used : 1;
         }
     }

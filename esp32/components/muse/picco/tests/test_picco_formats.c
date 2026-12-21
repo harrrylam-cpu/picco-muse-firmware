@@ -301,6 +301,39 @@ int main(void)
         assert(picco_jpeg_exif_orientation(exif_le, 10) == 1);   /* truncated */
     }
 
+    /* <pre> verse/code: line breaks and indent survive conversion,
+     * unlike flowing text where txt_char collapses all whitespace. */
+    {
+        picco_fmt_pre_t pre = {0};
+        int n = -1;
+        /* Outside <pre> everything is ordinary flowing text. */
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_CHAR);
+        assert(picco_fmt_pre_feed(&pre, ' ', &n) == PICCO_PRE_CHAR);
+        picco_fmt_pre_open(&pre);
+        /* The newline right after <pre> is markup, not a blank line. */
+        assert(picco_fmt_pre_feed(&pre, '\r', &n) == PICCO_PRE_NONE);
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NONE);
+        /* Indent preserved (tab = 4), run capped so a huge indent
+         * cannot push the line off the narrow screen. */
+        assert(picco_fmt_pre_feed(&pre, ' ', &n) == PICCO_PRE_SPACES && n == 1);
+        assert(picco_fmt_pre_feed(&pre, '\t', &n) == PICCO_PRE_SPACES && n == 4);
+        for (int i = 0; i < 40; i++) picco_fmt_pre_feed(&pre, ' ', &n);
+        assert(n == 0);   /* cap reached: extra spaces dropped */
+        assert(picco_fmt_pre_feed(&pre, 'R', &n) == PICCO_PRE_CHAR);
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NEWLINE);  /* blank line */
+        /* CRLF is one break, not two. */
+        assert(picco_fmt_pre_feed(&pre, '\r', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NONE);
+        /* Nested <pre> needs both closes before flowing resumes. */
+        picco_fmt_pre_open(&pre);
+        assert(picco_fmt_pre_close(&pre));
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_close(&pre));
+        assert(!picco_fmt_pre_close(&pre));   /* stray close: no-op */
+        assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_CHAR);
+    }
+
     puts("all formats tests passed");
     return 0;
 }
