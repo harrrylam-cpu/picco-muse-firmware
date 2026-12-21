@@ -40,6 +40,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_ttt.h"
 #include "picco_worddash.h"
 #include "picco_crossword.h"
+#include "picco_sudoku.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
 #include "picco_lockcards.h"
@@ -197,6 +198,7 @@ enum HubPage {
     HUB_TTT,       /* Tic-Tac-Toe vs dash landscape (Play + Apps tile) */
     HUB_WD,        /* Word Dash daily word landscape (Play + Apps tile) */
     HUB_XW,        /* Crossword daily mini landscape (Play + Apps tile) */
+    HUB_SUD,       /* Sudoku daily + practice landscape (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1530,6 +1532,17 @@ static void xw_pause(void);
 static void xw_action(int row);
 static void render_xw(Screen &screen);
 static bool xw_tick(void);
+
+/* Sudoku (landscape): logic/generator in picco_sudoku.h. */
+static EXT_RAM_BSS_ATTR picco_sud_t s_sud;
+static bool s_sud_started = false;
+static bool s_sud_no_save = false;
+static char s_sud_msg[40] = "";
+static void open_sud(void);
+static void sud_pause(void);
+static void sud_action(int row);
+static void render_sud(Screen &screen);
+static bool sud_tick(void);
 
 /* Words (toddler game): logic in picco_words.c; this page owns the
  * celebrate/wiggle animation clock and the persisted star total. */
@@ -8401,6 +8414,10 @@ static void scan_apps_inner(void)
     xw.path[0] = '\0';
     strlcpy(xw.name, "Crossword", sizeof(xw.name));
     strlcpy(xw.type, "crossword", sizeof(xw.type));
+    AppEntry &sud = s_apps[s_app_count++];
+    sud.path[0] = '\0';
+    strlcpy(sud.name, "Sudoku", sizeof(sud.name));
+    strlcpy(sud.type, "sudoku", sizeof(sud.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8684,6 +8701,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "ttt") == 0) { open_ttt(); return true; }
     if (builtin && strcmp(s_apps[i].type, "worddash") == 0) { open_wd(); return true; }
     if (builtin && strcmp(s_apps[i].type, "crossword") == 0) { open_xw(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "sudoku") == 0) { open_sud(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -8902,6 +8920,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "ttt") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "worddash") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "crossword") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "sudoku") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9667,6 +9686,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_TTT) { ttt_action(row); return; }
     if (s_page == HUB_WD) { wd_action(row); return; }
     if (s_page == HUB_XW) { xw_action(row); return; }
+    if (s_page == HUB_SUD) { sud_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15713,7 +15733,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 15
+#define PLAY_ROW_COUNT 16
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -15731,8 +15751,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"ttt", "Tic-Tac-Toe", "X vs dash O"},
     {"worddash", "Word Dash", "Daily 5-letter word"},
     {"crossword", "Crossword", "Daily mini crossword"},
+    {"sudoku", "Sudoku", "Daily + practice, 3 levels"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -15831,6 +15852,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "crossword") == 0) {
         hub_child_used(type, "Crossword", HUB_PLAY, "play", "Play");
         open_xw(); return true;
+    }
+    if (strcmp(type, "sudoku") == 0) {
+        hub_child_used(type, "Sudoku", HUB_PLAY, "play", "Play");
+        open_sud(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -17380,7 +17405,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -17847,7 +17872,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -25982,6 +26007,451 @@ static void render_xw(Screen &screen)
     tet_button(screen, XW_KU + 366, 392, 118, 52, "WORD", 8);
 }
 
+/* ─── Sudoku, landscape ──────────────────────────────────────────────
+ * Harry: daily + practice Sudoku, BIG targets (misclicks). 9x9
+ * grid left (47px cells), huge 3x3 number pad right. Tap cell then
+ * digit, or NUM 1ST to arm a digit and tap cells. NOTES = pencil
+ * marks. Conflicts get an X, mistakes counted gently (no strikes).
+ * Rows: 0 pad 1 grid 2 erase 3 hint 4 daily 5 practice/new
+ * 6 exit 7 notes 8 difficulty (one rect, 3 buttons) 9 num-first.
+ * One hit rect each for grid/pad/difficulty: zero new handlers.
+ * Saves are per mode+difficulty slot, so switching never loses a
+ * game in progress. */
+#define SUD_GU 8
+#define SUD_GV 44
+#define SUD_CELL 47
+#define SUD_PU 452
+#define SUD_PV 148
+#define SUD_PW 106
+#define SUD_PH 66
+#define SUD_PGAP 8
+static int64_t s_sud_new_armed_until_us = 0;
+static int64_t s_sud_run_since_us = 0;   /* timer running since */
+
+static int32_t sud_today(void)
+{
+    time_t now = time(nullptr);
+    struct tm lt = {};
+    localtime_r(&now, &lt);
+    if (lt.tm_year + 1900 < 2025) return 20000;   /* clock not set yet */
+    return (int32_t)picco_settings_days_from_civil(lt.tm_year + 1900,
+                                                   lt.tm_mon + 1,
+                                                   lt.tm_mday);
+}
+
+static int sud_seconds(void)
+{
+    int s = (int)s_sud.elapsed_s;
+    if (s_sud_run_since_us)
+        s += (int)((esp_timer_get_time() - s_sud_run_since_us) / 1000000);
+    return s;
+}
+
+static void sud_bank_timer(void)
+{
+    if (s_sud_run_since_us) {
+        s_sud.elapsed_s = sud_seconds();
+        s_sud_run_since_us = 0;
+    }
+}
+
+static void sud_slot_key(int mode, int diff, char *out, size_t cap)
+{
+    snprintf(out, cap, "sud_%c%d", mode == PICCO_SUD_DAILY ? 'd' : 'p',
+             diff);
+}
+
+static void sud_save(void)
+{
+    if (s_sud_no_save || !s_sud_started) return;
+    sud_bank_timer();
+    if (s_page == HUB_SUD && s_sud.status == PICCO_SUD_PLAYING)
+        s_sud_run_since_us = esp_timer_get_time();
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_SUD_SAVE_MAX];
+        int len = picco_sud_pack(&s_sud, buf, sizeof(buf));
+        char key[12];
+        sud_slot_key(s_sud.mode, s_sud.difficulty, key, sizeof(key));
+        if (len > 0)
+            err = nvs_set_blob(h, key, buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "sudoku save failed: %s",
+                 esp_err_to_name(err));
+}
+static void sud_pause(void)
+{
+    sud_bank_timer();
+    sud_save();
+    s_sud_run_since_us = 0;
+}
+
+/* Load one mode+difficulty slot; load hiccup sets no-save. */
+static bool sud_load_slot(int mode, int diff)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_SUD_SAVE_MAX];
+        size_t len = sizeof(buf);
+        char key[12];
+        sud_slot_key(mode, diff, key, sizeof(key));
+        esp_err_t e = nvs_get_blob(h, key, buf, &len);
+        nvs_close(h);
+        if (e == ESP_OK) {
+            s_sud_no_save = false;
+            picco_sud_t saved;
+            if (picco_sud_unpack(&saved, buf, (int)len) &&
+                saved.mode == mode && saved.difficulty == diff &&
+                (mode == PICCO_SUD_PRACTICE ||
+                 saved.day == sud_today())) {
+                picco_sud_stats_t stats = s_sud.stats;
+                int32_t pw = s_sud.practice_wins;
+                int32_t pp = s_sud.practice_played;
+                int8_t nm = s_sud.notes_mode, nf = s_sud.num_first;
+                s_sud = saved;
+                if (stats.wins > s_sud.stats.wins) s_sud.stats = stats;
+                if (pp > s_sud.practice_played) {
+                    s_sud.practice_wins = pw;
+                    s_sud.practice_played = pp;
+                }
+                s_sud.notes_mode = nm;
+                s_sud.num_first = nf;
+                s_sud_started = true;
+                return true;
+            }
+            return false;   /* stale daily / corrupt: start fresh */
+        }
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            s_sud_no_save = false;
+            return false;
+        }
+        s_sud_no_save = true;
+        return false;
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) s_sud_no_save = false;
+    else s_sud_no_save = true;
+    return false;
+}
+
+static const char *sud_diff_name(int diff)
+{
+    return diff == PICCO_SUD_EASY ? "EASY"
+           : diff == PICCO_SUD_MED ? "MED" : "HARD";
+}
+
+static void sud_status_msg(void)
+{
+    if (s_sud.status == PICCO_SUD_WON) {
+        char el[16];
+        fmt_elapsed(el, sizeof(el), (uint32_t)sud_seconds());
+        snprintf(s_sud_msg, sizeof(s_sud_msg), "SOLVED %s MISS %d",
+                 el, (int)s_sud.mistakes);
+    } else {
+        snprintf(s_sud_msg, sizeof(s_sud_msg), "%s %s",
+                 s_sud.mode == PICCO_SUD_DAILY ? "DAILY" : "PRACTICE",
+                 sud_diff_name(s_sud.difficulty));
+    }
+}
+
+static void sud_maybe_finish(void)
+{
+    if (picco_sud_finish(&s_sud)) {
+        sud_bank_timer();
+        sud_status_msg();
+    }
+}
+
+static void sud_new_game(int mode, int diff)
+{
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    (uint32_t)(s_sud.practice_played * 2654435761u) ^
+                    0x5D0C0u;
+    picco_sud_new(&s_sud, mode, sud_today(), seed, diff);
+    s_sud_started = true;
+    s_sud_new_armed_until_us = 0;
+    s_sud_run_since_us = esp_timer_get_time();
+    sud_status_msg();
+    sud_save();
+    request_draw();
+}
+
+/* Switch mode and/or difficulty, parking the current game in its
+ * slot and resuming the target slot if one was saved. */
+static void sud_switch(int mode, int diff)
+{
+    if (s_sud_started && s_sud.mode == mode &&
+        s_sud.difficulty == diff &&
+        (mode == PICCO_SUD_PRACTICE || s_sud.day == sud_today()))
+        return;
+    sud_pause();   /* park the current game in its slot */
+    if (sud_load_slot(mode, diff)) {
+        s_sud_run_since_us = s_sud.status == PICCO_SUD_PLAYING
+                                 ? esp_timer_get_time() : 0;
+        sud_status_msg();
+        request_draw();
+        return;
+    }
+    sud_new_game(mode, diff);
+}
+
+static void open_sud(void)
+{
+    if (!s_sud_started) {
+        if (!sud_load_slot(PICCO_SUD_DAILY, PICCO_SUD_EASY))
+            sud_new_game(PICCO_SUD_DAILY, PICCO_SUD_EASY);
+        sud_status_msg();
+    } else if (s_sud.mode == PICCO_SUD_DAILY &&
+               s_sud.day != sud_today()) {
+        sud_switch(PICCO_SUD_DAILY, s_sud.difficulty);
+    }
+    if (s_sud.status == PICCO_SUD_PLAYING)
+        s_sud_run_since_us = esp_timer_get_time();
+    enter_page(HUB_SUD);
+}
+
+static bool sud_tick(void)
+{
+    if (s_sud_started && s_sud.mode == PICCO_SUD_DAILY &&
+        s_sud.day != sud_today() &&
+        (s_sud.status == PICCO_SUD_WON || s_sud.elapsed_s == 0)) {
+        sud_switch(PICCO_SUD_DAILY, s_sud.difficulty);
+        return true;
+    }
+    if (!s_sud_run_since_us) return false;
+    static int shown = -1;
+    int s = sud_seconds();
+    if (s == shown) return false;
+    shown = s;
+    return true;   /* 1 Hz timer redraw while playing */
+}
+
+static void sud_action(int row)
+{
+    if (s_page != HUB_SUD) return;
+    if (row == 6) { go_back(); return; }                 /* Exit */
+    if (!s_sud_started) return;
+    if (row == 4) { sud_switch(PICCO_SUD_DAILY, s_sud.difficulty); return; }
+    if (row == 5) {                                      /* Practice */
+        if (s_sud.mode != PICCO_SUD_PRACTICE) {
+            sud_switch(PICCO_SUD_PRACTICE, s_sud.difficulty);
+            return;
+        }
+        bool mid = s_sud.status == PICCO_SUD_PLAYING &&
+                   s_sud.elapsed_s + (s_sud_run_since_us ? 1 : 0) > 5;
+        if (mid && esp_timer_get_time() >= s_sud_new_armed_until_us) {
+            s_sud_new_armed_until_us = esp_timer_get_time() + 4000000;
+            strlcpy(s_sud_msg, "TAP AGAIN: NEW PUZZLE",
+                    sizeof(s_sud_msg));
+            request_draw();
+            return;
+        }
+        sud_new_game(PICCO_SUD_PRACTICE, s_sud.difficulty);
+        return;
+    }
+    if (row == 8) {                                      /* difficulty */
+        int u = s_last_tap_y;
+        int diff = (u - SUD_PU) / 112;
+        if (diff < 0 || diff > 2) return;
+        if (u - SUD_PU - diff * 112 >= 104) return;      /* gap */
+        sud_switch(s_sud.mode, diff);
+        return;
+    }
+    if (row == 7) {                                      /* notes */
+        s_sud.notes_mode = !s_sud.notes_mode;
+        sud_save();
+        request_draw();
+        return;
+    }
+    if (row == 9) {                                      /* num-first */
+        s_sud.num_first = !s_sud.num_first;
+        s_sud.armed = 0;
+        sud_save();
+        request_draw();
+        return;
+    }
+    if (s_sud.status != PICCO_SUD_PLAYING) {
+        if (row == 1 || row == 0) sud_action(5);
+        return;
+    }
+    if (row == 2) {                                      /* erase */
+        if (picco_sud_erase(&s_sud)) { sud_save(); request_draw(); }
+        return;
+    }
+    if (row == 3) {                                      /* hint */
+        if (picco_sud_hint(&s_sud)) {
+            strlcpy(s_sud_msg, "HINT USED", sizeof(s_sud_msg));
+            sud_maybe_finish();
+            sud_save();
+            request_draw();
+        }
+        return;
+    }
+    if (row == 1) {                                      /* grid tap */
+        int u = s_last_tap_y, v = g_w - s_last_tap_x;
+        int cx = (u - SUD_GU) / SUD_CELL;
+        int cy = (v - SUD_GV) / SUD_CELL;
+        if (cx < 0 || cy < 0 || cx > 8 || cy > 8) return;
+        picco_sud_tap_cell(&s_sud, cx, cy);
+        sud_maybe_finish();
+        sud_save();
+        request_draw();
+        return;
+    }
+    if (row != 0) return;
+    /* Number pad: one hit rect, digit from tap coords (landscape
+     * map like Crossword: u = tap_y, v = g_w - tap_x). */
+    int u = s_last_tap_y, v = g_w - s_last_tap_x;
+    int col = (u - SUD_PU) / (SUD_PW + SUD_PGAP);
+    int pr = (v - SUD_PV) / (SUD_PH + SUD_PGAP);
+    if (col < 0 || col > 2 || pr < 0 || pr > 2) return;
+    if (u - SUD_PU - col * (SUD_PW + SUD_PGAP) >= SUD_PW) return;
+    if (v - SUD_PV - pr * (SUD_PH + SUD_PGAP) >= SUD_PH) return;
+    int digit = pr * 3 + col + 1;
+    if (picco_sud_tap_digit(&s_sud, digit)) {
+        sud_maybe_finish();
+        sud_save();
+        request_draw();
+    }
+}
+
+static void render_sud(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char num[64];
+
+    tet_text(screen, 12, 10, 4, "SUDOKU");
+    g2048_dash(screen, 168, 2, 40, Color::Black);
+    tet_button(screen, SUD_PU, 8, 104, 46, "DAILY", 4,
+               s_sud_started && s_sud.mode == PICCO_SUD_DAILY);
+    tet_button(screen, SUD_PU + 112, 8, 104, 46,
+               esp_timer_get_time() < s_sud_new_armed_until_us
+                   ? "SURE?" : "PRAC",
+               5, s_sud_started && s_sud.mode == PICCO_SUD_PRACTICE);
+    tet_button(screen, SUD_PU + 224, 8, 104, 46, "EXIT", 6);
+    if (!s_sud_started) return;
+
+    /* Difficulty row: one hit rect, button from tap coords. */
+    for (int d = 0; d < 3; d++) {
+        int u = SUD_PU + d * 112;
+        Rect r = tet_rect(u, 62, 104, 44);
+        bool on = s_sud.difficulty == d;
+        if (on) t.fill(r, Paint::solid(Color::Black), 12);
+        else t.stroke(r, Paint::solid(Color::Black), 3, 12);
+        tet_text_centered(screen, u + 52, 62 + (44 - 15) / 2, 3,
+                          sud_diff_name(d),
+                          on ? Color::White : Color::Black);
+    }
+    screen.frame().hit(tet_rect(SUD_PU, 62, 328, 44),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+
+    /* Status: message, timer, mistakes, streak. */
+    if (s_sud_msg[0]) tet_text(screen, SUD_PU, 114, 3, s_sud_msg);
+    char el[16];
+    fmt_elapsed(el, sizeof(el), (uint32_t)sud_seconds());
+    snprintf(num, sizeof(num), "TIME %s MISS %d HINT %d", el,
+             (int)s_sud.mistakes, (int)s_sud.hints);
+    tet_text(screen, SUD_PU, 132, 2, num);
+
+    /* Grid: given = light gray, selected = black, same digit as
+     * selection = light gray, conflict = X in the corner, notes =
+     * tiny 3x3 pencil digits. Thick lines every 3 cells. */
+    uint8_t conf[81];
+    picco_sud_conflicts(&s_sud, conf);
+    int sel_digit = s_sud.cells[s_sud.sel];
+    for (int y = 0; y < 9; y++) {
+        for (int x = 0; x < 9; x++) {
+            int u = SUD_GU + x * SUD_CELL;
+            int v = SUD_GV + y * SUD_CELL;
+            int i = y * 9 + x;
+            Rect cell = tet_rect(u, v, SUD_CELL, SUD_CELL);
+            bool sel = i == s_sud.sel;
+            bool same = sel_digit && s_sud.cells[i] == sel_digit;
+            Color bg = sel ? Color::Black
+                           : (s_sud.given[i] || same)
+                                 ? Color::LightGray : Color::White;
+            Color ink = sel ? Color::White : Color::Black;
+            t.fill(cell, Paint::solid(bg));
+            t.stroke(cell, Paint::solid(Color::Black), 1);
+            if (s_sud.cells[i]) {
+                char one[2] = {(char)('0' + s_sud.cells[i]), 0};
+                tet_text_centered(screen, u + SUD_CELL / 2,
+                                  v + (SUD_CELL - 25) / 2, 5, one, ink);
+            } else if (s_sud.notes[i]) {
+                for (int d = 1; d <= 9; d++) {
+                    if (!(s_sud.notes[i] & (1u << d))) continue;
+                    char one[2] = {(char)('0' + d), 0};
+                    int nx = u + 6 + (d - 1) % 3 * 14;
+                    int ny = v + 5 + (d - 1) / 3 * 14;
+                    tet_text(screen, nx, ny, 2, one,
+                             sel ? Color::White : Color::DarkGray);
+                }
+            }
+            if (conf[i])
+                tet_text(screen, u + SUD_CELL - 11, v + 3, 2, "X",
+                         sel ? Color::White : Color::Black);
+        }
+    }
+    for (int k = 0; k <= 9; k += 3) {
+        tet_fill(screen, SUD_GU + k * SUD_CELL - 2, SUD_GV - 2, 4,
+                 9 * SUD_CELL + 4, Color::Black);
+        tet_fill(screen, SUD_GU - 2, SUD_GV + k * SUD_CELL - 2,
+                 9 * SUD_CELL + 4, 4, Color::Black);
+    }
+    screen.frame().hit(tet_rect(SUD_GU, SUD_GV, 9 * SUD_CELL,
+                                9 * SUD_CELL),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1));
+
+    /* Huge number pad: digit + copies remaining in the corner. */
+    int rem[10];
+    picco_sud_remaining(&s_sud, rem);
+    for (int pr = 0; pr < 3; pr++) {
+        for (int col = 0; col < 3; col++) {
+            int digit = pr * 3 + col + 1;
+            int u = SUD_PU + col * (SUD_PW + SUD_PGAP);
+            int v = SUD_PV + pr * (SUD_PH + SUD_PGAP);
+            Rect key = tet_rect(u, v, SUD_PW, SUD_PH);
+            bool armed = s_sud.num_first && s_sud.armed == digit;
+            bool done = rem[digit] <= 0;
+            if (armed) t.fill(key, Paint::solid(Color::Black), 12);
+            else t.stroke(key, Paint::solid(Color::Black), 3, 12);
+            char one[2] = {(char)('0' + digit), 0};
+            tet_text_centered(screen, u + SUD_PW / 2,
+                              v + (SUD_PH - 30) / 2, 6, one,
+                              armed ? Color::White
+                                    : done ? Color::LightGray
+                                           : Color::Black);
+            if (!done) {
+                char rb[16];
+                snprintf(rb, sizeof(rb), "%d", rem[digit]);
+                tet_text(screen, u + SUD_PW - 16, v + 6, 2, rb,
+                         armed ? Color::White : Color::DarkGray);
+            }
+        }
+    }
+    screen.frame().hit(tet_rect(SUD_PU, SUD_PV,
+                                3 * SUD_PW + 2 * SUD_PGAP,
+                                3 * SUD_PH + 2 * SUD_PGAP),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+
+    /* Notes / erase / hint + num-first toggle + streak line. */
+    tet_button(screen, SUD_PU, 374, 104, 48, "NOTES", 7,
+               s_sud.notes_mode != 0);
+    tet_button(screen, SUD_PU + 112, 374, 104, 48, "ERASE", 2);
+    tet_button(screen, SUD_PU + 224, 374, 104, 48, "HINT", 3);
+    tet_button(screen, SUD_PU, 430, 160, 44, "NUM 1ST", 9,
+               s_sud.num_first != 0);
+    snprintf(num, sizeof(num), "STREAK %d WON %d",
+             (int)s_sud.stats.streak, (int)s_sud.stats.wins);
+    tet_text(screen, SUD_PU + 172, 444, 2, num);
+}
+
 /* ─── Words, the toddler game ────────────────────────────────────────────
  * Harry: "Make a toddler word learning game, With dash himself."
  * Portrait, huge everything, one idea per screen. Learn cards: dash
@@ -27910,7 +28380,7 @@ static void go_back(void)
     } else if (s_page == HUB_STOCKS && s_stk_view != 0) {
         s_stk_view = 0;   /* trade / reset-confirm: Back to the watchlist */
         request_draw();
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -27922,7 +28392,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -27941,7 +28411,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -28075,7 +28545,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -29506,6 +29976,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_TTT:        render_ttt(screen); break;
     case HUB_WD:         render_wd(screen); break;
     case HUB_XW:         render_xw(screen); break;
+    case HUB_SUD:        render_sud(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -29565,7 +30036,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -29881,6 +30352,10 @@ static void apply_key(int key)
     case HUB_XW:
         if (key == PICCO_KEY_SELECT) xw_action(9);   /* Next clue */
         else xw_action(2);                           /* Check word */
+        break;
+    case HUB_SUD:
+        if (key == PICCO_KEY_SELECT) sud_action(9);  /* number-first */
+        else sud_action(7);                          /* notes */
         break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
@@ -30218,7 +30693,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -30994,6 +31469,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_TTT && ttt_tick()) return true;
     if (s_active && s_page == HUB_WD && wd_tick()) return true;
     if (s_active && s_page == HUB_XW && xw_tick()) return true;
+    if (s_active && s_page == HUB_SUD && sud_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
@@ -31571,6 +32047,8 @@ void picco_hub_on_button(unsigned btn_mask)
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) wd_action(3);
     } else if (s_page == HUB_XW) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) xw_action(9);
+    } else if (s_page == HUB_SUD) {
+        if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) sud_action(7);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -31662,7 +32140,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -31772,6 +32250,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;   /* taps only: a swipe must not type letters */
     case HUB_XW:
         return true;   /* taps only: a swipe must not type letters */
+    case HUB_SUD:
+        return true;   /* taps only: a swipe must not place digits */
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
         return true;
