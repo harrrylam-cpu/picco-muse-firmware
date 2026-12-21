@@ -305,7 +305,11 @@ int picco_reddit_parse(const char *json, bool want_images,
             }
             if (img) {
                 size_t l = strlen(img);
-                if (l < sizeof(o->img)) memcpy(o->img, img, l + 1);
+                if (l < sizeof(o->img)) {
+                    memcpy(o->img, img, l + 1);
+                    memcpy(o->imgs[0], img, l + 1);
+                    o->img_count = 1;
+                }
             }
             if (want_images && !o->img[0]) continue;
             const cJSON *counts =
@@ -534,18 +538,49 @@ int picco_reddit_parse_gas(const char *json,
                 memcpy(o->rid, rid, strlen(rid) + 1);
                 const char *body = str_field(item, "body");
                 if (body) clean_copy(o->body, sizeof(o->body), body);
-                const char *image = str_field(item, "image");
                 /* Whole decodable URL or none: a truncated one
                  * fetches the wrong thing, whitespace/controls
                  * break the proxy + request line, and a gif/mp4/
                  * extensionless URL can never decode on device
                  * (it filled pics lists, then auto-skipped).
                  * picco_comics_img_ext enforces https + host +
-                 * jpg/jpeg/png, matching Code.gs. */
+                 * jpg/jpeg/png, matching Code.gs. Gallery posts
+                 * carry "images" (every pic, Harry 2026-12-21);
+                 * older Code.gs sends only "image". */
                 char iext[8];
-                if (image && strlen(image) < sizeof(o->img) &&
-                    picco_comics_img_ext(image, iext, sizeof(iext)))
-                    memcpy(o->img, image, strlen(image) + 1);
+                const cJSON *images =
+                    cJSON_GetObjectItemCaseSensitive(item, "images");
+                if (cJSON_IsArray(images)) {
+                    const cJSON *im;
+                    cJSON_ArrayForEach(im, images) {
+                        if (o->img_count >= PICCO_REDDIT_MAX_IMGS)
+                            break;
+                        if (!cJSON_IsString(im) || !im->valuestring)
+                            continue;
+                        const char *u = im->valuestring;
+                        if (strlen(u) >= sizeof(o->imgs[0]) ||
+                            !picco_comics_img_ext(u, iext,
+                                                  sizeof(iext)))
+                            continue;
+                        bool dup = false;
+                        for (int k = 0; k < o->img_count; k++)
+                            if (strcmp(o->imgs[k], u) == 0) dup = true;
+                        if (dup) continue;
+                        memcpy(o->imgs[o->img_count], u,
+                               strlen(u) + 1);
+                        o->img_count++;
+                    }
+                }
+                const char *image = str_field(item, "image");
+                if (o->img_count == 0 && image &&
+                    strlen(image) < sizeof(o->imgs[0]) &&
+                    picco_comics_img_ext(image, iext, sizeof(iext))) {
+                    memcpy(o->imgs[0], image, strlen(image) + 1);
+                    o->img_count = 1;
+                }
+                if (o->img_count > 0)
+                    memcpy(o->img, o->imgs[0],
+                           strlen(o->imgs[0]) + 1);
                 o->score = json_int(item, "score");
                 o->upvotes = json_count(item, "upvotes");
                 o->downvotes = json_count(item, "downvotes");
@@ -722,17 +757,27 @@ bool picco_reddit_gas_reply_ok(const char *json)
 
 bool picco_reddit_proxy_url(const char *img, char *out, size_t cap)
 {
+    return picco_reddit_proxy_url_w(img, 240, out, cap);
+}
+
+bool picco_reddit_proxy_url_w(const char *img, int width,
+                              char *out, size_t cap)
+{
     if (!img || !out || !cap) return false;
     out[0] = '\0';
+    if (width < 64) width = 64;
+    if (width > 1600) width = 1600;
     const char *src = img;
     if (strncmp(src, "https://", 8) == 0) src += 8;
     else if (strncmp(src, "http://", 7) == 0) src += 7;
     else return false;
     if (!*src) return false;
     static const char pre[] = "https://images.weserv.nl/?url=";
-    static const char suf[] = "&w=240&output=jpg&q=55&gray=1";
+    char suf[48];
+    snprintf(suf, sizeof(suf), "&w=%d&output=jpg&q=%d&gray=1",
+             width, width <= 240 ? 55 : 70);
     static const char hex[] = "0123456789ABCDEF";
-    size_t need = sizeof(pre) - 1 + sizeof(suf) - 1 + 1;
+    size_t need = sizeof(pre) - 1 + strlen(suf) + 1;
     for (const char *p = src; *p; p++) {
         unsigned char c = (unsigned char)*p;
         bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -756,8 +801,8 @@ bool picco_reddit_proxy_url(const char *img, char *out, size_t cap)
             out[w++] = hex[c & 15];
         }
     }
-    memcpy(out + w, suf, sizeof(suf) - 1);
-    w += sizeof(suf) - 1;
+    memcpy(out + w, suf, strlen(suf));
+    w += strlen(suf);
     out[w] = '\0';
     return true;
 }
@@ -1297,20 +1342,31 @@ static bool image_attempt(const char *url, const char *tmp,
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap)
 {
-    if (!post || !post->img[0] || !img_path || img_cap < 64)
+    if (!post) return false;
+    return picco_reddit_image_url(post->img, 240, img_path, img_cap);
+}
+
+bool picco_reddit_image_url(const char *url, int width,
+                            char *img_path, size_t img_cap)
+{
+    if (!url || !url[0] || !img_path || img_cap < 64)
         return false;
+    if (width < 64) width = 64;
+    if (width > 1600) width = 1600;
     char ext[8];
-    if (!picco_comics_img_ext(post->img, ext, sizeof(ext)))
+    if (!picco_comics_img_ext(url, ext, sizeof(ext)))
         return false;
     s_img_cancel = false;
-    /* Cache key includes the 240px proxy spec so old huge
-     * originals cached under the bare hash are never reused. */
+    /* Cache key includes the proxy width so the 240px list copy
+     * and the 800px detail copy (Harry: higher rez on tap-in)
+     * never alias, and old huge originals cached under the bare
+     * hash are never reused. */
     uint32_t h = 2166136261u;
-    for (const char *p = post->img; *p; p++) {
+    for (const char *p = url; *p; p++) {
         h ^= (unsigned char)*p;
         h *= 16777619u;
     }
-    h ^= 240u;
+    h ^= (uint32_t)width;
     mkdir("/sdcard/reddit", 0775);
     snprintf(img_path, img_cap, "/sdcard/reddit/%08lx.jpg",
              (unsigned long)h);
@@ -1335,13 +1391,13 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
     }
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.part", img_path);
-    /* Harry: compress to pixels - wsrv.nl proxy, 240px wide
-     * grayscale q55 baseline JPEG (~tens of KB, upscaled on e-ink).
+    /* Harry: compress to pixels - wsrv.nl proxy grayscale
+     * baseline JPEG (240px q55 list, 800px q70 detail).
      * Firmware-side so it works with huge original URLs.
      * Direct is the fallback. */
     char proxy[768];
-    bool have_proxy = picco_reddit_proxy_url(post->img, proxy,
-                                             sizeof(proxy));
+    bool have_proxy = picco_reddit_proxy_url_w(url, width, proxy,
+                                               sizeof(proxy));
     /* Proxy then direct share one 16 s budget (the worker's
      * 20 s auto-skip budget must not be blown by one post), and
      * an undecodable proxy result (progressive/interlaced)
@@ -1355,8 +1411,8 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
         if (budget > 8000) budget = 8000;
         if (budget < 2000) break;
         if (attempt == 0 && !have_proxy) continue;
-        ok = image_attempt(attempt == 0 ? proxy : post->img, tmp,
-                           attempt == 0 ? "proxy240" : "direct",
+        ok = image_attempt(attempt == 0 ? proxy : url, tmp,
+                           attempt == 0 ? "proxy" : "direct",
                            budget);
         if (!ok) continue;
         remove(img_path);   /* FAT rename does not overwrite */

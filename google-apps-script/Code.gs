@@ -766,34 +766,51 @@ function redditSub_(sub, params) {
   children.forEach(function (child) {
     const d = child && child.data;
     if (!d || d.stickied || (d.over_18 && !(params && params.nsfw === '1')) || posts.length >= 20) return;
-    /* Prefer a ~480px preview over the multi-MB i.redd.it
-     * original (Picco decode/download budget); skip galleries,
-     * videos and external links outright. */
-    let img = '';
-    if (!d.is_video && !d.is_gallery &&
-        String(d.post_hint || '') !== 'hosted:video') {
-      const prev = d.preview && d.preview.images &&
-                   d.preview.images[0];
-      const res = (prev && prev.resolutions) || [];
+    /* Images (Harry 2026-12-21): detail view fetches ~800px
+     * grayscale via wsrv, so send a big enough source; gallery
+     * posts send every pic (cap 10) in "images", "image" stays
+     * the first for older firmware. Videos/external links skip. */
+    const pickRes = function (res, source) {
       let best = null;
-      res.forEach(function (r) {
-        if (r && r.url && r.width >= 480 &&
+      (res || []).forEach(function (r) {
+        if (r && r.url && r.width >= 800 &&
             (!best || r.width < best.width)) best = r;
       });
-      if (!best && res.length) best = res[res.length - 1];
-      img = String((best && best.url) ||
-                   (prev && prev.source && prev.source.url) ||
-                   d.url_overridden_by_dest || d.url || '')
-              .replace(/&amp;/g, '&');
-      if (!/^https:\/\/[^\s]+\.(jpg|jpeg|png)(\?[^\s]*)?$/i.test(img)) {
-        img = '';
+      if (!best && res && res.length) best = res[res.length - 1];
+      let u = String((best && best.url) || source || '')
+                .replace(/&amp;/g, '&');
+      return /^https:\/\/[^\s]+\.(jpg|jpeg|png)(\?[^\s]*)?$/i
+               .test(u) ? u : '';
+    };
+    let images = [];
+    if (!d.is_video &&
+        String(d.post_hint || '') !== 'hosted:video') {
+      if (d.is_gallery && d.gallery_data &&
+          Array.isArray(d.gallery_data.items) && d.media_metadata) {
+        d.gallery_data.items.forEach(function (it) {
+          if (images.length >= 10) return;
+          const m = it && d.media_metadata[it.media_id];
+          if (!m || m.status !== 'valid') return;
+          if (m.e && m.e !== 'Image') return;  /* gif/video items */
+          const u = pickRes(m.p, m.s && m.s.u);
+          if (u && images.indexOf(u) < 0) images.push(u);
+        });
+      }
+      if (!images.length) {
+        const prev = d.preview && d.preview.images &&
+                     d.preview.images[0];
+        const u = pickRes(prev && prev.resolutions,
+                          (prev && prev.source && prev.source.url) ||
+                          d.url_overridden_by_dest || d.url || '');
+        if (u) images = [u];
       }
     }
     posts.push({
       id: String(d.id || ''),
       title: String(d.title || ''),
       body: String(d.selftext || '').slice(0, 300),
-      image: img,
+      image: images[0] || '',
+      images: images,
       score: d.score | 0,
       upvotes: d.ups | 0,
       downvotes: d.downs | 0,

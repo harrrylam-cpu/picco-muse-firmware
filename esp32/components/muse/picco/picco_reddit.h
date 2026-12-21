@@ -33,10 +33,16 @@ typedef struct {
     int downvotes;
 } picco_reddit_comment_t;
 
+#define PICCO_REDDIT_MAX_IMGS 10  /* gallery pics kept per post */
 typedef struct {
     char title[256];  /* full title, wrapped multi-line (Harry) */
     char body[320];   /* self-text, cleaned + truncated (Ask) */
-    char img[224];    /* https image URL (Pics), "" for text posts */
+    char img[224];    /* first https image URL, "" for text posts */
+    /* Gallery (Harry 2026-12-21): every pic in the post, page
+     * through them in detail. img mirrors imgs[0]. PSRAM posts,
+     * so the table costs no internal RAM. */
+    char imgs[PICCO_REDDIT_MAX_IMGS][224];
+    int img_count;
     int id;           /* Lemmy post id, for the comments fetch */
     char rid[16];     /* Reddit post id via Code.gs, "" if Lemmy */
     int score;
@@ -144,6 +150,10 @@ int picco_reddit_gas_array_count(const char *json, const char *key);
  * image URL. False when it would not fit whole (a truncated
  * suffix silently fetches the full-size original instead). */
 bool picco_reddit_proxy_url(const char *img, char *out, size_t cap);
+/* Pure (host-tested): same proxy at a chosen width (detail view
+ * fetches 800px grayscale, Harry 2026-12-21; list stays 240). */
+bool picco_reddit_proxy_url_w(const char *img, int width,
+                              char *out, size_t cap);
 /* Pure (host-tested): only a first-page Code.gs reply with usable
  * posts may replace the offline cache — paging or one empty /
  * all-unusable refresh must not erase the cached first page. */
@@ -205,6 +215,11 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
 void picco_reddit_image_cancel(void);
 bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap);
+/* Download one image URL at a proxy width (800 = detail hi-rez,
+ * also used to prefetch the next gallery pic). Cache key includes
+ * the width. Worker-task only. */
+bool picco_reddit_image_url(const char *url, int width,
+                            char *img_path, size_t img_cap);
 /* Fetch exact top comments for one Ask thread (top sort, cached
  * top few; UI packs several short ones per page to fill screen).
  * Returns count. Worker-task only (TLS). */

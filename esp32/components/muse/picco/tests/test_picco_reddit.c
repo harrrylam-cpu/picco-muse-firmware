@@ -328,6 +328,41 @@ int main(void)
         CHECK(proxy[0] == '\0');
         CHECK(!picco_reddit_proxy_url("ftp://i.example/a.jpg",
                                       proxy, sizeof(proxy)));
+        /* Detail hi-rez proxy (Harry 2026-12-21): 800px q70. */
+        CHECK(picco_reddit_proxy_url_w(
+            "https://i.example/a.jpg", 800, proxy, sizeof(proxy)));
+        CHECK(strstr(proxy, "&w=800&output=jpg&q=70&gray=1")
+              != NULL);
+        CHECK(picco_reddit_proxy_url_w(
+            "https://i.example/a.jpg", 99999, proxy, sizeof(proxy)));
+        CHECK(strstr(proxy, "&w=1600&") != NULL);  /* clamped */
+        /* Gallery posts (Harry 2026-12-21): every pic kept,
+         * dupes/bad URLs dropped, img mirrors the first; old
+         * single-image shape still parses to a 1-pic gallery. */
+        static const char *GAL =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"gal1\",\"title\":\"Gallery\","
+            "\"image\":\"https://i.example/1.jpg\","
+            "\"images\":[\"https://i.example/1.jpg\","
+            "\"https://i.example/2.png\","
+            "\"https://i.example/1.jpg\","
+            "\"https://i.example/3.gif\","
+            "\"http://i.example/4.jpg\","
+            "\"https://i.example/5.jpg\"]},"
+            "{\"id\":\"gal2\",\"title\":\"Single\","
+            "\"image\":\"https://i.example/s.jpg\"}"
+            "]}";
+        n = picco_reddit_parse_gas(GAL, posts, 20);
+        CHECK(n == 2);
+        CHECK(posts[0].img_count == 3);
+        CHECK(strcmp(posts[0].img, "https://i.example/1.jpg") == 0);
+        CHECK(strcmp(posts[0].imgs[1],
+                     "https://i.example/2.png") == 0);
+        CHECK(strcmp(posts[0].imgs[2],
+                     "https://i.example/5.jpg") == 0);
+        CHECK(posts[1].img_count == 1);
+        CHECK(strcmp(posts[1].imgs[0],
+                     "https://i.example/s.jpg") == 0);
         /* Invalid UTF-8 bytes become '?', valid CJK untouched. */
         static const char *BADUTF =
             "{\"ok\":true,\"posts\":[{\"id\":\"utf1\","

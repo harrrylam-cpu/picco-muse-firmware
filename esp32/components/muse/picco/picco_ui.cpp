@@ -941,9 +941,13 @@ static const RedditSugg REDDIT_SUGG[] = {
     {"milf","milf",PICCO_REDDIT_PICS,6,1400,false}, {"thick","thick",PICCO_REDDIT_PICS,6,1200,false},
     {"GirlsFinishingTheJob","GirlsFinishingTheJob",PICCO_REDDIT_PICS,6,1000,false}, {"hentai","hentai",PICCO_REDDIT_PICS,6,2800,false},
     {"ecchi","ecchi",PICCO_REDDIT_PICS,6,800,false}, {"rule34","rule34",PICCO_REDDIT_PICS,6,2000,false},
+    /* cat 7 NSFW manga (Harry 2026-12-21): its own chip, adult
+     * permission like cat 6, never in All. */
+    {"hentai","hentai",PICCO_REDDIT_PICS,7,2800,false}, {"ecchi","ecchi",PICCO_REDDIT_PICS,7,800,false},
+    {"rule34","rule34",PICCO_REDDIT_PICS,7,2000,false},
 };
-static const char *const REDDIT_SUGG_CATS[7] =
-    {"All","Fun","Manga","Tech","News","Local","Adult"};
+static const char *const REDDIT_SUGG_CATS[8] =
+    {"All","Fun","Manga","Tech","News","Local","Adult","NSFW manga"};
 static int s_sugg_cat = 0, s_sugg_page = 0;
 static struct { char name[24]; int mode; } s_reddit_recent[4];
 static int s_reddit_recent_count = 0;
@@ -969,7 +973,7 @@ static bool sugg_is_recent(const char *sub)
 static bool sugg_is_adult_sub(const char *sub)
 {
     for (auto &e : REDDIT_SUGG)
-        if (e.cat == 6 && strcasecmp(e.sub, sub) == 0) return true;
+        if (e.cat >= 6 && strcasecmp(e.sub, sub) == 0) return true;
     return false;
 }
 /* One cycle of suggestions, ordered: All = recent, then local
@@ -984,7 +988,7 @@ static int sugg_cycle(RedditSugg *out, int max_out)
     for (int i = 0; i < (int)(sizeof(REDDIT_SUGG)/sizeof(REDDIT_SUGG[0])) && n < 256; i++) {
         const RedditSugg &e = REDDIT_SUGG[i];
         if (s_sugg_cat == 0) {
-            if (e.cat == 6 || sugg_is_recent(e.sub)) continue;
+            if (e.cat >= 6 || sugg_is_recent(e.sub)) continue;
         } else if (e.cat != s_sugg_cat) continue;
         idx[n++] = i;
     }
@@ -1069,6 +1073,8 @@ static bool s_reddit_doom_empty_retry = false;
 static bool s_reddit_doom_refetch = false; /* sort changed mid-fetch */
 static bool s_reddit_pics_comments = false;  /* pics detail: comments
                                               * view instead of image */
+static int s_reddit_img_at = 0;  /* gallery pic shown (Harry:
+                                  * multi-pic posts page through) */
 static bool reddit_comments_view(void)
 {
     if (s_reddit_doom) return s_reddit_doom_comments;
@@ -6558,10 +6564,13 @@ static void reddit_worker(void *arg)
     if (comments_offset < 0 && s_reddit_detail &&
         mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
         /* Hard budget (Harry: over a minute, doesn't work): 20 s
-         * total across auto-skips, visible skip count. */
+         * total across auto-skips, visible skip count. Detail pic
+         * is hi-rez 800px (Harry 2026-12-21; list stays 240).
+         * Gallery: a failed pic tries the next pic in the post
+         * before the post itself is skipped. */
         int64_t img_t0 = esp_timer_get_time();
         int skipped = 0;
-        for (int tries = 0; tries < 10 && !s_reddit_img_ok &&
+        for (int tries = 0; tries < 20 && !s_reddit_img_ok &&
                             s_reddit_detail &&
                             !s_reddit_pending_turn &&
                             s_reddit_at < s_reddit_count; tries++) {
@@ -6571,18 +6580,23 @@ static void reddit_worker(void *arg)
                          skipped);
                 break;
             }
+            picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
+            int nimg = post.img_count > 0 ? post.img_count : 1;
+            if (s_reddit_img_at < 0) s_reddit_img_at = 0;
+            if (s_reddit_img_at >= nimg) s_reddit_img_at = nimg - 1;
             snprintf(s_reddit_status, sizeof(s_reddit_status),
-                     "Loading image %d/%d (skipped %d, %llds)...",
+                     "Loading pic %d/%d (post %d/%d, skipped %d, %llds)...",
+                     s_reddit_img_at + 1, nimg,
                      s_reddit_at + 1, s_reddit_count, skipped,
                      (long long)((esp_timer_get_time() - img_t0) /
                                  1000000));
             request_draw();
             char img_path[160] = {0};
-            bool dl = picco_reddit_image(
-                &s_reddit_posts[s_reddit_at], img_path,
+            bool dl = picco_reddit_image_url(
+                post.imgs[s_reddit_img_at], 800, img_path,
                 sizeof(img_path));
-            ESP_LOGI("picco.reddit", "pics at=%d download=%d",
-                     s_reddit_at, (int)dl);
+            ESP_LOGI("picco.reddit", "pics at=%d img=%d/%d download=%d",
+                     s_reddit_at, s_reddit_img_at + 1, nimg, (int)dl);
             if (dl) {
                 if (!s_reddit_bw1)
                     s_reddit_bw1 = (uint8_t *)heap_caps_malloc(
@@ -6594,11 +6608,30 @@ static void reddit_worker(void *arg)
                 ESP_LOGI("picco.reddit", "pics decode rc=%d", rc);
                 s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
             }
-            s_reddit_posts[s_reddit_at].img_failed = !s_reddit_img_ok;
-            if (!s_reddit_img_ok &&
-                s_reddit_at + 1 < s_reddit_count) {
+            if (s_reddit_img_ok) {
+                post.img_failed = false;
+                /* Prefetch the next gallery pic (download only,
+                 * cache hit makes the swipe instant). Bounded:
+                 * only with budget to spare and no turn queued. */
+                if (s_reddit_img_at + 1 < nimg &&
+                    !s_reddit_pending_turn &&
+                    esp_timer_get_time() - img_t0 < 10000000LL) {
+                    char next_path[160] = {0};
+                    picco_reddit_image_url(
+                        post.imgs[s_reddit_img_at + 1], 800,
+                        next_path, sizeof(next_path));
+                }
+                break;
+            }
+            if (s_reddit_img_at + 1 < nimg) {
+                s_reddit_img_at++;   /* next pic in this post */
+                continue;
+            }
+            post.img_failed = true;
+            if (s_reddit_at + 1 < s_reddit_count) {
                 s_reddit_at++;
                 s_reddit_detail_at = s_reddit_at;
+                s_reddit_img_at = 0;
                 skipped++;
             } else
                 break;
@@ -6797,6 +6830,7 @@ static void reddit_open_detail(int idx)
     s_reddit_pics_comments = false;
     s_reddit_doom_comments = false;
     s_reddit_dock_open = false;
+    s_reddit_img_at = 0;
     s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
@@ -7205,6 +7239,28 @@ static void reddit_turn(int dir)
             }
         toast("Back returns to headlines");
         return;
+    }
+    /* Gallery (Harry 2026-12-21): Next/Prev/swipe pages through
+     * the post's pics first; past the last pic it is the next
+     * post, before the first the previous post. Comments view
+     * keeps its own paging below. */
+    if (!ask && s_reddit_mode == PICCO_REDDIT_PICS &&
+        s_reddit_at >= 0 && s_reddit_at < s_reddit_count) {
+        int nimg = s_reddit_posts[s_reddit_at].img_count;
+        if (dir > 0 && s_reddit_img_at + 1 < nimg) {
+            s_reddit_img_at++;
+            s_reddit_img_ok = false;
+            start_reddit_job(false);
+            request_draw();
+            return;
+        }
+        if (dir < 0 && s_reddit_img_at > 0) {
+            s_reddit_img_at--;
+            s_reddit_img_ok = false;
+            start_reddit_job(false);
+            request_draw();
+            return;
+        }
     }
     /* Full-screen detail: post + comments on page 0, then packed
      * comment pages. No end prompt / forced next post (Harry:
@@ -10837,7 +10893,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_GLASSES) { glasses_action(row); return; }
     if (s_page == HUB_COMICS) { comics_action(row); return; }
     if (s_page == HUB_REDDIT) {
-        if (s_reddit_pick && row >= 0 && row < 7) {
+        if (s_reddit_pick && row >= 0 && row < 8) {
             s_sugg_cat = row; s_sugg_page = 0;
             s_reddit_show_results = false;
             request_draw();
@@ -11040,7 +11096,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             if (idx < 0 || idx > 15 ||
                 !sugg_at(s_sugg_page * 16 + idx, &e)) return;
             strlcpy(s_reddit_custom, e.sub, sizeof(s_reddit_custom));
-            picco_reddit_set_allow_nsfw(e.cat == 6 ||
+            picco_reddit_set_allow_nsfw(e.cat >= 6 ||
                                         sugg_is_adult_sub(e.sub));
             s_reddit_cat = REDDIT_CAT_CUSTOM;
             s_reddit_show_results = false;
@@ -22563,8 +22619,14 @@ static void render_reddit_detail(Screen &screen)
                  title_lines, 4, false);
     y += title_lines * (line_height(FONT_M20) + 4) + 8;
     char meta[96];
-    snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
-             post.upvotes, post.downvotes, post.comments);
+    if (pics && post.img_count > 1)
+        snprintf(meta, sizeof(meta),
+                 "+%d / -%d votes - %d comments - Pic %d/%d",
+                 post.upvotes, post.downvotes, post.comments,
+                 s_reddit_img_at + 1, post.img_count);
+    else
+        snprintf(meta, sizeof(meta), "+%d / -%d votes - %d comments",
+                 post.upvotes, post.downvotes, post.comments);
     draw_wrapped(14, y, g_w - 28, FONT_M14, meta, 1, 0, false,
                  Color::DarkGray);
     y += 30;
@@ -22766,14 +22828,15 @@ static void render_reddit(Screen &screen)
                 true);
     if (s_reddit_pick) {
         auto &t = screen.frame().target();
-        int cw = (g_w - 28 - 6 * 6) / 7;
-        for (int i = 0; i < 7; i++) {
-            Rect chip{(int16_t)(14 + i * (cw + 6)), 66,
+        int cw = (g_w - 28 - 3 * 6) / 4;
+        for (int i = 0; i < 8; i++) {
+            Rect chip{(int16_t)(14 + (i % 4) * (cw + 6)),
+                      (int16_t)(66 + (i / 4) * 50),
                       (int16_t)cw, 44};
             bool on = i == s_sugg_cat;
             t.fill(chip, Paint::solid(on ? Color::Black : Color::White), 10);
             t.stroke(chip, Paint::solid(Color::Black), 2, 10);
-            draw_text_centered(chip.x + cw / 2, 78, FONT_M14,
+            draw_text_centered(chip.x + cw / 2, chip.y + 12, FONT_M14,
                                REDDIT_SUGG_CATS[i],
                                on ? Color::White : Color::Black);
             screen.frame().hit(chip, (freeink::ui::ActionId)(
@@ -22839,9 +22902,9 @@ static void render_reddit(Screen &screen)
             return;
         }
         if (s_sugg_page < 0) s_sugg_page = 0;   /* endless paging */
-        const int cols = 4, gap = 8, top = 122;
+        const int cols = 4, gap = 8, top = 172;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
-        const int th = 132;
+        const int th = 118;
         for (int k = 0; k < 16; ++k) {
             RedditSugg e;
             if (!sugg_at(s_sugg_page * 16 + k, &e)) break;
