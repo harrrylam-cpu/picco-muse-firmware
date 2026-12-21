@@ -8802,7 +8802,12 @@ static void open_dash_prompt(const char *title, const char *choice);
  * tiles never reshuffle while viewing. Snapshot order is reapplied
  * after rescans (Back from a JSON app) until next Apps open. */
 struct AppUse { uint32_t hash; uint16_t count; uint16_t pad; };
-static AppUse s_app_uses[PICCO_APP_MAX];
+/* Identities outnumber Apps tiles: Home tiles and Play-only rows
+ * bump counts too (~76 distinct), so the use table needs more room
+ * than PICCO_APP_MAX or bump() evicts and most-used order churns.
+ * Old 64-entry NVS blobs still load (stored_n derives from len). */
+#define PICCO_APP_USE_MAX 128
+static AppUse s_app_uses[PICCO_APP_USE_MAX];
 static int s_app_use_n = 0;
 static bool s_app_uses_loaded = false;
 static bool s_app_uses_no_save = false;  /* load hiccup: RAM counts
@@ -8832,7 +8837,7 @@ static void app_uses_load(void)
         (!s_app_uses_no_save || esp_timer_get_time() < s_app_uses_retry_us))
         return;
     bool retrying = s_app_uses_loaded && s_app_uses_no_save;
-    AppUse ram[PICCO_APP_MAX];
+    AppUse ram[PICCO_APP_USE_MAX];
     int ram_n = retrying ? s_app_use_n : 0;
     memcpy(ram, s_app_uses, sizeof(ram));
     bool ok = true;
@@ -8868,13 +8873,13 @@ static void app_uses_load(void)
     }
     s_app_uses_no_save = false;
     s_app_use_n = stored_n;
-    if (s_app_use_n > PICCO_APP_MAX) s_app_use_n = PICCO_APP_MAX;
+    if (s_app_use_n > PICCO_APP_USE_MAX) s_app_use_n = PICCO_APP_USE_MAX;
     if (retrying) {
         for (int i = 0; i < ram_n && ram[i].hash; i++) {
             int at = -1;
             for (int j = 0; j < s_app_use_n; j++)
                 if (s_app_uses[j].hash == ram[i].hash) at = j;
-            if (at < 0 && s_app_use_n < PICCO_APP_MAX) {
+            if (at < 0 && s_app_use_n < PICCO_APP_USE_MAX) {
                 at = s_app_use_n++;
                 s_app_uses[at] = {ram[i].hash, 0, 0};
             }
@@ -8914,7 +8919,7 @@ static void app_uses_bump(uint32_t hash)
     for (int i = 0; i < s_app_use_n; i++)
         if (s_app_uses[i].hash == hash) slot = i;
     if (slot < 0) {
-        if (s_app_use_n < PICCO_APP_MAX) slot = s_app_use_n++;
+        if (s_app_use_n < PICCO_APP_USE_MAX) slot = s_app_use_n++;
         else { /* evict least-used stale entry */
             slot = 0;
             for (int i = 1; i < s_app_use_n; i++)
