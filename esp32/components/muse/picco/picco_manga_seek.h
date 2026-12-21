@@ -119,6 +119,56 @@ static inline bool picco_manga_zoom_drop_on_fit(bool zoom_failed,
     return zoom_failed && fit_ok;
 }
 
+/* Footer page filename, ellipsized to a byte budget while keeping
+ * the extension: "a-very-long-page-name.png" at 14 bytes is
+ * "a-very-....png", never "a-very-long..." with the format cut off
+ * (the extension is what tells Harry a converted .png from the
+ * stale progressive .jpg beside it). The UI retries with smaller
+ * budgets until the result fits its pixel width. UTF-8 safe: the
+ * stem cut backs off to a codepoint boundary. A name with no
+ * usable extension (dotfile, over-long suffix) ellipsizes plainly. */
+static inline void picco_manga_footer_name(char *out, size_t cap,
+                                           const char *name,
+                                           size_t max_chars)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!name) return;
+    if (max_chars > cap - 1) max_chars = cap - 1;
+    size_t n = strlen(name);
+    if (n <= max_chars) {
+        memcpy(out, name, n + 1);
+        return;
+    }
+    if (max_chars < 4) {   /* no room for "..." plus anything */
+        size_t cut = max_chars;
+        while (cut > 0 && ((unsigned char)name[cut] & 0xC0) == 0x80)
+            cut--;
+        memcpy(out, name, cut);
+        out[cut] = '\0';
+        return;
+    }
+    const char *dot = NULL;
+    for (size_t i = 0; i < n; i++)
+        if (name[i] == '.') dot = name + i;
+    size_t ext = dot ? n - (size_t)(dot - name) : 0;   /* incl. dot */
+    if (dot && dot != name && ext >= 2 && ext <= 8 &&
+        max_chars > ext + 3) {
+        size_t stem = max_chars - 3 - ext;
+        while (stem > 0 && ((unsigned char)name[stem] & 0xC0) == 0x80)
+            stem--;
+        memcpy(out, name, stem);
+        memcpy(out + stem, "...", 3);
+        memcpy(out + stem + 3, dot, ext + 1);
+        return;
+    }
+    size_t stem = max_chars - 3;
+    while (stem > 0 && ((unsigned char)name[stem] & 0xC0) == 0x80)
+        stem--;
+    memcpy(out, name, stem);
+    memcpy(out + stem, "...", 4);
+}
+
 #ifdef __cplusplus
 }
 #endif

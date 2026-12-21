@@ -3133,8 +3133,6 @@ static uint32_t s_streak_pending_day = 0;  /* latest read while blocked */
 static uint32_t s_streak_pending_first = 0;
 static int s_streak_pending_days = 0;
 static bool s_pair_face = false;   /* the face is up for a pairing prompt */
-static HubPage s_open_target = HUB_TEXT_READ;
-static int s_open_frame = 0;
 static bool s_living_wake = false;  /* woke on the sleep timer: redraw the pet, sleep again */
 
 /* Cover thumbnails for the Books / Manga grid, made a few per tick. */
@@ -4034,8 +4032,15 @@ static void zoom_apply_series(const char *chapter_path)
     }
     fclose(f);
 }
-static esp_err_t show_manga_page(int page)
+/* Decode one page into s_manga_bw1. No UI side effects (toast,
+ * draw, prefetch spawn, zoom.txt write): the async open worker
+ * runs this off the UI task so the resume page is ready the
+ * moment the loading screen lands in the reader. *zoom_dropped
+ * reports a fit-retry that proved zoom unusable; the caller on
+ * the UI task forgets the per-series zoom and says so. */
+static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
 {
+    if (zoom_dropped) *zoom_dropped = false;
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     esp_err_t err = ESP_FAIL;
@@ -4057,10 +4062,8 @@ static esp_err_t show_manga_page(int page)
         if (err == ESP_OK) picco_manga_set_current(page);
     }
     if (err != ESP_OK) {
-        s_open_guard = OPEN_GUARD_MAGIC;
         err = s_manga_zoom ? picco_manga_render_bw1_zoom_xy(page, s_manga_bw1, s_zoom_cx, s_zoom_cy)
                            : picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
-        s_open_guard = 0;
     }
     if (err != ESP_OK && s_manga_zoom) {
         /* Zoom failed: retry fit first. Only drop+forget the
@@ -4069,8 +4072,7 @@ static esp_err_t show_manga_page(int page)
         esp_err_t fit = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
         if (picco_manga_zoom_drop_on_fit(true, fit == ESP_OK)) {
             s_manga_zoom = false;
-            zoom_remember_series();
-            toast("Zoom unavailable - fit page");
+            if (zoom_dropped) *zoom_dropped = true;
         }
         err = fit;
     }
@@ -4087,12 +4089,10 @@ static esp_err_t show_manga_page(int page)
             }
         }
         manga_cache_unlock();
-        s_open_guard = OPEN_GUARD_MAGIC;
         err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
-        s_open_guard = 0;
         if (err == ESP_OK && s_manga_zoom) {
             s_manga_zoom = false;
-            zoom_remember_series();
+            if (zoom_dropped) *zoom_dropped = true;
         }
     }
     s_manga_bw1_ok = err == ESP_OK;
@@ -4100,14 +4100,32 @@ static esp_err_t show_manga_page(int page)
              page, esp_err_to_name(err),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
-    /* Partial refresh per turn; the area-weighted clean budget handles ghosting. */
-    request_draw();
+    return err;
+}
+
+static void manga_prefetch_maybe(int page)
+{
     if (!s_manga_zoom && !s_manga_prefetch_busy &&
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 1500000) {
         s_manga_prefetch_busy = true;
         if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
             s_manga_prefetch_busy = false;
     }
+}
+
+static esp_err_t show_manga_page(int page)
+{
+    bool zoom_dropped = false;
+    s_open_guard = OPEN_GUARD_MAGIC;
+    esp_err_t err = manga_decode_page(page, &zoom_dropped);
+    s_open_guard = 0;
+    if (zoom_dropped) {
+        zoom_remember_series();
+        toast("Zoom unavailable - fit page");
+    }
+    /* Partial refresh per turn; the area-weighted clean budget handles ghosting. */
+    request_draw();
+    manga_prefetch_maybe(page);
     return err;
 }
 
@@ -4183,24 +4201,135 @@ static void prefetch_next_chapters(void)
 }
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now);
 
-/* Async book open (Harry: a synced EPUB froze the Picco, no loading sign).
- * Conversion + parse used to run on the UI task before the opening screen
- * ever drew. Now a worker does only picco_reader_open_text(); the loading
- * dash animates on HUB_OPENING and hub_tick finishes the open (or reports
- * the error and returns) on the UI task. News flips and resume stay sync. */
+/* Async document open (Harry 2026-12-21: "Shouldn't we do that
+ * with manga too?"). A tap lands on a static loading screen at
+ * once; one worker does the heavy part -- EPUB convert/parse, or
+ * manga chapter scan + sort + same-stem dedupe + decode of the
+ * first/resume page -- and hub_tick lands in the reader (or
+ * reports the error and returns) on the UI task. The resume page
+ * cannot honestly show before the scan finishes: .mpos is an
+ * index into the sorted, deduped page list, so which file it
+ * names (and the page count) is only known once the whole folder
+ * / CBZ directory has been scanned and deduped -- showing a
+ * provisional page would renumber under Harry when dedupe landed.
+ * Scan+decode on the worker is the fastest correct open.
+ *
+ * Back/Home escape the loading screen: the worker cannot be
+ * killed mid-scan/decode, so escaping cancels the landing, not
+ * the work. Tapping another document while busy queues it behind
+ * the worker (latest tap wins, picco_open_request_action) instead
+ * of blocking or racing the global reader state; re-tapping the
+ * same document adopts the job already running. News flips and
+ * boot/wake resume (show_now=false) stay synchronous when no
+ * worker is busy. Jobs live in PSRAM: no internal BSS growth. */
+enum OpenFallback {
+    OPEN_FB_NONE = 0,   /* error toast, back to the return page */
+    OPEN_FB_LIST_DIR,   /* a folder that isn't a chapter: browse it */
+    OPEN_FB_CONTINUE,   /* Continue failed: land on its shelf list */
+    OPEN_FB_MANGADEX,   /* fresh download failed: back to MangaDex */
+};
+struct OpenCand {
+    char path[192];
+    int list_idx;
+    bool is_dir;
+};
+struct OpenJob {
+    char path[192];
+    char title[64];        /* loading-screen title */
+    char prev_title[64];   /* s_doc_title to restore on escape/fail */
+    HubPage return_page;
+    OpenFallback fallback;
+    picco_lib_t fallback_lib;
+    char fallback_dir[192];
+    bool manga;
+    bool manga_dir;
+    int manga_page;        /* <0 resume .mpos, >=0 explicit */
+    int sibling_dir;       /* !=0: next/prev chapter probe */
+    int list_idx;          /* sibling success: focus this row */
+    OpenCand *cands;       /* sibling candidates, PSRAM */
+    int cand_n;
+    char restore_path[192];  /* sibling all-fail: reopen this */
+    int restore_page;
+    bool restore_cbz;
+    int64_t started_us;    /* tap time: elapsed includes queue wait */
+    esp_err_t err;
+    int result_page;
+    int result_count;
+    bool zoom_dropped;
+    bool restored;         /* sibling probe failed, original back */
+    volatile bool cancelled;
+};
 static volatile bool s_open_busy = false;
 static volatile bool s_open_done = false;
-static esp_err_t s_open_err = ESP_OK;
-static char s_open_path[192];
-static char s_open_prev_title[64];
-static HubPage s_open_return = HUB_HOME;
-static int64_t s_open_started_us = 0;
-static bool s_open_loading = false;   /* HUB_OPENING is loading, not the fan transition */
+static OpenJob *s_open_job = nullptr;              /* worker's job */
+static OpenJob *volatile s_open_queued = nullptr;  /* latest tap */
+static int64_t s_open_started_us = 0;   /* display job's tap time */
+static bool s_open_loading = false;   /* HUB_OPENING shows a loading job */
+static int s_open_shown_secs = -1;    /* elapsed second last drawn */
+
+static void open_job_free(OpenJob *job)
+{
+    if (!job) return;
+    free(job->cands);
+    free(job);
+}
+static OpenJob *open_job_new(const char *path, bool manga_dir,
+                             int manga_page, OpenFallback fallback,
+                             picco_lib_t fallback_lib,
+                             const char *fallback_dir)
+{
+    OpenJob *job = (OpenJob *)heap_caps_calloc(1, sizeof(OpenJob),
+                                               MALLOC_CAP_SPIRAM);
+    if (!job) return nullptr;
+    strlcpy(job->path, path, sizeof(job->path));
+    const char *slash = strrchr(path, '/');
+    strlcpy(job->title, slash ? slash + 1 : path, sizeof(job->title));
+    strlcpy(job->prev_title, s_doc_title, sizeof(job->prev_title));
+    job->return_page = (s_page == HUB_OPENING || s_page == HUB_SLEEP ||
+                        s_page == HUB_BOOT) ? HUB_HOME : s_page;
+    job->fallback = fallback;
+    job->fallback_lib = fallback_lib;
+    if (fallback_dir)
+        strlcpy(job->fallback_dir, fallback_dir,
+                sizeof(job->fallback_dir));
+    job->manga = manga_dir || picco_fmt_is_cbz(path);
+    job->manga_dir = manga_dir;
+    job->manga_page = manga_page;
+    job->list_idx = -1;
+    job->started_us = esp_timer_get_time();
+    job->err = ESP_OK;
+    return job;
+}
+static bool open_job_same(const OpenJob *job, const OpenJob *want)
+{
+    return job && want && job->manga == want->manga &&
+           job->manga_dir == want->manga_dir &&
+           job->manga_page == want->manga_page &&
+           job->sibling_dir == want->sibling_dir &&
+           strcmp(job->path, want->path) == 0;
+}
+/* Show a job on the loading screen (it may still be queued). */
+static void open_display_job(OpenJob *job)
+{
+    strlcpy(s_doc_title, job->title, sizeof(s_doc_title));
+    s_open_started_us = job->started_us;
+    s_open_shown_secs = -1;
+    s_open_loading = true;
+    s_page = HUB_OPENING;
+    s_quick = false;
+    s_endcard = false;
+    apply_orientation();
+    navigation_changed();
+    request_draw();
+}
 
 /* Book crash quarantine: opening writes opening.txt; success or
  * graceful failure clears it. If the device rebooted mid-open the
  * file survives, boot moves that path to opening_bad.txt, and
- * tapping it again fails gracefully instead of rebooting again. */
+ * tapping it again fails gracefully instead of rebooting again.
+ * Manga folders keep the RTC guard only (no quarantine file):
+ * a chapter that crashed decoding must not auto-resume, but Harry
+ * can still tap it again after a re-sync. */
 static void open_quarantine_mark(const char *path)
 {
     mkdir("/sdcard/.picco_state", 0775);
@@ -4224,58 +4353,225 @@ static bool open_quarantined(const char *path)
     fclose(f);
     return bad;
 }
-static void open_worker(void *)
+
+/* A newer tap is waiting: this job's landing is already cancelled,
+ * so skip work nobody will see (decode, further sibling probes,
+ * restoring the old chapter) and hand the worker over sooner. */
+static bool open_superseded(const OpenJob *job)
 {
-    s_open_guard = OPEN_GUARD_MAGIC;
-    open_quarantine_mark(s_open_path);
-    s_open_err = picco_reader_open_text(s_open_path);
-    open_quarantine_clear();   /* graceful either way: not a crash */
-    s_open_guard = 0;
-    s_open_done = true;   /* publish last; hub_tick picks it up */
-    request_draw();
-    picco_task_exit();
+    OpenJob *q = s_open_queued;
+    return job->cancelled && q && !q->cancelled;
 }
 
-static bool start_async_open(const char *path)
+/* Scan/open one manga chapter and decode its first/resume page
+ * into s_manga_bw1, on the worker. Dedupe, truncated flag, .mpos
+ * resume/preserve and read state are exactly the synchronous
+ * open's (picco_manga_open_dir/cbz unchanged); only the task and
+ * the loading screen are new. A decode failure is not an open
+ * failure: the placeholder page lands, as before. */
+static esp_err_t manga_open_and_decode(OpenJob *job, const char *path,
+                                       bool manga_dir, int manga_page)
 {
-    if (s_open_busy) { toast("Still opening your book"); return true; }
-    strlcpy(s_open_path, path, sizeof(s_open_path));
-    strlcpy(s_open_prev_title, s_doc_title, sizeof(s_open_prev_title));
-    const char *slash = strrchr(path, '/');
-    strlcpy(s_doc_title, slash ? slash + 1 : path, sizeof(s_doc_title));
-    s_open_return = (s_page == HUB_OPENING || s_page == HUB_SLEEP || s_page == HUB_BOOT) ? HUB_HOME : s_page;
-    s_open_done = false;
-    s_open_err = ESP_OK;
-    s_open_busy = true;
-    if (!picco_task_spawn(open_worker, "picco_open", 16384, nullptr, 3)  /* EPUB convert stack headroom */) {
-        s_open_busy = false;
-        strlcpy(s_doc_title, s_open_prev_title, sizeof(s_doc_title));
-        return false;   /* caller falls back to the old synchronous open */
+    picco_reader_stop_conversion();   /* switching to manga stops EPUB conversion */
+    s_manga_gen = s_manga_gen + 1;   /* prefetch cache dies with the old chapter */
+    manga_cache_lock();
+    s_manga_cache_page[0] = s_manga_cache_page[1] = -1;
+    manga_cache_unlock();
+    esp_err_t err = manga_dir ? picco_manga_open_dir(path)
+                              : picco_manga_open_cbz(path);
+    if (err != ESP_OK) return err;
+    /* Per-series zoom before the first page renders, CBZ included. */
+    zoom_apply_series(path);
+    int count = picco_manga_page_count();
+    int pg = manga_page >= 0 ? manga_page : picco_manga_current_page();
+    if (pg < 0) pg = 0;
+    if (count > 0 && pg >= count) pg = count - 1;
+    ESP_LOGI("picco.hub", "manga open %s page %d/%d (%s)",
+             path, pg + 1, count,
+             manga_page >= 0 ? "explicit" : "resumed");
+    job->result_page = pg;
+    job->result_count = count;
+    if (!open_superseded(job))
+        manga_decode_page(pg, &job->zoom_dropped);
+    return ESP_OK;
+}
+
+static void open_job_run(OpenJob *job)
+{
+    s_open_guard = OPEN_GUARD_MAGIC;
+    if (job->sibling_dir != 0) {
+        /* Next/prev chapter: probe candidates in order, skipping
+         * empty/damaged chapters; if none opens, restore the
+         * chapter Harry was reading (page included). */
+        job->err = ESP_ERR_NOT_FOUND;
+        for (int i = 0; i < job->cand_n; i++) {
+            if (open_superseded(job)) break;
+            esp_err_t err = manga_open_and_decode(
+                job, job->cands[i].path, job->cands[i].is_dir, -1);
+            if (err == ESP_OK) {
+                strlcpy(job->path, job->cands[i].path,
+                        sizeof(job->path));
+                const char *slash = strrchr(job->path, '/');
+                strlcpy(job->title, slash ? slash + 1 : job->path,
+                        sizeof(job->title));
+                job->list_idx = job->cands[i].list_idx;
+                job->err = ESP_OK;
+                break;
+            }
+            job->err = err;
+        }
+        if (job->err != ESP_OK && !open_superseded(job) &&
+            job->restore_path[0]) {
+            /* Failed opens cleared the reader state: put the
+             * current chapter back so the page stays turnable. */
+            job->restored = manga_open_and_decode(
+                job, job->restore_path, !job->restore_cbz,
+                job->restore_page) == ESP_OK;
+        }
+    } else if (job->manga) {
+        job->err = manga_open_and_decode(job, job->path,
+                                         job->manga_dir,
+                                         job->manga_page);
+    } else {
+        open_quarantine_mark(job->path);
+        job->err = picco_reader_open_text(job->path);
+        open_quarantine_clear();   /* graceful either way: not a crash */
     }
-    s_open_loading = true;
-    s_open_frame = 0;
-    s_open_started_us = esp_timer_get_time();
-    s_page = HUB_OPENING;
-    navigation_changed();
+    s_open_guard = 0;
+}
+
+static void open_worker(void *arg)
+{
+    open_job_run((OpenJob *)arg);
+    s_open_done = true;   /* publish last; hub_tick picks it up */
+    request_draw();
+    picco_task_exit();   /* PSRAM-stack task: see manga_prefetch_task */
+}
+
+/* Hand a job to the worker / queue / adopt. False only when no
+ * worker could start and nothing is busy: caller falls back to
+ * the old synchronous open. Takes ownership of job either way
+ * except on false, where the caller frees it. */
+static bool start_open_job(OpenJob *job)
+{
+    picco_open_request_t act = picco_open_request_action(
+        s_open_busy, open_job_same(s_open_job, job),
+        open_job_same(s_open_queued, job));
+    if (act == PICCO_OPEN_ADOPT) {
+        OpenJob *live = open_job_same(s_open_queued, job)
+                            ? s_open_queued : s_open_job;
+        /* The newest tap's context wins for the landing/fallback. */
+        live->return_page = job->return_page;
+        live->fallback = job->fallback;
+        live->fallback_lib = job->fallback_lib;
+        strlcpy(live->fallback_dir, job->fallback_dir,
+                sizeof(live->fallback_dir));
+        live->cancelled = false;
+        if (live == s_open_job && s_open_queued &&
+            s_open_queued->cancelled) {
+            open_job_free(s_open_queued);   /* escaped queue: drop */
+            s_open_queued = nullptr;
+        }
+        open_job_free(job);
+        open_display_job(live);
+        return true;
+    }
+    /* Any document switch invalidates the old chapter's prefetch
+     * cache (and stops its publish loop between pages). */
+    s_manga_gen = s_manga_gen + 1;
+    if (act == PICCO_OPEN_QUEUE) {
+        if (s_open_job) s_open_job->cancelled = true;
+        open_job_free(s_open_queued);   /* latest tap wins */
+        s_open_queued = job;
+        open_display_job(job);
+        return true;
+    }
+    s_open_job = job;
+    s_open_done = false;
+    s_open_busy = true;
+    if (!picco_task_spawn(open_worker, "picco_open", 16384, job, 3)) {
+        /* EPUB convert + manga scan/decode stack headroom */
+        s_open_job = nullptr;
+        s_open_busy = false;
+        return false;
+    }
+    open_display_job(job);
+    return true;
+}
+
+/* Back/Home out of the loading screen. The worker keeps running
+ * (it cannot be killed safely mid-scan/decode) but its landing is
+ * cancelled: finish_async_open discards the result and never
+ * hijacks the screen Harry escaped to. A reader return page is
+ * not safe to land on -- the worker may already have replaced
+ * that chapter/book -- so Back goes to the list (or Home). */
+static bool open_escape(bool home)
+{
+    if (!s_open_loading) return false;
+    OpenJob *display = s_open_queued ? s_open_queued : s_open_job;
+    if (s_open_job) s_open_job->cancelled = true;
+    if (s_open_queued) s_open_queued->cancelled = true;
+    s_open_loading = false;
+    if (display)
+        strlcpy(s_doc_title, display->prev_title,
+                sizeof(s_doc_title));
+    HubPage dest = HUB_HOME;
+    if (!home && display) {
+        dest = display->return_page;
+        if (dest == HUB_TEXT_READ || dest == HUB_MANGA_READ ||
+            dest == HUB_OPENING)
+            dest = s_item_count > 0 ? HUB_LIST : HUB_HOME;
+    }
+    enter_page(dest);
+    toast("Opening cancelled");
     request_draw();
     return true;
 }
 
 /* Open a document; manga_page < 0 = resume saved .mpos page,
  * >= 0 = explicit page (chapter jump / fresh download). */
-static bool open_document(const char *path, bool manga_dir, int manga_page, bool show_now)
+static bool open_document_ex(const char *path, bool manga_dir,
+                             int manga_page, bool show_now,
+                             OpenFallback fallback,
+                             picco_lib_t fallback_lib,
+                             const char *fallback_dir)
 {
     if (!manga_dir && open_quarantined(path)) {
         toast("That book crashed the Picco - not reopening it");
         return false;
     }
-    if (show_now && !manga_dir && !picco_fmt_is_cbz(path) &&
-        strncmp(path, "/sdcard/news/", 13) != 0 && start_async_open(path))
-        return true;   /* accepted: hub_tick lands in the reader or reports why not */
+    bool news = strncmp(path, "/sdcard/news/", 13) == 0;
+    if (s_open_busy || (show_now && !news)) {
+        /* Busy always queues/adopts: a synchronous open here would
+         * race the worker over the global reader state. */
+        OpenJob *job = open_job_new(path, manga_dir, manga_page,
+                                    fallback, fallback_lib,
+                                    fallback_dir);
+        if (job && start_open_job(job))
+            return true;   /* hub_tick lands in the reader or reports why not */
+        open_job_free(job);
+        if (s_open_busy) {
+            /* No PSRAM for the queue slot: keep the running job's
+             * landing rather than dropping Harry's tap entirely. */
+            if (s_open_job) {
+                s_open_job->cancelled = false;
+                open_display_job(s_open_job);
+            }
+            toast("Still opening - hang on");
+            return true;
+        }
+        /* Worker spawn failed with nothing busy: synchronous open. */
+    }
     s_open_guard = OPEN_GUARD_MAGIC;
     bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
     s_open_guard = 0;
     return ok;
+}
+static bool open_document(const char *path, bool manga_dir,
+                          int manga_page, bool show_now)
+{
+    return open_document_ex(path, manga_dir, manga_page, show_now,
+                            OPEN_FB_NONE, PICCO_LIB_BOOKS, nullptr);
 }
 
 
@@ -4448,14 +4744,11 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     } else if (esp_err_t rerr = picco_reader_open_text(path); rerr != ESP_OK) {
         ESP_LOGW("picco.hub", "couldn't open %s: %s", path, esp_err_to_name(rerr));
     } else {
-        s_page = HUB_TEXT_READ;
+        s_page = HUB_TEXT_READ;   /* straight to the page: no fan
+                                   * transition frames (Harry:
+                                   * static screens, games keep motion) */
         s_doc_manga = false;
         ok = true;
-        if (show_now) {   /* the book-opening transition, then the page */
-            s_open_target = HUB_TEXT_READ;
-            s_open_frame = 0;
-            s_page = HUB_OPENING;
-        }
     }
     if (ok) {
         s_last_page_valid = false;
@@ -7730,6 +8023,11 @@ static void activate_connect(int idx)
         break;
     case 2: {
         bool turn_on = picco_usbdrive_state() == PICCO_USBDRIVE_OFF;
+        if (turn_on && s_open_busy) {
+            toast("Opening... hang on");
+            request_draw();
+            break;
+        }
         if (turn_on) save_ui_state();   /* reader state before the card leaves */
         const char *why = NULL;
         if (picco_usbdrive_set(turn_on, &why) != ESP_OK) {
@@ -8727,33 +9025,36 @@ static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
 
 static void render_opening(Screen &screen)
 {
-    /* A book opening: closed cover, then pages fanning from the spine. */
+    /* Static loading screen (Harry: no dash animation, no frame
+     * cycling): one open-book spread, the cute ink-drop dash in a
+     * fixed pose, title, elapsed seconds (redrawn ~1/s by the
+     * tick), and Back/Home escapes that actually work. The
+     * full-screen row-10 blocker is registered first so taps
+     * elsewhere say why nothing happened; Back/Home register
+     * after it and win their corners. */
     auto &t = screen.frame().target();
+    screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10));
     const int cx = g_w / 2, cy = g_h / 2 - 40, bw = 150, bh = 210;
-    if (s_open_frame == 0) {
-        t.fill(Rect{(int16_t)(cx - bw / 2), (int16_t)(cy - bh / 2), (int16_t)bw, (int16_t)bh}, Paint::solid(Color::Black), 8);
-        t.fill(Rect{(int16_t)(cx - bw / 2 + 14), (int16_t)(cy - 30), (int16_t)(bw - 28), 6}, Paint::solid(Color::White));
-    } else {
-        int spread = s_open_frame == 1 ? bw / 2 : bw;
-        Rect left{(int16_t)(cx - spread), (int16_t)(cy - bh / 2), (int16_t)spread, (int16_t)bh};
-        Rect right{(int16_t)cx, (int16_t)(cy - bh / 2), (int16_t)spread, (int16_t)bh};
-        t.stroke(left, Paint::solid(Color::Black), 3, 6);
-        t.stroke(right, Paint::solid(Color::Black), 3, 6);
-        for (int l = 0; l < 6; ++l) {
-            int ly = cy - bh / 2 + 30 + l * 26;
-            t.fill(Rect{(int16_t)(left.x + 16), (int16_t)ly, (int16_t)(spread - 32), 3}, Paint::solid(Color::Black));
-            t.fill(Rect{(int16_t)(right.x + 16), (int16_t)ly, (int16_t)(spread - 32), 3}, Paint::solid(Color::Black));
-        }
+    Rect left{(int16_t)(cx - bw), (int16_t)(cy - bh / 2), (int16_t)bw, (int16_t)bh};
+    Rect right{(int16_t)cx, (int16_t)(cy - bh / 2), (int16_t)bw, (int16_t)bh};
+    t.stroke(left, Paint::solid(Color::Black), 3, 6);
+    t.stroke(right, Paint::solid(Color::Black), 3, 6);
+    for (int l = 0; l < 6; ++l) {
+        int ly = cy - bh / 2 + 30 + l * 26;
+        t.fill(Rect{(int16_t)(left.x + 16), (int16_t)ly, (int16_t)(bw - 32), 3}, Paint::solid(Color::Black));
+        t.fill(Rect{(int16_t)(right.x + 16), (int16_t)ly, (int16_t)(bw - 32), 3}, Paint::solid(Color::Black));
     }
     char title[64];
     name_without_ext(s_doc_title, title, sizeof(title));
     draw_wrapped(30, cy + bh / 2 + 40, g_w - 60, FONT_M20, title, 2, 6, true);
     if (s_open_loading) {
-        draw_pet(screen, cx - 50, cy + bh / 2 + 110, 10, PET_THINK);
+        draw_dash_cute(screen, cx - 50, cy + bh / 2 + 110, 10, PET_THINK);
         char msg[48];
         unsigned secs = (unsigned)((esp_timer_get_time() - s_open_started_us) / 1000000LL);
         snprintf(msg, sizeof(msg), "Opening... %us", secs);
         draw_text_centered(cx, cy + bh / 2 + 230, FONT_M16, msg, Color::DarkGray);
+        draw_back_home(screen);
     }
 }
 
@@ -10420,6 +10721,11 @@ static void draw_preset_chips(Screen &screen, const char *const labels[15], int 
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
+    if (s_page == HUB_OPENING && s_open_loading) {
+        toast("Opening... Back or Home to cancel");
+        request_draw();
+        return;
+    }
     if (s_endcard) { endcard_action(row); return; }   /* before manga seek rows: star 5 is row 5 */
     if (row == 10 && s_page != HUB_LOCK && s_page != HUB_SLEEP &&
         s_page != HUB_POMO && s_page != HUB_DAILY &&
@@ -18408,9 +18714,13 @@ static void begin_sleep(void)
 
 /* Next/previous chapter in the series: a folder or a .cbz file,
  * same parent only (from Fav/Recent/Search the next folder is a
- * different series). Empty/unopenable chapters are skipped; if none
- * that way opens, the current chapter is restored.
- * Returns 1 moved, 0 no chapter that way, -1 current not in list. */
+ * different series). Async like every manga open: the worker
+ * probes candidates in order, skipping empty/unopenable chapters
+ * (resume page, never page 0 -- explicit 0 rendered and saved
+ * page 1, wiping a partially-read chapter's place); if none that
+ * way opens, it restores the current chapter and page.
+ * Returns 1 accepted/moved, 0 no chapter that way, -1 current not
+ * in list. */
 static int manga_sibling(int dir)
 {
     char src[192];
@@ -18423,28 +18733,53 @@ static int manga_sibling(int dir)
     if (cur < 0) return -1;
     int page = picco_manga_current_page();
     bool was_cbz = picco_manga_is_cbz();
-    bool tried = false;
+    OpenCand *cands = (OpenCand *)heap_caps_calloc(
+        s_item_count > 0 ? s_item_count : 1, sizeof(OpenCand),
+        MALLOC_CAP_SPIRAM);
+    if (!cands) return 0;
+    int n = 0;
+    for (int i = cur + dir; i >= 0 && i < s_item_count; i += dir) {
+        if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
+            continue;
+        if (!picco_manga_same_parent(src, s_items[i].path)) continue;
+        if (!s_items[i].is_dir && open_quarantined(s_items[i].path))
+            continue;   /* crashed the Picco before: skip it */
+        strlcpy(cands[n].path, s_items[i].path,
+                sizeof(cands[n].path));
+        cands[n].list_idx = i;
+        cands[n].is_dir = s_items[i].is_dir;
+        n++;
+    }
+    if (n == 0) { free(cands); return 0; }
+    OpenJob *job = open_job_new(cands[0].path, cands[0].is_dir, -1,
+                                OPEN_FB_NONE, PICCO_LIB_MANGA,
+                                nullptr);
+    if (!job) { free(cands); return 0; }
+    job->manga = true;
+    job->sibling_dir = dir;
+    job->cands = cands;
+    job->cand_n = n;
+    strlcpy(job->title, dir > 0 ? "Next chapter" : "Previous chapter",
+            sizeof(job->title));
+    strlcpy(job->restore_path, src, sizeof(job->restore_path));
+    job->restore_page = page;
+    job->restore_cbz = was_cbz;
+    if (start_open_job(job)) return 1;
+    /* Worker spawn failed with nothing busy: synchronous probe,
+     * exactly the old behaviour, so the jump still works. */
+    open_job_free(job);
     for (int i = cur + dir; i >= 0 && i < s_item_count; i += dir) {
         if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
             continue;
         if (!picco_manga_same_parent(src, s_items[i].path)) continue;
         char path[192];
         strlcpy(path, s_items[i].path, sizeof(path));
-        bool is_dir = s_items[i].is_dir;
-        tried = true;
-        /* Resume, never page 0: explicit 0 rendered (and saved)
-         * page 1, wiping a partially-read next chapter's place. */
-        if (open_document(path, is_dir, -1, true)) {
+        if (open_document(path, s_items[i].is_dir, -1, true)) {
             s_list_focus = i;
             return 1;
         }
-        /* Empty/damaged chapter: keep looking that way. */
     }
-    if (tried) {
-        /* Failed opens cleared the reader state: put this chapter
-         * back so the page on screen stays turnable. */
-        open_document(src, !was_cbz, page, true);
-    }
+    open_document(src, !was_cbz, page, true);   /* restore current */
     return 0;
 }
 
@@ -18483,7 +18818,7 @@ static void feed_locate(int dir, char *next, size_t cap)
 static bool open_article(const char *next)
 {
     if (!open_document(next, false, 0, true)) return false;
-    if (s_page == HUB_OPENING) s_page = HUB_TEXT_READ;   /* a feed flips; it doesn't open a book */
+    if (s_page == HUB_OPENING) return true;   /* queued behind an open */
     save_ui_state();
     feed_locate(0, NULL, 0);
     for (int i = 0; i < s_item_count; ++i) {   /* Back lands on this article in the list */
@@ -19317,9 +19652,31 @@ static void on_manga_slider(const freeink::ui::ActionEvent &ev, void *)
     manga_seek_to(picco_manga_page_for_step(step, count));
 }
 
-/* Manga stats bar: <  slider  > on one row, file name and page x of y below.
- * Drawn over the bottom of the page; the page itself is fit whole above it
- * in the bitmap, so nothing is cropped by the bar except its lowest strip. */
+/* Page filename fitted to max_w px, extension preserved
+ * (picco_manga_footer_name): shrink the byte budget until the
+ * rendered width fits, so the name can never run under the
+ * stats or off the bar (Harry: text must not override menus). */
+static void draw_manga_page_name(int x, int y, int font, int max_w)
+{
+    if (max_w < 24) return;
+    char name[96], fit[96];
+    strlcpy(name, picco_manga_page_name(), sizeof(name));
+    if (!name[0]) return;
+    size_t budget = strlen(name);
+    for (;;) {
+        picco_manga_footer_name(fit, sizeof(fit), name, budget);
+        if (text_width(font, fit) <= max_w || budget <= 4) break;
+        budget--;
+    }
+    if (text_width(font, fit) > max_w)
+        ellipsize_to(fit, sizeof(fit), font, name, max_w);
+    draw_text(x, y, font, fit, Color::DarkGray);
+}
+
+/* Manga stats bar: filename + pg x/y % ^ collapsed; < slider >
+ * and jump row with the dock open. Drawn over the bottom of the
+ * page; the page itself is fit whole above it in the bitmap, so
+ * nothing is cropped by the bar except its lowest strip. */
 static void draw_manga_footer(Screen &screen)
 {
     if (!s_manga_dock_open) {
@@ -19331,12 +19688,22 @@ static void draw_manga_footer(Screen &screen)
                Paint::solid(Color::Black));
         int count = picco_manga_page_count();
         int page = picco_manga_current_page();
+        if (page < 0) page = 0;
+        if (count > 0 && page >= count) page = count - 1;
         char stats[80];
         snprintf(stats, sizeof(stats), "pg %d/%d%s %d%%  ^",
                  count > 0 ? page + 1 : 0, count,
                  picco_manga_truncated() ? "+" : "",
                  picco_manga_pct(page, count));
-        draw_text_centered(g_w / 2, bar_y + 16, FONT_M16, stats);
+        /* Filename left, stats right (Harry queued the filename in
+         * the collapsed footer; it only showed with the dock
+         * open). Hit rect below is unchanged: whole bar toggles
+         * the dock, filename is not a separate target. */
+        int stats_w = text_width(FONT_M16, stats);
+        int stats_x = g_w - 12 - stats_w;
+        draw_manga_page_name(12, bar_y + 16, FONT_M16,
+                             stats_x - 12 - 12);
+        draw_text(stats_x, bar_y + 16, FONT_M16, stats);
         screen.frame().hit(Rect{0, (int16_t)bar_y, (int16_t)g_w, 54},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
         return;
@@ -19398,14 +19765,11 @@ static void draw_manga_footer(Screen &screen)
              picco_manga_truncated() ? "+" : "",
              picco_manga_pct(page, count));
     int stats_w = text_width(FONT_M14, stats);
-    char name[96], name_fit[96];
-    strlcpy(name, picco_manga_page_name(), sizeof(name));
     /* Name ellipsizes clear of the stats, however wide they get
-     * (pg 1024/1024 100% overlapped the old fixed reserve). */
-    int name_w = sw - stats_w - 12;
-    if (name_w < 40) name_w = 40;
-    ellipsize_to(name_fit, sizeof(name_fit), FONT_M14, name, name_w);
-    draw_text(sx, bar_y + 88, FONT_M14, name_fit, Color::DarkGray);
+     * (pg 1024/1024 100% overlapped the old fixed reserve), with
+     * its extension preserved like the collapsed footer. */
+    draw_manga_page_name(sx, bar_y + 88, FONT_M14,
+                         sw - stats_w - 12);
     draw_text(sx + sw - stats_w, bar_y + 88, FONT_M14, stats);
     /* Close strip: 8 px at the very edge was near-untappable. */
     screen.frame().hit(Rect{0, (int16_t)(bar_y + 96), (int16_t)g_w, 12},
@@ -46859,7 +47223,7 @@ static void go_back(void)
         request_draw();
         return;
     }
-    if (s_open_loading) { toast("Opening your book..."); return; }
+    if (open_escape(false)) return;   /* Back cancels the landing */
     if (md_cancel_if_downloading()) return;
     if (s_page == HUB_LOCK && s_lock_edit) {
         s_lock_edit = false;
@@ -47070,8 +47434,8 @@ static void on_back(const freeink::ui::ActionEvent &, void *) { go_back(); }
 
 static void go_home(void)
 {
+    if (open_escape(true)) return;   /* Home cancels the landing */
     if (s_page == HUB_HOME && !s_quick && !s_endcard) { request_draw(); return; }
-    if (s_open_loading) { toast("Opening your book..."); return; }
     if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) { enter_page(HUB_SAFE); return; }
     if (s_page == HUB_TEXT_READ) {
@@ -47183,8 +47547,10 @@ static void activate_tile(int idx)
                     break;
                 }
         }
-        if (open_document(s_doc_path, s_doc_manga && is_dir,
-                          picco_home_resume_page(s_doc_manga), true))
+        if (open_document_ex(s_doc_path, s_doc_manga && is_dir,
+                             picco_home_resume_page(s_doc_manga),
+                             true, OPEN_FB_CONTINUE, shelf,
+                             s_cur_dir[0] ? s_cur_dir : root))
             break;
         open_library(shelf, s_cur_dir[0] ? s_cur_dir : root);
         {
@@ -47404,8 +47770,12 @@ static void open_list_item(int idx)
     if (it.is_dir && s_cur_lib == PICCO_LIB_RECENT) {
         char path[192];
         strlcpy(path, it.path, sizeof(path));
-        if (open_document(path, true, -1, true)) return;  /* chapter: resume */
-        open_library(strncmp(path, "/sdcard/manga", 13) == 0 ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS, path);
+        picco_lib_t lib = strncmp(path, "/sdcard/manga", 13) == 0
+                              ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS;
+        if (open_document_ex(path, true, -1, true, OPEN_FB_LIST_DIR,
+                             lib, nullptr))
+            return;  /* chapter: resume; series: browse on failure */
+        open_library(lib, path);
         return;
     }
     if (it.is_dir && s_cur_lib != PICCO_LIB_MANGA) {
@@ -47414,7 +47784,10 @@ static void open_list_item(int idx)
     }
     char path[192];
     strlcpy(path, it.path, sizeof(path));
-    if (open_document(path, it.is_dir, -1, true)) return;  /* resume .mpos */
+    if (open_document_ex(path, it.is_dir, -1, true,
+                         it.is_dir ? OPEN_FB_LIST_DIR : OPEN_FB_NONE,
+                         s_cur_lib, nullptr))
+        return;  /* resume .mpos; series folder browses on failure */
     if (it.is_dir) {   /* a series folder: its chapters are folders, so browse into it */
         if (s_cur_lib == PICCO_LIB_MANGA) series_mark_seen(path);
         open_library(s_cur_lib, path);
@@ -47702,6 +48075,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
          * deleted up to 96 trees synchronously on the UI task with
          * an 18 KB paths array on its stack -- Harry: crashed. */
         if (s_del_job.active) { toast("Deleting... hang on"); break; }
+        if (s_open_busy) { toast("Opening... hang on"); break; }
         int64_t now = esp_timer_get_time();
         if (now >= s_del_read_armed_until_us) {
             s_del_read_armed_until_us = now + 4000000;
@@ -48855,9 +49229,10 @@ static void apply_key(int key)
         if (s_living_wake) wake_from_sleep_screen();
         break;
     case HUB_OPENING:
-        if (s_open_loading) { toast("Opening your book..."); break; }
-        s_page = s_open_target;   /* any key skips the transition */
-        request_draw();
+        /* Select = Back (escape); side keys say so instead of
+         * turning a page that isn't open yet. */
+        if (key == PICCO_KEY_SELECT) go_back();
+        else toast("Opening... Select or Back to cancel");
         break;
     case HUB_APPS:
     case HUB_STORE:
@@ -50208,59 +50583,182 @@ bool picco_hub_tick(void)
     return hub_tick_inner() || keyed;
 }
 
-/* Finish an async book open on the UI task: land in the reader (via the
- * fan transition), or go back where Harry was with the reason. */
+/* The first few books and manga say how to turn pages. */
+static void open_hint_maybe(void)
+{
+    nvs_handle_t hh;
+    uint8_t n = 0;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
+        /* Transient get error must not reset the count
+         * to 1 and resurrect hints Harry already saw. */
+        esp_err_t herr = nvs_get_u8(hh, "hints", &n);
+        if ((herr == ESP_OK ||
+             herr == ESP_ERR_NVS_NOT_FOUND) && n < 3) {
+            s_hint_until_us = esp_timer_get_time() + 5000000;
+            nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
+            nvs_commit(hh);
+        }
+        nvs_close(hh);
+    }
+}
+
+/* Finish an async open on the UI task: land in the reader, go
+ * back where Harry was with the reason, discard a cancelled job
+ * without touching his screen, or hand the worker to the queued
+ * tap. Loops only for a queued job whose worker spawn failed
+ * (reported as its error instead of freezing on a sync retry). */
 static bool finish_async_open(void)
 {
-    if (!s_open_loading || !s_open_done) return false;
-    s_open_loading = false;
-    s_open_busy = false;
-    s_open_done = false;
-    if (s_open_err != ESP_OK) {
-        ESP_LOGW("picco.hub", "couldn't open %s: %s", s_open_path, esp_err_to_name(s_open_err));
-        strlcpy(s_doc_title, s_open_prev_title, sizeof(s_doc_title));
-        s_page = s_open_return;
-        navigation_changed();
-        toast(s_open_err == ESP_ERR_TIMEOUT ? "That book took too long to open"
-              : s_open_err == ESP_ERR_NOT_SUPPORTED ? "Couldn't read that book's format"
-              : s_open_err == ESP_ERR_NO_MEM ? "Out of memory opening that book"
-              : "Couldn't open this one (see the log)");
-        request_draw();
+    if (!s_open_done || !s_open_job) return false;
+    while (s_open_done && s_open_job) {
+        OpenJob *job = s_open_job;
+        s_open_job = nullptr;
+        s_open_busy = false;
+        s_open_done = false;
+        picco_open_finish_t act = picco_open_finish_action(
+            job->cancelled, s_open_queued != nullptr,
+            s_open_queued && s_open_queued->cancelled);
+        if (s_open_queued && s_open_queued->cancelled) {
+            open_job_free(s_open_queued);   /* escaped queue: drop */
+            s_open_queued = nullptr;
+        }
+        if (act == PICCO_OPEN_DISCARD_AND_NEXT) {
+            OpenJob *next = s_open_queued;
+            s_open_queued = nullptr;
+            open_job_free(job);
+            s_open_job = next;
+            s_open_busy = true;
+            if (picco_task_spawn(open_worker, "picco_open", 16384,
+                                 next, 3)) {
+                if (s_open_loading) open_display_job(next);
+                return true;
+            }
+            next->err = ESP_ERR_NO_MEM;   /* finish it as a failure */
+            s_open_done = true;
+            continue;
+        }
+        if (act == PICCO_OPEN_DISCARD) {
+            /* Harry escaped: reader state may hold this document,
+             * but s_doc_path/title/Continue still name the old one
+             * and his screen is his. No toast, no navigation. */
+            open_job_free(job);
+            return true;
+        }
+        s_open_loading = false;
+        if (job->sibling_dir != 0 && job->err != ESP_OK &&
+            job->restored) {
+            /* No chapter that way opens; the worker already put
+             * Harry's chapter and page back in s_manga_bw1. */
+            strlcpy(s_doc_title, job->prev_title,
+                    sizeof(s_doc_title));
+            s_manga_page_saved = job->result_page;
+            s_page = HUB_MANGA_READ;
+            apply_orientation();
+            navigation_changed();
+            if (job->zoom_dropped) zoom_remember_series();
+            toast(job->sibling_dir > 0 ? "No next chapter on the card"
+                                       : "No previous chapter");
+            request_draw();
+            manga_prefetch_maybe(job->result_page);
+            open_job_free(job);
+            return true;
+        }
+        if (job->err != ESP_OK) {
+            ESP_LOGW("picco.hub", "couldn't open %s: %s", job->path,
+                     esp_err_to_name(job->err));
+            strlcpy(s_doc_title, job->prev_title,
+                    sizeof(s_doc_title));
+            if (job->fallback == OPEN_FB_LIST_DIR) {
+                /* A series folder, not a chapter: browse into it
+                 * (the synchronous open's fallback, deferred). */
+                if (job->fallback_lib == PICCO_LIB_MANGA)
+                    series_mark_seen(job->path);
+                open_library(job->fallback_lib, job->path);
+            } else if (job->fallback == OPEN_FB_CONTINUE) {
+                open_library(job->fallback_lib,
+                             job->fallback_dir[0] ? job->fallback_dir
+                                                  : "/sdcard/books");
+                char msg[80];
+                snprintf(msg, sizeof(msg), "Couldn't open %.48s",
+                         s_doc_title);
+                toast(msg);
+            } else if (job->fallback == OPEN_FB_MANGADEX) {
+                toast("Saved - find it in Manga");
+                enter_page(HUB_MANGADEX);
+            } else {
+                /* A reader return page may hold replaced state
+                 * after a failed open: land on the list instead. */
+                s_page = job->return_page;
+                if (s_page == HUB_TEXT_READ ||
+                    s_page == HUB_MANGA_READ ||
+                    s_page == HUB_OPENING)
+                    s_page = s_item_count > 0 ? HUB_LIST : HUB_HOME;
+                apply_orientation();
+                navigation_changed();
+                toast(job->err == ESP_ERR_TIMEOUT
+                          ? "That took too long to open"
+                      : job->err == ESP_ERR_NOT_SUPPORTED
+                          ? "Couldn't read that format"
+                      : job->err == ESP_ERR_NO_MEM
+                          ? "Out of memory opening that"
+                      : job->manga
+                          ? "Couldn't open this chapter (see the log)"
+                          : "Couldn't open this one (see the log)");
+            }
+            request_draw();
+            open_job_free(job);
+            return true;
+        }
+        /* Success: land in the reader. The manga page is already
+         * decoded in s_manga_bw1; the book text is already open. */
+        if (strcmp(job->path, s_doc_path) != 0) {
+            s_doc_pct = -1;
+            s_doc_left_chars = -1;
+        }
+        strlcpy(s_doc_path, job->path, sizeof(s_doc_path));
+        const char *slash = strrchr(job->path, '/');
+        strlcpy(s_doc_title, slash ? slash + 1 : job->path,
+                sizeof(s_doc_title));
+        s_last_page_valid = false;
+        s_feed_pos = s_feed_count = 0;
+        s_rmenu = false;
+        s_zoom_q = 0;
+        s_cont_cover_state = 0;
+        if (job->manga) {
+            s_doc_manga = true;
+            s_manga_page_saved = job->result_page;
+            s_doc_pct = job->result_count > 0
+                ? (job->result_page + 1) * 100 / job->result_count
+                : -1;
+            if (s_doc_pct > 100) s_doc_pct = 100;
+            s_doc_left_chars = -1;
+            if (job->list_idx >= 0) s_list_focus = job->list_idx;
+            s_page = HUB_MANGA_READ;
+            if (job->zoom_dropped) {
+                zoom_remember_series();
+                toast("Zoom unavailable - fit page");
+            }
+            open_hint_maybe();
+            prefetch_next_chapters();
+            apply_orientation();
+            navigation_changed();
+            save_ui_state();
+            request_draw();
+            manga_prefetch_maybe(job->result_page);
+        } else {
+            fontmap_apply(s_doc_path);
+            picco_news_mark_read(s_doc_path);
+            s_doc_manga = false;
+            open_hint_maybe();
+            s_page = HUB_TEXT_READ;   /* straight to the page */
+            apply_orientation();   /* sideways reading if set */
+            navigation_changed();
+            save_ui_state();
+            request_draw();
+        }
+        open_job_free(job);
         return true;
     }
-    if (strcmp(s_open_path, s_doc_path) != 0) {
-        s_doc_pct = -1;
-        s_doc_left_chars = -1;
-    }
-    strlcpy(s_doc_path, s_open_path, sizeof(s_doc_path));
-    s_last_page_valid = false;
-    fontmap_apply(s_doc_path);
-    s_feed_pos = s_feed_count = 0;
-    picco_news_mark_read(s_doc_path);
-    s_rmenu = false;
-    s_zoom_q = 0;
-    s_doc_manga = false;
-    s_cont_cover_state = 0;
-    {   /* the first few books say how to turn pages */
-        nvs_handle_t hh;
-        uint8_t n = 0;
-        if (nvs_open("picco_cfg", NVS_READWRITE, &hh) == ESP_OK) {
-            esp_err_t herr = nvs_get_u8(hh, "hints", &n);
-            if ((herr == ESP_OK ||
-                 herr == ESP_ERR_NVS_NOT_FOUND) && n < 3) {
-                s_hint_until_us = esp_timer_get_time() + 5000000;
-                nvs_set_u8(hh, "hints", (uint8_t)(n + 1));
-                nvs_commit(hh);
-            }
-            nvs_close(hh);
-        }
-    }
-    s_open_target = HUB_TEXT_READ;
-    s_open_frame = 0;
-    s_page = HUB_OPENING;   /* fan transition, then the page */
-    navigation_changed();
-    save_ui_state();
-    request_draw();
     return true;
 }
 
@@ -50431,7 +50929,9 @@ static bool hub_tick_inner(void)
             char *slash = strrchr(series_dir, '/');
             if (slash) *slash = '\0';
             open_library(PICCO_LIB_MANGA, series_dir);  /* Back lands here */
-            if (!open_document(dir, true, 0, true)) {
+            if (!open_document_ex(dir, true, 0, true,
+                                  OPEN_FB_MANGADEX, PICCO_LIB_MANGA,
+                                  nullptr)) {
                 toast("Saved - find it in Manga");
                 enter_page(HUB_MANGADEX);
             }
@@ -50541,13 +51041,16 @@ static bool hub_tick_inner(void)
         }
         return false;
     }
-    if (s_page == HUB_OPENING) {
-        if (s_open_loading) {   /* dash thinks while the worker converts/parses */
-            s_open_frame = (s_open_frame + 1) % 3;
+    if (s_page == HUB_OPENING && s_open_loading) {
+        /* Static screen: redraw only when the elapsed second
+         * rolls (~1/s), never frame-cycle dash or the book. */
+        int secs = (int)((esp_timer_get_time() - s_open_started_us) /
+                         1000000LL);
+        if (secs != s_open_shown_secs) {
+            s_open_shown_secs = secs;
             return true;
         }
-        if (++s_open_frame >= 3) s_page = s_open_target;
-        return true;
+        return false;
     }
     /* Pairing: the Muse face carries the prompt, so show it until it's answered. */
     if (muse_link_state() == MUSE_LINK_CONFIRM) {
@@ -50655,7 +51158,7 @@ static bool hub_tick_inner(void)
     }
     /* No periodic dash animation tick (Harry 2026-12-21): dash is
      * static, redrawn only when the screen state changes. */
-    if (s_active && make_visible_thumbs(3)) return true;
+    if (s_active && !s_open_busy && make_visible_thumbs(3)) return true;
     if (s_active && s_page == HUB_PAIR) {
         picco_pair_status_t ps = {};
         picco_pair_get_status(&ps);
@@ -51097,6 +51600,17 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         quick_toggle();   /* swipe down from the top: quick settings */
         return true;
     }
+    if (s_page == HUB_OPENING && s_open_loading) {
+        /* Loading screen swipes: left-edge = Back escape (below),
+         * swipe-up Home is handled outside; anything else says
+         * why instead of swallowing the gesture silently. */
+        if (picco_edge_back(x0, dx, dy)) go_back();
+        else {
+            toast("Opening... Back or Home to cancel");
+            request_draw();
+        }
+        return true;
+    }
     /* In a book or manga, a swipe down from the top opens its menu; any swipe closes it. */
     if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) {
         if (s_rmenu) {
@@ -51133,8 +51647,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_FACTORY && s_page != HUB_STREET && s_page != HUB_COURT && s_page != HUB_PACKS && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
-        s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
-        s_page != HUB_OPENING) {
+        s_page != HUB_SAYS && s_page != HUB_PUZZLE) {
         go_back();
         return true;
     }

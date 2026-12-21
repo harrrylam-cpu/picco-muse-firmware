@@ -208,6 +208,33 @@ int main(void)
         assert(picco_reader_offset_save_ok(false, d, d));
     }
 
+    /* Async open: one worker, escape cancels the landing, a
+     * newer tap queues (latest wins), re-tapping the same doc
+     * adopts the running job instead of rescanning. */
+    assert(picco_open_request_action(false, false, false) ==
+           PICCO_OPEN_START);
+    assert(picco_open_request_action(true, true, false) ==
+           PICCO_OPEN_ADOPT);
+    assert(picco_open_request_action(true, false, true) ==
+           PICCO_OPEN_ADOPT);
+    assert(picco_open_request_action(true, false, false) ==
+           PICCO_OPEN_QUEUE);
+    /* Finish: cancelled never hijacks the screen; a live queued
+     * tap starts next; a cancelled queue is dropped and the
+     * current job lands/discards on its own cancelled flag. */
+    assert(picco_open_finish_action(false, false, false) ==
+           PICCO_OPEN_LAND);
+    assert(picco_open_finish_action(true, false, false) ==
+           PICCO_OPEN_DISCARD);
+    assert(picco_open_finish_action(true, true, false) ==
+           PICCO_OPEN_DISCARD_AND_NEXT);
+    assert(picco_open_finish_action(false, true, false) ==
+           PICCO_OPEN_DISCARD_AND_NEXT);
+    assert(picco_open_finish_action(false, true, true) ==
+           PICCO_OPEN_LAND);
+    assert(picco_open_finish_action(true, true, true) ==
+           PICCO_OPEN_DISCARD);
+
     printf("all reader_logic tests passed\n");
     return 0;
 }

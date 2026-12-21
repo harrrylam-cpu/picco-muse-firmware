@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
+#include <string.h>
 
 int main(void)
 {
@@ -102,6 +103,39 @@ int main(void)
     assert(!picco_manga_zoom_drop_on_fit(true, false));
     assert(!picco_manga_zoom_drop_on_fit(false, true));
     assert(!picco_manga_zoom_drop_on_fit(false, false));
+    /* Footer filename: ellipsize keeps the extension, so a
+     * converted .png never reads like the stale .jpg beside it. */
+    {
+        char out[96];
+        picco_manga_footer_name(out, sizeof(out), "01.png", 40);
+        assert(strcmp(out, "01.png") == 0);
+        picco_manga_footer_name(out, sizeof(out),
+                                "a-very-long-page-name.png", 14);
+        assert(strcmp(out, "a-very-....png") == 0);
+        assert(strlen(out) == 14);
+        picco_manga_footer_name(out, sizeof(out),
+                                "a-very-long-page-name.jpeg", 12);
+        assert(strcmp(out, "a-ve....jpeg") == 0);
+        /* No usable extension: plain ellipsize. */
+        picco_manga_footer_name(out, sizeof(out),
+                                "a-very-long-page-name", 10);
+        assert(strcmp(out, "a-very-...") == 0);
+        picco_manga_footer_name(out, sizeof(out), ".hidden-page", 8);
+        assert(strcmp(out, ".hidd...") == 0);
+        /* Tiny budgets and caps never overflow or split UTF-8. */
+        picco_manga_footer_name(out, sizeof(out), "page.png", 3);
+        assert(strlen(out) <= 3);
+        picco_manga_footer_name(out, 6, "a-very-long.png", 40);
+        assert(strlen(out) <= 5);
+        picco_manga_footer_name(out, sizeof(out),
+                                "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9-page.png", 10);
+        assert(strlen(out) <= 10);
+        assert(strstr(out, ".png") != NULL);
+        picco_manga_footer_name(out, sizeof(out), NULL, 10);
+        assert(out[0] == '\0');
+        picco_manga_footer_name(out, sizeof(out), "", 10);
+        assert(out[0] == '\0');
+    }
     puts("manga_seek ok");
     return 0;
 }

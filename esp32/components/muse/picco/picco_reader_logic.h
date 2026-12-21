@@ -249,6 +249,43 @@ static inline bool picco_reader_topk_offer(void *items, int *count,
     return true;
 }
 
+/* Async document open (books and manga share one worker: the
+ * reader state is global, so two scans/conversions must never run
+ * at once). Harry can Back/Home out of the loading screen and tap
+ * something else; the worker cannot be killed mid-scan/decode, so
+ * the new tap queues behind it (latest tap wins) instead of
+ * blocking the UI or racing the scan. Re-tapping the document
+ * already opening adopts that job rather than rescanning. */
+typedef enum {
+    PICCO_OPEN_START = 0,   /* no worker: start now */
+    PICCO_OPEN_ADOPT,       /* same doc already opening/queued */
+    PICCO_OPEN_QUEUE,       /* busy with another doc: queue latest */
+} picco_open_request_t;
+static inline picco_open_request_t picco_open_request_action(
+    bool busy, bool same_current, bool same_queued)
+{
+    if (!busy) return PICCO_OPEN_START;
+    if (same_current || same_queued) return PICCO_OPEN_ADOPT;
+    return PICCO_OPEN_QUEUE;
+}
+
+/* What finishing a worker job may do to the screen. A cancelled
+ * job (Harry escaped, or a newer tap superseded it) must never
+ * hijack whatever he is looking at now; a live queued job starts
+ * next, a cancelled queued job is dropped. */
+typedef enum {
+    PICCO_OPEN_LAND = 0,          /* show the reader / the error */
+    PICCO_OPEN_DISCARD,           /* cancelled: leave screen alone */
+    PICCO_OPEN_DISCARD_AND_NEXT,  /* superseded: start the queue */
+} picco_open_finish_t;
+static inline picco_open_finish_t picco_open_finish_action(
+    bool cancelled, bool has_queued, bool queued_cancelled)
+{
+    if (has_queued && !queued_cancelled)
+        return PICCO_OPEN_DISCARD_AND_NEXT;
+    return cancelled ? PICCO_OPEN_DISCARD : PICCO_OPEN_LAND;
+}
+
 #ifdef __cplusplus
 }
 #endif
