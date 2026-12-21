@@ -1,24 +1,22 @@
-dash briefing - Sun Dec 20, 2026, 2:23 p.m. MST
+dash briefing - Sun Dec 20, 2026, 5:23 p.m. MST
 
 Hey Harry - dash here, Sunday
 afternoon. Richmond is 3C and
-cloudy, a correction on
-St. Paul's below, and Starship
-scrubbed today's launch.
+cloudy and windy, a correction
+on St. Paul's below, and
+Starship scrubbed today's launch.
 
 - RICHMOND WEATHER: 3C, cloudy,
-  humidity 87%, wind SW 6 km/h,
-  no alerts; high 4C, low 0C,
-  wind picking up tonight, gusts
-  to 35 km/h (weather.com).
+  feels -2C, humidity 83%, wind
+  NW 27 km/h, gusts 47 km/h, no
+  alerts; low 0C tonight
+  (weather.com).
   Monday high 4C, low -3C.
   Extra Vancouver shelters stay
   open through Dec. 21 (City of
-  Vancouver). Crews prepped Alex
-  Fraser/Port Mann for possible
-  snow next week - winter tires,
-  extra time (DriveBC, Canadian
-  Press).
+  Vancouver). Possible snow next
+  week - winter tires, extra
+  time (DriveBC).
 
 - VANCOUVER: Correction: St.
   Paul's is NOT moving patients
@@ -26,15 +24,14 @@ scrubbed today's launch.
   move from Burrard St. to the
   new False Creek Flats hospital
   in a 12-hour window on a Sunday
-  in February, one transfer about
-  every two minutes (CityNews
+  in February (CityNews
   Vancouver). The Whitecaps are
   MLS Cup champions for the first
   time, beating New England 1-0
   at BC Place; Mathias Laborda
-  scored in the 63rd minute and
-  was final MVP before a record
-  54,620 (MLSSoccer.com, TSN).
+  scored in the 63rd minute
+  before a record 54,620
+  (MLSSoccer.com, TSN).
   Canucks lost 2-1 to San Jose
   (CityNews Vancouver).
 
@@ -50,13 +47,12 @@ scrubbed today's launch.
   11 retail-theft operations,
   recovering about $2,700
   (CityNews Vancouver, RCMP).
-  Trigon settled the nearly
-  12-week strike at its Prince
-  Rupert export terminal Saturday
-  (Canadian Press). B.C. cancelled
-  the new Massey tunnel for a
-  Richmond-Delta bridge; business
-  case in 2027 (B.C. government).
+  Trigon settled its nearly
+  12-week Prince Rupert strike
+  Saturday (Canadian Press).
+  B.C. cancelled the Massey
+  tunnel for a Richmond-Delta
+  bridge (B.C. government).
 
 - B.C. ROADS/FERRIES: BC Ferries
   suspended mobile-app bookings
@@ -71,7 +67,17 @@ scrubbed today's launch.
   Hope-Merritt closure; Hwy. 1
   Revelstoke-Golden stayed closed
   for avalanche control
-  (Canadian Press, DriveBC).
+  (Canadian Press, DriveBC). A
+  14-year-old Calgary boy died in
+  a Saturday avalanche while
+  snowmobiling with his father
+  near Quartz Creek, west of
+  Golden; danger rated
+  considerable (CBC News, RCMP).
+  Fire destroyed Duncan's former
+  Ramada Inn early Sunday; no
+  word yet on injuries or cause
+  (CBC News, CHEK News).
 
 - CANADA: PM Mark Carney says a
   Canada-U.S. tariff deal is
@@ -101,13 +107,10 @@ scrubbed today's launch.
   and missiles as Russian strikes
   killed four in Ukraine (AP).
   France's cost-of-living
-  protests drew an estimated
-  73,000 Saturday; hundreds
-  arrested (Reuters). Romania
-  blames Russia for drone attacks
-  on three Black Sea merchant
-  ships, condemned by the
-  European Council.
+  protests drew 73,000 Saturday
+  (Reuters). Romania blames
+  Russia for drone attacks on
+  three Black Sea ships.
 
 - TECH: SpaceX scrubbed Starship
   Flight 16 today: a ground-side
@@ -116,10 +119,9 @@ scrubbed today's launch.
   at Starbase, Texas. Next try
   Monday Dec. 21, backup Dec. 22,
   else stand-down to Jan. 4. It
-  aims to catch Booster 23 and
-  Ship 43 and deploy 24 Starlink
-  V3 satellites (SpaceX via
-  SpacePolicyOnline, Starlust).
+  aims to catch both stages and
+  deploy 24 Starlink V3
+  satellites (SpaceX).
   OpenAI launched GPT-Live-1.2
   Dec. 18: ChatGPT
   voice can listen, speak and
@@ -133,8 +135,7 @@ scrubbed today's launch.
   Kishimoto returns with Naruto:
   Shadow Rising, weekly in Weekly
   Shonen Jump in 2027 for about
-  six months, Team 7 before Naruto
-  becomes Hokage (Anime News
+  six months (Anime News
   Network, Oricon). One Piece Film
   God Valley opens Aug. 6, 2027,
   Oda says the Elbaph arc is
