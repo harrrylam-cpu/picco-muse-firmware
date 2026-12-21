@@ -306,6 +306,65 @@ static inline bool picco_zip_name_ok(const char *name, size_t len)
     return true;
 }
 
+/* Newlines a block tag wants, given how many were just written.
+ * Older/Gutenberg-style EPUBs break paragraphs and scenes with
+ * <br><br> instead of <p>: each <br> adds one newline, capped at a
+ * blank line, or the break collapses to a single line. <hr> is a
+ * scene break outright; closing </p>/</hN> ends a paragraph. The
+ * caller only tops up, so returning less than current is a no-op. */
+static inline int picco_fmt_block_newlines(const char *name, bool closing,
+                                           int current)
+{
+    if (!name) return 1;
+    char n[4];
+    size_t i = 0;
+    for (; name[i] && i < sizeof(n) - 1; i++) {
+        char c = name[i];
+        n[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    n[i] = '\0';
+    if (name[i]) return 1;   /* longer than any tag handled here */
+    if (!strcmp(n, "br")) return current >= 2 ? 2 : current + 1;
+    if (!strcmp(n, "hr")) return 2;
+    if (closing && (!strcmp(n, "p") ||
+                    (n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2])))
+        return 2;
+    return 1;
+}
+
+/* A CBZ entry that is a page: the exact image-ext set the manga
+ * folder scan counts (picco_reader.c manga_image_ext). Counting
+ * only the renderable exts here silently dropped gif/avif/heic
+ * pages, so the last kept page marked the chapter finished and
+ * Delete-all-read could take pages never seen; counted but
+ * unrenderable pages set truncated via picco_cbz_page_renderable. */
+static inline bool picco_cbz_is_image_name(const char *name)
+{
+    if (!name || strstr(name, "__MACOSX")) return false;
+    const char *base = name;
+    for (const char *p = name; *p; p++)
+        if (*p == '/') base = p + 1;
+    if (base[0] == '.') return false;   /* hidden file, root included */
+    const char *dot = NULL;
+    for (const char *p = base; *p; p++)
+        if (*p == '.') dot = p;
+    if (!dot || dot == base) return false;
+    char ext[6];
+    size_t el = strlen(dot);
+    if (el >= sizeof(ext)) return false;
+    for (size_t i = 0; i < el; i++) {
+        char c = dot[i];
+        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    ext[el] = '\0';
+    static const char *exts[] = {".jpg", ".jpeg", ".png", ".bmp", ".raw",
+                                 ".webp", ".avif", ".gif", ".tif", ".tiff",
+                                 ".heic", ".heif"};
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
+        if (!strcmp(ext, exts[i])) return true;
+    return false;
+}
+
 /* CBZ pages kept, mirroring the manga-folder cap: the first 1024 in
  * natural order stay readable, the rest are reported truncated
  * instead of sizing unbounded page tables / counts. */

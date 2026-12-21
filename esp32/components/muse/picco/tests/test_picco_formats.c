@@ -334,6 +334,44 @@ int main(void)
         assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_CHAR);
     }
 
+    /* Block-tag newlines: <br><br> is a paragraph/scene break in
+     * older EPUBs without <p>, so each <br> adds one newline capped
+     * at a blank line; <hr> is a scene break outright. */
+    assert(picco_fmt_block_newlines("br", false, 0) == 1);
+    assert(picco_fmt_block_newlines("br", false, 1) == 2);
+    assert(picco_fmt_block_newlines("br", false, 2) == 2);   /* triple <br> capped */
+    assert(picco_fmt_block_newlines("BR", false, 1) == 2);
+    assert(picco_fmt_block_newlines("hr", false, 0) == 2);
+    assert(picco_fmt_block_newlines("p", true, 0) == 2);
+    assert(picco_fmt_block_newlines("h2", true, 0) == 2);
+    assert(picco_fmt_block_newlines("p", false, 0) == 1);
+    assert(picco_fmt_block_newlines("div", true, 0) == 1);
+    assert(picco_fmt_block_newlines(NULL, false, 0) == 1);
+
+    /* CBZ page names: every image ext the folder scan counts as a
+     * page must count inside a CBZ too, or gif/avif/heic pages are
+     * silently dropped and the chapter marks finished over pages
+     * never seen (renderable still refuses them -> truncated). */
+    assert(picco_cbz_is_image_name("001.jpg"));
+    assert(picco_cbz_is_image_name("ch/002.JPEG"));
+    assert(picco_cbz_is_image_name("003.png"));
+    assert(picco_cbz_is_image_name("004.webp"));
+    assert(picco_cbz_is_image_name("005.bmp"));
+    assert(picco_cbz_is_image_name("006.gif"));
+    assert(picco_cbz_is_image_name("007.avif"));
+    assert(picco_cbz_is_image_name("008.tif"));
+    assert(picco_cbz_is_image_name("009.tiff"));
+    assert(picco_cbz_is_image_name("010.heic"));
+    assert(picco_cbz_is_image_name("011.heif"));
+    assert(picco_cbz_is_image_name("012.raw"));
+    assert(!picco_cbz_is_image_name("ComicInfo.xml"));
+    assert(!picco_cbz_is_image_name("__MACOSX/._001.jpg"));
+    assert(!picco_cbz_is_image_name(".hidden.jpg"));
+    assert(!picco_cbz_is_image_name("ch/.001.jpg"));
+    assert(!picco_cbz_is_image_name("001.jpg.txt"));
+    assert(!picco_cbz_is_image_name("noext"));
+    assert(!picco_cbz_is_image_name(NULL));
+
     puts("all formats tests passed");
     return 0;
 }

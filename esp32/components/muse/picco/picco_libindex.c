@@ -152,9 +152,10 @@ static bool has_ext(const char *name, size_t len, const char *ext)
 
 static bool is_page_image(const char *name, size_t len)
 {
-    /* Same page set the manga reader scans (picco_reader.c), plus
-     * webp: a BMP/raw-page chapter used to be invisible to the
-     * index (search/favorites/counts) while opening fine. */
+    /* The page set the manga reader keeps (picco_reader.c): a
+     * BMP/raw-page chapter used to be invisible to the index
+     * (search/favorites/counts) while opening fine. WebP/GIF/AVIF
+     * pages stay out — the reader refuses them as unseen pages. */
     return has_ext(name, len, ".jpg") || has_ext(name, len, ".jpeg") ||
            has_ext(name, len, ".png") ||
            has_ext(name, len, ".bmp") || has_ext(name, len, ".raw");

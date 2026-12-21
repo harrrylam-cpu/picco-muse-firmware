@@ -488,10 +488,8 @@ static void html_to_text(const char *html, txt_t *t)
                     picco_fmt_pre_open(&pre);
                 }
             }
-            if (is_block_tag(name)) {
-                bool heading = (name[0] == 'h' && isdigit((unsigned char)name[1]));
-                txt_newline(t, (closing && (heading || strcasecmp(name, "p") == 0)) ? 2 : 1);
-            }
+            if (is_block_tag(name))
+                txt_newline(t, picco_fmt_block_newlines(name, closing, t->newlines));
             p = end + 1;
         } else if (*p == '&') {
             size_t used;
@@ -1227,15 +1225,7 @@ static int *s_cbz_pages; /* entry indexes, natural-sorted */
 static int s_cbz_count;
 static bool s_cbz_truncated;   /* pages past the cap, or kept pages that can never render */
 
-static bool is_image_name(const char *n)
-{
-    if (strstr(n, "__MACOSX")) return false;
-    const char *slash = strrchr(n, '/');
-    const char *base = slash ? slash + 1 : n;
-    if (base[0] == '.') return false;   /* hidden file, root included */
-    return has_ext(n, ".jpg") || has_ext(n, ".jpeg") || has_ext(n, ".png") || has_ext(n, ".webp") ||
-           has_ext(n, ".bmp");
-}
+static bool is_image_name(const char *n) { return picco_cbz_is_image_name(n); }
 
 #define natural_cmp picco_natural_cmp
 
