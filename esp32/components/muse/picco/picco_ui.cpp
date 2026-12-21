@@ -23987,15 +23987,15 @@ static void mine_timer_stop(void)
 }
 static void mine_pause(void) { mine_timer_stop(); }
 
-static void mine_save_best(void)
+static void mine_save_best_diff(int diff)
 {
     if (s_mine_no_save) return;
     char key[12];
-    snprintf(key, sizeof(key), "mine_b%d", s_mine_diff);
+    snprintf(key, sizeof(key), "mine_b%d", diff);
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_i32(h, key, s_mine_best[s_mine_diff]);
+        err = nvs_set_i32(h, key, s_mine_best[diff]);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
@@ -24003,6 +24003,7 @@ static void mine_save_best(void)
         ESP_LOGW("picco.hub", "mine best save failed: %s",
                  esp_err_to_name(err));
 }
+static void mine_save_best(void) { mine_save_best_diff(s_mine_diff); }
 static void mine_new_game(int diff)
 {
     s_mine_diff = diff;
@@ -24019,6 +24020,10 @@ static void mine_new_game(int diff)
 }
 static void open_mine(void)
 {
+    /* A best set while a load hiccup latched no_save lives only in RAM:
+     * once a clean re-read clears the latch, write back any RAM best
+     * that beats (or has no) stored value, or reboot loses it. */
+    int stored[3] = {0, 0, 0};
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -24028,16 +24033,24 @@ static void open_mine(void)
             snprintf(key, sizeof(key), "mine_b%d", d);
             int32_t v = 0;
             esp_err_t e = nvs_get_i32(h, key, &v);
-            if (e == ESP_OK && v > 0 && v < 100000 &&
-                (s_mine_best[d] == 0 || v < s_mine_best[d]))
-                s_mine_best[d] = (int)v;
-            else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND)
+            if (e == ESP_OK && v > 0 && v < 100000) {
+                stored[d] = (int)v;
+                if (s_mine_best[d] == 0 || v < s_mine_best[d])
+                    s_mine_best[d] = (int)v;
+            } else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND)
                 s_mine_no_save = true;
         }
         nvs_close(h);
-    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_mine_no_save = false; /* empty namespace: saving creates it */
+    } else {
         s_mine_no_save = true;
     }
+    if (!s_mine_no_save)
+        for (int d = 0; d < 3; d++)
+            if (s_mine_best[d] > 0 &&
+                (stored[d] == 0 || s_mine_best[d] < stored[d]))
+                mine_save_best_diff(d);
     if (!s_mine_started) mine_new_game(s_mine_diff);
     enter_page(HUB_MINE);
 }
