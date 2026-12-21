@@ -8,6 +8,7 @@
 
 #include "picco_formats.h"
 #include "picco_archive.h"
+#include "picco_heavy.h"
 #include "picco_hw.h"
 #include "picco_img_scale.h"
 #include "picco_textnorm.h"
@@ -20,18 +21,22 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <unistd.h>
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "miniz.h"
 #include "rom/tjpgd.h"
 
 static const char *TAG = "picco.fmt";
 
-#define CACHE_DIR "/sdcard/.picco_cache"
+#ifndef CACHE_DIR
+#define CACHE_DIR "/sdcard/.picco_cache"   /* host fixture test overrides */
+#endif
 #define PAGE_W 480
 #define PAGE_H 800
 
@@ -196,12 +201,15 @@ typedef struct {
     int images;
     bool pictures_capped;  /* PICTURES_MAX hit: later pictures dropped, say so in the text */
     int64_t deadline_us;   /* conversion budget: a pathological book errors, never wedges */
-    bool aborted;          /* deadline hit mid-conversion */
+    bool aborted;          /* deadline/stop hit mid-conversion */
+    volatile bool *stop;   /* background conversion cancel (book closed/switched) */
+    bool stop_hit;         /* aborted because *stop, not the deadline */
 } txt_t;
 
 #define CONVERT_BUDGET_US (45LL * 1000000LL)
 static bool txt_expired(txt_t *t)
 {
+    if (t->stop && *t->stop) { t->aborted = true; t->stop_hit = true; }
     if (t->deadline_us && esp_timer_get_time() > t->deadline_us) t->aborted = true;
     return t->aborted;
 }
@@ -625,216 +633,793 @@ static void join_path(const char *dir, const char *href, char *out, size_t cap)
     strlcpy(out, norm, cap);
 }
 
-static esp_err_t epub_to_text(const char *src, const char *dst)
-{
+static esp_err_t pdf_to_text(const char *src, const char *dst);
+
+/* ─── Progressive EPUB conversion ──────────────────────────────────────────
+ * Harry 2026-12-21: a book opens on its first/current chapter and the
+ * rest converts in the background; resuming halfway never reconverts
+ * earlier chapters. Each spine item converts into a staging file and
+ * is appended to <cache>.prog only whole, then committed by a state
+ * line appended to <cache>.meta (picco_epub_prog.h). <cache>.txt is
+ * renamed into place only at completion, preserving the invariant
+ * that an existing .txt cache is the whole book. Switching away sets
+ * *stop: the staged chapter is discarded, committed chapters stay,
+ * and the next open resumes from next_spine. */
+
+typedef struct {
     picco_zip_t z;
-    esp_err_t err = picco_zip_open(&z, src);
+    uint8_t *opf;
+    manifest_t *man;
+    int mcount;
+    bool manifest_capped;
+    int spine_total;
+    const char *spine_cursor;   /* itemref tag at cursor_idx */
+    int cursor_idx;
+    char opf_dir[256];
+    char dst[96];       /* <cache>.txt: complete book only */
+    char prog[112];     /* <cache>.txt.prog: converted prefix */
+    char meta[112];     /* <cache>.txt.meta: state journal */
+    char staging[112];  /* <cache>.txt.chap: one chapter being converted */
+    char img_base[64];  /* picture prefix, from dst so IMG lines survive rename */
+    picco_epub_prog_t st;
+    const char *src;
+} epub_sess_t;
+
+static void epub_cache_paths(const char *src, char *dst, size_t dst_cap,
+                             char *prog, size_t prog_cap,
+                             char *meta, size_t meta_cap,
+                             char *staging, size_t staging_cap)
+{
+    struct stat st;
+    size_t size = 0;
+    long mtime = 0;
+    if (stat(src, &st) == 0) {
+        size = (size_t)st.st_size;
+        mtime = (long)st.st_mtime;
+    }
+    cache_path_for(src, size, mtime, dst, dst_cap);
+    if (prog) { strlcpy(prog, dst, prog_cap); strlcat(prog, ".prog", prog_cap); }
+    if (meta) { strlcpy(meta, dst, meta_cap); strlcat(meta, ".meta", meta_cap); }
+    if (staging) { strlcpy(staging, dst, staging_cap); strlcat(staging, ".chap", staging_cap); }
+}
+
+static void epub_info_fill(const picco_epub_prog_t *st, bool complete,
+                           picco_fmt_prog_info_t *info)
+{
+    if (!info) return;
+    memset(info, 0, sizeof(*info));
+    info->complete = complete;
+    info->partial = !complete;
+    info->stalled = !complete && st &&
+                    st->attempts >= PICCO_EPUB_PROG_MAX_ATTEMPTS &&
+                    st->next_spine < st->spine_total;
+    info->converted_bytes = st ? st->bytes : 0;
+    info->est_total = st ? picco_epub_prog_est_total(st) : 0;
+    if (complete) info->est_total = info->converted_bytes;
+    info->spine_done = st ? st->next_spine : 0;
+    info->spine_total = st ? st->spine_total : 0;
+}
+
+/* Read the meta journal: last valid state line wins, chapter marks
+ * collected in order. False when no valid state line exists. */
+static bool epub_meta_load(const char *meta, picco_epub_prog_t *st,
+                           uint32_t *chaps, int chap_cap, int *chap_n)
+{
+    if (chap_n) *chap_n = 0;
+    FILE *f = fopen(meta, "rb");
+    if (!f) return false;
+    bool have = false;
+    int n = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        picco_epub_prog_t parsed;
+        uint32_t off;
+        if (picco_epub_prog_parse(line, &parsed)) {
+            *st = parsed;
+            have = true;
+        } else if (picco_epub_prog_parse_chap(line, &off)) {
+            if (chaps && n < chap_cap &&
+                (n == 0 || off > chaps[n - 1]))
+                chaps[n++] = off;
+        }
+        /* Anything else (torn tail, junk) is ignored: the previous
+         * valid state stands and one chapter reconverts. */
+    }
+    fclose(f);
+    if (have && chaps) {
+        /* A mark at/past the committed bytes belongs to a chapter
+         * whose state line never landed: drop it and any after. */
+        while (n > 0 && chaps[n - 1] >= st->bytes) n--;
+    }
+    if (chap_n) *chap_n = n;
+    return have;
+}
+
+/* Append the chapter mark (when chap_offset >= 0) and state line in
+ * one write: crash between the .prog append and here rolls back one
+ * chapter, whose bytes the reconversion overwrites. */
+static bool epub_meta_append(const char *meta, const picco_epub_prog_t *st,
+                             long chap_offset)
+{
+    char buf[384];
+    int n = 0;
+    if (chap_offset >= 0)
+        n = snprintf(buf, sizeof(buf), "C %ld\n", chap_offset);
+    int m = picco_epub_prog_format(st, buf + n, sizeof(buf) - (size_t)n);
+    if (m <= 0) return false;
+    n += m;
+    FILE *f = fopen(meta, "ab");
+    if (!f) return false;
+    bool ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) ESP_LOGW(TAG, "EPUB meta append failed for %s", meta);
+    return ok;
+}
+
+/* Existing partial state, validated against the .prog file. A meta
+ * without its prog (or vice versa), or a prog shorter than the
+ * committed bytes, is corrupt: discard both and start fresh rather
+ * than serve a torn book. */
+static bool epub_partial_load(epub_sess_t *s)
+{
+    picco_epub_prog_t st;
+    memset(&st, 0, sizeof(st));
+    bool have_meta = epub_meta_load(s->meta, &st, NULL, 0, NULL);
+    struct stat pst;
+    bool have_prog = stat(s->prog, &pst) == 0 && S_ISREG(pst.st_mode);
+    if (have_meta && (st.bytes == 0 || (have_prog && pst.st_size >= (long)st.bytes))) {
+        s->st = st;
+        return st.bytes > 0 || st.next_spine > 0;
+    }
+    if (have_meta || have_prog) {
+        ESP_LOGW(TAG, "EPUB %s: discarding corrupt partial cache", s->src);
+        remove(s->prog);
+        remove(s->meta);
+    }
+    memset(&s->st, 0, sizeof(s->st));
+    return false;
+}
+
+static void epub_sess_close(epub_sess_t *s)
+{
+    if (!s) return;
+    free(s->opf);
+    free(s->man);
+    picco_zip_close(&s->z);
+    free(s);
+}
+
+/* Zip, DRM check, container, OPF, manifest, spine count. */
+static esp_err_t epub_sess_open(epub_sess_t *s)
+{
+    esp_err_t err = picco_zip_open(&s->z, s->src);
     if (err != ESP_OK) return err;
-
     err = ESP_FAIL;
-    uint8_t *container = NULL, *opf = NULL;
-    manifest_t *man = NULL;
-    FILE *out = NULL;
-    char part[160] = {0};
+    uint8_t *container = NULL;
 
-    int ei = picco_zip_find(&z, "META-INF/encryption.xml");
+    int ei = picco_zip_find(&s->z, "META-INF/encryption.xml");
     if (ei >= 0) {
         /* Font obfuscation also writes encryption.xml but leaves the
          * text readable; only real content encryption is DRM. */
         size_t enc_len = 0;
-        uint8_t *enc = picco_zip_extract(&z, ei, &enc_len);
+        uint8_t *enc = picco_zip_extract(&s->z, ei, &enc_len);
         enc = xml_to_utf8(enc, enc_len);
         bool font_only = enc && picco_fmt_encryption_font_only((const char *)enc);
         free(enc);
         if (!font_only) {
-            ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", src);
+            ESP_LOGW(TAG, "EPUB %s: DRM/encrypted, cannot open", s->src);
             goto done;
         }
     }
-    int ci = picco_zip_find(&z, "META-INF/container.xml");
-    if (ci < 0) { ESP_LOGW(TAG, "EPUB %s: no META-INF/container.xml", src); goto done; }
+    int ci = picco_zip_find(&s->z, "META-INF/container.xml");
+    if (ci < 0) { ESP_LOGW(TAG, "EPUB %s: no META-INF/container.xml", s->src); goto done; }
     size_t container_len = 0;
-    container = picco_zip_extract(&z, ci, &container_len);
+    container = picco_zip_extract(&s->z, ci, &container_len);
     container = xml_to_utf8(container, container_len);
-    if (!container) { ESP_LOGW(TAG, "EPUB %s: container.xml didn't unpack", src); goto done; }
+    if (!container) { ESP_LOGW(TAG, "EPUB %s: container.xml didn't unpack", s->src); goto done; }
 
     char opf_path[256] = {0};
     const char *rf = find_tag((const char *)container, "rootfile");
     if (!rf || !tag_attr(rf, tag_end(rf) ? tag_end(rf) : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
-        { ESP_LOGW(TAG, "EPUB %s: no <rootfile full-path> in container.xml", src); goto done; }
+        { ESP_LOGW(TAG, "EPUB %s: no <rootfile full-path> in container.xml", s->src); goto done; }
 
     {   /* full-path may be percent-encoded ("OEBPS/my%20book.opf") */
         char decoded[256];
         join_path("", opf_path, decoded, sizeof(decoded));
         strlcpy(opf_path, decoded, sizeof(opf_path));
     }
-    ESP_LOGI(TAG, "EPUB package: %s", opf_path);
     free(container); container = NULL;   /* peak RAM: one XML at a time */
-    int oi = picco_zip_find(&z, opf_path);
-    if (oi < 0) { ESP_LOGW(TAG, "EPUB %s: the package file named in container.xml isn't in the book", src); goto done; }
+    int oi = picco_zip_find(&s->z, opf_path);
+    if (oi < 0) { ESP_LOGW(TAG, "EPUB %s: the package file named in container.xml isn't in the book", s->src); goto done; }
     size_t opf_len = 0;
-    opf = picco_zip_extract(&z, oi, &opf_len);
-    opf = xml_to_utf8(opf, opf_len);
-    if (!opf) { ESP_LOGW(TAG, "EPUB %s: the package file didn't unpack", src); goto done; }
+    s->opf = picco_zip_extract(&s->z, oi, &opf_len);
+    s->opf = xml_to_utf8(s->opf, opf_len);
+    if (!s->opf) { ESP_LOGW(TAG, "EPUB %s: the package file didn't unpack", s->src); goto done; }
 
-    char opf_dir[256];
-    path_dir(opf_path, opf_dir, sizeof(opf_dir));
+    path_dir(opf_path, s->opf_dir, sizeof(s->opf_dir));
 
     /* Size the manifest to this book, not the 2000-item worst case
      * (~480 KB): that calloc was the OOM opening ordinary novels
      * when PSRAM was fragmented. Count <item tags first. */
     int man_cap = 16;
-    for (const char *p = find_tag((const char *)opf, "item"); p && man_cap < EPUB_MAX_ITEMS;
+    for (const char *p = find_tag((const char *)s->opf, "item"); p && man_cap < EPUB_MAX_ITEMS;
          p = find_tag(p + 1, "item")) man_cap++;
-    man = (manifest_t *)heap_caps_calloc((size_t)man_cap, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!man) { ESP_LOGW(TAG, "EPUB %s: out of memory (manifest)", src); goto done; }
-    int mcount = 0;
-    bool manifest_capped = false;
-    for (const char *p = find_tag((const char *)opf, "item"); p;
+    s->man = (manifest_t *)heap_caps_calloc((size_t)man_cap, sizeof(manifest_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s->man) { ESP_LOGW(TAG, "EPUB %s: out of memory (manifest)", s->src); err = ESP_ERR_NO_MEM; goto done; }
+    for (const char *p = find_tag((const char *)s->opf, "item"); p;
          p = find_tag(p + 1, "item")) {
-        if (mcount >= man_cap) { manifest_capped = man_cap >= EPUB_MAX_ITEMS; break; }
+        if (s->mcount >= man_cap) { s->manifest_capped = man_cap >= EPUB_MAX_ITEMS; break; }
         const char *end = tag_end(p);
         if (!end) break;
-        if (tag_attr(p, end, "id", man[mcount].id, sizeof(man[mcount].id)) &&
-            tag_attr(p, end, "href", man[mcount].href, sizeof(man[mcount].href))) {
-            tag_attr(p, end, "media-type", man[mcount].type, sizeof(man[mcount].type));
-            mcount++;
+        if (tag_attr(p, end, "id", s->man[s->mcount].id, sizeof(s->man[s->mcount].id)) &&
+            tag_attr(p, end, "href", s->man[s->mcount].href, sizeof(s->man[s->mcount].href))) {
+            tag_attr(p, end, "media-type", s->man[s->mcount].type, sizeof(s->man[s->mcount].type));
+            s->mcount++;
         }
+    }
+    s->spine_total = 0;
+    for (const char *p = find_tag((const char *)s->opf, "itemref"); p;
+         p = find_tag(p + 1, "itemref"))
+        s->spine_total++;
+    s->spine_cursor = find_tag((const char *)s->opf, "itemref");
+    s->cursor_idx = 0;
+
+    {   /* pictures go next to the final text cache: <cache name>_<n>.pim,
+         * so IMG lines stay valid when .prog renames to .txt */
+        const char *dot = strrchr(s->dst, '.');
+        size_t n = dot ? (size_t)(dot - s->dst) : strlen(s->dst);
+        if (n >= sizeof(s->img_base)) n = sizeof(s->img_base) - 1;
+        memcpy(s->img_base, s->dst, n);
+        s->img_base[n] = '\0';
+    }
+    err = ESP_OK;
+done:
+    free(container);
+    return err;
+}
+
+/* The itemref tag for spine index idx, advancing the cursor. */
+static const char *epub_spine_tag(epub_sess_t *s, int idx)
+{
+    if (idx < s->cursor_idx) {   /* rewound (shouldn't happen): rescan */
+        s->spine_cursor = find_tag((const char *)s->opf, "itemref");
+        s->cursor_idx = 0;
+    }
+    while (s->spine_cursor && s->cursor_idx < idx) {
+        s->spine_cursor = find_tag(s->spine_cursor + 1, "itemref");
+        s->cursor_idx++;
+    }
+    return s->cursor_idx == idx ? s->spine_cursor : NULL;
+}
+
+typedef enum {
+    EPUB_ITEM_COMMITTED = 0,
+    EPUB_ITEM_FINALIZE,     /* committed, but finalize truncated now */
+    EPUB_ITEM_CAP,          /* size cap hit before this item */
+    EPUB_ITEM_DEADLINE,
+    EPUB_ITEM_STOP,
+    EPUB_ITEM_IOERR,
+} epub_item_result_t;
+
+/* Append the staging file to .prog at the committed offset,
+ * overwriting any torn tail from a crashed attempt. */
+static bool epub_append_staging(epub_sess_t *s, size_t *appended)
+{
+    *appended = 0;
+    struct stat sst;
+    if (stat(s->staging, &sst) != 0) return false;
+    if (sst.st_size == 0) return true;
+    FILE *in = fopen(s->staging, "rb");
+    if (!in) return false;
+    FILE *out = fopen(s->prog, "r+b");
+    if (!out) out = fopen(s->prog, "wb");
+    bool ok = out && fseek(out, (long)s->st.bytes, SEEK_SET) == 0;
+    char buf[2048];
+    size_t total = 0;
+    while (ok) {
+        size_t r = fread(buf, 1, sizeof(buf), in);
+        if (r == 0) {
+            if (ferror(in)) ok = false;
+            break;
+        }
+        if (fwrite(buf, 1, r, out) != r) { ok = false; break; }
+        total += r;
+    }
+    if (out && fclose(out) != 0) ok = false;
+    fclose(in);
+    if (ok) {
+        *appended = total;
+        /* Drop a torn tail longer than this chapter: the reader
+         * trusts meta bytes, but finalize renames the file whole. */
+        truncate(s->prog, (off_t)(s->st.bytes + total));
+    }
+    return ok;
+}
+
+/* Convert spine item st.next_spine into staging and commit it.
+ * allow_partial_finalize: first-chunk conversion of a book whose
+ * first chapter alone busts the budget keeps the partial chapter
+ * as a truncated whole book, as the old whole conversion did. */
+static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
+                                           volatile bool *stop,
+                                           bool allow_partial_finalize)
+{
+    if (s->st.chars > 4u * 1024u * 1024u || s->st.extracted > 48u * 1024u * 1024u)
+        return EPUB_ITEM_CAP;   /* reader/book caps preserved */
+    const char *p = epub_spine_tag(s, s->st.next_spine);
+    if (!p) {   /* spine shrank under us: treat as exhausted */
+        s->st.next_spine = s->st.spine_total;
+        return EPUB_ITEM_COMMITTED;
+    }
+    const char *end = tag_end(p);
+    if (!end) {
+        s->st.next_spine = s->st.spine_total;
+        return EPUB_ITEM_COMMITTED;
     }
 
     mkdir(CACHE_DIR, 0775);
-    if (!part_path_for(dst, part, sizeof(part))) goto done;
-    out = fopen(part, "wb");
-    if (!out) { ESP_LOGW(TAG, "EPUB %s: couldn't write the text cache", src); goto done; }
-    txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &z,
-               .deadline_us = esp_timer_get_time() + CONVERT_BUDGET_US};
-    {   /* pictures go next to the text cache: <cache name>_<n>.pim */
-        const char *dot = strrchr(dst, '.');
-        size_t n = dot ? (size_t)(dot - dst) : strlen(dst);
-        if (n >= sizeof(t.img_base)) n = sizeof(t.img_base) - 1;
-        memcpy(t.img_base, dst, n);
-        t.img_base[n] = '\0';
-    }
+    FILE *out = fopen(s->staging, "wb");
+    if (!out) return EPUB_ITEM_IOERR;
+    txt_t t = {.out = out, .newlines = 2, .space = true, .zip = &s->z,
+               .images = s->st.images, .deadline_us = deadline_us,
+               .stop = stop};
+    strlcpy(t.img_base, s->img_base, sizeof(t.img_base));
 
-    int chapters = 0;
-    int spine_missing = 0;
+    bool chapter = false;      /* a \f mark + content was staged */
+    int missing = 0;
     size_t extracted = 0;
-    for (const char *p = find_tag((const char *)opf, "itemref"); p; p = find_tag(p + 1, "itemref")) {
-        if (txt_expired(&t)) break;
-        if (t.chars > 4 * 1024 * 1024) { t.aborted = true; break; }   /* reader loads 4 MB; note the truncation */
-        if (extracted > 48 * 1024 * 1024) { t.aborted = true; break; }   /* zip-bomb guard */
-        const char *end = tag_end(p);
-        if (!end) break;
-        char idref[128], linear[8] = {0};
-        if (!tag_attr(p, end, "idref", idref, sizeof(idref))) {
-            /* An idref that is present but unparseable (over-long)
-             * is a missing chapter, not a silent skip: the partial
-             * book was cached as whole with no truncation note. */
-            if (ci_find(p, "idref") && ci_find(p, "idref") < end) spine_missing++;
-            continue;
-        }
-        if (tag_attr(p, end, "linear", linear, sizeof(linear)) && strcmp(linear, "no") == 0) continue;
+    char idref[128], linear[8] = {0};
+    if (!tag_attr(p, end, "idref", idref, sizeof(idref))) {
+        /* An idref that is present but unparseable (over-long) is a
+         * missing chapter, not a silent skip. */
+        if (ci_find(p, "idref") && ci_find(p, "idref") < end) missing = 1;
+    } else if (tag_attr(p, end, "linear", linear, sizeof(linear)) &&
+               strcmp(linear, "no") == 0) {
+        /* Non-linear spine item: not part of the reading order. */
+    } else {
         bool matched = false;
-        for (int m = 0; m < mcount; ++m) {
-            if (strcmp(man[m].id, idref) != 0) continue;
+        for (int m = 0; m < s->mcount; ++m) {
+            if (strcmp(s->man[m].id, idref) != 0) continue;
             matched = true;
-            if (strncasecmp(man[m].type, "image/", 6) == 0 ||
-                has_ext(man[m].href, ".jpg") || has_ext(man[m].href, ".jpeg") ||
-                has_ext(man[m].href, ".png")) {
-                /* Fixed-layout (manga) EPUB: the spine item IS the page.
-                 * Running it through html_to_text turned JPEG bytes into
-                 * a chapter of garbage. */
-                strlcpy(t.chap_dir, opf_dir, sizeof(t.chap_dir));
+            if (strncasecmp(s->man[m].type, "image/", 6) == 0 ||
+                has_ext(s->man[m].href, ".jpg") || has_ext(s->man[m].href, ".jpeg") ||
+                has_ext(s->man[m].href, ".png")) {
+                /* Fixed-layout (manga) EPUB: the spine item IS the page. */
+                strlcpy(t.chap_dir, s->opf_dir, sizeof(t.chap_dir));
                 fputc('\f', out);
-                if (!epub_picture(&t, man[m].href)) {
-                    /* A page that can't show (WebP/progressive/capped)
-                     * still holds its place in the book, named. */
-                    const char *base = strrchr(man[m].href, '/');
+                if (!epub_picture(&t, s->man[m].href)) {
+                    /* A page that can't show still holds its place, named. */
+                    const char *base = strrchr(s->man[m].href, '/');
                     fprintf(out, "[Page image couldn't be shown: %s]\n",
-                            base ? base + 1 : man[m].href);
+                            base ? base + 1 : s->man[m].href);
                     t.newlines = 1;
                     t.space = true;
-                    t.chars += 40;   /* placeholder is content: an all-WebP book still opens */
+                    t.chars += 40;   /* placeholder is content */
                 }
-                chapters++;
+                chapter = true;
                 break;
             }
             char full[288];
-            join_path(opf_dir, man[m].href, full, sizeof(full));
-            int hi = picco_zip_find(&z, full);
+            join_path(s->opf_dir, s->man[m].href, full, sizeof(full));
+            int hi = picco_zip_find(&s->z, full);
             if (hi < 0) {
                 ESP_LOGW(TAG, "EPUB chapter not in the book: %s", full);
-                spine_missing++;
+                missing = 1;
                 break;
             }
             size_t html_len = 0;
-            uint8_t *html = picco_zip_extract(&z, hi, &html_len);
-            extracted += html_len;
+            uint8_t *html = picco_zip_extract(&s->z, hi, &html_len);
+            extracted = html_len;
             html = xml_to_utf8(html, html_len);
             if (!html) {
                 ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
-                spine_missing++;
+                missing = 1;
+                break;
             }
-            if (html) {
-                path_dir(full, t.chap_dir, sizeof(t.chap_dir));
-                fputc('\f', out);   /* chapter mark: the reader's long-press jumps here */
-                html_to_text((const char *)html, &t);
-                txt_newline(&t, 2);
-                free(html);
-                chapters++;
-            }
+            path_dir(full, t.chap_dir, sizeof(t.chap_dir));
+            fputc('\f', out);   /* chapter mark: long-press jumps here */
+            html_to_text((const char *)html, &t);
+            free(html);
+            chapter = true;
             break;
         }
-        if (!matched) spine_missing++;
+        if (!matched) missing = 1;
     }
-    ESP_LOGI(TAG, "EPUB %s: %d manifest items, %d chapters, %u chars, %d pictures", src, mcount, chapters,
-             (unsigned)t.chars, t.images);
-    if (t.aborted && (chapters > 0 || t.chars > 500 || t.images > 0)) {
-        /* Keep the partial conversion (marked in the text): a large/slow
-         * book opens truncated instead of failing every tap forever. */
-        ESP_LOGW(TAG, "EPUB %s: budget exceeded, keeping partial (%d chapters, %u chars)", src, chapters,
-                 (unsigned)t.chars);
-        txt_newline(&t, 2);
-        fprintf(out, "[Truncated: this book was too large to convert fully on the Picco.]\n");
-        err = ESP_OK;
-    } else if (t.aborted) {
-        ESP_LOGW(TAG, "EPUB %s: conversion budget exceeded (%d chapters, %u chars)", src, chapters,
-                 (unsigned)t.chars);
-        err = ESP_ERR_TIMEOUT;
+    if (chapter) txt_newline(&t, 2);   /* every chapter ends alike, so the
+                                          next staged chapter starts from a
+                                          known newline state */
+    bool werr = ferror(out) != 0;
+    if (fclose(out) != 0) werr = true;
+    if (werr) { remove(s->staging); return EPUB_ITEM_IOERR; }
+
+    if (t.aborted && !(allow_partial_finalize && !t.stop_hit &&
+                       chapter && t.chars > 500)) {
+        /* Discard the staged chapter whole: committed chapters and
+         * the saved place are untouched, reconversion retries it. */
+        remove(s->staging);
+        return t.stop_hit ? EPUB_ITEM_STOP : EPUB_ITEM_DEADLINE;
+    }
+
+    size_t appended = 0;
+    long chap_offset = chapter ? (long)s->st.bytes : -1;
+    if (!epub_append_staging(s, &appended)) {
+        remove(s->staging);
+        return EPUB_ITEM_IOERR;
+    }
+    remove(s->staging);
+    s->st.bytes += (uint32_t)appended;
+    s->st.chars += (uint32_t)t.chars;
+    s->st.extracted += (uint32_t)extracted;
+    s->st.images = t.images;
+    if (t.pictures_capped) s->st.pictures_capped = true;
+    if (chapter) s->st.chapters++;
+    s->st.spine_missing += missing;
+    s->st.next_spine++;
+    s->st.attempts = 0;
+    epub_meta_append(s->meta, &s->st, chap_offset);
+    return t.aborted ? EPUB_ITEM_FINALIZE : EPUB_ITEM_COMMITTED;
+}
+
+/* Finish conversion: truncation notes, exact-size rename to .txt,
+ * final state line. The rename lands before the complete state
+ * line, so a crash between them still reads as a complete book. */
+static esp_err_t epub_finalize(epub_sess_t *s, bool too_large)
+{
+    if (s->st.chapters == 0 || (s->st.chars == 0 && s->st.images == 0)) {
+        ESP_LOGW(TAG, "EPUB %s: no readable chapters (%d missing)",
+                 s->src, s->st.spine_missing);
+        remove(s->prog);
+        remove(s->meta);
+        remove(s->staging);
+        return ESP_FAIL;
+    }
+    char notes[256];
+    notes[0] = '\0';
+    if (too_large) {
+        strlcat(notes, "\n\n[Truncated: this book was too large to convert fully on the Picco.]\n",
+                sizeof(notes));
     } else {
-        err = (chapters > 0 && (t.chars > 0 || t.images > 0)) ? ESP_OK : ESP_FAIL;   /* picture-only books count */
-        if (err == ESP_OK && spine_missing > 0) {
-            /* Missing/failed spine chapters were silently dropped and
-             * the partial book cached as whole (false end = finished). */
-            txt_newline(&t, 2);
-            fprintf(out, "[Truncated: %d chapter%s couldn't be read from this book.]\n",
-                    spine_missing, spine_missing == 1 ? "" : "s");
+        if (s->st.spine_missing > 0) {
+            char line[128];
+            snprintf(line, sizeof(line),
+                     "\n\n[Truncated: %d chapter%s couldn't be read from this book.]\n",
+                     s->st.spine_missing, s->st.spine_missing == 1 ? "" : "s");
+            strlcat(notes, line, sizeof(notes));
         }
-        if (err == ESP_OK && (t.pictures_capped || manifest_capped)) {
-            /* Caps dropped content silently before: say so in the book. */
-            txt_newline(&t, 2);
-            fprintf(out, "[Truncated: this book has more %s than fit on the Picco.]\n",
-                    manifest_capped ? "content" : "pictures");
+        if (s->st.pictures_capped || s->st.manifest_capped) {
+            char line[128];
+            snprintf(line, sizeof(line),
+                     "\n\n[Truncated: this book has more %s than fit on the Picco.]\n",
+                     s->st.manifest_capped ? "content" : "pictures");
+            strlcat(notes, line, sizeof(notes));
+        }
+    }
+    if (notes[0]) {
+        FILE *out = fopen(s->prog, "r+b");
+        if (!out) out = fopen(s->prog, "wb");
+        bool ok = out && fseek(out, (long)s->st.bytes, SEEK_SET) == 0 &&
+                  fwrite(notes, 1, strlen(notes), out) == strlen(notes);
+        if (out && fclose(out) != 0) ok = false;
+        if (!ok) return ESP_FAIL;   /* partial stands; retry finalizes */
+        s->st.bytes += (uint32_t)strlen(notes);
+    }
+    truncate(s->prog, (off_t)s->st.bytes);
+    struct stat dst_st;
+    if (stat(s->dst, &dst_st) == 0 && dst_st.st_size > 0) {
+        remove(s->prog);   /* someone completed it already */
+    } else if (rename(s->prog, s->dst) != 0) {
+        /* FAT rename trouble: exact copy via .part, as before. */
+        char part[160];
+        if (!part_path_for(s->dst, part, sizeof(part))) return ESP_FAIL;
+        FILE *in = fopen(s->prog, "rb");
+        FILE *out = fopen(part, "wb");
+        bool ok = in && out;
+        char buf[2048];
+        size_t left = s->st.bytes;
+        while (ok && left > 0) {
+            size_t want = left < sizeof(buf) ? left : sizeof(buf);
+            size_t r = fread(buf, 1, want, in);
+            if (r == 0 || fwrite(buf, 1, r, out) != r) { ok = false; break; }
+            left -= r;
+        }
+        if (in) fclose(in);
+        if (out && fclose(out) != 0) ok = false;
+        if (!ok || !commit_part(part, s->dst)) {
+            remove(part);
+            return ESP_FAIL;
+        }
+        remove(s->prog);
+    }
+    remove(s->staging);
+    s->st.complete = true;
+    s->st.next_spine = s->st.spine_total;
+    s->st.attempts = 0;
+    epub_meta_append(s->meta, &s->st, -1);
+    ESP_LOGI(TAG, "EPUB %s: converted %d chapters, %lu chars, %d pictures",
+             s->src, s->st.chapters, (unsigned long)s->st.chars, s->st.images);
+    return ESP_OK;
+}
+
+typedef enum { EPUB_MODE_INITIAL, EPUB_MODE_REST } epub_mode_t;
+
+static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
+                                    size_t cover_offset,
+                                    volatile bool *stop, bool urgent,
+                                    void (*progress)(void *,
+                                                     const picco_fmt_prog_info_t *),
+                                    void *ctx,
+                                    char *out_path, size_t out_cap,
+                                    picco_fmt_prog_info_t *info)
+{
+    epub_sess_t *s = (epub_sess_t *)heap_caps_calloc(
+        1, sizeof(epub_sess_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s) return ESP_ERR_NO_MEM;
+    s->src = src;
+    epub_cache_paths(src, s->dst, sizeof(s->dst), s->prog, sizeof(s->prog),
+                     s->meta, sizeof(s->meta), s->staging, sizeof(s->staging));
+
+    struct stat dst_st;
+    if (stat(s->dst, &dst_st) == 0 && S_ISREG(dst_st.st_mode) &&
+        dst_st.st_size > 0) {
+        /* Complete cache: the whole book, as before. Meta (when the
+         * progressive converter wrote it) adds spine counts. */
+        picco_epub_prog_t st;
+        memset(&st, 0, sizeof(st));
+        epub_meta_load(s->meta, &st, NULL, 0, NULL);
+        st.bytes = (uint32_t)dst_st.st_size;
+        if (st.spine_total > 0) st.next_spine = st.spine_total;
+        epub_info_fill(&st, true, info);
+        if (out_path) strlcpy(out_path, s->dst, out_cap);
+        free(s);
+        return ESP_OK;
+    }
+
+    bool had_partial = epub_partial_load(s);
+    esp_err_t err = epub_sess_open(s);
+    if (err != ESP_OK) {
+        epub_sess_close(s);
+        return err;
+    }
+    if (s->st.spine_total > 0 && s->st.spine_total != s->spine_total) {
+        /* Same path/size/mtime, different book: the partial prefix
+         * belongs to another spine. Start over. */
+        ESP_LOGW(TAG, "EPUB %s: spine changed, discarding partial", src);
+        remove(s->prog);
+        remove(s->meta);
+        memset(&s->st, 0, sizeof(s->st));
+        had_partial = false;
+    }
+    s->st.spine_total = s->spine_total;
+    if (s->manifest_capped) s->st.manifest_capped = true;
+    mkdir(CACHE_DIR, 0775);
+    remove(s->staging);   /* a crashed attempt's staged chapter */
+
+    err = ESP_OK;
+    bool finalized = false;
+    if (s->st.next_spine >= s->st.spine_total) {
+        err = epub_finalize(s, false);   /* crashed just before finalize */
+        finalized = err == ESP_OK;
+    } else if (mode == EPUB_MODE_INITIAL) {
+        /* Cover only a pre-existing partial (torn rollback): a fresh
+         * book with a stale saved place converts its first chunk,
+         * not half the book synchronously. */
+        size_t cover = had_partial ? cover_offset : 0;
+        int64_t deadline = esp_timer_get_time() + CONVERT_BUDGET_US;
+        while (!picco_epub_prog_initial_enough(&s->st, cover) &&
+               s->st.next_spine < s->st.spine_total) {
+            epub_item_result_t r = epub_convert_one(
+                s, deadline, stop, s->st.chapters == 0);
+            if (r == EPUB_ITEM_COMMITTED) {
+                if (progress) {
+                    picco_fmt_prog_info_t pi;
+                    epub_info_fill(&s->st, false, &pi);
+                    progress(ctx, &pi);
+                }
+                continue;
+            }
+            if (r == EPUB_ITEM_CAP || r == EPUB_ITEM_FINALIZE) {
+                err = epub_finalize(s, true);
+                finalized = err == ESP_OK;
+            } else if (r == EPUB_ITEM_IOERR) {
+                err = ESP_FAIL;
+            } else if (s->st.chapters == 0 && s->st.bytes == 0) {
+                err = ESP_ERR_TIMEOUT;   /* nothing readable yet */
+            }
+            /* Deadline/stop with chapters committed: open the partial
+             * prefix now; background conversion continues it. */
+            break;
+        }
+        if (err == ESP_OK && !finalized &&
+            s->st.next_spine >= s->st.spine_total) {
+            err = epub_finalize(s, false);
+            finalized = err == ESP_OK;
+        }
+    } else {   /* EPUB_MODE_REST: background / on-demand extension */
+        if (s->st.attempts >= PICCO_EPUB_PROG_MAX_ATTEMPTS && !urgent) {
+            epub_info_fill(&s->st, false, info);   /* stalled */
+            if (out_path) strlcpy(out_path, s->prog, out_cap);
+            epub_sess_close(s);
+            return ESP_OK;
+        }
+        if (urgent && s->st.attempts > 0) {
+            s->st.attempts = 0;   /* Harry tapped Next: retry for real */
+            epub_meta_append(s->meta, &s->st, -1);
+        }
+        while (s->st.next_spine < s->st.spine_total &&
+               !(stop && *stop)) {
+            /* One heavy job at a time: background conversion yields
+             * to sync/dash/etc. Urgent (Harry waiting at the end)
+             * converts through; reading outranks the slot. */
+            while (!urgent && picco_heavy_owner() != PICCO_HEAVY_NONE &&
+                   !(stop && *stop))
+                vTaskDelay(pdMS_TO_TICKS(250));
+            if (stop && *stop) break;
+            /* Persist the attempt before converting: a chapter that
+             * crashes the converter must not crash-loop every open. */
+            s->st.attempts++;
+            epub_meta_append(s->meta, &s->st, -1);
+            int64_t deadline = esp_timer_get_time() +
+                (urgent ? 3 * CONVERT_BUDGET_US : CONVERT_BUDGET_US);
+            epub_item_result_t r = epub_convert_one(s, deadline, stop, false);
+            if (r == EPUB_ITEM_COMMITTED) {
+                if (progress) {
+                    picco_fmt_prog_info_t pi;
+                    epub_info_fill(&s->st, false, &pi);
+                    progress(ctx, &pi);
+                }
+                if (!urgent) vTaskDelay(pdMS_TO_TICKS(30));
+                continue;
+            }
+            if (r == EPUB_ITEM_CAP) {
+                err = epub_finalize(s, true);
+                finalized = err == ESP_OK;
+            } else if (r == EPUB_ITEM_STOP) {
+                s->st.attempts = 0;   /* clean switch-away, not a failure */
+                epub_meta_append(s->meta, &s->st, -1);
+            } else if (r == EPUB_ITEM_IOERR) {
+                s->st.attempts = 0;
+                epub_meta_append(s->meta, &s->st, -1);
+                err = ESP_FAIL;
+            }
+            /* Deadline: attempts stays incremented; the stall gate
+             * stops auto-retry after PICCO_EPUB_PROG_MAX_ATTEMPTS. */
+            break;
+        }
+        if (err == ESP_OK && !finalized &&
+            s->st.next_spine >= s->st.spine_total &&
+            !(stop && *stop)) {
+            err = epub_finalize(s, false);
+            finalized = err == ESP_OK;
+        }
+        if (progress && err == ESP_OK) {
+            picco_fmt_prog_info_t pi;
+            epub_info_fill(&s->st, finalized, &pi);
+            progress(ctx, &pi);
         }
     }
 
-done:
-    if (out) {
-        /* Buffered writes fail silently (SD full): a truncated cache
-         * committed as success would serve as the whole book. */
-        bool werr = ferror(out) != 0;
-        if (fclose(out) != 0) werr = true;
-        if (werr && err == ESP_OK) err = ESP_FAIL;
+    if (err == ESP_OK) {
+        epub_info_fill(&s->st, finalized, info);
+        if (out_path)
+            strlcpy(out_path, finalized ? s->dst : s->prog, out_cap);
     }
-    if (part[0]) {
-        if (err == ESP_OK && !commit_part(part, dst)) err = ESP_FAIL;
-        else if (err != ESP_OK) remove(part);
-    }
-    free(container);
-    free(opf);
-    free(man);
-    picco_zip_close(&z);
+    epub_sess_close(s);
     return err;
+}
+
+/* One conversion session at a time: reopening a book whose
+ * background task is still exiting must not race it on the staging
+ * file / prog / meta. The exiting task sees its stop flag inside
+ * the chapter, so the wait is short; manga switching never calls
+ * this and is never blocked. */
+static StaticSemaphore_t s_convert_mu_buf;
+static SemaphoreHandle_t s_convert_mu;
+static portMUX_TYPE s_convert_mu_mux = portMUX_INITIALIZER_UNLOCKED;
+static esp_err_t epub_convert_until(const char *src, epub_mode_t mode,
+                                    size_t cover_offset,
+                                    volatile bool *stop, bool urgent,
+                                    void (*progress)(void *,
+                                                     const picco_fmt_prog_info_t *),
+                                    void *ctx,
+                                    char *out_path, size_t out_cap,
+                                    picco_fmt_prog_info_t *info)
+{
+    if (!s_convert_mu) {
+        portENTER_CRITICAL(&s_convert_mu_mux);
+        if (!s_convert_mu)
+            s_convert_mu = xSemaphoreCreateMutexStatic(&s_convert_mu_buf);
+        portEXIT_CRITICAL(&s_convert_mu_mux);
+    }
+    if (s_convert_mu) xSemaphoreTake(s_convert_mu, portMAX_DELAY);
+    esp_err_t err = epub_convert_until_locked(src, mode, cover_offset, stop,
+                                              urgent, progress, ctx,
+                                              out_path, out_cap, info);
+    if (s_convert_mu) xSemaphoreGive(s_convert_mu);
+    return err;
+}
+
+esp_err_t picco_fmt_open_cache(const char *src_path, size_t cover_offset,
+                               char *out_path, size_t cap,
+                               picco_fmt_prog_info_t *info)
+{
+    if (!src_path || !out_path) return ESP_ERR_INVALID_ARG;
+    struct stat st;
+    if (stat(src_path, &st) != 0) return ESP_ERR_NOT_FOUND;
+    if (picco_fmt_is_epub(src_path))
+        return epub_convert_until(src_path, EPUB_MODE_INITIAL, cover_offset,
+                                  NULL, false, NULL, NULL,
+                                  out_path, cap, info);
+    if (picco_fmt_is_pdf(src_path)) {
+        /* PDFs have no spine to walk: whole conversion, as before. */
+        char dst[96];
+        epub_cache_paths(src_path, dst, sizeof(dst), NULL, 0, NULL, 0, NULL, 0);
+        struct stat cs;
+        esp_err_t err = ESP_OK;
+        if (!(stat(dst, &cs) == 0 && S_ISREG(cs.st_mode) && cs.st_size > 0))
+            err = pdf_to_text(src_path, dst);
+        if (err != ESP_OK) return err;
+        picco_epub_prog_t pst;
+        memset(&pst, 0, sizeof(pst));
+        if (stat(dst, &cs) == 0) pst.bytes = (uint32_t)cs.st_size;
+        epub_info_fill(&pst, true, info);
+        strlcpy(out_path, dst, cap);
+        return ESP_OK;
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t picco_fmt_convert_rest(const char *src_path, volatile bool *stop,
+                                 bool urgent,
+                                 void (*progress)(void *,
+                                                  const picco_fmt_prog_info_t *),
+                                 void *ctx)
+{
+    if (!src_path) return ESP_ERR_INVALID_ARG;
+    if (!picco_fmt_is_epub(src_path)) return ESP_OK;   /* PDF: already whole */
+    return epub_convert_until(src_path, EPUB_MODE_REST, 0, stop, urgent,
+                              progress, ctx, NULL, 0, NULL);
+}
+
+bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
+                         char *read_path, size_t cap)
+{
+    if (!src_path) return false;
+    char dst[96], prog[112], meta[112];
+    epub_cache_paths(src_path, dst, sizeof(dst), prog, sizeof(prog),
+                     meta, sizeof(meta), NULL, 0);
+    struct stat cs;
+    if (stat(dst, &cs) == 0 && S_ISREG(cs.st_mode) && cs.st_size > 0) {
+        picco_epub_prog_t st;
+        memset(&st, 0, sizeof(st));
+        epub_meta_load(meta, &st, NULL, 0, NULL);
+        st.bytes = (uint32_t)cs.st_size;
+        if (st.spine_total > 0) st.next_spine = st.spine_total;
+        epub_info_fill(&st, true, info);
+        if (read_path) strlcpy(read_path, dst, cap);
+        return true;
+    }
+    picco_epub_prog_t st;
+    memset(&st, 0, sizeof(st));
+    if (!epub_meta_load(meta, &st, NULL, 0, NULL)) return false;
+    if (st.bytes > 0 &&
+        (stat(prog, &cs) != 0 || cs.st_size < (long)st.bytes))
+        return false;   /* corrupt partial: no trustworthy prefix */
+    epub_info_fill(&st, false, info);
+    if (read_path) strlcpy(read_path, prog, cap);
+    return true;
+}
+
+int picco_fmt_prog_chapters(const char *src_path, uint32_t *chaps, int cap)
+{
+    if (!src_path || !chaps || cap <= 0) return 0;
+    char dst[96], meta[112];
+    epub_cache_paths(src_path, dst, sizeof(dst), NULL, 0,
+                     meta, sizeof(meta), NULL, 0);
+    picco_epub_prog_t st;
+    memset(&st, 0, sizeof(st));
+    int n = 0;
+    if (!epub_meta_load(meta, &st, chaps, cap, &n)) return 0;
+    return n;
 }
 
 /* ─── EPUB pictures ──────────────────────────────────────────────────────────
@@ -1181,19 +1766,23 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
     return commit_part(part, dst) ? ESP_OK : ESP_FAIL;
 }
 
+/* Whole-book conversion, kept for callers that need the finished
+ * cache synchronously; the reader uses the progressive open. */
 esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap)
 {
     if (!src_path || !out_path) return ESP_ERR_INVALID_ARG;
     struct stat st;
     if (stat(src_path, &st) != 0) return ESP_ERR_NOT_FOUND;
-    cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, out_path, cap);
-
-    struct stat cs;
-    if (stat(out_path, &cs) == 0 && S_ISREG(cs.st_mode) && cs.st_size > 0) return ESP_OK; /* cache hit */
-
-    if (picco_fmt_is_epub(src_path)) return epub_to_text(src_path, out_path);
-    if (picco_fmt_is_pdf(src_path)) return pdf_to_text(src_path, out_path);
-    return ESP_ERR_NOT_SUPPORTED;
+    if (picco_fmt_is_pdf(src_path))
+        return picco_fmt_open_cache(src_path, 0, out_path, cap, NULL);
+    if (!picco_fmt_is_epub(src_path)) return ESP_ERR_NOT_SUPPORTED;
+    picco_fmt_prog_info_t info;
+    esp_err_t err = picco_fmt_open_cache(src_path, 0, out_path, cap, &info);
+    if (err != ESP_OK || info.complete) return err;
+    err = picco_fmt_convert_rest(src_path, NULL, true, NULL, NULL);
+    if (err != ESP_OK) return err;
+    return picco_fmt_prog_info(src_path, &info, out_path, cap) && info.complete
+               ? ESP_OK : ESP_FAIL;
 }
 
 void picco_fmt_forget(const char *src_path)
@@ -1208,6 +1797,14 @@ void picco_fmt_forget(const char *src_path)
     snprintf(extra, sizeof(extra), "%s.part", cache);
     remove(extra);
     snprintf(extra, sizeof(extra), "%s.bak", cache);
+    remove(extra);
+    /* Progressive conversion state dies with the book too, or a
+     * re-added copy resumes a stranger's half-converted prefix. */
+    snprintf(extra, sizeof(extra), "%s.prog", cache);
+    remove(extra);
+    snprintf(extra, sizeof(extra), "%s.meta", cache);
+    remove(extra);
+    snprintf(extra, sizeof(extra), "%s.chap", cache);
     remove(extra);
     char *dot = strrchr(cache, '.');
     if (dot) *dot = '\0';

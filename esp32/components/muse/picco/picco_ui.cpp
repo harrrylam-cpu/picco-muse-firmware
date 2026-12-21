@@ -3652,6 +3652,7 @@ static void remember_progress(void)
         picco_reader_page_text(&off, &total);
         s_doc_pct = total ? (int)((off * 100) / total) : 0;
         if (s_doc_pct > 100) s_doc_pct = 100;
+        if (picco_reader_partial() && s_doc_pct > 99) s_doc_pct = 99;
         s_doc_left_chars = total > off ? (int)(total - off) : 0;
     } else if (s_page == HUB_MANGA_READ && picco_manga_page_count() > 0) {
         s_manga_page_saved = picco_manga_current_page();
@@ -4407,6 +4408,7 @@ static bool open_document_inner(const char *path, bool manga_dir, int manga_page
     const char *slash = strrchr(path, '/');
     bool ok = false;
     if (manga_dir || picco_fmt_is_cbz(path)) {
+        picco_reader_stop_conversion();   /* switching to manga stops EPUB conversion */
         s_manga_gen = s_manga_gen + 1;   /* prefetch cache dies with the old chapter */
         manga_cache_lock();
         s_manga_cache_page[0] = s_manga_cache_page[1] = -1;
@@ -17341,6 +17343,7 @@ static void highlight_current_page(void)
     char title[64];
     name_without_ext(picco_reader_title(), title, sizeof(title));
     int pct = total > 0 ? (int)(off * 100 / total) : -1;
+    if (picco_reader_partial() && pct > 99) pct = 99;
     char rec[400];
     if (!picco_highlight_format(title, pct, quote, rec, sizeof(rec))) {
         toast("Couldn't save highlight");
@@ -18383,6 +18386,7 @@ static void begin_sleep(void)
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
     pet_flush();      /* throttled tap XP survives the night */
+    picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
@@ -18579,6 +18583,33 @@ static void draw_trash_button(Screen &screen)
     screen.frame().hit(Rect{(int16_t)(r.x - 8), 0, (int16_t)(r.width + 12), 60}, ACT_PICCO_READ_TRASH);
 }
 
+/* Waiting at the converted end of a still-converting EPUB: the
+ * tick retries the turn/chapter jump when more bytes land. */
+static int s_reader_wait_mode = 0;   /* 1 = page, 2 = chapter */
+static size_t s_reader_wait_bytes = 0;
+static int64_t s_reader_wait_until_us = 0;
+static void reader_wait_start(int mode)
+{
+    s_reader_wait_mode = mode;
+    s_reader_wait_bytes = picco_reader_converted_bytes();
+    s_reader_wait_until_us = esp_timer_get_time() + 180000000LL;
+    toast("Converting the next chapter...");
+}
+
+/* Chapter jump with the converting case: -1 waits instead of the
+ * old dead "No next chapter" at the converted end. */
+static void reader_chapter_key(int dir)
+{
+    int r = picco_reader_chapter(dir);
+    if (r < 0) reader_wait_start(2);
+    else if (r == 0)
+        toast(dir > 0 ? "No next chapter" : "No previous chapter");
+    else {
+        s_last_page_valid = false;
+        s_reader_wait_mode = 0;
+    }
+}
+
 /* A page turn; in News, turning past the end (or before the start) moves to the next article. */
 static void reader_turn(int dir)
 {
@@ -18604,17 +18635,23 @@ static void reader_turn(int dir)
     }
     note_page_turn();   /* actual turns only: keys, swipes, side buttons */
     if (dir > 0) {
-        size_t off = 0, total = 0;
-        picco_reader_page_text(&off, &total);
-        picco_reader_next_page(s_last_page_chars);   /* marks finished */
-        if (total > 0 && off + s_last_page_chars >= total) {
-            if (picco_reader_truncated())
-                toast("End of the first 4 MB - the rest isn't loaded");
-            else
-                endcard_show(false);
+        int turn = picco_reader_next_page(s_last_page_chars);
+        if (turn == PICCO_PAGE_WAIT) {
+            /* Converted end, book still converting: wait for the
+             * next chapter instead of a false finish/endcard. */
+            reader_wait_start(1);
+            return;
+        }
+        if (turn == PICCO_PAGE_END_TRUNC) {
+            toast("End of the first 4 MB - the rest isn't loaded");
+            return;
+        }
+        if (turn == PICCO_PAGE_FINISHED) {
+            endcard_show(false);
             return;
         }
     } else picco_reader_prev_page(s_last_page_chars);
+    s_reader_wait_mode = 0;
     s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
     request_draw();
 }
@@ -19558,6 +19595,11 @@ static void render_text_reader(Screen &screen)
             snprintf(foot, sizeof(foot), "%d of %d  -  %d%%", s_feed_pos, s_feed_count, pct);
         else
             snprintf(foot, sizeof(foot), "%d%%", pct);
+    } else if (picco_reader_partial()) {
+        /* Estimated % while the rest converts in the background. */
+        if (pct > 99) pct = 99;
+        snprintf(foot, sizeof(foot), "~%d%% (%s)", pct,
+                 picco_reader_stalled() ? "paused" : "converting");
     } else if (picco_reader_truncated()) {
         /* % of the loaded first 4 MB, not of the whole book. */
         snprintf(foot, sizeof(foot), "%d%% of first 4 MB", pct);
@@ -48745,14 +48787,8 @@ static void apply_key(int key)
             open_neighbor_article(key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1);   /* long press: skip the article */
             return;
         }
-        else if (key == PICCO_KEY_PREV_CHAPTER) {
-            if (!picco_reader_chapter(-1)) toast("No previous chapter");
-            else s_last_page_valid = false;
-        }
-        else if (key == PICCO_KEY_NEXT_CHAPTER) {
-            if (!picco_reader_chapter(1)) toast("No next chapter");
-            else s_last_page_valid = false;
-        }
+        else if (key == PICCO_KEY_PREV_CHAPTER) reader_chapter_key(-1);
+        else if (key == PICCO_KEY_NEXT_CHAPTER) reader_chapter_key(1);
         else { go_back(); return; }
         request_draw();
         break;
@@ -50235,6 +50271,40 @@ static bool hub_tick_inner(void)
      * below (Sync/Connect watching progress) starved it, deadlocking a
      * dash turn against the sync parked waiting for it. */
     picco_muse_tick();
+    if (s_page != HUB_TEXT_READ) s_reader_wait_mode = 0;
+    if (s_page == HUB_TEXT_READ && picco_reader_is_open()) {
+        /* Progressive EPUB: keep background conversion running
+         * (deferred spawn after a switch, wake back into the book)
+         * and land a waited page/chapter turn when bytes arrive. */
+        picco_reader_tick();
+        if (s_reader_wait_mode) {
+            size_t off = 0, total = 0;
+            picco_reader_page_text(&off, &total);
+            size_t converted = picco_reader_converted_bytes();
+            bool landed = s_reader_wait_mode == 1
+                ? converted > off + s_last_page_chars
+                : converted > s_reader_wait_bytes;
+            if (landed || !picco_reader_partial()) {
+                int mode = s_reader_wait_mode;
+                s_reader_wait_mode = 0;
+                if (mode == 1) reader_turn(1);
+                else reader_chapter_key(1);
+                return true;
+            }
+            if (picco_reader_stalled()) {
+                s_reader_wait_mode = 0;
+                toast("Conversion paused - tap Next to retry");
+                request_draw();
+                return true;
+            }
+            if (esp_timer_get_time() > s_reader_wait_until_us) {
+                s_reader_wait_mode = 0;
+                toast("Still converting - tap Next again");
+                request_draw();
+                return true;
+            }
+        }
+    }
     {   /* night dim flips at the schedule edges (checked ~1/min) */
         static int64_t s_night_check_us = 0;
         int64_t now_us = esp_timer_get_time();

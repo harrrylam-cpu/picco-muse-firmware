@@ -13,6 +13,7 @@
 #include "picco_natural.h"
 #include "picco_reader_logic.h"
 #include "picco_manga_seek.h"
+#include "picco_task.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -43,6 +44,40 @@ static int s_page_hist_len;
 #define PICCO_MAX_CHAPTERS 1024
 static uint32_t *s_chap;   /* chapter start offsets: form feeds (EPUB/PDF cache), "# " headings, "Chapter ..." lines */
 static int s_chap_n;
+
+/* Windowed cache documents (EPUB/PDF): s_doc_buf holds a RAM window
+ * over the cache file at s_doc_base, not the whole book, so a
+ * mid-book resume loads only the current chapter's neighbourhood
+ * and paging back reloads earlier text from the card on demand.
+ * s_doc_len is the window length; s_doc_avail is the converted
+ * (partial) or total (complete) byte count in the file; s_doc_est
+ * is the percent denominator (estimate while partial). Plain
+ * text/news keep the whole-load path: base 0, avail == len. */
+static char s_doc_cache_path[112];
+static size_t s_doc_base;
+static size_t s_doc_buf_cap;
+static size_t s_doc_avail;
+static size_t s_doc_est;
+static bool s_doc_partial;    /* EPUB prefix only; rest converting */
+static bool s_doc_windowed;
+static size_t s_chap_loaded_bytes;
+static bool s_chap_scanned;   /* lazy \f scan done (legacy/PDF cache) */
+
+/* Background conversion task state. Two stop slots alternate per
+ * spawn so a task still exiting after a switch never sees its stop
+ * flag reset by the next book's task; generations keep a stale
+ * task's progress callbacks out of the newly opened book. */
+static volatile bool s_bg_stop[2];
+static volatile bool s_bg_running;
+static volatile int s_bg_gen;
+static volatile int s_doc_gen;
+static volatile size_t s_bg_bytes;
+static volatile size_t s_bg_est;
+static volatile bool s_bg_complete;
+static volatile bool s_bg_stalled;
+static bool s_bg_wanted;
+static bool s_bg_urgent_wanted;
+static bool s_bg_task_urgent;
 
 #define PICCO_MANGA_MAX_PAGES 1024
 static picco_item_t *s_manga_pages;   /* PSRAM, allocated on first manga folder */
@@ -326,7 +361,12 @@ void picco_reader_forget(const char *path)
      * the next close/page-turn would re-save its position (and
      * finished marker) over the state just dropped. Detach the
      * save keys; the in-RAM pages stay readable. */
-    if (s_doc_path[0] && at_or_under(s_doc_path, path)) s_doc_path[0] = '\0';
+    if (s_doc_path[0] && at_or_under(s_doc_path, path)) {
+        picco_reader_stop_conversion();   /* deleting the converting book */
+        s_bg_wanted = false;
+        s_bg_urgent_wanted = false;
+        s_doc_path[0] = '\0';
+    }
     if (s_manga_src[0] && at_or_under(s_manga_src, path)) s_manga_src[0] = '\0';
     if (s_mpag_src[0] && at_or_under(s_mpag_src, path)) {
         s_mpag_src[0] = '\0';
@@ -745,8 +785,133 @@ static size_t load_offset(const char *file_path)
     return (size_t)state_read(sp, file_path);
 }
 
+/* ─── Background EPUB conversion + windowed cache reading ──────────────── */
+
+typedef struct {
+    char src[192];
+    int gen;
+    bool urgent;
+} bg_job_t;
+
+static void bg_progress(void *ctx, const picco_fmt_prog_info_t *info)
+{
+    bg_job_t *job = (bg_job_t *)ctx;
+    if (!job || job->gen != s_doc_gen) return;   /* stale task, new book */
+    if (info->converted_bytes > s_bg_bytes)
+        s_bg_bytes = info->converted_bytes;
+    if (info->est_total > 0) s_bg_est = info->est_total;
+    s_bg_stalled = info->stalled;
+    if (info->complete) s_bg_complete = true;
+}
+
+static void bg_task(void *arg)
+{
+    bg_job_t *job = (bg_job_t *)arg;
+    picco_fmt_convert_rest(job->src, &s_bg_stop[job->gen & 1],
+                           job->urgent, bg_progress, job);
+    s_bg_running = false;
+    free(job);
+    picco_task_exit();
+}
+
+/* Fold background progress into the open document's view. Cheap
+ * volatile reads only: safe from render/page-turn paths. */
+static void doc_refresh(void)
+{
+    if (!s_doc_windowed || s_bg_gen != s_doc_gen) return;
+    if (s_bg_bytes > s_doc_avail) s_doc_avail = s_bg_bytes;
+    if (s_doc_partial && s_bg_est > s_doc_est) s_doc_est = s_bg_est;
+    if (s_doc_partial && s_bg_complete) {
+        s_doc_partial = false;
+        s_doc_avail = s_bg_bytes;
+        s_doc_est = s_doc_avail;
+        /* .prog renamed to .txt at finalize: follow it. */
+        size_t n = strlen(s_doc_cache_path);
+        if (n > 5 && strcmp(s_doc_cache_path + n - 5, ".prog") == 0)
+            s_doc_cache_path[n - 5] = '\0';
+    }
+    if (s_doc_est < s_doc_avail) s_doc_est = s_doc_avail;
+}
+
+static void bg_ensure(bool urgent)
+{
+    if (!s_doc_partial || !s_doc_path[0]) return;
+    if (s_bg_stalled && !urgent) return;
+    if (s_bg_running) {
+        if (urgent && !s_bg_task_urgent) {
+            /* Harry is waiting at the converted end: stop the
+             * polite background pace; the tick respawns urgent. */
+            s_bg_stop[s_bg_gen & 1] = true;
+            s_bg_urgent_wanted = true;
+        }
+        return;
+    }
+    bg_job_t *job = (bg_job_t *)heap_caps_calloc(
+        1, sizeof(bg_job_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!job) { s_bg_wanted = false; return; }
+    strlcpy(job->src, s_doc_path, sizeof(job->src));
+    job->urgent = urgent;
+    job->gen = ++s_bg_gen;
+    s_doc_gen = job->gen;
+    s_bg_stop[job->gen & 1] = false;
+    s_bg_bytes = s_doc_avail;
+    s_bg_est = s_doc_est;
+    s_bg_complete = false;
+    if (urgent) s_bg_stalled = false;
+    s_bg_task_urgent = urgent;
+    s_bg_running = true;
+    if (!picco_task_spawn(bg_task, "picco_epub", 16384, job, 2)) {
+        s_bg_running = false;
+        s_bg_wanted = false;   /* page-next re-arms; no tick spam */
+        free(job);
+    }
+}
+
+void picco_reader_stop_conversion(void)
+{
+    if (s_bg_running) s_bg_stop[s_bg_gen & 1] = true;
+    /* s_bg_wanted stays: sleep/switch stops the task, and waking
+     * back into the reader tick resumes conversion. Close and
+     * forget clear it. */
+    s_doc_gen++;   /* stale callbacks can no longer touch this doc */
+}
+
+void picco_reader_tick(void)
+{
+    doc_refresh();
+    if (s_doc_partial && s_bg_wanted && !s_bg_running)
+        bg_ensure(s_bg_urgent_wanted);
+    if (!s_bg_running) s_bg_urgent_wanted = false;
+}
+
+bool picco_reader_partial(void)
+{
+    doc_refresh();
+    return s_doc_buf && s_doc_partial;
+}
+
+bool picco_reader_converting(void)
+{
+    return s_doc_partial && s_bg_running && s_bg_gen == s_doc_gen;
+}
+
+bool picco_reader_stalled(void)
+{
+    doc_refresh();
+    return s_doc_partial && s_bg_stalled && !s_bg_running;
+}
+
+size_t picco_reader_converted_bytes(void)
+{
+    doc_refresh();
+    return s_doc_avail;
+}
+
 void picco_reader_close_text(void)
 {
+    picco_reader_stop_conversion();
+    s_bg_wanted = false;
+    s_bg_urgent_wanted = false;
     save_offset();
     free(s_doc_buf);
     s_doc_buf = NULL;
@@ -758,9 +923,78 @@ void picco_reader_close_text(void)
     s_page_hist_len = 0;
     s_doc_path[0] = '\0';
     s_doc_title[0] = '\0';
+    s_doc_cache_path[0] = '\0';
+    s_doc_base = 0;
+    s_doc_buf_cap = 0;
+    s_doc_avail = 0;
+    s_doc_est = 0;
+    s_doc_partial = false;
+    s_doc_windowed = false;
+    s_chap_loaded_bytes = 0;
+    s_chap_scanned = false;
     free(s_chap);
     s_chap = NULL;
     s_chap_n = 0;
+}
+
+/* Load the RAM window around offset from the cache file. Only
+ * committed bytes (s_doc_avail) are read, so a background append
+ * in flight is never half-seen. */
+static bool doc_window_load(size_t offset)
+{
+    doc_refresh();
+    if (!s_doc_buf || s_doc_avail == 0) return false;
+    if (offset >= s_doc_avail) offset = s_doc_avail - 1;
+    size_t cap = s_doc_buf_cap;
+    size_t base = picco_epub_window_base(offset, s_doc_avail, cap);
+    size_t want = s_doc_avail - base;
+    if (want > cap) want = cap;
+    FILE *f = fopen(s_doc_cache_path, "rb");
+    if (!f) {
+        /* .prog renamed to .txt under us (finalize raced the
+         * refresh): ask the cache where the book lives now. */
+        picco_fmt_prog_info_t info;
+        char rp[112];
+        if (picco_fmt_prog_info(s_doc_path, &info, rp, sizeof(rp))) {
+            strlcpy(s_doc_cache_path, rp, sizeof(s_doc_cache_path));
+            if (info.complete) {
+                s_doc_partial = false;
+                s_doc_avail = info.converted_bytes;
+                s_doc_est = s_doc_avail;
+                if (offset >= s_doc_avail) offset = s_doc_avail - 1;
+                base = picco_epub_window_base(offset, s_doc_avail, cap);
+                want = s_doc_avail - base;
+                if (want > cap) want = cap;
+            }
+            f = fopen(s_doc_cache_path, "rb");
+        }
+    }
+    if (!f) return false;
+    bool ok = fseek(f, (long)base, SEEK_SET) == 0;
+    size_t got = ok ? fread(s_doc_buf, 1, want, f) : 0;
+    fclose(f);
+    if (got < want) {
+        /* Short read (SD hiccup): keep the old window rather than
+         * present a torn page; the next turn retries the load. */
+        ESP_LOGW(TAG, "%s: window short read %u of %u at %u",
+                 s_doc_path, (unsigned)got, (unsigned)want, (unsigned)base);
+        return false;
+    }
+    s_doc_buf[got] = '\0';
+    for (size_t i = 0; i < got; i++)
+        if (s_doc_buf[i] == '\f') s_doc_buf[i] = '\n';
+    s_doc_base = base;
+    s_doc_len = got;
+    return true;
+}
+
+static bool doc_ensure_window(size_t offset)
+{
+    if (!s_doc_windowed) return true;
+    doc_refresh();
+    if (picco_epub_window_serves(s_doc_base, s_doc_len, offset, s_doc_avail))
+        return true;
+    return doc_window_load(offset);
 }
 
 static bool line_starts_chapter(const char *p)
@@ -783,24 +1017,194 @@ static void index_chapters(void)
         }
         if (mark && (s_chap_n == 0 || i - s_chap[s_chap_n - 1] > 64)) s_chap[s_chap_n++] = (uint32_t)i;
     }
+    s_chap_loaded_bytes = s_doc_len;
 }
 
-bool picco_reader_chapter(int dir)
+/* Chapter marks for a windowed cache doc: from the meta journal
+ * when the progressive converter wrote it; legacy complete caches
+ * (and PDFs) get a lazy chunked \f scan on first chapter jump, so
+ * opening never reads previous chapters just to index them. */
+static void doc_load_chapters(void)
 {
-    if (!s_doc_buf) return false;
+    free(s_chap);
+    s_chap = (uint32_t *)heap_caps_malloc(sizeof(uint32_t) * PICCO_MAX_CHAPTERS, MALLOC_CAP_SPIRAM);
+    s_chap_n = 0;
+    if (!s_chap) return;
+    s_chap_n = picco_fmt_prog_chapters(s_doc_path, s_chap, PICCO_MAX_CHAPTERS);
+    while (s_chap_n > 0 && s_chap[s_chap_n - 1] >= s_doc_avail) s_chap_n--;
+    s_chap_loaded_bytes = s_doc_avail;
+}
+
+static void doc_refresh_chapters(void)
+{
+    if (!s_doc_windowed) return;
+    doc_refresh();
+    if (s_chap_n > 0) {
+        if (s_doc_avail > s_chap_loaded_bytes) doc_load_chapters();
+        return;
+    }
+    if (s_chap_scanned) return;
+    s_chap_scanned = true;
+    if (!s_chap) {
+        s_chap = (uint32_t *)heap_caps_malloc(sizeof(uint32_t) * PICCO_MAX_CHAPTERS, MALLOC_CAP_SPIRAM);
+        if (!s_chap) return;
+    }
+    char *chunk = (char *)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM);
+    if (!chunk) return;
+    FILE *f = fopen(s_doc_cache_path, "rb");
+    if (f) {
+        size_t at = 0;
+        size_t left = s_doc_avail;
+        while (left > 0 && s_chap_n < PICCO_MAX_CHAPTERS) {
+            size_t want = left < 8192 ? left : 8192;
+            size_t got = fread(chunk, 1, want, f);
+            if (got == 0) break;
+            for (size_t i = 0; i < got && s_chap_n < PICCO_MAX_CHAPTERS; i++) {
+                if (chunk[i] == '\f' &&
+                    (s_chap_n == 0 || at + i - s_chap[s_chap_n - 1] > 64))
+                    s_chap[s_chap_n++] = (uint32_t)(at + i);
+            }
+            at += got;
+            left -= got;
+            if (got < want) break;
+        }
+        fclose(f);
+    }
+    free(chunk);
+    s_chap_loaded_bytes = s_doc_avail;
+}
+
+int picco_reader_chapter(int dir)
+{
+    if (!s_doc_buf) return 0;
+    doc_refresh_chapters();
+    if (dir > 0 && s_doc_partial) {
+        bool ahead = false;
+        for (int i = 0; i < s_chap_n; i++)
+            if ((size_t)s_chap[i] > s_doc_offset) { ahead = true; break; }
+        if (!ahead) {
+            /* Next chapter not converted yet: convert urgently and
+             * let the UI retry, never "No next chapter". */
+            s_bg_wanted = true;
+            bg_ensure(true);
+            return -1;
+        }
+    }
     size_t target = s_doc_offset;
-    if (!picco_reader_chapter_target(s_chap, s_chap_n, s_doc_offset, dir,
-                                     s_doc_len, &target))
-        return false;   /* first/last chapter: UI says so */
-    while (target < s_doc_len && (s_doc_buf[target] == '\n' || s_doc_buf[target] == ' ')) target++;
-    if (target >= s_doc_len || target == s_doc_offset) return false;
+    if (s_doc_partial && s_chap_n <= 1 && dir < 0) {
+        if (s_doc_offset == 0) return 0;
+        target = 0;   /* 10%-of-converted would lie; start is honest */
+    } else if (!picco_reader_chapter_target(s_chap, s_chap_n, s_doc_offset,
+                                            dir, s_doc_avail, &target)) {
+        return 0;   /* first/last chapter: UI says so */
+    }
+    if (!doc_ensure_window(target)) return 0;
+    while (target < s_doc_base + s_doc_len &&
+           (s_doc_buf[target - s_doc_base] == '\n' ||
+            s_doc_buf[target - s_doc_base] == ' '))
+        target++;
+    if (target >= s_doc_avail || target == s_doc_offset) return 0;
     /* Prev returns to where the jump left from, not ~a page before
      * the chapter start (clearing history did that). */
     picco_reader_history_push(s_page_history, &s_page_hist_len, 64,
                               s_doc_offset);
     s_doc_offset = target;
+    doc_ensure_window(s_doc_offset);
     save_offset();
-    return true;
+    return 1;
+}
+
+static void doc_set_title(const char *file_path)
+{
+    strlcpy(s_doc_path, file_path, sizeof(s_doc_path));
+    const char *slash = strrchr(file_path, '/');
+    char raw_title[96];
+    strlcpy(raw_title, slash ? slash + 1 : file_path, sizeof(raw_title));
+    picco_textnorm_utf8(raw_title, strlen(raw_title), s_doc_title, sizeof(s_doc_title));
+}
+
+/* EPUB/PDF: progressive cache + windowed load around the saved
+ * place. Previous chapters are neither converted nor loaded. */
+static esp_err_t open_cache_doc(const char *file_path, size_t saved)
+{
+    picco_fmt_prog_info_t info;
+    char cache_path[112];
+    esp_err_t err = picco_fmt_open_cache(file_path, saved, cache_path,
+                                         sizeof(cache_path), &info);
+    if (err != ESP_OK) return err;
+    if (info.converted_bytes == 0) return ESP_FAIL;
+
+    size_t cap = 256 * 1024;
+    s_doc_buf = NULL;
+    while (cap >= 64 * 1024) {
+        s_doc_buf = (char *)heap_caps_malloc(cap + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_doc_buf) break;
+        cap /= 2;
+    }
+    if (!s_doc_buf) return ESP_ERR_NO_MEM;
+
+    s_doc_windowed = true;
+    s_doc_buf_cap = cap;
+    strlcpy(s_doc_cache_path, cache_path, sizeof(s_doc_cache_path));
+    s_doc_avail = info.converted_bytes;
+    s_doc_est = info.est_total > s_doc_avail ? info.est_total : s_doc_avail;
+    s_doc_partial = info.partial;
+    s_doc_truncated = false;
+    doc_set_title(file_path);
+
+    bool preserve = false;
+    size_t offset;
+    if (saved < s_doc_avail) {
+        offset = saved;
+    } else if (!s_doc_partial) {
+        offset = 0;   /* stale place past a complete book: restart */
+    } else {
+        /* Saved place past the converted prefix (cache pruned or a
+         * torn rollback): show the converted end, preserve the real
+         * place, background conversion extends toward it. */
+        offset = s_doc_avail > 1024 ? s_doc_avail - 1024 : 0;
+        preserve = true;
+    }
+    s_doc_offset = offset;
+    s_doc_preserve_offset = preserve;   /* before any close can save */
+    s_doc_preserved_offset = offset;
+    if (!doc_window_load(offset)) {
+        picco_reader_close_text();
+        return ESP_FAIL;
+    }
+    if (preserve) {
+        /* Snap the clamped display to a word boundary in-window. */
+        size_t local = s_doc_offset - s_doc_base;
+        size_t t = picco_reader_prev_snap(s_doc_buf, local + 1024 > s_doc_len
+                                              ? s_doc_len : local + 1024,
+                                          1024);
+        if (t > 0) s_doc_offset = s_doc_base + t;
+    }
+    /* A pre-normalization offset can land mid-sequence; snap forward. */
+    while (s_doc_offset < s_doc_base + s_doc_len &&
+           ((unsigned char)s_doc_buf[s_doc_offset - s_doc_base] & 0xC0) == 0x80)
+        s_doc_offset++;
+    s_doc_preserve_offset = preserve;
+    s_doc_preserved_offset = s_doc_offset;
+    s_page_hist_len = 0;
+    doc_load_chapters();
+    /* The converter already normalized glyphs; a window needing it
+     * would shift byte offsets if rewritten, so log and leave it. */
+    if (picco_textnorm_needed(s_doc_buf, s_doc_len))
+        ESP_LOGW(TAG, "%s: cache window has unnormalized glyphs", file_path);
+    save_offset();
+    journal_opened(file_path);
+    s_bg_stalled = info.stalled;
+    s_bg_wanted = s_doc_partial;
+    s_bg_urgent_wanted = false;
+    s_bg_bytes = s_doc_avail;
+    s_bg_est = s_doc_est;
+    s_bg_complete = !s_doc_partial;
+    if (s_doc_partial) bg_ensure(false);
+    ESP_LOGI(TAG, "Opened %s (%u of ~%u bytes%s, offset %u)",
+             s_doc_title, (unsigned)s_doc_avail, (unsigned)s_doc_est,
+             s_doc_partial ? ", converting" : "", (unsigned)s_doc_offset);
+    return ESP_OK;
 }
 
 esp_err_t picco_reader_open_text(const char *file_path)
@@ -810,17 +1214,12 @@ esp_err_t picco_reader_open_text(const char *file_path)
     if (!file_path || !file_path[0] || strlen(file_path) >= sizeof(s_doc_path))
         return ESP_ERR_INVALID_ARG;
     picco_reader_close_text();
+    size_t saved = load_offset(file_path);
 
-    /* EPUB / PDF are converted once to a UTF-8 text cache on the SD card. */
-    const char *read_path = file_path;
-    char cache_path[96];
-    if (picco_fmt_is_epub(file_path) || picco_fmt_is_pdf(file_path)) {
-        esp_err_t cerr = picco_fmt_to_text_cache(file_path, cache_path, sizeof(cache_path));
-        if (cerr != ESP_OK) return cerr;
-        read_path = cache_path;
-    }
+    if (picco_fmt_is_epub(file_path) || picco_fmt_is_pdf(file_path))
+        return open_cache_doc(file_path, saved);
 
-    FILE *f = fopen(read_path, "rb");
+    FILE *f = fopen(file_path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return ESP_FAIL; }
     long sz = ftell(f);
@@ -877,14 +1276,15 @@ esp_err_t picco_reader_open_text(const char *file_path)
         }
     }
 
-    strlcpy(s_doc_path, file_path, sizeof(s_doc_path));
-    const char *slash = strrchr(file_path, '/');
-    char raw_title[96];
-    strlcpy(raw_title, slash ? slash + 1 : file_path, sizeof(raw_title));
-    picco_textnorm_utf8(raw_title, strlen(raw_title), s_doc_title, sizeof(s_doc_title));
-
+    doc_set_title(file_path);
+    s_doc_windowed = false;
+    s_doc_partial = false;
+    s_doc_base = 0;
+    s_doc_buf_cap = s_doc_len;
+    s_doc_avail = s_doc_len;
+    s_doc_est = s_doc_len;
     index_chapters();
-    s_doc_offset = picco_reader_resume_offset(s_doc_buf, load_offset(file_path),
+    s_doc_offset = picco_reader_resume_offset(s_doc_buf, saved,
                                               s_doc_len, s_doc_truncated,
                                               &s_doc_preserve_offset);
     /* A pre-normalization offset can land mid-sequence; snap forward. */
@@ -926,23 +1326,42 @@ const char *picco_reader_title(void) { return s_doc_title; }
 
 const char *picco_reader_page_text(size_t *out_offset, size_t *out_total)
 {
+    doc_refresh();
     if (out_offset) *out_offset = s_doc_offset;
-    if (out_total) *out_total = s_doc_len;
-    if (!s_doc_buf || s_doc_offset >= s_doc_len) return "";
-    return s_doc_buf + s_doc_offset;
+    if (out_total)
+        *out_total = s_doc_partial && s_doc_est > s_doc_avail
+                         ? s_doc_est : s_doc_avail;
+    if (!s_doc_buf) return "";
+    if (s_doc_offset < s_doc_base ||
+        s_doc_offset >= s_doc_base + s_doc_len) {
+        /* Window reload failed on the turn (SD hiccup): retry here
+         * rather than render a blank page. */
+        if (!s_doc_windowed || !doc_window_load(s_doc_offset))
+            return "";
+    }
+    return s_doc_buf + (s_doc_offset - s_doc_base);
 }
 
-void picco_reader_next_page(size_t chars_shown)
+int picco_reader_next_page(size_t chars_shown)
 {
-    if (!s_doc_buf || chars_shown == 0 || s_doc_offset >= s_doc_len) return;
-    if (chars_shown >= s_doc_len - s_doc_offset) {
+    if (!s_doc_buf || chars_shown == 0)
+        return PICCO_PAGE_ADVANCE;
+    doc_refresh();
+    picco_page_turn_t turn = picco_epub_page_turn(
+        s_doc_offset, chars_shown, s_doc_avail,
+        !s_doc_partial, s_doc_truncated);
+    if (turn == PICCO_PAGE_WAIT) {
+        /* Converted end of a still-converting book: never finished,
+         * never a false end. Convert urgently; UI polls and retries. */
+        s_bg_wanted = true;
+        bg_ensure(true);
+        return turn;
+    }
+    if (turn == PICCO_PAGE_FINISHED) {
         /* Turned past the last page: finished. Persisted for the
          * Books Read lane; nothing is ever auto-deleted. News is
-         * excluded by the caller never paging it past the end here
-         * for a book path check anyway. */
-        /* A >4 MB book only loaded its first part: turning past
-         * that is not finishing the book, and must not land it in
-         * the Read deletion queue. */
+         * excluded by the path check. A partial or truncated book
+         * never reaches here (WAIT / END_TRUNC above). */
         if (s_doc_path[0] && !s_doc_truncated &&
             strncmp(s_doc_path, "/sdcard/news/", 13) != 0 &&
             picco_sd_mounted()) {
@@ -950,29 +1369,63 @@ void picco_reader_next_page(size_t chars_shown)
             state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
             bool first_finish = state_read(sp, s_doc_path) == 0;
             if (first_finish) journal_finished(s_doc_path);
-            state_write(sp, (unsigned)s_doc_len, s_doc_path);
+            state_write(sp, (unsigned)s_doc_avail, s_doc_path);
         }
-        return;
+        return turn;
     }
+    if (turn == PICCO_PAGE_END_TRUNC) return turn;
     picco_reader_history_push(s_page_history, &s_page_hist_len, 64,
                               s_doc_offset);
     s_doc_offset += chars_shown;
-    while (s_doc_offset < s_doc_len && (s_doc_buf[s_doc_offset] == ' ' || s_doc_buf[s_doc_offset] == '\r')) {
-        s_doc_offset++;
+    if (!doc_ensure_window(s_doc_offset) &&
+        (s_doc_offset < s_doc_base ||
+         s_doc_offset >= s_doc_base + s_doc_len)) {
+        /* Window reload failed: stay on the shown page instead of
+         * landing on a blank one. */
+        s_doc_offset = s_page_history[--s_page_hist_len];
+        return PICCO_PAGE_WAIT;
     }
+    while (s_doc_offset < s_doc_base + s_doc_len &&
+           (s_doc_buf[s_doc_offset - s_doc_base] == ' ' ||
+            s_doc_buf[s_doc_offset - s_doc_base] == '\r'))
+        s_doc_offset++;
+    if (s_doc_offset >= s_doc_base + s_doc_len &&
+        s_doc_offset < s_doc_avail)
+        doc_ensure_window(s_doc_offset);
     save_offset();
+    return turn;
 }
 
 void picco_reader_prev_page(size_t approx_chars)
 {
     if (!s_doc_buf || s_doc_offset == 0) return;
+    if (approx_chars == 0) approx_chars = 650;
     if (s_page_hist_len > 0) {
-        s_doc_offset = s_page_history[--s_page_hist_len];
+        size_t target = s_page_history[--s_page_hist_len];
+        if (doc_ensure_window(target) ||
+            (target >= s_doc_base && target < s_doc_base + s_doc_len))
+            s_doc_offset = target;
+        /* Reload failed: stay put rather than blank the page. */
     } else {
         /* Just resumed: no history, step back about a page and
-         * snap to a word boundary instead of starting mid-word. */
-        s_doc_offset = picco_reader_prev_snap(s_doc_buf, s_doc_offset,
-                                              approx_chars);
+         * snap to a word boundary instead of starting mid-word.
+         * Reload the window first when the previous page lives
+         * before it (previous chapters on demand). */
+        if (s_doc_windowed &&
+            s_doc_offset - s_doc_base < approx_chars + 4096 &&
+            s_doc_base > 0) {
+            size_t want = s_doc_offset > approx_chars + 4096
+                              ? s_doc_offset - approx_chars - 4096 : 0;
+            doc_window_load(want);
+        }
+        size_t local = s_doc_offset - s_doc_base;
+        size_t t = picco_reader_prev_snap(s_doc_buf, local, approx_chars);
+        if (t == 0 && s_doc_base > 0)
+            s_doc_offset = s_doc_offset > approx_chars
+                               ? s_doc_offset - approx_chars : 0;
+        else
+            s_doc_offset = s_doc_base + t;
+        doc_ensure_window(s_doc_offset);
     }
     save_offset();
 }

@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "picco_epub_prog.h"   /* picco_page_turn_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,13 +63,30 @@ int picco_reader_last_total(void);
  * (series folders: immediate children too). */
 void picco_reader_forget(const char *path);
 
-/* Open a text/markdown/news document into PSRAM, restoring saved byte offset. */
+/* Open a text/markdown/news document, restoring saved byte offset.
+ * EPUB/PDF cache documents load a RAM window around the saved
+ * place (previous chapters stay on the card until paged back to);
+ * plain text/news load whole as before. */
 esp_err_t picco_reader_open_text(const char *file_path);
 void picco_reader_close_text(void);
 bool picco_reader_is_open(void);
 /* The open document was longer than the 4 MB RAM cap: only its
  * first part is loaded, so % / finished describe that part. */
 bool picco_reader_truncated(void);
+/* Progressive EPUB: only a converted prefix exists yet and the
+ * rest is converting in the background (or stalled on a chapter).
+ * Percent is an estimate and the converted end never finishes. */
+bool picco_reader_partial(void);
+bool picco_reader_converting(void);
+bool picco_reader_stalled(void);
+size_t picco_reader_converted_bytes(void);
+/* Stop background conversion cleanly (book switched/closed/sleep):
+ * committed chapters stay, the staged chapter is discarded. */
+void picco_reader_stop_conversion(void);
+/* Ensure background conversion is running (deferred spawn after a
+ * switch, wake back into the reader). Call from the UI tick while
+ * the reader page is up. */
+void picco_reader_tick(void);
 const char *picco_reader_path(void);   /* the open document's original path ("" if none) */
 const char *picco_manga_source(void);  /* the open manga folder or .cbz */
 bool picco_manga_is_cbz(void);
@@ -76,11 +94,16 @@ bool picco_manga_is_cbz(void);
 int picco_manga_chapter_target(int dir);
 const char *picco_reader_title(void);
 const char *picco_reader_page_text(size_t *out_offset, size_t *out_total);
-void picco_reader_next_page(size_t chars_shown);
+/* Turn past the shown page. Returns picco_page_turn_t: ADVANCE
+ * moved, WAIT is the converted end of a still-converting book
+ * (urgent conversion requested; poll converted_bytes and retry),
+ * END_TRUNC / FINISHED are the real ends. */
+int picco_reader_next_page(size_t chars_shown);
 void picco_reader_prev_page(size_t approx_chars);
 /* Long press: the next (dir > 0) or previous chapter, or 10% on
- * without chapters. False at the first/last chapter (no move). */
-bool picco_reader_chapter(int dir);
+ * without chapters. 1 moved, 0 at the first/last chapter,
+ * -1 the next chapter is still converting (requested urgently). */
+int picco_reader_chapter(int dir);
 
 /* Manga folder/image page viewer (480x800 8-bit grayscale .bmp or .raw). */
 esp_err_t picco_manga_open_dir(const char *dir_path);

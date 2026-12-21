@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "picco_epub_prog.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,49 @@ bool picco_fmt_is_cbz(const char *path);
 /* Convert an EPUB or PDF into a cached .txt file on the SD card (reuses an
  * existing cache). Writes the cache path to out_path. */
 esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap);
+
+/* Progressive EPUB open (Harry 2026-12-21: first/current chapter first,
+ * the rest converts in the background; a mid-book resume never
+ * reconverts earlier chapters). A partial conversion lives in
+ * <cache>.prog + <cache>.meta; <cache>.txt appears only when the book
+ * is fully converted, so a partial cache is never served as whole.
+ * PDFs still convert whole (no spine to walk). */
+typedef struct {
+    bool complete;          /* .txt holds the whole book */
+    bool partial;           /* .prog holds a converted prefix */
+    bool stalled;           /* background gave up on a chapter (retry on demand) */
+    size_t converted_bytes; /* bytes the reader may trust in the cache file */
+    size_t est_total;       /* honest total: exact when complete, ~estimate partial */
+    int spine_done;
+    int spine_total;
+} picco_fmt_prog_info_t;
+
+/* Open the text cache for reading, converting only the first chunk
+ * (or, when a partial cache already exists and cover_offset is past
+ * it after a torn rollback, forward until the saved place is
+ * covered). Writes the readable cache path (.txt or .prog). */
+esp_err_t picco_fmt_open_cache(const char *src_path, size_t cover_offset,
+                               char *out_path, size_t cap,
+                               picco_fmt_prog_info_t *info);
+
+/* Convert forward from the partial cache until complete, *stop is
+ * set (checked inside chapters too), or a chapter stalls. progress
+ * fires after every committed chapter. urgent = Harry is waiting at
+ * the converted end: no inter-chapter yield, longer chapter budget,
+ * and the stall attempt count resets. */
+esp_err_t picco_fmt_convert_rest(const char *src_path, volatile bool *stop,
+                                 bool urgent,
+                                 void (*progress)(void *,
+                                                  const picco_fmt_prog_info_t *),
+                                 void *ctx);
+
+/* Cache state without converting. False when no cache exists yet. */
+bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
+                         char *read_path, size_t cap);
+
+/* Chapter mark offsets recorded in the meta journal (0 for legacy
+ * complete caches, which the reader scans lazily instead). */
+int picco_fmt_prog_chapters(const char *src_path, uint32_t *chaps, int cap);
 
 /* An EPUB picture page ("\x01IMG <path>" line in the text cache): a BW1 bitmap
  * in PSRAM (caller free()s it). */
