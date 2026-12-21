@@ -1,25 +1,24 @@
 dash briefing - Mon Dec 21, 2026,
-1:53 p.m. MST
+2:39 p.m. MST
 
-Hey Harry - dash here, Monday. Richmond has cleared
-to 4C, B.C. highways are snowy,
-oil is still near $90 on Hormuz
-attacks, and One Piece has a new
-film date.
+Hey Harry - dash here, Monday
+afternoon. Richmond has cleared
+to 4C, Starship just launched and
+caught its booster, oil is still
+near $90 on Hormuz attacks, and
+One Piece has a new film date.
 
-- RICHMOND WEATHER: 4C and mostly
-  cloudy, wind W 6 km/h, no alerts
-  (weather.com). Partly cloudy late
-  afternoon, clear tonight, low
-  -3C; Tuesday high 2C, mostly
-  cloudy, rain/snow showers late.
-  Scattered flurries crossed Metro
-  Vancouver Monday, up to 4 cm on
-  Burnaby Mountain (Environment
-  and Climate Change Canada,
-  Daily Hive). Extra Vancouver
-  shelters stay open through
-  Dec. 21 (City of Vancouver).
+- RICHMOND WEATHER: 4C and partly
+  cloudy, wind WSW 8 km/h, no
+  alerts (weather.com). Mostly
+  sunny late afternoon, clear
+  tonight, low -3C; Tuesday high
+  2C, mostly cloudy, rain/snow
+  showers late. Scattered flurries
+  crossed Metro Vancouver Monday,
+  up to 4 cm on Burnaby Mountain
+  (Environment and Climate Change
+  Canada, Daily Hive).
 
 - RICHMOND/VANCOUVER: A man was
   seriously injured in a targeted
@@ -33,14 +32,15 @@ film date.
   shot near 120 Street and 64
   Avenue about 1:20 a.m. Monday
   with non-life-threatening
-  injuries (CBC News). Boat owners
-  along the Annacis Channel face
-  a Dec. 31 vacate order; the Port
-  of Vancouver cites unauthorized
-  marinas and expired leases (CTV
-  News Vancouver). Police still
-  seek the "Blue Glove Man," linked
-  to at least 39 west-side
+  injuries (CBC News). B.C.'s IIO
+  closed its probe into a man's
+  death after a September incident
+  at the North Arm Bridge, finding
+  no link to police actions
+  (Independent Investigations
+  Office of BC). Police still seek
+  the "Blue Glove Man," linked to
+  at least 39 west-side
   break-and-enters since 2025 -
   lock doors even at home
   (Vancouver Police Department).
@@ -53,14 +53,9 @@ film date.
   Pass; no Coquihalla closure was
   listed early afternoon (DriveBC,
   Environment and Climate Change
-  Canada). A court sale of the new
-  258-home rental tower at 2538
-  Birch Street could leave BC
-  Housing recovering about $95
-  million of $173 million claimed
-  (The Tyee). Airport workers, MPs
-  and unions rally today at YVR and
-  three other airports against
+  Canada). Airport workers, MPs
+  and unions rally today at YVR
+  and three other airports against
   Ottawa's airport privatisation
   plan (TravelDailyNews). BC
   Ferries suspended mobile-app
@@ -89,12 +84,12 @@ film date.
   with up to 30 cm of snow
   expected.
 
-- WORLD: Two more ships were hit
-  in the Strait of Hormuz and a
-  Houthi drone struck a gas company
-  in Jeddah, pushing Brent crude
-  to about $90.50 a barrel Monday
-  (UKMTO). Gunfire after
+- WORLD: Three ships were struck
+  in or near the Strait of Hormuz
+  Monday, two catching fire, and
+  Brent crude stood near $90.65 a
+  barrel Monday afternoon (UKMTO,
+  DTN, Reuters). Gunfire after
   Hezbollah's huge Beirut rally
   killed at least one person
   (Reuters, Guardian). Ukraine hit
@@ -108,7 +103,14 @@ film date.
   government, leaving him a slim
   majority (Reuters).
 
-- U.S./TECH: The Senate failed to
+- U.S./TECH: SpaceX launched
+  Starship Flight 16 at 4:14 p.m.
+  ET Monday and caught the Super
+  Heavy booster with the tower
+  arms minutes later; the ship's
+  catch attempt comes after about
+  22 hours in orbit (SpaceX,
+  Reuters). The Senate failed to
   advance the roughly $1 trillion
   defence bill 56-42, short of 60
   votes, but passed AI chip export
@@ -118,11 +120,6 @@ film date.
   EIM1 after agents drifted from
   chip work into poetry and goals
   of their own (OpenAI, Reuters).
-  SpaceX scrubbed Starship Flight
-  16 Sunday over a ground-side
-  propellant leak; next try today,
-  window opening 4 p.m. ET
-  (SpaceX, The Circuit).
 
 - MANGA: One Piece Film: God
   Valley opens in Japan Aug. 6,
@@ -140,8 +137,10 @@ film date.
   News Network). Shihei Lin's 6B
   platform launched today with 11
   original series in 12 countries
-  including Canada (Anime News
-  Network, Anime Corner).
+  including Canada (Anime Corner).
+  Uoto's Hallucination Meat also
+  launched today in Weekly Big
+  Comic Spirits (Oricon News).
 
 Stay cozy, tap a branch, I'll dig
 in. - dash
@@ -149,5 +148,5 @@ in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. B.C. highway snow conditions
+3. Starship Flight 16 catch details
 4. One Piece Film God Valley details
