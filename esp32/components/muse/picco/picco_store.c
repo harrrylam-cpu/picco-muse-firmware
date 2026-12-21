@@ -73,6 +73,11 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
         .timeout_ms = 20000,
         .max_redirection_count = 5,
         .buffer_size = 8192,
+        /* TX default is 512, but the weather/dashboard URL alone can
+         * run to 768 (gas + encoded token + coords + city): the
+         * request line never fit, so the fetch failed with Wi-Fi
+         * fine and the UI blamed Wi-Fi. Match every other client. */
+        .buffer_size_tx = 2048,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return ESP_ERR_NO_MEM;
@@ -94,8 +99,10 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
         (max <= 8192 ? 30000000LL : max <= 262144 ? 60000000LL : 180000000LL);
     size_t total = 0;
     int64_t want = -1;
+    int status = 0;
     if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
-        if (esp_http_client_get_status_code(c) == 200) {
+        status = esp_http_client_get_status_code(c);
+        if (status == 200) {
             want = esp_http_client_get_content_length(c);
             uint8_t buf[1024];   /* on the task's own stack */
             int n;
@@ -135,6 +142,10 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     }
     if (err == ESP_OK && valid && !valid(tmp)) err = ESP_FAIL;
     if (err != ESP_OK) {
+        /* Diagnose without the URL (it carries the sync token). */
+        ESP_LOGW(TAG, "fetch %s failed err=%s status=%d got=%u want=%lld",
+                 path, esp_err_to_name(err), status, (unsigned)total,
+                 (long long)want);
         remove(tmp);
         return err;
     }
