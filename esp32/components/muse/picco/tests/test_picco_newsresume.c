@@ -100,6 +100,17 @@ int main(void)
     assert(picco_news_seen_headline("## Canada wins gold", 19,
                                     head, sizeof(head)));
     assert(strcmp(head, "Canada wins gold") == 0);
+    /* Bold headline, colon either side of the closing **: both
+     * clean to the plain form, or dedupe/read-lane identity
+     * splits one article in two. */
+    assert(picco_news_seen_headline("**Foo bar baz:**", 16,
+                                    head, sizeof(head)));
+    assert(strcmp(head, "Foo bar baz:") == 0);
+    assert(picco_news_seen_headline("**Foo bar baz**:", 16,
+                                    head, sizeof(head)));
+    assert(strcmp(head, "Foo bar baz:") == 0);
+    assert(!picco_news_seen_headline("**OPTIONS**:", 12,
+                                     head, sizeof(head)));
     assert(!picco_news_seen_headline("- a bullet point here", 21,
                                      head, sizeof(head)));
     assert(!picco_news_seen_headline("OPTIONS:", 8, head, sizeof(head)));
@@ -401,6 +412,23 @@ int main(void)
         char merged[1024];
         int fi = 0;
         assert(picco_news_merge(merged, sizeof(merged), arch, NULL,
+                                100, &fi) == 2);
+        /* Bold-colon forms: lane text has no ** left, and plain /
+         * **Foo:** / **Foo**: are one article to merge dedupe
+         * (also short headlines, via the head_hash fallback). */
+        const char *colon =
+            "**Foo bar baz**:\n- a\n\n"
+            "Foo bar baz:\n- a\n\n"
+            "**Foo bar baz:**\n- a\n\n"
+            "**Hi**:\n- a\n\n"
+            "Hi:\n- a\n";
+        assert(picco_news_headline_at(colon, 0, head, sizeof(head)));
+        assert(strcmp(head, "Foo bar baz:") == 0);
+        uint32_t ch[8];
+        assert(picco_news_article_hashes(colon, ch, 8) == 5);
+        assert(ch[0] == ch[1] && ch[1] == ch[2]);
+        assert(ch[3] == ch[4]);
+        assert(picco_news_merge(merged, sizeof(merged), colon, NULL,
                                 100, &fi) == 2);
     }
 

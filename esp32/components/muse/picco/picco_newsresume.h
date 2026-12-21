@@ -222,8 +222,15 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
                      line[b - 1] == '\0')) b--;
     while (a < b && line[a] == '#') a++;            /* markdown heading */
     while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    /* "**Foo:**" strips both ends to "Foo:"; "**Foo**:" keeps
+     * the colon after the closing **, which the copy below
+     * skips so both clean to the plain "Foo:" identity. */
+    bool bold_colon = false;
     if (b - a >= 4 && line[a] == '*' && line[a + 1] == '*' &&
         line[b - 2] == '*' && line[b - 1] == '*') { a += 2; b -= 2; }
+    else if (b - a >= 6 && line[a] == '*' && line[a + 1] == '*' &&
+             line[b - 3] == '*' && line[b - 2] == '*' &&
+             line[b - 1] == ':') { a += 2; bold_colon = true; }
     while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
     if (b - a < 8) return false;
@@ -268,11 +275,16 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
         }
     }
     if (n < 8) return false;
+    size_t w = 0;
     for (size_t i = 0; i < n; i++) {
+        /* The ** before the trailing colon (may straddle the
+         * cap): positions are in the original slice. */
+        if (bold_colon && a + i >= b - 3 && a + i < b - 1) continue;
         unsigned char c = (unsigned char)line[a + i];
-        out[i] = c < ' ' ? ' ' : (char)c;   /* tab/control: one line */
+        out[w++] = c < ' ' ? ' ' : (char)c;   /* tab/control: one line */
     }
-    out[n] = '\0';
+    if (w < 8) { out[0] = '\0'; return false; }
+    out[w] = '\0';
     return true;
 }
 
@@ -344,6 +356,7 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
     char head[96];
     const char *src = line;
     size_t n = len;
+    bool bold_colon = false;   /* ** before trailing colon */
     if (n >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; n -= 2; }
     if (picco_news_seen_headline(src, n, head, sizeof(head))) {
         src = head;
@@ -362,12 +375,19 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
                src[n - 2] == '*' && src[n - 1] == '*') {
             src += 2; n -= 4;
         }
+        /* Short "**Hi**:" form: same bold-colon identity. */
+        if (n >= 6 && src[0] == '*' && src[1] == '*' &&
+            src[n - 3] == '*' && src[n - 2] == '*' &&
+            src[n - 1] == ':') {
+            src += 2; n -= 2; bold_colon = true;
+        }
         while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
         while (n && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
         if (n >= sizeof(head)) n = sizeof(head) - 1;
     }
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; i++) {
+        if (bold_colon && i + 3 >= n && i + 1 < n) continue;
         unsigned char c = (unsigned char)src[i];
         if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
         if (c == ' ' || c == '\t' || c == '\r') continue;
@@ -902,6 +922,11 @@ static inline bool picco_news_headline_at(const char *text, int idx,
         while (len && (src[len - 1] == ' ' || src[len - 1] == '\t')) len--;
         if (len >= 2 && src[len - 2] == '*' && src[len - 1] == '*')
             len -= 2;
+        /* "**Foo**:" lane row: drop the **, keep the colon, so
+         * the row matches the "**Foo:**" / plain identity. */
+        bool bold_colon = len >= 3 && src[len - 3] == '*' &&
+                          src[len - 2] == '*' && src[len - 1] == ':';
+        size_t full = len;
         if (len >= cap) len = cap - 1;
         /* Whole UTF-8 at the cap: a split sequence is a tofu row.
          * The slice is not NUL-terminated, so walk back here. */
@@ -919,9 +944,13 @@ static inline bool picco_news_headline_at(const char *text, int idx,
                 if (want > 1 && (k - 1) + want > len) len = k - 1;
             }
         }
-        for (size_t k = 0; k < len; k++) out[k] = src[k];
-        out[len] = '\0';
-        return len > 0;
+        size_t w = 0;
+        for (size_t k = 0; k < len; k++) {
+            if (bold_colon && k + 3 >= full && k + 1 < full) continue;
+            out[w++] = src[k];
+        }
+        out[w] = '\0';
+        return w > 0;
     }
     return false;
 }
