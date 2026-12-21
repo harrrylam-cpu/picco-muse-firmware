@@ -109,6 +109,16 @@ static inline bool picco_manga_zoom_key_matches(const char *key,
            (chapter[n] == '\0' || chapter[n] == '/');
 }
 
+/* A zoom render failure drops (and forgets) the per-series zoom
+ * only when the fit retry renders: then zoom really was the
+ * problem. A corrupt page failing both must not erase the zoom
+ * preference Harry set for the series. */
+static inline bool picco_manga_zoom_drop_on_fit(bool zoom_failed,
+                                                bool fit_ok)
+{
+    return zoom_failed && fit_ok;
+}
+
 #ifdef __cplusplus
 }
 #endif

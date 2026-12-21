@@ -3209,11 +3209,16 @@ static esp_err_t show_manga_page(int page)
         s_open_guard = 0;
     }
     if (err != ESP_OK && s_manga_zoom) {
-        /* Zoom failed: drop to fit and forget it, page still shows. */
-        s_manga_zoom = false;
-        zoom_remember_series();
-        toast("Zoom unavailable - fit page");
-        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
+        /* Zoom failed: retry fit first. Only drop+forget the
+         * per-series zoom when fit renders (zoom was the problem);
+         * one corrupt page failing both keeps Harry's zoom. */
+        esp_err_t fit = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
+        if (picco_manga_zoom_drop_on_fit(true, fit == ESP_OK)) {
+            s_manga_zoom = false;
+            zoom_remember_series();
+            toast("Zoom unavailable - fit page");
+        }
+        err = fit;
     }
     s_manga_bw1_ok = err == ESP_OK;
     ESP_LOGI("picco.hub", "manga page %d %s psram %uK int %uK",

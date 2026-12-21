@@ -95,6 +95,13 @@ int main(void)
         assert(!preserve);
         assert(picco_manga_resume_page(40, 12, NULL) == 11);
     }
+    /* Zoom render failure: only drop+forget the per-series zoom
+     * when the fit retry actually renders (zoom was the problem).
+     * One corrupt page failing both must keep Harry's zoom. */
+    assert(picco_manga_zoom_drop_on_fit(true, true));
+    assert(!picco_manga_zoom_drop_on_fit(true, false));
+    assert(!picco_manga_zoom_drop_on_fit(false, true));
+    assert(!picco_manga_zoom_drop_on_fit(false, false));
     puts("manga_seek ok");
     return 0;
 }
