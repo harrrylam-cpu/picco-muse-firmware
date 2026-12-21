@@ -259,7 +259,7 @@ int picco_words_tried_count(const picco_words_t *g)
 {
     if (!g) return 0;
     /* Contract is 0..2 wrong taps: a corrupt mask with the answer
-     * bit set must not report 3 (the hub hints at exactly 2). */
+     * bit set must not report 3. */
     int mask = g->tried_mask & 0x7;
     if (g->answer_pos >= 0 && g->answer_pos <= 2)
         mask &= ~(1 << g->answer_pos);

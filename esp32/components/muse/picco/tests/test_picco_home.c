@@ -130,6 +130,48 @@ int main(void)
             }
     }
 
+    {   /* Apps = Home page 2 (Harry 2026-12-20): the Apps tile
+         * leaves the Home grid, the rest close ranks in order. */
+        int order[16], out[16];
+        for (int i = 0; i < 16; i++) order[i] = 15 - i;
+        int n = picco_home_grid_without(order, 16, 9, out);
+        assert(n == 15);
+        for (int i = 0; i < n; i++) assert(out[i] != 9);
+        assert(out[0] == 15 && out[5] == 10 && out[6] == 8);
+        assert(out[14] == 0 && out[15] == -1);
+        /* Excluding something absent keeps everything. */
+        assert(picco_home_grid_without(order, 16, 99, out) == 16);
+        assert(picco_home_grid_without(NULL, 16, 9, out) == 0);
+        assert(picco_home_grid_without(order, 0, 9, out) == 0);
+    }
+
+    /* Home <-> Apps page swipe: left = next page, right = previous,
+     * horizontal and below the Control Center zone; a rightward
+     * swipe from the left edge stays Back, not a page turn. */
+    assert(picco_home_page_swipe(-120, 10, 200, 300) == 1);
+    assert(picco_home_page_swipe(-80, 0, 20, 300) == 1);
+    assert(picco_home_page_swipe(120, 10, 200, 300) == -1);
+    assert(picco_home_page_swipe(120, 10, 35, 300) == 0);  /* edge Back */
+    assert(picco_home_page_swipe(120, 10, 36, 300) == -1);
+    assert(picco_home_page_swipe(-120, 10, 200, 79) == 0); /* CC zone */
+    assert(picco_home_page_swipe(-79, 0, 200, 300) == 0);  /* too short */
+    assert(picco_home_page_swipe(-100, 100, 200, 300) == 0); /* diagonal */
+    assert(picco_home_page_swipe(0, -200, 200, 300) == 0); /* vertical */
+
+    {   /* Page dots count Home as page 1. */
+        int cur = 0, total = 0;
+        picco_home_page_numbers(-1, 3, &cur, &total);   /* Home itself */
+        assert(cur == 1 && total == 4);
+        picco_home_page_numbers(0, 3, &cur, &total);    /* Apps page 1 */
+        assert(cur == 2 && total == 4);
+        picco_home_page_numbers(2, 3, &cur, &total);
+        assert(cur == 4 && total == 4);
+        picco_home_page_numbers(0, 0, &cur, &total);    /* no apps yet */
+        assert(cur == 2 && total == 2);
+        picco_home_page_numbers(9, 2, &cur, &total);    /* clamped */
+        assert(cur == 3 && total == 3);
+    }
+
     printf("all home tests passed\n");
     return 0;
 }

@@ -87,6 +87,10 @@ int main(void)
                 }
                 CHECK(g.tried_mask == 0);
                 CHECK(picco_words_tried_count(&g) == 0);
+                /* Choice labels stay hidden until the answer is
+                 * found (Harry: "gives away answers lol" -- the
+                 * prompt word matched one label exactly). */
+                CHECK(!picco_words_label_visible(&g));
                 CHECK(!picco_words_tap_learn(&g));
                 /* Wrong taps: gentle, marked, repeat tap ignored,
                  * no star lost. */
@@ -99,6 +103,9 @@ int main(void)
                           PICCO_WORDS_IGNORED);
                 }
                 CHECK(picco_words_tried_count(&g) == 2);
+                /* Even with both wrong ones tried, no label yet:
+                 * elimination is the toddler's own work. */
+                CHECK(!picco_words_label_visible(&g));
                 CHECK(picco_words_tap_choice(&g, -1) ==
                       PICCO_WORDS_IGNORED);
                 CHECK(picco_words_tap_choice(&g, 3) ==
@@ -107,6 +114,8 @@ int main(void)
                 CHECK(picco_words_tap_choice(&g, g.answer_pos) ==
                       PICCO_WORDS_CORRECT);
                 CHECK(g.stars == stars + 1);
+                /* Celebrate: now the labels may show (teaching). */
+                CHECK(picco_words_label_visible(&g));
                 CHECK(picco_words_tap_choice(&g, g.answer_pos) ==
                       PICCO_WORDS_IGNORED);
             }

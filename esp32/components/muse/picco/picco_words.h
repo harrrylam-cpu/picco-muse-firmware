@@ -91,9 +91,18 @@ bool picco_words_tap_learn(picco_words_t *g);
  * and cost nothing; the right one earns a star. */
 int picco_words_tap_choice(picco_words_t *g, int pos);
 
-/* Wrong taps on the current quiz card (0..2); at 2 the answer is
- * the only picture left and the hub pulses it as a hint. */
+/* Wrong taps on the current quiz card (0..2). */
 int picco_words_tried_count(const picco_words_t *g);
+
+/* May the quiz choice labels show? Only once the card is done
+ * (celebrating): before the guess the prompt word matching one
+ * label exactly gave the answer away (Harry 2026-12-20), and a
+ * tried card's label would do the elimination for the toddler.
+ * Pictures only until the star lands, then labels teach. */
+static inline bool picco_words_label_visible(const picco_words_t *g)
+{
+    return g && g->done;
+}
 
 /* The word table. Index = picture id. Out-of-range clamps to 0. */
 int picco_words_count(void);

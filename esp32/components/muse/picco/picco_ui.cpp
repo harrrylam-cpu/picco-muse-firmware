@@ -1789,6 +1789,15 @@ static void home_grid_order(int out[16])
         for (int j = 0; j < 4; j++) picked = picked || used[i] == picks[j];
         if (!picked) out[n++] = used[i];
     }
+    /* Apps is Home page 2 now (Harry 2026-12-20, iPhone style):
+     * no Apps tile in the grid, the other 15 close ranks in
+     * most-used order and the last slot stays empty, like an
+     * iPhone home page that isn't full. The enum value survives
+     * for persisted Recent/focus bytes; only the grid drops it.
+     * Dash picks never name it, so the top row is untouched. */
+    int grid[16];
+    picco_home_grid_without(out, 16, HI_APPS_STORE - HI_MANGADEX, grid);
+    memcpy(out, grid, sizeof(grid));
 }
 static int s_home_order[16];
 static bool s_home_order_valid = false;
@@ -1804,6 +1813,7 @@ static int s_counts[3];
 static bool s_counts_scanned;
 static bool home_focus_visible(int idx)
 {
+    if (idx == HI_APPS_STORE) return false;   /* page 2, not a tile */
     if (idx == HI_CONTINUE) return true;
     if (idx == HI_CONNECT || idx == HI_SETTINGS || idx == HI_SYNC ||
         idx == HI_SEARCH || idx == HI_SLEEP) return true;
@@ -1909,8 +1919,9 @@ static void recent_load(void)
         r.app_id[sizeof(r.app_id) - 1] = '\0';
         r.label[sizeof(r.label) - 1] = '\0';
         if (r.kind > 2 || (r.kind == 1 && r.tile >= HI_COUNT) ||
-            (r.kind == 2 && !r.app_id[0]))
-            r.kind = 0;
+            (r.kind == 2 && !r.app_id[0]) ||
+            (r.kind == 1 && r.tile == HI_APPS_STORE))
+            r.kind = 0;   /* Apps tile is gone: page 2, not a Recent */
     }
     /* Compact holes and canonical duplicates (tile vs app twin):
      * a hole stopped the strip, twins made double-press a no-op. */
@@ -1932,6 +1943,7 @@ static void recent_load(void)
 static void recent_push(const RecentDest &d)
 {
     if (!d.kind) return;
+    if (d.kind == 1 && d.tile == HI_APPS_STORE) return;   /* page 2 */
     recent_load();
     int at = 4;
     char key[64];
@@ -3065,13 +3077,17 @@ static int s_zoom_cx = 500, s_zoom_cy = 500;  /* zoom centre, permille */
 static bool s_rmenu = false;       /* the in-book menu (swipe down from the top) */
 
 /* Horizontal reading lives only on the text reader page (books and
- * news): every other page, the in-book menu and sleep restore the
- * upright 480x800 frame, so no other layout ever sees 800x480.
- * Side buttons and tap zones already turn pages either way. */
+ * news), plus the toddler Words game (Harry 2026-12-20: landscape
+ * full-screen games): every other page, the in-book menu and sleep
+ * restore the upright 480x800 frame. Words has no Control Center
+ * (quick_allowed excludes it) and Back/Home draw in the landscape
+ * frame, so the exit stays findable; leaving the page restores
+ * portrait through enter_page. */
 static void apply_orientation(void)
 {
-    set_landscape(s_landscape_read && s_page == HUB_TEXT_READ && !s_rmenu &&
-                  !s_quick && !s_endcard);
+    set_landscape(((s_landscape_read && s_page == HUB_TEXT_READ) ||
+                   s_page == HUB_WORDS) &&
+                  !s_rmenu && !s_quick && !s_endcard);
 }
 static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
 /* Next/prev pages decoded ahead of time: a big PNG takes seconds to decode,
@@ -6453,6 +6469,26 @@ static void current_version_display(char *out, size_t cap)
     version_display(esp_app_get_description()->version, out, cap);
 }
 
+/* iPhone page dots (Harry): Home is page 1, Apps pages follow.
+ * Draw-only: swipe and Prev/Next turn pages, dots just say where
+ * you are. Filled = here. */
+static void draw_page_dots(Screen &screen, int cur, int total, int cy)
+{
+    if (total < 2) return;
+    if (total > 8) total = 8;
+    if (cur < 1) cur = 1;
+    if (cur > total) cur = total;
+    auto &t = screen.frame().target();
+    const int step = 22, r = 5;
+    int x = g_w / 2 - (total - 1) * step / 2;
+    for (int i = 1; i <= total; i++, x += step) {
+        Rect d{(int16_t)(x - r), (int16_t)(cy - r), (int16_t)(2 * r),
+               (int16_t)(2 * r)};
+        if (i == cur) t.fill(d, Paint::solid(Color::Black), (uint8_t)r);
+        else t.stroke(d, Paint::solid(Color::DarkGray), 2, (uint8_t)r);
+    }
+}
+
 static void render_home(Screen &screen)
 {
     if (!home_focus_visible(s_home_focus)) s_home_focus = HI_CONTINUE;
@@ -6586,6 +6622,7 @@ static void render_home(Screen &screen)
          * a scanned zero leave the grid; the rest close ranks. */
         int vis[16], vis_n = 0;
         for (int k = 0; k < 16; k++) {
+            if (order[k] < 0) continue;   /* Apps left the grid */
             int tile = HI_MANGADEX + order[k];
             bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
             int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
@@ -6724,13 +6761,24 @@ static void render_home(Screen &screen)
         }
     }
 
+    /* Page dots: Home is page 1, Apps is page 2 (swipe left).
+     * The Apps page count is from the last scan; it refreshes
+     * the moment Apps opens. */
+    {
+        int cur = 1, total = 2;
+        int apps_pages = s_app_count > 0
+                             ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE
+                             : 1;
+        picco_home_page_numbers(-1, apps_pages, &cur, &total);
+        draw_page_dots(screen, cur, total, g_h - 68);
+    }
     {
         char ver[48];
         current_version_display(ver, sizeof(ver));
-        draw_text_centered(g_w / 2, g_h - 64, FONT_M14, ver, Color::DarkGray);
+        draw_text_centered(g_w / 2, g_h - 52, FONT_M14, ver, Color::DarkGray);
     }
-    draw_text_centered(g_w / 2, g_h - 36, FONT_M14,
-                       picco_sd_mounted() ? "Side: pages - double: last app - hold: Fav/Continue" : "Insert a microSD card", Color::DarkGray);
+    draw_text_centered(g_w / 2, g_h - 28, FONT_M14,
+                       picco_sd_mounted() ? "Swipe left: Apps - side: pages - double: last app" : "Insert a microSD card", Color::DarkGray);
 }
 
 /* Original boot art: three pages fan open, then the name settles in. */
@@ -8676,15 +8724,23 @@ static void render_apps(Screen &screen)
     if (s_app_count == 0)
         draw_empty_state(screen, 170, "No apps yet. Ask dash to make one.",
                          "Ask dash", ACT_PICCO_ASSIST);
-    if (pages > 1) {
+    /* Always shown (Harry: Apps is Home page 2): Prev on the first
+     * Apps page goes Home, dots and numbers count Home as page 1,
+     * so the first Apps page reads 2 / N. */
+    {
+        int cur = 2, total = 2;
+        picco_home_page_numbers(s_apps_page, pages, &cur, &total);
         char pg[48];
         if (s_apps_hidden > 0)
             snprintf(pg, sizeof(pg), "%d / %d  (+%d more on card)",
-                     s_apps_page + 1, pages, s_apps_hidden);
+                     cur, total, s_apps_hidden);
         else
-            snprintf(pg, sizeof(pg), "%d / %d", s_apps_page + 1, pages);
-        draw_button(screen, Rect{14, 714, 130, 54}, "< Prev", ACT_PICCO_APPS_PREV, s_apps_page > 0);
-        draw_text_centered(g_w / 2, 732, FONT_M16, pg, Color::DarkGray);
+            snprintf(pg, sizeof(pg), "%d / %d", cur, total);
+        draw_button(screen, Rect{14, 714, 130, 54},
+                    s_apps_page > 0 ? "< Prev" : "< Home",
+                    ACT_PICCO_APPS_PREV, true);
+        draw_page_dots(screen, cur, total, 722);
+        draw_text_centered(g_w / 2, 736, FONT_M16, pg, Color::DarkGray);
         draw_button(screen, Rect{(int16_t)(g_w - 144), 714, 130, 54}, "Next >",
                     ACT_PICCO_APPS_NEXT, s_apps_page + 1 < pages);
     }
@@ -21688,7 +21744,7 @@ static void render_tetris(Screen &screen)
  * assistant pet hit, so a stray tap on dash can't leave the game);
  * side buttons and swipes stay in the game (handle_key bypass). */
 
-/* Portrait big text from the Tetris glyph table. */
+/* Big text from the Tetris glyph table (Words runs landscape). */
 static int words_text_w(const char *str, int scale)
 {
     int n = (int)strlen(str);
@@ -21712,11 +21768,11 @@ static void words_big_text(Screen &screen, int cx, int y, int scale,
     }
 }
 
-/* Scale so the word fits the panel with margins, as huge as possible. */
-static int words_word_scale(const char *str)
+/* Scale so the word fits max_w, as huge as possible. */
+static int words_word_scale(const char *str, int max_w)
 {
     int n = (int)strlen(str);
-    int scale = (g_w - 32) / (4 * n - 1);
+    int scale = max_w / (4 * n - 1);
     if (scale > 16) scale = 16;
     if (scale < 8) scale = 8;
     return scale;
@@ -22211,6 +22267,10 @@ static bool words_tick(void)
 
 static void render_words(Screen &screen)
 {
+    /* Landscape full-screen (Harry 2026-12-20): apply_orientation
+     * puts Words in the 800x480 frame, so g_w/g_h are swapped here
+     * and Back/Home sit at the landscape top corners. Bigger
+     * pictures, three wide choice cards, dash + bubble on top. */
     auto &t = screen.frame().target();
     t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
     const bool quiz = s_words.mode == PICCO_WORDS_QUIZ;
@@ -22224,31 +22284,31 @@ static void render_words(Screen &screen)
     draw_text_centered(g_w / 2, 16, FONT_M20, "Words");
 
     /* Stars collected (only ever goes up) + the category. */
-    words_star(screen, 34, 84, 16, true);
+    words_star(screen, 34, 80, 16, true);
     char num[24];
     snprintf(num, sizeof(num), "%d%s", s_words.stars > 999 ? 999 : s_words.stars,
              s_words.stars > 999 ? "+" : "");
-    draw_text(58, 70, FONT_M28, num);
+    draw_text(58, 66, FONT_M28, num);
     int dots = s_words.stars > 0 && s_words.stars % 10 == 0
                    ? 10 : s_words.stars % 10;
     if (dots < 0) dots = 0;
     for (int i = 0; i < 10; i++)
-        words_star(screen, 140 + i * 22, 84, 10, i < dots);
+        words_star(screen, 160 + i * 24, 80, 10, i < dots);
     const char *cat =
         picco_words_category_name(picco_words_category(s_words.word));
-    draw_text(g_w - 16 - text_width(FONT_M16, cat), 74, FONT_M16, cat,
+    draw_text(g_w - 16 - text_width(FONT_M16, cat), 70, FONT_M16, cat,
               Color::DarkGray);
 
     /* Dash, big, with a speech bubble for the parent to read aloud. */
-    int bounce = celebrate ? (s_words_anim_frame % 2 ? -10 : 0) : 0;
+    int bounce = celebrate ? (s_words_anim_frame % 2 ? -8 : 0) : 0;
     int wiggle = (s_words_anim == 2)
                      ? (s_words_anim_frame % 2 ? 8 : -8) : 0;
-    draw_dash_cute(screen, 30 + wiggle, 118 + bounce, 11,
+    draw_dash_cute(screen, 24 + wiggle, 104 + bounce, 9,
              celebrate ? PET_HAPPY
                        : (s_pet_frame % 3 == 2 ? PET_BLINK : PET_IDLE));
-    Rect bubble{168, 112, (int16_t)(g_w - 168 - 16), 104};
+    Rect bubble{136, 102, (int16_t)(g_w - 136 - 16), 88};
     t.stroke(bubble, Paint::solid(Color::Black), 3, 20);
-    t.fill(Rect{156, 150, 16, 10}, Paint::solid(Color::Black));  /* tail */
+    t.fill(Rect{124, 138, 16, 10}, Paint::solid(Color::Black));  /* tail */
     static const char *const LEARN_SAY[3] = {
         "What is this?", "Tap the picture!", "Say it with me!"};
     static const char *const YAY[4] = {"YAY!", "GREAT!", "WOW!", "HOORAY!"};
@@ -22265,42 +22325,47 @@ static void render_words(Screen &screen)
         strlcpy(say, "Which is...", sizeof(say));
     else
         strlcpy(say, LEARN_SAY[((s_words.round % 3) + 3) % 3], sizeof(say));
-    draw_wrapped(bubble.x + 16, bubble.y + 18, bubble.width - 32,
+    draw_wrapped(bubble.x + 16, bubble.y + 14, bubble.width - 32,
                  FONT_M28, say, 2, 6, true);
 
     if (!quiz) {
-        /* The picture card, then the word huge under it. The whole
-         * area below the header is one big tap target. */
+        /* Picture card left, the word huge right. The whole area
+         * below the header is one big tap target. */
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-        Rect card{40, 240, (int16_t)(g_w - 80), 320};
+        Rect card{36, 206, 380, 248};
         t.stroke(card, Paint::solid(Color::Black), 4, 24);
-        draw_word_pic(screen, s_words.word, g_w / 2 - 130, 270 + bounce,
-                      260);
+        draw_word_pic(screen, s_words.word, card.x + 75,
+                      card.y + 14 + bounce, 230);
         if (celebrate) {
             for (int i = 0; i < 6; i++) {
                 static const int16_t BURST[6][2] = {
-                    {64, 268}, {416, 268}, {52, 400},
-                    {428, 400}, {80, 532}, {400, 532}};
+                    {56, 226}, {396, 226}, {48, 330},
+                    {404, 330}, {64, 434}, {388, 434}};
                 if ((i + s_words_anim_frame) % 2 == 0)
                     words_star(screen, BURST[i][0], BURST[i][1], 18, true);
             }
         }
-        int scale = words_word_scale(word);
-        words_big_text(screen, g_w / 2, 592, scale, word);
-        draw_text_centered(g_w / 2, g_h - 44, FONT_M16,
+        int scale = words_word_scale(word, g_w - 452 - 24);
+        words_big_text(screen, 452 + (g_w - 452) / 2, 286, scale, word);
+        draw_text_centered(g_w / 2, g_h - 26, FONT_M16,
                            celebrate ? "You got a star!"
                                      : "Tap dash, the picture or the word",
                            Color::DarkGray);
         return;
     }
 
-    /* Quiz: the word huge, then three big picture choices. */
-    int scale = words_word_scale(word);
-    words_big_text(screen, g_w / 2, 232, scale, word);
-    const int cw = 140, ch = 300, cy = 348, gap = 16;
+    /* Quiz: the word huge, then three wide picture choices.
+     * No labels under the choices until the answer is found --
+     * the prompt word matching one label gave it away (Harry).
+     * No hint border either: after two wrong taps only the
+     * answer is left, and marking it does the work for them. */
+    int scale = words_word_scale(word, g_w - 64);
+    if (scale > 12) scale = 12;   /* leave room for the cards */
+    words_big_text(screen, g_w / 2, 200, scale, word);
+    const int gap = 16, cy = 272, ch = 172;
+    const int cw = (g_w - 32 - 2 * gap) / 3;
     const int cx0 = (g_w - (3 * cw + 2 * gap)) / 2;
-    const bool hint = picco_words_tried_count(&s_words) >= 2;
     for (int i = 0; i < 3; i++) {
         int cx = cx0 + i * (cw + gap);
         int dx = (s_words_anim == 2 && s_words_wiggle_pos == i)
@@ -22315,14 +22380,17 @@ static void render_words(Screen &screen)
             t.fill(card, Paint::solid(Color::LightGray), 20);
         t.stroke(card,
                  Paint::solid(tried ? Color::LightGray : Color::Black),
-                 (hint && answer && !celebrate) ? 6 : 4, 20);
-        draw_word_pic(screen, s_words.choices[i], cx + dx + 15,
-                      cy + dy + 28, cw - 30);
-        const char *label = picco_words_text(s_words.choices[i]);
-        draw_text_centered(cx + dx + cw / 2, cy + dy + ch - 52, FONT_M20,
-                           label, tried ? Color::LightGray : Color::Black);
+                 4, 20);
+        draw_word_pic(screen, s_words.choices[i],
+                      cx + dx + (cw - 132) / 2, cy + dy + 6, 132);
+        if (picco_words_label_visible(&s_words)) {
+            const char *label = picco_words_text(s_words.choices[i]);
+            draw_text_centered(cx + dx + cw / 2, cy + dy + ch - 36,
+                               FONT_M20, label,
+                               tried ? Color::DarkGray : Color::Black);
+        }
         if (tried) {   /* a gentle X: tried, not wrong-and-punished */
-            WordPic xp{screen, cx + dx, cy + dy, cw};
+            WordPic xp{screen, cx + dx + (cw - ch) / 2, cy + dy, ch};
             xp.line(24, 24, 76, 76, Color::DarkGray, 7);
             xp.line(76, 24, 24, 76, Color::DarkGray, 7);
         }
@@ -22334,7 +22402,7 @@ static void render_words(Screen &screen)
                  (int16_t)(g_h - cy + 10)},
             (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
     }
-    draw_text_centered(g_w / 2, g_h - 44, FONT_M16,
+    draw_text_centered(g_w / 2, g_h - 26, FONT_M16,
                        celebrate ? "You got a star!" : "Tap the right picture",
                        Color::DarkGray);
 }
@@ -23982,11 +24050,9 @@ static void tile_long_press(int idx)
         toast("Stopwatch");
         open_pomo();
         break;
-    case HI_APPS_STORE:
     case HI_SEARCH:
-        toast(idx == HI_SEARCH ? "Favorites + Recent" : "Search");
-        if (idx == HI_SEARCH) open_recent_favorites();
-        else open_keyboard(KB_LIBRARY_SEARCH, HUB_HOME);
+        toast("Favorites + Recent");
+        open_recent_favorites();
         break;
     case HI_SYNC:
         toast("Sync now");
@@ -24699,7 +24765,9 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         break;
     case ACT_PICCO_APPS_PREV:
+        if (s_page != HUB_APPS) break;
         if (s_apps_page > 0) { s_apps_page--; s_apps_focus = s_apps_page * APPS_PER_PAGE; request_draw(); }
+        else go_back();   /* first Apps page: Prev is Home (page 1) */
         break;
     case ACT_PICCO_APPS_NEXT:
         if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count) { s_apps_page++; s_apps_focus = s_apps_page * APPS_PER_PAGE; request_draw(); }
@@ -25196,8 +25264,10 @@ void picco_hub_screen(Screen &screen)
     if (s_endcard) draw_end_card(screen);
     else if (s_quick) draw_quick_settings(screen);
     /* Clock + battery pinned on pages without the standard header
-     * (games, manga, sleep/boot excluded: sleep screen is the clock). */
-    if (s_page == HUB_TETRIS || s_page == HUB_WORDS ||
+     * (games, manga, sleep/boot excluded: sleep screen is the clock).
+     * Words excluded: its header carries Back/Home at the top
+     * corners and this overlay painted over the Home button. */
+    if (s_page == HUB_TETRIS ||
         s_page == HUB_CANTONESE ||
         (s_page == HUB_MANGA_READ && s_manga_bw1_ok)) {
         auto &t = screen.frame().target();
@@ -25297,6 +25367,7 @@ static void apply_key(int key)
         int seq[HI_COUNT], seq_n = 0;
         seq[seq_n++] = HI_CONTINUE;
         for (int k = 0; k < 16; k++) {
+            if (order[k] < 0) continue;   /* Apps left the grid */
             int tile = HI_MANGADEX + order[k];
             bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
             int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
@@ -27379,13 +27450,37 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         }
         request_draw();
         return true;
-    case HUB_APPS:
-        if ((s_apps_page + 1) * APPS_PER_PAGE < s_app_count && (vertical ? dy < 0 : dx < 0)) s_apps_page++;
-        else if (s_apps_page > 0 && (vertical ? dy > 0 : dx > 0)) s_apps_page--;
+    case HUB_HOME:
+        /* iPhone style (Harry): swipe left for Apps, page 2.
+         * Below the CC zone, horizontal; swipe-down CC and the
+         * bottom-edge Home gesture are handled before this. */
+        if (picco_home_page_swipe(dx, dy, x0, y0) == 1)
+            open_apps_store();
+        return true;
+    case HUB_APPS: {
+        /* Swipe left/right turns pages; right on the first Apps
+         * page goes Home. The left-edge zone never reaches here
+         * (edge Back above), so the gestures don't fight.
+         * Vertical paging stays as it was. */
+        int page_dir = picco_home_page_swipe(dx, dy, x0, y0);
+        if (page_dir == 1 &&
+            (s_apps_page + 1) * APPS_PER_PAGE < s_app_count)
+            s_apps_page++;
+        else if (page_dir == -1 && s_apps_page > 0)
+            s_apps_page--;
+        else if (page_dir == -1) {
+            go_back();   /* Apps page 1 -> Home */
+            return true;
+        } else if (vertical && dy < 0 &&
+                   (s_apps_page + 1) * APPS_PER_PAGE < s_app_count)
+            s_apps_page++;
+        else if (vertical && dy > 0 && s_apps_page > 0)
+            s_apps_page--;
         if (s_apps_focus / APPS_PER_PAGE != s_apps_page)
             s_apps_focus = s_apps_page * APPS_PER_PAGE;
         request_draw();
         return true;
+    }
     case HUB_LIST:
         {   /* Swipe any direction pages: up/left next, down/right prev. */
             int dir = (vertical ? dy : dx) < 0 ? 1 : -1;

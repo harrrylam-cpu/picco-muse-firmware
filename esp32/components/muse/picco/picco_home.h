@@ -190,3 +190,49 @@ static inline bool picco_home_shelf_visible(int count, bool scanned,
 {
     return !(scanned && mounted && count <= 0);
 }
+
+/* Apps = Home page 2 (Harry 2026-12-20, iPhone style): swipe left
+ * on Home for the Apps 4x4 pages, swipe right on Apps page 1 back
+ * Home, no separate Apps tile. The tile enum value stays (persisted
+ * Recent/focus bytes and use-count hashes name it), it just leaves
+ * the grid order: copy order[] without exclude, close ranks, pad
+ * the tail with -1. Returns the surviving count. */
+static inline int picco_home_grid_without(const int *order, int n,
+                                          int exclude, int *out)
+{
+    if (!order || !out || n <= 0) return 0;
+    int w = 0;
+    for (int i = 0; i < n; i++)
+        if (order[i] != exclude) out[w++] = order[i];
+    for (int i = w; i < n; i++) out[i] = -1;
+    return w;
+}
+
+/* Home <-> Apps page swipe: +1 = next page (swipe left), -1 =
+ * previous page (swipe right), 0 = not a page swipe. Horizontal
+ * and decisive, starting below the Control Center zone (top
+ * 80 px). A rightward swipe starting in the left-edge zone is
+ * Back (picco_edge_back), never a page turn, so the two gestures
+ * can't fight over the same finger. */
+static inline int picco_home_page_swipe(int dx, int dy, int x0, int y0)
+{
+    if (y0 < 80) return 0;
+    int adx = dx < 0 ? -dx : dx;
+    int ady = dy < 0 ? -dy : dy;
+    if (adx < 80 || adx <= ady) return 0;
+    if (dx < 0) return 1;
+    return x0 >= 36 ? -1 : 0;
+}
+
+/* Page dots count Home as page 1: apps_page -1 is Home itself,
+ * 0..apps_pages-1 are the Apps pages. apps_pages < 1 still gets
+ * its one (empty) Apps page, so the dots always show >= 2. */
+static inline void picco_home_page_numbers(int apps_page, int apps_pages,
+                                           int *cur, int *total)
+{
+    if (apps_pages < 1) apps_pages = 1;
+    if (apps_page < -1) apps_page = -1;
+    if (apps_page > apps_pages - 1) apps_page = apps_pages - 1;
+    if (cur) *cur = apps_page + 2;
+    if (total) *total = apps_pages + 1;
+}
