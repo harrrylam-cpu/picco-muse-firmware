@@ -44,6 +44,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_hang.h"
 #include "picco_mem.h"
 #include "picco_climb.h"
+#include "picco_bubble.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -217,6 +218,7 @@ enum HubPage {
     HUB_HM,        /* Hangman rescue dash landscape (Play + Apps tile) */
     HUB_MM,        /* Memory Match pairs landscape (Play + Apps tile) */
     HUB_CLIMB,     /* Barrel Climb ladders landscape (Play + Apps tile) */
+    HUB_BUBBLE,    /* Bubble Trap platformer landscape (Play + Apps tile) */
 };
 
 enum KbTarget {
@@ -1600,6 +1602,23 @@ static void climb_pause(void);
 static void climb_action(int row);
 static void render_climb(Screen &screen);
 static bool climb_tick(void);
+
+/* Bubble Trap (landscape): logic in picco_bubble.h. */
+static EXT_RAM_BSS_ATTR picco_bubble_t s_bubble;
+static bool s_bubble_started = false;
+static bool s_bubble_paused = true;
+static bool s_bubble_no_save = false;
+static bool s_bubble_new_best = false;
+static int s_bubble_best = 0;
+static int64_t s_bubble_next_us = 0;
+static int64_t s_bubble_msg_until_us = 0;
+static int64_t s_bubble_new_armed_until_us = 0;
+static char s_bubble_msg[24] = "";
+static void open_bubble(void);
+static void bubble_pause(void);
+static void bubble_action(int row);
+static void render_bubble(Screen &screen);
+static bool bubble_tick(void);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -8597,6 +8616,10 @@ static void scan_apps_inner(void)
     cl.path[0] = '\0';
     strlcpy(cl.name, "Barrel Climb", sizeof(cl.name));
     strlcpy(cl.type, "climb", sizeof(cl.type));
+    AppEntry &bb = s_apps[s_app_count++];
+    bb.path[0] = '\0';
+    strlcpy(bb.name, "Bubble Trap", sizeof(bb.name));
+    strlcpy(bb.type, "bubble", sizeof(bb.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -8885,6 +8908,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "hangman") == 0) { open_hm(); return true; }
     if (builtin && strcmp(s_apps[i].type, "memory") == 0) { open_mm(); return true; }
     if (builtin && strcmp(s_apps[i].type, "climb") == 0) { open_climb(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "bubble") == 0) { open_bubble(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9108,6 +9132,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "hangman") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "memory") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "climb") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "bubble") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -9888,6 +9913,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_HM) { hm_action(row); return; }
     if (s_page == HUB_MM) { mm_action(row); return; }
     if (s_page == HUB_CLIMB) { climb_action(row); return; }
+    if (s_page == HUB_BUBBLE) { bubble_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -15934,7 +15960,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 20
+#define PLAY_ROW_COUNT 21
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -15957,8 +15983,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"hangman", "Hangman", "Rescue dash, daily + endless"},
     {"memory", "Memory", "Match the dash pairs"},
     {"climb", "Barrel Climb", "Climb ladders, jump barrels"},
+    {"bubble", "Bubble Trap", "Trap critters in bubbles"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16077,6 +16104,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "climb") == 0) {
         hub_child_used(type, "Barrel Climb", HUB_PLAY, "play", "Play");
         open_climb(); return true;
+    }
+    if (strcmp(type, "bubble") == 0) {
+        hub_child_used(type, "Bubble Trap", HUB_PLAY, "play", "Play");
+        open_bubble(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -17626,7 +17657,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18093,7 +18124,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -26869,6 +26900,358 @@ static void render_climb(Screen &screen)
     }
 }
 
+/* ─── Bubble Trap, landscape ───────────────────────────────────────
+ * Harry's bubble-trap pick, generic name/art: dash hops one-way
+ * platforms, blows bubbles that trap wandering critters, pops
+ * the bubble to defeat them and grab the fruit. Board centre,
+ * score/lives left, big pad right (misclick-proof >=64 px).
+ * Tick 300 ms stepped, e-ink friendly.
+ * Rows: 0 Left 1 Right 2 Jump 3 Blow (also tap board)
+ *       4 Start/Pause 5 New 6 Exit 7 board tap = Blow
+ * Side buttons left/right, Select blow, long Left jump,
+ * long Right blow; swipes move, up jump, down blow.
+ * Save/resume mid-game. */
+#define BUBBLE_TICK_MS 300
+
+static void bubble_save(void)
+{
+    if (s_bubble_no_save || !s_bubble_started) return;
+    if (s_bubble.score > s_bubble_best) {
+        s_bubble_best = s_bubble.score;
+        s_bubble_new_best = true;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t buf[PICCO_BUBBLE_SAVE_LEN];
+        int len = picco_bubble_pack(&s_bubble, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "bubble_game", buf, (size_t)len);
+        if (err == ESP_OK)
+            err = nvs_set_i32(h, "bubble_hi", s_bubble_best);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "bubble save failed: %s",
+                 esp_err_to_name(err));
+}
+static void bubble_pause(void)
+{
+    if (s_bubble_started && !s_bubble.over) s_bubble_paused = true;
+    bubble_save();
+}
+static void bubble_new_game(void)
+{
+    bubble_save();
+    uint32_t seed = (uint32_t)esp_timer_get_time() ^
+                    ((uint32_t)time(nullptr) << 16) ^ 0xB0B1Eu;
+    picco_bubble_init(&s_bubble, seed);
+    s_bubble_started = true;
+    s_bubble_new_best = false;
+    s_bubble_paused = false;
+    s_bubble_new_armed_until_us = 0;
+    s_bubble_msg[0] = '\0';
+    s_bubble_next_us = esp_timer_get_time() + BUBBLE_TICK_MS * 1000;
+    bubble_save();
+    request_draw();
+}
+static void open_bubble(void)
+{
+    /* Load saved game + best; a hiccup must not let RAM state
+     * overwrite the stored one (load-hiccup no-save guard). */
+    if (!s_bubble_started) {
+        nvs_handle_t h;
+        esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+        if (err == ESP_OK) {
+            uint8_t buf[PICCO_BUBBLE_SAVE_LEN];
+            size_t len = sizeof(buf);
+            esp_err_t e = nvs_get_blob(h, "bubble_game", buf, &len);
+            int32_t hi = 0;
+            esp_err_t e2 = nvs_get_i32(h, "bubble_hi", &hi);
+            nvs_close(h);
+            if ((e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) &&
+                (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND)) {
+                s_bubble_no_save = false;
+                if (hi > s_bubble_best && hi <= 100000000)
+                    s_bubble_best = (int)hi;
+                picco_bubble_t saved;
+                if (e == ESP_OK &&
+                    picco_bubble_unpack(&saved, buf, (int)len)) {
+                    s_bubble = saved;
+                    s_bubble_started = true;
+                }
+            } else {
+                s_bubble_no_save = true;
+            }
+        } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+            s_bubble_no_save = false;
+        } else {
+            s_bubble_no_save = true;
+        }
+        if (!s_bubble_started) picco_bubble_init(&s_bubble, 0xB0B1Eu);
+    }
+    s_bubble_paused = true;   /* always land paused: tap START */
+    enter_page(HUB_BUBBLE);
+}
+static void bubble_after(int ev)
+{
+    if (ev & PICCO_BUBBLE_EV_LEVEL) {
+        strlcpy(s_bubble_msg, "LEVEL CLEAR!", sizeof(s_bubble_msg));
+        s_bubble_msg_until_us = esp_timer_get_time() + 2500000;
+        bubble_save();
+    } else if (ev & PICCO_BUBBLE_EV_DIED) {
+        strlcpy(s_bubble_msg, s_bubble.over ? "OH NO!" : "OUCH!",
+                sizeof(s_bubble_msg));
+        s_bubble_msg_until_us = esp_timer_get_time() + 2500000;
+        bubble_save();
+    } else if (ev & PICCO_BUBBLE_EV_POP) {
+        strlcpy(s_bubble_msg, "POP! +500", sizeof(s_bubble_msg));
+        s_bubble_msg_until_us = esp_timer_get_time() + 1500000;
+        bubble_save();
+    } else if (ev & PICCO_BUBBLE_EV_TRAP) {
+        strlcpy(s_bubble_msg, "TRAPPED! POP IT", sizeof(s_bubble_msg));
+        s_bubble_msg_until_us = esp_timer_get_time() + 1500000;
+    } else if (ev & PICCO_BUBBLE_EV_FRUIT) {
+        strlcpy(s_bubble_msg, "YUM!", sizeof(s_bubble_msg));
+        s_bubble_msg_until_us = esp_timer_get_time() + 1200000;
+    }
+    request_draw();
+}
+static void bubble_action(int row)
+{
+    if (s_page != HUB_BUBBLE) return;
+    if (row == 6) { bubble_pause(); go_back(); return; }
+    if (row == 5) {                               /* New */
+        if (s_bubble_started && !s_bubble.over && s_bubble.score > 0 &&
+            esp_timer_get_time() >= s_bubble_new_armed_until_us) {
+            s_bubble_new_armed_until_us = esp_timer_get_time() + 4000000;
+            strlcpy(s_bubble_msg, "NEW AGAIN?", sizeof(s_bubble_msg));
+            s_bubble_msg_until_us = s_bubble_new_armed_until_us;
+            request_draw();
+            return;
+        }
+        bubble_new_game();
+        return;
+    }
+    if (row == 4) {                               /* Start/Pause */
+        if (!s_bubble_started || s_bubble.over) {
+            bubble_new_game(); return;
+        }
+        s_bubble_paused = !s_bubble_paused;
+        if (!s_bubble_paused)
+            s_bubble_next_us = esp_timer_get_time() +
+                               BUBBLE_TICK_MS * 1000;
+        else
+            bubble_save();
+        request_draw();
+        return;
+    }
+    if (!s_bubble_started || s_bubble.over) {
+        bubble_new_game(); return;
+    }
+    if (s_bubble_paused) {                        /* tap resumes only */
+        s_bubble_paused = false;
+        s_bubble_next_us = esp_timer_get_time() + BUBBLE_TICK_MS * 1000;
+        request_draw();
+        return;
+    }
+    int ev = 0;
+    if (row == 0) ev = picco_bubble_move(&s_bubble, -1);
+    else if (row == 1) ev = picco_bubble_move(&s_bubble, 1);
+    else if (row == 2) ev = picco_bubble_jump(&s_bubble);
+    else if (row == 3 || row == 7) ev = picco_bubble_blow(&s_bubble);
+    if (ev) bubble_after(ev);
+    else request_draw();   /* dead tap still answers with a redraw */
+}
+static bool bubble_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    bool msg_gone = false;
+    if (s_bubble_msg[0] && now > s_bubble_msg_until_us) {
+        s_bubble_msg[0] = '\0';
+        msg_gone = true;
+    }
+    if (!s_bubble_started || s_bubble_paused || s_bubble.over)
+        return msg_gone;
+    if (now < s_bubble_next_us) return msg_gone;
+    int ev = picco_bubble_tick(&s_bubble);
+    s_bubble_next_us = now + BUBBLE_TICK_MS * 1000;
+    bubble_after(ev);
+    return true;
+}
+
+/* Round critter at landscape (u, v) top-left, size s. */
+static void bubble_critter(Screen &screen, int u, int v, int s,
+                           int kind, int dir)
+{
+    auto &t = screen.frame().target();
+    Color body = kind == 0 ? Color::DarkGray
+               : kind == 1 ? Color::Black : Color::LightGray;
+    t.fill(tet_rect(u, v + 4, s, s - 4), Paint::solid(body), s / 2);
+    t.stroke(tet_rect(u, v + 4, s, s - 4), Paint::solid(Color::Black),
+             2, s / 2);
+    /* Spikes / ears by kind. */
+    if (kind == 0) {
+        tet_fill(screen, u + 4, v, 4, 8, Color::Black);
+        tet_fill(screen, u + s - 8, v, 4, 8, Color::Black);
+    } else if (kind == 1) {
+        tet_fill(screen, u + s / 2 - 2, v - 2, 4, 8, Color::Black);
+    } else {
+        tet_fill(screen, u + 2, v + 2, 6, 6, Color::Black);
+        tet_fill(screen, u + s - 8, v + 2, 6, 6, Color::Black);
+    }
+    int ex = dir >= 0 ? u + s / 2 : u + s / 5;
+    Color eye = kind == 2 ? Color::Black : Color::White;
+    tet_fill(screen, ex, v + s / 3, 4, 6, eye);
+    tet_fill(screen, ex + 9, v + s / 3, 4, 6, eye);
+    tet_fill(screen, u + 3, v + s - 3, s / 3, 3, Color::Black);
+    tet_fill(screen, u + s - 3 - s / 3, v + s - 3, s / 3, 3,
+             Color::Black);
+}
+
+static void render_bubble(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    const int cell = 28;                    /* px per logic cell x */
+    const int row_h = 36;                   /* px per logic cell y */
+    const int bu = 164, bw = PICCO_BUBBLE_COLS * cell;
+    const int top = 16;
+    auto px = [&](int x16) { return bu + x16 * cell / 16; };
+    auto py = [&](int y16) { return top + y16 * row_h / 16; };
+
+    /* Left panel. */
+    tet_text(screen, 14, 16, 4, "BUBBLE");
+    tet_text(screen, 14, 42, 4, "TRAP");
+    char num[24];
+    tet_text(screen, 14, 84, 2, "SCORE");
+    snprintf(num, sizeof(num), "%d",
+             s_bubble_started ? s_bubble.score : 0);
+    tet_text(screen, 14, 100, 4, num);
+    tet_text(screen, 14, 134, 2, "BEST");
+    snprintf(num, sizeof(num), "%d", s_bubble_best);
+    tet_text(screen, 14, 150, 3, num);
+    tet_text(screen, 92, 134, 2, "LEVEL");
+    snprintf(num, sizeof(num), "%d",
+             s_bubble_started ? s_bubble.level : 1);
+    tet_text(screen, 92, 150, 3, num);
+    tet_text(screen, 14, 182, 2, "LIVES");
+    int lives = s_bubble_started ? s_bubble.lives : 3;
+    for (int i = 0; i < lives && i < 5; i++)
+        climb_dash(screen, 14 + i * 30, 198, 26, 1);
+    if (s_bubble_msg[0]) tet_text(screen, 14, 248, 2, s_bubble_msg);
+    else {
+        tet_text(screen, 14, 244, 2, "BLOW BUBBLES");
+        tet_text(screen, 14, 260, 2, "TRAP + POP");
+        tet_text(screen, 14, 276, 2, "GRAB FRUIT");
+    }
+    /* Critters left this level. */
+    int left = 0;
+    if (s_bubble_started)
+        for (int i = 0; i < PICCO_BUBBLE_ENEMIES; i++)
+            if (s_bubble.enemies[i].active) left++;
+    tet_text(screen, 14, 306, 2, "CRITTERS");
+    snprintf(num, sizeof(num), "%d", left);
+    tet_text(screen, 14, 322, 4, num);
+    tet_button(screen, 14, 396, 132, 64, "EXIT", 6);
+
+    /* Platforms: thick slabs with rivets. */
+    picco_bubble_plat_t plats[PICCO_BUBBLE_PLATFORMS];
+    int np = picco_bubble_platforms(&s_bubble, plats);
+    for (int i = 0; i < np; i++) {
+        int u = bu + plats[i].x0 * cell;
+        int w = (plats[i].x1 - plats[i].x0) * cell;
+        int v = py(plats[i].y * 16);
+        tet_fill(screen, u, v, w, 9, Color::Black);
+        for (int x = u + 10; x < u + w - 6; x += cell)
+            tet_fill(screen, x, v + 3, 5, 3, Color::White);
+    }
+
+    if (s_bubble_started) {
+        /* Fruit. */
+        for (int i = 0; i < PICCO_BUBBLE_FRUITS; i++) {
+            const picco_bubble_fruit_t *f = &s_bubble.fruits[i];
+            if (!f->active) continue;
+            int u = px(f->x16) - 11, v = py(f->y16) - 24;
+            Color c = f->kind == 3 ? Color::Black : Color::DarkGray;
+            t.fill(tet_rect(u, v + 6, 22, 18), Paint::solid(c), 9);
+            t.stroke(tet_rect(u, v + 6, 22, 18),
+                     Paint::solid(Color::Black), 2, 9);
+            tet_fill(screen, u + 10, v, 3, 8, Color::Black);
+            tet_fill(screen, u + 13, v + 1, 8, 5, Color::LightGray);
+            tet_fill(screen, u + 5, v + 10, 5, 5, Color::White);
+        }
+        /* Critters (trapped ones drawn inside their bubble). */
+        for (int i = 0; i < PICCO_BUBBLE_ENEMIES; i++) {
+            const picco_bubble_enemy_t *e = &s_bubble.enemies[i];
+            if (!e->active) continue;
+            bubble_critter(screen, px(e->x16) - 14, py(e->y16) - 28,
+                           28, e->kind, e->dir);
+        }
+        /* Bubbles over critters. */
+        for (int i = 0; i < PICCO_BUBBLE_BUBBLES; i++) {
+            const picco_bubble_bub_t *b = &s_bubble.bubbles[i];
+            if (!b->active) continue;
+            int u = px(b->x16) - 17, v = py(b->y16) - 17;
+            bool urgent = b->state == PICCO_BUBBLE_BUB_TRAPPED &&
+                          b->t < 15;
+            t.stroke(tet_rect(u, v, 34, 34), Paint::solid(Color::Black),
+                     urgent ? 4 : 2, 17);
+            tet_fill(screen, u + 7, v + 6, 7, 5, Color::LightGray);
+        }
+        /* Player (blink while invulnerable). */
+        if (!s_bubble.over &&
+            !(s_bubble.invuln > 0 && (s_bubble.tick % 2 == 0)))
+            climb_dash(screen, px(s_bubble.x16) - 14,
+                       py(s_bubble.y16) - 30, 28, s_bubble.face);
+    }
+    /* Tap board = blow. */
+    screen.frame().hit(tet_rect(bu, top, bw,
+                                PICCO_BUBBLE_ROWS * row_h),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
+
+    /* Right pad: big spaced targets. */
+    tet_button(screen, 632, 14, 76, 70, "<", 0);
+    tet_button(screen, 716, 14, 76, 70, ">", 1);
+    tet_button(screen, 632, 94, 160, 72, "JUMP", 2);
+    tet_button(screen, 632, 176, 160, 72, "BLOW", 3, true);
+    tet_button(screen, 632, 258, 160, 64,
+               !s_bubble_started || s_bubble.over ? "START"
+               : s_bubble_paused ? "RESUME" : "PAUSE", 4);
+    tet_button(screen, 632, 332, 160, 64,
+               esp_timer_get_time() < s_bubble_new_armed_until_us
+                   ? "SURE?" : "NEW", 5,
+               esp_timer_get_time() < s_bubble_new_armed_until_us);
+    tet_text(screen, 640, 412, 2, "POP = TOUCH");
+    tet_text(screen, 640, 430, 2, "THE BUBBLE");
+
+    /* Ready / paused / game-over card. */
+    const char *card = nullptr;
+    if (!s_bubble_started) card = "READY";
+    else if (s_bubble.over) card = "GAME OVER";
+    else if (s_bubble_paused) card = "PAUSED";
+    if (card) {
+        int cu = bu + 84, cv = 180, cw = bw - 168, ch = 110;
+        t.fill(tet_rect(cu, cv, cw, ch), Paint::solid(Color::White), 12);
+        t.stroke(tet_rect(cu, cv, cw, ch), Paint::solid(Color::Black),
+                 3, 12);
+        tet_text_centered(screen, bu + bw / 2, cv + 18, 4, card);
+        if (s_bubble.over) {
+            snprintf(num, sizeof(num), "SCORE %d", s_bubble.score);
+            tet_text_centered(screen, bu + bw / 2, cv + 52, 3, num);
+            tet_text_centered(screen, bu + bw / 2, cv + 80, 2,
+                              s_bubble_new_best ? "NEW BEST!"
+                                                : "TAP NEW");
+        } else {
+            tet_text_centered(screen, bu + bw / 2, cv + 58, 2,
+                              s_bubble_started ? "TAP RESUME"
+                                               : "TAP START");
+        }
+    }
+}
+
 /* ─── Crossword, landscape ───────────────────────────────────────────
  * Harry: daily mini crossword, BIG keyboard (misclicks). 5x5 grid
  * left (52px cells), clue + 64x58 keys right. Tap a cell for its
@@ -33638,7 +34021,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -33650,7 +34033,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -33669,7 +34052,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -33803,7 +34186,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -35249,6 +35632,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_HM:         render_hm(screen); break;
     case HUB_MM:         render_mm(screen); break;
     case HUB_CLIMB:      render_climb(screen); break;
+    case HUB_BUBBLE:     render_bubble(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -35308,7 +35692,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -35631,6 +36015,11 @@ static void apply_key(int key)
         if (key == PICCO_KEY_UP) climb_action(0);
         else if (key == PICCO_KEY_DOWN) climb_action(1);
         else climb_action(4);                        /* Select jumps */
+        break;
+    case HUB_BUBBLE:
+        if (key == PICCO_KEY_UP) bubble_action(0);
+        else if (key == PICCO_KEY_DOWN) bubble_action(1);
+        else bubble_action(3);                       /* Select blows */
         break;
     case HUB_XW:
         if (key == PICCO_KEY_SELECT) xw_action(9);   /* Next clue */
@@ -36022,6 +36411,13 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
+    if (s_page == HUB_BUBBLE) {
+        s_pending_key = 0;
+        if (key == PICCO_KEY_PREV_CHAPTER) bubble_action(2);
+        else if (key == PICCO_KEY_NEXT_CHAPTER) bubble_action(3);
+        else apply_key(key);
+        return;
+    }
     if (s_page == HUB_TETRIS) {
         /* Game keys are immediate: no 450 ms double-press wait, no
          * Search/Favorites shortcuts. Long Left rotates, long Right
@@ -36039,7 +36435,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -36819,6 +37215,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_HM && hm_tick()) return true;
     if (s_active && s_page == HUB_MM && mm_tick()) return true;
     if (s_active && s_page == HUB_CLIMB && climb_tick()) return true;
+    if (s_active && s_page == HUB_BUBBLE && bubble_tick()) return true;
     if (s_active && s_page == HUB_HE && he_tick()) return true;
     if (s_active && s_page == HUB_SL && sl_tick()) return true;
     if (s_active && s_page == HUB_RO && ro_tick()) return true;
@@ -37412,6 +37809,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_CLIMB) {
         if (btn_mask & MUSE_BTN_UP) climb_action(0);
         else if (btn_mask & MUSE_BTN_DOWN) climb_action(1);
+    } else if (s_page == HUB_BUBBLE) {
+        if (btn_mask & MUSE_BTN_UP) bubble_action(0);
+        else if (btn_mask & MUSE_BTN_DOWN) bubble_action(1);
     } else if (s_page == HUB_BJ) {
         if (btn_mask & MUSE_BTN_UP) bj_action(0);        /* hit */
         else if (btn_mask & MUSE_BTN_DOWN) bj_action(1); /* stand */
@@ -37535,7 +37935,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -37627,6 +38027,11 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     case HUB_CLIMB:
         if (abs(dy) >= abs(dx)) climb_action(dy < 0 ? 0 : 1);
         else climb_action(dx < 0 ? 3 : 2);
+        return true;
+    case HUB_BUBBLE:
+        /* Landscape: sideways move, swipe up jumps, down blows. */
+        if (abs(dy) >= abs(dx)) bubble_action(dy < 0 ? 0 : 1);
+        else bubble_action(dx < 0 ? 3 : 2);
         return true;
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
