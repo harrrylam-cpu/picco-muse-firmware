@@ -1201,6 +1201,213 @@ int main(void)
     }
 
 
+
+    /* ─── Craps ──────────────────────────────────────────────── */
+    {
+        /* Pure helpers: points, odds, field. */
+        CHECK(picco_cr_is_point(4) && picco_cr_is_point(5) &&
+              picco_cr_is_point(6) && picco_cr_is_point(8) &&
+              picco_cr_is_point(9) && picco_cr_is_point(10));
+        CHECK(!picco_cr_is_point(2) && !picco_cr_is_point(7) &&
+              !picco_cr_is_point(11) && !picco_cr_is_point(12));
+        CHECK(picco_cr_max_odds_mult(4) == 3 &&
+              picco_cr_max_odds_mult(10) == 3);
+        CHECK(picco_cr_max_odds_mult(5) == 4 &&
+              picco_cr_max_odds_mult(9) == 4);
+        CHECK(picco_cr_max_odds_mult(6) == 5 &&
+              picco_cr_max_odds_mult(8) == 5);
+        { int n, d; picco_cr_true_odds(4, &n, &d);
+          CHECK(n == 2 && d == 1); }
+        { int n, d; picco_cr_true_odds(5, &n, &d);
+          CHECK(n == 3 && d == 2); }
+        { int n, d; picco_cr_true_odds(6, &n, &d);
+          CHECK(n == 6 && d == 5); }
+        { int n, d; picco_cr_true_odds(8, &n, &d);
+          CHECK(n == 6 && d == 5); }
+        { int n, d; picco_cr_true_odds(9, &n, &d);
+          CHECK(n == 3 && d == 2); }
+        { int n, d; picco_cr_true_odds(10, &n, &d);
+          CHECK(n == 2 && d == 1); }
+        CHECK(picco_cr_field_mult(2) == 2);
+        CHECK(picco_cr_field_mult(12) == 3);
+        CHECK(picco_cr_field_mult(3) == 1 &&
+              picco_cr_field_mult(4) == 1 &&
+              picco_cr_field_mult(9) == 1 &&
+              picco_cr_field_mult(10) == 1 &&
+              picco_cr_field_mult(11) == 1);
+        CHECK(picco_cr_field_mult(5) == -1 &&
+              picco_cr_field_mult(6) == -1 &&
+              picco_cr_field_mult(7) == -1 &&
+              picco_cr_field_mult(8) == -1);
+
+        /* Come-out natural: pass wins, don't loses, field loses. */
+        picco_cr_t g; picco_cr_init(&g, 777);
+        CHECK(g.bankroll == PICCO_CASINO_START && g.point == 0);
+        CHECK(!picco_cr_roll(&g));               /* no bets */
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_PASS, 25));
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_DONT, 10));
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_FIELD, 10));
+        CHECK(g.bankroll == 955 && picco_cr_total(&g) == 45);
+        CHECK(!picco_cr_add_bet(&g, PICCO_CR_ODDS, 10)); /* no point */
+        g.dice[0] = 3; g.dice[1] = 4; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.bankroll == 1005);   /* 955 + 50 pass return */
+        CHECK(picco_cr_total(&g) == 0 && g.point == 0);
+        CHECK(g.last_net == 5);      /* +25 -10 -10 */
+        CHECK(g.naturals == 1 && g.rolls == 1);
+
+        /* Come-out craps 2: pass loses, don't wins, field 2:1. */
+        picco_cr_init(&g, 778);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        picco_cr_add_bet(&g, PICCO_CR_DONT, 10);
+        picco_cr_add_bet(&g, PICCO_CR_FIELD, 10);
+        g.dice[0] = 1; g.dice[1] = 1; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.bankroll == 1020);   /* 970 + 20 + 30 */
+        CHECK(g.last_net == 20 && g.craps == 1);
+
+        /* Bar 12: pass loses, don't pushes (stake back), field 3:1. */
+        picco_cr_init(&g, 779);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        picco_cr_add_bet(&g, PICCO_CR_DONT, 10);
+        picco_cr_add_bet(&g, PICCO_CR_FIELD, 10);
+        g.dice[0] = 6; g.dice[1] = 6; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.bankroll == 1020);   /* 970 + 10 push + 40 field */
+        CHECK(g.last_net == 20);
+
+        /* Point established, odds capped 3-4-5x, point made. */
+        picco_cr_init(&g, 780);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        g.dice[0] = 2; g.dice[1] = 2; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.point == 4 && g.pass == 10);
+        CHECK(!picco_cr_add_bet(&g, PICCO_CR_PASS, 10)); /* contract */
+        CHECK(!picco_cr_add_bet(&g, PICCO_CR_DONT, 10));
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_ODDS, 25));
+        CHECK(!picco_cr_add_bet(&g, PICCO_CR_ODDS, 10)); /* 35 > 3x10 */
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_ODDS, 5));   /* exactly 30 */
+        g.dice[0] = 1; g.dice[1] = 3; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        /* 1000-10-30 + pass 20 + odds stake 30 + profit 60 */
+        CHECK(g.bankroll == 1070 && g.point == 0);
+        CHECK(g.points_made == 1 && g.last_net == 70);
+
+        /* Seven-out: pass+odds+place lose, don't+lay win. */
+        picco_cr_init(&g, 781);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        picco_cr_add_bet(&g, PICCO_CR_DONT, 10);
+        g.dice[0] = 3; g.dice[1] = 3; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.point == 6);
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_ODDS, 50));  /* 5x */
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_LAY, 50));
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_PLACE6, 12));
+        CHECK(picco_cr_add_bet(&g, PICCO_CR_PLACE8, 12));
+        g.dice[0] = 3; g.dice[1] = 4; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        /* staked 144; back: don't 20 + lay 50 + lay profit 50*5/6
+         * = 41 (carry 40/60) => 1000-144+111 = 967 */
+        CHECK(g.bankroll == 967 && g.point == 0);
+        CHECK(g.seven_outs == 1);
+        CHECK(picco_cr_total(&g) == 0);
+
+        /* Place 6 wins 7:6 and stays up; off on come-out. */
+        picco_cr_init(&g, 782);
+        picco_cr_add_bet(&g, PICCO_CR_PLACE6, 12);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        g.dice[0] = 3; g.dice[1] = 3; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));       /* come-out 6: place off */
+        CHECK(g.point == 6 && g.bankroll == 978);
+        g.dice[0] = 2; g.dice[1] = 4; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));       /* point made + place wins */
+        /* 978 + pass 20 + place profit 14; place stake stays */
+        CHECK(g.bankroll == 1012 && g.place6 == 12);
+        CHECK(g.last_net == 24);
+        /* Come-out seven: place off, survives. */
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 10);
+        g.dice[0] = 3; g.dice[1] = 4; g.state = PICCO_CR_ROLLING;
+        CHECK(picco_cr_settle(&g));
+        CHECK(g.place6 == 12 && g.bankroll == 1022);
+
+        /* Odds profit exact per point (via settle, pass 10). */
+        { static const int pts[6] = {4, 5, 6, 8, 9, 10};
+          static const int prof[6] = {20, 15, 12, 12, 15, 20};
+          for (int i = 0; i < 6; i++) {
+              picco_cr_t o; picco_cr_init(&o, 900 + i);
+              picco_cr_add_bet(&o, PICCO_CR_PASS, 10);
+              o.point = (int8_t)pts[i];
+              CHECK(picco_cr_add_bet(&o, PICCO_CR_ODDS, 10));
+              o.dice[0] = (uint8_t)(pts[i] / 2);
+              o.dice[1] = (uint8_t)(pts[i] - pts[i] / 2);
+              o.state = PICCO_CR_ROLLING;
+              CHECK(picco_cr_settle(&o));
+              CHECK(o.last_net == 10 + prof[i]);
+          } }
+
+        /* Undo / clear respect the pass contract. */
+        picco_cr_init(&g, 783);
+        picco_cr_add_bet(&g, PICCO_CR_PASS, 25);
+        picco_cr_add_bet(&g, PICCO_CR_FIELD, 10);
+        CHECK(picco_cr_undo(&g));
+        CHECK(g.field == 0 && g.bankroll == 975);
+        g.point = 8;
+        picco_cr_add_bet(&g, PICCO_CR_PLACE8, 12);
+        picco_cr_clear(&g);               /* place off, pass stays */
+        CHECK(g.pass == 25 && g.place8 == 0);
+        CHECK(g.bankroll == 975);
+        g.point = 0;
+        picco_cr_clear(&g);
+        CHECK(g.pass == 0 && g.bankroll == 1000);
+
+        /* Refill only when broke with nothing on the felt. */
+        picco_cr_init(&g, 784);
+        CHECK(!picco_cr_refill(&g));
+        g.bankroll = 5;
+        CHECK(picco_cr_can_refill(&g));
+        CHECK(picco_cr_refill(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START && g.refills == 1);
+
+        /* Save roundtrip mid-point + mid-roll. */
+        picco_cr_t s2; picco_cr_init(&s2, 4242);
+        s2.chip_idx = 3;
+        picco_cr_add_bet(&s2, PICCO_CR_PASS, 25);
+        s2.point = 9;
+        picco_cr_add_bet(&s2, PICCO_CR_ODDS, 50);
+        picco_cr_add_bet(&s2, PICCO_CR_PLACE6, 12);
+        CHECK(picco_cr_roll(&s2));
+        CHECK(s2.state == PICCO_CR_ROLLING);
+        uint8_t buf[PICCO_CR_SAVE_MAX];
+        int len = picco_cr_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_CR_SAVE_MAX);
+        picco_cr_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_cr_unpack(&h, buf, len));
+        CHECK(h.point == 9 && h.pass == 25 && h.odds == 50 &&
+              h.place6 == 12 && h.chip_idx == 3);
+        CHECK(h.state == PICCO_CR_ROLLING &&
+              h.dice[0] == s2.dice[0] && h.dice[1] == s2.dice[1]);
+        CHECK(h.bankroll == s2.bankroll);
+        CHECK(picco_cr_settle(&h));
+        buf[10] ^= 0xFF;
+        CHECK(!picco_cr_unpack(&h, buf, len));
+        CHECK(!picco_cr_unpack(&h, buf, len - 1));
+
+        /* Simulation: pass 10 every come-out, RTP ~98.6%. */
+        picco_cr_t sim; picco_cr_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        for (int i = 0; i < 200000; i++) {
+            if (sim.point == 0 && sim.pass == 0)
+                picco_cr_add_bet(&sim, PICCO_CR_PASS, 10);
+            if (!picco_cr_roll(&sim)) { CHECK(0); break; }
+            picco_cr_settle(&sim);
+        }
+        double rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(rtp > 0.975 && rtp < 0.995);
+        CHECK(sim.nhist == PICCO_CR_HIST);
+        CHECK(sim.points_made > 0 && sim.seven_outs > 0);
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;

@@ -2503,3 +2503,427 @@ static inline int picco_ba_unpack(picco_ba_t *g, const uint8_t *buf,
     *g = t;
     return 1;
 }
+
+/* ─── Craps: pass / don't / odds / field / place 6-8 ─────────────
+ * Standard table, paper chips, bets deducted when placed and
+ * live across rolls (mid-point save resumes exactly). Pass and
+ * Don't Pass (bar 12 push) on the come-out only; pass is a
+ * contract bet once the point is set, don't/odds/lay/field/
+ * place can come down. Odds behind pass pay true odds, capped
+ * 3-4-5x by point; lay odds behind don't pay the inverse.
+ * Field pays 2:1 on 2, 3:1 on 12, 1:1 on 3/4/9/10/11. Place
+ * 6/8 pay 7:6, stay up after a win, and are OFF on the
+ * come-out. Fractional profits (3:2, 7:6, lay inverses) are
+ * exact via a sixtieths-of-a-chip carry, like baccarat's
+ * commission carry. The roll is drawn into state ROLLING and
+ * saved before the dice animation, so sleep/exit mid-roll
+ * settles exactly once. No come bets / hardways (clean scope). */
+#define PICCO_CR_BETTING 0
+#define PICCO_CR_ROLLING 1
+#define PICCO_CR_HIST    24       /* roll totals, newest first */
+#define PICCO_CR_SAVE_MAX 192
+
+enum { PICCO_CR_PASS = 0, PICCO_CR_DONT = 1, PICCO_CR_ODDS = 2,
+       PICCO_CR_LAY = 3, PICCO_CR_FIELD = 4, PICCO_CR_PLACE6 = 5,
+       PICCO_CR_PLACE8 = 6 };
+
+typedef struct {
+    int32_t bankroll;             /* shared, uncommitted chips */
+    int8_t state;                 /* PICCO_CR_* */
+    int8_t chip_idx;              /* UI chip selector 0..4 */
+    int8_t point;                 /* 0 = come-out, else 4/5/6/8/9/10 */
+    uint8_t dice[2];              /* drawn roll while ROLLING */
+    int32_t pass, dont, odds, lay, field, place6, place8;
+    int8_t last_kind;             /* undo: last chip placed */
+    int32_t last_amt;
+    int8_t profit_carry;          /* sixtieths of a chip owed 0..59 */
+    int8_t history[PICCO_CR_HIST];/* totals, newest first */
+    int8_t nhist;
+    int8_t last_total;
+    uint32_t rng;
+    int32_t last_net;
+    int32_t rolls, wins, refills, biggest_win;
+    int32_t points_made, seven_outs, naturals, craps;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_cr_t;
+
+static inline int picco_cr_is_point(int t)
+{
+    return t == 4 || t == 5 || t == 6 || t == 8 || t == 9 ||
+           t == 10;
+}
+
+static inline int picco_cr_max_odds_mult(int point)
+{
+    if (point == 4 || point == 10) return 3;
+    if (point == 5 || point == 9) return 4;
+    if (point == 6 || point == 8) return 5;
+    return 0;
+}
+
+/* True odds profit ratio behind pass for a point. */
+static inline void picco_cr_true_odds(int point, int *num, int *den)
+{
+    if (point == 4 || point == 10) { *num = 2; *den = 1; }
+    else if (point == 5 || point == 9) { *num = 3; *den = 2; }
+    else { *num = 6; *den = 5; }          /* 6 / 8 */
+}
+
+/* Field profit multiple for a total, -1 = loses. */
+static inline int picco_cr_field_mult(int t)
+{
+    if (t == 2) return 2;
+    if (t == 12) return 3;
+    if (t == 3 || t == 4 || t == 9 || t == 10 || t == 11)
+        return 1;
+    return -1;
+}
+
+static inline int32_t picco_cr_total(const picco_cr_t *g)
+{
+    return g->pass + g->dont + g->odds + g->lay + g->field +
+           g->place6 + g->place8;
+}
+
+static inline uint32_t cr_rng(picco_cr_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void picco_cr_init(picco_cr_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_CR_BETTING;
+    g->chip_idx = 1;              /* 10 */
+    g->last_kind = -1;
+    g->rng = seed ? seed : 0xC9A95u;
+}
+
+static inline int32_t *cr_bet_ptr(picco_cr_t *g, int kind)
+{
+    switch (kind) {
+    case PICCO_CR_PASS:   return &g->pass;
+    case PICCO_CR_DONT:   return &g->dont;
+    case PICCO_CR_ODDS:   return &g->odds;
+    case PICCO_CR_LAY:    return &g->lay;
+    case PICCO_CR_FIELD:  return &g->field;
+    case PICCO_CR_PLACE6: return &g->place6;
+    case PICCO_CR_PLACE8: return &g->place8;
+    default:              return NULL;
+    }
+}
+
+static inline int picco_cr_add_bet(picco_cr_t *g, int kind,
+                                   int32_t amt)
+{
+    if (g->state == PICCO_CR_ROLLING || amt <= 0) return 0;
+    int32_t *bet = cr_bet_ptr(g, kind);
+    if (!bet || amt > g->bankroll) return 0;
+    if (kind == PICCO_CR_PASS || kind == PICCO_CR_DONT) {
+        if (g->point != 0) return 0;      /* come-out only */
+    } else if (kind == PICCO_CR_ODDS) {
+        if (g->point == 0 || g->pass <= 0) return 0;
+        if (g->odds + amt >
+            picco_cr_max_odds_mult(g->point) * g->pass) return 0;
+    } else if (kind == PICCO_CR_LAY) {
+        if (g->point == 0 || g->dont <= 0) return 0;
+        if (g->lay + amt >
+            picco_cr_max_odds_mult(g->point) * g->dont) return 0;
+    }
+    g->bankroll -= amt;
+    *bet += amt;
+    g->wagered += amt;
+    g->last_kind = (int8_t)kind;
+    g->last_amt = amt;
+    return 1;
+}
+
+/* Undo removes the last chip placed (misclick escape), except a
+ * contract pass bet after the point is set. */
+static inline int picco_cr_undo(picco_cr_t *g)
+{
+    if (g->state == PICCO_CR_ROLLING || g->last_kind < 0 ||
+        g->last_amt <= 0)
+        return 0;
+    if (g->last_kind == PICCO_CR_PASS && g->point != 0) return 0;
+    int32_t *bet = cr_bet_ptr(g, g->last_kind);
+    if (!bet || *bet < g->last_amt) return 0;
+    *bet -= g->last_amt;
+    g->bankroll += g->last_amt;
+    g->wagered -= g->last_amt;
+    g->last_kind = -1;
+    g->last_amt = 0;
+    return 1;
+}
+
+/* Take down everything removable; pass stays once point is set. */
+static inline void picco_cr_clear(picco_cr_t *g)
+{
+    if (g->state == PICCO_CR_ROLLING) return;
+    for (int k = 0; k <= PICCO_CR_PLACE8; k++) {
+        if (k == PICCO_CR_PASS && g->point != 0) continue;
+        int32_t *bet = cr_bet_ptr(g, k);
+        g->bankroll += *bet;
+        g->wagered -= *bet;
+        *bet = 0;
+    }
+    g->last_kind = -1;
+    g->last_amt = 0;
+}
+
+static inline int picco_cr_can_refill(const picco_cr_t *g)
+{
+    return g->state != PICCO_CR_ROLLING &&
+           picco_cr_total(g) == 0 &&
+           g->bankroll < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_cr_refill(picco_cr_t *g)
+{
+    if (!picco_cr_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->refills++;
+    return 1;
+}
+
+/* Draw the dice into ROLLING; settle after the animation. */
+static inline int picco_cr_roll(picco_cr_t *g)
+{
+    if (g->state == PICCO_CR_ROLLING) return 0;
+    if (picco_cr_total(g) <= 0) return 0;
+    g->dice[0] = (uint8_t)((cr_rng(g) >> 16) % 6 + 1);
+    g->dice[1] = (uint8_t)((cr_rng(g) >> 16) % 6 + 1);
+    g->state = PICCO_CR_ROLLING;
+    return 1;
+}
+
+static inline void cr_credit(picco_cr_t *g, int64_t amt)
+{
+    if (amt <= 0) return;
+    g->returned += amt;
+    g->bankroll = g->bankroll > 2147483647 - amt
+                      ? 2147483647 : g->bankroll + (int32_t)amt;
+}
+
+/* Credit a fractional profit amt*num/den exactly: the remainder
+ * carries in sixtieths (den 1/2/3/5/6 all divide 60). */
+static inline void cr_credit_profit(picco_cr_t *g, int32_t amt,
+                                    int num, int den)
+{
+    if (amt <= 0) return;
+    int64_t due = g->profit_carry +
+                  (int64_t)amt * num * 60 / den;
+    g->profit_carry = (int8_t)(due % 60);
+    cr_credit(g, due / 60);
+}
+
+static inline int picco_cr_settle(picco_cr_t *g)
+{
+    if (g->state != PICCO_CR_ROLLING) return 0;
+    int t = g->dice[0] + g->dice[1];
+    int64_t before = (int64_t)g->bankroll + picco_cr_total(g);
+    int point = g->point;
+
+    /* Field: one roll, always resolves. */
+    if (g->field > 0) {
+        int m = picco_cr_field_mult(t);
+        if (m >= 0) cr_credit(g, (int64_t)g->field * (m + 1));
+        g->field = 0;
+    }
+    /* Place 6/8: working only with a point on. */
+    if (point != 0) {
+        if (t == 7) {
+            g->place6 = 0;
+            g->place8 = 0;
+        } else {
+            if (t == 6 && g->place6 > 0)
+                cr_credit_profit(g, g->place6, 7, 6);
+            if (t == 8 && g->place8 > 0)
+                cr_credit_profit(g, g->place8, 7, 6);
+        }
+    }
+    if (point == 0) {                     /* come-out */
+        if (t == 7 || t == 11) {
+            if (g->pass > 0) cr_credit(g, (int64_t)g->pass * 2);
+            g->pass = 0; g->dont = 0;
+            g->naturals++;
+        } else if (t == 2 || t == 3 || t == 12) {
+            if (t == 12) {
+                if (g->dont > 0) cr_credit(g, g->dont); /* push */
+            } else if (g->dont > 0) {
+                cr_credit(g, (int64_t)g->dont * 2);
+            }
+            g->pass = 0; g->dont = 0;
+            g->craps++;
+        } else {
+            g->point = (int8_t)t;
+        }
+    } else if (t == point) {              /* point made */
+        int n, d;
+        picco_cr_true_odds(point, &n, &d);
+        if (g->pass > 0) cr_credit(g, (int64_t)g->pass * 2);
+        if (g->odds > 0) {
+            cr_credit(g, g->odds);
+            cr_credit_profit(g, g->odds, n, d);
+        }
+        g->pass = 0; g->dont = 0; g->odds = 0; g->lay = 0;
+        g->point = 0;
+        g->points_made++;
+    } else if (t == 7) {                  /* seven-out */
+        int n, d;
+        picco_cr_true_odds(point, &n, &d);
+        if (g->dont > 0) cr_credit(g, (int64_t)g->dont * 2);
+        if (g->lay > 0) {
+            cr_credit(g, g->lay);
+            cr_credit_profit(g, g->lay, d, n);  /* inverse */
+        }
+        g->pass = 0; g->dont = 0; g->odds = 0; g->lay = 0;
+        g->point = 0;
+        g->seven_outs++;
+    }
+    g->last_total = (int8_t)t;
+    g->last_net = (int32_t)((int64_t)g->bankroll +
+                            picco_cr_total(g) - before);
+    if (g->last_net > g->biggest_win) g->biggest_win = g->last_net;
+    if (g->last_net > 0) g->wins++;
+    g->rolls++;
+    for (int i = PICCO_CR_HIST - 1; i > 0; i--)
+        g->history[i] = g->history[i - 1];
+    g->history[0] = (int8_t)t;
+    if (g->nhist < PICCO_CR_HIST) g->nhist++;
+    g->last_kind = -1;
+    g->last_amt = 0;
+    g->state = PICCO_CR_BETTING;
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "CR" v1: header + 23 i32 + dice/history + tail. */
+static inline int picco_cr_pack(const picco_cr_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 23 + 2 + PICCO_CR_HIST + 8 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'C'; buf[o++] = 'R'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->pass);
+    bj_put32(buf, &o, g->dont);
+    bj_put32(buf, &o, g->odds);
+    bj_put32(buf, &o, g->lay);
+    bj_put32(buf, &o, g->field);
+    bj_put32(buf, &o, g->place6);
+    bj_put32(buf, &o, g->place8);
+    bj_put32(buf, &o, g->last_amt);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->rolls);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, g->points_made);
+    bj_put32(buf, &o, g->seven_outs);
+    bj_put32(buf, &o, g->naturals);
+    bj_put32(buf, &o, g->craps);
+    bj_put32(buf, &o, (int32_t)g->rng);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    buf[o++] = g->dice[0];
+    buf[o++] = g->dice[1];
+    for (int i = 0; i < PICCO_CR_HIST; i++)
+        buf[o++] = (uint8_t)g->history[i];
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->chip_idx;
+    buf[o++] = (uint8_t)g->point;
+    buf[o++] = (uint8_t)g->profit_carry;
+    buf[o++] = (uint8_t)g->nhist;
+    buf[o++] = (uint8_t)g->last_kind;
+    buf[o++] = (uint8_t)g->last_total;
+    buf[o++] = 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_cr_unpack(picco_cr_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 23 + 2 + PICCO_CR_HIST + 8 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'C' || buf[1] != 'R' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_cr_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.pass = bj_get32(buf, &o);
+    t.dont = bj_get32(buf, &o);
+    t.odds = bj_get32(buf, &o);
+    t.lay = bj_get32(buf, &o);
+    t.field = bj_get32(buf, &o);
+    t.place6 = bj_get32(buf, &o);
+    t.place8 = bj_get32(buf, &o);
+    t.last_amt = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.rolls = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    t.points_made = bj_get32(buf, &o);
+    t.seven_outs = bj_get32(buf, &o);
+    t.naturals = bj_get32(buf, &o);
+    t.craps = bj_get32(buf, &o);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    t.dice[0] = buf[o++];
+    t.dice[1] = buf[o++];
+    for (int i = 0; i < PICCO_CR_HIST; i++)
+        t.history[i] = (int8_t)buf[o++];
+    t.state = (int8_t)buf[o++];
+    t.chip_idx = (int8_t)buf[o++];
+    t.point = (int8_t)buf[o++];
+    t.profit_carry = (int8_t)buf[o++];
+    t.nhist = (int8_t)buf[o++];
+    t.last_kind = (int8_t)buf[o++];
+    t.last_total = (int8_t)buf[o++];
+    o++;
+    if (t.bankroll < 0 || t.state < 0 || t.state > 1 ||
+        t.chip_idx < 0 || t.chip_idx > 4 ||
+        (t.point != 0 && !picco_cr_is_point(t.point)) ||
+        t.profit_carry < 0 || t.profit_carry > 59 ||
+        t.nhist < 0 || t.nhist > PICCO_CR_HIST ||
+        t.last_kind < -1 || t.last_kind > PICCO_CR_PLACE8 ||
+        t.last_total < 0 || t.last_total > 12 ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state == PICCO_CR_ROLLING &&
+        (t.dice[0] < 1 || t.dice[0] > 6 ||
+         t.dice[1] < 1 || t.dice[1] > 6))
+        return 0;
+    if (t.dice[0] > 6 || t.dice[1] > 6) return 0;
+    if (t.point == 0 && (t.odds != 0 || t.lay != 0)) return 0;
+    if (t.odds > 0 && t.pass <= 0) return 0;
+    if (t.lay > 0 && t.dont <= 0) return 0;
+    const int32_t bets[7] = {t.pass, t.dont, t.odds, t.lay,
+                             t.field, t.place6, t.place8};
+    for (int i = 0; i < 7; i++)
+        if (bets[i] < 0 || bets[i] > 1000000) return 0;
+    for (int i = 0; i < t.nhist; i++)
+        if (t.history[i] < 2 || t.history[i] > 12) return 0;
+    *g = t;
+    return 1;
+}
