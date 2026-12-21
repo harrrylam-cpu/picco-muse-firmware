@@ -141,6 +141,14 @@ int main(void)
         assert(out[14] == 0 && out[15] == -1);
         /* Excluding something absent keeps everything. */
         assert(picco_home_grid_without(order, 16, 99, out) == 16);
+        picco_home_grid_without(order, 16, 9, out);
+        /* Timer pinned last (Harry 2026-12-21): 12 = HI_TIMER-HI_MANGADEX. */
+        assert(picco_home_grid_pin_last(out, 16, 12) == 15);
+        assert(out[14] == 12 && out[15] == -1);
+        for (int i = 0; i < 14; i++) assert(out[i] != 12);
+        assert(picco_home_grid_pin_last(out, 16, 12) == 15);  /* idempotent */
+        assert(picco_home_grid_pin_last(out, 16, 99) == 15);  /* absent: no-op */
+        assert(picco_home_grid_pin_last(NULL, 16, 12) == 0);
         assert(picco_home_grid_without(NULL, 16, 9, out) == 0);
         assert(picco_home_grid_without(order, 0, 9, out) == 0);
     }

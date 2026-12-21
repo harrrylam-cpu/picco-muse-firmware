@@ -208,6 +208,24 @@ static inline int picco_home_grid_without(const int *order, int n,
     return w;
 }
 
+/* Timer pinned to the last Home slot (Harry 2026-12-21): move pin
+ * to the end of the surviving (non -1) entries, others keep order.
+ * No-op if pin absent. Returns surviving count. */
+static inline int picco_home_grid_pin_last(int *grid, int n, int pin)
+{
+    if (!grid || n <= 0) return 0;
+    int count = 0, at = -1;
+    for (int i = 0; i < n; i++) {
+        if (grid[i] < 0) break;
+        if (grid[i] == pin) at = i;
+        count++;
+    }
+    if (at < 0 || at == count - 1) return count;
+    for (int i = at; i < count - 1; i++) grid[i] = grid[i + 1];
+    grid[count - 1] = pin;
+    return count;
+}
+
 /* Home <-> Apps page swipe: +1 = next page (swipe left), -1 =
  * previous page (swipe right), 0 = not a page swipe. Horizontal
  * and decisive, starting below the Control Center zone (top

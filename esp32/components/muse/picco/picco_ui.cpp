@@ -2575,12 +2575,14 @@ static void home_grid_order(int out[16])
     }
     /* Apps is Home page 2 now (Harry 2026-12-20, iPhone style):
      * no Apps tile in the grid, the other 15 close ranks in
-     * most-used order and the last slot stays empty, like an
-     * iPhone home page that isn't full. The enum value survives
+     * most-used order, Timer pinned last (below). The enum value survives
      * for persisted Recent/focus bytes; only the grid drops it.
      * Dash picks never name it, so the top row is untouched. */
     int grid[16];
     picco_home_grid_without(out, 16, HI_APPS_STORE - HI_MANGADEX, grid);
+    /* Timer always the last icon (Harry 2026-12-21), filling the
+     * slot Apps vacated; most-used order for everything else. */
+    picco_home_grid_pin_last(grid, 16, HI_TIMER - HI_MANGADEX);
     memcpy(out, grid, sizeof(grid));
 }
 static int s_home_order[16];
