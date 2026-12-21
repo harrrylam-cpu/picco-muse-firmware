@@ -312,6 +312,18 @@ int main(void)
     CHECK(!picco_md_guest_label(false, true, false));
     CHECK(!picco_md_guest_label(false, false, false));
 
+    /* Follows paging: the feed is chapters, not series, so one
+     * mass-uploaded series can fill a whole 50-chapter page and hide
+     * every other followed series. Keep paging while the series list
+     * is unfilled and pages come back full, up to a scan cap. */
+    CHECK(picco_md_follows_more(1, 24, 50, 50, 50, 400));
+    CHECK(picco_md_follows_more(23, 24, 50, 50, 450, -1));
+    CHECK(!picco_md_follows_more(24, 24, 50, 50, 50, 400)); /* full */
+    CHECK(!picco_md_follows_more(3, 24, 49, 50, 99, 99));   /* last page */
+    CHECK(!picco_md_follows_more(3, 24, 50, 50, 500, 900)); /* scan cap */
+    CHECK(!picco_md_follows_more(3, 24, 50, 50, 400, 400)); /* total hit */
+    CHECK(!picco_md_follows_more(0, 24, 0, 50, 0, 0));      /* empty feed */
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

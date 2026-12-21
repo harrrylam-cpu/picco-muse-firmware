@@ -1210,20 +1210,53 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
         md_err(err, err_cap, "Add .picco_state/mangadex.txt for Follows");
         return -1;
     }
-    cJSON *root = md_get_json(
-        MD_API "/user/follows/manga/feed?limit=50"
-               "&translatedLanguage%5B%5D=en&includes%5B%5D=manga"
-               "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive"
-               "&order%5BreadableAt%5D=desc", err, err_cap);
-    if (!root) return -1;
+    /* The feed lists chapters, not series: page through it (see
+     * picco_md_follows_more) so one mass-uploaded series cannot
+     * fill the first page and hide every other followed series. */
+    size_t n = 0;
+    size_t scanned = 0;
+    int total = -1;
+    for (;;) {
+    char url[320];
+    int w = snprintf(url, sizeof(url),
+                     MD_API "/user/follows/manga/feed?limit=50&offset=%u"
+                            "&translatedLanguage%%5B%%5D=en"
+                            "&includes%%5B%%5D=manga"
+                            "&contentRating%%5B%%5D=safe"
+                            "&contentRating%%5B%%5D=suggestive"
+                            "&order%%5BreadableAt%%5D=desc",
+                     (unsigned)scanned);
+    if (w < 0 || (size_t)w >= sizeof(url)) {
+        md_err(err, err_cap, "Bad follows");
+        return -1;
+    }
+    cJSON *root = md_get_json(url, err, err_cap);
+    if (!root) {
+        if (!n) return -1;
+        /* Partial list still beats none; say so (UI shows err). */
+        md_err(err, err_cap,
+               "Partial list - connection dropped, newest shown");
+        break;
+    }
+    const cJSON *tot = cJSON_GetObjectItemCaseSensitive(root, "total");
+    if (cJSON_IsNumber(tot) && tot->valuedouble >= 0 &&
+        tot->valuedouble < 1000000 &&
+        tot->valuedouble == (int)tot->valuedouble)
+        total = (int)tot->valuedouble;
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
     if (!cJSON_IsArray(data)) {
         cJSON_Delete(root);
-        md_err(err, err_cap, "Bad MangaDex reply");
-        return -1;
+        if (!n) {
+            md_err(err, err_cap, "Bad MangaDex reply");
+            return -1;
+        }
+        md_err(err, err_cap, "Partial list - bad reply, newest shown");
+        break;
     }
-    size_t n = 0;
-    for (const cJSON *it = data->child; it && n < max_out; it = it->next) {
+    size_t raw = 0;
+    for (const cJSON *it = data->child; it; it = it->next) {
+        raw++;
+        if (n >= max_out) continue;
         const cJSON *rel = cJSON_GetObjectItemCaseSensitive(it,"relationships");
         const cJSON *manga = NULL;
         for (const cJSON *r = cJSON_IsArray(rel) ? rel->child : NULL; r; r = r->next) {
@@ -1251,7 +1284,12 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
         n++;
     }
     cJSON_Delete(root);
-    ESP_LOGI(MD_TAG, "follows: %u series", (unsigned)n);
+    scanned += raw;
+    if (!picco_md_follows_more(n, max_out, raw, 50, scanned, total))
+        break;
+    }
+    ESP_LOGI(MD_TAG, "follows: %u series (%u chapters scanned)",
+             (unsigned)n, (unsigned)scanned);
     return (int)n;
 }
 

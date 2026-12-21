@@ -149,6 +149,23 @@ static inline bool picco_md_guest_label(bool guest_note, bool has_creds,
 {
     return guest_note && has_creds && !has_valid_token;
 }
+/* Follows paging rule: the follows feed lists chapters, not series,
+ * so one mass-uploaded series can fill a whole page and hide every
+ * other followed series. Fetch another page while the series list
+ * is unfilled, the last page came back full, the feed total (when
+ * known, -1 otherwise) is not exhausted, and fewer than
+ * PICCO_MD_FOLLOWS_SCAN_MAX chapters have been scanned. */
+#define PICCO_MD_FOLLOWS_SCAN_MAX 500
+static inline bool picco_md_follows_more(size_t series, size_t max_out,
+                                         size_t raw_page, size_t page_limit,
+                                         size_t scanned, int total)
+{
+    if (series >= max_out) return false;
+    if (raw_page < page_limit) return false;
+    if (scanned >= PICCO_MD_FOLLOWS_SCAN_MAX) return false;
+    if (total >= 0 && scanned >= (size_t)total) return false;
+    return true;
+}
 /* Login failed: public browsing runs as guest. UI labels this
  * honestly instead of claiming "signed in". */
 bool picco_md_login_failed(void);
