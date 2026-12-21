@@ -31903,8 +31903,33 @@ static bool mm_load(void)
             s_mm_no_save = false;
             picco_mem_t saved;
             if (picco_mem_unpack(&saved, buf, (int)len)) {
-                s_mm = saved;
-                s_mm_started = true;
+                bool touched = s_mm_started &&
+                    (s_mm.moves > 0 || s_mm.first >= 0 ||
+                     s_mm.matches > 0 ||
+                     s_mm.status == PICCO_MEM_WON);
+                if (!touched) {
+                    s_mm = saved;
+                    s_mm_started = true;
+                } else {
+                    /* Retry after a load hiccup with a game already
+                     * played in RAM: keep the RAM game, fold the
+                     * stored lifetime stats into it (RAM counts are
+                     * only this session's, so played/won add). */
+                    for (int i = 0; i < PICCO_MEM_SIZES; i++) {
+                        if (saved.best_moves[i] > 0 &&
+                            (s_mm.best_moves[i] == 0 ||
+                             saved.best_moves[i] < s_mm.best_moves[i]))
+                            s_mm.best_moves[i] = saved.best_moves[i];
+                        if (saved.best_time[i] > 0 &&
+                            (s_mm.best_time[i] == 0 ||
+                             saved.best_time[i] < s_mm.best_time[i]))
+                            s_mm.best_time[i] = saved.best_time[i];
+                        s_mm.played[i] += saved.played[i];
+                        s_mm.won[i] += saved.won[i];
+                    }
+                    if (saved.best_streak > s_mm.best_streak)
+                        s_mm.best_streak = saved.best_streak;
+                }
                 return true;
             }
             return false;   /* corrupt: start fresh */
@@ -31979,13 +32004,15 @@ static void mm_request_new(int what)   /* -1 same size, else size */
 
 static void open_mm(void)
 {
-    if (!s_mm_started) {
-        if (!mm_load()) {
+    /* Retry the load on re-entry while no_save is latched, so a
+     * first-entry hiccup doesn't block saving until reboot. */
+    if (!s_mm_started || s_mm_no_save) {
+        if (!mm_load() && !s_mm_started) {
             picco_mem_new(&s_mm, PICCO_MEM_EASY,
                           (uint32_t)esp_timer_get_time());
             s_mm_started = true;
-            mm_save();
         }
+        if (!s_mm_no_save) mm_save();   /* persist merged/RAM game */
         mm_status_msg();
     }
     if (s_mm.pend_a >= 0)
@@ -32314,7 +32341,10 @@ static void open_climb(void)
 {
     /* Load saved game + best; a hiccup must not let RAM state
      * overwrite the stored one (load-hiccup no-save guard). */
-    if (!s_climb_started) {
+    /* Retry on re-entry while no_save is latched: a first-entry
+     * hiccup must not block saving until reboot. RAM already
+     * played (started) wins over the stored game; best merges. */
+    if (!s_climb_started || s_climb_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -32330,7 +32360,7 @@ static void open_climb(void)
                 if (hi > s_climb_best && hi <= 100000000)
                     s_climb_best = (int)hi;
                 picco_climb_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_climb_started &&
                     picco_climb_unpack(&saved, buf, (int)len)) {
                     s_climb = saved;
                     s_climb_started = true;
@@ -32344,6 +32374,7 @@ static void open_climb(void)
             s_climb_no_save = true;
         }
         if (!s_climb_started) picco_climb_init(&s_climb, 0xC11BBu);
+        else if (!s_climb_no_save) climb_save();
     }
     s_climb_paused = true;   /* always land paused: tap START */
     enter_page(HUB_CLIMB);
@@ -32648,7 +32679,10 @@ static void open_bubble(void)
 {
     /* Load saved game + best; a hiccup must not let RAM state
      * overwrite the stored one (load-hiccup no-save guard). */
-    if (!s_bubble_started) {
+    /* Retry on re-entry while no_save is latched: a first-entry
+     * hiccup must not block saving until reboot. RAM already
+     * played (started) wins over the stored game; best merges. */
+    if (!s_bubble_started || s_bubble_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -32664,7 +32698,7 @@ static void open_bubble(void)
                 if (hi > s_bubble_best && hi <= 100000000)
                     s_bubble_best = (int)hi;
                 picco_bubble_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_bubble_started &&
                     picco_bubble_unpack(&saved, buf, (int)len)) {
                     s_bubble = saved;
                     s_bubble_started = true;
@@ -32678,6 +32712,7 @@ static void open_bubble(void)
             s_bubble_no_save = true;
         }
         if (!s_bubble_started) picco_bubble_init(&s_bubble, 0xB0B1Eu);
+        else if (!s_bubble_no_save) bubble_save();
     }
     s_bubble_paused = true;   /* always land paused: tap START */
     enter_page(HUB_BUBBLE);
