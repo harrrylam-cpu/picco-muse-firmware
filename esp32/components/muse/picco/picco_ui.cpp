@@ -33927,7 +33927,11 @@ static void big2_new_match(void)
 }
 static void open_big2(void)
 {
-    if (!s_big2_started) {
+    /* Retry on re-entry while no_save is latched: a first-entry
+     * hiccup must not block saving until reboot. The placeholder
+     * match below stays !started while latched, so a later retry
+     * can still adopt the stored match; played RAM wins. */
+    if (!s_big2_started || s_big2_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -33938,7 +33942,7 @@ static void open_big2(void)
             if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
                 s_big2_no_save = false;
                 picco_big2_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_big2_started &&
                     picco_big2_unpack(&saved, buf, (int)len)) {
                     s_big2 = saved;
                     s_big2_started = true;
@@ -33953,7 +33957,10 @@ static void open_big2(void)
         }
         if (!s_big2_started) {
             picco_big2_new_match(&s_big2, 0xB162u);
-            s_big2_started = true;
+            if (!s_big2_no_save) s_big2_started = true;
+            else big2_msg_set("TAP TO START");
+        } else if (!s_big2_no_save) {
+            big2_save();   /* latch cleared: persist played RAM */
         }
     }
     s_big2_sel = 0;
@@ -34463,7 +34470,10 @@ static void mj_new_match(void)
 }
 static void open_mj(void)
 {
-    if (!s_mj_started) {
+    /* Retry on re-entry while no_save is latched (see open_big2):
+     * placeholder stays !started, stored match still adoptable,
+     * played RAM wins and saves once the latch clears. */
+    if (!s_mj_started || s_mj_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -34474,7 +34484,7 @@ static void open_mj(void)
             if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
                 s_mj_no_save = false;
                 picco_mj_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_mj_started &&
                     picco_mj_unpack(&saved, buf, (int)len)) {
                     s_mj = saved;
                     s_mj_started = true;
@@ -34489,7 +34499,10 @@ static void open_mj(void)
         }
         if (!s_mj_started) {
             picco_mj_new_match(&s_mj, 0x4A11u);
-            s_mj_started = true;
+            if (!s_mj_no_save) s_mj_started = true;
+            else mj_msg_set("TAP TO START");
+        } else if (!s_mj_no_save) {
+            mj_save();   /* latch cleared: persist played RAM */
         }
     }
     s_mj_sel = -1;
@@ -35090,7 +35103,10 @@ static void est_new_game(void)
 }
 static void open_est(void)
 {
-    if (!s_est_started) {
+    /* Retry on re-entry while no_save is latched (see open_big2):
+     * placeholder stays !started, stored game still adoptable,
+     * played RAM wins and saves once the latch clears. */
+    if (!s_est_started || s_est_no_save) {
         nvs_handle_t h;
         esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
         if (err == ESP_OK) {
@@ -35101,7 +35117,7 @@ static void open_est(void)
             if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
                 s_est_no_save = false;
                 picco_est_t saved;
-                if (e == ESP_OK &&
+                if (e == ESP_OK && !s_est_started &&
                     picco_est_unpack(&saved, buf, (int)len)) {
                     s_est = saved;
                     s_est_started = true;
@@ -35116,7 +35132,10 @@ static void open_est(void)
         }
         if (!s_est_started) {
             picco_est_new_game(&s_est, 0xE57A7Eu, 60);
-            s_est_started = true;
+            if (!s_est_no_save) s_est_started = true;
+            else est_msg("TAP TO START");
+        } else if (!s_est_no_save) {
+            est_save();   /* latch cleared: persist played RAM */
         }
     }
     s_est_sel = s_est.pl[0].pos;
