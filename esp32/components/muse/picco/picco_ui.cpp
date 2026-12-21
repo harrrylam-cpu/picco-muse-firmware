@@ -9107,7 +9107,8 @@ static void apps_key(int key)
         if (s_apps_focus < 0 || s_apps_focus >= s_app_count)
             s_apps_focus = s_app_count > 0 ? 0 : -1;
         if (key == PICCO_KEY_UP) { if (s_apps_focus >= 4) s_apps_focus -= 4; }
-        else if (key == PICCO_KEY_DOWN) { if (s_apps_focus + 4 < s_app_count) s_apps_focus += 4; }
+        else if (key == PICCO_KEY_DOWN)
+            s_apps_focus = picco_app_grid_down(s_apps_focus, s_app_count, 4);
         else if (s_apps_focus >= 0 && s_apps_focus < s_app_count) {
             open_app(s_apps_focus);   /* installed apps are the grid; Store is below */
             return;

@@ -249,6 +249,19 @@ static inline bool picco_app_json_string(const char *js, const char *key,
     return false;
 }
 
+/* Side-key Down in the 4-wide grid: one row down, or the last
+ * tile when the row below is partial (focus 14/15 of 18 apps
+ * used to stick with apps 16/17 unreachable by key). Stays put
+ * on the last row; -1 when there is nothing to focus. */
+static inline int picco_app_grid_down(int focus, int count, int cols)
+{
+    if (count <= 0 || cols <= 0 || focus < 0) return -1;
+    if (focus >= count) focus = count - 1;
+    if (focus + cols < count) return focus + cols;
+    if (focus / cols < (count - 1) / cols) return count - 1;
+    return focus;
+}
+
 /* Checklist marks: one bit per item, 64 items (was 32, so item 33+
  * could never be checked and "all done" never fired). */
 #define PICCO_APP_CHECK_MAX 64

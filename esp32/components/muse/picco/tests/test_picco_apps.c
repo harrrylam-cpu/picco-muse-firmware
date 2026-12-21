@@ -151,6 +151,20 @@ int main(void)
     assert(!picco_app_state_parse("", &ck, &ix));
     assert(!picco_app_state_parse(NULL, &ck, &ix));
 
+    /* grid Down: a partial last row must not strand the focus.
+     * 18 apps: focus 14/15 (bottom row, page 1) used to stick
+     * even though apps 16/17 sit on the next page. */
+    assert(picco_app_grid_down(0, 18, 4) == 4);
+    assert(picco_app_grid_down(12, 18, 4) == 16);
+    assert(picco_app_grid_down(14, 18, 4) == 17);
+    assert(picco_app_grid_down(15, 18, 4) == 17);
+    assert(picco_app_grid_down(2, 6, 4) == 5);
+    assert(picco_app_grid_down(16, 18, 4) == 16);  /* last row: stay */
+    assert(picco_app_grid_down(5, 6, 4) == 5);
+    assert(picco_app_grid_down(0, 0, 4) == -1);
+    assert(picco_app_grid_down(-1, 6, 4) == -1);
+    assert(picco_app_grid_down(99, 6, 4) == 5);    /* stale focus clamps */
+
     printf("all apps tests passed\n");
     return 0;
 }
