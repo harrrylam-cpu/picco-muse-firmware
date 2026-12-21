@@ -41793,8 +41793,20 @@ static void casino_pause(void) { bj_save(); vp_save(); he_save(); sl_save(); ro_
  * transient NVS error never overwrites the real bankroll. */
 static void bj_load(void)
 {
-    if (s_bj_started) return;
-    picco_bj_init(&s_bj, (uint32_t)esp_timer_get_time() ^ 0xCA510u);
+    if (s_bj_started && !s_bj_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_bj_started && (s_bj.hands > 0 || s_bj.bet > 0 || s_bj.refills > 0 ||
+                     s_bj.state != PICCO_BJ_BETTING))
+        return;
+    bool ok = true;
+    if (!s_bj_started)
+        picco_bj_init(&s_bj, (uint32_t)esp_timer_get_time() ^ 0xCA510u);
+    picco_bj_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -41802,23 +41814,26 @@ static void bj_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "bj_save", buf, &len);
         if (e == ESP_OK) {
-            picco_bj_t saved;
             if (picco_bj_unpack(&saved, buf, (int)len))
-                s_bj = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_bj_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_bj.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_bj_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_bj_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_bj = saved;
+    if (have_bank) s_bj.bankroll = bank; /* shared wins */
     s_bj_started = true;
+    s_bj_no_save = !ok;
     if (s_bj.state == PICCO_BJ_PLAYING)
         strlcpy(s_bj_msg, "HAND RESUMED", sizeof(s_bj_msg));
 }
@@ -42174,8 +42189,20 @@ static void vp_save(void)
 
 static void vp_load(void)
 {
-    if (s_vp_started) return;
-    picco_vp_init(&s_vp, (uint32_t)esp_timer_get_time() ^ 0x90CE5u);
+    if (s_vp_started && !s_vp_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_vp_started && (s_vp.hands > 0 || s_vp.bet > 0 || s_vp.refills > 0 ||
+                     s_vp.state != PICCO_VP_BETTING))
+        return;
+    bool ok = true;
+    if (!s_vp_started)
+        picco_vp_init(&s_vp, (uint32_t)esp_timer_get_time() ^ 0x90CE5u);
+    picco_vp_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -42183,23 +42210,26 @@ static void vp_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "vp_save", buf, &len);
         if (e == ESP_OK) {
-            picco_vp_t saved;
             if (picco_vp_unpack(&saved, buf, (int)len))
-                s_vp = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_vp_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_vp.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_vp_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_vp_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_vp = saved;
+    if (have_bank) s_vp.bankroll = bank; /* shared wins */
     s_vp_started = true;
+    s_vp_no_save = !ok;
     if (s_vp.state == PICCO_VP_HOLD)
         strlcpy(s_vp_msg, "HAND RESUMED - TAP HOLDS", sizeof(s_vp_msg));
 }
@@ -42477,8 +42507,20 @@ static void sl_save(void)
 
 static void sl_load(void)
 {
-    if (s_sl_started) return;
-    picco_sl_init(&s_sl, (uint32_t)esp_timer_get_time() ^ 0x51075u);
+    if (s_sl_started && !s_sl_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_sl_started && (s_sl.spins > 0 || s_sl.bet > 0 || s_sl.refills > 0 ||
+                     s_sl.state != PICCO_SL_BETTING))
+        return;
+    bool ok = true;
+    if (!s_sl_started)
+        picco_sl_init(&s_sl, (uint32_t)esp_timer_get_time() ^ 0x51075u);
+    picco_sl_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -42486,23 +42528,26 @@ static void sl_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "sl_save", buf, &len);
         if (e == ESP_OK) {
-            picco_sl_t saved;
             if (picco_sl_unpack(&saved, buf, (int)len))
-                s_sl = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_sl_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_sl.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_sl_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_sl_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_sl = saved;
+    if (have_bank) s_sl.bankroll = bank; /* shared wins */
     s_sl_started = true;
+    s_sl_no_save = !ok;
     if (s_sl.state == PICCO_SL_SPINNING) {
         s_sl_stopped = 0;
         s_sl_next_us = esp_timer_get_time() + 380000;
@@ -42856,8 +42901,20 @@ static void ro_save(void)
 
 static void ro_load(void)
 {
-    if (s_ro_started) return;
-    picco_ro_init(&s_ro, (uint32_t)esp_timer_get_time() ^ 0x20137u);
+    if (s_ro_started && !s_ro_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_ro_started && (s_ro.spins > 0 || s_ro.nbets > 0 || s_ro.refills > 0 ||
+                     s_ro.state != PICCO_RO_BETTING))
+        return;
+    bool ok = true;
+    if (!s_ro_started)
+        picco_ro_init(&s_ro, (uint32_t)esp_timer_get_time() ^ 0x20137u);
+    picco_ro_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -42865,23 +42922,26 @@ static void ro_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "ro_save", buf, &len);
         if (e == ESP_OK) {
-            picco_ro_t saved;
             if (picco_ro_unpack(&saved, buf, (int)len))
-                s_ro = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_ro_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_ro.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_ro_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_ro_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_ro = saved;
+    if (have_bank) s_ro.bankroll = bank; /* shared wins */
     s_ro_started = true;
+    s_ro_no_save = !ok;
     if (s_ro.state == PICCO_RO_SPINNING) {
         s_ro_step = 0;
         s_ro_next_us = esp_timer_get_time() + 200000;
@@ -43322,8 +43382,21 @@ static void ba_save(void)
 
 static void ba_load(void)
 {
-    if (s_ba_started) return;
-    picco_ba_init(&s_ba, (uint32_t)esp_timer_get_time() ^ 0xBACCAu);
+    if (s_ba_started && !s_ba_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_ba_started && (s_ba.hands > 0 || s_ba.refills > 0 ||
+                     s_ba.bets[0] + s_ba.bets[1] + s_ba.bets[2] > 0 ||
+                     s_ba.state != PICCO_BA_BETTING))
+        return;
+    bool ok = true;
+    if (!s_ba_started)
+        picco_ba_init(&s_ba, (uint32_t)esp_timer_get_time() ^ 0xBACCAu);
+    picco_ba_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -43331,23 +43404,26 @@ static void ba_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "ba_save", buf, &len);
         if (e == ESP_OK) {
-            picco_ba_t saved;
             if (picco_ba_unpack(&saved, buf, (int)len))
-                s_ba = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_ba_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_ba.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_ba_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_ba_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_ba = saved;
+    if (have_bank) s_ba.bankroll = bank; /* shared wins */
     s_ba_started = true;
+    s_ba_no_save = !ok;
     if (s_ba.state == PICCO_BA_DEALING) {
         s_ba_step = 0;
         s_ba_next_us = esp_timer_get_time() + 300000;
@@ -43692,8 +43768,20 @@ static void cr_save(void)
 
 static void cr_load(void)
 {
-    if (s_cr_started) return;
-    picco_cr_init(&s_cr, (uint32_t)esp_timer_get_time() ^ 0xC9A95u);
+    if (s_cr_started && !s_cr_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_cr_started && (s_cr.rolls > 0 || s_cr.refills > 0 || s_cr.point != 0 ||
+                     picco_cr_total(&s_cr) > 0))
+        return;
+    bool ok = true;
+    if (!s_cr_started)
+        picco_cr_init(&s_cr, (uint32_t)esp_timer_get_time() ^ 0xC9A95u);
+    picco_cr_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -43701,23 +43789,26 @@ static void cr_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "cr_save", buf, &len);
         if (e == ESP_OK) {
-            picco_cr_t saved;
             if (picco_cr_unpack(&saved, buf, (int)len))
-                s_cr = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_cr_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_cr.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_cr_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_cr_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_cr = saved;
+    if (have_bank) s_cr.bankroll = bank; /* shared wins */
     s_cr_started = true;
+    s_cr_no_save = !ok;
     if (s_cr.state == PICCO_CR_ROLLING) {
         s_cr_step = 0;
         s_cr_next_us = esp_timer_get_time() + 300000;
@@ -44122,8 +44213,20 @@ static void kn_save(void)
 
 static void kn_load(void)
 {
-    if (s_kn_started) return;
-    picco_kn_init(&s_kn, (uint32_t)esp_timer_get_time() ^ 0xCE110u);
+    if (s_kn_started && !s_kn_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_kn_started && (s_kn.draws > 0 || s_kn.npicks > 0 || s_kn.refills > 0 ||
+                     s_kn.state != PICCO_KN_BETTING))
+        return;
+    bool ok = true;
+    if (!s_kn_started)
+        picco_kn_init(&s_kn, (uint32_t)esp_timer_get_time() ^ 0xCE110u);
+    picco_kn_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -44131,23 +44234,26 @@ static void kn_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "kn_save", buf, &len);
         if (e == ESP_OK) {
-            picco_kn_t saved;
             if (picco_kn_unpack(&saved, buf, (int)len))
-                s_kn = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_kn_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_kn.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_kn_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_kn_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_kn = saved;
+    if (have_bank) s_kn.bankroll = bank; /* shared wins */
     s_kn_started = true;
+    s_kn_no_save = !ok;
     if (s_kn.state == PICCO_KN_DRAWING) {
         s_kn_step = 0;
         s_kn_next_us = esp_timer_get_time() + 300000;
@@ -44486,8 +44592,20 @@ static void bg_save(void)
 
 static void bg_load(void)
 {
-    if (s_bg_started) return;
-    picco_bg_init(&s_bg, (uint32_t)esp_timer_get_time() ^ 0xB1660u);
+    if (s_bg_started && !s_bg_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_bg_started && (s_bg.games > 0 || s_bg.ncalled > 0 || s_bg.refills > 0 ||
+                     s_bg.state != PICCO_BG_BETTING))
+        return;
+    bool ok = true;
+    if (!s_bg_started)
+        picco_bg_init(&s_bg, (uint32_t)esp_timer_get_time() ^ 0xB1660u);
+    picco_bg_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -44495,23 +44613,26 @@ static void bg_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "bg_save", buf, &len);
         if (e == ESP_OK) {
-            picco_bg_t saved;
             if (picco_bg_unpack(&saved, buf, (int)len))
-                s_bg = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_bg_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_bg.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_bg_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_bg_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_bg = saved;
+    if (have_bank) s_bg.bankroll = bank; /* shared wins */
     s_bg_started = true;
+    s_bg_no_save = !ok;
     if (s_bg.state == PICCO_BG_CALLING) {
         s_bg_next_us = esp_timer_get_time() + 900000;
         strlcpy(s_bg_msg, "GAME RESUMED", sizeof(s_bg_msg));
@@ -44929,8 +45050,20 @@ static void sc_save(void)
 
 static void sc_load(void)
 {
-    if (s_sc_started) return;
-    picco_sc_init(&s_sc, (uint32_t)esp_timer_get_time() ^ 0x5C9A7Cu);
+    if (s_sc_started && !s_sc_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_sc_started && (s_sc.tickets > 0 || s_sc.refills > 0 || s_sc.revealed != 0 ||
+                     s_sc.state != PICCO_SC_IDLE))
+        return;
+    bool ok = true;
+    if (!s_sc_started)
+        picco_sc_init(&s_sc, (uint32_t)esp_timer_get_time() ^ 0x5C9A7Cu);
+    picco_sc_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -44938,23 +45071,26 @@ static void sc_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "sc_save", buf, &len);
         if (e == ESP_OK) {
-            picco_sc_t saved;
             if (picco_sc_unpack(&saved, buf, (int)len))
-                s_sc = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_sc_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_sc.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_sc_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_sc_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_sc = saved;
+    if (have_bank) s_sc.bankroll = bank; /* shared wins */
     s_sc_started = true;
+    s_sc_no_save = !ok;
     if (s_sc.state == PICCO_SC_SCRATCHING)
         strlcpy(s_sc_msg, "TICKET RESUMED - KEEP SCRATCHING",
                 sizeof(s_sc_msg));
@@ -45271,8 +45407,20 @@ static void he_save(void)
 
 static void he_load(void)
 {
-    if (s_he_started) return;
-    picco_he_init(&s_he, (uint32_t)esp_timer_get_time() ^ 0x401DEu);
+    if (s_he_started && !s_he_no_save) return;
+    /* Retry after a load hiccup: adopt the stored save only
+     * while RAM is still the untouched fresh game. Played RAM
+     * keeps the latch, so its fresh-seed bankroll can never
+     * overwrite the shared casino_bank. */
+    if (s_he_started && (s_he.hands > 0 || s_he.refills > 0 || s_he.rebuys > 0 ||
+                     s_he.state != PICCO_HE_IDLE))
+        return;
+    bool ok = true;
+    if (!s_he_started)
+        picco_he_init(&s_he, (uint32_t)esp_timer_get_time() ^ 0x401DEu);
+    picco_he_t saved;
+    bool have_saved = false, have_bank = false;
+    int32_t bank = 0;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -45280,23 +45428,26 @@ static void he_load(void)
         size_t len = sizeof(buf);
         esp_err_t e = nvs_get_blob(h, "he_save", buf, &len);
         if (e == ESP_OK) {
-            picco_he_t saved;
             if (picco_he_unpack(&saved, buf, (int)len))
-                s_he = saved;
+                have_saved = true;
         } else if (e != ESP_ERR_NVS_NOT_FOUND) {
-            s_he_no_save = true;
+            ok = false;
         }
-        int32_t bank = 0;
         e = nvs_get_i32(h, "casino_bank", &bank);
         if (e == ESP_OK && bank >= 0)
-            s_he.bankroll = bank;   /* shared key wins */
+            have_bank = true;
         else if (e != ESP_ERR_NVS_NOT_FOUND)
-            s_he_no_save = true;
+            ok = false;
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-        s_he_no_save = true;
+        ok = false;
     }
+    /* Adopt only on a clean read: a partial retry leaves RAM
+     * untouched so the next re-entry can try again. */
+    if (ok && have_saved) s_he = saved;
+    if (have_bank) s_he.bankroll = bank; /* shared wins */
     s_he_started = true;
+    s_he_no_save = !ok;
     if (s_he.state == PICCO_HE_BETTING)
         strlcpy(s_he_msg, "HAND RESUMED", sizeof(s_he_msg));
 }
