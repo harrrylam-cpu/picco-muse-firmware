@@ -1500,3 +1500,274 @@ static inline int picco_he_unpack(picco_he_t *g, const uint8_t *buf, int len)
 }
 
 #endif /* PICCO_CASINO_H */
+
+/* ─── Slots: classic 3-reel, one line ─────────────────────────────
+ * Symbols (dash/manga themed, drawn in UI): 0 CHERRY, 1 INK,
+ * 2 BOOK, 3 MANGA, 4 STAR, 5 BELL, 6 DASH (jackpot).
+ * Weighted virtual stops per reel (of 32): 8/7/6/5/3/2/1.
+ * Paytable (x stake, stake included): any pair 1 (push),
+ * 3 cherry 5, ink 8, book 12, manga 20, star 50, bell 250,
+ * dash 2500 (jackpot). Exact RTP = 93.38% (host test recomputes
+ * it from the weights and simulates 200k spins). Bet staged with
+ * chips to PICCO_SL_MAX_BET. Spin deducts and locks the result
+ * (state SPINNING, so a mid-spin save resumes and settles once);
+ * settle credits the payout. Same shared bankroll. */
+#define PICCO_SL_BETTING  0
+#define PICCO_SL_SPINNING 1
+#define PICCO_SL_DONE     2
+#define PICCO_SL_MAX_BET  100
+#define PICCO_SL_SAVE_MAX 128
+#define PICCO_SL_NSYM     7
+
+typedef struct {
+    int32_t bankroll;             /* shared across casino games */
+    int32_t bet;                  /* staged bet while BETTING */
+    int32_t stake;                /* bet in play (deducted) */
+    int8_t state;                 /* PICCO_SL_* */
+    int8_t auto_spin;
+    uint8_t reel[3];              /* final symbols of last spin */
+    uint32_t rng;
+    int32_t last_net, last_payout, last_bet;
+    int32_t spins, wins, jackpots, refills, biggest_win;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_sl_t;
+
+static inline int picco_sl_weight(int sym)
+{
+    static const int8_t W[PICCO_SL_NSYM] = {8, 7, 6, 5, 3, 2, 1};
+    return (sym >= 0 && sym < PICCO_SL_NSYM) ? W[sym] : 0;
+}
+
+static inline const char *picco_sl_sym_name(int sym)
+{
+    static const char *const N[PICCO_SL_NSYM] = {
+        "CHERRY", "INK", "BOOK", "MANGA", "STAR", "BELL", "DASH"};
+    return (sym >= 0 && sym < PICCO_SL_NSYM) ? N[sym] : "?";
+}
+
+static inline int32_t picco_sl_mult(int a, int b, int c)
+{
+    static const int16_t M[PICCO_SL_NSYM] = {5, 8, 12, 20, 50, 250,
+                                             2500};
+    if (a == b && b == c)
+        return (a >= 0 && a < PICCO_SL_NSYM) ? M[a] : 0;
+    if (a == b || b == c || a == c) return 1;   /* any pair pushes */
+    return 0;
+}
+
+/* Two of a jackpot-tier symbol (bell/dash) and a miss: the
+ * classic near-miss tease. */
+static inline int picco_sl_near_miss(int a, int b, int c)
+{
+    if (a == b && b == c) return 0;
+    int bell = (a == 5) + (b == 5) + (c == 5);
+    int dash = (a == 6) + (b == 6) + (c == 6);
+    return bell == 2 || dash == 2;
+}
+
+static inline uint32_t sl_rng(picco_sl_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void picco_sl_init(picco_sl_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_SL_BETTING;
+    g->reel[0] = 6; g->reel[1] = 6; g->reel[2] = 6;  /* attract */
+    g->rng = seed ? seed : 0x51075u;
+}
+
+static inline int picco_sl_add_chip(picco_sl_t *g, int32_t amt)
+{
+    if (g->state == PICCO_SL_SPINNING || amt <= 0) return 0;
+    if (g->state == PICCO_SL_DONE) {   /* start a fresh bet */
+        g->state = PICCO_SL_BETTING;
+        g->bet = 0;
+    }
+    if (g->bet + amt > g->bankroll) return 0;
+    if (g->bet + amt > PICCO_SL_MAX_BET) return 0;
+    g->bet += amt;
+    return 1;
+}
+
+static inline void picco_sl_clear_bet(picco_sl_t *g)
+{
+    if (g->state != PICCO_SL_SPINNING) {
+        g->state = PICCO_SL_BETTING;
+        g->bet = 0;
+    }
+}
+
+static inline int picco_sl_set_max_bet(picco_sl_t *g)
+{
+    if (g->state == PICCO_SL_SPINNING) return 0;
+    int32_t amt = g->bankroll < PICCO_SL_MAX_BET ? g->bankroll
+                                                 : PICCO_SL_MAX_BET;
+    if (amt < PICCO_CASINO_MIN_BET) return 0;
+    g->state = PICCO_SL_BETTING;
+    g->bet = amt;
+    return 1;
+}
+
+static inline int picco_sl_can_refill(const picco_sl_t *g)
+{
+    return g->state != PICCO_SL_SPINNING &&
+           g->bankroll + g->bet < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_sl_refill(picco_sl_t *g)
+{
+    if (!picco_sl_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->bet = 0;
+    g->state = PICCO_SL_BETTING;
+    g->refills++;
+    return 1;
+}
+
+static inline uint8_t sl_draw_sym(picco_sl_t *g)
+{
+    int roll = (int)(sl_rng(g) % 32u);
+    for (int s = 0; s < PICCO_SL_NSYM; s++) {
+        roll -= picco_sl_weight(s);
+        if (roll < 0) return (uint8_t)s;
+    }
+    return 0;
+}
+
+/* Deduct stake, lock the result. UI animates reels stopping,
+ * then calls settle (also the resume path after a mid-spin save). */
+static inline int picco_sl_spin(picco_sl_t *g)
+{
+    if (g->state == PICCO_SL_SPINNING) return 0;
+    if (g->state == PICCO_SL_DONE) {
+        g->state = PICCO_SL_BETTING;
+        if (g->bet == 0) g->bet = g->last_bet;
+    }
+    if (g->bet < PICCO_CASINO_MIN_BET || g->bet > g->bankroll)
+        return 0;
+    g->bankroll -= g->bet;
+    g->stake = g->bet;
+    g->last_bet = g->bet;
+    g->bet = 0;
+    for (int i = 0; i < 3; i++) g->reel[i] = sl_draw_sym(g);
+    g->state = PICCO_SL_SPINNING;
+    return 1;
+}
+
+static inline int picco_sl_again(picco_sl_t *g)
+{
+    if (g->state != PICCO_SL_DONE) return 0;
+    if (g->last_bet < PICCO_CASINO_MIN_BET ||
+        g->last_bet > g->bankroll) return 0;
+    g->bet = g->last_bet;
+    g->state = PICCO_SL_BETTING;
+    return picco_sl_spin(g);
+}
+
+static inline int picco_sl_settle(picco_sl_t *g)
+{
+    if (g->state != PICCO_SL_SPINNING) return 0;
+    int32_t mult = picco_sl_mult(g->reel[0], g->reel[1], g->reel[2]);
+    g->last_payout = g->stake * mult;
+    /* Saturate: a lifetime of jackpots must not overflow. */
+    g->bankroll = g->bankroll > 2147483647 - g->last_payout
+                      ? 2147483647
+                      : g->bankroll + g->last_payout;
+    g->last_net = g->last_payout - g->stake;
+    if (g->last_net > g->biggest_win) g->biggest_win = g->last_net;
+    g->spins++;
+    g->wagered += g->stake;
+    g->returned += g->last_payout;
+    if (mult > 1) g->wins++;
+    if (g->reel[0] == 6 && g->reel[1] == 6 && g->reel[2] == 6)
+        g->jackpots++;
+    g->state = PICCO_SL_DONE;
+    return 1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "SL" v1, 78 bytes. */
+static inline int picco_sl_pack(const picco_sl_t *g, uint8_t *buf, int cap)
+{
+    int need = 4 + 4 * 15 + 2 + 3 + 4 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'S'; buf[o++] = 'L'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->bet);
+    bj_put32(buf, &o, g->stake);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_payout);
+    bj_put32(buf, &o, g->last_bet);
+    bj_put32(buf, &o, g->spins);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->jackpots);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_win);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->returned >> 32));
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->auto_spin;
+    buf[o++] = g->reel[0];
+    buf[o++] = g->reel[1];
+    buf[o++] = g->reel[2];
+    bj_put32(buf, &o, (int32_t)g->rng);
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_sl_unpack(picco_sl_t *g, const uint8_t *buf, int len)
+{
+    int need = 4 + 4 * 15 + 2 + 3 + 4 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'S' || buf[1] != 'L' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_sl_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.bet = bj_get32(buf, &o);
+    t.stake = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_payout = bj_get32(buf, &o);
+    t.last_bet = bj_get32(buf, &o);
+    t.spins = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.jackpots = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_win = bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t rhi = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    t.returned = (int64_t)(((uint64_t)rhi << 32) | rlo);
+    t.state = (int8_t)buf[o++];
+    t.auto_spin = (int8_t)buf[o++];
+    t.reel[0] = buf[o++];
+    t.reel[1] = buf[o++];
+    t.reel[2] = buf[o++];
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    if (t.bankroll < 0 || t.bet < 0 || t.bet > PICCO_SL_MAX_BET ||
+        t.stake < 0 || t.stake > PICCO_SL_MAX_BET ||
+        t.state < 0 || t.state > 2 || t.wagered < 0 ||
+        t.returned < 0 ||
+        t.reel[0] >= PICCO_SL_NSYM || t.reel[1] >= PICCO_SL_NSYM ||
+        t.reel[2] >= PICCO_SL_NSYM)
+        return 0;
+    *g = t;
+    return 1;
+}

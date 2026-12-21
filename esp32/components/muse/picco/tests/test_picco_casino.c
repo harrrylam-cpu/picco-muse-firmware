@@ -761,6 +761,114 @@ int main(void)
         CHECK(g.hands >= 190);
     }
 
+    /* ─── Slots ─── */
+    {
+        /* Paytable combos (x stake, stake included). */
+        CHECK(picco_sl_mult(0,0,0) == 5);      /* 3 cherry */
+        CHECK(picco_sl_mult(1,1,1) == 8);      /* 3 ink */
+        CHECK(picco_sl_mult(2,2,2) == 12);     /* 3 book */
+        CHECK(picco_sl_mult(3,3,3) == 20);     /* 3 manga */
+        CHECK(picco_sl_mult(4,4,4) == 50);     /* 3 star */
+        CHECK(picco_sl_mult(5,5,5) == 250);    /* 3 bell */
+        CHECK(picco_sl_mult(6,6,6) == 2500);   /* 3 dash jackpot */
+        CHECK(picco_sl_mult(0,0,1) == 1);      /* any pair pushes */
+        CHECK(picco_sl_mult(0,1,0) == 1);
+        CHECK(picco_sl_mult(1,0,0) == 1);
+        CHECK(picco_sl_mult(0,1,2) == 0);
+        CHECK(picco_sl_mult(6,6,0) == 1);      /* pair of dash: push */
+        CHECK(picco_sl_near_miss(6,6,0));
+        CHECK(picco_sl_near_miss(5,0,5));
+        CHECK(!picco_sl_near_miss(0,0,1));
+        CHECK(!picco_sl_near_miss(6,6,6));
+
+        /* Exact RTP from weights must sit in 92..96%. */
+        {
+            double rtp = 0;
+            for (int a = 0; a < 7; a++)
+            for (int b = 0; b < 7; b++)
+            for (int c = 0; c < 7; c++)
+                rtp += (double)picco_sl_weight(a) * picco_sl_weight(b) *
+                       picco_sl_weight(c) / 32768.0 *
+                       picco_sl_mult(a, b, c);
+            CHECK(rtp > 0.92 && rtp < 0.96);
+        }
+
+        /* Bet / spin / settle math. */
+        picco_sl_t g; picco_sl_init(&g, 777);
+        CHECK(g.bankroll == PICCO_CASINO_START);
+        CHECK(!picco_sl_spin(&g));             /* no bet yet */
+        CHECK(picco_sl_add_chip(&g, 25));
+        CHECK(picco_sl_add_chip(&g, 25));
+        CHECK(g.bet == 50);
+        CHECK(picco_sl_spin(&g));
+        CHECK(g.bankroll == PICCO_CASINO_START - 50);
+        CHECK(g.state == PICCO_SL_SPINNING);
+        CHECK(!picco_sl_spin(&g));             /* busy */
+        int32_t expect = 50 * picco_sl_mult(g.reel[0], g.reel[1],
+                                             g.reel[2]);
+        CHECK(picco_sl_settle(&g));
+        CHECK(g.last_payout == expect);
+        CHECK(g.last_net == expect - 50);
+        CHECK(g.bankroll == PICCO_CASINO_START - 50 + expect);
+        CHECK(g.spins == 1 && g.wagered == 50 && g.returned == expect);
+        CHECK(!picco_sl_settle(&g));           /* settle once */
+        /* Again re-bets the same stake. */
+        if (g.bankroll >= 50) {
+            int32_t before = g.bankroll;
+            CHECK(picco_sl_again(&g));
+            CHECK(g.bankroll == before - 50 && g.stake == 50);
+            CHECK(picco_sl_settle(&g));
+        }
+        /* Max bet cap + clear. */
+        picco_sl_t m; picco_sl_init(&m, 5);
+        CHECK(picco_sl_add_chip(&m, 100));
+        CHECK(!picco_sl_add_chip(&m, 10));
+        picco_sl_clear_bet(&m);
+        CHECK(m.bet == 0);
+        CHECK(picco_sl_set_max_bet(&m) && m.bet == PICCO_SL_MAX_BET);
+        /* Refill only when broke. */
+        CHECK(!picco_sl_refill(&m));
+        m.bankroll = 5; m.bet = 0;
+        CHECK(picco_sl_can_refill(&m) && picco_sl_refill(&m));
+        CHECK(m.bankroll == PICCO_CASINO_START && m.refills == 1);
+
+        /* Save roundtrip mid-spin: settle after resume pays once. */
+        picco_sl_t s2; picco_sl_init(&s2, 31337);
+        picco_sl_add_chip(&s2, 100);
+        CHECK(picco_sl_spin(&s2));
+        uint8_t buf[PICCO_SL_SAVE_MAX];
+        int len = picco_sl_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_SL_SAVE_MAX);
+        picco_sl_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_sl_unpack(&h, buf, len));
+        CHECK(h.state == PICCO_SL_SPINNING && h.stake == 100);
+        CHECK(memcmp(h.reel, s2.reel, 3) == 0);
+        CHECK(picco_sl_settle(&h));
+        CHECK(h.bankroll == s2.bankroll + h.last_payout);
+        buf[10] ^= 0xFF;
+        CHECK(!picco_sl_unpack(&h, buf, len));
+        CHECK(!picco_sl_unpack(&h, buf, len - 1));
+
+        /* Simulation: 200k spins, RTP + symbol distribution sane. */
+        picco_sl_t sim; picco_sl_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        long counts[7] = {0};
+        for (int i = 0; i < 200000; i++) {
+            sim.bet = 10;
+            if (!picco_sl_spin(&sim)) { CHECK(0); break; }
+            for (int r = 0; r < 3; r++) counts[sim.reel[r]]++;
+            picco_sl_settle(&sim);
+        }
+        double sim_rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(sim_rtp > 0.88 && sim_rtp < 0.99);
+        for (int s3 = 0; s3 < 7; s3++) {
+            double want = picco_sl_weight(s3) / 32.0;
+            double got = counts[s3] / 600000.0;
+            CHECK(got > want - 0.01 && got < want + 0.01);
+        }
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;
