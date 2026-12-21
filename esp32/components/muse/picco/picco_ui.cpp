@@ -35773,6 +35773,25 @@ static bool xw_load_slot(int mode)
             if (picco_xw_unpack(&saved, buf, (int)len) &&
                 saved.mode == mode &&
                 (mode == PICCO_XW_PRACTICE || saved.day == xw_today())) {
+                /* Retry after a load hiccup with this slot already
+                 * played in RAM: keep the RAM game, fold in the
+                 * stored stats/tally, so saving can resume. */
+                bool touched = s_xw_started && s_xw.mode == mode &&
+                    (s_xw.status == PICCO_XW_WON || s_xw.help > 0 ||
+                     s_xw.checks > 0);
+                for (int i = 0; !touched && s_xw_started &&
+                     s_xw.mode == mode &&
+                     i < PICCO_XW_MAX * PICCO_XW_MAX; i++)
+                    if (s_xw.cells[i]) touched = true;
+                if (touched) {
+                    if (saved.stats.wins > s_xw.stats.wins)
+                        s_xw.stats = saved.stats;
+                    if (saved.practice_played > s_xw.practice_played) {
+                        s_xw.practice_wins = saved.practice_wins;
+                        s_xw.practice_played = saved.practice_played;
+                    }
+                    return true;
+                }
                 picco_xw_stats_t stats = s_xw.stats;
                 int32_t pw = s_xw.practice_wins;
                 int32_t pp = s_xw.practice_played;
@@ -35837,9 +35856,14 @@ static void xw_new_practice(void)
 
 static void xw_switch(int mode)
 {
+    /* Latched no-save: retry the current slot first so the park
+     * below can actually save instead of discarding the game. */
+    if (s_xw_started && s_xw_no_save) xw_load_slot(s_xw.mode);
     if (s_xw_started && s_xw.mode == mode &&
-        (mode == PICCO_XW_PRACTICE || s_xw.day == xw_today()))
+        (mode == PICCO_XW_PRACTICE || s_xw.day == xw_today())) {
+        if (!s_xw_no_save) xw_save();
         return;
+    }
     xw_pause();   /* park the current game in its slot */
     if (xw_load_slot(mode)) {
         s_xw_run_since_us = s_xw.status == PICCO_XW_PLAYING
@@ -35862,13 +35886,18 @@ static void xw_switch(int mode)
 
 static void open_xw(void)
 {
-    if (!s_xw_started) {
-        if (!xw_load_slot(PICCO_XW_DAILY)) {
+    /* Retry the load on re-entry while no_save is latched, so a
+     * first-entry hiccup doesn't block saving until reboot. */
+    if (!s_xw_started || s_xw_no_save) {
+        int mode = s_xw_started ? s_xw.mode : PICCO_XW_DAILY;
+        if (!xw_load_slot(mode) && !s_xw_started) {
             picco_xw_new(&s_xw, PICCO_XW_DAILY, xw_today(), 0);
             s_xw_started = true;
-            xw_save();
         }
+        if (!s_xw_no_save) xw_save();   /* persist merged/RAM game */
         xw_status_msg();
+        if (s_xw.mode == PICCO_XW_DAILY && s_xw.day != xw_today())
+            xw_switch(PICCO_XW_DAILY);   /* midnight passed while away */
     } else if (s_xw.mode == PICCO_XW_DAILY &&
                s_xw.day != xw_today()) {
         xw_switch(PICCO_XW_DAILY);   /* midnight passed while away */
@@ -36287,6 +36316,28 @@ static bool sud_load_slot(int mode, int diff)
                 saved.mode == mode && saved.difficulty == diff &&
                 (mode == PICCO_SUD_PRACTICE ||
                  saved.day == sud_today())) {
+                /* Retry after a load hiccup with this slot already
+                 * played in RAM: keep the RAM game, fold in the
+                 * stored stats/tally, so saving can resume. */
+                bool touched = s_sud_started && s_sud.mode == mode &&
+                    s_sud.difficulty == diff &&
+                    (s_sud.status == PICCO_SUD_WON ||
+                     s_sud.mistakes > 0 || s_sud.hints > 0);
+                for (int i = 0; !touched && s_sud_started &&
+                     s_sud.mode == mode &&
+                     s_sud.difficulty == diff && i < 81; i++)
+                    if ((s_sud.cells[i] && !s_sud.given[i]) ||
+                        s_sud.notes[i])
+                        touched = true;
+                if (touched) {
+                    if (saved.stats.wins > s_sud.stats.wins)
+                        s_sud.stats = saved.stats;
+                    if (saved.practice_played > s_sud.practice_played) {
+                        s_sud.practice_wins = saved.practice_wins;
+                        s_sud.practice_played = saved.practice_played;
+                    }
+                    return true;
+                }
                 picco_sud_stats_t stats = s_sud.stats;
                 int32_t pw = s_sud.practice_wins;
                 int32_t pp = s_sud.practice_played;
@@ -36362,10 +36413,16 @@ static void sud_new_game(int mode, int diff)
  * slot and resuming the target slot if one was saved. */
 static void sud_switch(int mode, int diff)
 {
+    /* Latched no-save: retry the current slot first so the park
+     * below can actually save instead of discarding the game. */
+    if (s_sud_started && s_sud_no_save)
+        sud_load_slot(s_sud.mode, s_sud.difficulty);
     if (s_sud_started && s_sud.mode == mode &&
         s_sud.difficulty == diff &&
-        (mode == PICCO_SUD_PRACTICE || s_sud.day == sud_today()))
+        (mode == PICCO_SUD_PRACTICE || s_sud.day == sud_today())) {
+        if (!s_sud_no_save) sud_save();
         return;
+    }
     sud_pause();   /* park the current game in its slot */
     if (sud_load_slot(mode, diff)) {
         s_sud_run_since_us = s_sud.status == PICCO_SUD_PLAYING
@@ -36379,10 +36436,20 @@ static void sud_switch(int mode, int diff)
 
 static void open_sud(void)
 {
-    if (!s_sud_started) {
-        if (!sud_load_slot(PICCO_SUD_DAILY, PICCO_SUD_EASY))
+    /* Retry the load on re-entry while no_save is latched, so a
+     * first-entry hiccup doesn't block saving until reboot. */
+    if (!s_sud_started || s_sud_no_save) {
+        int mode = s_sud_started ? s_sud.mode : PICCO_SUD_DAILY;
+        int diff = s_sud_started ? s_sud.difficulty : PICCO_SUD_EASY;
+        if (!sud_load_slot(mode, diff) && !s_sud_started)
             sud_new_game(PICCO_SUD_DAILY, PICCO_SUD_EASY);
-        sud_status_msg();
+        else {
+            if (!s_sud_no_save) sud_save();   /* persist merged/RAM */
+            sud_status_msg();
+            if (s_sud.mode == PICCO_SUD_DAILY &&
+                s_sud.day != sud_today())
+                sud_switch(PICCO_SUD_DAILY, s_sud.difficulty);
+        }
     } else if (s_sud.mode == PICCO_SUD_DAILY &&
                s_sud.day != sud_today()) {
         sud_switch(PICCO_SUD_DAILY, s_sud.difficulty);
