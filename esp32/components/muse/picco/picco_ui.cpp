@@ -2127,6 +2127,9 @@ static std::atomic<bool> s_sleep_req{false};
 static std::atomic<bool> s_sleeping{false};   /* sleep screen on its way: ask once */
 static int64_t s_ota_wait_until_us = 0;   /* HUB_SLEEP OTA wait cap; reset per sleep attempt */
 static int64_t s_writer_wait_since = 0;   /* HUB_SLEEP writer wait cap; per attempt */
+static bool s_sleep_was_asleep = false;   /* sleep screen began asleep: a later
+                                           * asleep=false is Harry's Power wake,
+                                           * not the power-off sleep screen */
 
 /* Toast: a short message at the bottom of any Hub page. */
 static char s_toast[64];
@@ -16863,6 +16866,7 @@ static void begin_sleep(void)
     s_page = HUB_SLEEP;
     apply_orientation();   /* sideways reading must not clip sleep */
     s_sleep_ticks = 0;
+    s_sleep_was_asleep = muse_state_asleep();
     if (s_cfg.sleep != 2) lock_sleep_arm();
     s_ota_wait_until_us = 0;   /* fresh OTA wait cap for this sleep attempt */
     s_writer_wait_since = 0;   /* fresh writer cap too */
@@ -25128,6 +25132,22 @@ bool picco_hub_keyboard_changed(void)
                                                               s_kb_entry.symbols, false);
 }
 
+/* A button press on the awake sleep screen (quiet timer wake, or
+ * Power during the writer wait after a manual sleep) is Harry
+ * picking the Picco up: wake for real to the lock screen, like a
+ * panel tap. Without this the press was swallowed -- Power fell
+ * through to set_asleep(true), side keys hit a dead break -- and
+ * the tick deep-slept anyway, frontlight still dark. */
+static void wake_from_sleep_screen(void)
+{
+    s_sleep_req = false;
+    s_sleeping = false;
+    s_living_wake = false;
+    muse_state_set_asleep(false);
+    apply_light_switch(s_last_slide_sw);   /* quiet wakes stay dark until now */
+    open_lock();
+}
+
 /* A physical key, on the UI task. */
 static void apply_key(int key)
 {
@@ -25329,6 +25349,11 @@ static void apply_key(int key)
         break;
     }
     case HUB_SLEEP:
+        /* Quiet wake: any button wakes. Manual sleep screen
+         * (asleep, writers finishing): side keys stay dead so a
+         * stray press can't cancel a sleep Harry just asked for;
+         * Power is the wake there, handled in the tick. */
+        if (s_living_wake) wake_from_sleep_screen();
         break;
     case HUB_OPENING:
         if (s_open_loading) { toast("Opening your book..."); break; }
@@ -25731,9 +25756,13 @@ static void handle_key(int key, int64_t at_us)
 
 bool picco_hub_power_selects(void)
 {
-    if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ || s_page == HUB_SLEEP ||
+    if (!s_active || s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ ||
         s_page == HUB_BOOT)
         return false;
+    /* Quiet timer wake: Power is Select, and apply_key wakes for
+     * real. Returning false here made power_release fall through
+     * to set_asleep(true) and swallow Harry's wake press. */
+    if (s_page == HUB_SLEEP) return s_living_wake;
     if (s_page == HUB_LOCK) return true;   /* double-Power = Home */
     return s_keys_used &&
            esp_timer_get_time() - s_last_key_us.load() < 15000000LL;
@@ -26539,6 +26568,18 @@ static bool hub_tick_inner(void)
         return true;
     }
     if (s_page == HUB_SLEEP) {
+        /* Power during a manual sleep's writer/OTA wait flips
+         * asleep off in the input task but queues no key: Harry
+         * changed his mind, so cancel the sleep instead of
+         * deep-sleeping under him when the writers finish. Gated
+         * on the screen having begun asleep (the power-off sleep
+         * screen begins awake and must not be cancelled) and on a
+         * wait actually running. */
+        if (!s_living_wake && s_sleep_was_asleep && !muse_state_asleep() &&
+            (s_writer_wait_since || s_ota_wait_until_us)) {
+            wake_from_sleep_screen();
+            return true;
+        }
         /* Awake on the Dash sleep screen (quiet sync / OTA wait): the
          * lock card rotates every 15 s, partial-refresh only. The
          * normal path deep-sleeps in ~1.5 s, long before this fires,
