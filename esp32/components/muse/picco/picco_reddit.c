@@ -842,9 +842,11 @@ bool picco_reddit_cache_path(const char *label, int sort,
 }
 
 bool picco_reddit_nsfw_retry(bool has_sub, bool allow_nsfw,
-                             bool reply_ok, int raw_posts)
+                             bool reply_ok, int raw_posts,
+                             bool first_page)
 {
-    return has_sub && !allow_nsfw && reply_ok && raw_posts == 0;
+    return has_sub && !allow_nsfw && reply_ok && raw_posts == 0 &&
+           first_page;
 }
 
 void picco_reddit_fetch_error(const char *sub, int mode,
@@ -1015,12 +1017,14 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         if (attempt == 0 &&
             picco_reddit_nsfw_retry(s_reddit_sub[0] != '\0',
                                     s_reddit_allow_nsfw,
-                                    reply_ok, raw)) {
+                                    reply_ok, raw, !after_ok)) {
             /* Harry explicitly chose this sub but it is not in
              * the built-in Adult list (typed / recent), so NSFW
              * was filtered and an all-over_18 sub read as empty.
              * Retry the same page unfiltered; the flag stays on
-             * for this sub until the picker sets it again. */
+             * for paging this session, and open_reddit re-derives
+             * it from the sub on the next open/Refresh so it can
+             * never leak into a later SFW sub. */
             ESP_LOGI(TAG, "empty filtered reply: retry r/%s nsfw",
                      s_reddit_sub);
             free(gas);

@@ -6459,8 +6459,20 @@ static void open_reddit(int mode)
         s_reddit_lane_count = 0;
     enter_page(HUB_REDDIT);
     /* Fresh list on every open (manual tap only, never background);
-     * the Refresh button re-enters here too. */
-    if (!s_reddit_busy) start_reddit_job(true);
+     * the Refresh button re-enters here too. Re-derive the NSFW
+     * permission from the sub being opened: the empty-page retry
+     * in picco_reddit.c latches it on, and without this it leaked
+     * into later SFW subs (adult sub -> pics tile fetched nsfw=1).
+     * Only when starting a job, so an in-flight fetch keeps the
+     * permission it started with; paging within the session does
+     * not pass through here and keeps the flag. A retry-discovered
+     * adult sub re-runs empty->retry on Refresh (one extra fetch). */
+    if (!s_reddit_busy) {
+        picco_reddit_set_allow_nsfw(
+            target_cat == REDDIT_CAT_CUSTOM &&
+            sugg_is_adult_sub(target_sub));
+        start_reddit_job(true);
+    }
     else if (!same) toast("Still loading posts");
 }
 
@@ -43072,6 +43084,12 @@ static void cr_action(int row)
             strlcpy(s_cr_msg, "DASH FRONTS YOU 1000",
                     sizeof(s_cr_msg));
             acted = true;
+        } else if (s_cr.bankroll < PICCO_CASINO_MIN_BET &&
+                   picco_cr_total(&s_cr) > 0) {
+            /* Broke but chips are on the felt: refill needs an
+             * empty felt, so name the actual next step. */
+            strlcpy(s_cr_msg, "ROLL OR CLEAR FIRST",
+                    sizeof(s_cr_msg));
         } else {
             strlcpy(s_cr_msg, "REFILL WHEN BROKE", sizeof(s_cr_msg));
         }

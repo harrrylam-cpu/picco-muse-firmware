@@ -511,12 +511,14 @@ int main(void)
      * fetched with NSFW filtered, so an all-over_18 sub opened
      * empty forever. A valid reply with zero raw posts retries
      * once with nsfw=1; anything else must not un-filter. */
-    CHECK(picco_reddit_nsfw_retry(true, false, true, 0));
-    CHECK(!picco_reddit_nsfw_retry(true, true, true, 0));
-    CHECK(!picco_reddit_nsfw_retry(false, false, true, 0));
-    CHECK(!picco_reddit_nsfw_retry(true, false, false, 0));
-    CHECK(!picco_reddit_nsfw_retry(true, false, true, 3));
-    CHECK(!picco_reddit_nsfw_retry(true, false, true, -1));
+    CHECK(picco_reddit_nsfw_retry(true, false, true, 0, true));
+    CHECK(!picco_reddit_nsfw_retry(true, true, true, 0, true));
+    CHECK(!picco_reddit_nsfw_retry(false, false, true, 0, true));
+    CHECK(!picco_reddit_nsfw_retry(true, false, false, 0, true));
+    CHECK(!picco_reddit_nsfw_retry(true, false, true, 3, true));
+    CHECK(!picco_reddit_nsfw_retry(true, false, true, -1, true));
+    /* Empty later page of a SFW sub is end-of-list, not adult. */
+    CHECK(!picco_reddit_nsfw_retry(true, false, true, 0, false));
 
     /* Fetch failure wording: Code.gs v31 is deployed by dash, so
      * the device must never tell Harry to redeploy it; the next

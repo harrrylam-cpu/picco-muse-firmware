@@ -161,10 +161,13 @@ bool picco_reddit_cache_path(const char *label, int sort,
  * nsfw=1 when the NSFW-filtered reply was valid but carried zero
  * raw posts — an all-over_18 sub Harry typed/tapped that is not
  * in the built-in Adult list otherwise opens empty forever.
- * Never un-filters the default feeds, a failed reply, or a reply
- * that had posts (all-video pics pages keep their Next > path). */
+ * Never un-filters the default feeds, a failed reply, a reply
+ * that had posts (all-video pics pages keep their Next > path),
+ * or a later page: an empty page 2+ of a SFW sub is just the end
+ * of the list, not proof the sub is all-over_18. */
 bool picco_reddit_nsfw_retry(bool has_sub, bool allow_nsfw,
-                             bool reply_ok, int raw_posts);
+                             bool reply_ok, int raw_posts,
+                             bool first_page);
 /* Pure (host-tested): user-facing fetch failure. Code.gs is
  * deployed by dash (v31, 2026-12-20), so never tell Harry to
  * redeploy it; name the sub and the action that can help. */
