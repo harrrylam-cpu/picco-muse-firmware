@@ -861,6 +861,15 @@ class BugBundleTest(unittest.TestCase):
         # Sleep/home/back cannot abandon a half-open reader.
         self.assertIn("s_open_busy || s_story_waiting", UI)
 
+    def test_hub_child_back_target_not_stale(self):
+        # Play -> game -> Home (not Back) -> Apps tile -> Back must
+        # land on Apps, not the stale Play hub: entering Home/Apps/a
+        # hub page and opening an app by tile both clear the hub-child
+        # Back target (hub row entry re-sets it in hub_child_used).
+        self.assertIn("s_sub_return = HUB_APPS", fn_slice("enter_page"))
+        open_app = UI[UI.index("static bool open_app(int i, bool count_use)\n{"):]
+        self.assertIn("s_sub_return = HUB_APPS", open_app[:1200])
+
     def test_api_lock_cards_cached_only(self):
         # Cards join rotation only from SD cache; fetching is gated.
         self.assertIn("picco_apicards_read(ac.api", UI)

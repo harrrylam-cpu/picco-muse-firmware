@@ -3224,6 +3224,11 @@ static void enter_page(HubPage p)
         p == HUB_PHOTOS || p == HUB_JOURNAL) {
         s_current_app_id[0] = '\0';   /* on a hub: resume the hub */
         s_current_sub_return = HUB_APPS;
+        /* Leaving a hub child via Home/Apps (not Back) must not
+         * leave its hub as the next tile-opened app's Back target:
+         * Play -> game -> Home -> Apps tile -> Back = Apps. A hub
+         * row tap re-sets this in hub_child_used. */
+        s_sub_return = HUB_APPS;
     }
     s_quick = false;
     s_endcard = false;
@@ -9741,6 +9746,10 @@ static bool open_app(int i, bool count_use)
                                   : s_apps[i].type,
                 sizeof(s_current_app_id));
         s_current_sub_return = HUB_APPS;
+        /* Tile/Recent/Daily entry is not a hub row: Back = Apps,
+         * never a stale Play/Photos/Journal from an earlier child
+         * left via Home. Hub rows go through hub_open_child. */
+        s_sub_return = HUB_APPS;
     }
     if (ok && count_use && hash) {
         app_uses_bump(hash);
