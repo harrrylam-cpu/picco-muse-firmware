@@ -77,6 +77,16 @@ bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h);
 /* Removes an EPUB/PDF's text cache and its picture pages (before deleting the book). */
 void picco_fmt_forget(const char *src_path);
 
+/* Bound the text cache: keep the newest keep_sets book sets
+ * (.txt/.prog + sidecars + picture pages, deleted whole so no
+ * sidecar orphans), drop orphan staging sets (.part/.bak/.pim with
+ * no live cache), at most max_delete sets of each kind per call so
+ * a quiet wake stays short. Cover .bw1 files are never touched.
+ * Reading position is path-keyed, so a pruned book just reconverts
+ * progressively on next open. Quiet-wake only: never while a book
+ * may be open or converting. Returns sets deleted. */
+int picco_fmt_prune_cache(int keep_sets, int max_delete);
+
 /* A JPEG (bytes in memory) decoded and fitted to a 480x800 gray page. */
 esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray_480x800);
 

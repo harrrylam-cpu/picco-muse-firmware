@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <utime.h>
 #include "../picco_formats.h"
 
 #define ROOT "/tmp/picco_epub_fixture"
@@ -217,6 +218,9 @@ int main(void)
 {
     mkdir(ROOT, 0777);
     mkdir(ROOT "/cache", 0777);
+    /* Hermetic: cache keys hash the book mtime, so sets from a
+     * previous run would linger and skew the prune counts. */
+    assert(system("rm -f " ROOT "/cache/*") == 0);
     write_book(BOOK, false);
     write_book(BOOK2, false);
     write_book(DRM_BOOK, true);
@@ -346,6 +350,45 @@ int main(void)
     picco_fmt_forget(BOOK);
     assert(!exists(txt));
     assert(!exists(meta));
+
+    /* Cache prune: book2's live set (mtime now) plus fake sets.
+     * Oldest live set + orphan staging go first, bounded per call;
+     * cover .bw1 and the newest partial are never touched. */
+    {
+        const char *names[] = {
+            "aaaa0001.txt", "aaaa0001.txt.meta", "aaaa0001_0.pim",
+            "aaaa0002.txt", "aaaa0003.txt.part", "aaaa0004.bw1",
+            "aaaa0005.txt.prog",
+        };
+        const long times[] = { 1000000, 1000000, 1000000, 2000000,
+                               1000000, 1000000, 3000000 };
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            char p[192];
+            snprintf(p, sizeof(p), ROOT "/cache/%s", names[i]);
+            FILE *wf = fopen(p, "wb");
+            assert(wf);
+            fputs("x", wf);
+            fclose(wf);
+            struct utimbuf ut = { times[i], times[i] };
+            assert(utime(p, &ut) == 0);
+        }
+        /* Live: book2 (now), aaaa0005, aaaa0002, aaaa0001.
+         * keep 2, delete at most 1 excess + orphans. */
+        assert(picco_fmt_prune_cache(2, 1) == 2);
+        assert(!exists(ROOT "/cache/aaaa0001.txt"));
+        assert(!exists(ROOT "/cache/aaaa0001.txt.meta"));
+        assert(!exists(ROOT "/cache/aaaa0001_0.pim"));
+        assert(!exists(ROOT "/cache/aaaa0003.txt.part"));
+        assert(exists(ROOT "/cache/aaaa0002.txt"));   /* bounded */
+        assert(exists(ROOT "/cache/aaaa0004.bw1"));   /* cover kept */
+        assert(exists(ROOT "/cache/aaaa0005.txt.prog"));
+        assert(exists(txt2));
+        assert(picco_fmt_prune_cache(2, 5) == 1);
+        assert(!exists(ROOT "/cache/aaaa0002.txt"));
+        assert(exists(ROOT "/cache/aaaa0004.bw1"));
+        assert(exists(txt2));
+        assert(picco_fmt_prune_cache(2, 5) == 0);     /* at cap */
+    }
 
     puts("all epub fixture tests passed");
     return 0;

@@ -1815,6 +1815,155 @@ void picco_fmt_forget(const char *src_path)
     }
 }
 
+/* One book's cache set, keyed by the 8-hex hash cache_path_for
+ * writes. live = a .txt or progressive sidecar exists; a set with
+ * only staging (.part/.bak) or picture pages is orphaned weight
+ * from a crashed conversion or a deleted book. Cover .bw1 files
+ * share the directory and never match. */
+typedef struct {
+    char key[9];
+    long mtime;   /* newest .txt/.prog mtime; 0 when neither */
+    bool live;
+} cache_set_t;
+
+static bool cache_set_parse(const char *name, char key[9], bool *live,
+                            bool *dated)
+{
+    for (int i = 0; i < 8; ++i) {
+        char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    }
+    const char *rest = name + 8;
+    *live = false;
+    *dated = false;
+    if (strcmp(rest, ".txt") == 0 || strcmp(rest, ".txt.prog") == 0) {
+        *live = true;
+        *dated = true;
+    } else if (strcmp(rest, ".txt.meta") == 0 ||
+               strcmp(rest, ".txt.chap") == 0) {
+        *live = true;
+    } else if (strcmp(rest, ".txt.part") == 0 ||
+               strcmp(rest, ".txt.bak") == 0) {
+        /* staging only */
+    } else if (rest[0] == '_') {
+        const char *p = rest + 1;
+        if (!isdigit((unsigned char)*p)) return false;
+        while (isdigit((unsigned char)*p)) ++p;
+        if (strcmp(p, ".pim") != 0) return false;
+    } else {
+        return false;
+    }
+    memcpy(key, name, 8);
+    key[8] = '\0';
+    return true;
+}
+
+static int cache_set_cmp(const void *x, const void *y)
+{
+    long a = ((const cache_set_t *)x)->mtime;
+    long b = ((const cache_set_t *)y)->mtime;
+    return (a < b) - (a > b);   /* newest first */
+}
+
+int picco_fmt_prune_cache(int keep_sets, int max_delete)
+{
+    if (keep_sets < 1) keep_sets = 1;
+    if (max_delete < 1) return 0;
+    if (max_delete > 8) max_delete = 8;
+    DIR *d = opendir(CACHE_DIR);
+    if (!d) return 0;
+    cache_set_t *sets = NULL;
+    size_t n = 0, cap = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        char key[9];
+        bool live, dated;
+        if (!cache_set_parse(e->d_name, key, &live, &dated)) continue;
+        size_t i;
+        for (i = 0; i < n; ++i)
+            if (strcmp(sets[i].key, key) == 0) break;
+        if (i == n) {
+            if (n >= 1024) continue;   /* next wake sees the rest */
+            if (n == cap) {
+                size_t ncap = cap ? cap * 2 : 64;
+                cache_set_t *grown = realloc(sets, ncap * sizeof(*sets));
+                if (!grown) break;
+                sets = grown;
+                cap = ncap;
+            }
+            memset(&sets[n], 0, sizeof(sets[n]));
+            memcpy(sets[n].key, key, sizeof(sets[n].key));
+            ++n;
+        }
+        if (live) sets[i].live = true;
+        if (dated) {
+            char path[160];
+            struct stat st;
+            if (snprintf(path, sizeof(path), CACHE_DIR "/%s",
+                         e->d_name) < (int)sizeof(path) &&
+                stat(path, &st) == 0 && (long)st.st_mtime > sets[i].mtime)
+                sets[i].mtime = (long)st.st_mtime;
+        }
+    }
+    closedir(d);
+    if (!sets) return 0;
+
+    /* Victims: orphan sets first, then oldest live sets past the
+     * keep count, each kind bounded so FAT deletes stay short. */
+    char victims[16][9];
+    int nv = 0, orphans = 0;
+    for (size_t i = 0; i < n && orphans < max_delete; ++i) {
+        if (sets[i].live) continue;
+        memcpy(victims[nv++], sets[i].key, 9);
+        ++orphans;
+    }
+    qsort(sets, n, sizeof(*sets), cache_set_cmp);
+    int live_total = 0;
+    for (size_t i = 0; i < n; ++i)
+        if (sets[i].live) ++live_total;
+    /* Victims come off the oldest end: taking the first sets past
+     * the keep count in newest-first order would evict newer books
+     * while the oldest stayed, wake after wake. */
+    int excess = live_total - keep_sets;
+    if (excess > max_delete) excess = max_delete;
+    if (excess < 0) excess = 0;
+    int taken = 0;
+    for (size_t i = n; i-- > 0 && taken < excess;) {
+        if (!sets[i].live) continue;
+        memcpy(victims[nv++], sets[i].key, 9);
+        ++taken;
+    }
+    excess = taken;
+    free(sets);
+    if (!nv) return 0;
+
+    /* Second pass removes only files that exist (a set can hold
+     * up to PICTURES_MAX picture pages; probing each name would
+     * be hundreds of failed FAT lookups per set). */
+    d = opendir(CACHE_DIR);
+    if (!d) return 0;
+    int removed = 0;
+    while ((e = readdir(d)) != NULL && removed < 512) {
+        char key[9];
+        bool live, dated;
+        if (!cache_set_parse(e->d_name, key, &live, &dated)) continue;
+        for (int v = 0; v < nv; ++v) {
+            if (strcmp(victims[v], key) != 0) continue;
+            char path[160];
+            if (snprintf(path, sizeof(path), CACHE_DIR "/%s",
+                         e->d_name) < (int)sizeof(path) &&
+                remove(path) == 0)
+                ++removed;
+            break;
+        }
+    }
+    closedir(d);
+    ESP_LOGI(TAG, "cache prune: %d sets (%d orphan, %d excess), %d files",
+             nv, orphans, excess, removed);
+    return nv;
+}
+
 /* ─── CBZ ────────────────────────────────────────────────────────────────── */
 
 static picco_zip_t s_cbz;

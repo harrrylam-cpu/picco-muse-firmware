@@ -50581,7 +50581,24 @@ static bool quiet_sync_step(void)
      * or hourly-news wake between autosync slots must not rerun
      * the whole sync + briefing + cards + OTA sequence. */
     static RTC_NOINIT_ATTR uint32_t s_last_quiet_magic, s_last_quiet_epoch;
-    if (s_state == 2) return false;
+    static bool s_quiet_pruned = false;
+    if (s_state == 2) {
+        /* Book-cache prune rides the end of the quiet wake, after
+         * the OTA decision on every path that reaches one, once
+         * per wake: bounded deletes, SD only, never in battery
+         * preservation or over a writer. */
+        if (!s_quiet_pruned && !heavy_busy_what() &&
+            picco_sd_mounted()) {
+            muse_power_t ppw = muse_state_power();
+            if (picco_sleep_quiet_work_ok(ppw.usb || ppw.charging,
+                                          ppw.battery_pct,
+                                          ppw.battery_mv)) {
+                s_quiet_pruned = true;
+                picco_fmt_prune_cache(48, 2);
+            }
+        }
+        return false;
+    }
     muse_power_t pw = muse_state_power();
     bool plugged = pw.usb || pw.charging;
     if (!s_quiet_start_us) {
