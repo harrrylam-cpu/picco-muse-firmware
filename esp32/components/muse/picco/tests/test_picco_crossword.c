@@ -12,7 +12,12 @@ static int fails;
 
 int main(void)
 {
-    CHECK(PICCO_XW_COUNT >= 30);
+    CHECK(PICCO_XW_COUNT >= 96);
+    /* No duplicate grids in the pool (daily/practice repeats). */
+    for (int p = 0; p < PICCO_XW_COUNT; p++)
+        for (int q = p + 1; q < PICCO_XW_COUNT; q++)
+            CHECK(strcmp(PICCO_XW_PUZZLES[p].grid,
+                         PICCO_XW_PUZZLES[q].grid) != 0);
     /* Pool validity. */
     for (int p = 0; p < PICCO_XW_COUNT; p++) {
         const picco_xw_puzzle_t *pz = &PICCO_XW_PUZZLES[p];
