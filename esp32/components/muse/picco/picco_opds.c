@@ -44,17 +44,42 @@ void picco_opds_init(void)
     s_server_count = 0;
 
     /* Built-in legitimate public-domain OPDS catalogs */
-    /* Gutenberg first: it is the one that works without an account. Standard
-     * Ebooks' OPDS feed answers 401 unless you are a Patrons Circle member. */
+    /* Gutenberg first: biggest free catalog, no account. Then
+     * Standard Ebooks new releases, Open Library/Archive public
+     * domain, and Wikisource featured texts (all free/community). */
     strlcpy(s_servers[s_server_count].name, "Project Gutenberg", sizeof(s_servers[0].name));
     strlcpy(s_servers[s_server_count].url, "https://www.gutenberg.org/ebooks.opds/", sizeof(s_servers[0].url));
     strlcpy(s_servers[s_server_count].search_tmpl, "https://www.gutenberg.org/ebooks/search.opds/?query={q}",
             sizeof(s_servers[0].search_tmpl));
     s_server_count++;
 
-    strlcpy(s_servers[s_server_count].name, "Standard Ebooks (Patrons)", sizeof(s_servers[0].name));
-    strlcpy(s_servers[s_server_count].url, "https://standardebooks.org/feeds/opds", sizeof(s_servers[0].url));
-    strlcpy(s_servers[s_server_count].search_tmpl, "https://standardebooks.org/feeds/opds/all?query={q}",
+    /* Standard Ebooks: the OPDS feed is Patrons-only (401), but the
+     * New Releases Atom feed is open to everyone and carries direct
+     * epub enclosures. No search template: newest only, honestly. */
+    strlcpy(s_servers[s_server_count].name, "Standard Ebooks (New)", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://standardebooks.org/feeds/atom/new-releases", sizeof(s_servers[0].url));
+    s_servers[s_server_count].search_tmpl[0] = '\0';
+    s_server_count++;
+
+    /* Open Library / Internet Archive OPDS 2.0 JSON. Search is
+     * pinned to ebook_access:public (free/public-domain); the
+     * parser also drops borrow-only offers from browse feeds. */
+    strlcpy(s_servers[s_server_count].name, "Open Library (Archive)", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url, "https://openlibrary.org/opds/", sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl,
+            "https://openlibrary.org/opds/search?query={q}%20ebook_access%3Apublic&limit=24",
+            sizeof(s_servers[0].search_tmpl));
+    s_server_count++;
+
+    /* Wikisource: community-proofread texts. Browse = Featured
+     * texts category, search = MediaWiki opensearch; downloads are
+     * generated epubs from WS Export. */
+    strlcpy(s_servers[s_server_count].name, "Wikisource (Featured)", sizeof(s_servers[0].name));
+    strlcpy(s_servers[s_server_count].url,
+            "https://en.wikisource.org/w/api.php?action=query&list=categorymembers&cmtitle=Category:Featured_texts&cmlimit=50&format=json",
+            sizeof(s_servers[0].url));
+    strlcpy(s_servers[s_server_count].search_tmpl,
+            "https://en.wikisource.org/w/api.php?action=opensearch&search={q}&limit=24&namespace=0&format=json",
             sizeof(s_servers[0].search_tmpl));
     s_server_count++;
 
@@ -183,7 +208,9 @@ static esp_err_t opds_http_ev(esp_http_client_event_t *evt)
     if (b->len + evt->data_len + 1 > b->cap) {
         size_t nc = b->cap ? b->cap * 2 : 16384;
         while (nc < b->len + evt->data_len + 1) nc *= 2;
-        if (nc > 256 * 1024) return ESP_ERR_NO_MEM;
+        /* 512 KB: OPDS2 JSON publications carry subjects/covers
+         * and a 24-result Archive search outgrows the old 256 KB. */
+        if (nc > 512 * 1024) return ESP_ERR_NO_MEM;
         char *nb = (char *)heap_caps_realloc(b->buf, nc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!nb) return ESP_ERR_NO_MEM;
         b->buf = nb;
@@ -334,6 +361,29 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         }
     }
 
+    /* JSON catalogs: Open Library OPDS 2.0, Wikisource MediaWiki.
+     * Entry layouts are identical, so parse straight into out. */
+    _Static_assert(sizeof(picco_opds2_entry_t) == sizeof(picco_opds_entry_t),
+                   "opds entry layout");
+    {
+        const char *j = body.buf;
+        while (*j == ' ' || *j == '\t' || *j == '\n' || *j == '\r') j++;
+        if (*j == '{' || *j == '[') {
+            int count = picco_opds2_parse(body.buf, final_url,
+                                          (picco_opds2_entry_t *)out,
+                                          max_out);
+            if (count == 0)
+                count = picco_wikisource_parse(body.buf,
+                                               (picco_opds2_entry_t *)out,
+                                               max_out);
+            free(body.buf);
+            *out_count = count;
+            ESP_LOGI(TAG, "JSON catalog fetched %d entries from %s",
+                     count, url);
+            return ESP_OK;
+        }
+    }
+
     const char *p = body.buf;
     int count = 0;
     while (count < max_out &&
@@ -422,6 +472,7 @@ esp_err_t picco_opds_search(int server_idx, const char *query,
 {
     const picco_opds_server_t *srv = picco_opds_get_server(server_idx);
     if (!srv || !query) return ESP_ERR_INVALID_ARG;
+    if (!srv->search_tmpl[0]) return ESP_ERR_NOT_SUPPORTED;
     char enc[384];   /* 127-char query, percent-encoded */
     if (!url_encode(query, enc, sizeof(enc))) return ESP_ERR_INVALID_ARG;
 

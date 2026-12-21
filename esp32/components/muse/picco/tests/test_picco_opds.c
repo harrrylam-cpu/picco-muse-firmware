@@ -144,6 +144,102 @@ int main(void)
         "subsection"));
     assert(!picco_opds_atom_fallback_ok("application/atom+xml", "self"));
     assert(!picco_opds_atom_fallback_ok("application/atom+xml", "search"));
+    /* Standard Ebooks Atom: recommended epub must beat kepub/azw3
+     * regardless of order (kepub type contains "epub"). */
+    assert(picco_opds_link_score("application/epub+zip", "enclosure",
+        "https://standardebooks.org/ebooks/a/b/downloads/a_b.epub") >
+        picco_opds_link_score("application/kepub+zip", "enclosure",
+        "https://standardebooks.org/ebooks/a/b/downloads/a_b.kepub.epub"));
+    assert(picco_opds_link_score("application/x-mobipocket-ebook",
+        "enclosure", "a.azw3") == 0);
+
+    /* Open Library OPDS 2.0 JSON: borrow-only publications are
+     * dropped, open-access edition links become sub-feeds, direct
+     * open-access epub becomes a download, navigation is kept. */
+    {
+        static const char *ol =
+            "{\"metadata\":{\"title\":\"Open Library\"},"
+            "\"links\":[{\"href\":\"https://openlibrary.org/opds/search{?query}\","
+            "\"rel\":\"search\",\"templated\":true}],"
+            "\"navigation\":[{\"href\":\"https://openlibrary.org/opds/search?sort=trending&interest=horror\","
+            "\"title\":\"Horror\",\"type\":\"application/opds+json\"}],"
+            "\"publications\":["
+            "{\"metadata\":{\"title\":\"Borrow Me\",\"author\":[{\"name\":\"A. Lender\"}]},"
+            "\"links\":[{\"href\":\"https://archive.org/services/loans/loan/?action=webpub&identifier=borrow1&opds=1\","
+            "\"type\":\"application/opds-publication+json\",\"rel\":\"alternate\","
+            "\"properties\":{\"offer\":{\"rel\":\"http://opds-spec.org/acquisition/borrow\"}}}]},"
+            "{\"metadata\":{\"title\":\"Pride \\u0026 Prejudice\",\"author\":[{\"name\":\"Jane Austen\"}]},"
+            "\"links\":[{\"href\":\"https://openlibrary.org/opds/books/OL123M\","
+            "\"type\":\"application/opds-publication+json\",\"rel\":\"alternate\","
+            "\"properties\":{\"offer\":{\"rel\":\"http://opds-spec.org/acquisition/open-access\"}}}]},"
+            "{\"metadata\":{\"title\":\"Direct Book\",\"author\":[{\"name\":\"Dee Rect\"}]},"
+            "\"links\":[{\"href\":\"https://archive.org/download/direct1/direct1.epub\","
+            "\"type\":\"application/epub+zip\","
+            "\"rel\":\"http://opds-spec.org/acquisition/open-access\"},"
+            "{\"href\":\"https://archive.org/download/direct1/direct1.pdf\","
+            "\"type\":\"application/pdf\","
+            "\"rel\":\"http://opds-spec.org/acquisition/open-access\"}]}"
+            "]}";
+        picco_opds2_entry_t out[8];
+        int n = picco_opds2_parse(ol, "https://openlibrary.org/opds/",
+                                  out, 8);
+        assert(n == 3);
+        assert(!strcmp(out[0].title, "Horror") && !out[0].is_download);
+        assert(!strcmp(out[1].title, "Pride & Prejudice"));
+        assert(!strcmp(out[1].author, "Jane Austen"));
+        assert(!out[1].is_download);
+        assert(!strcmp(out[1].href,
+                       "https://openlibrary.org/opds/books/OL123M"));
+        assert(!strcmp(out[2].title, "Direct Book") && out[2].is_download);
+        assert(strstr(out[2].href, ".epub") != NULL);
+    }
+    /* Single OPDS2 publication (OL edition page): direct epub. */
+    {
+        static const char *ed =
+            "{\"metadata\":{\"title\":\"The Art of Money Getting\","
+            "\"author\":[{\"name\":\"P. T. Barnum\"}]},\"links\":["
+            "{\"href\":\"https://openlibrary.org/opds/books/OL37044572M\","
+            "\"type\":\"application/opds-publication+json\",\"rel\":\"self\"},"
+            "{\"href\":\"https://standardebooks.org/ebooks/p-t-barnum/the-art-of-money-getting/downloads/p-t-barnum_the-art-of-money-getting.epub\","
+            "\"type\":\"application/epub+zip\","
+            "\"rel\":\"http://opds-spec.org/acquisition/open-access\"}]}";
+        picco_opds2_entry_t out[4];
+        int n = picco_opds2_parse(ed, "https://openlibrary.org/opds/books/OL37044572M",
+                                  out, 4);
+        assert(n == 1 && out[0].is_download);
+        assert(!strcmp(out[0].author, "P. T. Barnum"));
+    }
+    /* Malformed / borrow-only JSON yields nothing, never crashes. */
+    {
+        picco_opds2_entry_t out[4];
+        assert(picco_opds2_parse("{not json", "https://h/", out, 4) == 0);
+        assert(picco_opds2_parse("", "https://h/", out, 4) == 0);
+        assert(picco_opds2_parse(NULL, "https://h/", out, 4) == 0);
+    }
+    /* Wikisource: featured categorymembers (ns 0, no subpages) and
+     * opensearch titles become ws-export epub downloads. */
+    {
+        static const char *cm =
+            "{\"query\":{\"categorymembers\":["
+            "{\"pageid\":1,\"ns\":100,\"title\":\"Portal:Featured texts\"},"
+            "{\"pageid\":2,\"ns\":0,\"title\":\"Alice's Adventures in Wonderland (1866)\"},"
+            "{\"pageid\":3,\"ns\":0,\"title\":\"Aesthetic Papers/Resistance\"}]}}";
+        picco_opds2_entry_t out[8];
+        int n = picco_wikisource_parse(cm, out, 8);
+        assert(n == 1);
+        assert(!strcmp(out[0].title,
+                       "Alice's Adventures in Wonderland (1866)"));
+        assert(out[0].is_download);
+        assert(strstr(out[0].href, "ws-export.wmcloud.org") != NULL);
+        assert(strstr(out[0].href, "Alice%27s_Adventures") != NULL);
+        static const char *os =
+            "[\"pride\",[\"Pride and Prejudice\",\"Pride and Prejudice (1813)\"],"
+            "[\"\",\"\"],[\"https://en.wikisource.org/wiki/Pride_and_Prejudice\",\"x\"]]";
+        n = picco_wikisource_parse(os, out, 8);
+        assert(n == 2 && out[0].is_download);
+        assert(picco_wikisource_parse("[]", out, 8) == 0);
+        assert(picco_wikisource_parse(NULL, out, 8) == 0);
+    }
     printf("opds parse tests ok\n");
     return 0;
 }

@@ -715,26 +715,29 @@ static int s_opds_count = 0;
 static char s_opds_status[96] = "Tap a chip - no typing needed";
 static int s_opds_offset = 0;
 static const int OPDS_PER_PAGE = 5;  /* dense list under the chips */
-/* Gutenberg tap chips (Harry: no typing). kind 0 = fetch URL in
- * query, 1 = catalog search for query. First 10 ride ROW_BASE,
- * last 5 NEWS_OPT_BASE (both page-checked, no new handlers). */
-struct OpdsPreset { const char *label; int kind; const char *query; };
+/* Catalog tap chips (Harry: no typing). kind 0 = fetch URL in
+ * query, 1 = catalog search for query, 2 = fetch server root.
+ * srv -1 = genre chip: searches the current catalog when it can
+ * search (Gutenberg/Archive/Wikisource), else Gutenberg. Last
+ * three chips are the free/community sources. First 10 ride
+ * ROW_BASE, last 5 NEWS_OPT_BASE (page-checked, no new handlers). */
+struct OpdsPreset { const char *label; int kind; int srv; const char *query; };
 static const OpdsPreset OPDS_PRESETS[15] = {
-    {"Popular", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"},
-    {"Latest", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=release_date"},
-    {"Random", 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=random"},
-    {"Classics", 1, "classic literature"},
-    {"Sci-Fi", 1, "science fiction"},
-    {"Mystery", 1, "mystery detective"},
-    {"Romance", 1, "romance love"},
-    {"Adventure", 1, "adventure"},
-    {"Horror", 1, "horror ghost"},
-    {"History", 1, "history"},
-    {"Philosophy", 1, "philosophy"},
-    {"Children", 1, "children stories"},
-    {"Poetry", 1, "poetry poems"},
-    {"Drama", 1, "drama plays"},
-    {"Science", 1, "science nature"},
+    {"Popular", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"},
+    {"Latest", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=release_date"},
+    {"Random", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=random"},
+    {"Classics", 1, -1, "classic literature"},
+    {"Sci-Fi", 1, -1, "science fiction"},
+    {"Mystery", 1, -1, "mystery detective"},
+    {"Romance", 1, -1, "romance love"},
+    {"Adventure", 1, -1, "adventure"},
+    {"Horror", 1, -1, "horror ghost"},
+    {"History", 1, -1, "history"},
+    {"Philosophy", 1, -1, "philosophy"},
+    {"Children", 1, -1, "children stories"},
+    {"Std New", 2, 1, ""},
+    {"Archive", 1, 2, "classic literature"},
+    {"Wikisource", 2, 3, ""},
 };
 static bool s_opds_busy = false;
 static volatile bool s_counts_dirty = false;   /* a worker added a book/manga the index doesn't know */
@@ -5305,6 +5308,7 @@ static void opds_worker(void *arg)
         } else {
             snprintf(s_opds_status, sizeof(s_opds_status),
                      err == ESP_ERR_NOT_ALLOWED ? "This catalog needs a membership/login"
+                     : err == ESP_ERR_NOT_SUPPORTED ? "No search here - tap a chip"
                                                 : "Catalog fetch failed (check Wi-Fi)");
         }
     }
@@ -10362,15 +10366,25 @@ static void opds_preset_tap(int i)
     if (i < 0 || i >= 15 || s_opds_busy) return;
     s_opds_preset = i;
     const OpdsPreset &pr = OPDS_PRESETS[i];
+    int srv = pr.srv;
+    if (srv < 0) {  /* genre chip follows the current catalog */
+        const picco_opds_server_t *cur = picco_opds_get_server(s_opds_srv);
+        srv = (cur && cur->search_tmpl[0]) ? s_opds_srv : 0;
+    }
+    if (srv >= picco_opds_server_count()) srv = 0;
     auto *job = new OpdsJob{};
-    job->srv_idx = 0;  /* Gutenberg presets */
+    job->srv_idx = srv;
     job->is_search = pr.kind == 1;
-    strlcpy(job->query, pr.query, sizeof(job->query));
+    if (pr.kind == 2 && picco_opds_get_server(srv))
+        strlcpy(job->query, picco_opds_get_server(srv)->url,
+                sizeof(job->query));
+    else
+        strlcpy(job->query, pr.query, sizeof(job->query));
     char msg[64];
     snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
     if (start_opds_job(job, msg)) {   /* refused job must not relabel
                                          the previous server's list */
-        s_opds_srv = 0;
+        s_opds_srv = srv;
         s_opds_offset = 0;
     }
 }
@@ -47815,6 +47829,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
         } else if (s_opds_busy) {
             toast("Still loading");
+            request_draw();
+        } else if (s_page == HUB_OPDS && picco_opds_get_server(s_opds_srv) &&
+                   !picco_opds_get_server(s_opds_srv)->search_tmpl[0]) {
+            strlcpy(s_opds_status,
+                    "Standard Ebooks: newest only here - tap Std New",
+                    sizeof(s_opds_status));
             request_draw();
         } else {
             open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);

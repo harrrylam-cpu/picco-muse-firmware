@@ -1,7 +1,8 @@
 /*
  * OPDS 1.2 Catalog Browser & Direct Downloader for BOOX Picco.
- * Supports legitimate open catalogs (Standard Ebooks, Project Gutenberg,
- * Open Library Public Domain) and self-hosted Calibre-Web / Komga / Kavita servers.
+ * Supports legitimate free/community catalogs (Project Gutenberg,
+ * Standard Ebooks new releases, Open Library/Archive public domain,
+ * Wikisource) and self-hosted Calibre-Web / Komga / Kavita servers.
  */
 #pragma once
 
@@ -13,13 +14,13 @@
 extern "C" {
 #endif
 
-#define PICCO_OPDS_MAX_SERVERS 6
+#define PICCO_OPDS_MAX_SERVERS 8
 #define PICCO_OPDS_MAX_ENTRIES 24
 
 typedef struct {
     char name[40];
     char url[192];
-    char search_tmpl[192];  /* URL containing "{q}" */
+    char search_tmpl[192];  /* URL containing "{q}", or "" = no search */
 } picco_opds_server_t;
 
 typedef struct {
