@@ -21007,16 +21007,18 @@ static void news_grid_label(int idx, char *out, size_t cap)
 static void news_grid_action(int idx)
 {
     if (idx < 0 || idx >= 20) return;
-    s_news_dock_open = false;   /* selection made: words back full-screen */
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     if (ms.pending) {
         /* A tap mid-fetch (prefetch/manual overlap) used to clear
          * append_pending via begin_new_batch, fail to send, and
          * orphan the in-flight reply: fetched, then nothing. */
+        /* Keep the dock open so the tap can be retried when the
+         * fetch lands, instead of closing on a dead selection. */
         toast("dash is fetching - one moment");
         return;
     }
+    s_news_dock_open = false;   /* selection made: words back full-screen */
     char label[48];
     news_grid_label(idx, label, sizeof(label));
     if (!news_themed() &&
@@ -21788,10 +21790,12 @@ static void render_muse_chat(Screen &screen)
                              label, 2, 2, true,
                              dyn ? Color::White : Color::Black);
             }
-            if (!st.busy)
-                screen.frame().hit(r, (freeink::ui::ActionId)(
-                    idx < 10 ? ACT_PICCO_ROW_BASE + idx
-                             : ACT_PICCO_APP_GRID_BASE + (idx - 10)));
+            /* Register even while fetching: news_grid_action toasts
+             * "dash is fetching" instead of the tap dying silently
+             * on a grid that looks tappable. */
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                idx < 10 ? ACT_PICCO_ROW_BASE + idx
+                         : ACT_PICCO_APP_GRID_BASE + (idx - 10)));
         }
         if (!news_themed()) {
             draw_button(screen, Rect{14, (int16_t)thumbs_y, 118, 40},
@@ -21815,8 +21819,8 @@ static void render_muse_chat(Screen &screen)
             ellipsize_to(opt_fit, sizeof(opt_fit), FONT_M14,
                          s_news_options[i], r.width - 32);
             draw_text(r.x + 16, r.y + 9, FONT_M14, opt_fit);
-            if (!st.busy)
-                screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
+            /* Same as the grid: handler toasts while fetching. */
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
         }
     }
     if (s_news_mode && !two_min)
