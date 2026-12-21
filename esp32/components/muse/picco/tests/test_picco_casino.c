@@ -537,6 +537,229 @@ int main(void)
         CHECK(g.wins + g.losses == g.hands);
     }
 
+    /* ─── Texas Hold'em ─────────────────────────────────────────── */
+    /* 7-card evaluation: categories and kickers. */
+    {
+        uint8_t sf[] = {C(10), C(11), C(12), C(13), C(1), CD(2), CH(3)};
+        uint8_t quads[] = {C(1), CD(1), CH(1), CC(1), C(13), CD(2), CH(3)};
+        uint8_t fh[] = {C(13), CD(13), CH(13), C(2), CD(2), CH(5), CC(7)};
+        uint8_t fh2[] = {C(12), CD(12), CH(12), C(1), CD(1), CH(5), CC(7)};
+        uint8_t flush[] = {C(1), C(11), C(8), C(5), C(3), CD(13), CH(2)};
+        uint8_t flush2[] = {CD(13), CD(11), CD(8), CD(5), CD(3), C(1), CH(2)};
+        uint8_t straight[] = {C(9), CD(10), CH(11), CC(12), C(13), CD(2), CH(3)};
+        uint8_t wheel[] = {C(1), CD(2), CH(3), CC(4), C(5), CD(13), CH(12)};
+        uint8_t six[] = {C(2), CD(3), CH(4), CC(5), C(6), CD(13), CH(12)};
+        uint8_t trips[] = {C(9), CD(9), CH(9), C(13), CD(5), CH(3), CC(2)};
+        uint8_t twop[] = {C(13), CD(13), C(9), CD(9), CH(5), CC(3), CD(2)};
+        uint8_t twop2[] = {C(13), CD(13), C(9), CD(9), CH(4), CC(3), CD(2)};
+        uint8_t pairk[] = {C(1), CD(1), C(13), CD(9), CH(5), CC(3), CD(2)};
+        uint8_t pairq[] = {C(1), CD(1), C(12), CD(9), CH(5), CC(3), CD(2)};
+        uint8_t high[] = {C(1), CD(13), CH(9), CC(7), C(5), CD(3), CH(2)};
+        CHECK(picco_he_eval_cat(picco_he_eval(sf, 7)) == 8);
+        CHECK(picco_he_eval_cat(picco_he_eval(quads, 7)) == 7);
+        CHECK(picco_he_eval_cat(picco_he_eval(fh, 7)) == 6);
+        CHECK(picco_he_eval(fh, 7) > picco_he_eval(fh2, 7)); /* trip rank first */
+        CHECK(picco_he_eval_cat(picco_he_eval(flush, 7)) == 5);
+        CHECK(picco_he_eval(flush, 7) > picco_he_eval(flush2, 7));
+        CHECK(picco_he_eval_cat(picco_he_eval(straight, 7)) == 4);
+        CHECK(picco_he_eval(wheel, 7) < picco_he_eval(six, 7));
+        CHECK(picco_he_eval_cat(picco_he_eval(trips, 7)) == 3);
+        CHECK(picco_he_eval_cat(picco_he_eval(twop, 7)) == 2);
+        CHECK(picco_he_eval(twop, 7) > picco_he_eval(twop2, 7)); /* kicker */
+        CHECK(picco_he_eval_cat(picco_he_eval(pairk, 7)) == 1);
+        CHECK(picco_he_eval(pairk, 7) > picco_he_eval(pairq, 7)); /* kicker */
+        CHECK(picco_he_eval_cat(picco_he_eval(high, 7)) == 0);
+        CHECK(picco_he_eval(sf, 7) > picco_he_eval(quads, 7));
+        CHECK(picco_he_eval(quads, 7) > picco_he_eval(fh, 7));
+    }
+
+    /* Buy-in from shared bankroll, blinds, BB option, streets. */
+    {
+        picco_he_t g; picco_he_init(&g, 777);
+        CHECK(g.bankroll == 1000 && g.stack[0] == 0);
+        CHECK(!picco_he_deal(&g));               /* no stack yet */
+        CHECK(picco_he_buyin(&g));
+        CHECK(g.bankroll == 500 && g.stack[0] == 500);
+        CHECK(picco_he_deal(&g));
+        CHECK(g.button == 0 && g.bet[1] == 5 && g.bet[2] == 10);
+        CHECK(g.to_act == 3 && picco_he_pot(&g) == 15);
+        CHECK(picco_he_to_call(&g, 3) == 10);
+        CHECK(!picco_he_act(&g, 0, PICCO_HE_CALL, 0));   /* not your turn */
+        CHECK(picco_he_act(&g, 3, PICCO_HE_CALL, 0));
+        CHECK(picco_he_act(&g, 0, PICCO_HE_CALL, 0));
+        CHECK(picco_he_act(&g, 1, PICCO_HE_CALL, 0));    /* completes SB */
+        CHECK(g.street == 0 && g.to_act == 2);           /* BB option */
+        CHECK(picco_he_act(&g, 2, PICCO_HE_CHECK, 0));
+        CHECK(g.street == 1 && g.nboard == 3 && g.to_act == 1);
+        CHECK(picco_he_pot(&g) == 40);
+        for (int s = 0; s < 3; s++) {                    /* check it down */
+            for (int i = 0; i < 4; i++)
+                CHECK(picco_he_act(&g, g.to_act, PICCO_HE_CHECK, 0));
+        }
+        CHECK(g.state == PICCO_HE_DONE && g.nboard == 5);
+        int32_t won = 0, stacks = 0;
+        for (int i = 0; i < 4; i++) { won += g.winnings[i]; stacks += g.stack[i]; }
+        CHECK(won == 40);                                /* whole pot paid */
+        CHECK(stacks == 2000);                           /* chips conserved */
+        CHECK(g.hands == 1);
+        /* Cash out returns the stack to the shared bankroll. */
+        int32_t bank = g.bankroll, st = g.stack[0];
+        CHECK(picco_he_cashout(&g));
+        CHECK(g.stack[0] == 0 && g.bankroll == bank + st);
+    }
+
+    /* Raise reopens action; min-raise enforced. */
+    {
+        picco_he_t g; picco_he_init(&g, 31); picco_he_buyin(&g);
+        picco_he_deal(&g);
+        CHECK(!picco_he_act(&g, 3, PICCO_HE_RAISE, 15));  /* below min raise */
+        CHECK(picco_he_act(&g, 3, PICCO_HE_RAISE, 30));
+        CHECK(g.current_bet == 30 && g.min_raise == 20);
+        CHECK(picco_he_min_raise_to(&g) == 50);
+        CHECK(picco_he_act(&g, 0, PICCO_HE_CALL, 0));
+        CHECK(picco_he_act(&g, 1, PICCO_HE_FOLD, 0));
+        CHECK(g.street == 0 && g.to_act == 2);            /* still to act */
+        CHECK(picco_he_act(&g, 2, PICCO_HE_CALL, 0));
+        CHECK(g.street == 1 && g.nboard == 3);            /* round closed */
+        CHECK(picco_he_pot(&g) == 95);
+    }
+
+    /* Side pots: short all-in wins main only, next best takes side. */
+    {
+        picco_he_t g; picco_he_init(&g, 9); picco_he_buyin(&g);
+        g.stack[0] = 50;
+        picco_he_deal(&g);
+        g.hole[0][0] = C(1); g.hole[0][1] = CD(1);       /* AA */
+        g.hole[1][0] = C(13); g.hole[1][1] = CD(13);     /* KK */
+        g.hole[3][0] = C(12); g.hole[3][1] = CD(12);     /* QQ */
+        uint8_t board[] = {C(2), CD(7), CH(9), CC(11), C(3)};
+        memcpy(&g.deck[g.pos], board, 5);
+        CHECK(picco_he_act(&g, 3, PICCO_HE_RAISE, 200));
+        CHECK(picco_he_act(&g, 0, PICCO_HE_CALL, 0));    /* all-in for 50 */
+        CHECK(g.stack[0] == 0 && g.committed[0] == 50);
+        CHECK(picco_he_act(&g, 1, PICCO_HE_CALL, 0));
+        CHECK(picco_he_act(&g, 2, PICCO_HE_FOLD, 0));
+        CHECK(g.street == 1);
+        for (int s = 0; s < 3; s++) {
+            CHECK(picco_he_act(&g, 1, PICCO_HE_CHECK, 0));
+            CHECK(picco_he_act(&g, 3, PICCO_HE_CHECK, 0));
+        }
+        CHECK(g.state == PICCO_HE_DONE && g.showdown);
+        CHECK(g.winnings[0] == 160);   /* 40 + 120 main pot slices */
+        CHECK(g.winnings[1] == 300);   /* side pot */
+        CHECK(g.winnings[3] == 0 && g.winnings[2] == 0);
+        CHECK(g.last_net == 110);
+    }
+
+    /* All-in runout: board deals itself to the river. */
+    {
+        picco_he_t g; picco_he_init(&g, 4); picco_he_buyin(&g);
+        g.stack[0] = 30;
+        picco_he_deal(&g);
+        CHECK(picco_he_act(&g, 3, PICCO_HE_RAISE, 500)); /* AI all-in */
+        CHECK(picco_he_act(&g, 0, PICCO_HE_CALL, 0));    /* human all-in */
+        CHECK(picco_he_act(&g, 1, PICCO_HE_FOLD, 0));
+        CHECK(picco_he_act(&g, 2, PICCO_HE_FOLD, 0));
+        CHECK(g.state == PICCO_HE_DONE && g.nboard == 5);
+        int32_t won = 0;
+        for (int i = 0; i < 4; i++) won += g.winnings[i];
+        CHECK(won == 30 + 500 + 5 + 10);
+    }
+
+    /* Split pot with odd chip to first winner left of button. */
+    {
+        picco_he_t g; picco_he_init(&g, 2); picco_he_buyin(&g);
+        picco_he_deal(&g);
+        uint8_t board[] = {C(9), CD(10), CH(11), CC(12), C(13)};
+        memcpy(g.board, board, 5); g.nboard = 5;
+        g.hole[0][0] = C(2); g.hole[0][1] = CD(3);
+        g.hole[1][0] = CH(2); g.hole[1][1] = CC(3);
+        g.folded[2] = 1; g.folded[3] = 1;
+        g.committed[0] = 25; g.committed[1] = 25;
+        g.committed[2] = 5; g.committed[3] = 0;
+        picco_he_award(&g);
+        CHECK(g.winnings[0] + g.winnings[1] == 55);
+        CHECK(g.winnings[1] == 28 && g.winnings[0] == 27); /* SB first */
+    }
+
+    /* AI: trash folds to a big raise, aces never fold (all seats). */
+    for (int p = 1; p <= 3; p++) {
+        for (uint32_t seed = 1; seed <= 20; seed++) {
+            picco_he_t g; picco_he_init(&g, seed * 131 + (uint32_t)p);
+            picco_he_buyin(&g); picco_he_deal(&g);
+            g.to_act = (int8_t)p; g.current_bet = 100;
+            g.bet[p] = 0; g.committed[0] = 100;
+            g.hole[p][0] = C(7); g.hole[p][1] = CD(2);   /* 7-2 offsuit */
+            int a = picco_he_ai_act(&g);
+            if (p < 3) CHECK(a == PICCO_HE_FOLD);
+            else CHECK(a == PICCO_HE_FOLD || a == PICCO_HE_CALL);
+            picco_he_t h; picco_he_init(&h, seed * 977 + (uint32_t)p);
+            picco_he_buyin(&h); picco_he_deal(&h);
+            h.to_act = (int8_t)p; h.current_bet = 100;
+            h.bet[p] = 0; h.committed[0] = 100;
+            h.hole[p][0] = C(1); h.hole[p][1] = CD(1);   /* AA */
+            a = picco_he_ai_act(&h);
+            CHECK(a == PICCO_HE_CALL || a == PICCO_HE_RAISE);
+        }
+    }
+
+    /* Save roundtrip mid-hand; resumed hand plays identically. */
+    {
+        picco_he_t g; picco_he_init(&g, 4242); picco_he_buyin(&g);
+        picco_he_deal(&g);
+        picco_he_act(&g, 3, PICCO_HE_RAISE, 40);
+        uint8_t buf[PICCO_HE_SAVE_MAX];
+        int len = picco_he_pack(&g, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_HE_SAVE_MAX);
+        picco_he_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_he_unpack(&h, buf, len));
+        CHECK(h.bankroll == g.bankroll && h.stack[0] == g.stack[0]);
+        CHECK(h.to_act == 0 && h.current_bet == 40 && h.button == 0);
+        CHECK(memcmp(h.hole, g.hole, sizeof(g.hole)) == 0);
+        CHECK(memcmp(h.deck, g.deck, 52) == 0 && h.pos == g.pos);
+        CHECK(picco_he_act(&g, 0, PICCO_HE_CALL, 0));
+        CHECK(picco_he_act(&h, 0, PICCO_HE_CALL, 0));
+        CHECK(h.stack[0] == g.stack[0] && h.to_act == g.to_act);
+        buf[20] ^= 0xFF;
+        CHECK(!picco_he_unpack(&h, buf, len));
+        CHECK(!picco_he_unpack(&h, buf, len - 1));
+    }
+
+    /* Many auto hands: conservation, no negative stacks, terminates. */
+    {
+        picco_he_t g; picco_he_init(&g, 20261221);
+        picco_he_buyin(&g);
+        for (int hand = 0; hand < 200; hand++) {
+            if (g.stack[0] < 10) {
+                if (!picco_he_buyin(&g)) {
+                    if (picco_he_can_refill(&g)) picco_he_refill(&g);
+                    picco_he_buyin(&g);
+                }
+            }
+            if (!picco_he_deal(&g)) break;
+            int32_t total = 0;
+            for (int i = 0; i < 4; i++) total += g.stack[i] + g.committed[i];
+            int guard = 0;
+            while (g.state == PICCO_HE_BETTING && guard++ < 300) {
+                if (g.to_act == 0) {
+                    int32_t tc = picco_he_to_call(&g, 0);
+                    if (tc == 0) picco_he_act(&g, 0, PICCO_HE_CHECK, 0);
+                    else if (tc <= 30) picco_he_act(&g, 0, PICCO_HE_CALL, 0);
+                    else picco_he_act(&g, 0, PICCO_HE_FOLD, 0);
+                } else {
+                    CHECK(picco_he_ai_act(&g) >= 0);
+                }
+            }
+            CHECK(g.state == PICCO_HE_DONE);
+            int32_t after = 0;
+            for (int i = 0; i < 4; i++) {
+                CHECK(g.stack[i] >= 0);
+                after += g.stack[i];
+            }
+            CHECK(after == total);
+        }
+        CHECK(g.hands >= 190);
+    }
 
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");

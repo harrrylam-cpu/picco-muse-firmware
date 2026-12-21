@@ -1,5 +1,5 @@
-/* Casino: shared paper-chip bankroll + Blackjack + Video Poker,
- * pure logic, no
+/* Casino: shared paper-chip bankroll + Blackjack + Video Poker +
+ * Texas Hold'em, pure logic, no
  * platform deps. Host-tested in tests/test_picco_casino.c.
  * Harry: casino games all, paper chips only, one bankroll shared
  * across every casino game (UI persists it under one NVS key).
@@ -732,6 +732,769 @@ static inline int picco_vp_unpack(picco_vp_t *g, const uint8_t *buf, int len)
         seen |= 1ull << t.deck[i];
     }
     for (int i = 0; i < 5; i++) if (t.hand[i] > 51) return 0;
+    *g = t;
+    return 1;
+}
+
+/* ─── Texas Hold'em: you vs 3 AI dash players ─────────────────────
+ * Blinds 5/10, buy-in/top-up to 500 from the shared bankroll
+ * (stack is separate from bankroll while at the table; cash out
+ * returns it). AI stacks are house chips, topped back to 500
+ * between hands when short. Full betting rules: min-raise,
+ * short all-in raises do not reopen raising for players who
+ * already acted, side pots by committed level, odd split chips
+ * to the first winner left of the button. AI: Chen-formula
+ * preflop, made-hand + draw heuristic postflop, three
+ * personalities (1 cautious, 2 balanced, 3 reckless). */
+#define PICCO_HE_IDLE    0
+#define PICCO_HE_BETTING 1
+#define PICCO_HE_DONE    2
+#define PICCO_HE_FOLD    0
+#define PICCO_HE_CHECK   1
+#define PICCO_HE_CALL    2
+#define PICCO_HE_RAISE   3
+#define PICCO_HE_SB      5
+#define PICCO_HE_BB      10
+#define PICCO_HE_BUYIN   500
+#define PICCO_HE_SAVE_MAX 224
+
+typedef struct {
+    int32_t bankroll;             /* shared, not at the table */
+    int32_t stack[4];             /* 0 = Harry, 1..3 = AI dash */
+    int32_t bet[4];               /* this betting round */
+    int32_t committed[4];         /* whole hand (side pots) */
+    int32_t winnings[4];
+    int32_t current_bet, min_raise;
+    uint8_t hole[4][2];
+    uint8_t board[5];
+    uint8_t deck[52];
+    int8_t state, street;         /* street 0 pre .. 3 river */
+    int8_t button, to_act, nboard, pos;
+    int8_t folded[4], acted[4], no_reraise[4];
+    int8_t last_actor, last_action, showdown, win_cat, winner_mask;
+    int32_t last_amount, last_net, last_pot;
+    uint32_t rng;
+    int32_t hands, wins, losses, biggest_pot, showdowns;
+    int32_t refills, rebuys;
+} picco_he_t;
+
+static inline int picco_he_rank14(int card)
+{
+    int r = picco_bj_rank(card);
+    return r == 1 ? 14 : r;
+}
+
+/* Best-5-of-7 score: category<<20 | five 4-bit tiebreak ranks.
+ * Works for 5..7 cards. Categories 0 high .. 8 straight flush. */
+static inline uint32_t picco_he_eval(const uint8_t *cards, int n)
+{
+    int cnt[15] = {0}, suit_cnt[4] = {0};
+    for (int i = 0; i < n; i++) {
+        cnt[picco_he_rank14(cards[i])]++;
+        suit_cnt[picco_bj_suit(cards[i])]++;
+    }
+    int flush_suit = -1;
+    for (int s = 0; s < 4; s++) if (suit_cnt[s] >= 5) flush_suit = s;
+    /* Straight high card (5 = wheel), optionally within a suit. */
+    int straight_hi = 0, sf_hi = 0;
+    for (int hi = 14; hi >= 5; hi--) {
+        int ok = 1, okf = flush_suit >= 0;
+        for (int k = 0; k < 5; k++) {
+            int r = hi - k == 1 ? 14 : hi - k;
+            if (!cnt[r]) ok = 0;
+            if (okf) {
+                int found = 0;
+                for (int i = 0; i < n; i++)
+                    if (picco_he_rank14(cards[i]) == r &&
+                        picco_bj_suit(cards[i]) == flush_suit)
+                        found = 1;
+                if (!found) okf = 0;
+            }
+        }
+        if (ok && !straight_hi) straight_hi = hi;
+        if (okf && !sf_hi) sf_hi = hi;
+    }
+    /* Groups sorted by count desc, then rank desc. */
+    int gr[7], gc[7], ng = 0;
+    for (int r = 14; r >= 2; r--)
+        if (cnt[r]) { gr[ng] = r; gc[ng] = cnt[r]; ng++; }
+    for (int i = 0; i < ng; i++)
+        for (int j = i + 1; j < ng; j++)
+            if (gc[j] > gc[i] || (gc[j] == gc[i] && gr[j] > gr[i])) {
+                int t = gr[i]; gr[i] = gr[j]; gr[j] = t;
+                t = gc[i]; gc[i] = gc[j]; gc[j] = t;
+            }
+    int cat, tb[5] = {0, 0, 0, 0, 0};
+    if (sf_hi) {
+        cat = 8; tb[0] = sf_hi;
+    } else if (gc[0] == 4) {
+        cat = 7; tb[0] = gr[0]; tb[1] = gr[1];
+    } else if (gc[0] == 3 && ng > 1 && gc[1] >= 2) {
+        cat = 6; tb[0] = gr[0]; tb[1] = gr[1];
+    } else if (flush_suit >= 0) {
+        cat = 5;
+        int m = 0;
+        for (int r = 14; r >= 2 && m < 5; r--)
+            for (int i = 0; i < n && m < 5; i++)
+                if (picco_he_rank14(cards[i]) == r &&
+                    picco_bj_suit(cards[i]) == flush_suit)
+                    tb[m++] = r;
+    } else if (straight_hi) {
+        cat = 4; tb[0] = straight_hi;
+    } else if (gc[0] == 3) {
+        cat = 3; tb[0] = gr[0]; tb[1] = gr[1]; tb[2] = gr[2];
+    } else if (gc[0] == 2 && ng > 1 && gc[1] == 2) {
+        cat = 2; tb[0] = gr[0]; tb[1] = gr[1]; tb[2] = gr[2];
+    } else if (gc[0] == 2) {
+        cat = 1; tb[0] = gr[0]; tb[1] = gr[1]; tb[2] = gr[2];
+        tb[3] = gr[3];
+    } else {
+        cat = 0;
+        for (int i = 0; i < ng && i < 5; i++) tb[i] = gr[i];
+    }
+    uint32_t score = (uint32_t)cat << 20;
+    for (int i = 0; i < 5; i++)
+        score |= (uint32_t)(tb[i] & 0xF) << (16 - 4 * i);
+    return score;
+}
+
+static inline int picco_he_eval_cat(uint32_t score)
+{
+    return (int)(score >> 20);
+}
+
+static inline const char *picco_he_cat_name(int cat)
+{
+    static const char *const N[9] = {
+        "HIGH CARD", "PAIR", "TWO PAIR", "THREE OF A KIND",
+        "STRAIGHT", "FLUSH", "FULL HOUSE", "FOUR OF A KIND",
+        "STRAIGHT FLUSH"};
+    return (cat >= 0 && cat <= 8) ? N[cat] : "";
+}
+
+static inline uint32_t he_rng(picco_he_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline void picco_he_init(picco_he_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    for (int i = 1; i < 4; i++) g->stack[i] = PICCO_HE_BUYIN;
+    g->state = PICCO_HE_IDLE;
+    g->button = 3;                /* first deal: Harry is button */
+    g->last_actor = -1;
+    g->win_cat = -1;
+    g->rng = seed ? seed : 0x401DEu;
+}
+
+static inline int32_t picco_he_pot(const picco_he_t *g)
+{
+    int32_t pot = 0;
+    for (int i = 0; i < 4; i++) pot += g->committed[i];
+    return pot;
+}
+
+static inline int32_t picco_he_to_call(const picco_he_t *g, int p)
+{
+    int32_t tc = g->current_bet - g->bet[p];
+    return tc > 0 ? tc : 0;
+}
+
+static inline int32_t picco_he_min_raise_to(const picco_he_t *g)
+{
+    return g->current_bet + g->min_raise;
+}
+
+static inline int32_t picco_he_max_raise_to(const picco_he_t *g, int p)
+{
+    return g->bet[p] + g->stack[p];
+}
+
+/* Raise sizing presets for big buttons: 0 min, 1 half-pot,
+ * 2 pot, 3 all-in. Returns target bet-round total. */
+static inline int32_t picco_he_raise_preset(const picco_he_t *g, int p,
+                                            int kind)
+{
+    int32_t pot = picco_he_pot(g);
+    int32_t target;
+    if (kind == 3) return picco_he_max_raise_to(g, p);
+    if (kind == 2) target = g->current_bet + pot;
+    else if (kind == 1) target = g->current_bet + pot / 2;
+    else target = picco_he_min_raise_to(g);
+    if (target < picco_he_min_raise_to(g))
+        target = picco_he_min_raise_to(g);
+    if (target > picco_he_max_raise_to(g, p))
+        target = picco_he_max_raise_to(g, p);
+    return target;
+}
+
+static inline int picco_he_buyin(picco_he_t *g)
+{
+    if (g->state == PICCO_HE_BETTING) return 0;
+    if (g->stack[0] >= PICCO_HE_BUYIN || g->bankroll <= 0) return 0;
+    int32_t amt = PICCO_HE_BUYIN - g->stack[0];
+    if (amt > g->bankroll) amt = g->bankroll;
+    g->bankroll -= amt;
+    g->stack[0] += amt;
+    g->rebuys++;
+    return 1;
+}
+
+static inline int picco_he_cashout(picco_he_t *g)
+{
+    if (g->state == PICCO_HE_BETTING || g->stack[0] <= 0) return 0;
+    g->bankroll += g->stack[0];
+    g->stack[0] = 0;
+    return 1;
+}
+
+static inline int picco_he_can_refill(const picco_he_t *g)
+{
+    return g->state != PICCO_HE_BETTING &&
+           g->bankroll + g->stack[0] < PICCO_HE_BB;
+}
+
+static inline int picco_he_refill(picco_he_t *g)
+{
+    if (!picco_he_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->refills++;
+    return 1;
+}
+
+/* Distribute the pot by committed levels (side pots). Adds
+ * winnings to stacks; caller sets state/stats. */
+static inline void picco_he_award(picco_he_t *g)
+{
+    for (int i = 0; i < 4; i++) g->winnings[i] = 0;
+    g->winner_mask = 0;
+    g->win_cat = -1;
+    g->last_pot = picco_he_pot(g);
+    /* Showdown scores for non-folded players. */
+    uint32_t score[4] = {0, 0, 0, 0};
+    int alive = 0;
+    for (int i = 0; i < 4; i++) {
+        if (g->folded[i]) continue;
+        alive++;
+        if (g->nboard == 5) {
+            uint8_t seven[7];
+            seven[0] = g->hole[i][0]; seven[1] = g->hole[i][1];
+            for (int k = 0; k < 5; k++) seven[2 + k] = g->board[k];
+            score[i] = picco_he_eval(seven, 7);
+        }
+    }
+    if (alive == 1) {
+        for (int i = 0; i < 4; i++)
+            if (!g->folded[i]) {
+                g->winnings[i] = g->last_pot;
+                g->winner_mask = (int8_t)(1 << i);
+            }
+    } else {
+        int32_t levels[4];
+        int nl = 0;
+        for (int i = 0; i < 4; i++) {
+            if (g->committed[i] <= 0) continue;
+            int seen = 0;
+            for (int j = 0; j < nl; j++)
+                if (levels[j] == g->committed[i]) seen = 1;
+            if (!seen) levels[nl++] = g->committed[i];
+        }
+        for (int i = 0; i < nl; i++)
+            for (int j = i + 1; j < nl; j++)
+                if (levels[j] < levels[i]) {
+                    int32_t t = levels[i]; levels[i] = levels[j];
+                    levels[j] = t;
+                }
+        int32_t prev = 0;
+        for (int li = 0; li < nl; li++) {
+            int32_t level = levels[li];
+            int contributors = 0;
+            for (int i = 0; i < 4; i++)
+                if (g->committed[i] >= level) contributors++;
+            int32_t slice = (level - prev) * contributors;
+            prev = level;
+            if (slice <= 0) continue;
+            uint32_t best = 0;
+            for (int i = 0; i < 4; i++)
+                if (!g->folded[i] && g->committed[i] >= level &&
+                    score[i] > best)
+                    best = score[i];
+            int winners[4], nw = 0;
+            for (int i = 0; i < 4; i++)
+                if (!g->folded[i] && g->committed[i] >= level &&
+                    score[i] == best)
+                    winners[nw++] = i;
+            if (nw == 0) {        /* uncalled excess: best alive */
+                for (int i = 0; i < 4; i++)
+                    if (!g->folded[i] && score[i] > best)
+                        best = score[i];
+                for (int i = 0; i < 4; i++)
+                    if (!g->folded[i] && score[i] == best)
+                        winners[nw++] = i;
+            }
+            if (nw == 0) continue;
+            int32_t share = slice / nw;
+            int32_t odd = slice - share * nw;
+            for (int w = 0; w < nw; w++) {
+                g->winnings[winners[w]] += share;
+                g->winner_mask |= (int8_t)(1 << winners[w]);
+            }
+            /* Odd chips: first winners left of the button. */
+            for (int k = 1; k <= 4 && odd > 0; k++) {
+                int p = (g->button + k) % 4;
+                for (int w = 0; w < nw; w++)
+                    if (winners[w] == p && odd > 0) {
+                        g->winnings[p]++;
+                        odd--;
+                    }
+            }
+            if (g->nboard == 5)
+                g->win_cat = (int8_t)picco_he_eval_cat(best);
+        }
+    }
+    for (int i = 0; i < 4; i++) g->stack[i] += g->winnings[i];
+    g->last_net = g->winnings[0] - g->committed[0];
+}
+
+static inline void he_finish(picco_he_t *g, int showdown)
+{
+    g->showdown = (int8_t)showdown;
+    picco_he_award(g);
+    g->hands++;
+    if (g->last_net > 0) g->wins++;
+    else if (g->last_net < 0) g->losses++;
+    if (showdown) g->showdowns++;
+    if (g->last_pot > g->biggest_pot) g->biggest_pot = g->last_pot;
+    g->state = PICCO_HE_DONE;
+    g->to_act = -1;
+}
+
+static inline int he_can_act(const picco_he_t *g, int p)
+{
+    return !g->folded[p] && g->stack[p] > 0;
+}
+
+static inline int he_round_complete(const picco_he_t *g)
+{
+    int can = 0, can_p = -1;
+    for (int i = 0; i < 4; i++)
+        if (he_can_act(g, i)) { can++; can_p = i; }
+    if (can == 0) return 1;
+    if (can == 1) return g->bet[can_p] >= g->current_bet;
+    for (int i = 0; i < 4; i++) {
+        if (!he_can_act(g, i)) continue;
+        if (!g->acted[i] || g->bet[i] < g->current_bet) return 0;
+    }
+    return 1;
+}
+
+/* After any action (or the deal): close the round, deal streets,
+ * run out all-ins, or pick the next player who must act. */
+static inline void he_progress(picco_he_t *g, int next_start)
+{
+    for (;;) {
+        int alive = 0;
+        for (int i = 0; i < 4; i++) if (!g->folded[i]) alive++;
+        if (alive <= 1) { he_finish(g, 0); return; }
+        if (!he_round_complete(g)) {
+            for (int k = 0; k < 4; k++) {
+                int p = (next_start + k) % 4;
+                if (he_can_act(g, p) &&
+                    (!g->acted[p] || g->bet[p] < g->current_bet)) {
+                    g->to_act = (int8_t)p;
+                    return;
+                }
+            }
+            return;               /* unreachable, stay safe */
+        }
+        if (g->street >= 3) { he_finish(g, 1); return; }
+        g->street++;
+        int want = g->street == 1 ? 3 : g->street == 2 ? 4 : 5;
+        while (g->nboard < want && g->pos < 52)
+            g->board[g->nboard++] = g->deck[g->pos++];
+        for (int i = 0; i < 4; i++) {
+            g->bet[i] = 0;
+            g->acted[i] = 0;
+            g->no_reraise[i] = 0;
+        }
+        g->current_bet = 0;
+        g->min_raise = PICCO_HE_BB;
+        next_start = g->button + 1;
+    }
+}
+
+static inline int picco_he_deal(picco_he_t *g)
+{
+    if (g->state == PICCO_HE_BETTING) return 0;
+    if (g->stack[0] <= 0) return 0;
+    for (int i = 1; i < 4; i++)
+        if (g->stack[i] < 100) g->stack[i] = PICCO_HE_BUYIN;
+    g->button = (int8_t)((g->button + 1) % 4);
+    for (int i = 0; i < 52; i++) g->deck[i] = (uint8_t)i;
+    for (int i = 51; i > 0; i--) {
+        int j = (int)(he_rng(g) % (uint32_t)(i + 1));
+        uint8_t t = g->deck[i]; g->deck[i] = g->deck[j]; g->deck[j] = t;
+    }
+    g->pos = 0;
+    g->street = 0;
+    g->nboard = 0;
+    g->current_bet = 0;
+    g->min_raise = PICCO_HE_BB;
+    g->last_actor = -1;
+    g->last_amount = 0;
+    g->showdown = 0;
+    g->winner_mask = 0;
+    g->win_cat = -1;
+    for (int i = 0; i < 4; i++) {
+        g->bet[i] = 0;
+        g->committed[i] = 0;
+        g->winnings[i] = 0;
+        g->folded[i] = 0;
+        g->acted[i] = 0;
+        g->no_reraise[i] = 0;
+    }
+    for (int round = 0; round < 2; round++)
+        for (int k = 1; k <= 4; k++) {
+            int p = (g->button + k) % 4;
+            g->hole[p][round] = g->deck[g->pos++];
+        }
+    /* Blinds (short stacks post what they have). */
+    int sb = (g->button + 1) % 4, bb = (g->button + 2) % 4;
+    int32_t amt = g->stack[sb] < PICCO_HE_SB ? g->stack[sb] : PICCO_HE_SB;
+    g->stack[sb] -= amt; g->bet[sb] = amt; g->committed[sb] = amt;
+    amt = g->stack[bb] < PICCO_HE_BB ? g->stack[bb] : PICCO_HE_BB;
+    g->stack[bb] -= amt; g->bet[bb] = amt; g->committed[bb] = amt;
+    g->current_bet = g->bet[sb] > g->bet[bb] ? g->bet[sb] : g->bet[bb];
+    g->state = PICCO_HE_BETTING;
+    he_progress(g, g->button + 3);
+    return 1;
+}
+
+static inline int picco_he_act(picco_he_t *g, int p, int action,
+                               int32_t raise_to)
+{
+    if (g->state != PICCO_HE_BETTING || p != g->to_act) return 0;
+    if (p < 0 || p > 3 || !he_can_act(g, p)) return 0;
+    int32_t to_call = picco_he_to_call(g, p);
+    if (action == PICCO_HE_FOLD) {
+        g->folded[p] = 1;
+        g->acted[p] = 1;
+        g->last_amount = 0;
+    } else if (action == PICCO_HE_CHECK) {
+        if (to_call > 0) return 0;
+        g->acted[p] = 1;
+        g->last_amount = 0;
+    } else if (action == PICCO_HE_CALL) {
+        if (to_call <= 0) return 0;
+        int32_t amt = to_call < g->stack[p] ? to_call : g->stack[p];
+        g->stack[p] -= amt;
+        g->bet[p] += amt;
+        g->committed[p] += amt;
+        g->acted[p] = 1;
+        g->last_amount = g->bet[p];
+    } else if (action == PICCO_HE_RAISE) {
+        if (g->no_reraise[p]) return 0;
+        int32_t max_to = picco_he_max_raise_to(g, p);
+        if (raise_to <= g->current_bet || raise_to > max_to) return 0;
+        if (raise_to < picco_he_min_raise_to(g) && raise_to != max_to)
+            return 0;             /* short raise only all-in */
+        int32_t inc = raise_to - g->current_bet;
+        int full = inc >= g->min_raise;
+        int32_t amt = raise_to - g->bet[p];
+        g->stack[p] -= amt;
+        g->bet[p] = raise_to;
+        g->committed[p] += amt;
+        g->current_bet = raise_to;
+        if (full) g->min_raise = inc;
+        g->acted[p] = 1;
+        g->last_amount = raise_to;
+        for (int i = 0; i < 4; i++) {
+            if (i == p || !he_can_act(g, i)) continue;
+            if (full) {
+                g->acted[i] = 0;
+                g->no_reraise[i] = 0;
+            } else if (g->bet[i] < raise_to) {
+                if (g->acted[i]) g->no_reraise[i] = 1;
+                g->acted[i] = 0;
+            }
+        }
+    } else {
+        return 0;
+    }
+    g->last_actor = (int8_t)p;
+    g->last_action = (int8_t)action;
+    he_progress(g, p + 1);
+    return 1;
+}
+
+/* Hand strength 0..1000 for AI (and the UI hint). */
+static inline int picco_he_strength(const picco_he_t *g, int p)
+{
+    int r1 = picco_he_rank14(g->hole[p][0]);
+    int r2 = picco_he_rank14(g->hole[p][1]);
+    int hi = r1 > r2 ? r1 : r2, lo = r1 > r2 ? r2 : r1;
+    if (g->nboard == 0) {
+        /* Chen formula x2. */
+        int high = hi == 14 ? 20 : hi == 13 ? 16 : hi == 12 ? 14
+                   : hi == 11 ? 12 : hi;
+        int chen;
+        if (r1 == r2) {
+            chen = 2 * high;
+            if (chen < 10) chen = 10;
+        } else {
+            chen = high;
+            int gap = hi - lo - 1;
+            if (gap == 0) { if (hi < 12) chen += 2; }
+            else if (gap == 1) chen -= 2;
+            else if (gap == 2) chen -= 4;
+            else if (gap == 3) chen -= 8;
+            else chen -= 10;
+        }
+        if (picco_bj_suit(g->hole[p][0]) ==
+            picco_bj_suit(g->hole[p][1]))
+            chen += 4;
+        int s = (chen + 10) * 18;
+        return s < 0 ? 0 : s > 1000 ? 1000 : s;
+    }
+    uint8_t cards[7];
+    cards[0] = g->hole[p][0]; cards[1] = g->hole[p][1];
+    for (int i = 0; i < g->nboard; i++) cards[2 + i] = g->board[i];
+    uint32_t score = picco_he_eval(cards, 2 + g->nboard);
+    int cat = picco_he_eval_cat(score);
+    static const int16_t BASE[9] = {80, 300, 550, 680, 780,
+                                    830, 900, 970, 995};
+    int s = BASE[cat] + (int)((score >> 16) & 0xF) * 4;
+    if (cat == 1) {
+        /* Top pair / overpair is worth more; a board pair that
+         * everyone shares is worth less. */
+        int board_pair = 0, board_hi = 0;
+        int bcnt[15] = {0};
+        for (int i = 0; i < g->nboard; i++) {
+            int r = picco_he_rank14(g->board[i]);
+            bcnt[r]++;
+            if (r > board_hi) board_hi = r;
+            if (bcnt[r] == 2) board_pair = r;
+        }
+        int pair_rank = (int)((score >> 16) & 0xF);
+        if (board_pair && pair_rank == board_pair &&
+            r1 != board_pair && r2 != board_pair)
+            s -= 120;
+        else if (pair_rank >= board_hi)
+            s += 70;
+    }
+    if (g->nboard < 5) {
+        /* Draws: flush draw, straight draws. */
+        int suit_cnt[4] = {0}, present[15] = {0};
+        for (int i = 0; i < 2 + g->nboard; i++) {
+            suit_cnt[picco_bj_suit(cards[i])]++;
+            present[picco_he_rank14(cards[i])] = 1;
+        }
+        present[1] = present[14];
+        if (cat < 5)
+            for (int su = 0; su < 4; su++)
+                if (suit_cnt[su] == 4) s += 80;
+        if (cat < 4) {
+            int open = 0, gut = 0;
+            for (int low = 1; low <= 10; low++) {
+                int have = 0;
+                for (int k = 0; k < 5; k++)
+                    if (present[low + k]) have++;
+                if (have == 4) {
+                    if (!present[low] || !present[low + 4]) open = 1;
+                    else gut = 1;
+                }
+            }
+            s += open ? 60 : gut ? 30 : 0;
+        }
+    }
+    return s < 0 ? 0 : s > 1000 ? 1000 : s;
+}
+
+/* One AI decision for whoever is to act (seats 1..3).
+ * Returns the action taken, or -1 if not an AI turn. */
+static inline int picco_he_ai_act(picco_he_t *g)
+{
+    if (g->state != PICCO_HE_BETTING) return -1;
+    int p = g->to_act;
+    if (p < 1 || p > 3) return -1;
+    static const int16_t LOOSE[4] = {0, -70, 0, 90};
+    static const int16_t AGGRO[4] = {0, -60, 0, 80};
+    static const int16_t BLUFF[4] = {0, 2, 5, 12};
+    int str = picco_he_strength(g, p) + LOOSE[p] / 2 +
+              (int)(he_rng(g) % 81) - 40;
+    int32_t to_call = picco_he_to_call(g, p);
+    int32_t pot = picco_he_pot(g);
+    int bluff = (int)(he_rng(g) % 100) < BLUFF[p] && str > 250;
+    int action, raise_to = 0;
+    /* Short-stack push with a real hand. */
+    if (g->street == 0 && g->stack[p] + g->bet[p] <= 120 &&
+        picco_he_strength(g, p) >= 620 && !g->no_reraise[p] &&
+        picco_he_max_raise_to(g, p) > g->current_bet) {
+        action = PICCO_HE_RAISE;
+        raise_to = picco_he_max_raise_to(g, p);
+    } else if (to_call == 0) {
+        if ((str > 600 - AGGRO[p] || bluff) && !g->no_reraise[p] &&
+            picco_he_max_raise_to(g, p) > g->current_bet) {
+            action = PICCO_HE_RAISE;
+            raise_to = picco_he_raise_preset(
+                g, p, str > 860 ? 2 : 1);
+            if (raise_to <= g->current_bet)
+                action = PICCO_HE_CHECK;
+        } else {
+            action = PICCO_HE_CHECK;
+        }
+    } else {
+        int32_t odds_x1000 = pot + to_call > 0
+            ? to_call * 1000 / (pot + to_call) : 500;
+        int req = (int)(odds_x1000 * 850 / 1000) - LOOSE[p];
+        if (to_call > g->stack[p]) req += 80;   /* calling all-in */
+        if ((str > 800 - AGGRO[p] || (bluff && to_call <= pot)) &&
+            !g->no_reraise[p] &&
+            picco_he_max_raise_to(g, p) > g->current_bet) {
+            action = PICCO_HE_RAISE;
+            raise_to = picco_he_raise_preset(
+                g, p, str > 880 ? 2 : 1);
+            if (raise_to <= g->current_bet)
+                action = PICCO_HE_CALL;
+        } else if (str > req) {
+            action = PICCO_HE_CALL;
+        } else {
+            action = PICCO_HE_FOLD;
+        }
+    }
+    if (picco_he_act(g, p, action, raise_to)) return action;
+    /* Fallbacks keep the game moving no matter what. */
+    if (to_call == 0 && picco_he_act(g, p, PICCO_HE_CHECK, 0))
+        return PICCO_HE_CHECK;
+    if (to_call > 0 && picco_he_act(g, p, PICCO_HE_CALL, 0))
+        return PICCO_HE_CALL;
+    if (picco_he_act(g, p, PICCO_HE_FOLD, 0)) return PICCO_HE_FOLD;
+    return -1;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "HE" v1, 213 bytes. */
+static inline int picco_he_pack(const picco_he_t *g, uint8_t *buf, int cap)
+{
+    int need = 4 + 4 * 29 + 11 + 12 + 8 + 5 + 52 + 4 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'H'; buf[o++] = 'E'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    for (int i = 0; i < 4; i++) bj_put32(buf, &o, g->stack[i]);
+    for (int i = 0; i < 4; i++) bj_put32(buf, &o, g->bet[i]);
+    for (int i = 0; i < 4; i++) bj_put32(buf, &o, g->committed[i]);
+    for (int i = 0; i < 4; i++) bj_put32(buf, &o, g->winnings[i]);
+    bj_put32(buf, &o, g->current_bet);
+    bj_put32(buf, &o, g->min_raise);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->last_pot);
+    bj_put32(buf, &o, g->last_amount);
+    bj_put32(buf, &o, g->hands);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->losses);
+    bj_put32(buf, &o, g->biggest_pot);
+    bj_put32(buf, &o, g->showdowns);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->rebuys);
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->street;
+    buf[o++] = (uint8_t)g->button;
+    buf[o++] = (uint8_t)g->to_act;
+    buf[o++] = (uint8_t)g->nboard;
+    buf[o++] = (uint8_t)g->pos;
+    buf[o++] = (uint8_t)g->last_actor;
+    buf[o++] = (uint8_t)g->last_action;
+    buf[o++] = (uint8_t)g->showdown;
+    buf[o++] = (uint8_t)g->win_cat;
+    buf[o++] = (uint8_t)g->winner_mask;
+    for (int i = 0; i < 4; i++) buf[o++] = (uint8_t)g->folded[i];
+    for (int i = 0; i < 4; i++) buf[o++] = (uint8_t)g->acted[i];
+    for (int i = 0; i < 4; i++) buf[o++] = (uint8_t)g->no_reraise[i];
+    for (int i = 0; i < 4; i++) {
+        buf[o++] = g->hole[i][0];
+        buf[o++] = g->hole[i][1];
+    }
+    for (int i = 0; i < 5; i++) buf[o++] = g->board[i];
+    for (int i = 0; i < 52; i++) buf[o++] = g->deck[i];
+    bj_put32(buf, &o, (int32_t)g->rng);
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_he_unpack(picco_he_t *g, const uint8_t *buf, int len)
+{
+    int need = 4 + 4 * 29 + 11 + 12 + 8 + 5 + 52 + 4 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'H' || buf[1] != 'E' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_he_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    for (int i = 0; i < 4; i++) t.stack[i] = bj_get32(buf, &o);
+    for (int i = 0; i < 4; i++) t.bet[i] = bj_get32(buf, &o);
+    for (int i = 0; i < 4; i++) t.committed[i] = bj_get32(buf, &o);
+    for (int i = 0; i < 4; i++) t.winnings[i] = bj_get32(buf, &o);
+    t.current_bet = bj_get32(buf, &o);
+    t.min_raise = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.last_pot = bj_get32(buf, &o);
+    t.last_amount = bj_get32(buf, &o);
+    t.hands = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.losses = bj_get32(buf, &o);
+    t.biggest_pot = bj_get32(buf, &o);
+    t.showdowns = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.rebuys = bj_get32(buf, &o);
+    t.state = (int8_t)buf[o++];
+    t.street = (int8_t)buf[o++];
+    t.button = (int8_t)buf[o++];
+    t.to_act = (int8_t)buf[o++];
+    t.nboard = (int8_t)buf[o++];
+    t.pos = (int8_t)buf[o++];
+    t.last_actor = (int8_t)buf[o++];
+    t.last_action = (int8_t)buf[o++];
+    t.showdown = (int8_t)buf[o++];
+    t.win_cat = (int8_t)buf[o++];
+    t.winner_mask = (int8_t)buf[o++];
+    for (int i = 0; i < 4; i++) t.folded[i] = (int8_t)buf[o++];
+    for (int i = 0; i < 4; i++) t.acted[i] = (int8_t)buf[o++];
+    for (int i = 0; i < 4; i++) t.no_reraise[i] = (int8_t)buf[o++];
+    for (int i = 0; i < 4; i++) {
+        t.hole[i][0] = buf[o++];
+        t.hole[i][1] = buf[o++];
+    }
+    for (int i = 0; i < 5; i++) t.board[i] = buf[o++];
+    for (int i = 0; i < 52; i++) t.deck[i] = buf[o++];
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    if (t.bankroll < 0 || t.state < 0 || t.state > 2 ||
+        t.street < 0 || t.street > 3 || t.button < 0 || t.button > 3 ||
+        t.to_act < -1 || t.to_act > 3 || t.nboard < 0 || t.nboard > 5 ||
+        t.pos < 0 || t.pos > 52 || t.current_bet < 0 ||
+        t.min_raise < 0)
+        return 0;
+    for (int i = 0; i < 4; i++)
+        if (t.stack[i] < 0 || t.bet[i] < 0 || t.committed[i] < 0 ||
+            t.hole[i][0] > 51 || t.hole[i][1] > 51)
+            return 0;
+    for (int i = 0; i < t.nboard; i++) if (t.board[i] > 51) return 0;
+    uint64_t seen = 0;
+    for (int i = 0; i < 52; i++) {
+        if (t.deck[i] > 51 || (seen & (1ull << t.deck[i]))) return 0;
+        seen |= 1ull << t.deck[i];
+    }
     *g = t;
     return 1;
 }
