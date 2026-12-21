@@ -370,3 +370,46 @@ bool picco_draw_name_valid(const char *name)
            (ext[2] == 'd' || ext[2] == 'D') &&
            (ext[3] == 'r' || ext[3] == 'R');
 }
+
+/* Exact save name draw-YYYYMMDD-HHMMSS[-N].pdr: on success *suffix
+ * is N (1 for the bare name) and the 15 stamp chars start at name+5. */
+static bool draw_stamp_parse(const char *name, int *suffix)
+{
+    if (strncmp(name, "draw-", 5) != 0) return false;
+    const char *s = name + 5;
+    for (int i = 0; i < 15; i++) {
+        if (i == 8) {
+            if (s[i] != '-') return false;
+        } else if (s[i] < '0' || s[i] > '9') return false;
+    }
+    const char *tail = s + 15;
+    if (strcmp(tail, ".pdr") == 0) {
+        *suffix = 1;
+        return true;
+    }
+    if (tail[0] != '-' || tail[1] < '0' || tail[1] > '9') return false;
+    int n = 0;
+    const char *p = tail + 1;
+    while (*p >= '0' && *p <= '9') {
+        n = n * 10 + (*p - '0');
+        if (n > 9999) return false;   /* draw_save stops at -1000 */
+        p++;
+    }
+    if (strcmp(p, ".pdr") != 0) return false;
+    *suffix = n;
+    return true;
+}
+
+int picco_draw_name_cmp(const char *a, const char *b)
+{
+    if (!a) return b ? 1 : 0;
+    if (!b) return -1;
+    int sa = 0, sb = 0;
+    if (draw_stamp_parse(a, &sa) && draw_stamp_parse(b, &sb)) {
+        int c = strncmp(b + 5, a + 5, 15);   /* newest stamp first */
+        if (c != 0) return c;
+        if (sa != sb) return sa > sb ? -1 : 1;
+        return 0;
+    }
+    return strcmp(b, a);
+}

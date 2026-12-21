@@ -182,6 +182,21 @@ int main(void)
     assert(!picco_draw_name_valid("draw..pdr"));
     assert(!picco_draw_name_valid(" draw.pdr"));
     assert(picco_draw_name_valid("my draw 1.pdr"));
+    /* Gallery order, newest first: same-second suffixes are numeric,
+     * so -10 is newer than -2 and both are newer than the bare name
+     * (plain strcmp put the bare name and -2 ahead of -10). */
+    assert(picco_draw_name_cmp("draw-20261220-120000-10.pdr",
+                               "draw-20261220-120000-2.pdr") < 0);
+    assert(picco_draw_name_cmp("draw-20261220-120000-2.pdr",
+                               "draw-20261220-120000.pdr") < 0);
+    assert(picco_draw_name_cmp("draw-20261220-120001.pdr",
+                               "draw-20261220-120000-999.pdr") < 0);
+    assert(picco_draw_name_cmp("draw-20261220-120000.pdr",
+                               "draw-20261220-120000.pdr") == 0);
+    /* Hand-named files keep the old strcmp-descending order. */
+    assert(picco_draw_name_cmp("my draw 1.pdr", "a.PDR") < 0);
+    assert(picco_draw_name_cmp("a.PDR", "my draw 1.pdr") > 0);
+    assert(picco_draw_name_cmp(NULL, "a.PDR") > 0);
     {
         char long_name[80];
         memset(long_name, 'a', sizeof(long_name));

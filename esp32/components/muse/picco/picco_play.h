@@ -96,6 +96,13 @@ bool picco_draw_parse(const uint8_t *data, size_t len, uint8_t *bits);
  * cap matches the hub's name slots, so a listed name always fits
  * whole instead of truncating into a different file. */
 bool picco_draw_name_valid(const char *name);
+/* Gallery order, newest first (negative: a before b). Two exact
+ * draw-YYYYMMDD-HHMMSS[-N].pdr save names compare by stamp, then by
+ * suffix number (bare name = first save that second), because plain
+ * strcmp ranked the bare name and -2 ahead of the newer -10. Any
+ * other pair keeps strcmp-descending, so hand-named files keep
+ * their old places. NULL sorts last. */
+int picco_draw_name_cmp(const char *a, const char *b);
 
 #ifdef __cplusplus
 }

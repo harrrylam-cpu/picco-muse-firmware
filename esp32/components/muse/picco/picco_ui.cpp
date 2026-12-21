@@ -14766,7 +14766,7 @@ static void draw_scan_gallery(void)
             st.st_size != PICCO_DRAW_HEADER + PICCO_DRAW_BYTES) continue;
         int pos = 0;
         while (pos < s_draw_count &&
-               strcmp(s_draw_names[pos], e->d_name) > 0) pos++;
+               picco_draw_name_cmp(s_draw_names[pos], e->d_name) < 0) pos++;
         if (pos >= 9) continue;
         int last = s_draw_count < 9 ? s_draw_count : 8;
         for (int i = last; i > pos; i--)
