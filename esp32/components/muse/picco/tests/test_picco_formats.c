@@ -164,6 +164,33 @@ int main(void)
     assert(!picco_manga_same_stem(NULL, "01.png"));
     assert(!picco_manga_same_stem("/a/01", "/a/01.png"));
 
+    /* Shelf counting mirrors that dedupe: stale 01.jpg beside
+     * converted 01.png counts once, in either scan order, or a
+     * finished chapter flips back to in-progress when touched. */
+    {
+        static char seen[4][192];
+        int n_seen = 0, pages = 0;
+        const char *scan[] = {"/m/Ch.2/01.jpg", "/m/Ch.2/02.jpg",
+                              "/m/Ch.2/01.png", "/m/Ch.3/01.png",
+                              "/m/Ch.2/03.bmp"};
+        for (size_t i = 0; i < sizeof(scan) / sizeof(scan[0]); i++)
+            if (picco_manga_page_count_new(&seen[0][0], 192, &n_seen, 4,
+                                           scan[i]))
+                pages++;
+        assert(pages == 4 && n_seen == 4);
+        /* Past cap: counts unrecorded, never crashes or dedupes. */
+        assert(picco_manga_page_count_new(&seen[0][0], 192, &n_seen, 4,
+                                          "/m/Ch.2/04.jpg"));
+        assert(n_seen == 4);
+        /* No seen buffer (alloc failure): old count-everything. */
+        assert(picco_manga_page_count_new(NULL, 192, &n_seen, 4,
+                                          "/m/Ch.2/01.png"));
+        assert(!picco_manga_page_count_new(&seen[0][0], 192, &n_seen, 4,
+                                           NULL));
+        assert(!picco_manga_page_count_new(&seen[0][0], 192, &n_seen, 4,
+                                           ""));
+    }
+
     /* Central-directory entry cap. */
     assert(picco_zip_cd_cap(65535, 460) == 10);
     assert(picco_zip_cd_cap(5, 4600) == 5);

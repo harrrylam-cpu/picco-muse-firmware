@@ -556,9 +556,12 @@ static int manga_load_pos(void)
 
 /* Image files in a chapter folder (its page count), or 0 when
  * unknown (.cbz, unreadable). Mirrors manga_scan exactly -- same
- * extensions, dotfiles skipped, subfolders recursed -- or the
+ * extensions, dotfiles skipped, subfolders recursed, same-stem
+ * duplicates counted once (manga_dedupe_same_stem) -- or the
  * progress denominator lies (p. 50/44). Bounded scan. */
-static void manga_chapter_pages_rec(const char *path, int depth, int *n)
+#define MANGA_COUNT_SEEN_CAP 2048
+static void manga_chapter_pages_rec(const char *path, int depth, int *n,
+                                    char *seen, int *n_seen)
 {
     DIR *d = opendir(path);
     if (!d) return;
@@ -573,22 +576,31 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n)
         struct stat st;
         if (stat(child, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (depth < 3) manga_chapter_pages_rec(child, depth + 1, n);
+            if (depth < 3)
+                manga_chapter_pages_rec(child, depth + 1, n, seen, n_seen);
             continue;
         }
         const char *dot = strrchr(ent->d_name, '.');
         if (!dot) continue;
         if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
             !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
-            !strcasecmp(dot, ".raw"))
-            (*n)++;
+            !strcasecmp(dot, ".raw")) {
+            if (picco_manga_page_count_new(seen, 192, n_seen,
+                                           MANGA_COUNT_SEEN_CAP, child))
+                (*n)++;
+        }
     }
     closedir(d);
 }
 static int manga_chapter_pages(const char *path)
 {
-    int n = 0;
-    manga_chapter_pages_rec(path, 0, &n);
+    int n = 0, n_seen = 0;
+    /* Seen set for same-stem dedupe; allocation failure falls back
+     * to counting every file (the pre-dedupe behaviour). */
+    char *seen = (char *)heap_caps_malloc(
+        (size_t)MANGA_COUNT_SEEN_CAP * 192, MALLOC_CAP_SPIRAM);
+    manga_chapter_pages_rec(path, 0, &n, seen, &n_seen);
+    free(seen);
     return n;
 }
 

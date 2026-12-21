@@ -321,6 +321,32 @@ static inline bool picco_manga_same_stem(const char *a, const char *b)
     return *ea != *eb;
 }
 
+/* Shelf page counting must mirror the reader's same-stem dedupe or
+ * the denominator lies: a stale 01.jpg beside converted 01.png is
+ * one page in the reader, so counting both inflated in-progress
+ * rows and flipped a finished chapter back to in-progress (actual
+ * > .mread total) once its folder was touched. seen is a flat
+ * cap x stride buffer of counted page paths; returns true when
+ * path is a new page (and records it while room remains). Past
+ * cap, pages count unrecorded -- the old overcount, bounded to
+ * chapters larger than the seen set. */
+static inline bool picco_manga_page_count_new(char *seen, size_t stride,
+                                              int *n_seen, int cap,
+                                              const char *path)
+{
+    if (!path || !path[0]) return false;
+    if (seen && n_seen && stride > 0) {
+        for (int i = 0; i < *n_seen; i++)
+            if (picco_manga_same_stem(seen + (size_t)i * stride, path))
+                return false;
+        if (*n_seen < cap && strlen(path) < stride) {
+            strcpy(seen + (size_t)(*n_seen) * stride, path);
+            (*n_seen)++;
+        }
+    }
+    return true;
+}
+
 /* Entries a central directory of cd_size bytes can possibly hold (each
  * record is at least 46 bytes): an EOCD claiming 65535 entries in a
  * small directory must not size an 11 MB allocation. */
