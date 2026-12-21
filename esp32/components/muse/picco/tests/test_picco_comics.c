@@ -322,6 +322,28 @@ int main(void)
                  "Image format the Picco can't show") == 0);
     CHECK(strcmp(picco_comics_bad_reason("Image too large to show"),
                  "Image too large to show") == 0);
+    {
+        /* Padded CDATA titles collapse like plain text; invalid
+         * numeric entities stay literal instead of embedding a
+         * NUL that truncates the rest of the title. */
+        static const char padded[] =
+            "<rss><channel>"
+            "<item><title><![CDATA[\n  Hello\n   World  \n]]></title>"
+            "<link>https://example.com/a</link></item>"
+            "<item><title>Before &#0; After &#xZZ; End</title>"
+            "<link>https://example.com/b</link></item>"
+            "<item><title>Tom &amp; Jerry &#8212; pals</title>"
+            "<link>https://example.com/c</link></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(padded, items, 4);
+        CHECK(n == 3);
+        CHECK(strcmp(items[0].title, "Hello World") == 0);
+        CHECK(strcmp(items[1].title,
+                     "Before &#0; After &#xZZ; End") == 0);
+        CHECK(strcmp(items[2].title,
+                     "Tom & Jerry \xe2\x80\x94 pals") == 0);
+    }
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
 

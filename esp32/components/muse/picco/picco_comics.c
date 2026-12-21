@@ -320,8 +320,12 @@ static void decode_range(const char *s, const char *e, bool strip_tags,
         if (e - s >= 9 && strncmp(s, "<![CDATA[", 9) == 0) {
             const char *end = find_ci(s + 9, e, "]]>");
             if (!end) end = e;
-            for (const char *p = s + 9; p < end && o + 1 < sizeof(tmp); p++)
-                tmp[o++] = *p;
+            for (const char *p = s + 9; p < end && o + 1 < sizeof(tmp); p++) {
+                char c = *p;
+                if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+                if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
+                tmp[o++] = c;
+            }
             s = end < e ? end + 3 : e;
             continue;
         }
@@ -347,11 +351,28 @@ static void decode_range(const char *s, const char *e, bool strip_tags,
                     else if (!strcmp(ent, "quot")) cp = '"';
                     else if (!strcmp(ent, "apos") || !strcmp(ent, "#39")) cp = '\'';
                     else if (!strcmp(ent, "nbsp")) cp = ' ';
-                    else if (ent[0] == '#' && ent[1] == 'x')
-                        cp = strtol(ent + 2, NULL, 16);
-                    else if (ent[0] == '#')
-                        cp = strtol(ent + 1, NULL, 10);
-                    if (cp >= 0 && cp < 0x110000) {
+                    else if (ent[0] == '#' &&
+                             (ent[1] == 'x' || ent[1] == 'X')) {
+                        char *endp = NULL;
+                        long v = strtol(ent + 2, &endp, 16);
+                        if (endp && *endp == '\0' && endp != ent + 2)
+                            cp = v;
+                    } else if (ent[0] == '#') {
+                        char *endp = NULL;
+                        long v = strtol(ent + 1, &endp, 10);
+                        if (endp && *endp == '\0' && endp != ent + 1)
+                            cp = v;
+                    }
+                    /* cp 0 / surrogates / out of range stay literal:
+                     * an embedded NUL would truncate the title. */
+                    if (cp >= 1 && cp < 0x110000 &&
+                        !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                        if (cp == ' ' || cp == '\t' || cp == '\n' ||
+                            cp == '\r') {
+                            if (o && tmp[o - 1] != ' ') tmp[o++] = ' ';
+                            s = semi + 1;
+                            continue;
+                        }
                         if (cp < 0x80) tmp[o++] = (char)cp;
                         else if (cp < 0x800) {
                             tmp[o++] = (char)(0xC0 | (cp >> 6));
