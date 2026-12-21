@@ -85,6 +85,13 @@ int picco_comics_neighbor_num(int num, int dir);
  * missing #404 is skipped both ways. Pure, host-tested. */
 int picco_comics_prefetch_num(int num, int dir, int latest);
 
+/* Auto-skip target past an unshowable feed strip at index (dir > 0
+ * older, dir < 0 newer), or -1 to stay on the placeholder: at most
+ * two skips in a row, never off either end (total <= 0 = unknown,
+ * older still allowed). Pure, host-tested. */
+int picco_comics_feed_skip_target(int index, int dir, int total,
+                                  int skips);
+
 /* --- Feed comic sources (Harry: all of them) -----------------------
  * xkcd (JSON) and SMBC (synced folder) above; the rest are public
  * RSS/Atom feeds, verified live 2026-12-20:

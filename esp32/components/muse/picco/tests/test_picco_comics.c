@@ -171,6 +171,15 @@ int main(void)
     CHECK(picco_comics_neighbor_num(1, 1) == 0);
     CHECK(picco_comics_neighbor_num(0, -1) == 0);
 
+    /* Feed auto-skip past an unshowable strip: step in the scroll
+     * direction, at most twice, never off either end of the feed. */
+    CHECK(picco_comics_feed_skip_target(3, 1, 20, 0) == 4);
+    CHECK(picco_comics_feed_skip_target(3, -1, 20, 0) == 2);
+    CHECK(picco_comics_feed_skip_target(0, -1, 20, 0) == -1);
+    CHECK(picco_comics_feed_skip_target(19, 1, 20, 0) == -1);
+    CHECK(picco_comics_feed_skip_target(3, 1, 20, 2) == -1);
+    CHECK(picco_comics_feed_skip_target(3, 1, 0, 1) == 4);
+
     /* Invalid UTF-8 in a torn sidecar: one '?' per bad byte,
      * valid sequences (incl. CJK/emoji) pass through whole. */
     {

@@ -4711,6 +4711,35 @@ static void comic_worker(void *arg)
         rc = picco_comics_load(target, &meta, img_path, sizeof(img_path),
                                err, sizeof(err));
     }
+    /* Feed strip exists but its image can't be shown (rc 1, now
+     * negative-cached): auto-skip like an undecodable render
+     * instead of parking Harry on a placeholder. */
+    if (rc == 1 && src >= 2 && !zoom_only) {
+        int next = picco_comics_feed_skip_target(target, dir,
+                                                 meta.total, skips);
+        if (next >= 0) {
+            char note[96];
+            snprintf(note, sizeof(note),
+                     "That %s can't be shown - skipping it",
+                     picco_comics_source_name(src));
+            auto *nj = new ComicJob{next, dir, skips + 1, src, false};
+            s_comic_started_us = esp_timer_get_time();
+            strlcpy(s_comic_status, note, sizeof(s_comic_status));
+            request_draw();
+            if (!picco_task_spawn(comic_worker, "picco_comics",
+                                  10240, nj, 3)) {
+                delete nj;
+                picco_heavy_release(PICCO_HEAVY_COMICS);
+                s_comic_busy = false;
+                strlcpy(s_comic_status,
+                        "Out of memory - try again",
+                        sizeof(s_comic_status));
+                request_draw();
+            }
+            picco_task_exit();
+            return;
+        }
+    }
     int prefetch = 0;
     int prefetch_feed = -1, prefetch_index = 0;
     if (rc == 0 || rc == 1) {

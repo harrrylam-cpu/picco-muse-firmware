@@ -227,6 +227,16 @@ int picco_comics_prefetch_num(int num, int dir, int latest)
     return next;
 }
 
+int picco_comics_feed_skip_target(int index, int dir, int total,
+                                  int skips)
+{
+    if (skips >= 2) return -1;
+    int next = index + (dir < 0 ? -1 : 1);
+    if (next < 0) return -1;
+    if (total > 0 && next >= total) return -1;
+    return next;
+}
+
 /* --- Feed comic sources: table + pure parser (host-tested) --- */
 
 static const struct { const char *name, *slug, *url; } FEED_SRC[] = {
@@ -1087,11 +1097,11 @@ static void write_sidecar(int num, const char *json)
 }
 
 /* Negative cache: <num>.bad holds the one-line reason the image
- * can't be shown, so revisits don't re-download it. */
-static void write_bad(int num, const char *reason)
+ * can't be shown, so revisits don't re-download it. Feed strips
+ * use the same file shape under their cache stem. */
+static void write_bad_path(const char *path, const char *reason)
 {
-    char path[96], part[112];
-    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    char part[176];
     if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
         return;
     FILE *f = fopen(part, "wb");
@@ -1103,10 +1113,15 @@ static void write_bad(int num, const char *reason)
         remove(part);
 }
 
-static bool read_bad(int num, char *err, size_t err_cap)
+static void write_bad(int num, const char *reason)
 {
     char path[96];
     snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    write_bad_path(path, reason);
+}
+
+static bool read_bad_path(const char *path, char *err, size_t err_cap)
+{
     restore_bak(path);
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -1131,6 +1146,13 @@ static bool read_bad(int num, char *err, size_t err_cap)
                        "Image format the Picco can't show");
     }
     return true;
+}
+
+static bool read_bad(int num, char *err, size_t err_cap)
+{
+    char path[96];
+    snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.bad", num);
+    return read_bad_path(path, err, err_cap);
 }
 
 void picco_comics_mark_bad(int num, const char *reason)
@@ -1692,11 +1714,12 @@ static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
         if (!dot) { remove(path); continue; }
         /* Swap leftovers too, or a .bak resurrects the pruned
          * strip's title/image on a later read. */
-        static const char *const exts[10] = {
+        static const char *const exts[13] = {
             ".png", ".jpg", ".jpeg", ".txt",
             ".png.bak", ".jpg.bak", ".jpeg.bak", ".txt.bak",
-            ".png.part", ".txt.part"};
-        for (int k = 0; k < 10; k++) {
+            ".png.part", ".txt.part",
+            ".bad", ".bad.bak", ".bad.part"};
+        for (int k = 0; k < 13; k++) {
             strlcpy(dot, exts[k], sizeof(path) - (size_t)(dot - path));
             remove(path);
         }
@@ -1995,6 +2018,13 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     feed_stem(&it, stem, sizeof(stem));
     if (feed_cached_image(dir, stem, img_path, img_cap))
         return 0;
+    /* Negative cache, like xkcd: an unshowable strip (GIF/WebP/
+     * progressive) must not re-download on every visit/prefetch. */
+    char bad_path[160];
+    bool bad_ok = snprintf(bad_path, sizeof(bad_path), "%s/%s.bad",
+                           dir, stem) < (int)sizeof(bad_path);
+    if (bad_ok && read_bad_path(bad_path, err, err_cap))
+        return 1;
     if (!it.img[0]) {
         /* Link-only feeds (Cyanide, Extra Fab): strip image is
          * the comic page's og:image. */
@@ -2024,6 +2054,7 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         return -1;
     }
     int rc = download_image(it.img, dest, sizeof(dest), err, err_cap);
+    if (rc == 1 && bad_ok) write_bad_path(bad_path, err);
     if (rc != 0) return rc;   /* 1 undecodable, -1 failed */
     feed_write_sidecar(dir, stem, &it);
     strlcpy(img_path, dest, img_cap);
