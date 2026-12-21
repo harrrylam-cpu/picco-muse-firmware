@@ -21798,6 +21798,18 @@ static void render_muse_chat(Screen &screen)
     else
         snprintf(stat, sizeof(stat), "Tap %s",
                  s_news_mode ? s_news_theme : "Fresh news");
+    if (!st.busy && s_news_mode && !news_themed() && body_has_text &&
+        s_news_archive_epoch > 0) {
+        /* Offline outside (Harry), cached articles must say how
+         * old they are instead of reading as today's news. The
+         * epoch is the last fresh batch; themed batches keep
+         * their own label above. */
+        char age[16], suffix[40];
+        picco_api_age_label(s_news_archive_epoch,
+                            (int64_t)time(nullptr), age, sizeof(age));
+        snprintf(suffix, sizeof(suffix), " - updated %s", age);
+        strlcat(stat, suffix, sizeof(stat));
+    }
     {
         char stat_fit[112];
         ellipsize_to(stat_fit, sizeof(stat_fit), FONT_M14, stat,
