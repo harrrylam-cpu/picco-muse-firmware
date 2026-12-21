@@ -267,17 +267,40 @@ int main(void)
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
     CHECK(strcmp(buf, "Oneshot - Side Story (en) [Box]") == 0);
 
-    /* Sort total order with missing volumes (was non-transitive):
-     * no-vol first, then Vol.1, then Vol.2. */
+    /* Continuous numbering with mixed volume labels: no chapter
+     * number repeats, so chapter order wins — an unlabelled later
+     * chapter must not jump to the front (missing volume used to
+     * sort as volume 0, before Vol.1). */
     picco_md_chapter_t cyc[3] = { mk("1", "A", 1, false),
                                   mk("2", "A", 1, false),
                                   mk("3", "A", 1, false) };
     snprintf(cyc[0].volume, sizeof(cyc[0].volume), "2");
     snprintf(cyc[2].volume, sizeof(cyc[2].volume), "1");
     picco_md_sort_chapters(cyc, 3);
-    CHECK(strcmp(cyc[0].chapter, "2") == 0 && !cyc[0].volume[0]);
-    CHECK(strcmp(cyc[1].volume, "1") == 0);
-    CHECK(strcmp(cyc[2].volume, "2") == 0);
+    CHECK(strcmp(cyc[0].chapter, "1") == 0);
+    CHECK(strcmp(cyc[1].chapter, "2") == 0 && !cyc[1].volume[0]);
+    CHECK(strcmp(cyc[2].chapter, "3") == 0);
+
+    /* Volume-restarted numbering with non-numeric volume labels:
+     * Ch.1 under both "A" and "B" means volume order wins, so the
+     * list reads A1 A2 B1 B2, not intermixed A1 B1 A2 B2. */
+    picco_md_chapter_t restart[4] = { mk("1", "A", 1, false),
+                                      mk("2", "A", 1, false),
+                                      mk("1", "B", 1, false),
+                                      mk("2", "B", 1, false) };
+    snprintf(restart[0].volume, sizeof(restart[0].volume), "B");
+    snprintf(restart[1].volume, sizeof(restart[1].volume), "B");
+    snprintf(restart[2].volume, sizeof(restart[2].volume), "A");
+    snprintf(restart[3].volume, sizeof(restart[3].volume), "A");
+    picco_md_sort_chapters(restart, 4);
+    CHECK(strcmp(restart[0].volume, "A") == 0 &&
+          strcmp(restart[0].chapter, "1") == 0);
+    CHECK(strcmp(restart[1].volume, "A") == 0 &&
+          strcmp(restart[1].chapter, "2") == 0);
+    CHECK(strcmp(restart[2].volume, "B") == 0 &&
+          strcmp(restart[2].chapter, "1") == 0);
+    CHECK(strcmp(restart[3].volume, "B") == 0 &&
+          strcmp(restart[3].chapter, "2") == 0);
 
     /* Guest label: creds present but last login fell back to guest
      * (malformed file / encode failure set the note with NO retry

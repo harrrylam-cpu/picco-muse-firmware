@@ -118,35 +118,67 @@ static int32_t chapter_x1000(const char *s)
     return whole * 1000 + frac;
 }
 
-/* Is a strictly before b? Numeric chapters first, ordered by volume
- * when both volumes are numeric (volume-restarted numbering), then by
- * chapter number; oneshots/non-numeric last, stable among themselves. */
+/* Total order on volumes: numeric by value, then non-numeric
+ * labels by name, then missing last. Comparing only when both
+ * labelled was non-transitive; missing-as-0 put unlabelled
+ * chapters before Vol.1. */
+static int volume_cmp(const char *a, const char *b)
+{
+    int32_t ax = chapter_x1000(a);
+    int32_t bx = chapter_x1000(b);
+    int ac = ax >= 0 ? 0 : (a[0] ? 1 : 2);
+    int bc = bx >= 0 ? 0 : (b[0] ? 1 : 2);
+    if (ac != bc) return ac < bc ? -1 : 1;
+    if (ac == 0) return ax < bx ? -1 : (ax > bx ? 1 : 0);
+    if (ac == 1) return strcmp(a, b);
+    return 0;
+}
+
+/* Volume-restarted numbering (Vol.1 Ch.1, Vol.2 Ch.1, ...) is the
+ * only case where volume outranks chapter number. Detect it by a
+ * numeric chapter repeating under two distinct non-empty volumes
+ * ("01" and "1" are the same volume). Continuous numbering keeps
+ * chapter order even when some releases omit the volume. */
+static bool volume_restarted(const picco_md_chapter_t *ch, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        int32_t ix = chapter_x1000(ch[i].chapter);
+        if (ix < 0 || !ch[i].volume[0]) continue;
+        for (size_t j = i + 1; j < count; j++) {
+            if (!ch[j].volume[0]) continue;
+            if (chapter_x1000(ch[j].chapter) == ix &&
+                !volume_matches(ch[i].volume, ch[j].volume, true))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* Is a strictly before b? Numeric chapters first; volume-first only
+ * for volume-restarted numbering, otherwise chapter number with
+ * volume as tie-break; oneshots/non-numeric last, stable. */
 static bool chapter_before(const picco_md_chapter_t *a,
-                           const picco_md_chapter_t *b)
+                           const picco_md_chapter_t *b,
+                           bool volume_first)
 {
     int32_t ax = chapter_x1000(a->chapter);
     int32_t bx = chapter_x1000(b->chapter);
     if (ax < 0 || bx < 0) return ax >= 0 && bx < 0;
-    int32_t av = chapter_x1000(a->volume);
-    int32_t bv = chapter_x1000(b->volume);
-    /* Total order, missing volume = 0: comparing only when both
-     * labelled was non-transitive and left Vol.1 chapters last. */
-    int32_t avo = av >= 0 ? av : 0;
-    int32_t bvo = bv >= 0 ? bv : 0;
-    if (avo != bvo) return avo < bvo;
+    int vc = volume_cmp(a->volume, b->volume);
+    if (volume_first && vc != 0) return vc < 0;
     if (ax != bx) return ax < bx;
-    /* Same chapter number: a labelled volume before an unlabelled one. */
-    return av >= 0 && bv < 0;
+    return vc < 0;
 }
 
 void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count)
 {
     if (!ch) return;
+    bool volume_first = volume_restarted(ch, count);
     /* Insertion sort: chapter lists are small and stability matters. */
     for (size_t i = 1; i < count; i++) {
         picco_md_chapter_t key = ch[i];
         size_t j = i;
-        while (j > 0 && chapter_before(&key, &ch[j - 1])) {
+        while (j > 0 && chapter_before(&key, &ch[j - 1], volume_first)) {
             ch[j] = ch[j - 1];
             j--;
         }
