@@ -37,12 +37,12 @@ static inline int picco_news_resume_page(uint32_t saved_hash, int saved_page,
     return saved_page;
 }
 
-/* Harry's preload target: ~100 articles ready, latest first, so a
+/* Harry's preload target: ~200 articles ready, latest first, so a
  * 2-minute session never waits on a fetch. */
-#define PICCO_NEWS_MAX_ARTICLES 100
+#define PICCO_NEWS_MAX_ARTICLES 200
 
 /* Keep loading them (Harry): while the archive holds a real
- * doomscroll batch but fewer than the 100 target, top up in the
+ * doomscroll batch but fewer than the 200 target, top up in the
  * background (sleep wakes and while reading). At the target,
  * prefetch only near the end, where the roll-append drops the
  * oldest already-read articles to make room. The UI caps chain
@@ -51,7 +51,7 @@ static inline bool picco_news_should_prefetch(int page, int total,
                                               bool pending, bool busy)
 {
     if (pending || busy) return false;
-    if (total < 20) return false;          /* follow-up batches: no */
+    if (total < 10) return false;          /* follow-up batches: no */
     if (total < PICCO_NEWS_MAX_ARTICLES) return true;
     return total - (page + 1) <= 11;       /* ~10 left: fetch now */
 }
@@ -59,7 +59,7 @@ static inline bool picco_news_should_prefetch(int page, int total,
 static inline bool picco_news_topup_needed(int total, bool pending,
                                            bool busy)
 {
-    return !pending && !busy && total >= 20 &&
+    return !pending && !busy && total >= 10 &&
            total < PICCO_NEWS_MAX_ARTICLES;
 }
 

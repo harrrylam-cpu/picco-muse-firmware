@@ -1599,17 +1599,17 @@ static void append_seen_exclusion(char *prompt, size_t cap)
 
 esp_err_t picco_muse_fresh_news(void)
 {
-    /* Doomscroll batch (Harry): 25 articles, headline + at least 5
+    /* Doomscroll batch (Harry): 10 articles, headline + at least 5
      * short bullets each, NO intro/title-only page, no repeats. */
     static char prompt[4096];
     snprintf(prompt, sizeof(prompt), "%s",
         "Fresh news doomscroll batch for my Picco e-ink reader - "
         "research what is actually new right now. Tap-driven, I will "
         "not type. Reply in EXACTLY this plain-text format, under "
-        "14000 characters, no markdown tables/links/images, NO intro "
+        "6000 characters, no markdown tables/links/images, NO intro "
         "line and NO title-only page - start immediately with the "
         "first headline:\n"
-        "25 articles separated by a blank line. Each article: a short "
+        "10 articles separated by a blank line. Each article: a short "
         "headline line, then one line exactly 'Date: Sat Dec 19' "
         "(that article's date, same short format), then 7 to 9 "
         "bullet points each "
@@ -1645,8 +1645,8 @@ esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
              "Categories). End each article with SUGGESTIONS: a | b | "
              "c | d | e | f | g | h (8 related categories/topics for "
              "that article, first 4 categories). Plain text "
-             "under 14000 characters. For a new "
-             "batch give 25 articles. Never repeat a seen article.",
+             "under 6000 characters. For a new "
+             "batch give 10 articles. Never repeat a seen article.",
              (int)picco_news_utf8_fit(choice, 160), choice);
     append_prefs(q, sizeof(q));
     /* Seen headlines are news-only: appending them to a Trivia/

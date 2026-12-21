@@ -2885,10 +2885,11 @@ static int s_news_total = 0;
 static char s_news_options[5][96];   /* dash's tappable choices */
 static int s_news_option_count = 0;
 static char *s_news_body;            /* PSRAM: reply minus OPTIONS block */
-static char *s_news_archive;         /* PSRAM: latest-first archive, cap 100 */
+static char *s_news_archive;         /* PSRAM: latest-first archive, cap 200 */
 static bool s_news_append_pending;   /* top-up fired, append on arrival */
 static bool s_news_prepend_pending;  /* fresh batch fired, prepend on arrival */
 static bool s_news_prepend_jump;     /* tap New: land on the new #1 */
+static int s_news_stream_merged = 0; /* complete articles merged mid-stream */
 static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace */
 static bool s_news_retry_append;
 static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
@@ -2896,7 +2897,7 @@ static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
 /* Two-lane read state (Harry: RSS read/not-read, Dash News
  * content): headline hashes in read order, persisted on SD.
  * Read lane auto-trims to the last 25 read. */
-static uint32_t s_news_read_hashes[128];
+static EXT_RAM_BSS_ATTR uint32_t s_news_read_hashes[256];
 static int s_news_read_count = 0;
 static bool s_news_read_loaded = false;
 static bool s_news_read_no_save = false; /* failed/partial load:
@@ -2915,7 +2916,7 @@ static int s_news_lane_offset = 0;
 static int s_news_lane_map[18];   /* lane slot -> article index */
 static int news_unread_badge(void);
 static void news_set_page(int page);
-#define NEWS_ARCHIVE_MAX 65536
+#define NEWS_ARCHIVE_MAX 131072
 #define NEWS_HISTORY_MAX 4
 struct NewsHist { char *body; int page; };
 static NewsHist s_news_hist[NEWS_HISTORY_MAX];
@@ -20248,12 +20249,12 @@ static void news_load_state(void)
                 if (nd && v <= 4102444800LL) saved_epoch = v;
             }
         }
-        if (parsed && saved_page > 99) saved_page = 99;
+        if (parsed && saved_page > 199) saved_page = 199;
         if (parsed) {
             if (hist_count > NEWS_HISTORY_MAX) hist_count = NEWS_HISTORY_MAX;
             for (int i = 0; i < hist_count; i++)
                 if (!num(&hist_pages[i])) hist_pages[i] = 0;
-                else if (hist_pages[i] > 99) hist_pages[i] = 99;
+                else if (hist_pages[i] > 199) hist_pages[i] = 199;
         }
     }
     if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
@@ -20666,8 +20667,8 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     s_news_total = total;
     if (prepend) {
         if (jump || s_news_page <= 0) news_set_page(0);
-        else news_set_page(s_news_page + first_included > 99
-                               ? 99 : s_news_page + first_included);
+        else news_set_page(s_news_page + first_included  > 199
+                               ? 199 : s_news_page + first_included);
     } else if (dropped > 0) {
         news_set_page(s_news_page > dropped ? s_news_page - dropped : 0);
     }
@@ -20696,6 +20697,7 @@ static bool news_start_prepend(bool jump)
     news_prefs_load();
     s_news_old_hash = picco_news_hash(s_news_body);
     s_news_prepend_pending = true;
+    s_news_stream_merged = 0;
     s_news_prepend_jump = jump;
     s_news_retry_prepend = true;
     s_news_retry_append = false;
@@ -20716,7 +20718,7 @@ static bool news_preload_due(void)
     if (!s_news_archive || !s_news_archive[0]) return true;
     if (news_archive_count() < PICCO_NEWS_MAX_ARTICLES) return true;
     return picco_news_stale((int64_t)time(nullptr),
-                            s_news_archive_epoch, 3600);
+                            s_news_archive_epoch, 1500);
 }
 
 /* Land a sleep-preload batch (no render happened to adopt it).
@@ -20756,11 +20758,11 @@ static void news_more_prompt(char *out, size_t cap)
 {
     if (news_themed())
         snprintf(out, cap,
-                 "More %s - next 25 article doomscroll batch, same "
+                 "More %s - next 10 article doomscroll batch, same "
                  "theme and format, do not switch to news",
                  s_news_theme);
     else
-        strlcpy(out, "More articles - next 25 article doomscroll batch",
+        strlcpy(out, "More articles - next 10 article doomscroll batch",
                 cap);
 }
 
@@ -20777,6 +20779,7 @@ static bool news_start_topup(void)
         return false;
     s_news_old_hash = picco_news_hash(s_news_body);
     s_news_append_pending = true;
+    s_news_stream_merged = 0;
     s_news_retry_append = true;
     s_news_retry_prepend = false;
     char more[160];
@@ -20792,7 +20795,7 @@ static bool news_start_topup(void)
 static void news_maybe_prefetch(void)
 {
     if (!s_news_mode || !news_ensure_archive() || !s_news_archive[0]) return;
-    if (s_news_topup_attempts >= 4) return;
+    if (s_news_topup_attempts >= 20) return;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     int total = news_archive_count();
@@ -21211,7 +21214,7 @@ static void open_dash_news(bool force)
         /* Refresh in the background only if stale; otherwise
          * keep topping up toward 100 ready. */
         if (picco_news_stale((int64_t)time(nullptr),
-                             s_news_archive_epoch, 3600))
+                             s_news_archive_epoch, 1500))
             news_start_prepend(false);
         else
             news_maybe_prefetch();
@@ -21621,6 +21624,32 @@ static void render_news_lanes(Screen &screen)
                     ACT_PICCO_NEWS_NEXT);
 }
 
+
+/* Streaming adopt (Harry: news too slow): merge complete articles
+ * from a still-streaming batch one by one, so the first new
+ * article is readable long before the batch finishes. Only the
+ * prefix before the last blank line is complete; the tail article
+ * may still be arriving and merging it truncated would dedupe-
+ * block its finished version. Throttled by article count so a
+ * render loop never re-merges (or re-saves) the same prefix. */
+static void news_stream_merge(const char *body, bool prepend)
+{
+    const char *last = nullptr;
+    for (const char *p = body; (p = strstr(p, "\n\n")) != nullptr; p += 2)
+        last = p;
+    if (!last || last == body) return;
+    size_t len = (size_t)(last - body);
+    char *prefix = (char *)heap_caps_calloc(1, len + 1,
+                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!prefix) return;
+    memcpy(prefix, body, len);
+    int n = picco_news_article_count(prefix);
+    if (n > s_news_stream_merged &&
+        news_merge_into_archive(prefix, prepend, s_news_prepend_jump))
+        s_news_stream_merged = n;
+    free(prefix);
+}
+
 static void render_muse_chat(Screen &screen)
 {
     if (s_news_mode && s_news_lanes_view && !news_themed()) {
@@ -21641,6 +21670,10 @@ static void render_muse_chat(Screen &screen)
     const char *body = news_body_and_options(raw, !st.busy, !s_news_mode);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
+        if (st.busy && live && body_has_text &&
+            picco_news_hash(body) != s_news_old_hash &&
+            (s_news_prepend_pending || s_news_append_pending))
+            news_stream_merge(body, s_news_prepend_pending);
         if (s_news_prepend_pending && !st.busy && live &&
             body_has_text &&
             picco_news_hash(body) != s_news_old_hash) {
@@ -50147,7 +50180,7 @@ static void arm_sleep_timer(void)
         picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv) &&
         (plugged || pw.battery_pct > 50);
     if (news_hourly) {
-        uint64_t a = 60ULL * 60 * 1000000;
+        uint64_t a = 30ULL * 60 * 1000000;
         if (!next_us || a < next_us) next_us = a;
     }
     if (next_us && !news_hourly && night_blocks_quiet()) {
@@ -50541,8 +50574,8 @@ static bool quiet_sync_step(void)
             int64_t cap_left_us =
                 (int64_t)picco_sleep_quiet_cap_s(plugged) * 1000000LL -
                 (now - s_quiet_start_us);
-            if (plugged && ready > 0 && s_quiet_news_batches < 4 &&
-                cap_left_us > 180000000LL && quiet_news_start(plugged)) {
+            if (plugged && ready > 0 && s_quiet_news_batches < 20 &&
+                cap_left_us > 120000000LL && quiet_news_start(plugged)) {
                 s_quiet_news_deadline = now + 300000000LL;
                 return true;
             }
@@ -51460,23 +51493,37 @@ static bool hub_tick_inner(void)
         return false;
     }
     if (story_tick()) return true;   /* land/fall back a story chapter */
-    /* Articles update every hour (Harry), awake too: Dash News
-     * left open past the archive's hour prepends a fresh batch in
-     * the background (page shifts, current article stays). Open
-     * already refreshes stale; this covers staying on the page.
-     * Attempts throttled so an offline dash isn't hammered. */
-    if (s_active && s_page == HUB_MUSE_CHAT && s_news_mode &&
-        !news_themed() && s_news_archive && s_news_archive[0] &&
+    /* Always topped up (Harry): whenever awake with Wi-Fi and
+     * battery policy allows, fetch the next ~10 articles until
+     * the 200 cap - stale archive prepends fresh, otherwise
+     * appends behind. 3-minute cooldown between attempts so a
+     * failing/offline dash is never hammered; opening Dash News
+     * itself never waits on this. Battery: plugged or >50%. */
+    if (s_active && !s_news_state_loaded) {
+        static bool s_news_load_tried = false;
+        if (!s_news_load_tried) { s_news_load_tried = true; news_load_state(); }
+    }
+    if (s_active && !s_sleeping && !news_themed() &&
+        s_news_state_loaded && s_news_archive && s_news_archive[0] &&
         !s_news_prepend_pending && !s_news_append_pending &&
-        picco_news_stale((int64_t)time(nullptr),
-                         s_news_archive_epoch, 3600)) {
-        static int64_t s_news_hourly_try_us = 0;
+        (news_archive_count() < PICCO_NEWS_MAX_ARTICLES ||
+         picco_news_stale((int64_t)time(nullptr),
+                          s_news_archive_epoch, 1500))) {
+        static int64_t s_news_topup_try_us = 0;
         int64_t now_us = esp_timer_get_time();
         picco_muse_state_t ms = {};
         picco_muse_get_state(&ms);
-        if (!ms.busy && now_us - s_news_hourly_try_us > 600000000LL) {
-            s_news_hourly_try_us = now_us;
-            news_start_prepend(false);
+        muse_power_t pw = muse_state_power();
+        if (!ms.busy && !heavy_busy_what() &&
+            picco_sleep_quiet_work_ok(pw.usb || pw.charging,
+                                      pw.battery_pct, pw.battery_mv) &&
+            now_us - s_news_topup_try_us > 180000000LL) {
+            s_news_topup_try_us = now_us;
+            if (picco_news_stale((int64_t)time(nullptr),
+                                 s_news_archive_epoch, 1500))
+                news_start_prepend(false);
+            else
+                news_start_topup();
         }
     }
     if (s_active && s_page == HUB_MUSE_CHAT) {

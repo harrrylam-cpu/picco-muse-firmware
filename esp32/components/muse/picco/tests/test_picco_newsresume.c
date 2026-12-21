@@ -25,17 +25,22 @@ int main(void)
     assert(picco_news_resume_page(a, -3, a, 25) == 0);
     assert(picco_news_resume_page(a, 12, a, 0) == 12);
 
-    /* Keep loading toward 100 ready (Harry), then near-end roll */
+    /* Keep loading toward 200 ready (Harry), then near-end roll */
     assert(picco_news_should_prefetch(0, 25, false, false));
     assert(picco_news_should_prefetch(14, 50, false, false));
     assert(picco_news_should_prefetch(0, 99, false, false));
-    assert(!picco_news_should_prefetch(0, 100, false, false));
+    assert(picco_news_should_prefetch(0, 10, false, false));
+    assert(picco_news_should_prefetch(0, 199, false, false));
+    assert(!picco_news_should_prefetch(0, 200, false, false));
+    assert(picco_news_should_prefetch(189, 200, false, false));
+    assert(picco_news_should_prefetch(0, 100, false, false));
     assert(picco_news_should_prefetch(89, 100, false, false));
     assert(!picco_news_should_prefetch(14, 25, true, false));  /* pending */
     assert(!picco_news_should_prefetch(14, 25, false, true));  /* busy */
     assert(!picco_news_should_prefetch(14, 6, false, false));  /* follow-up */
     assert(picco_news_topup_needed(25, false, false));
-    assert(!picco_news_topup_needed(100, false, false));
+    assert(picco_news_topup_needed(100, false, false));
+    assert(!picco_news_topup_needed(200, false, false));
     assert(!picco_news_topup_needed(6, false, false));
     /* Preload staleness: unknown epoch stale, unset clock keeps */
     assert(picco_news_stale(1800000000LL, 0, 3600));
