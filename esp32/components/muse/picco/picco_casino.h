@@ -3773,3 +3773,370 @@ static inline int picco_bg_unpack(picco_bg_t *g, const uint8_t *buf,
     *g = t;
     return 1;
 }
+
+/* ─── Scratch cards: match-3 ticket ─────────────────────────────
+ * Paper chips, shared bankroll. Ticket prices 10/25/50/100.
+ * The prize tier is drawn FIRST from the exact table below,
+ * then the 3x3 panels are generated to match it: a winner has
+ * exactly three of the winning symbol and six distinct others;
+ * a loser never has three of anything. With 10 symbols a loser
+ * can be all-distinct or carry one pair — that pair is the
+ * near-miss (drawn ~60% of losers), flagged for the UI tease.
+ * Prize = price x multiplier, credited once when the last
+ * panel is revealed (tap, drag-scratch, or REVEAL ALL).
+ *
+ * Exact RTP from the table (weights per 10000 tickets):
+ *   mult:    0     1x    2x    5x    10x   25x   100x  500x
+ *   weight:  7948  650   800   400   150   40    10    2
+ *   return:  0     650   1600  2000  1500  1000  1000  1000
+ * Total return 8750 per 10000 wagered = 87.5% RTP at every
+ * price. Win (any prize incl. money-back 1x) = 20.52%. */
+#define PICCO_SC_IDLE       0
+#define PICCO_SC_SCRATCHING 1
+#define PICCO_SC_DONE       2
+#define PICCO_SC_TIERS      8
+#define PICCO_SC_SYMBOLS    10
+#define PICCO_SC_PANELS     9
+#define PICCO_SC_SAVE_MAX   192
+
+typedef struct {
+    int32_t bankroll;             /* shared, uncommitted chips */
+    int32_t price;                /* live / last ticket price */
+    int8_t state;                 /* PICCO_SC_* */
+    int8_t tier;                  /* prize tier 0..7 */
+    int8_t win_sym;               /* winning symbol, -1 if loser */
+    int8_t near_miss;             /* loser with a pair showing */
+    int8_t price_idx;             /* UI price selector 0..3 */
+    uint8_t panels[PICCO_SC_PANELS]; /* symbol per panel */
+    uint16_t revealed;            /* bit per panel */
+    uint32_t rng;
+    int32_t last_prize;
+    int32_t last_net;
+    int32_t tickets, wins, refills, biggest_prize;
+    int64_t wagered, returned;    /* lifetime RTP stats */
+} picco_sc_t;
+
+static inline int picco_sc_tier_mult(int tier)
+{
+    static const int16_t MULT[PICCO_SC_TIERS] = {
+        0, 1, 2, 5, 10, 25, 100, 500,
+    };
+    if (tier < 0 || tier >= PICCO_SC_TIERS) return 0;
+    return MULT[tier];
+}
+
+static inline int picco_sc_tier_weight(int tier)
+{
+    static const int16_t W[PICCO_SC_TIERS] = {
+        7948, 650, 800, 400, 150, 40, 10, 2,
+    };
+    if (tier < 0 || tier >= PICCO_SC_TIERS) return 0;
+    return W[tier];
+}
+
+/* Roll 0..9999 -> tier, or -1 out of range. */
+static inline int picco_sc_tier_for_roll(int roll)
+{
+    if (roll < 0 || roll >= 10000) return -1;
+    for (int t = 0; t < PICCO_SC_TIERS; t++) {
+        if (roll < picco_sc_tier_weight(t)) return t;
+        roll -= picco_sc_tier_weight(t);
+    }
+    return -1;                    /* unreachable: weights sum 10000 */
+}
+
+static inline const char *picco_sc_symbol_name(int sym)
+{
+    static const char *const NAMES[PICCO_SC_SYMBOLS] = {
+        "DASH", "STAR", "MOON", "GEM", "BELL",
+        "COIN", "LUCK", "HEART", "KEY", "SUN",
+    };
+    if (sym < 0 || sym >= PICCO_SC_SYMBOLS) return "?";
+    return NAMES[sym];
+}
+
+static inline int picco_sc_price_ok(int32_t price)
+{
+    return price == 10 || price == 25 || price == 50 ||
+           price == 100;
+}
+
+static inline uint32_t sc_rng(picco_sc_t *g)
+{
+    uint32_t x = g->rng;
+    if (!x) x = 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g->rng = x;
+    return x;
+}
+
+static inline int sc_rand(picco_sc_t *g, int n)
+{
+    return (int)((sc_rng(g) >> 16) % (uint32_t)n);
+}
+
+static inline void picco_sc_init(picco_sc_t *g, uint32_t seed)
+{
+    memset(g, 0, sizeof(*g));
+    g->bankroll = PICCO_CASINO_START;
+    g->state = PICCO_SC_IDLE;
+    g->win_sym = -1;
+    g->price_idx = 0;             /* 10 */
+    g->rng = seed ? seed : 0x5C9A7Cu;
+}
+
+/* Generate panels consistent with the drawn tier. */
+static inline void sc_gen_panels(picco_sc_t *g)
+{
+    /* Shuffled symbol pool to pick distinct fillers from. */
+    uint8_t pool[PICCO_SC_SYMBOLS];
+    for (int i = 0; i < PICCO_SC_SYMBOLS; i++)
+        pool[i] = (uint8_t)i;
+    for (int i = PICCO_SC_SYMBOLS - 1; i > 0; i--) {
+        int j = sc_rand(g, i + 1);
+        uint8_t t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+    }
+    int n = 0;
+    if (g->tier > 0) {
+        g->win_sym = (int8_t)pool[0];
+        g->near_miss = 0;
+        for (int i = 0; i < 3; i++)
+            g->panels[n++] = pool[0];
+        for (int i = 1; i <= 6; i++)
+            g->panels[n++] = pool[i];
+    } else {
+        g->win_sym = -1;
+        /* ~60% of losers carry exactly one pair (near-miss);
+         * the rest are nine distinct symbols. */
+        g->near_miss = sc_rand(g, 100) < 60;
+        if (g->near_miss) {
+            g->panels[n++] = pool[0];
+            g->panels[n++] = pool[0];
+            for (int i = 1; i <= 7; i++)
+                g->panels[n++] = pool[i];
+        } else {
+            for (int i = 0; i < 9; i++)
+                g->panels[n++] = pool[i];
+        }
+    }
+    /* Shuffle panel positions so matches hide anywhere. */
+    for (int i = PICCO_SC_PANELS - 1; i > 0; i--) {
+        int j = sc_rand(g, i + 1);
+        uint8_t t = g->panels[i];
+        g->panels[i] = g->panels[j];
+        g->panels[j] = t;
+    }
+}
+
+/* Buy a ticket: price deducted now, prize credited on settle.
+ * Refused mid-scratch, bad price, or cant afford. */
+static inline int picco_sc_buy(picco_sc_t *g, int32_t price)
+{
+    if (g->state == PICCO_SC_SCRATCHING) return 0;
+    if (!picco_sc_price_ok(price)) return 0;
+    if (price > g->bankroll) return 0;
+    g->bankroll -= price;
+    g->wagered += price;
+    g->price = price;
+    g->tier = (int8_t)picco_sc_tier_for_roll(sc_rand(g, 10000));
+    sc_gen_panels(g);
+    g->revealed = 0;
+    g->last_prize = 0;
+    g->last_net = 0;
+    g->state = PICCO_SC_SCRATCHING;
+    return 1;
+}
+
+static inline int picco_sc_can_refill(const picco_sc_t *g)
+{
+    return g->state != PICCO_SC_SCRATCHING &&
+           g->bankroll < PICCO_CASINO_MIN_BET;
+}
+
+static inline int picco_sc_refill(picco_sc_t *g)
+{
+    if (!picco_sc_can_refill(g)) return 0;
+    g->bankroll = PICCO_CASINO_START;
+    g->refills++;
+    return 1;
+}
+
+/* Settle once every panel is open. 1 = just settled. */
+static inline int sc_settle(picco_sc_t *g)
+{
+    if (g->state != PICCO_SC_SCRATCHING) return 0;
+    if (g->revealed != (uint16_t)((1u << PICCO_SC_PANELS) - 1u))
+        return 0;
+    int32_t prize = g->price * picco_sc_tier_mult(g->tier);
+    g->last_prize = prize;
+    g->last_net = prize - g->price;
+    if (prize > 0) {
+        g->returned += prize;
+        g->bankroll = g->bankroll > 2147483647 - prize
+                          ? 2147483647
+                          : g->bankroll + prize;
+        g->wins++;
+        if (prize > g->biggest_prize) g->biggest_prize = prize;
+    }
+    g->tickets++;
+    g->state = PICCO_SC_DONE;
+    return 1;
+}
+
+/* Reveal one panel: 1 opened, 2 opened + settled, 0 already
+ * open / no live ticket, -1 bad panel. */
+static inline int picco_sc_reveal(picco_sc_t *g, int panel)
+{
+    if (panel < 0 || panel >= PICCO_SC_PANELS) return -1;
+    if (g->state != PICCO_SC_SCRATCHING) return 0;
+    if (g->revealed & (uint16_t)(1u << panel)) return 0;
+    g->revealed |= (uint16_t)(1u << panel);
+    return sc_settle(g) ? 2 : 1;
+}
+
+/* REVEAL ALL: 2 settled, 0 no live ticket. */
+static inline int picco_sc_reveal_all(picco_sc_t *g)
+{
+    if (g->state != PICCO_SC_SCRATCHING) return 0;
+    g->revealed = (uint16_t)((1u << PICCO_SC_PANELS) - 1u);
+    return sc_settle(g) ? 2 : 0;
+}
+
+static inline int picco_sc_revealed_count(const picco_sc_t *g)
+{
+    int n = 0;
+    for (int i = 0; i < PICCO_SC_PANELS; i++)
+        if (g->revealed & (uint16_t)(1u << i)) n++;
+    return n;
+}
+
+/* Revealed count of one symbol (UI match tease). */
+static inline int picco_sc_symbol_shown(const picco_sc_t *g, int sym)
+{
+    int n = 0;
+    for (int i = 0; i < PICCO_SC_PANELS; i++)
+        if ((g->revealed & (uint16_t)(1u << i)) &&
+            g->panels[i] == sym)
+            n++;
+    return n;
+}
+
+/* Save pack/unpack: versioned, checksummed, range-checked.
+ * "SC" v1: header + 12 i32 + panels + tail. A mid-scratch
+ * ticket resumes with the same panels/reveals and settles
+ * exactly once. */
+static inline int picco_sc_pack(const picco_sc_t *g, uint8_t *buf,
+                                int cap)
+{
+    int need = 4 + 4 * 12 + PICCO_SC_PANELS + 10 + 1;
+    if (cap < need) return 0;
+    int o = 0;
+    buf[o++] = 'S'; buf[o++] = 'C'; buf[o++] = 1; buf[o++] = 0;
+    bj_put32(buf, &o, g->bankroll);
+    bj_put32(buf, &o, g->price);
+    bj_put32(buf, &o, g->last_prize);
+    bj_put32(buf, &o, g->last_net);
+    bj_put32(buf, &o, g->tickets);
+    bj_put32(buf, &o, g->wins);
+    bj_put32(buf, &o, g->refills);
+    bj_put32(buf, &o, g->biggest_prize);
+    bj_put32(buf, &o, (int32_t)g->rng);
+    bj_put32(buf, &o, (int32_t)(g->wagered & 0xFFFFFFFF));
+    bj_put32(buf, &o, (int32_t)((uint64_t)g->wagered >> 32));
+    bj_put32(buf, &o, (int32_t)(g->returned & 0xFFFFFFFF));
+    /* returned high word rides in the tail spare below */
+    for (int i = 0; i < PICCO_SC_PANELS; i++)
+        buf[o++] = g->panels[i];
+    buf[o++] = (uint8_t)g->state;
+    buf[o++] = (uint8_t)g->tier;
+    buf[o++] = (uint8_t)g->win_sym;
+    buf[o++] = (uint8_t)g->near_miss;
+    buf[o++] = (uint8_t)g->price_idx;
+    buf[o++] = (uint8_t)(g->revealed & 0xFF);
+    buf[o++] = (uint8_t)(g->revealed >> 8);
+    buf[o++] = (uint8_t)(((uint64_t)g->returned >> 32) & 0xFF);
+    buf[o++] = (uint8_t)(((uint64_t)g->returned >> 40) & 0xFF);
+    buf[o++] = (uint8_t)(((uint64_t)g->returned >> 48) & 0xFF);
+    uint8_t sum = 0;
+    for (int i = 0; i < o; i++) sum = (uint8_t)(sum + buf[i] * 31);
+    buf[o++] = sum;
+    return o;
+}
+
+static inline int picco_sc_unpack(picco_sc_t *g, const uint8_t *buf,
+                                  int len)
+{
+    int need = 4 + 4 * 12 + PICCO_SC_PANELS + 10 + 1;
+    if (len != need) return 0;
+    if (buf[0] != 'S' || buf[1] != 'C' || buf[2] != 1) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < len - 1; i++)
+        sum = (uint8_t)(sum + buf[i] * 31);
+    if (sum != buf[len - 1]) return 0;
+    picco_sc_t t;
+    memset(&t, 0, sizeof(t));
+    int o = 4;
+    t.bankroll = bj_get32(buf, &o);
+    t.price = bj_get32(buf, &o);
+    t.last_prize = bj_get32(buf, &o);
+    t.last_net = bj_get32(buf, &o);
+    t.tickets = bj_get32(buf, &o);
+    t.wins = bj_get32(buf, &o);
+    t.refills = bj_get32(buf, &o);
+    t.biggest_prize = bj_get32(buf, &o);
+    t.rng = (uint32_t)bj_get32(buf, &o);
+    uint32_t wlo = (uint32_t)bj_get32(buf, &o);
+    uint32_t whi = (uint32_t)bj_get32(buf, &o);
+    uint32_t rlo = (uint32_t)bj_get32(buf, &o);
+    t.wagered = (int64_t)(((uint64_t)whi << 32) | wlo);
+    for (int i = 0; i < PICCO_SC_PANELS; i++)
+        t.panels[i] = buf[o++];
+    t.state = (int8_t)buf[o++];
+    t.tier = (int8_t)buf[o++];
+    t.win_sym = (int8_t)buf[o++];
+    t.near_miss = (int8_t)buf[o++];
+    t.price_idx = (int8_t)buf[o++];
+    t.revealed = (uint16_t)(buf[o] | (buf[o + 1] << 8));
+    o += 2;
+    uint64_t rhi = (uint64_t)buf[o] | ((uint64_t)buf[o + 1] << 8) |
+                   ((uint64_t)buf[o + 2] << 16);
+    o += 3;
+    t.returned = (int64_t)((rhi << 32) | rlo);
+    if (t.bankroll < 0 || t.state < 0 || t.state > 2 ||
+        t.tier < 0 || t.tier >= PICCO_SC_TIERS ||
+        t.win_sym < -1 || t.win_sym >= PICCO_SC_SYMBOLS ||
+        t.near_miss < 0 || t.near_miss > 1 ||
+        t.price_idx < 0 || t.price_idx > 3 ||
+        (t.revealed & (uint16_t)~((1u << PICCO_SC_PANELS) - 1u)) ||
+        t.wagered < 0 || t.returned < 0)
+        return 0;
+    if (t.state != PICCO_SC_IDLE && !picco_sc_price_ok(t.price))
+        return 0;
+    if (t.state == PICCO_SC_IDLE && t.price != 0 &&
+        !picco_sc_price_ok(t.price))
+        return 0;
+    for (int i = 0; i < PICCO_SC_PANELS; i++)
+        if (t.panels[i] >= PICCO_SC_SYMBOLS) return 0;
+    /* Panels must agree with the tier (no forged winners). */
+    if (t.state != PICCO_SC_IDLE) {
+        int cnt[PICCO_SC_SYMBOLS] = {0};
+        for (int i = 0; i < PICCO_SC_PANELS; i++)
+            cnt[t.panels[i]]++;
+        int best = 0;
+        for (int i = 0; i < PICCO_SC_SYMBOLS; i++)
+            if (cnt[i] > best) best = cnt[i];
+        if (t.tier == 0) {
+            if (best > 2 || t.win_sym != -1) return 0;
+            if (t.near_miss != (best == 2)) return 0;
+        } else {
+            if (t.win_sym < 0 || cnt[t.win_sym] != 3) return 0;
+            if (best != 3) return 0;
+        }
+        /* A fully revealed ticket must already be settled. */
+        if (t.state == PICCO_SC_SCRATCHING &&
+            t.revealed == (uint16_t)((1u << PICCO_SC_PANELS) - 1u))
+            return 0;
+    }
+    *g = t;
+    return 1;
+}

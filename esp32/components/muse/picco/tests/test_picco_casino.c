@@ -1784,6 +1784,151 @@ int main(void)
     }
 
 
+    /* ─── Scratch cards: match-3 ticket, exact RTP table ─── */
+    {
+        /* Prize table: weights per 10000, RTP exactly 87.5%. */
+        int wsum = 0; long rsum = 0;
+        for (int i = 0; i < PICCO_SC_TIERS; i++) {
+            wsum += picco_sc_tier_weight(i);
+            rsum += (long)picco_sc_tier_weight(i) *
+                    picco_sc_tier_mult(i);
+        }
+        CHECK(wsum == 10000);
+        CHECK(rsum == 8750);          /* 87.5% RTP exact */
+        CHECK(picco_sc_tier_mult(0) == 0);
+        CHECK(picco_sc_tier_mult(PICCO_SC_TIERS - 1) == 500);
+        CHECK(picco_sc_tier_weight(-1) == 0);
+        CHECK(picco_sc_tier_mult(99) == 0);
+        /* Roll boundaries map to tiers. */
+        CHECK(picco_sc_tier_for_roll(0) == 0);
+        CHECK(picco_sc_tier_for_roll(7947) == 0);
+        CHECK(picco_sc_tier_for_roll(7948) == 1);   /* 1x */
+        CHECK(picco_sc_tier_for_roll(9999) == PICCO_SC_TIERS - 1);
+        CHECK(picco_sc_tier_for_roll(10000) == -1);
+        CHECK(picco_sc_tier_for_roll(-1) == -1);
+
+        picco_sc_t g; picco_sc_init(&g, 777);
+        CHECK(g.state == PICCO_SC_IDLE);
+        CHECK(g.bankroll == PICCO_CASINO_START);
+        CHECK(!picco_sc_buy(&g, 15));        /* not a price */
+        CHECK(!picco_sc_buy(&g, 0));
+        g.bankroll = 90;
+        CHECK(!picco_sc_buy(&g, 100));       /* cant afford */
+        CHECK(g.bankroll == 90 && g.tickets == 0);
+        CHECK(picco_sc_buy(&g, 50));
+        CHECK(g.state == PICCO_SC_SCRATCHING);
+        CHECK(g.bankroll == 40 && g.wagered == 50);
+        CHECK(g.price == 50 && g.revealed == 0);
+        CHECK(!picco_sc_buy(&g, 10));        /* finish this first */
+        /* Ticket panels consistent with its tier. */
+        int cnt[PICCO_SC_SYMBOLS] = {0};
+        for (int i = 0; i < 9; i++) {
+            CHECK(g.panels[i] < PICCO_SC_SYMBOLS);
+            cnt[g.panels[i]]++;
+        }
+        int best = 0, best_sym = -1;
+        for (int i = 0; i < PICCO_SC_SYMBOLS; i++)
+            if (cnt[i] > best) { best = cnt[i]; best_sym = i; }
+        if (g.tier == 0) {
+            CHECK(best <= 2);
+            CHECK(g.near_miss == (best == 2));
+        } else {
+            CHECK(best == 3 && best_sym == g.win_sym);
+        }
+        /* Reveal one by one; settle exactly once at the end. */
+        int32_t bank0 = g.bankroll;
+        for (int i = 0; i < 8; i++) {
+            CHECK(picco_sc_reveal(&g, i) == 1);
+            CHECK(g.state == PICCO_SC_SCRATCHING);
+            CHECK(g.bankroll == bank0);       /* no early credit */
+        }
+        CHECK(picco_sc_reveal(&g, 0) == 0);   /* already open */
+        CHECK(picco_sc_reveal(&g, 9) == -1);
+        CHECK(picco_sc_reveal(&g, -1) == -1);
+        CHECK(picco_sc_reveal(&g, 8) == 2);   /* settles */
+        CHECK(g.state == PICCO_SC_DONE);
+        int32_t prize = 50 * picco_sc_tier_mult(g.tier);
+        CHECK(g.last_prize == prize);
+        CHECK(g.last_net == prize - 50);
+        CHECK(g.bankroll == bank0 + prize);
+        CHECK(g.returned == prize && g.tickets == 1);
+        CHECK(g.wins == (g.tier > 0));
+        /* No double settle. */
+        CHECK(picco_sc_reveal(&g, 8) == 0);
+        CHECK(picco_sc_reveal_all(&g) == 0);
+        CHECK(g.bankroll == bank0 + prize && g.tickets == 1);
+
+        /* Reveal-all settles a fresh ticket in one tap. */
+        g.bankroll = 1000;
+        CHECK(picco_sc_buy(&g, 10));
+        CHECK(picco_sc_reveal(&g, 4) == 1);
+        CHECK(picco_sc_reveal_all(&g) == 2);
+        CHECK(g.revealed == 0x1FF && g.state == PICCO_SC_DONE);
+        CHECK(g.tickets == 2);
+
+        /* Generation over many tickets: winners match 3, losers
+         * never do, near-miss flag honest, sim RTP near table. */
+        picco_sc_t sim; picco_sc_init(&sim, 20261221);
+        sim.bankroll = 2000000000;
+        int near = 0, losses = 0;
+        for (int t = 0; t < 40000; t++) {
+            CHECK(picco_sc_buy(&sim, 10));
+            int c2[PICCO_SC_SYMBOLS] = {0};
+            for (int i = 0; i < 9; i++) c2[sim.panels[i]]++;
+            int b2 = 0;
+            for (int i = 0; i < PICCO_SC_SYMBOLS; i++)
+                if (c2[i] > b2) b2 = c2[i];
+            if (sim.tier == 0) {
+                CHECK(b2 <= 2);
+                losses++;
+                if (sim.near_miss) { CHECK(b2 == 2); near++; }
+            } else {
+                CHECK(b2 == 3 && c2[sim.win_sym] == 3);
+            }
+            CHECK(picco_sc_reveal_all(&sim) == 2);
+        }
+        double rtp = (double)sim.returned / (double)sim.wagered;
+        CHECK(rtp > 0.80 && rtp < 0.95);
+        CHECK(losses > 0 && near > losses / 3); /* near-miss common */
+        CHECK(sim.tickets == 40000);
+
+        /* Refill only when broke and no live ticket. */
+        picco_sc_t r; picco_sc_init(&r, 5);
+        CHECK(!picco_sc_refill(&r));
+        r.bankroll = 5;
+        CHECK(picco_sc_can_refill(&r));
+        CHECK(picco_sc_refill(&r));
+        CHECK(r.bankroll == PICCO_CASINO_START && r.refills == 1);
+        CHECK(picco_sc_buy(&r, 100));
+        r.bankroll = 0;
+        CHECK(!picco_sc_can_refill(&r));      /* live ticket first */
+        CHECK(!picco_sc_refill(&r));
+
+        /* Save roundtrip mid-scratch resumes exactly, settles once. */
+        picco_sc_t s2; picco_sc_init(&s2, 999);
+        s2.bankroll = 500;
+        CHECK(picco_sc_buy(&s2, 25));
+        picco_sc_reveal(&s2, 0);
+        picco_sc_reveal(&s2, 4);
+        uint8_t buf[PICCO_SC_SAVE_MAX];
+        int len = picco_sc_pack(&s2, buf, sizeof(buf));
+        CHECK(len > 0 && len <= PICCO_SC_SAVE_MAX);
+        picco_sc_t h; memset(&h, 0xAA, sizeof(h));
+        CHECK(picco_sc_unpack(&h, buf, len));
+        CHECK(h.state == PICCO_SC_SCRATCHING && h.price == 25);
+        CHECK(h.revealed == s2.revealed && h.tier == s2.tier);
+        CHECK(memcmp(h.panels, s2.panels, 9) == 0);
+        CHECK(h.bankroll == s2.bankroll);
+        int32_t hb = h.bankroll;
+        CHECK(picco_sc_reveal_all(&h) == 2);
+        CHECK(h.bankroll == hb + h.last_prize);
+        CHECK(picco_sc_reveal_all(&h) == 0);
+        buf[10] ^= 0xFF;
+        CHECK(!picco_sc_unpack(&h, buf, len));
+        CHECK(!picco_sc_unpack(&h, buf, len - 1));
+    }
+
+
     if (fails) { printf("%d FAILURES\n", fails); return 1; }
     printf("all casino tests passed\n");
     return 0;
