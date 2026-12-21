@@ -14,6 +14,16 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Solver/orientation tables are ~24 KB: PSRAM on device, never internal
+ * RAM (they starved muse_ui_start's internal UI-task stack, boot loop
+ * 2026-12-21). Host tests get plain statics. */
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define PICCO_PENT_EXT EXT_RAM_BSS_ATTR
+#else
+#define PICCO_PENT_EXT
+#endif
+
 #define PICCO_PENT_PIECES 12
 #define PICCO_PENT_BOARDS 6
 #define PICCO_PENT_MAXR 8
@@ -67,7 +77,7 @@ typedef struct {
 
 /* ── Orientations (generated once, deduped) ──────────────────── */
 static int8_t s_pent_ori_n[PICCO_PENT_PIECES];
-static int8_t s_pent_ori_cells[PICCO_PENT_PIECES][8][5][2];
+static PICCO_PENT_EXT int8_t s_pent_ori_cells[PICCO_PENT_PIECES][8][5][2];
 static int8_t s_pent_ori_w[PICCO_PENT_PIECES][8];
 static int8_t s_pent_ori_h[PICCO_PENT_PIECES][8];
 static int s_pent_ori_ready = 0;
@@ -324,11 +334,11 @@ static int picco_pent_solved_count(const picco_pent_t *g)
 
 /* ── Exact-cover solver (MRV over placement masks) ───────────── */
 #define PICCO_PENT_PL_MAX 2200
-static uint64_t s_pent_pl_mask[PICCO_PENT_PL_MAX];
-static uint16_t s_pent_pl_meta[PICCO_PENT_PL_MAX]; /* ori|r|c packed */
+static PICCO_PENT_EXT uint64_t s_pent_pl_mask[PICCO_PENT_PL_MAX];
+static PICCO_PENT_EXT uint16_t s_pent_pl_meta[PICCO_PENT_PL_MAX]; /* ori|r|c packed */
 static int16_t s_pent_pl_start[PICCO_PENT_PIECES + 1];
 static int s_pent_pl_n;
-static int s_pent_idx[PICCO_PENT_MAXR][PICCO_PENT_MAXC];
+static PICCO_PENT_EXT int s_pent_idx[PICCO_PENT_MAXR][PICCO_PENT_MAXC];
 static int s_pent_nodes;
 static int8_t s_pent_sol_piece[PICCO_PENT_PIECES];
 static int8_t s_pent_sol_ori[PICCO_PENT_PIECES];

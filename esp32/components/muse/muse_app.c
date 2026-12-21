@@ -151,7 +151,10 @@ void muse_app_run(const muse_board_t *board)
 #if CONFIG_MUSE_VIDEO_WIFI
     muse_video_wifi_start();
 #endif
-    ESP_ERROR_CHECK(muse_ui_start());
+    /* Never abort on UI start: a boot loop helps nobody and safe mode
+     * hits the same path. Log and keep going so Link/OTA can recover. */
+    esp_err_t ui_rc = muse_ui_start();
+    if (ui_rc != ESP_OK) ESP_LOGE(TAG, "UI start failed (%s); continuing without UI", esp_err_to_name(ui_rc));
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     /* After muse_ui_start(): ST7701S 9-bit SPI init bit-bangs and releases
      * GPIO41/48 during display_start(), so SX1262 SPI3_HOST claims them after. */

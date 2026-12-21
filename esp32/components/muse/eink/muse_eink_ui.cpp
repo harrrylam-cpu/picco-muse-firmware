@@ -33,6 +33,7 @@
 
 #include <EInkDisplay.h>
 #include <atomic>
+#include <new>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -1346,7 +1347,16 @@ extern "C" esp_err_t muse_ui_start(void)
     if (s_board_rendering && s_board_rendering->begin) s_board_rendering->begin(&s_display);
 
     layout();
-    static App app(target, target.deviceContext());
+    /* App carries the 416-entry handler table (~10 KB): PSRAM, not
+     * internal RAM, which the UI task stack below needs (boot loop
+     * 2026-12-21: ESP_ERR_NO_MEM in muse_ui_start). */
+    static App *app_storage = nullptr;
+    if (!app_storage) {
+        void *mem = heap_caps_calloc(1, sizeof(App), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!mem) return ESP_ERR_NO_MEM;
+        app_storage = new (mem) App(target, target.deviceContext());
+    }
+    App &app = *app_storage;
     g_app = &app;
     app.setScreen(root_screen, nullptr);
     app.on(ACTION_MUSE, on_muse);
@@ -1358,12 +1368,24 @@ extern "C" esp_err_t muse_ui_start(void)
     app.on(ACTION_HUB_HOME, on_hub_home);
 #endif
 
-    /* Internal RAM: Settings' handlers write NVS, which turns the cache off. */
-    if (xTaskCreatePinnedToCoreWithCaps(ui_task, "muse_eink", 16384, NULL, MUSE_UI_PRIORITY, &s_task, MUSE_UI_CORE,
-                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS ||
+    /* Internal RAM: Settings' handlers write NVS, which turns the cache off.
+     * Smaller-stack fallbacks so a tight heap degrades instead of
+     * boot-looping (2026-12-21). */
+    ESP_LOGI(TAG, "UI start: free internal %u, largest %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    bool ui_ok = false;
+    for (uint32_t stack : {16384u, 12288u, 10240u}) {
+        if (xTaskCreatePinnedToCoreWithCaps(ui_task, "muse_eink", stack, NULL, MUSE_UI_PRIORITY, &s_task,
+                                            MUSE_UI_CORE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS) {
+            if (stack != 16384u) ESP_LOGW(TAG, "UI task on reduced stack %u", (unsigned)stack);
+            ui_ok = true;
+            break;
+        }
+    }
+    if (!ui_ok ||
         xTaskCreatePinnedToCore(touch_task, "muse_touch", 3072, NULL, MUSE_UI_PRIORITY + 1, &s_touch_task,
-                                MUSE_UI_CORE) !=
-            pdPASS) {
+                                MUSE_UI_CORE) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     s_ready = true;

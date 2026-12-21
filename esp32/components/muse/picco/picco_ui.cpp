@@ -2940,7 +2940,7 @@ static int s_set_focus = 0;
 static int s_set_group = 0;   /* Settings group: Display/Reading/Sync/About */
 static const int SET_GROUP_ROWS[4][8] = {
     {SET_SIZE, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END,
-     SET_SLEEP, SET_DARK, SET_ANIM, SET_REFRESH},          /* Display */
+     SET_SLEEP, SET_DARK, SET_REFRESH, -1},                /* Display */
     {SET_FONT, SET_SPACING, SET_MARGINS, SET_LANDSCAPE,
      SET_ZONES, SET_ORDER, -1, -1},                        /* Reading */
     {SET_SYNC_PAGE, SET_UPDATES, SET_DIAG, -1, -1, -1, -1, -1}, /* Sync */
@@ -3095,9 +3095,12 @@ static int s_pet_frame = 0;
  * pose/sparkle 8) so fr*22-style scene math can never overflow. */
 static void pet_frame_advance(void)
 {
-    if (++s_pet_frame >= 1000008) s_pet_frame = 0;
+    /* Harry 2026-12-21: stop dash animations (character/packs/icons)
+     * to save RAM/DMA; games keep their motion. s_pet_frame stays 0,
+     * so every dash render is the same static cute pose and taps do
+     * not change pose/blink/bob/sparkle. */
 }
-static int64_t s_pet_next_us = 0;
+
 /* SD animation pack (/sdcard/dash-anim/<pack>/NNN.png), streamed one
  * frame at a time; empty name = vector dash. Own NVS key. */
 static char s_anim_pack[PICCO_ANIM_NAME_MAX];
@@ -8496,7 +8499,7 @@ static void anim_scan_packs(void)
     }
 }
 
-static bool anim_load_pack(void)
+static bool __attribute__((unused)) anim_load_pack(void)
 {
     if (!s_anim_pack[0]) { s_anim_frame_count = 0; s_anim_loaded[0] = '\0'; return false; }
     /* Card out (USB drive mode / pulled): vector dash for now, and
@@ -8579,7 +8582,7 @@ static bool anim_load_pack(void)
  * the same render, and a per-size cache re-decoded the PNG on
  * every size switch, three times a redraw. */
 #define ANIM_CANON_PX 144
-static const uint8_t *anim_frame_bw1(void)
+static const uint8_t *__attribute__((unused)) anim_frame_bw1(void)
 {
     const int w = ANIM_CANON_PX, h = ANIM_CANON_PX;
     if (!anim_load_pack()) return nullptr;
@@ -8709,25 +8712,12 @@ static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
                 (int16_t)(u / 2 > 0 ? u / 2 : 1)}, lgray);
 }
 
-/* Hero dash: SD pack frame when one is picked and decodes, else the
- * vector anime dash. Footprint 12u square. */
+/* Hero dash: static vector dash only (Harry 2026-12-21 stopped SD
+ * animation packs - their PNG decode loop starved DMA). Footprint
+ * 12u square. */
 static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
 {
     if (u < 1) return;
-    int w = 12 * u, h = 12 * u;
-    const uint8_t *bw1 = anim_frame_bw1();
-    if (bw1) {
-        freeink::ui::BitmapRef bmp;
-        bmp.data = bw1;
-        bmp.width = ANIM_CANON_PX;
-        bmp.height = ANIM_CANON_PX;
-        bmp.format = freeink::ui::BitmapFormat::BW1;
-        bmp.progmem = false;
-        screen.frame().target().bitmap(
-            Rect{(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h}, bmp,
-            freeink::ui::BitmapMode::Stretch);
-        return;
-    }
     draw_dash_anime(screen, x, y, u, m);
 }
 
@@ -50465,18 +50455,8 @@ static bool hub_tick_inner(void)
                 return true;
         }
     }
-    if (s_active && (s_page == HUB_HOME || s_page == HUB_ASSIST || s_page == HUB_PET ||
-                     s_page == HUB_LOCK) && now_us > s_pet_next_us) {
-        /* Longer idle animation: 8-beat pose cycle at ~1.2 s a beat
-         * (SD packs tick at their own fps). E-ink partial refresh
-         * each beat; Harry said battery is not a concern. */
-        int64_t step = s_anim_pack[0] && anim_load_pack()
-                           ? (int64_t)picco_anim_frame_ms(&s_anim_cfg) * 1000
-                           : (s_page == HUB_ASSIST ? 900000 : 1200000);
-        s_pet_next_us = now_us + step;
-        pet_frame_advance();
-        return true;
-    }
+    /* No periodic dash animation tick (Harry 2026-12-21): dash is
+     * static, redrawn only when the screen state changes. */
     if (s_active && make_visible_thumbs(3)) return true;
     if (s_active && s_page == HUB_PAIR) {
         picco_pair_status_t ps = {};
