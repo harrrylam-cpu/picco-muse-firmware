@@ -10730,9 +10730,9 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (row == 10 && s_page != HUB_LOCK && s_page != HUB_SLEEP &&
         s_page != HUB_POMO && s_page != HUB_DAILY &&
         s_page != HUB_ASSIST && s_page != HUB_REDDIT &&
-        s_page != HUB_PIANO)
+        s_page != HUB_PIANO && s_page != HUB_CR)
         return;   /* end-card blocker row; real row-10 buttons dispatch
-                   * by page (Reddit Doomscroll was dead without this) */
+                   * by page (Reddit Doomscroll, Craps REFILL) */
     if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
         s_set_group = row;
         s_set_focus = SET_GROUP_ROWS[row][0];
