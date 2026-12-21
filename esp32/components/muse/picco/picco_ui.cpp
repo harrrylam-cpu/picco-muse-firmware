@@ -65,6 +65,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_brain.h"
 #include "picco_hex.h"
 #include "picco_factory.h"
+#include "picco_street.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -259,6 +260,7 @@ enum HubPage {
     HUB_BRAIN,     /* Brain Training daily workout landscape (Play + Apps) */
     HUB_HEX,       /* Hex Settlers island landscape (Play + Apps) */
     HUB_FACTORY,   /* Factory automation landscape (Play + Apps) */
+    HUB_STREET,    /* Street RPG landscape (Play + Apps) */
 };
 
 enum KbTarget {
@@ -1977,6 +1979,18 @@ static void fac_pause(void);
 static void fac_action(int row);
 static bool fac_tick(void);
 static void render_factory(Screen &screen);
+
+/* Street RPG (landscape): logic in picco_street.h. */
+static EXT_RAM_BSS_ATTR picco_street_t s_st;
+static bool s_st_started = false;
+static bool s_st_no_save = false;
+static bool s_st_new_sure = false;
+static char s_st_msg[64] = "";
+static char s_st_log[3][64] = {"", "", ""};
+static void open_street(void);
+static void st_pause(void);
+static void st_action(int row);
+static void render_street(Screen &screen);
 
 /* Casino + Blackjack (landscape): logic/bankroll in picco_casino.h. */
 static EXT_RAM_BSS_ATTR picco_bj_t s_bj;
@@ -9058,6 +9072,10 @@ static void scan_apps_inner(void)
     fac.path[0] = '\0';
     strlcpy(fac.name, "Factory", sizeof(fac.name));
     strlcpy(fac.type, "factory", sizeof(fac.type));
+    AppEntry &strt = s_apps[s_app_count++];
+    strt.path[0] = '\0';
+    strlcpy(strt.name, "Street RPG", sizeof(strt.name));
+    strlcpy(strt.type, "street", sizeof(strt.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -9367,6 +9385,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "brain") == 0) { open_brain(); return true; }
     if (builtin && strcmp(s_apps[i].type, "hex") == 0) { open_hex(); return true; }
     if (builtin && strcmp(s_apps[i].type, "factory") == 0) { open_factory(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "street") == 0) { open_street(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -9611,6 +9630,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "brain") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "hex") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "factory") == 0) return PICCO_ICON_STAR;
+    if (strcmp(type, "street") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "words") == 0) return PICCO_ICON_STAR;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_FACE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -10413,6 +10433,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_BRAIN) { brain_action(row); return; }
     if (s_page == HUB_HEX) { hex_action(row); return; }
     if (s_page == HUB_FACTORY) { fac_action(row); return; }
+    if (s_page == HUB_STREET) { st_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -16459,7 +16480,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 41
+#define PLAY_ROW_COUNT 42
 #define PLAY_PER_PAGE 7
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -16503,8 +16524,9 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"brain", "Brain Training", "Daily workout with dash"},
     {"hex", "Hex Settlers", "Island vs 3 dash, first to 10"},
     {"factory", "Factory", "Miners, belts, contracts"},
+    {"street", "Street RPG", "Train, work, spar, quests"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -16707,6 +16729,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "factory") == 0) {
         hub_child_used(type, "Factory", HUB_PLAY, "play", "Play");
         open_factory(); return true;
+    }
+    if (strcmp(type, "street") == 0) {
+        hub_child_used(type, "Street RPG", HUB_PLAY, "play", "Play");
+        open_street(); return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -18256,7 +18282,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); casino_pause();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -18723,7 +18749,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_STREET: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -39044,6 +39070,499 @@ static void render_factory(Screen &screen)
 }
 
 
+/* ─── Street RPG, landscape ────────────────────────────────────────
+ * Harry's pick: Hobowars-style text RPG, generic and friendly.
+ * Dash roams six places, taps big actions (train/work/busk/
+ * study/fight/rest), spars rival dash turn by turn, buys gear,
+ * finishes quests, sleeps to refill energy. Nobody dies: losing
+ * wakes dash at the clinic. Rows: 0 main coord-mapped panel
+ * 2 primary 3 sleep 4 new 11 exit (row 10 avoided). */
+#define ST_LU 238                 /* locations column */
+#define ST_AU 502                 /* actions column */
+#define ST_TOP 54
+
+static void st_log_push(const char *m)
+{
+    strlcpy(s_st_log[2], s_st_log[1], sizeof(s_st_log[2]));
+    strlcpy(s_st_log[1], s_st_log[0], sizeof(s_st_log[1]));
+    strlcpy(s_st_log[0], m, sizeof(s_st_log[0]));
+    strlcpy(s_st_msg, m, sizeof(s_st_msg));
+}
+
+static void st_save(void)
+{
+    if (s_st_no_save || !s_st_started) return;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_ST_SAVE_MAX];
+        int len = picco_street_pack(&s_st, buf, sizeof(buf));
+        if (len > 0)
+            err = nvs_set_blob(h, "st_bd", buf, (size_t)len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK)
+        ESP_LOGW("picco.hub", "street save failed: %s",
+                 esp_err_to_name(err));
+}
+
+static void st_pause(void) { st_save(); }
+
+static void st_status_msg(void)
+{
+    char buf[64];
+    if (s_st.in_combat)
+        snprintf(buf, sizeof(buf), "%s HP %d - YOUR MOVE",
+                 PICCO_ST_FOE_NAMES[s_st.foe], (int)s_st.foe_hp);
+    else if (s_st.in_shop)
+        snprintf(buf, sizeof(buf), "SHOP - CASH %d - TAP GEAR",
+                 (int)s_st.cash);
+    else
+        snprintf(buf, sizeof(buf), "DAY %d AT %s - TAP AN ACTION",
+                 (int)s_st.day, PICCO_ST_LOC_NAMES[s_st.loc]);
+    strlcpy(s_st_msg, buf, sizeof(s_st_msg));
+}
+
+/* Turn the logic report into one log line (tet glyphs only). */
+static void st_report_msg(void)
+{
+    char buf[64];
+    switch (s_st.last_event) {
+    case PICCO_ST_EV_EXPLORE:
+        snprintf(buf, sizeof(buf), "EXPLORED - CASH %d XP %d HP %d",
+                 (int)s_st.last_cash, (int)s_st.last_xp,
+                 (int)s_st.last_hp);
+        break;
+    case PICCO_ST_EV_WORK:
+        snprintf(buf, sizeof(buf), "WORK DONE - CASH %d XP %d",
+                 (int)s_st.last_cash, (int)s_st.last_xp);
+        break;
+    case PICCO_ST_EV_TRAIN:
+        snprintf(buf, sizeof(buf), "TRAINED - STR %d DEF %d XP %d",
+                 (int)s_st.str, (int)s_st.def, (int)s_st.last_xp);
+        break;
+    case PICCO_ST_EV_HEAL:
+        snprintf(buf, sizeof(buf), "HEALED %d HP - PAID %d",
+                 (int)s_st.last_hp, -(int)s_st.last_cash);
+        break;
+    case PICCO_ST_EV_REST:
+        snprintf(buf, sizeof(buf), "RESTED - HP %d", (int)s_st.last_hp);
+        break;
+    case PICCO_ST_EV_FIGHT_START:
+        snprintf(buf, sizeof(buf), "%s WANTS TO SPAR",
+                 PICCO_ST_FOE_NAMES[s_st.foe]);
+        break;
+    case PICCO_ST_EV_HIT:
+        snprintf(buf, sizeof(buf), "HIT %d - TOOK %d",
+                 (int)s_st.last_dmg, (int)s_st.last_taken);
+        break;
+    case PICCO_ST_EV_MISS:
+        snprintf(buf, sizeof(buf), "MISSED - TOOK %d",
+                 (int)s_st.last_taken);
+        break;
+    case PICCO_ST_EV_GUARD:
+        snprintf(buf, sizeof(buf), "GUARDED - TOOK %d",
+                 (int)s_st.last_taken);
+        break;
+    case PICCO_ST_EV_FLEE:
+        snprintf(buf, sizeof(buf), "GOT AWAY CLEAN");
+        break;
+    case PICCO_ST_EV_WIN:
+        snprintf(buf, sizeof(buf), "WON - CASH %d XP %d",
+                 (int)s_st.last_cash, (int)s_st.last_xp);
+        break;
+    case PICCO_ST_EV_LOSE:
+        snprintf(buf, sizeof(buf), "WOKE AT CLINIC - FEE %d",
+                 -(int)s_st.last_cash);
+        break;
+    case PICCO_ST_EV_SLEEP:
+        snprintf(buf, sizeof(buf), "DAY %d - ENERGY FULL",
+                 (int)s_st.day);
+        break;
+    case PICCO_ST_EV_SHOP:
+        snprintf(buf, sizeof(buf), "SHOP - TAP GEAR TO BUY");
+        break;
+    case PICCO_ST_EV_BUY:
+        snprintf(buf, sizeof(buf), "BOUGHT GEAR - PAID %d",
+                 -(int)s_st.last_cash);
+        break;
+    case PICCO_ST_EV_QUEST:
+        snprintf(buf, sizeof(buf), "QUEST DONE - CASH %d",
+                 (int)s_st.last_cash);
+        break;
+    case PICCO_ST_EV_LEVEL:
+        snprintf(buf, sizeof(buf), "LEVEL %d - FULLY RESTED",
+                 (int)s_st.level);
+        break;
+    default:
+        st_status_msg();
+        return;
+    }
+    st_log_push(buf);
+}
+
+static void st_new_game(void)
+{
+    picco_street_init(&s_st,
+                      (uint32_t)esp_timer_get_time() ^ 0x57EE7u);
+    s_st_started = true;
+    s_st_new_sure = false;
+    memset(s_st_log, 0, sizeof(s_st_log));
+    st_log_push("NEW DAY - EXPLORE THE CITY");
+    st_save();
+    request_draw();
+}
+
+static void open_street(void)
+{
+    /* Load retried on entry, like Factory: a load hiccup must not
+     * let RAM defaults overwrite a stored hero. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[PICCO_ST_SAVE_MAX];
+        size_t len = sizeof(buf);
+        esp_err_t e2 = nvs_get_blob(h, "st_bd", buf, &len);
+        nvs_close(h);
+        if (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) {
+            s_st_no_save = false;
+            if (!s_st_started && e2 == ESP_OK &&
+                picco_street_unpack(&s_st, buf, (int)len)) {
+                s_st_started = true;
+                st_status_msg();
+            }
+        } else {
+            s_st_no_save = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_st_no_save = false;
+    } else {
+        s_st_no_save = true;
+    }
+    if (!s_st_started) {
+        picco_street_init(&s_st,
+                          (uint32_t)esp_timer_get_time() ^ 0x57EE7u);
+        s_st_started = true;
+        st_log_push("NEW DAY - EXPLORE THE CITY");
+        st_save();
+    } else if (!s_st_msg[0]) {
+        st_status_msg();
+    }
+    enter_page(HUB_STREET);
+}
+
+static void st_do_action(int act)
+{
+    s_st_new_sure = false;
+    if (picco_street_action(&s_st, act)) {
+        st_report_msg();
+        st_save();
+    } else if (s_st.loc == PICCO_ST_CLINIC && act == 0 &&
+               s_st.hp >= s_st.maxhp) {
+        st_log_push("ALREADY FULL HP");
+    } else if (s_st.loc == PICCO_ST_CLINIC && act == 0) {
+        st_log_push("HEALING COSTS CASH - WORK FIRST");
+    } else {
+        st_log_push("TIRED - SLEEP TO REFILL ENERGY");
+    }
+    request_draw();
+}
+
+static void st_do_combat(int move)
+{
+    s_st_new_sure = false;
+    if (picco_street_combat(&s_st, move)) {
+        st_report_msg();
+        st_save();
+    } else {
+        st_status_msg();
+    }
+    request_draw();
+}
+
+static void st_do_buy(int slot)
+{
+    s_st_new_sure = false;
+    if (picco_street_buy(&s_st, slot)) {
+        if (slot == 4) st_status_msg();
+        else st_report_msg();
+        st_save();
+    } else if (slot < 4 && s_st.gear[slot] >= PICCO_ST_GEAR_MAX) {
+        st_log_push("ALREADY BEST GEAR");
+    } else {
+        st_log_push("NOT ENOUGH CASH - WORK FIRST");
+    }
+    request_draw();
+}
+
+static void st_do_sleep(void)
+{
+    s_st_new_sure = false;
+    if (s_st.in_combat) {
+        st_log_push("FINISH THE SPAR FIRST");
+    } else if (picco_street_sleep(&s_st)) {
+        st_report_msg();
+        st_save();
+    }
+    request_draw();
+}
+
+static void st_do_new(void)
+{
+    bool progress = s_st.day > 1 || s_st.level > 1 ||
+                    s_st.actions > 0;
+    if (progress && !s_st_new_sure) {
+        s_st_new_sure = true;
+        st_log_push("TAP NEW AGAIN - HERO RESETS");
+        request_draw();
+        return;
+    }
+    st_new_game();
+}
+
+static void st_action(int row)
+{
+    if (s_page != HUB_STREET) return;
+    if (row == 11) { st_pause(); go_back(); return; }  /* Exit */
+    if (!s_st_started) { open_street(); return; }
+    if (row == 2) {                    /* primary */
+        if (s_st.in_combat) st_do_combat(0);
+        else if (s_st.in_shop) st_do_buy(4);
+        else st_do_action(0);
+        return;
+    }
+    if (row == 3) { st_do_sleep(); return; }
+    if (row == 4) { st_do_new(); return; }
+    if (row != 0) { st_status_msg(); request_draw(); return; }
+
+    int u = s_last_tap_y, v = g_w - s_last_tap_x;
+
+    /* Bottom button: leave shop / new game. */
+    if (u >= ST_AU && u < ST_AU + 284 && v >= 366 && v < 414) {
+        if (s_st.in_shop) st_do_buy(4);
+        else if (s_st.in_combat) {
+            st_log_push("FINISH THE SPAR FIRST");
+            request_draw();
+        } else st_do_new();
+        return;
+    }
+    /* Right column: actions / combat moves / gear. */
+    if (u >= ST_AU && u < ST_AU + 284 && v >= ST_TOP &&
+        v < ST_TOP + 4 * 76) {
+        int i = (v - ST_TOP) / 76;
+        if (v - ST_TOP - i * 76 >= 68) {
+            st_log_push("TAP A BIG BUTTON");
+            request_draw();
+            return;
+        }
+        if (s_st.in_combat) st_do_combat(i);
+        else if (s_st.in_shop) st_do_buy(i);
+        else st_do_action(i);
+        return;
+    }
+    /* Middle column: locations (or foe/gear panel). */
+    if (u >= ST_LU && u < ST_LU + 250 && v >= ST_TOP &&
+        v < ST_TOP + 6 * 50) {
+        if (s_st.in_combat) {
+            st_log_push("FINISH THE SPAR FIRST");
+            request_draw();
+            return;
+        }
+        if (s_st.in_shop) {
+            st_log_push("LEAVE THE SHOP FIRST");
+            request_draw();
+            return;
+        }
+        int i = (v - ST_TOP) / 50;
+        if (v - ST_TOP - i * 50 >= 44) {
+            st_log_push("TAP A PLACE");
+            request_draw();
+            return;
+        }
+        if (i == s_st.loc) {
+            st_status_msg();
+        } else if (picco_street_travel(&s_st, i)) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "WENT TO %s",
+                     PICCO_ST_LOC_NAMES[i]);
+            st_log_push(buf);
+            s_st_new_sure = false;
+            st_save();
+        }
+        request_draw();
+        return;
+    }
+    st_log_push("TAP A PLACE OR ACTION");
+    request_draw();
+}
+
+static void st_bar(Screen &screen, int u, int v, int w,
+                   int val, int maxv, Color fill)
+{
+    auto &t = screen.frame().target();
+    t.stroke(tet_rect(u, v, w, 16), Paint::solid(Color::Black), 2, 4);
+    int fw = maxv > 0 ? (w - 4) * val / maxv : 0;
+    if (fw < 0) fw = 0;
+    if (fw > w - 4) fw = w - 4;
+    if (fw > 0) tet_fill(screen, u + 2, v + 2, fw, 12, fill);
+}
+
+static void st_big_button(Screen &screen, int u, int v, int w, int h,
+                          const char *label, const char *sub,
+                          bool filled, bool dim)
+{
+    auto &t = screen.frame().target();
+    Rect r = tet_rect(u, v, w, h);
+    if (filled) t.fill(r, Paint::solid(Color::Black), 12);
+    else t.stroke(r, Paint::solid(dim ? Color::DarkGray
+                                      : Color::Black), 3, 12);
+    Color ink = filled ? Color::White
+                : dim ? Color::DarkGray : Color::Black;
+    tet_text_centered(screen, u + w / 2, v + (sub ? 10 : (h - 15) / 2),
+                      3, label, ink);
+    if (sub)
+        tet_text_centered(screen, u + w / 2, v + h - 24, 2, sub, ink);
+}
+
+static void render_street(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
+           Paint::solid(Color::White));
+    char buf[80];
+
+    tet_text(screen, 16, 12, 3, "STREET RPG");
+    g2048_dash(screen, 640, 6, 34, Color::Black);   /* dash hero */
+    tet_button(screen, 700, 6, 92, 40, "EXIT", 11);
+
+    /* Left: hero stats + quest. */
+    g2048_dash(screen, 78, 54, 64, Color::Black);
+    snprintf(buf, sizeof(buf), "LV %d  DAY %d",
+             (int)s_st.level, (int)s_st.day);
+    tet_text_centered(screen, 119, 126, 3, buf);
+    snprintf(buf, sizeof(buf), "HP %d/%d", (int)s_st.hp,
+             (int)s_st.maxhp);
+    tet_text(screen, 14, 150, 2, buf);
+    st_bar(screen, 14, 168, 210, s_st.hp, s_st.maxhp, Color::Black);
+    snprintf(buf, sizeof(buf), "ENERGY %d/%d", (int)s_st.energy,
+             (int)s_st.maxenergy);
+    tet_text(screen, 14, 192, 2, buf);
+    st_bar(screen, 14, 210, 210, s_st.energy, s_st.maxenergy,
+           Color::DarkGray);
+    snprintf(buf, sizeof(buf), "CASH %d", (int)s_st.cash);
+    tet_text(screen, 14, 236, 3, buf);
+    snprintf(buf, sizeof(buf), "STR %d DEF %d SPD %d",
+             (int)s_st.str, (int)s_st.def, (int)s_st.spd);
+    tet_text(screen, 14, 264, 2, buf);
+    snprintf(buf, sizeof(buf), "XP %d/%d  W %d L %d",
+             (int)s_st.xp, picco_street_xp_need(&s_st),
+             (int)s_st.wins, (int)s_st.losses);
+    tet_text(screen, 14, 286, 2, buf);
+    tet_text(screen, 14, 314, 2, "QUEST");
+    tet_text(screen, 14, 332, 2,
+             PICCO_ST_QUEST_NAMES[s_st.quest_kind]);
+    snprintf(buf, sizeof(buf), "%d/%d DONE %d",
+             (int)s_st.quest_prog, picco_street_quest_need(&s_st),
+             (int)s_st.quests_done);
+    tet_text(screen, 14, 350, 2, buf);
+
+    /* Middle: locations, or foe / gear panel. */
+    if (s_st.in_combat) {
+        t.stroke(tet_rect(ST_LU, ST_TOP, 250, 294),
+                 Paint::solid(Color::Black), 3, 12);
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 14, 3,
+                          PICCO_ST_FOE_NAMES[s_st.foe]);
+        g2048_dash(screen, ST_LU + 88, ST_TOP + 52, 74,
+                   Color::DarkGray);
+        snprintf(buf, sizeof(buf), "FOE HP %d/%d",
+                 (int)s_st.foe_hp, (int)s_st.foe_maxhp);
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 146, 2, buf);
+        st_bar(screen, ST_LU + 20, ST_TOP + 168, 210,
+               s_st.foe_hp, s_st.foe_maxhp, Color::DarkGray);
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 204, 2,
+                          "JAB STEADY - SWING RISKY");
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 228, 2,
+                          "GUARD HALVES NEXT HIT");
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 252, 2,
+                          "LOSE - WAKE AT CLINIC");
+    } else if (s_st.in_shop) {
+        t.stroke(tet_rect(ST_LU, ST_TOP, 250, 294),
+                 Paint::solid(Color::Black), 3, 12);
+        tet_text_centered(screen, ST_LU + 125, ST_TOP + 14, 3,
+                          "YOUR GEAR");
+        for (int i = 0; i < PICCO_ST_GEAR; i++) {
+            snprintf(buf, sizeof(buf), "%s", PICCO_ST_GEAR_NAMES[i]);
+            tet_text(screen, ST_LU + 18, ST_TOP + 58 + i * 56, 2, buf);
+            tet_text(screen, ST_LU + 18, ST_TOP + 80 + i * 56, 3,
+                     PICCO_ST_GEAR_TIERS[i][s_st.gear[i]]);
+        }
+    } else {
+        for (int i = 0; i < PICCO_ST_LOCS; i++) {
+            st_big_button(screen, ST_LU, ST_TOP + i * 50, 250, 44,
+                          PICCO_ST_LOC_NAMES[i], nullptr,
+                          i == s_st.loc, false);
+        }
+    }
+
+    /* Right: actions / combat moves / gear to buy. */
+    static const char *const moves[4] = {
+        "JAB", "BIG SWING", "GUARD", "FLEE",
+    };
+    static const char *const move_sub[4] = {
+        "STEADY HIT", "BIG OR MISS", "HALF NEXT HIT", "RUN AWAY",
+    };
+    for (int i = 0; i < 4; i++) {
+        int v = ST_TOP + i * 76;
+        if (s_st.in_combat) {
+            st_big_button(screen, ST_AU, v, 284, 68, moves[i],
+                          move_sub[i], i == 0, false);
+        } else if (s_st.in_shop) {
+            int tier = s_st.gear[i];
+            if (tier >= PICCO_ST_GEAR_MAX) {
+                st_big_button(screen, ST_AU, v, 284, 68,
+                              PICCO_ST_GEAR_NAMES[i], "BEST GEAR",
+                              false, true);
+            } else {
+                snprintf(buf, sizeof(buf), "%s - %d CASH",
+                         PICCO_ST_GEAR_TIERS[i][tier + 1],
+                         (int)PICCO_ST_GEAR_COST[tier + 1]);
+                st_big_button(screen, ST_AU, v, 284, 68,
+                              PICCO_ST_GEAR_NAMES[i], buf, false,
+                              s_st.cash < PICCO_ST_GEAR_COST[tier + 1]);
+            }
+        } else {
+            const char *sub = "TAP";
+            if (i == 3 && s_st.loc == PICCO_ST_MARKET)
+                sub = "BUY GEAR";
+            else if (i == 3) sub = "NEXT DAY - REFILL";
+            else if (s_st.loc == PICCO_ST_CLINIC && i == 0)
+                sub = "PAY CASH - FULL HP";
+            else sub = "COSTS ENERGY";
+            st_big_button(screen, ST_AU, v, 284, 68,
+                          PICCO_ST_ACT_NAMES[s_st.loc][i], sub,
+                          i == 0, false);
+        }
+    }
+
+    /* Bottom: log lines + leave/new button. */
+    if (s_st_log[2][0]) tet_text(screen, 14, 382, 2, s_st_log[2],
+                                 Color::DarkGray);
+    if (s_st_log[1][0]) tet_text(screen, 14, 404, 2, s_st_log[1],
+                                 Color::DarkGray);
+    tet_text(screen, 14, 426, 2, s_st_msg);
+    tet_text(screen, 14, 452, 2, "TAP PLACE THEN ACTION - SLEEP REFILLS");
+    st_big_button(screen, ST_AU, 366, 284, 48,
+                  s_st.in_shop ? "LEAVE SHOP"
+                  : s_st_new_sure ? "SURE? NEW HERO" : "NEW HERO",
+                  nullptr, s_st_new_sure, s_st.in_combat);
+
+    /* Whole main area is one hit; coords pick the button. */
+    screen.frame().hit(tet_rect(14, ST_TOP, 772, 360),
+                       (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+}
+
+
 /* ─── Casino hub + Blackjack, landscape ──────────────────────────────
  * Harry: casino games all, paper chips only, ONE bankroll shared
  * across every casino game (NVS "casino_bank"; future games read
@@ -44863,7 +45382,7 @@ static void go_back(void)
         s_page == HUB_BG || s_page == HUB_SC) {
         casino_pause();   /* mid-hand saved; Back = Casino hub */
         enter_page(HUB_CASINO);
-    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+    } else if (s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_CASINO || s_page == HUB_WORDS ||
                s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
                s_page == HUB_STOCKS || s_page == HUB_STORY ||
                s_page == HUB_SAYS || s_page == HUB_PUZZLE ||
@@ -44875,7 +45394,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); casino_pause();
+        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); casino_pause();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -44894,7 +45413,7 @@ static void go_back(void)
             enter_page(back);
             return;
         }
-        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_CASINO || s_page == HUB_WORDS ||
+        if ((s_page == HUB_TETRIS || s_page == HUB_HOP || s_page == HUB_MINE || s_page == HUB_2048 || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_CASINO || s_page == HUB_WORDS ||
              s_page == HUB_CANTONESE || s_page == HUB_SAYS ||
              s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
              s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS) &&
@@ -45028,7 +45547,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); casino_pause();
+    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); casino_pause();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -46495,6 +47014,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_BRAIN:      render_brain(screen); break;
     case HUB_HEX:        render_hex(screen); break;
     case HUB_FACTORY:    render_factory(screen); break;
+    case HUB_STREET:     render_street(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
@@ -46554,7 +47074,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -46973,6 +47493,11 @@ static void apply_key(int key)
         if (key == PICCO_KEY_UP) fac_action(2);      /* rotate */
         else if (key == PICCO_KEY_DOWN) fac_action(3); /* speed */
         else fac_action(4);                          /* pause */
+        break;
+    case HUB_STREET:
+        if (key == PICCO_KEY_UP) st_action(3);       /* sleep */
+        else if (key == PICCO_KEY_DOWN) st_action(4); /* new */
+        else st_action(2);                           /* primary */
         break;
     case HUB_BRAIN:
         if (key == PICCO_KEY_DOWN) brain_action(7);  /* quit/menu */
@@ -47402,7 +47927,7 @@ static void handle_key(int key, int64_t at_us)
         else apply_key(key);
         return;
     }
-    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
+    if (s_page == HUB_MINE || s_page == HUB_SOL || s_page == HUB_CHESS || s_page == HUB_CHECKERS || s_page == HUB_C4 || s_page == HUB_TTT || s_page == HUB_WD || s_page == HUB_XW || s_page == HUB_SUD || s_page == HUB_HM || s_page == HUB_MM || s_page == HUB_CLIMB || s_page == HUB_BUBBLE || s_page == HUB_BOMBER || s_page == HUB_BIG2 || s_page == HUB_MJ || s_page == HUB_EST || s_page == HUB_REV || s_page == HUB_M3 || s_page == HUB_PIANO || s_page == HUB_BC || s_page == HUB_TG || s_page == HUB_SLIDE || s_page == HUB_BLK || s_page == HUB_PENT || s_page == HUB_HU || s_page == HUB_SPIRE || s_page == HUB_PIPE || s_page == HUB_FLOW || s_page == HUB_WT || s_page == HUB_BRAIN || s_page == HUB_HEX || s_page == HUB_FACTORY || s_page == HUB_STREET || s_page == HUB_CASINO || s_page == HUB_BJ || s_page == HUB_VP || s_page == HUB_HE || s_page == HUB_SL || s_page == HUB_RO || s_page == HUB_BA || s_page == HUB_CR || s_page == HUB_KN || s_page == HUB_BG || s_page == HUB_SC || s_page == HUB_WORDS || s_page == HUB_CANTONESE || s_page == HUB_LOCK ||
         s_page == HUB_SAYS || s_page == HUB_PUZZLE || s_page == HUB_DRAW ||
         s_page == HUB_POMO || s_page == HUB_HIGHLIGHTS || s_page == HUB_STATS ||
         s_page == HUB_STOCKS || s_page == HUB_BTREMOTE) {
@@ -48851,6 +49376,9 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_FACTORY) {
         if (btn_mask & MUSE_BTN_UP) fac_action(2);   /* rotate */
         else if (btn_mask & MUSE_BTN_DOWN) fac_action(3); /* speed */
+    } else if (s_page == HUB_STREET) {
+        if (btn_mask & MUSE_BTN_UP) st_action(2);    /* primary */
+        else if (btn_mask & MUSE_BTN_DOWN) st_action(3); /* sleep */
     } else if (s_page == HUB_BRAIN) {
         if (btn_mask & MUSE_BTN_UP) brain_action(8); /* next */
         else if (btn_mask & MUSE_BTN_DOWN) brain_action(7); /* quit */
@@ -48977,7 +49505,7 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     if (picco_edge_back(x0, dx, dy) &&
         s_page != HUB_HOME && s_page != HUB_BOOT && s_page != HUB_SLEEP &&
         s_page != HUB_SAFE && s_page != HUB_KEYBOARD &&
-        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_FACTORY && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
+        s_page != HUB_TETRIS && s_page != HUB_HOP && s_page != HUB_MINE && s_page != HUB_2048 && s_page != HUB_SOL && s_page != HUB_CHESS && s_page != HUB_CHECKERS && s_page != HUB_C4 && s_page != HUB_TTT && s_page != HUB_WD && s_page != HUB_XW && s_page != HUB_SUD && s_page != HUB_HM && s_page != HUB_MM && s_page != HUB_CLIMB && s_page != HUB_BUBBLE && s_page != HUB_BOMBER && s_page != HUB_BIG2 && s_page != HUB_MJ && s_page != HUB_EST && s_page != HUB_REV && s_page != HUB_M3 && s_page != HUB_PIANO && s_page != HUB_BC && s_page != HUB_TG && s_page != HUB_SLIDE && s_page != HUB_BLK && s_page != HUB_PENT && s_page != HUB_HU && s_page != HUB_SPIRE && s_page != HUB_PIPE && s_page != HUB_FLOW && s_page != HUB_WT && s_page != HUB_BRAIN && s_page != HUB_HEX && s_page != HUB_FACTORY && s_page != HUB_STREET && s_page != HUB_CASINO && s_page != HUB_BJ && s_page != HUB_VP && s_page != HUB_HE && s_page != HUB_SL && s_page != HUB_RO && s_page != HUB_BA && s_page != HUB_CR && s_page != HUB_KN && s_page != HUB_BG && s_page != HUB_SC && s_page != HUB_WORDS &&
         s_page != HUB_CANTONESE && s_page != HUB_DRAW &&
         s_page != HUB_PET && s_page != HUB_LOCK &&
         s_page != HUB_SAYS && s_page != HUB_PUZZLE &&
@@ -49118,6 +49646,8 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         return true;   /* taps only: a swipe must not build */
     case HUB_FACTORY:
         return true;   /* taps only: a swipe must not build */
+    case HUB_STREET:
+        return true;   /* taps only: a swipe must not act */
     case HUB_MINE:
         return true;   /* swipes do nothing: taps only, no accidents */
     case HUB_2048:
