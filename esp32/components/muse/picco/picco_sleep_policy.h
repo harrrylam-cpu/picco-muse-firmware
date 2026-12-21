@@ -75,6 +75,25 @@ static inline bool picco_sleep_quiet_work_ok(bool plugged, int pct, int mv)
     return true;   /* unknown gauge: the wake was already rare */
 }
 
+/* May a quiet wake run OTA even when it is not a full autosync
+ * wake (hourly-news / nothing-due)? OTA used to ride only the
+ * full sequence, so autosync off/unconfigured, night quiet, or
+ * a fresh news archive starved updates indefinitely (device sat
+ * on 2311 while builds published). Plugged in (night exception
+ * included: night_blocks is false while charging) or above the
+ * 51-55% band; preservation and sagging-gauge rules still apply
+ * via quiet_work_ok. The install itself re-checks battery/USB/
+ * heavy-slot gates in picco_update.c. */
+static inline bool picco_sleep_quiet_ota_ok(bool plugged, int pct, int mv,
+                                            bool night_blocked)
+{
+    if (night_blocked) return false;
+    if (!picco_sleep_quiet_work_ok(plugged, pct, mv)) return false;
+    if (plugged) return true;
+    if (pct >= 0) return pct > 55;
+    return mv > 3850;   /* no pct: voltage clearly above the band */
+}
+
 /* Hard cap on one quiet wake's work (OTA install excluded: it has
  * its own download deadline and must not be cut mid-flash). */
 static inline int picco_sleep_quiet_cap_s(bool plugged)

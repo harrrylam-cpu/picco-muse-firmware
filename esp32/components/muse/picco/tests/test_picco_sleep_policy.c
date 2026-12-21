@@ -57,6 +57,22 @@ int main(void)
     /* No wake wanted stays no wake. */
     assert(picco_sleep_wake_minutes(false, 100, 4100, 0) == 0);
     assert(picco_sleep_wake_minutes(true, 100, 4100, 0) == 0);
+    /* Quiet OTA decoupled from autosync: plugged (incl. night
+     * charging, night_blocked false) or >55% may update on any
+     * quiet wake; band/preservation/night-unplugged may not. */
+    assert(picco_sleep_quiet_ota_ok(true, 5, 3400, false));
+    assert(picco_sleep_quiet_ota_ok(true, 100, 4200, false));
+    assert(picco_sleep_quiet_ota_ok(false, 56, 3900, false));
+    assert(picco_sleep_quiet_ota_ok(false, 100, 4100, false));
+    assert(!picco_sleep_quiet_ota_ok(false, 55, 3850, false));
+    assert(!picco_sleep_quiet_ota_ok(false, 51, 3800, false));
+    assert(!picco_sleep_quiet_ota_ok(false, 50, 3760, false));
+    assert(!picco_sleep_quiet_ota_ok(false, 90, 3600, false)); /* sagging */
+    assert(!picco_sleep_quiet_ota_ok(false, 90, 4000, true));  /* night */
+    assert(!picco_sleep_quiet_ota_ok(true, 90, 4000, true));
+    assert(picco_sleep_quiet_ota_ok(false, -1, 4000, false));
+    assert(!picco_sleep_quiet_ota_ok(false, -1, 3820, false));
+    assert(!picco_sleep_quiet_ota_ok(false, -1, 0, false));
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
     puts("sleep policy ok");

@@ -12987,7 +12987,8 @@ static void render_settings(Screen &screen)
 {
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
-    if (s_anim_pack_count < 0) anim_scan_packs();
+    /* No anim-pack scan: dash is static (Harry 2026-12-21),
+     * SET_ANIM is unreachable, scanning SD here only stalled. */
     if (s_set_group < 0 || s_set_group > 3) s_set_group = 0;
     static const char *const GROUPS[4] = {"Display", "Reading", "Sync", "About"};
     const int gap = 6, cw = (g_w - 28 - 3 * gap) / 4;
@@ -49653,6 +49654,7 @@ static bool quiet_sync_step(void)
     static int64_t s_quiet_start_us = 0;
     static bool s_stop_sent = false;   /* sync cap stop, once per sync */
     static bool s_quiet_news_only = false;   /* hourly news, no full sequence */
+    static bool s_quiet_ota_only = false;    /* nothing due but OTA check */
     static bool s_quiet_decided = false;
     /* Last full quiet-work epoch across deep sleeps: a dream/photo
      * or hourly-news wake between autosync slots must not rerun
@@ -49699,13 +49701,24 @@ static bool quiet_sync_step(void)
         }
         if (!full) {
             if (!picco_sd_mounted() || !news_preload_due()) {
-                ESP_LOGI("picco.hub",
-                         "quiet wake: nothing due (news fresh/full not due)");
-                s_state = 2;
-                return false;
+                /* OTA no longer rides only the full sequence: a
+                 * fresh archive / autosync-off wake still checks
+                 * for a build, or updates starve (2311 incident). */
+                if (picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                             pw.battery_mv,
+                                             night_blocks_quiet())) {
+                    s_quiet_ota_only = true;
+                    ESP_LOGI("picco.hub", "quiet wake: OTA check only");
+                } else {
+                    ESP_LOGI("picco.hub",
+                             "quiet wake: nothing due (news fresh/full not due)");
+                    s_state = 2;
+                    return false;
+                }
+            } else {
+                s_quiet_news_only = true;
+                ESP_LOGI("picco.hub", "quiet wake: hourly Dash News refresh only");
             }
-            s_quiet_news_only = true;
-            ESP_LOGI("picco.hub", "quiet wake: hourly Dash News refresh only");
         } else {
             /* Record the full attempt (not just a started sync): a
              * wake that fails Wi-Fi/sync-start must not retry the
@@ -49734,9 +49747,29 @@ static bool quiet_sync_step(void)
         return false;
     }
     int64_t now = esp_timer_get_time();
+    if (s_state == 0 && s_quiet_ota_only) {
+        if (!s_deadline) s_deadline = now + 40000000LL;
+        if (!picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                      pw.battery_mv,
+                                      night_blocks_quiet())) {
+            s_state = 2;
+            return false;
+        }
+        if (wifi_online(nullptr, 0) && !heavy_busy_what()) {
+            if (picco_update_install_start(true) == ESP_OK) {
+                s_state = 3;
+                s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL;
+                return true;
+            }
+            s_state = 2;   /* up to date / gated: sleep */
+            return false;
+        }
+        if (now > s_deadline) { s_state = 2; return false; }
+        return true;   /* Wi-Fi joining / heavy slot freeing */
+    }
     if (s_state == 0 && s_quiet_news_only) {
         /* Hourly news wake: wait for Wi-Fi, prompt dash, sleep.
-         * No sync/briefing/cards/OTA (state 6 skips OTA too). */
+         * No sync/briefing/cards; OTA may follow in state 6. */
         if (!s_deadline) s_deadline = now + 40000000LL;
         if (!picco_sleep_quiet_work_ok(plugged, pw.battery_pct,
                                        pw.battery_mv) ||
@@ -49911,9 +49944,14 @@ static bool quiet_sync_step(void)
                 return true;
             }
         }
-        /* Hourly news-only wake ends here: OTA waits for a full
-         * autosync wake (or plugged full sequence). */
-        if (!s_quiet_news_only &&
+        /* OTA after news on any quiet wake the policy allows
+         * (plugged or >55%, not night-blocked) - hourly-news
+         * wakes included, so updates cannot starve behind a
+         * full autosync sequence that never runs. */
+        if (picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                     pw.battery_mv,
+                                     night_blocks_quiet()) &&
+            !heavy_busy_what() &&
             picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
