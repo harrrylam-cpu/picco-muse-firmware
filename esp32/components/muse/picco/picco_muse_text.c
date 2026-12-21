@@ -41,12 +41,16 @@ const char *muse_chat_node_id(void);
 
 static const char *TAG = "picco.muse";
 
-#define REPLY_MAX 24576        /* committed finals + live delta, PSRAM:
-                                * 14k longer-article batch + OPTIONS +
-                                * interim finals (Harry: more text) */
-#define SUB_LINE_MAX 32768        /* one subscription NDJSON line, PSRAM:
+#define REPLY_MAX 40960        /* committed finals + live delta, PSRAM:
+                                * two 13k longer-article batches in one
+                                * turn + OPTIONS (Harry 2026-12-20:
+                                * 24k truncated the second batch) */
+#define SUB_LINE_MAX 65536        /* one subscription NDJSON line, PSRAM:
                                 * a final event carries the whole reply
-                                * JSON-escaped; 16k overflow skipped it */
+                                * JSON-escaped, possibly in two fields;
+                                * overflow skipped the final entirely,
+                                * so no settle and "dash is writing"
+                                * stuck for minutes */
 #define ACK_MAX 2048
 #define SETTLE_US 8000000LL   /* quiet after a final: the turn is done */
 #define TIMEOUT_US 360000000LL /* partial reply: cap only once events stop */
@@ -1866,6 +1870,12 @@ void picco_muse_tick(void)
                               &cancel_sub, &cancel_post);
             done = true;
         } else if (now - s_started_us > TIMEOUT_ABS_US ||
+                   /* Reply text in hand but no final ever landed
+                    * (final line overflowed/dropped): 90 s of quiet
+                    * finishes with what arrived instead of "dash is
+                    * writing" until the 6-minute cap. */
+                   (picco_muse_has_content(s_reply) &&
+                    now - s_last_event_us > 90000000LL) ||
                    (now - s_started_us > TIMEOUT_US &&
                     now - s_last_event_us > TIMEOUT_QUIET_US) ||
                    (!picco_muse_has_content(s_reply) &&

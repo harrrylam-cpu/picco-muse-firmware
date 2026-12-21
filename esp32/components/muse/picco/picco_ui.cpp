@@ -3109,7 +3109,11 @@ static void manga_prefetch_task(void *arg)
         manga_cache_unlock();
     }
     s_manga_prefetch_busy = false;
-    vTaskDelete(NULL);
+    /* picco_task_spawn falls back to a PSRAM stack (12288+2048);
+     * plain vTaskDelete leaks that 14 KB stack every page turn
+     * (Harry 2026-12-20: PSRAM free fell exactly 14K/page until
+     * PNG decode OOMed and the Picco panicked). */
+    picco_task_exit();
 }
 
 
@@ -3220,6 +3224,27 @@ static esp_err_t show_manga_page(int page)
         }
         err = fit;
     }
+    if (err == ESP_ERR_NO_MEM) {
+        /* Decode OOM is not a bad page: drop the prefetch cache
+         * (slots not being written) and retry once before the
+         * "couldn't show this page" placeholder. */
+        manga_cache_lock();
+        for (int i = 0; i < 2; ++i) {
+            if (!s_manga_cache_writing[i] && s_manga_cache[i]) {
+                free(s_manga_cache[i]);
+                s_manga_cache[i] = NULL;
+                s_manga_cache_page[i] = -1;
+            }
+        }
+        manga_cache_unlock();
+        s_open_guard = OPEN_GUARD_MAGIC;
+        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
+        s_open_guard = 0;
+        if (err == ESP_OK && s_manga_zoom) {
+            s_manga_zoom = false;
+            zoom_remember_series();
+        }
+    }
     s_manga_bw1_ok = err == ESP_OK;
     ESP_LOGI("picco.hub", "manga page %d %s psram %uK int %uK",
              page, esp_err_to_name(err),
@@ -3257,7 +3282,7 @@ static void chapter_prefetch_task(void *arg)
     free(buf);
     free(job);
     s_ch_prefetch_busy = false;
-    vTaskDelete(NULL);
+    picco_task_exit();   /* PSRAM-stack task: see manga_prefetch_task */
 }
 static void prefetch_next_chapters(void)
 {
@@ -17807,7 +17832,7 @@ static void draw_manga_footer(Screen &screen)
         int count = picco_manga_page_count();
         int page = picco_manga_current_page();
         char stats[80];
-        snprintf(stats, sizeof(stats), "pg %d/%d%s %d%%  -  tap for controls ^",
+        snprintf(stats, sizeof(stats), "pg %d/%d%s %d%%  ^",
                  count > 0 ? page + 1 : 0, count,
                  picco_manga_truncated() ? "+" : "",
                  picco_manga_pct(page, count));
@@ -18989,48 +19014,6 @@ static void news_next_action(void)
     request_draw();
 }
 
-/* Back: previous batch at the article Harry left it. Cancels a
- * still-loading jump so its reply can't replace what he went
- * back to. Returns false when there is no history. */
-static bool news_go_back(void)
-{
-    news_mark_current_read();
-    while (s_news_hist_count > 0) {
-        NewsHist top = s_news_hist[s_news_hist_count - 1];
-        bool same_as_current = s_news_archive && top.body &&
-                               strcmp(top.body, s_news_archive) == 0 &&
-                               top.page == s_news_resume_page &&
-                               !s_news_expect_new;
-        s_news_hist_count--;
-        if (same_as_current || !top.body || !top.body[0]) {
-            free(top.body);
-            continue;
-        }
-        if (s_news_expect_new || s_news_adopting || s_news_append_pending ||
-            s_news_prepend_pending) {
-            picco_muse_cancel();
-            const char *partial =
-                news_body_and_options(picco_muse_reply(), false);
-            if (partial[0])
-                s_news_live_seen_hash = picco_news_hash(partial);
-            s_news_expect_new = false;
-            s_news_adopting = false;
-            s_news_append_pending = false;
-            s_news_prepend_pending = false;
-        }
-        if (!news_ensure_archive()) { free(top.body); return false; }
-        strlcpy(s_news_archive, top.body ? top.body : "", NEWS_ARCHIVE_MAX);
-        s_news_archive_epoch = 0;   /* restored batch: age unknown */
-        free(top.body);
-        news_set_page(top.page);
-        news_save_state();
-        toast("Back to previous articles");
-        return true;
-    }
-    return false;
-}
-
-
 /* Thumbs up/down topic preferences (Dash News / History / Trivia /
  * Adventure): persisted on SD, fed into every doomscroll prompt. */
 #define NEWS_PREF_MAX 40
@@ -19901,7 +19884,14 @@ static void render_muse_chat(Screen &screen)
     }
     int n_opt = s_news_option_count;
     char stat[112];
-    if (st.busy) {
+    if (st.busy && s_news_mode && body_has_text &&
+        news_archive_count() > 0) {
+        /* Articles already landed and readable; a top-up batch
+         * chain-fetching toward 100 must not read as stuck on
+         * "dash is writing" (Harry 2026-12-20, 85 articles). */
+        snprintf(stat, sizeof(stat), "%d articles ready - loading more",
+                 news_archive_count());
+    } else if (st.busy) {
         char el[16];
         fmt_elapsed(el, sizeof(el), st.elapsed_s);
         snprintf(stat, sizeof(stat), "%s (%s)", st.status, el);
@@ -20373,13 +20363,13 @@ static void render_muse_chat(Screen &screen)
                 screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i));
         }
     }
-    if (s_news_mode && !two_min && s_news_hist_count > 0)
+    if (s_news_mode && !two_min)
         draw_button(screen, Rect{14, (int16_t)(g_h - 48), 76, 40},
                     "< Back", ACT_PICCO_NEWS_BACK);
     if (!two_min && (s_news_page > 0 || s_news_art_page > 0)) {
         /* 96+84 overlapped the centered Refresh (x170) by 10 px
          * whenever Back was also showing. */
-        bool with_back = s_news_mode && !two_min && s_news_hist_count > 0;
+        bool with_back = s_news_mode && !two_min;
         draw_button(screen, Rect{(int16_t)(with_back ? 96 : 14),
                                  (int16_t)(g_h - 48),
                                  (int16_t)(with_back ? 68 : 84), 40},
@@ -20767,7 +20757,7 @@ static void render_reddit_detail(Screen &screen)
     if (s_reddit_doom && !s_reddit_dock_open) {
         char dock[96], dock_fit[96];
         snprintf(dock, sizeof(dock),
-                 "r/%.23s doomscroll %d/%d - tap for controls ^",
+                 "r/%.23s doomscroll %d/%d ^",
                  reddit_sub_name(), s_reddit_at + 1, s_reddit_count);
         ellipsize_to(dock_fit, sizeof(dock_fit), FONT_M16, dock,
                      g_w - 48);
@@ -23615,16 +23605,20 @@ static void go_back(void)
         remember_progress();
         enter_page(HUB_LIST);
     } else if (s_page == HUB_MUSE_CHAT && s_news_mode) {
-        /* Dash News Back = previous batch/article, never Home
-         * (Harry: Back and Home did the same). Home exits. */
-        if (news_go_back()) return;
-        if (s_news_page > 0) {
-            news_set_page(s_news_page - 1);
+        /* Back exits the article to the read/unread lanes (Harry
+         * 2026-12-20: cycling through previously read articles
+         * was "wtf"); Back again from the lanes goes Home.
+         * Previous article is the < Prev button, not Back. */
+        if (!s_news_lanes_view && !news_themed()) {
+            s_news_2min = false;
+            s_news_lanes_view = true;
+            s_news_lane_offset = 0;
+            s_news_dock_open = false;
             request_draw();
             return;
         }
-        toast("No previous articles - Home exits");
-        request_draw();
+        refresh_counts();
+        enter_page(HUB_HOME);
     } else if (s_page == HUB_REDDIT && s_reddit_detail &&
                s_reddit_doom && s_reddit_doom_comments) {
         reddit_doom_toggle_comments();   /* Back = the post first */
@@ -24580,8 +24574,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_NEWS_BACK:
-        if (!news_go_back()) toast("No previous articles");
-        request_draw();
+        go_back();   /* same as header Back: lanes, then Home */
         break;
     case ACT_PICCO_NEWS_LIKE:
         news_thumb(+1);
@@ -24955,7 +24948,7 @@ void picco_hub_setup(App &app)
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
         ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
         ACT_PICCO_NEWS_BACK, ACT_PICCO_NEWS_LIKE, ACT_PICCO_NEWS_LESS,
-        ACT_PICCO_NEWS_LANES, ACT_PICCO_NEWS_2MIN,
+        ACT_PICCO_NEWS_LANES, ACT_PICCO_NEWS_2MIN, ACT_PICCO_NEWS_DOCK,
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 0),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_CHIP_BASE + 2),
@@ -27106,6 +27099,22 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     bool vertical = abs(dy) > abs(dx);
     if (s_endcard) return true;   /* card choices are taps */
     if (s_quick) {
+        /* Dragging a slider is the natural gesture (Harry 2026-12-20:
+         * "Cant control brightness from control center"): a horizontal
+         * swipe starting on the brightness (y86) or warmth (y170) bar
+         * sets it from the finger's end position, like the Light page.
+         * The tap zones were fine (last-registered wins over the
+         * blocker); every swipe was swallowed here. */
+        if (!vertical && ((y0 >= 82 && y0 < 156) || (y0 >= 166 && y0 < 240))) {
+            uint8_t bri = 0, warm = 0;
+            picco_frontlight_get(&bri, &warm);
+            int v = (x0 + dx - SLIDER_X) * 100 / (g_w - 2 * SLIDER_X);
+            v = v < 0 ? 0 : v > 100 ? 100 : v;
+            if (y0 < 156) frontlight_user_set((uint8_t)v, warm, true);
+            else frontlight_user_set(bri, (uint8_t)v, false);
+            request_draw();
+            return true;
+        }
         if (vertical && dy < 0) { s_quick = false; apply_orientation(); request_draw(); }
         return true;
     }
@@ -27116,6 +27125,18 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     /* In a book or manga, a swipe down from the top opens its menu; any swipe closes it. */
     if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ) {
         if (s_rmenu) {
+            /* Same slider drag as Control Center: the reader menu's
+             * brightness bar (panel_h-118) must not just close. */
+            int panel_h = 60 + (s_page == HUB_MANGA_READ ? 3 : 6) * 62 + 150;
+            if (!vertical && y0 >= panel_h - 122 && y0 < panel_h - 48) {
+                uint8_t bri = 0, warm = 0;
+                picco_frontlight_get(&bri, &warm);
+                int v = (x0 + dx - SLIDER_X) * 100 / (g_w - 2 * SLIDER_X);
+                frontlight_user_set((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v),
+                                    warm, true);
+                request_draw();
+                return true;
+            }
             s_rmenu = false;
             apply_orientation();
             request_draw();

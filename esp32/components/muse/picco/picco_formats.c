@@ -1893,8 +1893,12 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     } else {
         g.total_rows = g.h;
     }
-    if (g.cur && g.prev && g.grow && g.acc && g.out && dict && inbuf && d &&
-        (!g.interlace || g.acc2)) {
+    /* Alloc failure is OOM, not a bad file: the caller frees its
+     * prefetch cache and retries instead of showing "couldn't
+     * show this page" for a good PNG (Harry 2026-12-20). */
+    bool oom = !(g.cur && g.prev && g.grow && g.acc && g.out && dict &&
+                 inbuf && d && (!g.interlace || g.acc2));
+    if (!oom) {
         memset(g.out, 0xFF, (size_t)g.ow * g.oh);
         tinfl_init(d);
         png_inflate_t z = {.d = d, .dict = dict, .dict_ofs = 0, .first = true};
@@ -1980,7 +1984,7 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     free(g.acc2);
     if (!ok) {
         free(g.out);
-        return ESP_FAIL;
+        return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
     fit_to_size(g.out, g.ow, g.oh, gray, W, H);
     free(g.out);
