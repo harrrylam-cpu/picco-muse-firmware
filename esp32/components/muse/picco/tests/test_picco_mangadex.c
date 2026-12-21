@@ -324,6 +324,15 @@ int main(void)
     CHECK(!picco_md_follows_more(3, 24, 50, 50, 400, 400)); /* total hit */
     CHECK(!picco_md_follows_more(0, 24, 0, 50, 0, 0));      /* empty feed */
 
+    /* Guest-first (Harry 2026-12-20, MangaDex unreachable as guest):
+     * public browsing must not wait on / fail with the login POST;
+     * only /user/ endpoints (Follows) need a login attempt, and a
+     * valid cached token is always used. */
+    CHECK(!picco_md_login_needed(false, false));
+    CHECK(!picco_md_login_needed(false, true));
+    CHECK(picco_md_login_needed(true, false));
+    CHECK(!picco_md_login_needed(true, true));
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

@@ -479,6 +479,7 @@ bool picco_md_api_url_ok(const char *url)
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "muse_wifi.h"
 #include "picco_http.h"
 
 static const char *MD_TAG = "picco.mangadex";
@@ -639,15 +640,26 @@ static size_t md_form_enc(char *out, size_t cap, const char *in)
     return j;
 }
 
-/* Token or NULL. *guest=true when no creds file (caller proceeds
- * unauthenticated); present-but-failing creds set err, no fallback. */
-static const char *md_token(bool *guest, char *err, size_t err_cap)
+/* Token or NULL. *guest=true when proceeding unauthenticated.
+ * Public endpoints are guest-first (picco_md_login_needed): no
+ * login POST in front of browsing, so a dead/slow auth host can
+ * never blank the app as "unreachable" (Harry 2026-12-20). */
+static const char *md_token(bool *guest, char *err, size_t err_cap,
+                            bool user_endpoint)
 {
     *guest = false;
-    if (s_md_token[0] && esp_timer_get_time() < s_md_token_exp_us) {
+    bool has_token = s_md_token[0] &&
+                     esp_timer_get_time() < s_md_token_exp_us;
+    if (has_token) {
         if (picco_md_has_creds()) return s_md_token;
         s_md_token[0] = '\0'; /* creds removed: stop using the token */
         s_md_token_exp_us = 0;
+        has_token = false;
+    }
+    if (!picco_md_login_needed(user_endpoint, has_token)) {
+        if (picco_md_has_creds()) s_md_guest_note = true;
+        *guest = true;
+        return NULL;
     }
     char cid[160], secret[160], user[96], pass[160];
     int rc = md_read_creds(cid, secret, user, pass);
@@ -783,7 +795,8 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
         return NULL;
     }
     bool guest = false;
-    const char *tok = md_token(&guest, err, err_cap);
+    const char *tok = md_token(&guest, err, err_cap,
+                               strstr(url, "/user/") != NULL);
     if (!tok && !guest) return NULL;
     if (!tok && strstr(url, "/user/")) {
         md_err(err, err_cap,
@@ -964,8 +977,22 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
     return NULL;
 }
 
+/* Wake Wi-Fi before fetching, like Weather/store (Harry
+ * 2026-12-19/20): the radio may be napping after sleep, and every
+ * MangaDex fetch then failed as "unreachable" while other apps
+ * that un-nap worked. Bounded wait for association. */
+static void md_wifi_wake(void)
+{
+    muse_wifi_nap(false);
+    if (muse_wifi_connected()) return;
+    muse_wifi_apply();
+    for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
+        vTaskDelay(pdMS_TO_TICKS(500));
+}
+
 static cJSON *md_get_json(const char *url, char *err, size_t err_cap)
 {
+    md_wifi_wake();
     /* 90 s whole-call: a 512 KB reply at ~8 KB/s plus TLS, hops
      * and a re-auth fits; a trickle does not get to hold the slot. */
     return md_get_json_auth(url, err, err_cap, false,

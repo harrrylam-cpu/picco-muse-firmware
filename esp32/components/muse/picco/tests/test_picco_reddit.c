@@ -495,6 +495,17 @@ int main(void)
         CHECK(strstr(p, "-hot-") != NULL);             /* sort clamp */
     }
 
+    /* READ lane (Harry 2026-12-20): display only this session's
+     * reads in the subreddit on screen; read status itself stays
+     * global. Case-insensitive sub match, empty never shows. */
+    CHECK(picco_reddit_lane_visible("NSFW", "nsfw"));
+    CHECK(picco_reddit_lane_visible("AskReddit", "AskReddit"));
+    CHECK(!picco_reddit_lane_visible("gaming", "nsfw"));
+    CHECK(!picco_reddit_lane_visible("", "nsfw"));
+    CHECK(!picco_reddit_lane_visible("nsfw", ""));
+    CHECK(!picco_reddit_lane_visible(NULL, "nsfw"));
+    CHECK(!picco_reddit_lane_visible("nsfw", NULL));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

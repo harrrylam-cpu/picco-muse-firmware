@@ -799,6 +799,21 @@ picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
     return w;
 }
 
+bool picco_reddit_lane_visible(const char *entry_sub,
+                               const char *current_sub)
+{
+    if (!entry_sub || !current_sub || !entry_sub[0] ||
+        !current_sub[0])
+        return false;
+    while (*entry_sub && *current_sub) {
+        char a = *entry_sub++, b = *current_sub++;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return *entry_sub == *current_sub;
+}
+
 bool picco_reddit_gas_cacheable(bool has_after, int usable_posts)
 {
     return !has_after && usable_posts > 0;

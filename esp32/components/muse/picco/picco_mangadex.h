@@ -149,6 +149,16 @@ static inline bool picco_md_guest_label(bool guest_note, bool has_creds,
 {
     return guest_note && has_creds && !has_valid_token;
 }
+/* Pure login rule (Harry 2026-12-20): public browsing is
+ * guest-first — it must not wait on or fail with the login POST
+ * (a dead/slow auth host blanked the whole app as "unreachable").
+ * Only /user/ endpoints (Follows) attempt login; a valid cached
+ * token is used everywhere. */
+static inline bool picco_md_login_needed(bool user_endpoint,
+                                         bool has_valid_token)
+{
+    return user_endpoint && !has_valid_token;
+}
 /* Follows paging rule: the follows feed lists chapters, not series,
  * so one mass-uploaded series can fill a whole page and hide every
  * other followed series. Fetch another page while the series list

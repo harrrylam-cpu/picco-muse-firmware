@@ -1003,6 +1003,14 @@ static bool s_reddit_read_loaded = false;
 static bool s_reddit_read_no_save = false; /* partial/failed load:
                                             * rewrite would clobber */
 static int64_t s_reddit_read_retry_us = 0;
+/* READ lane display (Harry 2026-12-20): only posts read THIS
+ * session in the subreddit on screen. Read status above stays
+ * global/persisted ("if we read it, we read it"); the lane does
+ * not carry over between subs or sessions. RAM only, cleared on
+ * entering Reddit from another page. */
+struct RedditLane { char key[24]; char title[64]; char sub[24]; };
+static EXT_RAM_BSS_ATTR RedditLane s_reddit_lane[32];
+static int s_reddit_lane_count = 0;
 static char s_reddit_after[24] = "";   /* endless pagination cursor */
 static int s_reddit_sort = 0;          /* 0 Top today, 1 Recent, 2 Hot */
 static bool s_reddit_sort_loaded = false;
@@ -1222,8 +1230,36 @@ static bool reddit_is_read(const picco_reddit_post_t &post)
              strcmp(s_reddit_read[i].key, legacy) == 0)) return true;
     return false;
 }
+static void reddit_lane_add(const picco_reddit_post_t &post)
+{
+    char key[24];
+    reddit_post_key(post, key, sizeof(key));
+    const char *sub = reddit_sub_name();
+    for (int i = 0; i < s_reddit_lane_count; i++) {
+        if (strcmp(s_reddit_lane[i].key, key) == 0 &&
+            picco_reddit_lane_visible(s_reddit_lane[i].sub, sub)) {
+            /* Re-read this session: newest slot wins. */
+            memmove(&s_reddit_lane[i], &s_reddit_lane[i + 1],
+                    (s_reddit_lane_count - i - 1) *
+                        sizeof(RedditLane));
+            s_reddit_lane_count--;
+            break;
+        }
+    }
+    if (s_reddit_lane_count >= 32) {
+        memmove(&s_reddit_lane[0], &s_reddit_lane[1],
+                31 * sizeof(RedditLane));
+        s_reddit_lane_count = 31;
+    }
+    RedditLane &r = s_reddit_lane[s_reddit_lane_count++];
+    strlcpy(r.key, key, sizeof(r.key));
+    strlcpy(r.title, post.title, sizeof(r.title));
+    trim_utf8_tail(r.title);
+    strlcpy(r.sub, sub, sizeof(r.sub));
+}
 static void reddit_mark_read(const picco_reddit_post_t &post)
 {
+    reddit_lane_add(post);   /* session lane, even if read before */
     reddit_read_load();
     if (reddit_is_read(post)) return;
     bool evicted = s_reddit_read_count >= 128;
@@ -1273,6 +1309,7 @@ static void reddit_clear_read(void)
     s_reddit_clear_armed_until_us = 0;
     reddit_read_load();
     s_reddit_read_count = 0;
+    s_reddit_lane_count = 0;
     /* Explicit clear wins even over a blocked load: a retry must
      * not resurrect the lane Harry just cleared. */
     s_reddit_read_loaded = true;
@@ -5614,6 +5651,11 @@ static void open_reddit(int mode)
         s_reddit_cat = mode == PICCO_REDDIT_PICS ? 1 : 0;
     picco_reddit_set_sub(reddit_sub_name());
     reddit_recent_push(reddit_sub_name(), mode);
+    /* New Reddit session (entered from another page, not a sub
+     * switch / sort / Refresh inside Reddit): READ lane starts
+     * empty; read posts stay read, just not shown again. */
+    if (s_page != HUB_REDDIT && s_page != HUB_KEYBOARD)
+        s_reddit_lane_count = 0;
     enter_page(HUB_REDDIT);
     /* Fresh list on every open (manual tap only, never background);
      * the Refresh button re-enters here too. */
@@ -20502,7 +20544,7 @@ static void render_mangadex(Screen &screen)
     } else {
         draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
                     picco_md_login_failed()
-                        ? "English chapters - guest (login retrying)"
+                        ? "English chapters - guest"
                         : picco_md_has_creds()
                               ? "English chapters - signed in"
                               : "English chapters, no account",
@@ -20995,20 +21037,26 @@ static void render_reddit(Screen &screen)
         }
         draw_text(322, 116, FONT_M14, "READ", Color::DarkGray);
     }
-    /* Right lane: read posts (Harry), newest first + Clear. */
+    /* Right lane: posts read this session in THIS sub (Harry
+     * 2026-12-20), newest first + Clear. Global read history is
+     * not shown again. */
     {
-        reddit_read_load();
         auto &t = screen.frame().target();
         t.fill(Rect{308, 106, 2, (int16_t)(g_h - 240)},
                Paint::solid(Color::Black));
-        int shown = s_reddit_read_count < 8 ? s_reddit_read_count : 8;
-        for (int i = 0; i < shown; i++) {
-            const RedditRead &r =
-                s_reddit_read[s_reddit_read_count - 1 - i];
-            draw_wrapped(318, 146 + i * 62, g_w - 332, FONT_M14,
-                         r.title, 3, 2, false, Color::DarkGray);
+        int shown = 0;
+        for (int i = s_reddit_lane_count - 1; i >= 0 && shown < 8;
+             i--) {
+            const RedditLane &r = s_reddit_lane[i];
+            if (!picco_reddit_lane_visible(r.sub,
+                                           reddit_sub_name()))
+                continue;
+            draw_wrapped(318, 146 + shown * 62, g_w - 332,
+                         FONT_M14, r.title, 3, 2, false,
+                         Color::DarkGray);
+            shown++;
         }
-        if (s_reddit_read_count == 0)
+        if (shown == 0)
             draw_wrapped(318, 146, g_w - 332, FONT_M14,
                          "Read posts land here", 3, 2, false,
                          Color::DarkGray);

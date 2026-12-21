@@ -59,6 +59,13 @@ void picco_reddit_post_key(const picco_reddit_post_t *post, char *out,
 void picco_reddit_legacy_key(const picco_reddit_post_t *post, char *out,
                              size_t cap);
 
+/* Pure (host-tested): READ lane display rule (Harry 2026-12-20).
+ * Read status is global and persisted, but the lane only shows
+ * posts read this session in the subreddit on screen — no
+ * carry-over from other subs or earlier sessions. */
+bool picco_reddit_lane_visible(const char *entry_sub,
+                               const char *current_sub);
+
 /* Pure (host-tested): Lemmy comment paging window. Lemmy pages are
  * fixed PICCO_REDDIT_MAX_COMMENTS raw entries (page =
  * offset / PICCO_REDDIT_MAX_COMMENTS + 1); offset may start
