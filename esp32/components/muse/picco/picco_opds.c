@@ -691,11 +691,13 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         if (total > cap) { ok = false; break; }
     }
     if (r < 0) ok = false;
+    bool complete = esp_http_client_is_complete_data_received(cli);
     free(buf);
     if (fclose(f) != 0) ok = false;
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
-    if (total == 0 || (want >= 0 && total != (size_t)want)) ok = false;
+    if (total == 0 || (want >= 0 && total != (size_t)want) ||
+        (want < 0 && !complete)) ok = false;
     if (!ok) {
         remove(part_path);
         ESP_LOGW(TAG, "OPDS download failed (%u bytes): %s", (unsigned)total, path);

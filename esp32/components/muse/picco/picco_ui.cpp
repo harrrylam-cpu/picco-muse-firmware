@@ -2890,7 +2890,7 @@ static int s_connect_focus = 0;
 
 /* Apps and the Store */
 struct AppEntry { char path[96]; char name[48]; char type[16]; uint16_t uses; };
-#define PICCO_APP_MAX 64
+#define PICCO_APP_MAX 128
 static EXT_RAM_BSS_ATTR AppEntry s_apps[PICCO_APP_MAX];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 static int s_apps_hidden = 0;   /* valid app files past the grid cap */
@@ -10295,7 +10295,7 @@ static bool s_app_uses_loaded = false;
 static bool s_app_uses_no_save = false;  /* load hiccup: RAM counts
                                           * must not wipe stored ones */
 static int64_t s_app_uses_retry_us = 0;
-static uint32_t s_apps_order[PICCO_APP_MAX];
+static EXT_RAM_BSS_ATTR uint32_t s_apps_order[PICCO_APP_MAX];
 static int s_apps_order_n = 0;
 static uint32_t app_identity_hash(const AppEntry &a)
 {
@@ -10705,11 +10705,16 @@ static void scan_apps_inner(void)
     /* Glasses removed (Harry: memory/stability, pairing BLE only) */
     const int builtins = s_app_count;
     s_apps_hidden = 0;
+    /* Weather first: Home Weather searches this list, and readdir
+     * order used to let other JSON apps fill the cap before it. */
+    for (int pass = 0; pass < 2; pass++) {
     DIR *d = opendir(PICCO_APPS_DIR);
-    if (!d) return;
+    if (!d) break;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (!picco_app_file_name(e->d_name)) continue;
+        bool is_weather = picco_app_name_cmp(e->d_name, "weather.json") == 0;
+        if ((pass == 0) != is_weather) continue;
         if (s_app_count >= PICCO_APP_MAX) { s_apps_hidden++; continue; }
         AppEntry &a = s_apps[s_app_count];
         memset(&a, 0, sizeof(a));   /* never stale name/type from a prior scan */
@@ -10763,6 +10768,7 @@ static void scan_apps_inner(void)
         s_app_count++;
     }
     closedir(d);
+    }
     /* Stable tile order (builtins keep their fixed front spots):
      * readdir order made tiles jump between scans, so the focus
      * ring and pages pointed at different apps after Back. */

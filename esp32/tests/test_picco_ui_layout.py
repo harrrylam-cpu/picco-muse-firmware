@@ -2670,3 +2670,12 @@ class HomeSearchIconsTest(unittest.TestCase):
         self.assertIn("PICCO_ICON_TIMER, PICCO_ICON_PLAY, PICCO_ICON_WEATHER", ui)
         self.assertIn('strcmp(type, "play") == 0) return PICCO_ICON_PLAY', ui)
         self.assertIn('strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER', ui)
+
+class AppsCapOpdsChunkedTest(unittest.TestCase):
+    def test_cap_weather_and_chunked(self):
+        self.assertIn("#define PICCO_APP_MAX 128", UI)
+        self.assertIn("EXT_RAM_BSS_ATTR uint32_t s_apps_order", UI)
+        self.assertIn("Weather first", UI)
+        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
+        self.assertIn("esp_http_client_is_complete_data_received(cli)", opds)
+        self.assertIn("(want < 0 && !complete)", opds)
