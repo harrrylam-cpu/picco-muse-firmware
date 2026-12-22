@@ -73,6 +73,16 @@ int main(void)
     assert(picco_sleep_quiet_ota_ok(false, -1, 4000, false));
     assert(!picco_sleep_quiet_ota_ok(false, -1, 3820, false));
     assert(!picco_sleep_quiet_ota_ok(false, -1, 0, false));
+    /* Full sequence: plugged or >55%; unknown pct needs mv>3850,
+     * so a gauge-less band-voltage wake stays news-only. */
+    assert(picco_sleep_quiet_full_ok(true, 5, 3400));
+    assert(picco_sleep_quiet_full_ok(false, 56, 3900));
+    assert(!picco_sleep_quiet_full_ok(false, 55, 3850));
+    assert(!picco_sleep_quiet_full_ok(false, 51, 3800));
+    assert(picco_sleep_quiet_full_ok(false, -1, 4000));
+    assert(!picco_sleep_quiet_full_ok(false, -1, 3820));
+    assert(!picco_sleep_quiet_full_ok(false, -1, 3850));
+    assert(!picco_sleep_quiet_full_ok(false, -1, 0));
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
     puts("sleep policy ok");

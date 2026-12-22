@@ -52785,7 +52785,8 @@ static bool quiet_sync_step(void)
         bool full = s_autosync && s_autosync <= 3 &&
                     picco_sync_configured() && picco_sd_mounted() &&
                     !night_blocks_quiet() &&
-                    (plugged || pw.battery_pct < 0 || pw.battery_pct > 55);
+                    picco_sleep_quiet_full_ok(plugged, pw.battery_pct,
+                                              pw.battery_mv);
         if (full && s_last_quiet_magic == 0x51EED001u) {
             time_t now_t = time(nullptr);
             int interval_s = AUTOSYNC_MIN[s_autosync] * 60;

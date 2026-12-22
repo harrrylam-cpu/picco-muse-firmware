@@ -94,6 +94,18 @@ static inline bool picco_sleep_quiet_ota_ok(bool plugged, int pct, int mv,
     return mv > 3850;   /* no pct: voltage clearly above the band */
 }
 
+/* May a quiet wake run the FULL sequence (sync/briefing/cards/OTA)
+ * rather than news-only? Plugged in, or charge clearly above the
+ * 51-55% band. Unknown pct must prove it from voltage (mv > 3850,
+ * same bar as quiet_ota_ok): a gauge-less 3820 mV wake is band-
+ * equivalent and stays news-only, never full sync+OTA. */
+static inline bool picco_sleep_quiet_full_ok(bool plugged, int pct, int mv)
+{
+    if (plugged) return true;
+    if (pct >= 0) return pct > 55;
+    return mv > 3850;
+}
+
 /* Hard cap on one quiet wake's work (OTA install excluded: it has
  * its own download deadline and must not be cut mid-flash). */
 static inline int picco_sleep_quiet_cap_s(bool plugged)
