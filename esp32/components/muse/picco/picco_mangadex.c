@@ -74,7 +74,16 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
         if (slot == out) {
             ch[out++] = ch[i];
         } else if (better(&ch[i], &ch[slot])) {
+            /* A winning unlabelled release inherits the slot's
+             * volume: dropping it re-opens the slot to another
+             * volume's same-number chapter (which then collapses
+             * into this one and vanishes) and loses the folder's
+             * Vol. prefix. Mirror of the adopt-on-lose below. */
+            char vol[sizeof(ch[slot].volume)];
+            memcpy(vol, ch[slot].volume, sizeof(vol));
             ch[slot] = ch[i];
+            if (!ch[slot].volume[0])
+                memcpy(ch[slot].volume, vol, sizeof(vol));
         } else if (!ch[slot].volume[0] && ch[i].volume[0]) {
             /* Adopt the volume even when this release loses, so the
              * slot stops matching other volumes' same-number chapter. */

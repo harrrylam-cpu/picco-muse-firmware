@@ -76,6 +76,24 @@ int main(void)
     CHECK(strcmp(adopt[0].volume, "1") == 0 && adopt[0].pages == 40);
     CHECK(strcmp(adopt[1].volume, "2") == 0 && adopt[1].pages == 30);
 
+    /* Labelled slot first, unlabelled release wins it: the winner
+     * must inherit the slot's volume, or the slot goes unlabelled
+     * again and a later Vol.2 Ch.1 collapses into it (and the
+     * folder loses its Vol.01 prefix). */
+    picco_md_chapter_t inherit[3] = {
+        mk("1", "A", 10, false), mk("1", "C", 99, false),
+        mk("1", "B", 30, false),
+    };
+    snprintf(inherit[0].volume, sizeof(inherit[0].volume), "1");
+    /* inherit[1] volume "" (unlabelled, most pages: wins) */
+    snprintf(inherit[2].volume, sizeof(inherit[2].volume), "2");
+    n = picco_md_dedupe_chapters(inherit, 3);
+    CHECK(n == 2);
+    CHECK(strcmp(inherit[0].volume, "1") == 0 &&
+          inherit[0].pages == 99);
+    CHECK(strcmp(inherit[1].volume, "2") == 0 &&
+          inherit[1].pages == 30);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };
