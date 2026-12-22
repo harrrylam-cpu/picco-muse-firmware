@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-enum { PICCO_STOCK_COUNT = 8 };
+enum { PICCO_STOCK_COUNT = 50 };  /* Harry: top 50, 2026-12-21 */
 enum { PICCO_STOCKS_STARTER_CENTS = 500000 };   /* Harry's $5,000 */
 
 /* Where the shown prices came from. */
@@ -46,8 +46,10 @@ enum {
     PICCO_STOCKS_BAD = 3,        /* bad index / qty / price */
 };
 
+enum { PICCO_STOCKS_CHANGE_UNKNOWN = -2147483647 - 1 };
 typedef struct {
     int32_t price_cents[PICCO_STOCK_COUNT];
+    int32_t change_bp[PICCO_STOCK_COUNT]; /* day change, bp; UNKNOWN */
     int64_t epoch;      /* stalest applied quote epoch (0 = snapshot) */
     int source;         /* PICCO_STOCKS_SRC_* */
     int applied;        /* unique symbols from cache (0 = snapshot) */
@@ -59,7 +61,7 @@ typedef struct {
  * for the buy-and-hold basket benchmark. */
 typedef struct {
     uint32_t magic;                          /* PICCO_STOCKS_MAGIC */
-    uint32_t version;                        /* 1 */
+    uint32_t version;                        /* 2 (v1 = 8 stocks) */
     int32_t cash_cents;
     int32_t shares[PICCO_STOCK_COUNT];
     int32_t avg_cost_cents[PICCO_STOCK_COUNT];
@@ -72,17 +74,65 @@ typedef struct {
 
 enum { PICCO_STOCKS_MAGIC = 0x53544B31 };    /* "STK1" */
 
+/* The v1 (8-stock) persisted blob, for migration only. The first
+ * 8 watchlist entries keep their v1 order forever so shares map
+ * 1:1; "Biggest" display order is a rank table, not list order. */
+typedef struct {
+    uint32_t magic;
+    uint32_t version;                        /* 1 */
+    int32_t cash_cents;
+    int32_t shares[8];
+    int32_t avg_cost_cents[8];
+    int32_t start_price_cents[8];
+    int32_t realized_cents;
+    int32_t trades;
+    int32_t holds;
+    int64_t started_epoch;
+} picco_stocks_game_v1_t;
+
+/* Sort orders (Harry: tap-cycled chip, persisted by the hub). */
+enum {
+    PICCO_STOCKS_SORT_BIGGEST = 0,
+    PICCO_STOCKS_SORT_GAINERS = 1,   /* day % desc */
+    PICCO_STOCKS_SORT_LOSERS = 2,    /* day % asc */
+    PICCO_STOCKS_SORT_PRICE = 3,     /* price high to low */
+    PICCO_STOCKS_SORT_AZ = 4,
+    PICCO_STOCKS_SORT_COUNT = 5,
+};
+
 /* The watchlist (USD listings; SHOP/RY are the NYSE lines so the
  * game needs no FX). Out-of-range clamps to 0 / empty. */
 const char *picco_stocks_symbol(int i);      /* "AAPL" */
 const char *picco_stocks_name(int i);        /* "Apple" */
 int picco_stocks_index(const char *symbol);  /* -1 unknown */
+int picco_stocks_rank(int i);   /* 0 = biggest; out-of-range = last */
+const char *picco_stocks_sort_label(int mode);
+/* Fill order[] with a permutation of 0..COUNT-1 for mode.
+ * Gainers/Losers use day change; unknown day change falls back
+ * to move since game start (g may be NULL: then 0). Ties keep
+ * Biggest rank. Pure. */
+void picco_stocks_sort_order(uint8_t order[PICCO_STOCK_COUNT],
+                             const picco_stock_prices_t *p,
+                             const picco_stocks_game_t *g, int mode);
+/* Merge a fresh (possibly partial) quote fetch over the cached
+ * text: per symbol the newest epoch wins, symbols missing from
+ * the fetch keep their cached line — a partial reply can never
+ * downgrade the cache to starter prices. Output lines in
+ * watchlist order. Returns symbol count, -1 if out too small. */
+int picco_stocks_merge_cache(const char *old_text,
+                             const char *new_text,
+                             char *out, size_t cap, int64_t now_epoch);
+/* Migrate a v1 blob to v2 in *out (new names anchor at current
+ * prices). False on wrong size/magic/version/ranges. Pure. */
+bool picco_stocks_migrate_v1(const void *blob, size_t len,
+                             const picco_stock_prices_t *p,
+                             picco_stocks_game_t *out);
 
 /* Starter snapshot prices + their label date ("Dec 2026"). */
 void picco_stocks_snapshot(picco_stock_prices_t *out);
 const char *picco_stocks_snapshot_date(void);
 
-/* Apply cache text ("SYMBOL,price,epoch" lines, '#' comments and
+/* Apply cache text ("SYMBOL,price,epoch[,changepct]" lines, '#' comments and
  * blank lines skipped, unknown symbols ignored, absurd prices
  * rejected) over the snapshot in *p. Spaces around fields and a
  * lowercase symbol are forgiven (a hand-edited cache file).

@@ -256,7 +256,7 @@ int main(void)
      * not count: the game reader would drop them, so accepting
      * here would replace a good cache with starter prices. */
     CHECK(!picco_api_parse_stocks(
-        "BRK.B,400.00,1766000000\nZZZZ,10.00,1766000000\n"
+        "ZZZZ,400.00,1766000000\nQQQQ,10.00,1766000000\n"
         "QQQQ,500.00,1766000000\nSPY,600.00,1766000000\n", 1766100000));
     CHECK(!picco_api_parse_stocks(
         "AAPL,271.,1766000000\nMSFT,512.10,1766000000\n"
@@ -280,6 +280,16 @@ int main(void)
     CHECK(!picco_api_parse_stocks(
         "aapl,271.40,1766000000\nAAPL,271.40,1766000000\n"
         "MSFT,512.10,1766000000\nNVDA,181.22,1766000000\n", 1766100000));
+    /* Day-change 4th field counts; week-old quotes do not
+     * (a stale sheet must not label itself live). */
+    CHECK(picco_api_parse_stocks(
+        "AAPL,271.40,1766000000,1.25\nMSFT,512.10,1766000000,-0.50\n"
+        "NVDA,181.22,1766000000,3\nTSLA,402.00,1766000000\n",
+        1766100000));
+    CHECK(!picco_api_parse_stocks(
+        "AAPL,271.40,1765000000\nMSFT,512.10,1765000000\n"
+        "NVDA,181.22,1765000000\nTSLA,402.00,1765000000\n",
+        1766100000));
     /* Weather daily row follows the observation date, not row 0:
      * fetched after midnight, yesterday's high/low must not label
      * today. Null rain keeps the high/low; inverted high/low drops

@@ -1827,3 +1827,19 @@ class CoverWorkerTest(unittest.TestCase):
             "s_cover_q_tail = (next + COVER_QUEUE_MAX - 1) % COVER_QUEUE_MAX",
             fail)
         self.assertIn("s_cover_worker_busy = false", fail)
+
+
+class StocksTop50Test(unittest.TestCase):
+    """Harry 2026-12-21: top 50 stocks + tap-cycled sort orders."""
+
+    def test_sort_chip_and_paging(self):
+        self.assertIn("Sort: %s", UI)
+        self.assertIn("picco_stocks_sort_label(s_stk_sort)", UI)
+        self.assertIn("ACT_PICCO_ROW_BASE + 10", UI)
+        self.assertIn("s_page != HUB_STOCKS", UI)  # row-10 whitelist
+        self.assertIn('"stk_sort"', UI)            # persisted
+        self.assertIn("s_stk_page", UI)
+        self.assertIn("picco_stocks_sort_order(order", UI)
+
+    def test_v1_portfolio_migrates(self):
+        self.assertIn("picco_stocks_migrate_v1", UI)

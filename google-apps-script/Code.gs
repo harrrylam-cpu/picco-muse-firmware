@@ -1923,6 +1923,27 @@ const STOCK_QUOTES_ = [
   ['NVDA', 'NASDAQ:NVDA'], ['TSLA', 'NASDAQ:TSLA'],
   ['AMZN', 'NASDAQ:AMZN'], ['GOOGL', 'NASDAQ:GOOGL'],
   ['SHOP', 'NYSE:SHOP'], ['RY', 'NYSE:RY'],
+  ['META', 'NASDAQ:META'], ['AVGO', 'NASDAQ:AVGO'],
+  ['BRK.B', 'NYSE:BRK.B'], ['JPM', 'NYSE:JPM'],
+  ['LLY', 'NYSE:LLY'], ['WMT', 'NASDAQ:WMT'],
+  ['XOM', 'NYSE:XOM'], ['V', 'NYSE:V'],
+  ['MA', 'NYSE:MA'], ['UNH', 'NYSE:UNH'],
+  ['COST', 'NASDAQ:COST'], ['PG', 'NYSE:PG'],
+  ['JNJ', 'NYSE:JNJ'], ['HD', 'NYSE:HD'],
+  ['ABBV', 'NYSE:ABBV'], ['BAC', 'NYSE:BAC'],
+  ['NFLX', 'NASDAQ:NFLX'], ['CRM', 'NYSE:CRM'],
+  ['ORCL', 'NYSE:ORCL'], ['AMD', 'NASDAQ:AMD'],
+  ['PEP', 'NASDAQ:PEP'], ['KO', 'NYSE:KO'],
+  ['CVX', 'NYSE:CVX'], ['MRK', 'NYSE:MRK'],
+  ['WFC', 'NYSE:WFC'], ['CSCO', 'NASDAQ:CSCO'],
+  ['ACN', 'NYSE:ACN'], ['MCD', 'NYSE:MCD'],
+  ['IBM', 'NYSE:IBM'], ['GE', 'NYSE:GE'],
+  ['CAT', 'NYSE:CAT'], ['DIS', 'NYSE:DIS'],
+  ['TXN', 'NASDAQ:TXN'], ['QCOM', 'NASDAQ:QCOM'],
+  ['INTC', 'NASDAQ:INTC'], ['TD', 'NYSE:TD'],
+  ['ENB', 'NYSE:ENB'], ['CNI', 'NYSE:CNI'],
+  ['BAM', 'NYSE:BAM'], ['MFC', 'NYSE:MFC'],
+  ['PLTR', 'NASDAQ:PLTR'], ['UBER', 'NYSE:UBER'],
 ];
 /* Sorted library order (Harry asked for AI sort on the Sheet: this is
  * the deterministic version -- natural Vol/Ch parsing server-side, no
@@ -1970,20 +1991,31 @@ function stocksText_() {
   if (!ss) return '';
   let sh = ss.getSheetByName('Stocks');
   if (!sh) sh = ss.insertSheet('Stocks');
-  if (sh.getRange(1, 1).getValue() !== 'AAPL') {
-    STOCK_QUOTES_.forEach(function (q, i) {
-      sh.getRange(i + 1, 1).setValue(q[0]);
-      sh.getRange(i + 1, 2).setFormula('=GOOGLEFINANCE("' + q[1] + '","price")');
-    });
+  /* Rewrite when the sheet predates the top-50 list (last row
+   * symbol mismatch) or lacks the day-change column. */
+  const n = STOCK_QUOTES_.length;
+  if (sh.getRange(n, 1).getValue() !== STOCK_QUOTES_[n - 1][0] ||
+      String(sh.getRange(1, 3).getFormula()).indexOf('changepct') < 0) {
+    sh.getRange(1, 1, n, 3).setValues(STOCK_QUOTES_.map(function (q) {
+      return [q[0],
+        '=GOOGLEFINANCE("' + q[1] + '","price")',
+        '=GOOGLEFINANCE("' + q[1] + '","changepct")'];
+    }));
     SpreadsheetApp.flush();
     Utilities.sleep(3000);   // first calculation
   }
   const epoch = Math.floor(Date.now() / 1000);
+  const vals = sh.getRange(1, 2, n, 2).getValues();
   const lines = [];
   STOCK_QUOTES_.forEach(function (q, i) {
-    const v = sh.getRange(i + 1, 2).getValue();
+    const v = vals[i][0];
     if (typeof v === 'number' && v > 0) {
-      lines.push(q[0] + ',' + v.toFixed(2) + ',' + epoch);
+      let line = q[0] + ',' + v.toFixed(2) + ',' + epoch;
+      const chg = vals[i][1];
+      if (typeof chg === 'number' && isFinite(chg)) {
+        line += ',' + chg.toFixed(2);
+      }
+      lines.push(line);
     }
   });
   return lines.join('\n') + (lines.length ? '\n' : '');

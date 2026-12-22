@@ -13,7 +13,7 @@ static int failures;
 
 int main(void)
 {
-    /* Watchlist: 8 unique symbols, names present, lookup sane. */
+    /* Watchlist: 50 unique symbols, names present, lookup sane. */
     for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
         CHECK(picco_stocks_symbol(i)[0]);
         CHECK(picco_stocks_name(i)[0]);
@@ -303,6 +303,79 @@ int main(void)
         (int32_t)picco_stocks_holdings_cents(&g, &p);
     g.trades = -5; g.holds = 0;
     CHECK(picco_stocks_coach(&g, &p)[0]);
+
+    /* Top 50 + sort orders (Harry 2026-12-21). */
+    CHECK(PICCO_STOCK_COUNT == 50);
+    CHECK(picco_stocks_index("META") >= 0);
+    CHECK(picco_stocks_index("TD") >= 0);
+    CHECK(picco_stocks_index("BRK.B") >= 0);
+    picco_stocks_snapshot(&p);
+    picco_stocks_reset(&g, &p, 0);
+    uint8_t order[PICCO_STOCK_COUNT];
+    bool seen_o[PICCO_STOCK_COUNT] = {0};
+    picco_stocks_sort_order(order, &p, &g, PICCO_STOCKS_SORT_BIGGEST);
+    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
+        CHECK(order[i] < PICCO_STOCK_COUNT && !seen_o[order[i]]);
+        seen_o[order[i]] = true;
+        if (i) CHECK(picco_stocks_rank(order[i-1]) < picco_stocks_rank(order[i]));
+    }
+    CHECK(strcmp(picco_stocks_symbol(order[0]), "NVDA") == 0);
+    /* Day change drives Gainers/Losers; unknown falls back to
+     * move since game start (all zero here, so known names lead). */
+    p.change_bp[picco_stocks_index("AAPL")] = 500;
+    p.change_bp[picco_stocks_index("MSFT")] = -300;
+    p.change_bp[picco_stocks_index("NVDA")] = 900;
+    picco_stocks_sort_order(order, &p, &g, PICCO_STOCKS_SORT_GAINERS);
+    CHECK(strcmp(picco_stocks_symbol(order[0]), "NVDA") == 0);
+    CHECK(strcmp(picco_stocks_symbol(order[1]), "AAPL") == 0);
+    picco_stocks_sort_order(order, &p, &g, PICCO_STOCKS_SORT_LOSERS);
+    CHECK(strcmp(picco_stocks_symbol(order[0]), "MSFT") == 0);
+    picco_stocks_sort_order(order, &p, &g, PICCO_STOCKS_SORT_PRICE);
+    for (int i = 1; i < PICCO_STOCK_COUNT; i++)
+        CHECK(p.price_cents[order[i-1]] >= p.price_cents[order[i]]);
+    picco_stocks_sort_order(order, &p, &g, PICCO_STOCKS_SORT_AZ);
+    for (int i = 1; i < PICCO_STOCK_COUNT; i++)
+        CHECK(strcmp(picco_stocks_symbol(order[i-1]),
+                     picco_stocks_symbol(order[i])) < 0);
+    CHECK(strcmp(picco_stocks_sort_label(PICCO_STOCKS_SORT_GAINERS),
+                 "Gainers") == 0);
+    /* Cache line with day change; old 3-field line still works. */
+    picco_stocks_snapshot(&p);
+    CHECK(picco_stocks_apply_cache(&p,
+        "AAPL,300.00,1766000000,2.50\n"
+        "MSFT,500.00,1766000000,-1.25\n"
+        "NVDA,200.00,1766000000\n", 1766100000) == 3);
+    CHECK(p.change_bp[aapl] == 250);
+    CHECK(p.change_bp[picco_stocks_index("MSFT")] == -125);
+    CHECK(p.change_bp[picco_stocks_index("NVDA")] ==
+          PICCO_STOCKS_CHANGE_UNKNOWN);
+    /* Merge: partial fresh fetch never downgrades other symbols,
+     * stale line never rewinds a fresher cached quote. */
+    char merged[4096];
+    int mn = picco_stocks_merge_cache(
+        "AAPL,100.00,1766000000,1.00\nMSFT,500.00,1766000000\n"
+        "NVDA,200.00,1766010000\n",
+        "AAPL,110.00,1766010000,2.00\nNVDA,190.00,1766000000\n",
+        merged, sizeof(merged), 1766100000);
+    CHECK(mn == 3);
+    CHECK(strstr(merged, "AAPL,110.00,1766010000,2.00") != NULL);
+    CHECK(strstr(merged, "MSFT,500.00,1766000000") != NULL);
+    CHECK(strstr(merged, "NVDA,200.00,1766010000") != NULL);
+    /* v1 (8-stock) portfolio migrates: cash/shares/cost preserved. */
+    picco_stocks_game_v1_t old;
+    memset(&old, 0, sizeof(old));
+    old.magic = PICCO_STOCKS_MAGIC; old.version = 1;
+    old.cash_cents = 400000; old.trades = 3; old.holds = 1;
+    old.started_epoch = 1766000000;
+    old.shares[0] = 2; old.avg_cost_cents[0] = 25000;
+    for (int i = 0; i < 8; i++) old.start_price_cents[i] = 10000 + i;
+    picco_stocks_snapshot(&p);
+    CHECK(picco_stocks_migrate_v1(&old, sizeof(old), &p, &g));
+    CHECK(g.version == 2 && g.cash_cents == 400000);
+    CHECK(g.shares[aapl] == 2 && g.avg_cost_cents[aapl] == 25000);
+    CHECK(g.start_price_cents[aapl] == 10000);
+    CHECK(picco_stocks_validate(&g));
+    CHECK(!picco_stocks_migrate_v1(&old, sizeof(old) - 1, &p, &g));
 
     if (failures) printf("%d failures\n", failures);
     else printf("all stocks tests passed\n");

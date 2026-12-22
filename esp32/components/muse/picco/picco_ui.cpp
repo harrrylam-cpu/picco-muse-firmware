@@ -2239,8 +2239,12 @@ static void lock_clock_str(char *out, size_t cap, const struct tm &lt,
  * until /sdcard/.picco_state/stocks.txt (a future Apps Script /
  * keyed fetcher) supplies real quotes — never faked live. Zero new
  * handler ids: everything reuses ROW_BASE rows, page-checked. */
-static picco_stocks_game_t s_stk;
-static picco_stock_prices_t s_stk_prices;
+/* PSRAM: 50-stock game+prices are ~1 KB, internal BSS is full. */
+static EXT_RAM_BSS_ATTR picco_stocks_game_t s_stk;
+static EXT_RAM_BSS_ATTR picco_stock_prices_t s_stk_prices;
+static int s_stk_sort = 0;           /* PICCO_STOCKS_SORT_*, NVS */
+static int s_stk_page = 0;           /* watchlist page, 8/page */
+static bool s_stk_sort_loaded = false;
 static bool s_stk_started = false;   /* game loaded from NVS */
 static int s_stk_view = 0;           /* 0 watchlist, 1 trade, 2 reset? */
 static int s_stk_sel = 0;            /* selected watchlist index */
@@ -11272,7 +11276,8 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (row == 10 && s_page != HUB_LOCK && s_page != HUB_SLEEP &&
         s_page != HUB_POMO && s_page != HUB_DAILY &&
         s_page != HUB_ASSIST && s_page != HUB_REDDIT &&
-        s_page != HUB_PIANO && s_page != HUB_CR)
+        s_page != HUB_PIANO && s_page != HUB_CR &&
+        s_page != HUB_STOCKS)
         return;   /* end-card blocker row; real row-10 buttons dispatch
                    * by page (Reddit Doomscroll, Craps REFILL) */
     if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
@@ -14514,7 +14519,11 @@ static void lock_panel_text(int panel, char *body, size_t bcap,
             if (best < 0 || bp > best_bp) { best = i; best_bp = bp; }
         }
         char age[24];
-        picco_api_age_label(s_stk_prices.epoch, (int64_t)now, age, sizeof(age));
+        if (s_stk_prices.source == PICCO_STOCKS_SRC_SNAPSHOT)
+            strlcpy(age, "starter - not live", sizeof(age));
+        else
+            picco_api_age_label(s_stk_prices.epoch, (int64_t)now,
+                                age, sizeof(age));
         if (best >= 0)
             snprintf(sub, scap, "%s %+.1f%% - %s", picco_stocks_symbol(best),
                      (double)best_bp / 100.0, age);
@@ -15368,7 +15377,7 @@ static void stocks_load_prices(void)
     s_stk_cache_exists = true;
     FILE *f = fopen(path, "rb");
     if (!f) return;   /* mtime unrecorded: the tick retries */
-    char buf[2048];
+    char buf[4096];   /* 50 quote lines */
     size_t got = fread(buf, 1, sizeof(buf) - 1, f);
     bool read_ok = !ferror(f);
     /* More data than the buffer (oversize, or the file grew
@@ -15427,6 +15436,16 @@ static void stocks_load_game(void)
         e = nvs_get_blob(h, "stk_game", &s_stk, &len);
         ok = e == ESP_OK && len == sizeof(s_stk) &&
              picco_stocks_validate(&s_stk);
+        if (!ok && e == ESP_OK &&
+            len == sizeof(picco_stocks_game_v1_t)) {
+            /* Top-50 upgrade: migrate the 8-stock portfolio,
+             * never wipe it for a bigger watchlist. */
+            picco_stocks_game_v1_t old;
+            memcpy(&old, &s_stk, sizeof(old));
+            ok = picco_stocks_migrate_v1(&old, sizeof(old),
+                                         &s_stk_prices, &s_stk);
+            if (ok) s_stk_dirty = true;   /* persist as v2 */
+        }
         /* A read error that is not "no game yet" may be transient:
          * play a fresh game in RAM, but do not overwrite what
          * might be Harry's real portfolio on a hiccup. A blob
@@ -15448,12 +15467,37 @@ static void stocks_load_game(void)
     }
     s_stk_started = true;
     s_stk_no_save = !ok && !clobber_ok;
-    s_stk_dirty = !ok && clobber_ok;
+    s_stk_dirty = s_stk_dirty || (!ok && clobber_ok);
     if (s_stk_dirty) stocks_save();
+}
+
+static void stocks_sort_load(void)
+{
+    if (s_stk_sort_loaded) return;
+    s_stk_sort_loaded = true;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+        int32_t v = 0;
+        if (nvs_get_i32(h, "stk_sort", &v) == ESP_OK &&
+            v >= 0 && v < PICCO_STOCKS_SORT_COUNT)
+            s_stk_sort = (int)v;
+        nvs_close(h);
+    }
+}
+
+static void stocks_sort_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "stk_sort", s_stk_sort);
+        nvs_commit(h);
+        nvs_close(h);
+    }
 }
 
 static void open_stocks(void)
 {
+    stocks_sort_load();
     stocks_load_prices();
     if (!s_stk_started) stocks_load_game();
     s_stk_view = 0;
@@ -15541,13 +15585,34 @@ static void stocks_action(int row)
         request_draw();
         return;
     }
-    /* Watchlist. */
-    if (row >= 0 && row < PICCO_STOCK_COUNT) {
-        s_stk_sel = row;
-        s_stk_view = 1;
+    /* Watchlist: rows 0-7 are display slots on this page,
+     * 8 Prev, 9 Next, 10 Sort chip, 11 Reset, 12 Prices. */
+    const int pages = (PICCO_STOCK_COUNT + 7) / 8;
+    if (s_stk_page < 0) s_stk_page = 0;
+    if (s_stk_page >= pages) s_stk_page = pages - 1;
+    if (row >= 0 && row < 8) {
+        uint8_t order[PICCO_STOCK_COUNT];
+        picco_stocks_sort_order(order, &s_stk_prices, &s_stk, s_stk_sort);
+        int pos = s_stk_page * 8 + row;
+        if (pos < PICCO_STOCK_COUNT) {
+            s_stk_sel = order[pos];
+            s_stk_view = 1;
+        }
     } else if (row == 8) {
-        s_stk_view = 2;
+        if (s_stk_page > 0) s_stk_page--;
     } else if (row == 9) {
+        if (s_stk_page < pages - 1) s_stk_page++;
+    } else if (row == 10) {
+        s_stk_sort = (s_stk_sort + 1) % PICCO_STOCKS_SORT_COUNT;
+        s_stk_page = 0;
+        stocks_sort_save();
+        char msg[48];
+        snprintf(msg, sizeof(msg), "Sort: %s",
+                 picco_stocks_sort_label(s_stk_sort));
+        toast(msg);
+    } else if (row == 11) {
+        s_stk_view = 2;
+    } else if (row == 12) {
         stocks_load_prices();
         char msg[80];
         if (s_stk_prices.source == PICCO_STOCKS_SRC_CACHE)
@@ -15663,33 +15728,50 @@ static void render_stocks_list(Screen &screen)
     picco_stocks_format_cents(pnl_c, pnl, sizeof(pnl));
     stocks_pct_label(pnl_c, pct, sizeof(pct));
 
-    Rect card{14, 64, (int16_t)(g_w - 28), 110};
+    /* Compact portfolio card: the top-50 list needs the room. */
+    Rect card{14, 64, (int16_t)(g_w - 28), 84};
     t.stroke(card, Paint::solid(Color::Black), 3, 16);
-    draw_text(card.x + 16, card.y + 10, FONT_M14, "PORTFOLIO (PAPER)",
+    draw_text(card.x + 16, card.y + 8, FONT_M14, "PORTFOLIO (PAPER)",
               Color::DarkGray);
-    char line[96];
+    char line[128];
     snprintf(line, sizeof(line), "%s  %s", pnl, pct);
-    draw_text(g_w - 30 - text_width(FONT_M16, line), card.y + 8,
+    draw_text(g_w - 30 - text_width(FONT_M16, line), card.y + 6,
               FONT_M16, line);
     { char fit[64];
       ellipsize_to(fit, sizeof(fit), FONT_M28, total, card.width - 32);
-      draw_text(card.x + 16, card.y + 32, FONT_M28, fit); }
-    snprintf(line, sizeof(line), "Cash %s - Stocks %s", cash, held);
-    { char fit[128];
-      ellipsize_to(fit, sizeof(fit), FONT_M14, line, card.width - 32);
-      draw_text(card.x + 16, card.y + 72, FONT_M14, fit, Color::DarkGray); }
-    snprintf(line, sizeof(line), "Do-nothing basket %s - you are %s",
-             bench,
+      draw_text(card.x + 16, card.y + 26, FONT_M28, fit); }
+    snprintf(line, sizeof(line),
+             "Cash %s - Stocks %s - basket %s (%s)", cash, held, bench,
              picco_stocks_total_cents(&s_stk, &s_stk_prices) >= bench_c
                  ? "ahead" : "behind");
     { char fit[128];
       ellipsize_to(fit, sizeof(fit), FONT_M14, line, card.width - 32);
-      draw_text(card.x + 16, card.y + 90, FONT_M14, fit, Color::DarkGray); }
+      draw_text(card.x + 16, card.y + 62, FONT_M14, fit, Color::DarkGray); }
 
-    stocks_coach_bubble(screen, 182);
+    /* Sort chip (tap cycles) + pager. Big targets: misclicks. */
+    const int pages = (PICCO_STOCK_COUNT + 7) / 8;
+    if (s_stk_page < 0) s_stk_page = 0;
+    if (s_stk_page >= pages) s_stk_page = pages - 1;
+    char sort_lbl[40];
+    snprintf(sort_lbl, sizeof(sort_lbl), "Sort: %s",
+             picco_stocks_sort_label(s_stk_sort));
+    draw_button(screen, Rect{14, 156, 200, 52}, sort_lbl,
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10), true);
+    draw_button(screen, Rect{222, 156, 80, 52}, "Prev",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+    char pg[24];
+    snprintf(pg, sizeof(pg), "%d/%d", s_stk_page + 1, pages);
+    draw_text_centered(342, 172, FONT_M16, pg);
+    draw_button(screen, Rect{382, 156, 84, 52}, "Next",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
 
-    for (int i = 0; i < PICCO_STOCK_COUNT; i++) {
-        Rect r{14, (int16_t)(252 + i * 54), (int16_t)(g_w - 28), 50};
+    uint8_t order[PICCO_STOCK_COUNT];
+    picco_stocks_sort_order(order, &s_stk_prices, &s_stk, s_stk_sort);
+    for (int slot = 0; slot < 8; slot++) {
+        int pos = s_stk_page * 8 + slot;
+        if (pos >= PICCO_STOCK_COUNT) break;
+        int i = order[pos];
+        Rect r{14, (int16_t)(216 + slot * 54), (int16_t)(g_w - 28), 50};
         t.stroke(r, Paint::solid(Color::Black), i == s_stk_sel ? 3 : 2, 12);
         draw_text(r.x + 14, r.y + 5, FONT_M20, picco_stocks_symbol(i));
         draw_text(r.x + 14, r.y + 29, FONT_M14, picco_stocks_name(i),
@@ -15699,8 +15781,9 @@ static void render_stocks_list(Screen &screen)
                                   price, sizeof(price));
         draw_text(r.x + r.width - 14 - text_width(FONT_M20, price),
                   r.y + 5, FONT_M20, price);
+        char sub[80];
         if (s_stk.shares[i] > 0) {
-            char val[24], pp[24], sub[80];
+            char val[24], pp[24];
             picco_stocks_format_cents(
                 picco_stocks_position_cents(&s_stk, &s_stk_prices, i),
                 val, sizeof(val));
@@ -15709,24 +15792,21 @@ static void render_stocks_list(Screen &screen)
                 pp, sizeof(pp));
             snprintf(sub, sizeof(sub), "%d sh - %s (%s)",
                      (int)s_stk.shares[i], val, pp);
-            /* A huge position line must not run over the name. */
-            char fit[96];
-            ellipsize_to(fit, sizeof(fit), FONT_M14, sub,
-                         r.width - 28 -
-                             text_width(FONT_M14, picco_stocks_name(i)) - 12);
-            draw_text(r.x + r.width - 14 - text_width(FONT_M14, fit),
-                      r.y + 29, FONT_M14, fit);
+        } else if (s_stk_prices.change_bp[i] !=
+                   PICCO_STOCKS_CHANGE_UNKNOWN) {
+            int32_t bp = s_stk_prices.change_bp[i];
+            snprintf(sub, sizeof(sub), "%s%d.%d%% today",
+                     bp < 0 ? "-" : "+",
+                     (int)((bp < 0 ? -bp : bp) / 100),
+                     (int)(((bp < 0 ? -bp : bp) % 100) / 10));
         } else {
-            /* Not held: how it has moved since the game began is
-             * the useful number (the basket opponent's engine). */
             int32_t start = s_stk.start_price_cents[i];
-            char sub[48];
             if (start > 0) {
-                int64_t t = ((int64_t)s_stk_prices.price_cents[i] - start) *
-                            1000 / start;
-                if (t > 99999) t = 99999;
-                if (t < -99999) t = -99999;
-                int tenths = (int)t;
+                int64_t tt = ((int64_t)s_stk_prices.price_cents[i] - start) *
+                             1000 / start;
+                if (tt > 99999) tt = 99999;
+                if (tt < -99999) tt = -99999;
+                int tenths = (int)tt;
                 snprintf(sub, sizeof(sub), "%s%d.%d%% since start",
                          tenths < 0 ? "-" : "+",
                          (tenths < 0 ? -tenths : tenths) / 10,
@@ -15734,21 +15814,26 @@ static void render_stocks_list(Screen &screen)
             } else {
                 strlcpy(sub, "not held", sizeof(sub));
             }
-            draw_text(r.x + r.width - 14 - text_width(FONT_M14, sub),
-                      r.y + 29, FONT_M14, sub, Color::DarkGray);
         }
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+        char fit[96];
+        ellipsize_to(fit, sizeof(fit), FONT_M14, sub,
+                     r.width - 28 -
+                         text_width(FONT_M14, picco_stocks_name(i)) - 12);
+        draw_text(r.x + r.width - 14 - text_width(FONT_M14, fit),
+                  r.y + 29, FONT_M14, fit, Color::DarkGray);
+        screen.frame().hit(r, (freeink::ui::ActionId)
+                           (ACT_PICCO_ROW_BASE + slot));
     }
 
     char src[96];
     stocks_source_label(src, sizeof(src));
     { char fit[128];
        ellipsize_to(fit, sizeof(fit), FONT_M14, src, g_w - 28);
-       draw_text_centered(g_w / 2, 690, FONT_M14, fit, Color::DarkGray); }
-    draw_button(screen, Rect{14, 716, 140, 52}, "Reset game",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
-    draw_button(screen, Rect{(int16_t)(g_w - 154), 716, 140, 52}, "Prices",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+       draw_text_centered(g_w / 2, 656, FONT_M14, fit, Color::DarkGray); }
+    draw_button(screen, Rect{14, 684, 140, 52}, "Reset game",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
+    draw_button(screen, Rect{(int16_t)(g_w - 154), 684, 140, 52}, "Prices",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 12));
 }
 
 static void render_stocks_trade(Screen &screen)
@@ -50643,12 +50728,26 @@ static void apply_key(int key)
          * switch stock); Select opens the trade view / holds. */
         if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
             int d = key == PICCO_KEY_UP ? -1 : 1;
-            s_stk_sel = (s_stk_sel + d + PICCO_STOCK_COUNT) %
-                        PICCO_STOCK_COUNT;
+            if (s_stk_view == 0) {
+                /* Move within the sorted list; page follows. */
+                uint8_t order[PICCO_STOCK_COUNT];
+                picco_stocks_sort_order(order, &s_stk_prices, &s_stk,
+                                        s_stk_sort);
+                int pos = 0;
+                for (int i = 0; i < PICCO_STOCK_COUNT; i++)
+                    if (order[i] == s_stk_sel) pos = i;
+                pos = (pos + d + PICCO_STOCK_COUNT) % PICCO_STOCK_COUNT;
+                s_stk_sel = order[pos];
+                s_stk_page = pos / 8;
+            } else {
+                s_stk_sel = (s_stk_sel + d + PICCO_STOCK_COUNT) %
+                            PICCO_STOCK_COUNT;
+            }
             if (s_stk_view == 2) s_stk_view = 0;
             request_draw();
         } else if (s_stk_view == 0) {
-            stocks_action(s_stk_sel);
+            s_stk_view = 1;
+            request_draw();
         } else if (s_stk_view == 1) {
             stocks_action(6);   /* Select = Hold, the safe default */
         }

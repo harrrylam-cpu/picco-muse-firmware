@@ -965,12 +965,26 @@ bool picco_api_parse_stocks(const char *text, int64_t now_epoch)
                  * so they must not count as good lines here. */
                 if (dots > 1 || c2[-1] == '.') price_ok = false;
                 long long epoch = strtoll(c2 + 1, &end, 10);
+                /* Optional day-change 4th field; junk tail
+                 * still rejects the line. Recency: a week-old
+                 * sheet must not pass as live quotes. */
+                bool tail_ok = *end == '\0' ||
+                    (*end == '\r' && end[1] == '\0');
+                if (*end == ',') {
+                    char *e2 = NULL;
+                    double chg = strtod(end + 1, &e2);
+                    tail_ok = e2 > end + 1 && chg > -100000.0 &&
+                        chg < 100000.0 &&
+                        (*e2 == '\0' ||
+                         (*e2 == '\r' && e2[1] == '\0'));
+                }
                 bool epoch_ok = c2[1] >= '0' && c2[1] <= '9' &&
                     end > c2 + 1 && epoch <= 4102444800LL &&
                     epoch >= 1700000000LL &&
                     !(now_epoch >= 1700000000LL &&
-                      epoch > now_epoch + 300) &&
-                    (*end == '\0' || (*end == '\r' && end[1] == '\0'));
+                      (epoch > now_epoch + 300 ||
+                       epoch < now_epoch - 7 * 86400)) &&
+                    tail_ok;
                 /* Only symbols the game holds count: four sane
                  * lines for tickers it ignores used to pass here,
                  * replace a good cache, and leave starter prices
@@ -1431,16 +1445,40 @@ static void fetch_task(void *arg)
                     ? fetch_json(url, task_deadline_us, &budget_cut)
                     : NULL;
                 if (text && picco_api_parse_stocks(text, (int64_t)time(NULL))) {
+                    /* Per-symbol merge over the old cache: a
+                     * partial reply (4/50) updates those names
+                     * and keeps the rest, never downgrading
+                     * them to starter prices labelled live. */
+                    char *old = NULL;
+                    FILE *of = fopen(src->path, "rb");
+                    if (of) {
+                        old = malloc(8192);
+                        if (old) {
+                            size_t got = fread(old, 1, 8191, of);
+                            old[got] = '\0';
+                            if (ferror(of)) { free(old); old = NULL; }
+                        }
+                        fclose(of);
+                    }
+                    char *merged = malloc(8192);
+                    const char *body = text;
+                    if (merged &&
+                        picco_stocks_merge_cache(
+                            old, text, merged, 8192,
+                            (int64_t)time(NULL)) > 0)
+                        body = merged;
                     char tmp[128];
                     snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
                     FILE *f = fopen(tmp, "wb");
                     if (f) {
-                        size_t len = strlen(text);
-                        ok = fwrite(text, 1, len, f) == len && !ferror(f);
+                        size_t len = strlen(body);
+                        ok = fwrite(body, 1, len, f) == len && !ferror(f);
                         if (fclose(f) != 0) ok = false;
                         if (ok) ok = rename_over(tmp, src->path);
                         if (!ok) remove(tmp);
                     }
+                    free(old);
+                    free(merged);
                 }
                 free(text);
             }
