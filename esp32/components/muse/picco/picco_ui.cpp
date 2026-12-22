@@ -1129,6 +1129,7 @@ static bool s_reddit_doom = false;    /* doomscroll: top text posts,
 static bool s_reddit_doom_comments = false; /* comments via dock */
 static bool s_reddit_dock_open = false;
 static bool s_reddit_doom_advance = false; /* open next after append */
+static bool s_reddit_detail_advance = false; /* pics Next after append */
 static int s_reddit_doom_tries = 0;
 static int s_reddit_doom_prefetch = 0; /* consecutive bg appends */
 static bool s_reddit_doom_empty_retry = false;
@@ -2474,6 +2475,7 @@ static const char *reddit_wrap_skip(const char *text, int width,
 }
 
 static void reddit_turn(int dir);
+static void reddit_open_detail(int idx);
 static void reddit_doom_enter(void);
 static void start_reddit_job(bool fetch_list, bool append = false,
                              int comments_offset = -1,
@@ -7467,6 +7469,7 @@ static void reddit_worker(void *arg)
     if (!on_reddit) {
         s_reddit_pending_turn = 0;
         s_reddit_doom_advance = false;
+        s_reddit_detail_advance = false;
     }
     if (s_reddit_pending_turn) {
         int dir = s_reddit_pending_turn;
@@ -7475,6 +7478,7 @@ static void reddit_worker(void *arg)
          * skipped the post the turn had just opened. The turn
          * re-arms advance itself if it needs another page. */
         s_reddit_doom_advance = false;
+        s_reddit_detail_advance = false;
         reddit_turn(dir);   /* Next/Prev tapped during the fetch */
     }
     if (on_reddit && s_reddit_doom && s_reddit_detail &&
@@ -7498,6 +7502,20 @@ static void reddit_worker(void *arg)
         !s_reddit_busy) {
         s_reddit_doom_advance = false;
         reddit_doom_enter();   /* endless: appended page arrived */
+    }
+    if (on_reddit && s_reddit_detail && s_reddit_detail_advance &&
+        !s_reddit_busy) {
+        s_reddit_detail_advance = false;
+        int next = s_reddit_at + 1;
+        while (next < s_reddit_count &&
+               reddit_is_read(s_reddit_posts[next]))
+            next++;
+        if (next < s_reddit_count) reddit_open_detail(next);
+        else {
+            toast("End of the list - Back to headlines");
+            s_reddit_detail = false;
+            request_draw();
+        }
     }
     reddit_maybe_prefetch_comments();   /* keep auto-loading */
     picco_task_exit();
@@ -8099,7 +8117,9 @@ static void reddit_turn(int dir)
         if (next >= s_reddit_count) {
             if (s_reddit_after[0]) {
                 toast("Loading more posts...");
+                s_reddit_detail_advance = true;
                 start_reddit_job(true, true);
+                if (!s_reddit_busy) s_reddit_detail_advance = false;
             } else {
                 toast("End of the list - Back to headlines");
                 s_reddit_detail = false;

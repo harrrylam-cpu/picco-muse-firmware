@@ -2585,3 +2585,9 @@ class RedditAdultRecentPrefetchTest(unittest.TestCase):
     def test_comment_prefetch_stops_off_page(self):
         body = UI.split("static void reddit_maybe_prefetch_comments(void)\n{")[1].split("\n}\n")[0]
         self.assertIn("s_page != HUB_REDDIT", body)
+
+
+class RedditPicsAdvanceTest(unittest.TestCase):
+    def test_next_at_buffer_end_advances_after_append(self):
+        self.assertIn("s_reddit_detail_advance = true", UI)
+        self.assertIn("s_reddit_detail && s_reddit_detail_advance", UI)
