@@ -1,42 +1,41 @@
 dash briefing - Tue Dec 22, 2026,
-12:08 a.m. MST
+6:08 a.m. MST
 
-Hey Harry - dash here, just past
-midnight Tuesday. Richmond is fair at
--1C, Cowichan chiefs propose Crown-
-only sales in the Richmond title
-appeal, Washington cleared Black Hawks
-for Canada, Starship caught its
-booster, Claude 5.6 is out, and One
-Piece has a new film date.
+Hey Harry - dash here, early Tuesday.
+Richmond is mostly cloudy at -1C,
+No. 9 Restaurant is closing after
+nearly 30 years, more tankers were
+hit near Hormuz, Washington cleared
+Black Hawks for Canada, Starship
+caught its booster, and Claude 5.6
+is out.
 
-- RICHMOND WEATHER: -1C and fair, wind
-  NE 5 km/h, no alerts (weather.com).
-  Mostly clear overnight, low about
-  -2C; Tuesday high 3C, cloudy,
-  showers late, wind E 16 km/h.
+- RICHMOND WEATHER: -1C and mostly
+  cloudy, wind ENE 6 km/h, no alerts
+  (weather.com). Tuesday high 3C,
+  cloudy, showers late, wind E
+  16 km/h; Wednesday rain, high 6C,
+  wind E 26 km/h.
 
-- RICHMOND/VANCOUVER: Quw'utsun
-  (Cowichan) chiefs say private owners
-  in the Richmond title area should
-  only be able to sell to the Crown
-  pending appeal, and asked B.C.'s
-  Court of Appeal to reject the
-  province's interim order blocking
-  enforcement; filings were dated Dec.
-  18, and the 2025 ruling is set to
-  take full effect in February 2027
-  (CBC News). A Gulf of Alaska storm
-  is expected to bring rain and wind
-  to the Lower Mainland overnight Dec.
-  23, coinciding with unusually high
-  king tides (Delta Optimist). A man
-  was seriously injured in a targeted
-  shooting near West Pender and Jervis
-  Sunday about 6:10 p.m.; a vehicle
-  fire near Cypress and West 17th may
-  be connected (Vancouver Police
-  Department, CityNews Vancouver).
+- RICHMOND/VANCOUVER: No. 9
+  Restaurant in Lansdowne Centre
+  will close Dec. 27 or 28, ending
+  nearly three decades of 24-hour
+  Chinese dining since 1998
+  (CBC News). Quw'utsun (Cowichan)
+  chiefs say private owners in the
+  Richmond title area should only be
+  able to sell to the Crown pending
+  appeal, and asked B.C.'s Court of
+  Appeal to reject the province's
+  interim order blocking enforcement;
+  the 2025 ruling takes full effect
+  in February 2027 (CBC News). A
+  Gulf of Alaska storm is expected
+  to bring rain and wind to the
+  Lower Mainland overnight Dec. 23,
+  with unusually high king tides
+  (Delta Optimist).
 
 - B.C.: Compact snow and slippery
   sections cover much of the
@@ -44,87 +43,83 @@ Piece has a new film date.
   highways, with snowfall warnings
   around Hope and Allison Pass
   (DriveBC, Environment and Climate
-  Change Canada). Airport workers, MPs
-  and unions rallied Monday at YVR and
-  three other airports against
-  Ottawa's airport privatisation plan
+  Change Canada). Airport workers,
+  MPs and unions rallied Monday at
+  YVR and three other airports
+  against Ottawa's airport
+  privatisation plan
   (TravelDailyNews).
 
 - CANADA: The U.S. cleared Canada to
-  buy 16 UH-60M Black Hawk helicopters
-  in a package worth about $1.8
-  billion; it is not a final contract
-  yet, and Ottawa must still accept
-  the terms (Canadian Press, Global
-  News). Calgary has finished
-  replacing its water main, ending
-  years of water woes (Globe and
-  Mail). Alberta says about 350,000
-  people may have had personal data
-  exposed in a cyberattack on
-  government test systems holding real
-  records (Government of Alberta, CBC
-  News). PM Mark Carney says state
-  funeral details for former prime
-  minister Paul Martin will be set for
-  next month (Global News).
+  buy 16 UH-60M Black Hawk
+  helicopters in a package worth
+  about $1.8 billion; it is not a
+  final contract yet, and Ottawa
+  expects a formal offer in early
+  2027 (Canadian Press, Reuters).
+  Calgary has finished replacing its
+  water main, ending years of water
+  woes (Globe and Mail). Alberta
+  says about 350,000 people may have
+  had personal data exposed in a
+  cyberattack on government test
+  systems holding real records
+  (Government of Alberta, CBC News).
 
-- WORLD: Three ships were struck in or
-  near the Strait of Hormuz Monday,
-  two catching fire, and Brent crude
-  stood near $90.65 a barrel Monday
-  afternoon (UKMTO, DTN, Reuters). The
-  UN Security Council backed Catherine
-  Pollard as caretaker secretary-
-  general from Jan. 1 to Feb. 28,
-  2027, after 11 deadlocked rounds
-  (Journal of Occurrences). Ukraine
-  hit Crimea's Kerch Bridge again,
-  halting rail traffic (AP, Guardian).
-  Malaysia's Barisan Nasional quit PM
-  Anwar Ibrahim's unity government,
-  leaving him a slim majority
-  (Reuters).
+- WORLD: An LNG carrier was struck
+  by a projectile Tuesday morning
+  7 nautical miles southeast of Khor
+  Fakkan, UAE; the fire is out and
+  crew are safe (UKMTO, Reuters).
+  Iran claims two more tankers hit
+  naval mines in the Strait of
+  Hormuz Tuesday, unverified
+  (IRGC via OilPrice). Brent crude
+  held near $90.50 a barrel. The UN
+  Security Council backed Catherine
+  Pollard as caretaker
+  secretary-general Jan. 1 to
+  Feb. 28, 2027, after 11 deadlocked
+  rounds (Journal of Occurrences).
+  Ukraine hit Crimea's Kerch Bridge
+  again, halting rail traffic
+  (AP, Guardian).
 
-- U.S./TECH: SpaceX launched Starship
-  Flight 16 at 4:14 p.m. ET Monday and
-  caught the Super Heavy booster
-  minutes later; Ship 43 is deploying
-  24 Starlink satellites, with its
-  catch attempt Tuesday if systems
-  check out (SpaceX, Reuters). The
-  House passed AI chip export controls
-  331-0 Monday, sending them to
-  President Trump; China vows resolute
-  measures (AP, Reuters). Anthropic
-  released Claude Opus 5.6 and Sonnet
-  5.6 at unchanged prices, with Sonnet
-  now the free-plan default
-  (Anthropic). OpenAI launched
-  Voyager, invite-only access to
-  unreleased GPT-Ada for vetted firms
-  incl. Shopify (OpenAI).
+- U.S./TECH: SpaceX launched
+  Starship Flight 16 Monday and
+  caught the Super Heavy booster;
+  Ship 43 deployed 24 Starlink
+  satellites, with its catch attempt
+  Tuesday if systems check out
+  (SpaceX, Reuters). Anthropic
+  released Claude Opus 5.6 and
+  Sonnet 5.6 at unchanged prices,
+  with Sonnet now the free-plan
+  default (Anthropic). Apple
+  released iOS 27.3.1 Monday for
+  iPhone 11 and later, with three
+  security fixes (The Circuit). The
+  House passed AI chip export
+  controls 331-0 Monday, sending
+  them to President Trump
+  (AP, Reuters).
 
 - MANGA: One Piece Film: God Valley
   opens in Japan Aug. 6, 2027, and
-  Eiichiro Oda says the Elbaph arc is
-  almost over, with the final
-  developments next (BBC, Comic Book
-  Clique). Chapter 1202 is out this
+  Eiichiro Oda says the Elbaph arc
+  is almost over, with the final
+  developments next (BBC, Oricon
+  News). Chapter 1202 is out this
   week; chapter 1203 is due Jan. 3,
   2027 (One Piece Breaks). Naruto:
   Shadow Rising, a new six-month
   weekly manga by Masashi Kishimoto,
   was revealed at Jump Festa (BBC).
-  Uoto's Hallucination Meat launched
-  Monday in Weekly Big Comic Spirits;
-  no English edition announced yet
-  (Oricon News).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Black Hawk sale to Canada
+3. Hormuz tanker strikes
 4. Claude Opus and Sonnet 5.6
