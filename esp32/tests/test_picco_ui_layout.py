@@ -879,6 +879,16 @@ class ButtonOverlapTest(unittest.TestCase):
         self.assertIn("stale draft must not", fn_slice("draw_load"))
         self.assertIn("cleared drawing would resurrect", UI)
 
+    def test_area_i_dead_tap_and_overlap_fixes(self):
+        self.assertIn("Back: before page offset, else dead page 2+", UI)
+        self.assertIn("sub[0] && r.height >= 110", UI)
+        self.assertIn("hero ? r.width - 140", UI)
+        self.assertIn("pos strip below", UI)
+        self.assertIn("taps land on dash (new line), not", UI)
+        self.assertIn("panel_h + 34", UI)
+        self.assertIn("ellipsize_to(pg_fit, sizeof(pg_fit), FONT_M16, pg, 180)", UI)
+        self.assertIn('"Save", "Pics"}', UI)
+
     def test_trial_blessed_before_deep_sleep(self):
         # Every deep-sleep site blesses a trial build first (else the
         # bootloader reverts it at the sleep wake: rollback loop),
@@ -893,10 +903,10 @@ class ButtonOverlapTest(unittest.TestCase):
     def test_expanded_button_hits_do_not_overlap(self):
         # draw_button grows hits 4px horizontally (8px gaps stay
         # disjoint), 10px vertically.
-        self.assertIn("int hx = r.x - 4, hy = r.y - 10, hw = r.width + 8", UI)
+        self.assertIn("int hx = r.x - 4, hy = r.y - 4, hw = r.width + 8, hh = r.height + 8", UI)
         bw = (W - 44) // 3
-        feed = (14 - 4, 530 - 10, bw + 8, 64 + 20)
-        play = (22 + bw - 4, 530 - 10, bw + 8, 64 + 20)
+        feed = (14 - 4, 530 - 4, bw + 8, 64 + 8)
+        play = (22 + bw - 4, 530 - 4, bw + 8, 64 + 8)
         self.assertFalse(overlaps(feed, play))
 
     def test_manga_footer_hits_disjoint(self):

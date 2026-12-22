@@ -8306,8 +8306,9 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
      * and to the screen edge when the button sits near it. */
     /* Horizontal growth only 4px: button rows use 8px gaps, so 10px
      * a side overlapped neighbours and the right button stole the
-     * shared strip. Vertical keeps 10px (fingers land low). */
-    int hx = r.x - 4, hy = r.y - 10, hw = r.width + 8, hh = r.height + 20;
+     * shared strip. Vertical same 4px (rows pitch 8-12px gaps);
+     * bottom-row buttons still extend to the screen edge below. */
+    int hx = r.x - 4, hy = r.y - 4, hw = r.width + 8, hh = r.height + 8;
     if (hx < 0) { hw += hx; hx = 0; }
     if (hy < 0) { hh += hy; hy = 0; }
     if (hx + hw > g_w) hw = g_w - hx;
@@ -11115,7 +11116,9 @@ static void render_apps(Screen &screen)
         char label[48];
         ellipsize_to(label, sizeof(label), FONT_M14, s_apps[g].name, tw - 12);
         draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14, label, f ? Color::White : Color::Black);
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
+        screen.frame().hit(Rect{(int16_t)(r.x - 3), (int16_t)(r.y - 3),
+                                (int16_t)(r.width + 6), (int16_t)(r.height + 6)},
+                           (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
     if (s_app_count == 0)
         draw_empty_state(screen, 170, "No apps yet. Ask dash to make one.",
@@ -11136,7 +11139,9 @@ static void render_apps(Screen &screen)
                     s_apps_page > 0 ? "< Prev" : "< Home",
                     ACT_PICCO_APPS_PREV, true);
         draw_page_dots(screen, cur, total, 722);
-        draw_text_centered(g_w / 2, 736, FONT_M16, pg, Color::DarkGray);
+        char pg_fit[48];
+        ellipsize_to(pg_fit, sizeof(pg_fit), FONT_M16, pg, 180);
+        draw_text_centered(g_w / 2, 736, FONT_M16, pg_fit, Color::DarkGray);
         draw_button(screen, Rect{(int16_t)(g_w - 144), 714, 130, 54}, "Next >",
                     ACT_PICCO_APPS_NEXT, s_apps_page + 1 < pages);
     }
@@ -15223,6 +15228,9 @@ static void draw_lock_dash_bubble(Screen &screen, int y)
     t.stroke(r, Paint::solid(Color::Black), 3, 16);
     draw_wrapped(r.x + 16, r.y + 12, r.width - 32, FONT_M16,
                  s_lock_dash_line, 2, 4, true);
+    /* Bubble covers panels: taps land on dash (new line), not
+     * through to the hidden panel underneath. */
+    screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
 }
 
 static void lock_idle_reset(void)
@@ -15426,7 +15434,8 @@ static void draw_lock_panel(Screen &screen, Rect r, int panel,
     ellipsize_to(title_fit, sizeof(title_fit), FONT_M14,
                  picco_lock_panel_name(panel), r.width - 32);
     draw_text(r.x + 16, r.y + 10, FONT_M14, title_fit, dim);
-    if (panel == PICCO_LOCK_PANEL_DASH && r.height >= 120) {
+    bool hero = panel == PICCO_LOCK_PANEL_DASH && r.height >= 120 && !focused;
+    if (hero) {
         draw_dash_hero(screen, r.x + r.width - 92, r.y + 28, 6, pet_mood());
     }
     char body[192], sub[80];
@@ -15434,9 +15443,9 @@ static void draw_lock_panel(Screen &screen, Rect r, int panel,
     int lines = (r.height - 76) / (line_height(FONT_M16) + 6);
     if (lines > 4) lines = 4;
     if (lines < 1) lines = 1;
-    draw_wrapped(r.x + 16, r.y + 38, r.width - 32, FONT_M16, body,
-                 lines, 6, false, fg);
-    if (sub[0]) {
+    draw_wrapped(r.x + 16, r.y + 38, hero ? r.width - 140 : r.width - 32,
+                 FONT_M16, body, lines, 6, false, fg);
+    if (sub[0] && r.height >= 110) {   /* short panels: sub over body */
         char sub_fit[96];
         ellipsize_to(sub_fit, sizeof(sub_fit), FONT_M14, sub, r.width - 32);
         draw_text(r.x + 16, r.y + r.height - 30, FONT_M14, sub_fit, dim);
@@ -15463,7 +15472,9 @@ static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
         if (s_lock_full_panel >= 0 &&
             s_lock_full_panel < PICCO_LOCK_PANELS_MAX) {
             /* Swipe up/down: one panel full-screen (Harry). */
-            draw_lock_panel(screen, r, panels[s_lock_full_panel], false,
+            Rect pr = r;
+            pr.height = (int16_t)(r.height - 36);   /* pos strip below */
+            draw_lock_panel(screen, pr, panels[s_lock_full_panel], false,
                             tappable ? 7 + s_lock_full_panel : -1);
             char pos[56];
             snprintf(pos, sizeof(pos), "Panel %d of 4 - swipe sideways for all",
@@ -17916,6 +17927,12 @@ static void draw_action(int row)
             request_draw();
             return;
         }
+        if (row == 9) {   /* Back: before page offset, else dead page 2+ */
+            s_draw_gallery = false;
+            s_draw_load_armed[0] = '\0';
+            request_draw();
+            return;
+        }
         row += s_draw_page * 9;
         if (row >= 0 && row < s_draw_count && row - s_draw_page * 9 < 9) {
             /* Loading replaces the canvas: an unsaved drawing gets
@@ -17932,10 +17949,6 @@ static void draw_action(int row)
                 return;
             }
             draw_load(s_draw_names[row]);
-        } else if (row == 9) {
-            s_draw_gallery = false;
-            s_draw_load_armed[0] = '\0';
-            request_draw();
         }
         return;
     }
@@ -18048,7 +18061,7 @@ static void render_draw(Screen &screen)
     bool clear_armed = esp_timer_get_time() < s_draw_clear_armed_until_us;
     const char *const BTN[7] = {"Thin", "Pen", "Fat", "Erase",
                                 clear_armed ? "Again" : "Clear",
-                                "Save", "Gallery"};
+                                "Save", "Pics"};
     for (int i = 0; i < 7; i++) {
         int bw = (g_w - 48 - 6 * 8) / 7;
         Rect r{(int16_t)(24 + i * (bw + 8)), 692, (int16_t)bw, 56};
@@ -21084,7 +21097,7 @@ static void draw_quick_settings(Screen &screen)
     qbtn(0, 5, lbl, (freeink::ui::ActionId)(ACT_PICCO_SET_BASE + (int)SET_SLEEP));
     qbtn(1, 5, "Edit lock screen",
          (freeink::ui::ActionId)(ACT_PICCO_RMENU_BASE + 11));
-    draw_text_centered(g_w / 2, panel_h - 34, FONT_M14,
+    draw_text_centered(g_w / 2, panel_h + 34, FONT_M14,
                        "Tap below to close", Color::DarkGray);
     screen.frame().hit(Rect{0, (int16_t)panel_h, (int16_t)g_w,
                             (int16_t)(g_h - panel_h)},
