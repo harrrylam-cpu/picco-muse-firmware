@@ -2679,3 +2679,86 @@ class AppsCapOpdsChunkedTest(unittest.TestCase):
         opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
         self.assertIn("esp_http_client_is_complete_data_received(cli)", opds)
         self.assertIn("(want < 0 && !complete)", opds)
+
+
+class TetHopMineResumeTest(unittest.TestCase):
+    """Tetris/Hop Frog/Minesweeper mid-game resume (Climb/Bubble
+    pattern): versioned blob + best in one NVS commit, load in
+    open_* landing paused/stopped, save on pause/new/checkpoint,
+    type-mismatch repair, structs in PSRAM (no internal BSS)."""
+
+    def body(self, sig):
+        return UI.split(sig + "\n{")[1].split("\n}\n")[0]
+
+    def test_psram_structs_and_repair_helpers(self):
+        self.assertIn("static EXT_RAM_BSS_ATTR picco_tetris_t s_tet;", UI)
+        self.assertIn("static EXT_RAM_BSS_ATTR picco_hop_t s_hop;", UI)
+        self.assertIn("static EXT_RAM_BSS_ATTR picco_mine_t s_mine;", UI)
+        for fn in ("game_nvs_set_blob", "game_nvs_set_i32",
+                   "game_nvs_absent"):
+            self.assertIn(fn, UI)
+        helper = self.body(
+            "static esp_err_t game_nvs_set_blob(nvs_handle_t h, "
+            "const char *key,\n                                   "
+            "const uint8_t *buf, size_t len)")
+        self.assertIn("ESP_ERR_NVS_TYPE_MISMATCH", helper)
+        self.assertIn("nvs_erase_key", helper)
+
+    def test_tetris_save_load_pause_checkpoint(self):
+        save = self.body("static void tet_save(void)")
+        self.assertIn('game_nvs_set_blob(h, "tetris_game"', save)
+        self.assertIn('game_nvs_set_i32(h, "tetris_hi"', save)
+        self.assertEqual(save.count("nvs_commit"), 1)
+        self.assertIn("picco_tetris_pack", save)
+        open_ = self.body("static void open_tetris(void)")
+        self.assertIn('nvs_get_blob(h, "tetris_game"', open_)
+        self.assertIn("picco_tetris_unpack", open_)
+        self.assertIn("s_tet_paused = true", open_)
+        self.assertIn("tet_save();", self.body(
+            "static void tetris_pause(void)"))
+        new = self.body("static void tet_new_game(void)")
+        self.assertEqual(new.count("tet_save();"), 2)  # old + fresh
+        after = self.body("static void tet_after(int ev)")
+        self.assertIn("PICCO_TET_EV_LOCKED", after)
+        self.assertIn("tet_save();", after)
+
+    def test_hop_save_load_pause_checkpoint(self):
+        save = self.body("static void hop_save(void)")
+        self.assertIn('game_nvs_set_blob(h, "hop_game"', save)
+        self.assertIn('game_nvs_set_i32(h, "hop_hi"', save)
+        self.assertEqual(save.count("nvs_commit"), 1)
+        self.assertIn("picco_hop_pack", save)
+        open_ = self.body("static void open_hop(void)")
+        self.assertIn('nvs_get_blob(h, "hop_game"', open_)
+        self.assertIn("picco_hop_unpack", open_)
+        self.assertIn("s_hop_paused = true", open_)
+        self.assertIn("hop_save();", self.body(
+            "static void hop_pause(void)"))
+        new = self.body("static void hop_new_game(void)")
+        self.assertEqual(new.count("hop_save();"), 2)
+        after = self.body("static void hop_after(int ev)")
+        self.assertIn("PICCO_HOP_EV_BAY | PICCO_HOP_EV_DIED", after)
+        self.assertIn("hop_save();", after)
+
+    def test_mine_save_load_pause_checkpoint(self):
+        save = self.body("static void mine_save(void)")
+        self.assertIn('game_nvs_set_blob(h, "mine_game"', save)
+        self.assertIn('"mine_b%d"', save)
+        self.assertEqual(save.count("nvs_commit"), 1)
+        # Board + banked elapsed + flag mode ride in the blob.
+        self.assertIn("picco_mine_pack(&s_mine, mine_seconds(),", save)
+        self.assertIn("s_mine_flag_mode ? 1 : 0", save)
+        open_ = self.body("static void open_mine(void)")
+        self.assertIn('nvs_get_blob(h, "mine_game"', open_)
+        self.assertIn("picco_mine_unpack", open_)
+        self.assertIn("s_mine_diff = saved.diff", open_)
+        self.assertIn("s_mine_elapsed_s = elapsed", open_)
+        self.assertIn("s_mine_flag_mode = flag_mode != 0", open_)
+        self.assertIn("s_mine_run_since_us = 0", open_)  # lands stopped
+        pause = self.body("static void mine_pause(void)")
+        self.assertLess(pause.index("mine_timer_stop();"),
+                        pause.index("mine_save();"))
+        new = self.body("static void mine_new_game(int diff)")
+        self.assertEqual(new.count("mine_save();"), 2)
+        after = self.body("static void mine_after(int ev)")
+        self.assertIn("mine_save();", after)

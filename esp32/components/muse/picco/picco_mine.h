@@ -5,6 +5,7 @@
 #ifndef PICCO_MINE_H
 #define PICCO_MINE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -181,6 +182,137 @@ static inline int picco_mine_chord(picco_mine_t *g, int x, int y)
             if (ev & PICCO_MINE_EV_BOOM) break;
         }
     return ev;
+}
+
+/* ─── Save pack/unpack (versioned, checksummed, range-checked) ──
+ * Same pattern as Barrel Climb / Bubble Trap: the hub page owns
+ * the NVS blob, this stays pure and host-tested. The board rides
+ * along with the hub's banked elapsed seconds and flag mode, so
+ * a resumed board keeps its clock and tap meaning. Unpack leaves
+ * *g (and the out params) untouched on any corruption. */
+#define PICCO_MINE_SAVE_VER 1
+static inline uint32_t picco_mine_fnv(const uint8_t *p, int n)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+static inline void picco_mine_put32(uint8_t *p, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8);
+    p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+static inline int32_t picco_mine_get32(const uint8_t *p)
+{
+    uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (int32_t)u;
+}
+/* Layout: ver, 14 i32 fields, mine/open/flag bitsets (saved on
+ * every tap, so keep the blob small), fnv. */
+#define PICCO_MINE_SAVE_BITS ((PICCO_MINE_MAX_CELLS + 7) / 8)
+#define PICCO_MINE_SAVE_LEN \
+    (1 + 14 * 4 + 3 * PICCO_MINE_SAVE_BITS + 4)
+static inline void picco_mine_pack_bits(uint8_t *dst,
+                                        const uint8_t *src)
+{
+    memset(dst, 0, PICCO_MINE_SAVE_BITS);
+    for (int i = 0; i < PICCO_MINE_MAX_CELLS; i++)
+        if (src[i]) dst[i / 8] |= (uint8_t)(1u << (i % 8));
+}
+static inline void picco_mine_unpack_bits(uint8_t *dst,
+                                          const uint8_t *src)
+{
+    for (int i = 0; i < PICCO_MINE_MAX_CELLS; i++)
+        dst[i] = (src[i / 8] >> (i % 8)) & 1u;
+}
+static inline int picco_mine_pack(const picco_mine_t *g,
+                                  int elapsed_s, int flag_mode,
+                                  uint8_t *buf, int cap)
+{
+    if (!g || !buf || cap < PICCO_MINE_SAVE_LEN) return -1;
+    buf[0] = PICCO_MINE_SAVE_VER;
+    int32_t f[14] = { g->cols, g->rows, g->mines, g->diff,
+        (int32_t)g->rng, g->started, g->over, g->won,
+        g->revealed, g->flags, g->boom_x, g->boom_y,
+        elapsed_s, flag_mode ? 1 : 0 };
+    for (int i = 0; i < 14; i++) picco_mine_put32(buf + 1 + i * 4, f[i]);
+    int o = 1 + 14 * 4;
+    picco_mine_pack_bits(buf + o, g->mine);
+    picco_mine_pack_bits(buf + o + PICCO_MINE_SAVE_BITS, g->open);
+    picco_mine_pack_bits(buf + o + 2 * PICCO_MINE_SAVE_BITS, g->flag);
+    o += 3 * PICCO_MINE_SAVE_BITS;
+    picco_mine_put32(buf + o, (int32_t)picco_mine_fnv(buf, o));
+    return PICCO_MINE_SAVE_LEN;
+}
+static inline bool picco_mine_unpack(picco_mine_t *g,
+                                     int *elapsed_s, int *flag_mode,
+                                     const uint8_t *buf, int len)
+{
+    if (!g || !elapsed_s || !flag_mode || !buf ||
+        len != PICCO_MINE_SAVE_LEN || buf[0] != PICCO_MINE_SAVE_VER)
+        return false;
+    int o = PICCO_MINE_SAVE_LEN - 4;
+    if ((uint32_t)picco_mine_get32(buf + o) != picco_mine_fnv(buf, o))
+        return false;
+    picco_mine_t t;
+    memset(&t, 0, sizeof(t));
+    int32_t f[14];
+    for (int i = 0; i < 14; i++) f[i] = picco_mine_get32(buf + 1 + i * 4);
+    t.cols = f[0]; t.rows = f[1]; t.mines = f[2]; t.diff = f[3];
+    t.rng = (uint32_t)f[4]; t.started = f[5]; t.over = f[6];
+    t.won = f[7]; t.revealed = f[8]; t.flags = f[9];
+    t.boom_x = f[10]; t.boom_y = f[11];
+    int elapsed = f[12], flagm = f[13];
+    if (t.diff < 0 || t.diff > 2) return false;
+    const picco_mine_diff_t *d = picco_mine_diff(t.diff);
+    if (t.cols != d->cols || t.rows != d->rows || t.mines != d->mines)
+        return false;
+    if ((t.started != 0 && t.started != 1) ||
+        (t.over != 0 && t.over != 1) ||
+        (t.won != 0 && t.won != 1) ||
+        (flagm != 0 && flagm != 1))
+        return false;
+    if (t.won && !t.over) return false;
+    if (elapsed < 0 || elapsed > 9999) return false;
+    int ao = 1 + 14 * 4;
+    picco_mine_unpack_bits(t.mine, buf + ao);
+    picco_mine_unpack_bits(t.open, buf + ao + PICCO_MINE_SAVE_BITS);
+    picco_mine_unpack_bits(t.flag,
+                           buf + ao + 2 * PICCO_MINE_SAVE_BITS);
+    int cells = t.cols * t.rows;
+    int n_mine = 0, n_open = 0, n_flag = 0;
+    for (int i = 0; i < PICCO_MINE_MAX_CELLS; i++) {
+        if (t.mine[i] > 1 || t.open[i] > 1 || t.flag[i] > 1)
+            return false;
+        if (i >= cells) {
+            if (t.mine[i] || t.open[i] || t.flag[i]) return false;
+            continue;
+        }
+        n_mine += t.mine[i];
+        n_open += t.open[i];
+        n_flag += t.flag[i];
+        if (t.open[i] && t.flag[i]) return false;
+        if (t.open[i] && t.mine[i]) return false;  /* boom never opens */
+    }
+    /* Mines exist only once placed by the first reveal. */
+    if (n_mine != (t.started ? t.mines : 0)) return false;
+    if (n_open != t.revealed || n_flag != t.flags) return false;
+    if (!t.started && (t.revealed || t.over || t.won)) return false;
+    bool cleared = t.started && t.revealed >= cells - t.mines;
+    if (cleared != (t.won != 0)) return false;
+    if (t.over && !t.won) {
+        if (!picco_mine_inside(&t, t.boom_x, t.boom_y)) return false;
+        if (!t.mine[t.boom_y * t.cols + t.boom_x]) return false;
+    } else if (t.boom_x != -1 || t.boom_y != -1) {
+        return false;
+    }
+    if (!t.rng) t.rng = 0x4D494E45u;
+    *g = t;
+    *elapsed_s = elapsed;
+    *flag_mode = flagm;
+    return true;
 }
 
 #endif

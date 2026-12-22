@@ -1,6 +1,7 @@
 /* Minesweeper logic tests: safe first tap, flood, flag, chord, win/lose. */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../picco_mine.h"
 
 static int count_mines(const picco_mine_t *g)
@@ -114,6 +115,109 @@ int main(void)
     assert(picco_mine_reveal(&g, g.cols, 0) == 0);
     assert(picco_mine_flag(&g, 0, g.rows) == 0);
     assert(!g.started);
+
+
+    /* Save roundtrip: board/diff/elapsed/flag mode resume, on
+     * every difficulty, and play continues from the same board. */
+    for (int d = 0; d < 3; d++) {
+        picco_mine_init(&g, d, 31337u + (uint32_t)d);
+        picco_mine_reveal(&g, g.cols / 2, g.rows / 2);
+        /* Flag a real mine so flags/flag-mode both carry. */
+        for (int i = 0; i < g.cols * g.rows; i++)
+            if (g.mine[i] && !g.open[i]) {
+                picco_mine_flag(&g, i % g.cols, i / g.cols);
+                break;
+            }
+        uint8_t buf[PICCO_MINE_SAVE_LEN];
+        int len = picco_mine_pack(&g, 123, 1, buf, sizeof(buf));
+        assert(len == PICCO_MINE_SAVE_LEN);
+        assert(buf[0] == PICCO_MINE_SAVE_VER);
+        assert(picco_mine_pack(&g, 0, 0, buf, len - 1) == -1);
+        picco_mine_t h;
+        memset(&h, 0xA5, sizeof(h));
+        int elapsed = -1, flag_mode = -1;
+        assert(picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        assert(elapsed == 123 && flag_mode == 1);
+        assert(h.diff == d && h.cols == g.cols && h.rows == g.rows);
+        assert(h.mines == g.mines && h.started == g.started);
+        assert(h.revealed == g.revealed && h.flags == g.flags);
+        assert(memcmp(h.mine, g.mine, sizeof(g.mine)) == 0);
+        assert(memcmp(h.open, g.open, sizeof(g.open)) == 0);
+        assert(memcmp(h.flag, g.flag, sizeof(g.flag)) == 0);
+        assert(count_mines(&h) == h.mines);
+    }
+    /* Unstarted board (flags placed, no reveal yet) roundtrips. */
+    picco_mine_init(&g, 1, 42);
+    picco_mine_flag(&g, 0, 0);
+    {
+        uint8_t buf[PICCO_MINE_SAVE_LEN];
+        int len = picco_mine_pack(&g, 0, 1, buf, sizeof(buf));
+        picco_mine_t h;
+        int elapsed = -1, flag_mode = -1;
+        assert(picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        assert(!h.started && h.flags == 1 && h.flag[0]);
+        assert(elapsed == 0 && flag_mode == 1);
+        /* First reveal after resume still places mines safely. */
+        assert(!(picco_mine_reveal(&h, 5, 5) & PICCO_MINE_EV_BOOM));
+        assert(count_mines(&h) == h.mines);
+    }
+    /* Boom state roundtrips with its final elapsed. */
+    picco_mine_init(&g, 0, 99);
+    picco_mine_reveal(&g, 0, 0);
+    for (int i = 0; i < g.cols * g.rows; i++)
+        if (g.mine[i]) {
+            picco_mine_reveal(&g, i % g.cols, i / g.cols);
+            break;
+        }
+    assert(g.over && !g.won);
+    {
+        uint8_t buf[PICCO_MINE_SAVE_LEN];
+        int len = picco_mine_pack(&g, 55, 0, buf, sizeof(buf));
+        picco_mine_t h;
+        int elapsed = -1, flag_mode = -1;
+        assert(picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        assert(h.over && !h.won && elapsed == 55 && !flag_mode);
+        assert(h.boom_x == g.boom_x && h.boom_y == g.boom_y);
+        /* Corruption refuses, destination + out params untouched. */
+        picco_mine_t keep;
+        picco_mine_init(&keep, 2, 7);
+        h = keep;
+        elapsed = 777; flag_mode = 1;
+        buf[20] ^= 0xFF;
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        assert(h.diff == keep.diff && elapsed == 777 && flag_mode == 1);
+        buf[20] ^= 0xFF;
+        buf[0] = 99;
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        buf[0] = PICCO_MINE_SAVE_VER;
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len - 1));
+        assert(!picco_mine_unpack(NULL, &elapsed, &flag_mode, buf, len));
+        assert(!picco_mine_unpack(&h, NULL, &flag_mode, buf, len));
+    }
+    /* Forged-but-checksummed nonsense refuses: count lies, an
+     * open mine, and a diff/board-size disagreement. */
+    picco_mine_init(&g, 0, 99);
+    picco_mine_reveal(&g, 0, 0);
+    {
+        uint8_t buf[PICCO_MINE_SAVE_LEN];
+        picco_mine_t h;
+        int elapsed, flag_mode;
+        g.revealed++;                        /* count lie */
+        int len = picco_mine_pack(&g, 0, 0, buf, sizeof(buf));
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        g.revealed--;
+        for (int i = 0; i < g.cols * g.rows; i++)
+            if (g.mine[i]) { g.open[i] = 1; g.revealed++; break; }
+        len = picco_mine_pack(&g, 0, 0, buf, sizeof(buf));
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        picco_mine_init(&g, 0, 99);
+        g.diff = 2;                          /* board says easy */
+        len = picco_mine_pack(&g, 0, 0, buf, sizeof(buf));
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+        picco_mine_init(&g, 0, 99);
+        len = picco_mine_pack(&g, 10000, 0, buf, sizeof(buf));
+        assert(!picco_mine_unpack(&h, &elapsed, &flag_mode, buf, len));
+    }
 
     printf("all mine tests passed\n");
     return 0;

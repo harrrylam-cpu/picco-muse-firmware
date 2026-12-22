@@ -1488,9 +1488,10 @@ static bool s_reddit_img_ok = false;
 static int s_comic_shown_s = -1;
 
 /* Tetris (landscape): logic in picco_tetris.c; this page owns the
- * gravity deadline, pause state and the NVS high score. Leaving the
- * page (Back/Home/sleep) pauses; gravity only runs while it is up. */
-static picco_tetris_t s_tet;
+ * gravity deadline, pause state and the NVS saved game + high
+ * score. Leaving the page (Back/Home/sleep) pauses and saves;
+ * gravity only runs while it is up. */
+static EXT_RAM_BSS_ATTR picco_tetris_t s_tet;
 static bool s_tet_started = false;   /* a game exists (ready screen if not) */
 static bool s_tet_paused = true;
 static int s_tet_best = 0;
@@ -1507,8 +1508,8 @@ static void tetris_pause(void);
 static void tetris_action(int row);  /* ROW_BASE rows, page-checked */
 
 /* Hop Frog (landscape): logic in picco_hop.h; this page owns the
- * tick deadline, pause state and the NVS high score. */
-static picco_hop_t s_hop;
+ * tick deadline, pause state and the NVS saved game + high score. */
+static EXT_RAM_BSS_ATTR picco_hop_t s_hop;
 static bool s_hop_started = false;
 static bool s_hop_paused = true;
 static int s_hop_best = 0;
@@ -1524,8 +1525,8 @@ static void hop_pause(void);
 static void hop_action(int row);
 
 /* Minesweeper (landscape): logic in picco_mine.h; this page owns
- * the timer, flag mode and NVS best times per difficulty. */
-static picco_mine_t s_mine;
+ * the timer, flag mode and the NVS saved board + best times. */
+static EXT_RAM_BSS_ATTR picco_mine_t s_mine;
 static bool s_mine_started = false;   /* board exists */
 static bool s_mine_flag_mode = false;
 static int s_mine_diff = 0;
@@ -25504,26 +25505,66 @@ static void tet_cell(Screen &screen, int bu, int bv, int cx, int cy,
                  Color::White);
 }
 
-static void tet_save_best(void)
+/* NVS set with type-mismatch repair: a wrong-typed entry (corrupt
+ * or from another build) is erased and retried inside the same
+ * handle, so the caller's single commit still covers blob+best
+ * and the key can persist again instead of failing forever. */
+static esp_err_t game_nvs_set_blob(nvs_handle_t h, const char *key,
+                                   const uint8_t *buf, size_t len)
+{
+    esp_err_t err = nvs_set_blob(h, key, buf, len);
+    if (err == ESP_ERR_NVS_TYPE_MISMATCH &&
+        nvs_erase_key(h, key) == ESP_OK)
+        err = nvs_set_blob(h, key, buf, len);
+    return err;
+}
+static esp_err_t game_nvs_set_i32(nvs_handle_t h, const char *key,
+                                  int32_t v)
+{
+    esp_err_t err = nvs_set_i32(h, key, v);
+    if (err == ESP_ERR_NVS_TYPE_MISMATCH &&
+        nvs_erase_key(h, key) == ESP_OK)
+        err = nvs_set_i32(h, key, v);
+    return err;
+}
+/* A load result that means "nothing usable stored" (fresh, or
+ * corrupt/wrong-typed/wrong-length: start fresh, next save
+ * repairs) as opposed to a hiccup that must block saving so RAM
+ * state can't overwrite a stored game/best it failed to read. */
+static bool game_nvs_absent(esp_err_t e)
+{
+    return e == ESP_ERR_NVS_NOT_FOUND ||
+           e == ESP_ERR_NVS_TYPE_MISMATCH ||
+           e == ESP_ERR_NVS_INVALID_LENGTH;
+}
+
+static void tet_save(void)
 {
     if (s_tet_started && s_tet.score > s_tet_best) {
         s_tet_best = s_tet.score;
         s_tet_new_best = true;
         s_tet_best_dirty = true;
     }
-    /* A load hiccup may hide a higher stored best: keep the RAM
-     * best dirty and write it only after a load succeeds and
-     * confirms it really is the best (open_tetris). */
-    if (!s_tet_best_dirty || s_tet_no_save) return;
+    /* A load hiccup may hide a stored game/higher best: keep the
+     * RAM state dirty and write it only after a load succeeds
+     * and confirms it really wins (open_tetris). */
+    if (s_tet_no_save || !s_tet_started) return;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_i32(h, "tetris_hi", s_tet_best);
-        if (err == ESP_OK) err = nvs_commit(h);
+        uint8_t buf[PICCO_TET_SAVE_LEN];
+        int len = picco_tetris_pack(&s_tet, buf, sizeof(buf));
+        if (len > 0)
+            err = game_nvs_set_blob(h, "tetris_game", buf, (size_t)len);
+        else
+            err = ESP_ERR_INVALID_SIZE;
+        if (err == ESP_OK)
+            err = game_nvs_set_i32(h, "tetris_hi", s_tet_best);
+        if (err == ESP_OK) err = nvs_commit(h);   /* blob+best, one commit */
         nvs_close(h);
     }
     if (err != ESP_OK)
-        ESP_LOGW("picco.hub", "tetris best save failed: %s",
+        ESP_LOGW("picco.hub", "tetris save failed: %s",
                  esp_err_to_name(err));
     else
         s_tet_best_dirty = false;
@@ -25532,12 +25573,12 @@ static void tet_save_best(void)
 static void tetris_pause(void)
 {
     if (s_tet_started && !s_tet.over) s_tet_paused = true;
-    tet_save_best();
+    tet_save();
 }
 
 static void tet_new_game(void)
 {
-    tet_save_best();   /* bank a mid-game best before discarding it */
+    tet_save();   /* bank the old game/best before discarding it */
     uint32_t seed = (uint32_t)esp_timer_get_time() ^
                     ((uint32_t)time(nullptr) << 16) ^ 0x7E7u;
     picco_tetris_init(&s_tet, seed);
@@ -25548,42 +25589,63 @@ static void tet_new_game(void)
     s_tet_cheer[0] = '\0';
     s_tet_next_us = esp_timer_get_time() +
                     (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+    tet_save();   /* the fresh game replaces the stored one now */
     request_draw();
 }
 
 static void open_tetris(void)
 {
-    /* Retry the best load on every entry: NOT_FOUND is a fresh
-     * best (saveable), any other error blocks saving so a lower
-     * RAM best can't overwrite the stored one. */
+    /* Load saved game + best, retried on every entry: absent/
+     * corrupt is a fresh start (saveable, save repairs it), any
+     * other error blocks saving so RAM state can't overwrite the
+     * stored game/best. RAM already played wins over the stored
+     * game; best merges. */
+    bool was_no_save = s_tet_no_save;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
+        uint8_t buf[PICCO_TET_SAVE_LEN];
+        size_t len = sizeof(buf);
+        esp_err_t e = nvs_get_blob(h, "tetris_game", buf, &len);
         int32_t hi = 0;
-        err = nvs_get_i32(h, "tetris_hi", &hi);
+        esp_err_t e2 = nvs_get_i32(h, "tetris_hi", &hi);
         nvs_close(h);
-        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
-            int best = hi > 100000000 ? 100000000
-                       : hi > 0 ? (int)hi : 0;
+        if ((e == ESP_OK || game_nvs_absent(e)) &&
+            (e2 == ESP_OK || game_nvs_absent(e2))) {
+            int best = e2 == ESP_OK
+                ? (hi > 100000000 ? 100000000 : hi > 0 ? (int)hi : 0)
+                : 0;
             s_tet_no_save = false;
             if (best >= s_tet_best) {
                 s_tet_best = best;
                 s_tet_best_dirty = false;   /* stored already wins */
-            } else if (s_tet_best_dirty) {
-                tet_save_best();   /* RAM best confirmed higher */
             }
+            if (e == ESP_OK && !s_tet_started) {
+                picco_tetris_t saved;
+                if (picco_tetris_unpack(&saved, buf, (int)len)) {
+                    s_tet = saved;   /* resume mid-game, land paused */
+                    s_tet_started = true;
+                    s_tet_new_best = false;
+                }
+                /* Corrupt blob: fresh ready screen below; the
+                 * next save overwrites the junk. */
+            }
+            if (s_tet_started && (was_no_save || s_tet_best_dirty ||
+                                  s_tet.score > s_tet_best))
+                tet_save();   /* RAM game/best confirmed the winner */
         } else if (!s_tet_no_save) {
             s_tet_no_save = true;
-            ESP_LOGW("picco.hub", "tetris best load error: not "
-                     "saving over the stored best");
+            ESP_LOGW("picco.hub", "tetris load error: not "
+                     "saving over the stored game");
         }
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         s_tet_no_save = false;   /* fresh namespace, saveable */
-        if (s_tet_best_dirty) tet_save_best();
+        if (s_tet_started && (was_no_save || s_tet_best_dirty))
+            tet_save();
     } else if (!s_tet_no_save) {
         s_tet_no_save = true;
-        ESP_LOGW("picco.hub", "tetris best load error: not "
-                 "saving over the stored best");
+        ESP_LOGW("picco.hub", "tetris load error: not "
+                 "saving over the stored game");
     }
     if (!s_tet_started)
         picco_tetris_init(&s_tet, 0x7E7u);   /* ready screen backdrop */
@@ -25603,10 +25665,11 @@ static void tet_after(int ev)
         strlcpy(s_tet_cheer, CHEERS[ci], sizeof(s_tet_cheer));
         s_tet_cheer_until_us = esp_timer_get_time() + 2500000;
     }
-    if (ev & PICCO_TET_EV_LOCKED)
+    if (ev & PICCO_TET_EV_LOCKED) {
         s_tet_next_us = esp_timer_get_time() +
                         (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
-    if (ev & PICCO_TET_EV_OVER) tet_save_best();
+        tet_save();   /* checkpoint: every lock (lines/over too) */
+    }
     request_draw();
 }
 
@@ -25633,6 +25696,8 @@ static void tetris_action(int row)
         if (!s_tet_paused)
             s_tet_next_us = esp_timer_get_time() +
                             (int64_t)picco_tetris_gravity_ms(s_tet.level) * 1000;
+        else
+            tet_save();   /* pausing by hand checkpoints too */
         request_draw();
         return;
     }
@@ -25829,23 +25894,30 @@ static void render_tetris(Screen &screen)
  * Right up; swipes hop in the swipe direction. */
 #define HOP_TICK_MS 300
 
-static void hop_save_best(void)
+static void hop_save(void)
 {
     if (s_hop_started && s_hop.score > s_hop_best) {
         s_hop_best = s_hop.score;
         s_hop_new_best = true;
         s_hop_best_dirty = true;
     }
-    if (!s_hop_best_dirty || s_hop_no_save) return;
+    if (s_hop_no_save || !s_hop_started) return;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_i32(h, "hop_hi", s_hop_best);
-        if (err == ESP_OK) err = nvs_commit(h);
+        uint8_t buf[PICCO_HOP_SAVE_LEN];
+        int len = picco_hop_pack(&s_hop, buf, sizeof(buf));
+        if (len > 0)
+            err = game_nvs_set_blob(h, "hop_game", buf, (size_t)len);
+        else
+            err = ESP_ERR_INVALID_SIZE;
+        if (err == ESP_OK)
+            err = game_nvs_set_i32(h, "hop_hi", s_hop_best);
+        if (err == ESP_OK) err = nvs_commit(h);   /* blob+best, one commit */
         nvs_close(h);
     }
     if (err != ESP_OK)
-        ESP_LOGW("picco.hub", "hop best save failed: %s",
+        ESP_LOGW("picco.hub", "hop save failed: %s",
                  esp_err_to_name(err));
     else
         s_hop_best_dirty = false;
@@ -25854,12 +25926,12 @@ static void hop_save_best(void)
 static void hop_pause(void)
 {
     if (s_hop_started && !s_hop.over) s_hop_paused = true;
-    hop_save_best();
+    hop_save();
 }
 
 static void hop_new_game(void)
 {
-    hop_save_best();
+    hop_save();   /* bank the old game/best before discarding it */
     uint32_t seed = (uint32_t)esp_timer_get_time() ^
                     ((uint32_t)time(nullptr) << 16) ^ 0x40F1u;
     picco_hop_init(&s_hop, seed);
@@ -25869,34 +25941,54 @@ static void hop_new_game(void)
     s_hop_new_armed_until_us = 0;
     s_hop_msg[0] = '\0';
     s_hop_next_us = esp_timer_get_time() + HOP_TICK_MS * 1000;
+    hop_save();   /* the fresh game replaces the stored one now */
     request_draw();
 }
 
 static void open_hop(void)
 {
-    /* Best load retried on entry, like Tetris: a hiccup must not
-     * let a lower RAM best overwrite the stored one. */
+    /* Load saved game + best, retried on every entry (Tetris
+     * rules): absent/corrupt is a fresh start, a hiccup blocks
+     * saving, RAM already played wins, best merges. */
+    bool was_no_save = s_hop_no_save;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
+        uint8_t buf[PICCO_HOP_SAVE_LEN];
+        size_t len = sizeof(buf);
+        esp_err_t e = nvs_get_blob(h, "hop_game", buf, &len);
         int32_t hi = 0;
-        err = nvs_get_i32(h, "hop_hi", &hi);
+        esp_err_t e2 = nvs_get_i32(h, "hop_hi", &hi);
         nvs_close(h);
-        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
-            int best = hi > 100000000 ? 100000000 : hi > 0 ? (int)hi : 0;
+        if ((e == ESP_OK || game_nvs_absent(e)) &&
+            (e2 == ESP_OK || game_nvs_absent(e2))) {
+            int best = e2 == ESP_OK
+                ? (hi > 100000000 ? 100000000 : hi > 0 ? (int)hi : 0)
+                : 0;
             s_hop_no_save = false;
             if (best >= s_hop_best) {
                 s_hop_best = best;
                 s_hop_best_dirty = false;
-            } else if (s_hop_best_dirty) {
-                hop_save_best();
             }
+            if (e == ESP_OK && !s_hop_started) {
+                picco_hop_t saved;
+                if (picco_hop_unpack(&saved, buf, (int)len)) {
+                    s_hop = saved;   /* resume mid-game, land paused */
+                    s_hop_started = true;
+                    s_hop_new_best = false;
+                }
+                /* Corrupt blob: fresh ready screen below. */
+            }
+            if (s_hop_started && (was_no_save || s_hop_best_dirty ||
+                                  s_hop.score > s_hop_best))
+                hop_save();
         } else {
             s_hop_no_save = true;
         }
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         s_hop_no_save = false;
-        if (s_hop_best_dirty) hop_save_best();
+        if (s_hop_started && (was_no_save || s_hop_best_dirty))
+            hop_save();
     } else {
         s_hop_no_save = true;
     }
@@ -25917,7 +26009,8 @@ static void hop_after(int ev)
                 sizeof(s_hop_msg));
         s_hop_msg_until_us = esp_timer_get_time() + 2500000;
     }
-    if (ev & PICCO_HOP_EV_OVER) hop_save_best();
+    if (ev & (PICCO_HOP_EV_BAY | PICCO_HOP_EV_DIED))
+        hop_save();   /* checkpoint: bay filled / life lost / over */
     request_draw();
 }
 
@@ -25942,6 +26035,8 @@ static void hop_action(int row)
         s_hop_paused = !s_hop_paused;
         if (!s_hop_paused)
             s_hop_next_us = esp_timer_get_time() + HOP_TICK_MS * 1000;
+        else
+            hop_save();   /* pausing by hand checkpoints too */
         request_draw();
         return;
     }
@@ -26178,33 +26273,43 @@ static void mine_timer_stop(void)
         s_mine_run_since_us = 0;
     }
 }
-static void mine_pause(void) { mine_timer_stop(); }
-
-static void mine_save_best_diff(int diff)
+static void mine_save(void)
 {
     if (s_mine_no_save) return;
-    char key[12];
-    snprintf(key, sizeof(key), "mine_b%d", diff);
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_i32(h, key, s_mine_best[diff]);
-        if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
-            /* Corrupt/wrong-typed entry: erase and retry, else the
-             * best can never persist again. */
-            if (nvs_erase_key(h, key) == ESP_OK)
-                err = nvs_set_i32(h, key, s_mine_best[diff]);
+        if (s_mine_started) {
+            uint8_t buf[PICCO_MINE_SAVE_LEN];
+            int len = picco_mine_pack(&s_mine, mine_seconds(),
+                                      s_mine_flag_mode ? 1 : 0,
+                                      buf, sizeof(buf));
+            if (len > 0)
+                err = game_nvs_set_blob(h, "mine_game", buf,
+                                        (size_t)len);
+            else
+                err = ESP_ERR_INVALID_SIZE;
         }
-        if (err == ESP_OK) err = nvs_commit(h);
+        for (int d = 0; d < 3 && err == ESP_OK; d++) {
+            char key[12];
+            snprintf(key, sizeof(key), "mine_b%d", d);
+            err = game_nvs_set_i32(h, key, s_mine_best[d]);
+        }
+        if (err == ESP_OK) err = nvs_commit(h);  /* board+bests, one commit */
         nvs_close(h);
     }
     if (err != ESP_OK)
-        ESP_LOGW("picco.hub", "mine best save failed: %s",
+        ESP_LOGW("picco.hub", "mine save failed: %s",
                  esp_err_to_name(err));
 }
-static void mine_save_best(void) { mine_save_best_diff(s_mine_diff); }
+static void mine_pause(void)
+{
+    mine_timer_stop();   /* bank elapsed: sleep/off time never counts */
+    mine_save();
+}
 static void mine_new_game(int diff)
 {
+    mine_save();   /* bank the old board/bests before discarding it */
     s_mine_diff = diff;
     uint32_t seed = (uint32_t)esp_timer_get_time() ^
                     ((uint32_t)time(nullptr) << 16) ^ 0x4D494E45u;
@@ -26215,42 +26320,71 @@ static void mine_new_game(int diff)
     s_mine_elapsed_s = 0;
     s_mine_run_since_us = 0;
     s_mine_new_armed_until_us = 0;
+    mine_save();   /* the fresh board replaces the stored one now */
     request_draw();
 }
 static void open_mine(void)
 {
-    /* A best set while a load hiccup latched no_save lives only in RAM:
-     * once a clean re-read clears the latch, write back any RAM best
-     * that beats (or has no) stored value, or reboot loses it. */
+    /* Load saved board + bests, retried on every entry (Tetris
+     * rules): absent/corrupt is a fresh board, a hiccup blocks
+     * saving, RAM already played wins, bests merge. A best set
+     * while no_save latched lives only in RAM: once a clean
+     * re-read clears the latch, write it back or reboot loses it. */
+    bool was_no_save = s_mine_no_save;
     int stored[3] = {0, 0, 0};
+    bool ram_best_wins = false;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
     if (err == ESP_OK) {
-        s_mine_no_save = false;
+        uint8_t buf[PICCO_MINE_SAVE_LEN];
+        size_t len = sizeof(buf);
+        esp_err_t e = nvs_get_blob(h, "mine_game", buf, &len);
+        bool ok = e == ESP_OK || game_nvs_absent(e);
         for (int d = 0; d < 3; d++) {
             char key[12];
             snprintf(key, sizeof(key), "mine_b%d", d);
             int32_t v = 0;
-            esp_err_t e = nvs_get_i32(h, key, &v);
-            if (e == ESP_OK && v > 0 && v < 100000) {
+            esp_err_t e2 = nvs_get_i32(h, key, &v);
+            if (e2 == ESP_OK && v > 0 && v < 100000) {
                 stored[d] = (int)v;
                 if (s_mine_best[d] == 0 || v < s_mine_best[d])
                     s_mine_best[d] = (int)v;
-            } else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND &&
-                       e != ESP_ERR_NVS_TYPE_MISMATCH)
-                s_mine_no_save = true;   /* mismatch: save erases+retries */
+            } else if (e2 != ESP_OK && !game_nvs_absent(e2)) {
+                ok = false;   /* mismatch: save erases+retries */
+            }
         }
         nvs_close(h);
+        if (ok) {
+            s_mine_no_save = false;
+            if (e == ESP_OK && !s_mine_started) {
+                picco_mine_t saved;
+                int elapsed = 0, flag_mode = 0;
+                if (picco_mine_unpack(&saved, &elapsed, &flag_mode,
+                                      buf, (int)len)) {
+                    s_mine = saved;   /* resume board/diff/flag mode */
+                    s_mine_diff = saved.diff;
+                    s_mine_elapsed_s = elapsed;
+                    s_mine_flag_mode = flag_mode != 0;
+                    s_mine_run_since_us = 0;   /* clock lands stopped */
+                    s_mine_started = true;
+                    s_mine_new_best = false;
+                }
+                /* Corrupt blob: fresh board below overwrites it. */
+            }
+            for (int d = 0; d < 3; d++)
+                if (s_mine_best[d] > 0 &&
+                    (stored[d] == 0 || s_mine_best[d] < stored[d]))
+                    ram_best_wins = true;
+            if (was_no_save || ram_best_wins) mine_save();
+        } else {
+            s_mine_no_save = true;
+        }
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         s_mine_no_save = false; /* empty namespace: saving creates it */
+        if (was_no_save) mine_save();
     } else {
         s_mine_no_save = true;
     }
-    if (!s_mine_no_save)
-        for (int d = 0; d < 3; d++)
-            if (s_mine_best[d] > 0 &&
-                (stored[d] == 0 || s_mine_best[d] < stored[d]))
-                mine_save_best_diff(d);
     if (!s_mine_started) mine_new_game(s_mine_diff);
     /* Resume the clock: pause banked elapsed and stopped it, and
      * nothing restarted it — wins after a pause recorded only the
@@ -26269,12 +26403,14 @@ static void mine_after(int ev)
             t < s_mine_best[s_mine_diff]) {
             s_mine_best[s_mine_diff] = t;
             s_mine_new_best = true;
-            mine_save_best();
         }
     } else if (ev & PICCO_MINE_EV_BOOM) {
         mine_timer_stop();
     }
-    if (ev) request_draw();
+    if (ev) {
+        mine_save();   /* checkpoint: every reveal/flag/chord/win/boom */
+        request_draw();
+    }
 }
 static void mine_action(int row)
 {
@@ -26282,6 +26418,7 @@ static void mine_action(int row)
     if (row == 3) { go_back(); return; }              /* Exit */
     if (row == 1) {                                   /* flag toggle */
         s_mine_flag_mode = !s_mine_flag_mode;
+        mine_save();   /* flag mode resumes with the board */
         request_draw();
         return;
     }

@@ -250,6 +250,71 @@ int main(void)
     CHECK(ev & PICCO_TET_EV_OVER);
     for (int x = 0; x < PICCO_TET_W - 1; x++) CHECK(g.board[10][x] == 5);
 
+
+    /* Save roundtrip: board/piece/next/bag/rng/score all resume,
+     * and the resumed game deals the same future pieces. */
+    picco_tetris_init(&g, 4242);
+    for (int i = 0; i < 5; i++) {
+        memset(g.board, 0, sizeof(g.board));
+        g.board[PICCO_TET_H - 1][i] = (uint8_t)(i + 1);
+        picco_tetris_hard_drop(&g);
+    }
+    picco_tetris_move(&g, -1);
+    picco_tetris_rotate(&g);
+    uint8_t buf[PICCO_TET_SAVE_LEN];
+    int len = picco_tetris_pack(&g, buf, sizeof(buf));
+    CHECK(len == PICCO_TET_SAVE_LEN);
+    CHECK(buf[0] == PICCO_TET_SAVE_VER);
+    CHECK(picco_tetris_pack(&g, buf, len - 1) == -1);
+    picco_tetris_t h;
+    memset(&h, 0xA5, sizeof(h));
+    CHECK(picco_tetris_unpack(&h, buf, len));
+    CHECK(memcmp(h.board, g.board, sizeof(g.board)) == 0);
+    CHECK(h.piece == g.piece && h.next == g.next && h.rot == g.rot);
+    CHECK(h.x == g.x && h.y == g.y && h.score == g.score);
+    CHECK(h.lines == g.lines && h.level == g.level && h.over == g.over);
+    CHECK(h.rng == g.rng && h.bag_pos == g.bag_pos);
+    CHECK(memcmp(h.bag, g.bag, sizeof(g.bag)) == 0);
+    for (int i = 0; i < 10; i++) {
+        memset(g.board, 0, sizeof(g.board));
+        memset(h.board, 0, sizeof(h.board));
+        picco_tetris_hard_drop(&g);
+        picco_tetris_hard_drop(&h);
+        CHECK(h.piece == g.piece && h.next == g.next);
+    }
+    /* Corruption: flipped byte, wrong version, short buffer and
+     * NULLs all refuse and leave the destination untouched. */
+    picco_tetris_init(&g, 77);
+    len = picco_tetris_pack(&g, buf, sizeof(buf));
+    picco_tetris_t keep;
+    picco_tetris_init(&keep, 78);
+    h = keep;
+    buf[10] ^= 0xFF;
+    CHECK(!picco_tetris_unpack(&h, buf, len));
+    CHECK(h.score == keep.score && h.piece == keep.piece);
+    buf[10] ^= 0xFF;
+    buf[0] = 99;
+    CHECK(!picco_tetris_unpack(&h, buf, len));
+    buf[0] = PICCO_TET_SAVE_VER;
+    CHECK(!picco_tetris_unpack(&h, buf, len - 1));
+    CHECK(!picco_tetris_unpack(NULL, buf, len));
+    CHECK(!picco_tetris_unpack(&h, NULL, len));
+    CHECK(picco_tetris_pack(NULL, buf, sizeof(buf)) == -1);
+    /* Range checks behind a valid checksum: a forged save with a
+     * duplicate bag piece or a buried live piece still refuses.
+     * (Repack a mutated game: pack itself does not validate.) */
+    picco_tetris_init(&g, 79);
+    g.bag[1] = g.bag[0];
+    len = picco_tetris_pack(&g, buf, sizeof(buf));
+    CHECK(!picco_tetris_unpack(&h, buf, len));
+    picco_tetris_init(&g, 79);
+    memset(g.board, 1, sizeof(g.board));   /* piece buried, not over */
+    len = picco_tetris_pack(&g, buf, sizeof(buf));
+    CHECK(!picco_tetris_unpack(&h, buf, len));
+    g.over = true;                          /* over may sit buried */
+    len = picco_tetris_pack(&g, buf, sizeof(buf));
+    CHECK(picco_tetris_unpack(&h, buf, len) && h.over);
+
     if (failures) {
         printf("%d tetris test failure(s)\n", failures);
         return 1;

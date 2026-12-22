@@ -1,6 +1,7 @@
 /* Hop Frog logic tests: collision, log carry/drown, bays, levels. */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../picco_hop.h"
 
 int main(void)
@@ -131,6 +132,70 @@ int main(void)
         assert(picco_hop_object_at(&g, r, off + period16 + 8) ==
                (picco_hop_lane_len(r) * 16 > 8));
     }
+
+
+    /* Save roundtrip: frog/lives/score/bays/time/tick/seed resume
+     * exactly, so lane phases continue where they left off. */
+    picco_hop_init(&g, 0xBEEFu);
+    g.col16 = 5 * 16 + 4;
+    g.row = 6;
+    g.furthest = 6;
+    g.lives = 2;
+    g.score = 1234;
+    g.level = 3;
+    g.bays = 0x15;
+    g.time_left = 111;
+    g.tick = 98765;
+    uint8_t buf[PICCO_HOP_SAVE_LEN];
+    int len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(len == PICCO_HOP_SAVE_LEN);
+    assert(buf[0] == PICCO_HOP_SAVE_VER);
+    assert(picco_hop_pack(&g, buf, len - 1) == -1);
+    picco_hop_t h;
+    memset(&h, 0xA5, sizeof(h));
+    assert(picco_hop_unpack(&h, buf, len));
+    assert(h.col16 == g.col16 && h.row == g.row && h.lives == 2);
+    assert(h.score == 1234 && h.level == 3 && h.bays == 0x15);
+    assert(h.time_left == 111 && h.furthest == 6);
+    assert(h.tick == 98765 && h.seed == 0xBEEFu && !h.over);
+    for (int r = 0; r < PICCO_HOP_ROWS; r++)
+        assert(picco_hop_lane_offset(&h, r) ==
+               picco_hop_lane_offset(&g, r));
+    /* Game-over state roundtrips too. */
+    g.lives = 0;
+    g.over = true;
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(picco_hop_unpack(&h, buf, len) && h.over && h.lives == 0);
+    /* Corruption refuses and leaves the destination untouched. */
+    picco_hop_init(&g, 5);
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    picco_hop_t keep;
+    picco_hop_init(&keep, 6);
+    h = keep;
+    buf[5] ^= 0xFF;
+    assert(!picco_hop_unpack(&h, buf, len));
+    assert(h.score == keep.score && h.seed == keep.seed);
+    buf[5] ^= 0xFF;
+    buf[0] = 99;
+    assert(!picco_hop_unpack(&h, buf, len));
+    buf[0] = PICCO_HOP_SAVE_VER;
+    assert(!picco_hop_unpack(&h, buf, len - 1));
+    assert(!picco_hop_unpack(NULL, buf, len));
+    assert(!picco_hop_unpack(&h, NULL, len));
+    /* Forged-but-checksummed nonsense refuses: bad row, bay mask,
+     * time, and over/lives disagreement. */
+    picco_hop_init(&g, 5); g.row = 99;
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(!picco_hop_unpack(&h, buf, len));
+    picco_hop_init(&g, 5); g.bays = 0x20;
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(!picco_hop_unpack(&h, buf, len));
+    picco_hop_init(&g, 5); g.time_left = 0;
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(!picco_hop_unpack(&h, buf, len));
+    picco_hop_init(&g, 5); g.over = true;   /* lives still 3 */
+    len = picco_hop_pack(&g, buf, sizeof(buf));
+    assert(!picco_hop_unpack(&h, buf, len));
 
     printf("all hop tests passed\n");
     return 0;

@@ -78,6 +78,18 @@ int picco_tetris_hard_drop(picco_tetris_t *g);
  * refresh and the hub tick set the real floor). */
 int picco_tetris_gravity_ms(int level);
 
+/* Save pack/unpack (versioned, FNV-checksummed, range-checked,
+ * same pattern as Barrel Climb / Bubble Trap): the hub page owns
+ * the NVS blob, this stays pure and host-tested. Layout: version,
+ * board cells, 12 i32 fields, 7 bag bytes, FNV-1a. Unpack leaves
+ * *g untouched and returns false on any corruption, so the caller
+ * starts fresh instead of resuming junk. */
+#define PICCO_TET_SAVE_VER 1
+#define PICCO_TET_SAVE_LEN \
+    (1 + PICCO_TET_H * PICCO_TET_W + 12 * 4 + PICCO_TET_PIECES + 4)
+int picco_tetris_pack(const picco_tetris_t *g, uint8_t *buf, int cap);
+bool picco_tetris_unpack(picco_tetris_t *g, const uint8_t *buf, int len);
+
 #ifdef __cplusplus
 }
 #endif

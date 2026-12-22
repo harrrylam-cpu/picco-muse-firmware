@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #define PICCO_HOP_COLS 15
 #define PICCO_HOP_ROWS 13
@@ -216,6 +217,82 @@ static inline int picco_hop_tick(picco_hop_t *g)
     if (picco_hop_vehicle_at(g, g->row, g->col16 + 8))
         return picco_hop_die(g);
     return 0;
+}
+
+/* ─── Save pack/unpack (versioned, checksummed, range-checked) ──
+ * Same pattern as Barrel Climb / Bubble Trap: the hub page owns
+ * the NVS blob, this stays pure and host-tested. tick+seed ride
+ * along so lane phases resume exactly where they left off.
+ * Unpack leaves *g untouched on any corruption (caller fresh). */
+#define PICCO_HOP_SAVE_VER 1
+static inline uint32_t picco_hop_fnv(const uint8_t *p, int n)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+static inline void picco_hop_put32(uint8_t *p, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8);
+    p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+static inline int32_t picco_hop_get32(const uint8_t *p)
+{
+    uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (int32_t)u;
+}
+/* Layout: ver, 11 i32 fields (tick/seed as i32), fnv. */
+#define PICCO_HOP_SAVE_LEN (1 + 11 * 4 + 4)
+static inline int picco_hop_pack(const picco_hop_t *g,
+                                 uint8_t *buf, int cap)
+{
+    if (!g || !buf || cap < PICCO_HOP_SAVE_LEN) return -1;
+    buf[0] = PICCO_HOP_SAVE_VER;
+    int32_t f[11] = { g->col16, g->row, g->lives, g->score,
+        g->level, g->bays, g->time_left, g->furthest,
+        (int32_t)g->tick, (int32_t)g->seed, g->over ? 1 : 0 };
+    for (int i = 0; i < 11; i++) picco_hop_put32(buf + 1 + i * 4, f[i]);
+    picco_hop_put32(buf + 1 + 11 * 4,
+                    (int32_t)picco_hop_fnv(buf, 1 + 11 * 4));
+    return PICCO_HOP_SAVE_LEN;
+}
+static inline bool picco_hop_unpack(picco_hop_t *g,
+                                    const uint8_t *buf, int len)
+{
+    if (!g || !buf || len != PICCO_HOP_SAVE_LEN ||
+        buf[0] != PICCO_HOP_SAVE_VER)
+        return false;
+    int o = PICCO_HOP_SAVE_LEN - 4;
+    if ((uint32_t)picco_hop_get32(buf + o) != picco_hop_fnv(buf, o))
+        return false;
+    picco_hop_t t;
+    memset(&t, 0, sizeof(t));
+    int32_t f[11];
+    for (int i = 0; i < 11; i++) f[i] = picco_hop_get32(buf + 1 + i * 4);
+    t.col16 = f[0]; t.row = f[1]; t.lives = f[2]; t.score = f[3];
+    t.level = f[4]; t.bays = f[5]; t.time_left = f[6];
+    t.furthest = f[7]; t.tick = (uint32_t)f[8];
+    t.seed = (uint32_t)f[9]; t.over = f[10] != 0;
+    if (f[10] != 0 && f[10] != 1) return false;
+    /* A log can carry the frog half a cell past either bank edge
+     * before the off-board death check fires. */
+    if (t.col16 < -8 || t.col16 > (PICCO_HOP_COLS - 1) * 16 + 8)
+        return false;
+    if (t.row < 0 || t.row >= PICCO_HOP_ROWS) return false;
+    if (t.lives < 0 || t.lives > 9) return false;
+    if (t.over != (t.lives == 0)) return false;
+    if (t.score < 0 || t.score > 100000000) return false;
+    if (t.level < 1 || t.level > 999) return false;
+    if (t.bays < 0 || t.bays >= (1 << PICCO_HOP_BAYS)) return false;
+    if (t.time_left < 1 || t.time_left > PICCO_HOP_TIME_TICKS)
+        return false;
+    if (t.furthest < 0 || t.furthest >= PICCO_HOP_ROWS) return false;
+    if (t.furthest > t.row) return false;
+    if (!t.seed) t.seed = 1;
+    *g = t;
+    return true;
 }
 
 #endif

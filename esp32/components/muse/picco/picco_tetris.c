@@ -295,3 +295,87 @@ int picco_tetris_gravity_ms(int level)
     int ms = 800 - (level - 1) * 60;
     return ms < 280 ? 280 : ms;
 }
+
+/* ─── Save pack/unpack (versioned, checksummed, range-checked) ── */
+static uint32_t tet_fnv(const uint8_t *p, int n)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+static void tet_put32(uint8_t *p, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8);
+    p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+static int32_t tet_get32(const uint8_t *p)
+{
+    uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (int32_t)u;
+}
+
+int picco_tetris_pack(const picco_tetris_t *g, uint8_t *buf, int cap)
+{
+    if (!g || !buf || cap < PICCO_TET_SAVE_LEN) return -1;
+    buf[0] = PICCO_TET_SAVE_VER;
+    memcpy(buf + 1, g->board, PICCO_TET_H * PICCO_TET_W);
+    int o = 1 + PICCO_TET_H * PICCO_TET_W;
+    int32_t f[12] = { g->piece, g->next, g->rot, g->x, g->y,
+        g->score, g->lines, g->level, g->last_clear,
+        g->over ? 1 : 0, (int32_t)g->rng, g->bag_pos };
+    for (int i = 0; i < 12; i++) tet_put32(buf + o + i * 4, f[i]);
+    o += 12 * 4;
+    memcpy(buf + o, g->bag, PICCO_TET_PIECES);
+    o += PICCO_TET_PIECES;
+    tet_put32(buf + o, (int32_t)tet_fnv(buf, o));
+    return PICCO_TET_SAVE_LEN;
+}
+
+bool picco_tetris_unpack(picco_tetris_t *g, const uint8_t *buf, int len)
+{
+    if (!g || !buf || len != PICCO_TET_SAVE_LEN ||
+        buf[0] != PICCO_TET_SAVE_VER)
+        return false;
+    int o = PICCO_TET_SAVE_LEN - 4;
+    if ((uint32_t)tet_get32(buf + o) != tet_fnv(buf, o)) return false;
+    picco_tetris_t t;
+    memset(&t, 0, sizeof(t));
+    memcpy(t.board, buf + 1, PICCO_TET_H * PICCO_TET_W);
+    for (int y = 0; y < PICCO_TET_H; y++)
+        for (int x = 0; x < PICCO_TET_W; x++)
+            if (t.board[y][x] > PICCO_TET_PIECES) return false;
+    int fo = 1 + PICCO_TET_H * PICCO_TET_W;
+    int32_t f[12];
+    for (int i = 0; i < 12; i++) f[i] = tet_get32(buf + fo + i * 4);
+    t.piece = f[0]; t.next = f[1]; t.rot = f[2]; t.x = f[3];
+    t.y = f[4]; t.score = f[5]; t.lines = f[6]; t.level = f[7];
+    t.last_clear = f[8]; t.over = f[9] != 0;
+    t.rng = (uint32_t)f[10]; t.bag_pos = f[11];
+    if (f[9] != 0 && f[9] != 1) return false;
+    if (t.piece < 0 || t.piece >= PICCO_TET_PIECES) return false;
+    if (t.next < 0 || t.next >= PICCO_TET_PIECES) return false;
+    if (t.rot < 0 || t.rot > 3) return false;
+    if (t.x < -2 || t.x > PICCO_TET_W + 1) return false;
+    if (t.y < -2 || t.y > PICCO_TET_H) return false;
+    if (t.score < 0 || t.score > 100000000) return false;
+    if (t.lines < 0 || t.lines > 1000000) return false;
+    if (t.level != t.lines / 10 + 1) return false;
+    if (t.last_clear < 0 || t.last_clear > 4) return false;
+    if (t.bag_pos < 0 || t.bag_pos > PICCO_TET_PIECES) return false;
+    memcpy(t.bag, buf + fo + 12 * 4, PICCO_TET_PIECES);
+    bool seen[PICCO_TET_PIECES] = {false};
+    for (int i = 0; i < PICCO_TET_PIECES; i++) {
+        if (t.bag[i] >= PICCO_TET_PIECES || seen[t.bag[i]])
+            return false;   /* the bag is a permutation of 0..6 */
+        seen[t.bag[i]] = true;
+    }
+    if (!t.rng) t.rng = 0x9E3779B9u;   /* xorshift sticks at 0 */
+    /* A live falling piece always sits where it fits (moves and
+     * rotations only land on fitting spots, spawn sets over). */
+    if (!t.over && !picco_tetris_fits(&t, t.x, t.y, t.rot))
+        return false;
+    *g = t;
+    return true;
+}
