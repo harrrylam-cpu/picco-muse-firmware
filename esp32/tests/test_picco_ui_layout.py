@@ -2631,3 +2631,12 @@ class PlayRedditTranslateTest(unittest.TestCase):
     def test_translate_guard_before_open(self):
         body = UI.split("static void translate_page(bool to_cantonese)\n{")[1].split("\n}\n")[0]
         self.assertLess(body.index("still thinking"), body.index("open_assistant"))
+
+
+
+class MineTimerSleepTest(unittest.TestCase):
+    def test_mine_timer_resumes_and_news_hourly(self):
+        body = UI.split("static void open_mine(void)\n{")[1].split("\n}\n")[0]
+        self.assertIn("s_mine_run_since_us = esp_timer_get_time()", body)
+        self.assertIn("60ULL * 60 * 1000000;   /* hourly", UI)
+        self.assertIn("ESP_ERR_NVS_TYPE_MISMATCH", UI)

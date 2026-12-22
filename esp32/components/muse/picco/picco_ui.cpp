@@ -26157,6 +26157,12 @@ static void mine_save_best_diff(int diff)
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
         err = nvs_set_i32(h, key, s_mine_best[diff]);
+        if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
+            /* Corrupt/wrong-typed entry: erase and retry, else the
+             * best can never persist again. */
+            if (nvs_erase_key(h, key) == ESP_OK)
+                err = nvs_set_i32(h, key, s_mine_best[diff]);
+        }
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
@@ -26198,8 +26204,9 @@ static void open_mine(void)
                 stored[d] = (int)v;
                 if (s_mine_best[d] == 0 || v < s_mine_best[d])
                     s_mine_best[d] = (int)v;
-            } else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND)
-                s_mine_no_save = true;
+            } else if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND &&
+                       e != ESP_ERR_NVS_TYPE_MISMATCH)
+                s_mine_no_save = true;   /* mismatch: save erases+retries */
         }
         nvs_close(h);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -26213,6 +26220,12 @@ static void open_mine(void)
                 (stored[d] == 0 || s_mine_best[d] < stored[d]))
                 mine_save_best_diff(d);
     if (!s_mine_started) mine_new_game(s_mine_diff);
+    /* Resume the clock: pause banked elapsed and stopped it, and
+     * nothing restarted it — wins after a pause recorded only the
+     * pre-pause seconds as a bogus unbeatable best. */
+    if (s_mine_started && !s_mine.over && s_mine.revealed > 0 &&
+        !s_mine_run_since_us)
+        s_mine_run_since_us = esp_timer_get_time();
     enter_page(HUB_MINE);
 }
 static void mine_after(int ev)
@@ -52905,7 +52918,7 @@ static void arm_sleep_timer(void)
         picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv) &&
         (plugged || pw.battery_pct > 50);
     if (news_hourly) {
-        uint64_t a = 30ULL * 60 * 1000000;
+        uint64_t a = 60ULL * 60 * 1000000;   /* hourly, not twice-hourly drain */
         if (!next_us || a < next_us) next_us = a;
     }
     if (next_us && !news_hourly && night_blocks_quiet()) {
