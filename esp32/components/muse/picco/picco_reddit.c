@@ -1344,6 +1344,12 @@ static bool image_attempt(const char *url, const char *tmp,
                         ok = false;
                 }
                 free(buf);
+                /* Chunked (want < 0) dropped mid-stream reads as
+                 * EOF: without this a truncated image with a valid
+                 * header passes magic, gets cached, and the
+                 * header-only cache sniff returns it forever. */
+                bool complete =
+                    esp_http_client_is_complete_data_received(cli);
                 static const unsigned char png_sig[8] = {
                     0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
                 bool magic = (head_len >= 2 && head[0] == 0xFF &&
@@ -1352,6 +1358,7 @@ static bool image_attempt(const char *url, const char *tmp,
                               memcmp(head, png_sig,
                                      sizeof(png_sig)) == 0);
                 ok = ok && total > 0 && magic &&
+                     (want >= 0 || complete) &&
                      (want < 0 || total == (size_t)want);
                 if (!ok)
                     ESP_LOGW(TAG,

@@ -2724,6 +2724,26 @@ class ComicsChunkedTest(unittest.TestCase):
         self.assertIn("(want < 0 && !complete)", dl)
 
 
+class RedditChunkedTest(unittest.TestCase):
+    """Chunked (no Content-Length) Reddit image dropped mid-stream
+    must not pass as complete: a truncated JPEG with a valid header
+    passes the magic sniff, gets cached, and the header-only
+    cache-hit sniff returns it forever. Same guard as comics
+    (2ff53da) / OPDS (41db0ec)."""
+
+    def test_image_attempt_guards_chunked(self):
+        reddit = (ROOT / "components/muse/picco/"
+                  "picco_reddit.c").read_text()
+        fn = reddit.split("static bool image_attempt(")[1].split(
+            "\n}\n")[0]
+        self.assertIn(
+            "esp_http_client_is_complete_data_received(cli)", fn)
+        self.assertLess(
+            fn.index("is_complete_data_received"),
+            fn.index("esp_http_client_cleanup"))
+        self.assertIn("(want >= 0 || complete)", fn)
+
+
 class TetHopMineResumeTest(unittest.TestCase):
     """Tetris/Hop Frog/Minesweeper mid-game resume (Climb/Bubble
     pattern): versioned blob + best in one NVS commit, load in
