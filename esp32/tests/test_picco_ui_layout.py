@@ -2959,3 +2959,20 @@ class MangaDexSkippedPageMarkerTest(unittest.TestCase):
                         loop.index("md_download_page("))
         # Incomplete marker removal still requires zero skips.
         self.assertIn("rc == 0 && res.skipped == 0 && !truncated", md)
+
+
+class EpubBackslashHrefTest(unittest.TestCase):
+    """Zip entry names normalize '\\' to '/' (picco_zip_name_normalize),
+    but join_path did not, so a Windows-style href ("Text\\ch1.xhtml",
+    root-relative "\\OEBPS\\ch1.xhtml", or %5C-encoded) never matched
+    its archive entry and the chapter/image counted missing."""
+
+    def test_join_path_normalizes_backslashes(self):
+        fm = (ROOT / "components/muse/picco/picco_formats.c").read_text()
+        join = fm.split("static void join_path")[1].split("\n}\n")[0]
+        # Root-relative backslash href ignores the folder, like '/'.
+        self.assertIn("href[0] == '/' || href[0] == '\\\\'", join)
+        # Literal and %5C-decoded backslashes become '/' before the
+        # segment collapse, matching normalized entry names.
+        self.assertIn("dec == '\\\\' ? '/'", join)
+        self.assertIn("tmp[i] == '\\\\' ? '/' : tmp[i]", join)

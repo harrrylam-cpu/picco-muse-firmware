@@ -596,7 +596,7 @@ static void join_path(const char *dir, const char *href, char *out, size_t cap)
 {
     char tmp[512];
     /* A root-relative href ("/OEBPS/ch1.xhtml") ignores the folder. */
-    if (href[0] == '/') snprintf(tmp, sizeof(tmp), "%.511s", href + 1);
+    if (href[0] == '/' || href[0] == '\\') snprintf(tmp, sizeof(tmp), "%.511s", href + 1);
     else snprintf(tmp, sizeof(tmp), "%.255s%.255s", dir, href);
     /* strip fragment/query, percent-decode %20, collapse "dir/../" */
     char *hash = strpbrk(tmp, "#?");
@@ -606,10 +606,14 @@ static void join_path(const char *dir, const char *href, char *out, size_t cap)
         if (tmp[i] == '%' && isxdigit((unsigned char)tmp[i + 1]) && isxdigit((unsigned char)tmp[i + 2])) {
             char hx[3] = {tmp[i + 1], tmp[i + 2], 0};
             char dec = (char)strtol(hx, NULL, 16);
-            out[o++] = dec ? dec : '_';   /* %00 must not truncate the path */
+            /* %00 must not truncate the path; %5C is a Windows
+             * separator, and entry names normalize '\\' to '/'. */
+            out[o++] = !dec ? '_' : dec == '\\' ? '/' : dec;
             i += 2;
         } else {
-            out[o++] = tmp[i];
+            /* Windows-style href ("Text\ch1.xhtml") must match the
+             * normalized entry name, like picco_zip_name_normalize. */
+            out[o++] = tmp[i] == '\\' ? '/' : tmp[i];
         }
     }
     out[o] = '\0';
