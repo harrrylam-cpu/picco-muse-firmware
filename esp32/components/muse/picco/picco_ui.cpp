@@ -363,6 +363,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
     ACT_PICCO_MD_OPEN = 710,       /* Catalog -> MangaDex; on the page: back to results */
     ACT_PICCO_RECENT_BASE = 711,   /* 4 Recent strip chips on Home */
+    ACT_PICCO_WX_DAY_BASE = 800,   /* 14 weather day bars (ROW+20 hit SRC_BASE) */
     /* MangaDex reuses OPDS search/row actions and list prev/next (page-
      * checked in the handlers): handler headroom is precious (367/384). */
 };
@@ -11690,7 +11691,9 @@ static void render_app(Screen &screen)
             if (nd >= 4) {
                 auto &t = screen.frame().target();
                 const int gx = 30, gw = g_w - 60;
-                const int gy = wy + 196, gh = 64;
+                /* Two rows of 7: ~60px tap targets (one row of
+                 * 14 was ~30px, misclick-prone). */
+                const int gy = wy + 192, gh = 30, row2 = wy + 232;
                 char lbl[48];
                 snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
                 draw_text(18, wy + 172, FONT_M14, lbl, Color::DarkGray);
@@ -11700,28 +11703,30 @@ static void render_app(Screen &screen)
                     if (daily_hi[i] > dmax) dmax = daily_hi[i];
                 }
                 if (dmax - dmin < 4) { dmax += 2; dmin -= 2; }
-                int bw = gw / nd;
+                int per = nd > 7 ? 7 : nd;
+                int bw = gw / per;
                 for (int i = 0; i < nd; i++) {
-                    int y1 = gy + gh - (daily_hi[i] - dmin) * gh / (dmax - dmin);
-                    int y2 = gy + gh - (daily_lo[i] - dmin) * gh / (dmax - dmin);
+                    int top = i < per ? gy : row2;
+                    int y1 = top + gh - (daily_hi[i] - dmin) * gh / (dmax - dmin);
+                    int y2 = top + gh - (daily_lo[i] - dmin) * gh / (dmax - dmin);
                     if (y2 - y1 < 4) y2 = y1 + 4;
-                    t.fill(Rect{(int16_t)(gx + i * bw + 2), (int16_t)y1,
-                                (int16_t)(bw > 6 ? bw - 4 : bw),
-                                (int16_t)(y2 - y1)},
+                    t.fill(Rect{(int16_t)(gx + (i % per) * bw + 3), (int16_t)y1,
+                                (int16_t)(bw - 6), (int16_t)(y2 - y1)},
                            Paint::solid(i == 0 ? Color::Black : Color::DarkGray));
                 }
                 snprintf(lbl, sizeof(lbl), "%dC .. %dC", dmin, dmax);
-                draw_text(gx, gy + gh + 6, FONT_M14, lbl, Color::DarkGray);
+                draw_text(gx, row2 + gh + 6, FONT_M14, lbl, Color::DarkGray);
                 int s_wx_day = s_wx_day_sel < nd ? s_wx_day_sel : 0;
                 for (int i = 0; i < nd; i++)
                     screen.frame().hit(
-                        Rect{(int16_t)(gx + i * bw), (int16_t)(gy - 8),
-                             (int16_t)bw, (int16_t)(gh + 16)},
-                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20 + i));
-                /* Selected day marker + label under the bars. */
-                t.fill(Rect{(int16_t)(gx + s_wx_day * bw + 2),
-                            (int16_t)(gy + gh + 24),
-                            (int16_t)(bw > 6 ? bw - 4 : bw), 4},
+                        Rect{(int16_t)(gx + (i % per) * bw),
+                             (int16_t)((i < per ? gy : row2) - 4),
+                             (int16_t)bw, (int16_t)(gh + 8)},
+                        (freeink::ui::ActionId)(ACT_PICCO_WX_DAY_BASE + i));
+                /* Selected day marker under its bar. */
+                t.fill(Rect{(int16_t)(gx + (s_wx_day % per) * bw + 3),
+                            (int16_t)((s_wx_day < per ? gy : row2) + gh + 2),
+                            (int16_t)(bw - 6), 4},
                        Paint::solid(Color::Black));
                 snprintf(lbl, sizeof(lbl), "%s: hi %dC lo %dC%s",
                          s_wx_day == 0 ? "Today" : "Day",
@@ -11734,7 +11739,7 @@ static void render_app(Screen &screen)
                              daily_hi[s_wx_day], daily_lo[s_wx_day]);
                     strlcpy(lbl, lbl2, sizeof(lbl));
                 }
-                draw_text(gx + 130, gy + gh + 6, FONT_M14, lbl, Color::DarkGray);
+                draw_text(gx + 130, row2 + gh + 6, FONT_M14, lbl, Color::DarkGray);
             }
         }
         else if (!st.busy)
@@ -12223,13 +12228,6 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             return;
         }
         s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
-    }
-    else if (s_page == HUB_APP && row >= 20 && row < 34 &&
-             (strcmp(app_type(), "weather") == 0 ||
-              strcmp(app_type(), "dashboard") == 0)) {
-        s_wx_day_sel = row - 20;
-        request_draw();
-        return;
     }
     else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) {
         int at = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
@@ -14721,6 +14719,28 @@ static void activate_setting(int row, bool reverse)
     else if (!own_toast) toast("Saved");
 }
 
+static volatile int64_t s_ui_heartbeat_us;
+static void ui_wdt_cb(void *)
+{
+    /* UI watchdog: hub_tick runs every frame while awake. 30 s
+     * without a tick = UI task wedged (dead screen Harry can't
+     * escape). Restart into crash-guard/safe logic instead of
+     * hanging until the battery dies. Sleep/deep-sleep: timer
+     * doesn't run / heartbeat is refreshed on wake ticks, and
+     * the first tick arms it, so quiet wakes can't false-fire
+     * before the UI has run. */
+    int64_t hb = s_ui_heartbeat_us;
+    if (!hb || s_sleeping) return;
+    if (esp_timer_get_time() - hb > 30000000LL) {
+        ESP_LOGE("picco.ui", "UI watchdog: no hub tick for 30s, restarting");
+        esp_restart();
+    }
+}
+static void on_wx_day(const freeink::ui::ActionEvent &ev, void *)
+{
+    s_wx_day_sel = (int)(ev.action - ACT_PICCO_WX_DAY_BASE);
+    request_draw();
+}
 static void on_setting(const freeink::ui::ActionEvent &ev, void *)
 {
     /* Hold a row to cycle backwards (night times: -1 hour instead
@@ -50988,6 +51008,14 @@ void picco_hub_setup(App &app)
         esp_timer_create_args_t targs = {};
         targs.callback = pending_key_timer_cb;
         targs.name = "pending_key";
+        {
+            esp_timer_create_args_t wargs = {};
+            wargs.callback = ui_wdt_cb;
+            wargs.name = "picco_ui_wdt";
+            esp_timer_handle_t wdt = nullptr;
+            if (esp_timer_create(&wargs, &wdt) == ESP_OK)
+                esp_timer_start_periodic(wdt, 5000000);
+        }
         if (esp_timer_create(&targs, &s_pending_timer) != ESP_OK)
             s_pending_timer = nullptr;   /* frame tick still fires it */
     }
@@ -51049,7 +51077,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* 11 lock dash; 16/17 = SRC_PREV/NEXT */
     app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18), on_row);  /* calc/wifi */
     app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 19), on_row);
-    for (int i = 20; i < 34; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* weather days */
+    for (int i = 0; i < 14; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_WX_DAY_BASE + i), on_wx_day);
     for (int i = 0; i < APPS_PER_PAGE + 3; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);  /* +16..18 Reddit picker */
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
@@ -52973,6 +53001,7 @@ extern "C" bool picco_ui_sleep_blocked(void)
 
 bool picco_hub_tick(void)
 {
+    s_ui_heartbeat_us = esp_timer_get_time();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on
      * the e-ink, so it looked awake. Treat it as a real sleep: sleep screen, then deep sleep. */

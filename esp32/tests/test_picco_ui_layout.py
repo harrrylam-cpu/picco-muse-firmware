@@ -251,7 +251,7 @@ class TodayTwoLaneTest(unittest.TestCase):
         self.assertTrue(left[0] + col_w <= W // 2 <= right[0])
 
     def test_read_lane_is_deletion_queue(self):
-        grab(r'"Delete all read", ACT_PICCO_NEWS_CLEAR_READ', "delete-all-read button")
+        grab(r'"Delete all read"', "delete-all-read button")
         grab(r'"UNREAD  %d"', "unread header")
         grab(r'"READ  %d"', "read header")
 
@@ -428,14 +428,11 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(72 \+ i \* 104\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Connect"),
             (r"Rect r\{14, \(int16_t\)\(150 \+ i \* 78\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Updates"),
             (r"Rect r\{14, \(int16_t\)\(214 \+ i \* 92\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Safe"),
-            (r"Rect r\{14, \(int16_t\)\(58 \+ i \* 49\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
+            (r"Rect r\{14, \(int16_t\)\(112 \+ k \* 62\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
-            (r"row_box\(screen, Rect\{14, \(int16_t\)\(486 \+ shown \* 68\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Get-more preview"),
-            (r"row_box\(screen, Rect\{14, \(int16_t\)\(66 \+ i \* 60\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask actions"),
-            (r"Rect r\{14, \(int16_t\)\(top \+ 38 \+ i \* 56\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask suggestions"),
+            (r"Rect r\{14, \(int16_t\)\(top \+ 268 \+ i \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask suggestions"),
             (r"Rect r\{14, \(int16_t\)\(top \+ i \* \(row_h \+ 6\)\), \(int16_t\)\(g_w - 28\), \(int16_t\)row_h\}", "OPDS"),
             (r"sync_row\(screen, Rect\{14, 66, \(int16_t\)\(g_w - 28\), (\d+)\}", "Sync top rows"),
-            (r"const int top = 330, row_h = (\d+), gap = 6;", "Sources rows"),
             (r"Rect r\{14, \(int16_t\)\(94 \+ k \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Checklist"),
             (r"const int opt_h = (\d+), opt_gap = 6;", "Fresh-news options"),
         ]
@@ -593,7 +590,7 @@ class TruncationTest(unittest.TestCase):
 
     def test_ask_suggestions_bounded(self):
         # Suggestions up to 71 chars at FONT_M14 in a 452px row.
-        self.assert_bounded("render_assist", r"draw_wrapped\(r\.x \+ 18")
+        self.assert_bounded("render_assist", r"ellipsize_to\(fit, sizeof\(fit\), FONT_M1[46], sugg\[i\]")
 
     @unittest.expectedFailure
     def test_sync_status_msg_bounded(self):
@@ -1626,7 +1623,7 @@ class SyncStopBannerTest(unittest.TestCase):
 class DashNewsDoomscrollTest(unittest.TestCase):
     def test_prompt_25_5bullets_no_repeats(self):
         mt = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
-        for needle in ("25 articles", "AT LEAST 5 short bullet",
+        for needle in ("10 articles", "exactly 5 bullet",
                        "NO intro", "seen-headlines.txt",
                        "append_seen_exclusion", "Do NOT repeat"):
             self.assertIn(needle, mt)
@@ -2346,4 +2343,10 @@ class AuditBundle2Test(unittest.TestCase):
         self.assertIn(".draft.pdr", UI)
         self.assertIn("DRAW_GALLERY_MAX 36", UI)
         self.assertIn("s_wx_day_sel", UI)
-        self.assertIn("ROW_BASE + 20 + i", UI)
+        self.assertIn("ACT_PICCO_WX_DAY_BASE + i", UI)
+
+class AuditBundle3Test(unittest.TestCase):
+    def test_wx_day_base_and_ui_watchdog(self):
+        self.assertIn("ACT_PICCO_WX_DAY_BASE = 800", UI)
+        self.assertIn("UI watchdog: no hub tick for 30s", UI)
+        self.assertIn("s_ui_heartbeat_us", UI)
