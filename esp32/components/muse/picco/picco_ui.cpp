@@ -4993,7 +4993,10 @@ static bool start_open_job(OpenJob *job)
 static bool open_escape(bool home)
 {
     if (!s_open_loading) return false;
-    s_covers_paused = false;
+    /* Covers stay paused: the worker is still running and clearing
+     * here recreated the cover/open SD race (Books broke 21:39).
+     * finish_async_open's discard path clears it; the cover
+     * worker's 2-min leak guard bounds a hung worker. */
     OpenJob *display = s_open_queued ? s_open_queued : s_open_job;
     if (s_open_job) s_open_job->cancelled = true;
     if (s_open_queued) s_open_queued->cancelled = true;
@@ -9034,11 +9037,18 @@ static void activate_connect(int idx)
         break;
     case 2: {
         bool turn_on = picco_usbdrive_state() == PICCO_USBDRIVE_OFF;
-        if (turn_on && s_open_busy) {
-            toast("Opening... hang on");
+        /* Unmounting under a cover/prefetch worker (not heavy-slot
+         * owners) raced their SD reads/writes. Refuse until they
+         * finish; queued covers are purged so none start after. */
+        if (turn_on && (s_open_busy || s_cover_worker_busy ||
+                        s_manga_prefetch_busy || s_ch_prefetch_busy ||
+                        s_scan.kind != SCAN_NONE)) {
+            toast(s_open_busy ? "Opening... hang on"
+                              : "Busy reading the card: hang on");
             request_draw();
             break;
         }
+        if (turn_on) cover_queue_purge();
         if (turn_on) save_ui_state();   /* reader state before the card leaves */
         const char *why = NULL;
         if (picco_usbdrive_set(turn_on, &why) != ESP_OK) {
