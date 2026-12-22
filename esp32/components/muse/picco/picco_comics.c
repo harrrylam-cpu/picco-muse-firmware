@@ -950,8 +950,13 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                 if (idx != trans && idx < pal_n) {
                     const uint8_t *rgb = pal + idx * 3;
                     int v = (rgb[0] * 77 + rgb[1] * 150 + rgb[2] * 29) >> 8;
-                    int rx = rot ? y : x;
-                    int ry = rot ? (ih - 1 - x) : y;
+                    /* Inverse of fit_to_size rotation (sx=ry,
+                     * sy=ih-1-rx): rx=ih-1-y, ry=x. The old
+                     * ry=ih-1-x dropped every column past ih —
+                     * a 900x258 strip rendered only its left
+                     * 258 columns squished at the top. */
+                    int rx = rot ? (ih - 1 - y) : x;
+                    int ry = rot ? x : y;
                     int dx = ox + rx * dw / rw;
                     int dy = oy + ry * dh / rh;
                     if (dx >= 0 && dx < W && dy >= 0 && dy < H) {
@@ -973,6 +978,20 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
         if (bad || px < total) return false;
         for (int i = 0; i < W * H; i++)
             if (counts[i]) gray[i] = (uint8_t)(sums[i] / counts[i]);
+        /* Scatter leaves white holes when upscaling (small GIF);
+         * fill uncounted fitted cells from left/top neighbours. */
+        for (int y = oy; y < oy + dh; y++)
+            for (int x = ox; x < ox + dw; x++) {
+                int i = y * W + x;
+                if (counts[i]) continue;
+                if (x > ox && counts[i - 1]) {
+                    gray[i] = gray[i - 1];
+                    counts[i] = 1;
+                } else if (y > oy && counts[i - W]) {
+                    gray[i] = gray[i - W];
+                    counts[i] = 1;
+                }
+            }
         return true;
     }
     return false;
