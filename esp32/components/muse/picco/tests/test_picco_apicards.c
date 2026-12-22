@@ -391,6 +391,12 @@ int main(void)
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "statement") != NULL);
     CHECK(strstr(sub, "+more") == NULL);   /* ended one doesn't count */
+    /* Truncated page of ended alerts is inconclusive, not an
+     * all-clear: an active alert may sit past the limit. */
+    CHECK(!picco_api_parse_alerts(
+        "{\"numberMatched\":4,\"features\":[{\"properties\":{"
+        "\"alert_name_en\":\"wind warning\",\"status_en\":\"ended\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
     /* Same alert for two areas is one alert, not "(+more)". */
     CHECK(picco_api_parse_alerts(
         "{\"features\":["

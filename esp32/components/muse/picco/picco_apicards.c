@@ -370,7 +370,17 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
     if (!root) return false;
     const cJSON *feats = cJSON_GetObjectItemCaseSensitive(root, "features");
     bool ok = cJSON_IsArray(feats);
-    if (ok && cJSON_GetArraySize(feats) == 0) {
+    /* Truncated page (more matched than returned): an ended-only
+     * page is inconclusive, never an all-clear. */
+    bool truncated = false;
+    if (ok) {
+        const cJSON *nm = cJSON_GetObjectItemCaseSensitive(
+            root, "numberMatched");
+        if (cJSON_IsNumber(nm) &&
+            nm->valuedouble > cJSON_GetArraySize(feats))
+            truncated = true;
+    }
+    if (ok && cJSON_GetArraySize(feats) == 0 && !truncated) {
         snprintf(body, body_cap, "No weather alerts for Metro Vancouver.");
         snprintf(sub, sub_cap, "Environment Canada");
     } else if (ok) {
@@ -473,7 +483,7 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
              * merely cleans to nothing (whitespace, CJK-only) is
              * not evidence of none: that stays a failure, so the
              * old cache survives instead of an all-clear. */
-            if (any_ended && !any_unusable) {
+            if (any_ended && !any_unusable && !truncated) {
                 snprintf(body, body_cap,
                          "No weather alerts for Metro Vancouver.");
                 snprintf(sub, sub_cap, "Environment Canada");
@@ -1051,10 +1061,11 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
     },
     [PICCO_API_ALERTS] = {
         "/sdcard/.picco_state/card-alerts.txt",
-        /* Metro Vancouver bbox; limit small (alert polygons are fat,
+        /* Metro Vancouver bbox; limit 10 (ended alerts eat slots;
+         * polygons are fat,
          * an oversize reply just keeps the old cache). */
         "https://api.weather.gc.ca/collections/weather-alerts/items"
-        "?bbox=-123.4,49.0,-122.8,49.4&limit=3&f=json",
+        "?bbox=-123.4,49.0,-122.8,49.4&limit=10&f=json",
         3600, picco_api_parse_alerts,
     },
     [PICCO_API_LEMMY] = {
