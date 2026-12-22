@@ -769,6 +769,39 @@ static inline int picco_news_first_unread(const char *text,
     return -1;
 }
 
+/* Headline hash of article idx / index of a headline hash, for
+ * anchoring the reading page across a background prepend merge.
+ * Shifting by first_included is wrong when the merge runs more
+ * than once over the same batch (streaming prefix merges, then
+ * the settled merge): already-merged articles count again and
+ * the article on screen drifts down the archive each time. */
+static inline bool picco_news_head_hash_at(const char *text, int idx,
+                                           uint32_t *out)
+{
+    if (!text || !out || idx < 0) return false;
+    const char *cur = text;
+    picco_news_span_t span;
+    int i = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (i++ == idx) { *out = span.head_hash; return true; }
+    }
+    return false;
+}
+
+static inline int picco_news_index_of_head_hash(const char *text,
+                                                uint32_t hash)
+{
+    if (!text || !hash) return -1;
+    const char *cur = text;
+    picco_news_span_t span;
+    int idx = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        if (span.head_hash == hash) return idx;
+        idx++;
+    }
+    return -1;
+}
+
 /* Rewrite the archive without the dropped headline hashes
  * (Delete-all-read, read-lane trim). Order preserved; returns
  * articles kept. out must not alias text. */

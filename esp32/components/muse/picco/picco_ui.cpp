@@ -22844,6 +22844,14 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * in the archive keep the date they landed with. */
     char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
     const char *src = stamped ? stamped : body;
+    /* Anchor the article on screen across a background prepend:
+     * streaming merges the growing prefix, then the settled merge
+     * re-runs the whole batch, so shifting by first_included
+     * counted already-merged articles again and Harry's article
+     * drifted down the archive on every streamed article. */
+    uint32_t cur_hash = 0;
+    bool anchored = prepend && !jump && s_news_page > 0 &&
+        picco_news_head_hash_at(s_news_archive, s_news_page, &cur_hash);
     int first_included = 0, dropped = 0, added = 0, total = 0;
     if (prepend)
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, src,
@@ -22867,9 +22875,16 @@ static bool news_merge_into_archive(const char *body, bool prepend,
         s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
     if (prepend) {
-        if (jump || s_news_page <= 0) news_set_page(0);
-        else news_set_page(s_news_page + first_included  > 199
-                               ? 199 : s_news_page + first_included);
+        if (jump || s_news_page <= 0) {
+            news_set_page(0);
+        } else {
+            int at = anchored
+                ? picco_news_index_of_head_hash(s_news_archive, cur_hash)
+                : -1;
+            if (at >= 0) news_set_page(at);
+            else news_set_page(s_news_page + first_included > 199
+                                   ? 199 : s_news_page + first_included);
+        }
     } else if (dropped > 0) {
         news_set_page(s_news_page > dropped ? s_news_page - dropped : 0);
     }

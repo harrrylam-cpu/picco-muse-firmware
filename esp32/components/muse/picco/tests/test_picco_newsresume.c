@@ -234,6 +234,43 @@ int main(void)
                              "AI boom\n- stale copy\n", 100, &fi);
         assert(n == 2);
         assert(strstr(out, "stale copy") == NULL);
+        /* Background prepend while reading: streaming merges the
+         * growing prefix one article at a time, then the settled
+         * merge runs the whole batch again. Shifting the page by
+         * first_included each time counted already-merged prefix
+         * articles again, so Harry's article drifted down the
+         * archive on every streamed article. Anchor by headline
+         * hash instead: the page must stay on the same article. */
+        {
+            static char arch[4096];
+            const char *prefix1 = "New One story here\n- x\n";
+            const char *prefix2 = "New One story here\n- x\n\n"
+                                  "New Two story here\n- y\n";
+            strcpy(arch,
+                   "Old Alpha story here\n- a\n\n"
+                   "Old Bravo story here\n- b\n\n"
+                   "Old Charlie story\n- c\n");
+            uint32_t cur = 0;
+            assert(picco_news_head_hash_at(arch, 1, &cur));
+            n = picco_news_merge(out, sizeof(out), prefix1, arch,
+                                 200, &fi);
+            assert(n == 4 && fi == 1);
+            assert(picco_news_index_of_head_hash(out, cur) == 2);
+            strcpy(arch, out);
+            n = picco_news_merge(out, sizeof(out), prefix2, arch,
+                                 200, &fi);
+            assert(n == 5 && fi == 2);
+            assert(picco_news_index_of_head_hash(out, cur) == 3);
+            strcpy(arch, out);
+            /* Settled merge of the same batch: nothing new lands,
+             * the anchor must not move at all. */
+            n = picco_news_merge(out, sizeof(out), prefix2, arch,
+                                 200, &fi);
+            assert(n == 5 && fi == 2);
+            assert(picco_news_index_of_head_hash(out, cur) == 3);
+            assert(!picco_news_head_hash_at(arch, 99, &cur));
+            assert(picco_news_index_of_head_hash(arch, 0xdeadbeefu) == -1);
+        }
         /* 100 cap with generated batches: 60 + 60 -> 100, latest first */
         static char big1[32768], big2[32768], merged[65536];
         size_t u1 = 0, u2 = 0;

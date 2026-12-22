@@ -1804,6 +1804,16 @@ class DashNewsDoomscrollTest(unittest.TestCase):
                        "next 10 article doomscroll batch", "news_grid_action"):
             self.assertIn(needle, ui)
 
+    def test_background_prepend_anchors_page_by_headline(self):
+        # Streaming prefix merges + the settled merge each shifted
+        # the page by first_included, recounting already-merged
+        # articles: the article on screen drifted down the archive.
+        ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
+        self.assertIn("picco_news_head_hash_at(s_news_archive, "
+                      "s_news_page, &cur_hash)", ui)
+        self.assertIn("picco_news_index_of_head_hash(s_news_archive, "
+                      "cur_hash)", ui)
+
 
 class ResponsivenessQuickWinsTest(unittest.TestCase):
     def test_dirty_only_pause_and_ui_state_coalesce(self):
