@@ -3761,7 +3761,10 @@ static bool index_finished(const char *path)
     if (!s_idx_ok || !path || strncmp(path, "/sdcard/", 8) != 0) return false;
     const picco_libidx_rec_t *r =
         picco_libidx_find(&s_idx_view, picco_libidx_path_hash(path + 8));
-    return r && (r->flags & PICCO_LIBIDX_F_FINISHED);
+    /* Path-verify: a 32-bit hash collision must not finish (and
+     * queue for Delete-all-read) a different book. */
+    return r && (r->flags & PICCO_LIBIDX_F_FINISHED) &&
+           strcmp(s_idx_view.pool + r->path_off, path + 8) == 0;
 }
 
 static void books_recent_sort(void)

@@ -167,6 +167,14 @@ size_t picco_journal_merge(picco_libidx_rec_t *recs, size_t rec_count,
     if (!recs || !entries) return 0;
     size_t matched = 0;
     for (size_t i = 0; i < rec_count; i++) {
+        /* 32-bit hash collision: two records share this hash, the
+         * journal entry cannot say which it meant. Fail closed —
+         * owner-checked .bread/.mread still mark the right item;
+         * guessing could put the wrong book in Delete-all-read. */
+        size_t same = 0;
+        for (size_t k = 0; k < rec_count; k++)
+            if (recs[k].path_hash == recs[i].path_hash) same++;
+        if (same > 1) continue;
         for (size_t j = 0; j < entry_count; j++) {
             if (entries[j].path_hash != recs[i].path_hash) continue;
             const picco_journal_entry_t *e = &entries[j];

@@ -751,8 +751,15 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
             if (saved <= 100000) actual = (int)saved;
         }
     }
-    return picco_manga_state_decide(total, have_pos, pos, actual,
-                                    page, pages);
+    int decided = picco_manga_state_decide(total, have_pos, pos, actual,
+                                           page, pages);
+    if (decided == 2) {
+        char mp[224];
+        snprintf(mp, sizeof(mp), "%s/.picco-incomplete", chapter_path);
+        struct stat mst;
+        if (stat(mp, &mst) == 0) decided = 1;   /* incomplete: never Read lane */
+    }
+    return decided;
 }
 
 static void save_offset(void)
@@ -1755,6 +1762,12 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
      * so a dropped stale duplicate does not count. */
     if (picco_manga_kept_unseen(NULL, s_manga_count, manga_kept_page))
         s_manga_truncated = true;
+    {
+        char mp[224];
+        snprintf(mp, sizeof(mp), "%s/.picco-incomplete", dir_path);
+        struct stat mst;
+        if (stat(mp, &mst) == 0) s_manga_truncated = true;
+    }
     s_manga_idx = manga_load_pos();
     manga_save_pos();   /* see manga_open_cbz_locked */
     journal_opened(s_manga_src);

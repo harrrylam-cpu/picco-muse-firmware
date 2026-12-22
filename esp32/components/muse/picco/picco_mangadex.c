@@ -1885,6 +1885,17 @@ int picco_md_download_chapter(const char *series_title,
         if (result) *result = res;
         return -1;
     }
+    /* Incomplete marker BEFORE downloading: a cancelled/failed/
+     * skipped-pages chapter must never read as finished (Delete-
+     * all-read safety). Removed only on a complete download. */
+    {
+        char mp[224];
+        snprintf(mp, sizeof(mp), "%s/.picco-incomplete", res.dir);
+        if (md_mkdir_p(res.dir)) {
+            FILE *mf = fopen(mp, "wb");
+            if (mf) fclose(mf);
+        }
+    }
     if (!md_mkdir_p(res.dir)) {
         md_err(err, err_cap, "Can't create chapter folder on microSD");
         cJSON_Delete(root);
@@ -2006,6 +2017,11 @@ int picco_md_download_chapter(const char *series_title,
                      "Chapter has over %d pages - first %d saved",
                      MD_DL_PAGES_MAX, MD_DL_PAGES_MAX);
         rc = 1;
+    }
+    if (rc == 0 && res.skipped == 0 && !truncated) {
+        char mp[224];
+        snprintf(mp, sizeof(mp), "%s/.picco-incomplete", res.dir);
+        remove(mp);
     }
     ESP_LOGI(MD_TAG, "download %s: %d saved, %d resumed, %d skipped of %d%s",
              res.dir, res.saved, res.resumed, res.skipped, res.total,

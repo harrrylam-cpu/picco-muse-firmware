@@ -157,6 +157,18 @@ int main(void)
         assert(!(entries[0].flags & PICCO_JOURNAL_F_CLEARED));
     }
 
+    /* Hash collision: finished entry must finish NEITHER record. */
+    {
+        const char *txt = "deadbeef 256 100 5 100\n";
+        size_t n = picco_journal_parse(txt, strlen(txt), entries, 8);
+        picco_libidx_rec_t recs[2];
+        memset(recs, 0, sizeof(recs));
+        recs[0].path_hash = recs[1].path_hash = 0xdeadbeefu;
+        assert(picco_journal_merge(recs, 2, entries, n) == 0);
+        assert(!(recs[0].flags & PICCO_LIBIDX_F_FINISHED));
+        assert(!(recs[1].flags & PICCO_LIBIDX_F_FINISHED));
+    }
+
     printf("all picco_journal tests passed\n");
     return 0;
 }
