@@ -14720,6 +14720,7 @@ static void activate_setting(int row, bool reverse)
 }
 
 static volatile int64_t s_ui_heartbeat_us;
+static volatile bool s_ui_wdt_exempt;
 static void ui_wdt_cb(void *)
 {
     /* UI watchdog: hub_tick runs every frame while awake. 30 s
@@ -14730,7 +14731,7 @@ static void ui_wdt_cb(void *)
      * the first tick arms it, so quiet wakes can't false-fire
      * before the UI has run. */
     int64_t hb = s_ui_heartbeat_us;
-    if (!hb || s_sleeping) return;
+    if (!hb || s_sleeping || s_ui_wdt_exempt) return;
     if (esp_timer_get_time() - hb > 30000000LL) {
         ESP_LOGE("picco.ui", "UI watchdog: no hub tick for 30s, restarting");
         esp_restart();
@@ -53033,9 +53034,17 @@ extern "C" bool picco_ui_sleep_blocked(void)
     return up.running;
 }
 
+void picco_ui_heartbeat(void)
+{
+    /* Fed from the UI task loop itself, not hub_tick: hub_tick is
+     * gated !s_settings, so 30 s in Settings looked wedged and
+     * the watchdog rebooted a healthy device. */
+    s_ui_heartbeat_us = esp_timer_get_time();
+}
+void picco_ui_wdt_exempt(bool exempt) { s_ui_wdt_exempt = exempt; }
 bool picco_hub_tick(void)
 {
-    s_ui_heartbeat_us = esp_timer_get_time();
+    picco_ui_heartbeat();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on
      * the e-ink, so it looked awake. Treat it as a real sleep: sleep screen, then deep sleep. */

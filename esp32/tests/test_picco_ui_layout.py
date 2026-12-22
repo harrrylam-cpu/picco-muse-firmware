@@ -2352,3 +2352,5 @@ class AuditBundle3Test(unittest.TestCase):
         self.assertIn("ACT_PICCO_WX_DAY_BASE = 800", UI)
         self.assertIn("UI watchdog: no hub tick for 30s", UI)
         self.assertIn("s_ui_heartbeat_us", UI)
+        eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
+        self.assertIn("picco_ui_heartbeat();   /* Settings included", eink)

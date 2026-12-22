@@ -15,6 +15,8 @@ void picco_hub_set_active(bool active);
 bool picco_hub_typing(void);
 bool picco_hub_keyboard_changed(void);
 bool picco_hub_tick(void);
+void picco_ui_heartbeat(void);  /* UI task loop, Settings included */
+void picco_ui_wdt_exempt(bool exempt);  /* display paused on purpose */
 bool picco_hub_input_due(void);   /* queued key / pending deadline: tick now */
 void picco_hub_perf_presented(void);
 void picco_hub_on_button(unsigned btn_mask);

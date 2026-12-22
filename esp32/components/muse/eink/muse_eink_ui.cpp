@@ -1175,6 +1175,10 @@ static void ui_task(void *arg)
         /* Asleep, a button wakes Muse without telling this task: look again
          * every 200 ms. Paused, display_pause(false) notifies. */
         ulTaskNotifyTake(pdTRUE, s_paused ? portMAX_DELAY : s_dark ? pdMS_TO_TICKS(200) : wait);
+#if CONFIG_MUSE_PICCO_HUB
+        picco_ui_heartbeat();   /* Settings included: WDT must not fire there */
+        picco_ui_wdt_exempt(s_paused);
+#endif
         if (s_paused) continue;
         float now = (float)esp_timer_get_time() / 1e6f;
 
