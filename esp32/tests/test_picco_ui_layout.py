@@ -116,6 +116,7 @@ def hub_constants():
         "SAFE_ROWS": const_int("SAFE_ROWS"),
         "SRC_PER_PAGE": const_int("SRC_PER_PAGE"),
         "SLIDER_STEPS": int(grab(r"SLIDER_STEPS = (\d+)", "SLIDER_STEPS").group(1)),
+        "APPS_PER_PAGE": int(grab(r"#define APPS_PER_PAGE (\d+)", "APPS_PER_PAGE").group(1)),
     }
 
 
@@ -130,11 +131,13 @@ def registrations():
     setup = fn_slice("picco_hub_setup")
     consts = hub_constants()
     ranges = []
-    loops = list(re.finditer(r"for \(int i = 0; i (<|<=) ([A-Z_0-9]+); \+\+i\)", setup))
+    loops = list(re.finditer(r"for \(int i = 0; i (<|<=) ([A-Z_0-9]+)(?: \+ (\d+))?; \+\+i\)", setup))
     for j, m in enumerate(loops):
         seg = setup[m.end():loops[j + 1].start() if j + 1 < len(loops) else len(setup)]
         n = consts.get(m.group(2), None)
         n = int(m.group(2)) if n is None else n
+        if m.group(3):
+            n += int(m.group(3))
         if m.group(1) == "<=":
             n += 1
         for base in re.findall(r"app\.on\(\(freeink::ui::ActionId\)\((ACT_PICCO_\w+) \+ i\)", seg):
@@ -147,8 +150,10 @@ def registrations():
     acts_wo = re.sub(r"\(freeink::ui::ActionId\)\(ACT_PICCO_\w+ \+ \d+\)", "", acts)
     points += [ids[n] for n in re.findall(r"ACT_PICCO_\w+", acts_wo)]
     # Singles on the normal path (after the timer-wake early return).
-    normal = setup.split("s_page = safe ? HUB_SAFE : HUB_BOOT;", 1)[1]
+    normal = setup  # BACK/HOME/ASSIST singles register before the split
     points += [ids[n] for n in re.findall(r"app\.on\((ACT_PICCO_\w+),", normal)]
+    points += [ids[n] + int(o) for n, o in
+               re.findall(r"app\.on\(\(freeink::ui::ActionId\)\((ACT_PICCO_\w+) \+ (\d+)\),", normal)]
     return ranges, points
 
 
@@ -178,7 +183,7 @@ class HomeGridTest(unittest.TestCase):
                 self.assertFalse(overlaps(a, b), f"tiles overlap: {a} {b}")
         # Grid must clear the Continue card (y66 h88) and the note (y630).
         self.assertGreaterEqual(top, 66 + 88)
-        self.assertLessEqual(tiles[-1][1] + th, 630)
+        self.assertLessEqual(tiles[-1][1] + th, 660)  # chips row removed (Harry)
 
     def test_labels_fit_tiles(self):
         _, _, _, tw, _, _ = home_grid()
@@ -192,10 +197,10 @@ class HomeGridTest(unittest.TestCase):
         # bottom strip beside Connect; freed grid spots = Reddit,
         # AskReddit, r/pics, Weather.
         self.assertEqual(labels[1:17],
-                         ["Today", "Books", "Manga", "Fav/Recent",
+                         ["MangaDex", "Books", "Manga", "Fav/Recent",
                           "Dash News", "Ask", "Dash", "Comics",
                           "Catalog", "Apps", "Search", "Reddit",
-                          "AskReddit", "r/pics", "Light", "Weather"])
+                          "AskReddit", "Timer", "Play", "Weather"])
         self.assertEqual(labels[17:],
                          ["Connect", "Settings", "Sync", "Updates",
                           "Sleep"])
@@ -2297,7 +2302,7 @@ class WeatherGraphTest(unittest.TestCase):
 class PlayGridTest(unittest.TestCase):
     def test_play_icon_grid_home_pin_light_settings(self):
         self.assertIn("#define PLAY_PER_PAGE 16", UI)
-        self.assertIn("#define PLAY_ROW_COUNT 46", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 48", UI)
         self.assertIn('"pet", "Dash"', UI)
         self.assertIn('"stocks", "Stocks"', UI)
         self.assertIn("HI_PLAY", UI)

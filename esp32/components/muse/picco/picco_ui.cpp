@@ -8397,17 +8397,17 @@ static void calc_action(int row)
         s_calc_acc = atof(s_calc_disp);
         s_calc_op = "+-*/"[row - 12];
         s_calc_fresh = true;
-    } else if (row == 16 || row == 17 || row == 18) {
+    } else if (row == 19 || row == 22 || row == 23) {
         double cur = atof(s_calc_disp);
         bool ok = true;
         double r;
         char expr[48];
-        if (row == 16) {
+        if (row == 19) {
             r = s_calc_op ? picco_calc_apply(s_calc_acc, s_calc_op, cur, &ok) : cur;
             snprintf(expr, sizeof(expr), "%.6g %c %.6g = %.6g",
                      s_calc_acc, s_calc_op ? s_calc_op : '=', cur, r);
         } else {
-            int pct = row == 17 ? 15 : 20;
+            int pct = row == 22 ? 15 : 20;
             double tip = picco_calc_apply(pct, '%', cur, &ok);
             r = (cur + tip) / (s_calc_split > 0 ? s_calc_split : 1);
             snprintf(expr, sizeof(expr), "%.6g +%d%% /%d = %.6g",
@@ -8419,7 +8419,7 @@ static void calc_action(int row)
         strlcpy(s_calc_hist[0], expr, sizeof(s_calc_hist[0]));
         calc_fmt(r);
         s_calc_op = 0; s_calc_fresh = true;
-    } else if (row == 19) {
+    } else if (row == 18) {
         s_calc_split = s_calc_split >= 8 ? 1 : s_calc_split + 1;
     } else if (row == 20) {
         s_calc_unit = (s_calc_unit + 1) % 12;
@@ -8450,23 +8450,25 @@ static void render_calc(Screen &screen)
         "7", "8", "9", "/", "4", "5", "6", "*", "1", "2",
         "3", "-", "0", ".", "C", "+", "Tip15", "Tip20", "Split+", "="};
     static const int ROWS[20] = {7, 8, 9, 15, 4, 5, 6, 14, 1, 2,
-                                 3, 13, 0, 10, 11, 12, 17, 18, 19, 16};
+                                 3, 13, 0, 10, 11, 12, 22, 23, 18, 19};
     const int bw = (g_w - 28 - 3 * 8) / 4, bh = 72;
     for (int k = 0; k < 20; k++) {
         Rect r{(int16_t)(14 + (k % 4) * (bw + 8)),
                (int16_t)(160 + (k / 4) * (bh + 8)),
                (int16_t)bw, (int16_t)bh};
         draw_button(screen, r, KEYS[k],
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + ROWS[k]),
+                    (freeink::ui::ActionId)(ROWS[k] >= 22
+                        ? ACT_PICCO_RECENT_BASE + (ROWS[k] - 20)
+                        : ACT_PICCO_ROW_BASE + ROWS[k]),
                     k == 19);
     }
     int y = 160 + 5 * (bh + 8) + 8;
     draw_button(screen, Rect{14, (int16_t)y, 210, 56},
                 picco_calc_unit_label(s_calc_unit),
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20));
+                (freeink::ui::ActionId)(ACT_PICCO_RECENT_BASE + 0));  /* chips gone: id reused */
     draw_button(screen, Rect{(int16_t)(g_w - 224), (int16_t)y, 210, 56},
                 "Convert",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 21), true);
+                (freeink::ui::ActionId)(ACT_PICCO_RECENT_BASE + 1), true);
     for (int i = 0; i < 3 && s_calc_hist[i][0]; i++)
         draw_text(18, y + 68 + i * 24, FONT_M14, s_calc_hist[i],
                   Color::DarkGray);
@@ -8541,13 +8543,13 @@ static void wifi_action(int row)
         muse_wifi_status_t w = {};
         muse_wifi_status(&w);
         s_wifi_heat[row] = (int8_t)w.rssi;
-    } else if (row == 16) {
+    } else if (row == 18) {
         s_wifi_tab = (s_wifi_tab + 1) % 3;
         if (s_wifi_tab == 1) muse_wifi_scan();
-    } else if (row == 17) {
+    } else if (row == 19) {
         muse_wifi_scan();
         toast("Scanning...");
-    } else if (row == 18 && !s_wifi_speed_busy) {
+    } else if (row == 20 && !s_wifi_speed_busy) {
         s_wifi_speed_busy = true;
         strlcpy(s_wifi_speed, "Testing link...",
                 sizeof(s_wifi_speed));
@@ -8643,12 +8645,12 @@ static void render_wifi_stats(Screen &screen)
         draw_text(18, 620, FONT_M14, s_wifi_speed, Color::DarkGray);
     static const char *const TABS[3] = {"Saved >", "Nearby >", "Heatmap >"};
     draw_button(screen, Rect{14, 656, 140, 56}, TABS[s_wifi_tab],
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 16));
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18));
     draw_button(screen, Rect{170, 656, 140, 56}, "Scan",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 17));
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 19));
     draw_button(screen, Rect{(int16_t)(g_w - 154), 656, 140, 56},
                 s_wifi_speed_busy ? "..." : "Link test",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18), true);
+                (freeink::ui::ActionId)(ACT_PICCO_RECENT_BASE + 2), true);
 }
 
 
@@ -49843,6 +49845,8 @@ static bool open_recent_dest(const RecentDest &d)
 static void on_recent(const freeink::ui::ActionEvent &ev, void *)
 {
     int k = (int)(ev.action - ACT_PICCO_RECENT_BASE);
+    if (s_page == HUB_CALC) { calc_action(20 + k); return; }
+    if (s_page == HUB_WIFI) { wifi_action(18 + k); return; }
     recent_load();
     if (k < 0 || k > 3 || !s_recent[k].kind) return;
     RecentDest d = s_recent[k];   /* copy: opening reorders */
@@ -50844,7 +50848,9 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_UPD_BASE + i), on_updates);
     for (int i = 0; i < SAFE_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SAFE_BASE + i), on_safe);
     for (int i = 0; i < SET_ROWS; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SET_BASE + i), on_setting);
-    for (int i = 0; i < 12; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* 11 = tap dash on lock */
+    for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* 11 lock dash; 16/17 = SRC_PREV/NEXT */
+    app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18), on_row);  /* calc/wifi */
+    app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 19), on_row);
     for (int i = 0; i < APPS_PER_PAGE + 3; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);  /* +16..18 Reddit picker */
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);
@@ -50893,17 +50899,17 @@ void picco_hub_setup(App &app)
      * the build before headroom runs out. Keep in sync with the loops
      * above; the runtime overflow check below catches drift. */
     constexpr int kHubHandlers =
-        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 12 + (APPS_PER_PAGE + 3) + 10 + 48 +
+        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 18 + (APPS_PER_PAGE + 3) + 10 + 48 +
         9 + 12 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 + 4 +
         (int)(sizeof(acts) / sizeof(acts[0]));
     constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
-    static_assert(kTotalHandlers <= 416 - 4,
+    static_assert(kTotalHandlers <= 432 - 4,
                   "handler headroom: raise FreeInkApp MaxHandlers or reuse ids");
     if (app.handlerOverflowed())
         ESP_LOGE("picco.hub", "HANDLER OVERFLOW: buttons will be dead (%d planned)",
                  kTotalHandlers);
     else
-        ESP_LOGI("picco.hub", "handlers: %d/416", kTotalHandlers);
+        ESP_LOGI("picco.hub", "handlers: %d/432", kTotalHandlers);
     if (timer_wake) {
         int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
         if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {
