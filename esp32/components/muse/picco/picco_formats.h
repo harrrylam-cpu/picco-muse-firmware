@@ -36,6 +36,9 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
 typedef struct {
     bool complete;          /* .txt holds the whole book */
     bool partial;           /* .prog holds a converted prefix */
+    bool truncated;         /* converted text is knowingly partial
+                             * (PDF streams failed / budget): never
+                             * mark finished, preserve deep places */
     bool stalled;           /* background gave up on a chapter (retry on demand) */
     size_t converted_bytes; /* bytes the reader may trust in the cache file */
     size_t est_total;       /* honest total: exact when complete, ~estimate partial */

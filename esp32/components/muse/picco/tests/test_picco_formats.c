@@ -332,6 +332,10 @@ int main(void)
     picco_cover_neg_record(neg, 3, 0, 1000);           /* key 0 = empty slot */
     assert(picco_cover_neg_hit(neg, 3, 0, 100));
     assert(!picco_cover_neg_hit(NULL, 3, 42, 100));
+    assert(!picco_pdf_text_partial(false, 0, false));
+    assert(picco_pdf_text_partial(true, 0, false));
+    assert(picco_pdf_text_partial(false, 1, false));
+    assert(picco_pdf_text_partial(false, 0, true));
     assert(picco_cover_neg_should_record(false, true));
     assert(!picco_cover_neg_should_record(true, true));
     assert(!picco_cover_neg_should_record(false, false));

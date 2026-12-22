@@ -1191,14 +1191,14 @@ static esp_err_t open_cache_doc(const char *file_path, size_t saved)
     s_doc_avail = info.converted_bytes;
     s_doc_est = info.est_total > s_doc_avail ? info.est_total : s_doc_avail;
     s_doc_partial = info.partial;
-    s_doc_truncated = false;
+    s_doc_truncated = info.truncated;
     doc_set_title(file_path);
 
     bool preserve = false;
     size_t offset;
     if (saved < s_doc_avail) {
         offset = saved;
-    } else if (!s_doc_partial) {
+    } else if (!s_doc_partial && !s_doc_truncated) {
         offset = 0;   /* stale place past a complete book: restart */
     } else {
         /* Saved place past the converted prefix (cache pruned or a

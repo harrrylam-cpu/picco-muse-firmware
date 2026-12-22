@@ -598,6 +598,16 @@ static inline void picco_cover_neg_record(picco_cover_neg_t *slots, int n,
     slots[victim].until_us = until_us;
 }
 
+/* PDF text is partial when conversion aborted, any candidate
+ * stream failed to inflate, or the file read came up short:
+ * downstream must not present it as the whole book. */
+static inline bool picco_pdf_text_partial(bool aborted,
+                                          int failed_streams,
+                                          bool short_read)
+{
+    return aborted || failed_streams > 0 || short_read;
+}
+
 /* Negative-cache only deterministic verdicts (no cover /
  * undecodable) from a source that stat'ed. OOM is transient:
  * recording it hid the cover for the whole TTL, and a blank

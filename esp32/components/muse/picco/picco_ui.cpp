@@ -20912,7 +20912,7 @@ static void reader_turn(int dir)
             return;
         }
         if (turn == PICCO_PAGE_END_TRUNC) {
-            toast("End of the first 4 MB - the rest isn't loaded");
+            toast("End of the converted text - the rest isn't here");
             return;
         }
         if (turn == PICCO_PAGE_FINISHED) {
@@ -21908,8 +21908,8 @@ static void render_text_reader(Screen &screen)
         snprintf(foot, sizeof(foot), "~%d%% (%s)", pct,
                  picco_reader_stalled() ? "paused" : "converting");
     } else if (picco_reader_truncated()) {
-        /* % of the loaded first 4 MB, not of the whole book. */
-        snprintf(foot, sizeof(foot), "%d%% of first 4 MB", pct);
+        /* % of the converted text, not of the whole book. */
+        snprintf(foot, sizeof(foot), "%d%% of converted text", pct);
     } else {
         snprintf(foot, sizeof(foot), "%d%%", pct);
     }

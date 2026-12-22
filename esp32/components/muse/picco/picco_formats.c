@@ -633,7 +633,8 @@ static void join_path(const char *dir, const char *href, char *out, size_t cap)
     strlcpy(out, norm, cap);
 }
 
-static esp_err_t pdf_to_text(const char *src, const char *dst);
+static esp_err_t pdf_to_text(const char *src, const char *dst,
+                             bool *truncated);
 
 /* ─── Progressive EPUB conversion ──────────────────────────────────────────
  * Harry 2026-12-21: a book opens on its first/current chapter and the
@@ -1355,13 +1356,20 @@ esp_err_t picco_fmt_open_cache(const char *src_path, size_t cover_offset,
         epub_cache_paths(src_path, dst, sizeof(dst), NULL, 0, NULL, 0, NULL, 0);
         struct stat cs;
         esp_err_t err = ESP_OK;
+        bool trunc = false;
         if (!(stat(dst, &cs) == 0 && S_ISREG(cs.st_mode) && cs.st_size > 0))
-            err = pdf_to_text(src_path, dst);
+            err = pdf_to_text(src_path, dst, &trunc);
+        else {
+            char tp[112];
+            snprintf(tp, sizeof(tp), "%s.trunc", dst);
+            trunc = stat(tp, &cs) == 0;   /* partial marker sidecar */
+        }
         if (err != ESP_OK) return err;
         picco_epub_prog_t pst;
         memset(&pst, 0, sizeof(pst));
         if (stat(dst, &cs) == 0) pst.bytes = (uint32_t)cs.st_size;
         epub_info_fill(&pst, true, info);
+        if (info) info->truncated = trunc;
         strlcpy(out_path, dst, cap);
         return ESP_OK;
     }
@@ -1395,6 +1403,12 @@ bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
         st.bytes = (uint32_t)cs.st_size;
         if (st.spine_total > 0) st.next_spine = st.spine_total;
         epub_info_fill(&st, true, info);
+        if (info) {
+            char tp[112];
+            snprintf(tp, sizeof(tp), "%s.trunc", dst);
+            struct stat ts;
+            info->truncated = stat(tp, &ts) == 0;
+        }
         if (read_path) strlcpy(read_path, dst, cap);
         return true;
     }
@@ -1666,8 +1680,10 @@ static void pdf_stream_text(const char *s, size_t len, txt_t *t)
     }
 }
 
-static esp_err_t pdf_to_text(const char *src, const char *dst)
+static esp_err_t pdf_to_text(const char *src, const char *dst,
+                             bool *truncated)
 {
+    if (truncated) *truncated = false;
     FILE *f = fopen(src, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
     fseek(f, 0, SEEK_END);
@@ -1683,6 +1699,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         return ESP_ERR_NO_MEM;
     }
     size_t got = fread(pdf, 1, (size_t)sz, f);
+    bool short_read = got < (size_t)sz;
     fclose(f);
     pdf[got] = '\0';
     const char *end = pdf + got;
@@ -1704,6 +1721,8 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
     size_t cap = 256 * 1024;
     char *buf = (char *)heap_caps_malloc(cap + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int streams = 0;
+    int failed_streams = 0;
+    if (!buf) failed_streams++;   /* stream buffer OOM: no streams read */
     for (const char *p = pdf; buf && (p = mem_find(p, end, "stream")) != NULL;) {
         if (txt_expired(&t)) break;
         if (p > pdf + 3 && memcmp(p - 3, "end", 3) == 0) {
@@ -1721,7 +1740,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         if (*s == '\r') s++;
         if (*s == '\n') s++;
         const char *e = mem_find(s, end, "endstream");
-        if (!e) break;
+        if (!e) { if (!skip) failed_streams++; break; }
         if (!skip) {
             size_t clen = (size_t)(e - s);
             if (flate) {
@@ -1730,7 +1749,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                     if (txt_expired(&t)) break;   /* corrupt streams must not burn past budget */
                     if (olen > cap) {
                         char *nb = (char *)heap_caps_realloc(buf, olen + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                        if (!nb) { olen = 0; break; }
+                        if (!nb) { olen = 0; failed_streams++; break; }
                         buf = nb;
                         cap = olen;
                     }
@@ -1741,7 +1760,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
                         streams++;
                         break;
                     }
-                    if (cap >= 8 * 1024 * 1024) break;
+                    if (cap >= 8 * 1024 * 1024) { failed_streams++; break; }
                     olen = cap * 2;
                 }
             } else if (mem_find(s, e, "BT")) {
@@ -1752,8 +1771,10 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         }
         p = e + 9;
     }
-    if (t.aborted && t.chars >= 100)   /* partial PDF text beats no book; mark it */
-        fprintf(out, "\n[Truncated: this book was too large to convert fully on the Picco.]\n");
+    bool partial = picco_pdf_text_partial(t.aborted, failed_streams,
+                                          short_read);
+    if (partial && t.chars >= 100)   /* partial beats no book; mark it */
+        fprintf(out, "\n[Truncated: some of this PDF couldn't be converted on the Picco.]\n");
     free(buf);
     free(pdf);
     bool werr = ferror(out) != 0;
@@ -1764,13 +1785,26 @@ static esp_err_t pdf_to_text(const char *src, const char *dst)
         remove(part);
         return ESP_ERR_TIMEOUT;
     }
-    if (t.aborted)
-        ESP_LOGW(TAG, "PDF %s: budget exceeded, keeping partial (%u chars)", src, (unsigned)t.chars);
+    if (partial)
+        ESP_LOGW(TAG, "PDF %s: keeping partial (%u chars, %d failed streams)",
+                 src, (unsigned)t.chars, failed_streams);
     if (t.chars < 100) {
         remove(part);
         return ESP_ERR_NOT_SUPPORTED; /* scanned or CID-font PDF */
     }
-    return commit_part(part, dst) ? ESP_OK : ESP_FAIL;
+    if (!commit_part(part, dst)) return ESP_FAIL;
+    /* Persist partial-ness beside the cache so reopening stays
+     * honest (no finished marking, deep place preserved). */
+    char tp[112];
+    snprintf(tp, sizeof(tp), "%s.trunc", dst);
+    if (partial) {
+        FILE *tf = fopen(tp, "wb");
+        if (tf) fclose(tf);
+    } else {
+        remove(tp);
+    }
+    if (truncated) *truncated = partial;
+    return ESP_OK;
 }
 
 /* Whole-book conversion, kept for callers that need the finished
@@ -1813,6 +1847,8 @@ void picco_fmt_forget(const char *src_path)
     remove(extra);
     snprintf(extra, sizeof(extra), "%s.chap", cache);
     remove(extra);
+    snprintf(extra, sizeof(extra), "%s.trunc", cache);
+    remove(extra);
     char *dot = strrchr(cache, '.');
     if (dot) *dot = '\0';
     for (int i = 0; i < PICTURES_MAX; ++i) {
@@ -1848,7 +1884,8 @@ static bool cache_set_parse(const char *name, char key[9], bool *live,
         *live = true;
         *dated = true;
     } else if (strcmp(rest, ".txt.meta") == 0 ||
-               strcmp(rest, ".txt.chap") == 0) {
+               strcmp(rest, ".txt.chap") == 0 ||
+               strcmp(rest, ".txt.trunc") == 0) {
         *live = true;
     } else if (strcmp(rest, ".txt.part") == 0 ||
                strcmp(rest, ".txt.bak") == 0) {
