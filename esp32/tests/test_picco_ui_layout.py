@@ -2310,6 +2310,12 @@ def test_book_open_covers_yield_and_retry():
     assert "cover_queue_purge();" in src.split("start_open_job")[1][:600]
     assert "book open retry" in src
     assert "Couldn't open this one (%s)" in src
+    # The pause wait must not share the bounded PSRAM-headroom cap:
+    # a slow EPUB convert + retry passes 10s and a cover decoding
+    # anyway recreates the race. Pause gets its own long leak guard.
+    worker = src.split("static void cover_worker_task")[1][:2000]
+    assert "wait < 600 && s_covers_paused" in worker
+    assert "(s_covers_paused ||" not in worker
 
 class BundleATest(unittest.TestCase):
     def test_chips_gone_type_40_weather14(self):

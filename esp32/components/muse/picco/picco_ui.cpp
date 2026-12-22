@@ -4093,13 +4093,22 @@ static void cover_worker_task(void *arg)
         s_cover_running = job;
         s_cover_running_valid = true;
         portEXIT_CRITICAL(&s_cover_mux);
+        /* A document open owns SD/zip/PSRAM until finish_async_open
+         * clears the pause: a slow EPUB convert plus the 500ms
+         * retry can pass the old shared 10s cap, and decoding
+         * anyway recreates the cover/open race the pause exists
+         * to prevent (Harry 21:39). Wait out the pause with only
+         * a long leak guard (2 min); blocking this worker costs
+         * nothing but placeholder covers. */
+        for (int wait = 0; wait < 600 && s_covers_paused; ++wait)
+            vTaskDelay(pdMS_TO_TICKS(200));
         /* Covers yield to the page Harry is reading: queue-time
          * PSRAM check is stale by decode time, and a multi-MB
          * cover decode beside a manga page OOM-placeholdered a
-         * good PNG (13.png regression). Wait for headroom. */
+         * good PNG (13.png regression). Wait for headroom, but
+         * bounded: low memory degrades, it must not hang covers. */
         for (int wait = 0; wait < 50 &&
-             (s_covers_paused ||
-              heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000);
+             heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000;
              ++wait)
             vTaskDelay(pdMS_TO_TICKS(200));
         job.buf = (uint8_t *)heap_caps_malloc(
