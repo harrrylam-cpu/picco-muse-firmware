@@ -49,6 +49,14 @@ int main(void)
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 1,
            PICCO_SAFE_RESET_CRASH, LIMIT, NULL) == 2);
 
+    /* Revert/install-from-safe clears the counter before restart:
+     * bad=3 in safe mode, clear stores 0, the clean boot into the
+     * previous/fixed build stays out of safe mode (no ping-pong). */
+    assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 3,
+           PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 3 && !store);
+    assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 0,
+           PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 0 && !store);
+
     printf("safemode ok\n");
     return 0;
 }

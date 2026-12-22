@@ -150,11 +150,10 @@ static void clear_counter(const char *why)
 void picco_safemode_mark_healthy(void) { clear_counter("stable uptime"); }
 void picco_safemode_clean_sleep(void) { clear_counter("clean sleep"); }
 
-void picco_safemode_clear_and_reboot(void)
+void picco_safemode_clear_counter(void)
 {
-    ESP_LOGW(TAG, "safe mode cleared by hand: restarting normally");
-    s_active = false;
     s_bad = 0;
+    s_cleared = true;
     /* One retry: a transient NVS failure here used to reboot
      * straight back into safe mode with no trace of why. */
     if (!bad_store(0)) {
@@ -163,5 +162,12 @@ void picco_safemode_clear_and_reboot(void)
             ESP_LOGE(TAG, "counter clear failed twice; next boot may "
                           "re-enter safe mode (clear again or revert)");
     }
+}
+
+void picco_safemode_clear_and_reboot(void)
+{
+    ESP_LOGW(TAG, "safe mode cleared by hand: restarting normally");
+    s_active = false;
+    picco_safemode_clear_counter();
     esp_restart();
 }

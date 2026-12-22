@@ -1843,3 +1843,61 @@ class StocksTop50Test(unittest.TestCase):
 
     def test_v1_portfolio_migrates(self):
         self.assertIn("picco_stocks_migrate_v1", UI)
+
+
+class AuditBundle1Test(unittest.TestCase):
+    """2026-12-21 audit bundle 1: timer-cancel, safe-revert, themed news."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_json_app_open_keeps_running_timer(self):
+        # Opening Daily/Cards/Weather (JSON apps) must not cancel a
+        # Timer Harry set in the Timer hub.
+        body = self._slice(UI, "if (s_app) { cJSON_Delete(s_app)",
+                           'strcmp(app_type(), "quotes")')
+        self.assertNotIn("s_timer_end_us = 0", body)
+
+    def test_safe_revert_and_install_clear_counter(self):
+        upd = (ROOT / "components/muse/picco/picco_update.c").read_text()
+        safe_h = (ROOT / "components/muse/picco/picco_safemode.h").read_text()
+        self.assertIn("picco_safemode_clear_counter", safe_h)
+        revert = self._slice(upd, "static void task_revert",
+                             "picco_update_revert_previous_start")
+        self.assertIn("picco_safemode_clear_counter()", revert)
+        self.assertLess(revert.index("picco_safemode_clear_counter()"),
+                        revert.index("esp_restart()"))
+        install = self._slice(upd, 'set_status("Installed. Restarting...")',
+                              "install_blocking_claimed")
+        self.assertIn("picco_safemode_active()", install)
+        self.assertIn("picco_safemode_clear_counter()", install)
+
+    def test_themed_batch_not_news_badge_or_lock(self):
+        badge = self._slice(UI, "static int news_unread_badge(void)\n{",
+                            "news_trim_read")
+        self.assertIn("news_themed()", badge)
+        self.assertIn("return 0", badge)
+        panel = self._slice(UI, "case PICCO_LOCK_PANEL_NEWS:",
+                            "case PICCO_LOCK_PANEL_STOCKS:")
+        self.assertIn("news_themed()", panel)
+        front = self._slice(UI, "PICCO_LOCK_STYLE_FRONT_PAGE) {",
+                            "Single-panel styles")
+        self.assertIn("news_themed()", front)
+
+    def test_themed_batch_persists_theme_not_as_news(self):
+        # Theme rides the pos file so a sleep/reboot keeps the batch
+        # labelled Trivia/Adventure/History instead of Fresh news.
+        save = self._slice(UI, "static void news_save_pos_flush(void)",
+                           "news_mark_save_dirty")
+        self.assertIn("news_themed()", save)
+        self.assertIn("s_news_theme", save)
+        load = self._slice(UI, "static void news_load_state(void)",
+                           "static void news_set_page")
+        self.assertIn("saved_theme", load)
+        # Preload must restore the theme before deciding a themed
+        # archive is due a fresh-news top-up.
+        due = self._slice(UI, "static bool news_preload_due(void)",
+                          "news_preload_adopt")
+        self.assertLess(due.index("news_load_state()"),
+                        due.index("news_themed()"))

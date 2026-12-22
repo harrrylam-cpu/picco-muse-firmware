@@ -48,6 +48,13 @@ void picco_safemode_clean_sleep(void);
 /* Explicit exit: clear the counter and restart into a normal boot. */
 void picco_safemode_clear_and_reboot(void);
 
+/* Clear the counter without rebooting: reverting to the previous
+ * build or installing a fix from safe mode switches slots and
+ * restarts itself, and the counter must not greet that clean boot
+ * back on the safe page (revert looked failed; reverting again
+ * ping-ponged slots). Safe mode stays active until the restart. */
+void picco_safemode_clear_counter(void);
+
 #ifdef __cplusplus
 }
 #endif

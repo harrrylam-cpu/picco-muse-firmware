@@ -10363,7 +10363,9 @@ static bool open_app_inner(int i)
     s_app_idx = 0;
     s_app_flag = false;
     s_app_checks = 0;
-    s_timer_end_us = 0;
+    /* Never reset s_timer_end_us here: opening any JSON app
+     * (Daily/Cards/Weather) silently cancelled a Timer Harry set
+     * in the Timer hub. A JSON timer app shows the running timer. */
     s_timer_left_drawn = -1;
     for (int attempt = 0; attempt < 2; attempt++) {
         char spath[120];
@@ -14481,7 +14483,7 @@ static void lock_panel_text(int panel, char *body, size_t bcap,
     case PICCO_LOCK_PANEL_FRONT_PAGE: {
         int unread = news_unread_badge();
         news_read_load();
-        int first = s_news_archive
+        int first = s_news_archive && !news_themed()
             ? picco_news_first_unread(s_news_archive, s_news_read_hashes,
                                       s_news_read_count) : -1;
         char head[160];
@@ -14747,7 +14749,7 @@ static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
         news_read_load();
         int y = r.y + 68;
         int shown = 0;
-        int total = news_archive_count();
+        int total = news_themed() ? 0 : news_archive_count();
         for (int i = 0; i < total && shown < 5; i++) {
             char head[160];
             if (!picco_news_headline_at(s_news_archive, i, head, sizeof(head)))
@@ -20738,6 +20740,11 @@ static void news_save_pos_flush(void)
          n < (int)sizeof(buf) - 8; i++)
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, " %d",
                       s_news_hist[i].page);
+    /* Theme rides along: without it a sleep/reboot reloaded a
+     * Trivia/Adventure/History archive as Fresh news (badge,
+     * lock headline, top-up merging news into it). */
+    if (news_themed() && n > 0 && n < (int)sizeof(buf) - 20)
+        snprintf(buf + n, sizeof(buf) - (size_t)n, " %s", s_news_theme);
     news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
 }
 
@@ -20879,6 +20886,7 @@ static void news_load_state(void)
      * end of every batch. */
     bool parsed = false;
     int64_t saved_epoch = 0;
+    char saved_theme[16] = "";
     bool pos_v2 = pos && strncmp(pos, "v2 ", 3) == 0;
     if (pos && (pos_v2 || strncmp(pos, "v1 ", 3) == 0)) {
         const char *p = pos + 3;
@@ -20926,6 +20934,20 @@ static void news_load_state(void)
             for (int i = 0; i < hist_count; i++)
                 if (!num(&hist_pages[i])) hist_pages[i] = 0;
                 else if (hist_pages[i] > 199) hist_pages[i] = 199;
+            /* Trailing theme token (themed batch persisted). Only
+             * the known single-word themes restore; anything else
+             * is a torn/foreign tail and stays Fresh news. */
+            if (*p == ' ') {
+                const char *t = p + 1;
+                const char *themes[] = {"Trivia", "Adventure", "History"};
+                for (int i = 0; i < 3; i++) {
+                    size_t tl = strlen(themes[i]);
+                    if (strncmp(t, themes[i], tl) == 0 &&
+                        (t[tl] == '\0' || t[tl] == '\n' || t[tl] == '\r'))
+                        strlcpy(saved_theme, themes[i],
+                                sizeof(saved_theme));
+                }
+            }
         }
     }
     if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
@@ -20941,6 +20963,11 @@ static void news_load_state(void)
         for (int i = 0; i < NEWS_HISTORY_MAX; i++) hist_pages[i] = 0;
     }
     s_news_state_loaded = true;
+    if (saved_theme[0] && !news_themed()) {
+        strlcpy(s_news_theme, saved_theme, sizeof(s_news_theme));
+        snprintf(s_news_theme_prompt, sizeof(s_news_theme_prompt),
+                 "%s doomscroll - same theme and format", saved_theme);
+    }
     strlcpy(s_news_archive, arch, NEWS_ARCHIVE_MAX);
     free(arch);
     free(pos);
@@ -21132,6 +21159,10 @@ static int news_unread_count(void)
 static int news_unread_badge(void)
 {
     news_load_state();
+    /* Themed batch (Trivia/Adventure/History): its articles keep
+     * no read lane, so counting them pinned the Dash News badge
+     * (and lock unread line) at the batch size forever. */
+    if (news_themed()) return 0;
     news_read_load();
     /* Home redraws for the pet animation: cache on the tuple that
      * changes when articles land or get read/trimmed/deleted. The
@@ -21395,8 +21426,8 @@ static bool news_start_prepend(bool jump)
  * left alone (a Trivia batch must not fill with news). */
 static bool news_preload_due(void)
 {
+    news_load_state();   /* restores a persisted theme first */
     if (news_themed()) return false;
-    news_load_state();
     if (!s_news_archive || !s_news_archive[0]) return true;
     if (news_archive_count() < PICCO_NEWS_MAX_ARTICLES) return true;
     return picco_news_stale((int64_t)time(nullptr),

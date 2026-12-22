@@ -7,6 +7,7 @@
 #include "picco_heavy.h"
 #include "picco_http.h"
 #include "picco_usbdrive.h"
+#include "picco_safemode.h"
 #include "muse_state.h"
 
 #include <stdatomic.h>
@@ -317,6 +318,9 @@ void picco_update_boot_check(void)
         if (p && p != esp_ota_get_running_partition() &&
             esp_ota_set_boot_partition(p) == ESP_OK) {
             nvs_trial_set(0, NULL);
+            /* Same trap as a manual revert: a counter at the limit
+             * would land the rolled-back build on the safe page. */
+            if (picco_safemode_active()) picco_safemode_clear_counter();
             esp_restart();
         }
         ESP_LOGE(TAG, "rollback target '%s' unusable; staying on trial", prev[0] ? prev : "?");
@@ -872,6 +876,9 @@ static esp_err_t do_install_target(bool quiet)
         return ESP_FAIL;
     }
     set_status("Installed. Restarting...");
+    /* Installing a fix from safe mode is an explicit exit: clear
+     * the counter or the fixed build boots back to the safe page. */
+    if (picco_safemode_active()) picco_safemode_clear_counter();
     vTaskDelay(pdMS_TO_TICKS(800));
     if (quiet) {   /* come back as a timer wake: sleep screen, not Home */
         esp_sleep_enable_timer_wakeup(1000000);
@@ -1041,6 +1048,10 @@ static void task_revert(void *arg)
             set_status("Couldn't switch to the previous build");
         } else {
             set_status("Reverting. Restarting...");
+            /* Revert is an explicit safe-mode exit (see header):
+             * without this the previous build booted cleanly
+             * straight back onto the safe page. */
+            if (picco_safemode_active()) picco_safemode_clear_counter();
             vTaskDelay(pdMS_TO_TICKS(800));
             esp_restart();
         }
