@@ -878,6 +878,10 @@ class ButtonOverlapTest(unittest.TestCase):
         self.assertIn("USB drive is on: eject it first", fn_slice("draw_save"))
         self.assertIn("stale draft must not", fn_slice("draw_load"))
         self.assertIn("cleared drawing would resurrect", UI)
+        # Gallery re-entry starts on page 1 (newest first), not the
+        # page left over from a previous visit.
+        self.assertIn("s_draw_gallery = false;\n    s_draw_page = 0;", UI)
+        self.assertIn("draw_scan_gallery();\n        s_draw_page = 0;", UI)
 
     def test_area_i_dead_tap_and_overlap_fixes(self):
         self.assertIn("Back: before page offset, else dead page 2+", UI)

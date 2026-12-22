@@ -17877,6 +17877,7 @@ static void open_draw(void)
         }
     }
     s_draw_gallery = false;
+    s_draw_page = 0;   /* gallery re-entry: newest first, page 1 */
     s_draw_last_x = -1;
     s_draw_clear_armed_until_us = 0;
     s_draw_load_armed[0] = '\0';
@@ -18038,6 +18039,7 @@ static void draw_action(int row)
     case 5: draw_save(); break;
     case 6:
         draw_scan_gallery();
+        s_draw_page = 0;   /* just-saved drawing is newest: show it */
         s_draw_gallery = true;
         s_draw_load_armed[0] = '\0';
         break;
