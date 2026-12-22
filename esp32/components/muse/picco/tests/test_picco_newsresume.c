@@ -407,6 +407,7 @@ int main(void)
         memset(longs, 'a', sizeof(longs));
         memcpy(longs + 70, "\xc3\xa9", 2);
         memcpy(longs + 72, " tail headline\n- a\n", 19);
+        longs[91] = '\0';   /* headline_at takes a C string */
         assert(picco_news_headline_at(longs, 0, head, sizeof(head)));
         assert(strlen(head) == 70);
         /* Date-first identity: articles sharing a date must not
