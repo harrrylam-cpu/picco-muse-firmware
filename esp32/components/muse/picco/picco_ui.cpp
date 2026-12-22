@@ -19162,12 +19162,17 @@ static bool pomo_tick(void)
  * clock had no valid epoch when saved: value is remaining seconds,
  * restored as-is (sleep duration unknowable without a clock). */
 static bool epoch_valid(int64_t e) { return e > 1735689600LL; } /* 2025+ */
+/* Timer deadline that could not restore (epoch invalid at boot):
+ * preserved in NVS instead of being overwritten with 0. */
+static int64_t s_clk_preserved_timer_end;
 
 static void clocks_save(void)
 {
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
     int64_t timer_end = 0;
+    if (!s_timer_end_us && !valid && s_clk_preserved_timer_end > 0)
+        timer_end = s_clk_preserved_timer_end;
     if (s_timer_end_us) {
         int left = timer_left_s();
         timer_end = valid ? now + left : -(int64_t)left;
@@ -19219,8 +19224,9 @@ static bool clocks_restore(void)
     int64_t laps_ms[6] = {};
     size_t laps_len = sizeof(laps_ms);
     bool any = nvs_get_i64(h, "clk_timer_end", &timer_end) == ESP_OK;
+    bool any_sw = false, any_pomo = false;
     nvs_get_i32(h, "clk_timer_min", &timer_min);
-    nvs_get_i64(h, "clk_sw_accum", &sw_accum_ms);
+    any_sw = nvs_get_i64(h, "clk_sw_accum", &sw_accum_ms) == ESP_OK;
     nvs_get_i64(h, "clk_sw_start", &sw_start);
     nvs_get_i32(h, "clk_sw_lap_n", &lap_n);
     nvs_get_blob(h, "clk_sw_laps", laps_ms, &laps_len);
@@ -19228,9 +19234,9 @@ static bool clocks_restore(void)
     nvs_get_i32(h, "clk_pomo_rem", &rem);
     nvs_get_i32(h, "clk_pomo_cyc", &cyc);
     nvs_get_u8(h, "clk_pomo_run", &pomo_run);
-    nvs_get_i64(h, "clk_pomo_end", &pomo_end);
+    any_pomo = nvs_get_i64(h, "clk_pomo_end", &pomo_end) == ESP_OK;
     nvs_close(h);
-    if (!any) return false;
+    if (!any && !any_sw && !any_pomo) return false;
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
     bool due = false;
@@ -19242,21 +19248,36 @@ static bool clocks_restore(void)
                     sizeof(s_clock_toast));
             due = true;
         } else {
+            if (left > 180 * 60) left = 180 * 60;  /* corrupt NVS */
             s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
             if (left <= 120) due = true;
         }
     } else if (timer_end < 0) {
-        s_timer_end_us = esp_timer_get_time() + (-timer_end) * 1000000LL;
+        int64_t left = timer_end == INT64_MIN ? 180 * 60 : -timer_end;
+        if (left > 180 * 60) left = 180 * 60;
+        s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
+    } else if (timer_end > 0) {
+        s_clk_preserved_timer_end = timer_end;  /* epoch invalid */
     }
-    s_sw_accum_us = (sw_accum_ms > 0 ? sw_accum_ms : 0) * 1000;
+    if (sw_accum_ms < 0) sw_accum_ms = 0;
+    if (sw_accum_ms > 7LL * 24 * 3600 * 1000)
+        sw_accum_ms = 7LL * 24 * 3600 * 1000;
+    s_sw_accum_us = sw_accum_ms * 1000;
     if (sw_start > 0 && valid && now > sw_start) {
-        s_sw_accum_us += (now - sw_start) * 1000000LL;
+        int64_t run_s = now - sw_start;
+        if (run_s > 7LL * 24 * 3600) run_s = 7LL * 24 * 3600;
+        s_sw_accum_us += run_s * 1000000LL;
         s_sw_start_us = esp_timer_get_time();
     } else if (sw_start != 0) {
         s_sw_start_us = esp_timer_get_time();   /* still running */
     }
     s_sw_lap_n = lap_n < 0 ? 0 : lap_n > 6 ? 6 : lap_n;
-    for (int i = 0; i < 6; i++) s_sw_laps[i] = laps_ms[i] * 1000;
+    for (int i = 0; i < 6; i++) {
+        int64_t lm = laps_ms[i];
+        if (lm < 0) lm = 0;
+        if (lm > 7LL * 24 * 3600 * 1000) lm = 7LL * 24 * 3600 * 1000;
+        s_sw_laps[i] = lm * 1000;
+    }
     if (phase == PICCO_POMO_FOCUS || phase == PICCO_POMO_BREAK) {
         s_pomo.phase = phase;
         s_pomo.cycles = cyc < 0 ? 0 : cyc > 999 ? 999 : cyc;
@@ -19277,6 +19298,7 @@ static bool clocks_restore(void)
                             sizeof(s_clock_toast));
                 due = true;
             } else {
+                if (left > 3599) left = 3599;
                 s_pomo.remaining_s = (int)left;
                 if (left <= 120) due = true;
             }
@@ -49351,7 +49373,7 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
             s_timer_min = pm < 1 ? 1 : pm > 180 ? 180 : pm;
         }
     } else if (id == 30) {   /* timer start */
-        s_timer_end_us = esp_timer_get_time() + (int64_t)timer_min_clamped() * 60 * 1000000;
+        s_clk_preserved_timer_end = 0; s_timer_end_us = esp_timer_get_time() + (int64_t)timer_min_clamped() * 60 * 1000000;
     } else if (id == 31) {   /* stopwatch start / resume */
         if (!s_sw_start_us) s_sw_start_us = esp_timer_get_time();
     } else if (id == 32) {   /* lap: only while running, no duplicates */
@@ -53967,7 +53989,7 @@ static bool hub_tick_inner(void)
     if (s_timer_end_us) {
         int left = timer_left_s();
         if (left <= 0) {
-            s_timer_end_us = 0;
+            s_clk_preserved_timer_end = 0; s_timer_end_us = 0;
             clocks_save();
             s_timer_left_drawn = -1;
             toast("Time's up! Nice focus");

@@ -2510,3 +2510,10 @@ class MangaSiblingOrderTest(unittest.TestCase):
         self.assertIn("picco_reader_manga_name_cmp", UI)
         self.assertIn("Nearest first in the jump direction", UI)
         self.assertNotIn("for (int i = cur + dir; i >= 0 && i < s_item_count", UI)
+
+
+class ClocksRestoreTest(unittest.TestCase):
+    def test_clamps_and_preserved_timer(self):
+        self.assertIn("s_clk_preserved_timer_end", UI)
+        self.assertIn("if (left > 180 * 60) left = 180 * 60", UI)
+        self.assertIn("any_sw", UI)
