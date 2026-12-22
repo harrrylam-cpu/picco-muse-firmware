@@ -1659,3 +1659,28 @@ class ResponsivenessQuickWinsTest(unittest.TestCase):
         self.assertIn("perf tap->present", EINK_UI)
         self.assertIn("perf page-turn settle", UI)
         self.assertIn("perf wake->interactive", UI)
+
+
+class DashNewsPersistenceTest(unittest.TestCase):
+    def test_no_sd_save_or_stream_merge_in_render(self):
+        # Streaming adopt used to merge + full-archive SD save inside
+        # render_muse_chat per article (~10 persistence cycles/batch).
+        start = UI.index("static void render_muse_chat")
+        end = UI.index("static void render_", start + 10)
+        render = UI[start:end]
+        self.assertNotIn("news_stream_merge(", render)
+        self.assertIn("news_save_state_deferred", UI)
+        self.assertIn("news_save_flush_if_due", UI)
+        # Stream merge runs from the tick, save flushes before sleep.
+        tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
+        self.assertIn("news_stream_tick();", tick[:4000])
+        self.assertIn("news_save_state_flush();",
+                      UI[UI.index("static void begin_sleep(void)\n{"):][:3000])
+
+    def test_trim_read_single_pass_single_save(self):
+        start = UI.index("static void news_trim_read(void)")
+        end = UI.index("static void news_mark_current_read", start)
+        trim = UI[start:end]
+        self.assertEqual(trim.count("news_save_state"), 1)
+        self.assertEqual(trim.count("news_read_save"), 1)
+        self.assertNotIn("for (;;)", trim)

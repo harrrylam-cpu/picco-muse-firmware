@@ -2911,6 +2911,12 @@ static bool s_news_append_pending;   /* top-up fired, append on arrival */
 static bool s_news_prepend_pending;  /* fresh batch fired, prepend on arrival */
 static bool s_news_prepend_jump;     /* tap New: land on the new #1 */
 static int s_news_stream_merged = 0; /* complete articles merged mid-stream */
+/* Batched persistence: merges/adopt/page turns only mark dirty;
+ * the SD write happens once from the tick (debounced, capped) or
+ * flushed before sleep -- never inside render, never per article. */
+static uint8_t s_news_dirty_flags = 0;   /* 1=state 2=pos */
+static uint32_t s_news_save_due_s = 0;
+static uint32_t s_news_dirty_since_s = 0;
 static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace */
 static bool s_news_retry_append;
 static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
@@ -3173,6 +3179,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
+static void news_save_state_flush(void);
 static void pause_current_game(void);  /* dirty-only game pause-save */
 static void go_home(void);
 static void endcard_action(int row);
@@ -18833,6 +18840,7 @@ static void begin_sleep(void)
     pet_flush();      /* throttled tap XP survives the night */
     picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
+    news_save_state_flush();   /* deferred news state survives sleep */
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
         picco_sleep_set_timer(0);   /* "keep the page" isn't woken: only Power wakes it */
@@ -20229,7 +20237,7 @@ static void news_hist_path(int i, char *out, size_t cap)
 
 /* Position only (every page turn): tiny write, hash-keyed so a
  * stale save can never resurrect a page in a different batch. */
-static void news_save_pos(void)
+static void news_save_pos_flush(void)
 {
     if (!picco_sd_mounted() || !s_news_archive || !s_news_archive[0]) return;
     mkdir("/sdcard/.picco_state", 0777);
@@ -20245,10 +20253,23 @@ static void news_save_pos(void)
     news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
 }
 
-/* Full state (batch adopted / appended / history changed). */
-static void news_save_state(void)
+static void news_mark_save_dirty(void)
 {
-    if (!picco_sd_mounted()) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000LL);
+    if (!s_news_dirty_flags) s_news_dirty_since_s = now;
+    s_news_save_due_s = now + 2;   /* 2 s debounce */
+}
+static void news_save_pos(void)
+{
+    s_news_dirty_flags |= 2;
+    news_mark_save_dirty();
+}
+
+/* Full state (batch adopted / appended / history changed). */
+static void news_save_state_flush(void)
+{
+    if (!picco_sd_mounted()) return;   /* keep dirty: retry on remount */
+    s_news_dirty_flags = 0;
     mkdir("/sdcard/.picco_state", 0777);
     if (s_news_archive && s_news_archive[0])
         news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
@@ -20271,7 +20292,29 @@ static void news_save_state(void)
             remove(bak);
         }
     }
-    news_save_pos();
+    news_save_pos_flush();
+}
+
+/* Deferred: coalesce a whole streamed batch (and page turns)
+ * into one SD write from the tick, at most ~10 s after first
+ * dirty even if articles keep landing. */
+static void news_save_state_deferred(void)
+{
+    s_news_dirty_flags |= 1;
+    news_mark_save_dirty();
+}
+static void news_save_state(void) { news_save_state_deferred(); }
+static void news_save_flush_if_due(void)
+{
+    if (!s_news_dirty_flags) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000LL);
+    if (now < s_news_save_due_s && now - s_news_dirty_since_s < 10)
+        return;
+    if (s_news_dirty_flags & 1) news_save_state_flush();
+    else if (picco_sd_mounted()) {
+        s_news_dirty_flags = 0;
+        news_save_pos_flush();
+    }
 }
 
 /* *missing (when given) is set only for a genuinely absent or
@@ -20630,40 +20673,51 @@ static int news_unread_badge(void)
 static void news_trim_read(void)
 {
     if (!s_news_archive || !s_news_archive[0]) return;
-    for (;;) {
-        uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
-        int nh = picco_news_article_hashes(s_news_archive, hashes,
-                                           PICCO_NEWS_MAX_ARTICLES);
-        int present = 0, oldest = -1, oldest_at = -1;
-        for (int i = 0; i < s_news_read_count; i++) {
-            for (int j = 0; j < nh; j++)
-                if (hashes[j] == s_news_read_hashes[i]) {
-                    present++;
-                    if (oldest < 0) { oldest = i; oldest_at = j; }
-                    break;
-                }
-        }
-        if (present <= PICCO_NEWS_READ_KEEP || oldest < 0) return;
-        uint32_t drop = s_news_read_hashes[oldest];
-        char *tmp = (char *)heap_caps_calloc(
-            1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!tmp) return;
-        int kept = picco_news_drop_articles(tmp, NEWS_ARCHIVE_MAX,
-                                            s_news_archive, &drop, 1);
-        if (kept > 0 || !tmp[0]) memcpy(s_news_archive, tmp,
-                                         NEWS_ARCHIVE_MAX);
-        free(tmp);
-        memmove(&s_news_read_hashes[oldest],
-                &s_news_read_hashes[oldest + 1],
-                (size_t)(s_news_read_count - oldest - 1) * sizeof(uint32_t));
-        s_news_read_count--;
-        /* Only a drop before the article on screen shifts it;
-         * trimming a later read article moved Harry back one. */
-        if (oldest_at >= 0 && oldest_at < s_news_page) s_news_page--;
-        s_news_resume_page = s_news_page;
-        news_read_save();
-        news_save_state();
+    uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+    int nh = picco_news_article_hashes(s_news_archive, hashes,
+                                       PICCO_NEWS_MAX_ARTICLES);
+    /* Present read hashes in read order, with archive position. */
+    static EXT_RAM_BSS_ATTR int present_idx[256], present_at[256];
+    int present = 0;
+    for (int i = 0; i < s_news_read_count; i++)
+        for (int j = 0; j < nh; j++)
+            if (hashes[j] == s_news_read_hashes[i]) {
+                present_idx[present] = i;
+                present_at[present] = j;
+                present++;
+                break;
+            }
+    int excess = present - PICCO_NEWS_READ_KEEP;
+    if (excess <= 0) return;
+    /* One pass: drop every excess oldest-read article together,
+     * one archive copy, one save (was: copy + 2 SD saves each). */
+    static EXT_RAM_BSS_ATTR uint32_t drop[256];
+    int shift = 0;
+    for (int k = 0; k < excess; k++) {
+        drop[k] = s_news_read_hashes[present_idx[k]];
+        if (present_at[k] < s_news_page) shift++;
     }
+    char *tmp = (char *)heap_caps_calloc(
+        1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) return;
+    int kept = picco_news_drop_articles(tmp, NEWS_ARCHIVE_MAX,
+                                        s_news_archive, drop, excess);
+    if (kept > 0 || !tmp[0]) memcpy(s_news_archive, tmp,
+                                     NEWS_ARCHIVE_MAX);
+    free(tmp);
+    /* Remove dropped hashes, highest index first. */
+    for (int k = excess - 1; k >= 0; k--) {
+        int at = present_idx[k];
+        memmove(&s_news_read_hashes[at], &s_news_read_hashes[at + 1],
+                (size_t)(s_news_read_count - at - 1) * sizeof(uint32_t));
+        s_news_read_count--;
+    }
+    /* Only drops before the article on screen shift it. */
+    s_news_page -= shift;
+    if (s_news_page < 0) s_news_page = 0;
+    s_news_resume_page = s_news_page;
+    news_read_save();
+    news_save_state();
 }
 
 /* The article on screen moves to the READ lane (Next / leaving /
@@ -20887,8 +20941,8 @@ static int news_preload_adopt(void)
         time_t now = time(nullptr);
         if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
         news_set_page(0);
-        news_save_state();
     }
+    news_save_state_flush();   /* once per batch; sleep/OTA may follow */
     return news_archive_count();
 }
 
@@ -21790,6 +21844,23 @@ static void news_stream_merge(const char *body, bool prepend)
     free(prefix);
 }
 
+/* Tick-side streaming adopt: merge complete articles as they
+ * land, off the render path; persistence is deferred/coalesced. */
+static void news_stream_tick(void)
+{
+    if (!s_news_mode || s_page != HUB_MUSE_CHAT) return;
+    picco_muse_state_t st = {};
+    picco_muse_get_state(&st);
+    if (!st.busy || !(s_news_prepend_pending || s_news_append_pending))
+        return;
+    const char *reply = picco_muse_reply();
+    if (!reply[0]) return;
+    const char *body = news_body_and_options(reply, false, false);
+    if (picco_news_has_text(body) &&
+        picco_news_hash(body) != s_news_old_hash)
+        news_stream_merge(body, s_news_prepend_pending);
+}
+
 static void render_muse_chat(Screen &screen)
 {
     if (s_news_mode && s_news_lanes_view && !news_themed()) {
@@ -21810,10 +21881,7 @@ static void render_muse_chat(Screen &screen)
     const char *body = news_body_and_options(raw, !st.busy, !s_news_mode);
     bool body_has_text = picco_news_has_text(body);
     if (s_news_mode && news_ensure_archive()) {
-        if (st.busy && live && body_has_text &&
-            picco_news_hash(body) != s_news_old_hash &&
-            (s_news_prepend_pending || s_news_append_pending))
-            news_stream_merge(body, s_news_prepend_pending);
+        /* Streaming merge runs in news_stream_tick, not render. */
         if (s_news_prepend_pending && !st.busy && live &&
             body_has_text &&
             picco_news_hash(body) != s_news_old_hash) {
@@ -51377,6 +51445,8 @@ static bool hub_tick_inner(void)
      * below (Sync/Connect watching progress) starved it, deadlocking a
      * dash turn against the sync parked waiting for it. */
     picco_muse_tick();
+    news_stream_tick();
+    news_save_flush_if_due();
     if (s_page != HUB_TEXT_READ) s_reader_wait_mode = 0;
     if (s_page == HUB_TEXT_READ && picco_reader_is_open()) {
         /* Progressive EPUB: keep background conversion running
@@ -51643,6 +51713,7 @@ static bool hub_tick_inner(void)
             s_ota_wait_until_us = 0;
         }
         if (++s_sleep_ticks >= 6) {   /* ~1.5 s: the sleep screen is on the panel */
+            news_save_state_flush();
             picco_safemode_clean_sleep();   /* quiet-wake sleep is clean too (no-op in safe mode) */
             arm_sleep_timer();
             picco_enter_deep_sleep();
