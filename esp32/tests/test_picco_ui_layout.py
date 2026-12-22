@@ -2248,7 +2248,7 @@ class MangaDexAdultTest(unittest.TestCase):
         md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
         self.assertIn("erotica", md)
         self.assertIn("pornographic", md)
-        # Normal browse/search/chapters stay safe+suggestive.
+        # Browse/search keep 18+ separation; follows+chapters all 4.
         self.assertIn("contentRating%%5B%%5D=safe", md)
         self.assertIn("adult", md)
 
@@ -2354,3 +2354,15 @@ class AuditBundle3Test(unittest.TestCase):
         self.assertIn("s_ui_heartbeat_us", UI)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
         self.assertIn("picco_ui_heartbeat();   /* Settings included", eink)
+
+class MangaDexFollowsChaptersTest(unittest.TestCase):
+    def test_follows_and_chapters_all_ratings(self):
+        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+        follows = md.split("picco_md_follows(")[1].split("picco_md_chapters")[0]
+        chapters = md.split("picco_md_chapters(")[1]
+        for rating in ("safe", "suggestive", "erotica", "pornographic"):
+            self.assertIn(rating, follows)
+            self.assertIn(rating, chapters)
+        # Browse/search still split by adult flag.
+        browse = md.split("picco_md_browse(")[1].split("picco_md_search")[0]
+        self.assertIn("adult ?", browse)

@@ -51161,17 +51161,17 @@ void picco_hub_setup(App &app)
      * the build before headroom runs out. Keep in sync with the loops
      * above; the runtime overflow check below catches drift. */
     constexpr int kHubHandlers =
-        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 18 + (APPS_PER_PAGE + 3) + 10 + 48 +
+        3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 32 + (APPS_PER_PAGE + 3) + 10 + 48 +  /* 32 = rows 0-19 + 14 weather days */
         9 + 12 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 + 4 +
         (int)(sizeof(acts) / sizeof(acts[0]));
     constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
-    static_assert(kTotalHandlers <= 432 - 4,
+    static_assert(kTotalHandlers <= 448 - 4,
                   "handler headroom: raise FreeInkApp MaxHandlers or reuse ids");
     if (app.handlerOverflowed())
         ESP_LOGE("picco.hub", "HANDLER OVERFLOW: buttons will be dead (%d planned)",
                  kTotalHandlers);
     else
-        ESP_LOGI("picco.hub", "handlers: %d/432", kTotalHandlers);
+        ESP_LOGI("picco.hub", "handlers: %d/448", kTotalHandlers);
     if (timer_wake) {
         int64_t now_us = (int64_t)time(nullptr) * 1000000LL;   /* system time carries on through deep sleep */
         if (s_twake_magic != 0x7A3E5EEDu || now_us - s_twake_first_us > 120000000LL || now_us < s_twake_first_us) {

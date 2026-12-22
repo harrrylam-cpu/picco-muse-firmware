@@ -1263,8 +1263,12 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
                      MD_API "/user/follows/manga/feed?limit=50&offset=%u"
                             "&translatedLanguage%%5B%%5D=en"
                             "&includes%%5B%%5D=manga"
+                            /* Follows are Harry's own list: all
+                             * ratings, adult follows included. */
                             "&contentRating%%5B%%5D=safe"
                             "&contentRating%%5B%%5D=suggestive"
+                            "&contentRating%%5B%%5D=erotica"
+                            "&contentRating%%5B%%5D=pornographic"
                             "&order%%5BreadableAt%%5D=desc",
                      (unsigned)scanned);
     if (w < 0 || (size_t)w >= sizeof(url)) {
@@ -1338,6 +1342,7 @@ int picco_md_chapters(const char *series_id, bool adult,
                       picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap)
 {
+    (void)adult;   /* chapters: all ratings, see feed URL below */
     if (err && err_cap) err[0] = '\0';
     if (!md_uuid_ok(series_id) || !out || max_out == 0) {
         md_err(err, err_cap, "Bad series");
@@ -1361,10 +1366,15 @@ int picco_md_chapters(const char *series_id, bool adult,
                                 "&order%%5Bchapter%%5D=asc"
                                 "&limit=100&offset=%u",
                          series_id,
-                         adult ? "&contentRating%5B%5D=erotica"
-                                 "&contentRating%5B%5D=pornographic"
-                               : "&contentRating%5B%5D=safe"
-                                 "&contentRating%5B%5D=suggestive",
+                         /* Tapped series: all ratings. Entry mode
+                          * (normal vs 18+ chip) filtered chapters
+                          * to a partial list / "No English" for
+                          * series whose chapters carry another
+                          * rating. Browse/search keep separation. */
+                         "&contentRating%5B%5D=safe"
+                         "&contentRating%5B%5D=suggestive"
+                         "&contentRating%5B%5D=erotica"
+                         "&contentRating%5B%5D=pornographic",
                          (unsigned)offset);
         if (w < 0 || (size_t)w >= sizeof(url)) {
             md_err(err, err_cap, "Bad series");
