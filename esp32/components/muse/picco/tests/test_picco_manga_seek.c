@@ -93,6 +93,11 @@ int main(void)
         assert(picco_manga_resume_page(-3, 44, &preserve) == 0);
         assert(!preserve);
         assert(picco_manga_resume_page(40, 0, &preserve) == 0);
+        /* Preserve latch: clamp page blocked only until moved. */
+        assert(!picco_manga_pos_save_ok(true, 11, 11, false));
+        assert(picco_manga_pos_save_ok(true, 5, 11, false));
+        assert(picco_manga_pos_save_ok(true, 11, 11, true));
+        assert(picco_manga_pos_save_ok(false, 11, 11, false));
         assert(!preserve);
         assert(picco_manga_resume_page(40, 12, NULL) == 11);
     }

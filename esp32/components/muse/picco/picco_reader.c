@@ -87,6 +87,7 @@ static bool s_cbz_mode;
 static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
 static bool s_manga_preserve_pos; /* saved page past present count: don't persist clamp */
 static int s_manga_preserved_idx; /* clamped display page while preserving */
+static bool s_manga_preserve_moved; /* saved another page since clamp */
 static char s_manga_src[192];
 static char s_mpag_src[192];     /* chapter the saved .mpag total belongs to */
 static int s_mpag_count;
@@ -537,8 +538,12 @@ static void manga_save_pos(void)
      * chapter: persisting it (or the partial .mpag total) would
      * wipe the real saved place. A page turn moves idx off the
      * clamp and saves normally below. */
-    if (s_manga_preserve_pos && s_manga_idx == s_manga_preserved_idx)
+    if (!picco_manga_pos_save_ok(s_manga_preserve_pos, s_manga_idx,
+                                 s_manga_preserved_idx,
+                                 s_manga_preserve_moved))
         return;
+    if (s_manga_idx != s_manga_preserved_idx)
+        s_manga_preserve_moved = true;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     state_write(sp, (unsigned)s_manga_idx, s_manga_src);
@@ -594,6 +599,7 @@ static int manga_load_pos(void)
 {
     s_manga_preserve_pos = false;
     s_manga_preserved_idx = 0;
+    s_manga_preserve_moved = false;
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));

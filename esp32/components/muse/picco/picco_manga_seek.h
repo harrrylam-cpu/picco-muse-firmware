@@ -39,6 +39,16 @@ static inline int picco_manga_resume_page(int saved, int count,
     return count - 1;
 }
 
+/* May this page persist? While preserving a saved place past the
+ * present count, sitting on the clamped page must not overwrite
+ * it -- but once Harry has moved away and saved another page,
+ * returning to the clamp is a real position and must save. */
+static inline bool picco_manga_pos_save_ok(bool preserve, int idx,
+                                           int preserved_idx, bool moved)
+{
+    return !preserve || moved || idx != preserved_idx;
+}
+
 /* Jump by delta pages (Harry: -10/+10), clamped to the chapter. */
 static inline int picco_manga_jump(int page, int delta, int count)
 {

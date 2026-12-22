@@ -23315,10 +23315,12 @@ static size_t news_marker_len(const char *p, const char *word)
     size_t wl = strlen(word);
     if (strncasecmp(t, word, wl) != 0) return 0;
     t += wl;
-    if (t[0] == '*' && t[1] == '*') t += 2;   /* t[1] is NUL at worst */
+    bool bold_close = false;
+    if (t[0] == '*' && t[1] == '*') { t += 2; bold_close = true; }
     if (*t == ':') t++;
-    else if (*t && *t != ' ' && *t != '\t' && *t != '\r' && *t != '\n')
-        return 0;
+    else if (*t && *t != '\r' && *t != '\n' &&
+             !(bold_close && (*t == ' ' || *t == '\t')))
+        return 0;   /* "Options trading..." is a headline */
     return (size_t)(t - p);
 }
 

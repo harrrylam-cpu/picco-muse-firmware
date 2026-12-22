@@ -182,6 +182,13 @@ int main(void)
         assert(picco_news_article_count(cached) == 3);
         assert(picco_news_article_count(NULL) == 0);
         assert(picco_news_article_count("no bullets here\n") == 0);
+        /* "Options/Suggestions ..." headlines are not markers. */
+        assert(picco_news_article_count(
+            "Options trading surges today\n- a\n"
+            "SUGGESTIONS: Canada\n\n"
+            "Suggestions for winter driving\n- b\n\n"
+            "Third story here\n- c\n"
+            "OPTIONS:\n1. New items\n") == 3);
         int n = picco_news_merge(out, sizeof(out), fresh, cached, 100, &fi);
         assert(n == 4 && fi == 2);
         assert(strstr(out, "Newest story headline") == out);

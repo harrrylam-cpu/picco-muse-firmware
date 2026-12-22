@@ -357,9 +357,16 @@ static inline bool picco_news__marker_line(const char *line, size_t len,
         if (c != word[k]) return false;
     }
     i += wl;
-    if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') i += 2;
-    return i >= len || line[i] == ':' || line[i] == ' ' ||
-           line[i] == '\t' || line[i] == '\r';
+    bool bold_close = false;
+    if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') {
+        i += 2;
+        bold_close = true;
+    }
+    /* Colon/end/bold-close only: "Options trading surges" is a
+     * headline, not the OPTIONS marker (space after the bare
+     * word ate whole batches). */
+    return i >= len || line[i] == ':' || line[i] == '\r' ||
+           (bold_close && (line[i] == ' ' || line[i] == '\t'));
 }
 
 static inline uint32_t picco_news__head_hash(const char *line, size_t len)
