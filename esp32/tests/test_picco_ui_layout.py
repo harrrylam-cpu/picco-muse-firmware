@@ -2487,3 +2487,19 @@ class UsbDeleteGuardTest(unittest.TestCase):
         self.assertIn("eject it first", trash)
         clear = UI.split("reddit_clear_read(void)")[1].split("s_reddit_bw1")[0]
         self.assertIn("eject it first", clear)
+
+
+class CasinoMirrorDeleteGuardTest(unittest.TestCase):
+    def test_every_casino_save_mirrors_all_others(self):
+        import re
+        saves = re.findall(r"static void (\w+)_save\(void\)\n\{(.*?)\n    nvs_handle_t", UI, re.S)
+        casino = {k: v for k, v in saves if "bankroll" in v}
+        self.assertEqual(len(casino), 10, casino.keys())
+        for name, body in casino.items():
+            mirrors = re.findall(r"s_(\w+)_started\) s_\1\.bankroll", body)
+            self.assertEqual(len(mirrors), 9, (name, mirrors))
+
+    def test_delete_and_usb_guards(self):
+        self.assertIn('if (s_open_busy) { toast("Opening... hang on"); return; }', UI)
+        self.assertIn("s_del_job.active ||", UI)
+        self.assertIn("strlen(s_search_idx[i].path) >= sizeof(s_items[0].path)", UI)

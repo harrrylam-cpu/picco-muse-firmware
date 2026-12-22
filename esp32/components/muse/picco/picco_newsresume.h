@@ -120,6 +120,17 @@ static inline bool picco_news_option_ok(const char *t, size_t len)
            (c >= '0' && c <= '9');
 }
 
+/* Finish line (every article read): Next celebrates and fetches
+ * more, staying on the article only when that fetch really
+ * started or there is no next article to page to. Offline (Harry
+ * reads outside) the fetch cannot start, and staying trapped him
+ * on the same read article with Next doing nothing. */
+static inline bool picco_news_finish_stays(bool fetch_started,
+                                           bool has_next)
+{
+    return fetch_started || !has_next;
+}
+
 /* Orphaned-reply rescue: a finished, successful live reply whose body
  * is neither the archive on screen nor a body already consumed must
  * be adopted, even if the expect/append flags were cleared by an

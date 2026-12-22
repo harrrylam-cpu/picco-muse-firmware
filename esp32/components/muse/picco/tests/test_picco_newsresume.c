@@ -54,6 +54,15 @@ int main(void)
     assert(!picco_news_append_fits(26000, 8000, 32768));
     assert(!picco_news_append_fits(32765, 1, 32768));
 
+    /* Finish line (all read): Next stays only when a fetch really
+     * started or there is no next article. Offline, the fetch
+     * cannot start and Next must still page through the read
+     * articles instead of dead-ending on the same one. */
+    assert(picco_news_finish_stays(true, true));
+    assert(picco_news_finish_stays(true, false));
+    assert(picco_news_finish_stays(false, false));
+    assert(!picco_news_finish_stays(false, true));
+
     /* Orphan rescue: finished ok reply, unseen, not the archive */
     assert(picco_news_orphan_rescue(false, true, b, a, a));
     assert(!picco_news_orphan_rescue(true, true, b, a, a));   /* in flight */

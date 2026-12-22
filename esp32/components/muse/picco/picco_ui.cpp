@@ -6151,6 +6151,9 @@ static void open_search_results_now(const char *query)
     for (int want = 3; want >= 0 && n < PICCO_LIST_MAX; want--)
     for (int i = 0; i < s_search_n && n < PICCO_LIST_MAX; i++) {
         if (s_search_scores[i] != want) continue;
+        /* Item path is 192: a truncated path opens the wrong file. */
+        if (strlen(s_search_idx[i].path) >= sizeof(s_items[0].path))
+            continue;
         picco_item_t *it = &s_items[n++];
         memset(it, 0, sizeof(*it));
         strlcpy(it->path, s_search_idx[i].path, sizeof(it->path));
@@ -6181,6 +6184,10 @@ static void open_search_results_now(const char *query)
 static void open_search_entry(int idx)
 {
     if (idx < 0 || idx >= s_search_n) return;
+    if (strlen(s_search_idx[idx].path) >= sizeof(s_items[0].path)) {
+        toast("That path is too long to open here");
+        return;
+    }
     /* Route through the results list so Back/open logic is shared. */
     s_search_hits = 1;
     clear_thumbs();
@@ -9047,8 +9054,10 @@ static void activate_connect(int idx)
          * finish; queued covers are purged so none start after. */
         if (turn_on && (s_open_busy || s_cover_worker_busy ||
                         s_manga_prefetch_busy || s_ch_prefetch_busy ||
+                        s_del_job.active ||
                         s_scan.kind != SCAN_NONE)) {
             toast(s_open_busy ? "Opening... hang on"
+                  : s_del_job.active ? "Deleting... hang on"
                               : "Busy reading the card: hang on");
             request_draw();
             break;
@@ -14100,6 +14109,7 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
         toast("USB drive is on: eject it first"); return;
     }
     if (s_del_job.active) { toast("Deleting... hang on"); return; }
+    if (s_open_busy) { toast("Opening... hang on"); return; }
     int64_t now = esp_timer_get_time();
     if (s_del_armed == idx && now < s_del_until_us) {
         s_del_armed = -1;
@@ -22762,13 +22772,21 @@ static void news_next_action(void)
         news_unread_count() == 0 && !ms.busy &&
         !s_news_append_pending && !s_news_prepend_pending) {
         /* Finish line (Harry): unread zero, dash celebrates and
-         * the next batch loads itself. */
-        toast("All caught up! dash is fetching more");
+         * the next batch loads itself. Offline the fetch cannot
+         * start: fall through to normal paging instead of
+         * trapping Next on this read article. */
         s_news_topup_attempts = 0;
-        if (!news_start_prepend(true) && !news_start_topup())
-            toast("All caught up!");
-        request_draw();
-        return;
+        bool fetch_started =
+            news_start_prepend(true) || news_start_topup();
+        bool has_next =
+            s_news_page + 1 < news_archive_count();
+        toast(fetch_started ? "All caught up! dash is fetching more"
+                            : "All caught up!");
+        if (picco_news_finish_stays(fetch_started, has_next)) {
+            request_draw();
+            return;
+        }
+        s_news_has_next = true;   /* fresh count above: page on */
     }
     if (s_news_has_next && s_news_page + 1 < PICCO_NEWS_MAX_ARTICLES) {
         if (s_news_mode) {
@@ -45279,6 +45297,7 @@ static void ba_save(void)
     if (s_he_started) s_he.bankroll = s_ba.bankroll;
     if (s_sl_started) s_sl.bankroll = s_ba.bankroll;
     if (s_ro_started) s_ro.bankroll = s_ba.bankroll;
+    if (s_cr_started) s_cr.bankroll = s_ba.bankroll;
     if (s_kn_started) s_kn.bankroll = s_ba.bankroll;
     if (s_bg_started) s_bg.bankroll = s_ba.bankroll;
     if (s_sc_started) s_sc.bankroll = s_ba.bankroll;
@@ -46492,6 +46511,7 @@ static void bg_save(void)
     if (s_ba_started) s_ba.bankroll = s_bg.bankroll;
     if (s_cr_started) s_cr.bankroll = s_bg.bankroll;
     if (s_kn_started) s_kn.bankroll = s_bg.bankroll;
+    if (s_sc_started) s_sc.bankroll = s_bg.bankroll;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
