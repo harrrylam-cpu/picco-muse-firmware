@@ -2808,6 +2808,13 @@ static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_a
 static int s_apps_hidden = 0;   /* valid app files past the grid cap */
 #define APPS_PER_PAGE 16  /* 4x4 full page, no Store section (Harry) */
 static HubPage s_updates_return = HUB_CONNECT;
+/* CC/Settings/Sync/lock-editor Back targets (audit #16): PSRAM so
+ * internal BSS stays at budget. s_quick_origin is the page under
+ * Control Center when it opened. */
+static EXT_RAM_BSS_ATTR HubPage s_quick_origin;
+static EXT_RAM_BSS_ATTR HubPage s_settings_return;
+static EXT_RAM_BSS_ATTR HubPage s_sync_return;
+static EXT_RAM_BSS_ATTR HubPage s_lock_edit_return;
 static int s_upd_ver_off = 0, s_upd_focus = 0, s_stats_focus = 0;   /* side-button focus */   /* Back from Updates: Connect, or Home via its tile */
 /* Back = one level up, Home = home grid (Harry: they did the same).
  * Pages reachable from both Home and Apps remember where they came from. */
@@ -11405,7 +11412,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         s_page != HUB_POMO && s_page != HUB_DAILY &&
         s_page != HUB_ASSIST && s_page != HUB_REDDIT &&
         s_page != HUB_PIANO && s_page != HUB_CR &&
-        s_page != HUB_STOCKS)
+        s_page != HUB_HIGHLIGHTS && s_page != HUB_STOCKS)
         return;   /* end-card blocker row; real row-10 buttons dispatch
                    * by page (Reddit Doomscroll, Craps REFILL) */
     if (s_page == HUB_SETTINGS && row >= 0 && row < 4) {
@@ -14933,6 +14940,10 @@ static void draw_lock_style(Screen &screen, Rect r, int style, bool tappable)
 
 static void open_lock_editor(void)
 {
+    /* Hold Power from lock/sleep: Back/Done stay on lock preview.
+     * From Control Center the caller preset s_lock_edit_return. */
+    if (s_page == HUB_LOCK || s_page == HUB_SLEEP)
+        s_lock_edit_return = HUB_LOCK;
     s_lock_power_arm_us = 0;
     s_lock_side_arm_key = 0;
     /* Editor previews the 4-panel grid, not a swiped full panel. */
@@ -15015,11 +15026,17 @@ static void lock_action(int row)
         return;
     }
     if (row == 5) {   /* Edit panels <-> Done */
+        bool was_edit = s_lock_edit;
         s_lock_edit = !s_lock_edit;
         /* Both ways show the grid: editor preview, and Done/Back
          * must not return to a stale swiped full panel. */
         s_lock_full_panel = -1;
         if (!s_lock_edit) lock_prefs_save();
+        if (was_edit && s_lock_edit_return != HUB_LOCK &&
+            s_lock_edit_return != HUB_SLEEP) {
+            enter_page(s_lock_edit_return);   /* Done -> CC origin */
+            return;
+        }
         request_draw();
         return;
     }
@@ -19318,10 +19335,12 @@ static void highlights_delete(int row)
 }
 static void highlights_action(int row)
 {
-    if (row == 8) {   /* Older */
+    if (row == 10) {   /* Older: rows 0-9 are the highlights
+                        * themselves (tap twice deletes); pager on
+                        * 8/9 made the 9th/10th undeletable. */
         if (s_hl_offset + 10 < s_hl_total) s_hl_offset += 10;
         highlights_load();
-    } else if (row == 9) {   /* Newer */
+    } else if (row == 11) {   /* Newer */
         s_hl_offset = s_hl_offset >= 10 ? s_hl_offset - 10 : 0;
         highlights_load();
     } else if (row >= 0 && row < s_hl_count) {
@@ -19370,10 +19389,10 @@ static void render_highlights(Screen &screen)
     }
     if (s_hl_offset + 10 < s_hl_total)
         draw_button(screen, Rect{14, 716, 140, 52}, "Older",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10));
     if (s_hl_offset > 0)
         draw_button(screen, Rect{(int16_t)(g_w - 154), 716, 140, 52}, "Newer",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
 }
 
 static void render_sleep(Screen &screen)
@@ -20175,7 +20194,7 @@ static void quick_toggle(void)
 {
     if (!quick_allowed()) return;
     s_quick = !s_quick;
-    if (s_quick) s_rmenu = false;
+    if (s_quick) { s_rmenu = false; s_quick_origin = s_page; }
     apply_orientation();
     request_draw();
 }
@@ -20732,6 +20751,7 @@ static void on_reader_menu(const freeink::ui::ActionEvent &ev, void *)
     if (id == 8 && s_quick) { s_quick = false; apply_orientation(); request_draw(); return; }
     if (id == 10) { request_draw(); return; }   /* overlay tap-blocker gap */
     if (id == 11 && s_quick) {   /* Control Center: Edit lock screen */
+        s_lock_edit_return = s_quick_origin;
         s_quick = false;
         apply_orientation();
         open_lock_editor();
@@ -48159,6 +48179,10 @@ static void render_sync(Screen &screen)
 
 static void open_sync_page(void)
 {
+    /* Back returns where Sync was opened from: Settings row,
+     * Control Center page, or Home strip. */
+    if (s_page != HUB_SYNC)
+        s_sync_return = s_quick ? s_quick_origin : s_page;
     s_sync_focus = 0;
     s_src_offset = 0;
     enter_page(HUB_SYNC);
@@ -48648,8 +48672,23 @@ static void go_back(void)
     if (s_page == HUB_LOCK && s_lock_edit) {
         s_lock_edit = false;
         lock_prefs_save();
+        if (s_lock_edit_return != HUB_LOCK &&
+            s_lock_edit_return != HUB_SLEEP) {
+            /* Opened from Control Center: Back goes back there,
+             * not lock preview -> Apps. */
+            enter_page(s_lock_edit_return);
+            return;
+        }
         lock_idle_reset();
         request_draw();
+        return;
+    }
+    if (s_page == HUB_SETTINGS && !picco_safemode_active()) {
+        enter_page(s_settings_return);
+        return;
+    }
+    if (s_page == HUB_SYNC && !picco_safemode_active()) {
+        enter_page(s_sync_return);
         return;
     }
     if (s_page == HUB_PHOTOS && s_photos_frame) {
@@ -49086,7 +49125,8 @@ static void activate_tile(int idx)
         break;
     case HI_APPS_STORE: open_apps_store(); break;   /* installed first, Get more below */
     case HI_UPDATES:
-        s_updates_return = HUB_HOME;
+        s_updates_return = s_quick ? s_quick_origin : HUB_HOME;
+        if (s_updates_return == HUB_UPDATES) s_updates_return = HUB_HOME;
         s_upd_ver_off = 0;
         picco_update_check_start();
         enter_page(HUB_UPDATES);
@@ -49136,7 +49176,12 @@ static void activate_tile(int idx)
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
-    case HI_SETTINGS: s_set_group = 0; s_set_focus = SET_SIZE; s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
+    case HI_SETTINGS:
+        s_settings_return = s_quick ? s_quick_origin : before_page;
+        if (s_settings_return == HUB_SETTINGS)
+            s_settings_return = HUB_HOME;
+        s_set_group = 0; s_set_focus = SET_SIZE;
+        s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
     case HI_SLEEP: begin_sleep(); break;
     default: break;
     }
@@ -51277,15 +51322,19 @@ static void apply_key(int key)
         }
         if (key == PICCO_KEY_UP) hf = (hf + n - 1) % n;
         else if (key == PICCO_KEY_DOWN) hf = (hf + 1) % n;
-        else if (s_page == HUB_PLAY) {
-            /* Select opens the focused row (global index), not the
-             * page-relative tap row play_action expects. */
-            hub_open_child(PLAY_ROWS[s_play_order[hf]].type);
-            return;
+        else if (key == PICCO_KEY_SELECT) {
+            /* Select only activates (like Play): sides/swipes used
+             * to fall through and open the focused row, so moving
+             * focus in Photos/Journal launched Draw/Highlights. */
+            if (s_page == HUB_PLAY) {
+                /* Select opens the focused row (global index), not
+                 * the page-relative tap row play_action expects. */
+                hub_open_child(PLAY_ROWS[s_play_order[hf]].type);
+                return;
+            } else if (s_page == HUB_PHOTOS) { photos_action(hf); return; }
+            else { journal_action(hf); return; }
         }
         if (s_page == HUB_PLAY) s_play_page = hf / PLAY_PER_PAGE;
-        else if (s_page == HUB_PHOTOS) { photos_action(hf); return; }
-        else { journal_action(hf); return; }
         request_draw();
         break;
     }
@@ -52914,7 +52963,7 @@ static bool hub_tick_inner(void)
             /* Download from Books/Manga (or the merged list): the shelf
              * rescans itself when the sync lands, no Refresh tap needed. */
             if (s_active && s_page == HUB_LIST && s_cur_lib != PICCO_LIB_NEWS &&
-                strcmp(s_list_title, "Search") != 0) {   /* don't yank Search results away */
+                strncmp(s_list_title, "Search", 6) != 0) {   /* "Search: q" too: don't yank results away */
                 clear_thumbs();
                 if (s_cur_lib == PICCO_LIB_RECENT) build_recent_favorites();
                 else {

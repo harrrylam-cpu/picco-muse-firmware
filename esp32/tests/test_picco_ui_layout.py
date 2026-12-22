@@ -2069,3 +2069,69 @@ class SuccessionTest(unittest.TestCase):
         self.assertIn("static void toast_busy_owner(void)", UI)
         self.assertNotIn('toast("Busy: try again in a bit")', UI)
         self.assertNotIn("Busy - another download is running", UI)
+
+
+class AuditBundle3Test(unittest.TestCase):
+    """2026-12-21 audit #5/#6/#15/#16: Highlights pager collision,
+    Photos/Journal focus activation, Search yanked by sync, CC exits
+    losing their origin page."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_highlights_pager_rows_clear_delete_rows(self):
+        act = self._slice(UI, "static void highlights_action(int row)\n{",
+                          "static void render_highlights")
+        self.assertIn("row == 10", act)   # Older
+        self.assertIn("row == 11", act)   # Newer
+        self.assertNotIn("row == 8", act)
+        self.assertNotIn("row == 9", act)
+        rend = self._slice(UI, "static void render_highlights",
+                           "static void render_sleep")
+        self.assertIn("ACT_PICCO_ROW_BASE + 10", rend)
+        self.assertIn("ACT_PICCO_ROW_BASE + 11", rend)
+        # Row 10 is the end-card blocker: Highlights must whitelist.
+        onrow = self._slice(UI, "static void on_row(", "if (s_page == HUB_SETTINGS")
+        self.assertIn("s_page != HUB_HIGHLIGHTS", onrow)
+
+    def test_photos_journal_sides_move_focus_only(self):
+        body = self._slice(UI, "case HUB_PLAY:\n    case HUB_PHOTOS:",
+                           "case HUB_MAPS:")
+        # Up/Down adjust focus and redraw; only Select activates.
+        self.assertIn("key == PICCO_KEY_SELECT", body)
+        self.assertIn("photos_action(hf)", body)
+        self.assertIn("journal_action(hf)", body)
+        # Activation must be gated on Select, not fall through from sides.
+        sel = body.index("else if (key == PICCO_KEY_SELECT)")
+        self.assertLess(sel, body.index("photos_action(hf)"))
+        self.assertLess(sel, body.index("journal_action(hf)"))
+        # Sides branch contains no activation before Select.
+        sides = body[body.index("PICCO_KEY_UP"):sel]
+        self.assertNotIn("photos_action", sides)
+        self.assertNotIn("journal_action", sides)
+
+    def test_search_results_survive_sync_finish(self):
+        self.assertNotIn('strcmp(s_list_title, "Search") != 0', UI)
+        self.assertIn('strncmp(s_list_title, "Search", 6) != 0', UI)
+
+    def test_cc_exits_return_to_origin(self):
+        # Origin captured when Control Center opens.
+        tog = self._slice(UI, "static void quick_toggle(void)",
+                          "static void draw_quick_settings")
+        self.assertIn("s_quick_origin = s_page", tog)
+        # Updates from CC keeps origin, not hardcoded Home.
+        tile = self._slice(UI, "static void activate_tile(int idx)",
+                           "/* Long-press a Home tile")
+        self.assertIn("s_updates_return = s_quick ? s_quick_origin", tile)
+        self.assertIn("s_settings_return = s_quick ? s_quick_origin", tile)
+        self.assertIn("s_sync_return", UI)
+        back = self._slice(UI, "static void go_back(void)\n{",
+                           "static void on_back")
+        self.assertIn("enter_page(s_settings_return)", back)
+        self.assertIn("enter_page(s_sync_return)", back)
+        self.assertIn("enter_page(s_lock_edit_return)", back)
+        # Sync entry captures wherever it was opened from (Settings/CC/Home).
+        sync = self._slice(UI, "static void open_sync_page(void)",
+                           "/* Why a sources job refused")
+        self.assertIn("s_sync_return = s_quick ? s_quick_origin : s_page", sync)
