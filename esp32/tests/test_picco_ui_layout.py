@@ -2402,7 +2402,7 @@ class CustomOpdsTest(unittest.TestCase):
         opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
         self.assertIn(".picco_state/sources.txt", opds)
         self.assertIn("s_sources_bad", opds)
-        self.assertIn("192.168.", opds)
+        self.assertIn("picco_opds_url_allowed(url)", opds)
         hdr = (ROOT / "components/muse/picco/picco_opds.h").read_text()
         self.assertIn("PICCO_OPDS_MAX_SERVERS 12", hdr)
 
@@ -2527,3 +2527,10 @@ class WeatherClampTest(unittest.TestCase):
     def test_machine_lines_clamped(self):
         self.assertIn("duplicate line replaces", UI)
         self.assertIn("long hi = dst == precip ? 100 : 60;", UI)
+
+
+class RedditSegGrowthTest(unittest.TestCase):
+    def test_comment_segments_grow_no_blank_pages(self):
+        self.assertNotIn("REDDIT_MAX_SEGS", UI)
+        self.assertIn("reddit_seg_push", UI)
+        self.assertIn("s_reddit_segs[*n_segs - 1].page + 1", UI)

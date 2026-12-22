@@ -74,6 +74,14 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
  * "...-brain.jpg"): stems equal, extensions differ. Pure. */
 bool picco_comics_smbc_same_stem(const char *a, const char *b);
 
+/* Date to show for a cached feed strip filename. Undated feed
+ * strips are cached under a 21000101-<hash> stem so they sort and
+ * prune as newest; that sentinel is not a date, so it (and any
+ * unparseable name) fills 0s, matching the online undated display.
+ * Pure, host-tested. */
+void picco_comics_feed_cache_date(const char *name,
+                                  int *year, int *month, int *day);
+
 /* Neighbouring comic in the scroll direction (dir > 0 older,
  * dir < 0 newer), skipping the missing #404, or 0 at the start.
  * Pure, host-tested. */

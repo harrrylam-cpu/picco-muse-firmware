@@ -209,6 +209,19 @@ bool picco_comics_smbc_same_stem(const char *a, const char *b)
            strncmp(a, b, (size_t)(da - a)) == 0;
 }
 
+void picco_comics_feed_cache_date(const char *name,
+                                  int *year, int *month, int *day)
+{
+    bool is_image = false;
+    int y = 0, m = 0, d = 0;
+    if (!picco_comics_smbc_name(name, &is_image, &y, &m, &d) ||
+        (y == 2100 && m == 1 && d == 1))   /* undated sentinel stem */
+        y = m = d = 0;
+    if (year) *year = y;
+    if (month) *month = m;
+    if (day) *day = d;
+}
+
 int picco_comics_neighbor_num(int num, int dir)
 {
     if (num <= 0) return 0;
@@ -1986,9 +1999,8 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
                      picco_comics_feed_name(feed));
         return -1;   /* keep previous strip; rc 1 means undecodable */
     }
-    bool is_image = false;
-    picco_comics_smbc_name(names[index], &is_image,
-                           &out->year, &out->month, &out->day);
+    picco_comics_feed_cache_date(names[index],
+                                 &out->year, &out->month, &out->day);
     out->num = index + 1;
     snprintf(img_path, img_cap, "%s/%.127s", dir, names[index]);
     char side[160];

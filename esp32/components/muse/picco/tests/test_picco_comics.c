@@ -363,6 +363,21 @@ int main(void)
     }
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
+    {   /* Undated strips cache under the 21000101 sentinel stem
+         * (sorts/prunes as newest); offline it must show no date,
+         * not (2100-01-01). Real cached dates pass through. */
+        int y = -1, m = -1, d = -1;
+        picco_comics_feed_cache_date("21000101-deadbeef.jpg",
+                                     &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
+        picco_comics_feed_cache_date("20261220-0123abcd.png",
+                                     &y, &m, &d);
+        CHECK(y == 2026 && m == 12 && d == 20);
+        picco_comics_feed_cache_date("garbage.jpg", &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
+        picco_comics_feed_cache_date(NULL, &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
+    }
 
     if (failures) {
         printf("%d failures\n", failures);

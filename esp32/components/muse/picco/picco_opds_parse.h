@@ -322,6 +322,61 @@ static inline bool picco_opds_url_ok(const char *url)
     return true;
 }
 
+/* Custom catalog policy (Harry): https anywhere; plain http only
+ * on the LAN (Calibre/Komga at home). Parses the authority properly:
+ * the old prefix/substring checks accepted http://evil.com/.local,
+ * http://192.168.1.1@evil.com and all of 172.*. Userinfo is
+ * rejected outright (credentials never ride a catalog URL). */
+static inline bool picco_opds_url_allowed(const char *url)
+{
+    if (!picco_opds_url_ok(url)) return false;
+    bool https = (url[4] | 0x20) == 's';
+    const char *host = url + (https ? 8 : 7);
+    const char *end = host;
+    while (*end && *end != '/' && *end != '?' && *end != '#') end++;
+    for (const char *t = host; t < end; t++)
+        if (*t == '@') return false;   /* userinfo trick */
+    if (https) return true;
+    /* http: strip :port, then exact localhost / *.local / RFC1918 */
+    const char *hend = end;
+    if (host < end && *host == '[') return false;   /* no v6 literals */
+    for (const char *t = host; t < end; t++)
+        if (*t == ':') { hend = t; break; }
+    size_t hl = (size_t)(hend - host);
+    if (hl == 9) {
+        bool m = true;
+        const char *lh = "localhost";
+        for (size_t i = 0; i < 9; i++)
+            if ((host[i] | 0x20) != lh[i]) m = false;
+        if (m) return true;
+    }
+    if (hl > 6) {
+        bool m = true;
+        const char *suf = ".local";
+        for (size_t i = 0; i < 6; i++)
+            if ((host[hl - 6 + i] | 0x20) != suf[i]) m = false;
+        if (m) return true;
+    }
+    int oct[4], no = 0;
+    const char *t = host;
+    while (t < hend && no < 4) {
+        if (*t < '0' || *t > '9') return false;
+        int v = 0, digits = 0;
+        while (t < hend && *t >= '0' && *t <= '9') {
+            v = v * 10 + (*t++ - '0');
+            if (++digits > 3 || v > 255) return false;
+        }
+        oct[no++] = v;
+        if (no < 4) {
+            if (t >= hend || *t != '.') return false;
+            t++;
+        }
+    }
+    if (no != 4 || t != hend) return false;
+    return oct[0] == 10 || (oct[0] == 172 && oct[1] >= 16 && oct[1] <= 31) ||
+           (oct[0] == 192 && oct[1] == 168);
+}
+
 /* Download file extension from the href path suffix (query/fragment
  * ignored): cbz/pdf keep their type, everything else is epub. A
  * PDF-only catalog saved as .epub failed the zip check and looked

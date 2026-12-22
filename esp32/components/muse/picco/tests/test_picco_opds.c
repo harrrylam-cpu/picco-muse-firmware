@@ -98,6 +98,27 @@ int main(void)
     assert(!picco_opds_url_ok("ftp://example.com/opds"));
     assert(!picco_opds_url_ok("https://exa mple.com/"));
     assert(!picco_opds_url_ok(NULL));
+    /* Custom-catalog policy: https anywhere, http LAN only, and
+     * the authority is parsed (no prefix/substring bypasses). */
+    assert(picco_opds_url_allowed("https://example.com/opds"));
+    assert(picco_opds_url_allowed("http://192.168.1.5:8080/opds"));
+    assert(picco_opds_url_allowed("http://10.0.0.9/opds"));
+    assert(picco_opds_url_allowed("http://172.16.0.9/opds"));
+    assert(picco_opds_url_allowed("http://172.31.255.1/opds"));
+    assert(picco_opds_url_allowed("http://nas.local:8080/opds"));
+    assert(picco_opds_url_allowed("http://localhost:8080/opds"));
+    assert(!picco_opds_url_allowed("http://evil.com/.local"));
+    assert(!picco_opds_url_allowed("http://foo.local.evil.com/opds"));
+    assert(!picco_opds_url_allowed("http://192.168.1.1@evil.com/opds"));
+    assert(!picco_opds_url_allowed("http://localhost@evil.com/opds"));
+    assert(!picco_opds_url_allowed("https://user@example.com/opds"));
+    assert(!picco_opds_url_allowed("http://192.168.evil.com/opds"));
+    assert(!picco_opds_url_allowed("http://172.32.0.1/opds"));
+    assert(!picco_opds_url_allowed("http://172.15.0.1/opds"));
+    assert(!picco_opds_url_allowed("http://8.8.8.8/opds"));
+    assert(!picco_opds_url_allowed("http://example.com/opds"));
+    assert(!picco_opds_url_allowed("http://192.168.1.256/opds"));
+    assert(!picco_opds_url_allowed("http://192.168.1/opds"));
     /* Download ext from path suffix only. */
     assert(!strcmp(picco_opds_download_ext("https://h/a.PDF?x=.epub"), "pdf"));
     assert(!strcmp(picco_opds_download_ext("https://h/a.cbz#frag"), "cbz"));

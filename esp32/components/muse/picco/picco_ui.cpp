@@ -2357,8 +2357,25 @@ static int reddit_first_budget(void)
  * from segments (comment + line slice); page 0 shares space
  * with the post body, later pages are comments only. */
 struct RedditSeg { int ci; int line0; int lines; int page; };
-#define REDDIT_MAX_SEGS 320
-static EXT_RAM_BSS_ATTR RedditSeg s_reddit_segs[REDDIT_MAX_SEGS];
+/* Segments grow in PSRAM: 100 long comments (or newline-heavy
+ * ones) need far more than the old fixed 320, and pages past the
+ * cap rendered blank while Next kept walking through them. */
+static RedditSeg *s_reddit_segs = nullptr;
+static int s_reddit_segs_cap = 0;
+static bool reddit_seg_push(int *n, RedditSeg seg)
+{
+    if (*n >= s_reddit_segs_cap) {
+        int cap = s_reddit_segs_cap ? s_reddit_segs_cap * 2 : 320;
+        RedditSeg *grown = (RedditSeg *)heap_caps_realloc(
+            s_reddit_segs, sizeof(RedditSeg) * (size_t)cap,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!grown) return false;
+        s_reddit_segs = grown;
+        s_reddit_segs_cap = cap;
+    }
+    s_reddit_segs[(*n)++] = seg;
+    return true;
+}
 
 static int reddit_build_segs(int *n_segs)
 {
@@ -2385,9 +2402,10 @@ static int reddit_build_segs(int *n_segs)
             if (avail < 1) avail = 1;
             int take = total - line0;
             if (take > avail) take = avail;
-            if (*n_segs < REDDIT_MAX_SEGS) {
-                s_reddit_segs[*n_segs] = {ci, line0, take, page};
-                (*n_segs)++;
+            if (!reddit_seg_push(n_segs, {ci, line0, take, page})) {
+                /* PSRAM exhausted: stop at the last stored page
+                 * rather than advertising blank pages beyond it. */
+                return *n_segs ? s_reddit_segs[*n_segs - 1].page + 1 : 1;
             }
             used += 26 + take * lh + 16;
             line0 += take;

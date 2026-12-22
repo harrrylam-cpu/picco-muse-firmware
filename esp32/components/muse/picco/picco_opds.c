@@ -111,13 +111,10 @@ void picco_opds_init(void)
                 char *bar2 = strchr(url, '|');
                 char *tmpl = NULL;
                 if (bar2) { *bar2 = '\0'; tmpl = bar2 + 1; }
-                bool https = strncasecmp(url, "https://", 8) == 0;
-                bool lan = strncasecmp(url, "http://192.168.", 15) == 0 ||
-                           strncasecmp(url, "http://10.", 10) == 0 ||
-                           strncasecmp(url, "http://172.", 11) == 0 ||
-                           strncasecmp(url, "http://localhost", 16) == 0 ||
-                           strstr(url, ".local") != NULL;
-                if (!https && !lan) { s_sources_bad++; continue; }
+                if (!picco_opds_url_allowed(url)) {
+                    s_sources_bad++;
+                    continue;
+                }
                 if (!picco_opds_add_server(t, url,
                                            tmpl && tmpl[0] ? tmpl : NULL))
                     s_sources_bad++;
@@ -158,7 +155,7 @@ void picco_opds_init(void)
                     if (cJSON_IsString(ur)) {
                         if (cJSON_IsString(tm) && tm->valuestring[0] &&
                             strlen(tm->valuestring) < sizeof(s_servers[0].search_tmpl) &&
-                            picco_opds_url_ok(tm->valuestring) &&
+                            picco_opds_url_allowed(tm->valuestring) &&
                             strstr(tm->valuestring, "{q}")) {
                             strlcpy(s_servers[s_server_count].search_tmpl,
                                     tm->valuestring,
@@ -173,7 +170,7 @@ void picco_opds_init(void)
                     }
                     if (cJSON_IsString(nm) && cJSON_IsString(ur) && tmpl_ok &&
                         strlen(ur->valuestring) < sizeof(s_servers[0].url) &&
-                        picco_opds_url_ok(ur->valuestring)) {
+                        picco_opds_url_allowed(ur->valuestring)) {
                         bool dup = false;
                         for (int k = 0; k < s_server_count; k++)
                             if (!strcmp(s_servers[k].url, ur->valuestring))
@@ -199,10 +196,10 @@ bool picco_opds_add_server(const char *name, const char *url, const char *search
 {
     if (!name || !url || !url[0] || s_server_count >= PICCO_OPDS_MAX_SERVERS) return false;
     /* Skip over-long URLs rather than truncating into a wrong host/path. */
-    if (strlen(url) >= sizeof(s_servers[0].url) || !picco_opds_url_ok(url)) return false;
+    if (strlen(url) >= sizeof(s_servers[0].url) || !picco_opds_url_allowed(url)) return false;
     if (search_tmpl && search_tmpl[0] &&
         (strlen(search_tmpl) >= sizeof(s_servers[0].search_tmpl) ||
-         !picco_opds_url_ok(search_tmpl) || !strstr(search_tmpl, "{q}")))
+         !picco_opds_url_allowed(search_tmpl) || !strstr(search_tmpl, "{q}")))
         return false;   /* no {q}: search would hit the wrong URL */
     for (int i = 0; i < s_server_count; ++i) {
         if (strcmp(s_servers[i].url, url) == 0) return false;   /* already there */
