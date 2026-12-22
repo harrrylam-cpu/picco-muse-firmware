@@ -1618,3 +1618,31 @@ class DashNewsDoomscrollTest(unittest.TestCase):
                        "No title-only page", "s_news_append_pending",
                        "next 25 article doomscroll batch", "news_grid_action"):
             self.assertIn(needle, ui)
+
+
+class ResponsivenessQuickWinsTest(unittest.TestCase):
+    def test_dirty_only_pause_and_ui_state_coalesce(self):
+        # Home/sleep used to run ~39 game pause-saves (NVS commits for
+        # games Harry never opened) plus a full save_ui_state commit on
+        # every navigation, even when nothing changed.
+        self.assertIn("pause_current_game();", UI)
+        self.assertNotIn("tetris_pause(); hop_pause();", UI)
+        self.assertIn("s_ui_written_valid", UI)
+        self.assertIn("ui_snap_equal(w, s_ui_written)", UI)
+
+    def test_wake_boot_single_frame(self):
+        # Wake-from-sleep: one static splash frame, not 5 animation
+        # frames at 250 ms. Cold boot keeps its animation.
+        self.assertIn("s_boot_frames = s_waking ? 1 : 6;", UI)
+
+    def test_comics_busy_released_at_publish(self):
+        # Strip shown -> busy clears before the next-strip prefetch;
+        # a tap during prefetch takes over the heavy claim instead of
+        # a "still loading" toast.
+        self.assertIn("s_comic_prefetch_phase", UI)
+        self.assertIn("comic_prefetch_takeover()", UI)
+
+    def test_perf_timing_logged(self):
+        self.assertIn("perf tap->present", EINK_UI)
+        self.assertIn("perf page-turn settle", UI)
+        self.assertIn("perf wake->interactive", UI)

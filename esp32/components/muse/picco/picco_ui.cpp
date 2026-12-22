@@ -383,6 +383,7 @@ static bool s_series_new[PICCO_LIST_MAX];     /* new chapter since last open */
 static int s_last_tap_x = 240, s_last_tap_y = 400;  /* finger coords (note_tap) */
 static int s_turn_frame = PICCO_QOL_TURN_FRAMES, s_turn_dir = 1;
 static int64_t s_turn_next_us = 0;
+static EXT_RAM_BSS_ATTR int64_t s_perf_turn_us;  /* page-turn start, for settle log */
 static char s_resume_app[96];                 /* app path/type to reopen */
 static char s_current_app_id[48];             /* hub child / app actually up */
 static HubPage s_current_sub_return = HUB_APPS;
@@ -808,6 +809,20 @@ static int s_comic_prev_at = 0;       /* at before the last publish */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
+/* Prefetch phase after a strip publishes: busy clears at publish so
+ * a tap isn't refused while the next strip warms, but the heavy
+ * claim stays held through the prefetch (no concurrent TLS). A tap
+ * in that window takes the claim over (phase 1 -> 2) and its load
+ * queues on the comics mutex behind the prefetch; the prefetch
+ * worker then must not release the claim the tap now owns. */
+static volatile int s_comic_prefetch_phase = 0;  /* 0 none, 1 prefetching, 2 taken over */
+static bool comic_prefetch_takeover(void)
+{
+    int expect = 1;
+    return __atomic_compare_exchange_n(&s_comic_prefetch_phase, &expect, 2,
+                                       false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE);
+}
 static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC, 2+ feed sources */
 static bool s_comic_src_loaded = false;
 static bool s_comic_src_dirty = false; /* toggled, save failed: RAM
@@ -3158,6 +3173,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
+static void pause_current_game(void);  /* dirty-only game pause-save */
 static void go_home(void);
 static void endcard_action(int row);
 static void endcard_show(bool manga);
@@ -3699,6 +3715,24 @@ struct UiSnap {
 };
 static bool s_ui_no_save = false;
 static UiSnap s_ui_snap;
+/* Last snapshot actually committed + its page: save_ui_state runs on
+ * every navigation, but most navigations change nothing it stores.
+ * Skip the ~19-key NVS commit when page+snapshot are unchanged
+ * (epoch excluded: it only stamps the write). */
+static EXT_RAM_BSS_ATTR UiSnap s_ui_written;  /* PSRAM: internal BSS budget */
+static int s_ui_written_page = -1;
+static bool s_ui_written_valid = false;
+static bool ui_snap_equal(const UiSnap &a, const UiSnap &b)
+{
+    return a.lib == b.lib && strcmp(a.dir, b.dir) == 0 &&
+           a.lfocus == b.lfocus && a.hfocus == b.hfocus &&
+           strcmp(a.doc, b.doc) == 0 && strcmp(a.title, b.title) == 0 &&
+           a.manga == b.manga && a.mpage == b.mpage && a.pct == b.pct &&
+           a.left == b.left && a.fl == b.fl &&
+           strcmp(a.app, b.app) == 0 && a.subret == b.subret &&
+           a.bview == b.bview && a.bhide == b.bhide &&
+           a.mhide == b.mhide && a.mcomp == b.mcomp;
+}
 
 static UiSnap ui_snap_current(void)
 {
@@ -3815,6 +3849,9 @@ static void save_ui_state(void)
         s_ui_no_save = false;
         ESP_LOGI("picco.hub", "resume state read back; merged");
     }
+    if (s_ui_written_valid && s_ui_written_page == (int)p &&
+        ui_snap_equal(w, s_ui_written))
+        return;   /* nothing stored changed: no NVS commit */
     nvs_handle_t h;
     if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, "page", (uint8_t)p);
@@ -3838,7 +3875,11 @@ static void save_ui_state(void)
     nvs_set_u8(h, "bhide", w.bhide);
     nvs_set_u8(h, "mhide", w.mhide);
     nvs_set_u8(h, "mcomp", w.mcomp);
-    nvs_commit(h);
+    if (nvs_commit(h) == ESP_OK) {
+        s_ui_written = w;
+        s_ui_written_page = (int)p;
+        s_ui_written_valid = true;
+    }
     nvs_close(h);
 }
 
@@ -6069,12 +6110,29 @@ static void comic_worker(void *arg)
                 sizeof(s_comic_status));
     }
     request_draw();
-    if (prefetch) picco_comics_prefetch(prefetch);
-    if (prefetch_feed >= 0)
-        picco_feed_comic_prefetch(prefetch_feed, prefetch_index);
-    picco_heavy_release(PICCO_HEAVY_COMICS);
-    s_comic_busy = false;
-    request_draw();
+    if (prefetch || prefetch_feed >= 0) {
+        /* Strip is on screen: release busy now, prefetch after.
+         * Heavy claim held through the prefetch unless a tap takes
+         * it over (see s_comic_prefetch_phase). */
+        __atomic_store_n(&s_comic_prefetch_phase, 1, __ATOMIC_RELEASE);
+        s_comic_busy = false;
+        request_draw();
+        if (prefetch) picco_comics_prefetch(prefetch);
+        if (prefetch_feed >= 0)
+            picco_feed_comic_prefetch(prefetch_feed, prefetch_index);
+        int expect = 1;
+        if (__atomic_compare_exchange_n(&s_comic_prefetch_phase, &expect, 0,
+                                        false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            picco_heavy_release(PICCO_HEAVY_COMICS);
+        else
+            __atomic_store_n(&s_comic_prefetch_phase, 0, __ATOMIC_RELEASE);
+            /* taken over: the tap's worker owns + releases the claim */
+    } else {
+        picco_heavy_release(PICCO_HEAVY_COMICS);
+        s_comic_busy = false;
+        request_draw();
+    }
     picco_task_exit();
 }
 
@@ -6084,18 +6142,24 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
         toast("Still loading the comic");
         return false;
     }
+    /* Prefetch window: strip already shown, next strip warming under
+     * the heavy claim. Take the claim over instead of refusing the
+     * tap; the load queues on the comics mutex behind the prefetch
+     * (and is a cache hit when Harry tapped toward it). */
+    bool took_over = comic_prefetch_takeover();
     /* No self-match: busy is checked above, so a "Comics" busy report
      * here means another comics job (e.g. offline prefetch) owns it. */
-    if (!heavy_gate(nullptr)) return false;
+    if (!took_over && !heavy_gate(nullptr)) return false;
     if (!picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         strlcpy(s_comic_status,
                 "Comics cache on the microSD - insert it / turn USB drive off",
                 sizeof(s_comic_status));
+        if (took_over) picco_heavy_release(PICCO_HEAVY_COMICS);
         request_draw();
         return false;
     }
-    if (!picco_heavy_claim(PICCO_HEAVY_COMICS)) {
+    if (!took_over && !picco_heavy_claim(PICCO_HEAVY_COMICS)) {
         toast("Busy: try again in a bit");
         return false;
     }
@@ -7992,6 +8056,11 @@ static int64_t s_net_hint_at_us = 0;   /* when to say "no Wi-Fi" if it's still o
 
 static void finish_boot(void)
 {
+    /* Wake is a reboot, so esp_timer here is wake->interactive
+     * (cold boot logs the same number; wakeup cause tells them
+     * apart in the log). One line per boot, into the log ring. */
+    ESP_LOGI("picco.perf", "perf wake->interactive %d ms (waking=%d)",
+             (int)(esp_timer_get_time() / 1000), s_waking ? 1 : 0);
     s_page = s_resume_page;
     s_waking = false;
     navigation_changed();
@@ -18755,7 +18824,7 @@ static void begin_sleep(void)
     }
     s_quick = false;
     s_endcard = false;
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();   /* gravity never runs under the sleep screen */
+    pause_current_game();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     words_save_stars();  /* stars since the last multiple of 10 */
     says_save_best();    /* a mid-level best survives the night */
@@ -19058,6 +19127,7 @@ static void reader_turn(int dir)
     } else picco_reader_prev_page(s_last_page_chars);
     s_reader_wait_mode = 0;
     s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
+    s_perf_turn_us = esp_timer_get_time();
     request_draw();
 }
 
@@ -19691,6 +19761,7 @@ static void manga_turn(int dir)
     show_manga_page(np);
     s_manga_page_saved = np;
     s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
+    s_perf_turn_us = esp_timer_get_time();
 }
 
 /* The manga footer slider: 40 tap steps across the whole chapter. */
@@ -47752,7 +47823,7 @@ static void go_back(void)
                s_page == HUB_GLASSES) {   /* Apps tiles: Back = Apps/hub */
         if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
-        tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();
+        pause_current_game();
         s_words_anim = 0;   /* no celebrate frame lands on Apps */
         words_save_stars();
         says_save_best();
@@ -47882,6 +47953,63 @@ static void go_back(void)
 
 static void on_back(const freeink::ui::ActionEvent &, void *) { go_back(); }
 
+/* Dirty-only pause-save (responsiveness audit 2026-12-21): Home,
+ * Back, sleep and Settings used to run all ~39 game pause-saves,
+ * most opening+committing NVS for games Harry never opened this
+ * boot. Only the game on screen can have unsaved state: every
+ * other game was pause-saved when he left it, and game ticks are
+ * page-gated, so nothing mutates in the background. Casino saves
+ * all ten (shared bankroll) but only from a casino page. */
+static void pause_current_game(void)
+{
+    switch (s_page) {
+    case HUB_TETRIS: tetris_pause(); break;
+    case HUB_HOP: hop_pause(); break;
+    case HUB_MINE: mine_pause(); break;
+    case HUB_2048: g2048_pause(); break;
+    case HUB_SOL: sol_pause(); break;
+    case HUB_CHESS: chess_pause(); break;
+    case HUB_CHECKERS: checkers_pause(); break;
+    case HUB_C4: c4_pause(); break;
+    case HUB_TTT: ttt_pause(); break;
+    case HUB_WD: wd_pause(); break;
+    case HUB_XW: xw_pause(); break;
+    case HUB_SUD: sud_pause(); break;
+    case HUB_HM: hm_pause(); break;
+    case HUB_MM: mm_pause(); break;
+    case HUB_CLIMB: climb_pause(); break;
+    case HUB_BUBBLE: bubble_pause(); break;
+    case HUB_BOMBER: bomber_pause(); break;
+    case HUB_BIG2: big2_pause(); break;
+    case HUB_MJ: mj_pause(); break;
+    case HUB_EST: est_pause(); break;
+    case HUB_REV: rev_pause(); break;
+    case HUB_M3: m3_pause(); break;
+    case HUB_PIANO: pn_pause(); break;
+    case HUB_BC: bc_pause(); break;
+    case HUB_TG: tg_pause(); break;
+    case HUB_SLIDE: sld_pause(); break;
+    case HUB_BLK: blk_pause(); break;
+    case HUB_PENT: pent_pause(); break;
+    case HUB_HU: hu_pause(); break;
+    case HUB_SPIRE: spire_pause(); break;
+    case HUB_PIPE: pipe_pause(); break;
+    case HUB_FLOW: flow_pause(); break;
+    case HUB_WT: wt_pause(); break;
+    case HUB_BRAIN: brain_pause(); break;
+    case HUB_HEX: hex_pause(); break;
+    case HUB_FACTORY: fac_pause(); break;
+    case HUB_STREET: st_pause(); break;
+    case HUB_COURT: ct_pause(); break;
+    case HUB_PACKS: pk_pause(); break;
+    case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE:
+    case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR:
+    case HUB_KN: case HUB_BG: case HUB_SC:
+        casino_pause(); break;
+    default: break;
+    }
+}
+
 static void go_home(void)
 {
     if (open_escape(true)) return;   /* Home cancels the landing */
@@ -47910,7 +48038,7 @@ static void go_home(void)
         s_living_wake = false;
         muse_state_set_asleep(false);
     }
-    tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause();
+    pause_current_game();
     words_save_stars();
     says_save_best();
     cantonese_save();
@@ -49257,7 +49385,7 @@ void picco_hub_setup(App &app)
     /* Boot (or deep-sleep wake) animation, then the screen you left.
      * Safe mode skips the animation and lands on its escape page. */
     s_waking = esp_sleep_get_wakeup_causes() != 0;
-    s_boot_frames = s_waking ? 5 : 6;
+    s_boot_frames = s_waking ? 1 : 6;  /* wake: one static splash, no 1.25 s animation floor; cold boot keeps it */
     s_boot_frame = 0;
     s_page = safe ? HUB_SAFE : HUB_BOOT;
     if (safe) picco_eink_force_clean_next();
@@ -49455,7 +49583,7 @@ void picco_hub_go_home(void)
     }
     go_home();
 }
-void picco_hub_set_active(bool active) { if (!active) { tetris_pause(); hop_pause(); mine_pause(); g2048_pause(); sol_pause(); chess_pause(); checkers_pause(); c4_pause(); ttt_pause(); wd_pause(); xw_pause(); sud_pause(); hm_pause(); mm_pause(); climb_pause(); bubble_pause(); bomber_pause(); big2_pause(); mj_pause(); est_pause(); rev_pause(); m3_pause(); pn_pause(); bc_pause(); tg_pause(); sld_pause(); blk_pause(); pent_pause(); hu_pause(); spire_pause(); pipe_pause(); flow_pause(); wt_pause(); brain_pause(); hex_pause(); fac_pause(); st_pause(); ct_pause(); pk_pause(); casino_pause(); } s_active = active; navigation_changed(); request_draw(); }
+void picco_hub_set_active(bool active) { if (!active) { pause_current_game(); } s_active = active; navigation_changed(); request_draw(); }
 bool picco_hub_typing(void) { return s_active && s_page == HUB_KEYBOARD; }
 
 bool picco_hub_keyboard_changed(void)
@@ -51022,6 +51150,13 @@ bool picco_hub_tick(void)
         esp_timer_get_time() >= s_turn_next_us) {
         s_turn_frame++;
         s_turn_next_us = esp_timer_get_time() + 120000;
+        if (s_turn_frame >= PICCO_QOL_TURN_FRAMES && s_perf_turn_us) {
+            /* Last fold frame requested; present lands ~one fast
+             * refresh after this. One line per turn. */
+            ESP_LOGI("picco.perf", "perf page-turn settle %d ms",
+                     (int)((esp_timer_get_time() - s_perf_turn_us) / 1000));
+            s_perf_turn_us = 0;
+        }
         request_draw();
         return true;
     }

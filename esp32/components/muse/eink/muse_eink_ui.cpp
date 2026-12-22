@@ -112,6 +112,11 @@ static int s_fast_count;
 static std::atomic<bool> s_need_clean{true};
 static std::atomic<bool> s_landscape{};
 static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
+/* Perf instrumentation (responsiveness audit): tap release time +
+ * route duration, logged once when the resulting frame presents.
+ * UI task only; no per-frame spam. */
+static EXT_RAM_BSS_ATTR int64_t s_perf_tap_us;
+static int s_perf_route_ms = 0;
 
 /* The layout, worked out as muse_ui.c does for the full layout. */
 static int s_canvas_px, s_dy, s_big_y;
@@ -984,6 +989,12 @@ static void draw(const InputSnapshot &input)
         }
         present();
     }
+    if (s_perf_tap_us) {
+        ESP_LOGI("picco.perf", "perf tap->present %d ms (route %d ms)",
+                 (int)((esp_timer_get_time() - s_perf_tap_us) / 1000),
+                 s_perf_route_ms);
+        s_perf_tap_us = 0;
+    }
     /* Input sampled during a page refresh still belongs to the old page. */
     if (epoch == s_navigation_epoch.load()) s_presented_epoch = epoch;
 }
@@ -1116,7 +1127,10 @@ static void handle_touch(void)
         #if CONFIG_MUSE_PICCO_HUB
         muse_eink::picco_hub_note_tap(in.touchX, in.touchY);
 #endif
+        int64_t route_t0 = esp_timer_get_time();
         bool routed = static_cast<bool>(g_app->route(in));   /* ActionEvent: explicit bool */
+        s_perf_tap_us = e.time_us;
+        s_perf_route_ms = (int)((esp_timer_get_time() - route_t0) / 1000);
         ESP_LOGI("muse_eink", "tap %d,%d%s -> %s", in.touchX, in.touchY, in.longPress ? " (long)" : "",
                  routed ? "handled" : "nothing there");
         if (routed) {
