@@ -146,6 +146,10 @@ static void pin_write_cb(void *a)
     if (t->err != ESP_OK) return;
     t->err = t->version[0] ? nvs_set_str(h, "pin", t->version)
                            : nvs_erase_key(h, "pin");
+    if (t->err == ESP_ERR_NVS_TYPE_MISMATCH && t->version[0]) {
+        t->err = nvs_erase_key(h, "pin");
+        if (t->err == ESP_OK) t->err = nvs_set_str(h, "pin", t->version);
+    }
     if (t->err == ESP_ERR_NVS_NOT_FOUND && !t->version[0]) t->err = ESP_OK;
     if (t->err == ESP_OK) t->err = nvs_commit(h);
     nvs_close(h);
@@ -394,6 +398,11 @@ static void repo_write_cb(void *a)
     t->err = nvs_open("picco", NVS_READWRITE, &h);
     if (t->err != ESP_OK) return;
     t->err = nvs_set_str(h, "update_repo", t->repo);
+    if (t->err == ESP_ERR_NVS_TYPE_MISMATCH) {
+        t->err = nvs_erase_key(h, "update_repo");
+        if (t->err == ESP_OK)
+            t->err = nvs_set_str(h, "update_repo", t->repo);
+    }
     if (t->err == ESP_OK) t->err = nvs_commit(h);
     nvs_close(h);
 }

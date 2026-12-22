@@ -344,6 +344,23 @@ int main(void)
         CHECK(strcmp(items[2].title,
                      "Tom & Jerry \xe2\x80\x94 pals") == 0);
     }
+    {   /* Feb 30 is undated, never a cache stem that vanishes */
+        const char *bad =
+            "<rss><channel><item><title>X</title>"
+            "<link>https://example.com/x</link>"
+            "<pubDate>2026-02-30T00:00:00Z</pubDate></item>"
+            "<item><title>Y</title>"
+            "<link>https://example.com/y</link>"
+            "<pubDate>Sun, 30 Feb 2026 00:00:00 GMT</pubDate></item>"
+            "<item><title>Z</title>"
+            "<link>https://example.com/z</link>"
+            "<pubDate>2024-02-29T00:00:00Z</pubDate></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[4];
+        CHECK(picco_comics_feed_parse(bad, items, 4) == 3);
+        CHECK(items[0].year == 0 && items[1].year == 0);
+        CHECK(items[2].year == 2024 && items[2].day == 29);
+    }
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
 

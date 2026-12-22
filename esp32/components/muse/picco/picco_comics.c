@@ -461,6 +461,16 @@ static bool attr_value(const char *s, const char *e, const char *name,
     return false;
 }
 
+static bool feed_date_valid(int y, int m, int d)
+{
+    static const int mdays[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (y < 1991 || m < 1 || m > 12 || d < 1) return false;
+    int maxd = mdays[m - 1];
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
+        maxd = 29;
+    return d <= maxd;
+}
+
 static void parse_feed_date(const char *text, int *y, int *m, int *d)
 {
     static const char *months[] = { "Jan","Feb","Mar","Apr","May","Jun",
@@ -468,7 +478,7 @@ static void parse_feed_date(const char *text, int *y, int *m, int *d)
     *y = *m = *d = 0;
     int a, b, c;
     if (sscanf(text, "%d-%d-%d", &a, &b, &c) == 3 &&
-        a > 1990 && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
+        feed_date_valid(a, b, c)) {
         *y = a; *m = b; *d = c;   /* ISO: 2026-09-24T... */
         return;
     }
@@ -483,8 +493,10 @@ static void parse_feed_date(const char *text, int *y, int *m, int *d)
             const char *day_end = q;
             while (q > text && q[-1] >= '0' && q[-1] <= '9') q--;
             if (q == day_end) q = p;
-            if (q < p && sscanf(q, "%d", &b) == 1 && b >= 1 && b <= 31)
+            if (q < p && sscanf(q, "%d", &b) == 1 &&
+                feed_date_valid(a, i + 1, b))
                 *d = b;
+            else { *y = *m = *d = 0; }   /* Feb 30: undated */
             return;
         }
     }
@@ -1907,7 +1919,7 @@ static void feed_stem(const picco_comic_feed_item_t *it,
                       char *out, size_t cap)
 {
     int y = it->year, m = it->month, d = it->day;
-    if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) {
+    if (y > 2100 || !feed_date_valid(y, m, d) || y < 2000) {
         y = 2100; m = 1; d = 1;   /* undated: sorts newest, still valid */
     }
     snprintf(out, cap, "%04d%02d%02d-%08x", y, m, d,
