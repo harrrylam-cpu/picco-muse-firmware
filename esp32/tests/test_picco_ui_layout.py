@@ -991,6 +991,18 @@ class BugBundleTest(unittest.TestCase):
         self.assertIn('".jpg.part"', prune)
         self.assertIn('".jpeg.part"', prune)
 
+    def test_feed_cached_oldest_keeps_previous(self):
+        # feed rc 1 means "undecodable, auto-skip" in comic_worker;
+        # the offline oldest-on-card end must return -1 (keep the
+        # previous strip), like the online oldest-in-feed end, or
+        # doomscrolling offline to the end publishes a blank comic.
+        comics = (ROOT / "components/muse/picco/picco_comics.c").read_text()
+        cached = comics[comics.index("static int feed_load_cached"):]
+        cached = cached[:cached.index("\n}\n")]
+        oldest = cached[cached.index("That's the oldest"):]
+        self.assertIn("return -1;", oldest[:200])
+        self.assertNotIn("return 1;", oldest[:200])
+
     def test_api_lock_cards_cached_only(self):
         # Cards join rotation only from SD cache; fetching is gated.
         self.assertIn("picco_apicards_read(ac.api", UI)

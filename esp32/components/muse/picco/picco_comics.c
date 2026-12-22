@@ -1972,7 +1972,7 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
         if (err && err_cap)
             snprintf(err, err_cap, "That's the oldest %s on the card",
                      picco_comics_feed_name(feed));
-        return 1;
+        return -1;   /* keep previous strip; rc 1 means undecodable */
     }
     bool is_image = false;
     picco_comics_smbc_name(names[index], &is_image,
@@ -2017,9 +2017,13 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         /* No network/feed: cached strips still doomscroll. */
         char net_err[96];
         strlcpy(net_err, err && err[0] ? err : "", sizeof(net_err));
+        if (err && err_cap) err[0] = '\0';
         int rc = feed_load_cached(feed, index, out, img_path, img_cap,
                                   err, err_cap);
-        if (rc < 0) comics_err(err, err_cap, net_err);
+        /* No cache at all: surface the network error. A cached-path
+         * error (oldest on card) is the one Harry needs. */
+        if (rc < 0 && !(err && err[0]))
+            comics_err(err, err_cap, net_err);
         return rc;
     }
     out->total = n;
