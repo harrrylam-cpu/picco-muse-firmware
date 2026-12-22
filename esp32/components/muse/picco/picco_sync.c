@@ -1749,7 +1749,10 @@ static void sync_task(void *arg)
                      ", %d failed - tap Sync to retry", s_dl_failed_any);
     }
     else snprintf(done, sizeof(done), "Up to date, %d files", s_status.total);
-    finish(true, done);
+    /* An empty full manifest is a broken script reply, not a sync:
+     * finish not-ok so last_sync/healthy-bless are not stamped and
+     * the next wake retries instead of trusting freshness. */
+    finish(!(s_status.total == 0 && !s_item_prefix[0]), done);
 }
 
 static esp_err_t start_sync(bool automatic,

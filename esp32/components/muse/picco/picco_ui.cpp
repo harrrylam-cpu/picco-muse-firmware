@@ -17762,9 +17762,14 @@ static void draw_draft_save(void)
 {
     /* Unsaved canvas survives sleep/Home/reboot: draft file is
      * hidden from the gallery scan (name is not draw-*.pdr). */
-    if (!s_draw_bits || !s_draw_dirty ||
-        picco_draw_ink_count(s_draw_bits) == 0 || !picco_sd_mounted())
+    if (!s_draw_bits || !s_draw_dirty || !picco_sd_mounted() ||
+        picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
         return;
+    if (picco_draw_ink_count(s_draw_bits) == 0) {
+        /* Erased to blank: the stale draft must not resurrect. */
+        remove("/sdcard/drawings/.draft.pdr");
+        return;
+    }
     mkdir("/sdcard/drawings", 0777);
     uint8_t *out = (uint8_t *)heap_caps_malloc(
         PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
@@ -17817,6 +17822,9 @@ static void draw_save(void)
     if (picco_draw_ink_count(s_draw_bits) == 0) {
         toast("Draw something first");
         return;
+    }
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject it first"); return;
     }
     if (!picco_sd_mounted()) { toast(picco_sd_unavailable_toast(picco_sd_state_now())); return; }
     mkdir("/sdcard/drawings", 0777);
@@ -17884,6 +17892,10 @@ static void draw_load(const char *name)
     if (read_ok && picco_draw_parse(buf, got, s_draw_bits)) {
         s_draw_gallery = false;
         s_draw_dirty = false;
+        /* Loaded drawing replaces the draft: stale draft must not
+         * resurrect over it later. */
+        if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF)
+            remove("/sdcard/drawings/.draft.pdr");
         s_draw_last_x = -1;
         s_draw_load_armed[0] = '\0';
         toast("Loaded - keep drawing!");
@@ -17934,6 +17946,12 @@ static void draw_action(int row)
     case 2: s_draw_pen = 7; s_draw_erase = false; break;
     case 3: s_draw_erase = !s_draw_erase; break;
     case 4:   /* Clear: two-tap, an accidental tap lost the drawing */
+        if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+            /* Draft delete would fail on the host-owned card and the
+             * cleared drawing would resurrect from the draft. */
+            toast("USB drive is on: eject it first");
+            break;
+        }
         if (!s_draw_bits || picco_draw_ink_count(s_draw_bits) == 0) {
             s_draw_dirty = false;
             toast("Already a fresh page");
@@ -20397,6 +20415,16 @@ static void render_sleep(Screen &screen)
     }
 }
 
+/* A trial build that deep-sleeps unblessed is reverted by the
+ * bootloader at the sleep wake (PENDING_VERIFY), then the old build
+ * reinstalls it next wake — a rollback loop. Reaching a clean sleep
+ * (boot + UI + writers done) proves the build enough; bless here.
+ * Safe mode never blesses. */
+static void bless_before_sleep(void)
+{
+    if (!picco_safemode_active()) picco_update_mark_healthy();
+}
+
 static void begin_sleep(void)
 {
     s_living_wake = false;   /* a manual sleep is not a quiet wake */
@@ -20428,6 +20456,7 @@ static void begin_sleep(void)
         /* "keep the page" isn't woken for sync/news - only Power, or
          * a Timer/Focus Harry set expiring. */
         picco_sleep_set_timer(clocks_next_wake_us());
+        bless_before_sleep();
         picco_enter_deep_sleep();
         return;
     }
@@ -53579,6 +53608,7 @@ static bool hub_tick_inner(void)
                 ESP_LOGW("picco.hub", "sleep: writer still busy past cap; sleeping anyway");
                 s_writer_wait_since = 0;
                 arm_sleep_timer();
+                bless_before_sleep();
                 picco_enter_deep_sleep();
             }
             if (waited > cap_us) picco_sync_stop();
@@ -53606,6 +53636,7 @@ static bool hub_tick_inner(void)
             news_save_state_flush();
             picco_safemode_clean_sleep();   /* quiet-wake sleep is clean too (no-op in safe mode) */
             arm_sleep_timer();
+            bless_before_sleep();
             picco_enter_deep_sleep();
         }
         return false;
@@ -53940,11 +53971,11 @@ static bool hub_tick_inner(void)
      * appends behind. 3-minute cooldown between attempts so a
      * failing/offline dash is never hammered; opening Dash News
      * itself never waits on this. Battery: plugged or >50%. */
-    if (s_active && !s_news_state_loaded) {
+    if (s_active && !s_news_state_loaded && !picco_safemode_active()) {
         static bool s_news_load_tried = false;
         if (!s_news_load_tried) { s_news_load_tried = true; news_load_state(); }
     }
-    if (s_active && !s_sleeping && !news_themed() &&
+    if (s_active && !s_sleeping && !news_themed() && !picco_safemode_active() &&
         s_news_state_loaded && s_news_archive && s_news_archive[0] &&
         !s_news_prepend_pending && !s_news_append_pending &&
         (news_archive_count() < PICCO_NEWS_MAX_ARTICLES ||

@@ -869,6 +869,24 @@ class MangaDexTest(unittest.TestCase):
 
 
 class ButtonOverlapTest(unittest.TestCase):
+    def test_drawpad_draft_usb_and_stale_guards(self):
+        # Draft save/save/Clear refuse under USB drive; erase-to-blank
+        # and gallery load delete the stale draft.
+        self.assertIn("picco_usbdrive_state() != PICCO_USBDRIVE_OFF", fn_slice("draw_draft_save"))
+        self.assertIn("Erased to blank", fn_slice("draw_draft_save"))
+        self.assertIn("USB drive is on: eject it first", fn_slice("draw_save"))
+        self.assertIn("stale draft must not", fn_slice("draw_load"))
+        self.assertIn("cleared drawing would resurrect", UI)
+
+    def test_trial_blessed_before_deep_sleep(self):
+        # Every deep-sleep site blesses a trial build first (else the
+        # bootloader reverts it at the sleep wake: rollback loop),
+        # and safe mode never blesses / never auto top-ups news.
+        self.assertEqual(UI.count("bless_before_sleep();"), 3)
+        self.assertEqual(UI.count("picco_enter_deep_sleep();"), 3)
+        self.assertIn("if (!picco_safemode_active()) picco_update_mark_healthy();", UI)
+        self.assertIn("!news_themed() && !picco_safemode_active() &&", UI)
+
     def test_expanded_button_hits_do_not_overlap(self):
         # draw_button grows hits 4px horizontally (8px gaps stay
         # disjoint), 10px vertically.
