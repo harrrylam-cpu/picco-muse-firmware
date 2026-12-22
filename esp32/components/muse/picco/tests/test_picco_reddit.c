@@ -413,6 +413,18 @@ int main(void)
         CHECK(cn == 2);
         CHECK(strstr(top[0].text, "http") == NULL);
         CHECK(strstr(top[1].text, "http") == NULL);
+        /* Parenthesised URLs leave no stray ')'. */
+        static const char *PAREN =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"see [the page](https://en.wikipedia.org/wiki/Mercury_(planet)) for details\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"bare https://en.wikipedia.org/wiki/Mercury_(planet) here\","
+            "\"author\":\"ben\"}]}";
+        cn = picco_reddit_parse_gas_comments(PAREN, top, 8);
+        CHECK(cn == 2);
+        CHECK(strstr(top[0].text, "the page for details") != NULL);
+        CHECK(strchr(top[0].text, ')') == NULL);
+        CHECK(strchr(top[1].text, ')') == NULL);
     }
 
     /* Bracketed text is only a markdown link/image when the first

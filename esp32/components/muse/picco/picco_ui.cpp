@@ -11666,11 +11666,18 @@ static void render_app(Screen &screen)
                         machine = true;
                     }
                     if (dst) {
+                        *cnt = 0;   /* duplicate line replaces */
                         const char *q = p + (dst == hourly || dst == precip ? 7 : 8);
                         while (*q && q < p + ln && *cnt < (dst == hourly || dst == precip ? 24 : 14)) {
                             char *end = nullptr;
                             long v = strtol(q, &end, 10);
                             if (end == q) break;
+                            /* Corrupt weather.txt must not overflow
+                             * graph math or overdraw into text. */
+                            long lo = dst == precip ? 0 : -60;
+                            long hi = dst == precip ? 100 : 60;
+                            if (v < lo) v = lo;
+                            if (v > hi) v = hi;
                             dst[(*cnt)++] = (int)v;
                             q = *end == ',' ? end + 1 : end;
                         }

@@ -408,7 +408,16 @@ static bool strip_links(char *text)
              * and the next real link in the comment. */
             const char *close = strchr(p, ']');
             if (close && close[1] == '(') {
-                const char *end = strchr(close, ')');
+                /* Balance parens: Wikipedia .../Mercury_(planet)
+                 * must not leave a stray ')' behind. */
+                const char *end = close + 1;
+                int depth = 0;
+                while (*end) {
+                    if (*end == '(') depth++;
+                    else if (*end == ')' && --depth == 0) break;
+                    end++;
+                }
+                if (!*end) end = NULL;
                 if (end) {
                     if (!img) {
                         const char *t = p + 1;
@@ -429,10 +438,17 @@ static bool strip_links(char *text)
             (strncmp(p, "http://", 7) == 0 ||
              strncmp(p, "https://", 8) == 0 ||
              strncmp(p, "www.", 4) == 0)) {
+            int depth = 0;
             while (*p && *p != ' ' && *p != '\n' && *p != '\t' &&
-                   *p != ')' && *p != ']' && *p != '>' &&
-                   *p != '"' && *p != '\'')
+                   *p != ']' && *p != '>' &&
+                   *p != '"' && *p != '\'') {
+                if (*p == '(') depth++;
+                else if (*p == ')') {
+                    if (depth == 0) break;
+                    depth--;
+                }
                 p++;
+            }
             continue;
         }
         out[o++] = *p++;

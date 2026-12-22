@@ -2521,3 +2521,9 @@ class ClocksRestoreTest(unittest.TestCase):
         self.assertIn("s_clk_preserved_timer_end", UI)
         self.assertIn("if (left > 180 * 60) left = 180 * 60", UI)
         self.assertIn("any_sw", UI)
+
+
+class WeatherClampTest(unittest.TestCase):
+    def test_machine_lines_clamped(self):
+        self.assertIn("duplicate line replaces", UI)
+        self.assertIn("long hi = dst == precip ? 100 : 60;", UI)

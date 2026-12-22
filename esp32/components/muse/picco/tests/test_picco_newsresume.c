@@ -211,9 +211,21 @@ int main(void)
         int dropped = -1, added = -1;
         n = picco_news_merge_roll_append(out, sizeof(out), cached, fresh,
                                          3, &dropped, &added);
-        assert(n == 3 && added == 1 && dropped == 1);
-        assert(strstr(out, "Older cached headline") == out);
+        /* Second repeats a front article: refreshed to the end. */
+        assert(n == 3 && added == 2 && dropped == 2);
+        assert(strstr(out, "Oldest cached headline") == out);
         assert(strstr(out, "Newest story headline") != NULL);
+        /* Repeat of a front article at cap refreshes, not vanishes. */
+        n = picco_news_merge_roll_append(out, sizeof(out),
+            "Alpha story headline\n- old\n\n"
+            "Bravo story headline\n- b\n\n"
+            "Charlie story headline\n- c\n",
+            "Alpha story headline\n- refreshed\n\n"
+            "Delta story headline\n- d\n",
+            3, &dropped, &added);
+        assert(n == 3 && added == 2);
+        assert(strstr(out, "refreshed") != NULL);
+        assert(strstr(out, "Delta story") != NULL);
         /* Short headline (<8 chars) bold vs plain: same identity,
          * so a repeat batch dedupes instead of doubling. */
         n = picco_news_merge(out, sizeof(out),

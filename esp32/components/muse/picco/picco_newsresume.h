@@ -591,43 +591,63 @@ static inline int picco_news_merge_roll_append(
             no++;
         }
     }
-    /* New articles that would land (deduped vs old + themselves). */
-    uint32_t new_hash[PICCO_NEWS_MAX_ARTICLES];
-    uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
-    int nk = 0;
+    /* New candidates (deduped vs themselves). Dedupe vs old must
+     * only count old articles that will be KEPT: at the cap, a
+     * repeat of a front article about to drop was deduped away
+     * and the old copy dropped -- article lost entirely. Iterate
+     * keep_old/nk (incl. byte cap) to a fixed point. */
+    uint32_t cand_hash[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t cand_len[PICCO_NEWS_MAX_ARTICLES];
+    int nc = 0;
     if (new_text) {
         const char *cur = new_text;
         picco_news_span_t span;
-        while (nk < max_articles && picco_news__next_span(&cur, &span)) {
-            if (picco_news__hash_in(old_hash, no, span.head_hash))
+        while (nc < max_articles && picco_news__next_span(&cur, &span)) {
+            if (picco_news__hash_in(cand_hash, nc, span.head_hash))
                 continue;
-            if (picco_news__hash_in(new_hash, nk, span.head_hash))
-                continue;
-            new_hash[nk] = span.head_hash;
-            new_len[nk] = span.len > 0xffffffffu ? 0xffffffffu
-                                                 : (uint32_t)span.len;
-            nk++;
+            cand_hash[nc] = span.head_hash;
+            cand_len[nc] = span.len > 0xffffffffu ? 0xffffffffu
+                                                  : (uint32_t)span.len;
+            nc++;
         }
     }
-    int keep_old = max_articles - nk;
-    if (keep_old > old_total) keep_old = old_total;
-    if (keep_old < 0) keep_old = 0;
-    /* Byte cap: drop more front articles before dropping new. */
+    uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
+    int nk = 0;
+    int keep_old = old_total < max_articles ? old_total : max_articles;
     for (;;) {
-        size_t bytes = 0;
-        int count = 0;
+        nk = 0;
         int from = no - keep_old;
         if (from < 0) from = 0;
-        for (int i = from; i < no; i++) {
-            bytes += old_len[i] + (count ? 2 : 0);
-            count++;
+        for (int i = 0; i < nc; i++) {
+            if (picco_news__hash_in(old_hash + from, no - from,
+                                    cand_hash[i]))
+                continue;
+            new_len[nk] = cand_len[i];
+            nk++;
         }
-        for (int i = 0; i < nk; i++) {
-            bytes += new_len[i] + (count ? 2 : 0);
-            count++;
+        int keep2 = max_articles - nk;
+        if (keep2 > old_total) keep2 = old_total;
+        if (keep2 < 0) keep2 = 0;
+        if (keep2 > keep_old) keep2 = keep_old;
+        /* Byte cap: drop more front articles before dropping new. */
+        for (;;) {
+            size_t bytes = 0;
+            int count = 0;
+            int f2 = no - keep2;
+            if (f2 < 0) f2 = 0;
+            for (int i = f2; i < no; i++) {
+                bytes += old_len[i] + (count ? 2 : 0);
+                count++;
+            }
+            for (int i = 0; i < nk; i++) {
+                bytes += new_len[i] + (count ? 2 : 0);
+                count++;
+            }
+            if (bytes + 1 <= cap || keep2 == 0) break;
+            keep2--;
         }
-        if (bytes + 1 <= cap || keep_old == 0) break;
-        keep_old--;
+        if (keep2 == keep_old) break;
+        keep_old = keep2;
     }
     size_t used = 0;
     int wrote_old = 0;
@@ -650,7 +670,10 @@ static inline int picco_news_merge_roll_append(
         picco_news_span_t span;
         while (wrote_new < nk &&
                picco_news__next_span(&cur, &span)) {
-            if (picco_news__hash_in(old_hash, no, span.head_hash))
+            int from = no - keep_old;
+            if (from < 0) from = 0;
+            if (picco_news__hash_in(old_hash + from, no - from,
+                                    span.head_hash))
                 continue;
             if (picco_news__hash_in(done, ndone, span.head_hash))
                 continue;
