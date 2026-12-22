@@ -2292,3 +2292,14 @@ class WeatherGraphTest(unittest.TestCase):
         self.assertIn("Next 24h temp / rain %", UI)
         self.assertIn("dash says:", UI)
         self.assertIn('"HOURLY "', UI)
+
+
+class PlayGridTest(unittest.TestCase):
+    def test_play_icon_grid_home_pin_light_settings(self):
+        self.assertIn("#define PLAY_PER_PAGE 16", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 46", UI)
+        self.assertIn('"pet", "Dash"', UI)
+        self.assertIn('"stocks", "Stocks"', UI)
+        self.assertIn("HI_PLAY", UI)
+        self.assertNotIn("HI_LIGHT", UI)
+        self.assertIn("SET_LIGHT", UI)

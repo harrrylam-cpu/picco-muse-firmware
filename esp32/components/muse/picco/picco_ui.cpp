@@ -2591,7 +2591,7 @@ enum HomeItem {
     HI_MANGADEX, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
     HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
     HI_CATALOG, HI_APPS_STORE, HI_SEARCH, HI_REDDIT,
-    HI_ASKREDDIT, HI_TIMER, HI_LIGHT, HI_WEATHER,
+    HI_ASKREDDIT, HI_TIMER, HI_PLAY, HI_WEATHER,
     /* Bottom strip (Harry): Connect Settings Sync Updates Sleep */
     HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_UPDATES, HI_SLEEP,
     HI_COUNT
@@ -2901,7 +2901,7 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 3, 0, 2, 0, 0, 0, 0};   /* Harry: Extra large, tight, narrow (locked default) */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_SYNC_PAGE, SET_UPDATES, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_SYNC_PAGE, SET_UPDATES, SET_LIGHT, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
@@ -3018,7 +3018,7 @@ static int s_set_focus = 0;
 static int s_set_group = 0;   /* Settings group: Display/Reading/Sync/About */
 static const int SET_GROUP_ROWS[4][8] = {
     {SET_SIZE, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END,
-     SET_SLEEP, SET_DARK, SET_REFRESH, -1},                /* Display */
+     SET_SLEEP, SET_DARK, SET_REFRESH, SET_LIGHT},                /* Display */
     {SET_FONT, SET_SPACING, SET_MARGINS, SET_LANDSCAPE,
      SET_ZONES, SET_ORDER, -1, -1},                        /* Reading */
     {SET_SYNC_PAGE, SET_UPDATES, SET_DIAG, -1, -1, -1, -1, -1}, /* Sync */
@@ -8273,7 +8273,7 @@ static const char *const HOME_LABELS[HI_COUNT] = {
     "MangaDex", "Books", "Manga", "Fav/Recent",
     "Dash News", "Ask", "Dash", "Comics",
     "Catalog", "Apps", "Search", "Reddit",
-    "AskReddit", "Timer", "Light", "Weather",
+    "AskReddit", "Timer", "Play", "Weather",
     "Connect", "Settings", "Sync", "Updates", "Sleep",
 };
 
@@ -11839,6 +11839,10 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
+    if (s_page == HUB_PLAY) {
+        play_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE));
+        return;
+    }
     if (s_page == HUB_LOCK && s_lock_edit) {
         lock_pick_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE));
         return;
@@ -14049,7 +14053,7 @@ static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spac
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
                                                  "Dash animation", "Diagnostics to dash", "Device settings", "Stats",
-                                                 "Sync", "Updates"};
+                                                 "Sync", "Updates", "Light"};
 
 static const char *setting_value(int row)
 {
@@ -14254,6 +14258,7 @@ static void activate_setting(int row, bool reverse)
         s_anim_failed_frame = -1;
         break;
     }
+    case SET_LIGHT: enter_page(HUB_FRONTLIGHT); return;
     case SET_STATS: s_stats_return = HUB_SETTINGS; open_stats(); return;
     case SET_SYNC_PAGE: open_sync_page(); return;
     case SET_UPDATES:
@@ -17841,8 +17846,8 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 44
-#define PLAY_PER_PAGE 7
+#define PLAY_ROW_COUNT 46
+#define PLAY_PER_PAGE 16  /* 4x4 icon grid (Harry) */
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
     {"words", "Words", "Toddler words with dash"},
@@ -17888,8 +17893,10 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"street", "Street RPG", "Train, work, spar, quests"},
     {"court", "Courtroom", "Defend 3 clients with dash"},
     {"packs", "Card Packs", "Rip packs, fill the album"},
+    {"pet", "Dash", "Your ink-drop pet"},
+    {"stocks", "Stocks", "Paper trading, top 50"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -17922,16 +17929,37 @@ static void render_hub_rows(Screen &screen, const char *title,
 }
 static void render_play(Screen &screen)
 {
+    /* Small icon grid (Harry): all games + Dash + Stocks,
+     * most-used first, unique icon + short name, 4x4 big tiles. */
+    draw_header(screen, "Play", true);
     int pages = (PLAY_ROW_COUNT + PLAY_PER_PAGE - 1) / PLAY_PER_PAGE;
     if (s_play_page < 0) s_play_page = 0;
     if (s_play_page >= pages) s_play_page = pages - 1;
     int start = s_play_page * PLAY_PER_PAGE;
-    int shown = PLAY_ROW_COUNT - start;
-    if (shown > PLAY_PER_PAGE) shown = PLAY_PER_PAGE;
-    render_hub_rows(screen, "Play", PLAY_ROWS, s_play_order, shown,
-                    start);
-    /* Pager footer: big Prev/Next, page count between. Both stay
-     * tappable at the ends (clamped) so neither is a dead tap. */
+    auto &t = screen.frame().target();
+    const int cols = 4, gap = 8, top = 76;
+    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
+    const int th = 132;
+    for (int k = 0; k < PLAY_PER_PAGE; k++) {
+        int idx = start + k;
+        if (idx >= PLAY_ROW_COUNT) break;
+        const HubRow &r = PLAY_ROWS[s_play_order[idx]];
+        Rect rect{(int16_t)(14 + (k % cols) * (tw + gap)),
+                  (int16_t)(top + (k / cols) * (th + gap)),
+                  (int16_t)tw, (int16_t)th};
+        bool f = s_keys_used && s_play_focus == idx;
+        t.fill(rect, Paint::solid(f ? Color::Black : Color::White), 12);
+        t.stroke(rect, Paint::solid(Color::Black), 2, 12);
+        draw_icon_big(screen, rect.x + (tw - 48) / 2, rect.y + 18,
+                      48, app_icon_for(r.type), f);
+        char lab[32];
+        ellipsize_to(lab, sizeof(lab), FONT_M14, r.name, (tw - 10) * 2);
+        draw_wrapped(rect.x + 5, rect.y + th - 52, tw - 10,
+                     FONT_M14, lab, 2, 0, true,
+                     f ? Color::White : Color::Black);
+        screen.frame().hit(rect, (freeink::ui::ActionId)(
+            ACT_PICCO_APP_GRID_BASE + k));
+    }
     draw_button(screen, Rect{14, 684, 150, 56}, "< Prev",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7),
                 s_play_page > 0);
@@ -18106,6 +18134,18 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "packs") == 0) {
         hub_child_used(type, "Card Packs", HUB_PLAY, "play", "Play");
         open_packs(); return true;
+    }
+    if (strcmp(type, "pet") == 0) {
+        hub_child_used(type, "Dash", HUB_PLAY, "play", "Play");
+        s_pet_return = HUB_PLAY;
+        pet_load();
+        enter_page(HUB_PET);
+        return true;
+    }
+    if (strcmp(type, "stocks") == 0) {
+        hub_child_used(type, "Stocks", HUB_PLAY, "play", "Play");
+        open_stocks();
+        return true;
     }
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
@@ -49339,7 +49379,7 @@ static void activate_tile(int idx)
     }
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
-    case HI_LIGHT: enter_page(HUB_FRONTLIGHT); break;
+    case HI_PLAY: open_play(); break;  /* pinned Home page 1, replaces Light (Harry) */
     case HI_SETTINGS:
         s_settings_return = s_quick ? s_quick_origin : before_page;
         if (s_settings_return == HUB_SETTINGS)
@@ -49408,7 +49448,7 @@ static void tile_long_press(int idx)
         request_draw();
         break;
     case HI_SETTINGS:
-    case HI_LIGHT:
+    case HI_PLAY:
         toast("Control Center");
         if (!s_quick) quick_toggle();
         request_draw();
