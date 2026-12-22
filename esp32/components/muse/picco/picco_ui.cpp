@@ -432,6 +432,32 @@ static size_t s_last_page_chars = 650;
 static bool s_last_page_valid = false;
 static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its folder, 1-based */
 
+/* A manga folder containing chapter subfolders (or .cbz
+ * chapters) is a series: browse its one ordered scroll list.
+ * Only a folder of pages itself opens as a chapter. Trying to
+ * open the series flattened every chapter into one huge scan
+ * (Harry 2026-12-22: "cant open a thing"). */
+static bool manga_dir_has_chapter_subfolders(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && !found) {
+        if (e->d_name[0] == '.') continue;
+        char child[224];
+        if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >=
+            (int)sizeof(child))
+            continue;
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) found = true;
+        else if (picco_fmt_is_cbz(child)) found = true;
+    }
+    closedir(d);
+    return found;
+}
+
 static void open_list_item(int idx);
 static bool manga_lane_view(void)
 {
@@ -4940,7 +4966,8 @@ static void open_job_run(OpenJob *job)
         for (int i = 0; i < job->cand_n; i++) {
             if (open_superseded(job)) break;
             esp_err_t err = manga_open_and_decode(
-                job, job->cands[i].path, job->cands[i].is_dir, -1);
+                job, job->cands[i].path, job->cands[i].is_dir,
+                job->sibling_dir < 0 ? 1000000 : -1);
             if (err == ESP_OK) {
                 strlcpy(job->path, job->cands[i].path,
                         sizeof(job->path));
@@ -20716,12 +20743,27 @@ static void begin_sleep(void)
     request_draw();
 }
 
+/* Same series = same first folder under /sdcard/manga (chapters
+ * may nest under Vol/sub-chapter folders below it). A loose
+ * chapter at the shelf root only continues to its parent. */
+static bool picco_manga_same_series(const char *a, const char *b)
+{
+    const char *ra = strncmp(a, "/sdcard/manga/", 14) == 0 ? a + 14 : a;
+    const char *rb = strncmp(b, "/sdcard/manga/", 14) == 0 ? b + 14 : b;
+    const char *sa = strchr(ra, '/');
+    const char *sb = strchr(rb, '/');
+    if (!sa || !sb) return picco_manga_same_parent(a, b);
+    return (sa - ra) == (sb - rb) &&
+           strncmp(ra, rb, (size_t)(sa - ra)) == 0;
+}
+
 /* Next/previous chapter in the series: a folder or a .cbz file,
  * same parent only (from Fav/Recent/Search the next folder is a
  * different series). Async like every manga open: the worker
  * probes candidates in order, skipping empty/unopenable chapters
- * (resume page, never page 0 -- explicit 0 rendered and saved
- * page 1, wiping a partially-read chapter's place); if none that
+ * (next: resume page, never page 0 -- explicit 0 rendered and
+ * saved page 1, wiping a partially-read chapter's place; prev:
+ * last page, clamped in the open); if none that
  * way opens, it restores the current chapter and page.
  * Returns 1 accepted/moved, 0 no chapter that way, -1 current not
  * in list. */
@@ -20759,7 +20801,10 @@ static int manga_sibling(int dir)
         if (i == cur) continue;
         if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
             continue;
-        if (!picco_manga_same_parent(src, s_items[i].path)) continue;
+        /* Continuation crosses vol/sub-chapter subfolders inside
+         * the same series (flattened list), never into another
+         * series from Fav/Recent/Search. */
+        if (!picco_manga_same_series(src, s_items[i].path)) continue;
         int cmp = picco_reader_manga_name_cmp(
             s_items[i].name, s_items[cur].name, parent_name);
         if ((dir > 0 && cmp <= 0) || (dir < 0 && cmp >= 0)) continue;
@@ -21638,6 +21683,14 @@ static void manga_turn(int dir)
     }
     int np = p + dir;
     if (np < 0 || np >= picco_manga_page_count()) {
+        /* Seamless continuation (Harry 2026-12-22): scrolling past
+         * either end crosses into the next/previous chapter or
+         * sub-chapter in the ordered list, no dead end. The end
+         * card only shows at the true end of the series. */
+        if (picco_manga_page_count() > 0 && manga_sibling(dir) == 1) {
+            if (dir > 0) note_page_turn();
+            return;
+        }
         if (dir > 0 && picco_manga_page_count() > 0) {
             note_page_turn();   /* turned past the last page: finished */
             if (picco_manga_truncated())
@@ -50650,6 +50703,11 @@ static void open_list_item(int idx)
         strlcpy(path, it.path, sizeof(path));
         picco_lib_t lib = strncmp(path, "/sdcard/manga", 13) == 0
                               ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS;
+        if (lib == PICCO_LIB_MANGA &&
+            manga_dir_has_chapter_subfolders(path)) {
+            open_library(lib, path);   /* series: chapter scroll */
+            return;
+        }
         if (open_document_ex(path, true, -1, true, OPEN_FB_LIST_DIR,
                              lib, nullptr))
             return;  /* chapter: resume; series: browse on failure */
@@ -50662,6 +50720,12 @@ static void open_list_item(int idx)
     }
     char path[192];
     strlcpy(path, it.path, sizeof(path));
+    if (it.is_dir && s_cur_lib == PICCO_LIB_MANGA &&
+        manga_dir_has_chapter_subfolders(path)) {
+        series_mark_seen(path);
+        open_library(s_cur_lib, path);   /* one ordered chapter scroll */
+        return;
+    }
     if (open_document_ex(path, it.is_dir, -1, true,
                          it.is_dir ? OPEN_FB_LIST_DIR : OPEN_FB_NONE,
                          s_cur_lib, nullptr))

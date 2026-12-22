@@ -2579,6 +2579,19 @@ class CasinoMirrorDeleteGuardTest(unittest.TestCase):
         self.assertIn("strlen(s_search_idx[i].path) >= sizeof(s_items[0].path)", UI)
 
 
+class MangaSubfolderScrollTest(unittest.TestCase):
+    def test_one_ordered_scroll_flattens_chapter_subfolders(self):
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        # Series/vol folders flatten to chapter units in one list.
+        self.assertIn("manga_list_flatten", reader)
+        self.assertIn("one ordered scroll", reader)
+        # A folder with chapter subfolders browses, never opens flattened.
+        self.assertIn("manga_dir_has_chapter_subfolders", UI)
+        # Continuation crosses vol/sub-chapter boundaries in same series.
+        self.assertIn("picco_manga_same_series", UI)
+        self.assertNotIn("picco_manga_same_parent(src, s_items[i].path)", UI)
+
+
 class MangaSiblingOrderTest(unittest.TestCase):
     def test_canonical_chapter_order_not_list_order(self):
         self.assertIn("picco_reader_manga_name_cmp", UI)
