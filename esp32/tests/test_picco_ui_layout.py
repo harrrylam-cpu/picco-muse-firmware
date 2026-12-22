@@ -2113,6 +2113,12 @@ class SleepClocksTest(unittest.TestCase):
         # band: the clock candidate is applied after the 50% policy.
         self.assertLess(arm.index("picco_sleep_wake_minutes"),
                         arm.index("clocks_next_wake_us()"))
+        # News candidate gate is quiet_work_ok alone: an extra
+        # battery_pct > 50 clause would make the policy's
+        # unknown-gauge 6 h news check-in dead code (gauge fault
+        # pct -1 never arms a news wake).
+        self.assertIn("bool news_hourly = s_cfg.sleep != 2 &&", arm)
+        self.assertNotIn("pw.battery_pct > 50", arm)
 
     def test_expired_while_asleep_toasts(self):
         restore = self._slice(UI, "static bool clocks_restore(void)\n{",

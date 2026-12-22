@@ -53120,12 +53120,14 @@ static void arm_sleep_timer(void)
     }
     /* Articles update every hour (Harry): a Dash News refresh wake
      * at least hourly, independent of the auto-sync cadence (off /
-     * 3 h / 6 h / unconfigured included), plugged or >50% only -
-     * picco_sleep_news_wake_minutes enforces preservation below.
-     * Keep-page sleep stays unwoken, as with auto-sync. */
+     * 3 h / 6 h / unconfigured included), gated by quiet_work_ok
+     * alone: plugged/>50% hourly, unknown gauge the policy's rare
+     * 6 h check-in (an extra pct > 50 clause made that dead code
+     * under a gauge fault). picco_sleep_news_wake_minutes then
+     * enforces preservation/cadence below. Keep-page sleep stays
+     * unwoken, as with auto-sync. */
     bool news_hourly = s_cfg.sleep != 2 &&
-        picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv) &&
-        (plugged || pw.battery_pct > 50);
+        picco_sleep_quiet_work_ok(plugged, pw.battery_pct, pw.battery_mv);
     if (news_hourly) {
         uint64_t a = 60ULL * 60 * 1000000;   /* hourly, not twice-hourly drain */
         if (!next_us || a < next_us) next_us = a;
