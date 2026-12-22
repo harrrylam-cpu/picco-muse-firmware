@@ -258,45 +258,64 @@ class TodayTwoLaneTest(unittest.TestCase):
 
 class MangaFooterTest(unittest.TestCase):
     def test_footer_geometry(self):
-        bar_y = H - 64
-        grab(r"const int bar_y = g_h - 64;", "footer bar")
-        prev = (8, bar_y + 6, 56, 52)
-        nxt = (W - 64, bar_y + 6, 56, 52)
+        # Expanded dock: jump row, then the < slider > row.
+        bar_y = H - 108
+        grab(r"const int bar_y = g_h - 108;", "expanded footer bar")
+        prev = (8, bar_y + 56, 56, 44)
+        nxt = (W - 64, bar_y + 56, 56, 44)
+        grab(r"Rect\{8, \(int16_t\)\(bar_y \+ 56\), 56, 44\}", "prev button")
+        grab(r"Rect\{\(int16_t\)\(g_w - 64\),\s+\(int16_t\)\(bar_y \+ 56\), 56, 44\}",
+             "next button")
         for r in (prev, nxt):
             self.assertGreaterEqual(r[2], MIN_HIT)
             self.assertGreaterEqual(r[3], MIN_HIT)
             self.assertLessEqual(r[0] + r[2], W)
             self.assertLessEqual(r[1] + r[3], H)
         sx, sw = 76, W - 152
-        self.assertFalse(overlaps(prev, (sx, bar_y, sw, 64)))
-        self.assertFalse(overlaps(nxt, (sx, bar_y, sw, 64)))
-        # 40 slider steps cover the track without gaps.
-        grab(r"for \(int i = 0; i < 40; \+\+i\)", "slider steps")
-        step_w = sw // 40 + 1
-        self.assertGreaterEqual(40 * step_w, sw)
+        slider = (sx, bar_y + 52, sw, 44)
+        grab(r"const int sx = 76, sw = g_w - 152;", "slider track")
+        grab(r"Rect\{\(int16_t\)x0, \(int16_t\)\(bar_y \+ 52\),\s+"
+             r"\(int16_t\)\(x1 - x0\), 44\}", "slider step hit")
+        self.assertFalse(overlaps(prev, slider))
+        self.assertFalse(overlaps(nxt, slider))
+        # 40 slider steps exact-partition the track: no gaps, no overlap.
+        seek = (ROOT / "components/muse/picco/picco_manga_seek.h").read_text()
+        self.assertIn("#define PICCO_MANGA_SLIDER_STEPS 40", seek)
+        grab(r"for \(int i = 0; i < PICCO_MANGA_SLIDER_STEPS; \+\+i\)",
+             "slider steps")
+        grab(r"int x0 = sx \+ sw \* i / PICCO_MANGA_SLIDER_STEPS;", "step x0")
+        grab(r"int x1 = sx \+ sw \* \(i \+ 1\) / PICCO_MANGA_SLIDER_STEPS;",
+             "step x1")
+        bounds = [sx + sw * i // 40 for i in range(41)]
+        self.assertEqual(bounds[0], sx)
+        self.assertEqual(bounds[-1], sx + sw)
+        self.assertEqual(sum(b - a for a, b in zip(bounds, bounds[1:])), sw)
+        for a, b in zip(bounds, bounds[1:]):
+            self.assertGreater(b, a)
 
 
 class ShortcutTest(unittest.TestCase):
     def test_mapping_and_tooltips(self):
-        # Harry 2026-12-17 late: single press = prev/next page again,
-        # long = Favorites/Continue, double = Search. Long/double toast.
+        # Single press = prev/next page, long = Favorites/Continue,
+        # double = last app. Long/double toast what they opened.
         for key, toast in (("PICCO_KEY_PREV_CHAPTER", "Favorites + Recent"),
                            ("PICCO_KEY_NEXT_CHAPTER", "Continue")):
             grab(rf"case {key}: toast\(\"{re.escape(toast)}\"\);", f"shortcut {key}->{toast}")
-        grab(r'toast\("Search"\);\s*\n\s*open_keyboard\(KB_LIBRARY_SEARCH',
-             "double-press Search tooltip")
+        grab(r'snprintf\(msg, sizeof\(msg\), "Last: %\.32s",',
+             "double-press last-app tooltip")
+        grab(r"open_recent_dest\(d\);", "double-press opens last app")
         # Double-press window: a single press waits 450 ms, then pages.
-        grab(r"now - s_pending_at_us < 450000", "double-press window")
-        grab(r"apply_key\(k\);   /\* single press: prev/next page \*/",
-             "single press turns the page")
-        grab(r"if \(s_pending_key\) apply_key\(s_pending_key\);",
+        input_h = (ROOT / "components/muse/picco/picco_input.h").read_text()
+        self.assertIn("450000", input_h)
+        grab(r"flush_pending_key\(\);   /\* other side: fire it now "
+             r"\(same page only\) \*/",
              "opposite-side press fires the pending page turn")
 
     def test_home_hint_matches_mapping(self):
         # Fixed with the grid evolution: singles turn pages, long-left is
         # the merged Favorites + Recent page.
         self.assertNotIn("Side: Home / Recent", UI)
-        self.assertIn("Side: pages - hold: Fav/Recent / Continue", UI)
+        self.assertIn("Swipe left: Apps - side: pages - double: last app", UI)
 
     def test_no_dead_shortcut_cases(self):
         # Only chapter (long-press) keys reach shortcut_now.
@@ -308,7 +327,9 @@ class ShortcutTest(unittest.TestCase):
     def test_taps_still_turn_pages(self):
         # Shortcut layer must not swallow reader tap zones: apply_key is
         # still the page-turn path and handle_key only intercepts side keys.
-        grab(r"apply_key\(key\);   /\* Select/Home unchanged \*/", "apply_key fallthrough")
+        grab(r"flush_pending_key\(\);   /\* Select/Home act after the "
+             r"waiting press \*/\n    apply_key\(key\);",
+             "apply_key fallthrough")
 
 
 class PagesTest(unittest.TestCase):
@@ -513,7 +534,7 @@ class PageGeometryTest(unittest.TestCase):
         labels = [
             ("Connect", ["Wi-Fi and Muse", "Google Drive", "USB drive", "Updates"], "FONT_M16", W - 60),
             ("Settings", ["Dark reading", "Library order", "Device settings",
-                          "Dash + cards (updates asleep)", "Night schedule",
+                          "Diagnostics to dash", "Night schedule",
                           "A to Z (series in order)"], "FONT_M14", W - 60),
             ("Safe", ["Revert to previous version", "Clear safe mode & reboot",
                       "Check updates (manual)"], "FONT_M16", W - 60),
@@ -573,12 +594,10 @@ class TruncationTest(unittest.TestCase):
         # "[DL] %.56s" title and raw author at FONT_M16/M14 in a 452px row.
         self.assert_bounded("render_opds", r"draw_wrapped|while \(.*text_width")
 
-    @unittest.expectedFailure
     def test_keyboard_field_bounded(self):
         # s_kb_buf[160] at FONT_M20 in a 448px field: long input runs off.
         self.assert_bounded("render_keyboard", r"draw_wrapped|text_width|tail")
 
-    @unittest.expectedFailure
     def test_toast_bounded(self):
         # Pill width caps at g_w-40 but the text is centered unbounded;
         # longest toast is 48 chars (~456px at FONT_M16).
@@ -586,7 +605,7 @@ class TruncationTest(unittest.TestCase):
 
     def test_fresh_news_status_bounded(self):
         # Status line at x16 runs under the "n / N" counter at g_w-70.
-        self.assert_bounded("render_muse_chat", r"draw_wrapped\(16, 66|text_width\(FONT_M14, stat\)")
+        self.assert_bounded("render_muse_chat", r"draw_wrapped\(16, 66|text_width\(FONT_M14, stat\)|ellipsize_to\(stat_fit, sizeof\(stat_fit\), FONT_M14, stat")
 
     def test_ask_suggestions_bounded(self):
         # Suggestions up to 71 chars at FONT_M14 in a 452px row.
@@ -612,7 +631,6 @@ class TruncationTest(unittest.TestCase):
         body = fn_slice("render_muse_chat")
         self.assertRegex(body, r"bottom - y|remaining|max_lines.*bottom")
 
-    @unittest.expectedFailure
     def test_byte_chop_truncation_utf8_safe(self):
         # BUG (minor): Apps labels and manga footer names truncate by
         # chopping the last byte, splitting UTF-8 sequences.
@@ -625,7 +643,9 @@ class MergedPagesTest(unittest.TestCase):
     Store and Apps are the same. Nothing lost, no new handlers."""
 
     def test_tile_destinations(self):
-        body = fn_slice("activate_tile")
+        # Definition, not the forward declaration fn_slice would find.
+        body = UI[UI.index("static void activate_tile(int idx)\n{"):]
+        body = body[:body.index("\n/* Long-press a Home tile")]
         self.assertIn("case HI_DASH_NEWS: open_dash_news(false);", body)
         self.assertIn("case HI_FAV_RECENT: open_recent_favorites();", body)
         self.assertIn("case HI_APPS_STORE: open_apps_store();", body)
@@ -649,27 +669,31 @@ class MergedPagesTest(unittest.TestCase):
         self.assertIn('"Favorites + Recent"', body)
         # Starred label in the grid, and Search keeps the stars.
         self.assertIn('s_item_fav[idx] ? "* %.60s"', UI)
-        # Search now scans ALL books+manga+news (Harry: search did
+        # Search now scans the library index (Harry: search did
         # nothing over just Favorites+Recent), stars stay in Fav/Recent.
-        search = fn_slice("open_search_results")
+        # Definition, not the forward declaration fn_slice would find.
+        search = UI[UI.index("static void open_search_results_now(const char *query)\n{"):]
+        nxt = re.search(r"\n(?:static )?(?:void|bool|int|const char \*) \w+\(",
+                        search[10:])
+        search = search[:10 + nxt.start()] if nxt else search
         self.assertIn("s_search_idx", search)
-        self.assertIn("strcasestr", search)
+        self.assertIn("picco_search_score", search)
+        self.assertNotIn("strcasestr", search)
 
     def test_apps_installed_first_store_below(self):
+        # Apps is full 4x4 pages now (Harry: no store below the grid).
         body = fn_slice("render_apps")
-        self.assertIn('draw_header(screen, "Apps & Store", true)', body)
-        self.assertIn("s_apps_page * 12 + k", body)          # installed grid
-        self.assertIn('"GET MORE"', body)
-        self.assertIn("s_store_preview[shown] = i", body)    # uninstalled preview
-        self.assertIn("if (s_store_items[i].installed) continue;", body)
-        self.assertIn('"All store items"', body)
-        self.assertNotIn('"Get apps"', UI)                   # old slot-0 tile gone
-        # Preview taps install via the shared store path; no new action ids.
+        self.assertIn('draw_header(screen, "Apps", true)', body)
+        self.assertIn("s_apps_page * APPS_PER_PAGE + k", body)  # installed grid
+        for gone in ("GET MORE", "s_store_preview", "All store items",
+                     '"Get apps"'):
+            self.assertNotIn(gone, body)
+        # Row taps on Apps do nothing: the grid tiles are the only targets.
         row = fn_slice("on_row")
-        self.assertIn("store_activate(s_store_preview[row - 8])", row)
-        self.assertIn("if (row == 7) open_store_page();", row)
-        # Back from Store/App rescans so a fresh install joins the grid.
-        self.assertIn("scan_apps();   /* a just-installed app", UI)
+        self.assertIn("if (s_page == HUB_APPS) return;  /* grid tiles only, "
+                      "no Store rows */", row)
+        # Back from an App rescans so a fresh install joins the grid.
+        self.assertIn("scan_apps_preserving();   /* a just-installed app", UI)
 
 
 class LibraryButtonsTest(unittest.TestCase):
@@ -718,16 +742,25 @@ class LibraryButtonsTest(unittest.TestCase):
         self.assertIn("picco_sync_start_item(prefix)", fn_slice("library_download"))
         # Download stays on the shelf; sync-finish rescans it (not Search).
         self.assertIn("Download from Books/Manga", UI)
-        self.assertIn('strcmp(s_list_title, "Search") != 0', UI)
+        self.assertIn('strncmp(s_list_title, "Search", 6) != 0', UI)
 
 
 class RamSerializationTest(unittest.TestCase):
     """1f22d67 log: Apps tap -> catalog TLS -> reboot; heap min 2K."""
 
     def test_apps_open_no_store_refresh_no_cjson(self):
-        self.assertNotIn("picco_store_refresh_start", fn_slice("open_apps_store"))
-        self.assertNotIn("picco_store_refresh_start", fn_slice("open_store_page"))
-        self.assertNotIn("cJSON_Parse", fn_slice("scan_apps"))
+        # Definitions, not the forward declarations fn_slice would find.
+        # Opening Apps never enters the Store page or refreshes it.
+        self.assertNotIn("enter_page(HUB_STORE)", UI)
+        open_apps = UI[UI.index("static void open_apps_store(void)\n{"):]
+        open_apps = open_apps[:open_apps.index("\nstatic void store_activate")]
+        self.assertNotIn("picco_store_refresh_start", open_apps)
+        scan = UI[UI.index("static void scan_apps_inner(void)\n{"):]
+        nxt = re.search(r"\n(?:static )?(?:void|bool|int|const char \*) \w+\(",
+                        scan[10:])
+        scan = scan[:10 + nxt.start()] if nxt else scan
+        self.assertNotIn("picco_store_refresh_start", scan)
+        self.assertNotIn("cJSON_Parse", scan)
         # Refresh is explicit on the Store page, gated.
         self.assertIn("Refresh catalog", UI)
         self.assertIn('heavy_gate("Store")', UI)
@@ -737,16 +770,21 @@ class RamSerializationTest(unittest.TestCase):
         for what in ('"Sync"', '"Store"', '"MangaDex"', '"Catalog"',
                      '"Comics"', '"dash"'):
             self.assertIn(what, body)
-        for gate in ('heavy_gate("Sync")', 'heavy_gate("Comics")',
-                     'heavy_gate("MangaDex")', 'heavy_gate("Catalog")',
-                     'heavy_gate("dash")'):
+        for gate in ('heavy_gate("Sync")', 'heavy_gate("MangaDex")',
+                     'heavy_gate("Catalog")', 'heavy_gate("dash")'):
             self.assertIn(gate, UI)
+        # Comics claims the heavy slot directly instead of gating by name.
+        self.assertIn("heavy_gate(nullptr)", UI)
+        self.assertIn("picco_heavy_claim(PICCO_HEAVY_COMICS)", UI)
 
     def test_font_switch_clamped(self):
         self.assertIn("FONTS[s_cfg.font > 1 ? 0 : s_cfg.font]", UI)
-        self.assertIn("SIZES[s_cfg.size > 5 ? 2 : s_cfg.size]", UI)
-        self.assertIn("if (s_cfg.font > 1) s_cfg.font = 0;",
-                      fn_slice("save_cfg"))
+        self.assertIn("SIZES[s_cfg.size > 5 ? 3 : s_cfg.size]", UI)
+        # save_cfg sanitizes before persisting; the clamps live there.
+        self.assertIn("sanitize_cfg()", fn_slice("save_cfg"))
+        sanitize = fn_slice("sanitize_cfg")
+        self.assertIn("if (s_cfg.font > 1) s_cfg.font = 0;", sanitize)
+        self.assertIn("if (s_cfg.size > 5) s_cfg.size = 3;", sanitize)
 
 
 class MangaMenuSplitTest(unittest.TestCase):
@@ -790,13 +828,17 @@ class ComicsBadCacheTest(unittest.TestCase):
 
 class MangaDexTest(unittest.TestCase):
     def test_rows_and_paging_fit(self):
-        # render_mangadex: 8 rows of 64 + 6 gap from y154, paging bar
-        # at g_h-68 h48. Rows must clear the bar; bar clears the edge.
+        # render_mangadex: chapters 8 rows of 64 + 6 gap from y154,
+        # series 5 rows from y298 (chips above), paging bar at
+        # g_h-68 h48. Rows must clear the bar; bar clears the edge.
         per_page = const_int("MD_PER_PAGE")
         self.assertEqual(per_page, 8)
+        self.assertEqual(const_int("MD_SERIES_PER_PAGE"), 5)
         body = fn_slice("render_mangadex")
-        self.assertIn("const int top = 154;", body)
+        self.assertIn("const int top = s_md_chapters_mode ? 154 : 298;", body)
         self.assertIn("const int row_h = 64;", body)
+        self.assertLessEqual(154 + 7 * 70 + 64, 732)
+        self.assertLessEqual(298 + 4 * 70 + 64, 732)
         last_y = 154 + (per_page - 1) * (64 + 6) + 64
         self.assertLessEqual(last_y, H - 68)
         self.assertLessEqual(H - 68 + 48, H)
@@ -823,11 +865,11 @@ class MangaDexTest(unittest.TestCase):
                       fn_slice("render_mangadex"))
         for fn in ("go_back", "go_home"):  # definitions, not fwd decls
             body = UI[UI.index(f"static void {fn}(void)\n{{"):]
-            self.assertIn("md_cancel_if_downloading", body[:300])
+            self.assertIn("md_cancel_if_downloading", body[:600])
         blocked = UI[UI.index("picco_ui_sleep_blocked(void)\n{"):]
         self.assertIn("s_md_busy", blocked[:400])
         tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
-        self.assertIn("s_md_open_pending", tick[:4000])
+        self.assertIn("s_md_open_pending", tick[:9000])
 
 
 class ButtonOverlapTest(unittest.TestCase):
@@ -861,7 +903,8 @@ class BugBundleTest(unittest.TestCase):
         self.assertIn("finish_async_open()", UI)
         self.assertIn("Opening...", UI)
         # News flips stay synchronous (feed order expectations).
-        self.assertIn('strncmp(path, "/sdcard/news/", 13) != 0', UI)
+        self.assertIn('bool news = strncmp(path, "/sdcard/news/", 13) == 0;', UI)
+        self.assertIn("(show_now && !news)", UI)
         # Sleep/home/back cannot abandon a half-open reader.
         self.assertIn("s_open_busy || s_story_waiting", UI)
 
@@ -961,11 +1004,11 @@ class BugBundleTest(unittest.TestCase):
         self.assertIn("Refresh prompts", UI)
         self.assertIn("s_assist_pend = true", UI)
         ai = (ROOT / "components/muse/picco/picco_ai.c").read_text()
-        self.assertIn("quiet ? 12000 : 45000", ai)
+        self.assertIn("quiet ? 12000 : 60000", ai)
 
     def test_weather_url_not_truncated(self):
         store = (ROOT / "components/muse/picco/picco_store.c").read_text()
-        self.assertIn("static char s_text_url[512]", store)
+        self.assertIn("static char s_text_url[768]", store)
         self.assertIn("strlen(url) >= sizeof(s_text_url)", store)
 
 
@@ -1021,11 +1064,11 @@ class StocksGameTest(unittest.TestCase):
         lst = fn_slice("render_stocks_list")
         # Portfolio card, coach bubble, 8 rows, footer in bounds.
         self.assertIn("Rect card{14, 64,", lst)
-        self.assertLess(64 + 110, 182)          # card above coach
-        self.assertIn("252 + i * 54", lst)      # watchlist rows
-        self.assertLess(252 + 7 * 54 + 50, 690)  # last row above label
-        self.assertIn("Rect{14, 716, 140, 52}", lst)
-        self.assertLess(716 + 52, H)
+        self.assertLess(64 + 84, 156)           # card above sort chip
+        self.assertIn("216 + slot * 54", lst)   # watchlist rows
+        self.assertLess(216 + 7 * 54 + 50, 656)  # last row above source label
+        self.assertIn("Rect{14, 684, 140, 52}", lst)
+        self.assertLess(684 + 52, H)
         trade = fn_slice("render_stocks_trade")
         self.assertIn("422", trade)             # qty selector row
         self.assertIn("490", trade)             # Buy/Sell/Hold row
@@ -1049,7 +1092,7 @@ class StocksGameTest(unittest.TestCase):
         # the cache file; the page itself does no network work.
         self.assertIn("Starter prices (%s) - not live - paper only", UI)
         self.assertIn('"/sdcard/.picco_state/stocks.txt"', UI)
-        page = UI.split("static void stocks_load_prices", 1)[1] \
+        page = UI.split("static void stocks_load_prices(void)\n{", 1)[1] \
                  .split("AI Story + AI Manga generator", 1)[0]
         for banned in ("http", "fetch_start", "sync_start",
                        "install_start", "refresh_start", "heavy_gate"):
@@ -1102,9 +1145,11 @@ class DashWorldTest(unittest.TestCase):
 
 class StoryGeneratorTest(unittest.TestCase):
     def test_story_tiles_and_no_new_handlers(self):
-        self.assertIn('strlcpy(sty.name, "Story"', UI)
-        self.assertIn('strlcpy(aim.name, "AI Manga"', UI)
-        self.assertIn('strcmp(s_apps[i].type, "aimanga") == 0', UI)
+        # One Ask dash tile; Story/AI Manga are modes inside it.
+        self.assertIn('strlcpy(sty.name, "Ask dash"', UI)
+        self.assertIn('strlcpy(sty.type, "askdash"', UI)
+        self.assertIn('{"Story mode", "story", false}', UI)
+        self.assertIn('{"AI Manga mode", "aimanga", false}', UI)
         self.assertIn("if (s_page == HUB_STORY) { story_action(row); return; }", UI)
         self.assertNotIn("ACT_PICCO_STORY", UI)
         self.assertIn("case HUB_STORY:      render_story(screen); break;", UI)
@@ -1127,15 +1172,21 @@ class StoryGeneratorTest(unittest.TestCase):
     def test_battery_gauge_failsafe(self):
         # Implausible mV never shows 0% and never blocks guardian.
         self.assertIn('draw_text(x, 20, FONT_M14, "?")', UI)
-        self.assertIn("pw.battery_mv < 3000) return 0", UI)
         board = (ROOT / "components/muse/boards/board_boox_picco.c").read_text()
+        # Only a plausible LiPo voltage is published as a reading.
+        self.assertIn("batt_mv >= 3000 && batt_mv <= 4500", board)
         self.assertIn("IMPLAUSIBLE->unknown", board)
         self.assertIn("adc_raw=%d", board)
-        # Charging actually enabled: CEB clear, watchdog off, PG bit1.
+        # Charging actually enabled: CEB clear, watchdog off.
         self.assertIn("charger_ensure_locked", board)
         self.assertIn("i2c_reg_update(s_dev_charger, 0x01, 0x18, 0x00)", board)
         self.assertIn("i2c_reg_update(s_dev_charger, 0x05, 0x60, 0x00)", board)
-        self.assertIn("status & (1u << 1)", board)
+        # USB presence is charger reg08 bit1, decoded in the pure header.
+        power = (ROOT / "components/muse/picco/picco_power.h").read_text()
+        self.assertIn("s.usb = (reg08 & (1u << 1)) != 0;", power)
+        # Unknown gauge: quiet work still allowed (the wake was rare).
+        sleep = (ROOT / "components/muse/picco/picco_sleep_policy.h").read_text()
+        self.assertIn("return true;   /* unknown gauge", sleep)
 
 
 class BtRemoteTest(unittest.TestCase):
@@ -1173,13 +1224,14 @@ class FontsLandscapeGamesTest(unittest.TestCase):
         self.assertIn("FONT_M48", UI)
         self.assertIn('"Giant (large print)"', UI)
         self.assertIn("s_cfg.size > 5", UI)   # clamped, crash-proof
-        self.assertIn("(s_cfg.size + 1) % 6", UI)
+        self.assertIn("(s_cfg.size + (reverse ? 5 : 1)) % 6", UI)
         fonts = (ROOT / "components/muse/eink/muse_eink_fonts.cpp").read_text()
         self.assertIn("{FONT_M48, s_text_src, s_text, 48}", fonts)
 
     def test_landscape_reader_only(self):
         self.assertIn('"Horizontal reading"', UI)
-        self.assertIn("s_page == HUB_TEXT_READ && !s_rmenu", UI)
+        self.assertIn("s_page == HUB_WORDS) &&", UI)
+        self.assertIn("!s_rmenu && !s_quick && !s_endcard", UI)
         self.assertIn('"Sideways: on"', UI)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
         self.assertIn("LandscapeCounterClockwise", eink)
@@ -1193,7 +1245,7 @@ class FontsLandscapeGamesTest(unittest.TestCase):
         game_exit = UI.split("s_words_anim = 0;")[1].split("HUB_APP")[0]
         self.assertNotIn("scan_apps();", game_exit)
         self.assertNotIn("store_reload();", game_exit)
-        self.assertIn("static char head[2048];", UI)
+        self.assertIn("static EXT_RAM_BSS_ATTR char head[2048];", UI)
 
     def test_cute_dash_in_games(self):
         self.assertIn("s_dash_cute_only ? DASH_DROP : dash_form(m)", UI)
@@ -1249,7 +1301,7 @@ class FocusSliceTest(unittest.TestCase):
     """Sync/highlights/night/pomodoro + riders (2026-12-18 slice)."""
 
     def test_tiles_and_pages(self):
-        for tile in ['"Pomodoro"', '"Highlights"', '"Stats"', '"Maps"']:
+        for tile in ['"Timer"', '"Focus"', '"Highlights"', '"Stats"', '"Maps"']:
             self.assertIn(tile, UI)
         for page in ["HUB_POMO", "HUB_HIGHLIGHTS", "HUB_STATS", "HUB_MAPS"]:
             self.assertIn(page, UI)
@@ -1372,11 +1424,12 @@ class HarryFeedback2Test(unittest.TestCase):
     def test_dash_news_corner_and_default_font(self):
         # Harry final: dash bottom-right overlay, clear of the grid;
         # 5x4 grid, rightmost column categories, 88x58 targets.
-        self.assertIn("draw_dash_cute(screen, g_w - 52, opt_top - 50, 4,", UI)
+        self.assertIn("draw_dash_cute(screen, g_w - 58, dock_y + 7, 4,", UI)
+        self.assertIn("bool dyn = idx >= 8;", UI)
         self.assertNotIn("draw_dash_cute(screen, g_w - 52, 56, 4, PET_THINK)", UI)
         self.assertIn("for (int idx = 0; idx < 20; idx++)", UI)
         self.assertIn("Rect r{(int16_t)(10 + col * 92), (int16_t)(opt_top + row * 62), 88, 58}", UI)
-        self.assertIn("col == 4", UI)
+        self.assertIn("int col = idx % 5, row = idx / 5;", UI)
         self.assertNotIn("draw_pet(screen, g_w / 2 - 50, 110, 10, PET_THINK)", UI)
         self.assertIn('"sz3"', UI)
         self.assertIn("SPACING[3] = {0, 4, 10}", UI)
@@ -1405,15 +1458,18 @@ class BooksQuickEndcardTest(unittest.TestCase):
     def test_quick_settings_overlay(self):
         self.assertIn("draw_quick_settings", UI)
         self.assertIn("quick_toggle", UI)
-        self.assertIn('"Quick settings"', UI)
+        self.assertIn('"Control Center"', UI)
         self.assertIn("Wake+sync: hourly", UI)
         self.assertIn("ACT_PICCO_FL_BRI_BASE", UI)  # brightness slider reuse
-        # Panel 548 tall; last button row 176+3*66+54 in bounds.
-        self.assertLess(176 + 3 * 66 + 54, 548)
-        self.assertLess(548, H)
+        # Panel 696 tall; button rows from 266, 6 rows of 54+12.
+        self.assertIn("const int panel_h = 696;", UI)
+        self.assertLess(266 + 5 * (54 + 12) + 54, 696)
+        self.assertLess(696, H)
         # Swipe-down + header tap triggers, games excluded.
         self.assertIn("y0 < 80", UI)
-        self.assertIn("HUB_TETRIS: case HUB_WORDS", UI)
+        allowed = fn_slice("quick_allowed")
+        self.assertIn("HUB_TETRIS", allowed)
+        self.assertIn("HUB_WORDS", allowed)
 
     def test_chapter_end_card(self):
         self.assertIn("draw_end_card", UI)
@@ -1444,8 +1500,10 @@ class MuseRoutingTest(unittest.TestCase):
         self.assertIn('set_stage_locked("post"', src)
         self.assertIn('set_stage_locked("waiting"', src)
         self.assertIn("DROPPED (id mismatch)", src)
-        self.assertIn("if (!s_acked && !s_retried", src)
-        self.assertIn("no reply came back - cached below", src)
+        self.assertIn("if ((!s_acked || s_ack_assumed) && !s_retried "
+                      "&& s_prompt_full[0])", src)
+        self.assertIn("s_timeout_retried", src)
+        self.assertIn("dash got it, no reply - tap Retry", src)
         # Acked turns are never reposted (would duplicate in other account).
         self.assertIn("s_acked = true;", src)
 
@@ -1486,15 +1544,22 @@ class PlaySearchBrightnessLibraryTest(unittest.TestCase):
 
     def test_photo_frame_sleep_style_4(self):
         src = self.ui()
-        self.assertIn("Photo frame (drawings)", src)
-        self.assertIn("(s_cfg.sleep + 1) % 5", src)
-        self.assertIn("s_cfg.sleep > 4", src)
+        lock_c = (ROOT / "components/muse/picco/picco_lockcards.c").read_text()
+        self.assertIn('"Photo frame"', lock_c)
+        lock_h = (ROOT / "components/muse/picco/picco_lockcards.h").read_text()
+        self.assertIn("PICCO_LOCK_STYLE_PHOTO", lock_h)
+        self.assertIn("picco_lock_style_cycle(s_cfg.sleep, reverse ? -1 : 1)",
+                      src)
+        self.assertIn("if (s_cfg.sleep >= PICCO_LOCK_STYLE_COUNT) "
+                      "s_cfg.sleep = 0;", src)
         self.assertIn("draw_photo_frame", src)
 
     def test_search_live_all_library(self):
         src = self.ui()
         self.assertIn("search_build_index", src)
-        self.assertIn('search_scan_dir("/sdcard/news"', src)
+        self.assertIn('search_scan_dir("/sdcard/books"', src)
+        self.assertIn('search_scan_dir("/sdcard/manga"', src)
+        self.assertNotIn('search_scan_dir("/sdcard/news"', src)
         self.assertIn("search_filter_live", src)
         self.assertIn("Type a title first", src)
         self.assertIn("No matches - try fewer letters", src)
@@ -1537,8 +1602,10 @@ class StopSyncTest(unittest.TestCase):
         self.assertIn("picco_sync_stop()", ui)
         sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
         self.assertIn("Sync stopped - tap Sync to resume", sync)
-        self.assertIn("if (!s_cancel) remove(part_path)", sync)
-        self.assertIn("!s_cancel && items > 0", sync)
+        self.assertIn("No resume: the next attempt truncates .part anyway",
+                      sync)
+        self.assertIn("remove(part_path);", sync)
+        self.assertIn("!s_cancel && !s_dl_abort && items > 0", sync)
 
 
 class QolBatchTest(unittest.TestCase):
@@ -1562,7 +1629,7 @@ class AnimeTilesAnimPackTest(unittest.TestCase):
         self.assertIn("draw_tile3d(screen, r, f, g)", ui)      # Apps grid
         self.assertIn("picco_tile3d_plan", ui)
         self.assertIn("draw_dash_hero(screen, 8, 5, 4", ui)    # Home header
-        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 148, 13", ui)  # lock
+        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 96, 10,", ui)  # lock
 
     def test_sd_anim_pack_streaming_and_picker(self):
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
@@ -1609,7 +1676,7 @@ class JournalIndexUsbMangaDexTest(unittest.TestCase):
 class SyncStopBannerTest(unittest.TestCase):
     def test_stop_and_bounded_retry(self):
         sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
-        for needle in ("wait_cancel", "if (s_cancel) return ESP_FAIL",
+        for needle in ("wait_cancel", "if (s_cancel && s_status.running) return ESP_FAIL",
                        "Retrying (%d/2)", "gave up after 3 tries",
                        "s_dl_fail_streak >= 20", "Sync paused: downloads failing"):
             self.assertIn(needle, sync)
@@ -1630,10 +1697,12 @@ class DashNewsDoomscrollTest(unittest.TestCase):
 
     def test_chips_per_article_options_prefetch(self):
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
-        for needle in ("NEWS_GRID[20]", '"Sports", "Stocks", "Science"',
-                       "Read more: %.70s", "Related to: %.68s",
+        for needle in ("NEWS_GRID[20]", "NEWS_FIXED[8]",
+                       '"Sports", "Stocks", "Science"',
+                       "picco_news_utf8_fit(head, 70)",
+                       "picco_news_utf8_fit(head, 68)",
                        "No title-only page", "s_news_append_pending",
-                       "next 25 article doomscroll batch", "news_grid_action"):
+                       "next 10 article doomscroll batch", "news_grid_action"):
             self.assertIn(needle, ui)
 
 
