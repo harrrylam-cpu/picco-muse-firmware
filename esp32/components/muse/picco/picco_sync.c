@@ -1065,14 +1065,28 @@ static void libidx_feed(const char *rel_path, off_t size, const cJSON *added)
     picco_libidx_add(&s_libidx, &e);
 }
 
+static bool s_manifest_shrink;
 static void libidx_finish(bool complete)
 {
+    s_manifest_shrink = false;
     if (!s_libidx_on) return;
     s_libidx_on = false;
-    struct stat prev_st;
-    bool prev_exists = stat(LIBIDX_FILE, &prev_st) == 0 && prev_st.st_size > 0;
+    size_t prev_count = 0;
+    {
+        FILE *pf = fopen(LIBIDX_FILE, "rb");
+        if (pf) {
+            uint32_t hdr[3] = {0, 0, 0};
+            if (fread(hdr, sizeof(hdr), 1, pf) == 1 &&
+                hdr[0] == 0x42494c50u)
+                prev_count = hdr[2];
+            fclose(pf);
+        }
+    }
+    if (complete && picco_libidx_shrink_refused(s_libidx.rec_count,
+                                                prev_count))
+        s_manifest_shrink = true;
     if (!picco_libidx_replace_ok(complete, s_libidx.rec_count,
-                                 s_libidx.dropped, prev_exists)) {
+                                 s_libidx.dropped, prev_count)) {
         /* A partial pass (cancel/abort/item-only/no items array), a
          * capacity overflow, or an empty-but-valid manifest must not
          * replace a good complete index: counts, search and the
@@ -1654,10 +1668,13 @@ static void sync_task(void *arg)
      * seen list is partial, and unseen news/maps/comics files would
      * be deleted as if Drive had dropped them. */
     int removed = (!s_cancel && !s_dl_abort && items > 0 && !s_seen_failed &&
-                   !s_item_prefix[0]) ? mirror_deletions() : 0;
-    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0])
+                   !s_item_prefix[0] && !s_manifest_shrink)
+                      ? mirror_deletions() : 0;
+    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0] &&
+        !s_manifest_shrink)
         removed += purge_rss_news();
-    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0])
+    if (!s_cancel && !s_dl_abort && items > 0 && !s_item_prefix[0] &&
+        !s_manifest_shrink)
         sizes_write();
     seen_free();
 
@@ -1752,7 +1769,10 @@ static void sync_task(void *arg)
     /* An empty full manifest is a broken script reply, not a sync:
      * finish not-ok so last_sync/healthy-bless are not stamped and
      * the next wake retries instead of trusting freshness. */
-    finish(!(s_status.total == 0 && !s_item_prefix[0]), done);
+    if (s_manifest_shrink)
+        finish(false, "Script listed far fewer files - kept your library, tap Sync to retry");
+    else
+        finish(!(s_status.total == 0 && !s_item_prefix[0]), done);
 }
 
 static esp_err_t start_sync(bool automatic,

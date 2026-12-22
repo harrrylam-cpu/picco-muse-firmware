@@ -118,7 +118,11 @@ size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
  * and a 0-record index zeroes counts/search/lanes. With no previous
  * index an empty write is harmless (first sync, empty Drive). */
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
-                             size_t dropped, bool prev_exists);
+                             size_t dropped, size_t prev_count);
+/* A complete manifest listing under half the previous library
+ * (prev > 20) is a partial reply (cache-walk/permission error),
+ * not a mass deletion: refuse index/mirror/sizes rewrites. */
+bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count);
 
 /* Serialized form: 32-byte header, records, pool. Returns bytes
  * written, or 0 when out_cap is too small. */

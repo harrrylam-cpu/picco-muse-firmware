@@ -49396,7 +49396,7 @@ static void render_keyboard(Screen &screen)
     if (s_kb_target == KB_LIBRARY_SEARCH) {
         char lbl[80];
         if (!s_kb_buf[0])
-            snprintf(lbl, sizeof(lbl), "Searching %d books, manga + news%s - type to filter",
+            snprintf(lbl, sizeof(lbl), "Searching %d books + manga%s - type to filter",
                      s_search_n, s_search_truncated ? " (capped)" : "");
         else if (s_search_hits == 0)
             snprintf(lbl, sizeof(lbl), "No matches - try fewer letters%s",
@@ -49404,7 +49404,11 @@ static void render_keyboard(Screen &screen)
         else
             snprintf(lbl, sizeof(lbl), "%d match%s - tap one, or OK for all",
                      s_search_hits, s_search_hits == 1 ? "" : "es");
-        draw_text(16, 152, FONT_M14, lbl, Color::DarkGray);
+        {
+            char fit[80];
+            ellipsize_to(fit, sizeof(fit), FONT_M14, lbl, g_w - 96);
+            draw_text(16, 152, FONT_M14, fit, Color::DarkGray);
+        }
         for (int i = 0; i < 4 && s_search_top[i] >= 0; i++) {
             Rect r{16, (int16_t)(182 + i * 62), (int16_t)(g_w - 32), 54};
             t.stroke(r, Paint::solid(Color::Black), 2, 10);

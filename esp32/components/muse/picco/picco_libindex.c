@@ -693,12 +693,19 @@ size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
     return n;
 }
 
+bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count)
+{
+    return prev_count > 20 && rec_count * 2 < prev_count;
+}
+
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
-                             size_t dropped, bool prev_exists)
+                             size_t dropped, size_t prev_count)
 {
     if (!complete || dropped > 0)
         return false;
-    if (rec_count == 0 && prev_exists)
+    if (rec_count == 0 && prev_count > 0)
+        return false;
+    if (picco_libidx_shrink_refused(rec_count, prev_count))
         return false;
     return true;
 }

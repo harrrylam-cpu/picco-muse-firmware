@@ -404,12 +404,18 @@ int main(void)
     /* Replace guard: an empty-but-valid manifest (items:[]) must not
      * wipe a good index to 0 records; partial/dropped never replace;
      * a first sync with no previous index may still write empty. */
-    CHECK(picco_libidx_replace_ok(true, 120, 0, true));
-    CHECK(!picco_libidx_replace_ok(true, 0, 0, true));
-    CHECK(picco_libidx_replace_ok(true, 0, 0, false));
-    CHECK(!picco_libidx_replace_ok(false, 120, 0, true));
-    CHECK(!picco_libidx_replace_ok(true, 120, 3, true));
-    CHECK(!picco_libidx_replace_ok(false, 0, 0, false));
+    CHECK(picco_libidx_replace_ok(true, 120, 0, 120));
+    CHECK(!picco_libidx_replace_ok(true, 0, 0, 120));
+    CHECK(picco_libidx_replace_ok(true, 0, 0, 0));
+    CHECK(!picco_libidx_replace_ok(false, 120, 0, 120));
+    CHECK(!picco_libidx_replace_ok(true, 120, 3, 120));
+    CHECK(!picco_libidx_replace_ok(false, 0, 0, 0));
+    /* Partial manifest shrink guard. */
+    CHECK(!picco_libidx_replace_ok(true, 40, 0, 120));
+    CHECK(picco_libidx_replace_ok(true, 60, 0, 120));
+    CHECK(picco_libidx_replace_ok(true, 5, 0, 20));
+    CHECK(picco_libidx_shrink_refused(59, 120));
+    CHECK(!picco_libidx_shrink_refused(60, 120));
 
     if (failures)
         printf("%d failures\n", failures);
