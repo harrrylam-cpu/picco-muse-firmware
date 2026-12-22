@@ -11261,16 +11261,112 @@ static void render_app(Screen &screen)
          * spacing, and cap by what fits above the divider so a
          * wrapped day line still can't draw over it. */
         if (text[0]) {
+            /* Carrot-style (Harry): hide machine graph lines from
+             * the text, draw hourly temp curve + precip bars and
+             * a dash snark line below. Cached text = offline. */
+            static EXT_RAM_BSS_ATTR char wbuf[4096];
+            int hourly[24], precip[24], nh = 0, np = 0;
+            {
+                size_t o = 0;
+                const char *p = text;
+                while (*p && o < sizeof(wbuf) - 1) {
+                    const char *eol = strchr(p, '\n');
+                    size_t ln = eol ? (size_t)(eol - p) : strlen(p);
+                    bool machine = false;
+                    int *dst = nullptr; int *cnt = nullptr;
+                    if (ln > 7 && !strncmp(p, "HOURLY ", 7)) {
+                        dst = hourly; cnt = &nh; machine = true;
+                    } else if (ln > 7 && !strncmp(p, "PRECIP ", 7)) {
+                        dst = precip; cnt = &np; machine = true;
+                    } else if ((ln > 8 && !strncmp(p, "DAILYHI ", 8)) ||
+                               (ln > 8 && !strncmp(p, "DAILYLO ", 8)) ||
+                               (ln > 3 && !strncmp(p, "UV ", 3))) {
+                        machine = true;
+                    }
+                    if (dst) {
+                        const char *q = p + 7;
+                        while (*q && q < p + ln && *cnt < 24) {
+                            char *end = nullptr;
+                            long v = strtol(q, &end, 10);
+                            if (end == q) break;
+                            dst[(*cnt)++] = (int)v;
+                            q = *end == ',' ? end + 1 : end;
+                        }
+                    }
+                    if (!machine) {
+                        size_t take = ln < sizeof(wbuf) - 1 - o
+                                          ? ln : sizeof(wbuf) - 1 - o;
+                        memcpy(wbuf + o, p, take); o += take;
+                        if (o < sizeof(wbuf) - 1) wbuf[o++] = '\n';
+                    }
+                    if (!eol) break;
+                    p = eol + 1;
+                }
+                wbuf[o] = '\0';
+            }
             const int lh = line_height(FONT_M16);
             int top = 88, space = 2;
             int wlines = (wy + 8 - top - lh) / (lh + space) + 1;
-            if (wlines < 13) {   /* taller font metrics: squeeze */
-                top = 84;
-                space = 0;
+            if (wlines < 13) {
+                top = 84; space = 0;
                 wlines = (wy + 8 - top - lh) / lh + 1;
             }
             if (wlines < 1) wlines = 1;
-            draw_page(18, top, g_w - 36, FONT_M16, text, wlines, space);
+            draw_page(18, top, g_w - 36, FONT_M16, wbuf, wlines, space);
+            const char *snark =
+                strstr(wbuf, "rain") || strstr(wbuf, "Rain") ||
+                strstr(wbuf, "Showers")
+                    ? "dash says: classic Vancouver. Hood up."
+                : strstr(wbuf, "Clear") || strstr(wbuf, "clear")
+                    ? "dash says: sun?! Take the Picco outside."
+                : strstr(wbuf, "snow") || strstr(wbuf, "Snow")
+                    ? "dash says: snow. Manga under a blanket wins."
+                : strstr(wbuf, "Fog")
+                    ? "dash says: fog. Very moody, very BC."
+                    : "dash says: grey again. Perfect reading weather.";
+            draw_text(18, wy - 22, FONT_M14, snark, Color::DarkGray);
+            if (nh >= 4) {
+                auto &t = screen.frame().target();
+                const int gx = 30, gw = g_w - 60;
+                const int gy = wy + 50, gh = 110;
+                draw_text(18, wy + 20, FONT_M14,
+                          "Next 24h temp / rain %", Color::DarkGray);
+                int tmin = hourly[0], tmax = hourly[0];
+                for (int i = 0; i < nh; i++) {
+                    if (hourly[i] < tmin) tmin = hourly[i];
+                    if (hourly[i] > tmax) tmax = hourly[i];
+                }
+                if (tmax - tmin < 4) { tmax += 2; tmin -= 2; }
+                /* precip bars */
+                for (int i = 0; i < np && i < nh; i++) {
+                    int bw = gw / nh;
+                    int bh = precip[i] * gh / 100;
+                    if (bh > 0)
+                        t.fill(Rect{(int16_t)(gx + i * bw),
+                                    (int16_t)(gy + gh - bh),
+                                    (int16_t)(bw > 2 ? bw - 2 : bw),
+                                    (int16_t)bh},
+                               Paint::solid(Color::DarkGray));
+                }
+                /* temp curve */
+                int px = gx, py = gy + gh -
+                    (hourly[0] - tmin) * gh / (tmax - tmin);
+                for (int i = 1; i < nh; i++) {
+                    int x = gx + i * gw / (nh - 1);
+                    int y = gy + gh -
+                        (hourly[i] - tmin) * gh / (tmax - tmin);
+                    for (int k = 0; k <= 8; k++)
+                        t.fill(Rect{(int16_t)(px + (x - px) * k / 8 - 1),
+                                    (int16_t)(py + (y - py) * k / 8 - 1),
+                                    3, 3},
+                               Paint::solid(Color::Black));
+                    px = x; py = y;
+                }
+                char lbl[64];
+                snprintf(lbl, sizeof(lbl), "%dC .. %dC", tmin, tmax);
+                draw_text(gx, gy + gh + 6, FONT_M14, lbl,
+                          Color::DarkGray);
+            }
         }
         else if (!st.busy)
             draw_wrapped(30, 140, g_w - 60, FONT_M16,

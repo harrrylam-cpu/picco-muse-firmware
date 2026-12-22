@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "cJSON.h"
@@ -27,6 +28,10 @@ static const char *TAG = "picco.opds";
 
 static EXT_RAM_BSS_ATTR picco_opds_server_t s_servers[PICCO_OPDS_MAX_SERVERS];
 static int s_server_count;
+static int s_sources_bad;
+bool picco_opds_add_server(const char *name, const char *url,
+                           const char *search_tmpl);
+int picco_opds_sources_bad(void) { return s_sources_bad; }
 
 /* Default search template "<url>/search?query={q}": only when it fits
  * whole (a truncated template searches the wrong path), and without
@@ -42,6 +47,7 @@ static bool opds_default_tmpl(const char *url, char *out, size_t cap)
 void picco_opds_init(void)
 {
     s_server_count = 0;
+    s_sources_bad = 0;
 
     /* Built-in legitimate public-domain OPDS catalogs */
     /* Gutenberg first: biggest free catalog, no account. Then
@@ -82,6 +88,46 @@ void picco_opds_init(void)
             "https://en.wikisource.org/w/api.php?action=opensearch&search={q}&limit=24&namespace=0&format=json",
             sizeof(s_servers[0].search_tmpl));
     s_server_count++;
+
+    /* Custom catalogs (Harry): /sdcard/.picco_state/sources.txt,
+     * one per line "Name|https://host/opds" with optional third
+     * field search template containing {q}; # comments. https
+     * only, except http on LAN hosts (Calibre/Komga at home).
+     * Malformed lines counted for a Catalog toast, never fatal. */
+    {
+        FILE *sf = fopen("/sdcard/.picco_state/sources.txt", "rb");
+        if (sf) {
+            char line[512];
+            while (fgets(line, sizeof(line), sf)) {
+                char *nl = strpbrk(line, "\r\n");
+                if (nl) *nl = '\0';
+                char *t = line;
+                while (*t == ' ' || *t == '\t') t++;
+                if (!*t || *t == '#') continue;
+                char *bar = strchr(t, '|');
+                if (!bar || bar == t) { s_sources_bad++; continue; }
+                *bar = '\0';
+                char *url = bar + 1;
+                char *bar2 = strchr(url, '|');
+                char *tmpl = NULL;
+                if (bar2) { *bar2 = '\0'; tmpl = bar2 + 1; }
+                bool https = strncasecmp(url, "https://", 8) == 0;
+                bool lan = strncasecmp(url, "http://192.168.", 15) == 0 ||
+                           strncasecmp(url, "http://10.", 10) == 0 ||
+                           strncasecmp(url, "http://172.", 11) == 0 ||
+                           strncasecmp(url, "http://localhost", 16) == 0 ||
+                           strstr(url, ".local") != NULL;
+                if (!https && !lan) { s_sources_bad++; continue; }
+                if (!picco_opds_add_server(t, url,
+                                           tmpl && tmpl[0] ? tmpl : NULL))
+                    s_sources_bad++;
+            }
+            fclose(sf);
+            if (s_sources_bad)
+                ESP_LOGW(TAG, "sources.txt: %d malformed line(s) skipped",
+                         s_sources_bad);
+        }
+    }
 
     /* Load additional user-configured OPDS servers (Calibre-Web, Komga, Kavita) from SD */
     FILE *f = fopen("/sdcard/picco_config.json", "rb");

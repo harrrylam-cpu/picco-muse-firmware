@@ -2275,3 +2275,20 @@ class MangaDexCacheTest(unittest.TestCase):
         self.assertIn("s_md_list_adult", UI)
         md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
         self.assertIn(".buffer_size_tx = 2048", md)
+
+
+class CustomOpdsTest(unittest.TestCase):
+    def test_sources_txt_loader(self):
+        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
+        self.assertIn(".picco_state/sources.txt", opds)
+        self.assertIn("s_sources_bad", opds)
+        self.assertIn("192.168.", opds)
+        hdr = (ROOT / "components/muse/picco/picco_opds.h").read_text()
+        self.assertIn("PICCO_OPDS_MAX_SERVERS 12", hdr)
+
+
+class WeatherGraphTest(unittest.TestCase):
+    def test_hourly_graph_and_snark(self):
+        self.assertIn("Next 24h temp / rain %", UI)
+        self.assertIn("dash says:", UI)
+        self.assertIn('"HOURLY "', UI)

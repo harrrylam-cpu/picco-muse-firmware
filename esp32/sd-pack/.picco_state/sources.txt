@@ -1,0 +1,7 @@
+# Custom Catalog sources for Picco. One per line:
+#   Name|https://host/opds
+#   Name|https://host/opds|https://host/search?query={q}
+# https only, except http on your home LAN (192.168/10/172/localhost/.local)
+# for Calibre-Web / Komga / Kavita. Lines starting with # are ignored.
+# Example (remove the # to use):
+# My Calibre|http://192.168.1.10:8083/opds

@@ -1683,8 +1683,9 @@ function weatherText_(p) {
   const city = String(p.city || 'Vancouver').slice(0, 40);
   const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
       '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m' +
-      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
-      '&timezone=auto&forecast_days=5';
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max' +
+      '&hourly=temperature_2m,precipitation_probability' +
+      '&timezone=auto&forecast_days=7';
   try {
     const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     if (r.getResponseCode() !== 200) return city + '\n\nThe weather service didn\'t answer (' + r.getResponseCode() + ').';
@@ -1720,6 +1721,28 @@ function weatherText_(p) {
           (cond ? ', ' + cond : '') + (rain == null ? '' : ', rain ' + rain + '%'));
     }
     lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'));
+    /* Machine lines for the Picco graphs (hidden from text):
+     * next 24h temps + precip probability, 7-day hi/lo, UV. */
+    try {
+      const nowH = new Date().getHours();
+      const ht = [], hp = [];
+      for (let i = nowH; i < Math.min(nowH + 24, w.hourly.temperature_2m.length); i++) {
+        ht.push(Math.round(w.hourly.temperature_2m[i]));
+        const pp = w.hourly.precipitation_probability[i];
+        hp.push(pp == null ? 0 : Math.round(pp));
+      }
+      lines.push('HOURLY ' + ht.join(','));
+      lines.push('PRECIP ' + hp.join(','));
+      const hi = [], lo = [];
+      for (let i = 0; i < d.time.length; i++) {
+        hi.push(Math.round(d.temperature_2m_max[i]));
+        lo.push(Math.round(d.temperature_2m_min[i]));
+      }
+      lines.push('DAILYHI ' + hi.join(','));
+      lines.push('DAILYLO ' + lo.join(','));
+      if (d.uv_index_max && d.uv_index_max[0] != null)
+        lines.push('UV ' + Math.round(d.uv_index_max[0]));
+    } catch (e) { /* graphs optional; text above still valid */ }
     return lines.join('\n');
   } catch (err) {
     return city + '\n\nWeather unavailable: ' + err;
