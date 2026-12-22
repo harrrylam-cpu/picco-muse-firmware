@@ -1774,3 +1774,43 @@ class MangaPrefetchAdoptTest(unittest.TestCase):
         # Adoption loop runs before the synchronous render fallback.
         self.assertLess(body.index("s_manga_cache_writing_page[i] == page"),
                         body.index("picco_manga_render_bw1_zoom(page"))
+
+
+class CoverWorkerTest(unittest.TestCase):
+    """Cover thumbnails decode on a worker (responsiveness audit
+    fix 7): grid thumbs used to decode <=3 per UI tick and the
+    Continue cover decoded inside render_home -- each decode can
+    read/decode a multi-MB image on the UI task. Now the tick only
+    queues + adopts, render draws the placeholder, and a result
+    lands only if its generation/path still matches the screen."""
+
+    def test_no_cover_decode_in_tick_or_render_home(self):
+        self.assertNotIn("guarded_cover(", fn_slice("make_visible_thumbs"))
+        start = UI.index("static void render_home(Screen &screen)")
+        home = UI[start:start + 9000]
+        self.assertNotIn("guarded_cover(", home)
+        # Decode lives in the worker task only (plus sleep cover /
+        # chapter prefetch, which are not tick/render paths).
+        start = UI.index("static void cover_worker_task(void *arg)")
+        self.assertIn("guarded_cover(", UI[start:start + 2500])
+
+    def test_queue_placeholder_and_adopt_in_tick(self):
+        # Pending state = placeholder already drawn by the grid;
+        # tick queues visible thumbs and adopts finished ones.
+        self.assertIn("s_thumb_state[i] = 3", UI)
+        tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
+        self.assertIn("cover_adopt_ready()", tick)
+        self.assertIn("make_visible_thumbs(3)", tick)
+
+    def test_stale_result_discarded_after_navigation(self):
+        # clear_thumbs bumps the generation; adoption checks both
+        # generation and the item path before installing a bitmap.
+        self.assertIn("s_cover_gen++", fn_slice("clear_thumbs"))
+        adopt = fn_slice("cover_adopt_ready")
+        self.assertIn("job.gen != s_cover_gen", adopt)
+        self.assertIn("strcmp(s_items[job.idx].path, job.path)", adopt)
+        self.assertIn("strcmp(s_doc_path, job.path)", adopt)
+
+    def test_continue_cover_queued_not_decoded_in_render(self):
+        self.assertIn("cover_queue_continue()", UI)
+        self.assertIn("s_cont_cover_state = 3", UI)

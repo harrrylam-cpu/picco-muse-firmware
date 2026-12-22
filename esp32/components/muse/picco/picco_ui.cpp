@@ -3163,14 +3163,62 @@ static int s_streak_pending_days = 0;
 static bool s_pair_face = false;   /* the face is up for a pairing prompt */
 static bool s_living_wake = false;  /* woke on the sleep timer: redraw the pet, sleep again */
 
-/* Cover thumbnails for the Books / Manga grid, made a few per tick. */
+/* Cover thumbnails for the Books / Manga grid. Decoding runs on a
+ * worker (responsiveness audit fix 7): the tick only queues visible
+ * covers and adopts finished bitmaps, render draws the typeset
+ * placeholder meanwhile. A result installs only if its generation
+ * and path still match the screen, so navigating away mid-decode
+ * can never paint a stale cover. The decoded-bitmap cache below
+ * and the on-card .bw1 cache in picco_fmt_cover_bw1 are unchanged. */
 static const int THUMB_W = 126, THUMB_H = 168;
 static const size_t THUMB_BYTES = (size_t)((126 + 7) / 8) * 168;
-static uint8_t *s_thumb[PICCO_LIST_MAX];
-static uint8_t s_thumb_state[PICCO_LIST_MAX];   /* 0 not tried, 1 ready, 2 none */
+static EXT_RAM_BSS_ATTR uint8_t *s_thumb[PICCO_LIST_MAX];
+static EXT_RAM_BSS_ATTR uint8_t s_thumb_state[PICCO_LIST_MAX];
+/* thumb state: 0 not tried, 1 ready, 2 none, 3 queued/decoding */
+
+struct CoverJob {
+    char path[192];
+    int idx;          /* s_items index, or -1 for the Continue cover */
+    bool is_dir;
+    uint32_t gen;
+    int w, h;
+    uint8_t *buf;     /* worker-owned until adoption */
+    bool ok;
+};
+#define COVER_QUEUE_MAX 12
+static EXT_RAM_BSS_ATTR CoverJob s_cover_queue[COVER_QUEUE_MAX];
+static EXT_RAM_BSS_ATTR CoverJob s_cover_done[COVER_QUEUE_MAX];
+static EXT_RAM_BSS_ATTR CoverJob s_cover_running;
+static EXT_RAM_BSS_ATTR volatile int s_cover_q_head, s_cover_q_tail;
+static EXT_RAM_BSS_ATTR volatile int s_cover_d_head, s_cover_d_tail;
+static EXT_RAM_BSS_ATTR volatile bool s_cover_worker_busy;
+static EXT_RAM_BSS_ATTR volatile bool s_cover_running_valid;
+static EXT_RAM_BSS_ATTR uint32_t s_cover_gen = 1;
+static portMUX_TYPE s_cover_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void cover_queue_purge(void)
+{
+    /* Queued/done jobs belong to the list being cleared: drop them
+     * (freeing done bitmaps) instead of decoding/adopting stale
+     * covers. A job already decoding finishes into the done ring
+     * and is discarded by the generation check at adoption. */
+    uint8_t *bufs[COVER_QUEUE_MAX];
+    int n = 0;
+    portENTER_CRITICAL(&s_cover_mux);
+    s_cover_q_head = 0;
+    s_cover_q_tail = 0;
+    while (s_cover_d_head != s_cover_d_tail) {
+        bufs[n++] = s_cover_done[s_cover_d_head].buf;
+        s_cover_d_head = (s_cover_d_head + 1) % COVER_QUEUE_MAX;
+    }
+    portEXIT_CRITICAL(&s_cover_mux);
+    for (int i = 0; i < n; i++) free(bufs[i]);
+}
 
 static void clear_thumbs(void)
 {
+    s_cover_gen++;
+    cover_queue_purge();
     for (int i = 0; i < PICCO_LIST_MAX; ++i) {
         free(s_thumb[i]);
         s_thumb[i] = nullptr;
@@ -3918,6 +3966,195 @@ static esp_err_t guarded_cover(const char *path, bool is_dir, uint8_t *bw1, int 
         portEXIT_CRITICAL(&guard_mux);
     }
     return err;
+}
+
+/* Cover worker: one task decodes queued covers serially (the
+ * formats cover mutex serializes against chapter prefetch/sleep
+ * cover anyway). It never touches s_thumb/s_cont_cover: bitmaps
+ * hand over through the done ring and the UI tick adopts them. */
+static void cover_worker_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        CoverJob job;
+        portENTER_CRITICAL(&s_cover_mux);
+        if (s_cover_q_head == s_cover_q_tail) {
+            s_cover_worker_busy = false;
+            portEXIT_CRITICAL(&s_cover_mux);
+            break;
+        }
+        job = s_cover_queue[s_cover_q_head];
+        s_cover_q_head = (s_cover_q_head + 1) % COVER_QUEUE_MAX;
+        s_cover_running = job;
+        s_cover_running_valid = true;
+        portEXIT_CRITICAL(&s_cover_mux);
+        job.buf = (uint8_t *)heap_caps_malloc(
+            (size_t)((job.w + 7) / 8) * (size_t)job.h,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        job.ok = job.buf &&
+                 guarded_cover(job.path, job.is_dir, job.buf, job.w, job.h) == ESP_OK;
+        if (!job.ok) { free(job.buf); job.buf = nullptr; }
+        portENTER_CRITICAL(&s_cover_mux);
+        int next = (s_cover_d_tail + 1) % COVER_QUEUE_MAX;
+        if (next == s_cover_d_head) {
+            /* Done ring full (UI away a long time): drop the oldest
+             * result rather than block; its tile re-queues if shown. */
+            free(s_cover_done[s_cover_d_head].buf);
+            s_cover_d_head = (s_cover_d_head + 1) % COVER_QUEUE_MAX;
+        }
+        s_cover_done[s_cover_d_tail] = job;
+        s_cover_d_tail = (s_cover_d_tail + 1) % COVER_QUEUE_MAX;
+        s_cover_running_valid = false;
+        portEXIT_CRITICAL(&s_cover_mux);
+    }
+    picco_task_exit();
+}
+
+static bool cover_queue_push(const CoverJob &job)
+{
+    bool spawn = false;
+    portENTER_CRITICAL(&s_cover_mux);
+    int next = (s_cover_q_tail + 1) % COVER_QUEUE_MAX;
+    if (next == s_cover_q_head) {
+        portEXIT_CRITICAL(&s_cover_mux);
+        return false;   /* full: caller leaves state 0, retries later */
+    }
+    s_cover_queue[s_cover_q_tail] = job;
+    s_cover_q_tail = next;
+    if (!s_cover_worker_busy) {
+        s_cover_worker_busy = true;
+        spawn = true;
+    }
+    portEXIT_CRITICAL(&s_cover_mux);
+    if (spawn && !picco_task_spawn(cover_worker_task, "picco_cover", 12288,
+                                   nullptr, 2)) {
+        portENTER_CRITICAL(&s_cover_mux);
+        s_cover_worker_busy = false;
+        portEXIT_CRITICAL(&s_cover_mux);
+        return false;
+    }
+    return true;
+}
+
+/* A cover decode can load a multi-MB image beside the page Harry
+ * is reading: same PSRAM headroom rule as chapter prefetch. When
+ * low, covers stay placeholders and retry on later ticks. */
+static bool cover_psram_ok(void)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 2500000;
+}
+
+/* Adopt finished covers on the UI task. Returns true when a
+ * visible bitmap changed (redraw). Stale results -- list cleared,
+ * item replaced, Continue doc changed -- are freed, never shown. */
+static bool cover_adopt_ready(void)
+{
+    bool changed = false;
+    for (;;) {
+        CoverJob job;
+        portENTER_CRITICAL(&s_cover_mux);
+        if (s_cover_d_head == s_cover_d_tail) {
+            portEXIT_CRITICAL(&s_cover_mux);
+            break;
+        }
+        job = s_cover_done[s_cover_d_head];
+        s_cover_d_head = (s_cover_d_head + 1) % COVER_QUEUE_MAX;
+        portEXIT_CRITICAL(&s_cover_mux);
+        if (job.idx >= 0) {
+            if (job.gen != s_cover_gen || job.idx >= s_item_count ||
+                strcmp(s_items[job.idx].path, job.path) != 0) {
+                free(job.buf);
+                /* The tile now shows something else: let it re-queue
+                 * (unless a newer job for it is already pending --
+                 * its adoption only installs over state 3). */
+                if (job.idx < PICCO_LIST_MAX && s_thumb_state[job.idx] == 3 &&
+                    (job.idx >= s_item_count ||
+                     strcmp(s_items[job.idx].path, job.path) != 0))
+                    s_thumb_state[job.idx] = 0;
+                continue;
+            }
+            if (s_thumb_state[job.idx] != 3) { free(job.buf); continue; }
+            free(s_thumb[job.idx]);
+            s_thumb[job.idx] = job.ok ? job.buf : nullptr;
+            if (!job.ok) free(job.buf);
+            s_thumb_state[job.idx] = job.ok ? 1 : 2;
+            if (s_page == HUB_LIST) changed = true;
+        } else {
+            if (strcmp(s_doc_path, job.path) != 0 ||
+                s_cont_cover_state != 3) {
+                free(job.buf);   /* doc changed: tick re-queues */
+                continue;
+            }
+            free(s_cont_cover);
+            s_cont_cover = job.ok ? job.buf : nullptr;
+            if (!job.ok) free(job.buf);
+            s_cont_cover_state = job.ok ? 1 : 2;
+            if (s_page == HUB_HOME) changed = true;
+        }
+    }
+    return changed;
+}
+
+/* Queue the Continue cover from the tick (was: stat + decode
+ * inside render_home). The gone-doc check keeps its old meaning:
+ * only forget when the parent folder is there but the book isn't,
+ * so a swapped-in card missing the series keeps Harry's place. */
+static void cover_queue_continue(void)
+{
+    static bool cont_was_mounted = false;
+    bool mounted = picco_sd_mounted();
+    if (mounted && !cont_was_mounted && s_cont_cover_state == 2)
+        s_cont_cover_state = 0;   /* card landed: retry the probe */
+    cont_was_mounted = mounted;
+    if (!s_doc_path[0] || s_page != HUB_HOME) return;
+    if (s_cont_cover_state == 3) {
+        /* Pending, unless its job was discarded as stale (doc
+         * changed under it): then fall through and re-queue. */
+        bool pending = false;
+        portENTER_CRITICAL(&s_cover_mux);
+        if (s_cover_running_valid && s_cover_running.idx < 0 &&
+            strcmp(s_cover_running.path, s_doc_path) == 0)
+            pending = true;
+        for (int i = s_cover_q_head; i != s_cover_q_tail && !pending;
+             i = (i + 1) % COVER_QUEUE_MAX)
+            pending = s_cover_queue[i].idx < 0 &&
+                      strcmp(s_cover_queue[i].path, s_doc_path) == 0;
+        for (int i = s_cover_d_head; i != s_cover_d_tail && !pending;
+             i = (i + 1) % COVER_QUEUE_MAX)
+            pending = s_cover_done[i].idx < 0 &&
+                      strcmp(s_cover_done[i].path, s_doc_path) == 0;
+        portEXIT_CRITICAL(&s_cover_mux);
+        if (pending) return;
+        s_cont_cover_state = 0;
+    }
+    if (s_cont_cover_state != 0 || !cover_psram_ok()) return;
+    struct stat st;
+    bool exists = stat(s_doc_path, &st) == 0;
+    bool parent_there = false;
+    if (!exists) {
+        char parent[192];
+        strlcpy(parent, s_doc_path, sizeof(parent));
+        char *sl = strrchr(parent, '/');
+        if (sl && sl != parent) {
+            *sl = '\0';
+            struct stat pst;
+            parent_there = stat(parent, &pst) == 0 && S_ISDIR(pst.st_mode);
+        }
+    }
+    if (picco_home_doc_gone(true, mounted && parent_there, exists)) {
+        ESP_LOGW("picco.hub", "continue doc gone: %s", s_doc_path);
+        forget_continue_doc();
+        save_ui_state();
+        return;
+    }
+    CoverJob job = {};
+    strlcpy(job.path, s_doc_path, sizeof(job.path));
+    job.idx = -1;
+    job.is_dir = exists && S_ISDIR(st.st_mode);
+    job.gen = s_cover_gen;
+    job.w = 72;
+    job.h = 96;
+    if (cover_queue_push(job)) s_cont_cover_state = 3;
 }
 
 /* A manga page, drawn under the same guard: a page that crashes the Picco isn't
@@ -7921,44 +8158,8 @@ static void render_home(Screen &screen)
     draw_tile3d(screen, card, cf, 0);
     Color ink = cf ? Color::White : Color::Black;
     int tx = card.x + 16;
-    /* Cover probe failed with the card out (state 2): retry when a
-     * card lands, or the card stayed coverless until the next book. */
-    static bool cont_was_mounted = false;
-    bool cont_mounted = picco_sd_mounted();
-    if (cont_mounted && !cont_was_mounted && s_cont_cover_state == 2)
-        s_cont_cover_state = 0;
-    cont_was_mounted = cont_mounted;
-    if (s_doc_path[0] && s_cont_cover_state == 0) {
-        if (!s_cont_cover) s_cont_cover = (uint8_t *)heap_caps_malloc((size_t)(72 / 8) * 96, MALLOC_CAP_SPIRAM);
-        struct stat st;
-        bool exists = stat(s_doc_path, &st) == 0;
-        /* Only forget when the parent folder is there but the book
-         * isn't: a swapped-in card missing the whole series mustn't
-         * erase Harry's place on the card that has it. */
-        bool parent_there = false;
-        if (!exists) {
-            char parent[192];
-            strlcpy(parent, s_doc_path, sizeof(parent));
-            char *sl = strrchr(parent, '/');
-            if (sl && sl != parent) {
-                *sl = '\0';
-                struct stat pst;
-                parent_there = stat(parent, &pst) == 0 && S_ISDIR(pst.st_mode);
-            }
-        }
-        if (picco_home_doc_gone(true, picco_sd_mounted() && parent_there,
-                                exists)) {
-            /* Deleted over USB / mirror-synced away / read-news
-             * cleanup: the card kept offering a book that isn't
-             * there, and tapping it silently landed in Books. */
-            ESP_LOGW("picco.hub", "continue doc gone: %s", s_doc_path);
-            forget_continue_doc();
-            save_ui_state();
-        } else {
-            bool is_dir = exists && S_ISDIR(st.st_mode);
-            s_cont_cover_state = (s_cont_cover && guarded_cover(s_doc_path, is_dir, s_cont_cover, 72, 96) == ESP_OK) ? 1 : 2;
-        }
-    }
+    /* Continue cover decodes on the cover worker (queued from
+     * the tick); until it lands the card is text-only. */
     if (s_doc_path[0] && s_cont_cover_state == 1) {
         freeink::ui::BitmapRef bmp;
         bmp.data = s_cont_cover;
@@ -12970,10 +13171,13 @@ static void name_without_ext(const char *name, char *out, size_t cap)
     for (char *p = out; *p; ++p) if (*p == '_') *p = ' ';
 }
 
-static bool make_visible_thumbs(int budget)
+static void make_visible_thumbs(int budget)
 {
-    if (s_page != HUB_LIST || s_cur_lib == PICCO_LIB_NEWS || !picco_sd_mounted()) return false;
-    bool made = false;
+    /* Queue visible covers for the worker; the grid already drew
+     * placeholders for state 0/3, adoption redraws as they land. */
+    if (s_page != HUB_LIST || s_cur_lib == PICCO_LIB_NEWS ||
+        !picco_sd_mounted() || !cover_psram_ok())
+        return;
     for (int o = s_list_offset; o < s_list_offset + 9 && budget > 0; ++o) {
         int i = list_visible_idx(o);
         if (i < 0) break;
@@ -12984,18 +13188,17 @@ static bool make_visible_thumbs(int budget)
             s_thumb_state[i] = 2;
             continue;
         }
-        uint8_t *b = (uint8_t *)heap_caps_malloc(THUMB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (b && guarded_cover(it.path, it.is_dir, b, THUMB_W, THUMB_H) == ESP_OK) {
-            s_thumb[i] = b;
-            s_thumb_state[i] = 1;
-        } else {
-            free(b);
-            s_thumb_state[i] = 2;
-        }
+        CoverJob job = {};
+        strlcpy(job.path, it.path, sizeof(job.path));
+        job.idx = i;
+        job.is_dir = it.is_dir;
+        job.gen = s_cover_gen;
+        job.w = THUMB_W;
+        job.h = THUMB_H;
+        if (!cover_queue_push(job)) return;   /* full: retry next tick */
+        s_thumb_state[i] = 3;
         budget--;
-        made = true;
     }
-    return made;
 }
 
 /* Deletes a folder and everything in it. */
@@ -52061,7 +52264,11 @@ static bool hub_tick_inner(void)
     }
     /* No periodic dash animation tick (Harry 2026-12-21): dash is
      * static, redrawn only when the screen state changes. */
-    if (s_active && !s_open_busy && make_visible_thumbs(3)) return true;
+    if (s_active && cover_adopt_ready()) return true;
+    if (s_active && !s_open_busy) {
+        make_visible_thumbs(3);
+        cover_queue_continue();
+    }
     if (s_active && s_page == HUB_PAIR) {
         picco_pair_status_t ps = {};
         picco_pair_get_status(&ps);
