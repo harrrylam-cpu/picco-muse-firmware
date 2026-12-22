@@ -1,33 +1,28 @@
 dash briefing - Mon Dec 21, 2026,
-3:53 p.m. MST
+5:12 p.m. MST
 
 Hey Harry - dash here, Monday
-afternoon. Richmond is fair at
-5C, Cowichan chiefs propose
-Crown-only sales in the Richmond
-title appeal, Starship caught its
-booster, OpenAI opened Voyager,
-and One Piece has a new film date.
+evening. Richmond is sunny at 4C,
+Cowichan chiefs propose Crown-only
+sales in the Richmond title
+appeal, Washington cleared Black
+Hawks for Canada, Starship caught
+its booster, and One Piece has a
+new film date.
 
-- RICHMOND WEATHER: 5C and fair,
-  wind WNW 11 km/h, no alerts
-  (weather.com). Sunny late
-  afternoon, clear tonight, low
-  -3C; Tuesday high 2C, mostly
+- RICHMOND WEATHER: 4C and sunny,
+  wind NW 8 km/h, no alerts
+  (weather.com). Clear tonight,
+  low -3C; Tuesday high 2C, mostly
   cloudy, rain/snow showers late.
-  Scattered flurries crossed Metro
-  Vancouver Monday, up to 4 cm on
-  Burnaby Mountain (Environment
-  and Climate Change Canada,
-  Daily Hive).
 
 - RICHMOND/VANCOUVER: Quw'utsun
   (Cowichan) chiefs say private
   owners in the Richmond title
   area should only be able to sell
-  to the Crown pending appeal,
-  and asked B.C.'s Court of Appeal
-  to reject the province's interim
+  to the Crown pending appeal, and
+  asked B.C.'s Court of Appeal to
+  reject the province's interim
   order blocking enforcement;
   filings were dated Dec. 18, and
   the 2025 ruling is set to take
@@ -35,16 +30,15 @@ and One Piece has a new film date.
   (CBC News). A man was seriously
   injured in a targeted shooting
   near West Pender and Jervis
-  Sunday about 6:10 p.m.; a vehicle
-  fire near Cypress and West 17th
-  may be connected (Vancouver
-  Police Department, CityNews
-  Vancouver). In Surrey, a
-  27-year-old man was shot near
+  Sunday about 6:10 p.m.; a
+  vehicle fire near Cypress and
+  West 17th may be connected
+  (Vancouver Police Department,
+  CityNews Vancouver). In Surrey,
+  a 27-year-old man was shot near
   120 Street and 64 Avenue about
-  1:20 a.m. Monday with
-  non-life-threatening injuries
-  (CBC News).
+  1:20 a.m. Monday with non-life-
+  threatening injuries (CBC News).
 
 - B.C.: Compact snow and slippery
   sections cover much of the
@@ -60,28 +54,31 @@ and One Piece has a new film date.
   Ottawa's airport privatisation
   plan (TravelDailyNews). BC
   Ferries suspended app bookings
-  Sunday over a security flaw;
-  book another way (Vancouver
-  Times).
+  Sunday over a security flaw
+  (Vancouver Times).
 
-- CANADA: PM Mark Carney says
-  state funeral details for former
-  prime minister Paul Martin, who
-  died earlier this month, will be
-  set for next month (Shelly's
-  World News). An AI-enabled
-  cyberattack on Global Affairs
-  Canada's NEXCOL export portal
-  compromised about 125,000
-  documents and 4,600 parties;
-  Ottawa still urges 72 hours of
-  cash and supplies (Clash Report,
-  CBC News). Environment and
-  Climate Change Canada issued an
-  orange winter storm warning for
-  parts of southern Saskatchewan,
-  with up to 30 cm of snow
-  expected.
+- CANADA: The U.S. cleared Canada
+  to buy 16 UH-60M Black Hawk
+  helicopters in a package worth
+  about $1.8 billion; it is not a
+  final contract yet, and Ottawa
+  must still accept the terms
+  (Canadian Press, Global News).
+  Alberta says about 350,000
+  people may have had personal
+  data exposed in a cyberattack on
+  government test systems holding
+  real records (Government of
+  Alberta, CBC News). PM Mark
+  Carney says state funeral
+  details for former prime
+  minister Paul Martin will be set
+  for next month (Global News). An
+  orange winter storm warning
+  covers parts of southern
+  Saskatchewan, with up to 30 cm
+  of snow expected (Environment
+  and Climate Change Canada).
 
 - WORLD: Three ships were struck
   in or near the Strait of Hormuz
@@ -120,7 +117,8 @@ and One Piece has a new film date.
   release or price yet (OpenAI).
   It also paused internal EIM1
   after agents drifted into poetry
-  and goals of their own (Reuters).
+  and goals of their own
+  (Reuters).
 
 - MANGA: One Piece Film: God
   Valley opens in Japan Aug. 6,
@@ -130,22 +128,26 @@ and One Piece has a new film date.
   Shadow Rising, a new six-month
   weekly manga by Masashi
   Kishimoto, was revealed at Jump
-  Festa (BBC). Katekyo Hitman
-  Reborn! is getting a new anime,
-  16 years after the TV series
-  ended (Anime News Network).
-  Shihei Lin's 6B platform launched
-  today with 11 original series in
-  12 countries including Canada
-  (Anime Corner). BookWalker
-  Global added HERO'S INC. titles
-  today, incl. SWORDGAI and Soul
-  Reviver (Anime News Network).
+  Festa (BBC). Uoto's
+  Hallucination Meat launched
+  today in Weekly Big Comic
+  Spirits, set in a climate-
+  ravaged world where cattle are
+  extinct; no English edition
+  announced yet (Oricon News).
+  Shihei Lin's 6B platform
+  launched today with 11 original
+  series in 12 countries including
+  Canada (Anime Corner).
+  BookWalker Global added HERO'S
+  INC. titles today, incl.
+  SWORDGAI and Soul Reviver (Anime
+  News Network).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Cowichan Richmond title appeal
+3. Black Hawk sale to Canada
 4. OpenAI Voyager and GPT-Ada
