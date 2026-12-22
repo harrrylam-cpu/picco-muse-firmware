@@ -2647,6 +2647,16 @@ struct RecentDest {
     char label[24];
 };
 static RecentDest s_recent[4];
+/* app_uses/recent NVS coalescing: bumps/pushes only mark RAM dirty;
+ * one flush on sleep/Home/30 s tick instead of a commit per open.
+ * PSRAM: internal BSS is at budget. save_ui_state stays immediate. */
+static EXT_RAM_BSS_ATTR struct { bool appuse, recent; int64_t since_us; } s_nvs_dirty;
+static void nvs_coalesce_mark(bool appuse)
+{
+    if (!s_nvs_dirty.appuse && !s_nvs_dirty.recent)
+        s_nvs_dirty.since_us = esp_timer_get_time();
+    if (appuse) s_nvs_dirty.appuse = true; else s_nvs_dirty.recent = true;
+}
 static bool s_recent_loaded = false;
 static bool s_recent_no_save = false;  /* load hiccup: RAM stand-in,
                                         * never overwrite stored strip */
@@ -2771,14 +2781,7 @@ static void recent_push(const RecentDest &d)
     if (at == 0) return;   /* already current: no NVS churn */
     for (int i = (at < 4 ? at : 3); i > 0; i--) s_recent[i] = s_recent[i - 1];
     s_recent[0] = d;
-    if (s_recent_no_save) return;   /* RAM only until the load recovers */
-    nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_blob(h, "recent", s_recent, sizeof(s_recent)) != ESP_OK ||
-            nvs_commit(h) != ESP_OK)
-            ESP_LOGW("picco.hub", "recent save failed");
-        nvs_close(h);
-    }
+    if (!s_recent_no_save) nvs_coalesce_mark(false);
 }
 
 /* The open (or last) document, for resume and the Continue card. */
@@ -3037,6 +3040,14 @@ static const char * heavy_busy_what(void)
     picco_muse_get_state(&ms);
     if (ms.pending) return "dash";   /* incl. auto-retry gap */
     return nullptr;
+}
+static void toast_busy_owner(void)
+{
+    const char *what = heavy_busy_what();
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Busy: %s running - try again in a bit",
+             what ? what : "another download");
+    toast(msg);
 }
 static bool heavy_gate(const char *self)
 {
@@ -3297,6 +3308,10 @@ static void apply_orientation(void);   /* horizontal reading, below */
 
 static void enter_page(HubPage p)
 {
+    /* Leaving a JSON app frees its parsed tree at once: opening apps
+     * in succession retained up to 64 KB of cJSON until the next
+     * JSON app or Back. Resume re-parses from the recorded app id. */
+    if (p != HUB_APP && s_app) { cJSON_Delete(s_app); s_app = nullptr; }
     if (p != HUB_HOME) s_home_order_valid = false;
     if (p == HUB_HOME && !home_focus_visible(s_home_focus))
         s_home_focus = HI_CONTINUE;
@@ -6180,15 +6195,17 @@ static bool start_opds_job(OpdsJob *job, const char *status_msg)
     }
     if (!heavy_gate("Catalog")) {
         delete job;
-        strlcpy(s_opds_status, "Busy - another download is running, try again",
-                sizeof(s_opds_status));
+        snprintf(s_opds_status, sizeof(s_opds_status),
+                 "Busy: %s running - try again",
+                 heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
         return false;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_CATALOG)) {
         delete job;
-        strlcpy(s_opds_status, "Busy - another download is running, try again",
-                sizeof(s_opds_status));
+        snprintf(s_opds_status, sizeof(s_opds_status),
+                 "Busy: %s running - try again",
+                 heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
         return false;
     }
@@ -6338,8 +6355,9 @@ static void start_md_job(MdJob *job, const char *status_msg)
     }
     if (!heavy_gate("MangaDex")) {
         delete job;
-        strlcpy(s_md_status, "Busy - another download is running, try again",
-                sizeof(s_md_status));
+        snprintf(s_md_status, sizeof(s_md_status),
+                 "Busy: %s running - try again",
+                 heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
         return;
     }
@@ -6361,8 +6379,9 @@ static void start_md_job(MdJob *job, const char *status_msg)
     }
     if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
         delete job;
-        strlcpy(s_md_status, "Busy - another download is running, try again",
-                sizeof(s_md_status));
+        snprintf(s_md_status, sizeof(s_md_status),
+                 "Busy: %s running - try again",
+                 heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
         return;
     }
@@ -6654,7 +6673,7 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
         return false;
     }
     if (!took_over && !picco_heavy_claim(PICCO_HEAVY_COMICS)) {
-        toast("Busy: try again in a bit");
+        toast_busy_owner();
         return false;
     }
     picco_comics_init();
@@ -7278,7 +7297,7 @@ static void start_reddit_job(bool fetch_list, bool append,
         return;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_REDDIT)) {
-        toast("Busy: try again in a bit");
+        toast_busy_owner();
         return;
     }
     reddit_read_load();   /* complete before worker reads the lane */
@@ -7692,7 +7711,7 @@ static void start_reddit_search(const char *query)
     if (s_reddit_busy) { toast("Still loading"); return; }
     if (!heavy_gate("Reddit")) return;
     if (!picco_heavy_claim(PICCO_HEAVY_REDDIT)) {
-        toast("Busy: try again in a bit");
+        toast_busy_owner();
         return;
     }
     s_reddit_job_mode = -2;   /* search: tile taps must not switch */
@@ -9726,6 +9745,31 @@ static uint32_t app_identity_hash(const AppEntry &a)
     }
     return h ? h : 1;
 }
+static void nvs_coalesce_flush(void)
+{
+    if (!s_nvs_dirty.appuse && !s_nvs_dirty.recent) return;
+    bool appuse = s_nvs_dirty.appuse && !s_app_uses_no_save;
+    bool recent = s_nvs_dirty.recent && !s_recent_no_save;
+    s_nvs_dirty.appuse = s_nvs_dirty.recent = false;
+    if (!appuse && !recent) return;
+    nvs_handle_t h;
+    if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
+    bool ok = true;
+    if (appuse)
+        ok = nvs_set_blob(h, "appuse", s_app_uses,
+                          (size_t)s_app_use_n * sizeof(AppUse)) == ESP_OK && ok;
+    if (recent)
+        ok = nvs_set_blob(h, "recent", s_recent, sizeof(s_recent)) == ESP_OK && ok;
+    if (!ok || nvs_commit(h) != ESP_OK)
+        ESP_LOGW("picco.hub", "coalesced NVS save failed");
+    nvs_close(h);
+}
+static void nvs_coalesce_tick(void)
+{
+    if ((s_nvs_dirty.appuse || s_nvs_dirty.recent) &&
+        esp_timer_get_time() - s_nvs_dirty.since_us > 30000000LL)
+        nvs_coalesce_flush();
+}
 static void app_uses_load(void)
 {
     /* Transient NVS error: keep counting in RAM with saving blocked
@@ -9827,15 +9871,7 @@ static void app_uses_bump(uint32_t hash)
         s_app_uses[slot] = {hash, 0, 0};
     }
     if (s_app_uses[slot].count < 0xffff) s_app_uses[slot].count++;
-    if (s_app_uses_no_save) return;   /* RAM only until load recovers */
-    nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_blob(h, "appuse", s_app_uses,
-                         (size_t)s_app_use_n * sizeof(AppUse)) != ESP_OK ||
-            nvs_commit(h) != ESP_OK)
-            ESP_LOGW("picco.hub", "app-use save failed");
-        nvs_close(h);
-    }
+    if (!s_app_uses_no_save) nvs_coalesce_mark(true);
 }
 static void apps_attach_uses_and_order(void)
 {
@@ -10305,6 +10341,15 @@ static bool open_app(int i, bool count_use)
 static bool open_app_inner(int i)
 {
     if (i < 0 || i >= s_app_count) return false;
+    /* Diagnostics: heap headroom per open, so succession crashes
+     * show free+largest for both pools in the auto-sent log. */
+    ESP_LOGI("picco.hub",
+             "open %s heap psram %uK/%uK int %uK/%uK",
+             s_apps[i].type[0] ? s_apps[i].type : s_apps[i].name,
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     leave_current_page();
     app_guard_arm(app_identity_hash(s_apps[i]));
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
@@ -17503,6 +17548,7 @@ static void daily_scan_decks(void)
 }
 static void open_daily(void)
 {
+    scan_apps_preserving();   /* drops appended deck dupes: remedy works */
     daily_scan_decks();
     enter_page(HUB_DAILY);
 }
@@ -17550,14 +17596,33 @@ static void daily_action(int row)
     if (row >= 0 && row < 3) { s_daily_tab = row; request_draw(); return; }
     int i = row - 3;
     if (s_daily_tab != 2 || i < 0 || i >= s_daily_deck_n) return;
-    if (s_app_count >= PICCO_APP_MAX) { toast("Apps full - reopen Daily"); return; }
-    AppEntry &a = s_apps[s_app_count];
+    /* Reuse the deck's existing entry by path: appending per tap
+     * duplicated entries until Apps filled. Full with no match:
+     * evict a synthetic flashcards entry, else rescan and retry. */
+    int at = -1;
+    for (int k = 0; k < s_app_count; k++)
+        if (strcmp(s_apps[k].path, s_daily_decks[i].path) == 0) { at = k; break; }
+    if (at < 0 && s_app_count >= PICCO_APP_MAX) {
+        for (int k = 0; k < s_app_count; k++)
+            if (strcmp(s_apps[k].type, "flashcards") == 0) { at = k; break; }
+        if (at < 0) {
+            scan_apps_preserving();
+            for (int k = 0; k < s_app_count; k++)
+                if (strcmp(s_apps[k].path, s_daily_decks[i].path) == 0) { at = k; break; }
+        }
+        if (at < 0 && s_app_count >= PICCO_APP_MAX) {
+            toast("Apps full - delete an app first");
+            return;
+        }
+    }
+    if (at < 0) at = s_app_count++;
+    AppEntry &a = s_apps[at];
     memset(&a, 0, sizeof(a));
     strlcpy(a.path, s_daily_decks[i].path, sizeof(a.path));
     strlcpy(a.name, s_daily_decks[i].name, sizeof(a.name));
     strlcpy(a.type, "flashcards", sizeof(a.type));
     s_app_return = HUB_DAILY;
-    open_app(s_app_count++);   /* count it: open_app rejects i >= count */
+    open_app(at);
 }
 
 
@@ -19567,6 +19632,7 @@ static void begin_sleep(void)
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
     clocks_save();    /* Timer/Stopwatch/Focus survive the night */
+    nvs_coalesce_flush();
     pet_flush();      /* throttled tap XP survives the night */
     s_app_guard_magic = 0;   /* clean sleep is not an app crash */
     s_app_guard_hash = 0;
@@ -48894,6 +48960,7 @@ static void go_home(void)
     pet_flush();
     if (s_page == HUB_BTREMOTE) muse_ble_remote_set(false);
     if (s_page == HUB_PAIR) picco_pair_cancel();
+    nvs_coalesce_flush();
     refresh_counts();
     enter_page(HUB_HOME);
 }
@@ -52017,6 +52084,7 @@ extern "C" bool picco_ui_sleep_blocked(void)
 
 bool picco_hub_tick(void)
 {
+    nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on
      * the e-ink, so it looked awake. Treat it as a real sleep: sleep screen, then deep sleep. */
     if (s_page != HUB_SLEEP && s_page != HUB_BOOT && (s_sleep_req || muse_state_asleep())) {

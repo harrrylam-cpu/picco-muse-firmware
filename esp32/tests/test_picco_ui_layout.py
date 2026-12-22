@@ -2008,3 +2008,64 @@ class CrashSurvivalTest(unittest.TestCase):
                    "words_save_stars()", "cantonese_save()",
                    "pet_flush()"):
             self.assertIn(fn, leave)
+
+
+class SuccessionTest(unittest.TestCase):
+    """2026-12-21 audit #4-7: opening apps in succession must not
+    duplicate entries, churn NVS, retain cJSON, or hide busy owner."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_daily_cards_dedup_and_evict(self):
+        body = self._slice(UI, "static void daily_action(int row)",
+                           "/* ─── Play / Photos / Journal hubs")
+        self.assertIn("strcmp(s_apps[i].path, s_daily_decks[i].path)", body.replace("s_apps[k].path", "s_apps[i].path"))
+        self.assertIn('"flashcards"', body)          # evict synthetic deck
+        self.assertIn("scan_apps_preserving()", body)  # remedy rescans
+        self.assertNotIn("Apps full - reopen Daily", body)
+        daily = self._slice(UI, "static void open_daily(void)\n{",
+                            "static void render_daily")
+        self.assertIn("scan_apps_preserving()", daily)
+
+    def test_nvs_coalescing(self):
+        bump = self._slice(UI, "static void app_uses_bump(uint32_t hash)\n{",
+                           "static void apps_attach_uses_and_order")
+        self.assertNotIn("nvs_set_blob", bump)
+        self.assertIn("nvs_coalesce_mark(true)", bump)
+        push = self._slice(UI, "static void recent_push(const RecentDest &d)\n{",
+                           "/* The open (or last) document")
+        self.assertNotIn("nvs_set_blob", push)
+        self.assertIn("nvs_coalesce_mark(false)", push)
+        flush = self._slice(UI, "static void nvs_coalesce_flush(void)",
+                            "static void app_uses_load")
+        self.assertIn('"appuse"', flush)
+        self.assertIn('"recent"', flush)
+        begin = self._slice(UI, "static void begin_sleep(void)",
+                            "/* Next/previous chapter")
+        self.assertIn("nvs_coalesce_flush()", begin)
+        home = self._slice(UI, "static void go_home(void)\n{",
+                           "static void on_home")
+        self.assertIn("nvs_coalesce_flush()", home)
+        self.assertIn("nvs_coalesce_tick()", UI)  # 30 s flush in hub tick
+
+    def test_s_app_freed_leaving_hub_app(self):
+        enter = self._slice(UI, "static void enter_page(HubPage p)",
+                            "/* Counts must match the card")
+        self.assertIn("p != HUB_APP", enter)
+        self.assertIn("cJSON_Delete(s_app)", enter)
+        self.assertIn("save_ui_state();", enter)  # immediate, unchanged
+
+    def test_heap_log_on_app_open(self):
+        body = self._slice(UI, "static bool open_app_inner(int i)",
+                           "static void render_apps")
+        self.assertIn("heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)", body)
+        self.assertIn("heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)", body)
+        self.assertIn("heap_caps_get_free_size(MALLOC_CAP_SPIRAM)", body)
+        self.assertIn("heap_caps_get_free_size(MALLOC_CAP_INTERNAL)", body)
+
+    def test_busy_toasts_name_owner(self):
+        self.assertIn("static void toast_busy_owner(void)", UI)
+        self.assertNotIn('toast("Busy: try again in a bit")', UI)
+        self.assertNotIn("Busy - another download is running", UI)
