@@ -10290,11 +10290,14 @@ static void open_dash_prompt(const char *title, const char *choice);
  * after rescans (Back from a JSON app) until next Apps open. */
 struct AppUse { uint32_t hash; uint16_t count; uint16_t pad; };
 /* Identities outnumber Apps tiles: Home tiles and Play-only rows
- * bump counts too (~76 distinct), so the use table needs more room
- * than PICCO_APP_MAX or bump() evicts and most-used order churns.
- * Old 64-entry NVS blobs still load (stored_n derives from len). */
-#define PICCO_APP_USE_MAX 128
-static AppUse s_app_uses[PICCO_APP_USE_MAX];
+ * bump counts too (~76 distinct before custom apps), and Apps now
+ * lists up to PICCO_APP_MAX, so the use table needs headroom past
+ * that or bump() evicts and most-used order churns. PSRAM, so the
+ * internal .dram0.bss budget is untouched. Old smaller NVS blobs
+ * still load (stored_n derives from len). */
+#define PICCO_APP_USE_MAX 192
+static EXT_RAM_BSS_ATTR AppUse s_app_uses[PICCO_APP_USE_MAX];
+static EXT_RAM_BSS_ATTR AppUse s_app_uses_ram[PICCO_APP_USE_MAX];
 static int s_app_use_n = 0;
 static bool s_app_uses_loaded = false;
 static bool s_app_uses_no_save = false;  /* load hiccup: RAM counts
@@ -10349,9 +10352,10 @@ static void app_uses_load(void)
         (!s_app_uses_no_save || esp_timer_get_time() < s_app_uses_retry_us))
         return;
     bool retrying = s_app_uses_loaded && s_app_uses_no_save;
-    AppUse ram[PICCO_APP_USE_MAX];
+    /* PSRAM scratch, not stack: 192 entries is 1.5 KiB. */
+    AppUse *ram = s_app_uses_ram;
     int ram_n = retrying ? s_app_use_n : 0;
-    memcpy(ram, s_app_uses, sizeof(ram));
+    memcpy(ram, s_app_uses, sizeof(s_app_uses_ram));
     bool ok = true;
     int stored_n = 0;
     nvs_handle_t h;

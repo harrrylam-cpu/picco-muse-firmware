@@ -2676,6 +2676,17 @@ class AppsCapOpdsChunkedTest(unittest.TestCase):
     def test_cap_weather_and_chunked(self):
         self.assertIn("#define PICCO_APP_MAX 128", UI)
         self.assertIn("EXT_RAM_BSS_ATTR uint32_t s_apps_order", UI)
+        # Use-count identities (~76 Home/Play/Apps + custom apps)
+        # must not overflow back into eviction churn, and the table
+        # + load scratch stay in PSRAM, off internal BSS/stack.
+        self.assertIn("#define PICCO_APP_USE_MAX 192", UI)
+        self.assertIn(
+            "static EXT_RAM_BSS_ATTR AppUse "
+            "s_app_uses[PICCO_APP_USE_MAX];", UI)
+        self.assertIn(
+            "static EXT_RAM_BSS_ATTR AppUse "
+            "s_app_uses_ram[PICCO_APP_USE_MAX];", UI)
+        self.assertNotIn("AppUse ram[PICCO_APP_USE_MAX];", UI)
         self.assertIn("Weather first", UI)
         opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
         self.assertIn("esp_http_client_is_complete_data_received(cli)", opds)
