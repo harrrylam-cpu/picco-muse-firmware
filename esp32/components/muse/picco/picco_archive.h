@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -47,9 +48,15 @@ int picco_zip_find(const picco_zip_t *z, const char *name);
  * PICCO_INFLATE_OUT_SPARE spare bytes past out_len. A stream cut
  * short fails (HAS_MORE_INPUT) instead of reading past its end. */
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags);
+/* As above; *oom set when the decompressor alloc failed (transient),
+ * so callers don't bake the failure into caches as corrupt content. */
+size_t picco_inflate_mem_oom(void *out, size_t out_len, const void *in, size_t in_len, int flags, bool *oom);
 
 /* Extract an entry into a NUL-terminated PSRAM buffer. Caller free()s it. */
 uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len);
+/* As above; *oom set on allocation failure (transient), clear on
+ * deterministic refusal (encrypted/corrupt/oversize/mismatch). */
+uint8_t *picco_zip_extract_oom(const picco_zip_t *z, int idx, size_t *out_len, bool *oom);
 
 #ifdef __cplusplus
 }

@@ -31,9 +31,15 @@ static uint64_t rd64(const uint8_t *p)
 
 size_t picco_inflate_mem(void *out, size_t out_len, const void *in, size_t in_len, int flags)
 {
+    return picco_inflate_mem_oom(out, out_len, in, in_len, flags, NULL);
+}
+
+size_t picco_inflate_mem_oom(void *out, size_t out_len, const void *in, size_t in_len, int flags, bool *oom)
+{
+    if (oom) *oom = false;
     if ((!out && out_len) || (!in && in_len)) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
     tinfl_decompressor *d = (tinfl_decompressor *)heap_caps_malloc(sizeof(*d) + 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!d) return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED;
+    if (!d) { if (oom) *oom = true; return TINFL_DECOMPRESS_MEM_TO_MEM_FAILED; }
     tinfl_init(d);
     size_t in_sz = in_len, out_sz = out_len;
     tinfl_status st = tinfl_decompress(d, (const mz_uint8 *)in, &in_sz, (mz_uint8 *)out, (mz_uint8 *)out, &out_sz,
@@ -67,8 +73,8 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
 
     /* Find End Of Central Directory within the last 64 KB + 22 bytes. */
     long tail = fsz < 65557 ? fsz : 65557;
-    uint8_t *buf = (uint8_t *)malloc((size_t)tail);
-    if (!buf) goto fail;
+    uint8_t *buf = (uint8_t *)heap_caps_malloc((size_t)tail, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) goto nomem;
     fseek(z->f, fsz - tail, SEEK_SET);
     if (fread(buf, 1, (size_t)tail, z->f) != (size_t)tail) {
         free(buf);
@@ -167,7 +173,7 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!cd || !z->ents) {
         free(cd);
-        goto fail;
+        goto nomem;
     }
     fseek(z->f, (long)cd_off, SEEK_SET);
     if (fread(cd, 1, cd_size, z->f) != cd_size) {
@@ -232,6 +238,9 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
 fail:
     picco_zip_close(z);
     return ESP_FAIL;
+nomem:
+    picco_zip_close(z);
+    return ESP_ERR_NO_MEM;
 }
 
 void picco_zip_close(picco_zip_t *z)
@@ -255,6 +264,12 @@ int picco_zip_find(const picco_zip_t *z, const char *name)
 
 uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
 {
+    return picco_zip_extract_oom(z, idx, out_len, NULL);
+}
+
+uint8_t *picco_zip_extract_oom(const picco_zip_t *z, int idx, size_t *out_len, bool *oom)
+{
+    if (oom) *oom = false;
     if (!z || !z->f || idx < 0 || idx >= z->count) return NULL;
     const picco_zip_entry_t *e = &z->ents[idx];
     if (e->usize > PICCO_ZIP_MAX_ENTRY_BYTES || e->csize > PICCO_ZIP_MAX_ENTRY_BYTES) return NULL;
@@ -296,7 +311,7 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     if (fseek(z->f, (long)data_off, SEEK_SET) != 0) return NULL;
 
     uint8_t *comp = (uint8_t *)heap_caps_malloc(e->csize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!comp) return NULL;
+    if (!comp) { if (oom) *oom = true; return NULL; }
     if (fread(comp, 1, e->csize, z->f) != e->csize) {
         free(comp);
         return NULL;
@@ -318,9 +333,10 @@ uint8_t *picco_zip_extract(const picco_zip_t *z, int idx, size_t *out_len)
     uint8_t *out = (uint8_t *)heap_caps_malloc(e->usize + 1 + PICCO_INFLATE_OUT_SPARE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!out) {
         free(comp);
+        if (oom) *oom = true;
         return NULL;
     }
-    size_t got = picco_inflate_mem(out, e->usize, comp, e->csize, 0);
+    size_t got = picco_inflate_mem_oom(out, e->usize, comp, e->csize, 0, oom);
     free(comp);
     if (got != e->usize) {
         /* Short inflate = truncated/corrupt entry: serving it as the

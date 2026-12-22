@@ -2933,16 +2933,17 @@ int picco_cbz_chapter_page(int page, int dir)
 
 /* ─── Covers ─────────────────────────────────────────────────────────────── */
 
-static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
+static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len, bool *oom)
 {
     picco_zip_t z;
-    if (picco_zip_open(&z, path) != ESP_OK) return NULL;
+    esp_err_t ze = picco_zip_open(&z, path);
+    if (ze != ESP_OK) { if (oom && ze == ESP_ERR_NO_MEM) *oom = true; return NULL; }
     uint8_t *container = NULL, *opf = NULL, *img = NULL;
     int ci = picco_zip_find(&z, "META-INF/container.xml");
     size_t container_len = 0;
-    if (ci < 0 || !(container = picco_zip_extract(&z, ci, &container_len))) goto done;
+    if (ci < 0 || !(container = picco_zip_extract_oom(&z, ci, &container_len, oom))) goto done;
     container = xml_to_utf8(container, container_len);
-    if (!container) goto done;
+    if (!container) { if (oom) *oom = true; goto done; }
     char opf_path[256] = {0};
     const char *rf = find_tag((const char *)container, "rootfile");
     const char *rfe = rf ? tag_end(rf) : NULL;
@@ -2954,9 +2955,9 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
     }
     int oi = picco_zip_find(&z, opf_path);
     size_t opf_len = 0;
-    if (oi < 0 || !(opf = picco_zip_extract(&z, oi, &opf_len))) goto done;
+    if (oi < 0 || !(opf = picco_zip_extract_oom(&z, oi, &opf_len, oom))) goto done;
     opf = xml_to_utf8(opf, opf_len);
-    if (!opf) goto done;
+    if (!opf) { if (oom) *oom = true; goto done; }
     char opf_dir[256];
     path_dir(opf_path, opf_dir, sizeof(opf_dir));
 
@@ -3009,7 +3010,8 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len)
             int hi = picco_zip_find(&z, full);
             if (hi < 0 || z.ents[hi].usize > 8u * 1024u * 1024u) continue;
             size_t len = 0;
-            img = picco_zip_extract(&z, hi, &len);
+            img = picco_zip_extract_oom(&z, hi, &len, oom);
+            if (!img && oom && *oom) goto done;   /* no substitute cover baked */
             if (img && !picco_fmt_image_decodable(img, len)) {
                 free(img);
                 img = NULL;
@@ -3025,10 +3027,11 @@ done:
     return img;
 }
 
-static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
+static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len, bool *oom)
 {
     picco_zip_t z;
-    if (picco_zip_open(&z, path) != ESP_OK) return NULL;
+    esp_err_t ze = picco_zip_open(&z, path);
+    if (ze != ESP_OK) { if (oom && ze == ESP_ERR_NO_MEM) *oom = true; return NULL; }
     if (z.count <= 0) {
         picco_zip_close(&z);
         return NULL;
@@ -3061,7 +3064,8 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
     uint8_t *img = NULL;
     for (int i = 0; i < n && !img; ++i) {
         size_t len = 0;
-        img = picco_zip_extract(&z, cand[i], &len);
+        img = picco_zip_extract_oom(&z, cand[i], &len, oom);
+        if (!img && oom && *oom) break;
         if (img && !picco_fmt_image_decodable(img, len)) {
             free(img);
             img = NULL;
@@ -3073,7 +3077,7 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len)
     return img;
 }
 
-static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len)
+static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len, bool *oom)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -3083,6 +3087,7 @@ static uint8_t *file_bytes(const char *path, size_t max, size_t *out_len)
     uint8_t *b = NULL;
     if (sz > 0 && (size_t)sz <= max) {
         b = (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!b && oom) *oom = true;
         if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) {
             free(b);
             b = NULL;
@@ -3114,7 +3119,7 @@ static void cover_cand_add(char (*names)[96], int *count, int cap, const char *n
     if (*count < cap) (*count)++;
 }
 
-static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
+static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth, bool *oom)
 {
     if (depth > 8) return NULL;   /* deep SD tree must not overflow the cover task stack */
     DIR *d = opendir(dir);
@@ -3123,6 +3128,7 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!c) {
         closedir(d);
+        if (oom) *oom = true;
         return NULL;
     }
     struct dirent *e;
@@ -3148,7 +3154,8 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
         if (snprintf(path, sizeof(path), "%s/%s", dir, c->images[i]) >= (int)sizeof(path))
             continue;
         size_t len = 0;
-        img = file_bytes(path, 4 * 1024 * 1024, &len);
+        img = file_bytes(path, 4 * 1024 * 1024, &len, oom);
+        if (!img && oom && *oom) break;
         if (img && !picco_fmt_image_decodable(img, len)) {
             free(img);
             img = NULL;
@@ -3160,7 +3167,8 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
         char sub[300];
         if (snprintf(sub, sizeof(sub), "%s/%s", dir, c->dirs[i]) >= (int)sizeof(sub))
             continue;
-        img = dir_first_jpeg(sub, out_len, depth + 1);
+        img = dir_first_jpeg(sub, out_len, depth + 1, oom);
+        if (!img && oom && *oom) break;
     }
     free(c);
     return img;
@@ -3279,17 +3287,19 @@ static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, i
 
     size_t len = 0;
     uint8_t *jpg = NULL;
-    if (is_dir) jpg = dir_first_jpeg(path, &len, 0);
-    else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len);
-    else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len);
-    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len);
+    bool extract_oom = false;
+    if (is_dir) jpg = dir_first_jpeg(path, &len, 0, &extract_oom);
+    else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len, &extract_oom);
+    else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len, &extract_oom);
+    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len, &extract_oom);
     if (!jpg) {
-        /* Only a source that stat'ed can be negative-cached: with the
-         * card out / file missing, the retry after remount must run. */
-        if (have_stat)
+        /* Extraction OOM is transient: no 15-min negative cache
+         * (same policy as decode OOM below). Only a source that
+         * stat'ed can be negative-cached either way. */
+        if (picco_cover_neg_should_record(extract_oom, have_stat))
             picco_cover_neg_record(s_cover_neg, COVER_NEG_SLOTS, neg_key,
                                    now + COVER_NEG_TTL_US);
-        return ESP_ERR_NOT_FOUND;
+        return extract_oom ? ESP_ERR_NO_MEM : ESP_ERR_NOT_FOUND;
     }
 
     int gw = 0, gh = 0;

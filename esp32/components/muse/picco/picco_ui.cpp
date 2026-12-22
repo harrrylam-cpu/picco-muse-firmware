@@ -3280,6 +3280,7 @@ struct CoverJob {
     int w, h;
     uint8_t *buf;     /* worker-owned until adoption */
     bool ok;
+    esp_err_t err;    /* NO_MEM = transient, retry after cooldown */
 };
 #define COVER_QUEUE_MAX 12
 static EXT_RAM_BSS_ATTR CoverJob s_cover_queue[COVER_QUEUE_MAX];
@@ -3292,6 +3293,7 @@ static EXT_RAM_BSS_ATTR volatile bool s_cover_running_valid;
 static EXT_RAM_BSS_ATTR uint32_t s_cover_gen = 1;
 static portMUX_TYPE s_cover_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_covers_paused = false;  /* document open in flight */
+static int64_t s_cover_oom_until_us;  /* NO_MEM retry cooldown */
 
 static void cover_queue_purge(void)
 {
@@ -4142,8 +4144,9 @@ static void cover_worker_task(void *arg)
         job.buf = (uint8_t *)heap_caps_malloc(
             (size_t)((job.w + 7) / 8) * (size_t)job.h,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        job.ok = job.buf &&
-                 guarded_cover(job.path, job.is_dir, job.buf, job.w, job.h) == ESP_OK;
+        job.err = job.buf ? guarded_cover(job.path, job.is_dir, job.buf, job.w, job.h)
+                          : ESP_ERR_NO_MEM;
+        job.ok = job.buf && job.err == ESP_OK;
         if (!job.ok) { free(job.buf); job.buf = nullptr; }
         portENTER_CRITICAL(&s_cover_mux);
         int next = (s_cover_d_tail + 1) % COVER_QUEUE_MAX;
@@ -4236,7 +4239,8 @@ static bool cover_adopt_ready(void)
             free(s_thumb[job.idx]);
             s_thumb[job.idx] = job.ok ? job.buf : nullptr;
             if (!job.ok) free(job.buf);
-            s_thumb_state[job.idx] = job.ok ? 1 : 2;
+            s_thumb_state[job.idx] = job.ok ? 1 : job.err == ESP_ERR_NO_MEM ? 0 : 2;
+            if (job.err == ESP_ERR_NO_MEM) s_cover_oom_until_us = esp_timer_get_time() + 30000000LL;
             if (s_page == HUB_LIST) changed = true;
         } else {
             if (strcmp(s_doc_path, job.path) != 0 ||
@@ -4247,7 +4251,8 @@ static bool cover_adopt_ready(void)
             free(s_cont_cover);
             s_cont_cover = job.ok ? job.buf : nullptr;
             if (!job.ok) free(job.buf);
-            s_cont_cover_state = job.ok ? 1 : 2;
+            s_cont_cover_state = job.ok ? 1 : job.err == ESP_ERR_NO_MEM ? 0 : 2;
+            if (job.err == ESP_ERR_NO_MEM) s_cover_oom_until_us = esp_timer_get_time() + 30000000LL;
             if (s_page == HUB_HOME) changed = true;
         }
     }
@@ -4286,7 +4291,8 @@ static void cover_queue_continue(void)
         if (pending) return;
         s_cont_cover_state = 0;
     }
-    if (s_cont_cover_state != 0 || !cover_psram_ok()) return;
+    if (s_cont_cover_state != 0 || !cover_psram_ok() ||
+        esp_timer_get_time() < s_cover_oom_until_us) return;
     struct stat st;
     bool exists = stat(s_doc_path, &st) == 0;
     bool parent_there = false;
@@ -14065,7 +14071,8 @@ static void make_visible_thumbs(int budget)
     /* Queue visible covers for the worker; the grid already drew
      * placeholders for state 0/3, adoption redraws as they land. */
     if (s_page != HUB_LIST || s_cur_lib == PICCO_LIB_NEWS ||
-        !picco_sd_mounted() || !cover_psram_ok())
+        !picco_sd_mounted() || !cover_psram_ok() ||
+        esp_timer_get_time() < s_cover_oom_until_us)
         return;
     for (int o = s_list_offset; o < s_list_offset + 9 && budget > 0; ++o) {
         int i = list_visible_idx(o);
