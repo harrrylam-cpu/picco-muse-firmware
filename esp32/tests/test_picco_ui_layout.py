@@ -884,6 +884,19 @@ class MangaDexTest(unittest.TestCase):
         tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
         self.assertIn("s_md_open_pending", tick[:9000])
 
+    def test_cancel_is_not_a_trap(self):
+        # First Back/Home/Cancel asks the download to stop and stays;
+        # a second press while it winds down must navigate away (the
+        # worker may sit in a hung fetch that never sees the flag),
+        # and a download that finishes after Cancel must not
+        # auto-open the reader over Harry.
+        body = UI[UI.index("static bool md_cancel_if_downloading(void)\n{"):][:700]
+        self.assertIn("second press escapes", body)
+        self.assertIn("if (s_md_cancel) return false;", body)
+        worker = UI[UI.index("static void md_worker(void *arg)"):]
+        self.assertIn("rc == 0 && have > 0 && !s_md_cancel",
+                      worker[:4000])
+
 
 class ButtonOverlapTest(unittest.TestCase):
     def test_drawpad_draft_usb_and_stale_guards(self):
@@ -2591,3 +2604,14 @@ class RedditPicsAdvanceTest(unittest.TestCase):
     def test_next_at_buffer_end_advances_after_append(self):
         self.assertIn("s_reddit_detail_advance = true", UI)
         self.assertIn("s_reddit_detail && s_reddit_detail_advance", UI)
+
+
+class TruncatedDeleteLaneTest(unittest.TestCase):
+    def test_epub_trunc_sidecar_before_rename_and_reader_bg(self):
+        fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()
+        fin = fmt.split("static esp_err_t epub_finalize")[1].split("\n}\n")[0]
+        self.assertLess(fin.index('"%s.trunc"'), fin.index("rename(s->prog"))
+        self.assertIn("info->truncated = st &&", fmt)
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn("if (info->truncated) s_bg_truncated = true;", reader)
+        self.assertIn("if (s_bg_truncated) s_doc_truncated = true;", reader)

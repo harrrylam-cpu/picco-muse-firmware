@@ -77,6 +77,7 @@ static volatile size_t s_bg_bytes;
 static volatile size_t s_bg_est;
 static volatile bool s_bg_complete;
 static volatile bool s_bg_stalled;
+static volatile bool s_bg_truncated;
 static bool s_bg_wanted;
 static bool s_bg_urgent_wanted;
 static bool s_bg_task_urgent;
@@ -820,6 +821,7 @@ static void bg_progress(void *ctx, const picco_fmt_prog_info_t *info)
         s_bg_bytes = info->converted_bytes;
     if (info->est_total > 0) s_bg_est = info->est_total;
     s_bg_stalled = info->stalled;
+    if (info->truncated) s_bg_truncated = true;
     if (info->complete) s_bg_complete = true;
 }
 
@@ -842,6 +844,7 @@ static void doc_refresh(void)
     if (s_doc_partial && s_bg_est > s_doc_est) s_doc_est = s_bg_est;
     if (s_doc_partial && s_bg_complete) {
         s_doc_partial = false;
+        if (s_bg_truncated) s_doc_truncated = true;
         s_doc_avail = s_bg_bytes;
         s_doc_est = s_doc_avail;
         /* .prog renamed to .txt at finalize: follow it. */
@@ -876,6 +879,7 @@ static void bg_ensure(bool urgent)
     s_bg_bytes = s_doc_avail;
     s_bg_est = s_doc_est;
     s_bg_complete = false;
+    s_bg_truncated = false;
     if (urgent) s_bg_stalled = false;
     s_bg_task_urgent = urgent;
     s_bg_running = true;
@@ -1001,6 +1005,7 @@ static bool doc_window_load(size_t offset)
             strlcpy(s_doc_cache_path, rp, sizeof(s_doc_cache_path));
             if (info.complete) {
                 s_doc_partial = false;
+                if (info.truncated) s_doc_truncated = true;
                 s_doc_avail = info.converted_bytes;
                 s_doc_est = s_doc_avail;
                 if (offset >= s_doc_avail) offset = s_doc_avail - 1;

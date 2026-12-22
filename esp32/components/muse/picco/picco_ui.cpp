@@ -6433,7 +6433,7 @@ static void md_worker(void *arg)
             s_lib_local_dirty = true;
             s_lib_local_stamp = s_idx_stamp;
         }
-        if (rc == 0 && have > 0) {
+        if (rc == 0 && have > 0 && !s_md_cancel) {
             if (res.skipped > 0) {
                 snprintf(s_md_status, sizeof(s_md_status),
                          "Saved %d pages, skipped %d undecodable - opening",
@@ -6446,7 +6446,7 @@ static void md_worker(void *arg)
             /* The hub tick opens it (UI work stays off this task). */
             strlcpy(s_md_open_dir, res.dir, sizeof(s_md_open_dir));
             s_md_open_pending = true;
-        } else if (res.cancelled) {
+        } else if (res.cancelled || s_md_cancel) {
             snprintf(s_md_status, sizeof(s_md_status),
                      "Cancelled - %d/%d pages saved, tap to resume",
                      have, res.total);
@@ -49800,6 +49800,13 @@ static void render_keyboard(Screen &screen)
 static bool md_cancel_if_downloading(void)
 {
     if (!s_md_downloading) return false;
+    /* Already cancelling: the worker may be stuck in a fetch that
+     * never reaches a progress callback, so a second press escapes
+     * instead of trapping Harry on this page until it times out.
+     * The download winds down in the background; its completion
+     * only toasts (open is page-gated) and never auto-opens after
+     * a cancel. */
+    if (s_md_cancel) return false;
     s_md_cancel = true;
     strlcpy(s_md_status, "Cancelling download...", sizeof(s_md_status));
     toast("Cancelling download");
@@ -51138,7 +51145,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         if (s_page == HUB_LIST && (s_cur_lib == PICCO_LIB_MANGA || s_cur_lib == PICCO_LIB_BOOKS)) {
             open_keyboard(KB_LIBRARY_SEARCH, HUB_LIST);   /* manga menu */
         } else if (s_page == HUB_MANGADEX) {
-            if (md_cancel_if_downloading()) break;   /* the Cancel slot */
+            if (s_md_downloading) { md_cancel_if_downloading(); break; }
             if (s_md_busy) toast("Still loading");
             else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
         } else if (s_opds_busy) {

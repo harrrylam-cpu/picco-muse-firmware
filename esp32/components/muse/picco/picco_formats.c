@@ -701,6 +701,7 @@ static void epub_info_fill(const picco_epub_prog_t *st, bool complete,
     info->converted_bytes = st ? st->bytes : 0;
     info->est_total = st ? picco_epub_prog_est_total(st) : 0;
     if (complete) info->est_total = info->converted_bytes;
+    info->truncated = st && (st->spine_missing > 0 || st->pictures_capped || st->manifest_capped);
     info->spine_done = st ? st->next_spine : 0;
     info->spine_total = st ? st->spine_total : 0;
 }
@@ -1117,6 +1118,16 @@ static esp_err_t epub_finalize(epub_sess_t *s, bool too_large)
         if (!ok) return ESP_FAIL;   /* partial stands; retry finalizes */
         s->st.bytes += (uint32_t)strlen(notes);
     }
+    bool trunc = too_large || s->st.spine_missing > 0 ||
+                 s->st.pictures_capped || s->st.manifest_capped;
+    {
+        char tp[112];
+        snprintf(tp, sizeof(tp), "%s.trunc", s->dst);
+        if (trunc) {
+            FILE *tf = fopen(tp, "wb");
+            if (!tf || fclose(tf) != 0) return ESP_FAIL;
+        } else remove(tp);
+    }
     truncate(s->prog, (off_t)s->st.bytes);
     struct stat dst_st;
     if (stat(s->dst, &dst_st) == 0 && dst_st.st_size > 0) {
@@ -1422,7 +1433,7 @@ bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
             char tp[112];
             snprintf(tp, sizeof(tp), "%s.trunc", dst);
             struct stat ts;
-            info->truncated = stat(tp, &ts) == 0;
+            info->truncated = info->truncated || stat(tp, &ts) == 0;
         }
         if (read_path) strlcpy(read_path, dst, cap);
         return true;
@@ -1808,17 +1819,17 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
         remove(part);
         return ESP_ERR_NOT_SUPPORTED; /* scanned or CID-font PDF */
     }
-    if (!commit_part(part, dst)) return ESP_FAIL;
-    /* Persist partial-ness beside the cache so reopening stays
-     * honest (no finished marking, deep place preserved). */
+    /* Persist partial-ness beside the cache BEFORE commit so a
+     * crash cannot lose it (no finished marking, place kept). */
     char tp[112];
     snprintf(tp, sizeof(tp), "%s.trunc", dst);
     if (partial) {
         FILE *tf = fopen(tp, "wb");
-        if (tf) fclose(tf);
+        if (!tf || fclose(tf) != 0) { remove(part); return ESP_FAIL; }
     } else {
         remove(tp);
     }
+    if (!commit_part(part, dst)) return ESP_FAIL;
     if (truncated) *truncated = partial;
     return ESP_OK;
 }
