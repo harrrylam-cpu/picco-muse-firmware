@@ -2924,3 +2924,28 @@ class DeletedItemReturnsTest(unittest.TestCase):
         self.assertIn("picco_was_deleted_exact(j_path->valuestring)", block)
         self.assertIn("picco_undelete_exact(j_path->valuestring)", block)
         self.assertIn("libidx_feed(j_path->valuestring", block)
+
+
+class MangaDexSkippedPageMarkerTest(unittest.TestCase):
+    """A skipped MangaDex page (bad ext, bad URL, or undecodable after
+    a full download) left no on-disk marker, so every resume
+    re-fetched the whole undecodable page only to skip it again, and
+    .picco-incomplete stayed forever with no way to tell
+    done-but-skipped from interrupted. Each skip path now writes a
+    .NNN.skip dotfile (reader scan skips dotfiles, page count/resume
+    unaffected) and the resume loop counts a marked page skipped
+    without network; .picco-incomplete still stays while skipped>0
+    so Delete-all-read safety is unchanged."""
+
+    def test_skip_marker_written_and_checked(self):
+        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+        self.assertIn('/.%03d.skip"', md)
+        # Written on all three skip paths: bad ext, bad URL, and
+        # undecodable-after-download.
+        self.assertEqual(md.count("md_skip_mark(res.dir, i + 1);"), 3)
+        # Checked in the download loop before any page fetch.
+        loop = md.split("int picco_md_download_chapter")[1]
+        self.assertLess(loop.index("md_skip_marked(res.dir, i + 1)"),
+                        loop.index("md_download_page("))
+        # Incomplete marker removal still requires zero skips.
+        self.assertIn("rc == 0 && res.skipped == 0 && !truncated", md)

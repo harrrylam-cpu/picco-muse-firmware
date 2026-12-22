@@ -1819,6 +1819,40 @@ static enum md_page_rc md_download_page(md_session_t *sess,
     return MD_PAGE_OK;
 }
 
+/* Skipped-page marker: a page the reader can't show (bad ext, bad
+ * URL, undecodable after download) gets a .NNN.skip dotfile so a
+ * resume counts it skipped without re-fetching the whole page only
+ * to skip it again. The reader scan skips dotfiles and counts image
+ * extensions only, so page count/resume are unaffected;
+ * .picco-incomplete still stays while skipped>0. */
+static void md_skip_path(char *dst, size_t cap, const char *dir, int page)
+{
+    snprintf(dst, cap, "%s/.%03d.skip", dir, page);
+}
+
+static void md_skip_mark(const char *dir, int page)
+{
+    char mp[224];
+    md_skip_path(mp, sizeof(mp), dir, page);
+    FILE *mf = fopen(mp, "wb");
+    if (mf) fclose(mf);
+}
+
+static bool md_skip_marked(const char *dir, int page)
+{
+    char mp[224];
+    struct stat st;
+    md_skip_path(mp, sizeof(mp), dir, page);
+    return stat(mp, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+static void md_skip_clear(const char *dir, int page)
+{
+    char mp[224];
+    md_skip_path(mp, sizeof(mp), dir, page);
+    remove(mp);
+}
+
 int picco_md_download_chapter(const char *series_title,
                               const picco_md_chapter_t *ch,
                               picco_md_progress_cb progress, void *ctx,
@@ -1931,6 +1965,7 @@ int picco_md_download_chapter(const char *series_title,
         char ext[8];
         if (!file || !picco_md_page_ext(file, ext, sizeof(ext))) {
             res.skipped++; /* webp/gif/traversal: reader can't show it */
+            md_skip_mark(res.dir, i + 1);
             done++;
             if (progress && !progress(ctx, done, res.total)) {
                 res.cancelled = true;
@@ -1967,7 +2002,21 @@ int picco_md_download_chapter(const char *series_title,
             }
         }
         if (present) {
+            /* A decodable page on the card (e.g. copied by sync)
+             * supersedes any earlier skip marker. */
+            md_skip_clear(res.dir, i + 1);
             res.resumed++;
+            done++;
+            if (progress && !progress(ctx, done, res.total)) {
+                res.cancelled = true;
+                rc = 1;
+            }
+            continue;
+        }
+        if (md_skip_marked(res.dir, i + 1)) {
+            /* Skipped on an earlier run: count it without
+             * re-fetching a page the reader can't show. */
+            res.skipped++;
             done++;
             if (progress && !progress(ctx, done, res.total)) {
                 res.cancelled = true;
@@ -1979,6 +2028,7 @@ int picco_md_download_chapter(const char *series_title,
         if (!picco_md_page_url(base, hash, file, page_url,
                                sizeof(page_url))) {
             res.skipped++;
+            md_skip_mark(res.dir, i + 1);
             done++;
             continue;
         }
@@ -1995,8 +2045,10 @@ int picco_md_download_chapter(const char *series_title,
             rc = 1;
             break;
         }
-        if (skipped) res.skipped++;
-        else res.saved++;
+        if (skipped) {
+            res.skipped++;
+            md_skip_mark(res.dir, i + 1);
+        } else res.saved++;
         done++;
         if (progress && !progress(ctx, done, res.total)) {
             res.cancelled = true;
