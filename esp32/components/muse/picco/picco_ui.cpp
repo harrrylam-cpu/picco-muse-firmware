@@ -3251,6 +3251,7 @@ static EXT_RAM_BSS_ATTR volatile bool s_cover_worker_busy;
 static EXT_RAM_BSS_ATTR volatile bool s_cover_running_valid;
 static EXT_RAM_BSS_ATTR uint32_t s_cover_gen = 1;
 static portMUX_TYPE s_cover_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool s_covers_paused = false;  /* document open in flight */
 
 static void cover_queue_purge(void)
 {
@@ -4084,8 +4085,9 @@ static void cover_worker_task(void *arg)
          * PSRAM check is stale by decode time, and a multi-MB
          * cover decode beside a manga page OOM-placeholdered a
          * good PNG (13.png regression). Wait for headroom. */
-        for (int wait = 0; wait < 25 &&
-             heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000;
+        for (int wait = 0; wait < 50 &&
+             (s_covers_paused ||
+              heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000);
              ++wait)
             vTaskDelay(pdMS_TO_TICKS(200));
         job.buf = (uint8_t *)heap_caps_malloc(
@@ -4874,6 +4876,15 @@ static void open_job_run(OpenJob *job)
     } else {
         open_quarantine_mark(job->path);
         job->err = picco_reader_open_text(job->path);
+        if (job->err == ESP_FAIL || job->err == ESP_ERR_NOT_FOUND) {
+            /* Transient SD/cover contention must not strand a good
+             * book (Harry 21:39, Pride opened Dec 20): one retry
+             * after covers/SD settle. */
+            vTaskDelay(pdMS_TO_TICKS(500));
+            ESP_LOGW("picco.hub", "book open retry %s after %s",
+                     job->path, esp_err_to_name(job->err));
+            job->err = picco_reader_open_text(job->path);
+        }
         open_quarantine_clear();   /* graceful either way: not a crash */
     }
     s_open_guard = 0;
@@ -4893,6 +4904,12 @@ static void open_worker(void *arg)
  * except on false, where the caller frees it. */
 static bool start_open_job(OpenJob *job)
 {
+    /* Books broke (Harry 21:39): cover decodes queued from the
+     * shelf raced the open worker on SD/zip/PSRAM and the open
+     * failed generically. Covers yield: purge queued, pause new
+     * decodes until finish_async_open. */
+    s_covers_paused = true;
+    cover_queue_purge();
     picco_open_request_t act = picco_open_request_action(
         s_open_busy, open_job_same(s_open_job, job),
         open_job_same(s_open_queued, job));
@@ -4932,6 +4949,7 @@ static bool start_open_job(OpenJob *job)
         /* EPUB convert + manga scan/decode stack headroom */
         s_open_job = nullptr;
         s_open_busy = false;
+        s_covers_paused = false;   /* sync fallback opens instead */
         return false;
     }
     open_display_job(job);
@@ -4947,6 +4965,7 @@ static bool start_open_job(OpenJob *job)
 static bool open_escape(bool home)
 {
     if (!s_open_loading) return false;
+    s_covers_paused = false;
     OpenJob *display = s_open_queued ? s_open_queued : s_open_job;
     if (s_open_job) s_open_job->cancelled = true;
     if (s_open_queued) s_open_queued->cancelled = true;
@@ -52525,6 +52544,7 @@ static bool finish_async_open(void)
             continue;
         }
         if (act == PICCO_OPEN_DISCARD) {
+            s_covers_paused = false;
             /* Harry escaped: reader state may hold this document,
              * but s_doc_path/title/Continue still name the old one
              * and his screen is his. No toast, no navigation. */
@@ -52532,6 +52552,7 @@ static bool finish_async_open(void)
             return true;
         }
         s_open_loading = false;
+        s_covers_paused = false;
         if (job->sibling_dir != 0 && job->err != ESP_OK &&
             job->restored) {
             /* No chapter that way opens; the worker already put
@@ -52582,15 +52603,21 @@ static bool finish_async_open(void)
                     s_page = s_item_count > 0 ? HUB_LIST : HUB_HOME;
                 apply_orientation();
                 navigation_changed();
-                toast(job->err == ESP_ERR_TIMEOUT
-                          ? "That took too long to open"
-                      : job->err == ESP_ERR_NOT_SUPPORTED
-                          ? "Couldn't read that format"
-                      : job->err == ESP_ERR_NO_MEM
-                          ? "Out of memory opening that"
-                      : job->manga
-                          ? "Couldn't open this chapter (see the log)"
-                          : "Couldn't open this one (see the log)");
+                if (job->err == ESP_ERR_TIMEOUT)
+                    toast("That took too long to open");
+                else if (job->err == ESP_ERR_NOT_SUPPORTED)
+                    toast("Couldn't read that format");
+                else if (job->err == ESP_ERR_NO_MEM)
+                    toast("Out of memory opening that");
+                else {
+                    char msg[80];
+                    snprintf(msg, sizeof(msg),
+                             job->manga
+                                 ? "Couldn't open chapter (%s)"
+                                 : "Couldn't open this one (%s)",
+                             esp_err_to_name(job->err));
+                    toast(msg);
+                }
             }
             request_draw();
             open_job_free(job);

@@ -2303,3 +2303,10 @@ class PlayGridTest(unittest.TestCase):
         self.assertIn("HI_PLAY", UI)
         self.assertNotIn("HI_LIGHT", UI)
         self.assertIn("SET_LIGHT", UI)
+
+def test_book_open_covers_yield_and_retry():
+    src = UI
+    assert "s_covers_paused = true" in src
+    assert "cover_queue_purge();" in src.split("start_open_job")[1][:600]
+    assert "book open retry" in src
+    assert "Couldn't open this one (%s)" in src
