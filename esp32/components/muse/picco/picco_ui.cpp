@@ -3962,6 +3962,12 @@ static volatile bool s_manga_prefetch_busy = false;
  * it again. Writing flags + a mutex held only for claim/publish/
  * memcpy (never across a decode) make the finished slot usable. */
 static bool s_manga_cache_writing[2] = {false, false};
+/* Which page/gen each writing slot is decoding, so a turn onto
+ * that page can adopt the prefetch bitmap when it publishes
+ * instead of waiting on the decoder lock and decoding it again.
+ * PSRAM: internal BSS is at budget. */
+static EXT_RAM_BSS_ATTR int s_manga_cache_writing_page[2];
+static EXT_RAM_BSS_ATTR int s_manga_cache_writing_gen[2];
 static StaticSemaphore_t s_manga_cache_mu_buf;
 static SemaphoreHandle_t s_manga_cache_mu;
 static void manga_cache_lock(void)
@@ -4006,10 +4012,13 @@ static void manga_prefetch_task(void *arg)
         }
         s_manga_cache_page[i] = -1;
         s_manga_cache_writing[i] = true;
+        s_manga_cache_writing_page[i] = want;
+        s_manga_cache_writing_gen[i] = gen;
         manga_cache_unlock();
         esp_err_t err = picco_manga_prefetch_bw1(want, s_manga_cache[i]);
         manga_cache_lock();
         s_manga_cache_writing[i] = false;
+        s_manga_cache_writing_page[i] = -1;
         if (err == ESP_OK && gen == s_manga_gen) {
             s_manga_cache_gen[i] = gen;
             s_manga_cache_page[i] = want;
@@ -4107,18 +4116,37 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
     if (!s_manga_zoom) {
         /* A finished slot is usable even while the other decodes:
          * claim + memcpy under the cache mutex, which the prefetch
-         * task holds only to mark writing/publish. */
-        manga_cache_lock();
-        for (int i = 0; i < 2 && err != ESP_OK; ++i) {
-            if (!s_manga_cache_writing[i] &&
-                s_manga_cache_page[i] == page &&
-                s_manga_cache_gen[i] == s_manga_gen && s_manga_cache[i]) {
-                memcpy(s_manga_bw1, s_manga_cache[i], 60 * 800);
-                s_manga_cache_page[i] = -1;
-                err = ESP_OK;
+         * task holds only to mark writing/publish. If the target
+         * page itself is still decoding in prefetch, wait for it
+         * to publish and adopt that bitmap: falling through to
+         * the render below blocked on the decoder lock for the
+         * whole prefetch decode, then decoded the same page a
+         * second time (fast turns paid two serial decodes). No
+         * lock is held while waiting, so publish proceeds; a
+         * failed prefetch ends the wait and the render retries
+         * (OOM/placeholder handling unchanged). The cap only
+         * guards a stuck writing flag -- the old path waited on
+         * the decoder lock without one. */
+        for (int wait = 0; wait < 6000 && err != ESP_OK; ++wait) {
+            bool writing_target = false;
+            manga_cache_lock();
+            for (int i = 0; i < 2 && err != ESP_OK; ++i) {
+                if (!s_manga_cache_writing[i] &&
+                    s_manga_cache_page[i] == page &&
+                    s_manga_cache_gen[i] == s_manga_gen && s_manga_cache[i]) {
+                    memcpy(s_manga_bw1, s_manga_cache[i], 60 * 800);
+                    s_manga_cache_page[i] = -1;
+                    err = ESP_OK;
+                } else if (s_manga_cache_writing[i] &&
+                           s_manga_cache_writing_page[i] == page &&
+                           s_manga_cache_writing_gen[i] == s_manga_gen) {
+                    writing_target = true;
+                }
             }
+            manga_cache_unlock();
+            if (err == ESP_OK || !writing_target) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
-        manga_cache_unlock();
         if (err == ESP_OK) picco_manga_set_current(page);
     }
     if (err != ESP_OK) {
@@ -5230,6 +5258,10 @@ static bool scan_tick(void)
     case SCAN_REFRESH: library_refresh_now(); break;
     default: break;
     }
+    /* Safety net: no scan landing is HUB_OPENING. A guard return
+     * that only toasted (delete/refresh) stranded Harry on the
+     * loading screen; land on the list instead, always. */
+    if (s_page == HUB_OPENING) enter_page(HUB_LIST);
     request_draw();
     return true;
 }
@@ -13039,6 +13071,7 @@ static void delete_library_item_now(const picco_item_t &it)
     save_ui_state();
     char msg[64];
     snprintf(msg, sizeof(msg), ok ? "Deleted %.40s" : "Couldn't delete %.34s", it.name);
+    enter_page(HUB_LIST);   /* deferred behind loading: land back */
     toast(msg);
 }
 
@@ -48657,13 +48690,19 @@ static void library_refresh_now(void)
         return;
     }
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        enter_page(HUB_LIST);
         toast("USB drive is on: eject it first");
         return;
     }
-    if (s_del_job.active) { toast("Deleting... hang on"); return; }
+    if (s_del_job.active) {
+        enter_page(HUB_LIST);
+        toast("Deleting... hang on");
+        return;
+    }
     picco_sync_status_t sy = {};
     picco_sync_get_status(&sy);
     if (sy.running) {
+        enter_page(HUB_LIST);
         toast("Syncing: wait for it to finish");
         return;
     }

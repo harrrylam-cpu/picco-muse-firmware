@@ -1736,3 +1736,41 @@ class ScanFeedbackTest(unittest.TestCase):
         self.assertIn("SCAN_NONE", esc)
         # Navigating away (sleep) cancels instead of hijacking.
         self.assertIn("HUB_OPENING", fn_slice("scan_tick"))
+
+    def test_scan_landings_leave_loading_screen(self):
+        # Every deferred scan must land somewhere: delete never
+        # enter_page()d and refresh guard returns only toasted,
+        # stranding Harry on HUB_OPENING (loop-found in 7f8b051).
+        start = UI.index("static void delete_library_item_now(const picco_item_t &it)\n{")
+        delete = UI[start:start + 2500]
+        self.assertIn("enter_page(HUB_LIST)", delete)
+        start = UI.index("static void library_refresh_now(void)\n{")
+        refresh = UI[start:start + 2000]
+        # lib guard + USB + del-job + sync guards + success landing
+        self.assertGreaterEqual(refresh.count("enter_page(HUB_LIST)"), 5)
+        # Safety net: a scan that still ends on HUB_OPENING is
+        # returned to the list instead of a stuck loading screen.
+        tick = fn_slice("scan_tick")
+        self.assertIn("s_page == HUB_OPENING", tick)
+        self.assertIn("enter_page(HUB_LIST)", tick)
+
+
+class MangaPrefetchAdoptTest(unittest.TestCase):
+    """Cache-miss page turn adopts the in-flight prefetch decode
+    instead of waiting on the decoder lock then decoding again."""
+
+    def test_writing_slot_tracks_page_and_gen(self):
+        self.assertIn("s_manga_cache_writing_page", UI)
+        self.assertIn("s_manga_cache_writing_gen", UI)
+        start = UI.index("static void manga_prefetch_task(void *arg)")
+        task = UI[start:start + 3000]
+        self.assertIn("s_manga_cache_writing_page[i] = want", task)
+
+    def test_decode_waits_and_adopts_before_own_decode(self):
+        start = UI.index("static esp_err_t manga_decode_page(int page")
+        body = UI[start:start + 6000]
+        self.assertIn("s_manga_cache_writing_page[i] == page", body)
+        self.assertIn("vTaskDelay", body)
+        # Adoption loop runs before the synchronous render fallback.
+        self.assertLess(body.index("s_manga_cache_writing_page[i] == page"),
+                        body.index("picco_manga_render_bw1_zoom(page"))
