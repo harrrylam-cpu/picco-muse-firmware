@@ -2693,6 +2693,37 @@ class AppsCapOpdsChunkedTest(unittest.TestCase):
         self.assertIn("(want < 0 && !complete)", opds)
 
 
+class ComicsChunkedTest(unittest.TestCase):
+    """Chunked (no Content-Length) comic fetches dropped mid-stream
+    must not pass as complete: a truncated image cached as good
+    risks a permanent .bad, a truncated feed/JSON parses as truth.
+    Same guard as OPDS (41db0ec)."""
+
+    def test_both_fetchers_guard_chunked(self):
+        comics = (ROOT / "components/muse/picco/"
+                  "picco_comics.c").read_text()
+        get_text = comics.split("static int get_text(")[1].split(
+            "\n}\n")[0]
+        self.assertIn(
+            "esp_http_client_is_complete_data_received(cli)",
+            get_text)
+        self.assertLess(
+            get_text.index("is_complete_data_received"),
+            get_text.index("esp_http_client_close"))
+        # partial_ok (og:image head) keeps its early-stop success.
+        self.assertIn("!partial_ok && want < 0 && !complete",
+                      get_text)
+        dl = comics.split("static int download_image(")[1].split(
+            "\n}\n")[0]
+        self.assertIn(
+            "esp_http_client_is_complete_data_received(cli)", dl)
+        self.assertLess(dl.index("is_complete_data_received"),
+                        dl.index("esp_http_client_close(cli);\n"
+                                 "    esp_http_client_cleanup(cli);\n"
+                                 "    if (!ok"))
+        self.assertIn("(want < 0 && !complete)", dl)
+
+
 class TetHopMineResumeTest(unittest.TestCase):
     """Tetris/Hop Frog/Minesweeper mid-game resume (Climb/Bubble
     pattern): versioned blob + best in one NVS commit, load in

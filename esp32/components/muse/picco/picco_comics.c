@@ -905,6 +905,10 @@ static int get_text(const char *url, size_t max, const char *label,
         }
         if (r < 0 && !partial_ok) read_ok = false;
         if (!partial_ok && want >= 0 && len != (size_t)want) read_ok = false;
+        /* Chunked (want < 0) dropped mid-stream reads as clean
+         * EOF; only the transport knows it was truncated. */
+        bool complete = esp_http_client_is_complete_data_received(cli);
+        if (!partial_ok && want < 0 && !complete) read_ok = false;
         free(io);
         if (buf) buf[len] = '\0';
     }
@@ -995,11 +999,15 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
         if (got > COMICS_IMG_MAX) { ok = false; break; }
     }
     if (r < 0) ok = false;
+    /* Chunked (want < 0) dropped mid-stream: head-sniff would
+     * pass and cache a truncated comic as good (.bad risk). */
+    bool complete = esp_http_client_is_complete_data_received(cli);
     if (fclose(f) != 0) ok = false;
     free(io);
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
-    if (!ok || got == 0 || (want >= 0 && got != (size_t)want)) {
+    if (!ok || got == 0 || (want >= 0 && got != (size_t)want) ||
+        (want < 0 && !complete)) {
         remove(part);
         comics_err(err, err_cap,
                    got > COMICS_IMG_MAX ? "Comic image too large"
