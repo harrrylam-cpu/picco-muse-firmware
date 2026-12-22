@@ -1,21 +1,21 @@
 dash briefing - Tue Dec 22, 2026,
-12:55 p.m. MST
+3:54 p.m. MST
 
-Hey Harry - dash here, late Tuesday
-morning. Richmond is 1C and mostly
-cloudy, BC Ferries is warning the Dec.
-23 storm plus king tides could disrupt
-sailings, oil is up again as tanker
-attacks spread, Ship 43 was caught by
-the tower at 12:45 p.m. MST today, and
-OpenAI is opening a Toronto office.
+Hey Harry - dash here, Tuesday
+afternoon. Richmond is 2C and cloudy
+with a wet, windy Wednesday coming,
+Brent settled at $93.90 as tanker
+attacks spread, Kyiv came under a
+Russian ballistic missile attack, and
+Apple patched an exploited iPhone
+zero-day - worth updating your phone.
 
-- RICHMOND WEATHER: 1C and mostly
-  cloudy, wind E 11 km/h, no alerts
-  (weather.com). Tuesday high 3C,
-  cloudy, showers late; Wednesday rain,
-  high 6C, wind E 26 km/h, with heavier
-  rain and wind Wednesday night.
+- RICHMOND WEATHER: 2C and cloudy,
+  wind E 11 km/h, no alerts
+  (weather.com). Showers late tonight;
+  Wednesday rain, high 5C, about
+  30 mm, wind E 26 km/h turning
+  SE 34 km/h Wednesday night.
 
 - RICHMOND/VANCOUVER: BC Ferries warns
   possible sailing disruptions on 10
@@ -24,91 +24,84 @@ OpenAI is opening a Toronto office.
   Dec. 23 alongside king tides rising
   from 4.81 metres Dec. 23 to a
   5.07-metre peak Dec. 27 (CBC News).
-  B.C.'s police watchdog is
-  investigating after a man fell from
-  the Knight Street Bridge into the
-  Fraser River on Dec. 18 and was taken
-  to hospital (Independent
-  Investigations Office of BC). No. 9
-  Restaurant in Lansdowne Centre closes
-  Dec. 27 or 28, ending nearly 30 years
-  of 24-hour Chinese dining (CBC News).
+  YVR workers rallied Monday against
+  the federal airport-privatization
+  plan (Canadian Press, CBC News).
+  No. 9 Restaurant in Lansdowne Centre
+  closes Dec. 27 or 28, ending nearly
+  30 years of 24-hour Chinese dining
+  (CBC News).
 
 - B.C./CANADA WEATHER: Compact snow and
   slippery sections cover much of the
   Coquihalla and other Interior
   highways, with snowfall warnings
-  around Hope and Allison Pass (DriveBC,
-  Environment and Climate Change
-  Canada). About 19,000 customers in
-  Newfoundland were still without power
-  Tuesday morning after Monday's winter
-  storm (CBC News).
+  around Hope and Allison Pass
+  (DriveBC, Environment and Climate
+  Change Canada). About 19,000
+  customers in Newfoundland were still
+  without power Tuesday morning after
+  Monday's winter storm (CBC News).
 
 - CANADA: The U.S. cleared Canada to buy
   16 UH-60M Black Hawk helicopters in a
   package worth about $1.8 billion; it
   is not a final contract yet, and
-  Ottawa expects a formal offer in early
-  2027 (Canadian Press, Reuters).
+  Ottawa expects a formal offer in
+  early 2027 (Canadian Press, Reuters).
   Canadian medical device makers say
   surprise 50% U.S. tariffs are hitting
   them hard (CanadaNext). Ottawa opened
   consultation on Budget 2026 tax
-  measures, including a fully refundable
-  Canada Caregiver Credit and moving
-  individual filing and balance-due
-  dates to May 15; feedback is due Jan.
-  29, 2027 (Department of Finance
-  Canada).
+  measures, including moving individual
+  filing and balance-due dates to
+  May 15; feedback is due Jan. 29, 2027
+  (Department of Finance Canada).
 
-- WORLD: Brent crude climbed 3.2% to
-  $93.48 a barrel Tuesday morning, up
-  over 12% in five sessions, as tanker
-  attacks continued across the Middle
-  East and Iran claimed four more
-  tankers caught fire in Hormuz (TT
-  News). Israeli Prime Minister Gadi
-  Eisenkot meets President Trump at Mar-
-  a-Lago later today, with the Iran war
-  high on the agenda, while Iranian
-  officials promised "painful revenge"
-  after accusing the U.S. of a deadly
-  strike in southern Iraq that killed
-  three Iranians (TT News, AP). Ukraine
-  hit Crimea's Kerch Bridge again,
-  halting rail traffic (AP, Guardian).
+- WORLD: Brent settled 3.6% higher at
+  $93.90 a barrel, a fifth straight
+  gain, as tanker attacks continued and
+  Iran claimed another tanker struck a
+  mine in the Strait of Hormuz late
+  Tuesday (FinancialJuice, Mizan News).
+  Israeli Prime Minister Gadi Eisenkot
+  is meeting President Trump at
+  Mar-a-Lago this afternoon, with the
+  Iran war high on the agenda
+  (Reuters). Kyiv came under a Russian
+  ballistic missile attack Tuesday
+  afternoon, with explosions reported
+  across the city (Pike News).
 
-- TECH: SpaceX caught Starship Flight
-  16's Super Heavy booster Monday and
-  Ship 43 deployed 24 Starlink
-  satellites; Ship 43 was caught by
-  the tower today at about 12:45 p.m.
-  MST, completing the first full
-  recovery of both halves (SpaceX,
+- TECH: Apple released iOS 27.3.1 to fix
+  a MobileBackup zero-day it says may
+  have been exploited in an extremely
+  sophisticated attack on specific
+  individuals; it was reported by
+  OpenAI's Maddie Stone and the Citizen
+  Lab's Bill Marczak (Apple, The Hacker
+  News). SpaceX caught Ship 43 with the
+  tower at about 12:45 p.m. MST today,
+  completing the first full recovery of
+  both Starship halves (SpaceX,
   Reuters). Anthropic released Claude
   Opus 5.6 and Sonnet 5.6 at unchanged
-  prices, with Sonnet now the free-plan
-  default (Anthropic). OpenAI plans a
-  Toronto office and is recruiting
-  Canadian staff (Toronto Sun). An Xbox
-  outage that blocked sign-in and most
-  games and apps has recovered (Engadget), and
-  Nintendo released the first trailer
-  for its live-action Zelda film (Front
-  Scoop).
+  prices (Anthropic), and OpenAI plans
+  a Toronto office (Toronto Sun).
 
 - MANGA: One Piece Film: God Valley
   opens in Japan Aug. 6, 2027, Eiichiro
-  Oda says the Elbaph arc is almost over
-  with the final developments next, and
-  the THE ONE PIECE remake starts on
-  Netflix Feb. 4, 2027 (MANTANWEB, BBC).
-  Chapter 1202 is out; chapter 1203 is
-  due Jan. 3, 2027 (One Piece Breaks).
-  Naruto: Shadow Rising, a new six-month
-  weekly manga by Masashi Kishimoto, was
-  revealed at Jump Festa (BBC).
+  Oda says the Elbaph arc is almost
+  over, and the THE ONE PIECE remake
+  starts on Netflix Feb. 4, 2027
+  (MANTANWEB, BBC). Chapter 1202 is
+  out; chapter 1203 is due Jan. 3, 2027
+  (One Piece Breaks). Licensed manga
+  app Mangamo shuts down Dec. 31, and
+  unlocked chapters may go with it
+  (OtakuDown). Kadokawa is testing
+  AI English translation on KadoComi
+  with Mantra (Anime News Network).
 
 Tap a branch, I'll dig in. - dash
 
@@ -116,4 +109,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. King tides and BC Ferries disruptions
-4. Ship 43 dual recovery
+4. Apple iPhone zero-day patch
