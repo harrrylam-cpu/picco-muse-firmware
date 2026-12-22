@@ -41,6 +41,11 @@ void picco_reader_set_sort(picco_sort_t sort);
  * the Books order setting says; the manga menu can flip to latest. */
 void picco_reader_set_manga_latest(bool latest);
 bool picco_reader_manga_latest(void);
+/* Canonical chapter order (series/vol/chapter), independent of the
+ * display sort: next/previous chapter must mean chronological
+ * even in New-first, Search, or Recent lists. */
+int picco_reader_manga_name_cmp(const char *a, const char *b,
+                                const char *parent);
 
 /* Read state of one manga chapter (folder or .cbz): 0 unread,
  * 1 in progress (*page = 1-based page reached, *pages = total when

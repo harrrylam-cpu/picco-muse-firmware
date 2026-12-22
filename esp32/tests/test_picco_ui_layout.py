@@ -2503,3 +2503,10 @@ class CasinoMirrorDeleteGuardTest(unittest.TestCase):
         self.assertIn('if (s_open_busy) { toast("Opening... hang on"); return; }', UI)
         self.assertIn("s_del_job.active ||", UI)
         self.assertIn("strlen(s_search_idx[i].path) >= sizeof(s_items[0].path)", UI)
+
+
+class MangaSiblingOrderTest(unittest.TestCase):
+    def test_canonical_chapter_order_not_list_order(self):
+        self.assertIn("picco_reader_manga_name_cmp", UI)
+        self.assertIn("Nearest first in the jump direction", UI)
+        self.assertNotIn("for (int i = cur + dir; i >= 0 && i < s_item_count", UI)

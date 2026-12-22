@@ -185,6 +185,17 @@ static int manga_key_cmp(const picco_item_t *ia, const picco_item_t *ib)
     if (ca != cb) return ca < cb ? -1 : 1;
     return natural_cmp(ia->name, ib->name);
 }
+int picco_reader_manga_name_cmp(const char *a, const char *b,
+                                const char *parent)
+{
+    static picco_item_t ia, ib;
+    memset(&ia, 0, sizeof(ia));
+    memset(&ib, 0, sizeof(ib));
+    strlcpy(ia.name, a ? a : "", sizeof(ia.name));
+    strlcpy(ib.name, b ? b : "", sizeof(ib.name));
+    s_manga_parent = parent;
+    return manga_key_cmp(&ia, &ib);
+}
 static int cmp_manga_asc(const void *a, const void *b)
 {
     const picco_item_t *ia = (const picco_item_t *)a;

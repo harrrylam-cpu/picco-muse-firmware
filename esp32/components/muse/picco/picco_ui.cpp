@@ -20565,11 +20565,28 @@ static int manga_sibling(int dir)
         s_item_count > 0 ? s_item_count : 1, sizeof(OpenCand),
         MALLOC_CAP_SPIRAM);
     if (!cands) return 0;
+    /* Canonical chapter order, not list order: New-first display
+     * made Next go backwards, Search/Recent order is arbitrary. */
+    const char *parent = strrchr(src, '/');
+    char parent_name[96] = "";
+    if (parent && parent > src) {
+        const char *ps = parent - 1;
+        while (ps > src && *ps != '/') ps--;
+        if (*ps == '/') ps++;
+        size_t pl = (size_t)(parent - ps);
+        if (pl >= sizeof(parent_name)) pl = sizeof(parent_name) - 1;
+        memcpy(parent_name, ps, pl);
+        parent_name[pl] = '\0';
+    }
     int n = 0;
-    for (int i = cur + dir; i >= 0 && i < s_item_count; i += dir) {
+    for (int i = 0; i < s_item_count; i++) {
+        if (i == cur) continue;
         if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
             continue;
         if (!picco_manga_same_parent(src, s_items[i].path)) continue;
+        int cmp = picco_reader_manga_name_cmp(
+            s_items[i].name, s_items[cur].name, parent_name);
+        if ((dir > 0 && cmp <= 0) || (dir < 0 && cmp >= 0)) continue;
         if (!s_items[i].is_dir && open_quarantined(s_items[i].path))
             continue;   /* crashed the Picco before: skip it */
         strlcpy(cands[n].path, s_items[i].path,
@@ -20577,6 +20594,22 @@ static int manga_sibling(int dir)
         cands[n].list_idx = i;
         cands[n].is_dir = s_items[i].is_dir;
         n++;
+    }
+    /* Nearest first in the jump direction (insertion sort, n small). */
+    for (int i = 1; i < n; i++) {
+        OpenCand tmp = cands[i];
+        const char *tn = strrchr(tmp.path, '/');
+        tn = tn ? tn + 1 : tmp.path;
+        int j = i - 1;
+        while (j >= 0) {
+            const char *jn = strrchr(cands[j].path, '/');
+            jn = jn ? jn + 1 : cands[j].path;
+            int cmp = picco_reader_manga_name_cmp(tn, jn, parent_name);
+            if ((dir > 0 && cmp >= 0) || (dir < 0 && cmp <= 0)) break;
+            cands[j + 1] = cands[j];
+            j--;
+        }
+        cands[j + 1] = tmp;
     }
     if (n == 0) { free(cands); return 0; }
     OpenJob *job = open_job_new(cands[0].path, cands[0].is_dir, -1,
@@ -20596,17 +20629,16 @@ static int manga_sibling(int dir)
     /* Worker spawn failed with nothing busy: synchronous probe,
      * exactly the old behaviour, so the jump still works. */
     open_job_free(job);
-    for (int i = cur + dir; i >= 0 && i < s_item_count; i += dir) {
-        if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
-            continue;
-        if (!picco_manga_same_parent(src, s_items[i].path)) continue;
+    for (int k = 0; k < n; k++) {
         char path[192];
-        strlcpy(path, s_items[i].path, sizeof(path));
-        if (open_document(path, s_items[i].is_dir, -1, true)) {
-            s_list_focus = i;
+        strlcpy(path, cands[k].path, sizeof(path));
+        if (open_document(path, cands[k].is_dir, -1, true)) {
+            s_list_focus = cands[k].list_idx;
+            free(cands);
             return 1;
         }
     }
+    free(cands);
     open_document(src, !was_cbz, page, true);   /* restore current */
     return 0;
 }
