@@ -47,6 +47,7 @@ UI = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
 PRIV_H = (ROOT / "components/muse/eink/muse_eink_priv.h").read_text()
 EINK_UI = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
 SETTINGS = (ROOT / "components/muse/eink/muse_eink_settings.cpp").read_text()
+UPDATE_C = (ROOT / "components/muse/picco/picco_update.c").read_text()
 
 W, H = 480, 800          # Picco panel
 MIN_HIT = 40             # smallest acceptable touch target, px (Harry's
@@ -882,9 +883,11 @@ class ButtonOverlapTest(unittest.TestCase):
         # Every deep-sleep site blesses a trial build first (else the
         # bootloader reverts it at the sleep wake: rollback loop),
         # and safe mode never blesses / never auto top-ups news.
-        self.assertEqual(UI.count("bless_before_sleep();"), 3)
+        self.assertEqual(len(re.findall(r"(?<!_)bless_before_sleep\(\);", UI)), 3)
         self.assertEqual(UI.count("picco_enter_deep_sleep();"), 3)
-        self.assertIn("if (!picco_safemode_active()) picco_update_mark_healthy();", UI)
+        self.assertIn("if (!picco_safemode_active()) picco_update_bless_before_sleep();", UI)
+        self.assertIn("mark_healthy_impl(true)", UPDATE_C)
+        self.assertIn("if (!force && last_try_us", UPDATE_C)
         self.assertIn("!news_themed() && !picco_safemode_active() &&", UI)
 
     def test_expanded_button_hits_do_not_overlap(self):

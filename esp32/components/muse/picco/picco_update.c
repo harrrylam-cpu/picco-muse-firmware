@@ -332,12 +332,16 @@ void picco_update_boot_check(void)
     ESP_LOGW(TAG, "new firmware on trial, start-up %d of %d", boots, TRIAL_MAX_BOOTS);
 }
 
-void picco_update_mark_healthy(void)
+static void mark_healthy_impl(bool force)
 {
     if (!s_on_trial) return;
     static int64_t last_try_us;
     int64_t now_us = esp_timer_get_time();
-    if (last_try_us && now_us - last_try_us < 10000000) return;
+    /* Tick callers throttle failed retries to 10 s; the before-sleep
+     * caller forces: it is the last chance before the bootloader
+     * reverts an unblessed trial at the sleep wake, so a failure
+     * <10 s ago must not skip it. */
+    if (!force && last_try_us && now_us - last_try_us < 10000000) return;
     last_try_us = now_us;
     /* A Picco-installed build boots PENDING_VERIFY, and the bootloader
      * reverts it at the next reset — including a sleep wake — unless
@@ -358,6 +362,9 @@ void picco_update_mark_healthy(void)
     s_on_trial = false;
     ESP_LOGI(TAG, "new firmware works: trial over");
 }
+
+void picco_update_mark_healthy(void) { mark_healthy_impl(false); }
+void picco_update_bless_before_sleep(void) { mark_healthy_impl(true); }
 
 /* ─── Checking ────────────────────────────────────────────────────────────── */
 

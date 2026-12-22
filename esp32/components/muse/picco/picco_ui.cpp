@@ -20422,7 +20422,7 @@ static void render_sleep(Screen &screen)
  * Safe mode never blesses. */
 static void bless_before_sleep(void)
 {
-    if (!picco_safemode_active()) picco_update_mark_healthy();
+    if (!picco_safemode_active()) picco_update_bless_before_sleep();
 }
 
 static void begin_sleep(void)

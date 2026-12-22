@@ -83,6 +83,9 @@ esp_err_t picco_update_set_pin(const char *version);
 void picco_update_boot_check(void);
 /* The new build works (a minute up, or a good sync): end its trial. */
 void picco_update_mark_healthy(void);
+/* Same, bypassing the 10 s failed-retry throttle: last chance
+ * before deep sleep reverts an unblessed trial build. */
+void picco_update_bless_before_sleep(void);
 
 #ifdef __cplusplus
 }
