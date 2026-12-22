@@ -1,17 +1,18 @@
 dash briefing - Tue Dec 22, 2026,
-6:08 a.m. MST
+8:08 a.m. MST
 
 Hey Harry - dash here, early Tuesday.
-Richmond is mostly cloudy at -1C,
-No. 9 Restaurant is closing after
-nearly 30 years, more tankers were
-hit near Hormuz, Washington cleared
-Black Hawks for Canada, Starship
-caught its booster, and Claude 5.6
-is out.
+Richmond is cloudy at 0C, No. 9
+Restaurant is closing after nearly
+30 years, oil jumped past $94 as
+more tankers burned near Hormuz and
+Houthis claimed Saudi strikes,
+Washington cleared Black Hawks for
+Canada, Starship caught its booster,
+and Claude 5.6 is out.
 
-- RICHMOND WEATHER: -1C and mostly
-  cloudy, wind ENE 6 km/h, no alerts
+- RICHMOND WEATHER: 0C and cloudy,
+  wind ENE 8 km/h, no alerts
   (weather.com). Tuesday high 3C,
   cloudy, showers late, wind E
   16 km/h; Wednesday rain, high 6C,
@@ -66,24 +67,31 @@ is out.
   systems holding real records
   (Government of Alberta, CBC News).
 
-- WORLD: An LNG carrier was struck
-  by a projectile Tuesday morning
-  7 nautical miles southeast of Khor
-  Fakkan, UAE; the fire is out and
-  crew are safe (UKMTO, Reuters).
-  Iran claims two more tankers hit
-  naval mines in the Strait of
-  Hormuz Tuesday, unverified
-  (IRGC via OilPrice). Brent crude
-  held near $90.50 a barrel. The UN
+- WORLD: Brent crude topped $94 a
+  barrel Tuesday, up over 3%, after
+  Iran's IRGC said four tankers
+  exploded and caught fire near the
+  Strait of Hormuz (Global Eye 24,
+  IRNA via BloomingBit). Houthis
+  claimed strikes on Saudi Aramco in
+  Riyadh, Jazan port and the
+  Uthmaniyah gas plant, and a drone
+  reportedly hit tanker MT Trident 9
+  in Iraqi waters; at least 10 ships
+  have been attacked across the
+  Middle East since Sunday
+  (Global Eye 24, TradersView).
+  Earlier Tuesday an LNG carrier was
+  struck 7 nautical miles southeast
+  of Khor Fakkan, UAE; fire out,
+  crew safe (UKMTO, Reuters). The UN
   Security Council backed Catherine
   Pollard as caretaker
   secretary-general Jan. 1 to
-  Feb. 28, 2027, after 11 deadlocked
-  rounds (Journal of Occurrences).
-  Ukraine hit Crimea's Kerch Bridge
-  again, halting rail traffic
-  (AP, Guardian).
+  Feb. 28, 2027 (Journal of
+  Occurrences). Ukraine hit Crimea's
+  Kerch Bridge again, halting rail
+  traffic (AP, Guardian).
 
 - U.S./TECH: SpaceX launched
   Starship Flight 16 Monday and
@@ -121,5 +129,5 @@ Tap a branch, I'll dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Hormuz tanker strikes
+3. Hormuz tanker strikes and $94 oil
 4. Claude Opus and Sonnet 5.6
