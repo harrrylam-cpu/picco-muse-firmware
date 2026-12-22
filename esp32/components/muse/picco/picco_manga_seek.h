@@ -182,3 +182,9 @@ static inline void picco_manga_footer_name(char *out, size_t cap,
 #ifdef __cplusplus
 }
 #endif
+
+/* Chapter jump that lands where Harry already is is no jump. */
+static inline int picco_manga_jump_or_none(int cur, int target)
+{
+    return target == cur ? -1 : target;
+}

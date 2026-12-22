@@ -39,6 +39,8 @@ static bool s_doc_truncated;   /* file longer than the 4 MB RAM cap */
 static size_t s_doc_offset;
 static bool s_doc_preserve_offset; /* saved place past truncated window */
 static size_t s_doc_preserved_offset; /* clamped display offset while preserving */
+static size_t s_doc_preserved_saved;  /* the real saved place beyond it */
+static bool doc_ensure_window(size_t offset);
 static size_t s_page_history[64];
 static int s_page_hist_len;
 #define PICCO_MAX_CHAPTERS 1024
@@ -896,6 +898,28 @@ void picco_reader_stop_conversion(void)
 void picco_reader_tick(void)
 {
     doc_refresh();
+    /* Conversion caught up with a preserved deep place (fresh
+     * prefix clamp): land on the real place if Harry is still
+     * sitting on the clamp, then let saves flow again. If he
+     * browsed away meanwhile, his current place simply starts
+     * saving from here -- it never overwrote the deep place. */
+    if (s_doc_preserve_offset && s_doc_windowed &&
+        picco_reader_preserve_release(s_doc_avail, s_doc_preserved_saved,
+                                      !s_doc_partial, s_doc_truncated)) {
+        bool on_clamp = s_doc_offset == s_doc_preserved_offset;
+        size_t saved = s_doc_preserved_saved;
+        s_doc_preserve_offset = false;
+        s_doc_preserved_saved = 0;
+        if (on_clamp && saved < s_doc_avail) {
+            s_doc_offset = saved;
+            doc_ensure_window(s_doc_offset);
+            while (s_doc_offset < s_doc_base + s_doc_len &&
+                   ((unsigned char)s_doc_buf[s_doc_offset - s_doc_base] &
+                    0xC0) == 0x80)
+                s_doc_offset++;
+        }
+        save_offset();
+    }
     if (s_doc_partial && s_bg_wanted && !s_bg_running)
         bg_ensure(s_bg_urgent_wanted);
     if (!s_bg_running) s_bg_urgent_wanted = false;
@@ -937,6 +961,7 @@ void picco_reader_close_text(void)
     s_doc_offset = 0;
     s_doc_preserve_offset = false;
     s_doc_preserved_offset = 0;
+    s_doc_preserved_saved = 0;
     s_page_hist_len = 0;
     s_doc_path[0] = '\0';
     s_doc_title[0] = '\0';
@@ -1185,6 +1210,7 @@ static esp_err_t open_cache_doc(const char *file_path, size_t saved)
     s_doc_offset = offset;
     s_doc_preserve_offset = preserve;   /* before any close can save */
     s_doc_preserved_offset = offset;
+    s_doc_preserved_saved = preserve ? saved : 0;
     if (!doc_window_load(offset)) {
         picco_reader_close_text();
         return ESP_FAIL;
@@ -1309,6 +1335,7 @@ esp_err_t picco_reader_open_text(const char *file_path)
            ((unsigned char)s_doc_buf[s_doc_offset] & 0xC0) == 0x80)
         s_doc_offset++;
     s_doc_preserved_offset = s_doc_offset;
+    s_doc_preserved_saved = s_doc_preserve_offset ? saved : 0;
     s_page_hist_len = 0;
     /* Save the place now, not only on the first turn: opening a
      * book and leaving/sleeping left no .pos, so the shelf called
@@ -1331,12 +1358,20 @@ bool picco_reader_truncated(void) { return s_doc_buf && s_doc_truncated; }
 const char *picco_reader_path(void) { return s_doc_path; }
 const char *picco_manga_source(void) { return s_manga_src; }
 
+/* Chapter-jump target page, or -1 when the jump would land on
+ * the current page (last/first chapter, +-10 clamped at an end):
+ * the UI toasts instead of silently re-decoding the same page. */
 int picco_manga_chapter_target(int dir)
 {
-    if (s_manga_count <= 0) return 0;
-    if (s_cbz_mode) return picco_cbz_chapter_page(s_manga_idx, dir);
-    int t = s_manga_idx + (dir > 0 ? 10 : -10);
-    return t < 0 ? 0 : (t >= s_manga_count ? s_manga_count - 1 : t);
+    if (s_manga_count <= 0) return -1;
+    int t;
+    if (s_cbz_mode) t = picco_cbz_chapter_page(s_manga_idx, dir);
+    else {
+        t = s_manga_idx + (dir > 0 ? 10 : -10);
+        if (t < 0) t = 0;
+        if (t >= s_manga_count) t = s_manga_count - 1;
+    }
+    return picco_manga_jump_or_none(s_manga_idx, t);
 }
 bool picco_manga_is_cbz(void) { return s_cbz_mode; }
 const char *picco_reader_title(void) { return s_doc_title; }

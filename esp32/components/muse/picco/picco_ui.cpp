@@ -18174,6 +18174,13 @@ static bool hub_wants_drag_at_impl(int x, int y)
     if (s_page == HUB_DRAW && !s_draw_gallery)
         return x >= DRAW_X && x < DRAW_X + PICCO_DRAW_W &&
                y >= DRAW_Y && y < DRAW_Y + PICCO_DRAW_H;
+    /* Zoomed manga/comic: only the page area pans. Claiming the
+     * corners/footer ate Back/Home/dock taps (escape hatch). */
+    if (s_page == HUB_MANGA_READ && s_manga_zoom && !s_rmenu && !s_quick)
+        return picco_qol_manga_zoom_drag_at(x, y, g_w, g_h,
+                                            s_manga_dock_open);
+    if (s_page == HUB_COMICS && s_comic_zoom && !s_quick)
+        return picco_qol_manga_zoom_drag_at(x, y, g_w, g_h, false);
     return hub_wants_drag_impl();
 }
 /* Drag state at file scope so a cancelled gesture (navigation
@@ -51798,10 +51805,20 @@ static void apply_key(int key)
                                 * a side long-press left it over the new chapter */
             int dir = key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1;
             if (picco_manga_is_cbz()) {
-                show_manga_page(picco_manga_chapter_target(dir));
+                int t = picco_manga_chapter_target(dir);
+                if (t < 0)
+                    toast(dir > 0 ? "No next chapter"
+                                  : "No previous chapter");
+                else show_manga_page(t);
             } else {
                 int sib = manga_sibling(dir);
-                if (sib < 0) show_manga_page(picco_manga_chapter_target(dir));
+                if (sib < 0) {
+                    int t = picco_manga_chapter_target(dir);
+                    if (t < 0)
+                        toast(dir > 0 ? "No next chapter"
+                                      : "No previous chapter");
+                    else show_manga_page(t);
+                }
                 else if (sib == 0)
                     toast(dir > 0 ? "No next chapter" : "No previous chapter");
             }

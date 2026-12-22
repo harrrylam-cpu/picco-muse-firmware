@@ -15,6 +15,12 @@ void picco_qol_zoom_centre(int x, int y, int w, int h, int *cx, int *cy);
 /* Drag pan: finger moves (dx,dy) px in a w x h frame; the page
  * follows the finger, so the centre moves the other way. Clamped. */
 void picco_qol_zoom_pan(int *cx, int *cy, int dx, int dy, int w, int h);
+/* Zoomed manga: does a touch at (x,y) belong to drag-pan? Only
+ * the page area between the Back/Home corner row (60px) and the
+ * dock footer (54px closed, 108px open) -- claiming every touch
+ * ate Back/Home/dock taps and trapped Harry in the zoom. */
+bool picco_qol_manga_zoom_drag_at(int x, int y, int w, int h,
+                                  bool dock_open);
 
 /* Series progress percent: read chapters of total; -1 if total 0.
  * In-progress chapter adds its page fraction when known. */

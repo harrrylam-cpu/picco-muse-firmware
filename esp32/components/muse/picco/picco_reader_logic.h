@@ -126,16 +126,32 @@ static inline size_t picco_reader_resume_offset(const char *buf, size_t saved,
 }
 
 /* May the current display offset be persisted? While a truncated
- * window is preserving a saved place beyond it, sitting on the
- * clamped display offset must never save -- close (and opening
- * another book, which closes first) would otherwise overwrite the
- * real place with the clamp, the loss preserve_saved exists to
- * prevent. A deliberate move off the clamp saves normally. */
+ * window / fresh converted prefix is preserving a saved place
+ * beyond it, NOTHING saves: one turn off the clamp (Next, Prev,
+ * chapter jump) used to persist clamp+-a-page over the real deep
+ * place before conversion caught up. Preservation releases only
+ * when the converted text reaches the saved place (or conversion
+ * completes short of it: a stale place), see
+ * picco_reader_preserve_release. */
 static inline bool picco_reader_offset_save_ok(bool preserve_saved,
                                                size_t offset,
                                                size_t preserved_offset)
 {
-    return !preserve_saved || offset != preserved_offset;
+    (void)offset; (void)preserved_offset;
+    return !preserve_saved;
+}
+
+/* Release preservation? avail = converted bytes now, saved = the
+ * real place, complete = conversion finished, truncated = the
+ * converted text is knowingly partial (PDF/txt window) so a place
+ * past its end may still be real and must keep preserving. */
+static inline bool picco_reader_preserve_release(size_t avail,
+                                                 size_t saved,
+                                                 bool complete,
+                                                 bool truncated)
+{
+    if (avail > saved) return true;
+    return complete && !truncated;
 }
 
 /* Manga chapter read state from its saved markers. mread_total is

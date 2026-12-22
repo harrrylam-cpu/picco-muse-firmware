@@ -197,15 +197,21 @@ int main(void)
                                           true, &preserve) == 1234);
         assert(!preserve);
         assert(picco_reader_resume_offset(book, 0, 0, true, &preserve) == 0);
-        /* Closing (or opening another book, which closes first)
-         * must not persist the clamped display offset either:
-         * save is refused while still sitting on the clamp, and
-         * allowed again after a deliberate move off it. Without
-         * preservation every save is allowed. */
+        /* While preserving, NOTHING saves: one turn off the
+         * fresh-prefix clamp used to wipe the deep saved place
+         * before conversion caught up. Without preservation
+         * every save is allowed. */
         assert(!picco_reader_offset_save_ok(true, d, d));
-        assert(picco_reader_offset_save_ok(true, d + 500, d));
-        assert(picco_reader_offset_save_ok(true, 0, d));
+        assert(!picco_reader_offset_save_ok(true, d + 500, d));
+        assert(!picco_reader_offset_save_ok(true, 0, d));
         assert(picco_reader_offset_save_ok(false, d, d));
+        /* Release only when conversion reaches the place, or
+         * completes short of it (stale); a truncated text keeps
+         * preserving a place past its end. */
+        assert(!picco_reader_preserve_release(1000, 5000, false, false));
+        assert(picco_reader_preserve_release(5001, 5000, false, false));
+        assert(picco_reader_preserve_release(4000, 5000, true, false));
+        assert(!picco_reader_preserve_release(4000, 5000, true, true));
     }
 
     /* Async open: one worker, escape cancels the landing, a

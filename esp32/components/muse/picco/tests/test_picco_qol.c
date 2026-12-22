@@ -118,6 +118,16 @@ int main(void)
     assert(!picco_qol_resume_page(12));      /* Sleep never */
     assert(!picco_qol_resume_page(9));       /* Boot */
     assert(!picco_qol_resume_page(99));
+    /* Zoom drag owns only the page area: Back/Home corners and
+     * the dock footer stay tappable while zoomed. */
+    assert(!picco_qol_manga_zoom_drag_at(48, 30, 480, 800, false));
+    assert(!picco_qol_manga_zoom_drag_at(432, 30, 480, 800, false));
+    assert(!picco_qol_manga_zoom_drag_at(240, 59, 480, 800, false));
+    assert(picco_qol_manga_zoom_drag_at(240, 60, 480, 800, false));
+    assert(picco_qol_manga_zoom_drag_at(240, 745, 480, 800, false));
+    assert(!picco_qol_manga_zoom_drag_at(240, 746, 480, 800, false));
+    assert(picco_qol_manga_zoom_drag_at(240, 691, 480, 800, true));
+    assert(!picco_qol_manga_zoom_drag_at(240, 692, 480, 800, true));
     puts("qol ok");
     return 0;
 }

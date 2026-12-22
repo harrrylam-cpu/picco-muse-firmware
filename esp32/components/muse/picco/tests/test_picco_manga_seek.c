@@ -141,6 +141,12 @@ int main(void)
         picco_manga_footer_name(out, sizeof(out), "", 10);
         assert(out[0] == '\0');
     }
+    /* Chapter jump onto the current page is no jump (toast,
+     * no silent redraw); a real move passes through. */
+    assert(picco_manga_jump_or_none(0, 0) == -1);
+    assert(picco_manga_jump_or_none(41, 41) == -1);
+    assert(picco_manga_jump_or_none(41, 51) == 51);
+    assert(picco_manga_jump_or_none(41, 31) == 31);
     puts("manga_seek ok");
     return 0;
 }

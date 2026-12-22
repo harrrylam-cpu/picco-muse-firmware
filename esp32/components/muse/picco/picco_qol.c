@@ -12,6 +12,13 @@ void picco_qol_zoom_centre(int x, int y, int w, int h, int *cx, int *cy)
     if (cy) *cy = clamp_centre(y * 1000 / h);
 }
 
+bool picco_qol_manga_zoom_drag_at(int x, int y, int w, int h,
+                                  bool dock_open)
+{
+    if (x < 0 || x >= w || y < 60) return false;
+    return y < h - (dock_open ? 108 : 54);
+}
+
 void picco_qol_zoom_pan(int *cx, int *cy, int dx, int dy, int w, int h)
 {
     if (w <= 0) w = 480;
