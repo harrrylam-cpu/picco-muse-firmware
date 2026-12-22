@@ -709,7 +709,9 @@ class LibraryButtonsTest(unittest.TestCase):
             self.assertIn("PICCO_USBDRIVE_OFF", body, fn)
             self.assertIn("USB drive is on: eject it first", body, fn)
             self.assertIn("sy.running", body, fn)
-        self.assertIn("picco_reader_list(s_cur_dir", fn_slice("library_refresh"))
+        # Rescan itself defers behind the loading screen now.
+        now = UI[UI.index("static void library_refresh_now(void)\n{"):]
+        self.assertIn("picco_reader_list(s_cur_dir", now[:1500])
         # Awake download is item-only (Harry), never full sync.
         self.assertIn("picco_sync_start_item(prefix)", fn_slice("library_download"))
         # Download stays on the shelf; sync-finish rescans it (not Search).
@@ -1684,3 +1686,53 @@ class DashNewsPersistenceTest(unittest.TestCase):
         self.assertEqual(trim.count("news_save_state"), 1)
         self.assertEqual(trim.count("news_read_save"), 1)
         self.assertNotIn("for (;;)", trim)
+
+
+class ScanFeedbackTest(unittest.TestCase):
+    """Feedback-first scan screens (responsiveness audit fix 5):
+    library/search/favorites/delete scans used to run synchronously
+    in the tap handler -- seconds of dead air on the old page. Now
+    the tap lands on the static loading screen first and the scan
+    runs from the tick only after that frame has presented."""
+
+    def test_scan_entry_points_defer(self):
+        for wrapper, now in [
+            ("open_library", "open_library_now"),
+            ("open_recent_favorites", "open_recent_favorites_now"),
+            ("open_search_results", "open_search_results_now"),
+            ("delete_library_item", "delete_library_item_now"),
+            ("library_refresh", "library_refresh_now"),
+        ]:
+            body = fn_slice(wrapper)
+            self.assertIn("scan_defer(", body, wrapper)
+            self.assertNotIn("picco_reader_list(", body, wrapper)
+            self.assertNotIn("build_recent_favorites(", body, wrapper)
+            self.assertNotIn("remove_tree(", body, wrapper)
+            self.assertIn(now, UI)
+
+    def test_search_keyboard_defers_index_build(self):
+        body = fn_slice("open_keyboard")
+        self.assertIn("KB_LIBRARY_SEARCH", body)
+        self.assertIn("scan_defer(", body)
+        self.assertNotIn("search_build_index();", body)
+
+    def test_scan_runs_only_after_loading_presented(self):
+        # Tick runs before draw in the UI loop iteration, so the
+        # scan must gate on the loading frame actually rendering.
+        tick = fn_slice("scan_tick")
+        self.assertIn("s_scan.presented", tick)
+        render = fn_slice("render_opening")
+        self.assertIn("s_scan.presented = true", render)
+        self.assertIn("Loading...", render)
+        hub = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
+        self.assertIn("scan_tick()", hub[:6000])
+
+    def test_scan_escape_back_home(self):
+        back = UI[UI.index("static void go_back(void)\n{"):]
+        self.assertIn("scan_escape(false)", back[:800])
+        home = UI[UI.index("static void go_home(void)\n{"):]
+        self.assertIn("scan_escape(true)", home[:800])
+        esc = fn_slice("scan_escape")
+        self.assertIn("SCAN_NONE", esc)
+        # Navigating away (sleep) cancels instead of hijacking.
+        self.assertIn("HUB_OPENING", fn_slice("scan_tick"))

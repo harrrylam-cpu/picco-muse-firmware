@@ -5121,7 +5121,134 @@ static void apply_light_switch(bool on)
 }
 
 
+
+/* ─── Feedback-first scan screens (responsiveness audit fix 5) ───
+ * Library / Favorites+Recent / Search / delete / refresh scans ran
+ * synchronously in the tap handler: seconds of dead air on the old
+ * page before anything moved. Now the tap lands on the static
+ * loading screen (HUB_OPENING, static dash) at once and the scan
+ * itself runs from hub_tick -- but only after that frame has
+ * actually presented (render_opening sets s_scan.presented; the
+ * tick runs before draw in a UI-loop iteration, so without the
+ * gate a same-iteration tick would scan before the feedback ever
+ * reached the panel). The scan still runs on the UI task, so
+ * results/order are exactly the synchronous ones and no worker
+ * races s_items; Back/Home escape before it starts, and any other
+ * navigation away (sleep) cancels it instead of hijacking. State
+ * in PSRAM: internal BSS is at budget. */
+enum ScanKind {
+    SCAN_NONE = 0,
+    SCAN_LIBRARY,
+    SCAN_FAV_RECENT,
+    SCAN_SEARCH_BUILD,    /* build search index, land on keyboard */
+    SCAN_SEARCH_RESULTS,
+    SCAN_DELETE,
+    SCAN_REFRESH,
+};
+static EXT_RAM_BSS_ATTR struct {
+    ScanKind kind;
+    bool presented;       /* loading frame reached the panel */
+    HubPage return_page;  /* Back escape lands here */
+    HubPage kb_return;    /* SEARCH_BUILD: keyboard Back target */
+    picco_lib_t lib;
+    char dir[192];
+    char title[64];
+    char query[256];
+    picco_item_t del_item;
+    int64_t started_us;
+} s_scan;
+static void open_library_now(picco_lib_t lib, const char *dir);
+static void open_recent_favorites_now(void);
+static void open_search_results_now(const char *query);
+static void open_keyboard_now(KbTarget target, HubPage ret_page);
+static void delete_library_item_now(const picco_item_t &it);
+static void library_refresh_now(void);
+
+static void scan_defer(ScanKind kind, const char *title)
+{
+    /* Latest tap wins; keep the first return page so Back still
+     * goes where Harry was before the loading screen. */
+    if (s_scan.kind == SCAN_NONE)
+        s_scan.return_page = (s_page == HUB_OPENING ||
+                              s_page == HUB_SLEEP ||
+                              s_page == HUB_BOOT) ? HUB_HOME : s_page;
+    s_scan.kind = kind;
+    s_scan.presented = false;
+    strlcpy(s_scan.title, title, sizeof(s_scan.title));
+    s_scan.started_us = esp_timer_get_time();
+    s_page = HUB_OPENING;
+    s_quick = false;
+    s_endcard = false;
+    apply_orientation();
+    navigation_changed();
+    request_draw();
+}
+
+/* Back/Home out of a pending scan: it hasn't started, so this is
+ * a clean cancel -- old list state was never touched. */
+static bool scan_escape(bool home)
+{
+    if (s_scan.kind == SCAN_NONE || s_page != HUB_OPENING)
+        return false;
+    HubPage dest = home ? HUB_HOME : s_scan.return_page;
+    if (!home && s_scan.kind == SCAN_SEARCH_RESULTS) {
+        /* Back to the keyboard with the query intact, not blank. */
+        strlcpy(s_kb_buf, s_scan.query, sizeof(s_kb_buf));
+        kb_reattach();
+    }
+    s_scan.kind = SCAN_NONE;
+    s_scan.presented = false;
+    enter_page(dest);
+    toast("Cancelled");
+    request_draw();
+    return true;
+}
+
+static bool scan_tick(void)
+{
+    if (s_scan.kind == SCAN_NONE) return false;
+    if (s_page != HUB_OPENING) {
+        /* Sleep/navigation took the screen: cancel, never hijack. */
+        s_scan.kind = SCAN_NONE;
+        s_scan.presented = false;
+        return false;
+    }
+    if (!s_scan.presented) return true;   /* draw the loading frame */
+    ScanKind kind = s_scan.kind;
+    s_scan.kind = SCAN_NONE;
+    s_scan.presented = false;
+    switch (kind) {
+    case SCAN_LIBRARY: open_library_now(s_scan.lib, s_scan.dir); break;
+    case SCAN_FAV_RECENT: open_recent_favorites_now(); break;
+    case SCAN_SEARCH_BUILD:
+        open_keyboard_now(KB_LIBRARY_SEARCH, s_scan.kb_return);
+        break;
+    case SCAN_SEARCH_RESULTS:
+        open_search_results_now(s_scan.query);
+        break;
+    case SCAN_DELETE: delete_library_item_now(s_scan.del_item); break;
+    case SCAN_REFRESH: library_refresh_now(); break;
+    default: break;
+    }
+    request_draw();
+    return true;
+}
+
 static void open_library(picco_lib_t lib, const char *dir)
+{
+    s_scan.lib = lib;
+    strlcpy(s_scan.dir, dir, sizeof(s_scan.dir));
+    const char *slash = strrchr(dir, '/');
+    const char *base = slash ? slash + 1 : dir;
+    scan_defer(SCAN_LIBRARY,
+               lib == PICCO_LIB_BOOKS && strcmp(dir, "/sdcard/books") == 0
+                   ? "Books"
+               : lib == PICCO_LIB_MANGA && strcmp(dir, "/sdcard/manga") == 0
+                   ? "Manga"
+                   : base[0] ? base : "Library");
+}
+
+static void open_library_now(picco_lib_t lib, const char *dir)
 {
     s_cur_lib = lib;
     strlcpy(s_cur_dir, dir, sizeof(s_cur_dir));
@@ -5145,7 +5272,8 @@ static void open_library(picco_lib_t lib, const char *dir)
         char msg[80];
         snprintf(msg, sizeof(msg), "Showing %d of %d - Search finds all",
                  s_item_count, total);
-        toast(msg);
+        enter_page(HUB_LIST);
+    toast(msg);
     }
 }
 
@@ -5374,6 +5502,10 @@ static int build_recent_favorites(void)
 
 static void open_recent_favorites(void)
 {
+    scan_defer(SCAN_FAV_RECENT, "Favorites + Recent");
+}
+static void open_recent_favorites_now(void)
+{
     clear_thumbs();
     int n = build_recent_favorites();
     s_list_offset = 0;
@@ -5533,6 +5665,11 @@ static void search_filter_live(void)
 }
 static void open_search_results(const char *query)
 {
+    strlcpy(s_scan.query, query, sizeof(s_scan.query));
+    scan_defer(SCAN_SEARCH_RESULTS, "Search");
+}
+static void open_search_results_now(const char *query)
+{
     clear_thumbs();
     s_cur_lib = PICCO_LIB_RECENT;   /* row-open handles dirs/files/news */
     strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
@@ -5599,6 +5736,15 @@ static void open_search_entry(int idx)
 }
 
 static void open_keyboard(KbTarget target, HubPage ret_page)
+{
+    if (target == KB_LIBRARY_SEARCH) {
+        s_scan.kb_return = ret_page;
+        scan_defer(SCAN_SEARCH_BUILD, "Search");
+        return;
+    }
+    open_keyboard_now(target, ret_page);
+}
+static void open_keyboard_now(KbTarget target, HubPage ret_page)
 {
     if (s_page == HUB_KEYBOARD) kb_save_draft();  /* never wipe in place */
     s_kb_target = target;
@@ -9184,13 +9330,20 @@ static void render_opening(Screen &screen)
         t.fill(Rect{(int16_t)(right.x + 16), (int16_t)ly, (int16_t)(bw - 32), 3}, Paint::solid(Color::Black));
     }
     char title[64];
-    name_without_ext(s_doc_title, title, sizeof(title));
+    bool scanning = s_scan.kind != SCAN_NONE;
+    if (scanning) s_scan.presented = true;   /* feedback on panel */
+    name_without_ext(scanning ? s_scan.title : s_doc_title,
+                     title, sizeof(title));
     draw_wrapped(30, cy + bh / 2 + 40, g_w - 60, FONT_M20, title, 2, 6, true);
-    if (s_open_loading) {
+    if (s_open_loading || scanning) {
         draw_dash_cute(screen, cx - 50, cy + bh / 2 + 110, 10, PET_THINK);
         char msg[48];
-        unsigned secs = (unsigned)((esp_timer_get_time() - s_open_started_us) / 1000000LL);
-        snprintf(msg, sizeof(msg), "Opening... %us", secs);
+        unsigned secs = (unsigned)((esp_timer_get_time() -
+            (scanning ? s_scan.started_us : s_open_started_us)) / 1000000LL);
+        snprintf(msg, sizeof(msg),
+                 scanning ? (s_scan.kind == SCAN_DELETE
+                                 ? "Deleting... %us" : "Loading... %us")
+                          : "Opening... %us", secs);
         draw_text_centered(cx, cy + bh / 2 + 230, FONT_M16, msg, Color::DarkGray);
         draw_back_home(screen);
     }
@@ -10867,8 +11020,10 @@ static void draw_preset_chips(Screen &screen, const char *const labels[15], int 
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
-    if (s_page == HUB_OPENING && s_open_loading) {
-        toast("Opening... Back or Home to cancel");
+    if (s_page == HUB_OPENING && (s_open_loading || s_scan.kind != SCAN_NONE)) {
+        toast(s_scan.kind != SCAN_NONE
+                  ? "Loading... Back or Home to cancel"
+                  : "Opening... Back or Home to cancel");
         request_draw();
         return;
     }
@@ -12856,7 +13011,11 @@ static void list_clamp_after_relist(void)
 static void delete_library_item(int idx)
 {
     if (idx < 0 || idx >= s_item_count) return;
-    picco_item_t it = s_items[idx];   /* a copy: the list is rebuilt below */
+    s_scan.del_item = s_items[idx];   /* a copy: list rebuilds below */
+    scan_defer(SCAN_DELETE, s_scan.del_item.name);
+}
+static void delete_library_item_now(const picco_item_t &it)
+{
     /* The Continue card mustn't point at it (or into it). */
     size_t pl = strlen(it.path);
     if (s_doc_path[0] && strncmp(s_doc_path, it.path, pl) == 0 && (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/'))
@@ -47812,6 +47971,7 @@ static void go_back(void)
         request_draw();
         return;
     }
+    if (scan_escape(false)) return;   /* Back cancels pending scan */
     if (open_escape(false)) return;   /* Back cancels the landing */
     if (md_cancel_if_downloading()) return;
     if (s_page == HUB_LOCK && s_lock_edit) {
@@ -48080,6 +48240,7 @@ static void pause_current_game(void)
 
 static void go_home(void)
 {
+    if (scan_escape(true)) return;   /* Home cancels pending scan */
     if (open_escape(true)) return;   /* Home cancels the landing */
     if (s_page == HUB_HOME && !s_quick && !s_endcard) { request_draw(); return; }
     if (md_cancel_if_downloading()) return;
@@ -48487,9 +48648,14 @@ static void on_news_item(const freeink::ui::ActionEvent &ev, void *)
 /* Refresh on Books/Manga: rescan the folder being shown. Guarded: the
  * computer owns the card in USB drive mode (a rescan would list an
  * empty shelf), and a running sync is still writing .part files. */
-static void library_refresh(void)
+static void library_refresh_now(void)
 {
-    if (s_page != HUB_LIST || (s_cur_lib != PICCO_LIB_BOOKS && s_cur_lib != PICCO_LIB_MANGA)) return;
+    /* Wrapper already guarded page/lib; recheck only what can
+     * change during the loading frame (USB/sync/del-job). */
+    if (s_cur_lib != PICCO_LIB_BOOKS && s_cur_lib != PICCO_LIB_MANGA) {
+        enter_page(HUB_LIST);
+        return;
+    }
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
         toast("USB drive is on: eject it first");
         return;
@@ -48510,8 +48676,24 @@ static void library_refresh(void)
     refresh_counts();
     char msg[48];
     snprintf(msg, sizeof(msg), "Refreshed: %d item%s", s_item_count, s_item_count == 1 ? "" : "s");
+    enter_page(HUB_LIST);
     toast(msg);
     request_draw();
+}
+
+static void library_refresh(void)
+{
+    /* Guards answer at once; only the rescan defers. */
+    if (s_page != HUB_LIST || (s_cur_lib != PICCO_LIB_BOOKS && s_cur_lib != PICCO_LIB_MANGA)) return;
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject it first");
+        return;
+    }
+    if (s_del_job.active) { toast("Deleting... hang on"); return; }
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    if (sy.running) { toast("Syncing: wait for it to finish"); return; }
+    scan_defer(SCAN_REFRESH, s_list_title);
 }
 
 /* Download on Books/Manga: sync now, staying on the shelf; the tick
@@ -51447,6 +51629,7 @@ static bool hub_tick_inner(void)
     picco_muse_tick();
     news_stream_tick();
     news_save_flush_if_due();
+    if (scan_tick()) return true;   /* feedback-first scan screens */
     if (s_page != HUB_TEXT_READ) s_reader_wait_mode = 0;
     if (s_page == HUB_TEXT_READ && picco_reader_is_open()) {
         /* Progressive EPUB: keep background conversion running
@@ -51606,7 +51789,9 @@ static bool hub_tick_inner(void)
             strlcpy(series_dir, dir, sizeof(series_dir));
             char *slash = strrchr(series_dir, '/');
             if (slash) *slash = '\0';
-            open_library(PICCO_LIB_MANGA, series_dir);  /* Back lands here */
+            /* Immediate: the document open follows at once and
+             * would race a deferred scan for HUB_OPENING. */
+            open_library_now(PICCO_LIB_MANGA, series_dir);  /* Back lands here */
             if (!open_document_ex(dir, true, 0, true,
                                   OPEN_FB_MANGADEX, PICCO_LIB_MANGA,
                                   nullptr)) {
