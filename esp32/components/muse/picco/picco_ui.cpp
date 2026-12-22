@@ -11166,6 +11166,11 @@ static bool open_app_inner(int i)
             if (wn < 0 || wn >= (int)sizeof(s_weather_url)) {
                 s_weather_url[0] = '\0';
                 toast("Weather link too long");
+            } else if (have_saved &&
+                       heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 49152) {
+                /* Saved copy on screen; a TLS fetch on a heap
+                 * still holding Reddit's buffers crashed to Home
+                 * (2026-12-22). Refresh next open instead. */
             } else if (heavy_gate("Weather") &&
                        picco_store_fetch_text_start_as(s_weather_url, "weather") != ESP_OK)
                 toast("Couldn't start weather - check Connect/SD");
@@ -11790,7 +11795,7 @@ static void render_app(Screen &screen)
         if (wx_age >= 1)
             snprintf(wx_saved, sizeof(wx_saved), "Saved %s %s %d - tap to refresh",
                      picco_ymd_weekday(wx_date),
-                     (const char *[]){"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"}[(wx_date/100)%100 - 1],
+                     (const char *[]){"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"}[(wx_date/100)%100 >= 1 && (wx_date/100)%100 <= 12 ? (wx_date/100)%100 - 1 : 0],
                      wx_date % 100);
         draw_text(18, 66, FONT_M14, st.busy ? "Loading..."
                   : (wx_saved[0] && strncmp(st.status, "Couldn't", 8) != 0) ? wx_saved
@@ -11974,7 +11979,7 @@ static void render_app(Screen &screen)
                 }
                 snprintf(lbl, sizeof(lbl), "%dC .. %dC", dmin, dmax);
                 draw_text(gx, row2 + gh + 6, FONT_M14, lbl, Color::DarkGray);
-                int s_wx_day = s_wx_day_sel < nd ? s_wx_day_sel : 0;
+                int s_wx_day = (s_wx_day_sel >= 0 && s_wx_day_sel < nd) ? s_wx_day_sel : 0;
                 for (int i = 0; i < nd; i++)
                     screen.frame().hit(
                         Rect{(int16_t)(gx + (i % per) * bw),
@@ -50681,6 +50686,7 @@ static void on_recent(const freeink::ui::ActionEvent &ev, void *)
     int k = (int)(ev.action - ACT_PICCO_RECENT_BASE);
     if (s_page == HUB_CALC) { calc_action(20 + k); return; }
     if (s_page == HUB_WIFI) { wifi_action(18 + k); return; }
+    if (s_page != HUB_HOME) return;   /* Recent chips are Home-only */
     recent_load();
     if (k < 0 || k > 3 || !s_recent[k].kind) return;
     RecentDest d = s_recent[k];   /* copy: opening reorders */
@@ -50689,6 +50695,11 @@ static void on_recent(const freeink::ui::ActionEvent &ev, void *)
 
 static void on_tile(const freeink::ui::ActionEvent &ev, void *)
 {
+    /* Home tiles only exist on Home (Control Center reuses the
+     * ids under s_quick): a stale/transition tap must never
+     * activate a tile over the app Harry is in (weather.json
+     * popped up over Reddit, 2026-12-22). */
+    if (s_page != HUB_HOME && !s_quick) return;
     int idx = (int)(ev.action - ACT_PICCO_TILE_BASE);
     /* Control Center reuses tile ids: long-press there is a tap. */
     if (ev.longPress && s_page == HUB_HOME && !s_quick)
@@ -52930,7 +52941,10 @@ static void handle_key(int key, int64_t at_us)
         return;
     }
     if (key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) {
+        /* Paging pages: fast side presses are page turns, never
+         * double-press = last app (weather popped over Reddit). */
         if (s_pending_page == (int)s_page &&
+            s_page != HUB_REDDIT && s_page != HUB_COMICS &&
             picco_key_double_press(s_pending_key, key,
                                    s_pending_at_us, at_us)) {
             s_pending_key = 0;

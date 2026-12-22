@@ -3001,3 +3001,28 @@ class EpubRootfileTest(unittest.TestCase):
         # Both call sites go through the helper, none first-wins.
         self.assertEqual(fm.count("epub_rootfile_path((const char *)container"), 2)
         self.assertNotIn('find_tag((const char *)container, "rootfile")', fm)
+
+
+class WeatherStealCrashTest(unittest.TestCase):
+    """Harry 2026-12-22: in Reddit, weather.json popped up, then
+    crashed to Home. Tile/Recent handlers had no page guard (a
+    stale/transition tap could activate a Home tile from Reddit),
+    fast side-button paging read as double-press = last app, and
+    the weather day index was only clamped above."""
+
+    def test_tile_and_recent_page_guarded(self):
+        on_tile = fn_slice("on_tile")[:700]
+        self.assertIn("s_page != HUB_HOME && !s_quick", on_tile)
+        on_recent = fn_slice("on_recent")[:700]
+        self.assertIn("s_page != HUB_HOME", on_recent)
+
+    def test_double_press_pages_on_paging_pages(self):
+        self.assertIn("picco_key_double_press", UI)
+        seg = UI.split("weather popped over Reddit")[1][:400]
+        self.assertIn("HUB_REDDIT", seg)
+        self.assertIn("HUB_COMICS", seg)
+
+    def test_weather_indices_clamped(self):
+        self.assertIn("s_wx_day_sel >= 0 && s_wx_day_sel < nd", UI)
+        self.assertNotIn("int s_wx_day = s_wx_day_sel < nd ? s_wx_day_sel : 0;", UI)
+        self.assertIn("MALLOC_CAP_INTERNAL) < 49152", UI)
