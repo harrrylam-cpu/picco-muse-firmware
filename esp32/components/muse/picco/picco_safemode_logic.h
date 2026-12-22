@@ -55,3 +55,15 @@ static inline uint8_t picco_safemode_next_bad(picco_safe_stored_t stored,
         return bad;
     }
 }
+
+/* First successful render proves the boot: clear a sub-limit
+ * bad-boot count then, not after a long uptime window (opening
+ * apps in succession inside the window stacked unproven boots).
+ * Safe mode never proves itself by rendering its own page, and a
+ * crash before any render leaves the count standing. */
+static inline bool picco_safemode_first_render_clears(uint8_t bad,
+                                                      uint8_t limit,
+                                                      bool safe_active)
+{
+    return !safe_active && bad > 0 && bad < limit;
+}

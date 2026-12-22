@@ -121,8 +121,8 @@ bool picco_safemode_boot_check(void)
         ESP_LOGE(TAG, "SAFE MODE: %s; autosync/auto-update/pet/apps off, "
                       "OTA trial NOT marked healthy", s_reason);
     } else {
-        ESP_LOGI(TAG, "start-up %d of %d before safe mode (clears after %d s healthy or clean sleep)",
-                 s_bad, PICCO_SAFEMODE_BAD_LIMIT, PICCO_SAFEMODE_HEALTHY_S);
+        ESP_LOGI(TAG, "start-up %d of %d before safe mode (clears on first render or clean sleep)",
+                 s_bad, PICCO_SAFEMODE_BAD_LIMIT);
     }
     return s_active;
 }
@@ -147,6 +147,13 @@ static void clear_counter(const char *why)
     ESP_LOGI(TAG, "boot proven (%s): bad-boot counter cleared", why);
 }
 
+void picco_safemode_first_render(void)
+{
+    if (picco_safemode_first_render_clears((uint8_t)s_bad,
+                                           PICCO_SAFEMODE_BAD_LIMIT,
+                                           s_active))
+        clear_counter("first render");
+}
 void picco_safemode_mark_healthy(void) { clear_counter("stable uptime"); }
 void picco_safemode_clean_sleep(void) { clear_counter("clean sleep"); }
 

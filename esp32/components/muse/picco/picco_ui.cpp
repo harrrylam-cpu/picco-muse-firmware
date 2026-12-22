@@ -3237,6 +3237,7 @@ static void clear_thumbs(void)
 static void begin_sleep(void);
 static void news_save_state_flush(void);
 static void pause_current_game(void);  /* dirty-only game pause-save */
+static void leave_current_page(void);  /* flush dirty state before opening another app */
 static void go_home(void);
 static void endcard_action(int row);
 static void endcard_show(bool manga);
@@ -3950,6 +3951,37 @@ static void save_ui_state(void)
  * Found set at start-up, the last open crashed: that document isn't reopened. */
 #define OPEN_GUARD_MAGIC 0x0BE11A5Du
 static RTC_NOINIT_ATTR uint32_t s_open_guard;
+
+/* App-open crash guard (Harry 2026-12-21: survive crashes opening
+ * apps in succession): armed with the app's identity hash before
+ * open_app_inner/hub_open_child/activate_tile dispatch, cleared
+ * after the first successful render of whatever landed. Found set
+ * at boot, that open crashed: land Home, toast, don't resume it.
+ * RTC_NOINIT survives a crash restart, not a power-on (magic). */
+#define APP_GUARD_MAGIC 0xA99C0DE1u
+static RTC_NOINIT_ATTR uint32_t s_app_guard_magic;
+static RTC_NOINIT_ATTR uint32_t s_app_guard_hash;
+static EXT_RAM_BSS_ATTR uint32_t s_app_crashed_hash;  /* this boot */
+static EXT_RAM_BSS_ATTR char s_app_crash_toast[64];
+static void app_guard_arm(uint32_t hash)
+{
+    s_app_guard_hash = hash;
+    s_app_guard_magic = APP_GUARD_MAGIC;
+}
+static void app_guard_clear_after_render(void)
+{
+    if (s_page == HUB_BOOT || s_page == HUB_SLEEP) return;
+    if (s_app_guard_magic == APP_GUARD_MAGIC) {
+        s_app_guard_magic = 0;
+        s_app_guard_hash = 0;
+    }
+    /* First real page rendered: this boot is proven. Clearing the
+     * bad-boot counter here (not after 120 s) means a crash while
+     * opening the next app counts once, not toward safe mode for
+     * every app Harry opened in succession. Crash before any
+     * render still counts (nothing clears it). */
+    if (!picco_safemode_active()) picco_safemode_first_render();
+}
 
 /* Covers too: a cover whose decoding crashed turns covers off until the next
  * start, and the last document is forgotten (the Continue card draws its cover). */
@@ -5257,13 +5289,36 @@ static void load_ui_state(void)
         s_lane_offset = 0;
         s_resume_page = HUB_LIST;
     }
+    if (s_app_guard_magic == APP_GUARD_MAGIC) {
+        /* Opening that app crashed the Picco: Home, no resume of it.
+         * Name from the saved resume id when there is one. */
+        s_app_crashed_hash = s_app_guard_hash;
+        s_app_guard_magic = 0;
+        s_app_guard_hash = 0;
+        const char *nm = s_resume_app[0] ? strrchr(s_resume_app, '/')
+                                         : nullptr;
+        nm = s_resume_app[0] ? (nm ? nm + 1 : s_resume_app) : nullptr;
+        if (nm && nm[0])
+            snprintf(s_app_crash_toast, sizeof(s_app_crash_toast),
+                     "%.28s crashed last time - not reopening", nm);
+        else
+            strlcpy(s_app_crash_toast,
+                    "That app crashed last time - not reopening",
+                    sizeof(s_app_crash_toast));
+        ESP_LOGW("picco.hub", "app open crashed last time (hash %08x): Home",
+                 (unsigned)s_app_crashed_hash);
+        page = HUB_HOME;
+        s_resume_page = HUB_HOME;
+        s_resume_app[0] = '\0';
+    }
     if (s_open_guard == COVER_GUARD_MAGIC) {   /* drawing a cover crashed the Picco */
         ESP_LOGW("picco.hub", "a cover crashed last time: covers off until the next start");
         s_covers_off = true;
         s_open_guard = OPEN_GUARD_MAGIC;   /* and don't reopen the last document either (below) */
     }
     if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
-        s_open_guard = 0;
+        /* Keep the guard set until the resume check below has seen
+         * it: clearing here let resume reopen the crashed app. */
         {   /* quarantine the exact book that crashed the open */
             FILE *f = fopen("/sdcard/.picco_state/opening.txt", "r");
             if (f) {
@@ -5294,7 +5349,7 @@ static void load_ui_state(void)
      * document that crashed; apps reopen to their start screens. */
     if (picco_qol_resume_page(page) && page != HUB_LIST &&
         page != HUB_TEXT_READ && page != HUB_MANGA_READ &&
-        s_open_guard != OPEN_GUARD_MAGIC) {
+        s_open_guard != OPEN_GUARD_MAGIC && !s_app_crashed_hash) {
         scan_apps();
         bool opened = false;
         /* Hub child (Tetris/Draw/Highlights...): not an Apps tile
@@ -5320,6 +5375,7 @@ static void load_ui_state(void)
 
         if (opened) s_resume_page = s_page;
     }
+    if (s_open_guard == OPEN_GUARD_MAGIC) s_open_guard = 0;
 }
 
 /* A Muse token built in from devices/sdkconfig.picco-local goes into NVS once,
@@ -8467,7 +8523,8 @@ static void finish_boot(void)
     s_waking = false;
     navigation_changed();
     s_net_hint_at_us = esp_timer_get_time() + 30000000LL;
-    if (s_clock_toast[0]) { toast(s_clock_toast); s_clock_toast[0] = '\0'; }
+    if (s_app_crash_toast[0]) { toast(s_app_crash_toast); s_app_crash_toast[0] = '\0'; }
+    else if (s_clock_toast[0]) { toast(s_clock_toast); s_clock_toast[0] = '\0'; }
     else if (!picco_sync_configured()) toast("Drive sync isn't linked: Connect > Google Drive");
     if (s_page == HUB_MANGA_READ && s_restore_manga_page >= 0) {
         show_manga_page(s_restore_manga_page);
@@ -10248,6 +10305,8 @@ static bool open_app(int i, bool count_use)
 static bool open_app_inner(int i)
 {
     if (i < 0 || i >= s_app_count) return false;
+    leave_current_page();
+    app_guard_arm(app_identity_hash(s_apps[i]));
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     /* Builtin tiles have no file; a JSON app that happens to use a
@@ -17634,6 +17693,8 @@ static void render_play(Screen &screen)
 }
 static bool hub_open_child(const char *type)
 {
+    leave_current_page();
+    app_guard_arm(hub_type_hash(type));
     if (strcmp(type, "tetris") == 0) {
         hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
         open_tetris(); return true;
@@ -19507,6 +19568,8 @@ static void begin_sleep(void)
     stocks_save();    /* portfolio survives the night */
     clocks_save();    /* Timer/Stopwatch/Focus survive the night */
     pet_flush();      /* throttled tap XP survives the night */
+    s_app_guard_magic = 0;   /* clean sleep is not an app crash */
+    s_app_guard_hash = 0;
     picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
     news_save_state_flush();   /* deferred news state survives sleep */
@@ -48780,6 +48843,20 @@ static void pause_current_game(void)
     }
 }
 
+/* Opening another app in succession must not lose the current
+ * page's unsaved state if the next open crashes (or at all):
+ * flush everything dirty-only before dispatch. Each save is
+ * already dirty-gated / cheap when nothing changed. */
+static void leave_current_page(void)
+{
+    pause_current_game();
+    stocks_save();
+    words_save_stars();
+    says_save_best();
+    cantonese_save();
+    pet_flush();
+}
+
 static void go_home(void)
 {
     if (scan_escape(true)) return;   /* Home cancels pending scan */
@@ -48844,6 +48921,8 @@ static void activate_tile(int idx)
         strlcpy(d.label, "Continue", sizeof(d.label));
         recent_push(d);
     }
+    leave_current_page();
+    if (idx != HI_SLEEP) app_guard_arm(home_tile_hash(idx));
     switch (idx) {
     case HI_CONTINUE: {
         if (s_doc_path[0] && !picco_sd_mounted()) {
@@ -50368,6 +50447,7 @@ void picco_hub_screen(Screen &screen)
     }
     /* No sync banner (Harry): status lives on the Sync page; the
      * header carries only a small refresh icon while sync runs. */
+    app_guard_clear_after_render();
 }
 
 bool picco_hub_active(void) { return s_active; }
@@ -52729,10 +52809,10 @@ static bool hub_tick_inner(void)
     }
     if (!picco_safemode_active()) {
         if (now_us > 60000000LL) picco_update_mark_healthy();   /* up a minute: the build works */
-        /* 120 s stable with the UI up: this boot is proven, clear the
-         * bad-boot counter. Safe mode never proves itself by sitting. */
-        if (now_us > (int64_t)PICCO_SAFEMODE_HEALTHY_S * 1000000LL && s_page != HUB_BOOT)
-            picco_safemode_mark_healthy();
+        /* Bad-boot counter clears on first render (see
+         * app_guard_clear_after_render), not after 120 s: opening
+         * apps in succession inside two minutes used to stack
+         * unproven boots toward safe mode. */
     }
     auto_sync_tick(now_us);
     {

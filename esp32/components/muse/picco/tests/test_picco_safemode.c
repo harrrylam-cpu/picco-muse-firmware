@@ -57,6 +57,14 @@ int main(void)
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 0,
            PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 0 && !store);
 
+    /* First render proves the boot (sub-limit only, never in safe
+     * mode); crash before render leaves the count to accumulate. */
+    assert(picco_safemode_first_render_clears(1, LIMIT, false));
+    assert(picco_safemode_first_render_clears(2, LIMIT, false));
+    assert(!picco_safemode_first_render_clears(0, LIMIT, false));
+    assert(!picco_safemode_first_render_clears(3, LIMIT, false));
+    assert(!picco_safemode_first_render_clears(1, LIMIT, true));
+
     printf("safemode ok\n");
     return 0;
 }

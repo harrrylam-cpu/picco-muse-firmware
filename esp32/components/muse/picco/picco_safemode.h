@@ -2,8 +2,9 @@
  * BOOX Picco: safe-mode boot sequence.
  *
  * A bad-boot counter in NVS ("picco_safe"/"bad") is incremented early in
- * every start-up and cleared only once the boot proves itself: 120 s of
- * stable uptime with the UI rendered, or a clean sleep. Three consecutive
+ * every start-up and cleared only once the boot proves itself: the
+ * first successful render of a real page, or a clean sleep. A crash
+ * before any render still counts. Three consecutive
  * start-ups that never prove themselves (crash / panic / watchdog / reset
  * first) land in safe mode: a minimal page with revert / pin / manual
  * update check / sync / clear-and-reboot / sleep, and none of the
@@ -25,7 +26,6 @@ extern "C" {
 #endif
 
 #define PICCO_SAFEMODE_BAD_LIMIT 3
-#define PICCO_SAFEMODE_HEALTHY_S 120
 
 /* Early in hub setup (UI task, internal stack: NVS writes happen here).
  * Increments the bad-boot counter, samples the side buttons for a forced
@@ -38,8 +38,9 @@ int picco_safemode_bad_boots(void);
 /* "3 unhealthy boots" / "side button held" / "" when not in safe mode. */
 const char *picco_safemode_reason(void);
 
-/* The boot proved itself (stable uptime, UI rendered): clear the counter.
- * No-op in safe mode, and only writes NVS once. */
+/* The boot proved itself (first real page rendered): clear the
+ * counter. No-op in safe mode, and only writes NVS once. */
+void picco_safemode_first_render(void);
 void picco_safemode_mark_healthy(void);
 /* A clean sleep is also proof. No-op in safe mode (sleeping from the safe
  * page wakes back into safe mode until it is cleared or reverted). */

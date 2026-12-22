@@ -1947,3 +1947,64 @@ class SleepClocksTest(unittest.TestCase):
         self.assertIn('"Lap"', overlay)
         # Both fullscreen surfaces use it (JSON apps + Timer hub).
         self.assertGreaterEqual(UI.count("draw_clock_overlay(screen"), 3)
+
+
+class CrashSurvivalTest(unittest.TestCase):
+    """2026-12-21 Harry: survive crashes opening apps in succession."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_app_open_guard_rtc_magic_hash(self):
+        self.assertIn("APP_GUARD_MAGIC", UI)
+        self.assertIn("RTC_NOINIT_ATTR uint32_t s_app_guard_magic", UI)
+        self.assertIn("RTC_NOINIT_ATTR uint32_t s_app_guard_hash", UI)
+        # Armed before the open dispatch in both entry paths.
+        inner = self._slice(UI, "static bool open_app_inner(int i)\n{",
+                            "if (builtin && strcmp(s_apps[i].type, \"tetris\")")
+        self.assertIn("leave_current_page()", inner)
+        self.assertIn("app_guard_arm(", inner)
+        child = self._slice(UI, "static bool hub_open_child(const char *type)\n{",
+                            'if (strcmp(type, "tetris")')
+        self.assertIn("leave_current_page()", child)
+        self.assertIn("app_guard_arm(", child)
+        tile = self._slice(UI, "static void activate_tile(int idx)\n{",
+                           "switch (idx) {")
+        self.assertIn("leave_current_page()", tile)
+
+    def test_guard_cleared_after_first_render_not_before_resume(self):
+        # Cleared in the render path once the opened page drew.
+        screen = self._slice(UI, "void picco_hub_screen(Screen &screen)",
+                             "bool picco_hub_active(void)")
+        self.assertIn("app_guard_clear_after_render()", screen)
+        # Boot: guard set -> Home, toast, no resume of that app; the
+        # document open guard must survive until the resume check.
+        load = self._slice(UI, "if (s_open_guard == COVER_GUARD_MAGIC)",
+                           "if ((page == HUB_TEXT_READ")
+        self.assertIn("s_app_guard_magic == APP_GUARD_MAGIC", load)
+        self.assertIn("crashed last time", load)
+        self.assertIn("page = HUB_HOME", load)
+        resume = self._slice(UI, "Resume-everywhere: reopen the app",
+                             "if (opened) s_resume_page")
+        self.assertIn("s_open_guard != OPEN_GUARD_MAGIC", resume)
+        self.assertIn("s_app_crashed_hash", resume)
+
+    def test_bad_boot_clears_on_first_render(self):
+        # Healthy clear moves from 120 s uptime to first real render
+        # (Home/app), so opening apps in succession after a crash
+        # doesn't stack bad boots toward safe mode.
+        self.assertIn("picco_safemode_first_render", UI)
+        tick = self._slice(UI, "if (!picco_safemode_active()) {\n        if (now_us > 60000000LL)",
+                           "auto_sync_tick(now_us);")
+        self.assertNotIn("PICCO_SAFEMODE_HEALTHY_S", tick)
+        safe_h = (ROOT / "components/muse/picco/picco_safemode.h").read_text()
+        self.assertIn("picco_safemode_first_render", safe_h)
+
+    def test_leave_current_page_flushes_dirty_only(self):
+        leave = self._slice(UI, "static void leave_current_page(void)\n{",
+                            "static void go_home(void)")
+        for fn in ("pause_current_game()", "stocks_save()",
+                   "words_save_stars()", "cantonese_save()",
+                   "pet_flush()"):
+            self.assertIn(fn, leave)
