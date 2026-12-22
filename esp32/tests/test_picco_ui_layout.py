@@ -2615,3 +2615,19 @@ class TruncatedDeleteLaneTest(unittest.TestCase):
         reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
         self.assertIn("if (info->truncated) s_bg_truncated = true;", reader)
         self.assertIn("if (s_bg_truncated) s_doc_truncated = true;", reader)
+
+
+
+class PlayRedditTranslateTest(unittest.TestCase):
+    def test_play_grid_tiles_7_8_are_games(self):
+        self.assertIn("play_action(row, true)", UI)
+        self.assertIn("ACT_PICCO_APP_GRID_BASE), false)", UI)
+        self.assertIn("if (pager && (row == 7 || row == 8))", UI)
+
+    def test_reddit_lane_and_pic_bounds(self):
+        self.assertIn("shown < 7", UI)
+        self.assertIn("int avail_h = (g_h - 96) - y;", UI)
+
+    def test_translate_guard_before_open(self):
+        body = UI.split("static void translate_page(bool to_cantonese)\n{")[1].split("\n}\n")[0]
+        self.assertLess(body.index("still thinking"), body.index("open_assistant"))

@@ -2507,7 +2507,7 @@ static void open_journal(void);
 static void render_play(Screen &screen);
 static void render_photos(Screen &screen);
 static void render_journal(Screen &screen);
-static void play_action(int row);
+static void play_action(int row, bool pager);
 static void photos_action(int row);
 static void journal_action(int row);
 static void stats_action(int row);
@@ -12271,7 +12271,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_DRAW) { draw_action(row); return; }
     if (s_page == HUB_POMO) { pomo_action(row); return; }
     if (s_page == HUB_DAILY) { daily_action(row); return; }
-    if (s_page == HUB_PLAY) { play_action(row); return; }
+    if (s_page == HUB_PLAY) { play_action(row, true); return; }
     if (s_page == HUB_PHOTOS) { photos_action(row); return; }
     if (s_page == HUB_JOURNAL) { journal_action(row); return; }
     if (s_page == HUB_HIGHLIGHTS) { highlights_action(row); return; }
@@ -12456,7 +12456,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
 static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
     if (s_page == HUB_PLAY) {
-        play_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE));
+        play_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE), false);
         return;
     }
     if (s_page == HUB_LOCK && s_lock_edit) {
@@ -12922,6 +12922,14 @@ static void translate_page(bool to_cantonese)
     /* Translate tap (Harry): this page via Gemini Ask, Cantonese with
      * Jyutping or plain English. Uses the ask task + page context, so
      * it works with the deployed Code.gs as-is. */
+    if (picco_ai_busy() && !picco_ai_suggest_pending()) {
+        toast("One moment: still thinking");
+        return;   /* stay on the page; request not lost to a yank */
+    }
+    if (!picco_ai_configured()) {
+        toast("Set up your Apps Script and Gemini key first");
+        return;
+    }
     s_rmenu = false;
     if (!open_assistant()) return;   /* e.g. chapter download: no stale-context send */
     assist_send("ask", to_cantonese
@@ -18982,10 +18990,10 @@ static bool hub_open_child(const char *type)
     }
     return false;
 }
-static void play_action(int row)
+static void play_action(int row, bool pager)
 {
     int pages = (PLAY_ROW_COUNT + PLAY_PER_PAGE - 1) / PLAY_PER_PAGE;
-    if (row == 7 || row == 8) {          /* pager */
+    if (pager && (row == 7 || row == 8)) {   /* pager buttons only; grid tiles 7/8 are games */
         int np = s_play_page + (row == 8 ? 1 : -1);
         if (np < 0) np = 0;
         if (np >= pages) np = pages - 1;
@@ -24792,11 +24800,18 @@ static void render_reddit_detail(Screen &screen)
             bmp.height = (uint16_t)COMIC_H;
             bmp.format = freeink::ui::BitmapFormat::BW1;
             bmp.progmem = false;
-            t.bitmap(Rect{40, (int16_t)y, 400, 416}, bmp,
+            int avail_h = (g_h - 96) - y;
+            if (avail_h < 80) avail_h = 80;
+            int pic_h = avail_h < 416 ? avail_h : 416;
+            int pic_w = 400 * pic_h / 416;
+            int pic_x = (g_w - pic_w) / 2;
+            t.bitmap(Rect{(int16_t)pic_x, (int16_t)y, (int16_t)pic_w,
+                          (int16_t)pic_h}, bmp,
                      freeink::ui::BitmapMode::Stretch);
             /* Tapping the pic opens its comments too. */
             screen.frame().hit(
-                Rect{40, (int16_t)y, 400, 416},
+                Rect{(int16_t)pic_x, (int16_t)y, (int16_t)pic_w,
+                     (int16_t)pic_h},
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
         } else {
             draw_pet(screen, g_w / 2 - 40, y + 80, 10,
@@ -25144,7 +25159,7 @@ static void render_reddit(Screen &screen)
         t.fill(Rect{308, 106, 2, (int16_t)(g_h - 240)},
                Paint::solid(Color::Black));
         int shown = 0;
-        for (int i = s_reddit_lane_count - 1; i >= 0 && shown < 8;
+        for (int i = s_reddit_lane_count - 1; i >= 0 && shown < 7;
              i--) {
             const RedditLane &r = s_reddit_lane[i];
             if (!picco_reddit_lane_visible(r.sub,
