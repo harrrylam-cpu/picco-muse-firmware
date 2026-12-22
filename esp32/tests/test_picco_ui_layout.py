@@ -969,19 +969,32 @@ class LockCardsTest(unittest.TestCase):
     def test_lock_page_geometry_and_rotation(self):
         lock = fn_slice("render_lock")
         # Card box + Prev/Next buttons in bounds, tap targets >= 40.
-        self.assertIn("Rect{24, 336,", lock)
-        self.assertIn("300}", lock)  # card height: 336+300=636 < buttons
-        self.assertIn("Rect{24, 680, 140, 52}", lock)
-        self.assertLess(680 + 52, H)
-        # Dash large (u=16 -> 160px) above the card, clock + date up top.
-        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 148, 13", lock)
-        self.assertLess(152 + 160, 336)
+        self.assertIn("Rect{24, 252, (int16_t)(g_w - 48), 236}", lock)
+        self.assertLess(252 + 236, 500)  # card ends above Style button
+        self.assertIn("Rect{24, 628, 140, 52}", lock)
+        self.assertLess(628 + 52, H)
+        # Static dash above the card, clock + date up top.
+        self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 96, 10", lock)
+        self.assertLess(88 + 156, 252)  # dash hit rect ends above card
         # 15 s rotation, manual cycle restarts the clock.
         self.assertIn("15000000LL", UI)
         self.assertIn("s_lock_next_us = esp_timer_get_time() + 15000000LL", UI)
         # Zero new handler ids: ROW_BASE rows, page-checked.
-        self.assertIn("if (s_page == HUB_LOCK) { lock_action(row); return; }", UI)
+        self.assertIn(
+            "if (s_page == HUB_LOCK || s_page == HUB_SLEEP) "
+            "{ lock_action(row); return; }", UI)
         self.assertNotIn("ACT_PICCO_LOCK", UI)
+
+    def test_lock_editor_power_keys_match_lock_screen(self):
+        # In the editor, Power once = sleep / twice = Home, exactly
+        # like the lock screen (panel picks save per tap, so nothing
+        # is lost). It must not fall through to opening the focused
+        # panel, and side keys must not cycle cards invisibly.
+        case = UI.split("case HUB_LOCK: {", 1)[1].split("case HUB_STOCKS:", 1)[0]
+        self.assertIn("if (key == PICCO_KEY_SELECT) {", case)
+        self.assertNotIn("PICCO_KEY_SELECT && !s_lock_edit", case)
+        self.assertNotIn("lock_open_panel(panels[s_lock_panel_focus])", case)
+        self.assertIn("if (s_lock_edit) break;", case)
 
     def test_lock_cards_offline_only(self):
         # Definition, not the forward declaration fn_slice would find.

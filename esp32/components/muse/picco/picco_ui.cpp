@@ -14504,8 +14504,8 @@ static void lock_action(int row)
     }
     if ((row == 1 || row == 2) &&
         lock_effective_style() == PICCO_LOCK_STYLE_PANELS && !s_lock_edit) {
-        /* Next/Prev cycles the highlighted panel; Select (row 2
-         * via side key mapping below) opens it — see apply_key. */
+        /* Next/Prev cycles the highlighted panel; tapping the
+         * panel itself opens it. */
         int dir = row == 1 ? -1 : 1;
         s_lock_panel_focus = (s_lock_panel_focus + dir +
                               PICCO_LOCK_PANELS_MAX) % PICCO_LOCK_PANELS_MAX;
@@ -50100,13 +50100,17 @@ static void apply_key(int key)
     case HUB_LOCK: {
         /* Double Power (Select) or double side button = wake to
          * Home, not resume (Harry). Single Power sleeps after the
-         * window (lock_tick); side buttons cycle as before. */
+         * window (lock_tick); side buttons cycle as before. The
+         * editor keeps the same Power rules (panel picks save per
+         * tap): it used to fall through and open the focused panel
+         * instead of sleeping. */
         lock_idle_reset();
         int64_t now_us = esp_timer_get_time();
-        if (key == PICCO_KEY_SELECT && !s_lock_edit) {
+        if (key == PICCO_KEY_SELECT) {
             if (s_lock_power_arm_us &&
                 now_us - s_lock_power_arm_us <= 900000) {
                 s_lock_power_arm_us = 0;
+                s_lock_edit = false;
                 enter_page(HUB_HOME);
                 toast("Home");
             } else {
@@ -50116,9 +50120,10 @@ static void apply_key(int key)
             break;
         }
         if ((key == PICCO_KEY_UP || key == PICCO_KEY_DOWN) &&
-            !s_lock_edit && s_lock_side_arm_key == key &&
+            s_lock_side_arm_key == key &&
             now_us - s_lock_side_arm_us <= 700000) {
             s_lock_side_arm_key = 0;
+            s_lock_edit = false;
             enter_page(HUB_HOME);
             toast("Home");
             break;
@@ -50127,14 +50132,10 @@ static void apply_key(int key)
             s_lock_side_arm_key = key;
             s_lock_side_arm_us = now_us;
         }
-        if (key == PICCO_KEY_SELECT &&
-            lock_effective_style() == PICCO_LOCK_STYLE_PANELS && !s_lock_edit) {
-            uint8_t panels[PICCO_LOCK_PANELS_MAX];
-            lock_effective_panels(panels);
-            lock_open_panel(panels[s_lock_panel_focus]);
-        } else {
-            lock_action(key == PICCO_KEY_UP ? 1 : 2);
-        }
+        /* Editor: a single side press must not cycle cards/panels
+         * invisibly behind the picker (double side = Home above). */
+        if (s_lock_edit) break;
+        lock_action(key == PICCO_KEY_UP ? 1 : 2);
         break;
     }
     case HUB_STOCKS:
