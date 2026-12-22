@@ -1,21 +1,21 @@
 dash briefing - Tue Dec 22, 2026,
-3:54 p.m. MST
+4:54 p.m. MST
 
 Hey Harry - dash here, Tuesday
 afternoon. Richmond is 2C and cloudy
 with a wet, windy Wednesday coming,
-Brent settled at $93.90 as tanker
-attacks spread, Kyiv came under a
-Russian ballistic missile attack, and
+a Russian ballistic attack on Kyiv
+killed at least one person and cut
+power, heat and water in places, and
 Apple patched an exploited iPhone
 zero-day - worth updating your phone.
 
 - RICHMOND WEATHER: 2C and cloudy,
-  wind E 11 km/h, no alerts
-  (weather.com). Showers late tonight;
-  Wednesday rain, high 5C, about
-  30 mm, wind E 26 km/h turning
-  SE 34 km/h Wednesday night.
+  wind E 14 km/h, no alerts
+  (weather.com). Showers late tonight,
+  low 1C; Wednesday rain, high 6C,
+  about 32 mm in all, wind E 27 km/h
+  turning SE 34 km/h Wednesday night.
 
 - RICHMOND/VANCOUVER: BC Ferries warns
   possible sailing disruptions on 10
@@ -24,13 +24,15 @@ zero-day - worth updating your phone.
   Dec. 23 alongside king tides rising
   from 4.81 metres Dec. 23 to a
   5.07-metre peak Dec. 27 (CBC News).
-  YVR workers rallied Monday against
-  the federal airport-privatization
-  plan (Canadian Press, CBC News).
-  No. 9 Restaurant in Lansdowne Centre
-  closes Dec. 27 or 28, ending nearly
-  30 years of 24-hour Chinese dining
-  (CBC News).
+  B.C.'s police watchdog is investigating
+  after a man fell from the Knight
+  Street Bridge into the Fraser River
+  on Dec. 18 and was taken to hospital
+  (Independent Investigations Office
+  of BC). No. 9 Restaurant in Lansdowne
+  Centre closes Dec. 27 or 28, ending
+  nearly 30 years of 24-hour Chinese
+  dining (CBC News).
 
 - B.C./CANADA WEATHER: Compact snow and
   slippery sections cover much of the
@@ -51,43 +53,44 @@ zero-day - worth updating your phone.
   early 2027 (Canadian Press, Reuters).
   Canadian medical device makers say
   surprise 50% U.S. tariffs are hitting
-  them hard (CanadaNext). Ottawa opened
-  consultation on Budget 2026 tax
-  measures, including moving individual
-  filing and balance-due dates to
-  May 15; feedback is due Jan. 29, 2027
-  (Department of Finance Canada).
+  them hard (CanadaNext). WestJet Encore
+  flight attendants have voted to strike
+  over unpaid work (CanadaNext).
 
-- WORLD: Brent settled 3.6% higher at
-  $93.90 a barrel, a fifth straight
-  gain, as tanker attacks continued and
-  Iran claimed another tanker struck a
-  mine in the Strait of Hormuz late
-  Tuesday (FinancialJuice, Mizan News).
+- WORLD: Russian ballistic missiles hit
+  Kyiv late Tuesday, killing at least
+  one person and injuring eight, setting
+  homes ablaze and disrupting power,
+  heat and water, with emergency
+  blackouts ordered; strikes on
+  Zaporizhzhia killed six (AAP News,
+  Kyiv Independent). The EU sent Ukraine
+  9.82 billion euros, mostly for defence
+  (European Commission, Reuters).
   Israeli Prime Minister Gadi Eisenkot
-  is meeting President Trump at
-  Mar-a-Lago this afternoon, with the
-  Iran war high on the agenda
-  (Reuters). Kyiv came under a Russian
-  ballistic missile attack Tuesday
-  afternoon, with explosions reported
-  across the city (Pike News).
+  met President Trump at Mar-a-Lago
+  today, with the Iran war, Gaza and a
+  planned end to U.S. military aid on
+  the table (Reuters, Times of Israel).
+  Brent settled 3.6% higher at $93.90 a
+  barrel as tanker attacks continued
+  (FinancialJuice, Mizan News).
 
 - TECH: Apple released iOS 27.3.1 to fix
   a MobileBackup zero-day it says may
   have been exploited in an extremely
   sophisticated attack on specific
-  individuals; it was reported by
-  OpenAI's Maddie Stone and the Citizen
-  Lab's Bill Marczak (Apple, The Hacker
-  News). SpaceX caught Ship 43 with the
-  tower at about 12:45 p.m. MST today,
-  completing the first full recovery of
-  both Starship halves (SpaceX,
-  Reuters). Anthropic released Claude
-  Opus 5.6 and Sonnet 5.6 at unchanged
-  prices (Anthropic), and OpenAI plans
-  a Toronto office (Toronto Sun).
+  individuals (Apple, The Hacker News).
+  A ransomware gang claims it stole
+  Apple's confidential data and is
+  threatening mass leaks unless paid
+  (AppleInsider). SpaceX caught Ship 43
+  with the tower at about 12:45 p.m. MST
+  today, completing the first full
+  recovery of both Starship halves
+  (SpaceX, Reuters). Anthropic released
+  Claude Opus 5.6 and Sonnet 5.6 at
+  unchanged prices (Anthropic).
 
 - MANGA: One Piece Film: God Valley
   opens in Japan Aug. 6, 2027, Eiichiro
@@ -95,18 +98,17 @@ zero-day - worth updating your phone.
   over, and the THE ONE PIECE remake
   starts on Netflix Feb. 4, 2027
   (MANTANWEB, BBC). Chapter 1202 is
-  out; chapter 1203 is due Jan. 3, 2027
-  (One Piece Breaks). Licensed manga
-  app Mangamo shuts down Dec. 31, and
-  unlocked chapters may go with it
-  (OtakuDown). Kadokawa is testing
-  AI English translation on KadoComi
-  with Mantra (Anime News Network).
+  out; chapter 1203 is due Jan. 3, 2027,
+  then 1204 on Jan. 17 after another
+  magazine break (GameRant). Licensed
+  manga app Mangamo shuts down Dec. 31,
+  and unlocked chapters may go with it
+  (OtakuDown).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. King tides and BC Ferries disruptions
-4. Apple iPhone zero-day patch
+3. Kyiv attack and holiday ceasefire
+4. King tides and BC Ferries disruptions
