@@ -2135,3 +2135,41 @@ class AuditBundle3Test(unittest.TestCase):
         sync = self._slice(UI, "static void open_sync_page(void)",
                            "/* Why a sources job refused")
         self.assertIn("s_sync_return = s_quick ? s_quick_origin : s_page", sync)
+
+
+class SmoothnessKeysTouchTest(unittest.TestCase):
+    """Bundle A: keys+touch latency, behaviour unchanged (450 ms
+    double-press window stays until Harry picks instant)."""
+
+    def test_pending_key_deadline_timer(self):
+        # One-shot esp_timer armed at the 450 ms deadline wakes the
+        # UI task; the tick no longer quantizes to the 250 ms frame.
+        self.assertIn("esp_timer_create", UI)
+        self.assertIn("pending_key_arm_timer", UI)
+        self.assertIn("450000", UI)
+        # Window unchanged: double-press still judged at 450 ms.
+        inp = (ROOT / "components/muse/picco/picco_input.h").read_text()
+        self.assertIn("elapsed_us >= 450000", inp)
+        self.assertIn("at_us - pending_at_us < 450000", inp)
+
+    def test_hub_tick_not_frame_quantized_for_input(self):
+        self.assertIn("picco_hub_input_due", UI)
+        self.assertIn("picco_hub_input_due()", EINK_UI)
+
+    def test_touch_poll_8ms_and_down_notify(self):
+        self.assertIn("#define TOUCH_POLL_MS 8", EINK_UI)
+        # Down edge notifies UI (no highlight present yet).
+        seg = EINK_UI[EINK_UI.index("bool queued = false;"):]
+        self.assertIn("xTaskNotifyGive(s_task)", seg[:900])
+
+    def test_button_poll_5ms_debounce_2_timestamp_guard(self):
+        inp_c = (ROOT / "components/muse/muse_input.c").read_text()
+        board_c = (ROOT / "components/muse/muse_board.c").read_text()
+        self.assertIn("#define POLL_MS 5", inp_c)
+        self.assertIn("#define DEBOUNCE_SAMPLES 2", board_c)
+        self.assertIn("candidate_since_us", board_c)
+        self.assertIn("DEBOUNCE_MIN_US", board_c)
+
+    def test_perf_key_and_touch_down_logs(self):
+        self.assertIn("perf key->present", UI + EINK_UI)
+        self.assertIn("perf touch-down->present", EINK_UI)

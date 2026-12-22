@@ -299,7 +299,7 @@ void muse_input_user_touch(void)
 
 static const char *TAG = "muse_input";
 
-#define POLL_MS 10
+#define POLL_MS 5
 #define REST_POLL_MS 50        /* screen off and paused: still quick to wake */
 #define REST_WAIT_MS 1000      /* paused, buttons that interrupt: the rest waits this long */
 #define NAP_WAIT_MS 10000      /* ... and Wi-Fi napping */

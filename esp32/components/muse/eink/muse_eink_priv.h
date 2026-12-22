@@ -87,6 +87,7 @@ void settings_scroll(int dy);       /* a vertical swipe of dy px */
 
 /* From a handler: draw again as soon as the current refresh is done. */
 void request_draw(void);
+void wake_ui(void);   /* notify UI task, no forced redraw */
 /* Fence old-page touches until the replacement page is presented. */
 void navigation_changed(void);
 void request_face(void);

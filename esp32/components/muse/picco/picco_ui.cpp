@@ -2551,6 +2551,14 @@ struct PiccoKeyEvent {
     int64_t at_us;
 };
 static QueueHandle_t s_key_q = nullptr;
+/* Side-button pending press (450 ms double-press window): state here
+ * so setup can create its deadline timer; logic sits with handle_key. */
+static EXT_RAM_BSS_ATTR int s_pending_key;
+static EXT_RAM_BSS_ATTR int s_pending_page;   /* page the press belongs to */
+static EXT_RAM_BSS_ATTR int64_t s_pending_at_us;
+static EXT_RAM_BSS_ATTR esp_timer_handle_t s_pending_timer;
+static EXT_RAM_BSS_ATTR int64_t s_perf_key_us;  /* release -> present log */
+static void pending_key_timer_cb(void *) { wake_ui(); }
 
 /* Home items, in focus order: Continue widget, 4x4 app-icon grid, Connect
  * strip. Harry 2026-12-17: Dash News gets its own icon, Favorites+Recent
@@ -50224,6 +50232,14 @@ void picco_hub_setup(App &app)
     /* 16 deep: rapid side presses during a refresh (Tetris especially)
      * used to overflow 8 and vanish silently. */
     if (!s_key_q) s_key_q = xQueueCreate(16, sizeof(PiccoKeyEvent));
+    s_pending_page = -1;
+    if (!s_pending_timer) {
+        esp_timer_create_args_t targs = {};
+        targs.callback = pending_key_timer_cb;
+        targs.name = "pending_key";
+        if (esp_timer_create(&targs, &s_pending_timer) != ESP_OK)
+            s_pending_timer = nullptr;   /* frame tick still fires it */
+    }
     /* Boot-loop guard first: count this start-up before anything that
      * could crash (SD/JSON parsing included), and skip the automatic
      * machinery in safe mode. NVS is already up (muse_settings). */
@@ -51360,9 +51376,23 @@ static std::atomic<int64_t> s_last_key_us{-100000000LL};
  * chapter jumps are untouched. Short presses wait 450 ms so a double-press
  * can become Search instead of firing a page turn first. Only the long
  * presses (chapter keys) reach shortcut_now. */
-static int s_pending_key = 0;
-static int s_pending_page = -1;   /* page the press belongs to */
-static int64_t s_pending_at_us = 0;
+
+/* Fire the waiting press at exactly release+450 ms: the one-shot
+ * timer wakes the UI task at the deadline instead of the press
+ * waiting for the next 250 ms frame tick (450-700 ms before).
+ * Window unchanged; a spurious wake after a clear is harmless. */
+static void pending_key_arm_timer(void)
+{
+    if (!s_pending_timer) return;
+    int64_t delay = s_pending_at_us + 450000 - esp_timer_get_time();
+    if (delay < 1000) delay = 1000;
+    esp_timer_stop(s_pending_timer);
+    esp_timer_start_once(s_pending_timer, (uint64_t)delay);
+}
+static void pending_key_stop_timer(void)
+{
+    if (s_pending_timer) esp_timer_stop(s_pending_timer);
+}
 
 /* Fire a waiting short press now (order preserved ahead of the key
  * that follows it) instead of dropping it, as long-press/Select used
@@ -51372,7 +51402,11 @@ static void flush_pending_key(void)
     if (!s_pending_key) return;
     int k = s_pending_key;
     s_pending_key = 0;
-    if (s_pending_page == (int)s_page) apply_key(k);
+    pending_key_stop_timer();
+    if (s_pending_page == (int)s_page) {
+        s_perf_key_us = s_pending_at_us;
+        apply_key(k);
+    }
 }
 
 static void shortcut_now(int key)
@@ -51495,6 +51529,8 @@ static void handle_key(int key, int64_t at_us)
         s_pending_key = key;
         s_pending_page = (int)s_page;
         s_pending_at_us = at_us;
+        s_perf_key_us = 0;   /* stamped at fire, from release time */
+        pending_key_arm_timer();
         return;
     }
     if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
@@ -51606,6 +51642,25 @@ bool picco_hub_key(int key)
     /* A frame would paint over a manga page: the UI tick picks the key up instead. */
     if (s_page != HUB_MANGA_READ) request_draw();
     return true;
+}
+
+/* Input must not wait for the 250 ms frame tick: queued keys and a
+ * pending press at its 450 ms deadline run the hub tick at once. */
+bool picco_hub_input_due(void)
+{
+    if (s_key_q && uxQueueMessagesWaiting(s_key_q) > 0) return true;
+    return s_pending_key != 0 &&
+           esp_timer_get_time() - s_pending_at_us >= 450000;
+}
+
+/* Called by the UI task after a present: one perf line per key. */
+void picco_hub_perf_presented(void)
+{
+    if (!s_perf_key_us) return;
+    int64_t ms = (esp_timer_get_time() - s_perf_key_us) / 1000;
+    s_perf_key_us = 0;
+    if (ms >= 0 && ms < 5000)
+        ESP_LOGI("picco.perf", "perf key->present %d ms", (int)ms);
 }
 
 /* Sleep wake budget: picco_sleep_policy.h (Harry's 50% rule). */
@@ -52167,6 +52222,7 @@ bool picco_hub_tick(void)
                 keyed = true;
             }
         } else if (s_active) {
+            s_perf_key_us = ev.at_us;
             handle_key(ev.key, ev.at_us);
             keyed = s_page != HUB_MANGA_READ;
         }
@@ -52771,6 +52827,8 @@ static bool hub_tick_inner(void)
                                 s_quick || s_endcard, now_us - s_pending_at_us)) {
         int k = s_pending_key;
         s_pending_key = 0;
+        pending_key_stop_timer();
+        s_perf_key_us = s_pending_at_us;
         apply_key(k);   /* single press: prev/next page */
         return true;
     }

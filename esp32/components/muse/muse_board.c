@@ -18,13 +18,16 @@
 
 #include "esp_check.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static const char *TAG = "muse_board";
 
-#define DEBOUNCE_SAMPLES 3
-#define DEBOUNCE_POLL_MS 10     /* the input task's awake poll */
+#define DEBOUNCE_SAMPLES 2
+#define DEBOUNCE_POLL_MS 5      /* the input task's awake poll */
+#define DEBOUNCE_MIN_US 4000    /* candidate must hold this long: burst
+                                 * polls (wait/bench) can't fake 2 samples */
 
 static TaskHandle_t s_waiter;
 
@@ -115,13 +118,19 @@ unsigned muse_gpio_button_poll(muse_gpio_button_t *b)
     bool raw = raw_pressed(b);
     if (raw == b->pressed) {
         b->stable = 0;
+        b->candidate_since_us = 0;
         return 0;
     }
+    int64_t now_us = esp_timer_get_time();
+    if (!b->stable) b->candidate_since_us = now_us;
     /* Asleep, a press is what woke the input task: it counts on its first sample. */
-    if (++b->stable < DEBOUNCE_SAMPLES && !(raw && muse_state_asleep())) {
+    if (!(raw && muse_state_asleep()) &&
+        (++b->stable < DEBOUNCE_SAMPLES ||
+         now_us - b->candidate_since_us < DEBOUNCE_MIN_US)) {
         return 0;
     }
     b->stable = 0;
+    b->candidate_since_us = 0;
     b->pressed = raw;
     return raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
 }

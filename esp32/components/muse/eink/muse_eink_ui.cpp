@@ -87,7 +87,7 @@ static const BoardRendering *s_board_rendering;
 static const char *TAG = "muse_eink";
 
 #define CLEAN_EVERY 30          /* fast refreshes between full ones */
-#define TOUCH_POLL_MS 15
+#define TOUCH_POLL_MS 8
 #define SWIPE_PX 80             /* horizontally, and more than vertically */
 #define LONG_PRESS_MS 600
 #define METER_SEGS 14
@@ -108,7 +108,7 @@ static freeink::ui::DisplayTarget *s_target;
 static TaskHandle_t s_task, s_touch_task;
 static std::atomic<bool> s_ready{}, s_paused{}, s_dark{}, s_draw_now{}, s_want_face{};
 static std::atomic<bool> s_face_active{true}, s_image_shown{};
-static int s_fast_count;
+static EXT_RAM_BSS_ATTR int s_fast_count;
 static std::atomic<bool> s_need_clean{true};
 static std::atomic<bool> s_landscape{};
 static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
@@ -116,7 +116,8 @@ static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
  * route duration, logged once when the resulting frame presents.
  * UI task only; no per-frame spam. */
 static EXT_RAM_BSS_ATTR int64_t s_perf_tap_us;
-static int s_perf_route_ms = 0;
+static EXT_RAM_BSS_ATTR int64_t s_perf_touch_down_us;
+static EXT_RAM_BSS_ATTR int s_perf_route_ms;
 
 /* The layout, worked out as muse_ui.c does for the full layout. */
 static int s_canvas_px, s_dy, s_big_y;
@@ -228,7 +229,9 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
         if (!down || uxQueueSpacesAvailable(s_touch_q) >= 2)
             queued = xQueueSend(s_touch_q, &e, pdMS_TO_TICKS(down ? 100 : 500)) == pdTRUE;
         if (queued) {
-            if (!down && s_task) xTaskNotifyGive(s_task);
+            /* Down edge wakes the UI too (smoothness): it records the
+             * gesture start at once; no highlight present yet. */
+            if (s_task) xTaskNotifyGive(s_task);
         } else if (down) {
             t.swallow = true;
         }
@@ -889,6 +892,12 @@ void request_draw(void)
     if (s_task) xTaskNotifyGive(s_task);
 }
 
+/* Wake the UI task without forcing a redraw (pending-key deadline). */
+void wake_ui(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
 void request_face(void)
 {
     s_want_face = true;
@@ -995,6 +1004,15 @@ static void draw(const InputSnapshot &input)
                  s_perf_route_ms);
         s_perf_tap_us = 0;
     }
+    if (s_perf_touch_down_us) {
+        int64_t ms = (esp_timer_get_time() - s_perf_touch_down_us) / 1000;
+        s_perf_touch_down_us = 0;
+        if (ms >= 0 && ms < 5000)
+            ESP_LOGI("picco.perf", "perf touch-down->present %d ms", (int)ms);
+    }
+#if CONFIG_MUSE_PICCO_HUB
+    muse_eink::picco_hub_perf_presented();
+#endif
     /* Input sampled during a page refresh still belongs to the old page. */
     if (epoch == s_navigation_epoch.load()) s_presented_epoch = epoch;
 }
@@ -1067,6 +1085,7 @@ static void handle_touch(void)
         }
         if (!down) continue;   /* an orphan release cannot become a tap */
         down = false;
+        s_perf_touch_down_us = down_us;
 #if CONFIG_MUSE_PICCO_HUB
         if (picco_drag_owner_feed(&drag_owner, false, false,
                                   false, true) == PICCO_DRAG_RELEASE) {
@@ -1228,7 +1247,8 @@ static void ui_task(void *arg)
             set_page(false);
             s_draw_now = true;
         }
-        if (!s_settings && now >= next_settings_tick) {
+        if (!s_settings && (now >= next_settings_tick ||
+                            muse_eink::picco_hub_input_due())) {
             next_settings_tick = now + (muse_board->frame_ms > 0 ? muse_board->frame_ms : 1000) / 1000.0f;
             if (picco_hub_tick()) s_draw_now = true;
         }

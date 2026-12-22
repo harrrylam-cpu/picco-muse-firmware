@@ -334,6 +334,7 @@ typedef struct {
     bool active_high;
     bool pressed;
     uint8_t stable;
+    int64_t candidate_since_us;   /* first differing sample (debounce guard) */
 } muse_gpio_button_t;
 
 /* Active low, with the internal pull-up where the pad has one. */

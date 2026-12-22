@@ -15,6 +15,8 @@ void picco_hub_set_active(bool active);
 bool picco_hub_typing(void);
 bool picco_hub_keyboard_changed(void);
 bool picco_hub_tick(void);
+bool picco_hub_input_due(void);   /* queued key / pending deadline: tick now */
+void picco_hub_perf_presented(void);
 void picco_hub_on_button(unsigned btn_mask);
 void picco_hub_on_open_settings(void (*cb)(void));
 /* UI task: a swipe while the Hub is up (pages, news articles, list pages). */

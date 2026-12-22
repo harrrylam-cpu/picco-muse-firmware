@@ -28,6 +28,7 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -81,7 +82,7 @@
 
 static const char *TAG = "picco";
 
-static muse_gpio_button_t s_btn_power, s_btn_up, s_btn_down, s_btn_aux;
+static EXT_RAM_BSS_ATTR muse_gpio_button_t s_btn_power, s_btn_up, s_btn_down, s_btn_aux;  /* PSRAM: internal BSS budget */
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_dev_touch, s_dev_fl, s_dev_charger, s_dev_rtc;
 static picco_charger_kind_t s_charger_kind;
