@@ -889,6 +889,12 @@ class ButtonOverlapTest(unittest.TestCase):
         self.assertIn("ellipsize_to(pg_fit, sizeof(pg_fit), FONT_M16, pg, 180)", UI)
         self.assertIn('"Save", "Pics"}', UI)
 
+    def test_reddit_poisoned_pic_cache_evicted(self):
+        # UNDECODABLE evicts + refetches once; transient/OOM keeps cache.
+        self.assertIn("Poisoned cache: evict + refetch once", UI)
+        self.assertIn("rc == PICCO_COMIC_RENDER_UNDECODABLE", UI)
+        self.assertIn("fresh copy bad too: no poison", UI)
+
     def test_trial_blessed_before_deep_sleep(self):
         # Every deep-sleep site blesses a trial build first (else the
         # bootloader reverts it at the sleep wake: rollback loop),

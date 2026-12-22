@@ -7319,6 +7319,19 @@ static void reddit_worker(void *arg)
                                               COMIC_W, COMIC_H)
                     : -1;
                 ESP_LOGI("picco.reddit", "pics decode rc=%d", rc);
+                if (rc == PICCO_COMIC_RENDER_UNDECODABLE) {
+                    /* Poisoned cache: evict + refetch once. Keeping it
+                     * auto-skipped this post forever and Refresh hit
+                     * the same cached file. Transient/OOM keeps it. */
+                    remove(img_path);
+                    if (picco_reddit_image_url(post.imgs[s_reddit_img_at],
+                                               800, img_path,
+                                               sizeof(img_path)))
+                        rc = picco_comics_render_bw1(img_path, s_reddit_bw1,
+                                                     COMIC_W, COMIC_H);
+                    if (rc == PICCO_COMIC_RENDER_UNDECODABLE)
+                        remove(img_path);   /* fresh copy bad too: no poison */
+                }
                 s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
             }
             if (s_reddit_img_ok) {
