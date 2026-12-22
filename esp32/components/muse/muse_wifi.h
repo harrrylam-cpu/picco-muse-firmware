@@ -52,7 +52,7 @@ typedef struct {
     bool secure;
 } muse_wifi_ap_t;
 
-#define MUSE_WIFI_SAVED_MAX 8
+#define MUSE_WIFI_SAVED_MAX 16  /* Harry: 8 -> 16 saved networks */
 typedef struct {
     char ssid[MUSE_SSID_MAX + 1];
     bool hidden;              /* joined by name; doesn't show in scans */

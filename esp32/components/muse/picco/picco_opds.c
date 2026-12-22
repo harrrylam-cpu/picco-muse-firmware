@@ -361,6 +361,13 @@ esp_err_t picco_opds_fetch(const char *url, picco_opds_entry_t *out, int max_out
         }
     }
 
+    if (!picco_opds_body_is_feed(body.buf)) {
+        /* HTTP 200 but error JSON / HTML login / truncated feed:
+         * a fetch failure, not "No results". */
+        ESP_LOGW(TAG, "fetch %s: 200 but not a feed", url);
+        free(body.buf);
+        return ESP_FAIL;
+    }
     /* JSON catalogs: Open Library OPDS 2.0, Wikisource MediaWiki.
      * Entry layouts are identical, so parse straight into out. */
     _Static_assert(sizeof(picco_opds2_entry_t) == sizeof(picco_opds_entry_t),

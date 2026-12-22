@@ -2173,3 +2173,66 @@ class SmoothnessKeysTouchTest(unittest.TestCase):
     def test_perf_key_and_touch_down_logs(self):
         self.assertIn("perf key->present", UI + EINK_UI)
         self.assertIn("perf touch-down->present", EINK_UI)
+
+
+class AuditBundle4Test(unittest.TestCase):
+    """Reddit adult sub-search merge, doomscroll offline honesty,
+    Catalog list ownership."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_sub_search_merges_local_into_online(self):
+        body = self._slice(UI, "static void reddit_search_worker",
+                           "static void start_reddit_search")
+        # Local merge runs even when online returned results.
+        self.assertNotIn("if (n <= 0) {", body)
+        self.assertIn("exact", body)          # exact-name inserted top
+        self.assertIn("REDDIT_CATS", body)
+        self.assertIn("REDDIT_SUGG", body)
+        gs = (ROOT.parent / "google-apps-script/Code.gs").read_text()
+        seg = gs[gs.index("function redditSubSearch_"):]
+        self.assertNotIn("d.over18", seg[:900])
+
+    def test_doomscroll_append_offline_honesty(self):
+        red = (ROOT / "components/muse/picco/picco_reddit.c").read_text()
+        # First-page caches never serve an append (cursor set).
+        self.assertIn("after_in && after_in[0]", red)
+        cache_seg = red[red.index("json = lemmy_ok && lpath_ok"):]
+        self.assertIn("!append", cache_seg[:400])
+        body = self._slice(UI, "} else if (fetch_list && append) {",
+                           "} else if (fetch_list) {")
+        # added==0 keeps the offline/error status, not cleared.
+        self.assertIn("if (!added", body)
+        self.assertIn("s_reddit_status", body)
+
+    def test_catalog_failed_switch_reverts_label(self):
+        self.assertIn("s_opds_list_srv", UI)
+        body = self._slice(UI, "static void opds_worker",
+                           "static bool start_opds_job")
+        self.assertIn("s_opds_list_srv = job->srv_idx + 1", body)
+        self.assertIn("s_opds_srv = s_opds_list_srv - 1", body)
+
+
+class Wifi16NewsFillTest(unittest.TestCase):
+    """Harry riders 21:08-21:12: 16 saved WiFi; Dash News article
+    fills one page exactly (5 bullets), no source."""
+
+    def test_wifi_saved_16(self):
+        wifi = (ROOT / "components/muse/muse_wifi.h").read_text()
+        self.assertIn("#define MUSE_WIFI_SAVED_MAX 16", wifi)
+        known = (ROOT / "main/wifi_known.h").read_text()
+        self.assertIn("#define WIFI_KNOWN_MAX 16", known)
+        sett = (ROOT / "components/muse/eink/muse_eink_settings.cpp").read_text()
+        self.assertIn("EXT_RAM_BSS_ATTR muse_wifi_saved_t s_saved", sett)
+
+    def test_news_prompt_one_page_fill_no_source(self):
+        txt = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
+        self.assertIn("exactly 5 bullet", txt)
+        self.assertIn("16-19 words", txt)
+        self.assertIn("6500 characters", txt)
+        self.assertNotIn("7 to 9", txt)
+        self.assertNotIn("18-24 words", txt)
+        self.assertNotIn("Name the source", txt)
+        self.assertNotIn("under 6000", txt)

@@ -837,7 +837,7 @@ function redditSubSearch_(q) {
   const subs = [];
   children.forEach(function (child) {
     const d = child && child.data;
-    if (!d || d.over18 || subs.length >= 12) return;
+    if (!d || subs.length >= 12) return; // adult subs included (Harry)
     const name = String(d.display_name || '');
     if (!/^[A-Za-z0-9_]{2,21}$/.test(name)) return;
     subs.push({

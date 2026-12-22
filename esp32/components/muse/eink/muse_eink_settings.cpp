@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
 
@@ -339,8 +340,8 @@ static int s_ap_n;
 static char s_ap_vals[MAX_APS][16];
 static uint32_t s_shown_scan_gen = UINT32_MAX;
 static bool s_scan_empty;
-static muse_wifi_saved_t s_saved[MUSE_WIFI_SAVED_MAX];
-static char s_saved_vals[MUSE_WIFI_SAVED_MAX][24];
+static EXT_RAM_BSS_ATTR muse_wifi_saved_t s_saved[MUSE_WIFI_SAVED_MAX];
+static EXT_RAM_BSS_ATTR char s_saved_vals[MUSE_WIFI_SAVED_MAX][24];
 static int s_saved_n = -1;
 static int s_forget_armed = -1;
 static int64_t s_forget_armed_us;

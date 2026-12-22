@@ -1599,26 +1599,33 @@ static void append_seen_exclusion(char *prompt, size_t cap)
 
 esp_err_t picco_muse_fresh_news(void)
 {
-    /* Doomscroll batch (Harry): 10 articles, headline + at least 5
-     * short bullets each, NO intro/title-only page, no repeats. */
+    /* Doomscroll batch (Harry): 10 articles, each filling exactly
+     * ONE Picco page, no scroll, no big empty gap. Render math
+     * (480x800, dock closed): text area top 96 to bottom 684 =
+     * 588px. Headline M28 2 lines ~94px, Date M14 ~27px, leaves
+     * ~467px. Bullets M20 (~27px/line + 8 gap, ~7 words/line at
+     * 414px wide): 5 bullets x 3 lines x 18 words fills it.
+     * No source line/bullet (Harry: "I dont care about source" -
+     * it overflowed to page 2). */
     static char prompt[4096];
     snprintf(prompt, sizeof(prompt), "%s",
         "Fresh news doomscroll batch for my Picco e-ink reader - "
         "research what is actually new right now. Tap-driven, I will "
         "not type. Reply in EXACTLY this plain-text format, under "
-        "6000 characters, no markdown tables/links/images, NO intro "
+        "6500 characters, no markdown tables/links/images, NO intro "
         "line and NO title-only page - start immediately with the "
         "first headline:\n"
-        "10 articles separated by a blank line. Each article: a short "
-        "headline line, then one line exactly 'Date: Sat Dec 19' "
-        "(that article's date, same short format), then 7 to 9 "
-        "bullet points each "
-        "starting with '- ' (fuller sentences, about 18-24 words "
-        "each - Harry wants more of each article, real detail and "
-        "context, not headlines). Cover "
+        "10 articles separated by a blank line. Each article must "
+        "fill exactly ONE Picco page - no scrolling, no big empty "
+        "gap: a short headline line (8 words max), then one line "
+        "exactly 'Date: Sat Dec 19' (that article's date, same "
+        "short format), then exactly 5 bullet points each starting "
+        "with '- ', about 16-19 words each, real detail and "
+        "context. Never a 6th bullet, never a source line or "
+        "source bullet; only if genuinely unconfirmed, say "
+        "'unconfirmed' inline in a bullet. Cover "
         "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
-        "stocks and science. Name the source in a bullet; say so if "
-        "unconfirmed. Never repeat an article or headline.\n"
+        "stocks and science. Never repeat an article or headline.\n"
         "End EACH article with one line: SUGGESTIONS: t1 | t2 | t3 "
         "| t4 | t5 | t6 | t7 | t8 (8 related categories/topics for "
         "THAT article, under 20 chars each; first 4 are categories).\n"
@@ -1636,16 +1643,19 @@ esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
     static char q[4096];
     snprintf(q, sizeof(q),
              "[Tapped on my Picco] %.*s\nAnswer in the same doomscroll "
-             "format: articles one per page, headline + one 'Date: Sat "
-             "Dec 19' line (article date, same short format) + at "
-             "least 6 fuller "
-             "bullets (18-24 words each, real detail), blank line "
+             "format: each article fills exactly ONE Picco page, no "
+             "scrolling, no big empty gap: short headline (8 words "
+             "max) + one 'Date: Sat Dec 19' line (article date, same "
+             "short format) + exactly 5 bullets (16-19 words each, "
+             "real detail, never a 6th, never a source line/bullet; "
+             "'unconfirmed' inline only if genuinely unconfirmed), "
+             "blank line "
              "between, NO intro or title-only page, "
              "then OPTIONS: with 4 choices (always New items and "
              "Categories). End each article with SUGGESTIONS: a | b | "
              "c | d | e | f | g | h (8 related categories/topics for "
              "that article, first 4 categories). Plain text "
-             "under 6000 characters. For a new "
+             "under 6500 characters. For a new "
              "batch give 10 articles. Never repeat a seen article.",
              (int)picco_news_utf8_fit(choice, 160), choice);
     append_prefs(q, sizeof(q));

@@ -709,6 +709,8 @@ static void manga_compute_read_states(void)
 }
 
 static int s_opds_srv = 0;
+static EXT_RAM_BSS_ATTR int s_opds_list_srv;  /* displayed list owner +1 (0=none);
+    a failed switch reverts the label to this catalog */
 static picco_opds_entry_t *s_opds_entries;
 static picco_opds_entry_t *s_opds_scratch;  /* worker fills, then swaps:
     rendering the live list mid-fetch showed torn title/author rows */
@@ -6179,6 +6181,7 @@ static void opds_worker(void *arg)
                 s_opds_scratch = tmp;
             }
             s_opds_count = n;
+            s_opds_list_srv = job->srv_idx + 1;
             if (n == 0)
                 strlcpy(s_opds_status, "No results - tap a chip or Search",
                         sizeof(s_opds_status));
@@ -6189,6 +6192,12 @@ static void opds_worker(void *arg)
                 snprintf(s_opds_status, sizeof(s_opds_status),
                          "%d result%s", n, n == 1 ? "" : "s");
         } else {
+            /* Failed switch: previous list stays, so the label
+             * must revert to its owner - rows under the new name
+             * downloaded from the old catalog. */
+            if (s_opds_list_srv > 0 &&
+                s_opds_list_srv - 1 < picco_opds_server_count())
+                s_opds_srv = s_opds_list_srv - 1;
             snprintf(s_opds_status, sizeof(s_opds_status),
                      err == ESP_ERR_NOT_ALLOWED ? "This catalog needs a membership/login"
                      : err == ESP_ERR_NOT_SUPPORTED ? "No search here - tap a chip"
@@ -7085,6 +7094,10 @@ static void reddit_worker(void *arg)
             }
             if (!added) s_reddit_list_advance = false;
             s_reddit_from_reddit = from_reddit;
+            if (!added && err[0])
+                /* Nothing new arrived (offline/cache): keep the
+                 * honest status instead of claiming a live feed. */
+                strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
             err[0] = '\0';
         } else {
             s_reddit_list_advance = false;
@@ -7629,6 +7642,22 @@ static void reddit_maybe_prefetch_comments(void)
 }
 
 struct RedditSearchJob { char query[48]; };
+/* Case-insensitive substring (label or sub name). */
+static bool reddit_sub_match(const char *hay, const char *query)
+{
+    size_t ql = strlen(query), hl = strlen(hay);
+    for (size_t a = 0; a + ql <= hl; a++) {
+        bool hit = true;
+        for (size_t b = 0; b < ql; b++) {
+            char x = hay[a + b], y = query[b];
+            if (x >= 'A' && x <= 'Z') x += 32;
+            if (y >= 'A' && y <= 'Z') y += 32;
+            if (x != y) { hit = false; break; }
+        }
+        if (hit) return true;
+    }
+    return false;
+}
 static void reddit_search_worker(void *arg)
 {
     RedditSearchJob *job = static_cast<RedditSearchJob *>(arg);
@@ -7637,83 +7666,58 @@ static void reddit_search_worker(void *arg)
     delete job;
     /* Render fits 10 rows: never fetch unreachable results. */
     int n = picco_reddit_search_subs(query, s_reddit_sub_results, 10);
-    if (n <= 0) {
-        bool valid_empty = n < 0;
-        /* No online matches (valid empty or unreachable): filter
-         * the built-in list locally, case-insensitive substring.
-         * Online search drops over-18 subs, so Adult suggestions
-         * (gonewild, hentai...) were unfindable by search even
-         * though they sit in the picker. */
-        n = 0;
-        for (int i = 0; i < REDDIT_CAT_COUNT && n < 10; i++) {
-            const char *hay[2] = {REDDIT_CATS[i].label,
-                                  REDDIT_CATS[i].sub};
-            bool hit = false;
-            for (int h = 0; h < 2 && !hit; h++) {
-                size_t ql = strlen(query), hl = strlen(hay[h]);
-                for (size_t a = 0; a + ql <= hl && !hit; a++) {
-                    hit = true;
-                    for (size_t b = 0; b < ql; b++) {
-                        char x = hay[h][a + b], y = query[b];
-                        if (x >= 'A' && x <= 'Z') x += 32;
-                        if (y >= 'A' && y <= 'Z') y += 32;
-                        if (x != y) { hit = false; break; }
-                    }
+    bool valid_empty = n < 0;
+    int online = n > 0 ? n : 0;
+    n = online;
+    /* Always merge built-in/suggested matches into online results:
+     * online search dropped over-18 subs (Code.gs fixed too, deploy
+     * owed), so searching gonewild/hentai missed them whenever SFW
+     * matches existed. Exact-name local match goes on top. */
+    auto add_local = [&](const char *sub, const char *desc) {
+        bool exact = strcasecmp(sub, query) == 0;
+        for (int i = 0; i < n; i++)
+            if (strcasecmp(s_reddit_sub_results[i].name, sub) == 0) {
+                if (exact && i > 0) {  /* exact match on top */
+                    auto tmp = s_reddit_sub_results[i];
+                    for (int j = i; j > 0; j--)
+                        s_reddit_sub_results[j] =
+                            s_reddit_sub_results[j - 1];
+                    s_reddit_sub_results[0] = tmp;
                 }
+                return;
             }
-            if (!hit) continue;
-            memset(&s_reddit_sub_results[n], 0,
-                   sizeof(s_reddit_sub_results[n]));
-            strlcpy(s_reddit_sub_results[n].name, REDDIT_CATS[i].sub,
-                    sizeof(s_reddit_sub_results[n].name));
-            strlcpy(s_reddit_sub_results[n].desc, "Built-in",
-                    sizeof(s_reddit_sub_results[n].desc));
-            n++;
-        }
-        for (auto &e : REDDIT_SUGG) {
-            if (n >= 10) break;
-            const char *hay[2] = {e.label, e.sub};
-            bool hit = false;
-            for (int h = 0; h < 2 && !hit; h++) {
-                size_t ql = strlen(query), hl = strlen(hay[h]);
-                for (size_t a = 0; a + ql <= hl && !hit; a++) {
-                    hit = true;
-                    for (size_t b = 0; b < ql; b++) {
-                        char x = hay[h][a + b], y = query[b];
-                        if (x >= 'A' && x <= 'Z') x += 32;
-                        if (y >= 'A' && y <= 'Z') y += 32;
-                        if (x != y) { hit = false; break; }
-                    }
-                }
-            }
-            if (!hit) continue;
-            bool dup = false;
-            for (int i = 0; i < n && !dup; i++)
-                dup = strcasecmp(s_reddit_sub_results[i].name,
-                                 e.sub) == 0;
-            if (dup) continue;
-            memset(&s_reddit_sub_results[n], 0,
-                   sizeof(s_reddit_sub_results[n]));
-            strlcpy(s_reddit_sub_results[n].name, e.sub,
-                    sizeof(s_reddit_sub_results[n].name));
-            strlcpy(s_reddit_sub_results[n].desc, "Suggested",
-                    sizeof(s_reddit_sub_results[n].desc));
-            n++;
-        }
-        if (n)
-            strlcpy(s_reddit_status, "Built-in matches only",
-                    sizeof(s_reddit_status));
-        else if (valid_empty)
-            snprintf(s_reddit_status, sizeof(s_reddit_status),
-                     "No subreddits for \"%s\"", query);
-        else
-            strlcpy(s_reddit_status,
-                    "No matches in the built-in list",
-                    sizeof(s_reddit_status));
-    } else {
+        if (n >= 10 && !exact) return;
+        int at = exact ? 0 : n;
+        if (n < 10) n++;
+        for (int i = n - 1; i > at; i--)
+            s_reddit_sub_results[i] = s_reddit_sub_results[i - 1];
+        memset(&s_reddit_sub_results[at], 0,
+               sizeof(s_reddit_sub_results[at]));
+        strlcpy(s_reddit_sub_results[at].name, sub,
+                sizeof(s_reddit_sub_results[at].name));
+        strlcpy(s_reddit_sub_results[at].desc, desc,
+                sizeof(s_reddit_sub_results[at].desc));
+    };
+    for (int i = 0; i < REDDIT_CAT_COUNT; i++)
+        if (reddit_sub_match(REDDIT_CATS[i].label, query) ||
+            reddit_sub_match(REDDIT_CATS[i].sub, query))
+            add_local(REDDIT_CATS[i].sub, "Built-in");
+    for (auto &e : REDDIT_SUGG)
+        if (reddit_sub_match(e.label, query) ||
+            reddit_sub_match(e.sub, query))
+            add_local(e.sub, "Suggested");
+    if (online > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
                  "%d subreddits for \"%s\"", n, query);
-    }
+    else if (n)
+        strlcpy(s_reddit_status, "Built-in matches only",
+                sizeof(s_reddit_status));
+    else if (valid_empty)
+        snprintf(s_reddit_status, sizeof(s_reddit_status),
+                 "No subreddits for \"%s\"", query);
+    else
+        strlcpy(s_reddit_status, "No matches in the built-in list",
+                sizeof(s_reddit_status));
     s_reddit_sub_result_count = n;
     picco_heavy_release(PICCO_HEAVY_REDDIT);
     s_reddit_busy = false;

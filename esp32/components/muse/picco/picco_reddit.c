@@ -1150,7 +1150,11 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         return n;
     }
     free(json);
-    json = lemmy_ok && lpath_ok ? read_cache(lpath) : NULL;
+    /* First-page caches never serve an append: with a cursor set
+     * they re-served page 1 as fresh and the UI discarded it as
+     * dupes, silently stalling doomscroll offline. */
+    bool append = after_in && after_in[0];
+    json = lemmy_ok && lpath_ok && !append ? read_cache(lpath) : NULL;
     n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                   out, max_posts)
              : 0;
@@ -1162,7 +1166,7 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
     }
     {
         char cpath[80];
-        json = picco_reddit_cache_path(
+        json = !append && picco_reddit_cache_path(
                    s_reddit_sub[0] ? s_reddit_sub
                    : mode == PICCO_REDDIT_PICS ? "pics" : "AskReddit",
                    s_reddit_sort, s_reddit_allow_nsfw, true,

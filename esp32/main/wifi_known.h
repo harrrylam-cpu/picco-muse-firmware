@@ -35,7 +35,7 @@
 // These read and write NVS: call them only from tasks with internal-RAM
 // stacks.
 
-#define WIFI_KNOWN_MAX 8
+#define WIFI_KNOWN_MAX 16  /* matches MUSE_WIFI_SAVED_MAX; old 8-entry NVS JSON loads as-is */
 #define WIFI_KNOWN_SSID_MAX 32
 #define WIFI_KNOWN_PASS_MAX 64
 

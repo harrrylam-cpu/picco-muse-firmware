@@ -240,6 +240,20 @@ int main(void)
         assert(picco_wikisource_parse("[]", out, 8) == 0);
         assert(picco_wikisource_parse(NULL, out, 8) == 0);
     }
+    /* Feed validation: error/login/truncated 200s are not feeds;
+     * complete empty feeds are. */
+    assert(!picco_opds_body_is_feed("{\"error\":{\"code\":401}}"));
+    assert(!picco_opds_body_is_feed("<html><body>login</body></html>"));
+    assert(!picco_opds_body_is_feed("<feed><entry><title>x"));
+    assert(!picco_opds_body_is_feed(""));
+    assert(!picco_opds_body_is_feed(NULL));
+    assert(picco_opds_body_is_feed(
+        "<feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>"));
+    assert(picco_opds_body_is_feed("{\"publications\":[]}"));
+    assert(picco_opds_body_is_feed("{\"navigation\":[]}"));
+    assert(picco_opds_body_is_feed(
+        "{\"query\":{\"categorymembers\":[]}}"));
+    assert(picco_opds_body_is_feed("[\"q\",[]]"));
     printf("opds parse tests ok\n");
     return 0;
 }

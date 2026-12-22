@@ -904,3 +904,30 @@ static inline int picco_wikisource_parse(const char *json,
     }
     return 0;
 }
+
+/* Is this HTTP-200 body actually a catalog feed? Error JSON, HTML
+ * login pages and truncated feeds used to parse to 0 entries and
+ * read as "No results". JSON: OPDS2 (navigation/publications/
+ * groups/metadata+links) or Wikisource (categorymembers/opensearch
+ * array). XML: an Atom <feed. A complete empty feed still passes. */
+static inline bool picco_opds_body_is_feed(const char *body)
+{
+    if (!body) return false;
+    const char *p = body;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (!*p) return false;
+    if (*p == '{') {
+        if (strstr(p, "\"error\"") && !strstr(p, "\"publications\"") &&
+            !strstr(p, "\"navigation\""))
+            return false;
+        return strstr(p, "\"publications\"") ||
+               strstr(p, "\"navigation\"") ||
+               strstr(p, "\"groups\"") ||
+               strstr(p, "\"categorymembers\"") ||
+               (strstr(p, "\"metadata\"") && strstr(p, "\"links\""));
+    }
+    if (*p == '[') return true;  /* Wikisource opensearch */
+    /* Atom: <feed ...> ... </feed> (truncated feed rejected). */
+    const char *feed = strstr(p, "<feed");
+    return feed && strstr(feed, "</feed>") != NULL;
+}
