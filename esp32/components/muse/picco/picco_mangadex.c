@@ -719,7 +719,7 @@ static const char *md_token(bool *guest, char *err, size_t err_cap,
         .url = MD_AUTH_URL, .method = HTTP_METHOD_POST,
         .event_handler = md_http_ev, .user_data = &body,
         .user_agent = MD_UA, .crt_bundle_attach = esp_crt_bundle_attach,
-        .alpn_protos = alpn, .buffer_size = 8192, .buffer_size_tx = 4096,
+        .alpn_protos = alpn, .buffer_size = 4096, .buffer_size_tx = 2048,
         .timeout_ms = 30000, .max_redirection_count = 0,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -854,6 +854,7 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
         esp_http_client_set_header(cli, "Authorization", auth_hdr);
     }
     int code = 0;
+    esp_err_t open_err = ESP_OK;
     bool bad_redirect = false;
     bool timed_out = false;
     for (int hop = 0; hop < 6; hop++) {
@@ -862,7 +863,8 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
             code = 0;
             break;
         }
-        if (esp_http_client_open(cli, 0) != ESP_OK) { code = 0; break; }
+        open_err = esp_http_client_open(cli, 0);
+        if (open_err != ESP_OK) { code = 0; break; }
         esp_http_client_fetch_headers(cli);
         code = esp_http_client_get_status_code(cli);
         if (code == 0) break;
@@ -945,6 +947,19 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
             free(body.buf);
             continue;
         }
+        /* Stale cached token can poison every public GET (Harry
+         * 2026-12-22 unreachable signed-in, Popular repeats it):
+         * drop it and guest retry once. Public endpoints only;
+         * /user/ still needs the login. */
+        if (transport && tok && !retried &&
+            strstr(url, "/user/") == NULL &&
+            !picco_http_deadline_expired(deadline_us)) {
+            esp_http_client_cleanup(cli);
+            free(body.buf);
+            s_md_token[0] = '\0'; s_md_token_exp_us = 0;
+            return md_get_json_auth(url, err, err_cap, true,
+                                    deadline_us);
+        }
         if (timed_out) {
             md_err(err, err_cap,
                    "MangaDex timed out - check Wi-Fi, tap again");
@@ -967,8 +982,11 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
         } else if (code == 200) {
             md_err(err, err_cap, "Bad MangaDex reply"); /* empty body */
         } else if (code == 0 || truncated) {
-            md_err(err, err_cap,
-                   "MangaDex unreachable - check Wi-Fi, tap again");
+            if (err && err_cap)
+                snprintf(err, err_cap,
+                         "MangaDex unreachable (%s) - tap again",
+                         truncated ? "dropped"
+                                   : esp_err_to_name(open_err));
         } else if (err && err_cap) {
             snprintf(err, err_cap, "MangaDex HTTP %d", code);
         }

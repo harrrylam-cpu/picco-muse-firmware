@@ -790,7 +790,7 @@ static const MdPreset MD_PRESETS[15] = {
     {"Fantasy", "followedCount", "cdc58593-87dd-415e-bbc0-2ec27bf404cc", nullptr},
     {"Sci-Fi", "followedCount", "256c8bd9-4904-4360-bf4f-508a76d67183", nullptr},
     {"Isekai", "followedCount", "ace04997-f6bd-436e-b261-779182193d3d", nullptr},
-    {"Adventure", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},
+    {"Advent.", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},  /* Adventure truncated in the 86px chip */
     {"18+ Adult", "followedCount", nullptr, nullptr, false, true},  /* Harry approved; erotica+pornographic only */
     {"Follows", nullptr, nullptr, nullptr, true},
 };
@@ -6406,6 +6406,60 @@ static bool start_opds_job(OpdsJob *job, const char *status_msg)
     return true;
 }
 
+/* Last-good series list on SD, per scope (0 normal, 1 adult,
+ * 2 follows): the RAM cache died with every reboot, so an
+ * unreachable MangaDex showed an empty page (Harry 2026-12-22).
+ * Fixed-size records + magic/count header; a torn or foreign file
+ * is ignored whole, never half-shown. */
+static void md_list_cache_path(int scope, char *out, size_t cap)
+{
+    snprintf(out, cap, "/sdcard/.picco_state/md_list%d.bin", scope);
+}
+static void md_list_cache_save(int scope, const picco_md_series_t *list,
+                               int n)
+{
+    if (scope < 0 || scope > 2 || !list || n <= 0) return;
+    if (n > MD_SERIES_MAX) n = MD_SERIES_MAX;
+    mkdir("/sdcard/.picco_state", 0777);
+    char path[64], tmp[72];
+    md_list_cache_path(scope, path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    uint32_t hdr[3] = {0x4d444c31u, (uint32_t)scope, (uint32_t)n};
+    bool ok = fwrite(hdr, sizeof(hdr), 1, f) == 1 &&
+              fwrite(list, sizeof(picco_md_series_t), (size_t)n, f) ==
+                  (size_t)n;
+    if (fclose(f) != 0) ok = false;
+    if (ok) rename(tmp, path);
+    else remove(tmp);
+}
+static int md_list_cache_load(int scope, picco_md_series_t *out)
+{
+    if (scope < 0 || scope > 2 || !out) return 0;
+    char path[64];
+    md_list_cache_path(scope, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint32_t hdr[3] = {0, 0, 0};
+    int n = 0;
+    if (fread(hdr, sizeof(hdr), 1, f) == 1 && hdr[0] == 0x4d444c31u &&
+        hdr[1] == (uint32_t)scope && hdr[2] > 0 &&
+        hdr[2] <= (uint32_t)MD_SERIES_MAX &&
+        fread(out, sizeof(picco_md_series_t), hdr[2], f) == hdr[2]) {
+        n = (int)hdr[2];
+        for (int i = 0; i < n; i++) {   /* never trust file strings */
+            out[i].id[PICCO_MD_UUID_LEN] = '\0';
+            out[i].title[sizeof(out[i].title) - 1] = '\0';
+            out[i].status[sizeof(out[i].status) - 1] = '\0';
+            out[i].last_chapter[sizeof(out[i].last_chapter) - 1] = '\0';
+            if (!out[i].title[0]) { n = 0; break; }
+        }
+    }
+    fclose(f);
+    return n;
+}
+
 struct MdJob {
     bool chapters;          /* false: search, true: one series' feed */
     bool download;          /* true: download job->chapter, then open it */
@@ -6516,8 +6570,15 @@ static void md_worker(void *arg)
                                       tmp,
                                       MD_SERIES_MAX, err, sizeof(err));
         if (n < 0) {
-            if (s_md_series_count > 0 &&
-                s_md_list_scope == (job->follows ? 2 : job->adult ? 1 : 0))
+            int scope = job->follows ? 2 : job->adult ? 1 : 0;
+            if (s_md_series_count == 0 || s_md_list_scope != scope) {
+                int cn = md_list_cache_load(scope, s_md_series);
+                if (cn > 0) {
+                    s_md_series_count = cn;
+                    s_md_list_scope = scope;
+                }
+            }
+            if (s_md_series_count > 0 && s_md_list_scope == scope)
                 snprintf(s_md_status, sizeof(s_md_status),
                          "Cached list - %.80s",
                          err[0] ? err : "MangaDex unreachable");
@@ -6531,6 +6592,8 @@ static void md_worker(void *arg)
                    (size_t)n * sizeof(picco_md_series_t));
             s_md_series_count = n;
             s_md_list_scope = job->follows ? 2 : job->adult ? 1 : 0;
+            if (job->follows || job->browse_order[0])
+                md_list_cache_save(s_md_list_scope, tmp, n);
             if (n == 0)
                 strlcpy(s_md_status,
                         job->follows

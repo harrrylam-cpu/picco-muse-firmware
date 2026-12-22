@@ -3026,3 +3026,37 @@ class WeatherStealCrashTest(unittest.TestCase):
         self.assertIn("s_wx_day_sel >= 0 && s_wx_day_sel < nd", UI)
         self.assertNotIn("int s_wx_day = s_wx_day_sel < nd ? s_wx_day_sel : 0;", UI)
         self.assertIn("MALLOC_CAP_INTERNAL) < 49152", UI)
+
+
+class MangaDexUnreachableTest(unittest.TestCase):
+    """Harry 2026-12-22: MangaDex unreachable signed-in, Popular tap
+    repeats it, list empty (cached last-good was RAM-only, lost on
+    reboot). Auth POST still used 8K+4K TLS buffers; a stale cached
+    token was never dropped for a guest retry; error gave no reason;
+    Adventure chip truncated."""
+
+    MD = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+
+    def test_auth_buffers_small(self):
+        auth = self.MD.split(".url = MD_AUTH_URL")[1][:600]
+        self.assertIn(".buffer_size = 4096", auth)
+        self.assertIn(".buffer_size_tx = 2048", auth)
+
+    def test_guest_retry_and_reason(self):
+        self.assertIn("guest retry", self.MD)
+        self.assertIn("esp_err_to_name", self.MD)
+
+    def test_last_good_list_persisted(self):
+        self.assertIn("md_list_cache_save", UI)
+        self.assertIn("md_list_cache_load", UI)
+        self.assertIn(".picco_state/md_list", UI)
+
+    def test_chip_labels_fit(self):
+        presets = UI.split("MD_PRESETS[15]")[1][:900]
+        labels = re.findall(r'\{"([^"]+)",', presets)
+        # "Adventure" truncated to "Adventu..." on device (photo);
+        # "Top rated"/"18+ Adult" at the same length fit (narrow
+        # glyphs), so the guard is the known-too-wide label + cap.
+        self.assertNotIn("Adventure", labels)
+        for label in labels:
+            self.assertLessEqual(len(label), 9, label)
