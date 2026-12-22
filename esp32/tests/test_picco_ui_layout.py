@@ -2887,3 +2887,21 @@ class BadgeBlessLockTest(unittest.TestCase):
         self.assertIn("if (hit_row >= 0 && hero)", panel)
         self.assertNotIn(
             "hit_row >= 0 && panel == PICCO_LOCK_PANEL_DASH", panel)
+
+
+class SearchStaleAfterDeleteTest(unittest.TestCase):
+    """Downloads mark the library locally changed so Search
+    card-scans until sync rebuilds the index, but deletes and USB
+    eject did not: Search kept listing deleted books/chapters (and
+    missed USB-copied ones) from the stale sync index."""
+
+    def test_delete_and_usb_mark_local_change(self):
+        self.assertIn("static void lib_local_changed(void)", UI)
+        single = UI.split("static void delete_library_item_now(")[1].split(
+            "static void on_trash_tile(")[0]
+        self.assertIn("lib_local_changed();", single)
+        # Delete-all-read job completion (kind != 0 = books/chapters).
+        job = UI.split("if (s_del_job.at >= s_del_job.n) {")[1][:600]
+        self.assertIn("lib_local_changed();", job)
+        eject = UI.split("if (picco_usbdrive_poll_ejected()) {")[1][:400]
+        self.assertIn("lib_local_changed();", eject)

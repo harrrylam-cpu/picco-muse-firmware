@@ -6093,6 +6093,15 @@ static void search_scan_dir(const char *dir, int depth)
     }
     closedir(d);
 }
+/* The card changed under the sync-built index (download, delete,
+ * USB copy/delete): Search card-scans until a sync rebuilds the
+ * index (stamp moves), instead of listing deleted ghosts or
+ * missing new files. */
+static void lib_local_changed(void)
+{
+    s_lib_local_dirty = true;
+    s_lib_local_stamp = s_idx_stamp;
+}
 static void search_build_index(void)
 {
     if (!s_search_idx)
@@ -6309,8 +6318,7 @@ static void opds_worker(void *arg)
                      base ? base + 1 : saved);
             if (!already) {
                 s_counts_dirty = true;
-                s_lib_local_dirty = true;
-                s_lib_local_stamp = s_idx_stamp;
+                lib_local_changed();
             }
         } else {
             strlcpy(s_opds_status, "Download failed (check Wi-Fi/SD)", sizeof(s_opds_status));
@@ -6442,8 +6450,7 @@ static void md_worker(void *arg)
         int have = res.saved + res.resumed;
         if (have > 0) {   /* even cancelled-partial: pages are on the card */
             s_counts_dirty = true;
-            s_lib_local_dirty = true;
-            s_lib_local_stamp = s_idx_stamp;
+            lib_local_changed();
         }
         if (rc == 0 && have > 0 && !s_md_cancel) {
             if (res.skipped > 0) {
@@ -14267,7 +14274,7 @@ static void delete_library_item_now(const picco_item_t &it)
     picco_fmt_forget(it.path);
     picco_reader_forget(it.path);
     bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
-    if (ok) picco_lib_note_deleted(it.path, it.is_dir);
+    if (ok) { picco_lib_note_deleted(it.path, it.is_dir); lib_local_changed(); }
     ESP_LOGI("picco.hub", "deleted %s: %s", it.path, ok ? "ok" : "failed");
     clear_thumbs();
     /* The merged list isn't a folder: rebuild it (a Search filter is
@@ -54031,6 +54038,8 @@ static bool hub_tick_inner(void)
         }
         if (s_del_job.at >= s_del_job.n) {
             s_del_job.active = false;
+            if (s_del_job.kind != 0 && s_del_job.done > 0)
+                lib_local_changed();   /* index still lists them */
             /* Only relist the shelf Harry is still looking at: he may
              * have wandered Home/to another list while it ran, and
              * rebuilding s_items under that page corrupts its rows. */
@@ -54063,6 +54072,7 @@ static bool hub_tick_inner(void)
     }
     if (finish_async_open()) return true;
     if (picco_usbdrive_poll_ejected()) {
+        lib_local_changed();   /* PC may have copied/deleted files */
         refresh_counts(true);
         s_cont_cover_state = 0;   /* re-check the Continue doc/cover */
         toast("Ejected: card back on the Picco");
