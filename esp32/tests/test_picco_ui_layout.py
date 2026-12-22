@@ -2574,3 +2574,14 @@ class OpdsIdentityTest(unittest.TestCase):
         self.assertIn("opds_files_identical(part_path, dest, total)",
                       opds)
         self.assertNotIn("same book already on the card", opds)
+
+
+class RedditAdultRecentPrefetchTest(unittest.TestCase):
+    def test_adult_recents_not_in_all(self):
+        self.assertIn("sugg_recent_shown()", UI)
+        body = UI.split("static int sugg_recent_shown(void)")[1].split("\n}\n")[0]
+        self.assertIn("sugg_is_adult_sub", body)
+
+    def test_comment_prefetch_stops_off_page(self):
+        body = UI.split("static void reddit_maybe_prefetch_comments(void)\n{")[1].split("\n}\n")[0]
+        self.assertIn("s_page != HUB_REDDIT", body)

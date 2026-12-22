@@ -1054,24 +1054,38 @@ static int sugg_cycle(RedditSugg *out, int max_out)
     for (int i = 0; i < m; i++) out[i] = REDDIT_SUGG[idx[i]];
     return m;
 }
+/* Recents shown in All: adult subs stay under their labelled
+ * chip only, never in All — including via Recents. */
+static int sugg_recent_shown(void)
+{
+    int n = 0;
+    for (int i = 0; i < s_reddit_recent_count; i++)
+        if (!sugg_is_adult_sub(s_reddit_recent[i].name)) n++;
+    return n;
+}
 static int sugg_count(void)   /* one cycle; paging is endless */
 {
     RedditSugg tmp[256];
-    return (s_sugg_cat == 0 ? s_reddit_recent_count : 0) +
+    return (s_sugg_cat == 0 ? sugg_recent_shown() : 0) +
            sugg_cycle(tmp, 256);
 }
 static bool sugg_at(int pos, RedditSugg *out)
 {
     if (pos < 0) return false;
-    if (s_sugg_cat == 0 && pos < s_reddit_recent_count) {
-        out->label = s_reddit_recent[pos].name;
-        out->sub = s_reddit_recent[pos].name;
-        out->mode = s_reddit_recent[pos].mode;
-        out->cat = sugg_is_adult_sub(out->sub) ? 6 : 0;
+    if (s_sugg_cat == 0 && pos < sugg_recent_shown()) {
+        int seen = -1, at = 0;
+        for (int i = 0; i < s_reddit_recent_count; i++) {
+            if (sugg_is_adult_sub(s_reddit_recent[i].name)) continue;
+            if (++seen == pos) { at = i; break; }
+        }
+        out->label = s_reddit_recent[at].name;
+        out->sub = s_reddit_recent[at].name;
+        out->mode = s_reddit_recent[at].mode;
+        out->cat = 0;
         out->pop_k = 0; out->local = false;
         return true;
     }
-    if (s_sugg_cat == 0) pos -= s_reddit_recent_count;
+    if (s_sugg_cat == 0) pos -= sugg_recent_shown();
     RedditSugg cyc[256];
     int n = sugg_cycle(cyc, 256);
     /* Never repeat-fill a grid (Harry: 3 NSFW manga subs tiled
@@ -7805,7 +7819,8 @@ static void reddit_more_comments(void)
  * he taps Back when done. Chains until the thread/cap ends. */
 static void reddit_maybe_prefetch_comments(void)
 {
-    if (!s_reddit_detail || s_reddit_busy ||
+    if (s_page != HUB_REDDIT || s_reddit_pick ||
+        !s_reddit_detail || s_reddit_busy ||
         !reddit_comments_view() || !s_reddit_detail_more ||
         s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS)
         return;
@@ -25028,7 +25043,7 @@ static void render_reddit(Screen &screen)
                    (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
             bool recent = s_sugg_cat == 0 &&
-                          s_sugg_page * 16 + k < s_reddit_recent_count;
+                          s_sugg_page * 16 + k < sugg_recent_shown();
             t.fill(r, Paint::solid(recent ? Color::Black : Color::White), 12);
             t.stroke(r, Paint::solid(Color::Black), 2, 12);
             char label_fit[48];
