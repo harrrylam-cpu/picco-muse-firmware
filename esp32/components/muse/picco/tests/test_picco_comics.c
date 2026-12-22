@@ -379,6 +379,25 @@ int main(void)
         CHECK(y == 0 && m == 0 && d == 0);
     }
 
+    /* Manifest merge + stem identity. */
+    {
+        char fresh[3][32] = {"20261222-aaaaaaaa","20261222-bbbbbbbb","21000101-cccccccc"};
+        char old[3][32] = {"20261222-bbbbbbbb","20261220-dddddddd","20261222-aaaaaaaa"};
+        char out[4][32];
+        int n = picco_comics_manifest_merge(out, 4, fresh, 3, old, 3);
+        CHECK(n == 4);
+        CHECK(strcmp(out[0], fresh[0]) == 0 && strcmp(out[2], fresh[2]) == 0);
+        CHECK(strcmp(out[3], "20261220-dddddddd") == 0); /* archive kept, undated stays mid */
+        picco_comic_feed_item_t a = {0}, b = {0};
+        a.year = b.year = 2026; a.month = b.month = 12; a.day = b.day = 22;
+        strcpy(a.title, "Same"); strcpy(b.title, "Same");
+        strcpy(a.img, "https://x/1.jpg"); strcpy(b.img, "https://x/2.jpg");
+        char sa[32], sb[32];
+        picco_comics_feed_stem(&a, sa, sizeof(sa));
+        picco_comics_feed_stem(&b, sb, sizeof(sb));
+        CHECK(strcmp(sa, sb) != 0);   /* no-link distinct img, distinct stem */
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

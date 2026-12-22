@@ -700,11 +700,44 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
     return false;
 }
 
+
+void picco_comics_feed_stem(const picco_comic_feed_item_t *it,
+                            char *out, size_t cap)
+{
+    int y = it->year, m = it->month, d = it->day;
+    if (y > 2100 || !feed_date_valid(y, m, d) || y < 2000) {
+        y = 2100; m = 1; d = 1;
+    }
+    const char *id = it->link[0] ? it->link : it->img[0] ? it->img : it->title;
+    uint32_t h = 2166136261u;
+    for (const char *p = id; *p; p++) { h ^= (uint8_t)*p; h *= 16777619u; }
+    snprintf(out, cap, "%04d%02d%02d-%08x", y, m, d, (unsigned)h);
+}
+
+int picco_comics_manifest_merge(char (*out)[32], int cap,
+                                char (*fresh)[32], int nfresh,
+                                char (*old)[32], int nold)
+{
+    int n = 0;
+    for (int i = 0; i < nfresh && n < cap; i++) {
+        bool seen = false;
+        for (int j = 0; j < n; j++) if (strcmp(out[j], fresh[i]) == 0) seen = true;
+        if (!seen) { memcpy(out[n], fresh[i], 32); n++; }
+    }
+    for (int i = 0; i < nold && n < cap; i++) {
+        bool seen = false;
+        for (int j = 0; j < n; j++) if (strcmp(out[j], old[i]) == 0) seen = true;
+        if (!seen) { memcpy(out[n], old[i], 32); n++; }
+    }
+    return n;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -1919,30 +1952,64 @@ static int feed_items(int feed, char *err, size_t err_cap)
     return n;
 }
 
-static uint32_t feed_hash(const char *s)
-{
-    uint32_t h = 2166136261u;   /* FNV-1a */
-    for (; *s; s++) { h ^= (uint8_t)*s; h *= 16777619u; }
-    return h;
-}
-
 /* Cache stem "<yyyymmdd>-<hash of link>": date-prefixed so the
  * folder lists newest-first offline, hash-stable across feeds. */
 static void feed_stem(const picco_comic_feed_item_t *it,
                       char *out, size_t cap)
 {
-    int y = it->year, m = it->month, d = it->day;
-    if (y > 2100 || !feed_date_valid(y, m, d) || y < 2000) {
-        y = 2100; m = 1; d = 1;   /* undated: sorts newest, still valid */
-    }
-    snprintf(out, cap, "%04d%02d%02d-%08x", y, m, d,
-             (unsigned)feed_hash(it->link[0] ? it->link : it->title));
+    picco_comics_feed_stem(it, out, cap);
 }
 
 static void feed_dir(int feed, char *out, size_t cap)
 {
     snprintf(out, cap, "/sdcard/comics/%s", picco_comics_feed_slug(feed));
 }
+
+/* Manifest: stem-per-line in display order (feed order, then
+ * archive). Online and offline share this ordering; filename
+ * sort alone put undated strips first offline and shifted every
+ * index after a missing strip. */
+static int feed_manifest_read(const char *dir, char (*stems)[32], int cap)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    char line[64];
+    int n = 0;
+    while (n < cap && fgets(line, sizeof(line), fp)) {
+        size_t ln = strlen(line);
+        while (ln && (line[ln-1] == '\n' || line[ln-1] == '\r')) line[--ln] = '\0';
+        if (ln != 17 || line[8] != '-') continue;   /* torn/foreign line */
+        bool ok = true;
+        for (int i = 0; i < 17; i++) {
+            char c = line[i];
+            if (i == 8) continue;
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) ok = false;
+        }
+        if (!ok) continue;
+        memcpy(stems[n], line, 18);
+        n++;
+    }
+    fclose(fp);
+    return n;
+}
+
+static void feed_manifest_write(const char *dir, char (*stems)[32], int n)
+{
+    char path[96], part[104];
+    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
+    snprintf(part, sizeof(part), "%s.part", path);
+    FILE *fp = fopen(part, "wb");
+    if (!fp) return;
+    for (int i = 0; i < n; i++) fprintf(fp, "%s\n", stems[i]);
+    if (fclose(fp) == 0) rename_swap(part, path);
+    else remove(part);
+}
+
+static int64_t s_feed_fail_at[PICCO_COMIC_FEED_COUNT];
+static int s_feed_manifest_for = -1;
+static int64_t s_feed_manifest_at;
 
 /* Cached strip image for a stem, either extension. */
 static bool feed_cached_image(const char *dir, const char *stem,
@@ -1991,6 +2058,43 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
     }
     comic_dir_prune(dir, names, n);
     if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    /* Reorder to manifest order; unlisted (pre-manifest cache)
+     * keep filename order after listed strips. */
+    {
+        char (*stems)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
+        if (ns > 0) {
+            char (*ordered)[SMBC_NAME_MAX] = heap_caps_malloc(
+                SMBC_MAX_LIST * SMBC_NAME_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (ordered) {
+                int w = 0;
+                bool *used = heap_caps_calloc((size_t)n, 1, MALLOC_CAP_SPIRAM);
+                if (used) {
+                    for (int i = 0; i < ns; i++)
+                        for (int j = 0; j < n; j++) {
+                            if (used[j]) continue;
+                            char stem[32];
+                            size_t nl = strlen(names[j]);
+                            if (nl < 18) continue;
+                            memcpy(stem, names[j], 17); stem[17] = '\0';
+                            if (strcmp(stem, stems[i]) == 0) {
+                                memcpy(ordered[w++], names[j], SMBC_NAME_MAX);
+                                used[j] = true;
+                                break;
+                            }
+                        }
+                    for (int j = 0; j < n; j++)
+                        if (!used[j]) memcpy(ordered[w++], names[j], SMBC_NAME_MAX);
+                    memcpy(names, ordered, (size_t)w * SMBC_NAME_MAX);
+                    n = w;
+                    free(used);
+                }
+                free(ordered);
+            }
+        }
+        free(stems);
+    }
     out->total = n;
     if (index >= n) {
         free(names);
@@ -2036,8 +2140,38 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         comics_err(err, err_cap, "No microSD for comic cache");
         return -1;
     }
+    /* Cached-first when the RAM feed is stale: a strip already on
+     * the card shows instantly (offline too); the prefetch phase
+     * refreshes the feed/manifest behind it. Only a cache miss
+     * (or no manifest yet) pays the network on the tap. */
+    bool ram_fresh = s_feed_cached == feed && s_feed_count > 0 &&
+                     esp_timer_get_time() - s_feed_at_us < 3600000000LL;
+    if (!ram_fresh) {
+        char (*stems)[32] = heap_caps_malloc(
+            PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
+        free(stems);
+        if (ns > 0 && index < ns) {
+            char cerr[64] = "";
+            picco_comic_t probe = *out;
+            char cpath[160];
+            if (feed_load_cached(feed, index, &probe, cpath, sizeof(cpath),
+                                 cerr, sizeof(cerr)) == 0) {
+                *out = probe;
+                strlcpy(img_path, cpath, img_cap);
+                return 0;
+            }
+        }
+        /* Recent feed failure: don't stall every turn on it. */
+        if (s_feed_fail_at[feed] &&
+            esp_timer_get_time() - s_feed_fail_at[feed] < 600000000LL) {
+            return feed_load_cached(feed, index, out, img_path, img_cap,
+                                    err, err_cap);
+        }
+    }
     int n = feed_items(feed, err, err_cap);
     if (n < 0) {
+        s_feed_fail_at[feed] = esp_timer_get_time();
         /* No network/feed: cached strips still doomscroll. */
         char net_err[96];
         strlcpy(net_err, err && err[0] ? err : "", sizeof(net_err));
@@ -2049,6 +2183,21 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         if (rc < 0 && !(err && err[0]))
             comics_err(err, err_cap, net_err);
         return rc;
+    }
+    if (s_feed_manifest_for != feed || s_feed_manifest_at != s_feed_at_us) {
+        char (*fresh)[32] = heap_caps_malloc(FEED_MAX_ITEMS * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char (*oldm)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char (*merged)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (fresh && oldm && merged) {
+            for (int i = 0; i < n; i++) feed_stem(&s_feed_items[i], fresh[i], 32);
+            int no = feed_manifest_read(dir, oldm, PICCO_COMICS_CACHE_KEEP);
+            int nm = picco_comics_manifest_merge(merged, PICCO_COMICS_CACHE_KEEP,
+                                                 fresh, n, oldm, no);
+            feed_manifest_write(dir, merged, nm);
+        }
+        free(fresh); free(oldm); free(merged);
+        s_feed_manifest_for = feed;
+        s_feed_manifest_at = s_feed_at_us;
     }
     out->total = n;
     if (index >= n) {
@@ -2132,6 +2281,28 @@ int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
 
 void picco_feed_comic_prefetch(int feed, int index)
 {
+    /* Background refresh behind the cached strip: stale manifest
+     * (>1 h) refetches the feed once (load writes the manifest),
+     * with the same failure backoff as the tap path. */
+    if (feed >= 0 && feed < PICCO_COMIC_FEED_COUNT) {
+        char dir[64], mpath[96];
+        feed_dir(feed, dir, sizeof(dir));
+        snprintf(mpath, sizeof(mpath), "%s/manifest.txt", dir);
+        struct stat st;
+        bool stale = stat(mpath, &st) != 0 ||
+                     (int64_t)time(NULL) - (int64_t)st.st_mtime > 3600;
+        bool ram_fresh = s_feed_cached == feed && s_feed_count > 0 &&
+                         esp_timer_get_time() - s_feed_at_us < 3600000000LL;
+        if (stale && !ram_fresh &&
+            !(s_feed_fail_at[feed] &&
+              esp_timer_get_time() - s_feed_fail_at[feed] < 600000000LL)) {
+            picco_comic_t meta;
+            char path[160], err[64];
+            /* Index 0 online: refreshes manifest + warms newest. */
+            picco_feed_comic_load(feed, 0, &meta, path, sizeof(path),
+                                  err, sizeof(err));
+        }
+    }
     picco_comic_t meta;
     char path[160], err[64];
     picco_feed_comic_load(feed, index, &meta, path, sizeof(path),

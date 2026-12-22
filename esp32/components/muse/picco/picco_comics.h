@@ -140,6 +140,19 @@ const char *picco_comics_source_name(int src);
 int picco_comics_feed_parse(const char *xml,
                             picco_comic_feed_item_t *items, int max);
 
+/* Feed cache stem "<yyyymmdd>-<hash>": identity is link, else img
+ * (two same-title/date strips with distinct images must not
+ * collide), else title. Undated sorts newest (21000101). Pure. */
+void picco_comics_feed_stem(const picco_comic_feed_item_t *it,
+                            char *out, size_t cap);
+/* Manifest merge: fresh feed order first, then prior-manifest
+ * stems no longer in the feed (archive), deduped, capped. This
+ * is the one ordering online and offline both use. Pure. */
+int picco_comics_manifest_merge(char (*out)[32], int cap,
+                                char (*fresh)[32], int nfresh,
+                                char (*old)[32], int nold);
+
+
 /* Strip image from a comic page's HTML: og:image, else
  * twitter:image, else an img with id="main-comic" (Explosm).
  * Pure, host-tested. */
