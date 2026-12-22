@@ -20073,7 +20073,7 @@ static void maps_scan(void)
     struct dirent *e;
     while ((e = readdir(d)) != NULL && s_map_count < 24) {
         size_t n = strlen(e->d_name);
-        if (n > 4 && strcasecmp(e->d_name + n - 4, ".txt") == 0) {
+        if (n > 4 && n < 64 && strcasecmp(e->d_name + n - 4, ".txt") == 0) {
             strlcpy(s_map_names[s_map_count], e->d_name, 64);
             s_map_names[s_map_count][n - 4] = '\0';
             s_map_count++;
@@ -20110,8 +20110,13 @@ static void open_maps(void)
 static void maps_action(int row)
 {
     if (row < 20 && row < s_map_count) maps_show(row);
-    else if (row == 20 && s_map_at > 0) maps_show(s_map_at - 1);
-    else if (row == 21 && s_map_at + 1 < s_map_count) maps_show(s_map_at + 1);
+    else if (row == 20) {
+        if (s_map_at > 0) maps_show(s_map_at - 1);
+        else toast("First map pack");
+    } else if (row == 21) {
+        if (s_map_at + 1 < s_map_count) maps_show(s_map_at + 1);
+        else toast("Last map pack");
+    }
     request_draw();
 }
 static void render_maps(Screen &screen)
@@ -20127,7 +20132,9 @@ static void render_maps(Screen &screen)
         return;
     }
     int y = 66;
-    for (int i = 0; i < s_map_count && i < 4; i++) {
+    int win = s_map_at > 2 ? s_map_at - 2 : 0;
+    if (win + 4 > s_map_count) win = s_map_count > 4 ? s_map_count - 4 : 0;
+    for (int i = win; i < s_map_count && i < win + 4; i++) {
         draw_button(screen, Rect{14, (int16_t)y, (int16_t)(g_w - 28), 44},
                     s_map_names[i],
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i),
@@ -20155,14 +20162,17 @@ static void render_maps(Screen &screen)
              s_map_names[s_map_at]);
     FILE *f = fopen(path, "r");
     if (f) {
-        static char steps[1200];
-        size_t n = fread(steps, 1, sizeof(steps) - 1, f);
-        steps[n] = '\0';
+        char *steps = (char *)heap_caps_malloc(1200, MALLOC_CAP_SPIRAM);
+        if (steps) {
+            size_t n = fread(steps, 1, 1199, f);
+            steps[n] = '\0';
+            int room = g_h - y - 70;
+            if (room > 40)
+                draw_wrapped(20, y + 8, g_w - 40, FONT_M14, steps,
+                             room / 20, 4, false);
+            free(steps);
+        }
         fclose(f);
-        int room = g_h - y - 70;
-        if (room > 40)
-            draw_wrapped(20, y + 8, g_w - 40, FONT_M14, steps,
-                         room / 20, 4, false);
     }
     draw_button(screen, Rect{14, (int16_t)(g_h - 60), 140, 48}, "< Prev",
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20));
