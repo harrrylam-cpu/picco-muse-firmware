@@ -2206,7 +2206,8 @@ const char *picco_cbz_page_name(int idx)
 }
 
 typedef struct {
-    const uint8_t *data;
+    const uint8_t *data;   /* NULL: stream from file */
+    FILE *file;
     size_t len, pos;
     uint8_t *gray;
     int gw, gh;
@@ -2215,6 +2216,10 @@ typedef struct {
 static size_t jpg_in(JDEC *jd, uint8_t *buf, size_t n)
 {
     jpg_ctx_t *c = (jpg_ctx_t *)jd->device;
+    if (c->file) {
+        if (!buf) return fseek(c->file, (long)n, SEEK_CUR) == 0 ? n : 0;
+        return fread(buf, 1, n, c->file);
+    }
     size_t left = c->len - c->pos;
     if (n > left) n = left;
     if (buf) memcpy(buf, c->data + c->pos, n);
@@ -2915,6 +2920,63 @@ esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, i
     fit_to_size(tmp, w, h, gray, W, H);
     free(tmp);
     return ESP_OK;
+}
+
+/* JPEG streamed from SD: comics JPEGs loaded whole (up to 6 MB)
+ * beside decode buffers OOMed PSRAM (Garfield, Harry 2026-12-22).
+ * tjpgd pulls through jpg_in, so only pool + fitted gray live. */
+esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray,
+                                    int W, int H)
+{
+    if (!path || !gray) return ESP_ERR_INVALID_ARG;
+    FILE *f = fopen(path, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    uint8_t magic[2] = {0, 0};
+    if (fread(magic, 1, 2, f) != 2 || magic[0] != 0xFF ||
+        magic[1] != 0xD8) {
+        fclose(f);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    fseek(f, 0, SEEK_SET);
+    const size_t pool_sz = 32 * 1024;
+    void *pool = heap_caps_malloc(pool_sz,
+                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!pool)
+        pool = heap_caps_malloc(pool_sz,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pool) { fclose(f); return ESP_ERR_NO_MEM; }
+    jpg_ctx_t ctx = {.file = f};
+    JDEC jd;
+    esp_err_t err = ESP_FAIL;
+    if (jd_prepare(&jd, jpg_in, pool, pool_sz, &ctx) == JDR_OK) {
+        uint8_t scale = 0;
+        while (scale < 3 &&
+               (((jd.width >> (scale + 1)) >= W &&
+                 (jd.height >> (scale + 1)) >= W) ||
+                (long)(jd.width >> scale) * (jd.height >> scale) >
+                    1500000L))
+            scale++;
+        ctx.gw = jd.width >> scale;
+        ctx.gh = jd.height >> scale;
+        if (ctx.gw > 0 && ctx.gh > 0) {
+            uint8_t *tmp = heap_caps_malloc((size_t)ctx.gw * ctx.gh,
+                                            MALLOC_CAP_SPIRAM |
+                                                MALLOC_CAP_8BIT);
+            if (!tmp) err = ESP_ERR_NO_MEM;
+            else {
+                ctx.gray = tmp;
+                memset(tmp, 0xFF, (size_t)ctx.gw * ctx.gh);
+                if (jd_decomp(&jd, jpg_out, scale) == JDR_OK) {
+                    fit_to_size(tmp, ctx.gw, ctx.gh, gray, W, H);
+                    err = ESP_OK;
+                }
+                free(tmp);
+            }
+        }
+    }
+    free(pool);
+    fclose(f);
+    return err;
 }
 
 esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)

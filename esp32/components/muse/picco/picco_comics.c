@@ -46,7 +46,7 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
     }
     out[n] = '\0';
     if (strcmp(out, "jpg") == 0 || strcmp(out, "jpeg") == 0 ||
-        strcmp(out, "png") == 0)
+        strcmp(out, "png") == 0 || strcmp(out, "gif") == 0)
         return true;
     out[0] = '\0';
     return false;
@@ -137,7 +137,7 @@ bool picco_comics_cache_name(const char *name, int *num, bool *is_image)
     if (v <= 0 || *p != '.') return false;
     const char *ext = p + 1;
     if (strcmp(ext, "jpg") == 0 || strcmp(ext, "jpeg") == 0 ||
-        strcmp(ext, "png") == 0) {
+        strcmp(ext, "png") == 0 || strcmp(ext, "gif") == 0) {
         *num = (int)v;
         *is_image = true;
         return true;
@@ -186,7 +186,7 @@ bool picco_comics_smbc_name(const char *name, bool *is_image,
     if (!dot || dot == slug) return false;
     const char *ext = dot + 1;
     if (strcmp(ext, "png") == 0 || strcmp(ext, "jpg") == 0 ||
-        strcmp(ext, "jpeg") == 0)
+        strcmp(ext, "jpeg") == 0 || strcmp(ext, "gif") == 0)
         *is_image = true;
     else if (strcmp(ext, "txt") == 0)
         *is_image = false;
@@ -288,8 +288,28 @@ void picco_comics_img_url_fix(char *url, size_t cap)
         memmove(url + 8, url + 7, strlen(url + 7) + 1);
         memcpy(url, "https://", 8);
     }
-    char *w = strstr(url, "width=2800");   /* GoComics optimizer */
-    if (w) memcpy(w, "width=1200", 10);
+    /* Optimizer params (GoComics/Wix): Picco is 480 wide, zoom 2x.
+     * width=2800&quality=85 strips (Garfield) wasted bandwidth and
+     * decode RAM; cap at 720 / q70 in place, same length. */
+    for (char *w = strstr(url, "width="); w; w = strstr(w + 6, "width=")) {
+        char *d = w + 6;
+        if (*d < '0' || *d > '9') continue;
+        long v = 0;
+        char *e = d;
+        while (*e >= '0' && *e <= '9') { v = v * 10 + (*e - '0'); e++; }
+        if (v > 720) {
+            /* Rewrite right-aligned so length never grows. */
+            const char *cap = "720";
+            int nd = (int)(e - d);
+            for (int i = 0; i < nd; i++)
+                d[i] = i < nd - 3 ? '0' : cap[i - (nd - 3)];
+        }
+        break;
+    }
+    char *q = strstr(url, "quality=");
+    if (q && q[8] >= '0' && q[8] <= '9' && q[9] >= '0' && q[9] <= '9' &&
+        (q[8] - '0') * 10 + (q[9] - '0') > 70)
+        memcpy(q + 8, "70", 2);
     char *a;
     while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
         memmove(a, a + 9, strlen(a + 9) + 1);
@@ -770,6 +790,194 @@ int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
     return -2;
 }
 
+/* --- GIF first frame -> fitted gray (Garfield/GoComics strips) ---
+ * Harry 2026-12-22: Garfield showed "No comic to show yet / Out of
+ * memory" — GoComics serves GIF (900x258, width=2800 in the feed),
+ * which the JPEG/PNG-only path rejected. Decode LZW streaming into
+ * box-averaged fitted gray: no full-size frame buffer, scratch is
+ * caller-owned (sums/counts, W*H each). Same landscape rotation as
+ * fit_to_size so strips match the JPEG/PNG render. Pure. */
+bool picco_comics_gif_gray(const uint8_t *data, size_t len,
+                           uint8_t *gray, int W, int H,
+                           uint32_t *sums, uint16_t *counts)
+{
+    if (!data || !gray || !sums || !counts || W <= 0 || H <= 0 ||
+        len < 13 || memcmp(data, "GIF8", 4) != 0 ||
+        (data[4] != '7' && data[4] != '9') || data[5] != 'a')
+        return false;
+    int sw = data[6] | (data[7] << 8);
+    int sh = data[8] | (data[9] << 8);
+    if (sw <= 0 || sh <= 0 || sw > 8192 || sh > 8192) return false;
+    size_t pos = 13;
+    const uint8_t *gct = NULL;
+    int gct_n = 0;
+    if (data[10] & 0x80) {
+        gct_n = 1 << ((data[10] & 7) + 1);
+        if (pos + (size_t)gct_n * 3 > len) return false;
+        gct = data + pos;
+        pos += (size_t)gct_n * 3;
+    }
+    int trans = -1;
+    while (pos < len) {
+        uint8_t b = data[pos++];
+        if (b == 0x3B) return false;              /* trailer, no image */
+        if (b == 0x21) {                          /* extension */
+            if (pos >= len) return false;
+            uint8_t label = data[pos++];
+            bool first = true;
+            while (pos < len) {
+                int n = data[pos++];
+                if (n == 0) break;
+                if (pos + (size_t)n > len) return false;
+                if (label == 0xF9 && first && n >= 4 &&
+                    (data[pos] & 1))
+                    trans = data[pos + 3];
+                first = false;
+                pos += (size_t)n;
+            }
+            continue;
+        }
+        if (b != 0x2C || pos + 9 > len) return false;
+        int iw = data[pos + 4] | (data[pos + 5] << 8);
+        int ih = data[pos + 6] | (data[pos + 7] << 8);
+        uint8_t packed = data[pos + 8];
+        pos += 9;
+        const uint8_t *pal = gct;
+        int pal_n = gct_n;
+        if (packed & 0x80) {
+            pal_n = 1 << ((packed & 7) + 1);
+            if (pos + (size_t)pal_n * 3 > len) return false;
+            pal = data + pos;
+            pos += (size_t)pal_n * 3;
+        }
+        if (!pal || iw <= 0 || ih <= 0 || iw > 8192 || ih > 8192 ||
+            pos >= len)
+            return false;
+        int min_code = data[pos++];
+        if (min_code < 2 || min_code > 8) return false;
+        /* Fitted geometry, fit_to_size rotation included. */
+        bool rot = iw > ih * 12 / 10;
+        int rw = rot ? ih : iw, rh = rot ? iw : ih;
+        int dw = W, dh = rh * W / rw;
+        if (dh > H) { dh = H; dw = rw * H / rh; }
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+        int ox = (W - dw) / 2, oy = (H - dh) / 2;
+        memset(gray, 0xFF, (size_t)W * H);
+        memset(sums, 0, (size_t)W * H * sizeof(uint32_t));
+        memset(counts, 0, (size_t)W * H * sizeof(uint16_t));
+        /* LZW: prefix/suffix tables, stack for string emit. */
+        static const int interlace_start[4] = {0, 4, 2, 1};
+        static const int interlace_step[4] = {8, 8, 4, 2};
+        int16_t prefix[4096];
+        uint8_t suffix[4096];
+        uint8_t stack[4096];
+        int clear = 1 << min_code, eoi = clear + 1;
+        int code_size = min_code + 1, next_code = eoi + 1;
+        int prev = -1;
+        uint8_t prev_first = 0;
+        long px = 0, total = (long)iw * ih;
+        int row = 0, pass = 0;
+        bool interlaced = (packed & 0x40) != 0;
+        size_t bitpos = 0;
+        /* Sub-block reader state. */
+        size_t sub_left = 0;
+        bool done = false, bad = false;
+        while (!done && !bad && px < total) {
+            /* Read one code, LSB-first across sub-blocks. */
+            int code = 0, bits = 0;
+            while (bits < code_size) {
+                if (sub_left == 0) {
+                    if (pos >= len) { bad = true; break; }
+                    sub_left = data[pos++];
+                    if (sub_left == 0) { done = true; break; }
+                    if (pos + sub_left > len) { bad = true; break; }
+                }
+                size_t byte_i = pos + (bitpos >> 3);
+                if (byte_i >= pos + sub_left) {
+                    pos += sub_left;
+                    sub_left = 0;
+                    bitpos = 0;
+                    continue;
+                }
+                int bit = (data[byte_i] >> (bitpos & 7)) & 1;
+                code |= bit << bits++;
+                bitpos++;
+                if ((bitpos >> 3) >= sub_left) {
+                    pos += sub_left;
+                    sub_left = 0;
+                    bitpos = 0;
+                }
+            }
+            if (done || bad) break;
+            if (code == clear) {
+                code_size = min_code + 1;
+                next_code = eoi + 1;
+                prev = -1;
+                continue;
+            }
+            if (code == eoi) break;
+            int sp = 0, cur = code;
+            if (cur > next_code || (cur == next_code && prev < 0)) {
+                bad = true;
+                break;
+            }
+            if (cur == next_code) {
+                if (sp >= 4096) { bad = true; break; }
+                stack[sp++] = prev_first;
+                cur = prev;
+            }
+            while (cur >= clear) {
+                if (sp >= 4096 || cur >= 4096) { bad = true; break; }
+                stack[sp++] = suffix[cur];
+                cur = prefix[cur];
+            }
+            if (bad || cur < 0 || cur >= 256) { bad = true; break; }
+            stack[sp++] = (uint8_t)cur;
+            prev_first = (uint8_t)cur;
+            if (prev >= 0 && next_code < 4096) {
+                prefix[next_code] = (int16_t)prev;
+                suffix[next_code] = prev_first;
+                next_code++;
+                if (next_code >= (1 << code_size) && code_size < 12)
+                    code_size++;
+            }
+            prev = code;
+            while (sp > 0 && px < total) {
+                uint8_t idx = stack[--sp];
+                int x = (int)(px % iw);
+                int y = interlaced ? row : (int)(px / iw);
+                if (idx != trans && idx < pal_n) {
+                    const uint8_t *rgb = pal + idx * 3;
+                    int v = (rgb[0] * 77 + rgb[1] * 150 + rgb[2] * 29) >> 8;
+                    int rx = rot ? y : x;
+                    int ry = rot ? (ih - 1 - x) : y;
+                    int dx = ox + rx * dw / rw;
+                    int dy = oy + ry * dh / rh;
+                    if (dx >= 0 && dx < W && dy >= 0 && dy < H) {
+                        sums[dy * W + dx] += (uint32_t)v;
+                        if (counts[dy * W + dx] < 65535)
+                            counts[dy * W + dx]++;
+                    }
+                }
+                px++;
+                if (interlaced && px % iw == 0 && px < total) {
+                    row += interlace_step[pass];
+                    if (row >= ih && pass < 3) {
+                        pass++;
+                        row = interlace_start[pass];
+                    }
+                }
+            }
+        }
+        if (bad || px < total) return false;
+        for (int i = 0; i < W * H; i++)
+            if (counts[i]) gray[i] = (uint8_t)(sums[i] / counts[i]);
+        return true;
+    }
+    return false;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
@@ -1048,14 +1256,14 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
      * non-interlaced-PNG only, so anything else is title + alt.
      * 256 KB of head puts the SOF within reach even past a fat EXIF
      * block; a JPEG still unproven after that is not kept. */
-    uint8_t *head = heap_caps_malloc(262144, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     picco_md_img_t img = PICCO_MD_IMG_UNKNOWN;
     bool gif = false, webp = false;
     bool sniffed = false;
     if (head) {
         FILE *hf = fopen(part, "rb");
         if (hf) {
-            size_t n = fread(head, 1, 262144, hf);
+            size_t n = fread(head, 1, 65536, hf);
             sniffed = n > 0;
             fclose(hf);
             gif = n >= 4 && memcmp(head, "GIF8", 4) == 0;
@@ -1075,7 +1283,7 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
         return -1;
     }
     bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
-                     img == PICCO_MD_IMG_PNG_INTERLACED; /* Adam7 ok */
+                     img == PICCO_MD_IMG_PNG_INTERLACED || gif;
     if (!decodable) {
         remove(part);
         comics_err(err, err_cap,
@@ -1083,7 +1291,6 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
                        ? "Progressive JPEG - can't show this one"
                    : img == PICCO_MD_IMG_PNG_INTERLACED
                        ? "Interlaced PNG - can't show this one"
-                   : gif ? "GIF - can't show this one"
                    : webp ? "WebP - can't show this one"
                        : "Image format the Picco can't show");
         return 1;
@@ -1091,8 +1298,9 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     /* Name it for what it is, not what the URL claimed. */
     {
         char *dot = strrchr(dest, '.');
-        const char *real_ext = (img == PICCO_MD_IMG_PNG ||
-                                img == PICCO_MD_IMG_PNG_INTERLACED)
+        const char *real_ext = gif ? ".gif"
+                               : (img == PICCO_MD_IMG_PNG ||
+                                  img == PICCO_MD_IMG_PNG_INTERLACED)
                                    ? ".png" : ".jpg";
         if (!dot || strlcpy(dot, real_ext, dest_cap - (size_t)(dot - dest)) >=
                         dest_cap - (size_t)(dot - dest)) {
@@ -1289,11 +1497,12 @@ void picco_comics_mark_bad(int num, const char *reason)
         /* .bak/.part too: cached_image restores a parked .bak
          * when the canonical name is missing, which would
          * resurrect the undecodable image past the .bad check. */
-        static const char *const exts[9] = {
-            "png", "jpg", "jpeg", "png.bak", "jpg.bak", "jpeg.bak",
-            "png.part", "jpg.part", "jpeg.part"};
+        static const char *const exts[12] = {
+            "png", "jpg", "jpeg", "gif", "png.bak", "jpg.bak",
+            "jpeg.bak", "gif.bak", "png.part", "jpg.part",
+            "jpeg.part", "gif.part"};
         char path[96];
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 12; i++) {
             snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
                      num, exts[i]);
             remove(path);
@@ -1313,12 +1522,12 @@ void picco_comics_mark_bad(int num, const char *reason)
  * png > jpg > jpeg probe order. Caller holds the comics mutex. */
 static bool cached_image(int num, char *out, size_t cap)
 {
-    static const char *const exts[3] = {"png", "jpg", "jpeg"};
-    char paths[3][96];
-    bool have[3] = {false, false, false};
+    static const char *const exts[4] = {"png", "jpg", "jpeg", "gif"};
+    char paths[4][96];
+    bool have[4] = {false, false, false, false};
     int best = -1;
     time_t best_mtime = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         snprintf(paths[i], sizeof(paths[i]),
                  PICCO_COMICS_DIR "/%d.%s", num, exts[i]);
         restore_bak(paths[i]);
@@ -1334,7 +1543,7 @@ static bool cached_image(int num, char *out, size_t cap)
     }
     if (best < 0) return false;
     if (strlcpy(out, paths[best], cap) >= cap) return false;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (have[i] && i != best) remove(paths[i]);
     return true;
 }
@@ -1477,12 +1686,12 @@ static void prune_cache(int keep_num, bool latest_fetch)
         char path[96];
         /* Swap/download leftovers too, or a .bak resurrects the
          * pruned comic on its next probe. */
-        static const char *const exts[15] = {
-            "png", "jpg", "jpeg", "json", "bad",
-            "png.bak", "jpg.bak", "jpeg.bak", "json.bak", "bad.bak",
-            "png.part", "jpg.part", "jpeg.part", "json.part",
-            "bad.part"};
-        for (int k = 0; k < 15; k++) {
+        static const char *const exts[18] = {
+            "png", "jpg", "jpeg", "gif", "json", "bad",
+            "png.bak", "jpg.bak", "jpeg.bak", "gif.bak", "json.bak",
+            "bad.bak", "png.part", "jpg.part", "jpeg.part", "gif.part",
+            "json.part", "bad.part"};
+        for (int k = 0; k < 18; k++) {
             snprintf(path, sizeof(path), PICCO_COMICS_DIR "/%d.%s",
                      nums[victim], exts[k]);
             remove(path);
@@ -1640,22 +1849,21 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
         return PICCO_COMIC_RENDER_TRANSIENT;   /* SD hiccup: keep the cache */
     if (size > COMICS_IMG_MAX)
         return PICCO_COMIC_RENDER_UNDECODABLE;   /* deterministically too big */
-    /* A PNG streams from SD (picco_fmt_png_file_sized): loading a
-     * multi-MB xkcd PNG whole beside the decode buffers OOM-failed
-     * strips the folder-manga path shows fine. JPEGs still load. */
-    bool is_png = false;
+    /* PNG/JPEG stream from SD; GIF (GoComics) decodes LZW into
+     * fitted gray. Nothing loads a multi-MB strip whole beside the
+     * decode buffers — that OOMed Garfield (Harry 2026-12-22). */
+    bool is_png = false, is_gif = false;
     {
         FILE *hf = fopen(img_path, "rb");
-        uint8_t sig[8];
+        uint8_t sig[8] = {0};
         if (hf) {
-            is_png = fread(sig, 1, 8, hf) == 8 &&
+            size_t n = fread(sig, 1, 8, hf);
+            is_png = n == 8 &&
                      memcmp(sig, "\x89PNG\r\n\x1a\n", 8) == 0;
+            is_gif = n >= 4 && memcmp(sig, "GIF8", 4) == 0;
             fclose(hf);
         }
     }
-    uint8_t *img = is_png ? NULL
-                          : heap_caps_malloc((size_t)size,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const bool zoom = cx >= 0 && cy >= 0;
     const int dw = zoom ? w * 2 : w, dh = zoom ? h * 2 : h;
     uint8_t *gray = heap_caps_malloc((size_t)dw * dh,
@@ -1664,55 +1872,76 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t *e1 = heap_caps_calloc(w + 2, sizeof(int16_t),
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    picco_comic_render_t rc = PICCO_COMIC_RENDER_TRANSIENT;   /* OOM until proven otherwise */
-    if ((img || is_png) && gray && e0 && e1) {
-        bool read_ok = is_png;
-        if (!is_png) {
-            FILE *f = fopen(img_path, "rb");
-            read_ok = f && fread(img, 1, (size_t)size, f) == (size_t)size;
-            if (f) fclose(f);
-        }
-        if (read_ok) {
-            esp_err_t derr = is_png
-                                 ? picco_fmt_png_file_sized(img_path, gray, dw, dh)
-                                 : picco_fmt_image_sized(img, (size_t)size, gray, dw, dh);
-            if (derr != ESP_OK) {
-                rc = PICCO_COMIC_RENDER_UNDECODABLE;
-            } else { /* Floyd-Steinberg, same as the manga page dither */
-                int bpr = (w + 7) / 8;
-                memset(bw1, 0, (size_t)bpr * h);
-                /* Zoom: crop the w x h window centred on the finger
-                 * (permille of the fitted comic), clamped in-frame. */
-                int ox = 0, oy = 0;
-                if (zoom) {
-                    ox = cx * dw / 1000 - w / 2;
-                    oy = cy * dh / 1000 - h / 2;
-                    if (ox < 0) ox = 0;
-                    if (oy < 0) oy = 0;
-                    if (ox > dw - w) ox = dw - w;
-                    if (oy > dh - h) oy = dh - h;
+    picco_comic_render_t rc = PICCO_COMIC_RENDER_TRANSIENT;
+    if (gray && e0 && e1) {
+        esp_err_t derr;
+        if (is_png) {
+            derr = picco_fmt_png_file_sized(img_path, gray, dw, dh);
+        } else if (is_gif) {
+            /* GIF bytes + box-average scratch, PSRAM. A strip past
+             * 2 MB is not a strip: undecodable, not OOM-blank. */
+            derr = ESP_FAIL;
+            if (size <= 2 * 1024 * 1024) {
+                uint8_t *img = heap_caps_malloc(
+                    (size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                uint32_t *sums = heap_caps_malloc(
+                    (size_t)dw * dh * sizeof(uint32_t),
+                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                uint16_t *counts = heap_caps_malloc(
+                    (size_t)dw * dh * sizeof(uint16_t),
+                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!img || !sums || !counts) derr = ESP_ERR_NO_MEM;
+                else {
+                    FILE *f = fopen(img_path, "rb");
+                    bool read_ok = f &&
+                        fread(img, 1, (size_t)size, f) == (size_t)size;
+                    if (f) fclose(f);
+                    if (!read_ok) derr = ESP_ERR_NO_MEM;
+                    else if (picco_comics_gif_gray(img, (size_t)size,
+                                                   gray, dw, dh,
+                                                   sums, counts))
+                        derr = ESP_OK;
                 }
-                for (int y = 0; y < h; y++) {
-                    memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
-                    for (int x = 0; x < w; x++) {
-                        int v = gray[(y + oy) * dw + (x + ox)] + e0[x + 1];
-                        int out = v < 128 ? 0 : 255;
-                        if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
-                        int q = v - out;
-                        e0[x + 2] += (int16_t)(q * 7 / 16);
-                        e1[x] += (int16_t)(q * 3 / 16);
-                        e1[x + 1] += (int16_t)(q * 5 / 16);
-                        e1[x + 2] += (int16_t)(q / 16);
-                    }
-                    int16_t *t = e0; e0 = e1; e1 = t;
-                }
-                rc = PICCO_COMIC_RENDER_OK;
+                free(img);
+                free(sums);
+                free(counts);
             }
+        } else {
+            derr = picco_fmt_jpeg_file_sized(img_path, gray, dw, dh);
         }
-        /* Short fread / fopen failure stays TRANSIENT: the cached
-         * image is kept and a revisit retries instead of .bad. */
+        if (derr == ESP_ERR_NO_MEM) {
+            rc = PICCO_COMIC_RENDER_TRANSIENT;   /* retry, never .bad */
+        } else if (derr != ESP_OK) {
+            rc = PICCO_COMIC_RENDER_UNDECODABLE;
+        } else { /* Floyd-Steinberg, same as the manga page dither */
+            int bpr = (w + 7) / 8;
+            memset(bw1, 0, (size_t)bpr * h);
+            int ox = 0, oy = 0;
+            if (zoom) {
+                ox = cx * dw / 1000 - w / 2;
+                oy = cy * dh / 1000 - h / 2;
+                if (ox < 0) ox = 0;
+                if (oy < 0) oy = 0;
+                if (ox > dw - w) ox = dw - w;
+                if (oy > dh - h) oy = dh - h;
+            }
+            for (int y = 0; y < h; y++) {
+                memset(e1, 0, (size_t)(w + 2) * sizeof(int16_t));
+                for (int x = 0; x < w; x++) {
+                    int v = gray[(y + oy) * dw + (x + ox)] + e0[x + 1];
+                    int out = v < 128 ? 0 : 255;
+                    if (!out) bw1[y * bpr + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
+                    int q = v - out;
+                    e0[x + 2] += (int16_t)(q * 7 / 16);
+                    e1[x] += (int16_t)(q * 3 / 16);
+                    e1[x + 1] += (int16_t)(q * 5 / 16);
+                    e1[x + 2] += (int16_t)(q / 16);
+                }
+                int16_t *t = e0; e0 = e1; e1 = t;
+            }
+            rc = PICCO_COMIC_RENDER_OK;
+        }
     }
-    free(img);
     free(gray);
     free(e0);
     free(e1);
@@ -1839,12 +2068,12 @@ static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
         if (!dot) { remove(path); continue; }
         /* Swap leftovers too, or a .bak resurrects the pruned
          * strip's title/image on a later read. */
-        static const char *const exts[15] = {
-            ".png", ".jpg", ".jpeg", ".txt",
-            ".png.bak", ".jpg.bak", ".jpeg.bak", ".txt.bak",
-            ".png.part", ".jpg.part", ".jpeg.part", ".txt.part",
-            ".bad", ".bad.bak", ".bad.part"};
-        for (int k = 0; k < 15; k++) {
+        static const char *const exts[18] = {
+            ".png", ".jpg", ".jpeg", ".gif", ".txt",
+            ".png.bak", ".jpg.bak", ".jpeg.bak", ".gif.bak", ".txt.bak",
+            ".png.part", ".jpg.part", ".jpeg.part", ".gif.part",
+            ".txt.part", ".bad", ".bad.bak", ".bad.part"};
+        for (int k = 0; k < 18; k++) {
             strlcpy(dot, exts[k], sizeof(path) - (size_t)(dot - path));
             remove(path);
         }
@@ -2061,8 +2290,8 @@ static int64_t s_feed_manifest_at;
 static bool feed_cached_image(const char *dir, const char *stem,
                               char *out, size_t cap)
 {
-    static const char *const exts[3] = {"png", "jpg", "jpeg"};
-    for (int i = 0; i < 3; i++) {
+    static const char *const exts[4] = {"png", "jpg", "jpeg", "gif"};
+    for (int i = 0; i < 4; i++) {
         if (snprintf(out, cap, "%s/%s.%s", dir, stem, exts[i]) >=
                 (int)cap)
             return false;
@@ -2426,11 +2655,12 @@ void picco_feed_comic_mark_bad(int feed, const char *img_path,
          * the undecodable strip past the .bad check. Sidecar
          * stays: harmless without an image, and the manifest
          * stem still resolves for Older/Newer stepping. */
-        static const char *const exts[9] = {
-            "png", "jpg", "jpeg", "png.bak", "jpg.bak", "jpeg.bak",
-            "png.part", "jpg.part", "jpeg.part"};
+        static const char *const exts[12] = {
+            "png", "jpg", "jpeg", "gif", "png.bak", "jpg.bak",
+            "jpeg.bak", "gif.bak", "png.part", "jpg.part",
+            "jpeg.part", "gif.part"};
         char path[160];
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 12; i++) {
             snprintf(path, sizeof(path), "%s/%s.%s", dir, stem, exts[i]);
             remove(path);
         }

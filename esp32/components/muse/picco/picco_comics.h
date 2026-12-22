@@ -171,9 +171,16 @@ int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
 bool picco_comics_og_image(const char *html, char *out, size_t cap);
 
 /* Make a feed/page image URL device-friendly in place: http ->
- * https, GoComics width=2800 -> width=1200 (bandwidth/decode),
+ * https, optimizer width capped 720 / quality 70 (bandwidth/decode),
  * Wix enc_avif dropped (the Picco can't decode AVIF). Pure. */
 void picco_comics_img_url_fix(char *url, size_t cap);
+
+/* GIF first frame fitted into gray[W*H] (box-averaged, landscape
+ * rotated like the JPEG/PNG render). sums/counts are caller scratch
+ * of W*H each. Pure, host-tested. */
+bool picco_comics_gif_gray(const uint8_t *data, size_t len,
+                           uint8_t *gray, int W, int H,
+                           uint32_t *sums, uint16_t *counts);
 
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */

@@ -98,6 +98,8 @@ esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, i
 /* PNG page streamed from SD (no whole-file copy: big manga PNGs
  * OOMed PSRAM beside the decode buffers). Adam7 supported. */
 esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H);
+/* JPEG streamed from SD (no whole-file copy). Baseline only. */
+esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray, int W, int H);
 esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H);
 
 /* CBZ comic/manga archives */
