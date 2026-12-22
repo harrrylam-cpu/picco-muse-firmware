@@ -795,7 +795,9 @@ static const MdPreset MD_PRESETS[15] = {
 };
 static char s_md_series_title[96];
 static EXT_RAM_BSS_ATTR bool s_md_adult;  /* 18+ mode: search/chapters stay adult-rated */
-static EXT_RAM_BSS_ATTR bool s_md_list_adult;  /* cached list's rating */
+/* Cached list scope: 0 normal, 1 adult, 2 follows (all ratings).
+ * Follows must never pose as a normal list (adult leak) or vice versa. */
+static EXT_RAM_BSS_ATTR int s_md_list_scope;
 static bool s_md_busy = false;
 static volatile bool s_md_downloading = false;  /* a chapter download runs */
 static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to stop */
@@ -6447,7 +6449,7 @@ static void md_worker(void *arg)
                                       MD_SERIES_MAX, err, sizeof(err));
         if (n < 0) {
             if (s_md_series_count > 0 &&
-                s_md_list_adult == job->adult)
+                s_md_list_scope == (job->follows ? 2 : job->adult ? 1 : 0))
                 snprintf(s_md_status, sizeof(s_md_status),
                          "Cached list - %.80s",
                          err[0] ? err : "MangaDex unreachable");
@@ -6460,13 +6462,14 @@ static void md_worker(void *arg)
             memcpy(s_md_series, tmp,
                    (size_t)n * sizeof(picco_md_series_t));
             s_md_series_count = n;
-            s_md_list_adult = job->adult;
+            s_md_list_scope = job->follows ? 2 : job->adult ? 1 : 0;
             if (n == 0)
                 strlcpy(s_md_status,
                         job->follows
                             ? "No followed series with recent English chapters"
                             : "No series found (English chapters only)",
                         sizeof(s_md_status));
+            else if (err[0]) strlcpy(s_md_status, err, sizeof(s_md_status));
             else snprintf(s_md_status, sizeof(s_md_status),
                           "%d series - tap one for its English chapters", n);
         }
@@ -6533,7 +6536,7 @@ static void start_md_job(MdJob *job, const char *status_msg)
             s_md_chapter_count = 0;
             strlcpy(s_md_series_title, job->series_title,
                     sizeof(s_md_series_title));
-        } else if (s_md_list_adult != job->adult) {
+        } else if (s_md_list_scope != (job->follows ? 2 : job->adult ? 1 : 0)) {
             s_md_series_count = 0;  /* never show 18+ under normal */
         } /* else keep cached list visible while fetching */
     }
@@ -23253,7 +23256,7 @@ static const char *news_body_and_options(const char *reply, bool done,
                                          bool ask_defaults)
 {
     if (!s_news_body)
-        s_news_body = (char *)heap_caps_calloc(1, 16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_news_body = (char *)heap_caps_calloc(1, 40960, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  /* = REPLY_MAX: never truncate a batch mid-article */
     s_news_option_count = 0;
     if (!s_news_body) return reply;
     const char *opt = nullptr;
@@ -23264,7 +23267,7 @@ static const char *news_body_and_options(const char *reply, bool done,
         }
     }
     size_t body_len = opt ? (size_t)(opt - reply) : strlen(reply);
-    if (body_len > 16383) body_len = picco_news_utf8_fit(reply, 16383);
+    if (body_len > 40959) body_len = picco_news_utf8_fit(reply, 40959);
     memcpy(s_news_body, reply, body_len);
     s_news_body[body_len] = '\0';
     if (opt) {

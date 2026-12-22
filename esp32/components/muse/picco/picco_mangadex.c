@@ -1330,8 +1330,15 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
     }
     cJSON_Delete(root);
     scanned += raw;
-    if (!picco_md_follows_more(n, max_out, raw, 50, scanned, total))
+    if (!picco_md_follows_more(n, max_out, raw, 50, scanned, total)) {
+        /* Scan cap stopped us with feed remaining: say partial, not
+         * complete (a mass-upload can hide followed series). */
+        if (n < max_out && raw == 50 &&
+            scanned >= PICCO_MD_FOLLOWS_SCAN_MAX &&
+            (total < 0 || scanned < (size_t)total))
+            md_err(err, err_cap, "Partial list - newest shown");
         break;
+    }
     }
     ESP_LOGI(MD_TAG, "follows: %u series (%u chapters scanned)",
              (unsigned)n, (unsigned)scanned);

@@ -2386,7 +2386,9 @@ class SuggNoRepeatTest(unittest.TestCase):
 class MangaDexCacheTest(unittest.TestCase):
     def test_cached_list_and_small_tls_buffers(self):
         self.assertIn("Cached list -", UI)
-        self.assertIn("s_md_list_adult", UI)
+        self.assertIn("s_md_list_scope", UI)
+        self.assertIn("job->follows ? 2 : job->adult ? 1 : 0", UI)
+        self.assertNotIn("s_md_list_adult", UI)
         md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
         self.assertIn(".buffer_size_tx = 2048", md)
 
