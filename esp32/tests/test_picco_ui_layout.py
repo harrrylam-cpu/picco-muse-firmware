@@ -2310,3 +2310,10 @@ def test_book_open_covers_yield_and_retry():
     assert "cover_queue_purge();" in src.split("start_open_job")[1][:600]
     assert "book open retry" in src
     assert "Couldn't open this one (%s)" in src
+
+class BundleATest(unittest.TestCase):
+    def test_chips_gone_type_40_weather14(self):
+        self.assertNotIn("Recent strip (Harry)", UI)
+        self.assertIn("100, 40", UI)
+        self.assertIn("14-day hi/lo", UI)
+        self.assertIn("weather_preload_start", UI)

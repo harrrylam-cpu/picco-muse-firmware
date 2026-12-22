@@ -1685,7 +1685,7 @@ function weatherText_(p) {
       '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m' +
       '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max' +
       '&hourly=temperature_2m,precipitation_probability' +
-      '&timezone=auto&forecast_days=7';
+      '&timezone=auto&forecast_days=14';
   try {
     const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     if (r.getResponseCode() !== 200) return city + '\n\nThe weather service didn\'t answer (' + r.getResponseCode() + ').';
@@ -1711,7 +1711,7 @@ function weatherText_(p) {
     if (d.sunrise && d.sunrise[0] && d.sunset && d.sunset[0])
       lines.push('Sunrise ' + String(d.sunrise[0]).slice(11) + ', sunset ' + String(d.sunset[0]).slice(11));
     lines.push('');
-    for (let i = 0; i < d.time.length; i++) {
+    for (let i = 0; i < Math.min(7, d.time.length); i++) {
       if (d.temperature_2m_max[i] == null || d.temperature_2m_min[i] == null) continue;
       const day = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' :
           Utilities.formatDate(new Date(d.time[i] + 'T12:00:00'), Session.getScriptTimeZone(), 'EEEE');
@@ -1722,7 +1722,7 @@ function weatherText_(p) {
     }
     lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'));
     /* Machine lines for the Picco graphs (hidden from text):
-     * next 24h temps + precip probability, 7-day hi/lo, UV. */
+     * next 24h temps + precip probability, 14-day hi/lo, UV. */
     try {
       const nowH = new Date().getHours();
       const ht = [], hp = [];

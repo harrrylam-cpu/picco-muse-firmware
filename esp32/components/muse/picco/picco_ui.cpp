@@ -8425,7 +8425,7 @@ static void render_home(Screen &screen)
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
-        const int th = 108;
+        const int th = 114;  /* chips row gone: grid fills to strip */
         const int *order = home_order_snapshot();   /* snapshot: no reshuffle while viewing */
         /* Empty shelves auto-hide (Harry cleanup): Books/Manga with
          * a scanned zero leave the grid; the rest close ranks. */
@@ -8480,48 +8480,7 @@ static void render_home(Screen &screen)
         }
     }
 
-    /* Recent strip (Harry): last 4 destinations, one tap each.
-     * Falls back to dash's daily note before any history exists. */
-    recent_load();
-    if (s_recent[0].kind) {
-        const int gap = 6;
-        const int bw = (g_w - 28 - 3 * gap) / 4;
-        for (int k = 0; k < 4 && s_recent[k].kind; k++) {
-            Rect r{(int16_t)(14 + k * (bw + gap)), 622, (int16_t)bw, 28};
-            t.stroke(r, Paint::solid(Color::Black), 2, 14);
-            char lab[32];
-            ellipsize_to(lab, sizeof(lab), FONT_M14,
-                         s_recent[k].label[0] ? s_recent[k].label : "Recent",
-                         bw - 12);
-            draw_text_centered(r.x + bw / 2, r.y + 5, FONT_M14, lab);
-            screen.frame().hit(r, (freeink::ui::ActionId)(
-                                      ACT_PICCO_RECENT_BASE + k));
-        }
-    } else {
-        static const char *const NOTES[] = {
-            "dash: one chapter, then the world.",
-            "dash: read fast, sleep slow.",
-            "dash: the briefing can wait. this page can't.",
-            "dash: new pages smell like rain in Vancouver.",
-            "dash: you + a book = a good day.",
-            "dash: I synced everything. you're welcome.",
-            "dash: five more minutes of reading. deal?",
-            "dash: I updated myself. no cables were harmed.",
-            "dash: Gantz won't read itself. sadly.",
-            "dash: full brightness, full heart.",
-        };
-        time_t now = time(NULL);
-        struct tm tmv;
-        localtime_r(&now, &tmv);
-        /* Pre-NTP the RTC sits in 1970: its day-of-year rotated the
-         * note by a meaningless date. Pin the first note instead. */
-        int note = tmv.tm_year + 1900 >= 2025
-                       ? ((tmv.tm_yday % 10) + 10) % 10 : 0;
-        char nbuf[64];
-        ellipsize_to(nbuf, sizeof(nbuf), FONT_M14, NOTES[note], g_w - 28);
-        draw_text_centered(g_w / 2, 630, FONT_M14, nbuf, Color::DarkGray);
-    }
-
+    /* Shortcut chips row removed (Harry 21:33: extra duplicate). */
     /* Bottom strip (Harry cleanup): Connect Settings Sync Search
      * Sleep. Updates moved to Control Center. */
     {
@@ -11285,6 +11244,7 @@ static void render_app(Screen &screen)
              * a dash snark line below. Cached text = offline. */
             static EXT_RAM_BSS_ATTR char wbuf[4096];
             int hourly[24], precip[24], nh = 0, np = 0;
+            int daily_hi[14], daily_lo[14], ndh = 0, ndl = 0;
             {
                 size_t o = 0;
                 const char *p = text;
@@ -11297,14 +11257,16 @@ static void render_app(Screen &screen)
                         dst = hourly; cnt = &nh; machine = true;
                     } else if (ln > 7 && !strncmp(p, "PRECIP ", 7)) {
                         dst = precip; cnt = &np; machine = true;
-                    } else if ((ln > 8 && !strncmp(p, "DAILYHI ", 8)) ||
-                               (ln > 8 && !strncmp(p, "DAILYLO ", 8)) ||
-                               (ln > 3 && !strncmp(p, "UV ", 3))) {
+                    } else if (ln > 8 && !strncmp(p, "DAILYHI ", 8)) {
+                        dst = daily_hi; cnt = &ndh; machine = true;
+                    } else if (ln > 8 && !strncmp(p, "DAILYLO ", 8)) {
+                        dst = daily_lo; cnt = &ndl; machine = true;
+                    } else if (ln > 3 && !strncmp(p, "UV ", 3)) {
                         machine = true;
                     }
                     if (dst) {
-                        const char *q = p + 7;
-                        while (*q && q < p + ln && *cnt < 24) {
+                        const char *q = p + (dst == hourly || dst == precip ? 7 : 8);
+                        while (*q && q < p + ln && *cnt < (dst == hourly || dst == precip ? 24 : 14)) {
                             char *end = nullptr;
                             long v = strtol(q, &end, 10);
                             if (end == q) break;
@@ -11386,6 +11348,34 @@ static void render_app(Screen &screen)
                 draw_text(gx, gy + gh + 6, FONT_M14, lbl,
                           Color::DarkGray);
             }
+            /* 14-day hi/lo bars (Harry); old payloads show 7. */
+            int nd = ndh < ndl ? ndh : ndl;
+            if (nd >= 4) {
+                auto &t = screen.frame().target();
+                const int gx = 30, gw = g_w - 60;
+                const int gy = wy + 196, gh = 64;
+                char lbl[48];
+                snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
+                draw_text(18, wy + 172, FONT_M14, lbl, Color::DarkGray);
+                int dmin = daily_lo[0], dmax = daily_hi[0];
+                for (int i = 0; i < nd; i++) {
+                    if (daily_lo[i] < dmin) dmin = daily_lo[i];
+                    if (daily_hi[i] > dmax) dmax = daily_hi[i];
+                }
+                if (dmax - dmin < 4) { dmax += 2; dmin -= 2; }
+                int bw = gw / nd;
+                for (int i = 0; i < nd; i++) {
+                    int y1 = gy + gh - (daily_hi[i] - dmin) * gh / (dmax - dmin);
+                    int y2 = gy + gh - (daily_lo[i] - dmin) * gh / (dmax - dmin);
+                    if (y2 - y1 < 4) y2 = y1 + 4;
+                    t.fill(Rect{(int16_t)(gx + i * bw + 2), (int16_t)y1,
+                                (int16_t)(bw > 6 ? bw - 4 : bw),
+                                (int16_t)(y2 - y1)},
+                           Paint::solid(i == 0 ? Color::Black : Color::DarkGray));
+                }
+                snprintf(lbl, sizeof(lbl), "%dC .. %dC", dmin, dmax);
+                draw_text(gx, gy + gh + 6, FONT_M14, lbl, Color::DarkGray);
+            }
         }
         else if (!st.busy)
             draw_wrapped(30, 140, g_w - 60, FONT_M16,
@@ -11406,10 +11396,10 @@ static void render_app(Screen &screen)
         }
         if (dash_buf[0]) {
             auto &t = screen.frame().target();
-            t.fill(Rect{18, (int16_t)(wy + 8), (int16_t)(g_w - 36), 2},
+            t.fill(Rect{18, (int16_t)(wy + 292), (int16_t)(g_w - 36), 2},
                    Paint::solid(Color::Black));
-            draw_text(18, wy + 16, FONT_M14, "Dashboard", Color::DarkGray);
-            draw_page(18, wy + 42, g_w - 36, FONT_M16, dash_buf, 8, 6);
+            draw_text(18, wy + 300, FONT_M14, "Dashboard", Color::DarkGray);
+            draw_page(18, wy + 326, g_w - 36, FONT_M16, dash_buf, 2, 6);
         }
     } else {
         draw_wrapped(30, 200, g_w - 60, FONT_M16, "This app type isn't supported by this firmware yet. Check for an update.", 4, 6, true);
@@ -23500,7 +23490,7 @@ static void render_muse_chat(Screen &screen)
     if (!s_news_mode)
         /* Ask had a keyboard target + handler but no button ever
          * rendered it: typed questions were unreachable from here. */
-        draw_button(screen, Rect{(int16_t)(g_w - 114), 58, 100, 36},
+        draw_button(screen, Rect{(int16_t)(g_w - 114), 54, 100, 40},
                     "Type", ACT_PICCO_MUSE_TYPE);
     if (two_min) {
         char lbl[40];
@@ -52006,6 +51996,34 @@ static bool offline_comics_start(void)
     }
     return true;
 }
+
+/* Weather preload (Harry: preloaded like Dash News): quiet wake
+ * refreshes cached weather when >2 h old, plugged/>50% policy is
+ * the quiet wake's own gate. Vancouver hardcoded. */
+static bool weather_preload_start(void)
+{
+    struct stat st;
+    if (stat("/sdcard/store/weather.txt", &st) == 0 &&
+        time(nullptr) - st.st_mtime < 2 * 3600)
+        return false;
+    char gas[256] = {0}, token[128] = {0};
+    picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));
+    if (!gas[0] || !token[0] || heavy_busy_what()) return false;
+    char token_q[128 * 3]; size_t ti = 0;
+    for (const char *q = token; *q && ti + 4 < sizeof(token_q); q++) {
+        unsigned char ch = (unsigned char)*q;
+        if ((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||
+            ch=='-'||ch=='_'||ch=='.'||ch=='~')
+            token_q[ti++] = (char)ch;
+        else { snprintf(token_q+ti, sizeof(token_q)-ti, "%%%02X", ch); ti += 3; }
+    }
+    token_q[ti] = '\0';
+    int wn = snprintf(s_weather_url, sizeof(s_weather_url),
+                      "%s%saction=weather&token=%s&lat=49.280&lon=-123.120&city=Vancouver",
+                      gas, strchr(gas, '?') ? "&" : "?", token_q);
+    if (wn < 0 || wn >= (int)sizeof(s_weather_url)) return false;
+    return picco_store_fetch_text_start_as(s_weather_url, "weather") == ESP_OK;
+}
 /* Dash News sleep preload (Harry: prompt dash automatically,
  * ~100 latest-first ready for a 2-minute session). Rides the
  * existing quiet wake after sync/briefing/comics/cards, before
@@ -52236,6 +52254,7 @@ static bool quiet_sync_step(void)
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
+        weather_preload_start();   /* cached-first Weather, Harry */
         /* Wait out comics AND the briefing just started: falling
          * through when comics couldn't start (briefing holds the
          * heavy slot) used to start OTA flash writes on top of the
