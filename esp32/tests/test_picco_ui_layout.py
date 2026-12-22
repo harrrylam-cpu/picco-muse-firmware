@@ -1901,3 +1901,49 @@ class AuditBundle1Test(unittest.TestCase):
                           "news_preload_adopt")
         self.assertLess(due.index("news_load_state()"),
                         due.index("news_themed()"))
+
+
+class SleepClocksTest(unittest.TestCase):
+    """2026-12-21 audit #1/#18: sleep must not kill Timer/Stopwatch/
+    Focus; fullscreen clocks keep Back (+ Lap) reachable."""
+
+    def _slice(self, src, start, end):
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
+    def test_clocks_persist_and_restore(self):
+        self.assertIn("static void clocks_save(void)", UI)
+        self.assertIn("static bool clocks_restore(void)", UI)
+        save = self._slice(UI, "static void clocks_save(void)\n{",
+                           "static bool clocks_restore(void)\n{")
+        for key in ('"clk_timer_end"', '"clk_sw_accum"', '"clk_sw_start"',
+                    '"clk_pomo_phase"', '"clk_pomo_end"'):
+            self.assertIn(key, save)
+        # Saved on the way into sleep, restored at hub start.
+        begin = self._slice(UI, "static void begin_sleep(void)",
+                            "/* Next/previous chapter")
+        self.assertIn("clocks_save()", begin)
+        self.assertIn("clocks_restore()", UI)
+
+    def test_sleep_timer_arms_nearest_clock_expiry(self):
+        arm = self._slice(UI, "static void arm_sleep_timer(void)",
+                          "/* Timer wake:")
+        self.assertIn("clocks_next_wake_us()", arm)
+        # A user-set timer/focus expiry wakes even in preservation
+        # band: the clock candidate is applied after the 50% policy.
+        self.assertLess(arm.index("picco_sleep_wake_minutes"),
+                        arm.index("clocks_next_wake_us()"))
+
+    def test_expired_while_asleep_toasts(self):
+        restore = self._slice(UI, "static bool clocks_restore(void)\n{",
+                              "static uint64_t clocks_next_wake_us(void)\n{")
+        self.assertIn("finished while asleep", restore)
+
+    def test_fullscreen_clock_overlay_back_and_lap(self):
+        self.assertIn("static void draw_clock_overlay", UI)
+        overlay = self._slice(UI, "static void draw_clock_overlay",
+                              "static int64_t stopwatch_us(void)")
+        self.assertIn("ACT_PICCO_BACK", overlay)
+        self.assertIn('"Lap"', overlay)
+        # Both fullscreen surfaces use it (JSON apps + Timer hub).
+        self.assertGreaterEqual(UI.count("draw_clock_overlay(screen"), 3)

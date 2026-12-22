@@ -2416,6 +2416,9 @@ static void open_says(bool restart);
 static void open_puzzle(bool daily);
 static void open_draw(void);
 static void open_pomo(void);
+static void clocks_save(void);
+static bool clocks_restore(void);
+static uint64_t clocks_next_wake_us(void);
 static void open_highlights(void);
 static void open_stats(void);
 static void open_daily(void);
@@ -2844,6 +2847,7 @@ static int s_qr_size = 0;
 static char s_qr_text[256];
 static uint32_t s_pair_seq_seen = 0;
 static int s_timer_left_drawn = -1;
+static EXT_RAM_BSS_ATTR char s_clock_toast[64];   /* expired-while-asleep, shown at boot */
 
 /* Reading settings (NVS "picco_cfg"). */
 struct PiccoCfg {
@@ -8463,7 +8467,8 @@ static void finish_boot(void)
     s_waking = false;
     navigation_changed();
     s_net_hint_at_us = esp_timer_get_time() + 30000000LL;
-    if (!picco_sync_configured()) toast("Drive sync isn't linked: Connect > Google Drive");
+    if (s_clock_toast[0]) { toast(s_clock_toast); s_clock_toast[0] = '\0'; }
+    else if (!picco_sync_configured()) toast("Drive sync isn't linked: Connect > Google Drive");
     if (s_page == HUB_MANGA_READ && s_restore_manga_page >= 0) {
         show_manga_page(s_restore_manga_page);
         s_restore_manga_page = -1;
@@ -10827,6 +10832,19 @@ static void draw_fullscreen_time(Screen &screen, int secs, const char *caption)
     screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, (freeink::ui::ActionId)(ACT_PICCO_APPX_BASE + 34));
 }
 
+/* Fullscreen clock escape hatch (audit #18): the whole-screen tap
+ * stops/pauses, but Back must stay findable and Lap reachable while
+ * the stopwatch runs. Drawn + hit-registered AFTER the whole-screen
+ * hit, so these corners win. lap_id < 0: no Lap button (Timer). */
+static void draw_clock_overlay(Screen &screen, int lap_id)
+{
+    draw_button(screen, Rect{14, 14, 132, 64}, LV_SYMBOL_LEFT " Back",
+                ACT_PICCO_BACK);
+    if (lap_id >= 0)
+        draw_button(screen, Rect{(int16_t)(g_w - 146), 14, 132, 64}, "Lap",
+                    (freeink::ui::ActionId)lap_id);
+}
+
 static int64_t stopwatch_us(void)
 {
     return s_sw_accum_us + (s_sw_start_us ? esp_timer_get_time() - s_sw_start_us : 0);
@@ -10923,6 +10941,7 @@ static void render_app(Screen &screen)
         if (s_timer_end_us) {   /* running: the whole screen, sideways */
             screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
             draw_fullscreen_time(screen, timer_left_s(), "Tap to stop");
+            draw_clock_overlay(screen, -1);
             return;
         }
         char big[16];
@@ -10967,6 +10986,7 @@ static void render_app(Screen &screen)
         if (s_sw_start_us) {   /* running: the whole screen, sideways */
             screen.frame().target().fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
             draw_fullscreen_time(screen, (int)(us / 1000000), "Tap to pause  -  Up: lap");
+            draw_clock_overlay(screen, ACT_PICCO_APPX_BASE + 32);
             return;
         }
         char big[24];
@@ -11160,6 +11180,7 @@ static void apps_key(int key)
             if (s_timer_min < 1) s_timer_min = 1;
             if (s_timer_min > 180) s_timer_min = 180;
         }
+        clocks_save();
         s_timer_left_drawn = -1;
     } else if (strcmp(type, "stopwatch") == 0) {
         if (key == PICCO_KEY_SELECT) {   /* start / pause */
@@ -11171,6 +11192,7 @@ static void apps_key(int key)
                 toast("Lap");
             } else toast("Lap list full - Reset clears");
         }
+        clocks_save();
         s_timer_left_drawn = -1;
     } else if (strcmp(type, "quotes") == 0) {
         int n = app_array_size("lines");
@@ -18094,6 +18116,7 @@ static void pomo_action(int row)
             toast("Reset - fresh tomato");
         }
     }
+    clocks_save();
     request_draw();
 }
 static bool pomo_tick(void)
@@ -18122,6 +18145,7 @@ static bool pomo_tick(void)
     } else if (ev == 2) {
         toast("Break over - focus again?");
     }
+    if (ev != 0) clocks_save();   /* new phase deadline survives sleep */
     /* Advance wherever Harry is; only repaint when the Focus clock
      * is actually on screen (not every second over a book). A phase
      * change toasts, and that toast does repaint. */
@@ -18132,6 +18156,158 @@ static bool pomo_tick(void)
     }
     return ev != 0;
 }
+
+/* ─── Clocks survive sleep (audit #1) ───────────────────────────────
+ * Timer/Stopwatch/Focus were RAM-only esp_timer state: deep sleep
+ * is a reboot, so a 25-min timer + Power/idle-sleep never fired.
+ * Persist wall-clock deadlines to NVS on every mutation and on the
+ * way into sleep; arm_sleep_timer wakes at the nearest expiry (a
+ * user-set alarm, even in the <=50% preservation band - brief wake,
+ * toast, Harry decides); boot restores, and anything that expired
+ * while asleep says so instead of vanishing. Negative deadline =
+ * clock had no valid epoch when saved: value is remaining seconds,
+ * restored as-is (sleep duration unknowable without a clock). */
+static bool epoch_valid(int64_t e) { return e > 1735689600LL; } /* 2025+ */
+
+static void clocks_save(void)
+{
+    int64_t now = (int64_t)time(nullptr);
+    bool valid = epoch_valid(now);
+    int64_t timer_end = 0;
+    if (s_timer_end_us) {
+        int left = timer_left_s();
+        timer_end = valid ? now + left : -(int64_t)left;
+    }
+    int64_t sw_accum_ms = s_sw_accum_us / 1000;
+    int64_t sw_start = 0;
+    if (s_sw_start_us) {
+        if (valid)
+            sw_start = now - (esp_timer_get_time() - s_sw_start_us) / 1000000;
+        else {
+            sw_accum_ms = stopwatch_us() / 1000;
+            sw_start = -1;   /* running, epoch unknown */
+        }
+    }
+    int64_t laps_ms[6];
+    for (int i = 0; i < 6; i++) laps_ms[i] = s_sw_laps[i] / 1000;
+    int64_t pomo_end = 0;
+    if (s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE)
+        pomo_end = valid ? now + s_pomo.remaining_s
+                         : -(int64_t)s_pomo.remaining_s;
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i64(h, "clk_timer_end", timer_end);
+    nvs_set_i32(h, "clk_timer_min", s_timer_min);
+    nvs_set_i64(h, "clk_sw_accum", sw_accum_ms);
+    nvs_set_i64(h, "clk_sw_start", sw_start);
+    nvs_set_i32(h, "clk_sw_lap_n", s_sw_lap_n);
+    nvs_set_blob(h, "clk_sw_laps", laps_ms, sizeof(laps_ms));
+    nvs_set_i32(h, "clk_pomo_phase", s_pomo.phase);
+    nvs_set_i32(h, "clk_pomo_rem", s_pomo.remaining_s);
+    nvs_set_i32(h, "clk_pomo_cyc", s_pomo.cycles);
+    nvs_set_u8(h, "clk_pomo_run", s_pomo.running ? 1 : 0);
+    nvs_set_i64(h, "clk_pomo_end", pomo_end);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+/* Restore at hub start. Returns true when a Timer/Focus expired
+ * while asleep or is due within 2 min (the wake was for it: start
+ * interactively, not as a quiet sync wake). */
+static bool clocks_restore(void)
+{
+    pomo_load();   /* streak + pomo init first; phase applied below */
+    nvs_handle_t h;
+    if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+    int64_t timer_end = 0, sw_accum_ms = 0, sw_start = 0, pomo_end = 0;
+    int32_t timer_min = 0, lap_n = 0, phase = 0, rem = 0, cyc = 0;
+    uint8_t pomo_run = 0;
+    int64_t laps_ms[6] = {};
+    size_t laps_len = sizeof(laps_ms);
+    bool any = nvs_get_i64(h, "clk_timer_end", &timer_end) == ESP_OK;
+    nvs_get_i32(h, "clk_timer_min", &timer_min);
+    nvs_get_i64(h, "clk_sw_accum", &sw_accum_ms);
+    nvs_get_i64(h, "clk_sw_start", &sw_start);
+    nvs_get_i32(h, "clk_sw_lap_n", &lap_n);
+    nvs_get_blob(h, "clk_sw_laps", laps_ms, &laps_len);
+    nvs_get_i32(h, "clk_pomo_phase", &phase);
+    nvs_get_i32(h, "clk_pomo_rem", &rem);
+    nvs_get_i32(h, "clk_pomo_cyc", &cyc);
+    nvs_get_u8(h, "clk_pomo_run", &pomo_run);
+    nvs_get_i64(h, "clk_pomo_end", &pomo_end);
+    nvs_close(h);
+    if (!any) return false;
+    int64_t now = (int64_t)time(nullptr);
+    bool valid = epoch_valid(now);
+    bool due = false;
+    if (timer_min >= 1 && timer_min <= 180) s_timer_min = timer_min;
+    if (timer_end > 0 && valid) {
+        int64_t left = timer_end - now;
+        if (left <= 0) {
+            strlcpy(s_clock_toast, "Timer finished while asleep",
+                    sizeof(s_clock_toast));
+            due = true;
+        } else {
+            s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
+            if (left <= 120) due = true;
+        }
+    } else if (timer_end < 0) {
+        s_timer_end_us = esp_timer_get_time() + (-timer_end) * 1000000LL;
+    }
+    s_sw_accum_us = (sw_accum_ms > 0 ? sw_accum_ms : 0) * 1000;
+    if (sw_start > 0 && valid && now > sw_start) {
+        s_sw_accum_us += (now - sw_start) * 1000000LL;
+        s_sw_start_us = esp_timer_get_time();
+    } else if (sw_start != 0) {
+        s_sw_start_us = esp_timer_get_time();   /* still running */
+    }
+    s_sw_lap_n = lap_n < 0 ? 0 : lap_n > 6 ? 6 : lap_n;
+    for (int i = 0; i < 6; i++) s_sw_laps[i] = laps_ms[i] * 1000;
+    if (phase == PICCO_POMO_FOCUS || phase == PICCO_POMO_BREAK) {
+        s_pomo.phase = phase;
+        s_pomo.cycles = cyc < 0 ? 0 : cyc > 999 ? 999 : cyc;
+        s_pomo.remaining_s = rem < 0 ? 0 : rem > 3599 ? 3599 : rem;
+        s_pomo.running = pomo_run != 0;
+        s_pomo_last_us = esp_timer_get_time();
+        if (s_pomo.running && pomo_end > 0 && valid) {
+            int64_t left = pomo_end - now;
+            if (left <= 0) {
+                /* Advance through the missed transition (XP/streak/
+                 * toast via pomo_tick), leftover carries. */
+                s_pomo_last_us -= (int64_t)(s_pomo.remaining_s - left) *
+                                  1000000LL;
+                pomo_tick();
+                if (!s_clock_toast[0])
+                    strlcpy(s_clock_toast,
+                            "Focus finished while asleep",
+                            sizeof(s_clock_toast));
+                due = true;
+            } else {
+                s_pomo.remaining_s = (int)left;
+                if (left <= 120) due = true;
+            }
+        }
+    }
+    s_timer_left_drawn = -1;
+    s_pomo_shown_s = -1;
+    clocks_save();   /* re-anchor deadlines to this boot's clock */
+    return due;
+}
+
+/* Microseconds until the nearest running Timer/Focus expiry, 0 if
+ * none. Stopwatch never wakes the device (it just keeps counting). */
+static uint64_t clocks_next_wake_us(void)
+{
+    int64_t best_s = 0;
+    if (s_timer_end_us) best_s = timer_left_s();
+    if (s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE &&
+        s_pomo.remaining_s > 0 &&
+        (!best_s || s_pomo.remaining_s < best_s))
+        best_s = s_pomo.remaining_s;
+    if (best_s <= 0) return 0;
+    return (uint64_t)best_s * 1000000ULL;
+}
+
 static void render_pomo(Screen &screen)
 {
     pomo_load();
@@ -18142,6 +18318,7 @@ static void render_pomo(Screen &screen)
         draw_fullscreen_time(screen, timer_left_s(), "Tap to stop");
         screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
+        draw_clock_overlay(screen, -1);
         return;
     }
     if (s_timer_mode == 1 && s_sw_start_us) {
@@ -18151,6 +18328,7 @@ static void render_pomo(Screen &screen)
                              "Tap to pause");
         screen.frame().hit(Rect{0, 0, (int16_t)g_w, (int16_t)g_h},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 3));
+        draw_clock_overlay(screen, ACT_PICCO_ROW_BASE + 4);
         return;
     }
     draw_header(screen, "Timer", true);
@@ -19327,13 +19505,16 @@ static void begin_sleep(void)
     says_save_best();    /* a mid-level best survives the night */
     cantonese_save(); /* XP/streak survive the night */
     stocks_save();    /* portfolio survives the night */
+    clocks_save();    /* Timer/Stopwatch/Focus survive the night */
     pet_flush();      /* throttled tap XP survives the night */
     picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
     news_save_state_flush();   /* deferred news state survives sleep */
     if (s_cfg.sleep == 2 && !picco_ui_sleep_blocked()) {   /* keep the page: e-ink holds it */
         picco_safemode_clean_sleep();   /* clean sleep proves the boot (no-op in safe mode) */
-        picco_sleep_set_timer(0);   /* "keep the page" isn't woken: only Power wakes it */
+        /* "keep the page" isn't woken for sync/news - only Power, or
+         * a Timer/Focus Harry set expiring. */
+        picco_sleep_set_timer(clocks_next_wake_us());
         picco_enter_deep_sleep();
         return;
     }
@@ -48079,6 +48260,7 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
         else s_timer_end_us = 0;
     }
     if (strcmp(app_type(), "timer") == 0) { s_app_idx = s_timer_min; save_app_state(); }
+    clocks_save();
     s_timer_left_drawn = -1;
     request_draw();
 }
@@ -49891,6 +50073,7 @@ void picco_hub_setup(App &app)
     }
 
     streak_load();   /* transient-error safe: see streak_load */
+    bool clock_due = clocks_restore();   /* Timer/Stopwatch/Focus */
     /* Timer wakes come at most every 30 minutes: several within two minutes are a
      * loop (a timer left armed), so start normally instead of sleeping again. */
     static RTC_NOINIT_ATTR uint32_t s_twake_magic, s_twake_count;
@@ -49985,6 +50168,12 @@ void picco_hub_setup(App &app)
         s_twake_magic = 0;
     }
     if (safe) timer_wake = false;   /* no quiet sync/update wake in safe mode: show the page */
+    if (clock_due && timer_wake) {
+        /* This timer wake was Harry's Timer/Focus expiring: start
+         * interactively (toast in finish_boot), not a quiet sync. */
+        timer_wake = false;
+        if (!safe) apply_light_switch(s_last_slide_sw);
+    }
     if (timer_wake) {
         muse_power_t pw = muse_state_power();
         ESP_LOGI("picco.hub", "timer wake: battery %d%% %dmV %s",
@@ -51292,6 +51481,15 @@ static void arm_sleep_timer(void)
                                        pw.battery_mv, mins);
         next_us = (uint64_t)want * 60 * 1000000;
     }
+    /* A running Timer/Focus is Harry's alarm: wake at its expiry
+     * even at/below 50% or in quiet hours (brief wake + toast).
+     * Applied after the preservation policy so it can't be
+     * stretched away; an earlier sync/news wake still wins. */
+    {
+        uint64_t clock_us = clocks_next_wake_us();
+        if (clock_us && (!next_us || clock_us < next_us))
+            next_us = clock_us;
+    }
     ESP_LOGI("picco.hub", "sleep: battery %d%% %dmV %s, next timer wake %s",
              pw.battery_pct, pw.battery_mv, plugged ? "plugged" : "unplugged",
              next_us ? "armed" : "none (preservation/off)");
@@ -52489,6 +52687,7 @@ static bool hub_tick_inner(void)
         int left = timer_left_s();
         if (left <= 0) {
             s_timer_end_us = 0;
+            clocks_save();
             s_timer_left_drawn = -1;
             toast("Time's up! Nice focus");
             return true;
