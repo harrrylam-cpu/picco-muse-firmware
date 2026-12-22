@@ -52,6 +52,25 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
 {
     size_t hi = 0, ti = 0;
     while (ti < tlen) {
+        /* Apostrophe between letters is skippable on either side:
+         * "dont" finds Don't, "don't" finds Dont. (It stays a
+         * separator at word edges, e.g. JoJo's -> jojo s.) */
+        if (tok[ti] == '\'' && ti > 0 && ti + 1 < tlen &&
+            ((tok[ti - 1] >= 'a' && tok[ti - 1] <= 'z') ||
+             (tok[ti - 1] >= 'A' && tok[ti - 1] <= 'Z')) &&
+            ((tok[ti + 1] >= 'a' && tok[ti + 1] <= 'z') ||
+             (tok[ti + 1] >= 'A' && tok[ti + 1] <= 'Z'))) {
+            ti++;
+            continue;
+        }
+        if (hay[hi] == '\'' && hi > 0 &&
+            ((hay[hi - 1] >= 'a' && hay[hi - 1] <= 'z') ||
+             (hay[hi - 1] >= 'A' && hay[hi - 1] <= 'Z')) &&
+            ((hay[hi + 1] >= 'a' && hay[hi + 1] <= 'z') ||
+             (hay[hi + 1] >= 'A' && hay[hi + 1] <= 'Z'))) {
+            hi++;
+            continue;
+        }
         if (picco_search_is_sep(tok[ti])) {
             if (!picco_search_is_sep(hay[hi])) return -1;
             while (ti < tlen && picco_search_is_sep(tok[ti])) ti++;

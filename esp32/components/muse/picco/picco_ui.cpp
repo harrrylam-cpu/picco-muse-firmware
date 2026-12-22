@@ -9255,10 +9255,24 @@ static void render_safe(Screen &screen)
     else
         strlcpy(rows[0].sub, "No previous build in the other slot", sizeof(rows[0].sub));
     rows[0].enabled = up.prev_available && !up.running;
-    strlcpy(rows[1].label, up.pin_version[0] ? "Pinned to this version" : "Pin current version",
-            sizeof(rows[1].label));
-    strlcpy(rows[1].sub, "Auto-update held until unpinned", sizeof(rows[1].sub));
-    rows[1].enabled = !up.running && !up.pin_version[0];
+    /* Pin may name a DIFFERENT build (pinned, then flashed/OTA'd
+     * past it): saying "Pinned to this version" was a mislabel
+     * and the disabled row gave no way to re-pin current. */
+    bool pin_is_current = up.pin_version[0] &&
+        strcmp(up.pin_version, esp_app_get_description()->version) == 0;
+    if (pin_is_current) {
+        strlcpy(rows[1].label, "Pinned to this version", sizeof(rows[1].label));
+        strlcpy(rows[1].sub, "Auto-update held until unpinned", sizeof(rows[1].sub));
+    } else if (up.pin_version[0]) {
+        char ver[48]; version_display(up.pin_version, ver, sizeof(ver));
+        snprintf(rows[1].label, sizeof(rows[1].label), "Pinned: %.40s", ver);
+        strlcpy(rows[1].sub, "Tap to pin the running version instead",
+                sizeof(rows[1].sub));
+    } else {
+        strlcpy(rows[1].label, "Pin current version", sizeof(rows[1].label));
+        strlcpy(rows[1].sub, "Auto-update held until unpinned", sizeof(rows[1].sub));
+    }
+    rows[1].enabled = !up.running && !pin_is_current;
     strlcpy(rows[2].label, up.running ? "Checking..." : "Check updates (manual)", sizeof(rows[2].label));
     { char ver[48]; version_display(up.latest_version[0] ? up.latest_version : "?", ver, sizeof(ver));
       snprintf(rows[2].sub, sizeof(rows[2].sub), "Latest %.24s  %.30s", ver, up.status); }
@@ -9299,7 +9313,10 @@ static void activate_safe(int row)
         picco_sync_get_status(&sy);
         bool enabled = row == 4 || row == 5 ||
             (row == 0 && up.prev_available && !up.running) ||
-            (row == 1 && !up.running && !up.pin_version[0]) ||
+            (row == 1 && !up.running &&
+             !(up.pin_version[0] &&
+               strcmp(up.pin_version,
+                      esp_app_get_description()->version) == 0)) ||
             (row == 2 && !up.running) ||
             (row == 3 && !up.running && !sy.running);
         if (!enabled) {
@@ -21504,7 +21521,13 @@ static void draw_manga_footer(Screen &screen)
            Paint::solid(Color::Black));
     /* Jump row, centered for thumbs (Harry): |<  -10  +10  >|
      * 40 high: 44 left a 6 px gap and the slider row's grown
-     * hits stole this row's bottom edge. */
+     * hits stole this row's bottom edge. Corner v buttons close
+     * the dock: the old 12 px bottom strip was near-untappable
+     * (misclick-prone panel), strip kept as a bonus target. */
+    draw_button(screen, Rect{8, (int16_t)(bar_y + 6), 48, 40},
+                "v", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+    draw_button(screen, Rect{(int16_t)(g_w - 56), (int16_t)(bar_y + 6), 48, 40},
+                "v", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
     draw_button(screen, Rect{64, (int16_t)(bar_y + 6), 56, 40},
                 "|<", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7));
     draw_button(screen, Rect{128, (int16_t)(bar_y + 6), 104, 40},

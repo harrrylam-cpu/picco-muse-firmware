@@ -64,6 +64,14 @@ int main(void)
     CHECK(picco_search_score("[Dune]", "/x", "dune") == 3);
     CHECK(picco_search_score("JoJo's Bizarre Adventure", "/x", "jojo s") >= 2);
     CHECK(picco_search_match("Tom & Jerry", "/x", "tom&jerry"));
+    /* Apostrophe between letters is skippable either side:
+     * nobody types it on the Picco keyboard hunt. */
+    CHECK(picco_search_match("Don't Look Up", "/x", "dont"));
+    CHECK(picco_search_match("Howl's Moving Castle", "/x", "howls"));
+    CHECK(picco_search_match("Dont Look Up", "/x", "don't"));
+    CHECK(picco_search_match("Howls Moving Castle", "/x", "howl's"));
+    CHECK(picco_search_score("Don't Look Up", "/x", "dont") == 3);
+    CHECK(!picco_search_match("Donut", "/x", "dont"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));
