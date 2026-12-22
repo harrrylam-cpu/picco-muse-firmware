@@ -53,6 +53,18 @@ int main(void)
     assert(!strcmp(a4, "keep &bogus; and &amp broken"));
     char a5[] = "plain.xhtml";
     assert(picco_fmt_attr_unescape(a5) == 11 && !strcmp(a5, "plain.xhtml"));
+    /* Non-ASCII numeric refs decode to UTF-8: a href written
+     * "caf&#233;.xhtml" names the UTF-8 archive entry, and leaving
+     * the entity literal counted that chapter/image missing. */
+    char a6[] = "caf&#233;.xhtml";
+    assert(picco_fmt_attr_unescape(a6) == 11 &&
+           !strcmp(a6, "caf\xC3\xA9.xhtml"));
+    char a7[] = "ch&#x2019;1.xhtml";
+    assert(picco_fmt_attr_unescape(a7) == 12 &&
+           !strcmp(a7, "ch\xE2\x80\x99" "1.xhtml"));
+    char a8[] = "&#x1F600;.xhtml";
+    assert(picco_fmt_attr_unescape(a8) == 10 &&
+           !strcmp(a8, "\xF0\x9F\x98\x80.xhtml"));
 
     /* Font obfuscation is not DRM; real content encryption is. */
     assert(picco_fmt_encryption_font_only(

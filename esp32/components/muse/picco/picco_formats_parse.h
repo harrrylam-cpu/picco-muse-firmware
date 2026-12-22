@@ -86,13 +86,34 @@ static inline size_t picco_fmt_attr_unescape(char *s)
             else if (elen == 2 && !memcmp(b, "gt", 2)) rep = '>';
             else if (elen == 4 && !memcmp(b, "quot", 4)) rep = '"';
             else if (elen == 4 && !memcmp(b, "apos", 4)) rep = '\'';
-            else if (b[0] == '#' && picco_fmt_numeric_entity(b, elen, &cp) && cp < 128) {
-                rep = (char)cp;
+            else if (b[0] == '#' && picco_fmt_numeric_entity(b, elen, &cp)) {
                 numeric = true;
             }
         }
         if (rep || numeric) {
-            s[w++] = rep;
+            if (numeric) {
+                /* UTF-8 encode in place: the entity text is always
+                 * longer than its UTF-8 form, so w never passes r.
+                 * Non-ASCII refs (caf&#233;.xhtml) name UTF-8 archive
+                 * entries; leaving them literal lost the chapter. */
+                if (cp < 0x80) {
+                    s[w++] = (char)cp;
+                } else if (cp < 0x800) {
+                    s[w++] = (char)(0xC0 | (cp >> 6));
+                    s[w++] = (char)(0x80 | (cp & 0x3F));
+                } else if (cp < 0x10000) {
+                    s[w++] = (char)(0xE0 | (cp >> 12));
+                    s[w++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    s[w++] = (char)(0x80 | (cp & 0x3F));
+                } else {
+                    s[w++] = (char)(0xF0 | (cp >> 18));
+                    s[w++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                    s[w++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    s[w++] = (char)(0x80 | (cp & 0x3F));
+                }
+            } else {
+                s[w++] = rep;
+            }
             r = (size_t)(semi - s) + 1;
         } else {
             s[w++] = s[r++];   /* not an entity we know: keep the '&' */
