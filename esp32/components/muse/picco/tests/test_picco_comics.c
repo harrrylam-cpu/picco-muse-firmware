@@ -413,6 +413,41 @@ int main(void)
         CHECK(picco_comics_stem_index(order, 4, "") == -1);
     }
 
+    /* Offline pick keeps manifest positions: a bad/undownloaded
+     * newest stem must not compact the cached indices, or Older
+     * from the second strip dead-ends before the oldest saved. */
+    {
+        char stems[3][32] = {"20261222-aaaaaaaa", "20261221-bbbbbbbb",
+                             "20261220-cccccccc"};
+        /* aaaa marked bad (image deleted); bbbb/cccc on card. */
+        char imgs[2][32] = {"20261221-bbbbbbbb", "20261220-cccccccc"};
+        int total = 0;
+        CHECK(picco_comics_feed_cached_pick(stems, 3, imgs, 2, 0,
+                                            &total) == -1);
+        CHECK(total == 3);
+        CHECK(picco_comics_feed_cached_pick(stems, 3, imgs, 2, 1,
+                                            &total) == 0);
+        CHECK(picco_comics_feed_cached_pick(stems, 3, imgs, 2, 2,
+                                            &total) == 1);
+        CHECK(picco_comics_feed_cached_pick(stems, 3, imgs, 2, 3,
+                                            &total) == -2);
+        /* Unlisted (pre-manifest) images follow the manifest. */
+        char imgs2[3][32] = {"20261221-bbbbbbbb", "20261220-cccccccc",
+                             "20261219-dddddddd"};
+        CHECK(picco_comics_feed_cached_pick(stems, 3, imgs2, 3, 3,
+                                            &total) == 2);
+        CHECK(total == 4);
+        /* No manifest: plain cached order. */
+        CHECK(picco_comics_feed_cached_pick(NULL, 0, imgs, 2, 1,
+                                            &total) == 1);
+        CHECK(total == 2);
+        CHECK(picco_comics_feed_cached_pick(NULL, 0, imgs, 2, 2,
+                                            &total) == -2);
+        CHECK(picco_comics_feed_cached_pick(stems, 3, NULL, 0, 0,
+                                            &total) == -1);
+        CHECK(total == 3);
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

@@ -153,6 +153,16 @@ int picco_comics_manifest_merge(char (*out)[32], int cap,
                                 char (*old)[32], int nold);
 /* Index of a stem in a manifest-ordered stem list, or -1. Pure. */
 int picco_comics_stem_index(char (*stems)[32], int n, const char *stem);
+/* Offline pick by manifest position: display index counts every
+ * manifest stem (a bad/undownloaded strip keeps its slot, like
+ * the online feed index), then unlisted cached images in list
+ * order. Returns the image ordinal in img_stems, -1 when the
+ * manifest strip at index has no image on the card (caller
+ * auto-skips / fetches), -2 past the end. *total_out (when
+ * non-NULL) is the display total. Pure, host-tested. */
+int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
+                                  char (*img_stems)[32], int nimg,
+                                  int index, int *total_out);
 
 
 /* Strip image from a comic page's HTML: og:image, else

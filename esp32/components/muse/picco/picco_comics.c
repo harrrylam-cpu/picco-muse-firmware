@@ -740,6 +740,36 @@ int picco_comics_stem_index(char (*stems)[32], int n, const char *stem)
     return -1;
 }
 
+int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
+                                  char (*img_stems)[32], int nimg,
+                                  int index, int *total_out)
+{
+    if (ns < 0 || !stems) ns = 0;
+    if (nimg < 0 || !img_stems) nimg = 0;
+    /* Unlisted images (no manifest stem) trail the manifest. */
+    int unlisted = 0;
+    for (int j = 0; j < nimg; j++)
+        if (picco_comics_stem_index(stems, ns, img_stems[j]) < 0)
+            unlisted++;
+    int total = ns + unlisted;
+    if (total_out) *total_out = total;
+    if (index < 0 || index >= total) return -2;
+    if (index < ns) {
+        if (picco_comics_stem_index(stems, index, stems[index]) >= 0)
+            return -1;   /* torn duplicate stem: strip shown once */
+        for (int j = 0; j < nimg; j++)
+            if (strcmp(img_stems[j], stems[index]) == 0) return j;
+        return -1;   /* bad/undownloaded: slot kept, no image */
+    }
+    int want = index - ns;
+    for (int j = 0; j < nimg; j++) {
+        if (picco_comics_stem_index(stems, ns, img_stems[j]) >= 0)
+            continue;
+        if (want-- == 0) return j;
+    }
+    return -2;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
@@ -2074,54 +2104,71 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
     }
     comic_dir_prune(dir, names, n);
     if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
-    /* Reorder to manifest order; unlisted (pre-manifest cache)
-     * keep filename order after listed strips. */
+    /* Index is a manifest position (same space as the online
+     * feed index and picco_feed_index_of): a bad/undownloaded
+     * strip keeps its slot instead of compacting the cached
+     * list, which shifted every Older/Newer step after it and
+     * dead-ended before the oldest saved strip. Unlisted
+     * (pre-manifest) images trail the manifest. */
+    int pick = index;
     {
         char (*stems)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32,
                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char (*img_stems)[32] = heap_caps_malloc(
+            PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
-        if (ns > 0) {
-            char (*ordered)[SMBC_NAME_MAX] = heap_caps_malloc(
-                SMBC_MAX_LIST * SMBC_NAME_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (ordered) {
-                int w = 0;
-                bool *used = heap_caps_calloc((size_t)n, 1, MALLOC_CAP_SPIRAM);
-                if (used) {
-                    for (int i = 0; i < ns; i++)
-                        for (int j = 0; j < n; j++) {
-                            if (used[j]) continue;
-                            char stem[32];
-                            size_t nl = strlen(names[j]);
-                            if (nl < 18) continue;
-                            memcpy(stem, names[j], 17); stem[17] = '\0';
-                            if (strcmp(stem, stems[i]) == 0) {
-                                memcpy(ordered[w++], names[j], SMBC_NAME_MAX);
-                                used[j] = true;
-                                break;
-                            }
-                        }
-                    for (int j = 0; j < n; j++)
-                        if (!used[j]) memcpy(ordered[w++], names[j], SMBC_NAME_MAX);
-                    memcpy(names, ordered, (size_t)w * SMBC_NAME_MAX);
-                    n = w;
-                    free(used);
+        if (img_stems) {
+            for (int j = 0; j < n; j++) {
+                size_t nl = strlen(names[j]);
+                if (nl >= 18 && names[j][17] == '.') {
+                    memcpy(img_stems[j], names[j], 17);
+                    img_stems[j][17] = '\0';
+                } else {
+                    img_stems[j][0] = '\0';   /* foreign name: unlisted */
                 }
-                free(ordered);
             }
+            int total = n;
+            pick = picco_comics_feed_cached_pick(stems, ns, img_stems, n,
+                                                 index, &total);
+            out->total = total;
+            if (pick == -1) {
+                /* Manifest strip with no image (bad/never
+                 * downloaded): rc 1 auto-skips offline, and the
+                 * cached-first probe falls through to the feed
+                 * fetch online, which can still download it. */
+                out->num = index + 1;
+                picco_comics_feed_cache_date(stems[index],
+                                             &out->year, &out->month,
+                                             &out->day);
+                snprintf(out->title, sizeof(out->title), "%s",
+                         picco_comics_feed_name(feed));
+                if (err && err_cap)
+                    snprintf(err, err_cap,
+                             "That %s strip isn't saved on the card",
+                             picco_comics_feed_name(feed));
+                free(stems);
+                free(img_stems);
+                free(names);
+                return 1;
+            }
+        } else {
+            out->total = n;
+            if (index >= n) pick = -2;
         }
         free(stems);
+        free(img_stems);
     }
-    out->total = n;
-    if (index >= n) {
+    if (pick < 0 || pick >= n) {
         free(names);
         if (err && err_cap)
             snprintf(err, err_cap, "That's the oldest %s on the card",
                      picco_comics_feed_name(feed));
         return -1;   /* keep previous strip; rc 1 means undecodable */
     }
+    out->num = index + 1;   /* display position, not image ordinal */
+    index = pick;
     picco_comics_feed_cache_date(names[index],
                                  &out->year, &out->month, &out->day);
-    out->num = index + 1;
     snprintf(img_path, img_cap, "%s/%.127s", dir, names[index]);
     char side[160];
     strlcpy(side, img_path, sizeof(side));
