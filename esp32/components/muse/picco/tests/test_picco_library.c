@@ -267,6 +267,23 @@ int main(void)
     CHECK(!picco_lib_listable("", false));
     CHECK(!picco_lib_listable(NULL, false));
 
+    /* Cover-art classifier (badge counting): art beside chapter
+     * subfolders must not make the series folder one chapter. */
+    CHECK(picco_lib_cover_art("cover.jpg"));
+    CHECK(picco_lib_cover_art("COVER.PNG"));
+    CHECK(picco_lib_cover_art("Cover-1.jpg"));
+    CHECK(picco_lib_cover_art("cover2.jpg"));
+    CHECK(picco_lib_cover_art("folder.jpg"));
+    CHECK(picco_lib_cover_art("poster.png"));
+    CHECK(picco_lib_cover_art("front.jpg"));
+    CHECK(picco_lib_cover_art("thumb_01.jpg"));
+    CHECK(picco_lib_cover_art("/sdcard/manga/S/cover.jpg"));
+    CHECK(!picco_lib_cover_art("coverage.jpg"));  /* a page */
+    CHECK(!picco_lib_cover_art("001.jpg"));
+    CHECK(!picco_lib_cover_art("cover"));         /* no separator */
+    CHECK(!picco_lib_cover_art(""));
+    CHECK(!picco_lib_cover_art(NULL));
+
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

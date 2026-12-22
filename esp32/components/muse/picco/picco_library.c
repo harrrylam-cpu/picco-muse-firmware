@@ -886,6 +886,28 @@ bool picco_lib_listable(const char *name, bool is_dir)
     return true;
 }
 
+bool picco_lib_cover_art(const char *name)
+{
+    if (!name || !name[0]) return false;
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    size_t len = strlen(base);
+    static const char *const stems[] = {
+        "cover", "folder", "poster", "front", "back", "thumb",
+        "thumbnail", "spine", "banner", "artwork",
+    };
+    for (size_t s = 0; s < sizeof(stems) / sizeof(stems[0]); s++) {
+        size_t sl = strlen(stems[s]);
+        if (len <= sl) continue;
+        char next = base[sl];
+        if (ci_equal_n(base, stems[s], sl) &&
+            (next == '.' || next == '-' || next == '_' ||
+             next == ' ' || (next >= '0' && next <= '9')))
+            return true;
+    }
+    return false;
+}
+
 int picco_lib_page_first(int count, int per)
 {
     (void)count; (void)per;

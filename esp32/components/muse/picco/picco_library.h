@@ -74,6 +74,13 @@ bool picco_lib_chapter_label(const picco_lib_parsed_t *p, char *out, size_t cap)
  * opens them) rather than hiding a book Harry copied over. */
 bool picco_lib_listable(const char *name, bool is_dir);
 
+/* Series cover art by name ("cover.jpg", "COVER-1.png", "folder.jpg",
+ * "poster.png", "front/back/thumb/..."): art beside chapter subfolders,
+ * never a chapter/page itself, so badge counting must not let it turn
+ * the series folder into one chapter. "coverage.jpg" is a page: the
+ * stem must end at a separator/digit/dot. Basename or full path. */
+bool picco_lib_cover_art(const char *name);
+
 /* Paging jumps for chapter lists (Harry: get to Ch.1 / the latest in
  * one tap): offset of the first page, and of the last page (the page
  * containing the final item). per = items per page. */

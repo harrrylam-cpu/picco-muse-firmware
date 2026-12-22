@@ -75,15 +75,19 @@ static void ota_call_cb(void *arg)
     case 4: c->err = esp_ota_set_boot_partition(c->part); break;
     case 5: {
         /* Cancel bootloader rollback for the running image, but only
-         * when it is actually awaiting verification. Already-valid,
-         * factory, and no-otadata states read as ESP_OK here: they
-         * must not block clearing the Picco trial record. Only a
-         * confirmed PENDING_VERIFY whose bless write fails is an
-         * error worth retrying. */
+         * when it is actually awaiting verification. Already-valid
+         * and factory states must not block clearing the Picco trial
+         * record, and no otadata (ESP_ERR_NOT_FOUND) means no
+         * rollback can happen. Any other get-state error is
+         * transient until proven otherwise: fail so the trial stays
+         * open and the bless retries, instead of clearing the trial
+         * on an unblessed PENDING_VERIFY image the bootloader then
+         * reverts at the sleep wake. */
         esp_ota_img_states_t state;
-        c->err = ESP_OK;
-        if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
-            state == ESP_OTA_IMG_PENDING_VERIFY)
+        c->err = esp_ota_get_state_partition(
+            esp_ota_get_running_partition(), &state);
+        if (c->err == ESP_ERR_NOT_FOUND) c->err = ESP_OK;
+        else if (c->err == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY)
             c->err = esp_ota_mark_app_valid_cancel_rollback();
         break;
     }

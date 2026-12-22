@@ -954,7 +954,8 @@ class ButtonOverlapTest(unittest.TestCase):
         # Every deep-sleep site blesses a trial build first (else the
         # bootloader reverts it at the sleep wake: rollback loop),
         # and safe mode never blesses / never auto top-ups news.
-        self.assertEqual(len(re.findall(r"(?<!_)bless_before_sleep\(\);", UI)), 3)
+        # 3 UI sleep sites + the weak-hook body board deep sleep calls.
+        self.assertEqual(len(re.findall(r"(?<!_)bless_before_sleep\(\);", UI)), 4)
         self.assertEqual(UI.count("picco_enter_deep_sleep();"), 3)
         self.assertIn("if (!picco_safemode_active()) picco_update_bless_before_sleep();", UI)
         self.assertIn("mark_healthy_impl(true)", UPDATE_C)
@@ -2762,3 +2763,65 @@ class TetHopMineResumeTest(unittest.TestCase):
         self.assertEqual(new.count("mine_save();"), 2)
         after = self.body("static void mine_after(int ev)")
         self.assertIn("mine_save();", after)
+
+
+class BadgeBlessLockTest(unittest.TestCase):
+    """B1 badge cover-art, T1/T2 bless, L1/L2 lock editor/panel."""
+
+    def test_badge_cover_art_not_chapter(self):
+        # dir_has_pages skips cover art, so a series folder with
+        # cover.jpg beside chapter subdirs recurses and counts
+        # chapters instead of counting itself as 1.
+        body = UI.split("static bool dir_has_pages")[1].split(
+            "static int count_manga_chapters")[0]
+        self.assertIn("picco_lib_cover_art(e->d_name)", body)
+        self.assertLess(body.index("picco_lib_cover_art"),
+                        body.index('".jpg"'))
+        lib = (ROOT / "components/muse/picco/picco_library.c").read_text()
+        self.assertIn("bool picco_lib_cover_art", lib)
+        idx = (ROOT / "components/muse/picco/picco_libindex.c").read_text()
+        self.assertIn("return picco_lib_cover_art(name);", idx)
+
+    def test_board_fallback_deep_sleep_blessed(self):
+        board = (ROOT / "components/muse/boards/"
+                 "board_boox_picco.c").read_text()
+        self.assertIn(
+            "void picco_bless_before_deep_sleep(void) "
+            "__attribute__((weak));", board)
+        deep = board.split("void picco_enter_deep_sleep(void)")[1]
+        self.assertIn(
+            "if (picco_bless_before_deep_sleep) "
+            "picco_bless_before_deep_sleep();", deep)
+        # Bless lands before the SD unmount / rail cut.
+        self.assertLess(deep.index("picco_bless_before_deep_sleep();"),
+                        deep.index("picco_sd_unmount();"))
+        # Hook is safe-mode exempt via bless_before_sleep.
+        hook = UI.split(
+            'extern "C" void picco_bless_before_deep_sleep(void)')[1]
+        self.assertIn("bless_before_sleep();", hook[:200])
+        self.assertIn(
+            "if (!picco_safemode_active()) "
+            "picco_update_bless_before_sleep();", UI)
+
+    def test_ota_get_state_transient_fails(self):
+        # A transient get-state error must fail/retry, not clear
+        # the trial as success; only no-otadata reads as ok.
+        self.assertIn("c->err = esp_ota_get_state_partition(", UPDATE_C)
+        self.assertIn(
+            "if (c->err == ESP_ERR_NOT_FOUND) c->err = ESP_OK;",
+            UPDATE_C)
+        self.assertNotIn(
+            "esp_ota_get_state_partition(esp_ota_get_running_partition(),"
+            " &state) == ESP_OK &&", UPDATE_C)
+
+    def test_lock_editor_swipe_no_invisible_cycle(self):
+        swipe = UI.split("bool picco_hub_swipe")[1].split(
+            "case HUB_LOCK:")[1].split("case HUB_STORY:")[0]
+        self.assertIn("s_page == HUB_LOCK && !s_lock_edit", swipe)
+
+    def test_focused_dash_panel_no_row11_stealer(self):
+        panel = UI.split("static void draw_lock_panel")[1].split(
+            "static void draw_lock_style")[0]
+        self.assertIn("if (hit_row >= 0 && hero)", panel)
+        self.assertNotIn(
+            "hit_row >= 0 && panel == PICCO_LOCK_PANEL_DASH", panel)

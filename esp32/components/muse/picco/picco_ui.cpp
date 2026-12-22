@@ -3451,6 +3451,10 @@ static bool dir_has_pages(const char *path)
     struct dirent *e;
     bool found = false;
     while ((e = readdir(d)) != NULL) {
+        /* Cover art beside chapter subfolders is not a page: it
+         * used to make the whole series count as 1 chapter on the
+         * Home badge instead of recursing into its chapters. */
+        if (picco_lib_cover_art(e->d_name)) continue;
         size_t nl = strlen(e->d_name);
         if (nl > 4 && (strcasecmp(e->d_name + nl - 4, ".jpg") == 0 ||
                        strcasecmp(e->d_name + nl - 4, ".png") == 0 ||
@@ -15700,9 +15704,11 @@ static void draw_lock_panel(Screen &screen, Rect r, int panel,
     }
     if (hit_row >= 0)
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + hit_row));
-    if (hit_row >= 0 && panel == PICCO_LOCK_PANEL_DASH && r.height >= 120)
+    if (hit_row >= 0 && hero)
         /* Registered after the whole-panel hit: later hits win, so
-         * tapping dash himself says his line instead of opening. */
+         * tapping dash himself says his line instead of opening.
+         * Hero only: a focused panel draws no dash, and the
+         * invisible hit used to steal taps meant to open it. */
         screen.frame().hit(Rect{(int16_t)(r.x + r.width - 104),
                                 (int16_t)(r.y + 16), 96, 96},
                            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 11));
@@ -53573,6 +53579,14 @@ static bool quiet_sync_step(void)
 
 static bool hub_tick_inner(void);
 
+/* Weak hook for picco_enter_deep_sleep (board): every deep-sleep
+ * path blesses, including the board power-off fallback that never
+ * reaches the UI sleep sites. Safe mode never blesses. */
+extern "C" void picco_bless_before_deep_sleep(void)
+{
+    bless_before_sleep();
+}
+
 /* Any power-off (menu, Settings, low battery, the board's power_off) asks for
  * the sleep screen first, so the panel never freezes on whatever page was up. */
 extern "C" void picco_ui_request_sleep(void) { if (!s_sleeping) s_sleep_req = true; }
@@ -55034,7 +55048,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
             request_draw();
             return true;
         }
-        if (s_page == HUB_LOCK)
+        /* Editor: a swipe must not cycle the (invisible) card
+         * behind the picker; panels are picked by tap. */
+        if (s_page == HUB_LOCK && !s_lock_edit)
             lock_action((vertical ? dy : dx) < 0 ? 2 : 1);
         return true;
     case HUB_STORY:

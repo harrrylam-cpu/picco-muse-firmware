@@ -1341,6 +1341,11 @@ void picco_sleep_set_timer(uint64_t us) { s_sleep_timer_us = us; }
 static portMUX_TYPE s_deep_sleep_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_deep_sleep_claimed;
 
+/* Weak: the Hub blesses a trial build before sleep (safe mode
+ * exempt). Called here so the board power-off fallback deep sleep
+ * is blessed too, not only the UI sleep sites. */
+void picco_bless_before_deep_sleep(void) __attribute__((weak));
+
 void picco_enter_deep_sleep(void)
 {
     portENTER_CRITICAL(&s_deep_sleep_mux);
@@ -1352,6 +1357,7 @@ void picco_enter_deep_sleep(void)
         for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
     }
     ESP_LOGI(TAG, "Entering deep sleep (E-Ink retains screen)%s", s_sleep_timer_us ? "" : ", no timer wake");
+    if (picco_bless_before_deep_sleep) picco_bless_before_deep_sleep();
     picco_frontlight_flush();   /* debounced save lands before sleep */
 
     /* 1. Turn off frontlight & put TMA525C touch into sleep.

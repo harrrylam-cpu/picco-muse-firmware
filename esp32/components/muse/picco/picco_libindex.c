@@ -182,35 +182,12 @@ static bool is_book_file(const char *name, size_t len, bool manga)
            (manga && has_ext(name, len, ".zip"));
 }
 
-/* Series cover art by name, any case/depth: "Cover.jpg", "COVER-1",
- * "folder.jpg", "poster.png" in a series folder used to become a
- * chapter record for the series folder itself (search/counts/
- * Fav-Recent showed the series as a chapter). "coverage.jpg" is a
- * page, not cover art: the stem must end at a separator/digit/dot. */
+/* Series cover art by name: shared classifier (picco_library.c) so
+ * index, shelf and badge counting agree on what is art vs a page. */
 static bool is_cover_art(const char *name, size_t len)
 {
-    static const char *const stems[] = {
-        "cover", "folder", "poster", "front", "back", "thumb",
-        "thumbnail", "spine", "banner", "artwork",
-    };
-    for (size_t s = 0; s < sizeof(stems) / sizeof(stems[0]); s++) {
-        size_t sl = strlen(stems[s]);
-        if (len <= sl)
-            continue;
-        bool same = true;
-        for (size_t i = 0; i < sl; i++) {
-            char c = name[i];
-            if (c >= 'A' && c <= 'Z')
-                c = (char)(c - 'A' + 'a');
-            if (c != stems[s][i])
-                same = false;
-        }
-        char next = name[sl];
-        if (same && (next == '.' || next == '-' || next == '_' ||
-                     next == ' ' || (next >= '0' && next <= '9')))
-            return true;
-    }
-    return false;
+    (void)len;   /* name is the final component: NUL-terminated */
+    return picco_lib_cover_art(name);
 }
 
 /* Find-or-create the record for a unit path. NULL when out of room. */
