@@ -2550,3 +2550,11 @@ class DirtyCommitSsidAppsTest(unittest.TestCase):
         self.assertIn("ssid_fit", UI)
         self.assertIn("wrapped_lines(tw - 12, FONT_M14, s_apps[g].name)",
                       UI)
+
+
+class OpdsIdentityTest(unittest.TestCase):
+    def test_already_have_needs_byte_identity(self):
+        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
+        self.assertIn("opds_files_identical(part_path, dest, total)",
+                      opds)
+        self.assertNotIn("same book already on the card", opds)

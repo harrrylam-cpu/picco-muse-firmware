@@ -536,6 +536,34 @@ esp_err_t picco_opds_search(int server_idx, const char *query,
     return picco_opds_fetch(url, out, max_out, out_count);
 }
 
+/* Byte-for-byte identity: title+size alone declared a different
+ * same-size book "already have" and never downloaded it. */
+static bool opds_files_identical(const char *a, const char *b, size_t size)
+{
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        return false;
+    }
+    uint8_t *bufs = (uint8_t *)heap_caps_malloc(
+        8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool same = bufs != NULL;
+    size_t left = size;
+    while (same && left > 0) {
+        size_t take = left > 4096 ? 4096 : left;
+        if (fread(bufs, 1, take, fa) != take ||
+            fread(bufs + 4096, 1, take, fb) != take ||
+            memcmp(bufs, bufs + 4096, take) != 0)
+            same = false;
+        left -= take;
+    }
+    free(bufs);
+    fclose(fa);
+    fclose(fb);
+    return same;
+}
+
 esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path, size_t path_cap,
                               bool *already)
 {
@@ -626,44 +654,6 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         esp_http_client_cleanup(cli);
         return ESP_FAIL;
     }
-    struct stat have;
-    if (want > 0 && stat(path, &have) == 0 && S_ISREG(have.st_mode) &&
-        have.st_size == (off_t)want) {
-        fclose(f);
-        remove(part_path);
-        esp_http_client_close(cli);
-        esp_http_client_cleanup(cli);
-        if (already) *already = true;
-        if (saved_path && path_cap &&
-            strlcpy(saved_path, path, path_cap) >= path_cap)
-            saved_path[0] = '\0';
-        return ESP_OK;   /* same book already on the card */
-    }
-    /* Same sanitized title but a different size = a different book: keep
-     * both by suffixing a short href hash instead of overwriting. */
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-        (want <= 0 || st.st_size != (off_t)want)) {
-        /* Unknown length proves nothing: never overwrite a
-         * same-title copy on a guess. */
-        uint32_t h = 2166136261u;
-        for (const char *p = entry->href; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
-        char alt[192];
-        snprintf(alt, sizeof(alt), "/sdcard/%s/%s-%04lx.%s",
-                 is_cbz ? "manga" : "books", safe, (unsigned long)(h & 0xffff),
-                 ext);
-        fclose(f);
-        remove(part_path);
-        strlcpy(path, alt, sizeof(path));
-        strlcpy(part_path, path, sizeof(part_path));
-        strlcat(part_path, ".part", sizeof(part_path));
-        f = fopen(part_path, "wb");
-        if (!f) {
-            esp_http_client_close(cli);
-            esp_http_client_cleanup(cli);
-            return ESP_FAIL;
-        }
-    }
     uint8_t *buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     size_t total = 0;
     int r = 0;
@@ -711,17 +701,47 @@ esp_err_t picco_opds_download(const picco_opds_entry_t *entry, char *saved_path,
         ESP_LOGW(TAG, "OPDS download failed (%u bytes): %s", (unsigned)total, path);
         return ESP_FAIL;
     }
-    if (rename(part_path, path) != 0) {
-        /* .bak swap: never delete the good same-title copy first. */
-        char bak[208];
-        snprintf(bak, sizeof(bak), "%s.bak", path);
-        remove(bak);
-        if (rename(path, bak) != 0 || rename(part_path, path) != 0) {
-            rename(bak, path);
+    /* Resolve the destination by identity, not title+size: an
+     * existing file only counts as "already have" when its bytes
+     * match; a different same-title book keeps both copies under
+     * a href-hash suffix (walking -2, -3... on hash collisions,
+     * which used to overwrite via the .bak swap). */
+    {
+        uint32_t h = 2166136261u;
+        for (const char *q = entry->href; *q; ++q) {
+            h ^= (uint8_t)*q;
+            h *= 16777619u;
+        }
+        bool placed = false;
+        for (int cand = 0; cand < 10 && !placed; cand++) {
+            char dest[192];
+            if (cand == 0)
+                strlcpy(dest, path, sizeof(dest));
+            else if (cand == 1)
+                snprintf(dest, sizeof(dest), "/sdcard/%s/%s-%04lx.%s",
+                         is_cbz ? "manga" : "books", safe,
+                         (unsigned long)(h & 0xffff), ext);
+            else
+                snprintf(dest, sizeof(dest), "/sdcard/%s/%s-%04lx-%d.%s",
+                         is_cbz ? "manga" : "books", safe,
+                         (unsigned long)(h & 0xffff), cand, ext);
+            struct stat st;
+            if (stat(dest, &st) != 0 || !S_ISREG(st.st_mode)) {
+                if (rename(part_path, dest) != 0) break;
+                strlcpy(path, dest, sizeof(path));
+                placed = true;
+            } else if (st.st_size == (off_t)total &&
+                       opds_files_identical(part_path, dest, total)) {
+                remove(part_path);
+                strlcpy(path, dest, sizeof(path));
+                if (already) *already = true;
+                placed = true;
+            }
+        }
+        if (!placed) {
             remove(part_path);
             return ESP_FAIL;
         }
-        remove(bak);
     }
     if (saved_path && path_cap) {
         if (strlcpy(saved_path, path, path_cap) >= path_cap)
