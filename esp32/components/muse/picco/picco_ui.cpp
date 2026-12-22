@@ -21770,14 +21770,20 @@ static char *news_stamped_copy(const char *body, int64_t epoch)
     return tmp;
 }
 
-/* Raw-adopt body into the archive, date-stamped. */
-static void news_adopt_raw(const char *body)
+/* Raw-adopt body into the archive, date-stamped at epoch
+ * (briefing seed passes the briefing file's mtime: honest date,
+ * not today for a days-old cache). */
+static void news_adopt_at(const char *body, int64_t epoch)
 {
     if (!news_ensure_archive()) return;
-    char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
+    char *stamped = news_stamped_copy(body, epoch);
     strlcpy(s_news_archive, stamped ? stamped : (body ? body : ""),
             NEWS_ARCHIVE_MAX);
     free(stamped);
+}
+static void news_adopt_raw(const char *body)
+{
+    news_adopt_at(body, (int64_t)time(nullptr));
 }
 
 static bool news_write_file(const char *path, const char *data)
@@ -22971,11 +22977,39 @@ static void open_dash_news(bool force)
          * the first online open still prepends fresh articles. */
         const char *brief = picco_briefing_text();
         if (brief && picco_news_article_count(brief) >= 1) {
-            news_adopt_raw(brief);
-            if (s_news_archive && s_news_archive[0]) {
-                have_batch = true;
-                s_news_archive_epoch = 0;
-                news_save_state();
+            /* Once-only per briefing: persist its hash, so an
+             * archive Harry emptied (read + Delete-all) does not
+             * reseed the same briefing unread in a loop. A newer
+             * briefing (different hash) may seed again. */
+            uint32_t bh = picco_news_hash(brief);
+            char *seeded = news_read_file(
+                "/sdcard/.picco_state/dash-news-seeded.txt");
+            bool already = false;
+            if (seeded) {
+                already = (uint32_t)strtoul(seeded, nullptr, 16) == bh;
+                free(seeded);
+            }
+            if (!already) {
+                struct stat bst;
+                int64_t bepoch = 0;
+                if (stat(PICCO_BRIEFING_PATH, &bst) == 0 ||
+                    stat(PICCO_BRIEFING_PATH ".bak", &bst) == 0)
+                    bepoch = (int64_t)bst.st_mtime;
+                news_adopt_at(brief, bepoch > 1700000000LL
+                                           ? bepoch
+                                           : (int64_t)time(nullptr));
+                if (s_news_archive && s_news_archive[0]) {
+                    have_batch = true;
+                    s_news_archive_epoch = bepoch;
+                    news_save_state();
+                    char mark[32];
+                    snprintf(mark, sizeof(mark), "%08lx %lld",
+                             (unsigned long)bh, (long long)bepoch);
+                    mkdir("/sdcard/.picco_state", 0777);
+                    news_write_file(
+                        "/sdcard/.picco_state/dash-news-seeded.txt",
+                        mark);
+                }
             }
         }
     }

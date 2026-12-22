@@ -2340,6 +2340,8 @@ class AuditBundleAskUsbSettingsTest(unittest.TestCase):
 class AuditBundle2Test(unittest.TestCase):
     def test_briefing_seed_draw_draft_gallery_weather_day(self):
         self.assertIn("Briefing-seed", UI)
+        self.assertIn("dash-news-seeded.txt", UI)
+        self.assertIn("news_adopt_at(brief", UI)
         self.assertIn(".draft.pdr", UI)
         self.assertIn("DRAW_GALLERY_MAX 36", UI)
         self.assertIn("s_wx_day_sel", UI)
