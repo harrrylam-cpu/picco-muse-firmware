@@ -296,9 +296,18 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
                  (int)(cx / 1000), (int)(cx % 1000));
     else {
         /* Identity beyond the label: two oneshots from one group
-         * shared a folder, second tap opened first one's pages. */
+         * shared a folder, second tap opened first one's pages.
+         * Title alone is not identity — anthologies carry several
+         * same-title oneshots from one group, and titles differing
+         * only in stripped punctuation sanitize to the same name —
+         * so carry the chapter id prefix too. The title part
+         * shrinks to keep the folder no longer than before. */
         char ident[32] = "";
-        if (ch->title[0])
+        if (ch->title[0] && ch->id[0]) {
+            char tpart[21];
+            picco_md_safe_name(ch->title, tpart, sizeof(tpart));
+            snprintf(ident, sizeof(ident), "%s - %.8s", tpart, ch->id);
+        } else if (ch->title[0])
             picco_md_safe_name(ch->title, ident, sizeof(ident));
         else if (ch->id[0])
             snprintf(ident, sizeof(ident), "%.8s", ch->id);

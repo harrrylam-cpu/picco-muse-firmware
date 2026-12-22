@@ -279,11 +279,28 @@ int main(void)
     snprintf(ex[1].id, sizeof(ex[1].id), "other-id");
     CHECK(picco_md_dedupe_chapters(ex, 2) == 2);
     CHECK(picco_md_chapter_folder(&ex[0], buf, sizeof(buf)));
-    CHECK(strcmp(buf, "Ch.extra - Beach Day (en) [Box]") == 0);
+    CHECK(strcmp(buf, "Ch.extra - Beach Day - id-extra (en) [Box]") == 0);
     f = mk("", "Box", 3, false);
     snprintf(f.title, sizeof(f.title), "Side Story");
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
-    CHECK(strcmp(buf, "Oneshot - Side Story (en) [Box]") == 0);
+    CHECK(strcmp(buf, "Oneshot - Side Story - id--Box (en) [Box]") == 0);
+
+    /* Same-title oneshots from one group (anthologies) are distinct
+     * chapters dedupe keeps both of: the folder must carry the
+     * chapter id too, or the second tap resumes/opens the first
+     * one's pages. Same for extras whose titles differ only in
+     * punctuation safe_name strips. */
+    picco_md_chapter_t os[2] = { mk("", "Box", 20, false),
+                                 mk("", "Box", 20, false) };
+    snprintf(os[0].id, sizeof(os[0].id), "aaaaaaaa-1111");
+    snprintf(os[1].id, sizeof(os[1].id), "bbbbbbbb-2222");
+    snprintf(os[0].title, sizeof(os[0].title), "Oneshot");
+    snprintf(os[1].title, sizeof(os[1].title), "Oneshot");
+    CHECK(picco_md_dedupe_chapters(os, 2) == 2);
+    char buf2[128];
+    CHECK(picco_md_chapter_folder(&os[0], buf, sizeof(buf)));
+    CHECK(picco_md_chapter_folder(&os[1], buf2, sizeof(buf2)));
+    CHECK(strcmp(buf, buf2) != 0);
 
     /* Continuous numbering with mixed volume labels: no chapter
      * number repeats, so chapter order wins — an unlabelled later
