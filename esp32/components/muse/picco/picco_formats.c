@@ -2317,9 +2317,12 @@ static void png_setup_scale(png_t *g, int min_w, int min_h)
     for (;;) {
         g->ow = g->w / g->f > 0 ? g->w / g->f : 1;
         g->oh = g->h / g->f > 0 ? g->h / g->f : 1;
-        if (!g->interlace) break;
-        size_t bytes = (size_t)g->ow * g->oh * (g->f <= 16 ? 2 : 4);
-        if (bytes <= 2400000 || g->f >= g->w || g->f >= g->h) break;
+        /* Cap decode buffers (out + interlace sums) so a huge
+         * page downscales softer instead of OOM-placeholdering
+         * beside prefetch/cover decodes (13.png regression). */
+        size_t bytes = (size_t)g->ow * g->oh *
+                       (g->interlace ? (g->f <= 16 ? 3 : 5) : 1);
+        if (bytes <= 1200000 || g->f >= g->w || g->f >= g->h) break;
         g->f++;
     }
     g->acc2_16 = g->f <= 16;
@@ -2775,9 +2778,10 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
         if (ok && g.interlace) png_interlace_finish(&g);
         if (!ok)
             ESP_LOGW(TAG, "PNG file %dx%d depth %d type %d interlace %d "
-                          "didn't decode (%d of %d rows)",
+                          "didn't decode (%d of %d rows) png_reason=%s",
                      g.w, g.h, g.depth, g.ctype, g.interlace, g.y,
-                     g.total_rows);
+                     g.total_rows,
+                     g.bad ? "bad_filter_or_palette" : "short_rows");
     }
     fclose(f);
     free(pal); free(pal_alpha); free(d); free(dict); free(inbuf);

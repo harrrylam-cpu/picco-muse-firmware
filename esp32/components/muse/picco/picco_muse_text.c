@@ -1625,13 +1625,16 @@ esp_err_t picco_muse_fresh_news(void)
         "source bullet; only if genuinely unconfirmed, say "
         "'unconfirmed' inline in a bullet. Cover "
         "Richmond/Vancouver BC, Canada, world, tech, manga, sports, "
-        "stocks and science. Never repeat an article or headline.\n"
-        "End EACH article with one line: SUGGESTIONS: t1 | t2 | t3 "
-        "| t4 | t5 | t6 | t7 | t8 (8 related categories/topics for "
-        "THAT article, under 20 chars each; first 4 are categories).\n"
+        "stocks and science. Never repeat an article or headline. "
+        "FIRST article is the single biggest story of the day "
+        "(Top story).\n"
+        "End EACH article with one line: SUGGESTIONS: Top story | "
+        "t2 | t3 | t4 | t5 | t6 | t7 | t8 (first is always 'Top "
+        "story', then 7 related categories/topics for THAT article, "
+        "under 20 chars each; first 4 are categories).\n"
         "Then a line that is exactly: OPTIONS:\n"
         "Then 4 numbered choices under 60 chars, always including "
-        "'New items' and 'Categories'.");
+        "'Top story', 'New items' and 'Categories'.");
     append_prefs(prompt, sizeof(prompt));
     append_seen_exclusion(prompt, sizeof(prompt));
     return send_turn_retry(prompt, true, true, false);
@@ -1651,10 +1654,12 @@ esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
              "'unconfirmed' inline only if genuinely unconfirmed), "
              "blank line "
              "between, NO intro or title-only page, "
-             "then OPTIONS: with 4 choices (always New items and "
-             "Categories). End each article with SUGGESTIONS: a | b | "
-             "c | d | e | f | g | h (8 related categories/topics for "
-             "that article, first 4 categories). Plain text "
+             "then OPTIONS: with 4 choices (always Top story, New "
+             "items and Categories; first article is the biggest "
+             "story). End each article with SUGGESTIONS: Top story | "
+             "b | c | d | e | f | g | h (first always 'Top story', "
+             "then related categories/topics, first 4 categories). "
+             "Plain text "
              "under 6500 characters. For a new "
              "batch give 10 articles. Never repeat a seen article.",
              (int)picco_news_utf8_fit(choice, 160), choice);

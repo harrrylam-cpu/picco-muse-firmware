@@ -768,7 +768,7 @@ static int s_md_series_offset = 0;         /* restored on Back to results */
 static char s_md_status[128] = "Tap a chip - no typing needed";
 /* MangaDex tap chips: order/tag browse, or a preset title search
  * (Gantz). Genre tag UUIDs from api.mangadex.org/manga/tag. */
-struct MdPreset { const char *label; const char *order; const char *tag; const char *query; bool follows = false; };
+struct MdPreset { const char *label; const char *order; const char *tag; const char *query; bool follows = false; bool adult = false; };
 static const MdPreset MD_PRESETS[15] = {
     {"Popular", "followedCount", nullptr, nullptr},
     {"Latest", "latestUploadedChapter", nullptr, nullptr},
@@ -783,10 +783,12 @@ static const MdPreset MD_PRESETS[15] = {
     {"Sci-Fi", "followedCount", "256c8bd9-4904-4360-bf4f-508a76d67183", nullptr},
     {"Isekai", "followedCount", "ace04997-f6bd-436e-b261-779182193d3d", nullptr},
     {"Adventure", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},
-    {"Mystery", "followedCount", "ee968100-4191-4968-93d3-f82d72be7e46", nullptr},
+    {"18+ Adult", "followedCount", nullptr, nullptr, false, true},  /* Harry approved; erotica+pornographic only */
     {"Follows", nullptr, nullptr, nullptr, true},
 };
 static char s_md_series_title[96];
+static EXT_RAM_BSS_ATTR bool s_md_adult;  /* 18+ mode: search/chapters stay adult-rated */
+static EXT_RAM_BSS_ATTR bool s_md_list_adult;  /* cached list's rating */
 static bool s_md_busy = false;
 static volatile bool s_md_downloading = false;  /* a chapter download runs */
 static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to stop */
@@ -962,6 +964,23 @@ static const RedditSugg REDDIT_SUGG[] = {
      * permission like cat 6, never in All. */
     {"hentai","hentai",PICCO_REDDIT_PICS,7,2800,false}, {"ecchi","ecchi",PICCO_REDDIT_PICS,7,800,false},
     {"rule34","rule34",PICCO_REDDIT_PICS,7,2000,false},
+    {"HENTAI_GIF","HENTAI_GIF",PICCO_REDDIT_PICS,7,900,false},
+    {"hentaimemes","hentaimemes",PICCO_REDDIT_PICS,7,700,false},
+    {"ecchihentai","ecchihentai",PICCO_REDDIT_PICS,7,300,false},
+    {"MonsterGirl","MonsterGirl",PICCO_REDDIT_PICS,7,400,false},
+    {"tentai","tentai",PICCO_REDDIT_PICS,7,250,false},
+    {"WesternHentai","WesternHentai",PICCO_REDDIT_PICS,7,350,false},
+    {"rule34_comics","rule34_comics",PICCO_REDDIT_PICS,7,500,false},
+    {"futanari","futanari",PICCO_REDDIT_PICS,7,600,false},
+    {"hentaibondage","hentaibondage",PICCO_REDDIT_PICS,7,450,false},
+    {"ahegao","ahegao",PICCO_REDDIT_PICS,7,550,false},
+    {"HentaiParadise","HentaiParadise",PICCO_REDDIT_PICS,7,200,false},
+    {"yuri","yuri",PICCO_REDDIT_PICS,7,650,false},
+    {"yaoi","yaoi",PICCO_REDDIT_PICS,7,600,false},
+    {"waifusgonewild","waifusgonewild",PICCO_REDDIT_PICS,7,300,false},
+    {"gooning","gooning",PICCO_REDDIT_PICS,7,400,false},
+    {"GooningHentai","GooningHentai",PICCO_REDDIT_PICS,7,150,false},
+    {"goonette","goonette",PICCO_REDDIT_PICS,7,200,false},
 };
 static const char *const REDDIT_SUGG_CATS[8] =
     {"All","Fun","Manga","Tech","News","Local","Adult","NSFW manga"};
@@ -1044,10 +1063,11 @@ static bool sugg_at(int pos, RedditSugg *out)
     if (s_sugg_cat == 0) pos -= s_reddit_recent_count;
     RedditSugg cyc[256];
     int n = sugg_cycle(cyc, 256);
-    if (n <= 0) return false;
-    int cycle = pos / n, at = pos % n;
-    int rot = n > 16 ? (cycle * 7) % n : 0;   /* rotate each cycle */
-    *out = cyc[(at + rot) % n];
+    /* Never repeat-fill a grid (Harry: 3 NSFW manga subs tiled
+     * to 16): past the unique list = blank slot / end. More
+     * wraps whole pages in reddit_turn. */
+    if (n <= 0 || pos >= n) return false;
+    *out = cyc[pos];
     return true;
 }
 static const char *reddit_sub_name(void)
@@ -4060,6 +4080,14 @@ static void cover_worker_task(void *arg)
         s_cover_running = job;
         s_cover_running_valid = true;
         portEXIT_CRITICAL(&s_cover_mux);
+        /* Covers yield to the page Harry is reading: queue-time
+         * PSRAM check is stale by decode time, and a multi-MB
+         * cover decode beside a manga page OOM-placeholdered a
+         * good PNG (13.png regression). Wait for headroom. */
+        for (int wait = 0; wait < 25 &&
+             heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2500000;
+             ++wait)
+            vTaskDelay(pdMS_TO_TICKS(200));
         job.buf = (uint8_t *)heap_caps_malloc(
             (size_t)((job.w + 7) / 8) * (size_t)job.h,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -4482,9 +4510,11 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
         err = fit;
     }
     if (err == ESP_ERR_NO_MEM) {
-        /* Decode OOM is not a bad page: drop the prefetch cache
-         * (slots not being written) and retry once before the
-         * "couldn't show this page" placeholder. */
+        /* Decode OOM is not a bad page (Harry 21:16: 13.png read
+         * fine earlier, then placeholder): drop the prefetch cache
+         * and retry with backoff -- a cover/prefetch decode holding
+         * PSRAM beside this page (cover worker is new) finishes
+         * within a second or two, and one instant retry raced it. */
         manga_cache_lock();
         for (int i = 0; i < 2; ++i) {
             if (!s_manga_cache_writing[i] && s_manga_cache[i]) {
@@ -4494,7 +4524,11 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
             }
         }
         manga_cache_unlock();
-        err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
+        for (int attempt = 0; attempt < 4 && err == ESP_ERR_NO_MEM;
+             ++attempt) {
+            if (attempt) vTaskDelay(pdMS_TO_TICKS(400));
+            err = picco_manga_render_bw1_zoom(page, s_manga_bw1, -1);
+        }
         if (err == ESP_OK && s_manga_zoom) {
             s_manga_zoom = false;
             if (zoom_dropped) *zoom_dropped = true;
@@ -6256,6 +6290,7 @@ struct MdJob {
     char browse_order[24];  /* preset browse order, "" = search */
     char browse_tag[PICCO_MD_UUID_LEN + 1];
     bool follows;
+    bool adult;
     char series_id[PICCO_MD_UUID_LEN + 1];
     char series_title[96];  /* chapters mode header / download folder */
     picco_md_chapter_t chapter;  /* download only (copied at tap time) */
@@ -6325,7 +6360,8 @@ static void md_worker(void *arg)
         }
         s_md_downloading = false;
     } else if (job->chapters) {
-        int n = picco_md_chapters(job->series_id, s_md_chapters,
+        int n = picco_md_chapters(job->series_id, job->adult,
+                                  s_md_chapters,
                                   MD_CHAPTERS_MAX, err, sizeof(err));
         if (n < 0) {
             strlcpy(s_md_status, err[0] ? err : "MangaDex fetch failed (check Wi-Fi)",
@@ -6339,21 +6375,40 @@ static void md_worker(void *arg)
                           n, n == 1 ? "" : "s");
         }
     } else {
-        int n = job->follows
-                    ? picco_md_follows(s_md_series, MD_SERIES_MAX, err, sizeof(err))
+        /* Fetch into a temp: on failure the last good list stays
+         * (cached-first like news/weather, Harry) instead of an
+         * empty unreachable page. Same-rating only. */
+        picco_md_series_t *tmp = (picco_md_series_t *)heap_caps_calloc(
+            MD_SERIES_MAX, sizeof(picco_md_series_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int n = !tmp ? -1 : job->follows
+                    ? picco_md_follows(tmp, MD_SERIES_MAX, err, sizeof(err))
                     : job->browse_order[0]
                     ? picco_md_browse(job->browse_order,
                                       job->browse_tag[0] ? job->browse_tag
                                                          : nullptr,
-                                      s_md_series, MD_SERIES_MAX,
+                                      job->adult,
+                                      tmp, MD_SERIES_MAX,
                                       err, sizeof(err))
-                    : picco_md_search(job->query, s_md_series,
+                    : picco_md_search(job->query, job->adult,
+                                      tmp,
                                       MD_SERIES_MAX, err, sizeof(err));
         if (n < 0) {
-            strlcpy(s_md_status, err[0] ? err : "MangaDex search failed (check Wi-Fi)",
-                    sizeof(s_md_status));
+            if (s_md_series_count > 0 &&
+                s_md_list_adult == job->adult)
+                snprintf(s_md_status, sizeof(s_md_status),
+                         "Cached list - %.80s",
+                         err[0] ? err : "MangaDex unreachable");
+            else {
+                s_md_series_count = 0;
+                strlcpy(s_md_status, err[0] ? err : "MangaDex search failed (check Wi-Fi)",
+                        sizeof(s_md_status));
+            }
         } else {
+            memcpy(s_md_series, tmp,
+                   (size_t)n * sizeof(picco_md_series_t));
             s_md_series_count = n;
+            s_md_list_adult = job->adult;
             if (n == 0)
                 strlcpy(s_md_status,
                         job->follows
@@ -6363,6 +6418,7 @@ static void md_worker(void *arg)
             else snprintf(s_md_status, sizeof(s_md_status),
                           "%d series - tap one for its English chapters", n);
         }
+        free(tmp);
     }
     delete job;
     picco_heavy_release(PICCO_HEAVY_MANGADEX);
@@ -6425,9 +6481,9 @@ static void start_md_job(MdJob *job, const char *status_msg)
             s_md_chapter_count = 0;
             strlcpy(s_md_series_title, job->series_title,
                     sizeof(s_md_series_title));
-        } else {
-            s_md_series_count = 0;
-        }
+        } else if (s_md_list_adult != job->adult) {
+            s_md_series_count = 0;  /* never show 18+ under normal */
+        } /* else keep cached list visible while fetching */
     }
     s_md_busy = true;
     strlcpy(s_md_status, status_msg, sizeof(s_md_status));
@@ -7764,8 +7820,12 @@ static void reddit_turn(int dir)
 {
     if (s_reddit_pick) {
         if (s_reddit_show_results) return;  /* don't page behind results */
-        s_sugg_page += dir;   /* endless: cycles rotate, never ends */
-        if (s_sugg_page < 0) s_sugg_page = 0;
+        /* More cycles unique pages, wrapping at the end --
+         * never repeat-fills a page. */
+        int pages = (sugg_count() + 15) / 16;
+        if (pages < 1) pages = 1;
+        s_sugg_page = (s_sugg_page + dir) % pages;
+        if (s_sugg_page < 0) s_sugg_page += pages;
         request_draw();
         return;
     }
@@ -11361,6 +11421,8 @@ static void md_preset_tap(int i)
     const MdPreset &pr = MD_PRESETS[i];
     auto *job = new MdJob{};
     job->follows = pr.follows;
+    job->adult = pr.adult;
+    s_md_adult = pr.adult;  /* normal chips leave 18+ mode */
     if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
     else if (pr.order) {
         strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));
@@ -23484,7 +23546,7 @@ static void render_opds(Screen &screen)
 
 static void render_mangadex(Screen &screen)
 {
-    draw_header(screen, "MangaDex", true);
+    draw_header(screen, s_md_adult ? "MangaDex 18+" : "MangaDex", true);
 
     if (s_md_chapters_mode) {
         draw_button(screen, Rect{14, 68, 130, 48}, "< Results", ACT_PICCO_MD_OPEN);
@@ -23945,7 +24007,7 @@ static void render_reddit(Screen &screen)
                 ACT_PICCO_APP_GRID_BASE + k));
         }
         char more[40];
-        snprintf(more, sizeof(more), "More %d (%d/cycle)",
+        snprintf(more, sizeof(more), "More %d (%d subs)",
                  s_sugg_page + 1, sugg_count());
         draw_button(screen, Rect{14, (int16_t)(g_h - 68), 90, 54},
                     "< Prev", (freeink::ui::ActionId)(
@@ -23953,11 +24015,9 @@ static void render_reddit(Screen &screen)
         draw_button(screen, Rect{112, (int16_t)(g_h - 68), 104, 54},
                     "Search", (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 18));
-        draw_button(screen, Rect{224, (int16_t)(g_h - 68), 118, 54},
-                    "Doomscroll",
-                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10),
-                    true);
-        draw_button(screen, Rect{350, (int16_t)(g_h - 68), 116, 54},
+        /* Doomscroll button removed (Harry); code stays as
+         * zero-token backup, no visible entry. */
+        draw_button(screen, Rect{224, (int16_t)(g_h - 68), 242, 54},
                     more, (freeink::ui::ActionId)(
                         ACT_PICCO_APP_GRID_BASE + 17),
                     true);   /* endless */
@@ -24093,11 +24153,7 @@ static void render_reddit(Screen &screen)
                 "< Prev", ACT_PICCO_READ_PREV);
     draw_button(screen, Rect{152, (int16_t)(g_h - 68), 104, 54},
                 "Refresh", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-    draw_button(screen, Rect{264, (int16_t)(g_h - 68), 104, 54},
-                "Doomscroll",
-                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 10),
-                true);
-    draw_button(screen, Rect{376, (int16_t)(g_h - 68), 90, 54},
+    draw_button(screen, Rect{264, (int16_t)(g_h - 68), 202, 54},
                 "Next >", ACT_PICCO_READ_NEXT);
 }
 
@@ -49563,6 +49619,7 @@ static void kb_submit(void)
         if (s_md_busy) { toast("Still loading"); request_draw(); return; }
         auto *job = new MdJob{};
         job->chapters = false;
+        job->adult = s_md_adult;
         strlcpy(job->query, s_kb_buf, sizeof(job->query));
         kb_clear_draft();
         enter_page(HUB_MANGADEX);
@@ -50174,6 +50231,7 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         if (at >= s_md_series_count) return;
         auto *job = new MdJob{};
         job->chapters = true;
+        job->adult = s_md_adult;
         strlcpy(job->series_id, s_md_series[at].id, sizeof(job->series_id));
         strlcpy(job->series_title, s_md_series[at].title,
                 sizeof(job->series_title));

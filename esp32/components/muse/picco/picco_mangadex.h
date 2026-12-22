@@ -120,15 +120,19 @@ typedef struct {
  * count with err set to a "showing newest / partial list" note, so
  * callers should show err whenever it is non-empty.
  * A 429 is reported, never retried in a tight loop. */
-int picco_md_search(const char *query, picco_md_series_t *out,
+/* adult=true: contentRating erotica+pornographic ONLY (Harry's
+ * 18+ chip, never mixed into normal); false: safe+suggestive. */
+int picco_md_search(const char *query, bool adult,
+                    picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap);
 /* No-typing browse: order = followedCount (Popular) /
  * latestUploadedChapter (Latest) / rating (Top) / createdAt (New);
  * tag = genre UUID or NULL. Same return contract as search. */
-int picco_md_browse(const char *order, const char *tag,
+int picco_md_browse(const char *order, const char *tag, bool adult,
                     picco_md_series_t *out, size_t max_out,
                     char *err, size_t err_cap);
-int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
+int picco_md_chapters(const char *series_id, bool adult,
+                      picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap);
 /* Device-side auth: credentials from SD
  * /sdcard/.picco_state/mangadex.txt, four lines in order:

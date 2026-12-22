@@ -2236,3 +2236,42 @@ class Wifi16NewsFillTest(unittest.TestCase):
         self.assertNotIn("18-24 words", txt)
         self.assertNotIn("Name the source", txt)
         self.assertNotIn("under 6000", txt)
+
+
+class MangaDexAdultTest(unittest.TestCase):
+    """Harry approved MangaDex Adult 18+ chip (not pirate sources)."""
+
+    def test_adult_chip_and_ratings(self):
+        self.assertIn('"18+ Adult"', UI)
+        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+        self.assertIn("erotica", md)
+        self.assertIn("pornographic", md)
+        # Normal browse/search/chapters stay safe+suggestive.
+        self.assertIn("contentRating%%5B%%5D=safe", md)
+        self.assertIn("adult", md)
+
+
+class MangaPngRegressionTest(unittest.TestCase):
+    """13.png placeholder regression: OOM beside cover/prefetch."""
+
+    def test_oom_retry_backoff_and_cover_yield(self):
+        self.assertIn("attempt < 4 && err == ESP_ERR_NO_MEM", UI)
+        self.assertIn("Covers yield to the page Harry is reading", UI)
+        fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()
+        self.assertIn("bytes <= 1200000", fmt)
+        self.assertIn("png_reason=", fmt)
+
+
+class SuggNoRepeatTest(unittest.TestCase):
+    def test_no_repeat_fill_and_nsfw_manga_expanded(self):
+        self.assertIn("Never repeat-fill a grid", UI)
+        self.assertIn("pos >= n) return false", UI)
+        self.assertGreaterEqual(UI.count(",7,"), 16)
+
+
+class MangaDexCacheTest(unittest.TestCase):
+    def test_cached_list_and_small_tls_buffers(self):
+        self.assertIn("Cached list -", UI)
+        self.assertIn("s_md_list_adult", UI)
+        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
+        self.assertIn(".buffer_size_tx = 2048", md)

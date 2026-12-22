@@ -825,8 +825,11 @@ static cJSON *md_get_json_auth(const char *url, char *err, size_t err_cap,
         .user_agent = MD_UA,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .alpn_protos = alpn,
-        .buffer_size = 8192,
-        .buffer_size_tx = 4096,
+        /* Small TLS buffers like Weather's fix: 8K+4K internal
+         * DMA starved open() into "unreachable" while Wi-Fi and
+         * other apps worked (Harry 21:19, signed in, empty). */
+        .buffer_size = 4096,
+        .buffer_size_tx = 2048,
         .timeout_ms = 30000,
         .max_redirection_count = 0, /* manual, host-pinned, below */
     };
@@ -1144,7 +1147,7 @@ static int md_series_list(const char *url, picco_md_series_t *out,
 
 /* No-typing browse (Harry): Popular/Latest/Top/New + genre chips.
  * order is whitelisted; tag is a MangaDex genre UUID or NULL. */
-int picco_md_browse(const char *order, const char *tag,
+int picco_md_browse(const char *order, const char *tag, bool adult,
                     picco_md_series_t *out, size_t max_out,
                     char *err, size_t err_cap)
 {
@@ -1163,10 +1166,13 @@ int picco_md_browse(const char *order, const char *tag,
     int w = snprintf(url, sizeof(url),
                      MD_API "/manga?limit=24&hasAvailableChapters=true"
                             "&availableTranslatedLanguage%%5B%%5D=en"
-                            "&contentRating%%5B%%5D=safe"
-                            "&contentRating%%5B%%5D=suggestive"
+                            "%s"
                             "%s%s%s"
                             "&order%%5B%s%%5D=desc",
+                     adult ? "&contentRating%5B%5D=erotica"
+                             "&contentRating%5B%5D=pornographic"
+                           : "&contentRating%5B%5D=safe"
+                             "&contentRating%5B%5D=suggestive",
                      tag ? "&includedTags%5B%5D=" : "",
                      tag ? tag : "", tag ? "&includedTagsMode=AND" : "",
                      order);
@@ -1177,7 +1183,8 @@ int picco_md_browse(const char *order, const char *tag,
     return md_series_list(url, out, max_out, err, err_cap);
 }
 
-int picco_md_search(const char *query, picco_md_series_t *out,
+int picco_md_search(const char *query, bool adult,
+                    picco_md_series_t *out,
                     size_t max_out, char *err, size_t err_cap)
 {
     if (err && err_cap) err[0] = '\0';
@@ -1214,10 +1221,13 @@ int picco_md_search(const char *query, picco_md_series_t *out,
     int w = snprintf(url, sizeof(url),
                      MD_API "/manga?title=%s&limit=20"
                             "&availableTranslatedLanguage%%5B%%5D=en"
-                            "&contentRating%%5B%%5D=safe"
-                            "&contentRating%%5B%%5D=suggestive"
+                            "%s"
                             "&order%%5Brelevance%%5D=desc",
-                     enc);
+                     enc,
+                     adult ? "&contentRating%5B%5D=erotica"
+                             "&contentRating%5B%5D=pornographic"
+                           : "&contentRating%5B%5D=safe"
+                             "&contentRating%5B%5D=suggestive");
     if (w < 0 || (size_t)w >= sizeof(url)) {
         md_err(err, err_cap, "Search too long");
         return -1;
@@ -1324,7 +1334,8 @@ int picco_md_follows(picco_md_series_t *out, size_t max_out,
     return (int)n;
 }
 
-int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
+int picco_md_chapters(const char *series_id, bool adult,
+                      picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap)
 {
     if (err && err_cap) err[0] = '\0';
@@ -1342,15 +1353,19 @@ int picco_md_chapters(const char *series_id, picco_md_chapter_t *out,
                          MD_API "/manga/%s/feed"
                                 "?translatedLanguage%%5B%%5D=en"
                                 "&includes%%5B%%5D=scanlation_group"
-                                "&contentRating%%5B%%5D=safe"
-                                "&contentRating%%5B%%5D=suggestive"
+                                "%s"
                                 /* Earliest first (Harry): if the raw cap
                                  * truncates a long series, Ch.1 is here
                                  * and the newest are the ones dropped.
                                  * Dedupe + sort below keep reading order. */
                                 "&order%%5Bchapter%%5D=asc"
                                 "&limit=100&offset=%u",
-                         series_id, (unsigned)offset);
+                         series_id,
+                         adult ? "&contentRating%5B%5D=erotica"
+                                 "&contentRating%5B%5D=pornographic"
+                               : "&contentRating%5B%5D=safe"
+                                 "&contentRating%5B%5D=suggestive",
+                         (unsigned)offset);
         if (w < 0 || (size_t)w >= sizeof(url)) {
             md_err(err, err_cap, "Bad series");
             return -1;
