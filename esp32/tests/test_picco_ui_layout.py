@@ -2328,3 +2328,14 @@ class BundleATest(unittest.TestCase):
         self.assertIn("100, 40", UI)
         self.assertIn("14-day hi/lo", UI)
         self.assertIn("weather_preload_start", UI)
+
+class AuditBundleAskUsbSettingsTest(unittest.TestCase):
+    def test_ask_tap_paging_and_retry(self):
+        self.assertIn('"Retry last question"', UI)
+        self.assertIn('"< Prev"', UI)
+        self.assertIn('"More >"', UI)
+        self.assertIn("s_last_task", UI)
+    def test_usb_delete_guard_and_settings_retry(self):
+        self.assertGreaterEqual(UI.count("USB drive is on: eject it first"), 4)
+        self.assertIn("s_cfg_save_dirty", UI)
+        self.assertIn("retrying the save", UI)

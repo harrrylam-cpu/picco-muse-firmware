@@ -2891,6 +2891,8 @@ static size_t s_assist_scroll = 0;   /* into the answer */
 static size_t s_assist_next = 0;     /* where the next answer page starts */
 static size_t s_assist_hist[16];     /* answer page starts, for Up */
 static int s_assist_hist_n = 0;
+static char s_last_q[160];
+static char s_last_task[16];
 static uint32_t s_ai_seq_seen = 0;
 
 /* Sign-in QR code: modules of the current pairing URL, 1 byte each (PSRAM). */
@@ -12128,6 +12130,30 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             toast("One moment: still thinking");
             return;
         }
+        if (row == n + 5 || row == n + 6) {   /* tap paging / Retry */
+            const char *ans = picco_ai_text();
+            picco_ai_status_t st = {};
+            picco_ai_get_status(&st);
+            if (row == n + 5 && s_assist_answering && (!st.ok || !ans[0])) {
+                /* Error dead end -> Retry resends the last question. */
+                if (s_last_q[0])
+                    assist_send(s_last_task[0] ? s_last_task : "ask",
+                                s_last_q);
+                else toast("Nothing to retry yet");
+            } else if (row == n + 5) {
+                if (s_assist_hist_n > 0)
+                    s_assist_scroll = s_assist_hist[--s_assist_hist_n];
+                else if (s_assist_scroll > 0) s_assist_scroll = 0;
+            } else if (s_assist_answering && ans[0] &&
+                       s_assist_next > s_assist_scroll &&
+                       s_assist_next < strlen(ans) && ans[s_assist_next]) {
+                if (s_assist_hist_n < 16)
+                    s_assist_hist[s_assist_hist_n++] = s_assist_scroll;
+                s_assist_scroll = s_assist_next;
+            }
+            request_draw();
+            return;
+        }
         if (row == n + 4) {   /* Refresh: new random set */
             ask_shuffle_prompts(s_assist_answering);
             request_draw();
@@ -12292,7 +12318,7 @@ static const AssistAction GENERAL_ACTIONS[] = {
     {"Story mode", "story", false},
     {"AI Manga mode", "aimanga", false},
 };
-static char s_last_q[160];   /* the last question asked, for a follow-up */
+/* s_last_q/s_last_task declared with assist state above */
 static uint32_t s_sugg_seen = 0;
 
 /* Random tap-only prompts (Harry: all random, no typing). Refresh
@@ -12510,9 +12536,11 @@ static bool assist_send_now(const char *task, const char *question)
      * or leave the old answer looking like its reply. */
     if (strcmp(task, "follow") != 0) {
         esp_err_t e = picco_ai_start(task, question, s_assist_ctx);
-        if (e == ESP_OK)
+        if (e == ESP_OK) {
+            strlcpy(s_last_task, task, sizeof(s_last_task));
             picco_ai_copy_utf8(s_last_q, sizeof(s_last_q),
                                question && question[0] ? question : task);
+        }
         else if (e == ESP_ERR_INVALID_STATE && picco_ai_configured()) {
             /* Heavy-slot refusal names the job; only our own job is
              * "still thinking". */
@@ -12547,8 +12575,10 @@ static bool assist_send_now(const char *task, const char *question)
     add_piece(picco_ai_text(), 651, "\n");
     add_piece(s_assist_ctx, 401, nullptr);
     esp_err_t e = picco_ai_start("follow", question ? question : "", ctx);
-    if (e == ESP_OK)
+    if (e == ESP_OK) {
+        strlcpy(s_last_task, "follow", sizeof(s_last_task));
         picco_ai_copy_utf8(s_last_q, sizeof(s_last_q), question ? question : "");
+    }
     else if (picco_ai_busy()) toast("One moment: still thinking");
     else {
         picco_heavy_t owner = picco_heavy_owner();
@@ -13280,6 +13310,12 @@ static void render_assist(Screen &screen)
                      st.status[0] ? st.status : (picco_ai_configured() ? "Pick an action, or ask anything."
                                                                        : "Add your Apps Script URL and token, and a Gemini key in the script, to turn this on."),
                      4, 4, true, Color::DarkGray);
+        if (s_last_q[0])
+            draw_button(screen, Rect{14, (int16_t)(top + 220),
+                                     (int16_t)(g_w - 28), 56},
+                        "Retry last question",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 5),
+                        true);
         return;
     }
     if (s_assist_scroll >= strlen(ans)) { s_assist_scroll = 0; s_assist_next = 0; s_assist_hist_n = 0; }
@@ -13287,11 +13323,22 @@ static void render_assist(Screen &screen)
     /* Reserve bottom for 4 follow-up chips + refresh (tap-only). */
     const int chips_top = g_h - 4 * 52 - 56;
     const char *end = draw_page(22, top + 16, g_w - 44, FONT_M16, from,
-                                (chips_top - top - 40) / (line_height(FONT_M16) + 6), 6);
+                                (chips_top - top - 96) / (line_height(FONT_M16) + 6), 6);
     s_assist_next = (size_t)(end - ans);
-    if (*end) draw_text_centered(g_w / 2, chips_top - 26, FONT_M14,
-                                 s_assist_hist_n ? "Down: more - Up: back" : "Down: more",
-                                 Color::DarkGray);
+    if (*end || s_assist_hist_n) {
+        /* Tap paging: side keys alone left long answers stuck
+         * for a tap-only reader. Buttons sit above the chips. */
+        if (s_assist_hist_n)
+            draw_button(screen, Rect{14, (int16_t)(chips_top - 52),
+                                     150, 44}, "< Prev",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 5));
+        if (*end)
+            draw_button(screen, Rect{(int16_t)(g_w - 164),
+                                     (int16_t)(chips_top - 52), 150, 44},
+                        "More >",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + n + 6),
+                        true);
+    }
     char sugg[4][72];
     int k = assist_suggestions(sugg);
     for (int i = 0; i < k; ++i) {
@@ -14535,9 +14582,22 @@ static void render_settings(Screen &screen)
     }
 }
 
+static bool s_cfg_save_dirty;   /* last save failed: retry, don't flip */
+static int s_cfg_dirty_row = -1;
 static void activate_setting(int row, bool reverse)
 {
     if (row < 0 || row >= SET_ROWS) return;
+    if (s_cfg_save_dirty && row == s_cfg_dirty_row) {
+        /* "Couldn't save - try again" then the next tap flipped
+         * the toggle back instead of retrying the save. */
+        if (save_cfg()) {
+            s_cfg_save_dirty = false;
+            s_cfg_dirty_row = -1;
+            toast("Saved");
+        } else toast("Couldn't save - try again");
+        request_draw();
+        return;
+    }
     sanitize_cfg();   /* corrupt RAM can't wedge a toggle (font 7 + size) */
     s_set_focus = row;
     bool own_toast = false;   /* row already said what happened */
@@ -14617,6 +14677,8 @@ static void activate_setting(int row, bool reverse)
     default: return;
     }
     bool saved = save_cfg();
+    s_cfg_save_dirty = !saved;
+    s_cfg_dirty_row = saved ? -1 : row;
     apply_cfg();
     night_apply();
     if (!saved) toast("Couldn't save - try again");
@@ -50191,6 +50253,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         break;
     case ACT_PICCO_NEWS_CLEAR_READ: {
         if (s_page == HUB_MUSE_CHAT && s_news_lanes_view) {
+            if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+                toast("USB drive is on: eject it first");
+                break;
+            }
             int64_t now2 = esp_timer_get_time();
             if (now2 >= s_del_read_armed_until_us) {
                 s_del_read_armed_until_us = now2 + 4000000;
@@ -50208,6 +50274,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
          * an 18 KB paths array on its stack -- Harry: crashed. */
         if (s_del_job.active) { toast("Deleting... hang on"); break; }
         if (s_open_busy) { toast("Opening... hang on"); break; }
+        if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+            /* Card is the computer's: deletes would fail silently
+             * and the count would still claim "Deleted N". */
+            toast("USB drive is on: eject it first");
+            break;
+        }
         int64_t now = esp_timer_get_time();
         if (now >= s_del_read_armed_until_us) {
             s_del_read_armed_until_us = now + 4000000;
