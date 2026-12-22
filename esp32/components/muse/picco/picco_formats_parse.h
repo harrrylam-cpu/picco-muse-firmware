@@ -598,6 +598,15 @@ static inline void picco_cover_neg_record(picco_cover_neg_t *slots, int n,
     slots[victim].until_us = until_us;
 }
 
+/* Negative-cache only deterministic verdicts (no cover /
+ * undecodable) from a source that stat'ed. OOM is transient:
+ * recording it hid the cover for the whole TTL, and a blank
+ * dither-OOM bitmap was cached persistently. */
+static inline bool picco_cover_neg_should_record(bool oom, bool have_stat)
+{
+    return have_stat && !oom;
+}
+
 static inline void picco_cover_neg_clear(picco_cover_neg_t *slots, int n,
                                          uint32_t key)
 {

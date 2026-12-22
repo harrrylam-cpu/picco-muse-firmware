@@ -1432,12 +1432,12 @@ int picco_fmt_prog_chapters(const char *src_path, uint32_t *chaps, int cap)
 #define PICTURE_MAX_H 660
 #define PICTURES_MAX 300
 
-static void fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, uint8_t *bw1)
+static bool fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, uint8_t *bw1)
 {
     int16_t *err = (int16_t *)heap_caps_malloc((size_t)dw * dh * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     const int bpr = (dw + 7) / 8;
     memset(bw1, 0, (size_t)bpr * dh);
-    if (!err) return;
+    if (!err) return false;   /* OOM: caller must not cache blank */
     for (int y = 0; y < dh; ++y) {   /* box-average down, nearest up */
         int y0 = y * sh / dh, y1 = (y + 1) * sh / dh;
         if (y1 <= y0) y1 = y0 + 1;
@@ -1465,6 +1465,7 @@ static void fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, u
         }
     }
     free(err);
+    return true;
 }
 
 static bool epub_picture(txt_t *t, const char *src)
@@ -1484,9 +1485,13 @@ static bool epub_picture(txt_t *t, const char *src)
         return false;
     }
     int gw = 0, gh = 0;
-    uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh, NULL);
+    bool oom = false;
+    uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh, &oom);
     free(jpg);
-    if (!gray) return false;
+    if (!gray) {
+        if (oom) t->pictures_capped = true;   /* honest note, not silent */
+        return false;
+    }
     if (gw * gh < 96 * 96) {   /* an ornament or a drop cap, not a picture */
         free(gray);
         return false;
@@ -1502,8 +1507,7 @@ static bool epub_picture(txt_t *t, const char *src)
     size_t bytes = (size_t)((dw + 7) / 8) * dh;
     uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     bool shown = false;
-    if (bw1) {
-        fit_dither_bw1(gray, gw, gh, dw, dh, bw1);
+    if (bw1 && fit_dither_bw1(gray, gw, gh, dw, dh, bw1)) {
         char path[96];
         snprintf(path, sizeof(path), "%.60s_%d.pim", t->img_base, t->images);
         FILE *f = fopen(path, "wb");
@@ -1522,6 +1526,9 @@ static bool epub_picture(txt_t *t, const char *src)
                 remove(path);
             }
         }
+        free(bw1);
+    } else {
+        t->pictures_capped = true;   /* OOM: no blank .pim page */
         free(bw1);
     }
     free(gray);
@@ -3123,12 +3130,12 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth)
 }
 
 /* Crop-to-fill (like a book cover tile), then Floyd-Steinberg to 1 bit. */
-static void gray_to_bw1_cover(const uint8_t *src, int sw, int sh, uint8_t *bw1, int w, int h)
+static bool gray_to_bw1_cover(const uint8_t *src, int sw, int sh, uint8_t *bw1, int w, int h)
 {
     int16_t *err = (int16_t *)heap_caps_calloc((size_t)w * h, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!err) {
         memset(bw1, 0, (size_t)((w + 7) / 8) * h);
-        return;
+        return false;   /* OOM: never cache the blank */
     }
     /* source crop with the target's aspect */
     int cw = sw, ch = sw * h / w;
@@ -3161,6 +3168,7 @@ static void gray_to_bw1_cover(const uint8_t *src, int sw, int sh, uint8_t *bw1, 
         }
     }
     free(err);
+    return true;
 }
 
 /* One cover decode at a time: UI thumbs/Continue/sleep cover and the
@@ -3248,16 +3256,18 @@ static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, i
     }
 
     int gw = 0, gh = 0;
-    uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh, NULL);
+    bool oom = false;
+    uint8_t *gray = image_decode_gray(jpg, len, w, h, &gw, &gh, &oom);
     free(jpg);
     if (!gray) {
-        if (have_stat)
+        if (picco_cover_neg_should_record(oom, have_stat))
             picco_cover_neg_record(s_cover_neg, COVER_NEG_SLOTS, neg_key,
                                    now + COVER_NEG_TTL_US);
-        return ESP_ERR_NOT_SUPPORTED;
+        return oom ? ESP_ERR_NO_MEM : ESP_ERR_NOT_SUPPORTED;
     }
-    gray_to_bw1_cover(gray, gw, gh, bw1, w, h);
+    bool dithered = gray_to_bw1_cover(gray, gw, gh, bw1, w, h);
     free(gray);
+    if (!dithered) return ESP_ERR_NO_MEM;   /* no blank .bw1 cache */
     picco_cover_neg_clear(s_cover_neg, COVER_NEG_SLOTS, neg_key);
 
     /* Atomic cache write, like text conversion: .part + rename, so a
