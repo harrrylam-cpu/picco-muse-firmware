@@ -2690,8 +2690,12 @@ static void home_grid_order(int out[16])
      * most-used order, Timer pinned last (below). The enum value survives
      * for persisted Recent/focus bytes; only the grid drops it.
      * Dash picks never name it, so the top row is untouched. */
-    int grid[16];
+    int grid[16], grid2[16];
     picco_home_grid_without(out, 16, HI_APPS_STORE - HI_MANGADEX, grid);
+    /* Search lives in the bottom strip only: grid copy made both
+     * tiles focus at once. Blank slot over a repeat. */
+    picco_home_grid_without(grid, 16, HI_SEARCH - HI_MANGADEX, grid2);
+    memcpy(grid, grid2, sizeof(grid));
     /* Timer always the last icon (Harry 2026-12-21), filling the
      * slot Apps vacated; most-used order for everything else. */
     picco_home_grid_pin_last(grid, 16, HI_TIMER - HI_MANGADEX);
@@ -8898,7 +8902,7 @@ static void render_home(Screen &screen)
             PICCO_ICON_MANGA, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
             PICCO_ICON_FACE, PICCO_ICON_MUSE, PICCO_ICON_FACE, PICCO_ICON_COMICS,
             PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_REDDIT,
-            PICCO_ICON_ASKREDDIT, PICCO_ICON_MOON, PICCO_ICON_LIGHT, PICCO_ICON_WEATHER,
+            PICCO_ICON_ASKREDDIT, PICCO_ICON_TIMER, PICCO_ICON_PLAY, PICCO_ICON_WEATHER,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
@@ -11229,12 +11233,12 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
     if (strcmp(type, "askdash") == 0) return PICCO_ICON_MUSE;
     if (strcmp(type, "daily") == 0) return PICCO_ICON_G_DAILY;
-    if (strcmp(type, "play") == 0) return PICCO_ICON_COMICS;
+    if (strcmp(type, "play") == 0) return PICCO_ICON_PLAY;
     if (strcmp(type, "photos") == 0) return PICCO_ICON_G_PHOTOS;
     if (strcmp(type, "journal") == 0) return PICCO_ICON_BOOK;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
-    if (strcmp(type, "timerhub") == 0) return PICCO_ICON_FACE;
+    if (strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER;
     if (strcmp(type, "says") == 0) return PICCO_ICON_G_SAYS;
     if (strcmp(type, "puzzle") == 0) return PICCO_ICON_G_PUZZLE;
     if (strcmp(type, "draw") == 0) return PICCO_ICON_COMICS;

@@ -2662,3 +2662,11 @@ class MineTimerSleepTest(unittest.TestCase):
         self.assertIn("s_mine_run_since_us = esp_timer_get_time()", body)
         self.assertIn("60ULL * 60 * 1000000;   /* hourly", UI)
         self.assertIn("ESP_ERR_NVS_TYPE_MISMATCH", UI)
+
+class HomeSearchIconsTest(unittest.TestCase):
+    def test_search_strip_only_and_icons(self):
+        ui = UI
+        self.assertIn("picco_home_grid_without(grid, 16, HI_SEARCH - HI_MANGADEX, grid2)", ui)
+        self.assertIn("PICCO_ICON_TIMER, PICCO_ICON_PLAY, PICCO_ICON_WEATHER", ui)
+        self.assertIn('strcmp(type, "play") == 0) return PICCO_ICON_PLAY', ui)
+        self.assertIn('strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER', ui)
