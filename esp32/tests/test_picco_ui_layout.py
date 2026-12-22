@@ -1814,3 +1814,16 @@ class CoverWorkerTest(unittest.TestCase):
     def test_continue_cover_queued_not_decoded_in_render(self):
         self.assertIn("cover_queue_continue()", UI)
         self.assertIn("s_cont_cover_state = 3", UI)
+
+    def test_spawn_failure_rolls_job_back_out_of_queue(self):
+        # Spawn OOM must not strand the job: returning false with
+        # the job still queued re-queues duplicates each tick until
+        # the ring fills, and a full ring never reaches the spawn
+        # branch again -- covers stuck as placeholders.
+        push = fn_slice("cover_queue_push")
+        fail = push[push.index("!picco_task_spawn"):]
+        self.assertIn("s_cover_q_tail == next", fail)
+        self.assertIn(
+            "s_cover_q_tail = (next + COVER_QUEUE_MAX - 1) % COVER_QUEUE_MAX",
+            fail)
+        self.assertIn("s_cover_worker_busy = false", fail)

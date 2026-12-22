@@ -4028,7 +4028,15 @@ static bool cover_queue_push(const CoverJob &job)
     portEXIT_CRITICAL(&s_cover_mux);
     if (spawn && !picco_task_spawn(cover_worker_task, "picco_cover", 12288,
                                    nullptr, 2)) {
+        /* Roll the job back out: leaving it queued while returning
+         * false makes the caller re-queue duplicates every tick
+         * until the ring fills, and a full ring returns before the
+         * spawn branch -- so the worker would never start and
+         * covers would stay placeholders. UI task is the sole
+         * pusher, so tail still points past our job. */
         portENTER_CRITICAL(&s_cover_mux);
+        if (s_cover_q_tail == next)
+            s_cover_q_tail = (next + COVER_QUEUE_MAX - 1) % COVER_QUEUE_MAX;
         s_cover_worker_busy = false;
         portEXIT_CRITICAL(&s_cover_mux);
         return false;
