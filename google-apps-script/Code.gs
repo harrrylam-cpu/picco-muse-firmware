@@ -1720,7 +1720,8 @@ function weatherText_(p) {
       lines.push(day + ': ' + t(d.temperature_2m_max[i]) + ' / ' + t(d.temperature_2m_min[i]) +
           (cond ? ', ' + cond : '') + (rain == null ? '' : ', rain ' + rain + '%'));
     }
-    lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'));
+    lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'),
+        'DATE ' + d.time[0]);  /* anchor: saved copy relabels Today/Tomorrow by age */
     /* Machine lines for the Picco graphs (hidden from text):
      * next 24h temps + precip probability, 14-day hi/lo, UV. */
     try {

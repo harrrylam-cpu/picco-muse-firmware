@@ -29,6 +29,7 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_manga_seek.h"
 #include "picco_natural.h"
 #include "picco_search_match.h"
+#include "picco_store_text.h"
 #include "picco_tetris.h"
 #include "picco_hop.h"
 #include "picco_mine.h"
@@ -11665,12 +11666,22 @@ static void render_app(Screen &screen)
          * no longer list; opening one by old state lands here. */
         picco_store_status_t st = {};
         picco_store_get_status_for("weather", &st);
+        const char *text = picco_store_text_for("weather");
+        int wx_date = picco_weather_date_ymd(text);
+        int wx_age = picco_weather_age_days(text, (int)today_ymd());
+        char wx_saved[64] = "";
+        if (wx_age >= 1)
+            snprintf(wx_saved, sizeof(wx_saved), "Saved %s %s %d - tap to refresh",
+                     picco_ymd_weekday(wx_date),
+                     (const char *[]){"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"}[(wx_date/100)%100 - 1],
+                     wx_date % 100);
         draw_text(18, 66, FONT_M14, st.busy ? "Loading..."
+                  : (wx_saved[0] && strncmp(st.status, "Couldn't", 8) != 0) ? wx_saved
                   : st.status[0] ? st.status : "Tap or Select: refresh", Color::DarkGray);
         screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)}, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
-        const char *text = picco_store_text_for("weather");
         const int wy = 392;   /* weather above, dashboard below */
-        /* weatherText_ emits 13 lines (city..Updated); the old
+        /* weatherText_ emits 15 lines (city..Updated+DATE); blanks
+         * are skipped below so Updated stays visible. The old
          * 12-line cap at y=96/6px spacing hid "Updated h:mm", so a
          * stale saved copy looked fresh. Start higher, tighten
          * spacing, and cap by what fits above the divider so a
@@ -11700,6 +11711,8 @@ static void render_app(Screen &screen)
                         dst = daily_lo; cnt = &ndl; machine = true;
                     } else if (ln > 3 && !strncmp(p, "UV ", 3)) {
                         machine = true;
+                    } else if (ln > 5 && !strncmp(p, "DATE ", 5)) {
+                        machine = true;
                     }
                     if (dst) {
                         *cnt = 0;   /* duplicate line replaces */
@@ -11718,10 +11731,28 @@ static void render_app(Screen &screen)
                             q = *end == ',' ? end + 1 : end;
                         }
                     }
-                    if (!machine) {
-                        size_t take = ln < sizeof(wbuf) - 1 - o
-                                          ? ln : sizeof(wbuf) - 1 - o;
-                        memcpy(wbuf + o, p, take); o += take;
+                    if (!machine && ln > 0) {
+                        /* Stale saved copy: relabel relative rows. */
+                        const char *src = p; size_t sln = ln;
+                        char pre[20]; size_t plen = 0;
+                        if (wx_age >= 1 && ln > 4 && !strncmp(p, "Now:", 4)) {
+                            memcpy(pre, "Then:", 5); plen = 5; src = p + 4; sln = ln - 4;
+                        } else if (wx_age >= 1 && ln > 6 && !strncmp(p, "Today:", 6)) {
+                            char lb[16]; picco_weather_row_label(lb, sizeof(lb), wx_date, wx_age, 0);
+                            plen = (size_t)snprintf(pre, sizeof(pre), "%s:", lb);
+                            src = p + 6; sln = ln - 6;
+                        } else if (wx_age >= 1 && ln > 9 && !strncmp(p, "Tomorrow:", 9)) {
+                            char lb[16]; picco_weather_row_label(lb, sizeof(lb), wx_date, wx_age, 1);
+                            plen = (size_t)snprintf(pre, sizeof(pre), "%s:", lb);
+                            src = p + 9; sln = ln - 9;
+                        }
+                        if (plen) {
+                            size_t take = plen < sizeof(wbuf) - 1 - o ? plen : sizeof(wbuf) - 1 - o;
+                            memcpy(wbuf + o, pre, take); o += take;
+                        }
+                        size_t take = sln < sizeof(wbuf) - 1 - o
+                                          ? sln : sizeof(wbuf) - 1 - o;
+                        memcpy(wbuf + o, src, take); o += take;
                         if (o < sizeof(wbuf) - 1) wbuf[o++] = '\n';
                     }
                     if (!eol) break;
@@ -11749,13 +11780,15 @@ static void render_app(Screen &screen)
                 : strstr(wbuf, "Fog")
                     ? "dash says: fog. Very moody, very BC."
                     : "dash says: grey again. Perfect reading weather.";
-            draw_text(18, wy - 22, FONT_M14, snark, Color::DarkGray);
+            { int nl = 0; for (const char *q = wbuf; *q; q++) if (*q == '\n') nl++;
+              if (nl <= 13) draw_text(18, wy - 22, FONT_M14, snark, Color::DarkGray); }
             if (nh >= 4) {
                 auto &t = screen.frame().target();
                 const int gx = 30, gw = g_w - 60;
                 const int gy = wy + 50, gh = 110;
                 draw_text(18, wy + 20, FONT_M14,
-                          "Next 24h temp / rain %", Color::DarkGray);
+                          wx_age >= 1 ? "Saved hourly temp / rain %"
+                                      : "Next 24h temp / rain %", Color::DarkGray);
                 int tmin = hourly[0], tmax = hourly[0];
                 for (int i = 0; i < nh; i++) {
                     if (hourly[i] < tmin) tmin = hourly[i];
@@ -11836,16 +11869,21 @@ static void render_app(Screen &screen)
                             (int16_t)((s_wx_day < per ? gy : row2) + gh + 2),
                             (int16_t)(bw - 6), 4},
                        Paint::solid(Color::Black));
-                snprintf(lbl, sizeof(lbl), "%s: hi %dC lo %dC%s",
-                         s_wx_day == 0 ? "Today" : "Day",
-                         daily_hi[s_wx_day], daily_lo[s_wx_day],
-                         s_wx_day == 0 ? " (hourly above)" : "");
-                if (s_wx_day > 0) {
-                    char lbl2[64];
-                    snprintf(lbl2, sizeof(lbl2), "In %d day%s: hi %dC lo %dC",
-                             s_wx_day, s_wx_day == 1 ? "" : "s",
-                             daily_hi[s_wx_day], daily_lo[s_wx_day]);
-                    strlcpy(lbl, lbl2, sizeof(lbl));
+                {
+                    int rel = s_wx_day - (wx_age > 0 ? wx_age : 0);
+                    char lb[16] = "Today";
+                    if (wx_date) picco_weather_row_label(lb, sizeof(lb), wx_date,
+                                                         wx_age > 0 ? wx_age : 0, s_wx_day);
+                    if (rel > 1)
+                        snprintf(lbl, sizeof(lbl), "In %d days: hi %dC lo %dC",
+                                 rel, daily_hi[s_wx_day], daily_lo[s_wx_day]);
+                    else if (rel < -1)
+                        snprintf(lbl, sizeof(lbl), "%s (%d days ago): hi %dC lo %dC",
+                                 lb, -rel, daily_hi[s_wx_day], daily_lo[s_wx_day]);
+                    else
+                        snprintf(lbl, sizeof(lbl), "%s: hi %dC lo %dC%s", lb,
+                                 daily_hi[s_wx_day], daily_lo[s_wx_day],
+                                 s_wx_day == 0 && wx_age == 0 ? " (hourly above)" : "");
                 }
                 draw_text(gx + 130, row2 + gh + 6, FONT_M14, lbl, Color::DarkGray);
             }
@@ -19145,6 +19183,7 @@ static void pomo_action(int row)
             if (s_sw_start_us && s_sw_lap_n < 6)
                 s_sw_laps[s_sw_lap_n++] = stopwatch_us();
             else if (s_sw_start_us) toast("Lap list full - Reset clears");
+            else toast("Resume, then Lap");
         } else if (row == 5) {
             s_sw_start_us = 0; s_sw_accum_us = 0; s_sw_lap_n = 0;
         }
@@ -49433,6 +49472,7 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
     } else if (id == 32) {   /* lap: only while running, no duplicates */
         if (s_sw_start_us && s_sw_lap_n < 6) s_sw_laps[s_sw_lap_n++] = stopwatch_us();
         else if (s_sw_start_us) toast("Lap list full - Reset clears");
+        else toast("Resume, then Lap");
     } else if (id == 33) {   /* reset */
         s_sw_start_us = 0;
         s_sw_accum_us = 0;

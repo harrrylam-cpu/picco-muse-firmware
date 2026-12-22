@@ -64,3 +64,72 @@ static inline void picco_store_status_sane(char *status, size_t cap)
         if (c < 0x20 || c == 0x7f) status[i] = ' ';
     }
 }
+
+/* Weather DATE anchor: Code.gs emits "DATE YYYY-MM-DD" (daily[0]).
+ * Saved weather shown offline days later must not keep saying
+ * Today/Tomorrow/Now. Parse first DATE line only; 0 = none/bad. */
+static inline int picco_weather_date_ymd(const char *text)
+{
+    if (!text) return 0;
+    const char *p = text;
+    while (*p) {
+        if ((p == text || p[-1] == '\n') && strncmp(p, "DATE ", 5) == 0) {
+            const char *q = p + 5; int v[3] = {0,0,0};
+            for (int i = 0; i < 3; i++) {
+                int n = i ? 2 : 4;
+                for (int k = 0; k < n; k++) {
+                    if (q[k] < '0' || q[k] > '9') return 0;
+                    v[i] = v[i] * 10 + q[k] - '0';
+                }
+                q += n;
+                if (i < 2) { if (*q++ != '-') return 0; }
+            }
+            static const int dim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+            if (v[0] < 2025 || v[0] > 2100 || v[1] < 1 || v[1] > 12) return 0;
+            int maxd = dim[v[1]-1] + (v[1]==2 && ((v[0]%4==0 && v[0]%100) || v[0]%400==0));
+            if (v[2] < 1 || v[2] > maxd) return 0;
+            return v[0]*10000 + v[1]*100 + v[2];
+        }
+        const char *e = strchr(p, '\n'); if (!e) break; p = e + 1;
+    }
+    return 0;
+}
+static inline int picco_ymd_day_number(int ymd)
+{
+    int y = ymd/10000, m = (ymd/100)%100, d = ymd%100;
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y-399)/400;
+    unsigned yoe = (unsigned)(y - era*400);
+    unsigned doy = (153u*(m + (m>2?-3:9)) + 2)/5 + d - 1;
+    unsigned doe = yoe*365 + yoe/4 - yoe/100 + doy;
+    return era*146097 + (int)doe - 719468;
+}
+/* Age in days of DATE vs today_ymd; -1 unknown/future/unset. */
+static inline int picco_weather_age_days(const char *text, int today_ymd)
+{
+    int d = picco_weather_date_ymd(text);
+    if (!d || today_ymd < 20250101) return -1;
+    int age = picco_ymd_day_number(today_ymd) - picco_ymd_day_number(d);
+    return age < 0 ? -1 : age;
+}
+/* Weekday name for ymd (1970-01-01 was Thursday). */
+static inline const char *picco_ymd_weekday(int ymd)
+{
+    static const char *const W[7] = {"Thursday","Friday","Saturday","Sunday","Monday","Tuesday","Wednesday"};
+    int n = picco_ymd_day_number(ymd) % 7; if (n < 0) n += 7;
+    return W[n];
+}
+/* Relative label for forecast row `row` (0=DATE day) at `age`:
+ * writes Today/Tomorrow/Yesterday/weekday into buf. */
+static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, int age, int row)
+{
+    int rel = row - age;
+    const char *s = rel == 0 ? "Today" : rel == 1 ? "Tomorrow" : rel == -1 ? "Yesterday" : NULL;
+    if (s) { size_t n = strlen(s); if (n >= cap) n = cap-1; memcpy(buf,s,n); buf[n]=0; return; }
+    /* weekday of date+row: shift ymd via day number inverse is
+     * overkill; weekday only needs (date weekday + row). */
+    static const char *const W[7] = {"Thursday","Friday","Saturday","Sunday","Monday","Tuesday","Wednesday"};
+    int n = (picco_ymd_day_number(date_ymd) + row) % 7; if (n < 0) n += 7;
+    s = W[n]; size_t len = strlen(s); if (len >= cap) len = cap-1;
+    memcpy(buf,s,len); buf[len]=0;
+}

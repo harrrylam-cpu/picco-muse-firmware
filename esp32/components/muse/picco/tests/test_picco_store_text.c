@@ -54,6 +54,28 @@ int main(void)
     CHECK(strcmp(st2, "Load ing... ") == 0);
     picco_store_status_sane(NULL, 0);   /* no crash */
 
+    /* Weather DATE anchor + age + row labels. */
+    const char *wx = "Vancouver\nNow: 8C\nToday: 1\nTomorrow: 2\nDATE 2026-12-22\nHOURLY 1,2";
+    CHECK(picco_weather_date_ymd(wx) == 20261222);
+    CHECK(picco_weather_age_days(wx, 20261222) == 0);
+    CHECK(picco_weather_age_days(wx, 20261224) == 2);
+    CHECK(picco_weather_age_days(wx, 20270101) == 10);
+    CHECK(picco_weather_age_days(wx, 20261221) == -1);  /* future */
+    CHECK(picco_weather_age_days(wx, 0) == -1);         /* clock unset */
+    CHECK(picco_weather_age_days("Now: 1\nToday: 2", 20261222) == -1);
+    CHECK(picco_weather_date_ymd("DATE 2026-02-30") == 0);
+    CHECK(picco_weather_date_ymd("DATE 2024-02-29") == 0); /* <2025 */
+    CHECK(picco_weather_date_ymd("xDATE 2026-12-22") == 0);
+    CHECK(picco_weather_date_ymd("DATE bogus\nDATE 2026-12-22") == 0); /* first wins */
+    char lb[16];
+    picco_weather_row_label(lb,sizeof(lb),20261222,0,0); CHECK(strcmp(lb,"Today")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,1,0); CHECK(strcmp(lb,"Yesterday")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,1,1); CHECK(strcmp(lb,"Today")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,2,1); CHECK(strcmp(lb,"Yesterday")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,3,0); CHECK(strcmp(lb,"Tuesday")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,3,1); CHECK(strcmp(lb,"Wednesday")==0);
+    CHECK(strcmp(picco_ymd_weekday(20261222),"Tuesday")==0);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;
