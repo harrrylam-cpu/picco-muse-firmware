@@ -2893,6 +2893,7 @@ static size_t s_assist_hist[16];     /* answer page starts, for Up */
 static int s_assist_hist_n = 0;
 static char s_last_q[160];
 static char s_last_task[16];
+static int s_wx_day_sel;   /* weather 14-day tapped day */
 static uint32_t s_ai_seq_seen = 0;
 
 /* Sign-in QR code: modules of the current pairing URL, 1 byte each (PSRAM). */
@@ -11682,7 +11683,9 @@ static void render_app(Screen &screen)
                 draw_text(gx, gy + gh + 6, FONT_M14, lbl,
                           Color::DarkGray);
             }
-            /* 14-day hi/lo bars (Harry); old payloads show 7. */
+            /* 14-day hi/lo bars (Harry); old payloads show 7.
+             * Tap a day: selects it, hi/lo labelled (hourly data
+             * only exists for today in the payload). */
             int nd = ndh < ndl ? ndh : ndl;
             if (nd >= 4) {
                 auto &t = screen.frame().target();
@@ -11709,6 +11712,29 @@ static void render_app(Screen &screen)
                 }
                 snprintf(lbl, sizeof(lbl), "%dC .. %dC", dmin, dmax);
                 draw_text(gx, gy + gh + 6, FONT_M14, lbl, Color::DarkGray);
+                int s_wx_day = s_wx_day_sel < nd ? s_wx_day_sel : 0;
+                for (int i = 0; i < nd; i++)
+                    screen.frame().hit(
+                        Rect{(int16_t)(gx + i * bw), (int16_t)(gy - 8),
+                             (int16_t)bw, (int16_t)(gh + 16)},
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20 + i));
+                /* Selected day marker + label under the bars. */
+                t.fill(Rect{(int16_t)(gx + s_wx_day * bw + 2),
+                            (int16_t)(gy + gh + 24),
+                            (int16_t)(bw > 6 ? bw - 4 : bw), 4},
+                       Paint::solid(Color::Black));
+                snprintf(lbl, sizeof(lbl), "%s: hi %dC lo %dC%s",
+                         s_wx_day == 0 ? "Today" : "Day",
+                         daily_hi[s_wx_day], daily_lo[s_wx_day],
+                         s_wx_day == 0 ? " (hourly above)" : "");
+                if (s_wx_day > 0) {
+                    char lbl2[64];
+                    snprintf(lbl2, sizeof(lbl2), "In %d day%s: hi %dC lo %dC",
+                             s_wx_day, s_wx_day == 1 ? "" : "s",
+                             daily_hi[s_wx_day], daily_lo[s_wx_day]);
+                    strlcpy(lbl, lbl2, sizeof(lbl));
+                }
+                draw_text(gx + 130, gy + gh + 6, FONT_M14, lbl, Color::DarkGray);
             }
         }
         else if (!st.busy)
@@ -12197,6 +12223,13 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
             return;
         }
         s_store_focus = (s_store_focus >= 7 ? s_store_focus - 6 : 0) + row;
+    }
+    else if (s_page == HUB_APP && row >= 20 && row < 34 &&
+             (strcmp(app_type(), "weather") == 0 ||
+              strcmp(app_type(), "dashboard") == 0)) {
+        s_wx_day_sel = row - 20;
+        request_draw();
+        return;
     }
     else if (s_page == HUB_APP && strcmp(app_type(), "checklist") == 0) {
         int at = (s_app_idx >= 9 ? s_app_idx - 8 : 0) + row;
@@ -17342,8 +17375,10 @@ static uint8_t *s_draw_bits;    /* PSRAM canvas */
 static int s_draw_pen = 3;      /* brush radius */
 static bool s_draw_erase;
 static bool s_draw_gallery;
-static char s_draw_names[9][64];   /* rows 0-8; Back is row 9 */
+#define DRAW_GALLERY_MAX 36
+static char (*s_draw_names)[64];   /* PSRAM, newest first */
 static int s_draw_count;
+static int s_draw_page;            /* gallery page, 9 per page */
 static int s_draw_last_x = -1, s_draw_last_y = -1;
 static bool s_draw_dirty;       /* canvas changed since save/load */
 static int64_t s_draw_clear_armed_until_us;
@@ -17658,6 +17693,10 @@ static bool draw_ensure(void)
 }
 static void draw_scan_gallery(void)
 {
+    if (!s_draw_names)
+        s_draw_names = (char (*)[64])heap_caps_calloc(
+            DRAW_GALLERY_MAX, 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_draw_names) { s_draw_count = 0; return; }
     /* Newest 9, name-descending (saved names are timestamped, so
      * that is newest-first). The old scan kept the first 12 in
      * readdir order: past a dozen drawings the newest save could
@@ -17680,18 +17719,62 @@ static void draw_scan_gallery(void)
         int pos = 0;
         while (pos < s_draw_count &&
                picco_draw_name_cmp(s_draw_names[pos], e->d_name) < 0) pos++;
-        if (pos >= 9) continue;
-        int last = s_draw_count < 9 ? s_draw_count : 8;
+        if (pos >= DRAW_GALLERY_MAX) continue;
+        int last = s_draw_count < DRAW_GALLERY_MAX ? s_draw_count : DRAW_GALLERY_MAX - 1;
         for (int i = last; i > pos; i--)
             memcpy(s_draw_names[i], s_draw_names[i - 1], 64);
         strlcpy(s_draw_names[pos], e->d_name, 64);
-        if (s_draw_count < 9) s_draw_count++;
+        if (s_draw_count < DRAW_GALLERY_MAX) s_draw_count++;
     }
     closedir(d);
+}
+static void draw_draft_save(void)
+{
+    /* Unsaved canvas survives sleep/Home/reboot: draft file is
+     * hidden from the gallery scan (name is not draw-*.pdr). */
+    if (!s_draw_bits || !s_draw_dirty ||
+        picco_draw_ink_count(s_draw_bits) == 0 || !picco_sd_mounted())
+        return;
+    mkdir("/sdcard/drawings", 0777);
+    uint8_t *out = (uint8_t *)heap_caps_malloc(
+        PICCO_DRAW_HEADER + PICCO_DRAW_BYTES,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) return;
+    size_t n = picco_draw_serialize(s_draw_bits, out,
+                                    PICCO_DRAW_HEADER + PICCO_DRAW_BYTES);
+    FILE *f = n ? fopen("/sdcard/drawings/.draft.pdr.part", "wb") : nullptr;
+    bool ok = f && fwrite(out, 1, n, f) == n;
+    if (f) ok = fclose(f) == 0 && ok;
+    free(out);
+    if (ok) {
+        remove("/sdcard/drawings/.draft.pdr");
+        rename("/sdcard/drawings/.draft.pdr.part",
+               "/sdcard/drawings/.draft.pdr");
+    } else remove("/sdcard/drawings/.draft.pdr.part");
 }
 static void open_draw(void)
 {
     if (!draw_ensure()) { toast("No memory for the drawing pad"); return; }
+    if (!s_draw_dirty && picco_draw_ink_count(s_draw_bits) == 0 &&
+        picco_sd_mounted()) {
+        FILE *f = fopen("/sdcard/drawings/.draft.pdr", "rb");
+        if (f) {
+            uint8_t *buf = (uint8_t *)heap_caps_malloc(
+                PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (buf) {
+                size_t got = fread(buf, 1,
+                    PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1, f);
+                if (!ferror(f) && picco_draw_parse(buf, got, s_draw_bits) &&
+                    picco_draw_ink_count(s_draw_bits) > 0) {
+                    s_draw_dirty = true;   /* restored, still unsaved */
+                    toast("Draft restored");
+                }
+                free(buf);
+            }
+            fclose(f);
+        }
+    }
     s_draw_gallery = false;
     s_draw_last_x = -1;
     s_draw_clear_armed_until_us = 0;
@@ -17746,6 +17829,7 @@ static void draw_save(void)
     free(out);
     if (ok && rename(part, path) == 0) {
         s_draw_dirty = false;
+        remove("/sdcard/drawings/.draft.pdr");
         toast("Saved! Dash loves it");
     } else { remove(part); toast("Couldn't save the drawing"); }
 }
@@ -17781,7 +17865,17 @@ static void draw_action(int row)
 {
     int64_t now = esp_timer_get_time();
     if (s_draw_gallery) {
-        if (row >= 0 && row < s_draw_count) {
+        if (row == 12 || row == 13) {   /* gallery paging */
+            int pages = (s_draw_count + 8) / 9;
+            if (pages < 1) pages = 1;
+            s_draw_page += row == 13 ? 1 : -1;
+            if (s_draw_page < 0) s_draw_page = 0;
+            if (s_draw_page >= pages) s_draw_page = pages - 1;
+            request_draw();
+            return;
+        }
+        row += s_draw_page * 9;
+        if (row >= 0 && row < s_draw_count && row - s_draw_page * 9 < 9) {
             /* Loading replaces the canvas: an unsaved drawing gets
              * the same two-tap protection as the delete buttons. */
             if (s_draw_dirty && s_draw_bits &&
@@ -17820,6 +17914,7 @@ static void draw_action(int row)
             s_draw_clear_armed_until_us = 0;
             picco_draw_clear(s_draw_bits);
             s_draw_dirty = false;
+            remove("/sdcard/drawings/.draft.pdr");
             s_draw_last_x = -1;
             toast("Fresh page!");
         }
@@ -17857,8 +17952,14 @@ static void render_draw(Screen &screen)
                                "Draw on the pad and tap Save",
                                Color::DarkGray);
         }
-        for (int i = 0; i < s_draw_count; i++) {
-            Rect r{24, (int16_t)(170 + i * 56), (int16_t)(g_w - 48), 48};
+        int pages = (s_draw_count + 8) / 9;
+        if (pages < 1) pages = 1;
+        if (s_draw_page >= pages) s_draw_page = pages - 1;
+        if (s_draw_page < 0) s_draw_page = 0;
+        for (int k = 0; k < 9; k++) {
+            int i = s_draw_page * 9 + k;
+            if (i >= s_draw_count) break;
+            Rect r{24, (int16_t)(170 + k * 56), (int16_t)(g_w - 48), 48};
             bool armed = s_draw_dirty && ink > 0 &&
                 strcmp(s_draw_load_armed, s_draw_names[i]) == 0 &&
                 esp_timer_get_time() < s_draw_load_armed_until_us;
@@ -17867,12 +17968,21 @@ static void render_draw(Screen &screen)
             char name[64];
             ellipsize_to(name, sizeof(name), FONT_M16, s_draw_names[i],
                          g_w - 80);
-            draw_text(40, 170 + i * 56 + 14, FONT_M16, name,
+            draw_text(40, 170 + k * 56 + 14, FONT_M16, name,
                       armed ? Color::White : Color::Black);
-            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
+            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + k));
         }
-        draw_button(screen, Rect{24, 700, 208, 56}, "Back to pad",
+        draw_button(screen, Rect{24, 700, 130, 56}, "Back",
                     (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
+        if (pages > 1) {
+            char pg[24];
+            snprintf(pg, sizeof(pg), "%d/%d", s_draw_page + 1, pages);
+            draw_button(screen, Rect{166, 700, 110, 56}, "< Prev",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 12));
+            draw_text_centered(330, 718, FONT_M14, pg, Color::DarkGray);
+            draw_button(screen, Rect{356, 700, 100, 56}, "Next >",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 13));
+        }
         return;
     }
     Rect canvas{DRAW_X, DRAW_Y, PICCO_DRAW_W, PICCO_DRAW_H};
@@ -22834,6 +22944,21 @@ static void open_dash_news(bool force)
     strlcpy(s_news_theme, "Fresh news", sizeof(s_news_theme));
     s_news_theme_prompt[0] = '\0';
     bool have_batch = s_news_archive && s_news_archive[0] && !was_themed;
+    if (!have_batch && !was_themed) {
+        /* Briefing-seed: empty archive (first boot / cleared) but
+         * the cron briefing cache exists - readable offline at
+         * once instead of "no cached news". Epoch stays 0, so
+         * the first online open still prepends fresh articles. */
+        const char *brief = picco_briefing_text();
+        if (brief && picco_news_article_count(brief) >= 1) {
+            news_adopt_raw(brief);
+            if (s_news_archive && s_news_archive[0]) {
+                have_batch = true;
+                s_news_archive_epoch = 0;
+                news_save_state();
+            }
+        }
+    }
     if (was_themed && s_news_archive && s_news_archive[0]) {
         if (!wifi_online(nullptr, 0)) {
             /* Offline: keep the themed batch readable instead of
@@ -49559,6 +49684,7 @@ static void pause_current_game(void)
     case HUB_STREET: st_pause(); break;
     case HUB_COURT: ct_pause(); break;
     case HUB_PACKS: pk_pause(); break;
+    case HUB_DRAW: draw_draft_save(); break;
     case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE:
     case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR:
     case HUB_KN: case HUB_BG: case HUB_SC:
@@ -50923,6 +51049,7 @@ void picco_hub_setup(App &app)
     for (int i = 0; i < 16; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* 11 lock dash; 16/17 = SRC_PREV/NEXT */
     app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18), on_row);  /* calc/wifi */
     app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 19), on_row);
+    for (int i = 20; i < 34; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i), on_row);  /* weather days */
     for (int i = 0; i < APPS_PER_PAGE + 3; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + i), on_app_grid);  /* +16..18 Reddit picker */
     for (int i = 0; i < 10; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_ITEM_BASE + i), on_list_item);
     for (int i = 0; i < 48; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_NEWS_ITEM_BASE + i), on_news_item);

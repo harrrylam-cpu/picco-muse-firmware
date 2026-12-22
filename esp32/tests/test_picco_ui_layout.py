@@ -2339,3 +2339,11 @@ class AuditBundleAskUsbSettingsTest(unittest.TestCase):
         self.assertGreaterEqual(UI.count("USB drive is on: eject it first"), 4)
         self.assertIn("s_cfg_save_dirty", UI)
         self.assertIn("retrying the save", UI)
+
+class AuditBundle2Test(unittest.TestCase):
+    def test_briefing_seed_draw_draft_gallery_weather_day(self):
+        self.assertIn("Briefing-seed", UI)
+        self.assertIn(".draft.pdr", UI)
+        self.assertIn("DRAW_GALLERY_MAX 36", UI)
+        self.assertIn("s_wx_day_sel", UI)
+        self.assertIn("ROW_BASE + 20 + i", UI)
