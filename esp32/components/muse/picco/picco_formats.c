@@ -200,6 +200,7 @@ typedef struct {
     char img_base[64];    /* cache path prefix for this book's pictures */
     int images;
     bool pictures_capped;  /* PICTURES_MAX hit: later pictures dropped, say so in the text */
+    bool picture_oom;      /* transient: discard chapter, never bake alt text */
     int64_t deadline_us;   /* conversion budget: a pathological book errors, never wedges */
     bool aborted;          /* deadline/stop hit mid-conversion */
     volatile bool *stop;   /* background conversion cancel (book closed/switched) */
@@ -468,6 +469,8 @@ static void html_to_text(const char *html, txt_t *t)
                 }
                 {
                     if (!have_src || !epub_picture(t, src)) {
+                        if (t->picture_oom) { /* chapter discarded; no alt baked */ }
+                        else {
                         /* GIF/SVG/progressive/ornament: the alt text is
                          * all Harry gets of this picture, don't drop it. */
                         char alt[160];
@@ -484,6 +487,7 @@ static void html_to_text(const char *html, txt_t *t)
                             }
                             txt_char(t, ']');
                             txt_char(t, ' ');
+                        }
                         }
                     }
                 }
@@ -900,6 +904,7 @@ typedef enum {
     EPUB_ITEM_DEADLINE,
     EPUB_ITEM_STOP,
     EPUB_ITEM_IOERR,
+    EPUB_ITEM_NO_MEM,      /* transient OOM: retry chapter, bake nothing */
 } epub_item_result_t;
 
 /* Append the staging file to .prog at the committed offset,
@@ -988,7 +993,7 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
                 /* Fixed-layout (manga) EPUB: the spine item IS the page. */
                 strlcpy(t.chap_dir, s->opf_dir, sizeof(t.chap_dir));
                 fputc('\f', out);
-                if (!epub_picture(&t, s->man[m].href)) {
+                if (!epub_picture(&t, s->man[m].href) && !t.picture_oom) {
                     /* A page that can't show still holds its place, named. */
                     const char *base = strrchr(s->man[m].href, '/');
                     fprintf(out, "[Page image couldn't be shown: %s]\n",
@@ -1009,12 +1014,16 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
                 break;
             }
             size_t html_len = 0;
-            uint8_t *html = picco_zip_extract(&s->z, hi, &html_len);
+            bool html_oom = false;
+            uint8_t *html = picco_zip_extract_oom(&s->z, hi, &html_len, &html_oom);
             extracted = html_len;
-            html = xml_to_utf8(html, html_len);
+            if (html) html = xml_to_utf8(html, html_len);
             if (!html) {
-                ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
-                missing = 1;
+                if (html_oom || extracted > 0) t.picture_oom = true; /* transient */
+                else {
+                    ESP_LOGW(TAG, "EPUB chapter didn't unpack: %s", full);
+                    missing = 1;
+                }
                 break;
             }
             path_dir(full, t.chap_dir, sizeof(t.chap_dir));
@@ -1033,6 +1042,10 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
     if (fclose(out) != 0) werr = true;
     if (werr) { remove(s->staging); return EPUB_ITEM_IOERR; }
 
+    if (t.picture_oom) {
+        remove(s->staging);
+        return EPUB_ITEM_NO_MEM;
+    }
     if (t.aborted && !(allow_partial_finalize && !t.stop_hit &&
                        chapter && t.chars > 500)) {
         /* Discard the staged chapter whole: committed chapters and
@@ -1223,6 +1236,8 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
                 finalized = err == ESP_OK;
             } else if (r == EPUB_ITEM_IOERR) {
                 err = ESP_FAIL;
+            } else if (r == EPUB_ITEM_NO_MEM && s->st.chapters == 0) {
+                err = ESP_ERR_NO_MEM;
             } else if (s->st.chapters == 0 && s->st.bytes == 0) {
                 err = ESP_ERR_TIMEOUT;   /* nothing readable yet */
             }
@@ -1492,8 +1507,9 @@ static bool epub_picture(txt_t *t, const char *src)
     int idx = picco_zip_find(t->zip, full);
     if (idx < 0) return false;
     size_t len = 0;
-    uint8_t *jpg = picco_zip_extract(t->zip, idx, &len);
-    if (!jpg) return false;
+    bool extract_oom = false;
+    uint8_t *jpg = picco_zip_extract_oom(t->zip, idx, &len, &extract_oom);
+    if (!jpg) { if (extract_oom) t->picture_oom = true; return false; }
     if (!picco_fmt_image_decodable(jpg, len)) {   /* GIF, SVG, progressive JPEG */
         free(jpg);
         return false;
@@ -1503,7 +1519,7 @@ static bool epub_picture(txt_t *t, const char *src)
     uint8_t *gray = image_decode_gray(jpg, len, PICTURE_MAX_W, PICTURE_MAX_H, &gw, &gh, &oom);
     free(jpg);
     if (!gray) {
-        if (oom) t->pictures_capped = true;   /* honest note, not silent */
+        if (oom) t->picture_oom = true;   /* retry chapter, don't bake alt */
         return false;
     }
     if (gw * gh < 96 * 96) {   /* an ornament or a drop cap, not a picture */
@@ -1542,7 +1558,7 @@ static bool epub_picture(txt_t *t, const char *src)
         }
         free(bw1);
     } else {
-        t->pictures_capped = true;   /* OOM: no blank .pim page */
+        t->picture_oom = true;   /* bw1/dither OOM: no blank .pim, no alt */
         free(bw1);
     }
     free(gray);
