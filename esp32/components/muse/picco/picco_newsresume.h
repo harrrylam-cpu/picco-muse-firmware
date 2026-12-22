@@ -507,8 +507,9 @@ static inline int picco_news_merge(char *out, size_t cap,
     if (first_included) *first_included = 0;
     if (!out || cap < 2 || max_articles <= 0) return 0;
     out[0] = '\0';
-    if (max_articles > 160) max_articles = 160;
-    uint32_t included[160];
+    if (max_articles > PICCO_NEWS_MAX_ARTICLES)
+        max_articles = PICCO_NEWS_MAX_ARTICLES;
+    uint32_t included[PICCO_NEWS_MAX_ARTICLES];
     int ninc = 0, wrote = 0;
     size_t used = 0;
     const char *srcs[2] = {first, second};
@@ -543,20 +544,21 @@ static inline int picco_news_merge_roll_append(
     if (new_included) *new_included = 0;
     if (!out || cap < 2 || max_articles <= 0) return 0;
     out[0] = '\0';
-    if (max_articles > 160) max_articles = 160;
-    /* Old headline hashes + lengths, last 160 kept. */
-    uint32_t old_hash[160];
-    uint32_t old_len[160];
+    if (max_articles > PICCO_NEWS_MAX_ARTICLES)
+        max_articles = PICCO_NEWS_MAX_ARTICLES;
+    /* Old headline hashes + lengths, last PICCO_NEWS_MAX_ARTICLES kept. */
+    uint32_t old_hash[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t old_len[PICCO_NEWS_MAX_ARTICLES];
     int no = 0, old_total = 0;
     if (old_text) {
         const char *cur = old_text;
         picco_news_span_t span;
         while (picco_news__next_span(&cur, &span)) {
             old_total++;
-            if (no == 160) {
-                /* Keep the LAST 160 hashes/lengths whole: dropping
-                 * 80 at a time left the window short of keep_old
-                 * for >160-article raw archives, so the byte-cap
+            if (no == PICCO_NEWS_MAX_ARTICLES) {
+                /* Keep the LAST window of hashes/lengths whole: dropping
+                 * in chunks left the window short of keep_old
+                 * for oversized raw archives, so the byte-cap
                  * math undercounted and kept articles failed to
                  * write. Shift by one (n is small). */
                 for (int i = 1; i < no; i++) {
@@ -572,8 +574,8 @@ static inline int picco_news_merge_roll_append(
         }
     }
     /* New articles that would land (deduped vs old + themselves). */
-    uint32_t new_hash[160];
-    uint32_t new_len[160];
+    uint32_t new_hash[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
     int nk = 0;
     if (new_text) {
         const char *cur = new_text;
@@ -624,7 +626,7 @@ static inline int picco_news_merge_roll_append(
     }
     int wrote_new = 0;
     if (new_text) {
-        uint32_t done[160];
+        uint32_t done[PICCO_NEWS_MAX_ARTICLES];
         int ndone = 0;
         const char *cur = new_text;
         picco_news_span_t span;

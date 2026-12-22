@@ -221,6 +221,38 @@ int main(void)
         assert(strstr(merged, "Fresh headline number 0") == merged);
         assert(strstr(merged, "Cached headline number 39") != NULL);
         assert(strstr(merged, "Cached headline number 40") == NULL);
+        /* Regression (loop 2026-12-21): merge clamp was 160 while
+         * PICCO_NEWS_MAX_ARTICLES is 200, so top-up was permanently
+         * due and roll-append unreachable. 120 + 120 -> 200. */
+        {
+            static char b1[32768], b2[32768], mg[65536], rolled[65536];
+            size_t v1 = 0, v2 = 0;
+            for (int i = 0; i < 120; i++) {
+                v1 += (size_t)snprintf(b1 + v1, sizeof(b1) - v1,
+                                       "Topup fresh headline %d\n- a\n\n", i);
+                v2 += (size_t)snprintf(b2 + v2, sizeof(b2) - v2,
+                                       "Topup cached headline %d\n- a\n\n", i);
+            }
+            n = picco_news_merge(mg, sizeof(mg), b1, b2,
+                                 PICCO_NEWS_MAX_ARTICLES, &fi);
+            assert(n == 200 && fi == 120);
+            assert(picco_news_article_count(mg) == 200);
+            /* Roll-append at the real cap: 200 old + 10 new drops
+             * the 10 oldest front articles, lands at 200. */
+            static char nb[8192];
+            size_t vn = 0;
+            for (int i = 0; i < 10; i++)
+                vn += (size_t)snprintf(nb + vn, sizeof(nb) - vn,
+                                       "Roll new headline %d\n- a\n\n", i);
+            n = picco_news_merge_roll_append(rolled, sizeof(rolled),
+                                             mg, nb,
+                                             PICCO_NEWS_MAX_ARTICLES,
+                                             &dropped, &added);
+            assert(n == 200 && added == 10 && dropped == 10);
+            assert(strstr(rolled, "Topup fresh headline 0\n") == NULL);
+            assert(strstr(rolled, "Topup fresh headline 10\n") == rolled);
+            assert(strstr(rolled, "Roll new headline 9") != NULL);
+        }
         /* Roll-append over a >160-article raw archive: keep the
          * last 99 + 1 new, dropped counts every front article */
         static char huge[65536];
