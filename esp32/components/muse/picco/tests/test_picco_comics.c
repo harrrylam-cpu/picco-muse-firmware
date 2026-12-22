@@ -396,6 +396,21 @@ int main(void)
         picco_comics_feed_stem(&a, sa, sizeof(sa));
         picco_comics_feed_stem(&b, sb, sizeof(sb));
         CHECK(strcmp(sa, sb) != 0);   /* no-link distinct img, distinct stem */
+        /* Shown-strip identity: a prepended strip shifts the
+         * shown index +1; missing/undated stems resolve sanely. */
+        char order[4][32] = {"20261222-aaaaaaaa","20261222-bbbbbbbb",
+                             "21000101-cccccccc","20261220-dddddddd"};
+        CHECK(picco_comics_stem_index(order, 4, "20261222-bbbbbbbb") == 1);
+        char shifted[5][32] = {"20261223-eeeeeeee","20261222-aaaaaaaa",
+                               "20261222-bbbbbbbb","21000101-cccccccc",
+                               "20261220-dddddddd"};
+        CHECK(picco_comics_stem_index(shifted, 5, "20261222-bbbbbbbb") == 2);
+        CHECK(picco_comics_stem_index(order, 4, "21000101-cccccccc") == 2);
+        CHECK(picco_comics_stem_index(order, 4, "20260101-ffffffff") == -1);
+        CHECK(picco_comics_stem_index(order, 0, "20261222-aaaaaaaa") == -1);
+        CHECK(picco_comics_stem_index(NULL, 4, "20261222-aaaaaaaa") == -1);
+        CHECK(picco_comics_stem_index(order, 4, NULL) == -1);
+        CHECK(picco_comics_stem_index(order, 4, "") == -1);
     }
 
     if (failures) {

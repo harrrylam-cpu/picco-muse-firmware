@@ -844,6 +844,7 @@ static bool s_comic_src_dirty = false; /* toggled, save failed: RAM
 static int s_smbc_at = 0;              /* SMBC index, 0 = newest */
 static char s_smbc_name[128] = {0};    /* shown strip filename: indices shift on sync */
 static int s_feed_at[PICCO_COMIC_FEED_COUNT] = {0};  /* per-feed index, 0 = newest */
+static char s_feed_name[PICCO_COMIC_FEED_COUNT][18] = {};  /* shown stem per feed */
 /* Shown index for index-based sources (SMBC + feeds), else 0. */
 static int comic_src_index(void)
 {
@@ -6681,6 +6682,8 @@ static void comic_worker(void *arg)
                     strlcpy(err, "This comic didn't decode", sizeof(err));
                 /* Negative-cache it: no re-download/re-decode loop. */
                 if (src == 0 && !zoom_only) picco_comics_mark_bad(meta.num, err);
+                if (src >= 2 && !zoom_only)
+                    picco_feed_comic_mark_bad(src - 2, img_path, err);
                 if (!zoom_only && skips < 2 &&
                     (src != 0 || meta.num > 1)) {
                     /* Auto-skip to the neighbouring comic with a note,
@@ -6737,7 +6740,21 @@ static void comic_worker(void *arg)
                         sizeof(s_smbc_name));
             }
         } else if (src >= 2) {
-            if (!zoom_only) s_feed_at[src - 2] = target;
+            if (!zoom_only) {
+                s_feed_at[src - 2] = target;
+                /* Identity for index-shift resolution; a placeholder
+                 * (rc 1, no image path) clears it so resolve can't
+                 * drag the position back to the previous strip. */
+                const char *base = strrchr(img_path, '/');
+                base = base ? base + 1 : img_path;
+                if (rc == 0 && strlen(base) >= 18 && base[8] == '-' &&
+                    base[17] == '.') {
+                    memcpy(s_feed_name[src - 2], base, 17);
+                    s_feed_name[src - 2][17] = '\0';
+                } else {
+                    s_feed_name[src - 2][0] = '\0';
+                }
+            }
         } else {
             s_comic_prev_at = s_comic_at;
             s_comic_at = meta.num;
@@ -6871,14 +6888,23 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
     return true;
 }
 
-/* SMBC positions are folder indices: a sync adding a newer strip
- * shifts them all, so re-resolve the shown strip by name or Older
- * reloads the same strip and Newer dead-ends at a stale 0. */
+/* SMBC/feed positions are indices: a sync/feed refresh adding a
+ * newer strip shifts them all, so re-resolve the shown strip by
+ * name/stem or Older reloads the same strip and Newer dead-ends
+ * at a stale 0. */
 static void resolve_smbc_at(void)
 {
-    if (s_comic_src != 1 || !s_smbc_name[0] || s_comic_busy) return;
-    int idx = picco_smbc_index_of(s_smbc_name);
-    if (idx >= 0) s_smbc_at = idx;
+    if (s_comic_busy) return;
+    if (s_comic_src == 1 && s_smbc_name[0]) {
+        int idx = picco_smbc_index_of(s_smbc_name);
+        if (idx >= 0) s_smbc_at = idx;
+    } else if (s_comic_src >= 2 &&
+               s_comic_src < PICCO_COMIC_SRC_COUNT &&
+               s_feed_name[s_comic_src - 2][0]) {
+        int idx = picco_feed_index_of(s_comic_src - 2,
+                                      s_feed_name[s_comic_src - 2]);
+        if (idx >= 0) s_feed_at[s_comic_src - 2] = idx;
+    }
 }
 
 static void open_comics(void)

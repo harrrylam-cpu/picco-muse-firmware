@@ -151,6 +151,8 @@ void picco_comics_feed_stem(const picco_comic_feed_item_t *it,
 int picco_comics_manifest_merge(char (*out)[32], int cap,
                                 char (*fresh)[32], int nfresh,
                                 char (*old)[32], int nold);
+/* Index of a stem in a manifest-ordered stem list, or -1. Pure. */
+int picco_comics_stem_index(char (*stems)[32], int n, const char *stem);
 
 
 /* Strip image from a comic page's HTML: og:image, else
@@ -237,6 +239,18 @@ int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
                           char *err, size_t err_cap);
 /* Warm the cache for the next Older strip (feed already parsed). */
 void picco_feed_comic_prefetch(int feed, int index);
+/* Current manifest index of a shown feed strip stem, or -1 when
+ * unknown/pruned. Feed positions are indices, so a prepended
+ * strip shifts them all: resolve by stem before stepping, like
+ * picco_smbc_index_of. Falls back to cached-folder order when
+ * no manifest exists yet (pre-manifest cache). */
+int picco_feed_index_of(int feed, const char *stem);
+/* Negative-cache a feed strip whose cached image turned out not
+ * to decode (render UNDECODABLE only, never transient): removes
+ * the image, writes <stem>.bad with the canonical reason, so
+ * revisits auto-skip instantly instead of re-decoding. */
+void picco_feed_comic_mark_bad(int feed, const char *img_path,
+                               const char *reason);
 
 /* 2x zoom render centred at cx/cy permille of the fitted comic
  * (double-tap finger centre, like manga). Same tri-state. */

@@ -821,6 +821,22 @@ class ComicsBadCacheTest(unittest.TestCase):
         self.assertLess(body.index("PICCO_COMIC_RENDER_UNDECODABLE"),
                         body.index("picco_comics_mark_bad"))
         self.assertEqual(body.count("picco_comics_mark_bad"), 1)
+        # Feed strips too: render-undecodable negative-caches by
+        # stem, still only inside the undecodable branch.
+        self.assertLess(body.index("PICCO_COMIC_RENDER_UNDECODABLE"),
+                        body.index("picco_feed_comic_mark_bad"))
+        self.assertEqual(body.count("picco_feed_comic_mark_bad"), 1)
+
+    def test_feed_identity_resolves_before_step(self):
+        # A prepended feed strip shifts indices: shown stem is
+        # tracked per feed and re-resolved before Older/Newer.
+        self.assertIn("s_feed_name[PICCO_COMIC_FEED_COUNT][18]", UI)
+        body = fn_slice("resolve_smbc_at")
+        self.assertIn("picco_feed_index_of", body)
+        self.assertIn("picco_smbc_index_of", body)
+        turn = fn_slice("comic_turn")
+        self.assertLess(turn.index("resolve_smbc_at()"),
+                        turn.index("int target = at + dir;"))
 
 
 class MangaDexTest(unittest.TestCase):

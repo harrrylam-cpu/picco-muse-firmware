@@ -732,6 +732,14 @@ int picco_comics_manifest_merge(char (*out)[32], int cap,
     return n;
 }
 
+int picco_comics_stem_index(char (*stems)[32], int n, const char *stem)
+{
+    if (!stems || !stem || !stem[0]) return -1;
+    for (int i = 0; i < n; i++)
+        if (strcmp(stems[i], stem) == 0) return i;
+    return -1;
+}
+
 #ifdef ESP_PLATFORM
 #include <dirent.h>
 #include <errno.h>
@@ -2307,6 +2315,74 @@ void picco_feed_comic_prefetch(int feed, int index)
     char path[160], err[64];
     picco_feed_comic_load(feed, index, &meta, path, sizeof(path),
                           err, sizeof(err));
+}
+
+int picco_feed_index_of(int feed, const char *stem)
+{
+    if (feed < 0 || feed >= PICCO_COMIC_FEED_COUNT ||
+        !stem || strlen(stem) != 17)
+        return -1;
+    char dir[64];
+    feed_dir(feed, dir, sizeof(dir));
+    char (*stems)[32] = heap_caps_malloc(
+        PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int ns = stems ? feed_manifest_read(dir, stems,
+                                        PICCO_COMICS_CACHE_KEEP) : 0;
+    int idx = picco_comics_stem_index(stems, ns, stem);
+    free(stems);
+    if (ns > 0) return idx;   /* manifest order is canonical */
+    /* Pre-manifest cache: cached-folder (filename) order, the
+     * same order feed_load_cached serves without a manifest. */
+    char (*names)[SMBC_NAME_MAX] = NULL;
+    int n = comic_dir_list(dir, &names);
+    if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    idx = -1;
+    for (int i = 0; i < n; i++)
+        if (strncmp(names[i], stem, 17) == 0 && names[i][17] == '.') {
+            idx = i;
+            break;
+        }
+    free(names);
+    return idx;
+}
+
+void picco_feed_comic_mark_bad(int feed, const char *img_path,
+                               const char *reason)
+{
+    if (feed < 0 || feed >= PICCO_COMIC_FEED_COUNT || !img_path) return;
+    const char *base = strrchr(img_path, '/');
+    base = base ? base + 1 : img_path;
+    if (strlen(base) < 18 || base[8] != '-' || base[17] != '.') return;
+    char stem[18];
+    memcpy(stem, base, 17);
+    stem[17] = '\0';
+    for (int i = 0; i < 17; i++) {
+        char ch = stem[i];
+        if (i == 8) continue;
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return;
+    }
+    picco_comics_init();
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    char dir[64];
+    feed_dir(feed, dir, sizeof(dir));
+    if (mkdir_p(dir)) {
+        /* Image + .bak/.part too, or a parked copy resurrects
+         * the undecodable strip past the .bad check. Sidecar
+         * stays: harmless without an image, and the manifest
+         * stem still resolves for Older/Newer stepping. */
+        static const char *const exts[9] = {
+            "png", "jpg", "jpeg", "png.bak", "jpg.bak", "jpeg.bak",
+            "png.part", "jpg.part", "jpeg.part"};
+        char path[160];
+        for (int i = 0; i < 9; i++) {
+            snprintf(path, sizeof(path), "%s/%s.%s", dir, stem, exts[i]);
+            remove(path);
+        }
+        snprintf(path, sizeof(path), "%s/%s.bad", dir, stem);
+        write_bad_path(path, reason);
+    }
+    if (s_mu) xSemaphoreGive(s_mu);
 }
 
 
