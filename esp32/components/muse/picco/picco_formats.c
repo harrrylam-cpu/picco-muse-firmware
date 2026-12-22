@@ -187,6 +187,38 @@ static bool tag_attr(const char *tag, const char *end, const char *name, char *o
     return false;
 }
 
+/* The package file named by container.xml. Multi-rendition EPUBs can
+ * list a PDF rendition first; first-wins selection parsed the PDF as
+ * the OPF and the book would not open (and showed no cover) despite a
+ * readable oebps-package rendition behind it. Prefer the first
+ * rootfile whose media-type is application/oebps-package+xml, else
+ * the first full-path seen. */
+static bool epub_rootfile_path(const char *container, char *out, size_t cap)
+{
+    char first[256] = {0};
+    for (const char *p = container; ; ) {
+        const char *rf = find_tag(p, "rootfile");
+        if (!rf) break;
+        const char *rfe = tag_end(rf);
+        if (!rfe) rfe = rf + strlen(rf);
+        char path[256], type[64];
+        if (tag_attr(rf, rfe, "full-path", path, sizeof(path)) && path[0]) {
+            if (!first[0]) strlcpy(first, path, sizeof(first));
+            if (tag_attr(rf, rfe, "media-type", type, sizeof(type)) &&
+                strcasecmp(type, "application/oebps-package+xml") == 0) {
+                if (strlen(path) >= cap) return false;
+                strlcpy(out, path, cap);
+                return true;
+            }
+        }
+        if (!*rfe) break;
+        p = rfe + 1;
+    }
+    if (!first[0] || strlen(first) >= cap) return false;
+    strlcpy(out, first, cap);
+    return true;
+}
+
 /* ─── HTML/XHTML -> text ─────────────────────────────────────────────────── */
 
 typedef struct {
@@ -829,8 +861,7 @@ static esp_err_t epub_sess_open(epub_sess_t *s)
     if (!container) { ESP_LOGW(TAG, "EPUB %s: container.xml didn't unpack", s->src); goto done; }
 
     char opf_path[256] = {0};
-    const char *rf = find_tag((const char *)container, "rootfile");
-    if (!rf || !tag_attr(rf, tag_end(rf) ? tag_end(rf) : rf + strlen(rf), "full-path", opf_path, sizeof(opf_path)))
+    if (!epub_rootfile_path((const char *)container, opf_path, sizeof(opf_path)))
         { ESP_LOGW(TAG, "EPUB %s: no <rootfile full-path> in container.xml", s->src); goto done; }
 
     {   /* full-path may be percent-encoded ("OEBPS/my%20book.opf") */
@@ -2976,9 +3007,7 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len, bool *oom)
     container = xml_to_utf8(container, container_len);
     if (!container) { if (oom) *oom = true; goto done; }
     char opf_path[256] = {0};
-    const char *rf = find_tag((const char *)container, "rootfile");
-    const char *rfe = rf ? tag_end(rf) : NULL;
-    if (!rf || !rfe || !tag_attr(rf, rfe, "full-path", opf_path, sizeof(opf_path))) goto done;
+    if (!epub_rootfile_path((const char *)container, opf_path, sizeof(opf_path))) goto done;
     {
         char decoded[256];
         join_path("", opf_path, decoded, sizeof(decoded));

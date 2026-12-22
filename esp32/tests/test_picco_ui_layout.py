@@ -2982,3 +2982,22 @@ class EpubBackslashHrefTest(unittest.TestCase):
         # segment collapse, matching normalized entry names.
         self.assertIn("dec == '\\\\' ? '/'", join)
         self.assertIn("tmp[i] == '\\\\' ? '/' : tmp[i]", join)
+
+
+class EpubRootfileTest(unittest.TestCase):
+    """Multi-rendition EPUBs can list a PDF rendition first in
+    container.xml; first-wins rootfile selection parsed the PDF as
+    the OPF and the book would not open / showed no cover despite a
+    readable oebps-package rendition behind it."""
+
+    def test_rootfile_prefers_oebps_package(self):
+        fm = (ROOT / "components/muse/picco/picco_formats.c").read_text()
+        helper = fm.split("static bool epub_rootfile_path")[1].split("\n}\n")[0]
+        # Iterates every rootfile, remembers the first full-path as
+        # fallback, returns the oebps-package one when present.
+        self.assertIn('find_tag(p, "rootfile")', helper)
+        self.assertIn('"application/oebps-package+xml"', helper)
+        self.assertIn("strcasecmp(type,", helper)
+        # Both call sites go through the helper, none first-wins.
+        self.assertEqual(fm.count("epub_rootfile_path((const char *)container"), 2)
+        self.assertNotIn('find_tag((const char *)container, "rootfile")', fm)
