@@ -1029,9 +1029,13 @@ static int mirror_deletions(void)
  * building it on every sync proves capture + sizing on the real library.
  * All storage is PSRAM, allocated per sync and freed after the write;
  * any allocation failure just skips the index for this sync. */
-#define LIBIDX_REC_CAP 4096
-#define LIBIDX_POOL_CAP (320 * 1024)
-#define LIBIDX_SLOT_CAP 8192
+/* 8192: at 4096 a growing library (3k+ and climbing) would hit
+ * dropped>0 and replace_ok would refuse every future index --
+ * counts/search silently frozen at the last good build forever.
+ * Transient PSRAM ~1.1 MB during sleep sync, freed after. */
+#define LIBIDX_REC_CAP 8192
+#define LIBIDX_POOL_CAP (512 * 1024)
+#define LIBIDX_SLOT_CAP 16384
 #define LIBIDX_FILE "/sdcard/.picco_state/library.idx"
 static picco_libidx_builder_t s_libidx;
 static bool s_libidx_on;

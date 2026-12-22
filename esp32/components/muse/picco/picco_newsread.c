@@ -168,8 +168,10 @@ static void save(void)
  * onto the partial tail -- the glued line matches nothing and sync
  * resurrects the deleted file. Checked fclose: a full card must
  * not silently drop the record either. */
+static volatile bool s_gone_dirty[2] = {true, true};
 static bool append_line(const char *file, const char *a, const char *b)
 {
+    s_gone_dirty[0] = s_gone_dirty[1] = true;   /* cached lists stale */
     FILE *f = fopen(file, "ab+");
     if (!f) return false;
     bool ok = true;
@@ -467,11 +469,23 @@ void picco_lib_note_deleted(const char *path, bool is_dir)
 }
 
 /* A deleted list, read once and kept until its file changes ("\n" + lines). */
-typedef struct { const char *file; char *buf; off_t size; time_t mtime; } gone_list_t;
-static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0}, {LIB_GONE_FILE, NULL, -1, 0}};
+typedef struct { const char *file; char *buf; off_t size; time_t mtime;
+                 TickType_t checked; } gone_list_t;
+static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0, 0},
+                                 {LIB_GONE_FILE, NULL, -1, 0, 0}};
 
 static void gone_refresh(gone_list_t *g)
 {
+    /* Sync asks was_deleted per manifest item (thousands): stat-ing
+     * both lists every time was pure SD churn. Re-check at most
+     * every 5 s; our own appends/rewrite mark dirty. */
+    int idx = g == &s_lists[1] ? 1 : 0;
+    TickType_t now = xTaskGetTickCount();
+    if (!s_gone_dirty[idx] && g->checked &&
+        now - g->checked < pdMS_TO_TICKS(5000))
+        return;
+    g->checked = now;
+    s_gone_dirty[idx] = false;
     restore_bak(g->file);
     struct stat st;
     if (stat(g->file, &st) != 0) {
@@ -540,6 +554,7 @@ void picco_undelete(const char *rel_path)
 {
     if (!rel_path || !rel_path[0]) return;
     lock();
+    s_gone_dirty[0] = s_gone_dirty[1] = true;
     const char *files[2] = {GONE_FILE, LIB_GONE_FILE};
     for (int i = 0; i < 2; i++) {
         restore_bak(files[i]);

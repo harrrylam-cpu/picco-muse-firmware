@@ -5980,7 +5980,9 @@ static void open_recent_favorites_now(void)
  * keystroke filters it live, top matches tappable on the keyboard
  * page, OK opens the full tappable results list. */
 #define SEARCH_INDEX_MAX 4096
-struct SearchEntry { char path[192]; char name[96]; bool is_dir; };
+/* path 256: 192 silently skipped deep chapter folders
+ * (184-240 char paths were unsearchable). PSRAM only. */
+struct SearchEntry { char path[256]; char name[96]; bool is_dir; };
 static SearchEntry *s_search_idx;
 static int s_search_n;
 static int s_search_hits;          /* live match count for s_kb_buf */
