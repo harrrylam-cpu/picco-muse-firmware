@@ -1,13 +1,13 @@
 dash briefing - Tue Dec 22, 2026,
-11:24 a.m. MST
+12:55 p.m. MST
 
 Hey Harry - dash here, late Tuesday
 morning. Richmond is 1C and mostly
 cloudy, BC Ferries is warning the Dec.
 23 storm plus king tides could disrupt
 sailings, oil is up again as tanker
-attacks spread, Ship 43 tries its tower
-catch at 12:45 p.m. MST today, and
+attacks spread, Ship 43 was caught by
+the tower at 12:45 p.m. MST today, and
 OpenAI is opening a Toronto office.
 
 - RICHMOND WEATHER: 1C and mostly
@@ -82,9 +82,9 @@ OpenAI is opening a Toronto office.
 - TECH: SpaceX caught Starship Flight
   16's Super Heavy booster Monday and
   Ship 43 deployed 24 Starlink
-  satellites; Ship 43 attempts its own
-  tower catch today at about 12:45 p.m.
-  MST, which would be the first full
+  satellites; Ship 43 was caught by
+  the tower today at about 12:45 p.m.
+  MST, completing the first full
   recovery of both halves (SpaceX,
   Reuters). Anthropic released Claude
   Opus 5.6 and Sonnet 5.6 at unchanged
@@ -92,8 +92,8 @@ OpenAI is opening a Toronto office.
   default (Anthropic). OpenAI plans a
   Toronto office and is recruiting
   Canadian staff (Toronto Sun). An Xbox
-  outage is blocking sign-in and access
-  to most games and apps (Engadget), and
+  outage that blocked sign-in and most
+  games and apps has recovered (Engadget), and
   Nintendo released the first trailer
   for its live-action Zelda film (Front
   Scoop).
@@ -116,4 +116,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. King tides and BC Ferries disruptions
-4. Ship 43 catch at 12:45 p.m. MST
+4. Ship 43 dual recovery
