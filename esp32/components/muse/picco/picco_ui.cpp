@@ -1433,6 +1433,9 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
 }
 static void reddit_clear_read(void)
 {
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject it first"); return;
+    }
     if (s_reddit_busy) { toast("Still loading posts"); return; }
     if (!picco_sd_mounted()) {
         toast("Insert the microSD to clear read");
@@ -14040,6 +14043,9 @@ static void on_trash_tile(const freeink::ui::ActionEvent &ev, void *)
     }
     int idx = list_visible_idx(s_list_offset + row);
     if (idx < 0) return;
+    if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
+        toast("USB drive is on: eject it first"); return;
+    }
     if (s_del_job.active) { toast("Deleting... hang on"); return; }
     int64_t now = esp_timer_get_time();
     if (s_del_armed == idx && now < s_del_until_us) {

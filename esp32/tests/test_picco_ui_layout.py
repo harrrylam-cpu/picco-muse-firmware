@@ -2366,3 +2366,10 @@ class MangaDexFollowsChaptersTest(unittest.TestCase):
         # Browse/search still split by adult flag.
         browse = md.split("picco_md_browse(")[1].split("picco_md_search")[0]
         self.assertIn("adult ?", browse)
+
+class UsbDeleteGuardTest(unittest.TestCase):
+    def test_single_delete_and_reddit_clear_usb_guarded(self):
+        trash = UI.split("on_trash_tile")[1].split("draw_manga_menu")[0]
+        self.assertIn("eject it first", trash)
+        clear = UI.split("reddit_clear_read(void)")[1].split("s_reddit_bw1")[0]
+        self.assertIn("eject it first", clear)
