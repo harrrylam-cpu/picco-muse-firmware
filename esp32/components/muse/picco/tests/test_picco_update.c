@@ -65,6 +65,32 @@ int main(void)
     assert(picco_update_battery_blocks(false, 9, 3400, 10));    /* pre-switch */
     assert(!picco_update_battery_blocks(false, 10, 3400, 10));
 
+    /* Downloaded image descriptor must be the build the manifest
+     * named, from our own project: a manifest/binary mismatch would
+     * otherwise install, reboot, still see an update, and reinstall
+     * hourly; a foreign image must never be switched to. */
+    assert(picco_update_desc_ok("2026-12-22-1155+027c03d",
+                                "2026-12-22-1155+027c03d",
+                                "muse", "muse"));
+    assert(!picco_update_desc_ok("2026-12-22-1155+027c03d",
+                                 "2026-12-22-1028+8a2c660",
+                                 "muse", "muse"));      /* wrong build */
+    assert(!picco_update_desc_ok("2026-12-22-1155+027c03d",
+                                 "2026-12-22-1155+027c03d",
+                                 "other", "muse"));     /* foreign image */
+    assert(!picco_update_desc_ok("2026-12-22-1155+027c03d",
+                                 "2026-12-22-1155+027c03d",
+                                 "", "muse"));          /* empty project */
+    assert(!picco_update_desc_ok("", "2026-12-22-1155+027c03d",
+                                 "muse", "muse"));      /* no target named */
+    assert(!picco_update_desc_ok("2026-12-22-1155+027c03d", "",
+                                 "muse", "muse"));
+    assert(!picco_update_desc_ok(NULL, "2026-12-22-1155+027c03d",
+                                 "muse", "muse"));
+    assert(!picco_update_desc_ok("2026-12-22-1155+027c03d",
+                                 "2026-12-22-1155+027c03d",
+                                 NULL, "muse"));
+
     puts("update ok");
     return 0;
 }

@@ -82,6 +82,27 @@ static inline bool picco_update_same_build(const char *latest, const char *runni
     return false;
 }
 
+/* The flashed image's own descriptor must name the build the
+ * manifest promised, from our project. The SHA proves the bytes are
+ * the manifest's bytes; only the descriptor proves those bytes are
+ * that build. A mismatch switched to anyway reboots into a build
+ * that still sees the same update and reinstalls it hourly, and a
+ * foreign image must never become the boot slot. Fail closed on
+ * anything unnamed. */
+static inline bool picco_update_desc_ok(const char *expected_version,
+                                        const char *desc_version,
+                                        const char *desc_project,
+                                        const char *my_project)
+{
+    if (!expected_version || !expected_version[0]) return false;
+    if (!desc_version || !picco_update_version_ok(desc_version, 40))
+        return false;
+    if (!desc_project || !desc_project[0] || !my_project || !my_project[0])
+        return false;
+    if (strcmp(desc_project, my_project) != 0) return false;
+    return picco_update_same_build(expected_version, desc_version);
+}
+
 /* Never flash on a nearly-flat battery. Powered always passes; a bogus
  * gauge (pct set but mV implausible) never blocks OTA. */
 static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, int min_pct)

@@ -41,6 +41,10 @@ static const char *TAG = "picco.update";
 static char s_repo[96];
 static char s_url[256], s_sha[65];
 static size_t s_size;
+/* Build s_url/s_sha/s_size promise: the flashed descriptor must name
+ * it before the slot switch (picco_update_desc_ok). Set wherever the
+ * download target is set, cleared wherever s_url is. */
+static char s_target_version[40];
 /* Downloadable builds from versions.json (newest first), kept beside the
  * public list in s_st.versions so an install-by-index needs no refetch. */
 static struct { char url[256]; char sha[65]; size_t size; } s_ver_dl[PICCO_UPDATE_VERSIONS_MAX];
@@ -61,7 +65,9 @@ typedef struct {
     esp_ota_handle_t h;
     const void *data;
     size_t len;
-    int op;   /* 0 begin, 1 write, 2 end, 3 abort, 4 set boot, 5 bless running */
+    esp_app_desc_t desc;   /* op 6 result */
+    int op;   /* 0 begin, 1 write, 2 end, 3 abort, 4 set boot, 5 bless running,
+               * 6 describe part */
 } ota_call_t;
 
 static void ota_call_cb(void *arg)
@@ -91,6 +97,7 @@ static void ota_call_cb(void *arg)
             c->err = esp_ota_mark_app_valid_cancel_rollback();
         break;
     }
+    case 6: c->err = esp_ota_get_partition_description(c->part, &c->desc); break;
     }
 }
 
@@ -180,6 +187,7 @@ static esp_err_t set_pin_internal(const char *version)
      * a tap install straight past a just-set pin. Force a recheck. */
     s_st.update_available = false;
     s_url[0] = '\0';
+    s_target_version[0] = '\0';
     ESP_LOGI(TAG, "%s", t.version[0] ? "pinned to a version" : "unpinned: following latest");
     return ESP_OK;
 }
@@ -432,6 +440,7 @@ esp_err_t picco_update_set_repo(const char *owner_repo)
     s_st.latest_version[0] = '\0';
     s_st.version_count = 0;
     s_url[0] = '\0';
+    s_target_version[0] = '\0';
     return ESP_OK;
 }
 
@@ -655,6 +664,8 @@ static esp_err_t do_check(void)
          * recheck (and can fail on Wi-Fi) before it can proceed. */
         (void)manifest_ok(j, s_st.latest_version, sizeof(s_st.latest_version),
                           s_url, sizeof(s_url), s_sha, &s_size);
+        strlcpy(s_target_version, s_st.latest_version,
+                sizeof(s_target_version));
         const char *running = esp_app_get_description()->version;
         strlcpy(s_st.current_version, running, sizeof(s_st.current_version));
         if (s_st.pin_version[0] && same_build(s_st.pin_version, running)) {
@@ -676,6 +687,8 @@ static esp_err_t do_check(void)
                     strlcpy(s_url, s_ver_dl[i].url, sizeof(s_url));
                     strlcpy(s_sha, s_ver_dl[i].sha, sizeof(s_sha));
                     s_size = s_ver_dl[i].size;
+                    strlcpy(s_target_version, s_st.versions[i].version,
+                            sizeof(s_target_version));
                     s_st.update_available = true;
                     break;
                 }
@@ -701,6 +714,7 @@ static esp_err_t do_check(void)
         s_url[0] = '\0';
         s_sha[0] = '\0';
         s_size = 0;
+        s_target_version[0] = '\0';
         set_status("Update info looks wrong; skipped");
     }
     cJSON_Delete(j);
@@ -725,6 +739,7 @@ static esp_err_t do_install(bool quiet)
          * refusals keep the offer: nothing is wrong with the build. */
         s_st.update_available = false;
         s_url[0] = '\0';
+        s_target_version[0] = '\0';
     }
     return e;
 }
@@ -737,7 +752,10 @@ static esp_err_t do_install_target(bool quiet)
         set_status("USB drive is on: turn it off first");
         return ESP_ERR_INVALID_STATE;
     }
-    if (!s_st.ota_ready || !s_url[0] || s_size == 0) return ESP_ERR_NOT_SUPPORTED;
+    /* No named target = no descriptor check possible after flashing:
+     * fail closed rather than switch slots unverified. */
+    if (!s_st.ota_ready || !s_url[0] || s_size == 0 ||
+        !s_target_version[0]) return ESP_ERR_NOT_SUPPORTED;
     /* Never start an install on a nearly-flat battery: a brownout mid-write
      * is the classic way to brick a device. USB power always passes. */
     muse_power_t pw = muse_state_power();
@@ -874,6 +892,25 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Update didn't pass its checks; nothing changed");
         return ESP_FAIL;
     }
+    /* SHA + signature prove these are the manifest's bytes, not that
+     * they are the build the manifest named. Read the flashed
+     * descriptor back and require that build, from our project,
+     * before switching: a mismatch would reboot, still see the same
+     * update, and reinstall it hourly. Boot slot untouched on fail. */
+    if (ota_op(&oc, 6) != ESP_OK) {
+        set_status("Couldn't verify the update; nothing changed");
+        return ESP_FAIL;
+    }
+    oc.desc.version[sizeof(oc.desc.version) - 1] = '\0';
+    oc.desc.project_name[sizeof(oc.desc.project_name) - 1] = '\0';
+    if (!picco_update_desc_ok(s_target_version, oc.desc.version,
+                              oc.desc.project_name,
+                              esp_app_get_description()->project_name)) {
+        ESP_LOGW(TAG, "descriptor mismatch: manifest %s, image %s (%s)",
+                 s_target_version, oc.desc.version, oc.desc.project_name);
+        set_status("Update isn't the build it claimed; discarded");
+        return ESP_FAIL;
+    }
     /* The download may have drained (or unplugged) the battery since
      * the 30% gate: never reboot into a trial on a critical battery.
      * The image stays in the spare slot, boot partition untouched. */
@@ -1002,6 +1039,8 @@ static void task_install_version(void *arg)
         else if ((strlcpy(s_url, s_ver_dl[idx].url, sizeof(s_url)),
                   strlcpy(s_sha, s_ver_dl[idx].sha, sizeof(s_sha)),
                   s_size = s_ver_dl[idx].size,
+                  strlcpy(s_target_version, s_st.versions[idx].version,
+                          sizeof(s_target_version)),
                   do_install_target(false)) != ESP_OK)
             s_st.progress = 0;
     }
