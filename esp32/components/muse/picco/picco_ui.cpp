@@ -2502,6 +2502,7 @@ static void open_daily(void);
 static void render_daily(Screen &screen);
 static void daily_action(int row);
 static bool hub_open_child(const char *type);
+static bool play_type_known(const char *type);
 static void open_play(void);
 static void open_photos(void);
 static void open_journal(void);
@@ -2649,6 +2650,9 @@ enum HomeItem {
     HI_ASKREDDIT, HI_TIMER, HI_PLAY, HI_WEATHER,
     /* Bottom strip (Harry): Connect Settings Sync Updates Sleep */
     HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_UPDATES, HI_SLEEP,
+    /* Appended (persisted Recent/focus bytes keep their meaning):
+     * fill Home page 1 to a full 4x4 (Harry 2026-12-22). */
+    HI_STOCKS, HI_DAILY,
     HI_COUNT
 };
 
@@ -2666,11 +2670,22 @@ static uint32_t home_tile_hash(int idx)
 static int news_unread_badge(void);
 /* Dash decides the top row (time of day + unread, Harry simplify);
  * the rest most-used first (stable canonical tiebreak). */
+/* Page 1 is always a full 4x4 (Harry 2026-12-22): these 16
+ * non-game tiles, most-used order with dash's top row, Timer
+ * pinned last. Apps/Search live on page 2+/the dock; games only
+ * behind Play. Empty Books/Manga shelves keep their tile (badge
+ * 0) instead of blanking the grid. */
+static const int HOME_GRID_TILES[16] = {
+    HI_MANGADEX, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
+    HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
+    HI_CATALOG, HI_REDDIT, HI_ASKREDDIT, HI_PLAY,
+    HI_WEATHER, HI_STOCKS, HI_DAILY, HI_TIMER,
+};
 static void home_grid_order(int out[16])
 {
     uint16_t counts[16];
     for (int k = 0; k < 16; k++)
-        counts[k] = app_uses_get(home_tile_hash(HI_MANGADEX + k));
+        counts[k] = app_uses_get(home_tile_hash(HOME_GRID_TILES[k]));
     int used[16];
     picco_home_most_used_order(counts, 16, used);
     time_t now = time(nullptr);
@@ -2679,28 +2694,25 @@ static void home_grid_order(int out[16])
     int hour = lt.tm_year + 1900 >= 2025 ? lt.tm_hour : -1;
     int picks[4];
     picco_home_dash_picks(hour, news_unread_badge(), picks);
+    /* Dash picks are canonical enum offsets (HI_MANGADEX + pick);
+     * map each to its HOME_GRID_TILES index, skipping any tile
+     * that left the grid. */
     int n = 0;
-    for (int i = 0; i < 4; i++) out[n++] = picks[i];
+    for (int i = 0; i < 4; i++) {
+        int tile = HI_MANGADEX + picks[i];
+        for (int k = 0; k < 16; k++)
+            if (HOME_GRID_TILES[k] == tile) out[n++] = k;
+    }
     for (int i = 0; i < 16 && n < 16; i++) {
         bool picked = false;
-        for (int j = 0; j < 4; j++) picked = picked || used[i] == picks[j];
+        for (int j = 0; j < n; j++) picked = picked || used[i] == out[j];
         if (!picked) out[n++] = used[i];
     }
-    /* Apps is Home page 2 now (Harry 2026-12-20, iPhone style):
-     * no Apps tile in the grid, the other 15 close ranks in
-     * most-used order, Timer pinned last (below). The enum value survives
-     * for persisted Recent/focus bytes; only the grid drops it.
-     * Dash picks never name it, so the top row is untouched. */
-    int grid[16], grid2[16];
-    picco_home_grid_without(out, 16, HI_APPS_STORE - HI_MANGADEX, grid);
-    /* Search lives in the bottom strip only: grid copy made both
-     * tiles focus at once. Blank slot over a repeat. */
-    picco_home_grid_without(grid, 16, HI_SEARCH - HI_MANGADEX, grid2);
-    memcpy(grid, grid2, sizeof(grid));
-    /* Timer always the last icon (Harry 2026-12-21), filling the
-     * slot Apps vacated; most-used order for everything else. */
-    picco_home_grid_pin_last(grid, 16, HI_TIMER - HI_MANGADEX);
-    memcpy(out, grid, sizeof(grid));
+    /* Timer always the last icon (Harry 2026-12-21). */
+    int timer_k = 15;
+    for (int k = 0; k < 16; k++)
+        if (HOME_GRID_TILES[k] == HI_TIMER) timer_k = k;
+    picco_home_grid_pin_last(out, 16, timer_k);
 }
 static int s_home_order[16];
 static bool s_home_order_valid = false;
@@ -2720,14 +2732,9 @@ static bool home_focus_visible(int idx)
     if (idx == HI_CONTINUE) return true;
     if (idx == HI_CONNECT || idx == HI_SETTINGS || idx == HI_SYNC ||
         idx == HI_SEARCH || idx == HI_SLEEP) return true;
-    if (idx < HI_MANGADEX || idx > HI_WEATHER) return false;
-    if (idx == HI_BOOKS)
-        return picco_home_shelf_visible(s_counts[1], s_counts_scanned,
-                                        picco_sd_mounted());
-    if (idx == HI_MANGA)
-        return picco_home_shelf_visible(s_counts[2], s_counts_scanned,
-                                        picco_sd_mounted());
-    return true;
+    for (int k = 0; k < 16; k++)
+        if (HOME_GRID_TILES[k] == idx) return true;
+    return false;
 }
 struct RecentDest {
     uint8_t kind;        /* 0 none, 1 tile, 2 app */
@@ -3244,9 +3251,10 @@ static int s_pet_frame = 0;
 static void pet_frame_advance(void)
 {
     /* Harry 2026-12-21: stop dash animations (character/packs/icons)
-     * to save RAM/DMA; games keep their motion. s_pet_frame stays 0,
-     * so every dash render is the same static cute pose and taps do
-     * not change pose/blink/bob/sparkle. */
+     * to save RAM/DMA; games keep their motion. Exception
+     * 2026-12-22: dash animated only while loading -- that path is
+     * loading_anim_step() in the hub tick, never this function, so
+     * taps/games/lock/icons stay static. */
 }
 
 /* SD animation pack (/sdcard/dash-anim/<pack>/NNN.png), streamed one
@@ -5528,6 +5536,9 @@ static void load_ui_state(void)
          * any more, so reopen the child itself, Back to its hub. */
         if ((s_sub_return == HUB_PLAY || s_sub_return == HUB_PHOTOS ||
              s_sub_return == HUB_JOURNAL) && s_resume_app[0])
+            opened = hub_open_child(s_resume_app);
+        if (!opened && s_resume_app[0] &&
+            play_type_known(s_resume_app))
             opened = hub_open_child(s_resume_app);
         for (int i = 0; !opened && i < s_app_count && s_resume_app[0]; i++) {
             if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
@@ -8543,6 +8554,7 @@ static const char *const HOME_LABELS[HI_COUNT] = {
     "Catalog", "Apps", "Search", "Reddit",
     "AskReddit", "Timer", "Play", "Weather",
     "Connect", "Settings", "Sync", "Updates", "Sleep",
+    "Stocks", "Daily",
 };
 
 /* Version display (Harry): date-time name primary
@@ -8890,6 +8902,153 @@ static void render_wifi_stats(Screen &screen)
 }
 
 
+/* Continue/resume card: identical on Home page 1 and every
+ * Apps page (Harry 2026-12-22) -- one renderer, same geometry. */
+static void draw_continue_card(Screen &screen, bool keys)
+    {
+    auto &t = screen.frame().target();
+/* Continue card */
+    Rect card{14, 66, (int16_t)(g_w - 28), 88};
+    bool cf = keys && s_home_focus == HI_CONTINUE;
+    draw_tile3d(screen, card, cf, 0);
+    Color ink = cf ? Color::White : Color::Black;
+    int tx = card.x + 16;
+/* Continue cover decodes on the cover worker (queued from
+ * the tick); until it lands the card is text-only. */
+    if (s_doc_path[0] && s_cont_cover_state == 1) {
+    freeink::ui::BitmapRef bmp;
+    bmp.data = s_cont_cover;
+    bmp.width = 72;
+    bmp.height = 96;
+    bmp.format = freeink::ui::BitmapFormat::BW1;
+    bmp.progmem = false;
+    Rect cr{(int16_t)(card.x + 10), (int16_t)(card.y + 8), 54, 72};
+    if (cf) t.fill(cr, Paint::solid(Color::White));
+    t.bitmap(cr, bmp, freeink::ui::BitmapMode::Stretch);
+    tx = card.x + 78;
+}
+    char sub[48];
+    int cont_mins = s_doc_manga ? 0 : picco_home_continue_mins(s_doc_left_chars);
+    if (s_doc_path[0] && s_doc_pct >= 100) {
+    strlcpy(sub, "Last page  ·  pick what's next", sizeof(sub));
+    } else if (s_doc_path[0] && cont_mins > 0) {
+    if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", picco_home_continue_hours(cont_mins));
+    else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", cont_mins);
+    } else if (s_doc_path[0] && s_doc_manga) {
+    snprintf(sub, sizeof(sub), "Continue  ·  pg %d", s_manga_page_saved + 1);
+    } else {
+    strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
+}
+    {   /* One Continue stack (Harry): book/manga + articles + comic. */
+    char stack[160];
+    int unread = news_unread_badge();
+    if (unread > 0)
+        snprintf(stack, sizeof(stack), "%s  ·  %d unread articles",
+                 sub, unread);
+    else
+        strlcpy(stack, sub, sizeof(stack));
+    char comic[64];
+    int comic_num = 0;
+    if (picco_sd_mounted() &&
+        lock_comic_cached(comic, sizeof(comic), &comic_num)) {
+        char with_comic[160];
+        snprintf(with_comic, sizeof(with_comic),
+                 "%.96s  ·  comic: %.40s", stack, comic);
+        strlcpy(stack, with_comic, sizeof(stack));
+    }
+    char fit[160];
+    ellipsize_to(fit, sizeof(fit), FONT_M14, stack,
+                 card.x + card.width - tx - 16);
+    draw_text(tx, card.y + 8, FONT_M14, fit,
+              cf ? Color::White : Color::DarkGray);
+}
+    char line[80];
+    char nm[64];
+    name_without_ext(s_doc_title[0] ? s_doc_title : "Open a book from Books", nm, sizeof(nm));
+    ellipsize_to(line, sizeof(line), FONT_M20, nm,
+             card.x + card.width - tx - 16);
+    draw_text(tx, card.y + 30, FONT_M20, line, ink);
+    if (s_doc_path[0] && s_doc_pct >= 0) {
+    Rect bar{(int16_t)tx, (int16_t)(card.y + 64), (int16_t)(card.x + card.width - tx - 74), 12};
+    t.stroke(bar, Paint::solid(cf ? Color::White : Color::Black), 2, 6);
+    Rect fill{bar.x, bar.y, (int16_t)(bar.width * (s_doc_pct > 100 ? 100 : s_doc_pct) / 100), bar.height};
+    if (fill.width > 0) t.fill(fill, Paint::solid(cf ? Color::White : Color::Black), 6);
+    snprintf(line, sizeof(line), "%d%%", s_doc_pct > 100 ? 100 : s_doc_pct);
+    draw_text(card.x + card.width - 62, card.y + 60, FONT_M14, line, ink);
+}
+    screen.frame().hit(Rect{(int16_t)(card.x - 4), (int16_t)(card.y - 5),
+                        (int16_t)(card.width + 8), (int16_t)(card.height + 10)},
+                   (freeink::ui::ActionId)((int)ACT_PICCO_TILE_BASE + (int)HI_CONTINUE));
+
+}
+
+/* Dock strip: identical on every Home/Apps page (Harry
+ * 2026-12-22). Connect Settings Sync Search Sleep. */
+static void draw_home_dock(Screen &screen, bool keys)
+    {
+    auto &t = screen.frame().target();
+/* Shortcut chips row removed (Harry 21:33: extra duplicate). */
+/* Bottom strip (Harry cleanup): Connect Settings Sync Search
+ * Sleep. Updates moved to Control Center. */
+    {
+    static const int STRIP_TILES[5] = {
+        HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_SEARCH, HI_SLEEP,
+    };
+    static const uint8_t *const STRIP_ICONS[5] = {
+        PICCO_ICON_WIFI, PICCO_ICON_GEAR, PICCO_ICON_SYNC,
+        PICCO_ICON_SEARCH, PICCO_ICON_MOON,
+    };
+    const int gap = 6;
+    const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    picco_update_status_t up = {};
+    picco_update_get_status(&up);
+    for (int k = 0; k < 5; k++) {
+        int i = STRIP_TILES[k];
+        /* 66 tall (656..722): at 56 the M14 label (y+38, ~18px line)
+         * sat exactly on the bottom border and clipped (Harry photo).
+         * Icon 32px at y+2, label y+40 ends ~y+58, 8px clear inside. */
+        Rect r{(int16_t)(14 + k * (bw + gap)), 656,
+               (int16_t)bw, 66};
+        bool f = keys && s_home_focus == i;
+        draw_tile3d(screen, r, f, k + 3);
+        draw_icon(screen, r.x + (bw - 32) / 2, r.y + 2,
+                  STRIP_ICONS[k], f);
+        char lab[32];
+        /* Live strip: Sync says when it's running and carries
+         * the dot when a build is waiting in Control Center. */
+        const char *label = i == HI_SYNC && sy.running ? "Syncing"
+                                                      : HOME_LABELS[i];
+        ellipsize_to(lab, sizeof(lab), FONT_M14, label, bw - 8);
+        draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
+                           f ? Color::White : Color::Black);
+        /* Dot = new/waiting: update waiting, sync running. */
+        bool dot = i == HI_SYNC && (up.update_available || sy.running);
+        if (picco_badge_kind(0, dot) == PICCO_BADGE_DOT)
+            t.fill(Rect{(int16_t)(r.x + bw - 18), (int16_t)(r.y + 8),
+                        10, 10},
+                   Paint::solid(f ? Color::White : Color::Black), 5);
+        screen.frame().hit(
+            Rect{(int16_t)(r.x - 2), (int16_t)(r.y - 4),
+                 (int16_t)(r.width + 4), (int16_t)(r.height + 8)},
+            (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
+    }
+}
+}
+
+/* Footer (dots/version/hint): identical on every Home/Apps
+ * page; only the dot position moves. */
+static void draw_home_footer(Screen &screen, int cur, int total)
+{
+    draw_page_dots(screen, cur, total, g_h - 68);
+    char ver[48];
+    current_version_display(ver, sizeof(ver));
+    draw_text_centered(g_w / 2, g_h - 52, FONT_M14, ver, Color::DarkGray);
+    draw_text_centered(g_w / 2, g_h - 28, FONT_M14,
+                       picco_sd_mounted() ? "Swipe left: Apps - side: pages - double: last app" : "Insert a microSD card", Color::DarkGray);
+}
+
 static void render_home(Screen &screen)
 {
     if (!home_focus_visible(s_home_focus)) s_home_focus = HI_CONTINUE;
@@ -8897,119 +9056,37 @@ static void render_home(Screen &screen)
     auto &t = screen.frame().target();
     const bool keys = s_keys_used;
 
-    /* Continue card */
-    Rect card{14, 66, (int16_t)(g_w - 28), 88};
-    bool cf = keys && s_home_focus == HI_CONTINUE;
-    draw_tile3d(screen, card, cf, 0);
-    Color ink = cf ? Color::White : Color::Black;
-    int tx = card.x + 16;
-    /* Continue cover decodes on the cover worker (queued from
-     * the tick); until it lands the card is text-only. */
-    if (s_doc_path[0] && s_cont_cover_state == 1) {
-        freeink::ui::BitmapRef bmp;
-        bmp.data = s_cont_cover;
-        bmp.width = 72;
-        bmp.height = 96;
-        bmp.format = freeink::ui::BitmapFormat::BW1;
-        bmp.progmem = false;
-        Rect cr{(int16_t)(card.x + 10), (int16_t)(card.y + 8), 54, 72};
-        if (cf) t.fill(cr, Paint::solid(Color::White));
-        t.bitmap(cr, bmp, freeink::ui::BitmapMode::Stretch);
-        tx = card.x + 78;
-    }
-    char sub[48];
-    int cont_mins = s_doc_manga ? 0 : picco_home_continue_mins(s_doc_left_chars);
-    if (s_doc_path[0] && s_doc_pct >= 100) {
-        strlcpy(sub, "Last page  ·  pick what's next", sizeof(sub));
-    } else if (s_doc_path[0] && cont_mins > 0) {
-        if (cont_mins >= 120) snprintf(sub, sizeof(sub), "Continue  ·  about %d h left", picco_home_continue_hours(cont_mins));
-        else snprintf(sub, sizeof(sub), "Continue  ·  about %d min left", cont_mins);
-    } else if (s_doc_path[0] && s_doc_manga) {
-        snprintf(sub, sizeof(sub), "Continue  ·  pg %d", s_manga_page_saved + 1);
-    } else {
-        strlcpy(sub, s_doc_path[0] ? "Continue reading" : "Start reading", sizeof(sub));
-    }
-    {   /* One Continue stack (Harry): book/manga + articles + comic. */
-        char stack[160];
-        int unread = news_unread_badge();
-        if (unread > 0)
-            snprintf(stack, sizeof(stack), "%s  ·  %d unread articles",
-                     sub, unread);
-        else
-            strlcpy(stack, sub, sizeof(stack));
-        char comic[64];
-        int comic_num = 0;
-        if (picco_sd_mounted() &&
-            lock_comic_cached(comic, sizeof(comic), &comic_num)) {
-            char with_comic[160];
-            snprintf(with_comic, sizeof(with_comic),
-                     "%.96s  ·  comic: %.40s", stack, comic);
-            strlcpy(stack, with_comic, sizeof(stack));
-        }
-        char fit[160];
-        ellipsize_to(fit, sizeof(fit), FONT_M14, stack,
-                     card.x + card.width - tx - 16);
-        draw_text(tx, card.y + 8, FONT_M14, fit,
-                  cf ? Color::White : Color::DarkGray);
-    }
-    char line[80];
-    char nm[64];
-    name_without_ext(s_doc_title[0] ? s_doc_title : "Open a book from Books", nm, sizeof(nm));
-    ellipsize_to(line, sizeof(line), FONT_M20, nm,
-                 card.x + card.width - tx - 16);
-    draw_text(tx, card.y + 30, FONT_M20, line, ink);
-    if (s_doc_path[0] && s_doc_pct >= 0) {
-        Rect bar{(int16_t)tx, (int16_t)(card.y + 64), (int16_t)(card.x + card.width - tx - 74), 12};
-        t.stroke(bar, Paint::solid(cf ? Color::White : Color::Black), 2, 6);
-        Rect fill{bar.x, bar.y, (int16_t)(bar.width * (s_doc_pct > 100 ? 100 : s_doc_pct) / 100), bar.height};
-        if (fill.width > 0) t.fill(fill, Paint::solid(cf ? Color::White : Color::Black), 6);
-        snprintf(line, sizeof(line), "%d%%", s_doc_pct > 100 ? 100 : s_doc_pct);
-        draw_text(card.x + card.width - 62, card.y + 60, FONT_M14, line, ink);
-    }
-    screen.frame().hit(Rect{(int16_t)(card.x - 4), (int16_t)(card.y - 5),
-                            (int16_t)(card.width + 8), (int16_t)(card.height + 10)},
-                       (freeink::ui::ActionId)((int)ACT_PICCO_TILE_BASE + (int)HI_CONTINUE));
+    draw_continue_card(screen, keys);
 
     /* App-icon grid, phone home-screen style: 4 columns x 4 rows of
      * rounded tiles, glyph over label, count badge top-right. */
     {
+        /* One unique icon per tile, HOME_GRID_TILES order. */
         static const uint8_t *const APP_ICONS[16] = {
-            PICCO_ICON_MANGA, PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_STAR,
-            PICCO_ICON_FACE, PICCO_ICON_MUSE, PICCO_ICON_FACE, PICCO_ICON_COMICS,
-            PICCO_ICON_CATALOG, PICCO_ICON_APPS, PICCO_ICON_SEARCH, PICCO_ICON_REDDIT,
-            PICCO_ICON_ASKREDDIT, PICCO_ICON_TIMER, PICCO_ICON_PLAY, PICCO_ICON_WEATHER,
+            PICCO_ICON_MANGADEX, PICCO_ICON_BOOK, PICCO_ICON_MANGA,
+            PICCO_ICON_RECENT, PICCO_ICON_NEWS, PICCO_ICON_MUSE,
+            PICCO_ICON_FACE, PICCO_ICON_COMICS, PICCO_ICON_CATALOG,
+            PICCO_ICON_REDDIT, PICCO_ICON_ASKREDDIT, PICCO_ICON_PLAY,
+            PICCO_ICON_WEATHER, PICCO_ICON_STOCKS, PICCO_ICON_G_DAILY,
+            PICCO_ICON_TIMER,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
         const int th = 114;  /* chips row gone: grid fills to strip */
         const int *order = home_order_snapshot();   /* snapshot: no reshuffle while viewing */
-        /* Empty shelves auto-hide (Harry cleanup): Books/Manga with
-         * a scanned zero leave the grid; the rest close ranks. */
-        int vis[16], vis_n = 0;
-        for (int k = 0; k < 16; k++) {
-            if (order[k] < 0) continue;   /* Apps left the grid */
-            int tile = HI_MANGADEX + order[k];
-            bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
-            int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
-            if (shelf && !picco_home_shelf_visible(cnt, s_counts_scanned,
-                                                   picco_sd_mounted()))
-                continue;
-            vis[vis_n++] = order[k];
-        }
-        for (int k = 0; k < vis_n; ++k) {
-            int i = HI_MANGADEX + vis[k];
+        for (int k = 0; k < 16; ++k) {
+            int i = HOME_GRID_TILES[order[k]];
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
             bool f = keys && s_home_focus == i;
             draw_tile3d(screen, r, f, k);
-            if (i == HI_FACE || i == HI_DASH_NEWS) {
-                /* dash himself is the icon, animated like the header pet;
-                 * Dash News gets the thinking dash, Dash the tamagotchi */
+            if (i == HI_FACE) {
+                /* dash himself is the icon (static cute drop;
+                 * animated only while loading, Harry 2026-12-22) */
                 draw_dash_hero(screen, r.x + tw / 2 - 30, r.y + 8, 5,
-                               i == HI_DASH_NEWS ? PET_THINK : pet_mood());
+                               pet_mood());
             } else {
-                int bob = ((k + s_pet_frame) & 7) == 0 ? -2 : 0;   /* pose wave */
-                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12 + bob, 44, APP_ICONS[vis[k]], f);
+                draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12, 44, APP_ICONS[order[k]], f);
             }
             char lab[32];
             ellipsize_to(lab, sizeof(lab), FONT_M14, HOME_LABELS[i], tw - 12);
@@ -9036,73 +9113,16 @@ static void render_home(Screen &screen)
         }
     }
 
-    /* Shortcut chips row removed (Harry 21:33: extra duplicate). */
-    /* Bottom strip (Harry cleanup): Connect Settings Sync Search
-     * Sleep. Updates moved to Control Center. */
-    {
-        static const int STRIP_TILES[5] = {
-            HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_SEARCH, HI_SLEEP,
-        };
-        static const uint8_t *const STRIP_ICONS[5] = {
-            PICCO_ICON_WIFI, PICCO_ICON_GEAR, PICCO_ICON_SYNC,
-            PICCO_ICON_SEARCH, PICCO_ICON_MOON,
-        };
-        const int gap = 6;
-        const int bw = (g_w - 28 - 4 * gap) / 5;   /* 85 */
-        picco_sync_status_t sy = {};
-        picco_sync_get_status(&sy);
-        picco_update_status_t up = {};
-        picco_update_get_status(&up);
-        for (int k = 0; k < 5; k++) {
-            int i = STRIP_TILES[k];
-            /* 66 tall (656..722): at 56 the M14 label (y+38, ~18px line)
-             * sat exactly on the bottom border and clipped (Harry photo).
-             * Icon 32px at y+2, label y+40 ends ~y+58, 8px clear inside. */
-            Rect r{(int16_t)(14 + k * (bw + gap)), 656,
-                   (int16_t)bw, 66};
-            bool f = keys && s_home_focus == i;
-            draw_tile3d(screen, r, f, k + 3);
-            draw_icon(screen, r.x + (bw - 32) / 2, r.y + 2,
-                      STRIP_ICONS[k], f);
-            char lab[32];
-            /* Live strip: Sync says when it's running and carries
-             * the dot when a build is waiting in Control Center. */
-            const char *label = i == HI_SYNC && sy.running ? "Syncing"
-                                                          : HOME_LABELS[i];
-            ellipsize_to(lab, sizeof(lab), FONT_M14, label, bw - 8);
-            draw_text_centered(r.x + bw / 2, r.y + 40, FONT_M14, lab,
-                               f ? Color::White : Color::Black);
-            /* Dot = new/waiting: update waiting, sync running. */
-            bool dot = i == HI_SYNC && (up.update_available || sy.running);
-            if (picco_badge_kind(0, dot) == PICCO_BADGE_DOT)
-                t.fill(Rect{(int16_t)(r.x + bw - 18), (int16_t)(r.y + 8),
-                            10, 10},
-                       Paint::solid(f ? Color::White : Color::Black), 5);
-            screen.frame().hit(
-                Rect{(int16_t)(r.x - 2), (int16_t)(r.y - 4),
-                     (int16_t)(r.width + 4), (int16_t)(r.height + 8)},
-                (freeink::ui::ActionId)(ACT_PICCO_TILE_BASE + i));
-        }
-    }
+    draw_home_dock(screen, keys);
 
-    /* Page dots: Home is page 1, Apps is page 2 (swipe left).
-     * The Apps page count is from the last scan; it refreshes
-     * the moment Apps opens. */
     {
         int cur = 1, total = 2;
         int apps_pages = s_app_count > 0
                              ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE
                              : 1;
         picco_home_page_numbers(-1, apps_pages, &cur, &total);
-        draw_page_dots(screen, cur, total, g_h - 68);
+        draw_home_footer(screen, cur, total);
     }
-    {
-        char ver[48];
-        current_version_display(ver, sizeof(ver));
-        draw_text_centered(g_w / 2, g_h - 52, FONT_M14, ver, Color::DarkGray);
-    }
-    draw_text_centered(g_w / 2, g_h - 28, FONT_M14,
-                       picco_sd_mounted() ? "Swipe left: Apps - side: pages - double: last app" : "Insert a microSD card", Color::DarkGray);
 }
 
 /* Original boot art: three pages fan open, then the name settles in. */
@@ -10558,162 +10578,9 @@ static void scan_apps_inner(void)
     ply.path[0] = '\0';
     strlcpy(ply.name, "Play", sizeof(ply.name));
     strlcpy(ply.type, "play", sizeof(ply.type));
-    AppEntry &hop = s_apps[s_app_count++];
-    hop.path[0] = '\0';
-    strlcpy(hop.name, "Hop Frog", sizeof(hop.name));
-    strlcpy(hop.type, "hop", sizeof(hop.type));
-    AppEntry &min = s_apps[s_app_count++];
-    min.path[0] = '\0';
-    strlcpy(min.name, "Minesweeper", sizeof(min.name));
-    strlcpy(min.type, "mine", sizeof(min.type));
-    AppEntry &g24 = s_apps[s_app_count++];
-    g24.path[0] = '\0';
-    strlcpy(g24.name, "2048", sizeof(g24.name));
-    strlcpy(g24.type, "2048", sizeof(g24.type));
-    AppEntry &sol = s_apps[s_app_count++];
-    sol.path[0] = '\0';
-    strlcpy(sol.name, "Solitaire", sizeof(sol.name));
-    strlcpy(sol.type, "sol", sizeof(sol.type));
-    AppEntry &chs = s_apps[s_app_count++];
-    chs.path[0] = '\0';
-    strlcpy(chs.name, "Chess", sizeof(chs.name));
-    strlcpy(chs.type, "chess", sizeof(chs.type));
-    AppEntry &chk = s_apps[s_app_count++];
-    chk.path[0] = '\0';
-    strlcpy(chk.name, "Checkers", sizeof(chk.name));
-    strlcpy(chk.type, "checkers", sizeof(chk.type));
-    AppEntry &c4 = s_apps[s_app_count++];
-    c4.path[0] = '\0';
-    strlcpy(c4.name, "Connect 4", sizeof(c4.name));
-    strlcpy(c4.type, "c4", sizeof(c4.type));
-    AppEntry &ttt = s_apps[s_app_count++];
-    ttt.path[0] = '\0';
-    strlcpy(ttt.name, "Tic-Tac-Toe", sizeof(ttt.name));
-    strlcpy(ttt.type, "ttt", sizeof(ttt.type));
-    AppEntry &wd = s_apps[s_app_count++];
-    wd.path[0] = '\0';
-    strlcpy(wd.name, "Word Dash", sizeof(wd.name));
-    strlcpy(wd.type, "worddash", sizeof(wd.type));
-    AppEntry &xw = s_apps[s_app_count++];
-    xw.path[0] = '\0';
-    strlcpy(xw.name, "Crossword", sizeof(xw.name));
-    strlcpy(xw.type, "crossword", sizeof(xw.type));
-    AppEntry &sud = s_apps[s_app_count++];
-    sud.path[0] = '\0';
-    strlcpy(sud.name, "Sudoku", sizeof(sud.name));
-    strlcpy(sud.type, "sudoku", sizeof(sud.type));
-    AppEntry &cas = s_apps[s_app_count++];
-    cas.path[0] = '\0';
-    strlcpy(cas.name, "Casino", sizeof(cas.name));
-    strlcpy(cas.type, "casino", sizeof(cas.type));
-    AppEntry &hm = s_apps[s_app_count++];
-    hm.path[0] = '\0';
-    strlcpy(hm.name, "Hangman", sizeof(hm.name));
-    strlcpy(hm.type, "hangman", sizeof(hm.type));
-    AppEntry &mm = s_apps[s_app_count++];
-    mm.path[0] = '\0';
-    strlcpy(mm.name, "Memory", sizeof(mm.name));
-    strlcpy(mm.type, "memory", sizeof(mm.type));
-    AppEntry &cl = s_apps[s_app_count++];
-    cl.path[0] = '\0';
-    strlcpy(cl.name, "Barrel Climb", sizeof(cl.name));
-    strlcpy(cl.type, "climb", sizeof(cl.type));
-    AppEntry &bb = s_apps[s_app_count++];
-    bb.path[0] = '\0';
-    strlcpy(bb.name, "Bubble Trap", sizeof(bb.name));
-    strlcpy(bb.type, "bubble", sizeof(bb.type));
-    AppEntry &bm = s_apps[s_app_count++];
-    bm.path[0] = '\0';
-    strlcpy(bm.name, "Bomber", sizeof(bm.name));
-    strlcpy(bm.type, "bomber", sizeof(bm.type));
-    AppEntry &b2 = s_apps[s_app_count++];
-    b2.path[0] = '\0';
-    strlcpy(b2.name, "Big 2", sizeof(b2.name));
-    strlcpy(b2.type, "big2", sizeof(b2.type));
-    AppEntry &mj = s_apps[s_app_count++];
-    mj.path[0] = '\0';
-    strlcpy(mj.name, "Mahjong", sizeof(mj.name));
-    strlcpy(mj.type, "mahjong", sizeof(mj.type));
-    AppEntry &est = s_apps[s_app_count++];
-    est.path[0] = '\0';
-    strlcpy(est.name, "Dash Estates", sizeof(est.name));
-    strlcpy(est.type, "estates", sizeof(est.type));
-    AppEntry &rev = s_apps[s_app_count++];
-    rev.path[0] = '\0';
-    strlcpy(rev.name, "Reversi", sizeof(rev.name));
-    strlcpy(rev.type, "reversi", sizeof(rev.type));
-    AppEntry &m3 = s_apps[s_app_count++];
-    m3.path[0] = '\0';
-    strlcpy(m3.name, "Match 3", sizeof(m3.name));
-    strlcpy(m3.type, "match3", sizeof(m3.type));
-    AppEntry &pno = s_apps[s_app_count++];
-    pno.path[0] = '\0';
-    strlcpy(pno.name, "Piano Notes", sizeof(pno.name));
-    strlcpy(pno.type, "piano", sizeof(pno.type));
-    AppEntry &bcr = s_apps[s_app_count++];
-    bcr.path[0] = '\0';
-    strlcpy(bcr.name, "Block Corners", sizeof(bcr.name));
-    strlcpy(bcr.type, "corners", sizeof(bcr.type));
-    AppEntry &tgr = s_apps[s_app_count++];
-    tgr.path[0] = '\0';
-    strlcpy(tgr.name, "Tangram", sizeof(tgr.name));
-    strlcpy(tgr.type, "tangram", sizeof(tgr.type));
-    AppEntry &sld = s_apps[s_app_count++];
-    sld.path[0] = '\0';
-    strlcpy(sld.name, "Sliding Blocks", sizeof(sld.name));
-    strlcpy(sld.type, "slide", sizeof(sld.type));
-    AppEntry &blk = s_apps[s_app_count++];
-    blk.path[0] = '\0';
-    strlcpy(blk.name, "Block Puzzle", sizeof(blk.name));
-    strlcpy(blk.type, "blockpuzzle", sizeof(blk.type));
-    AppEntry &pent = s_apps[s_app_count++];
-    pent.path[0] = '\0';
-    strlcpy(pent.name, "Pentomino", sizeof(pent.name));
-    strlcpy(pent.type, "pentomino", sizeof(pent.type));
-    AppEntry &hu = s_apps[s_app_count++];
-    hu.path[0] = '\0';
-    strlcpy(hu.name, "Heads Up", sizeof(hu.name));
-    strlcpy(hu.type, "headsup", sizeof(hu.type));
-    AppEntry &spire = s_apps[s_app_count++];
-    spire.path[0] = '\0';
-    strlcpy(spire.name, "Ink Spire", sizeof(spire.name));
-    strlcpy(spire.type, "spire", sizeof(spire.type));
-    AppEntry &pip = s_apps[s_app_count++];
-    pip.path[0] = '\0';
-    strlcpy(pip.name, "Pipe", sizeof(pip.name));
-    strlcpy(pip.type, "pipe", sizeof(pip.type));
-    AppEntry &flw = s_apps[s_app_count++];
-    flw.path[0] = '\0';
-    strlcpy(flw.name, "Flow Lines", sizeof(flw.name));
-    strlcpy(flw.type, "flow", sizeof(flw.type));
-    AppEntry &wtl = s_apps[s_app_count++];
-    wtl.path[0] = '\0';
-    strlcpy(wtl.name, "Word Tiles", sizeof(wtl.name));
-    strlcpy(wtl.type, "wordtiles", sizeof(wtl.type));
-    AppEntry &brn = s_apps[s_app_count++];
-    brn.path[0] = '\0';
-    strlcpy(brn.name, "Brain Training", sizeof(brn.name));
-    strlcpy(brn.type, "brain", sizeof(brn.type));
-    AppEntry &hexa = s_apps[s_app_count++];
-    hexa.path[0] = '\0';
-    strlcpy(hexa.name, "Hex Settlers", sizeof(hexa.name));
-    strlcpy(hexa.type, "hex", sizeof(hexa.type));
-    AppEntry &fac = s_apps[s_app_count++];
-    fac.path[0] = '\0';
-    strlcpy(fac.name, "Factory", sizeof(fac.name));
-    strlcpy(fac.type, "factory", sizeof(fac.type));
-    AppEntry &strt = s_apps[s_app_count++];
-    strt.path[0] = '\0';
-    strlcpy(strt.name, "Street RPG", sizeof(strt.name));
-    strlcpy(strt.type, "street", sizeof(strt.type));
-    AppEntry &crt = s_apps[s_app_count++];
-    crt.path[0] = '\0';
-    strlcpy(crt.name, "Courtroom", sizeof(crt.name));
-    strlcpy(crt.type, "court", sizeof(crt.type));
-    AppEntry &pk = s_apps[s_app_count++];
-    pk.path[0] = '\0';
-    strlcpy(pk.name, "Card Packs", sizeof(pk.name));
-    strlcpy(pk.type, "packs", sizeof(pk.type));
+    /* Individual game tiles removed (Harry 2026-12-22): games
+     * live only behind Play. Game code/Play entries unchanged;
+     * resume/Recent fall back to hub_open_child by type. */
     AppEntry &calc = s_apps[s_app_count++];
     calc.path[0] = '\0';
     strlcpy(calc.name, "Calculator", sizeof(calc.name));
@@ -10835,7 +10702,8 @@ static void scan_apps_inner(void)
         /* Dashboard merged into Weather, Briefing is lock-only
          * (Harry): their JSON files stay harmless on the card but
          * no longer list as tiles. */
-        if (picco_app_hub_type(a.type) ||
+        if (play_type_known(a.type) ||
+            picco_app_hub_type(a.type) ||
             (picco_app_builtin_file(e->d_name) &&
              picco_app_name_cmp(e->d_name, "weather.json") != 0 &&
              app_uses_get(app_identity_hash(a)) == 0) ||
@@ -11270,9 +11138,9 @@ static const uint8_t *app_icon_for(const char *type)
     if (!type) return PICCO_ICON_APPS;
     if (strcmp(type, "timer") == 0 || strcmp(type, "stopwatch") == 0 || strcmp(type, "countdown") == 0)
         return PICCO_ICON_RECENT;
-    if (strcmp(type, "checklist") == 0) return PICCO_ICON_BOOK;
-    if (strcmp(type, "quotes") == 0) return PICCO_ICON_MUSE;
-    if (strcmp(type, "flashcards") == 0) return PICCO_ICON_CATALOG;
+    if (strcmp(type, "checklist") == 0) return PICCO_ICON_CHECKLIST;
+    if (strcmp(type, "quotes") == 0) return PICCO_ICON_QUOTES;
+    if (strcmp(type, "flashcards") == 0) return PICCO_ICON_FLASHCARDS;
     if (strcmp(type, "weather") == 0) return PICCO_ICON_WEATHER;
     if (strcmp(type, "dashboard") == 0) return PICCO_ICON_NEWS;
     if (strcmp(type, "tetris") == 0) return PICCO_ICON_G_TETRIS;
@@ -11315,17 +11183,18 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "street") == 0) return PICCO_ICON_G_STREET;
     if (strcmp(type, "court") == 0) return PICCO_ICON_G_COURT;
     if (strcmp(type, "packs") == 0) return PICCO_ICON_G_PACKS;
-    if (strcmp(type, "calc") == 0) return PICCO_ICON_G_BRAIN;
+    if (strcmp(type, "calc") == 0) return PICCO_ICON_CALC;
     if (strcmp(type, "wifistats") == 0) return PICCO_ICON_WIFI;
     if (strcmp(type, "words") == 0) return PICCO_ICON_G_WORDS;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_G_CANTONESE;
-    if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
-    if (strcmp(type, "stocks") == 0) return PICCO_ICON_STORE;
+    if (strcmp(type, "lock") == 0) return PICCO_ICON_LOCK;
+    if (strcmp(type, "stocks") == 0) return PICCO_ICON_STOCKS;
     if (strcmp(type, "askdash") == 0) return PICCO_ICON_MUSE;
     if (strcmp(type, "daily") == 0) return PICCO_ICON_G_DAILY;
     if (strcmp(type, "play") == 0) return PICCO_ICON_PLAY;
+    if (strcmp(type, "pet") == 0) return PICCO_ICON_PET;
     if (strcmp(type, "photos") == 0) return PICCO_ICON_G_PHOTOS;
-    if (strcmp(type, "journal") == 0) return PICCO_ICON_BOOK;
+    if (strcmp(type, "journal") == 0) return PICCO_ICON_JOURNAL;
     if (strcmp(type, "aimanga") == 0) return PICCO_ICON_COMICS;
     if (strcmp(type, "btremote") == 0) return PICCO_ICON_RECENT;
     if (strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER;
@@ -11336,8 +11205,8 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "rpics") == 0) return PICCO_ICON_PICS;
     if (strcmp(type, "reddit") == 0) return PICCO_ICON_REDDIT;
     if (strcmp(type, "trivia") == 0) return PICCO_ICON_G_TRIVIA;
-    if (strcmp(type, "adventure") == 0) return PICCO_ICON_BOOK;
-    if (strcmp(type, "history") == 0) return PICCO_ICON_CATALOG;
+    if (strcmp(type, "adventure") == 0) return PICCO_ICON_ADVENTURE;
+    if (strcmp(type, "history") == 0) return PICCO_ICON_HISTORY;
     return PICCO_ICON_APPS;
 }
 
@@ -11360,67 +11229,45 @@ static void draw_empty_state(Screen &screen, int y, const char *msg,
  * No app store (Harry): just more app pages. */
 static void render_apps(Screen &screen)
 {
-    draw_header(screen, "Apps", true);
+    /* Pages 2+ look exactly like page 1 (Harry 2026-12-22): same
+     * header, Continue card, dock and footer; only the 4x4 grid
+     * tiles change. Paging by swipe/side buttons; dots show page. */
+    draw_header(screen, "Picco", false);
+    const bool keys = s_keys_used;
+    draw_continue_card(screen, keys);
     if (s_app_count < 0) s_app_count = 0;
     if (s_app_count > PICCO_APP_MAX) s_app_count = PICCO_APP_MAX;
     const int pages = s_app_count > 0 ? (s_app_count + APPS_PER_PAGE - 1) / APPS_PER_PAGE : 1;
     if (s_apps_page >= pages) s_apps_page = pages - 1;
     if (s_apps_page < 0) s_apps_page = 0;
     if (s_apps_focus >= s_app_count) s_apps_focus = s_app_count > 0 ? s_app_count - 1 : -1;
-    const int cols = 4, gap = 8, top = 76;
-    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
-    const int th = 150;
+    const int cols = 4, gap = 8, top = 164;
+    const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
+    const int th = 114;
     for (int k = 0; k < APPS_PER_PAGE; ++k) {
         int g = s_apps_page * APPS_PER_PAGE + k;
         if (g >= s_app_count) break;
         Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                (int16_t)tw, (int16_t)th};
-        bool f = s_keys_used && s_apps_focus == g;
-        draw_tile3d(screen, r, f, g);
-        int bob = ((g + s_pet_frame) & 7) == 0 ? -2 : 0;
-        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 30 + bob, 44, app_icon_for(s_apps[g].type), f);
-        /* Two label lines when the name needs them ("Brain
-         * Training" ellipsized to one): the tile has the room. */
-        if (wrapped_lines(tw - 12, FONT_M14, s_apps[g].name) > 1) {
-            draw_wrapped(r.x + 6, r.y + th - 58, tw - 12, FONT_M14,
-                         s_apps[g].name, 2, 2, true,
-                         f ? Color::White : Color::Black);
-        } else {
-            char label[48];
-            ellipsize_to(label, sizeof(label), FONT_M14,
-                         s_apps[g].name, tw - 12);
-            draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14,
-                               label, f ? Color::White : Color::Black);
-        }
+        bool f = keys && s_apps_focus == g;
+        draw_tile3d(screen, r, f, k);
+        draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 12, 44, app_icon_for(s_apps[g].type), f);
+        char label[48];
+        ellipsize_to(label, sizeof(label), FONT_M14,
+                     s_apps[g].name, tw - 12);
+        draw_text_centered(r.x + tw / 2, r.y + th - 30, FONT_M14,
+                           label, f ? Color::White : Color::Black);
         screen.frame().hit(Rect{(int16_t)(r.x - 3), (int16_t)(r.y - 3),
                                 (int16_t)(r.width + 6), (int16_t)(r.height + 6)},
                            (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
     if (s_app_count == 0)
-        draw_empty_state(screen, 170, "No apps yet. Ask dash to make one.",
+        draw_empty_state(screen, 220, "No apps yet. Ask dash to make one.",
                          "Ask dash", ACT_PICCO_ASSIST);
-    /* Always shown (Harry: Apps is Home page 2): Prev on the first
-     * Apps page goes Home, dots and numbers count Home as page 1,
-     * so the first Apps page reads 2 / N. */
-    {
-        int cur = 2, total = 2;
-        picco_home_page_numbers(s_apps_page, pages, &cur, &total);
-        char pg[48];
-        if (s_apps_hidden > 0)
-            snprintf(pg, sizeof(pg), "%d / %d  (+%d more on card)",
-                     cur, total, s_apps_hidden);
-        else
-            snprintf(pg, sizeof(pg), "%d / %d", cur, total);
-        draw_button(screen, Rect{14, 714, 130, 54},
-                    s_apps_page > 0 ? "< Prev" : "< Home",
-                    ACT_PICCO_APPS_PREV, true);
-        draw_page_dots(screen, cur, total, 722);
-        char pg_fit[48];
-        ellipsize_to(pg_fit, sizeof(pg_fit), FONT_M16, pg, 180);
-        draw_text_centered(g_w / 2, 736, FONT_M16, pg_fit, Color::DarkGray);
-        draw_button(screen, Rect{(int16_t)(g_w - 144), 714, 130, 54}, "Next >",
-                    ACT_PICCO_APPS_NEXT, s_apps_page + 1 < pages);
-    }
+    draw_home_dock(screen, keys);
+    int cur = 2, total = 2;
+    picco_home_page_numbers(s_apps_page, pages, &cur, &total);
+    draw_home_footer(screen, cur, total);
 }
 
 static void render_store(Screen &screen)
@@ -18816,6 +18663,13 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"calc", "Calculator", "Units, tip, split"},
     {"wifistats", "Wi-Fi", "Speed, scan, heatmap"},
 };
+static bool play_type_known(const char *type)
+{
+    if (!type || !type[0]) return false;
+    for (int i = 0; i < PLAY_ROW_COUNT; i++)
+        if (strcmp(type, PLAY_ROWS[i].type) == 0) return true;
+    return false;
+}
 static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
@@ -18870,8 +18724,9 @@ static void render_play(Screen &screen)
         bool f = s_keys_used && s_play_focus == idx;
         t.fill(rect, Paint::solid(f ? Color::Black : Color::White), 12);
         t.stroke(rect, Paint::solid(Color::Black), 2, 12);
-        draw_icon_big(screen, rect.x + (tw - 48) / 2, rect.y + 18,
-                      48, app_icon_for(r.type), f);
+        /* Same icon size/offset as Home/Apps tiles (consistency). */
+        draw_icon_big(screen, rect.x + (tw - 44) / 2, rect.y + 12,
+                      44, app_icon_for(r.type), f);
         char lab[32];
         ellipsize_to(lab, sizeof(lab), FONT_M14, r.name, (tw - 10) * 2);
         draw_wrapped(rect.x + 5, rect.y + th - 52, tw - 10,
@@ -19072,6 +18927,7 @@ static bool hub_open_child(const char *type)
     }
     if (strcmp(type, "stocks") == 0) {
         hub_child_used(type, "Stocks", HUB_PLAY, "play", "Play");
+        s_app_return = HUB_PLAY;
         open_stocks();
         return true;
     }
@@ -50249,6 +50105,11 @@ static void go_back(void)
             enter_page(hub);
             return;
         }
+        if ((s_page == HUB_STOCKS || s_page == HUB_DAILY) &&
+            (s_app_return == HUB_HOME || s_app_return == HUB_PLAY)) {
+            enter_page(s_app_return);   /* opened from Home tile/Play */
+            return;
+        }
         /* No scan_apps/store_reload here: the grid is unchanged by a
          * game, and rescanning on exit was the Words-Back reboot
          * path (SD scan + catalog reload on the UI task). Apps
@@ -50471,7 +50332,8 @@ static void activate_tile(int idx)
     s_home_focus = idx;
     HubPage before_page = s_page;
     bool from_home = s_page == HUB_HOME && !s_quick;
-    if (idx >= HI_MANGADEX && idx <= HI_WEATHER) {
+    if ((idx >= HI_MANGADEX && idx <= HI_WEATHER) ||
+        idx == HI_STOCKS || idx == HI_DAILY) {
         if (from_home && idx != HI_SEARCH && idx != HI_WEATHER) {
             RecentDest d{};
             d.kind = 1;
@@ -50635,6 +50497,8 @@ static void activate_tile(int idx)
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_PLAY: open_play(); break;  /* pinned Home page 1, replaces Light (Harry) */
+    case HI_STOCKS: s_app_return = HUB_HOME; open_stocks(); break;
+    case HI_DAILY: s_app_return = HUB_HOME; open_daily(); break;
     case HI_SETTINGS:
         s_settings_return = s_quick ? s_quick_origin : before_page;
         if (s_settings_return == HUB_SETTINGS)
@@ -50647,8 +50511,9 @@ static void activate_tile(int idx)
     /* Count a use only when the tile actually went somewhere:
      * failed Weather/Continue and Control Center reuse of tile
      * ids used to inflate most-used ordering. */
-    if (from_home && idx >= HI_MANGADEX && idx <= HI_WEATHER &&
-        s_page != before_page)
+    if (from_home && s_page != before_page &&
+        ((idx >= HI_MANGADEX && idx <= HI_WEATHER) ||
+         idx == HI_STOCKS || idx == HI_DAILY))
         app_uses_bump(home_tile_hash(idx));
 }
 
@@ -50740,6 +50605,7 @@ static bool open_recent_dest(const RecentDest &d)
                                    : s_apps[i].type;
             if (strcmp(name, d.app_id) == 0) return open_app(i);
         }
+        if (play_type_known(d.app_id)) return hub_open_child(d.app_id);
         toast("That app is gone");
     }
     return false;
@@ -50762,7 +50628,7 @@ static void on_tile(const freeink::ui::ActionEvent &ev, void *)
      * ids under s_quick): a stale/transition tap must never
      * activate a tile over the app Harry is in (weather.json
      * popped up over Reddit, 2026-12-22). */
-    if (s_page != HUB_HOME && !s_quick) return;
+    if (s_page != HUB_HOME && s_page != HUB_APPS && !s_quick) return;
     int idx = (int)(ev.action - ACT_PICCO_TILE_BASE);
     /* Control Center reuses tile ids: long-press there is a tap. */
     if (ev.longPress && s_page == HUB_HOME && !s_quick)
@@ -52156,16 +52022,8 @@ static void apply_key(int key)
         const int *order = home_order_snapshot();
         int seq[HI_COUNT], seq_n = 0;
         seq[seq_n++] = HI_CONTINUE;
-        for (int k = 0; k < 16; k++) {
-            if (order[k] < 0) continue;   /* Apps left the grid */
-            int tile = HI_MANGADEX + order[k];
-            bool shelf = tile == HI_BOOKS || tile == HI_MANGA;
-            int cnt = tile == HI_BOOKS ? s_counts[1] : s_counts[2];
-            if (shelf && !picco_home_shelf_visible(cnt, s_counts_scanned,
-                                                   picco_sd_mounted()))
-                continue;
-            seq[seq_n++] = tile;
-        }
+        for (int k = 0; k < 16; k++)
+            seq[seq_n++] = HOME_GRID_TILES[order[k]];
         static const int STRIP_SEQ[5] = {HI_CONNECT, HI_SETTINGS,
                                          HI_SYNC, HI_SEARCH, HI_SLEEP};
         for (int k = 0; k < 5; k++) seq[seq_n++] = STRIP_SEQ[k];
@@ -53739,9 +53597,43 @@ void picco_ui_heartbeat(void)
     s_ui_heartbeat_us = esp_timer_get_time();
 }
 void picco_ui_wdt_exempt(bool exempt) { s_ui_wdt_exempt = exempt; }
+/* Dash animated only while loading (Harry 2026-12-22): vector
+ * pose frame at 2 fps, zero allocation, no PNG packs (the
+ * 2026-12-21 DMA lesson). Frame resets to 0 the moment loading
+ * ends, so every other dash render is static again. Runs in the
+ * hub tick and never blocks the worker being waited on: it only
+ * requests a redraw, then the tick continues landing results. */
+static bool loading_anim_active(void)
+{
+    if (s_open_loading || s_scan.kind != SCAN_NONE) return true;
+    if (s_md_busy || s_md_downloading || s_reddit_busy ||
+        s_comic_busy || s_opds_busy) return true;
+    if (picco_apicards_busy() || picco_ai_busy()) return true;
+    picco_store_status_t st = {};
+    picco_store_get_status(&st);
+    if (st.busy) return true;
+    picco_sync_status_t sy = {};
+    picco_sync_get_status(&sy);
+    return sy.running;
+}
+static void loading_anim_step(void)
+{
+    static int64_t s_next_us = 0;
+    if (!loading_anim_active()) {
+        s_pet_frame = 0;
+        s_next_us = 0;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (now < s_next_us) return;
+    s_next_us = now + 500000;   /* 2 fps, e-ink friendly */
+    s_pet_frame = (s_pet_frame + 1) % 1000008;
+    request_draw();
+}
 bool picco_hub_tick(void)
 {
     picco_ui_heartbeat();
+    loading_anim_step();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on
      * the e-ink, so it looked awake. Treat it as a real sleep: sleep screen, then deep sleep. */

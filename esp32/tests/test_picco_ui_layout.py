@@ -189,8 +189,8 @@ class HomeGridTest(unittest.TestCase):
     def test_labels_fit_tiles(self):
         _, _, _, tw, _, _ = home_grid()
         labels = home_labels()
-        # Continue + 16 grid apps + 5 bottom-strip buttons.
-        self.assertEqual(len(labels), 22, labels)
+        # Continue + 16 grid + 5 strip + Stocks/Daily appended.
+        self.assertEqual(len(labels), 24, labels)
         for label in labels[1:17]:
             self.assertLessEqual(len(label) * CHAR_W_M14, tw - 8,
                                  f"label {label!r} too wide for {tw}px tile")
@@ -204,7 +204,7 @@ class HomeGridTest(unittest.TestCase):
                           "AskReddit", "Timer", "Play", "Weather"])
         self.assertEqual(labels[17:],
                          ["Connect", "Settings", "Sync", "Updates",
-                          "Sleep"])
+                          "Sleep", "Stocks", "Daily"])
 
     def test_badges_inside_tiles(self):
         # Badge: bw = text + 12, at (x + tw - bw - 6, y + 6), height 22.
@@ -680,7 +680,10 @@ class MergedPagesTest(unittest.TestCase):
     def test_apps_installed_first_store_below(self):
         # Apps is full 4x4 pages now (Harry: no store below the grid).
         body = fn_slice("render_apps")
-        self.assertIn('draw_header(screen, "Apps", true)', body)
+        # Pages 2+ identical to page 1 (Harry 2026-12-22).
+        self.assertIn('draw_header(screen, "Picco", false)', body)
+        self.assertIn("draw_continue_card(screen, keys)", body)
+        self.assertIn("draw_home_dock(screen, keys)", body)
         self.assertIn("s_apps_page * APPS_PER_PAGE + k", body)  # installed grid
         for gone in ("GET MORE", "s_store_preview", "All store items",
                      '"Get apps"'):
@@ -941,7 +944,6 @@ class ButtonOverlapTest(unittest.TestCase):
         self.assertIn("pos strip below", UI)
         self.assertIn("taps land on dash (new line), not", UI)
         self.assertIn("panel_h + 34", UI)
-        self.assertIn("ellipsize_to(pg_fit, sizeof(pg_fit), FONT_M16, pg, 180)", UI)
         self.assertIn('"Save", "Pics"}', UI)
 
     def test_reddit_poisoned_pic_cache_evicted(self):
@@ -1725,7 +1727,7 @@ class AnimeTilesAnimPackTest(unittest.TestCase):
     def test_3d_tiles_home_and_apps(self):
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
         self.assertIn("draw_tile3d(screen, r, f, k)", ui)      # Home grid
-        self.assertIn("draw_tile3d(screen, r, f, g)", ui)      # Apps grid
+        self.assertGreaterEqual(ui.count("draw_tile3d(screen, r, f, k)"), 2)  # Home+Apps
         self.assertIn("picco_tile3d_plan", ui)
         self.assertIn("draw_dash_hero(screen, 8, 5, 4", ui)    # Home header
         self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 96, 10,", ui)  # lock
@@ -2616,7 +2618,8 @@ class DirtyCommitSsidAppsTest(unittest.TestCase):
 
     def test_ssid_ellipsized_apps_label_wraps(self):
         self.assertIn("ssid_fit", UI)
-        self.assertIn("wrapped_lines(tw - 12, FONT_M14, s_apps[g].name)",
+        # Apps labels single-line ellipsized like Home (consistency).
+        self.assertIn("ellipsize_to(label, sizeof(label), FONT_M14,",
                       UI)
 
 
@@ -2683,8 +2686,8 @@ class MineTimerSleepTest(unittest.TestCase):
 class HomeSearchIconsTest(unittest.TestCase):
     def test_search_strip_only_and_icons(self):
         ui = UI
-        self.assertIn("picco_home_grid_without(grid, 16, HI_SEARCH - HI_MANGADEX, grid2)", ui)
-        self.assertIn("PICCO_ICON_TIMER, PICCO_ICON_PLAY, PICCO_ICON_WEATHER", ui)
+        self.assertIn("HOME_GRID_TILES[16]", ui)
+        self.assertIn("PICCO_ICON_WEATHER, PICCO_ICON_STOCKS", ui)
         self.assertIn('strcmp(type, "play") == 0) return PICCO_ICON_PLAY', ui)
         self.assertIn('strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER', ui)
 
@@ -3012,7 +3015,7 @@ class WeatherStealCrashTest(unittest.TestCase):
 
     def test_tile_and_recent_page_guarded(self):
         on_tile = fn_slice("on_tile")[:700]
-        self.assertIn("s_page != HUB_HOME && !s_quick", on_tile)
+        self.assertIn("s_page != HUB_HOME && s_page != HUB_APPS && !s_quick", on_tile)
         on_recent = fn_slice("on_recent")[:700]
         self.assertIn("s_page != HUB_HOME", on_recent)
 
@@ -3060,3 +3063,93 @@ class MangaDexUnreachableTest(unittest.TestCase):
         self.assertNotIn("Adventure", labels)
         for label in labels:
             self.assertLessEqual(len(label), 9, label)
+
+
+class HomeAppsUiBundleTest(unittest.TestCase):
+    """Harry 2026-12-22 14:41: games only behind Play (no game tiles
+    pages 2+), fill page 1 4x4, all icons consistent/unique, dock +
+    resume identical on every page, dash animated only while
+    loading."""
+
+    GAME_TYPES = ["hop", "mine", "2048", "sol", "chess", "checkers",
+                  "c4", "ttt", "worddash", "crossword", "sudoku",
+                  "casino", "hangman", "memory", "climb", "bubble",
+                  "bomber", "big2", "mahjong", "estates", "reversi",
+                  "match3", "piano", "corners", "tangram", "slide",
+                  "blockpuzzle", "pentomino", "headsup", "spire",
+                  "pipe", "flow", "wordtiles", "brain", "hex",
+                  "factory", "street", "court", "packs"]
+
+    def test_no_game_tiles_in_apps_scan(self):
+        scan = UI.split("static void scan_apps_inner(void)\n{")[1]
+        scan = scan.split("static void scan_apps_preserving")[0]
+        for t in self.GAME_TYPES:
+            self.assertNotIn('strlcpy(%s.type' % t, scan)
+            self.assertNotIn('.type, "%s"' % t, scan, t)
+        # JSON card games filtered too; Play itself stays.
+        self.assertIn("play_type_known(a.type)", scan)
+        self.assertIn('"Play"', scan)
+
+    def test_page1_full_16(self):
+        self.assertIn("HOME_GRID_TILES[16]", UI)
+        grid = UI.split("HOME_GRID_TILES[16]")[1][:500]
+        for tile in ["HI_MANGADEX", "HI_BOOKS", "HI_MANGA",
+                     "HI_FAV_RECENT", "HI_DASH_NEWS", "HI_ASK",
+                     "HI_FACE", "HI_COMICS", "HI_CATALOG", "HI_REDDIT",
+                     "HI_ASKREDDIT", "HI_PLAY", "HI_WEATHER",
+                     "HI_STOCKS", "HI_DAILY", "HI_TIMER"]:
+            self.assertIn(tile, grid)
+        self.assertNotIn("HI_APPS_STORE", grid)
+        self.assertNotIn("HI_SEARCH", grid)
+        # Empty shelves no longer blank the grid.
+        self.assertNotIn("picco_home_shelf_visible(cnt", UI)
+
+    def test_icons_unique_real(self):
+        icons_h = (ROOT / "components/muse/picco/picco_icons.h").read_text()
+        for name in ["MANGADEX", "RECENT", "CALC", "STOCKS", "LOCK",
+                     "JOURNAL", "ADVENTURE", "HISTORY", "CHECKLIST",
+                     "QUOTES", "FLASHCARDS", "PET"]:
+            self.assertIn("PICCO_ICON_" + name, icons_h, name)
+        app_icon = UI.split("static const uint8_t *app_icon_for")[1]
+        app_icon = app_icon.split("draw_empty_state")[0]
+        for bad in ['"calc") == 0) return PICCO_ICON_G_BRAIN',
+                    '"stocks") == 0) return PICCO_ICON_STORE',
+                    '"lock") == 0) return PICCO_ICON_MOON',
+                    '"journal") == 0) return PICCO_ICON_BOOK',
+                    '"adventure") == 0) return PICCO_ICON_BOOK',
+                    '"history") == 0) return PICCO_ICON_CATALOG',
+                    '"checklist") == 0) return PICCO_ICON_BOOK',
+                    '"quotes") == 0) return PICCO_ICON_MUSE',
+                    '"flashcards") == 0) return PICCO_ICON_CATALOG']:
+            self.assertNotIn(bad, app_icon)
+        self.assertIn('"pet") == 0) return PICCO_ICON_PET', app_icon)
+        # Home grid: no star, no shared Manga icon for MangaDex.
+        home = UI.split("static void render_home")[1][:6000]
+        self.assertNotIn("PICCO_ICON_STAR", home)
+        self.assertIn("PICCO_ICON_MANGADEX", home)
+        # No icon bob anywhere in grids (static icons).
+        self.assertNotIn("int bob = ((k + s_pet_frame)", UI)
+        self.assertNotIn("int bob = ((g + s_pet_frame)", UI)
+
+    def test_dock_resume_shared_all_pages(self):
+        self.assertIn("static void draw_continue_card", UI)
+        self.assertIn("static void draw_home_dock", UI)
+        self.assertIn("static void draw_home_footer", UI)
+        apps = UI.split("static void render_apps")[1][:3000]
+        self.assertIn("draw_continue_card(screen", apps)
+        self.assertIn("draw_home_dock(screen", apps)
+        self.assertIn("draw_home_footer(screen", apps)
+        # Same grid geometry as page 1.
+        self.assertIn("top = 164", apps)
+        self.assertIn("th = 114", apps)
+        # Dock taps work from Apps pages too.
+        self.assertIn("s_page != HUB_HOME && s_page != HUB_APPS", UI)
+
+    def test_loading_only_animation(self):
+        self.assertIn("loading_anim_active", UI)
+        self.assertIn("500000", UI.split("static void loading_anim_step")[1][:800])
+        # Frame resets to static when not loading.
+        self.assertIn("s_pet_frame = 0", UI)
+        # pet_frame_advance stays a no-op outside loading.
+        adv = UI.split("static void pet_frame_advance(void)")[1][:600]
+        self.assertNotIn("s_pet_frame++", adv)
