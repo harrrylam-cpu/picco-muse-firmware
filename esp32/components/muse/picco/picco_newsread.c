@@ -550,7 +550,33 @@ bool picco_was_deleted(const char *rel_path)
     return found;
 }
 
-void picco_undelete(const char *rel_path)
+/* Exact record only (not inside a deleted folder): sync uses this
+ * to tell "this file was deleted" from "its series was". */
+bool picco_was_deleted_exact(const char *rel_path)
+{
+    if (!rel_path || !rel_path[0]) return false;
+    lock();
+    bool found = false;
+    size_t rel_len = strlen(rel_path);
+    for (int i = 0; i < 2 && !found; ++i) {
+        gone_refresh(&s_lists[i]);
+        const char *buf = s_lists[i].buf;
+        if (!buf) continue;
+        for (const char *line = buf + 1; *line && !found;) {
+            const char *nl = strchr(line, '\n');
+            size_t len = nl ? (size_t)(nl - line) : strlen(line);
+            if (len && line[len - 1] == '\r') len--;
+            if (len == rel_len && strncmp(rel_path, line, len) == 0)
+                found = true;
+            if (!nl) break;
+            line = nl + 1;
+        }
+    }
+    unlock();
+    return found;
+}
+
+static void undelete_impl(const char *rel_path, bool exact_only)
 {
     if (!rel_path || !rel_path[0]) return;
     lock();
@@ -589,9 +615,9 @@ void picco_undelete(const char *rel_path)
             bool drop = false;
             if (len) {
                 if (strcmp(clean, rel_path) == 0) drop = true;
-                else if (clean[len - 1] == '/' &&
+                else if (!exact_only && clean[len - 1] == '/' &&
                          strncmp(rel_path, clean, len) == 0) drop = true;
-                else if (rel_len && rel_path[rel_len - 1] == '/' &&
+                else if (!exact_only && rel_len && rel_path[rel_len - 1] == '/' &&
                          strncmp(clean, rel_path, rel_len) == 0) drop = true;
             }
             if (drop) changed = true;
@@ -611,4 +637,16 @@ void picco_undelete(const char *rel_path)
         s_lists[i].size = -1;
     }
     unlock();
+}
+
+void picco_undelete(const char *rel_path)
+{
+    undelete_impl(rel_path, false);
+}
+
+/* Drop only the exact record: a folder record covering rel_path
+ * stays, so returning one chapter cannot resurrect its series. */
+void picco_undelete_exact(const char *rel_path)
+{
+    undelete_impl(rel_path, true);
 }

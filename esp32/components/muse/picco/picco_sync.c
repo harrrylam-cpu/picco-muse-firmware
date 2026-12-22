@@ -1456,7 +1456,29 @@ static void download_items(cJSON *items, bool news)
             sync_progress(news ? "Saved news" : "Checking", done, todo);
             vTaskDelay(pdMS_TO_TICKS(5));   /* let link/UI breathe */
         }
-        if (picco_was_deleted(j_path->valuestring)) continue;   /* you deleted it on the Picco */
+        if (picco_was_deleted(j_path->valuestring)) {
+            /* Deleted on the Picco: don't download it again. But a
+             * file Harry put back on the card (USB copy, re-download)
+             * must return: the plain skip also skipped the index
+             * feed, so Search/counts lost it after every sync. An
+             * exact record clears and syncs normally below; a folder
+             * record stays (no resurrecting the whole series) and
+             * the restored file is indexed as-is. */
+            char back_path[256];
+            struct stat bst;
+            snprintf(back_path, sizeof(back_path), "/sdcard/%s",
+                     j_path->valuestring);
+            if (stat(back_path, &bst) != 0 || !S_ISREG(bst.st_mode) ||
+                bst.st_size <= 0)
+                continue;
+            if (!picco_was_deleted_exact(j_path->valuestring)) {
+                if (!news) libidx_feed(j_path->valuestring, bst.st_size, j_added);
+                continue;
+            }
+            picco_undelete_exact(j_path->valuestring);
+            ESP_LOGI(TAG, "deleted file back on card, undeleted: %s",
+                     j_path->valuestring);
+        }
 
         /* Size-index hit: proven on the card last sync at this size,
          * no stat, no stamp (see synced-sizes note above). A size

@@ -31,9 +31,13 @@ void picco_lib_note_deleted(const char *path, bool is_dir);
 /* Sync: true for a path ("news/...", "books/...", "manga/...") you deleted, or one inside
  * a deleted folder: don't download it again. */
 bool picco_was_deleted(const char *rel_path);
+/* Exact gone record for rel_path itself (not a deleted folder). */
+bool picco_was_deleted_exact(const char *rel_path);
 /* Undo delete: forget rel_path in both gone lists (exact + folder
  * prefix), so sync keeps the restored file instead of re-deleting. */
 void picco_undelete(const char *rel_path);
+/* Drop only the exact gone record; folder records stay. */
+void picco_undelete_exact(const char *rel_path);
 
 #ifdef __cplusplus
 }

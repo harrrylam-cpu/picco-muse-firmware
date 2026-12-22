@@ -2905,3 +2905,22 @@ class SearchStaleAfterDeleteTest(unittest.TestCase):
         self.assertIn("lib_local_changed();", job)
         eject = UI.split("if (picco_usbdrive_poll_ejected()) {")[1][:400]
         self.assertIn("lib_local_changed();", eject)
+
+
+class DeletedItemReturnsTest(unittest.TestCase):
+    """A deleted book/chapter Harry puts back on the card (USB copy
+    or re-download) could never return: sync's was_deleted skip also
+    skipped the library-index feed, so Search/counts lost it after
+    every sync, and an exact gone record blocked Drive updates
+    forever. Exact record + file back on card = undelete and sync
+    normally; folder record = index the restored file but keep the
+    folder record so the rest of the series is not resurrected."""
+
+    def test_sync_restores_returned_file(self):
+        sync = (ROOT / "components/muse/picco/picco_sync.c").read_text()
+        newsread = (ROOT / "components/muse/picco/picco_newsread.c").read_text()
+        self.assertIn("bool picco_was_deleted_exact(", newsread)
+        block = sync.split("if (picco_was_deleted(j_path->valuestring))")[1][:1400]
+        self.assertIn("picco_was_deleted_exact(j_path->valuestring)", block)
+        self.assertIn("picco_undelete_exact(j_path->valuestring)", block)
+        self.assertIn("libidx_feed(j_path->valuestring", block)
