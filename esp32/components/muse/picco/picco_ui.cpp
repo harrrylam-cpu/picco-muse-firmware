@@ -8209,7 +8209,7 @@ static void draw_header(Screen &screen, const char *title, bool show_back)
     if (show_back) {
         draw_back_home(screen);
         draw_pet(screen, 96, 12, 3, PET_IDLE);
-        screen.frame().hit(Rect{90, 4, 44, 48}, ACT_PICCO_ASSIST);
+        screen.frame().hit(Rect{96, 4, 44, 48}, ACT_PICCO_ASSIST); /* disjoint from Back 0..96 */
         /* Clock + battery pinned top on every page (Harry), left
          * of the Home button so text never runs under it. */
         int bat_left = draw_battery_chip(screen, g_w - 96, 18);
@@ -8304,7 +8304,10 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
      * the bottom-row buttons (a log showed repeated taps at y=793 on a Next
      * button ending at y=788, all "nothing there"). Grow by 10 px a side,
      * and to the screen edge when the button sits near it. */
-    int hx = r.x - 10, hy = r.y - 10, hw = r.width + 20, hh = r.height + 20;
+    /* Horizontal growth only 4px: button rows use 8px gaps, so 10px
+     * a side overlapped neighbours and the right button stole the
+     * shared strip. Vertical keeps 10px (fingers land low). */
+    int hx = r.x - 4, hy = r.y - 10, hw = r.width + 8, hh = r.height + 20;
     if (hx < 0) { hw += hx; hx = 0; }
     if (hy < 0) { hh += hy; hy = 0; }
     if (hx + hw > g_w) hw = g_w - hx;

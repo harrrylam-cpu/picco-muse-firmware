@@ -567,12 +567,11 @@ class HeaderTest(unittest.TestCase):
         body = fn_slice("draw_header")
         self.assertRegex(body, r"text_width\(FONT_M20, title\)|ellip|truncat")
 
-    @unittest.expectedFailure
     def test_header_hits_do_not_overlap(self):
-        # BUG (minor): Back hit 0..96 overlaps assist hit 90..134 by 6px;
-        # the later registration wins that strip.
+        # Back hit 0..96, assist hit 96..140: disjoint.
+        self.assertIn("Rect{96, 4, 44, 48}, ACT_PICCO_ASSIST", UI)
         back = (0, 0, 96, 60)
-        assist = (90, 4, 44, 48)
+        assist = (96, 4, 44, 48)
         self.assertFalse(overlaps(back, assist))
 
 
@@ -584,15 +583,14 @@ class TruncationTest(unittest.TestCase):
     def assert_bounded(self, fn, pattern):
         self.assertRegex(fn_slice(fn), pattern, f"{fn} draws dynamic text unbounded")
 
-    @unittest.expectedFailure
     def test_row_box_bounded(self):
-        # Store title "%.40s (installed)" + sub "%.70s", Ask labels.
-        self.assert_bounded("row_box", r"draw_wrapped|text_width")
+        # Title/sub ellipsized to row width minus icon/text offsets.
+        self.assert_bounded("row_box", r"ellipsize_to\(tbuf.*r\.width - tx - 16")
 
-    @unittest.expectedFailure
     def test_opds_rows_bounded(self):
-        # "[DL] %.56s" title and raw author at FONT_M16/M14 in a 452px row.
-        self.assert_bounded("render_opds", r"draw_wrapped|while \(.*text_width")
+        # Title and author/sub ellipsized to r.width-24.
+        self.assert_bounded("render_opds", r"ellipsize_to\(line1.*r\.width - 24")
+        self.assert_bounded("render_opds", r"ellipsize_to\(auth.*r\.width - 24")
 
     def test_keyboard_field_bounded(self):
         # s_kb_buf[160] at FONT_M20 in a 448px field: long input runs off.
@@ -611,11 +609,9 @@ class TruncationTest(unittest.TestCase):
         # Suggestions up to 71 chars at FONT_M14 in a 452px row.
         self.assert_bounded("render_assist", r"ellipsize_to\(fit, sizeof\(fit\), FONT_M1[46], sugg\[i\]")
 
-    @unittest.expectedFailure
     def test_sync_status_msg_bounded(self):
-        # ss.msg right-aligned by measured width but never truncated:
-        # a long message draws past the right edge / over the label.
-        self.assert_bounded("render_sync", r"draw_wrapped\(.*ss\.msg|while \(.*text_width.*ss\.msg")
+        # Status line goes through sync_row, which ellipsizes title+line.
+        self.assert_bounded("sync_row", r"ellipsize_to\(lbuf[\s\S]*?r\.x \+ r\.width - tx - 12")
 
     def test_opening_and_menu_titles_bounded(self):
         # Opening: "%.44s" centered at FONT_M20 (~506px). Reader menu:
@@ -873,15 +869,13 @@ class MangaDexTest(unittest.TestCase):
 
 
 class ButtonOverlapTest(unittest.TestCase):
-    @unittest.expectedFailure
     def test_expanded_button_hits_do_not_overlap(self):
-        # BUG (minor): draw_button grows hits 10px a side, but several
-        # button rows have only 8px gaps (Pet Feed/Play/Nap, Stopwatch,
-        # list Prev/Next, timer presets), so expanded hits overlap by
-        # ~12px and the right-hand button wins the shared strip.
+        # draw_button grows hits 4px horizontally (8px gaps stay
+        # disjoint), 10px vertically.
+        self.assertIn("int hx = r.x - 4, hy = r.y - 10, hw = r.width + 8", UI)
         bw = (W - 44) // 3
-        feed = (14 - 10, 530 - 10, bw + 20, 64 + 20)
-        play = (22 + bw - 10, 530 - 10, bw + 20, 64 + 20)
+        feed = (14 - 4, 530 - 10, bw + 8, 64 + 20)
+        play = (22 + bw - 4, 530 - 10, bw + 8, 64 + 20)
         self.assertFalse(overlaps(feed, play))
 
     def test_manga_footer_hits_disjoint(self):
