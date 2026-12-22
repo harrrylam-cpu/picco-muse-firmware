@@ -6534,11 +6534,15 @@ static void md_worker(void *arg)
     picco_task_exit();
 }
 
-static void start_md_job(MdJob *job, const char *status_msg)
+/* True only when the worker actually started: callers keep their
+ * preset/adult/draft/offset/label mutations behind this, so a
+ * refused job (busy gate, OOM, spawn fail) leaves the screen and
+ * mode exactly as they were (same contract as start_opds_job). */
+static bool start_md_job(MdJob *job, const char *status_msg)
 {
     if (s_md_busy) {
         delete job;
-        return;
+        return false;
     }
     if (!heavy_gate("MangaDex")) {
         delete job;
@@ -6546,7 +6550,7 @@ static void start_md_job(MdJob *job, const char *status_msg)
                  "Busy: %s running - try again",
                  heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
-        return;
+        return false;
     }
     if (!s_md_series)
         s_md_series = (picco_md_series_t *)heap_caps_calloc(
@@ -6562,7 +6566,7 @@ static void start_md_job(MdJob *job, const char *status_msg)
         delete job;
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
         request_draw();
-        return;
+        return false;
     }
     if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
         delete job;
@@ -6570,8 +6574,17 @@ static void start_md_job(MdJob *job, const char *status_msg)
                  "Busy: %s running - try again",
                  heavy_busy_what() ? heavy_busy_what() : "another download");
         request_draw();
-        return;
+        return false;
     }
+    /* Snapshot for the spawn-fail path below: mode/counts flip
+     * before spawning, and a failed spawn must put them back. */
+    const bool prev_chapters_mode = s_md_chapters_mode;
+    const int prev_offset = s_md_offset;
+    const int prev_series_count = s_md_series_count;
+    const int prev_chapter_count = s_md_chapter_count;
+    char prev_series_title[sizeof(s_md_series_title)];
+    strlcpy(prev_series_title, s_md_series_title,
+            sizeof(prev_series_title));
     if (job->download) {
         /* The chapter list stays exactly as it is behind the progress
          * status; only the cancel/download flags flip. */
@@ -6600,9 +6613,17 @@ static void start_md_job(MdJob *job, const char *status_msg)
         picco_heavy_release(PICCO_HEAVY_MANGADEX);
         s_md_busy = false;
         s_md_downloading = false;
+        s_md_chapters_mode = prev_chapters_mode;
+        s_md_offset = prev_offset;
+        s_md_series_count = prev_series_count;
+        s_md_chapter_count = prev_chapter_count;
+        strlcpy(s_md_series_title, prev_series_title,
+                sizeof(s_md_series_title));
         strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
         request_draw();
+        return false;
     }
+    return true;
 }
 
 /* Comics worker: load (cache or live xkcd) + decode off the UI task.
@@ -12103,12 +12124,10 @@ static int s_md_preset = 0, s_opds_preset = 0;
 static void md_preset_tap(int i)
 {
     if (i < 0 || i >= 15 || s_md_busy || s_md_chapters_mode) return;
-    s_md_preset = i;
     const MdPreset &pr = MD_PRESETS[i];
     auto *job = new MdJob{};
     job->follows = pr.follows;
     job->adult = pr.adult;
-    s_md_adult = pr.adult;  /* normal chips leave 18+ mode */
     if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
     else if (pr.order) {
         strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));
@@ -12116,7 +12135,10 @@ static void md_preset_tap(int i)
     }
     char msg[64];
     snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
-    start_md_job(job, msg);
+    if (start_md_job(job, msg)) {  /* refused: keep preset + 18+ mode */
+        s_md_preset = i;
+        s_md_adult = pr.adult;  /* normal chips leave 18+ mode */
+    }
 }
 static void opds_preset_tap(int i)
 {
@@ -50745,9 +50767,15 @@ static void kb_submit(void)
         job->chapters = false;
         job->adult = s_md_adult;
         strlcpy(job->query, s_kb_buf, sizeof(job->query));
-        kb_clear_draft();
-        enter_page(HUB_MANGADEX);
-        start_md_job(job, "Searching MangaDex...");
+        if (start_md_job(job, "Searching MangaDex...")) {
+            kb_clear_draft();
+            enter_page(HUB_MANGADEX);
+        } else {
+            /* Refused: keep the typed title here to retry with OK. */
+            toast(s_md_status[0] ? s_md_status : "MangaDex busy");
+            kb_save_draft();
+            request_draw();
+        }
         break;
     }
     case KB_REDDIT_SUB: {
@@ -51349,17 +51377,18 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
             job->chapter = c;   /* copy: the list may refetch later */
             strlcpy(job->series_title, s_md_series_title,
                     sizeof(job->series_title));
+            char label[sizeof(s_md_dl_label)];
             if (!c.chapter[0])
-                strlcpy(s_md_dl_label, "Oneshot", sizeof(s_md_dl_label));
+                strlcpy(label, "Oneshot", sizeof(label));
             else if (c.volume[0])
-                snprintf(s_md_dl_label, sizeof(s_md_dl_label),
+                snprintf(label, sizeof(label),
                          "Vol.%s Ch.%s", c.volume, c.chapter);
             else
-                snprintf(s_md_dl_label, sizeof(s_md_dl_label),
-                         "Ch.%s", c.chapter);
+                snprintf(label, sizeof(label), "Ch.%s", c.chapter);
             char msg[96];
-            snprintf(msg, sizeof(msg), "Downloading %.40s...", s_md_dl_label);
-            start_md_job(job, msg);
+            snprintf(msg, sizeof(msg), "Downloading %.40s...", label);
+            if (start_md_job(job, msg))
+                strlcpy(s_md_dl_label, label, sizeof(s_md_dl_label));
             return;
         }
         if (at >= s_md_series_count) return;
@@ -51369,8 +51398,9 @@ static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
         strlcpy(job->series_id, s_md_series[at].id, sizeof(job->series_id));
         strlcpy(job->series_title, s_md_series[at].title,
                 sizeof(job->series_title));
-        s_md_series_offset = s_md_offset;
-        start_md_job(job, "Loading English chapters...");
+        const int results_offset = s_md_offset;  /* start zeroes it */
+        if (start_md_job(job, "Loading English chapters..."))
+            s_md_series_offset = results_offset;
         return;
     }
     if (s_opds_busy) { toast("Still loading"); request_draw(); return; }

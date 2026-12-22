@@ -897,6 +897,28 @@ class MangaDexTest(unittest.TestCase):
         self.assertIn("rc == 0 && have > 0 && !s_md_cancel",
                       worker[:4000])
 
+    def test_refused_job_leaves_caller_state(self):
+        # A refused MangaDex job (heavy gate / OOM / spawn fail) must
+        # not flip preset/adult mode, eat the typed search draft,
+        # move the Back offset, or relabel the download progress:
+        # start_md_job reports success and callers mutate behind it.
+        self.assertIn("static bool start_md_job(MdJob *job", UI)
+        preset = fn_slice("md_preset_tap")
+        self.assertLess(preset.index("if (start_md_job(job, msg))"),
+                        preset.index("s_md_preset = i;"))
+        self.assertLess(preset.index("if (start_md_job(job, msg))"),
+                        preset.index("s_md_adult = pr.adult;"))
+        kb = UI[UI.index("case KB_MANGADEX_SEARCH: {"):][:700]
+        self.assertLess(kb.index("if (start_md_job(job,"),
+                        kb.index("kb_clear_draft();"))
+        self.assertLess(kb.index("if (start_md_job(job,"),
+                        kb.index("enter_page(HUB_MANGADEX);"))
+        rows = UI[UI.index("label, \"Oneshot\"") - 400:][:1600]
+        self.assertIn("if (start_md_job(job, msg))", rows)
+        self.assertIn("s_md_series_offset = results_offset;", rows)
+        self.assertLess(rows.index("if (start_md_job(job,"),
+                        rows.index("s_md_series_offset = results_offset;"))
+
 
 class ButtonOverlapTest(unittest.TestCase):
     def test_drawpad_draft_usb_and_stale_guards(self):
