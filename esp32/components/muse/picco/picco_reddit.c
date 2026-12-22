@@ -860,6 +860,19 @@ picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
     return w;
 }
 
+picco_reddit_gas_window_t picco_reddit_gas_comment_window(
+    int raw, int gn, int room, bool gas_more)
+{
+    if (raw < 0) raw = 0;
+    if (gn < 0) gn = 0;
+    if (room < 0) room = 0;
+    bool truncated = room > 0 && gn >= room && raw > gn;
+    picco_reddit_gas_window_t w;
+    w.consumed = truncated ? gn : (raw > gn ? raw : gn);
+    w.more = gas_more || truncated;
+    return w;
+}
+
 bool picco_reddit_lane_visible(const char *entry_sub,
                                const char *current_sub)
 {
@@ -1494,8 +1507,10 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
          * that parsed short is not the end when Code.gs says
          * more exist. */
         int raw = picco_reddit_gas_array_count(gas, "comments");
-        if (consumed) *consumed = raw > gn ? raw : gn;
-        if (more && picco_reddit_parse_gas_more(gas)) *more = true;
+        picco_reddit_gas_window_t gw = picco_reddit_gas_comment_window(
+            raw, gn, max_comments, picco_reddit_parse_gas_more(gas));
+        if (consumed) *consumed = gw.consumed;
+        if (more && gw.more) *more = true;
         else if (more && raw >= max_comments && offset == 0 &&
                  !strstr(gas, "\"more\""))
             *more = true;   /* old Code.gs: full batch, assume more */

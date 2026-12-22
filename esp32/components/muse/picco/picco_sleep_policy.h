@@ -52,12 +52,10 @@ static inline int picco_sleep_news_wake_minutes(bool plugged, int pct,
     if (base_minutes <= 0) return 0;
     if (plugged) return base_minutes < 60 ? base_minutes : 60;
     if (mv >= 3000 && mv < 3500) return 0;
+    if (pct >= 0 && pct <= 50) return 0;   /* preservation first */
     if (mv >= 3000 && mv < 3650)   /* voltage sagging: no quiet work */
         return base_minutes < 360 ? 360 : base_minutes;
-    if (pct >= 0) {
-        if (pct <= 50) return 0;
-        return base_minutes < 60 ? base_minutes : 60;
-    }
+    if (pct >= 0) return base_minutes < 60 ? base_minutes : 60;
     if (mv >= 3000) {              /* no pct: voltage estimate >50% */
         if (mv <= 3780) return 0;
         return base_minutes < 60 ? base_minutes : 60;

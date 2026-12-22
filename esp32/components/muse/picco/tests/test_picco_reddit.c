@@ -506,6 +506,22 @@ int main(void)
               !w.more);
     }
 
+    /* GAS comment advance: shrinking top-up room must not skip
+     * the unshown rest of a full 32 batch. */
+    {
+        picco_reddit_gas_window_t g;
+        g = picco_reddit_gas_comment_window(32, 2, 2, false);
+        CHECK(g.consumed == 2 && g.more);
+        g = picco_reddit_gas_comment_window(32, 30, 32, true);
+        CHECK(g.consumed == 32 && g.more);
+        g = picco_reddit_gas_comment_window(32, 0, 32, true);
+        CHECK(g.consumed == 32 && g.more);
+        g = picco_reddit_gas_comment_window(10, 10, 32, false);
+        CHECK(g.consumed == 10 && !g.more);
+        g = picco_reddit_gas_comment_window(10, 10, 10, false);
+        CHECK(g.consumed == 10 && !g.more);
+    }
+
     /* Offline cache identity: a later page or an empty/all-unusable
      * reply must not overwrite the cached first page, and the
      * cache file must be keyed by sort + NSFW so a hot/NSFW reply

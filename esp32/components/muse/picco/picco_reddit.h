@@ -93,6 +93,21 @@ picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
                                                       int parsed,
                                                       int room);
 
+/* Pure (host-tested): GAS comment batch advance. Code.gs always
+ * returns up to 32 raw comments, but the caller's room shrinks
+ * as a top-up fills (32-added). When parsing stopped at room
+ * (gn == room < raw) the rest of the batch was never shown, so
+ * offset must advance only gn and more stays true — advancing
+ * raw permanently skips the unshown comments. When gn < room
+ * the parser saw the whole batch (link-only/dup drops), so
+ * offset advances past all raw entries. */
+typedef struct {
+    int consumed;
+    bool more;
+} picco_reddit_gas_window_t;
+picco_reddit_gas_window_t picco_reddit_gas_comment_window(
+    int raw, int gn, int room, bool gas_more);
+
 /* Pure parser (host-tested): Lemmy post/list JSON -> posts.
  * want_images keeps only posts with a decodable https image URL
  * (jpg/jpeg/png); NSFW posts are always skipped. Returns count. */

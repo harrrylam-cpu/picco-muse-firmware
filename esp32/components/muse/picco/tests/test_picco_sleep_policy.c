@@ -45,6 +45,9 @@ int main(void)
     assert(picco_sleep_news_wake_minutes(false, 51, 3780, 30) == 30);
     assert(picco_sleep_news_wake_minutes(false, 50, 3760, 60) == 0);
     assert(picco_sleep_news_wake_minutes(false, 20, 3650, 60) == 0);
+    /* Preservation beats the sagging-voltage check-in. */
+    assert(picco_sleep_news_wake_minutes(false, 20, 3600, 60) == 0);
+    assert(picco_sleep_news_wake_minutes(false, 50, 3600, 60) == 0);
     /* Lying/sagging gauge: no hourly wakes it cannot justify. */
     assert(picco_sleep_news_wake_minutes(false, 90, 3450, 60) == 0);
     assert(picco_sleep_news_wake_minutes(false, 90, 3600, 60) == 360);
