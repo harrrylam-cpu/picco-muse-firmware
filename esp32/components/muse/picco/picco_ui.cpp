@@ -68,6 +68,10 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_street.h"
 #include "picco_court.h"
 #include "picco_packs.h"
+#include "picco_calc.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "picco_http.h"
 #include "picco_casino.h"
 #include "picco_words.h"
 #include "picco_cantonese.h"
@@ -265,6 +269,8 @@ enum HubPage {
     HUB_STREET,    /* Street RPG landscape (Play + Apps) */
     HUB_COURT,     /* Courtroom adventure landscape (Play + Apps) */
     HUB_PACKS,     /* Card Pack Ripping landscape (Play + Apps) */
+    HUB_CALC,      /* Calculator + units (Play + Apps) */
+    HUB_WIFI,      /* Wi-Fi stats/speed/heatmap (Play + Apps) */
 };
 
 enum KbTarget {
@@ -2059,6 +2065,12 @@ static bool s_pk_started = false;
 static bool s_pk_no_save = false;
 static char s_pk_msg[72] = "";
 static void open_packs(void);
+static void open_calc(void);
+static void render_calc(Screen &screen);
+static void calc_action(int row);
+static void open_wifi_stats(void);
+static void render_wifi_stats(Screen &screen);
+static void wifi_action(int row);
 static void pk_pause(void);
 static void pk_action(int row);
 static void pk_swipe_reveal(void);
@@ -8334,6 +8346,303 @@ static void draw_page_dots(Screen &screen, int cur, int total, int cy)
     }
 }
 
+/* Calculator + units (Harry) and Wi-Fi stats/speed/heatmap.
+ * Portrait, big tap targets, PSRAM state (BSS budget). */
+static EXT_RAM_BSS_ATTR char s_calc_disp[32];
+static EXT_RAM_BSS_ATTR char s_calc_hist[6][48];
+static double s_calc_acc = 0;
+static char s_calc_op = 0;
+static bool s_calc_fresh = true;
+static int s_calc_unit = 0, s_calc_split = 1;
+static void calc_fmt(double v)
+{
+    if (v == (long long)v && fabs(v) < 1e12)
+        snprintf(s_calc_disp, sizeof(s_calc_disp), "%lld", (long long)v);
+    else
+        snprintf(s_calc_disp, sizeof(s_calc_disp), "%.6g", v);
+}
+static void open_calc(void)
+{
+    if (!s_calc_disp[0]) strlcpy(s_calc_disp, "0", sizeof(s_calc_disp));
+    enter_page(HUB_CALC);
+    request_draw();
+}
+static void calc_action(int row)
+{
+    /* rows: 0-9 digits, 10 '.', 11 C, 12 + 13 - 14 * 15 /,
+     * 16 =, 17 tip15, 18 tip20, 19 split+, 20 unit cycle, 21 convert */
+    if (row >= 0 && row <= 9) {
+        if (s_calc_fresh) { s_calc_disp[0] = '\0'; s_calc_fresh = false; }
+        size_t n = strlen(s_calc_disp);
+        if (n < 14) {
+            s_calc_disp[n] = (char)('0' + row);
+            s_calc_disp[n + 1] = '\0';
+        }
+    } else if (row == 10) {
+        if (s_calc_fresh) { strlcpy(s_calc_disp, "0", sizeof(s_calc_disp)); s_calc_fresh = false; }
+        if (!strchr(s_calc_disp, '.')) strlcat(s_calc_disp, ".", sizeof(s_calc_disp));
+    } else if (row == 11) {
+        strlcpy(s_calc_disp, "0", sizeof(s_calc_disp));
+        s_calc_acc = 0; s_calc_op = 0; s_calc_fresh = true;
+    } else if (row >= 12 && row <= 15) {
+        s_calc_acc = atof(s_calc_disp);
+        s_calc_op = "+-*/"[row - 12];
+        s_calc_fresh = true;
+    } else if (row == 16 || row == 17 || row == 18) {
+        double cur = atof(s_calc_disp);
+        bool ok = true;
+        double r;
+        char expr[48];
+        if (row == 16) {
+            r = s_calc_op ? picco_calc_apply(s_calc_acc, s_calc_op, cur, &ok) : cur;
+            snprintf(expr, sizeof(expr), "%.6g %c %.6g = %.6g",
+                     s_calc_acc, s_calc_op ? s_calc_op : '=', cur, r);
+        } else {
+            int pct = row == 17 ? 15 : 20;
+            double tip = picco_calc_apply(pct, '%', cur, &ok);
+            r = (cur + tip) / (s_calc_split > 0 ? s_calc_split : 1);
+            snprintf(expr, sizeof(expr), "%.6g +%d%% /%d = %.6g",
+                     cur, pct, s_calc_split, r);
+        }
+        if (!ok) { toast("Can't divide by zero"); return; }
+        memmove(&s_calc_hist[1], &s_calc_hist[0],
+                sizeof(s_calc_hist) - sizeof(s_calc_hist[0]));
+        strlcpy(s_calc_hist[0], expr, sizeof(s_calc_hist[0]));
+        calc_fmt(r);
+        s_calc_op = 0; s_calc_fresh = true;
+    } else if (row == 19) {
+        s_calc_split = s_calc_split >= 8 ? 1 : s_calc_split + 1;
+    } else if (row == 20) {
+        s_calc_unit = (s_calc_unit + 1) % 12;
+    } else if (row == 21) {
+        double cur = atof(s_calc_disp);
+        double r = picco_calc_unit(s_calc_unit, cur);
+        char expr[48];
+        snprintf(expr, sizeof(expr), "%.6g %s = %.6g", cur,
+                 picco_calc_unit_label(s_calc_unit), r);
+        memmove(&s_calc_hist[1], &s_calc_hist[0],
+                sizeof(s_calc_hist) - sizeof(s_calc_hist[0]));
+        strlcpy(s_calc_hist[0], expr, sizeof(s_calc_hist[0]));
+        calc_fmt(r);
+        s_calc_fresh = true;
+    }
+    request_draw();
+}
+static void render_calc(Screen &screen)
+{
+    draw_header(screen, "Calculator", true);
+    draw_text_centered(g_w / 2, 84, FONT_M28,
+                       s_calc_disp[0] ? s_calc_disp : "0");
+    char sub[64];
+    snprintf(sub, sizeof(sub), "split %d   unit %s", s_calc_split,
+             picco_calc_unit_label(s_calc_unit));
+    draw_text_centered(g_w / 2, 128, FONT_M14, sub, Color::DarkGray);
+    static const char *const KEYS[20] = {
+        "7", "8", "9", "/", "4", "5", "6", "*", "1", "2",
+        "3", "-", "0", ".", "C", "+", "Tip15", "Tip20", "Split+", "="};
+    static const int ROWS[20] = {7, 8, 9, 15, 4, 5, 6, 14, 1, 2,
+                                 3, 13, 0, 10, 11, 12, 17, 18, 19, 16};
+    const int bw = (g_w - 28 - 3 * 8) / 4, bh = 72;
+    for (int k = 0; k < 20; k++) {
+        Rect r{(int16_t)(14 + (k % 4) * (bw + 8)),
+               (int16_t)(160 + (k / 4) * (bh + 8)),
+               (int16_t)bw, (int16_t)bh};
+        draw_button(screen, r, KEYS[k],
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + ROWS[k]),
+                    k == 19);
+    }
+    int y = 160 + 5 * (bh + 8) + 8;
+    draw_button(screen, Rect{14, (int16_t)y, 210, 56},
+                picco_calc_unit_label(s_calc_unit),
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 20));
+    draw_button(screen, Rect{(int16_t)(g_w - 224), (int16_t)y, 210, 56},
+                "Convert",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 21), true);
+    for (int i = 0; i < 3 && s_calc_hist[i][0]; i++)
+        draw_text(18, y + 68 + i * 24, FONT_M14, s_calc_hist[i],
+                  Color::DarkGray);
+}
+
+/* Wi-Fi stats: current/saved/scan/RSSI graph, link speed test,
+ * heatmap walk grid. Scan is async (muse_wifi_scan); speed test
+ * runs on a worker, never blocks UI. */
+static EXT_RAM_BSS_ATTR int8_t s_wifi_hist[32];
+static EXT_RAM_BSS_ATTR int8_t s_wifi_heat[16];
+static EXT_RAM_BSS_ATTR char s_wifi_speed[64];
+static int s_wifi_hist_n = 0, s_wifi_tab = 0;
+static volatile bool s_wifi_speed_busy = false;
+static void wifi_speed_task(void *arg)
+{
+    (void)arg;
+    /* Real download: first 512 KB of the firmware bin, discarded.
+     * Heavy slot claimed so sync/news never overlap it. */
+    if (!picco_heavy_claim(PICCO_HEAVY_SYNC)) {
+        strlcpy(s_wifi_speed, "Busy - try again in a bit",
+                sizeof(s_wifi_speed));
+        s_wifi_speed_busy = false;
+        request_draw();
+        picco_task_exit();
+    }
+    esp_http_client_config_t cfg = {};
+    cfg.url = "https://github.com/harrrylam-cpu/picco-muse-firmware"
+              "/releases/download/picco-latest/picco-firmware.bin";
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 20000;
+    cfg.max_redirection_count = 5;
+    cfg.buffer_size = 8192;
+    cfg.buffer_size_tx = 2048;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    size_t got = 0;
+    int64_t t0 = esp_timer_get_time();
+    if (c && picco_http_open_follow(c) >= 0 &&
+        esp_http_client_get_status_code(c) == 200) {
+        static EXT_RAM_BSS_ATTR uint8_t buf[8192];
+        int n;
+        while (got < 512 * 1024 &&
+               (n = esp_http_client_read(c, (char *)buf,
+                                         sizeof(buf))) > 0)
+            got += (size_t)n;
+    }
+    int64_t ms = (esp_timer_get_time() - t0) / 1000;
+    if (c) esp_http_client_cleanup(c);
+    picco_heavy_release(PICCO_HEAVY_SYNC);
+    muse_wifi_status_t w = {};
+    muse_wifi_status(&w);
+    if (got > 16384 && ms > 0)
+        snprintf(s_wifi_speed, sizeof(s_wifi_speed),
+                 "Down ~%lld kbps  RSSI %d  IP %s",
+                 (long long)(got * 8 / (size_t)ms), w.rssi,
+                 w.ip[0] ? w.ip : "-");
+    else
+        snprintf(s_wifi_speed, sizeof(s_wifi_speed),
+                 "Link test failed (RSSI %d)", w.rssi);
+    s_wifi_speed_busy = false;
+    request_draw();
+    picco_task_exit();
+}
+static void open_wifi_stats(void)
+{
+    enter_page(HUB_WIFI);
+    muse_wifi_scan();
+    request_draw();
+}
+static void wifi_action(int row)
+{
+    if (row >= 0 && row < 16 && s_wifi_tab == 2) {
+        muse_wifi_status_t w = {};
+        muse_wifi_status(&w);
+        s_wifi_heat[row] = (int8_t)w.rssi;
+    } else if (row == 16) {
+        s_wifi_tab = (s_wifi_tab + 1) % 3;
+        if (s_wifi_tab == 1) muse_wifi_scan();
+    } else if (row == 17) {
+        muse_wifi_scan();
+        toast("Scanning...");
+    } else if (row == 18 && !s_wifi_speed_busy) {
+        s_wifi_speed_busy = true;
+        strlcpy(s_wifi_speed, "Testing link...",
+                sizeof(s_wifi_speed));
+        if (!picco_task_spawn(wifi_speed_task, "wifi_speed", 8192,
+                              nullptr, 2)) {
+            s_wifi_speed_busy = false;
+            toast("Couldn't start test");
+        }
+    }
+    request_draw();
+}
+static void render_wifi_stats(Screen &screen)
+{
+    draw_header(screen, "Wi-Fi", true);
+    muse_wifi_status_t w = {};
+    muse_wifi_status(&w);
+    if (s_wifi_hist_n < 32) s_wifi_hist[s_wifi_hist_n++] = (int8_t)w.rssi;
+    else {
+        memmove(&s_wifi_hist[0], &s_wifi_hist[1], 31);
+        s_wifi_hist[31] = (int8_t)w.rssi;
+    }
+    char line[96];
+    snprintf(line, sizeof(line), "%s  %d dBm (%d%%)",
+             w.ssid[0] ? w.ssid : "not connected", w.rssi,
+             picco_wifi_quality(w.rssi));
+    draw_text(18, 76, FONT_M20, line);
+    snprintf(line, sizeof(line), "IP %s", w.ip[0] ? w.ip : "-");
+    draw_text(18, 108, FONT_M14, line, Color::DarkGray);
+    auto &t = screen.frame().target();
+    /* RSSI history graph */
+    const int gx = 30, gw = g_w - 60, gy = 140, gh = 70;
+    t.stroke(Rect{(int16_t)gx, (int16_t)gy, (int16_t)gw, (int16_t)gh},
+             Paint::solid(Color::Black), 2, 6);
+    for (int i = 1; i < s_wifi_hist_n; i++) {
+        int x1 = gx + (i - 1) * gw / 31, x2 = gx + i * gw / 31;
+        int y1 = gy + gh - picco_wifi_quality(s_wifi_hist[i - 1]) * gh / 100;
+        int y2 = gy + gh - picco_wifi_quality(s_wifi_hist[i]) * gh / 100;
+        for (int k = 0; k <= 4; k++)
+            t.fill(Rect{(int16_t)(x1 + (x2 - x1) * k / 4 - 1),
+                        (int16_t)(y1 + (y2 - y1) * k / 4 - 1), 3, 3},
+                   Paint::solid(Color::Black));
+    }
+    if (s_wifi_tab == 0) {
+        muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
+        int n = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
+        draw_text(18, 228, FONT_M16, "Saved networks");
+        for (int i = 0; i < n && i < 12; i++) {
+            snprintf(line, sizeof(line), "%.60s%s", saved[i].ssid,
+                     saved[i].hidden ? " (hidden)" : "");
+            draw_text(30, 258 + i * 28, FONT_M14, line);
+        }
+        if (n == 0)
+            draw_text(30, 258, FONT_M14, "None saved", Color::DarkGray);
+    } else if (s_wifi_tab == 1) {
+        muse_wifi_ap_t aps[16];
+        uint32_t gen = 0;
+        int n = muse_wifi_scan_results(aps, 16, &gen);
+        draw_text(18, 228, FONT_M16,
+                  muse_wifi_scanning() ? "Scanning..." : "Nearby");
+        for (int i = 0; i < n && i < 12; i++) {
+            snprintf(line, sizeof(line), "%.60s  %d dBm %s", aps[i].ssid,
+                     aps[i].rssi, aps[i].secure ? "locked" : "open");
+            char fit[64];
+            ellipsize_to(fit, sizeof(fit), FONT_M14, line, g_w - 60);
+            draw_text(30, 258 + i * 28, FONT_M14, fit);
+        }
+        if (n == 0 && !muse_wifi_scanning())
+            draw_text(30, 258, FONT_M14, "Tap Scan", Color::DarkGray);
+    } else {
+        draw_text(18, 228, FONT_M16, "Heatmap: tap a room cell");
+        const int cw = (g_w - 28 - 3 * 8) / 4;
+        for (int k = 0; k < 16; k++) {
+            Rect r{(int16_t)(14 + (k % 4) * (cw + 8)),
+                   (int16_t)(262 + (k / 4) * 84),
+                   (int16_t)cw, 76};
+            int q = s_wifi_heat[k] ? picco_wifi_quality(s_wifi_heat[k]) : -1;
+            if (q >= 0)
+                t.fill(r, Paint::solid(q > 66 ? Color::Black
+                                       : q > 33 ? Color::DarkGray
+                                                : Color::LightGray), 10);
+            else
+                t.stroke(r, Paint::solid(Color::Black), 2, 10);
+            if (q >= 0) {
+                snprintf(line, sizeof(line), "%d", s_wifi_heat[k]);
+                draw_text_centered(r.x + cw / 2, r.y + 28, FONT_M16,
+                                   line, Color::White);
+            }
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                                      ACT_PICCO_ROW_BASE + k));
+        }
+    }
+    if (s_wifi_speed[0])
+        draw_text(18, 620, FONT_M14, s_wifi_speed, Color::DarkGray);
+    static const char *const TABS[3] = {"Saved >", "Nearby >", "Heatmap >"};
+    draw_button(screen, Rect{14, 656, 140, 56}, TABS[s_wifi_tab],
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 16));
+    draw_button(screen, Rect{170, 656, 140, 56}, "Scan",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 17));
+    draw_button(screen, Rect{(int16_t)(g_w - 154), 656, 140, 56},
+                s_wifi_speed_busy ? "..." : "Link test",
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 18), true);
+}
+
+
 static void render_home(Screen &screen)
 {
     if (!home_focus_visible(s_home_focus)) s_home_focus = HI_CONTINUE;
@@ -10128,6 +10437,14 @@ static void scan_apps_inner(void)
     pk.path[0] = '\0';
     strlcpy(pk.name, "Card Packs", sizeof(pk.name));
     strlcpy(pk.type, "packs", sizeof(pk.type));
+    AppEntry &calc = s_apps[s_app_count++];
+    calc.path[0] = '\0';
+    strlcpy(calc.name, "Calculator", sizeof(calc.name));
+    strlcpy(calc.type, "calc", sizeof(calc.type));
+    AppEntry &wif = s_apps[s_app_count++];
+    wif.path[0] = '\0';
+    strlcpy(wif.name, "Wi-Fi", sizeof(wif.name));
+    strlcpy(wif.type, "wifistats", sizeof(wif.type));
     AppEntry &lok = s_apps[s_app_count++];
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
@@ -10455,6 +10772,8 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "street") == 0) { open_street(); return true; }
     if (builtin && strcmp(s_apps[i].type, "court") == 0) { open_court(); return true; }
     if (builtin && strcmp(s_apps[i].type, "packs") == 0) { open_packs(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "calc") == 0) { open_calc(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "wifistats") == 0) { open_wifi_stats(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
@@ -10708,6 +11027,8 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "street") == 0) return PICCO_ICON_G_STREET;
     if (strcmp(type, "court") == 0) return PICCO_ICON_G_COURT;
     if (strcmp(type, "packs") == 0) return PICCO_ICON_G_PACKS;
+    if (strcmp(type, "calc") == 0) return PICCO_ICON_G_BRAIN;
+    if (strcmp(type, "wifistats") == 0) return PICCO_ICON_WIFI;
     if (strcmp(type, "words") == 0) return PICCO_ICON_G_WORDS;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_G_CANTONESE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_MOON;
@@ -11677,6 +11998,8 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_STREET) { st_action(row); return; }
     if (s_page == HUB_COURT) { ct_action(row); return; }
     if (s_page == HUB_PACKS) { pk_action(row); return; }
+    if (s_page == HUB_CALC) { calc_action(row); return; }
+    if (s_page == HUB_WIFI) { wifi_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
@@ -17855,7 +18178,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 46
+#define PLAY_ROW_COUNT 48
 #define PLAY_PER_PAGE 16  /* 4x4 icon grid (Harry) */
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -17904,8 +18227,10 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"packs", "Card Packs", "Rip packs, fill the album"},
     {"pet", "Dash", "Your ink-drop pet"},
     {"stocks", "Stocks", "Paper trading, top 50"},
+    {"calc", "Calculator", "Units, tip, split"},
+    {"wifistats", "Wi-Fi", "Speed, scan, heatmap"},
 };
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -18143,6 +18468,14 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "packs") == 0) {
         hub_child_used(type, "Card Packs", HUB_PLAY, "play", "Play");
         open_packs(); return true;
+    }
+    if (strcmp(type, "calc") == 0) {
+        hub_child_used(type, "Calculator", HUB_PLAY, "play", "Play");
+        open_calc(); return true;
+    }
+    if (strcmp(type, "wifistats") == 0) {
+        hub_child_used(type, "Wi-Fi", HUB_PLAY, "play", "Play");
+        open_wifi_stats(); return true;
     }
     if (strcmp(type, "pet") == 0) {
         hub_child_used(type, "Dash", HUB_PLAY, "play", "Play");
@@ -50743,6 +51076,8 @@ void picco_hub_screen(Screen &screen)
     case HUB_STREET:     render_street(screen); break;
     case HUB_COURT:      render_court(screen); break;
     case HUB_PACKS:      render_packs(screen); break;
+    case HUB_CALC:       render_calc(screen); break;
+    case HUB_WIFI:       render_wifi_stats(screen); break;
     case HUB_WORDS:      render_words(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
