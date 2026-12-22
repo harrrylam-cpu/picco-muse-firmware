@@ -8629,9 +8629,15 @@ static void render_wifi_stats(Screen &screen)
         s_wifi_hist[31] = (int8_t)w.rssi;
     }
     char line[96];
-    snprintf(line, sizeof(line), "%s  %d dBm (%d%%)",
-             w.ssid[0] ? w.ssid : "not connected", w.rssi,
+    /* A 32-byte SSID + suffix ran off the right edge: ellipsize
+     * the SSID into the span the suffix leaves. */
+    char suffix[32], ssid_fit[64];
+    snprintf(suffix, sizeof(suffix), "  %d dBm (%d%%)", w.rssi,
              picco_wifi_quality(w.rssi));
+    ellipsize_to(ssid_fit, sizeof(ssid_fit), FONT_M20,
+                 w.ssid[0] ? w.ssid : "not connected",
+                 g_w - 36 - text_width(FONT_M20, suffix));
+    snprintf(line, sizeof(line), "%s%s", ssid_fit, suffix);
     draw_text(18, 76, FONT_M20, line);
     snprintf(line, sizeof(line), "IP %s", w.ip[0] ? w.ip : "-");
     draw_text(18, 108, FONT_M14, line, Color::DarkGray);
@@ -8656,7 +8662,9 @@ static void render_wifi_stats(Screen &screen)
         for (int i = 0; i < n && i < 12; i++) {
             snprintf(line, sizeof(line), "%.60s%s", saved[i].ssid,
                      saved[i].hidden ? " (hidden)" : "");
-            draw_text(30, 258 + i * 28, FONT_M14, line);
+            char fit[64];
+            ellipsize_to(fit, sizeof(fit), FONT_M14, line, g_w - 60);
+            draw_text(30, 258 + i * 28, FONT_M14, fit);
         }
         if (n == 0)
             draw_text(30, 258, FONT_M14, "None saved", Color::DarkGray);
@@ -11185,9 +11193,19 @@ static void render_apps(Screen &screen)
         draw_tile3d(screen, r, f, g);
         int bob = ((g + s_pet_frame) & 7) == 0 ? -2 : 0;
         draw_icon_big(screen, r.x + (tw - 44) / 2, r.y + 30 + bob, 44, app_icon_for(s_apps[g].type), f);
-        char label[48];
-        ellipsize_to(label, sizeof(label), FONT_M14, s_apps[g].name, tw - 12);
-        draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14, label, f ? Color::White : Color::Black);
+        /* Two label lines when the name needs them ("Brain
+         * Training" ellipsized to one): the tile has the room. */
+        if (wrapped_lines(tw - 12, FONT_M14, s_apps[g].name) > 1) {
+            draw_wrapped(r.x + 6, r.y + th - 58, tw - 12, FONT_M14,
+                         s_apps[g].name, 2, 2, true,
+                         f ? Color::White : Color::Black);
+        } else {
+            char label[48];
+            ellipsize_to(label, sizeof(label), FONT_M14,
+                         s_apps[g].name, tw - 12);
+            draw_text_centered(r.x + tw / 2, r.y + th - 40, FONT_M14,
+                               label, f ? Color::White : Color::Black);
+        }
         screen.frame().hit(Rect{(int16_t)(r.x - 3), (int16_t)(r.y - 3),
                                 (int16_t)(r.width + 6), (int16_t)(r.height + 6)},
                            (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
@@ -26285,7 +26303,6 @@ static void g2048_save(void)
     if (err == ESP_OK) {
         if (s_2048_best_dirty) {
             err = nvs_set_i32(h, "g2048_hi", s_2048_best);
-            if (err == ESP_OK) s_2048_best_dirty = false;
         }
         if (err == ESP_OK && s_2048_started) {
             uint8_t buf[PICCO_2048_SAVE_SIZE];
@@ -26293,6 +26310,7 @@ static void g2048_save(void)
             err = nvs_set_blob(h, "g2048_bd", buf, sizeof(buf));
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_2048_best_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -26546,7 +26564,6 @@ static void sol_save(void)
             if (err == ESP_OK) err = nvs_set_i32(h, "sol_wins", s_sol_wins);
             if (err == ESP_OK) err = nvs_set_u8(h, "sol_draw",
                                                 (uint8_t)s_sol_draw_pref);
-            if (err == ESP_OK) s_sol_best_dirty = false;
         }
         if (err == ESP_OK && s_sol_started) {
             uint8_t buf[PICCO_SOL_SAVE_SIZE];
@@ -26554,6 +26571,7 @@ static void sol_save(void)
                 err = nvs_set_blob(h, "sol_bd", buf, sizeof(buf));
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_sol_best_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -27102,7 +27120,6 @@ static void chess_save(void)
     if (err == ESP_OK) {
         if (s_chess_pref_dirty) {
             err = nvs_set_i32(h, "chess_side", s_chess_next_human);
-            if (err == ESP_OK) s_chess_pref_dirty = false;
         }
         if (err == ESP_OK && s_chess_started) {
             uint8_t buf[PICCO_CHESS_SAVE_MAX];
@@ -27111,6 +27128,7 @@ static void chess_save(void)
                 err = nvs_set_blob(h, "chess_bd", buf, (size_t)len);
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_chess_pref_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -27635,7 +27653,6 @@ static void checkers_save(void)
     if (err == ESP_OK) {
         if (s_checkers_pref_dirty) {
             err = nvs_set_i32(h, "chk_side", s_checkers_next_human);
-            if (err == ESP_OK) s_checkers_pref_dirty = false;
         }
         if (err == ESP_OK && s_checkers_started) {
             uint8_t buf[PICCO_CHECKERS_SAVE_MAX];
@@ -27644,6 +27661,7 @@ static void checkers_save(void)
                 err = nvs_set_blob(h, "chk_bd", buf, (size_t)len);
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_checkers_pref_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -28038,7 +28056,6 @@ static void c4_save(void)
     if (err == ESP_OK) {
         if (s_c4_pref_dirty) {
             err = nvs_set_i32(h, "c4_first", s_c4_next_human);
-            if (err == ESP_OK) s_c4_pref_dirty = false;
         }
         if (err == ESP_OK && s_c4_started) {
             uint8_t buf[PICCO_C4_SAVE_MAX];
@@ -28047,6 +28064,7 @@ static void c4_save(void)
                 err = nvs_set_blob(h, "c4_bd", buf, (size_t)len);
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_c4_pref_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -28366,7 +28384,6 @@ static void rev_save(void)
     if (err == ESP_OK) {
         if (s_rev_pref_dirty) {
             err = nvs_set_i32(h, "rev_first", s_rev_next_human);
-            if (err == ESP_OK) s_rev_pref_dirty = false;
         }
         if (err == ESP_OK && s_rev_started) {
             uint8_t buf[PICCO_REV_SAVE_MAX];
@@ -28375,6 +28392,7 @@ static void rev_save(void)
                 err = nvs_set_blob(h, "rev_bd", buf, (size_t)len);
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_rev_pref_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)
@@ -33323,7 +33341,6 @@ static void ttt_save(void)
     if (err == ESP_OK) {
         if (s_ttt_pref_dirty) {
             err = nvs_set_i32(h, "ttt_first", s_ttt_next_human_first);
-            if (err == ESP_OK) s_ttt_pref_dirty = false;
         }
         if (err == ESP_OK && s_ttt_started) {
             uint8_t buf[PICCO_TTT_SAVE_MAX];
@@ -33332,6 +33349,7 @@ static void ttt_save(void)
                 err = nvs_set_blob(h, "ttt_bd", buf, (size_t)len);
         }
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) s_ttt_pref_dirty = false;   /* only once committed */
         nvs_close(h);
     }
     if (err != ESP_OK)

@@ -2534,3 +2534,19 @@ class RedditSegGrowthTest(unittest.TestCase):
         self.assertNotIn("REDDIT_MAX_SEGS", UI)
         self.assertIn("reddit_seg_push", UI)
         self.assertIn("s_reddit_segs[*n_segs - 1].page + 1", UI)
+
+
+class DirtyCommitSsidAppsTest(unittest.TestCase):
+    def test_dirty_clears_only_after_commit(self):
+        import re
+        for fn in ("g2048_save", "sol_save", "chess_save",
+                   "checkers_save", "c4_save", "rev_save", "ttt_save"):
+            body = UI.split(f"static void {fn}(void)")[1].split("\n}\n")[0]
+            self.assertIn("only once committed", body, fn)
+            self.assertLess(body.index("nvs_commit"),
+                            body.index("only once committed"), fn)
+
+    def test_ssid_ellipsized_apps_label_wraps(self):
+        self.assertIn("ssid_fit", UI)
+        self.assertIn("wrapped_lines(tw - 12, FONT_M14, s_apps[g].name)",
+                      UI)
