@@ -117,6 +117,21 @@ int main(void)
     CHECK(PICCO_WX_DAILY_ROW2_DY + PICCO_WX_DAILY_BAR_H + 6 + 18
           <= PICCO_WX_DASHBOARD_DY);
 
+    /* Saved-copy claim is separate from the catalog/install job
+     * gate: one holder at a time (a text fetch OR a cached load),
+     * released claim can be retaken, double-claim refuses without
+     * disturbing the holder. */
+    bool text_busy = false;
+    CHECK(picco_store_text_claim(&text_busy));
+    CHECK(text_busy);
+    CHECK(!picco_store_text_claim(&text_busy));
+    CHECK(text_busy);
+    picco_store_text_release(&text_busy);
+    CHECK(!text_busy);
+    CHECK(picco_store_text_claim(&text_busy));
+    picco_store_text_release(&text_busy);
+    CHECK(!text_busy);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;

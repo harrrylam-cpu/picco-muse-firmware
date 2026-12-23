@@ -41,6 +41,7 @@ static const char *TAG = "picco.store";
 static picco_store_status_t s_st;
 static char s_status_kind[16] = "store";   /* store | dashboard | weather */
 static volatile bool s_busy;
+static bool s_text_busy;   /* text fetch or cached load; see picco_store_text.h */
 static int s_install_idx;
 /* Weather URL (gas + percent-encoded token + coords + city) can pass
  * 512 even though each piece fits its own buffer; match the UI's
@@ -540,6 +541,7 @@ static void text_task(void *arg)
                : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])
                      ? "Couldn't refresh - showing saved copy"
                      : "Couldn't load (Wi-Fi?)");
+    picco_store_text_release(&s_text_busy);
     finish();
 }
 
@@ -609,12 +611,22 @@ esp_err_t picco_store_fetch_text_start_as(const char *url, const char *kind)
         return ESP_ERR_INVALID_ARG;
     if (!url || strncmp(url, "https://", 8) != 0 || strlen(url) >= sizeof(s_text_url))
         return ESP_ERR_INVALID_ARG;   /* a truncated URL fails mysteriously; refuse it whole */
-    /* Busy first: text_task holds a pointer into s_text_url for the whole
-     * fetch, so overwriting it mid-fetch would mix two URLs. */
-    if (s_busy) return ESP_ERR_INVALID_STATE;
+    /* Claim the text buffer first: text_task holds a pointer into
+     * s_text_url for the whole fetch, so overwriting it mid-fetch
+     * would mix two URLs, and a cached load must not read the
+     * saved file while the fetch replaces it. The claim is held
+     * by text_task until it ends; any refusal here releases it. */
+    if (!picco_store_text_claim(&s_text_busy))
+        return ESP_ERR_INVALID_STATE;
+    if (s_busy) {   /* catalog/install job: saved copy still loads */
+        picco_store_text_release(&s_text_busy);
+        return ESP_ERR_INVALID_STATE;
+    }
     strlcpy(s_text_url, url, sizeof(s_text_url));
     strlcpy(s_text_req_kind, kind, sizeof(s_text_req_kind));
-    return spawn(text_task, "picco_dash", kind);
+    esp_err_t e = spawn(text_task, "picco_dash", kind);
+    if (e != ESP_OK) picco_store_text_release(&s_text_busy);
+    return e;
 }
 
 esp_err_t picco_store_fetch_text_start(const char *url)
@@ -633,12 +645,19 @@ const char *picco_store_text_for(const char *kind)
 bool picco_store_load_cached_text(const char *kind)
 {
     if (!kind || (strcmp(kind, "dashboard") != 0 &&
-                  strcmp(kind, "weather") != 0) || s_busy)
+                  strcmp(kind, "weather") != 0))
         return false;
     if (strcmp(s_text_kind, kind) == 0) return s_text && s_text[0];
+    /* Only a running text fetch blocks the saved copy; a catalog
+     * refresh/install (s_busy) never touches <kind>.txt, and
+     * refusing here showed "No saved weather yet" over a good
+     * saved copy during rapid app switching. */
+    if (!picco_store_text_claim(&s_text_busy)) return false;
     char path[64];
     snprintf(path, sizeof(path), STORE_DIR "/%s.txt", kind);
-    return load_text_file(path, kind) && s_text && s_text[0];
+    bool ok = load_text_file(path, kind) && s_text && s_text[0];
+    picco_store_text_release(&s_text_busy);
+    return ok;
 }
 
 void picco_store_get_status(picco_store_status_t *out)

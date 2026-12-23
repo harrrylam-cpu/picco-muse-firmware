@@ -50,6 +50,21 @@ static inline bool picco_store_dashboard_text_ok(const char *text)
     return true;
 }
 
+/* Claim for the shared weather/dashboard text buffer + its saved
+ * file, separate from the catalog/install job gate: opening
+ * Weather while a catalog refresh ran used to refuse the saved
+ * copy outright ("No saved weather yet") even though that job
+ * never touches weather.txt. Only a running text fetch (the
+ * file's writer) or a cached load in progress holds this. */
+static inline bool picco_store_text_claim(bool *busy)
+{
+    return !__atomic_exchange_n(busy, true, __ATOMIC_ACQ_REL);
+}
+static inline void picco_store_text_release(bool *busy)
+{
+    __atomic_store_n(busy, false, __ATOMIC_RELEASE);
+}
+
 /* The UI copies the store status while the fetch task writes it:
  * a torn copy could carry no NUL inside the buffer (the page
  * then reads past it) or control bytes from a half-written
