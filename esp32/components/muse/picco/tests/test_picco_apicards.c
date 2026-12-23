@@ -462,6 +462,17 @@ int main(void)
         "{\"current\":{\"us_aqi\":350,\"pm2_5\":200}}",
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "hazardous") != NULL);
+    /* Air: band matches the rounded number shown (50.4 -> "50
+     * (good)", not "50 (moderate)"; 100.6 -> "101 (unhealthy
+     * for some)"). */
+    CHECK(picco_api_parse_air(
+        "{\"current\":{\"us_aqi\":50.4,\"pm2_5\":6}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "air 50 (good)") != NULL);
+    CHECK(picco_api_parse_air(
+        "{\"current\":{\"us_aqi\":100.6,\"pm2_5\":6}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "air 101 (unhealthy for some)") != NULL);
     /* Tides: duplicate hilo point is one tide; station scan
      * skips another station listed first. */
     CHECK(!picco_api_parse_tides(

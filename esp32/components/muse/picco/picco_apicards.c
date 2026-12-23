@@ -205,10 +205,13 @@ bool picco_api_parse_air(const char *json, char *body, size_t body_cap,
     bool ok = num_field(cur, "us_aqi", &aqi) && aqi >= 0 && aqi <= 500 &&
               num_field(cur, "pm2_5", &pm) && pm >= 0 && pm < 2000;
     if (ok) {
-        const char *band = aqi <= 50 ? "good" : aqi <= 100 ? "moderate" :
-                           aqi <= 150 ? "unhealthy for some" :
-                           aqi <= 200 ? "unhealthy" :
-                           aqi <= 300 ? "very unhealthy" : "hazardous";
+        /* Band on the rounded value Harry sees: raw 50.4 used to
+         * print "air 50 (moderate)" though 50 is the good band. */
+        long aqi_r = lround(aqi);
+        const char *band = aqi_r <= 50 ? "good" : aqi_r <= 100 ? "moderate" :
+                           aqi_r <= 150 ? "unhealthy for some" :
+                           aqi_r <= 200 ? "unhealthy" :
+                           aqi_r <= 300 ? "very unhealthy" : "hazardous";
         if (!num_field(cur, "uv_index", &uv) || uv < 0 || uv > 20) uv = -1;
         if (uv >= 0)
             snprintf(body, body_cap, "Vancouver air %d (%s). PM2.5 %d, UV %d.",
