@@ -2632,6 +2632,43 @@ class MangaFolderBrowseTest(unittest.TestCase):
         self.assertIn("s_covers_paused = true", scan)
         self.assertIn("cover_queue_purge()", scan)
 
+    def test_chapter_tap_never_browses_to_empty(self):
+        # Harry photo 2026-12-23 15:04 on 1358: chapter tap landed
+        # on UNREAD (0) / "No chapters here yet". A chapter folder
+        # whose pages are all webp/gif/avif/heic/tif (or nested, or
+        # long-named) scanned to 0 renderable pages, the open
+        # failed, and the fallback browsed into the chapter where
+        # page images are filtered out of the listing: empty.
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        scan = reader.split("static void manga_scan", 1)[1].split(
+            "manga_page_sniff_decodable", 1)[0]
+        # Every page-image ext counts as a page in the scan (an
+        # undecodable one placeholders with its filename, chapter
+        # still opens), not only jpg/png/bmp/raw.
+        self.assertIn("manga_image_ext(nm)", scan)
+        # A failed chapter open must not browse into the chapter:
+        # the list-dir fallback checks chapter-ness first.
+        finish = UI.split("static bool finish_async_open", 1)[1].split(
+            "static bool hub_tick_inner", 1)[0]
+        self.assertIn("picco_manga_dir_is_chapter(job->path)", finish)
+        # Browsing only when a listable child will actually show.
+        probe = UI.split("manga_dir_has_chapter_subfolders", 1)[1].split(
+            "static void open_list_item", 1)[0]
+        self.assertIn("picco_lib_listable", probe)
+
+    def test_book_tap_retries_quarantine(self):
+        # Harry photo 2026-12-23 15:05 on 1358: Books tap ->
+        # "Couldn't open this one (see the log)" instantly. The
+        # crash quarantine (opening_bad.txt) blocked the book
+        # forever and its toast was overwritten by the generic
+        # one. An explicit tap forgives and retries; only
+        # auto-resume (show_now=false) stays quarantined.
+        self.assertIn("open_quarantine_forgive", UI)
+        ex = UI.split("static bool open_document_ex", 1)[1].split(
+            "static bool open_document(", 1)[0]
+        self.assertIn("!show_now && open_quarantined(path)", ex)
+        self.assertIn("open_quarantine_forgive(path)", ex)
+
 
 class ToddlerCategoryTest(unittest.TestCase):
     """Harry 2026-12-22: toddler games were a hit; 30 different

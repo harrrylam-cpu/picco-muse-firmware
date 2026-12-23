@@ -466,8 +466,17 @@ static bool manga_dir_has_chapter_subfolders(const char *path)
             continue;
         struct stat st;
         if (stat(child, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) found = true;
-        else if (picco_fmt_is_cbz(child)) found = true;
+        /* Browse only when a child will actually show in the
+         * listing (same limits picco_reader_list applies): a
+         * chapter whose only subfolder/archive is unlistable
+         * (long name/path) browsed into "No chapters here yet"
+         * (Harry photo 2026-12-23). No listable child = open it
+         * as a chapter; manga_scan recurses to its pages. */
+        bool listable = picco_lib_listable(e->d_name,
+                                           S_ISDIR(st.st_mode)) &&
+                        strlen(e->d_name) < 96 && strlen(child) < 192;
+        if (listable && S_ISDIR(st.st_mode)) found = true;
+        else if (listable && picco_fmt_is_cbz(child)) found = true;
     }
     closedir(d);
     return found;
@@ -4937,6 +4946,38 @@ static bool open_quarantined(const char *path)
     fclose(f);
     return bad;
 }
+/* Harry explicitly tapping a quarantined book retries it: the
+ * quarantine exists to stop an auto-resume crash loop, not to
+ * brick a book forever after one reboot mid-open (OTA/sleep
+ * reboot while opening.txt was present quarantined a good book,
+ * and every tap then failed instantly -- Harry 2026-12-23).
+ * Rewrite opening_bad.txt without this path. */
+static void open_quarantine_forgive(const char *path)
+{
+    FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
+    if (!f) return;
+    char (*keep)[224] = (char (*)[224])heap_caps_malloc(
+        32 * 224, MALLOC_CAP_SPIRAM);
+    int n = 0;
+    char line[224];
+    while (keep && n < 32 && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0] && strcmp(line, path) != 0)
+            strlcpy(keep[n++], line, 224);
+    }
+    fclose(f);
+    if (!keep) return;
+    FILE *t = fopen("/sdcard/.picco_state/opening_bad.txt.tmp", "w");
+    if (t) {
+        for (int i = 0; i < n; i++) fprintf(t, "%s\n", keep[i]);
+        if (fclose(t) == 0) {
+            remove("/sdcard/.picco_state/opening_bad.txt");
+            rename("/sdcard/.picco_state/opening_bad.txt.tmp",
+                   "/sdcard/.picco_state/opening_bad.txt");
+        } else remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+    }
+    free(keep);
+}
 
 /* A newer tap is waiting: this job's landing is already cancelled,
  * so skip work nobody will see (decode, further sibling probes,
@@ -5162,10 +5203,13 @@ static bool open_document_ex(const char *path, bool manga_dir,
                              picco_lib_t fallback_lib,
                              const char *fallback_dir)
 {
-    if (!manga_dir && open_quarantined(path)) {
+    if (!manga_dir && !show_now && open_quarantined(path)) {
+        /* Auto-resume only: never loop a crashed open at boot. */
         toast("That book crashed the Picco - not reopening it");
         return false;
     }
+    if (!manga_dir && show_now && open_quarantined(path))
+        open_quarantine_forgive(path);   /* Harry tapped it: retry */
     bool news = strncmp(path, "/sdcard/news/", 13) == 0;
     if (s_open_busy || (show_now && !news)) {
         /* Busy always queues/adopts: a synchronous open here would
@@ -24375,7 +24419,9 @@ static void render_muse_chat(Screen &screen)
                     size_t tl = (size_t)(bar - sg);
                     while (tl && (sg[tl - 1] == ' ' || sg[tl - 1] == '\r'))
                         tl--;
-                    if (tl >= 2) {   /* BC / AI are real topics */
+                    /* BC / AI are real topics; a punctuation-only
+                     * piece ("---" divider) is not a tile. */
+                    if (tl >= 2 && picco_news_option_ok(sg, tl)) {
                         if (tl > 47) tl = picco_news_utf8_fit(sg, 47);
                         bool dup = false;
                         for (int i = 0; i < s_news_sugg_count && !dup; i++)
@@ -49225,8 +49271,11 @@ static void tod_draw_shape(Screen &screen, int shape, int x, int y, int s,
     case 2: p.tri(50, 10, 84, 78, c, true); break;
     case 3: p.tri(50, 4, 34, 38, c, true); p.box(8, 36, 84, 20, c, 6);
         p.tri(30, 56, 34, 40, c); p.tri(70, 56, 34, 40, c); break;
-    case 4: p.disc(32, 36, 22, c); p.disc(68, 36, 22, c);
-        p.tri(50, 44, 76, 52, c); break;
+    case 4: /* HEART: lobes overlap a point-down triangle (up=true
+             * flips apex to bottom; without it the triangle pointed
+             * up under two circles -- Harry photo 2026-12-23) */
+        p.disc(31, 34, 21, c); p.disc(69, 34, 21, c);
+        p.tri(50, 30, 74, 62, c, true); break;
     default: p.tri(50, 6, 76, 44, c, true); p.tri(50, 50, 76, 44, c);
         break;
     }
@@ -51550,7 +51599,8 @@ static void open_list_item(int idx)
         if (open_document_ex(path, true, -1, true, OPEN_FB_LIST_DIR,
                              lib, nullptr))
             return;  /* chapter: resume; series: browse on failure */
-        open_library(lib, path);
+        if (!picco_manga_dir_is_chapter(path)) open_library(lib, path);
+        else toast("Couldn't open chapter (see the log)");
         return;
     }
     if (it.is_dir && s_cur_lib != PICCO_LIB_MANGA) {
@@ -51569,7 +51619,10 @@ static void open_list_item(int idx)
                          it.is_dir ? OPEN_FB_LIST_DIR : OPEN_FB_NONE,
                          s_cur_lib, nullptr))
         return;  /* resume .mpos; series folder browses on failure */
-    if (it.is_dir) {   /* a series folder: its chapters are folders, so browse into it */
+    if (it.is_dir && !picco_manga_dir_is_chapter(path)) {
+        /* a series folder: its chapters are folders, so browse into it
+         * (a chapter folder never browses: its pages are filtered
+         * from listings, so that list is always empty) */
         if (s_cur_lib == PICCO_LIB_MANGA) series_mark_seen(path);
         open_library(s_cur_lib, path);
         return;
@@ -54733,7 +54786,26 @@ static bool finish_async_open(void)
                      esp_err_to_name(job->err));
             strlcpy(s_doc_title, job->prev_title,
                     sizeof(s_doc_title));
-            if (job->fallback == OPEN_FB_LIST_DIR) {
+            if (job->fallback == OPEN_FB_LIST_DIR &&
+                picco_manga_dir_is_chapter(job->path)) {
+                /* A chapter that failed to open is NOT a series:
+                 * browsing into it listed "No chapters here yet"
+                 * because page images are filtered from listings
+                 * (Harry photo 2026-12-23, 1358). Stay on the
+                 * chapter list and say why. */
+                s_page = job->return_page;
+                if (s_page == HUB_TEXT_READ ||
+                    s_page == HUB_MANGA_READ ||
+                    s_page == HUB_OPENING)
+                    s_page = s_item_count > 0 ? HUB_LIST : HUB_HOME;
+                apply_orientation();
+                navigation_changed();
+                char msg[80];
+                snprintf(msg, sizeof(msg),
+                         "Couldn't open chapter (%s)",
+                         esp_err_to_name(job->err));
+                toast(msg);
+            } else if (job->fallback == OPEN_FB_LIST_DIR) {
                 /* A series folder, not a chapter: browse into it
                  * (the synchronous open's fallback, deferred). */
                 if (job->fallback_lib == PICCO_LIB_MANGA)

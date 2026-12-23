@@ -114,6 +114,35 @@ static inline size_t picco_news_utf8_fit(const char *s, size_t max)
 static inline bool picco_news_option_ok(const char *t, size_t len)
 {
     if (!t || len == 0) return false;
+    /* Punctuation-only at any length ("---" divider, "**", "||"
+     * under OPTIONS:/SUGGESTIONS:) is not a tappable choice: it
+     * became a dead button and suppressed the default options.
+     * A letter/digit, or a non-ASCII byte (accented/CJK/emoji
+     * labels), must be present. */
+    bool word = false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)t[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9'))
+            word = true;
+        else if (c >= 0xC0) {
+            size_t want = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+            uint32_t cp = c & (want == 4 ? 0x07 : want == 3 ? 0x0F : 0x1F);
+            bool valid = i + want <= len;
+            for (size_t k = 1; valid && k < want; k++) {
+                unsigned char cc = (unsigned char)t[i + k];
+                if ((cc & 0xC0) != 0x80) valid = false;
+                else cp = (cp << 6) | (cc & 0x3F);
+            }
+            if (valid && !(cp >= 0xA0 && cp <= 0xBF) &&
+                !(cp >= 0x2000 && cp <= 0x206F) &&
+                !(cp >= 0x2E00 && cp <= 0x2E7F) &&
+                !(cp >= 0x3000 && cp <= 0x303F) &&
+                !(cp >= 0xFF01 && cp <= 0xFF65))
+                word = true;
+        }
+    }
+    if (!word) return false;
     if (len >= 2) return true;
     unsigned char c = (unsigned char)t[0];
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||

@@ -491,6 +491,15 @@ int main(void)
     assert(picco_news_option_ok("AI", 2));
     assert(!picco_news_option_ok(".", 1));
     assert(!picco_news_option_ok("-", 1));
+    /* Punctuation-only at any length: a "---" divider under
+     * OPTIONS: became a dead tappable button and suppressed
+     * the default choices. */
+    assert(!picco_news_option_ok("---", 3));
+    assert(!picco_news_option_ok("**", 2));
+    assert(!picco_news_option_ok("||", 2));
+    assert(!picco_news_option_ok("...", 3));
+    assert(picco_news_option_ok("C++", 3));
+    assert(picco_news_option_ok("$5", 2));
     assert(!picco_news_option_ok("", 0));
     assert(!picco_news_option_ok(NULL, 1));
 

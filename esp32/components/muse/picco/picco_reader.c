@@ -84,6 +84,7 @@ static bool s_bg_task_urgent;
 
 #define PICCO_MANGA_MAX_PAGES 1024
 static picco_item_t *s_manga_pages;   /* PSRAM, allocated on first manga folder */
+static int s_manga_cap;               /* allocated slots (1024, less under PSRAM pressure) */
 static int s_manga_count;
 static int s_manga_idx;
 static bool s_cbz_mode;
@@ -1637,9 +1638,10 @@ static void manga_scan(const char *dir_path, int depth)
     while ((ent = readdir(d)) != NULL) {
         const char *nm = ent->d_name;
         if (nm[0] == '.') continue;
-        if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path) ||
-            strlen(nm) >= sizeof(s_manga_pages[0].name)) {
-            s_manga_skipped++;   /* path/name too long to hold whole */
+        if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path)) {
+            s_manga_skipped++;   /* path too long to hold whole (a long
+                                  * page NAME alone still opens: it only
+                                  * truncates in the footer) */
             if (manga_skipped_unseen(nm, depth))
                 s_manga_truncated = true;   /* a real page is missing */
             continue;
@@ -1658,13 +1660,16 @@ static void manga_scan(const char *dir_path, int depth)
             /* Loose-pages unit: subfolders are other chapters,
              * not split parts of this one -- skip, not truncated. */
             if (s_manga_direct_only && depth == 0) continue;
-            if (depth < 3) manga_scan(path, depth + 1);
+            if (depth < 5) manga_scan(path, depth + 1);   /* pages nested a few folders down still read */
             else s_manga_truncated = true;   /* pages below the scan depth are unseen */
             continue;
         }
-        const char *dot = strrchr(nm, '.');
-        bool page = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") ||
-                            !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
+        /* Every page-image ext is a page (Harry 2026-12-23: an
+         * all-webp/gif chapter scanned to 0, open failed, and the
+         * fallback browsed into an empty list). An undecodable
+         * page placeholders with its filename and marks the
+         * chapter truncated; the chapter still opens. */
+        bool page = manga_image_ext(nm);
         if (!page) {
             s_manga_skipped++;
             if (manga_skipped_unseen(nm, depth)) s_manga_truncated = true;
@@ -1682,7 +1687,7 @@ static void manga_scan(const char *dir_path, int depth)
         strlcpy(cand.path, path, sizeof(cand.path));
         cand.size = st.st_size < 0 ? 0 : (size_t)st.st_size;
         cand.mtime = (uint32_t)st.st_mtime;
-        if (s_manga_count < PICCO_MANGA_MAX_PAGES) {
+        if (s_manga_count < s_manga_cap) {
             s_manga_pages[s_manga_count++] = cand;
             s_manga_worst = -1;
         } else {
@@ -1792,9 +1797,18 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
         while (n > 1 && s_manga_src[n - 1] == '/')
             s_manga_src[--n] = '\0';
     }
-    if (!s_manga_pages)
-        s_manga_pages = (picco_item_t *)heap_caps_malloc(sizeof(picco_item_t) * PICCO_MANGA_MAX_PAGES,
-                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_manga_pages) {
+        /* PSRAM pressure must not fail the chapter outright (the
+         * fallback then browsed into an empty list): a smaller
+         * page table still opens, truncated past its cap. */
+        for (int cap = PICCO_MANGA_MAX_PAGES; cap >= 128 && !s_manga_pages;
+             cap /= 2) {
+            s_manga_pages = (picco_item_t *)heap_caps_malloc(
+                sizeof(picco_item_t) * (size_t)cap,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_manga_pages) s_manga_cap = cap;
+        }
+    }
     if (!s_manga_pages) {
         s_manga_count = 0;
         s_manga_idx = 0;
