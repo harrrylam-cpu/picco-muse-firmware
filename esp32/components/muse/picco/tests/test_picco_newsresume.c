@@ -456,6 +456,32 @@ int main(void)
         assert(picco_news_topic_at(arch3, 0) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch3, 1) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch3, 2) == PICCO_NEWS_TOPIC_CANADA);
+        /* Phrase false positives hid World articles from the
+         * World chip: era BC, the berserk verb, lowercase
+         * "one piece of...", Victoria Beckham. The real senses
+         * (BC ferry / year+BC noun, Berserk chapter, One Piece,
+         * Victoria council) still lane Canada/Manga. */
+        const char *arch4 =
+            "Ancient tomb dated 400 BC found in Egypt\n- a\n- b\n\n"
+            "Man goes berserk at airport terminal\n- a\n- b\n\n"
+            "One piece of evidence changed the trial\n- a\n- b\n\n"
+            "Victoria Beckham launches new fashion line\n- a\n- b\n\n"
+            "Queen Victoria letters auctioned in London\n- a\n- b\n\n"
+            "BC ferry sailings cancelled today\n- a\n- b\n\n"
+            "2026 BC budget tabled in legislature\n- a\n- b\n\n"
+            "Berserk chapter returns after long hiatus\n- a\n- b\n\n"
+            "One Piece finale breaks streaming records\n- a\n- b\n\n"
+            "Victoria council approves new housing plan\n- a\n- b\n";
+        assert(picco_news_topic_at(arch4, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch4, 1) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch4, 2) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch4, 3) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch4, 4) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch4, 5) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch4, 6) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch4, 7) == PICCO_NEWS_TOPIC_MANGA);
+        assert(picco_news_topic_at(arch4, 8) == PICCO_NEWS_TOPIC_MANGA);
+        assert(picco_news_topic_at(arch4, 9) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,

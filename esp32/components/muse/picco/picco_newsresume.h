@@ -915,38 +915,135 @@ static inline int picco_news_drop_articles(char *out, size_t cap,
 #define PICCO_NEWS_TOPIC_WORLD 2
 #define PICCO_NEWS_TOPIC_MANGA 3
 
+/* Keyword match at exactly offset i (boundaries + case fold). */
+static inline bool picco_news__word_at(const char *text, size_t len,
+                                       const char *word, size_t wl,
+                                       size_t i)
+{
+    /* Word boundaries: "bc" must not match inside a word,
+     * "canada" inside "Canadian" is fine (suffix letters). */
+    if (i > 0) {
+        unsigned char b = (unsigned char)text[i - 1];
+        if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9'))
+            return false;
+    }
+    /* Short keywords also need a right boundary: "bc" must
+     * not prefix-match BCE/bcd (longer keywords keep suffix
+     * matching, e.g. "canada" in "Canadian"). */
+    if (wl <= 2 && i + wl < len) {
+        unsigned char b = (unsigned char)text[i + wl];
+        if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9'))
+            return false;
+    }
+    for (size_t k = 0; k < wl; k++) {
+        char a = text[i + k], b = word[k];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
 static inline bool picco_news__word_in(const char *text, size_t len,
                                        const char *word)
 {
     size_t wl = 0;
     while (word[wl]) wl++;
     if (!wl || wl > len) return false;
+    for (size_t i = 0; i + wl <= len; i++)
+        if (picco_news__word_at(text, len, word, wl, i)) return true;
+    return false;
+}
+
+/* The alphabetic word ending just before offset i (spaces
+ * skipped), case-folded compare with `word`. */
+static inline bool picco_news__prev_word_is(const char *text, size_t i,
+                                            const char *word)
+{
+    while (i > 0 && text[i - 1] == ' ') i--;
+    size_t end = i;
+    while (i > 0) {
+        unsigned char b = (unsigned char)text[i - 1];
+        if (!((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')))
+            break;
+        i--;
+    }
+    size_t wl = 0;
+    while (word[wl]) wl++;
+    if (end - i != wl) return false;
+    for (size_t k = 0; k < wl; k++) {
+        char a = text[i + k];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (a != word[k]) return false;
+    }
+    return true;
+}
+
+/* Topic keyword match with phrase guards: plain word_in laned
+ * "400 BC" (era) Canada, "goes berserk" and "one piece of
+ * evidence" Manga, and "Victoria Beckham" Canada, hiding those
+ * articles from the World chip. Each guarded keyword still
+ * matches its real sense (BC ferry, Berserk chapter, One Piece
+ * with capital P, Victoria council). */
+static inline bool picco_news__kw_in(const char *text, size_t len,
+                                     const char *word)
+{
+    size_t wl = 0;
+    while (word[wl]) wl++;
+    if (!wl || wl > len) return false;
+    bool is_bc = (wl == 2 && word[0] == 'b' && word[1] == 'c') ||
+                 (wl == 3 && word[0] == 'b' && word[1] == '.' &&
+                  word[2] == 'c');
+    bool is_berserk = wl == 7 && word[0] == 'b' && word[1] == 'e';
+    bool is_one_piece = wl == 9 && word[0] == 'o' && word[3] == ' ';
+    bool is_victoria = wl == 8 && word[0] == 'v' && word[1] == 'i';
+    if (!is_bc && !is_berserk && !is_one_piece && !is_victoria)
+        return picco_news__word_in(text, len, word);
     for (size_t i = 0; i + wl <= len; i++) {
-        /* Word boundaries: "bc" must not match inside a word,
-         * "canada" inside "Canadian" is fine (suffix letters). */
-        if (i > 0) {
-            unsigned char b = (unsigned char)text[i - 1];
-            if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-                (b >= '0' && b <= '9'))
+        if (!picco_news__word_at(text, len, word, wl, i)) continue;
+        if (is_one_piece && text[i + 4] != 'P')
+            continue;   /* lowercase "piece" is the ordinary phrase */
+        if (is_berserk &&
+            (picco_news__prev_word_is(text, i, "go") ||
+             picco_news__prev_word_is(text, i, "goes") ||
+             picco_news__prev_word_is(text, i, "went") ||
+             picco_news__prev_word_is(text, i, "gone") ||
+             picco_news__prev_word_is(text, i, "going")))
+            continue;   /* the verb, not the manga */
+        if (is_victoria) {
+            if (picco_news__prev_word_is(text, i, "queen")) continue;
+            size_t j = i + wl;
+            while (j < len && text[j] == ' ') j++;
+            if (j + 7 <= len &&
+                picco_news__word_at(text, len, "beckham", 7, j))
                 continue;
         }
-        /* Short keywords also need a right boundary: "bc" must
-         * not prefix-match BCE/bcd (longer keywords keep suffix
-         * matching, e.g. "canada" in "Canadian"). */
-        if (wl <= 2 && i + wl < len) {
-            unsigned char b = (unsigned char)text[i + wl];
-            if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-                (b >= '0' && b <= '9'))
-                continue;
+        if (is_bc) {
+            /* Era: a number right before BC ("400 BC", "44 B.C."),
+             * unless it reads as a year + province noun ("2026 BC
+             * budget": 4-digit year, word follows). */
+            size_t j = i;
+            while (j > 0 && text[j - 1] == ' ') j--;
+            if (j > 0 && text[j - 1] >= '0' && text[j - 1] <= '9') {
+                long num = 0;
+                size_t s = j;
+                while (s > 0 && text[s - 1] >= '0' &&
+                       text[s - 1] <= '9')
+                    s--;
+                for (size_t k = s; k < j; k++)
+                    num = num * 10 + (text[k] - '0');
+                size_t a = i + wl;
+                if (a < len && text[a] == '.') a++;   /* B.C. */
+                while (a < len && text[a] == ' ') a++;
+                bool word_follows = a < len &&
+                    ((text[a] >= 'a' && text[a] <= 'z') ||
+                     (text[a] >= 'A' && text[a] <= 'Z'));
+                if (num < 1800 || !word_follows) continue;
+            }
         }
-        bool same = true;
-        for (size_t k = 0; k < wl; k++) {
-            char a = text[i + k], b = word[k];
-            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
-            if (a != b) { same = false; break; }
-        }
-        if (same) return true;
+        return true;
     }
     return false;
 }
@@ -996,10 +1093,10 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
             while (bar < nl && *bar != '|') bar++;
             size_t tl = (size_t)(bar - tok);
             for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
-                if (picco_news__word_in(tok, tl, manga_kw[i]))
+                if (picco_news__kw_in(tok, tl, manga_kw[i]))
                     return PICCO_NEWS_TOPIC_MANGA;
             for (size_t i = 0; i < sizeof(canada_kw) / sizeof(canada_kw[0]); i++)
-                if (picco_news__word_in(tok, tl, canada_kw[i]))
+                if (picco_news__kw_in(tok, tl, canada_kw[i]))
                     canada = true;
             if (picco_news__word_in(tok, tl, "world")) world = true;
             seen++;
@@ -1011,10 +1108,10 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
     }
     size_t blen = (size_t)(scan_end - span->start);
     for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
-        if (picco_news__word_in(span->start, blen, manga_kw[i]))
+        if (picco_news__kw_in(span->start, blen, manga_kw[i]))
             return PICCO_NEWS_TOPIC_MANGA;
     for (size_t i = 0; i < sizeof(canada_kw) / sizeof(canada_kw[0]); i++)
-        if (picco_news__word_in(span->start, blen, canada_kw[i]))
+        if (picco_news__kw_in(span->start, blen, canada_kw[i]))
             return PICCO_NEWS_TOPIC_CANADA;
     return PICCO_NEWS_TOPIC_WORLD;
 }
