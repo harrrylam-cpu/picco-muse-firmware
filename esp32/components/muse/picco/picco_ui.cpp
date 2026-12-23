@@ -54353,8 +54353,15 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        /* Then a new build, if there is one: it installs and comes back asleep. */
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
+        /* Then a new build, if there is one: it installs and comes back
+         * asleep. Recheck the quiet-OTA bar with this tick's fresh
+         * battery: sync/briefing/comics may have spent the wake down
+         * into the 51-55% band (or into night-quiet), where Harry's
+         * policy allows news but not an OTA download+flash. */
+        if (picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                     pw.battery_mv,
+                                     night_blocks_quiet()) &&
+            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -54389,7 +54396,11 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
+        /* Same fresh-battery quiet-OTA recheck as state 1. */
+        if (picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                     pw.battery_mv,
+                                     night_blocks_quiet()) &&
+            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
@@ -54402,7 +54413,11 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        if (picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
+        /* Same fresh-battery quiet-OTA recheck as state 1. */
+        if (picco_sleep_quiet_ota_ok(plugged, pw.battery_pct,
+                                     pw.battery_mv,
+                                     night_blocks_quiet()) &&
+            picco_update_install_start(true) == ESP_OK) { s_state = 3; s_deadline = now + (int64_t)PICCO_UPDATE_INSTALL_WAIT_S * 1000000LL; return true; }
         s_state = 2;
         return false;
     }
