@@ -203,16 +203,26 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     if (b - a >= 2 && line[b - 2] == '*' && line[b - 1] == '*') b -= 2;
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
     size_t n = b - a;
-    if (n < 4 || n >= cap) return false;
+    if (n < 4) return false;
+    /* A long value (weekday + year + source) is still a date
+     * line: recognition must not depend on the caller's buffer,
+     * or stamp_dates inserts a second wrong date above it and
+     * the original renders as body text. Validate the whole
+     * value, copy truncated to cap-1 at a UTF-8 boundary (the
+     * render ellipsizes). */
     bool digit = false;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)line[a + i];
         if (c >= '0' && c <= '9') digit = true;
         if (c < ' ' || c == '|') return false;
-        out[i] = (char)c;
     }
-    if (!digit) { out[0] = '\0'; return false; }
-    out[n] = '\0';
+    if (!digit) return false;
+    size_t m = n < cap - 1 ? n : cap - 1;
+    while (m > 0 && m < n &&
+           ((unsigned char)line[a + m] & 0xC0) == 0x80)
+        m--;   /* cut before a split UTF-8 sequence */
+    for (size_t i = 0; i < m; i++) out[i] = line[a + i];
+    out[m] = '\0';
     return true;
 }
 

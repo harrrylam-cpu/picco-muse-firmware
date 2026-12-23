@@ -524,6 +524,45 @@ int main(void)
                                       dv, sizeof(dv)));
         assert(!picco_news_date_value("- Date: Dec 19", 14,
                                       dv, sizeof(dv)));
+        /* A long dash-supplied value (>= the 32-byte caller cap,
+         * e.g. weekday + year + source) is still a date line:
+         * recognition must not depend on buffer size, or stamp
+         * inserts a second wrong date above it and the original
+         * renders as body text. Value truncates to cap-1. */
+        const char *longdate =
+            "Date: Wednesday, Dec 23, 2026 - Global News";
+        assert(picco_news_date_value(longdate, strlen(longdate),
+                                     dv, sizeof(dv)));
+        assert(strcmp(dv, "Wednesday, Dec 23, 2026 - Globa") == 0);
+        const char *longbatch =
+            "Big story headline here\n"
+            "Date: Wednesday, Dec 23, 2026 - Global News\n"
+            "- a bullet\n";
+        assert(picco_news_stamp_dates(out, sizeof(out), longbatch,
+                                      "Thu Dec 24") == 1);
+        assert(strstr(out, "Wednesday, Dec 23, 2026 - Global News"));
+        assert(!strstr(out, "Thu Dec 24"));
+        assert(picco_news_date_at(longbatch, 0, dv, sizeof(dv)) &&
+               strcmp(dv, "Wednesday, Dec 23, 2026 - Globa") == 0);
+        assert(!picco_news_seen_headline(longdate, strlen(longdate),
+                                         head, sizeof(head)));
+        /* Truncation never splits a UTF-8 sequence at the cap. */
+        char utfdate[64];
+        strcpy(utfdate, "Date: Dec 23 ");
+        memset(utfdate + 13, 'x', 23);
+        memcpy(utfdate + 36, "\xc3\xa9 tail", 7);
+        assert(picco_news_date_value(utfdate, strlen(utfdate),
+                                     dv, sizeof(dv)));
+        assert(strlen(dv) == 30);
+        /* Long lookalikes still rejected: no digit, or a pipe. */
+        const char *nodigit =
+            "Date: Wednesday, December twenty-third - Global";
+        assert(!picco_news_date_value(nodigit, strlen(nodigit),
+                                      dv, sizeof(dv)));
+        const char *piped =
+            "Date: Wednesday, Dec 23, 2026 | Global News";
+        assert(!picco_news_date_value(piped, strlen(piped),
+                                      dv, sizeof(dv)));
         /* No articles / overflow are distinct, never a torn write. */
         assert(picco_news_stamp_dates(out, sizeof(out),
                                       "no bullets\n", "Sat Dec 19") == 0);
