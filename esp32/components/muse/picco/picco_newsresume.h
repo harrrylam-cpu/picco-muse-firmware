@@ -217,6 +217,57 @@ static inline bool picco_news_date_value(const char *line, size_t len,
         if (c < ' ' || c == '|') return false;
     }
     if (!digit) return false;
+    /* A digit alone is not enough: a headline that merely starts
+     * "Date:" ("Date: 2027 tour dates announced...") was eaten
+     * as the date line -- headline gone, lane row showed the
+     * first bullet, stamp_dates never stamped it. The batch
+     * format is 'Date: Sat Dec 19 - Global', so require a month
+     * name/abbreviation or a numeric date (2026-12-23, 12/23). */
+    {
+        static const char *const months[] = {
+            "january", "february", "march", "april", "may", "june",
+            "july", "august", "september", "october", "november",
+            "december", "jan", "feb", "mar", "apr", "jun", "jul",
+            "aug", "sep", "sept", "oct", "nov", "dec",
+        };
+        bool dated_shape = false;
+        for (size_t i = 0; i < n && !dated_shape; i++) {
+            unsigned char c = (unsigned char)line[a + i];
+            /* numeric date: digit, then - or /, then digit */
+            if (c >= '0' && c <= '9' && i + 2 < n &&
+                (line[a + i + 1] == '-' || line[a + i + 1] == '/') &&
+                line[a + i + 2] >= '0' && line[a + i + 2] <= '9')
+                dated_shape = true;
+            if (i > 0) {
+                unsigned char b = (unsigned char)line[a + i - 1];
+                if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'))
+                    continue;   /* month must start a word */
+            }
+            for (size_t m = 0;
+                 m < sizeof(months) / sizeof(months[0]) && !dated_shape;
+                 m++) {
+                size_t wl = 0;
+                while (months[m][wl]) wl++;
+                if (i + wl > n) continue;
+                if (i + wl < n) {
+                    unsigned char b =
+                        (unsigned char)line[a + i + wl];
+                    if ((b >= 'a' && b <= 'z') ||
+                        (b >= 'A' && b <= 'Z'))
+                        continue;   /* "decade" is not December */
+                }
+                bool same = true;
+                for (size_t k = 0; k < wl; k++) {
+                    char x = line[a + i + k];
+                    if (x >= 'A' && x <= 'Z')
+                        x = (char)(x - 'A' + 'a');
+                    if (x != months[m][k]) { same = false; break; }
+                }
+                if (same) dated_shape = true;
+            }
+        }
+        if (!dated_shape) return false;
+    }
     size_t m = n < cap - 1 ? n : cap - 1;
     while (m > 0 && m < n &&
            ((unsigned char)line[a + m] & 0xC0) == 0x80)

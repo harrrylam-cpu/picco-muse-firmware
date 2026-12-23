@@ -563,6 +563,33 @@ int main(void)
             "Date: Wednesday, Dec 23, 2026 | Global News";
         assert(!picco_news_date_value(piped, strlen(piped),
                                       dv, sizeof(dv)));
+        /* A headline that merely starts "Date:" and contains a
+         * digit is not a date line: it vanished from the article
+         * and the lane row showed the first bullet instead, and
+         * stamp_dates never stamped the article. A real date
+         * value carries a month name or a numeric date. */
+        const char *datehead =
+            "Date: 2027 tour dates announced for the band";
+        assert(!picco_news_date_value(datehead, strlen(datehead),
+                                      dv, sizeof(dv)));
+        const char *datehead2 = "Date: the movie opens Friday 12";
+        assert(!picco_news_date_value(datehead2, strlen(datehead2),
+                                      dv, sizeof(dv)));
+        assert(picco_news_date_value("Date: 2026-12-23 - Global", 25,
+                                     dv, sizeof(dv)));
+        assert(picco_news_date_value(
+                   "Date: December 23, 2026 - Global", 32,
+                   dv, sizeof(dv)));
+        const char *datebatch =
+            "Date: 2027 tour dates announced for the band\n"
+            "- First bullet here.\n";
+        assert(picco_news_stamp_dates(out, sizeof(out), datebatch,
+                                      "Wed Dec 23") == 1);
+        assert(strstr(out, "\nDate: Wed Dec 23\n") != NULL);
+        assert(picco_news_headline_at(out, 0, head, sizeof(head)) &&
+               strcmp(head,
+                      "Date: 2027 tour dates announced for the band")
+                   == 0);
         /* No articles / overflow are distinct, never a torn write. */
         assert(picco_news_stamp_dates(out, sizeof(out),
                                       "no bullets\n", "Sat Dec 19") == 0);
