@@ -1,17 +1,15 @@
 dash briefing - Wed Dec 23, 2026,
-11:53 a.m. MST
+2:42 p.m. MST
 
 Hey Harry - dash here, Wednesday
-late morning. Richmond is wet and
+afternoon. Richmond is wet and
 windy, gusts to 90 km/h tonight,
-and BC Ferries cancellations have
-spread to the Departure Bay route.
-New since last time: a Russian
-drone hit Canadian diplomat housing
-in Ukraine, the Bank of Canada
-defended its December rate hike,
-and Kagurabachi got its first anime
-trailer.
+and BC Ferries cancellations cover
+the evening sailings. New since
+last time: the 48-hour Ukraine
+Christmas truce has begun, and
+Ottawa pushed B.C.'s open-net
+salmon farm ban back to 2034.
 
 - RICHMOND WEATHER: Yellow wind
   warning for southern Metro
@@ -73,15 +71,20 @@ trailer.
   2.75 per cent; real GDP rose
   0.2 per cent in October
   (The Canadian Press, Statistics
-  Canada). Canadian Blood Services
-  shut its online system after a
-  cybersecurity breach (Reuters).
+  Canada). Ottawa will let B.C.
+  open-net salmon farms run until
+  2034, not 2029, dropping the
+  closed-containment rule for an
+  outcome-based one (Fisheries and
+  Oceans Canada, Global News).
 
-- WORLD: Russian strikes across
-  Ukraine have killed at least 19,
-  ahead of a 48-hour Christmas
-  truce due 21:01 GMT tonight
-  (Reuters, AFP). Iran says four oil
+- WORLD: The 48-hour Ukraine
+  Christmas truce began at 21:01
+  GMT today, after Russian strikes
+  killed at least 19; no breach was
+  reported in its first minutes, and
+  it runs to late Friday (Reuters,
+  AFP). Iran says four oil
   tankers caught fire after striking
   mines in the Strait of Hormuz
   Wednesday; the claims are
@@ -132,4 +135,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Richmond storm and ferry cancellations
-4. Ukraine truce and Hormuz tankers
+4. Ukraine truce and B.C. salmon farms
