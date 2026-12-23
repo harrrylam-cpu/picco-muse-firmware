@@ -1728,6 +1728,11 @@ function weatherText_(p) {
       const nowH = new Date().getHours();
       const ht = [], hp = [];
       for (let i = nowH; i < Math.min(nowH + 24, w.hourly.temperature_2m.length); i++) {
+        /* Math.round(null) invents a 0C graph point. Truncate at
+         * the first null instead of skipping it: index = hours
+         * from now / day offset on the device, so a skipped entry
+         * would shift every later point. */
+        if (w.hourly.temperature_2m[i] == null) break;
         ht.push(Math.round(w.hourly.temperature_2m[i]));
         const pp = w.hourly.precipitation_probability[i];
         hp.push(pp == null ? 0 : Math.round(pp));
@@ -1736,6 +1741,8 @@ function weatherText_(p) {
       lines.push('PRECIP ' + hp.join(','));
       const hi = [], lo = [];
       for (let i = 0; i < d.time.length; i++) {
+        if (d.temperature_2m_max[i] == null ||
+            d.temperature_2m_min[i] == null) break;
         hi.push(Math.round(d.temperature_2m_max[i]));
         lo.push(Math.round(d.temperature_2m_min[i]));
       }
