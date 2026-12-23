@@ -2591,6 +2591,23 @@ class MangaSubfolderScrollTest(unittest.TestCase):
         self.assertIn("picco_manga_same_series", UI)
         self.assertNotIn("picco_manga_same_parent(src, s_items[i].path)", UI)
 
+    def test_flatten_counts_every_page_ext_and_keeps_loose_pages(self):
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        # Chapter detection reuses the full page-ext set: an all-GIF
+        # (or avif/tif/heic) chapter must not vanish from the scroll.
+        direct = reader.split("manga_dir_direct_pages", 1)[1].split(
+            "manga_list_flatten", 1)[0]
+        self.assertIn("manga_image_ext(e->d_name)", direct)
+        # Loose pages beside chapter subfolders/CBZ stay as their own
+        # ordered unit ("/." marker = direct pages only), never dropped.
+        self.assertIn("Loose pages", reader)
+        self.assertIn('"/."', reader)
+        self.assertIn("s_manga_direct_only", reader)
+        # The marker unit opens as a chapter, and delete can never
+        # remove_tree the whole series through it.
+        self.assertIn("loose-pages unit", UI)
+        self.assertIn("Never remove_tree", UI)
+
 
 class MangaSiblingOrderTest(unittest.TestCase):
     def test_canonical_chapter_order_not_list_order(self):

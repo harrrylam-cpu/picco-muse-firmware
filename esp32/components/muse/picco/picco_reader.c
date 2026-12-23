@@ -221,8 +221,13 @@ static int cmp_manga_desc(const void *a, const void *b)
     return manga_key_cmp(ib, ia);
 }
 
+static bool manga_image_ext(const char *name);   /* defined below */
+
 /* Direct page images in a folder (cover art beside chapter
- * subfolders is not a page). */
+ * subfolders is not a page). Same ext set manga_scan counts:
+ * an all-GIF/avif/tif/heic chapter is still a chapter row in
+ * the one-scroll list, never vanished (its pages may be unseen,
+ * which manga_scan already marks truncated). */
 static bool manga_dir_direct_pages(const char *path)
 {
     DIR *d = opendir(path);
@@ -232,13 +237,7 @@ static bool manga_dir_direct_pages(const char *path)
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.' || picco_lib_cover_art(e->d_name))
             continue;
-        const char *dot = strrchr(e->d_name, '.');
-        if (dot && (!strcasecmp(dot, ".jpg") ||
-                    !strcasecmp(dot, ".jpeg") ||
-                    !strcasecmp(dot, ".png") ||
-                    !strcasecmp(dot, ".bmp") ||
-                    !strcasecmp(dot, ".raw") ||
-                    !strcasecmp(dot, ".webp"))) {
+        if (manga_image_ext(e->d_name)) {
             found = true;
             break;
         }
@@ -262,6 +261,7 @@ static void manga_list_flatten(const char *dir_path, const char *rel,
     if (depth > 4 || *budget <= 0) return;
     DIR *d = opendir(dir_path);
     if (!d) return;
+    bool loose = false;   /* page images directly in this folder */
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL && *budget > 0) {
         if (ent->d_name[0] == '.') continue;
@@ -307,9 +307,40 @@ static void manga_list_flatten(const char *dir_path, const char *rel,
             it.mtime = (uint32_t)st.st_mtime;
             picco_reader_topk_offer(out, count, max_out, sizeof(it),
                                     &it, cmp, worst);
+        } else if (manga_image_ext(ent->d_name) &&
+                   !picco_lib_cover_art(ent->d_name)) {
+            loose = true;
         }
     }
     closedir(d);
+    /* Loose pages beside chapter subfolders/CBZ are their own
+     * chapter unit in ordered position (rel vol/series prefix
+     * keeps the sort key with its siblings; unknown chapter
+     * sorts after that vol's numbered chapters), never dropped
+     * because chapters exist. Path carries a "/." marker:
+     * opening it scans direct pages only, not the whole series,
+     * and its .mpos/read state stays distinct. */
+    if (loose) {
+        char path[192];
+        if (snprintf(path, sizeof(path), "%s/.", dir_path) <
+            (int)sizeof(path)) {
+            (*total)++;
+            picco_item_t it;
+            memset(&it, 0, sizeof(it));
+            const char *base = rel[0] ? rel : strrchr(dir_path, '/');
+            strlcpy(it.name, base ? (rel[0] ? base : base + 1)
+                                  : dir_path,
+                    sizeof(it.name));
+            strlcat(it.name, " - Loose pages", sizeof(it.name));
+            strlcpy(it.path, path, sizeof(it.path));
+            it.is_dir = true;
+            struct stat st;
+            if (stat(dir_path, &st) == 0)
+                it.mtime = (uint32_t)st.st_mtime;
+            picco_reader_topk_offer(out, count, max_out, sizeof(it),
+                                    &it, cmp, worst);
+        }
+    }
 }
 
 static int s_list_total;
@@ -773,6 +804,13 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n,
     }
     closedir(d);
 }
+/* Loose-pages unit marker (see manga_list_flatten): path ends
+ * "/." and means direct pages of that folder only. */
+static bool manga_loose_marker(const char *path)
+{
+    size_t n = path ? strlen(path) : 0;
+    return n >= 2 && path[n - 2] == '/' && path[n - 1] == '.';
+}
 static int manga_chapter_pages(const char *path)
 {
     int n = 0, n_seen = 0;
@@ -780,7 +818,10 @@ static int manga_chapter_pages(const char *path)
      * to counting every file (the pre-dedupe behaviour). */
     char *seen = (char *)heap_caps_malloc(
         (size_t)MANGA_COUNT_SEEN_CAP * 192, MALLOC_CAP_SPIRAM);
-    manga_chapter_pages_rec(path, 0, &n, seen, &n_seen);
+    /* Loose unit: direct pages only (depth cap stops recursion),
+     * not every chapter under the series folder. */
+    manga_chapter_pages_rec(path, manga_loose_marker(path) ? 3 : 0,
+                            &n, seen, &n_seen);
     free(seen);
     return n;
 }
@@ -1661,6 +1702,7 @@ esp_err_t picco_manga_open_cbz(const char *cbz_path)
 }
 
 static int s_manga_skipped;   /* files that looked like pages but couldn't be listed */
+static bool s_manga_direct_only;   /* loose-pages unit: no subfolder scan */
 
 static int cmp_manga_path(const void *a, const void *b)
 {
@@ -1717,6 +1759,9 @@ static void manga_scan(const char *dir_path, int depth)
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
+            /* Loose-pages unit: subfolders are other chapters,
+             * not split parts of this one -- skip, not truncated. */
+            if (s_manga_direct_only && depth == 0) continue;
             if (depth < 3) manga_scan(path, depth + 1);
             else s_manga_truncated = true;   /* pages below the scan depth are unseen */
             continue;
@@ -1867,7 +1912,15 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
     s_manga_skipped = 0;
     s_manga_worst = -1;
     s_manga_truncated = false;
-    manga_scan(dir_path, 0);
+    /* Loose-pages unit ("/." marker): scan the folder itself
+     * direct-only; s_manga_src keeps the marker so resume/read
+     * state is the loose unit's own, not the series'. */
+    s_manga_direct_only = manga_loose_marker(s_manga_src);
+    char scan_dir[192];
+    strlcpy(scan_dir, s_manga_src, sizeof(scan_dir));
+    if (s_manga_direct_only) scan_dir[strlen(scan_dir) - 2] = '\0';
+    manga_scan(scan_dir, 0);
+    s_manga_direct_only = false;
     if (s_manga_count == 0) {
         /* Empty/unreadable chapter: clear, don't leave the previous
          * chapter's count/idx behind the failure. */

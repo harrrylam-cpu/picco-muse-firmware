@@ -439,6 +439,12 @@ static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its 
  * (Harry 2026-12-22: "cant open a thing"). */
 static bool manga_dir_has_chapter_subfolders(const char *path)
 {
+    /* Loose-pages unit ("/." marker from the flattened list):
+     * a chapter of the folder's direct pages, never a series
+     * to browse back into. */
+    size_t n = path ? strlen(path) : 0;
+    if (n >= 2 && path[n - 2] == '/' && path[n - 1] == '.')
+        return false;
     DIR *d = opendir(path);
     if (!d) return false;
     bool found = false;
@@ -14162,6 +14168,14 @@ static void make_visible_thumbs(int budget)
 /* Deletes a folder and everything in it. */
 static bool remove_tree(const char *path)
 {
+    /* Never remove_tree a loose-pages unit ("/." marker): that
+     * is the series folder itself, chapters and all. Deleting
+     * loose pages alone is not offered; fail honestly instead. */
+    size_t n = path ? strlen(path) : 0;
+    if ((n >= 2 && path[n - 2] == '/' && path[n - 1] == '.') ||
+        (n >= 3 && path[n - 3] == '/' && path[n - 2] == '.' &&
+         path[n - 1] == '.'))
+        return false;
     DIR *d = opendir(path);
     if (!d) return remove(path) == 0;
     char *child = (char *)heap_caps_malloc(320, MALLOC_CAP_SPIRAM);
