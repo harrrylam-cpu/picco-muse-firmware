@@ -1585,6 +1585,11 @@ static void append_seen_exclusion(char *prompt, size_t cap)
                       "their stories:\n";
     size_t room = cap > used + strlen(hdr) + 1
                       ? cap - used - strlen(hdr) - 1 : 0;
+    /* Keep the NEWEST whole headlines when room < tail (prefs
+     * shrink it): truncating the end excluded the oldest and
+     * let dash repeat the batch Harry just read. */
+    start += picco_news_seen_tail_offset(start, room);
+    if (!start[0]) return;
     /* Whole headlines/UTF-8 only: a byte-truncated tail sent invalid
      * UTF-8 to dash and half a headline excludes nothing. */
     size_t fit = picco_news_utf8_fit(start, room);

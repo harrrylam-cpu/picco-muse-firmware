@@ -93,6 +93,34 @@ int main(void)
     assert(picco_news_utf8_fit(NULL, 4) == 0);
     assert(picco_news_utf8_fit("", 4) == 0);
 
+    /* Seen-tail fit keeps the newest whole headlines: room for
+     * two of three lines drops the oldest, never the newest. */
+    {
+        const char *seen = "Oldest headline here\n"
+                           "Middle headline here\n"
+                           "Newest headline here\n";
+        size_t sl = strlen(seen);
+        assert(picco_news_seen_tail_offset(seen, sl) == 0);
+        assert(picco_news_seen_tail_offset(seen, sl + 10) == 0);
+        size_t off = picco_news_seen_tail_offset(seen, 44);
+        assert(strcmp(seen + off,
+                      "Middle headline here\n"
+                      "Newest headline here\n") == 0);
+        /* Room landing mid-line still starts at a whole line. */
+        off = picco_news_seen_tail_offset(seen, 50);
+        assert(seen[off - 1] == '\n' && sl - off <= 50);
+        assert(strstr(seen + off, "Newest headline here") != NULL);
+        /* No whole line fits / degenerate inputs. */
+        assert(picco_news_seen_tail_offset(seen, 5) == sl);
+        assert(picco_news_seen_tail_offset(seen, 0) == sl);
+        assert(picco_news_seen_tail_offset(NULL, 10) == 0);
+        assert(picco_news_seen_tail_offset("", 10) == 0);
+        /* Last line without newline (torn append) is kept whole. */
+        const char *torn = "Oldest headline here\nNewest headline";
+        off = picco_news_seen_tail_offset(torn, 20);
+        assert(strcmp(torn + off, "Newest headline") == 0);
+    }
+
     /* Corrupt pref scores/deltas clamp instead of overflowing */
     assert(picco_news_pref_apply(2147483647, 1) == 5);
     assert(picco_news_pref_apply(-2147483647, -1) == -5);

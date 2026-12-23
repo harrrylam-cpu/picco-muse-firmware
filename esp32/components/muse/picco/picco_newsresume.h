@@ -331,6 +331,24 @@ static inline bool picco_news_seen_contains(const char *text,
     return false;
 }
 
+/* Offset of the newest whole headlines that fit in room bytes.
+ * The seen list is oldest-first, so when the prompt room is
+ * smaller than the tail read from SD (topic prefs eat into it),
+ * truncating the END drops the newest headlines -- the batch
+ * Harry just read is the one dash then repeats. Drop the oldest
+ * whole lines instead. Returns len when no whole line fits. */
+static inline size_t picco_news_seen_tail_offset(const char *text,
+                                                 size_t room)
+{
+    if (!text) return 0;
+    size_t len = 0;
+    while (text[len]) len++;
+    if (len <= room) return 0;
+    size_t off = len - room;
+    while (off < len && text[off - 1] != '\n') off++;
+    return off;
+}
+
 /* ---- Article merge: latest-first preload, cap 100 ----
  * An article is a blank-line-separated block with at least one
  * "- " bullet (intro/title-only blocks and the OPTIONS tail are
