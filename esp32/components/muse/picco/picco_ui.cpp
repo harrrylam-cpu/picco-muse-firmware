@@ -55009,7 +55009,8 @@ static bool hub_tick_inner(void)
         lib_local_changed();   /* PC may have copied/deleted files */
         refresh_counts(true);
         s_cont_cover_state = 0;   /* re-check the Continue doc/cover */
-        toast("Ejected: card back on the Picco");
+        toast(picco_sd_mounted() ? "Ejected: card back on the Picco"
+                                 : "Ejected: card didn't remount, reinsert it");
         request_draw();
     }
     /* A finished MangaDex download opens in the manga reader (the

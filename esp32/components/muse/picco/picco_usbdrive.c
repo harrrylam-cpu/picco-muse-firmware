@@ -345,7 +345,17 @@ static esp_err_t drive_disable(void)
     s_eject_pending = false;   /* manual off supersedes a queued eject */
     esp_err_t err = picco_usbmsc_set(false);   /* flag off + remount /sdcard */
     ESP_LOGI(TAG, "drive mode off: /sdcard %s", picco_sd_mounted() ? "remounted" : "NOT remounted");
-    return err;
+    /* The remount is not the disable: teardown above already handed
+     * the card back, and the hotplug task retries a failed mount
+     * (card pulled mid-session, FAT left dirty by the PC). Returning
+     * err here made both callers skip the library hand-back
+     * (lib_local_changed/refresh), so once the card did remount,
+     * Search kept trusting the stale sync index. Callers branch on
+     * picco_sd_mounted() for the toast instead. */
+    if (err != ESP_OK)
+        ESP_LOGW(TAG, "drive off: remount failed (%s); hotplug will retry",
+                 esp_err_to_name(err));
+    return ESP_OK;
 }
 
 esp_err_t picco_usbdrive_set(bool enable, const char **why)

@@ -3067,6 +3067,22 @@ class SearchStaleAfterDeleteTest(unittest.TestCase):
         self.assertIn("lib_local_changed();", toggle)
         self.assertIn("s_cont_cover_state = 0;", toggle)
 
+    def test_usb_off_remount_failure_still_hands_back(self):
+        # Teardown done but /sdcard remount failed (card pulled or
+        # FAT left dirty by the PC): the drive IS off and the hotplug
+        # task retries the mount, so disable must report success or
+        # both hand-back paths skip lib_local_changed() and Search
+        # keeps trusting the stale sync index once the card returns.
+        # The toggle toast already branches on picco_sd_mounted().
+        usb = (ROOT / "components/muse/picco/picco_usbdrive.c").read_text()
+        disable = usb.split("static esp_err_t drive_disable(void)\n{")[1].split(
+            "esp_err_t picco_usbdrive_set")[0]
+        self.assertIn("remount is not the disable", disable)
+        self.assertNotIn("return err;\n}\n", disable.split(
+            "picco_usbmsc_set(false)")[1])
+        eject = UI.split("if (picco_usbdrive_poll_ejected()) {")[1][:400]
+        self.assertIn("picco_sd_mounted()", eject)
+
 
 class DeletedItemReturnsTest(unittest.TestCase):
     """A deleted book/chapter Harry puts back on the card (USB copy
