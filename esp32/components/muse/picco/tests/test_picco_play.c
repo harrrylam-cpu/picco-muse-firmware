@@ -193,6 +193,15 @@ int main(void)
                                "draw-20261220-120000-999.pdr") < 0);
     assert(picco_draw_name_cmp("draw-20261220-120000.pdr",
                                "draw-20261220-120000.pdr") == 0);
+    /* Mixed stamped/hand-named order is transitive: the old
+     * numeric-vs-strcmp mix cycled bare < -1x (hand) < -10 < bare,
+     * so insertion order decided the gallery. */
+    assert(picco_draw_name_cmp("draw-20261220-120000-1x.pdr",
+                               "draw-20261220-120000-10.pdr") < 0);
+    assert(picco_draw_name_cmp("draw-20261220-120000-10.pdr",
+                               "draw-20261220-120000.pdr") < 0);
+    assert(picco_draw_name_cmp("draw-20261220-120000-1x.pdr",
+                               "draw-20261220-120000.pdr") < 0);
     /* Hand-named files keep the old strcmp-descending order. */
     assert(picco_draw_name_cmp("my draw 1.pdr", "a.PDR") < 0);
     assert(picco_draw_name_cmp("a.PDR", "my draw 1.pdr") > 0);

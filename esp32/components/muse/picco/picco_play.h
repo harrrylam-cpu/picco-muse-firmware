@@ -99,9 +99,10 @@ bool picco_draw_name_valid(const char *name);
 /* Gallery order, newest first (negative: a before b). Two exact
  * draw-YYYYMMDD-HHMMSS[-N].pdr save names compare by stamp, then by
  * suffix number (bare name = first save that second), because plain
- * strcmp ranked the bare name and -2 ahead of the newer -10. Any
- * other pair keeps strcmp-descending, so hand-named files keep
- * their old places. NULL sorts last. */
+ * strcmp ranked the bare name and -2 ahead of the newer -10.
+ * Hand-named files sort strcmp-descending against a stamped name's
+ * zero-padded-suffix key, so the order stays transitive (the raw
+ * mix cycled bare < hand "-1x" < -10 < bare). NULL sorts last. */
 int picco_draw_name_cmp(const char *a, const char *b);
 
 #ifdef __cplusplus

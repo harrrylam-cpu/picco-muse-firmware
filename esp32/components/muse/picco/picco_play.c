@@ -400,16 +400,33 @@ static bool draw_stamp_parse(const char *name, int *suffix)
     return true;
 }
 
+/* Sort key for a gallery name: a stamped save keys as
+ * "draw-<stamp>-<suffix zero-padded to 4>.pdr" (bare = -0001), any
+ * other name keys as itself. Comparing keys (then the raw names,
+ * for -1 vs bare) is a total order; comparing stamped pairs
+ * numerically but mixed pairs by raw strcmp was not: bare < -1x
+ * (hand-named) < -10 < bare, so gallery order depended on readdir
+ * order and a newest save could insert behind older ones. */
+static const char *draw_name_key(const char *name, char buf[32])
+{
+    int suffix = 0;
+    if (!draw_stamp_parse(name, &suffix)) return name;
+    memcpy(buf, name, 20);            /* "draw-" + 15 stamp chars */
+    buf[20] = '-';
+    buf[21] = (char)('0' + (suffix / 1000) % 10);
+    buf[22] = (char)('0' + (suffix / 100) % 10);
+    buf[23] = (char)('0' + (suffix / 10) % 10);
+    buf[24] = (char)('0' + suffix % 10);
+    memcpy(buf + 25, ".pdr", 5);
+    return buf;
+}
+
 int picco_draw_name_cmp(const char *a, const char *b)
 {
     if (!a) return b ? 1 : 0;
     if (!b) return -1;
-    int sa = 0, sb = 0;
-    if (draw_stamp_parse(a, &sa) && draw_stamp_parse(b, &sb)) {
-        int c = strncmp(b + 5, a + 5, 15);   /* newest stamp first */
-        if (c != 0) return c;
-        if (sa != sb) return sa > sb ? -1 : 1;
-        return 0;
-    }
+    char ka[32], kb[32];
+    int c = strcmp(draw_name_key(b, kb), draw_name_key(a, ka));
+    if (c != 0) return c;             /* newest / largest first */
     return strcmp(b, a);
 }
