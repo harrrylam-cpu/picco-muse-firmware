@@ -1042,6 +1042,7 @@ static const RedditSugg REDDIT_SUGG[] = {
     {"gooning","gooning",PICCO_REDDIT_PICS,7,400,false},
     {"GooningHentai","GooningHentai",PICCO_REDDIT_PICS,7,150,false},
     {"goonette","goonette",PICCO_REDDIT_PICS,7,200,false},
+    {"goones","goones",PICCO_REDDIT_PICS,7,150,false},
 };
 static const char *const REDDIT_SUGG_CATS[8] =
     {"All","Fun","Manga","Tech","News","Local","Adult","NSFW manga"};
