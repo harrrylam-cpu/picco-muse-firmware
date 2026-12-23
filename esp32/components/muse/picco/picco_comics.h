@@ -21,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "picco_mangadex.h" /* picco_md_img_t sniff verdicts */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -188,6 +190,18 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap);
  * https, optimizer width capped 720 / quality 70 (bandwidth/decode),
  * Wix enc_avif dropped (the Picco can't decode AVIF). Pure. */
 void picco_comics_img_url_fix(char *url, size_t cap);
+
+/* Keep-or-reject verdict for a downloaded strip image from its
+ * sniffed head: baseline JPEG, PNG (Adam7 included) and GIF keep;
+ * progressive JPEG and non-image bytes reject. UNKNOWN with JPEG
+ * SOI magic keeps too: one max-size EXIF segment pushes the SOF
+ * past the 64 KB sniff head, so a baseline strip sniffs UNKNOWN
+ * and rejecting it negative-cached (.bad) a perfectly good comic
+ * forever (MangaDex pages already keep on this rule). If it does
+ * turn out progressive/corrupt, the render verdict mark-bads it.
+ * Pure, host-tested. */
+bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
+                                  const uint8_t *head, size_t len);
 
 /* GIF first frame fitted into gray[W*H] (box-averaged, landscape
  * rotated like the JPEG/PNG render). sums/counts are caller scratch

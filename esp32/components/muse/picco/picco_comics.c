@@ -919,6 +919,18 @@ int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
     return -2;
 }
 
+bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
+                                  const uint8_t *head, size_t len)
+{
+    if (gif || kind == PICCO_MD_IMG_JPEG || kind == PICCO_MD_IMG_PNG ||
+        kind == PICCO_MD_IMG_PNG_INTERLACED)
+        return true;
+    /* Unproven but plausibly baseline: SOF past the sniff head
+     * (fat EXIF). Render failure still negative-caches it. */
+    return kind == PICCO_MD_IMG_UNKNOWN && head && len >= 2 &&
+           head[0] == 0xFF && head[1] == 0xD8;
+}
+
 /* --- GIF first frame -> fitted gray (Garfield/GoComics strips) ---
  * Harry 2026-12-22: Garfield showed "No comic to show yet / Out of
  * memory" — GoComics serves GIF (900x258, width=2800 in the feed),
@@ -1407,14 +1419,17 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
                                         : "Comic download interrupted");
         return -1;
     }
-    /* Sniff before saving: the decoder is baseline-JPEG /
-     * non-interlaced-PNG only, so anything else is title + alt.
-     * 256 KB of head puts the SOF within reach even past a fat EXIF
-     * block; a JPEG still unproven after that is not kept. */
+    /* Sniff before saving: the decoder is baseline-JPEG / PNG /
+     * GIF only, so anything else is title + alt. The 64 KB head
+     * can miss a JPEG SOF behind a fat EXIF block; that case
+     * sniffs UNKNOWN and is kept on SOI magic (see
+     * picco_comics_sniff_decodable), not negative-cached. */
     uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     picco_md_img_t img = PICCO_MD_IMG_UNKNOWN;
     bool gif = false, webp = false;
     bool sniffed = false;
+    uint8_t magic[2] = {0, 0};
+    size_t magic_len = 0;
     if (head) {
         FILE *hf = fopen(part, "rb");
         if (hf) {
@@ -1425,6 +1440,8 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
             webp = n >= 12 && memcmp(head, "RIFF", 4) == 0 &&
                    memcmp(head + 8, "WEBP", 4) == 0;
             img = picco_md_sniff_image(head, n);
+            magic_len = n < 2 ? n : 2;
+            memcpy(magic, head, magic_len);
         }
         free(head);
     }
@@ -1437,8 +1454,8 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
                         : "Out of memory");
         return -1;
     }
-    bool decodable = img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
-                     img == PICCO_MD_IMG_PNG_INTERLACED || gif;
+    bool decodable = picco_comics_sniff_decodable(img, gif, magic,
+                                                  magic_len);
     if (!decodable) {
         remove(part);
         comics_err(err, err_cap,

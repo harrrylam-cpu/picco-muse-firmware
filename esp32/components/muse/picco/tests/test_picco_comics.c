@@ -648,6 +648,35 @@ int main(void)
         CHECK(gray[100 * 200 + 199] > 192);
     }
 
+    {   /* Sniff keep/reject: a baseline JPEG whose SOF sits past
+         * the 64 KB head (one max-size EXIF segment) sniffs
+         * UNKNOWN; rejecting it .bad-cached a good strip forever.
+         * Keep on SOI magic (render verdict still mark-bads a
+         * truly progressive/corrupt file); proven-progressive and
+         * non-image bytes still reject. */
+        static const uint8_t soi[2] = {0xFF, 0xD8};
+        static const uint8_t png_magic[2] = {0x89, 'P'};
+        static const uint8_t html[2] = {'<', '!'};
+        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_JPEG, false,
+                                           soi, 2));
+        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_PNG, false,
+                                           png_magic, 2));
+        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_PNG_INTERLACED,
+                                           false, png_magic, 2));
+        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, true,
+                                           html, 2)); /* GIF */
+        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+                                           soi, 2));
+        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_JPEG_OTHER,
+                                            false, soi, 2));
+        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+                                            html, 2));
+        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+                                            soi, 1));
+        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+                                            NULL, 0));
+    }
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;
