@@ -53,12 +53,17 @@ static inline bool picco_update_same_build(const char *latest, const char *runni
     if (strcmp(latest, running) == 0) return true;
     const char *plus = strchr(latest, '+');
     if (plus && strlen(plus + 1) >= 7) {
+        /* Strip the PC "g" before truncating: "+g<sha7>" capped at 7
+         * first left only 6 hex chars, so a different build sharing
+         * those 6 (differing in the last sha digit) matched as the
+         * same build -- update skipped, descriptor check passed. */
+        const char *suffix = plus + 1;
+        if (suffix[0] == 'g') suffix++;
         char sha7[8];
-        size_t n = strlen(plus + 1);
+        size_t n = strlen(suffix);
         if (n > 7) n = 7;
-        memcpy(sha7, plus + 1, n);
+        memcpy(sha7, suffix, n);
         sha7[n] = '\0';
-        if (sha7[0] == 'g') memmove(sha7, sha7 + 1, strlen(sha7));
         for (const char *c = sha7; *c; ++c) {
             bool hex = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') ||
                        (*c >= 'A' && *c <= 'F');

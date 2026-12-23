@@ -35,6 +35,15 @@ int main(void)
                                    "751e9ae-dirty"));
     assert(picco_update_same_build("2026-12-19-049+g751e9a",
                                    "x751e9a"));
+    /* "+g<sha7>" must compare all 7 hex chars: a build differing
+     * only in the last sha digit is a different build. */
+    assert(picco_update_same_build("2026-12-19-049+g751e9ae",
+                                   "2026-12-19-049+751e9ae"));
+    assert(!picco_update_same_build("2026-12-19-049+g751e9ae",
+                                    "2026-12-19-050+751e9af"));
+    assert(!picco_update_desc_ok("2026-12-19-049+g751e9ae",
+                                 "2026-12-19-050+751e9af",
+                                 "muse", "muse"));
     assert(picco_update_same_build("1.0.751e9ae", "751e9ae"));
     assert(!picco_update_same_build("2026-12-19-049+751e9ae",
                                     "2026-12-19-050+abcdef0"));
