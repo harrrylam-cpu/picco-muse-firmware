@@ -147,6 +147,15 @@ int main(void)
     CHECK(strcmp(buf, "Aux_") == 0);
     picco_md_safe_name("CON", buf, sizeof(buf));
     CHECK(strcmp(buf, "CON_") == 0);
+    /* Reserved base with an extension: the '_' must land on the
+     * base, not the end — "con.txt_" still has reserved base "con"
+     * and breaks over USB drive mode. */
+    picco_md_safe_name("con.txt", buf, sizeof(buf));
+    CHECK(strcmp(buf, "con_.txt") == 0);
+    picco_md_safe_name("Aux. Tales", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Aux_. Tales") == 0);
+    picco_md_safe_name("COM1.5", buf, sizeof(buf));
+    CHECK(strcmp(buf, "COM1_.5") == 0);
 
     /* Chapter folders match the library parser's shape. */
     picco_md_chapter_t f = mk("1", "Box", 42, false);

@@ -259,10 +259,22 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
         n = fl;
     }
     /* A series literally called "Aux"/"CON" would make a folder
-     * Windows can't create or show over USB drive mode. */
+     * Windows can't create or show over USB drive mode. The '_'
+     * must land on the base (before the first dot): appending it
+     * to "con.txt" gives "con.txt_", whose base is still "con". */
     if (picco_fat_reserved_base(out, n)) {
-        if (n + 1 < cap) out[n++] = '_';
-        else if (n > 0) out[n - 1] = '_';
+        size_t base = 0;
+        while (base < n && out[base] != '.') base++;
+        while (base > 0 && out[base - 1] == ' ') base--;
+        if (n + 1 < cap) {
+            memmove(out + base + 1, out + base, n - base);
+            out[base] = '_';
+            n++;
+        } else if (base < n) {
+            out[base] = '_'; /* no room to insert: eat the dot */
+        } else if (n > 0) {
+            out[n - 1] = '_';
+        }
     }
     out[n] = '\0';
     return n;
