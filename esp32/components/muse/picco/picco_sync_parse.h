@@ -132,13 +132,16 @@ static inline bool picco_sync_gas_url_ok(const char *url)
 /* Item-only download filter: the tapped book file itself, or files
  * under the tapped series/chapter folder. A raw prefix also matched
  * "manga/One Piece" for a "manga/One" tap (and "Dune.epub2" for
- * "Dune.epub"), downloading a neighbour Harry never asked for. */
+ * "Dune.epub"), downloading a neighbour Harry never asked for.
+ * Case-insensitive: FAT is, and the tapped prefix comes from the card
+ * scan while manifest paths come from Drive — a case-only rename
+ * matched nothing and Download "succeeded" fetching zero files. */
 static inline bool picco_sync_item_match(const char *prefix, const char *path)
 {
     if (!prefix || !prefix[0] || !path) return false;
     size_t n = strlen(prefix);
     while (n > 1 && prefix[n - 1] == '/') n--;   /* folder tap may carry one */
-    return strncmp(path, prefix, n) == 0 &&
+    return strncasecmp(path, prefix, n) == 0 &&
            (path[n] == '\0' || path[n] == '/');
 }
 

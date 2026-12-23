@@ -116,6 +116,12 @@ int main(void)
     CHECK(!picco_sync_item_match("books/Dune.epub", "books/Dune.epub2"));
     CHECK(!picco_sync_item_match("", "books/Dune.epub"));
     CHECK(!picco_sync_item_match("books/Dune.epub", NULL));
+    /* FAT is case-insensitive and the tapped prefix comes from the card
+     * scan while manifest paths come from Drive: a case-only rename
+     * must still match, or Download finishes having fetched nothing. */
+    CHECK(picco_sync_item_match("manga/One Piece", "Manga/one piece/Ch.1/001.jpg"));
+    CHECK(picco_sync_item_match("books/dune.epub", "Books/DUNE.EPUB"));
+    CHECK(!picco_sync_item_match("manga/one", "Manga/One Piece/Ch.1/001.jpg"));
 
     /* Prune: below a library folder only, whatever its name length. */
     CHECK(picco_sync_prune_ok("/sdcard/manga/One Piece"));
