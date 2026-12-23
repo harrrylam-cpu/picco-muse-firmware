@@ -134,6 +134,20 @@ int main(void)
           "Special A", "", "", "", -1, 100);
     check("Series Ch 1 Extra", NULL, PICCO_LIB_KIND_MANGA,
           "Series", "", "", "", -1, PICCO_LIB_SPECIAL_BASE_X100 + 100);
+    /* "<Special> Chapter N" is a special chapter, not a series named
+     * "Special": it must bucket (sort after real chapters) and keep
+     * the parent series, or it groups/sorts away from its series. */
+    check("Special Chapter 5", "Parent Series", PICCO_LIB_KIND_MANGA,
+          "Parent Series", "", "", "", -1,
+          PICCO_LIB_SPECIAL_BASE_X100 + 500);
+    check("Extra Chapter 5", "Parent Series", PICCO_LIB_KIND_MANGA,
+          "Parent Series", "", "", "", -1,
+          PICCO_LIB_SPECIAL_BASE_X100 + 500);
+    check("Series - Special Chapter 5", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, PICCO_LIB_SPECIAL_BASE_X100 + 500);
+    check("Special Ch. 5", "Parent Series", PICCO_LIB_KIND_MANGA,
+          "Parent Series", "", "", "", -1,
+          PICCO_LIB_SPECIAL_BASE_X100 + 500);
     /* UTF-8 truncation: 100 x U+3042 (3 bytes) into title[96] must cut
      * on a character boundary (31 chars = 93 bytes), never mid-sequence. */
     {

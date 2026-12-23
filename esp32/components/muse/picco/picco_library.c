@@ -308,6 +308,36 @@ static bool extract_special(char *s, bool allow_anywhere)
             size_t wl = strlen(words[w]);
             if (i + wl > len || !ci_equal_n(s + i, words[w], wl)) continue;
             if (is_word_char(s[i + wl])) continue;
+            /* "Special Chapter 5" / "Series - Extra Ch. 1": a special
+             * word directly before a numbered chapter marker is a
+             * special chapter, not series text — without this it
+             * parsed as series "Special" (or "Series - Special"),
+             * grouped/sorted away from its own series, and never
+             * bucketed after the real chapters. A series literally
+             * named "Special A" is safe: the next word is not a
+             * chapter marker. */
+            {
+                size_t k = i + wl;
+                while (s[k] == ' ' || s[k] == '-' || s[k] == ':' ||
+                       s[k] == ',' || s[k] == '|')
+                    k++;
+                static const char *const cw[] = {"chapter", "ch"};
+                bool before_chapter = false;
+                for (size_t c = 0; c < 2 && !before_chapter; c++) {
+                    size_t cl = strlen(cw[c]);
+                    if (k + cl > len || !ci_equal_n(s + k, cw[c], cl))
+                        continue;
+                    size_t m = k + cl;
+                    if (isalpha((unsigned char)s[m])) continue;
+                    while (s[m] == '.' || s[m] == ' ' || s[m] == '-')
+                        m++;
+                    before_chapter = isdigit((unsigned char)s[m]) != 0;
+                }
+                if (before_chapter) {
+                    blank_span(s, i, i + wl);
+                    return true;
+                }
+            }
             if (allow_anywhere) {
                 /* A series literally named "Special A" / "Extra
                  * Ordinary": leading special word followed by another
