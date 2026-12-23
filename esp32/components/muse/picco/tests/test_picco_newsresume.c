@@ -448,6 +448,14 @@ int main(void)
         assert(picco_news_topic_at(arch2, 1) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch2, 2) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch2, 3) == PICCO_NEWS_TOPIC_CANADA);
+        /* Accented spellings lane Canada too, not World. */
+        const char *arch3 =
+            "Montr\xc3\xa9" "al metro line shut today\n- a\n- b\n\n"
+            "Qu\xc3\xa9" "bec passes new language law\n- a\n- b\n\n"
+            "MONTR\xc3\x89" "AL CANADIENS WIN IN OT\n- a\n- b\n";
+        assert(picco_news_topic_at(arch3, 0) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch3, 1) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch3, 2) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,

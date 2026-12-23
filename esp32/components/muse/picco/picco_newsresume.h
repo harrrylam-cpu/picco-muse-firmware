@@ -906,6 +906,10 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         "saskatchewan", "yukon", "nunavut", "nova scotia",
         "new brunswick", "carney", "loonie", "british columbia",
         "bc", "b.c", "calgary", "edmonton", "winnipeg", "montreal",
+        /* Accented spellings (UTF-8 é/É): word_in folds ASCII
+         * case only, so both accent cases are listed. */
+        "montr\xc3\xa9" "al", "montr\xc3\x89" "al",
+        "qu\xc3\xa9" "bec", "qu\xc3\x89" "bec",
         "halifax", "victoria", "kelowna", "surrey", "burnaby",
         "coquitlam", "langley", "abbotsford", "nanaimo", "kamloops",
     };
