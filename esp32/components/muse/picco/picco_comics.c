@@ -266,6 +266,12 @@ int picco_comics_feed_skip_target(int index, int dir, int total,
     return next;
 }
 
+int picco_comics_feed_display_total(int feed_n, int manifest_n)
+{
+    if (feed_n < 0) feed_n = 0;
+    return manifest_n > feed_n ? manifest_n : feed_n;
+}
+
 /* --- Feed comic sources: table + pure parser (host-tested) --- */
 
 static const struct { const char *name, *slug, *url; } FEED_SRC[] = {
@@ -2594,6 +2600,7 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
             comics_err(err, err_cap, net_err);
         return rc;
     }
+    int manifest_total = 0;
     if (s_feed_manifest_for != feed || s_feed_manifest_at != s_feed_at_us) {
         char (*fresh)[32] = heap_caps_malloc(FEED_MAX_ITEMS * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         char (*oldm)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2604,17 +2611,34 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
             int nm = picco_comics_manifest_merge(merged, PICCO_COMICS_CACHE_KEEP,
                                                  fresh, n, oldm, no);
             feed_manifest_write(dir, merged, nm);
+            manifest_total = nm;
         }
         free(fresh); free(oldm); free(merged);
         s_feed_manifest_for = feed;
         s_feed_manifest_at = s_feed_at_us;
     }
-    out->total = n;
+    if (manifest_total < n) {
+        /* Manifest already current (or merge alloc failed): count
+         * the archive on the card so the total below spans it. */
+        char (*stems)[32] = heap_caps_malloc(
+            PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (stems) {
+            manifest_total = feed_manifest_read(dir, stems,
+                                                PICCO_COMICS_CACHE_KEEP);
+            free(stems);
+        }
+    }
+    out->total = picco_comics_feed_display_total(n, manifest_total);
     if (index >= n) {
-        if (err && err_cap)
-            snprintf(err, err_cap, "That's the oldest %s in the feed",
+        /* Past the live feed window the manifest archive on the
+         * card still doomscrolls (same index space as offline);
+         * only a genuine end-of-archive is the oldest strip. */
+        int rc = feed_load_cached(feed, index, out, img_path, img_cap,
+                                  err, err_cap);
+        if (rc < 0 && err && err_cap && !err[0])
+            snprintf(err, err_cap, "That's the oldest %s on the card",
                      picco_comics_feed_name(feed));
-        return -1;   /* keep previous strip; rc 1 means undecodable */
+        return rc;
     }
     picco_comic_feed_item_t it = s_feed_items[index];
     out->num = index + 1;

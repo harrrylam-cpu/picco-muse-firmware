@@ -181,6 +181,17 @@ int main(void)
     CHECK(picco_comics_feed_skip_target(3, 1, 20, 2) == -1);
     CHECK(picco_comics_feed_skip_target(3, 1, 0, 1) == 4);
 
+    /* Online display total spans feed + manifest archive: with a
+     * 20-strip feed and 60 manifest stems, Older must not dead-end
+     * at 19 while the card holds 40 older strips (offline total
+     * already counted them). A short/absent manifest never shrinks
+     * the total below the feed itself. */
+    CHECK(picco_comics_feed_display_total(20, 60) == 60);
+    CHECK(picco_comics_feed_display_total(20, 20) == 20);
+    CHECK(picco_comics_feed_display_total(20, 0) == 20);
+    CHECK(picco_comics_feed_display_total(20, -1) == 20);
+    CHECK(picco_comics_feed_display_total(0, 60) == 60);
+
     /* Invalid UTF-8 in a torn sidecar: one '?' per bad byte,
      * valid sequences (incl. CJK/emoji) pass through whole. */
     {

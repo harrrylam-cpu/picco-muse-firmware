@@ -7246,7 +7246,7 @@ static void comic_turn(int dir)
             s_comic_meta[s_comic_slot].total > 0 &&
             at + 1 >= s_comic_meta[s_comic_slot].total) {
             char msg[64];
-            snprintf(msg, sizeof(msg), "That's the oldest %s in the feed",
+            snprintf(msg, sizeof(msg), "That's the oldest %s on the card",
                      picco_comics_source_name(s_comic_src));
             toast(msg);
             return;

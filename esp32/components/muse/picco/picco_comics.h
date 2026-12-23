@@ -106,6 +106,14 @@ int picco_comics_prefetch_num(int num, int dir, int latest);
 int picco_comics_feed_skip_target(int index, int dir, int total,
                                   int skips);
 
+/* Display total for a feed source online: the manifest archive
+ * (feed order, then older cached stems) extends past the live
+ * feed window, so the total is whichever reaches further. Using
+ * the feed count alone dead-ended Older at the feed's oldest
+ * strip while the card held older ones the offline path served.
+ * Pure, host-tested. */
+int picco_comics_feed_display_total(int feed_n, int manifest_n);
+
 /* --- Feed comic sources (Harry: all of them) -----------------------
  * xkcd (JSON) and SMBC (synced folder) above; the rest are public
  * RSS/Atom feeds, verified live 2026-12-20:
