@@ -1,26 +1,26 @@
-dash briefing - Tue Dec 22, 2026,
-10:38 p.m. MST
+dash briefing - Wed Dec 23, 2026,
+12:09 a.m. MST
 
-Hey Harry - dash here, Tuesday
-evening. Richmond is 2C and cloudy
-with a wet, windy Wednesday coming -
-BC Ferries has cancelled some Dec. 23
-sailings. B.C. rejected a plan to
-limit private land sales in the
-Richmond title-claim area to the
-Crown, and a Russian ballistic attack
-on Kyiv killed at least one person
-and wounded 14.
+Hey Harry - dash here, just past
+midnight. Richmond is 2C with a wet,
+windy Wednesday coming - gusts to
+90 km/h Wednesday night and BC
+Ferries evening sailings cancelled.
+Clint Eastwood has died at 96, and a
+Russian ballistic attack on Kyiv
+killed at least one person and
+wounded 14.
 
-- RICHMOND WEATHER: 2C and cloudy,
-  feels like -2C, wind E 13 km/h;
-  a yellow wind warning runs tonight
-  10:09 p.m. to Thursday 5:15 a.m.
-  (weather.com). Rain/snow
-  showers late tonight, low 1C;
-  Wednesday rain, high 6C, about
-  31 mm in all, wind E 26 km/h
-  turning SE 34 km/h Wednesday night.
+- RICHMOND WEATHER: 2C, feels like
+  -2C, wind E 16 km/h; yellow wind
+  warning to Thursday 5:15 a.m., with
+  gusts to 90 km/h Wednesday night
+  over southern Metro Vancouver,
+  Richmond included (Environment
+  Canada, weather.com). Snow showers
+  possible overnight; Wednesday rain,
+  high 6C, about 32 mm, heaviest
+  Wednesday evening.
 
 - RICHMOND/VANCOUVER: B.C. turned
   down the Quw'utsun Nation proposal
@@ -32,13 +32,14 @@ and wounded 14.
   the province will pursue a stay and
   appeal (Canadian Press via Richmond
   News, Daily Hive). BC Ferries has
-  cancelled a batch of Dec. 23 sailings
-  as gale warnings hit, including late
-  evening Duke Point-Tsawwassen round
-  trips and afternoon/evening Southern
-  Gulf Islands runs, with more possible
-  on 10 routes (Global News, BC
-  Ferries). King tides rise from 4.81
+  cancelled Dec. 23 evening sailings:
+  Tsawwassen-Swartz Bay 6, 7, 8 and
+  9 p.m. both ways, Tsawwassen-Duke
+  Point 8:15 and 10:45 p.m. both ways,
+  plus afternoon/evening Southern
+  Gulf Islands runs; more disruption
+  possible on 10 routes (BC Ferries,
+  Global News). King tides rise from 4.81
   metres Dec. 23 to a 5.07-metre peak
   Dec. 27 (CBC News). No. 9 Restaurant
   in Lansdowne Centre closes Dec. 27
@@ -51,10 +52,11 @@ and wounded 14.
   highways, with snowfall warnings
   around Hope and Allison Pass
   (DriveBC, Environment and Climate
-  Change Canada). About 19,000
-  customers in Newfoundland were still
-  without power Tuesday morning after
-  Monday's winter storm (CBC News).
+  Change Canada). About 12,300
+  Newfoundland Power customers were
+  still without power as blizzard
+  conditions hampered repairs after
+  Monday's storm (CBC News).
 
 - CANADA: The U.S. cleared Canada to
   buy 16 UH-60M Black Hawk helicopters
@@ -80,13 +82,11 @@ and wounded 14.
   Dnipropetrovsk region killed three
   more, two days before the first
   holiday ceasefire (Reuters, Al
-  Jazeera, Kyiv Independent). The EU
-  sent Ukraine 9.82 billion euros,
-  mostly for defence (European
-  Commission, Reuters). Brent settled
-  3.6% higher at $93.90 a barrel as
-  tanker attacks continued
-  (FinancialJuice, Mizan News).
+  Jazeera, Kyiv Independent). Clint
+  Eastwood died Tuesday at 96 of
+  natural causes at his Carmel,
+  California ranch, his family said
+  (Associated Press, Variety).
 
 - TECH: Apple released iOS 27.3.1 to
   fix a MobileBackup zero-day it says
@@ -129,5 +129,5 @@ Tap a branch, I'll dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Richmond land claim ruling
-4. BC Ferries cancellations and king tides
+3. BC Ferries cancellations and storm
+4. Clint Eastwood and Kyiv attack
