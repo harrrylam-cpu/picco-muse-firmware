@@ -1,17 +1,17 @@
 dash briefing - Wed Dec 23, 2026,
-7:08 a.m. MST
+10:08 a.m. MST
 
 Hey Harry - dash here, Wednesday
 morning. Richmond is 2C, wet and
-windy, with BC Ferries evening
-sailings cancelled and gusts to
-90 km/h tonight. New since last
-time: Trump says no immediate Iran
-strike, a Peru mudslide killed at
-least 31, the Pentagon barred
-Canada from two exercises, and
-Richmond's No. 9 Restaurant is
-closing after 29 years.
+windy, BC Ferries evening sailings
+cancelled, gusts to 90 km/h tonight.
+New since last time: Ukraine's toll
+rose to at least 19, Iran says four
+tankers caught fire in the Strait of
+Hormuz, Kakao is selling its webtoon
+business to Piccoma, and the Lummi
+Nation is challenging Roberts Bank
+Terminal 2.
 
 - RICHMOND WEATHER: 2C, feels like
   -2C, wind E 13 km/h, snow this
@@ -28,35 +28,29 @@ closing after 29 years.
   Hong Kong-style spot since January
   1997, permanently closes in the
   early hours of Dec. 28 (Richmond
-  News). B.C. rejected the Quw'utsun
-  Nation proposal that private owners
-  in the southeast Richmond title
-  area sell only to the Crown during
-  the appeal; Attorney General
-  Caroline Elliott said it gave
-  owners no certainty (Canadian
-  Press, Daily Hive). BC Ferries
+  News). The Lummi Nation is legally
+  challenging the listing of Roberts
+  Bank Terminal 2 under the Building
+  Canada Act, arguing bad faith
+  (Shelly's World News). BC Ferries
   cancelled Dec. 23 evening sailings
   on four routes, including
   Tsawwassen-Swartz Bay 6-9 p.m. both
-  ways, with six more routes at risk
-  of disruption (BC Ferries, Global
-  News); it also warns debt could
-  pass $4 billion next operating term
-  (Daily Hive).
+  ways, with more routes at risk
+  (BC Ferries, Global News).
 
 - B.C./CANADA WEATHER: Compact snow
   and slippery sections cover much of
   the Coquihalla and other Interior
   highways, snowfall warnings around
-  Hope and Allison Pass (DriveBC,
-  Environment and Climate Change
-  Canada). King tides rise from 4.81
-  metres today to a 5.07-metre peak
-  Dec. 27 (CBC News). About 12,300
-  Newfoundland Power customers were
-  still out after Monday's blizzard
-  (CBC News).
+  Hope and Allison Pass (DriveBC).
+  King tides rise from 4.81 metres
+  today to a 5.07-metre peak Dec. 27
+  (CBC News). Northwestern Ontario
+  faces an orange winter storm
+  warning, 25-50 cm possible through
+  Christmas Eve (Environment Canada,
+  CanMen).
 
 - CANADA: The Pentagon has barred
   Canada from two low-level military
@@ -64,38 +58,29 @@ closing after 29 years.
   Canadian Blood Services shut its
   online system after a cybersecurity
   breach, as Ottawa's warning to keep
-  emergency cash for a possible
-  cyberattack left some bank branches
-  short of cash or small bills
-  (Reuters). Alberta says about
-  350,000 people's data was likely
-  compromised in a provincial breach
-  this month (Reuters). WestJet
-  Encore flight attendants voted to
-  strike over unpaid work
-  (CanadaNext).
+  emergency cash left some bank
+  branches short of cash (Reuters).
+  Alberta says about 350,000 people's
+  data was likely compromised in a
+  provincial breach (Reuters). Flu
+  and COVID cases are climbing ahead
+  of the holidays (Canada One Twenty).
 
-- WORLD: Russia's second wave hit
-  Kyiv Wednesday morning, apparently
-  targeting the Northern Bridge;
-  overnight strikes killed at least
-  14 across Ukraine, and a Zaporizhzhia
-  drone killed a mother and her
-  daughters, 11 and 13 (AFP, Reuters,
-  UNN). A 48-hour Christmas truce is
-  due 21:01 GMT tonight. President
-  Trump, after meeting Israeli Prime
-  Minister Gadi Eisenkot, said no
-  immediate plan for new Iran action;
-  Brent crude fell about 3% to
-  $88.55 (One Turn). A second Peru
-  mudslide in five days killed at
-  least 31 in Puno (Daily News).
-  Kenya declared its Ebola outbreak
-  over after 42 days with no new
-  cases (Daily News). Clint Eastwood
-  died Tuesday at 96 (Associated
-  Press).
+- WORLD: Russian strikes across
+  Ukraine have killed at least 19,
+  up from at least 14 earlier, ahead
+  of a 48-hour Christmas truce due
+  21:01 GMT tonight (CrispNG, AFP,
+  Reuters). Iran says four oil
+  tankers caught fire after striking
+  mines in the Strait of Hormuz
+  Wednesday (CrispNG); President
+  Trump had said no immediate plan
+  for new Iran action (One Turn). A
+  second Peru mudslide in five days
+  killed at least 31 in Puno (Daily
+  News). Clint Eastwood died Tuesday
+  at 96 (Associated Press).
 
 - TECH: Apple released iOS 27.3.1 to
   fix a MobileBackup zero-day possibly
@@ -108,32 +93,27 @@ closing after 29 years.
   monitors would likely miss internal
   AI agents going rogue: reviewers
   flagged none of 861 planted fake
-  attacks (METR). Trump would not
-  commit to signing the chip export
-  bill Congress passed 331-0
-  (Reuters).
+  attacks (METR).
 
-- MANGA: One Piece/Jujutsu Kaisen
-  director Yuji Tokuno asked people
-  to stop AI-animating unadapted
-  manga, saying he may quit if that
-  satisfies audiences (Kotaku).
+- MANGA: Kakao will spin off its
+  webtoon/web-novel business as
+  KakaoPage and sell it to affiliate
+  Piccoma for 310 billion won, about
+  $231.8 million, closing in early
+  2027 (Comics Beat). One Piece/
+  Jujutsu Kaisen director Yuji Tokuno
+  asked people to stop AI-animating
+  unadapted manga (Kotaku).
   Kadokawa's KadoComi is beta-testing
-  Mantra AI English translation over
-  Japanese pages, free since Dec. 9
-  (Anime News Network). One Piece
-  Film: God Valley opens in Japan
-  Aug. 6, 2027; chapter 1203 is due
-  Jan. 3 (MANTANWEB, GameRant).
+  Mantra AI English translation, free
+  since Dec. 9 (Anime News Network).
   Mangamo shuts down Dec. 31
-  (OtakuDown); Shihei Lin's 6B added
-  three titles today, English in
-  Canada via Amazon (Anime Corner).
+  (OtakuDown).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. No. 9 closing and Richmond storm
-4. Trump, Iran and the Kyiv truce
+3. Hormuz tankers and Ukraine truce
+4. Richmond storm, ferries and No. 9
