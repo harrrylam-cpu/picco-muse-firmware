@@ -112,6 +112,20 @@ static const char *find_tag(const char *hay, const char *name)
 {
     size_t nl = strlen(name);
     for (const char *p = hay; (p = strchr(p, '<')) != NULL; p++) {
+        /* Commented-out / CDATA tags are not tags: a phantom
+         * rootfile/item/itemref inside one was taken as real. */
+        if (strncmp(p, "<!--", 4) == 0) {
+            const char *e = strstr(p + 4, "-->");
+            if (!e) return NULL;
+            p = e + 2;   /* loop p++ lands past "-->" */
+            continue;
+        }
+        if (strncmp(p, "<![CDATA[", 9) == 0) {
+            const char *e = strstr(p + 9, "]]>");
+            if (!e) return NULL;
+            p = e + 2;
+            continue;
+        }
         const char *q = p + 1;
         if (*q == '/') continue;   /* closing tag */
         /* Optional prefix: "opf:item" -- local name after the colon. */
@@ -152,6 +166,21 @@ static bool tag_attr(const char *tag, const char *end, const char *name, char *o
 {
     size_t nl = strlen(name);
     for (const char *p = tag; p + nl < end; ++p) {
+        /* Skip quoted attribute values: alt="diagram src=fake.jpg"
+         * matched src= inside the alt text and dropped the real
+         * picture. Only a quote opening a value (after '=') counts,
+         * so an apostrophe in a sloppy unquoted value can't hide
+         * the attributes behind it. */
+        if (*p == '"' || *p == '\'') {
+            const char *b = p;
+            while (b > tag && isspace((unsigned char)b[-1])) b--;
+            if (b > tag && b[-1] == '=') {
+                char quote = *p++;
+                while (p < end && *p != quote) p++;
+                if (p >= end) break;
+            }
+            continue;
+        }
         if (strncasecmp(p, name, nl) != 0) continue;
         if (p == tag || !isspace((unsigned char)p[-1])) continue;
         const char *q = p + nl;

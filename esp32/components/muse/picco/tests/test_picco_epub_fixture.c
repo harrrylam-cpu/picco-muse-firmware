@@ -122,13 +122,19 @@ static void write_book(const char *path, bool drm)
     char *ch6 = chapter_html("CHAPTERSIX", 4000);
     static const char *container =
         "<?xml version=\"1.0\"?><container><rootfiles>"
+        "<!-- <rootfile full-path=\"bogus.pdf\" "
+        "media-type=\"application/oebps-package+xml\"/> -->"
         "<rootfile full-path=\"OEBPS/content.opf\" "
         "media-type=\"application/oebps-package+xml\"/>"
         "</rootfiles></container>";
     static const char *opf =
         "<?xml version=\"1.0\"?><package><manifest>"
+        "<!-- <item id=\"ghost\" href=\"ghost.xhtml\" "
+        "media-type=\"application/xhtml+xml\"/> -->"
+        "<![CDATA[<item id=\"cdata\" href=\"cdata.xhtml\"/>]]>"
         "<item id=\"title\" href=\"title.xhtml\" media-type=\"application/xhtml+xml\"/>"
-        "<item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item data-note=\" id=ghost href=ghost.xhtml\" id=\"c1\" "
+        "href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
         "<item id=\"c2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>"
         "<item id=\"pic\" href=\"pic.jpg\" media-type=\"image/jpeg\"/>"
         "<item id=\"c3\" href=\"ch3.xhtml\" media-type=\"application/xhtml+xml\"/>"
@@ -138,6 +144,8 @@ static void write_book(const char *path, bool drm)
         "<item id=\"c6\" href=\"ch6.xhtml\" media-type=\"application/xhtml+xml\"/>"
         "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\"/>"
         "</manifest><spine>"
+        "<!-- <itemref idref=\"ghost\"/> -->"
+        "<![CDATA[<itemref idref=\"cdata\"/>]]>"
         "<itemref idref=\"title\"/><itemref idref=\"c1\"/>"
         "<itemref idref=\"c2\"/><itemref idref=\"pic\"/>"
         "<itemref idref=\"c3\"/><itemref idref=\"gone\"/>"
