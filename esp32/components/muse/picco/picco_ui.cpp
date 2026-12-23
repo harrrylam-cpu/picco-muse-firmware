@@ -9391,7 +9391,12 @@ static void activate_connect(int idx)
         } else if (turn_on) {
             toast("USB drive on: plug into your computer");
         } else {
-            refresh_counts(true);   /* the computer may have changed files */
+            /* Same hand-back as ejecting on the computer: the PC may
+             * have copied/deleted files, so Search card-scans instead
+             * of trusting the sync index and Continue re-probes. */
+            lib_local_changed();
+            s_cont_cover_state = 0;
+            refresh_counts(true);
             toast(picco_sd_mounted() ? "USB drive off: card back" : "Card didn't remount: reinsert it");
         }
         request_draw();

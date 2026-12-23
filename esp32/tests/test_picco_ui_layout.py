@@ -3060,6 +3060,12 @@ class SearchStaleAfterDeleteTest(unittest.TestCase):
         self.assertIn("lib_local_changed();", job)
         eject = UI.split("if (picco_usbdrive_poll_ejected()) {")[1][:400]
         self.assertIn("lib_local_changed();", eject)
+        # Manual toggle-off on the Picco hands the card back the same
+        # way eject does: same local-change + Continue recheck.
+        toggle = UI.split("static void activate_connect(")[1].split(
+            "static void on_connect(")[0]
+        self.assertIn("lib_local_changed();", toggle)
+        self.assertIn("s_cont_cover_state = 0;", toggle)
 
 
 class DeletedItemReturnsTest(unittest.TestCase):
