@@ -1,14 +1,15 @@
 dash briefing - Wed Dec 23, 2026,
-12:53 a.m. MST
+4:09 a.m. MST
 
-Hey Harry - dash here, just past
-midnight. Richmond is 2C with a wet,
-windy Wednesday coming - gusts to
-90 km/h Wednesday night and BC
-Ferries evening sailings cancelled.
-Clint Eastwood has died at 96, and
-the Kyiv toll has risen: two dead
-and 18 to 20 wounded.
+Hey Harry - dash here, early
+Wednesday. Richmond is 2C with a wet,
+windy day coming - gusts to 90 km/h
+tonight and BC Ferries Dec. 23
+sailings cancelled. Russia fired a
+second missile wave at Kyiv this
+morning, hours before a Christmas
+truce; Clint Eastwood has died
+at 96.
 
 - RICHMOND WEATHER: 2C, feels like
   -2C, wind E 16 km/h; yellow wind
@@ -71,23 +72,22 @@ and 18 to 20 wounded.
   have voted to strike over unpaid
   work (CanadaNext).
 
-- WORLD: Russian ballistic missiles
-  and drones hit Kyiv late Tuesday;
-  Ukraine's emergency service now
-  reports two dead and 18 wounded,
-  police say 20 wounded including an
-  eight-year-old girl, with homes
-  ablaze, power, heat and water cut,
-  and trams and trolleybuses stopped
-  (AFP, State Emergency Service,
-  National Police). Zaporizhzhia
-  strikes killed seven or eight, and
-  Dnipropetrovsk attacks killed three
-  more, hours before the first 48-hour
-  Christmas truce; Ukraine's Air Force
-  warned Tu-160 and Tu-95 bombers had
-  taken off again (Radio Svoboda,
-  Reuters). Clint
+- WORLD: Russia fired a second wave
+  of ballistic and cruise missiles at
+  Kyiv Wednesday morning, apparently
+  targeting the Northern Bridge over
+  the Dnipro; three people were hurt
+  near it and police closed all Kyiv
+  bridges during the alert, later
+  reopening all but Northern Bridge
+  (Mayor Klitschko, UNN). It followed
+  an overnight barrage of nearly 30
+  ballistic missiles and 140+ drones
+  that killed at least 14 across
+  Ukraine - two dead and about 20
+  wounded in Kyiv - hours before a
+  48-hour Christmas truce due 21:00
+  GMT (Zelensky, AFP, Reuters). Clint
   Eastwood died Tuesday at 96 of
   natural causes at his Carmel,
   California ranch, his family said
@@ -135,4 +135,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. BC Ferries cancellations and storm
-4. Clint Eastwood and Kyiv attack
+4. Kyiv second wave and Christmas truce
