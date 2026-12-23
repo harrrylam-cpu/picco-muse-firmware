@@ -1,48 +1,51 @@
 dash briefing - Tue Dec 22, 2026,
-5:40 p.m. MST
+7:23 p.m. MST
 
 Hey Harry - dash here, Tuesday
-afternoon. Richmond is 2C and cloudy
+evening. Richmond is 2C and cloudy
 with a wet, windy Wednesday coming -
-BC Ferries has now cancelled some
-Dec. 23 sailings. A Russian ballistic
-attack on Kyiv killed at least one
-person and cut power, heat and water
-in places, and Apple patched an
-exploited iPhone zero-day - worth
-updating your phone.
+BC Ferries has cancelled some Dec. 23
+sailings. B.C. rejected a plan to
+limit private land sales in the
+Richmond title-claim area to the
+Crown, and a Russian ballistic attack
+on Kyiv killed at least one person
+and wounded 14.
 
 - RICHMOND WEATHER: 2C and cloudy,
-  wind E 14 km/h, no alerts
-  (weather.com). Showers late tonight,
-  low 1C; Wednesday rain, high 6C,
-  about 32 mm in all, wind E 27 km/h
+  feels like -2C, wind E 13 km/h, no
+  alerts (weather.com). Rain/snow
+  showers late tonight, low 1C;
+  Wednesday rain, high 6C, about
+  31 mm in all, wind E 26 km/h
   turning SE 34 km/h Wednesday night.
 
-- RICHMOND/VANCOUVER: BC Ferries has
+- RICHMOND/VANCOUVER: B.C. turned
+  down the Quw'utsun Nation proposal
+  that private owners in the disputed
+  southeast Richmond title area sell
+  only to the Crown during the appeal;
+  Attorney General Caroline Elliott
+  said it gave owners no certainty and
+  the province will pursue a stay and
+  appeal (Canadian Press via Richmond
+  News, Daily Hive). BC Ferries has
   cancelled a batch of Dec. 23 sailings
   as gale warnings hit, including late
   evening Duke Point-Tsawwassen round
-  trips (8:15 and 10:45 p.m. from Duke
-  Point) and afternoon/evening Southern
+  trips and afternoon/evening Southern
   Gulf Islands runs, with more possible
   on 10 routes (Global News, BC
   Ferries). King tides rise from 4.81
   metres Dec. 23 to a 5.07-metre peak
-  Dec. 27 (CBC News).
-  B.C.'s police watchdog is investigating
-  after a man fell from the Knight
-  Street Bridge into the Fraser River
-  on Dec. 18 and was taken to hospital
-  (Independent Investigations Office
-  of BC). No. 9 Restaurant in Lansdowne
-  Centre closes Dec. 27 or 28, ending
-  nearly 30 years of 24-hour Chinese
-  dining (CBC News).
+  Dec. 27 (CBC News). No. 9 Restaurant
+  in Lansdowne Centre closes Dec. 27
+  or 28, ending nearly 30 years of
+  24-hour Chinese dining (CBC News).
 
-- B.C./CANADA WEATHER: Compact snow and
-  slippery sections cover much of the
-  Coquihalla and other Interior
+- B.C./CANADA WEATHER: Compact snow
+  and slippery sections cover much of
+  the Coquihalla and other Interior
   highways, with snowfall warnings
   around Hope and Allison Pass
   (DriveBC, Environment and Climate
@@ -51,69 +54,72 @@ updating your phone.
   without power Tuesday morning after
   Monday's winter storm (CBC News).
 
-- CANADA: The U.S. cleared Canada to buy
-  16 UH-60M Black Hawk helicopters in a
-  package worth about $1.8 billion; it
-  is not a final contract yet, and
-  Ottawa expects a formal offer in
-  early 2027 (Canadian Press, Reuters).
-  Canadian medical device makers say
-  surprise 50% U.S. tariffs are hitting
-  them hard (CanadaNext). WestJet Encore
-  flight attendants have voted to strike
-  over unpaid work (CanadaNext).
+- CANADA: The U.S. cleared Canada to
+  buy 16 UH-60M Black Hawk helicopters
+  in a package worth about $1.8
+  billion; it is not a final contract
+  yet, and Ottawa expects a formal
+  offer in early 2027 (Canadian Press,
+  Reuters). Canadian medical device
+  makers say surprise 50% U.S. tariffs
+  are hitting them hard (CanadaNext).
+  WestJet Encore flight attendants
+  have voted to strike over unpaid
+  work (CanadaNext).
 
-- WORLD: Russian ballistic missiles hit
-  Kyiv late Tuesday, killing at least
-  one person and injuring eight, setting
-  homes ablaze and disrupting power,
-  heat and water, with emergency
-  blackouts ordered; strikes on
-  Zaporizhzhia killed six (AAP News,
-  Kyiv Independent). The EU sent Ukraine
-  9.82 billion euros, mostly for defence
-  (European Commission, Reuters).
-  Israeli Prime Minister Gadi Eisenkot
-  met President Trump at Mar-a-Lago
-  today, with the Iran war, Gaza and a
-  planned end to U.S. military aid on
-  the table (Reuters, Times of Israel).
-  Brent settled 3.6% higher at $93.90 a
-  barrel as tanker attacks continued
+- WORLD: Russian ballistic missiles
+  hit Kyiv late Tuesday, killing at
+  least one person and wounding 14,
+  setting homes ablaze and disrupting
+  power, heat and water, with
+  emergency blackouts ordered; strikes
+  on Zaporizhzhia killed six and
+  wounded nine, and attacks in
+  Dnipropetrovsk region killed three
+  more, two days before the first
+  holiday ceasefire (Reuters, Al
+  Jazeera, Kyiv Independent). The EU
+  sent Ukraine 9.82 billion euros,
+  mostly for defence (European
+  Commission, Reuters). Brent settled
+  3.6% higher at $93.90 a barrel as
+  tanker attacks continued
   (FinancialJuice, Mizan News).
 
-- TECH: Apple released iOS 27.3.1 to fix
-  a MobileBackup zero-day it says may
-  have been exploited in an extremely
-  sophisticated attack on specific
-  individuals (Apple, The Hacker News).
-  A ransomware gang claims it stole
-  Apple's confidential data and is
-  threatening mass leaks unless paid
-  (AppleInsider). SpaceX caught Ship 43
-  with the tower at about 12:45 p.m. MST
-  today, completing the first full
-  recovery of both Starship halves
-  (SpaceX, Reuters). Anthropic released
-  Claude Opus 5.6 and Sonnet 5.6 at
-  unchanged prices (Anthropic).
+- TECH: Apple released iOS 27.3.1 to
+  fix a MobileBackup zero-day it says
+  may have been exploited in an
+  extremely sophisticated attack on
+  specific individuals - worth updating
+  (Apple, The Hacker News). SpaceX
+  caught Ship 43 with the tower today,
+  completing the first full recovery of
+  both Starship halves (SpaceX,
+  Reuters). Anthropic released Claude
+  Opus 5.6 and Sonnet 5.6 at unchanged
+  prices (Anthropic). OpenAI plans a
+  new Toronto office with a hiring
+  push, no job count yet (The Circuit,
+  CanadaNext).
 
 - MANGA: One Piece Film: God Valley
   opens in Japan Aug. 6, 2027, Eiichiro
   Oda says the Elbaph arc is almost
-  over, and the THE ONE PIECE remake
-  starts on Netflix Feb. 4, 2027
+  over and the final developments come
+  after it, and the THE ONE PIECE
+  remake starts on Netflix Feb. 4, 2027
   (MANTANWEB, BBC). Chapter 1202 is
-  out; chapter 1203 is due Jan. 3, 2027,
-  then 1204 on Jan. 17 after another
-  magazine break (GameRant). Licensed
-  manga app Mangamo shuts down Dec. 31,
-  and unlocked chapters may go with it
-  (OtakuDown). Chainsaw Man editor
-  Shihei Lin launched manga platform 6B
-  Dec. 21 with 11 originals and
-  simultaneous English editions in 12
-  countries including Canada via Amazon
+  out; chapter 1203 is due Jan. 3,
+  2027, then 1204 on Jan. 17 after
+  another magazine break (GameRant).
+  Licensed manga app Mangamo shuts
+  down Dec. 31, and unlocked chapters
+  may go with it (OtakuDown).
+  Chainsaw Man editor Shihei Lin
+  launched manga platform 6B Dec. 21
+  with 11 originals and simultaneous
+  English editions in 12 countries
+  including Canada via Amazon
   (Anime Corner).
 
 Tap a branch, I'll dig in. - dash
@@ -121,5 +127,5 @@ Tap a branch, I'll dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Kyiv attack and holiday ceasefire
+3. Richmond land claim ruling
 4. BC Ferries cancellations and king tides
