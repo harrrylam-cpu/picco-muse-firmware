@@ -63,7 +63,24 @@ int main(void)
     assert(!picco_update_battery_blocks(false, -1, 0, 30));     /* unknown */
     assert(!picco_update_battery_blocks(false, 5, 2222, 30));   /* bogus mV */
     assert(picco_update_battery_blocks(false, 9, 3400, 10));    /* pre-switch */
-    assert(!picco_update_battery_blocks(false, 10, 3400, 10));
+    assert(picco_update_battery_blocks(false, 10, 3400, 10)); /* 3.4 V: voltage wins */
+    assert(!picco_update_battery_blocks(false, 10, 3600, 10));
+    /* No pct: a plausible voltage must still prove charge. 3.3 V
+     * unplugged is nearly flat whatever the gauge failed to say;
+     * flashing there is the brownout the gate exists to prevent.
+     * Truly unknown gauge (no plausible mV) still passes. */
+    assert(picco_update_battery_blocks(false, -1, 3300, 30));
+    assert(picco_update_battery_blocks(false, -1, 3699, 30));
+    assert(!picco_update_battery_blocks(false, -1, 3700, 30));
+    assert(picco_update_battery_blocks(false, -1, 3549, 10));
+    assert(!picco_update_battery_blocks(false, -1, 3550, 10));
+    assert(!picco_update_battery_blocks(false, -1, 2999, 30));  /* unknown */
+    assert(!picco_update_battery_blocks(false, -1, 9999, 30));  /* bogus mV */
+    assert(!picco_update_battery_blocks(true, -1, 3300, 30));   /* powered */
+    /* Pct claims plenty but voltage is nearly flat: voltage wins,
+     * same as the sleep policy's sagging-gauge rule. */
+    assert(picco_update_battery_blocks(false, 90, 3400, 30));
+    assert(!picco_update_battery_blocks(false, 90, 3900, 30));
 
     /* Downloaded image descriptor must be the build the manifest
      * named, from our own project: a manifest/binary mismatch would

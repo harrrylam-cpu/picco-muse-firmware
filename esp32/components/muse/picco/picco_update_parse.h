@@ -103,11 +103,21 @@ static inline bool picco_update_desc_ok(const char *expected_version,
     return picco_update_same_build(expected_version, desc_version);
 }
 
-/* Never flash on a nearly-flat battery. Powered always passes; a bogus
- * gauge (pct set but mV implausible) never blocks OTA. */
+/* Never flash on a nearly-flat battery. Powered always passes; a
+ * truly unknown gauge (no plausible mV) never blocks OTA. But no
+ * pct is not proof of charge: a plausible voltage must clear the
+ * floor for the gate (LiPo light load, cf. sleep policy's
+ * 3780 mV ~= 50%): ~3700 mV for the 30% install gate, ~3550 mV
+ * for the 10% pre-switch/revert gate. And a plausible voltage
+ * under 3500 mV is nearly flat whatever pct claims - voltage
+ * wins, same as the sleep policy's sagging-gauge rule. */
 static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, int min_pct)
 {
-    return !powered && pct >= 0 && pct < min_pct && mv >= 3000;
+    if (powered) return false;
+    if (mv < 3000 || mv > 4400) return false;   /* gauge unknown/bogus */
+    if (mv < 3500) return true;                 /* nearly flat, any pct */
+    if (pct >= 0) return pct < min_pct;
+    return mv < (min_pct >= 30 ? 3700 : 3550);
 }
 
 /* A manifest download URL: exactly our GitHub host over https, no
