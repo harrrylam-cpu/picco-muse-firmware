@@ -54083,8 +54083,10 @@ static bool offline_comics_start(void)
 static bool weather_preload_start(void)
 {
     struct stat st;
-    if (stat("/sdcard/store/weather.txt", &st) == 0 &&
-        time(nullptr) - st.st_mtime < 2 * 3600)
+    bool have_weather = stat("/sdcard/store/weather.txt", &st) == 0;
+    if (!picco_weather_preload_due((long long)time(nullptr),
+                                   have_weather ? (long long)st.st_mtime : 0,
+                                   have_weather))
         return false;
     char gas[256] = {0}, token[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));

@@ -152,3 +152,19 @@ static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, 
     s = W[n]; size_t len = strlen(s); if (len >= cap) len = cap-1;
     memcpy(buf,s,len); buf[len]=0;
 }
+
+/* Quiet-wake weather preload due? A future mtime (written under
+ * a fast clock) made `now - mtime < 2h` negative-true, so preload
+ * was suppressed until that future time + 2h and Weather opened
+ * stale. Same guards as briefing/apicards: mtime > now+300 is
+ * stale, clock unset does not churn an existing file. No file is
+ * always due (nothing to churn). */
+static inline bool picco_weather_preload_due(long long now,
+                                             long long mtime,
+                                             bool have_file)
+{
+    if (!have_file) return true;
+    if (now < 1700000000LL) return false;   /* clock unset */
+    if (mtime > now + 300) return true;     /* fast-clock write */
+    return now - mtime >= 2 * 3600;
+}

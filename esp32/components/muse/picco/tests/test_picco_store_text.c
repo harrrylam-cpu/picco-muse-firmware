@@ -90,6 +90,18 @@ int main(void)
     picco_weather_daily_range(hi_i, lo_i, 4, &dmn, &dmx);
     CHECK(dmx - dmn >= 4 && dmn <= 0 && dmx >= 4);
 
+    /* Weather preload freshness: future mtime must not read as
+     * fresh (fast-clock write suppressed preload for hours). */
+    CHECK(picco_weather_preload_due(1800000000LL, 0, false));
+    CHECK(!picco_weather_preload_due(1800000000LL, 1800000000LL - 3600, true));
+    CHECK(!picco_weather_preload_due(1800000000LL, 1800000000LL - 7199, true));
+    CHECK(picco_weather_preload_due(1800000000LL, 1800000000LL - 7200, true));
+    CHECK(picco_weather_preload_due(1800000000LL, 1800000000LL + 86400, true));
+    CHECK(!picco_weather_preload_due(1800000000LL, 1800000000LL + 300, true));
+    CHECK(picco_weather_preload_due(1800000000LL, 1800000000LL + 301, true));
+    CHECK(!picco_weather_preload_due(1000LL, 900LL, true)); /* clock unset */
+    CHECK(picco_weather_preload_due(1000LL, 0, false));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;
