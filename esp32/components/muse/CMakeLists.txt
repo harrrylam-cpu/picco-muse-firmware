@@ -472,6 +472,12 @@ if(CONFIG_MUSE_UI_FREEINK)
     # the previous frame for fast refreshes (as FreeInk's samples build it).
     target_compile_definitions(${freeink_lib} PUBLIC "FREEINK_DEVICE_${CONFIG_MUSE_FREEINK_DEVICE}=1"
                                "EINK_DISPLAY_SINGLE_BUFFER_MODE=1")
+    # stb_truetype's rasterizer asserts (then would return NULL
+    # gracefully) when its edge allocation fails: under PSRAM
+    # pressure that assert rebooted the Picco mid-manga-open
+    # (Harry 2026-12-23, stbtt__new_active z != NULL). A missing
+    # glyph beats a crash; the code after the assert handles NULL.
+    target_compile_definitions(${freeink_lib} PRIVATE "STBTT_assert(x)=((void)0)")
     # Muse's CJK font is LVGL's format: the e-ink UI reads it with LVGL's font
     # types only (eink/lvgl_font/lvgl.h), not LVGL.
     set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES

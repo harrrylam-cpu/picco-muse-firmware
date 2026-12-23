@@ -3010,6 +3010,115 @@ esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray,
     return err;
 }
 
+#define PICCO_STRIP_MALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
+#include "picco_manga_strip.h"
+
+typedef struct {
+    FILE *file;
+    picco_strip_t strip;
+    uint8_t *rows;      /* one MCU strip of gray, gw x 16 */
+    int gw, gh;
+    int strip_top;      /* source row rows[0] holds, -1 = empty */
+    bool bad;
+} jpg_bw1_ctx_t;
+
+static size_t jpg_bw1_in(JDEC *jd, uint8_t *buf, size_t n)
+{
+    jpg_bw1_ctx_t *c = (jpg_bw1_ctx_t *)jd->device;
+    if (!buf) return fseek(c->file, (long)n, SEEK_CUR) == 0 ? n : 0;
+    return fread(buf, 1, n, c->file);
+}
+
+static void jpg_bw1_flush(jpg_bw1_ctx_t *c)
+{
+    if (c->strip_top < 0) return;
+    int rows = c->gh - c->strip_top;
+    if (rows > 16) rows = 16;
+    if (rows > 0) picco_strip_rows(&c->strip, c->rows, c->gw,
+                                   c->strip_top, rows);
+    c->strip_top = -1;
+}
+
+static UINT jpg_bw1_out(JDEC *jd, void *bitmap, JRECT *rect)
+{
+    jpg_bw1_ctx_t *c = (jpg_bw1_ctx_t *)jd->device;
+    const uint8_t *px = (const uint8_t *)bitmap;   /* RGB888 */
+    int top = (rect->top / 16) * 16;
+    if (c->strip_top >= 0 && top != c->strip_top) jpg_bw1_flush(c);
+    if (c->strip_top < 0) {
+        c->strip_top = top;
+        memset(c->rows, 0xFF, (size_t)c->gw * 16);
+    }
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+        int ry = y - top;
+        for (int x = rect->left; x <= rect->right; ++x, px += 3) {
+            if (ry < 0 || ry >= 16 || x < 0 || x >= c->gw) continue;
+            c->rows[ry * c->gw + x] =
+                (uint8_t)((px[0] * 77 + px[1] * 150 + px[2] * 29) >> 8);
+        }
+    }
+    return 1;
+}
+
+esp_err_t picco_fmt_jpeg_file_bw1(const char *path, uint8_t *bw1)
+{
+    if (!path || !bw1) return ESP_ERR_INVALID_ARG;
+    FILE *f = fopen(path, "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    /* EXIF orientation lives in the head; rotated pages need the
+     * gray path's reorientation, so refuse them here. */
+    uint8_t *head = (uint8_t *)heap_caps_malloc(32768, MALLOC_CAP_SPIRAM);
+    if (!head) { fclose(f); return ESP_ERR_NO_MEM; }
+    size_t hn = fread(head, 1, 32768, f);
+    bool jpeg = hn >= 2 && head[0] == 0xFF && head[1] == 0xD8;
+    int ori = jpeg ? picco_jpeg_exif_orientation(head, hn) : 1;
+    free(head);
+    if (!jpeg) { fclose(f); return ESP_ERR_NOT_SUPPORTED; }
+    if (ori > 1) { fclose(f); return ESP_ERR_NOT_SUPPORTED; }
+    fseek(f, 0, SEEK_SET);
+    const size_t pool_sz = 32 * 1024;
+    void *pool = heap_caps_malloc(pool_sz,
+                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!pool)
+        pool = heap_caps_malloc(pool_sz,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pool) { fclose(f); return ESP_ERR_NO_MEM; }
+    jpg_bw1_ctx_t ctx = {.file = f, .strip_top = -1};
+    JDEC jd;
+    esp_err_t err = ESP_FAIL;
+    if (jd_prepare(&jd, jpg_bw1_in, pool, pool_sz, &ctx) != JDR_OK) {
+        err = ESP_ERR_NOT_SUPPORTED;   /* progressive etc: gray path */
+    } else if (jd.width > jd.height * 12 / 10) {
+        err = ESP_ERR_NOT_SUPPORTED;   /* landscape spread: gray rotates */
+    } else {
+        uint8_t scale = 0;
+        while (scale < 3 &&
+               ((jd.width >> (scale + 1)) >= PAGE_W &&
+                (jd.height >> (scale + 1)) >= PAGE_W))
+            scale++;
+        while (scale < 3 && (jd.width >> scale) > 2048) scale++;
+        ctx.gw = jd.width >> scale;
+        ctx.gh = jd.height >> scale;
+        ctx.rows = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * 16,
+                                               MALLOC_CAP_SPIRAM);
+        if (!ctx.rows || ctx.gw <= 0 || ctx.gh <= 0) {
+            err = ESP_ERR_NO_MEM;
+        } else if (!picco_strip_init(&ctx.strip, bw1, ctx.gw, ctx.gh)) {
+            err = ESP_ERR_NO_MEM;
+        } else {
+            if (jd_decomp(&jd, jpg_bw1_out, scale) == JDR_OK) {
+                jpg_bw1_flush(&ctx);
+                err = picco_strip_finish(&ctx.strip) ? ESP_OK : ESP_FAIL;
+            }
+            picco_strip_free(&ctx.strip);
+        }
+        free(ctx.rows);
+    }
+    free(pool);
+    fclose(f);
+    return err;
+}
+
 esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)
 {
     if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;

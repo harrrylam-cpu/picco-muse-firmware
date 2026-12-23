@@ -4676,6 +4676,12 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
             }
         }
         manga_cache_unlock();
+        /* The chapter grid's cover thumbs stay resident in the
+         * reader (~2.6K each; 89 chapters ~= 237K) and starve
+         * page decode (Harry 2026-12-23: ~135K PSRAM free, every
+         * page NO_MEM). Pages outrank covers: drop them, the
+         * grid re-decodes on return. */
+        clear_thumbs();
         for (int attempt = 0; attempt < 4 && err == ESP_ERR_NO_MEM;
              ++attempt) {
             if (attempt) vTaskDelay(pdMS_TO_TICKS(400));

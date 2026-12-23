@@ -100,6 +100,11 @@ esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, i
 esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H);
 /* JPEG streamed from SD (no whole-file copy). Baseline only. */
 esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray, int W, int H);
+/* JPEG streamed from SD straight into a 480x800 bw1 bitmap, strip
+ * by strip: no gray page buffer, no whole file, no full decode
+ * buffer (tens of KB total). ESP_ERR_NOT_SUPPORTED for landscape
+ * spreads / EXIF-rotated pages: caller falls back to gray. */
+esp_err_t picco_fmt_jpeg_file_bw1(const char *path, uint8_t *bw1);
 esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H);
 
 /* CBZ comic/manga archives */

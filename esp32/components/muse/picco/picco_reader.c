@@ -2135,6 +2135,21 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
 {
     if (page_idx < 0 || page_idx >= s_manga_count || !bw1) return ESP_ERR_INVALID_ARG;
     if (make_current) s_manga_idx = page_idx;
+    if (cx < 0 && !s_cbz_mode && s_manga_pages) {
+        /* Fit render of a folder JPEG: strip-decode straight to
+         * bw1 (tens of KB) instead of gray 384K + whole file +
+         * decode buffer. At manga-open PSRAM free can be ~135K
+         * and every page died ESP_ERR_NO_MEM (Harry 2026-12-23,
+         * Gantz E). Landscape/EXIF/progressive refuse and fall
+         * through to the gray path below. */
+        const char *path = s_manga_pages[page_idx].path;
+        const char *dot = strrchr(path, '.');
+        if (dot && (strcasecmp(dot, ".jpg") == 0 ||
+                    strcasecmp(dot, ".jpeg") == 0)) {
+            esp_err_t serr = picco_fmt_jpeg_file_bw1(path, bw1);
+            if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
+        }
+    }
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     int16_t *e1 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
