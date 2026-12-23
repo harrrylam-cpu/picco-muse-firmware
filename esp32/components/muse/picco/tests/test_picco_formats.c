@@ -433,6 +433,19 @@ int main(void)
         assert(picco_jpeg_exif_orientation(jpg_base, sizeof(jpg_base)) == 1);
         assert(picco_jpeg_exif_orientation(NULL, 0) == 1);
         assert(picco_jpeg_exif_orientation(exif_le, 10) == 1);   /* truncated */
+        /* Hostile IFD offsets: near 4 GB the old ifd + 2 guard
+         * wrapped on the ESP32's 32-bit size_t and the count read
+         * landed before the buffer; past-the-end offsets likewise. */
+        uint8_t exif_bad[sizeof(exif_le)];
+        memcpy(exif_bad, exif_le, sizeof(exif_le));
+        exif_bad[16] = 0xFF; exif_bad[17] = 0xFF;
+        exif_bad[18] = 0xFF; exif_bad[19] = 0xFF;   /* IFD @ 0xFFFFFFFF */
+        assert(picco_jpeg_exif_orientation(exif_bad, sizeof(exif_bad)) == 1);
+        exif_bad[16] = 0xFE;                        /* IFD @ 0xFFFFFFFE */
+        assert(picco_jpeg_exif_orientation(exif_bad, sizeof(exif_bad)) == 1);
+        exif_bad[16] = 200; exif_bad[17] = 0;
+        exif_bad[18] = 0; exif_bad[19] = 0;         /* IFD past segment */
+        assert(picco_jpeg_exif_orientation(exif_bad, sizeof(exif_bad)) == 1);
     }
 
     /* <pre> verse/code: line breaks and indent survive conversion,

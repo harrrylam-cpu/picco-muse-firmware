@@ -788,7 +788,10 @@ static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
                                    ((uint32_t)(p)[2] << 8) | (uint32_t)(p)[3]))
             if (EX16(t + 2) != 42) return 1;
             size_t ifd = EX32(t + 4);
-            if (ifd + 2 > tn) return 1;
+            /* Subtraction form: on the ESP32's 32-bit size_t an IFD
+             * offset near 4 GB wrapped ifd + 2 past this guard and
+             * the count read landed before the buffer. */
+            if (ifd > tn || tn - ifd < 2) return 1;
             unsigned count = EX16(t + ifd);
             for (unsigned k = 0; k < count; k++) {
                 size_t e = ifd + 2 + (size_t)k * 12;
