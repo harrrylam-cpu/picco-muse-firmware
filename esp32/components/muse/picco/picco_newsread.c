@@ -623,13 +623,17 @@ static void undelete_impl(const char *rel_path, bool exact_only)
             if (drop) changed = true;
             else fputs(line, o);
         }
+        /* SD hiccup mid-read: swapping in the truncated rewrite
+         * would drop later deleted-records and sync would
+         * resurrect them (same guard as load()/gone_refresh). */
+        bool read_ok = !ferror(f);
         fclose(f);
         bool write_ok = !ferror(o);
         if (fclose(o) != 0) write_ok = false;
-        if (changed && write_ok) {
+        if (changed && read_ok && write_ok) {
             if (!swap_in(tmp, files[i])) remove(tmp);
         } else {
-            remove(tmp);   /* keep original list on any write failure */
+            remove(tmp);   /* keep original list on any read/write failure */
         }
         /* invalidate cached copy */
         free(s_lists[i].buf);
