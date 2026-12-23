@@ -297,35 +297,56 @@ const char *picco_comics_source_name(int src)
     return picco_comics_feed_name(src - 2);
 }
 
+/* Cap one whole query param ("?width=2800" / "&quality=100") at
+ * max, rewritten right-aligned in place so length never grows.
+ * A name inside another param ("maxwidth=") or in the path
+ * ("width=2800-strip.jpg") is not the optimizer param: rewriting
+ * it mangled the URL while the real width stayed 2800. */
+static void cap_query_param(char *url, const char *name, long max)
+{
+    size_t nlen = strlen(name);
+    for (char *p = strstr(url, name); p; p = strstr(p + nlen, name)) {
+        if (p == url || (p[-1] != '?' && p[-1] != '&')) continue;
+        char *d = p + nlen;
+        if (*d < '0' || *d > '9') continue;
+        long v = 0;
+        char *e = d;
+        while (*e >= '0' && *e <= '9') {
+            if (v < 100000) v = v * 10 + (*e - '0');   /* no overflow */
+            e++;
+        }
+        if (v > max) {
+            char digits[16];
+            int nd = (int)(e - d);
+            int md = snprintf(digits, sizeof(digits), "%ld", max);
+            for (int i = 0; i < nd; i++)
+                d[i] = i < nd - md ? '0' : digits[i - (nd - md)];
+        }
+        break;
+    }
+}
+
 void picco_comics_img_url_fix(char *url, size_t cap)
 {
     if (!url || !cap) return;
-    if (strncmp(url, "http://", 7) == 0 && strlen(url) + 2 <= cap) {
+    /* Scheme is case-insensitive: "HTTP://..." is the same strip,
+     * and feed_img_ok would reject it as not-https. */
+    bool http = true;
+    for (int i = 0; i < 7; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != "http://"[i]) { http = false; break; }
+    }
+    if (http && strlen(url) + 2 <= cap) {
         memmove(url + 8, url + 7, strlen(url + 7) + 1);
         memcpy(url, "https://", 8);
     }
     /* Optimizer params (GoComics/Wix): Picco is 480 wide, zoom 2x.
      * width=2800&quality=85 strips (Garfield) wasted bandwidth and
-     * decode RAM; cap at 720 / q70 in place, same length. */
-    for (char *w = strstr(url, "width="); w; w = strstr(w + 6, "width=")) {
-        char *d = w + 6;
-        if (*d < '0' || *d > '9') continue;
-        long v = 0;
-        char *e = d;
-        while (*e >= '0' && *e <= '9') { v = v * 10 + (*e - '0'); e++; }
-        if (v > 720) {
-            /* Rewrite right-aligned so length never grows. */
-            const char *cap = "720";
-            int nd = (int)(e - d);
-            for (int i = 0; i < nd; i++)
-                d[i] = i < nd - 3 ? '0' : cap[i - (nd - 3)];
-        }
-        break;
-    }
-    char *q = strstr(url, "quality=");
-    if (q && q[8] >= '0' && q[8] <= '9' && q[9] >= '0' && q[9] <= '9' &&
-        (q[8] - '0') * 10 + (q[9] - '0') > 70)
-        memcpy(q + 8, "70", 2);
+     * decode RAM; cap at 720 / q70 in place, same length.
+     * quality=100 is three digits and slipped the old cap. */
+    cap_query_param(url, "width=", 720);
+    cap_query_param(url, "quality=", 70);
     char *a;
     while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
         memmove(a, a + 9, strlen(a + 9) + 1);

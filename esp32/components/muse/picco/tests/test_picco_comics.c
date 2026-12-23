@@ -513,6 +513,34 @@ int main(void)
         picco_comics_img_url_fix(url, sizeof(url));
         CHECK(strstr(url, "width=0720") != NULL);
         CHECK(strstr(url, "quality=70") != NULL);
+        /* quality=100 is three digits: the two-digit check let
+         * it through uncapped. Only whole query params rewrite:
+         * "maxwidth=" / a path "width=" must not eat the cap (or
+         * be mangled) while the real width= stays 2800. An
+         * uppercase HTTP scheme upgrades like lowercase. */
+        strcpy(url, "https://featureassets.gocomics.com/assets/x"
+                    "?optimizer=image&width=2800&quality=100");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "quality=070") != NULL);
+        strcpy(url, "https://example.com/a.jpg"
+                    "?maxwidth=2800&width=2800&quality=85");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "maxwidth=2800") != NULL);
+        CHECK(strstr(url, "&width=0720") != NULL);
+        strcpy(url, "https://example.com/width=2800-strip.jpg");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strcmp(url,
+                     "https://example.com/width=2800-strip.jpg") == 0);
+        strcpy(url, "HTTP://example.com/strip.jpg");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strcmp(url, "https://example.com/strip.jpg") == 0);
+        /* A hostile digit run must not overflow the value. */
+        strcpy(url, "https://example.com/a.jpg?width="
+                    "99999999999999999999999999&quality="
+                    "99999999999999999999999999");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "width=00000000000000000000000720") != NULL);
+        CHECK(strstr(url, "quality=00000000000000000000000070") != NULL);
     }
 
     /* Transparent GIF (100x100, left black, right transparent)
