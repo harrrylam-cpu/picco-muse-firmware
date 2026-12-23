@@ -188,6 +188,21 @@ int main(void)
     assert(!picco_manga_same_stem(NULL, "01.png"));
     assert(!picco_manga_same_stem("/a/01", "/a/01.png"));
 
+    /* CBZ grouping also folds exact/case-variant duplicate entry
+     * names (a re-zipped archive holding 01.jpg twice, or 02.JPG
+     * beside 02.jpg): same-stem alone let both copies through as
+     * two pages back to back. Different chapters/pages stay apart. */
+    assert(picco_cbz_same_page("01.jpg", "01.jpg"));
+    assert(picco_cbz_same_page("02.JPG", "02.jpg"));
+    assert(picco_cbz_same_page("ch1/01.jpg", "ch1/01.JPG"));
+    assert(!picco_cbz_same_page("ch1/01.jpg", "CH1/01.jpg"));
+    assert(picco_cbz_same_page("01.jpg", "01.png"));
+    assert(!picco_cbz_same_page("ch1/01.jpg", "ch2/01.jpg"));
+    assert(!picco_cbz_same_page("01.jpg", "02.jpg"));
+    assert(!picco_cbz_same_page("01.jpg", "01a.jpg"));
+    assert(!picco_cbz_same_page("", ""));
+    assert(!picco_cbz_same_page(NULL, "01.jpg"));
+
     /* Shelf counting mirrors that dedupe: stale 01.jpg beside
      * converted 01.png counts once, in either scan order, or a
      * finished chapter flips back to in-progress when touched. */

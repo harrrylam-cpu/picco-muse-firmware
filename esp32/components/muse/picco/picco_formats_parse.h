@@ -342,6 +342,37 @@ static inline bool picco_manga_same_stem(const char *a, const char *b)
     return *ea != *eb;
 }
 
+/* CBZ grouping for the same dedupe: an archive, unlike a folder,
+ * can hold the exact same entry name twice (re-zipped chapter, a
+ * fixed page appended without removing the corrupt original) or
+ * case variants side by side (02.JPG beside 02.jpg). Same-stem
+ * alone requires differing extensions, so both copies survived as
+ * two pages back to back, inflating the count and shifting resume.
+ * Exact name equality is the same page slot; case variants count
+ * only within the same directory (exact), so chapters whose
+ * folders differ only by case are not merged. */
+static inline bool picco_cbz_same_page(const char *a, const char *b)
+{
+    if (!a || !b || !a[0] || !b[0]) return false;
+    if (picco_manga_same_stem(a, b)) return true;
+    const char *ba = a, *bb = b;
+    for (const char *p = a; *p; p++)
+        if (*p == '/') ba = p + 1;
+    for (const char *p = b; *p; p++)
+        if (*p == '/') bb = p + 1;
+    if ((size_t)(ba - a) != (size_t)(bb - b) ||
+        memcmp(a, b, (size_t)(ba - a)) != 0)
+        return false;
+    while (*ba && *bb) {
+        char ca = *ba, cb = *bb;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+        ba++; bb++;
+    }
+    return *ba == *bb;
+}
+
 /* Shelf page counting must mirror the reader's same-stem dedupe or
  * the denominator lies: a stale 01.jpg beside converted 01.png is
  * one page in the reader, so counting both inflated in-progress

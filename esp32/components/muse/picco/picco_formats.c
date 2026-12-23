@@ -2152,15 +2152,17 @@ esp_err_t picco_cbz_open(const char *path)
      * beside a converted/baseline 01.png): sync conversion never
      * reaches inside a CBZ, and Harry hit both copies back to back
      * in a folder chapter (2026-12-20). Same-stem neighbours are
-     * one page: extract only the duplicate candidates, keep the
-     * first decodable, drop the rest before the cap counts them. */
+     * one page, and so are exact/case-variant duplicate entry
+     * names a re-zipped archive can hold (picco_cbz_same_page):
+     * extract only the duplicate candidates, keep the first
+     * decodable, drop the rest before the cap counts them. */
     {
         int out = 0;
         for (int i = 0; i < s_cbz_count; ) {
             int j = i + 1;
             while (j < s_cbz_count &&
-                   picco_manga_same_stem(s_cbz.ents[s_cbz_pages[i]].name,
-                                         s_cbz.ents[s_cbz_pages[j]].name))
+                   picco_cbz_same_page(s_cbz.ents[s_cbz_pages[i]].name,
+                                       s_cbz.ents[s_cbz_pages[j]].name))
                 j++;
             if (j == i + 1) {
                 s_cbz_pages[out++] = s_cbz_pages[i];
