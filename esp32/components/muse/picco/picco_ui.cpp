@@ -6636,7 +6636,9 @@ static void md_worker(void *arg)
                    (size_t)n * sizeof(picco_md_series_t));
             s_md_series_count = n;
             s_md_list_scope = job->follows ? 2 : job->adult ? 1 : 0;
-            if (job->follows || job->browse_order[0])
+            /* Partial list (err set, n>0) shows now but must not
+             * overwrite the last-good SD cache. */
+            if (!err[0] && (job->follows || job->browse_order[0]))
                 md_list_cache_save(s_md_list_scope, tmp, n);
             if (n == 0)
                 strlcpy(s_md_status,

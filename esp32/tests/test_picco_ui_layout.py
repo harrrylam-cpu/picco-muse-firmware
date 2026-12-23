@@ -3117,6 +3117,13 @@ class MangaDexUnreachableTest(unittest.TestCase):
         self.assertIn("md_list_cache_load", UI)
         self.assertIn(".picco_state/md_list", UI)
 
+    def test_partial_list_never_overwrites_cache(self):
+        # picco_md_follows returns n>0 with err="Partial list..." when
+        # a later feed page drops; caching that partial would shrink
+        # the offline last-good Follows list permanently.
+        seg = UI.split("md_list_cache_save(s_md_list_scope")[0][-300:]
+        self.assertIn("!err[0]", seg)
+
     def test_chip_labels_fit(self):
         presets = UI.split("MD_PRESETS[15]")[1][:900]
         labels = re.findall(r'\{"([^"]+)",', presets)
