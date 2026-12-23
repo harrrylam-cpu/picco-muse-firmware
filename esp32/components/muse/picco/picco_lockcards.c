@@ -258,9 +258,14 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
     while (len && src[0] == '*') { src++; len--; }
     if (cap == 0) return 0;
     size_t n = len < cap - 1 ? len : cap - 1;
+    /* Truncation is the copy not fitting, not the final length:
+     * the sanitizer below also shortens (a control/invalid byte
+     * at either end trims away), and that must not trigger the
+     * mid-word cut and eat the headline's last word. */
+    bool truncated = n < len;
     memcpy(out, src, n);
     out[n] = '\0';
-    if (n < len) {   /* don't end on a split UTF-8 sequence */
+    if (truncated) {   /* don't end on a split UTF-8 sequence */
         n = utf8_fit_len(out, n);
         out[n] = '\0';
     }
@@ -280,7 +285,7 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
         n -= lead;
     }
     /* A truncated headline should not end mid-word if it can help it. */
-    if (n < len) {
+    if (truncated) {
         char *sp = strrchr(out, ' ');
         if (sp && sp > out + 20) *sp = '\0';
     }

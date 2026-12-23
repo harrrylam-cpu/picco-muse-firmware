@@ -169,6 +169,21 @@ int main(void)
                                out, sizeof(out)));
     CHECK(strchr(out, '\xe9') == NULL);
     CHECK(strstr(out, "society opens today") != NULL);
+    /* A control/invalid byte at either end is trimmed by the
+     * sanitizer; that shortening is not truncation, so the
+     * mid-word cut must not eat the headline's last word. */
+    CHECK(picco_lock_headline(
+        "\x01Vancouver council approves housing plan today\n- Vote\n",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Vancouver council approves housing plan today") == 0);
+    CHECK(picco_lock_headline(
+        "Vancouver council approves housing plan today\x01\n- Vote\n",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Vancouver council approves housing plan today") == 0);
+    CHECK(picco_lock_headline(
+        "\xe9Vancouver council approves housing plan today\n- Vote\n",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Vancouver council approves housing plan today") == 0);
 
     /* OPTIONS headline is content, not the marker block. */
     CHECK(picco_lock_headline(
