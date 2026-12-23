@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +51,19 @@ void picco_heavy_release(picco_heavy_t who);
  * back). True only if `from` currently owns it. */
 bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to);
 picco_heavy_t picco_heavy_owner(void);
+/* A claim older than 180 s is stale for every owner except Sync
+ * and Update (legitimately long): a worker that hung in TLS must
+ * not block Reddit/books-adjacent jobs forever (Harry
+ * 2026-12-22 basics trio). picco_heavy_owner() expires stale
+ * claims on device; pure helper so host tests pin the rule. */
+static inline bool picco_heavy_stale(picco_heavy_t who,
+                                     int64_t claimed_us, int64_t now_us)
+{
+    if (who == PICCO_HEAVY_NONE || who == PICCO_HEAVY_SYNC ||
+        who == PICCO_HEAVY_OTA || claimed_us <= 0)
+        return false;
+    return now_us - claimed_us > 180000000LL;
+}
 const char *picco_heavy_name(picco_heavy_t who);
 
 #ifdef __cplusplus

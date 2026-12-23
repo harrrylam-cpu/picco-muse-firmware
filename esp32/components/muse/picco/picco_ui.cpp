@@ -272,6 +272,7 @@ enum HubPage {
     HUB_PACKS,     /* Card Pack Ripping landscape (Play + Apps) */
     HUB_CALC,      /* Calculator + units (Play + Apps) */
     HUB_WIFI,      /* Wi-Fi stats/speed/heatmap (Play + Apps) */
+    HUB_TODDLER,   /* Toddler category: 30 tiny games (Play) */
 };
 
 enum KbTarget {
@@ -1185,6 +1186,8 @@ static bool reddit_comments_view(void)
 }
 static bool s_reddit_from_reddit = false;   /* Code.gs Reddit vs Lemmy */
 static volatile bool s_reddit_busy = false;
+static int64_t s_reddit_started_us = 0;
+static volatile int s_reddit_gen = 0;  /* hung-worker watchdog */
 static char s_reddit_status[128] = "Loading posts...";
 static char s_reddit_shown_sub[24] = "";  /* sub the list belongs to */
 static int s_reddit_shown_mode = -1;
@@ -2259,6 +2262,11 @@ static int64_t s_words_blink_next_us = 0;
 static void open_words(void);
 static void words_action(int row);   /* ROW_BASE rows, page-checked */
 static void words_save_stars(void);
+static void open_toddler(void);
+static void toddler_action(int row);
+static void toddler_grid_action(int idx);
+static bool toddler_tick(void);
+static void render_toddler(Screen &screen);
 
 /* Cantonese lessons: logic in picco_cantonese.c; this page owns the
  * view (home / lesson / tone guide), the celebrate clock and the
@@ -4419,7 +4427,7 @@ static bool s_rmenu = false;       /* the in-book menu (swipe down from the top)
 static void apply_orientation(void)
 {
     set_landscape(((s_landscape_read && s_page == HUB_TEXT_READ) ||
-                   s_page == HUB_WORDS) &&
+                   (s_page == HUB_WORDS || s_page == HUB_TODDLER)) &&
                   !s_rmenu && !s_quick && !s_endcard);
 }
 static int64_t s_hint_until_us = 0;   /* "how to turn pages" shows until then */
@@ -4831,9 +4839,11 @@ struct OpenJob {
     bool zoom_dropped;
     bool restored;         /* sibling probe failed, original back */
     volatile bool cancelled;
+    int gen;               /* hung-worker watchdog generation */
 };
 static volatile bool s_open_busy = false;
 static volatile bool s_open_done = false;
+static volatile int s_open_gen = 0;
 static OpenJob *s_open_job = nullptr;              /* worker's job */
 static OpenJob *volatile s_open_queued = nullptr;  /* latest tap */
 static int64_t s_open_started_us = 0;   /* display job's tap time */
@@ -5025,8 +5035,10 @@ static void open_job_run(OpenJob *job)
 
 static void open_worker(void *arg)
 {
-    open_job_run((OpenJob *)arg);
-    s_open_done = true;   /* publish last; hub_tick picks it up */
+    OpenJob *job = (OpenJob *)arg;
+    open_job_run(job);
+    if (job->gen == s_open_gen)
+        s_open_done = true;   /* publish last; hub_tick picks it up */
     request_draw();
     picco_task_exit();   /* PSRAM-stack task: see manga_prefetch_task */
 }
@@ -5043,6 +5055,24 @@ static bool start_open_job(OpenJob *job)
      * decodes until finish_async_open. */
     s_covers_paused = true;
     cover_queue_purge();
+    /* Hung open watchdog (Harry 2026-12-22: "Books dont work /
+     * Still"): a worker stuck in SD/zip left s_open_busy set and
+     * every later book/manga tap queued behind it forever. After
+     * 90 s abandon it: generation guard stops its late finish
+     * from landing, its PSRAM job is leaked on purpose (the
+     * worker may still write it), and this tap opens fresh. */
+    if (s_open_busy && s_open_job &&
+        esp_timer_get_time() - s_open_job->started_us > 90000000LL) {
+        ESP_LOGW("picco.hub", "open hung >90s (%s): abandoning",
+                 s_open_job->path);
+        s_open_job->cancelled = true;
+        s_open_gen = s_open_gen + 1;
+        s_open_job = nullptr;
+        s_open_busy = false;
+        s_open_done = false;
+        open_job_free(s_open_queued);
+        s_open_queued = nullptr;
+    }
     picco_open_request_t act = picco_open_request_action(
         s_open_busy, open_job_same(s_open_job, job),
         open_job_same(s_open_queued, job));
@@ -5076,6 +5106,7 @@ static bool start_open_job(OpenJob *job)
         return true;
     }
     s_open_job = job;
+    job->gen = s_open_gen;
     s_open_done = false;
     s_open_busy = true;
     if (!picco_task_spawn(open_worker, "picco_open", 16384, job, 3)) {
@@ -7260,10 +7291,12 @@ static void comic_turn(int dir)
  * shown image. Turning pages within the list never refetches it. */
 struct RedditJob { int mode; bool fetch_list; bool append;
                    int comments_offset;   /* >=0: comments batch */
-                   bool auto_comments; }; /* prefetch: stay on page */
+                   bool auto_comments;    /* prefetch: stay on page */
+                   int gen; };
 static void reddit_worker(void *arg)
 {
     RedditJob *job = static_cast<RedditJob *>(arg);
+    int gen = job->gen;
     int mode = job->mode;
     bool fetch_list = job->fetch_list;
     bool append = job->append;
@@ -7626,8 +7659,10 @@ static void reddit_worker(void *arg)
                  s_reddit_from_reddit ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count,
                  s_reddit_detail ? "" : ", tap a headline");
-    picco_heavy_release(PICCO_HEAVY_REDDIT);
-    s_reddit_busy = false;
+    if (gen == s_reddit_gen) {
+        picco_heavy_release(PICCO_HEAVY_REDDIT);
+        s_reddit_busy = false;
+    }
     request_draw();
     /* Harry left Reddit mid-fetch (Back to picker / Home): the
      * queued turn/advance must not open posts behind his back. */
@@ -7691,8 +7726,19 @@ static void start_reddit_job(bool fetch_list, bool append,
                              int comments_offset, bool auto_comments)
 {
     if (s_reddit_busy) {
-        if (!auto_comments) toast("Still loading posts");
-        return;
+        /* Hung fetch watchdog (Harry 2026-12-22: "Reddit app
+         * doesnt work"): a worker stuck in TLS left busy set
+         * forever and every tap said "Still loading". After
+         * 120 s the job is abandoned (generation guard stops
+         * its late clear from killing the new job). */
+        if (esp_timer_get_time() - s_reddit_started_us < 120000000LL) {
+            if (!auto_comments) toast("Still loading posts");
+            return;
+        }
+        ESP_LOGW("picco.hub", "reddit fetch hung >120s: abandoning");
+        s_reddit_gen = s_reddit_gen + 1;
+        s_reddit_busy = false;
+        picco_heavy_release(PICCO_HEAVY_REDDIT);
     }
     if (auto_comments && heavy_busy_what()) return;   /* quiet */
     if (!heavy_gate("Reddit")) return;
@@ -7713,8 +7759,10 @@ static void start_reddit_job(bool fetch_list, bool append,
     strlcpy(s_reddit_job_sub, reddit_sub_name(),
             sizeof(s_reddit_job_sub));
     auto *job = new RedditJob{s_reddit_mode, fetch_list, append,
-                              comments_offset, auto_comments};
+                              comments_offset, auto_comments,
+                              s_reddit_gen};
     s_reddit_busy = true;
+    s_reddit_started_us = esp_timer_get_time();
     if (!auto_comments)
     strlcpy(s_reddit_status,
             comments_offset >= 0 ? "Loading comments..."
@@ -10997,6 +11045,7 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "calc") == 0) { open_calc(); return true; }
     if (builtin && strcmp(s_apps[i].type, "wifistats") == 0) { open_wifi_stats(); return true; }
     if (builtin && strcmp(s_apps[i].type, "words") == 0) { open_words(); return true; }
+    if (builtin && strcmp(s_apps[i].type, "toddler") == 0) { open_toddler(); return true; }
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
     if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return true; }
@@ -11257,6 +11306,7 @@ static const uint8_t *app_icon_for(const char *type)
     if (strcmp(type, "calc") == 0) return PICCO_ICON_CALC;
     if (strcmp(type, "wifistats") == 0) return PICCO_ICON_WIFI;
     if (strcmp(type, "words") == 0) return PICCO_ICON_G_WORDS;
+    if (strcmp(type, "toddler") == 0) return PICCO_ICON_G_TODDLER;
     if (strcmp(type, "cantonese") == 0) return PICCO_ICON_G_CANTONESE;
     if (strcmp(type, "lock") == 0) return PICCO_ICON_LOCK;
     if (strcmp(type, "stocks") == 0) return PICCO_ICON_STOCKS;
@@ -12293,6 +12343,7 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
     if (s_page == HUB_CALC) { calc_action(row); return; }
     if (s_page == HUB_WIFI) { wifi_action(row); return; }
     if (s_page == HUB_WORDS) { words_action(row); return; }
+    if (s_page == HUB_TODDLER) { toddler_action(row); return; }
     if (s_page == HUB_CANTONESE) { cantonese_action(row); return; }
     if (s_page == HUB_LOCK || s_page == HUB_SLEEP) { lock_action(row); return; }
     if (s_page == HUB_STOCKS) { stocks_action(row); return; }
@@ -12489,6 +12540,10 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
 {
     if (s_page == HUB_PLAY) {
         play_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE), false);
+        return;
+    }
+    if (s_page == HUB_TODDLER) {
+        toddler_grid_action((int)(ev.action - ACT_PICCO_APP_GRID_BASE));
         return;
     }
     if (s_page == HUB_LOCK && s_lock_edit) {
@@ -18690,7 +18745,7 @@ struct HubRow { const char *type; const char *name; const char *sub; };
 /* Play grows with every game Harry picks: rows page 7 at a time
  * (140 + 7*76 ends 664, Prev/Next footer under), most-used order
  * across all pages. Rows 0..6 games, 7 Prev, 8 Next. */
-#define PLAY_ROW_COUNT 48
+#define PLAY_ROW_COUNT 49
 #define PLAY_PER_PAGE 16  /* 4x4 icon grid (Harry) */
 static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"tetris", "Tetris", "Landscape blocks"},
@@ -18741,6 +18796,7 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"stocks", "Stocks", "Paper trading, top 50"},
     {"calc", "Calculator", "Units, tip, split"},
     {"wifistats", "Wi-Fi", "Speed, scan, heatmap"},
+    {"toddler", "Toddler", "30 tiny games"},
 };
 static bool play_type_known(const char *type)
 {
@@ -18749,7 +18805,7 @@ static bool play_type_known(const char *type)
         if (strcmp(type, PLAY_ROWS[i].type) == 0) return true;
     return false;
 }
-static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47};
+static int s_play_order[PLAY_ROW_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48};
 static int s_play_page = 0;
 static int s_play_focus = 0, s_photos_focus = 0, s_journal_focus = 0;
 static int &hub_focus_ref(void) { return s_page == HUB_PLAY ? s_play_focus : s_page == HUB_PHOTOS ? s_photos_focus : s_journal_focus; }
@@ -19013,6 +19069,10 @@ static bool hub_open_child(const char *type)
     if (strcmp(type, "words") == 0) {
         hub_child_used(type, "Words", HUB_PLAY, "play", "Play");
         open_words(); return true;
+    }
+    if (strcmp(type, "toddler") == 0) {
+        hub_child_used(type, "Toddler", HUB_PLAY, "play", "Play");
+        open_toddler(); return true;
     }
     if (strcmp(type, "cantonese") == 0) {
         hub_child_used(type, "Cantonese", HUB_PLAY, "play", "Play");
@@ -21367,7 +21427,7 @@ static bool quick_allowed(void)
 {
     switch (s_page) {
     case HUB_BOOT: case HUB_SLEEP: case HUB_SAFE: case HUB_KEYBOARD:
-    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_STREET: case HUB_COURT: case HUB_PACKS: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_CANTONESE: case HUB_LOCK:
+    case HUB_TETRIS: case HUB_HOP: case HUB_MINE: case HUB_2048: case HUB_SOL: case HUB_CHESS: case HUB_CHECKERS: case HUB_C4: case HUB_TTT: case HUB_WD: case HUB_XW: case HUB_SUD: case HUB_HM: case HUB_MM: case HUB_CLIMB: case HUB_BUBBLE: case HUB_BOMBER: case HUB_BIG2: case HUB_MJ: case HUB_EST: case HUB_REV: case HUB_M3: case HUB_PIANO: case HUB_BC: case HUB_TG: case HUB_SLIDE: case HUB_BLK: case HUB_PENT: case HUB_HU: case HUB_SPIRE: case HUB_PIPE: case HUB_FLOW: case HUB_WT: case HUB_BRAIN: case HUB_HEX: case HUB_FACTORY: case HUB_STREET: case HUB_COURT: case HUB_PACKS: case HUB_CASINO: case HUB_BJ: case HUB_VP: case HUB_HE: case HUB_SL: case HUB_RO: case HUB_BA: case HUB_CR: case HUB_KN: case HUB_BG: case HUB_SC: case HUB_WORDS: case HUB_TODDLER: case HUB_CANTONESE: case HUB_LOCK:
     case HUB_SAYS: case HUB_PUZZLE: case HUB_DRAW:
     case HUB_OPENING: /* games/typing/boot only: CC everywhere else */
         return false;
@@ -48901,6 +48961,716 @@ static void render_words(Screen &screen)
                        Color::DarkGray);
 }
 
+
+/* ─── Toddler category: 30 tiny games (Harry 2026-12-22) ─────────
+ * "The toddler games were a hit... at least 12... maybe make 30
+ * different ones... in its own category." One landscape page:
+ * a 4x3 big-tile category grid (paged), then each game full
+ * screen with dash, a huge prompt and 3 huge choices (or a tap
+ * sequence / free-play pads). No fail state: wrong taps wiggle
+ * and mark tried, right taps celebrate with stars, then a fresh
+ * round deals itself. Repeatable learning, tap only, Back goes
+ * game -> category -> Play, Home exits. Animation is vector
+ * shapes on the hub tick (bounce/wiggle/burst/bob), no assets. */
+#define TOD_COUNT 30
+#define TOD_PER_PAGE 12
+struct TodGame { const char *name; int kind; };  /* 0 quiz 1 seq 2 free 3 tap */
+static const TodGame TOD_GAMES[TOD_COUNT] = {
+    {"Shapes",0},{"Colours",0},{"Count Stars",0},{"Big or Small",0},
+    {"Same One",0},{"Animals",0},{"Letters",0},{"Numbers",0},
+    {"Follow Dash",0},{"Pop Bubbles",1},{"Sort by Size",1},
+    {"Copy Pattern",0},{"Fruits",0},{"Vehicles",0},{"Body Parts",0},
+    {"Weather",0},{"Up or Down",0},{"In or Out",0},{"More or Less",0},
+    {"First or Last",0},{"Feelings",0},{"Music Notes",1},{"Drums",2},
+    {"Piano Keys",2},{"Peekaboo",3},{"Hide and Seek",0},
+    {"Feed Dash",0},{"Day or Night",0},{"Shadows",0},{"Connect Dots",1},
+};
+static int s_tod_game = -1;      /* -1 = category grid */
+static int s_tod_page = 0;
+static int s_tod_target = 0, s_tod_choices[3] = {0,1,2};
+static int s_tod_answer = 0, s_tod_tried = 0, s_tod_stars = 0;
+static int s_tod_anim = 0, s_tod_frame = 0, s_tod_wiggle = -1;
+static int s_tod_progress = 0, s_tod_mask = 0, s_tod_round = 0;
+static int s_tod_pat[3][3] = {{0,1,0},{1,0,1},{2,2,0}};
+static uint32_t s_tod_rng = 0xB0015u;
+static int64_t s_tod_next_us = 0;
+static int tod_rand(int n)
+{
+    s_tod_rng ^= s_tod_rng << 13; s_tod_rng ^= s_tod_rng >> 17;
+    s_tod_rng ^= s_tod_rng << 5;
+    return n > 0 ? (int)(s_tod_rng % (uint32_t)n) : 0;
+}
+static void tod_shuffle3(void)
+{
+    for (int i = 2; i > 0; i--) {
+        int j = tod_rand(i + 1);
+        int v = s_tod_choices[i]; s_tod_choices[i] = s_tod_choices[j];
+        s_tod_choices[j] = v;
+    }
+    for (int i = 0; i < 3; i++)
+        if (s_tod_choices[i] == s_tod_target) s_tod_answer = i;
+}
+static void tod_deal_pool(int pool)
+{
+    s_tod_target = tod_rand(pool);
+    int a = tod_rand(pool - 1); if (a >= s_tod_target) a++;
+    int b = tod_rand(pool - 2);
+    if (b >= (s_tod_target < a ? s_tod_target : a)) b++;
+    if (b >= (s_tod_target < a ? a : s_tod_target)) b++;
+    s_tod_choices[0] = s_tod_target; s_tod_choices[1] = a;
+    s_tod_choices[2] = b;
+    tod_shuffle3();
+}
+static void tod_deal(void)
+{
+    s_tod_tried = 0; s_tod_progress = 0; s_tod_mask = 0;
+    s_tod_anim = 0; s_tod_wiggle = -1; s_tod_round++;
+    switch (s_tod_game) {
+    case 0: case 1: tod_deal_pool(6); break;
+    case 2: tod_deal_pool(5); s_tod_target++; /* counts 1..5 */
+        for (int i = 0; i < 3; i++) s_tod_choices[i]++;
+        break;
+    case 3: s_tod_target = tod_rand(2);      /* 0 big, 1 small */
+        s_tod_choices[0] = 0; s_tod_choices[1] = 1; s_tod_choices[2] = 2;
+        tod_shuffle3();
+        for (int i = 0; i < 3; i++)
+            if (s_tod_choices[i] == (s_tod_target ? 0 : 2)) s_tod_answer = i;
+        break;
+    case 4: tod_deal_pool(6); break;         /* same shape */
+    case 5: case 28: tod_deal_pool(10); break;
+    case 6: tod_deal_pool(26); break;
+    case 7: tod_deal_pool(10); s_tod_target++;
+        for (int i = 0; i < 3; i++) s_tod_choices[i]++;
+        break;
+    case 8: case 25: s_tod_target = tod_rand(3);
+        s_tod_choices[0] = 0; s_tod_choices[1] = 1; s_tod_choices[2] = 2;
+        s_tod_answer = s_tod_target; break;
+    case 10: s_tod_choices[0] = 0; s_tod_choices[1] = 1;
+        s_tod_choices[2] = 2; tod_shuffle3(); break;
+    case 11: {
+        for (int i = 0; i < 3; i++) s_tod_pat[0][i] = tod_rand(4);
+        for (int c = 1; c < 3; c++) {
+            for (int i = 0; i < 3; i++) s_tod_pat[c][i] = s_tod_pat[0][i];
+            int at = tod_rand(3);
+            s_tod_pat[c][at] = (s_tod_pat[c][at] + 1 + tod_rand(3)) % 4;
+        }
+        s_tod_target = 0;
+        s_tod_choices[0] = 0; s_tod_choices[1] = 1; s_tod_choices[2] = 2;
+        tod_shuffle3(); break; }
+    case 12: case 26: tod_deal_pool(6); break;
+    case 13: case 14: tod_deal_pool(4); break;
+    case 15: tod_deal_pool(5); break;
+    case 16: tod_deal_pool(4); break;
+    case 17: s_tod_target = tod_rand(3);
+        s_tod_choices[0] = 0; s_tod_choices[1] = 1; s_tod_choices[2] = 2;
+        tod_shuffle3(); break;
+    case 18: s_tod_target = tod_rand(2);     /* 0 more, 1 less */
+        tod_deal_pool(5);
+        for (int i = 0; i < 3; i++) s_tod_choices[i] += 1;
+        s_tod_answer = 0;
+        for (int i = 1; i < 3; i++)
+            if (s_tod_target ? s_tod_choices[i] < s_tod_choices[s_tod_answer]
+                             : s_tod_choices[i] > s_tod_choices[s_tod_answer])
+                s_tod_answer = i;
+        break;
+    case 19: s_tod_target = tod_rand(2);     /* 0 first, 1 last */
+        tod_deal_pool(10);
+        s_tod_answer = s_tod_target ? 2 : 0; break;
+    case 20: tod_deal_pool(4); break;
+    case 27: tod_deal_pool(3); break;
+    default: break;                          /* seq/free/tap */
+    }
+}
+static void open_toddler(void)
+{
+    s_tod_game = -1;
+    s_tod_rng ^= (uint32_t)esp_timer_get_time();
+    if (!s_tod_rng) s_tod_rng = 0xB0015u;
+    s_tod_next_us = esp_timer_get_time() + 700000;
+    enter_page(HUB_TODDLER);
+}
+static void tod_celebrate(void)
+{
+    s_tod_stars++;
+    s_tod_anim = 1; s_tod_frame = 0;
+    s_tod_next_us = esp_timer_get_time() + 380000;
+    pet_frame_advance();
+    request_draw();
+}
+static void toddler_action(int row)
+{
+    if (s_page != HUB_TODDLER) return;
+    if (s_tod_game < 0) {                    /* category grid */
+        if (row == 7 && s_tod_page > 0) { s_tod_page--; request_draw(); }
+        else if (row == 8 &&
+                 (s_tod_page + 1) * TOD_PER_PAGE < TOD_COUNT) {
+            s_tod_page++; request_draw();
+        }
+        return;
+    }
+    if (row == 9) { tod_deal(); request_draw(); return; }  /* parent: next */
+    if (s_tod_anim == 1) return;
+    int kind = TOD_GAMES[s_tod_game].kind;
+    if (kind == 3) {                         /* peekaboo */
+        if (s_tod_progress == 0) {
+            s_tod_progress = 1; request_draw();
+        } else tod_celebrate();
+        return;
+    }
+    if (kind == 2) {                         /* drums / piano free play */
+        int pads = s_tod_game == 22 ? 3 : 5;
+        if (row >= 1 && row <= pads) {
+            s_tod_mask = row - 1;
+            s_tod_progress++;
+            s_tod_anim = 2; s_tod_wiggle = row - 1; s_tod_frame = 0;
+            s_tod_next_us = esp_timer_get_time() + 300000;
+            if (s_tod_progress % 10 == 0) tod_celebrate();
+            else request_draw();
+        }
+        return;
+    }
+    if (s_tod_game == 9) {                   /* pop bubbles: any order */
+        if (row >= 1 && row <= 6 && !(s_tod_mask & (1 << (row - 1)))) {
+            s_tod_mask |= 1 << (row - 1);
+            s_tod_progress++;
+            s_tod_anim = 2; s_tod_wiggle = row - 1; s_tod_frame = 0;
+            s_tod_next_us = esp_timer_get_time() + 300000;
+            if (s_tod_progress >= 6) tod_celebrate();
+            else request_draw();
+        }
+        return;
+    }
+    if (s_tod_game == 10) {                  /* sort: smallest first */
+        if (row >= 1 && row <= 3 &&
+            s_tod_choices[row - 1] == s_tod_progress) {
+            s_tod_mask |= 1 << (row - 1);
+            s_tod_progress++;
+            if (s_tod_progress >= 3) tod_celebrate();
+            else request_draw();
+        } else if (row >= 1 && row <= 3) {
+            s_tod_anim = 2; s_tod_wiggle = row - 1; s_tod_frame = 0;
+            s_tod_next_us = esp_timer_get_time() + 380000;
+            request_draw();
+        }
+        return;
+    }
+    if (s_tod_game == 21 || s_tod_game == 29) {  /* notes / dots in order */
+        int total = s_tod_game == 21 ? 4 : 5;
+        if (row >= 1 && row <= total && row - 1 == s_tod_progress) {
+            s_tod_progress++;
+            if (s_tod_progress >= total) tod_celebrate();
+            else request_draw();
+        } else if (row >= 1 && row <= total) {
+            s_tod_anim = 2; s_tod_wiggle = row - 1; s_tod_frame = 0;
+            s_tod_next_us = esp_timer_get_time() + 380000;
+            request_draw();
+        }
+        return;
+    }
+    /* Quiz games: 3 huge choices, no fail state. Feed Dash (26)
+     * accepts any food. */
+    if (row >= 1 && row <= 3) {
+        if (s_tod_game == 26 || row - 1 == s_tod_answer) {
+            s_tod_answer = row - 1;
+            tod_celebrate();
+        } else if (!(s_tod_tried & (1 << (row - 1)))) {
+            s_tod_tried |= 1 << (row - 1);
+            s_tod_anim = 2; s_tod_wiggle = row - 1; s_tod_frame = 0;
+            s_tod_next_us = esp_timer_get_time() + 380000;
+            pet_frame_advance();
+            request_draw();
+        }
+    }
+}
+static void toddler_grid_action(int idx)
+{
+    if (s_page != HUB_TODDLER || s_tod_game >= 0) return;
+    int g = s_tod_page * TOD_PER_PAGE + idx;
+    if (g < 0 || g >= TOD_COUNT) return;
+    s_tod_game = g;
+    tod_deal();
+    request_draw();
+}
+static bool toddler_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now < s_tod_next_us) return false;
+    if (s_tod_anim) {
+        s_tod_next_us = now + 380000;
+        s_tod_frame++;
+        pet_frame_advance();
+        int frames = s_tod_anim == 1 ? 4 : 3;
+        if (s_tod_frame >= frames) {
+            bool celebrate = s_tod_anim == 1;
+            s_tod_anim = 0; s_tod_wiggle = -1;
+            if (celebrate && TOD_GAMES[s_tod_game].kind != 2) tod_deal();
+            if (celebrate && TOD_GAMES[s_tod_game].kind == 2)
+                s_tod_progress = 0;
+        }
+        return true;
+    }
+    /* Gentle idle bob so the screen feels alive for a toddler. */
+    s_tod_next_us = now + 700000;
+    s_tod_frame++;
+    return true;
+}
+static const char *const TOD_SHAPES[6] =
+    {"CIRCLE","SQUARE","TRIANGLE","STAR","HEART","DIAMOND"};
+static const char *const TOD_SHADES[6] =
+    {"BLACK","DARK GRAY","LIGHT GRAY","WHITE","STRIPES","DOTS"};
+static const int TOD_ANIMALS[10] = {0,1,2,3,4,5,6,7,8,9};
+static const int TOD_FRUITS[6] = {10,11,16,17,13,12};
+static const char *const TOD_BODY[4] = {"EYE","NOSE","MOUTH","EAR"};
+static const char *const TOD_FEEL[4] = {"HAPPY","SAD","SLEEPY","SURPRISED"};
+static void tod_draw_shape(Screen &screen, int shape, int x, int y, int s,
+                           Color c)
+{
+    WordPic p{screen, x, y, s};
+    switch (shape % 6) {
+    case 0: p.disc(50, 50, 40, c); break;
+    case 1: p.box(14, 14, 72, 72, c, 8); break;
+    case 2: p.tri(50, 10, 84, 78, c, true); break;
+    case 3: p.tri(50, 4, 34, 38, c, true); p.box(8, 36, 84, 20, c, 6);
+        p.tri(30, 56, 34, 40, c); p.tri(70, 56, 34, 40, c); break;
+    case 4: p.disc(32, 36, 22, c); p.disc(68, 36, 22, c);
+        p.tri(50, 44, 76, 52, c); break;
+    default: p.tri(50, 6, 76, 44, c, true); p.tri(50, 50, 76, 44, c);
+        break;
+    }
+}
+static void tod_draw_face(Screen &screen, int feel, int x, int y, int s)
+{
+    WordPic p{screen, x, y, s};
+    p.disc(50, 50, 42, Color::White);
+    p.ring(8, 8, 84, 84, Color::Black, 5, 42);
+    if (feel == 2) {                         /* sleepy: closed eyes */
+        p.line(26, 42, 40, 42, Color::Black, 6);
+        p.line(60, 42, 74, 42, Color::Black, 6);
+        p.disc(50, 68, 8, Color::Black);
+    } else {
+        p.eyes(50, 40, 16, Color::Black);
+        if (feel == 0) { p.line(32, 62, 50, 76, Color::Black, 6);
+                         p.line(50, 76, 68, 62, Color::Black, 6); }
+        else if (feel == 1) { p.line(32, 78, 50, 64, Color::Black, 6);
+                              p.line(50, 64, 68, 78, Color::Black, 6); }
+        else p.disc(50, 70, 11, Color::Black);   /* surprised O */
+    }
+}
+static void tod_draw_choice(Screen &screen, int game, int v,
+                            int x, int y, int s)
+{
+    WordPic p{screen, x, y, s};
+    const Color B = Color::Black, W = Color::White;
+    const Color DG = Color::DarkGray, LG = Color::LightGray;
+    char buf[8];
+    switch (game) {
+    case 0: case 4: tod_draw_shape(screen, v, x, y, s, B); break;
+    case 1:
+        if (v == 0) p.disc(50, 50, 40, B);
+        else if (v == 1) p.disc(50, 50, 40, DG);
+        else if (v == 2) p.disc(50, 50, 40, LG);
+        else if (v == 3) { p.disc(50, 50, 40, W);
+                           p.ring(10, 10, 80, 80, B, 5, 40); }
+        else if (v == 4) { p.disc(50, 50, 40, W);
+            p.ring(10, 10, 80, 80, B, 4, 40);
+            for (int i = 0; i < 4; i++) p.box(16, 26 + i * 16, 68, 7, B); }
+        else { p.disc(50, 50, 40, W); p.ring(10, 10, 80, 80, B, 4, 40);
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
+                p.disc(30 + i * 20, 30 + j * 20, 6, B); }
+        break;
+    case 2: case 18:                         /* count of stars/dots */
+        for (int i = 0; i < v && i < 5; i++) {
+            static const int8_t POS[5][2] =
+                {{50,26},{26,52},{74,52},{38,80},{64,80}};
+            if (game == 2)
+                words_star(screen, x + POS[i][0] * s / 100,
+                           y + POS[i][1] * s / 100, s / 6, true);
+            else p.disc(POS[i][0], POS[i][1], 13, B);
+        }
+        break;
+    case 3: case 10: {                       /* sizes 0 small..2 big */
+        int sz = s * (v + 1) / 3;
+        tod_draw_shape(screen, 3, x + (s - sz) / 2,
+                       y + (s - sz) / 2, sz, B);
+        break; }
+    case 5: draw_word_pic(screen, TOD_ANIMALS[v % 10], x, y, s); break;
+    case 6: buf[0] = (char)('A' + v % 26); buf[1] = '\0';
+        words_big_text(screen, x + s / 2, y + s / 4, s / 22 + 4, buf);
+        break;
+    case 7: snprintf(buf, sizeof(buf), "%d", v);
+        words_big_text(screen, x + s / 2, y + s / 4, s / 22 + 4, buf);
+        break;
+    case 8: draw_dash_cute(screen, x + s / 8, y + s / 8, s / 13,
+                           PET_HAPPY); break;
+    case 11: for (int i = 0; i < 3; i++)
+            tod_draw_shape(screen, s_tod_pat[v % 3][i],
+                           x + i * s / 3, y + s / 4, s / 3, B);
+        break;
+    case 12: case 26: draw_word_pic(screen, TOD_FRUITS[v % 6], x, y, s);
+        break;
+    case 13:
+        if (v == 0) draw_word_pic(screen, PICCO_WORD_PIC_CAR, x, y, s);
+        else if (v == 1) draw_word_pic(screen, PICCO_WORD_PIC_BOAT, x, y, s);
+        else if (v == 2) {                   /* bus */
+            p.box(8, 22, 84, 52, B, 10);
+            for (int i = 0; i < 3; i++) p.box(16 + i * 24, 32, 18, 18, W);
+            p.disc(28, 78, 11, B); p.disc(72, 78, 11, B);
+            p.disc(28, 78, 5, W); p.disc(72, 78, 5, W);
+        } else {                             /* train */
+            p.box(10, 30, 58, 44, B, 8); p.box(68, 44, 22, 30, DG, 6);
+            p.box(18, 14, 14, 18, B); p.box(18, 40, 20, 18, W);
+            p.disc(26, 80, 10, B); p.disc(56, 80, 10, B);
+            p.disc(80, 80, 10, B); p.line(4, 94, 96, 94, B, 5);
+        }
+        break;
+    case 14:
+        if (v == 0) { p.oval(50, 50, 42, 26, W);
+                      p.ring(8, 24, 84, 52, B, 5, 26);
+                      p.disc(50, 50, 16, B); p.disc(56, 44, 5, W); }
+        else if (v == 1) { p.tri(50, 16, 44, 62, B, true);
+                           p.disc(38, 80, 8, B); p.disc(62, 80, 8, B); }
+        else if (v == 2) { p.oval(50, 54, 40, 24, B);
+                           p.box(18, 42, 64, 10, W); }
+        else { p.oval(50, 50, 30, 42, LG); p.ring(20, 8, 60, 84, B, 5, 30);
+               p.oval(50, 52, 15, 26, W); }
+        break;
+    case 15:
+        if (v == 0) draw_word_pic(screen, PICCO_WORD_PIC_SUN, x, y, s);
+        else if (v == 1) draw_word_pic(screen, PICCO_WORD_PIC_RAIN, x, y, s);
+        else if (v == 2) draw_word_pic(screen, PICCO_WORD_PIC_SNOW, x, y, s);
+        else if (v == 3) { p.disc(34, 56, 22, DG); p.disc(58, 44, 28, DG);
+                           p.disc(78, 58, 19, DG); p.box(14, 56, 80, 24, DG, 12); }
+        else draw_word_pic(screen, PICCO_WORD_PIC_MOON, x, y, s);
+        break;
+    case 16: {                               /* arrows */
+        static const int8_t A[4][4] = {{50,12,50,80},{50,88,50,20},
+                                       {12,50,80,50},{88,50,20,50}};
+        p.line(A[v % 4][0], A[v % 4][1], A[v % 4][2], A[v % 4][3], B, 11);
+        int hx = A[v % 4][2], hy = A[v % 4][3];
+        p.disc(hx, hy, 15, B);
+        break; }
+    case 17:                                 /* in / out / on */
+        p.box(24, 44, 52, 44, W); p.ring(24, 44, 52, 44, B, 6);
+        if (v == 0) p.disc(50, 64, 15, B);
+        else if (v == 1) p.disc(50, 22, 15, B);
+        else p.disc(50, 36, 15, B);
+        break;
+    case 19: draw_word_pic(screen, TOD_ANIMALS[v % 10], x, y, s); break;
+    case 20: tod_draw_face(screen, v, x, y, s); break;
+    case 25:                                 /* bush */
+        p.disc(32, 62, 26, DG); p.disc(56, 48, 30, B);
+        p.disc(76, 64, 22, DG); p.box(10, 62, 82, 26, B, 12);
+        break;
+    case 27:
+        draw_word_pic(screen, v == 0 ? PICCO_WORD_PIC_SUN
+                        : v == 1 ? PICCO_WORD_PIC_MOON
+                                 : PICCO_WORD_PIC_STAR, x, y, s);
+        break;
+    case 28:                                 /* shadow card */
+        p.box(4, 4, 92, 92, B, 14);
+        draw_word_pic(screen, TOD_ANIMALS[v % 10],
+                      x + s / 10, y + s / 10, s * 4 / 5);
+        break;
+    default: tod_draw_shape(screen, v, x, y, s, B); break;
+    }
+}
+static void tod_prompt(char *buf, size_t cap)
+{
+    int g = s_tod_game, t = s_tod_target;
+    switch (g) {
+    case 0: snprintf(buf, cap, "Tap the %s!", TOD_SHAPES[t % 6]); break;
+    case 1: snprintf(buf, cap, "Tap %s!", TOD_SHADES[t % 6]); break;
+    case 2: snprintf(buf, cap, "Tap %d stars!", t); break;
+    case 3: strlcpy(buf, t ? "Tap the SMALL one!" : "Tap the BIG one!", cap);
+        break;
+    case 4: snprintf(buf, cap, "Find the same %s!", TOD_SHAPES[t % 6]);
+        break;
+    case 5: case 28:
+        snprintf(buf, cap, "Tap the %s!",
+                 picco_words_text(TOD_ANIMALS[t % 10])); break;
+    case 6: snprintf(buf, cap, "Tap the letter %c!", 'A' + t % 26); break;
+    case 7: snprintf(buf, cap, "Tap number %d!", t); break;
+    case 8: strlcpy(buf, "Tap dash! Where did he go?", cap); break;
+    case 9: strlcpy(buf, "Pop all the bubbles!", cap); break;
+    case 10: strlcpy(buf, "Tap smallest to biggest!", cap); break;
+    case 11: strlcpy(buf, "Copy the pattern!", cap); break;
+    case 12: snprintf(buf, cap, "Tap the %s!",
+                      picco_words_text(TOD_FRUITS[t % 6])); break;
+    case 13: { static const char *const V[4] =
+                   {"CAR","BOAT","BUS","TRAIN"};
+               snprintf(buf, cap, "Tap the %s!", V[t % 4]); break; }
+    case 14: snprintf(buf, cap, "Tap the %s!", TOD_BODY[t % 4]); break;
+    case 15: { static const char *const V[5] =
+                   {"SUN","RAIN","SNOW","CLOUD","MOON"};
+               snprintf(buf, cap, "Tap the %s!", V[t % 5]); break; }
+    case 16: { static const char *const V[4] =
+                   {"UP","DOWN","LEFT","RIGHT"};
+               snprintf(buf, cap, "Which way is %s?", V[t % 4]); break; }
+    case 17: { static const char *const V[3] = {"IN","OUT","ON"};
+               snprintf(buf, cap, "Ball is %s the box!", V[t % 3]); break; }
+    case 18: strlcpy(buf, t ? "Tap LESS dots!" : "Tap MORE dots!", cap);
+        break;
+    case 19: strlcpy(buf, t ? "Tap the LAST one!" : "Tap the FIRST one!",
+                     cap); break;
+    case 20: snprintf(buf, cap, "Tap the %s face!", TOD_FEEL[t % 4]);
+        break;
+    case 21: strlcpy(buf, "Tap the notes: DO RE MI FA!", cap); break;
+    case 22: strlcpy(buf, "Bang the drums!", cap); break;
+    case 23: strlcpy(buf, "Play the piano!", cap); break;
+    case 24: strlcpy(buf, s_tod_progress ? "Tap to peek!" : "Where is dash?",
+                     cap); break;
+    case 25: strlcpy(buf, "Dash is hiding! Find him!", cap); break;
+    case 26: strlcpy(buf, "Feed dash something yummy!", cap); break;
+    case 27: { static const char *const V[3] = {"SUN","MOON","STAR"};
+               snprintf(buf, cap, "Tap the %s!", V[t % 3]); break; }
+    case 29: strlcpy(buf, "Tap the dots in order!", cap); break;
+    default: strlcpy(buf, "Tap one!", cap); break;
+    }
+}
+static void render_toddler(Screen &screen)
+{
+    auto &t = screen.frame().target();
+    t.fill(Rect{0, 0, (int16_t)g_w, (int16_t)g_h}, Paint::solid(Color::White));
+    t.fill(Rect{0, 55, (int16_t)g_w, 2}, Paint::solid(Color::Black));
+    draw_back_home(screen);
+    bool celebrate = s_tod_anim == 1;
+    if (s_tod_game < 0) {
+        draw_text_centered(g_w / 2, 16, FONT_M20, "Toddler");
+        words_star(screen, 34, 80, 16, true);
+        char num[24];
+        snprintf(num, sizeof(num), "%d", s_tod_stars);
+        draw_text(58, 66, FONT_M28, num);
+        draw_dash_cute(screen, g_w - 110,
+                       62 + (s_tod_frame % 2 ? -4 : 0), 6, PET_HAPPY);
+        const int cols = 4, gap = 12, top = 112;
+        const int tw = (g_w - 28 - (cols - 1) * gap) / cols;
+        const int th = 104;
+        for (int k = 0; k < TOD_PER_PAGE; k++) {
+            int g = s_tod_page * TOD_PER_PAGE + k;
+            if (g >= TOD_COUNT) break;
+            Rect r{(int16_t)(14 + (k % cols) * (tw + gap)),
+                   (int16_t)(top + (k / cols) * (th + gap)),
+                   (int16_t)tw, (int16_t)th};
+            t.stroke(r, Paint::solid(Color::Black), 3, 16);
+            int bob = (s_tod_frame + k) % 2 ? -3 : 0;
+            tod_draw_choice(screen, g, g % 4, r.x + tw / 2 - 30,
+                            r.y + 6 + bob, 60);
+            draw_text_centered(r.x + tw / 2, r.y + th - 28, FONT_M16,
+                               TOD_GAMES[g].name);
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                ACT_PICCO_APP_GRID_BASE + k));
+        }
+        int pages = (TOD_COUNT + TOD_PER_PAGE - 1) / TOD_PER_PAGE;
+        draw_button(screen, Rect{14, 462 - 44, 170, 44}, "< More games",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 7),
+                    s_tod_page > 0);
+        draw_button(screen, Rect{(int16_t)(g_w - 184), 462 - 44, 170, 44},
+                    "More games >",
+                    (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8),
+                    s_tod_page < pages - 1);
+        char pg[16];
+        snprintf(pg, sizeof(pg), "%d / %d", s_tod_page + 1, pages);
+        draw_text_centered(g_w / 2, 462 - 34, FONT_M16, pg,
+                           Color::DarkGray);
+        return;
+    }
+    draw_text_centered(g_w / 2, 16, FONT_M20, TOD_GAMES[s_tod_game].name);
+    words_star(screen, 34, 80, 16, true);
+    char num[24];
+    snprintf(num, sizeof(num), "%d", s_tod_stars);
+    draw_text(58, 66, FONT_M28, num);
+    int bounce = celebrate ? (s_tod_frame % 2 ? -10 : 0)
+                           : (s_tod_frame % 2 ? -4 : 0);
+    draw_dash_cute(screen, 24, 100 + bounce, 9,
+                   celebrate ? PET_HAPPY : PET_IDLE);
+    char say[64];
+    if (celebrate) {
+        static const char *const YAY[4] =
+            {"YAY!","GREAT!","WOW!","HOORAY!"};
+        strlcpy(say, YAY[s_tod_stars & 3], sizeof(say));
+    } else if (s_tod_anim == 2 && TOD_GAMES[s_tod_game].kind == 0) {
+        strlcpy(say, "Try again!", sizeof(say));
+    } else tod_prompt(say, sizeof(say));
+    Rect bubble{150, 96, (int16_t)(g_w - 166), 92};
+    t.stroke(bubble, Paint::solid(Color::Black), 3, 20);
+    t.fill(Rect{138, 132, 16, 10}, Paint::solid(Color::Black));
+    draw_wrapped(bubble.x + 18, bubble.y + 16, bubble.width - 36,
+                 FONT_M28, say, 2, 6, true);
+    if (celebrate)
+        for (int i = 0; i < 8; i++) {
+            static const int16_t B[8][2] = {{70,220},{730,220},{60,360},
+                {740,360},{200,440},{600,440},{400,215},{400,445}};
+            if ((i + s_tod_frame) % 2 == 0)
+                words_star(screen, B[i][0], B[i][1], 20, true);
+        }
+    int g = s_tod_game;
+    if (g == 11) {                           /* pattern to copy, on top */
+        for (int i = 0; i < 3; i++)
+            tod_draw_shape(screen, s_tod_pat[0][i], 310 + i * 64, 196, 56,
+                           Color::Black);
+    }
+    if (g == 24) {                           /* peekaboo */
+        screen.frame().hit(Rect{0, 60, (int16_t)g_w, (int16_t)(g_h - 60)},
+                           (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 0));
+        if (s_tod_progress == 0) {
+            t.fill(Rect{300, 210, 200, 230}, Paint::solid(Color::DarkGray), 24);
+            for (int i = 0; i < 5; i++)
+                t.fill(Rect{(int16_t)(322 + i * 40), 210, 14, 230},
+                       Paint::solid(Color::Black));
+            words_big_text(screen, 400, 300, 10, "?");
+        } else {
+            draw_dash_cute(screen, 330, 220 + bounce, 12, PET_HAPPY);
+            words_big_text(screen, 400, 420, 7, "PEEKABOO!");
+        }
+        return;
+    }
+    if (g == 9) {                            /* bubbles */
+        for (int i = 0; i < 6; i++) {
+            int cx = 140 + (i % 3) * 260, cy = 270 + (i / 3) * 130;
+            int bob = ((s_tod_frame + i) % 2 ? -8 : 0);
+            Rect r{(int16_t)(cx - 105), (int16_t)(cy - 62),
+                   210, 124};
+            if (s_tod_mask & (1 << i)) {
+                words_star(screen, cx, cy, 24, true);
+            } else {
+                WordPic p{screen, cx - 55, cy - 55 + bob, 110};
+                p.disc(50, 50, 44, Color::White);
+                p.ring(6, 6, 88, 88, Color::Black, 5, 44);
+                p.disc(34, 34, 10, Color::LightGray);
+            }
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                ACT_PICCO_ROW_BASE + 1 + i));
+        }
+        return;
+    }
+    if (g == 21 || g == 29) {                /* notes / connect dots */
+        int total = g == 21 ? 4 : 5;
+        static const int16_t POS[5][2] =
+            {{120,380},{270,290},{420,350},{570,250},{700,330}};
+        for (int i = 0; i < total; i++) {
+            int cx = g == 21 ? 140 + i * 175 : POS[i][0];
+            int cy = g == 21 ? 390 - i * 55 : POS[i][1];
+            if (i > 0 && i <= s_tod_progress) {
+                int px = g == 21 ? 140 + (i - 1) * 175 : POS[i - 1][0];
+                int py = g == 21 ? 390 - (i - 1) * 55 : POS[i - 1][1];
+                WordPic lp{screen, 0, 0, 100};
+                (void)lp;
+                int steps = 24;
+                for (int k = 0; k <= steps; k++) {
+                    int lx = px + (cx - px) * k / steps;
+                    int ly = py + (cy - py) * k / steps;
+                    t.fill(Rect{(int16_t)(lx - 4), (int16_t)(ly - 4), 8, 8},
+                           Paint::solid(Color::Black), 4);
+                }
+            }
+            bool done = i < s_tod_progress;
+            bool next = i == s_tod_progress;
+            int r = next ? 52 + (s_tod_frame % 2 ? 6 : 0) : 46;
+            t.fill(Rect{(int16_t)(cx - r), (int16_t)(cy - r),
+                        (int16_t)(2 * r), (int16_t)(2 * r)},
+                   Paint::solid(done ? Color::Black : Color::White),
+                   (uint8_t)r);
+            t.stroke(Rect{(int16_t)(cx - r), (int16_t)(cy - r),
+                          (int16_t)(2 * r), (int16_t)(2 * r)},
+                     Paint::solid(Color::Black), 4, (uint8_t)r);
+            char nb[8];
+            if (g == 21) {
+                static const char *const NOTE[4] = {"DO","RE","MI","FA"};
+                strlcpy(nb, NOTE[i], sizeof(nb));
+            } else snprintf(nb, sizeof(nb), "%d", i + 1);
+            draw_text_centered(cx, cy - 14, FONT_M28, nb,
+                               done ? Color::White : Color::Black);
+            screen.frame().hit(
+                Rect{(int16_t)(cx - 80), (int16_t)(cy - 80), 160, 160},
+                (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
+        }
+        return;
+    }
+    if (g == 22 || g == 23) {                /* drums / piano pads */
+        int pads = g == 22 ? 3 : 5;
+        int pw = (g_w - 32 - (pads - 1) * 14) / pads;
+        for (int i = 0; i < pads; i++) {
+            int x = 16 + i * (pw + 14);
+            bool hit = s_tod_anim == 2 && s_tod_wiggle == i;
+            Rect r{(int16_t)x, 240, (int16_t)pw, 200};
+            if (g == 22) {
+                WordPic p{screen, x + pw / 2 - 70, 250 + (hit ? 10 : 0),
+                          140};
+                p.disc(50, 42, 40, Color::White);
+                p.ring(10, 2, 80, 80, Color::Black, 6, 40);
+                p.box(14, 62, 72, 30, i == 1 ? Color::DarkGray
+                                             : Color::Black, 8);
+                p.line(18, 8, 42, 34, Color::Black, 7);
+                p.line(82, 8, 58, 34, Color::Black, 7);
+            } else {
+                t.fill(r, Paint::solid(hit ? Color::LightGray
+                                           : Color::White), 14);
+                t.stroke(r, Paint::solid(Color::Black), 4, 14);
+                static const char *const NOTE[5] =
+                    {"DO","RE","MI","FA","SOL"};
+                draw_text_centered(x + pw / 2, 390, FONT_M20, NOTE[i]);
+                if (hit) words_star(screen, x + pw / 2, 290, 24, true);
+            }
+            screen.frame().hit(r, (freeink::ui::ActionId)(
+                ACT_PICCO_ROW_BASE + 1 + i));
+        }
+        return;
+    }
+    /* Quiz choices: three huge cards. */
+    const int gap = 16, cy = g == 11 ? 268 : 226, ch = 200;
+    const int cw = (g_w - 32 - 2 * gap) / 3;
+    const int cx0 = (g_w - (3 * cw + 2 * gap)) / 2;
+    for (int i = 0; i < 3; i++) {
+        int cx = cx0 + i * (cw + gap);
+        int dx = (s_tod_anim == 2 && s_tod_wiggle == i)
+                     ? (s_tod_frame % 2 ? 8 : -8) : 0;
+        int dy = (celebrate && i == s_tod_answer)
+                     ? (s_tod_frame % 2 ? -10 : 0)
+                     : ((s_tod_frame + i) % 2 ? -3 : 0);
+        Rect card{(int16_t)(cx + dx), (int16_t)(cy + dy), (int16_t)cw,
+                  (int16_t)ch};
+        bool tried = (s_tod_tried & (1 << i)) != 0;
+        bool sorted = g == 10 && (s_tod_mask & (1 << i)) != 0;
+        if ((celebrate && i == s_tod_answer) || sorted)
+            t.fill(card, Paint::solid(Color::LightGray), 22);
+        t.stroke(card, Paint::solid(tried ? Color::LightGray
+                                          : Color::Black), 4, 22);
+        if (g == 8) {                        /* follow dash */
+            if (i == s_tod_answer)
+                draw_dash_cute(screen, cx + dx + cw / 2 - 55,
+                               cy + dy + 34, 10, PET_HAPPY);
+            else
+                words_star(screen, cx + dx + cw / 2, cy + dy + 96, 30,
+                           false);
+        } else if (g == 25) {                /* hide and seek */
+            tod_draw_choice(screen, g, s_tod_choices[i],
+                            cx + dx + (cw - 170) / 2, cy + dy + 28, 170);
+            if (i == s_tod_answer) {         /* dash ears peek out */
+                draw_dash_cute(screen, cx + dx + cw / 2 - 34,
+                               cy + dy + 2, 6, PET_IDLE);
+            }
+            if (celebrate && i == s_tod_answer)
+                draw_dash_cute(screen, cx + dx + cw / 2 - 55,
+                               cy + dy + 30, 10, PET_HAPPY);
+        } else {
+            tod_draw_choice(screen, g, s_tod_choices[i],
+                            cx + dx + (cw - 164) / 2, cy + dy + 18, 164);
+        }
+        if (tried) {
+            WordPic xp{screen, cx + dx + (cw - ch) / 2, cy + dy, ch};
+            xp.line(28, 28, 72, 72, Color::DarkGray, 7);
+            xp.line(72, 28, 28, 72, Color::DarkGray, 7);
+        }
+        if (celebrate && i == s_tod_answer)
+            words_star(screen, cx + dx + cw / 2, cy + dy + 26, 22, true);
+        screen.frame().hit(
+            Rect{(int16_t)(cx - 6), (int16_t)(cy - 12),
+                 (int16_t)(cw + 12), (int16_t)(g_h - cy + 12)},
+            (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1 + i));
+    }
+}
+
+
 /* ─── Cantonese lessons with dash ────────────────────────────────────────
  * Harry: "Duolingo style dash... to learn a language, Cantonese
  * please." Logic in picco_cantonese.c (50 items, learn -> quiz with
@@ -50138,6 +50908,12 @@ static void go_back(void)
      * these used to overshoot straight to Apps/Home. */
     if (s_page == HUB_DRAW && s_draw_gallery) {
         s_draw_gallery = false; request_draw(); return;
+    }
+    if (s_page == HUB_TODDLER && s_tod_game >= 0) {
+        s_tod_game = -1;   /* Back: game -> Toddler category */
+        s_tod_anim = 0;
+        request_draw();
+        return;
     }
     if (s_page == HUB_CANTONESE && s_can_view == 2) {
         /* Tone guide only: mid-lesson Back keeps the old Apps exit
@@ -52030,6 +52806,7 @@ void picco_hub_screen(Screen &screen)
     case HUB_CALC:       render_calc(screen); break;
     case HUB_WIFI:       render_wifi_stats(screen); break;
     case HUB_WORDS:      render_words(screen); break;
+    case HUB_TODDLER:    render_toddler(screen); break;
     case HUB_CANTONESE:  render_cantonese(screen); break;
     case HUB_LOCK:       render_lock(screen); break;
     case HUB_STOCKS:     render_stocks(screen); break;
@@ -52591,6 +53368,11 @@ static void apply_key(int key)
         if (key == PICCO_KEY_SELECT) sc_action(4);   /* reveal/buy */
         else if (key == PICCO_KEY_UP) sc_action(5);  /* price up */
         else sc_action(6);                           /* refill */
+        break;
+    case HUB_TODDLER:
+        /* Parent keys: side = new round / next page, Select = tap. */
+        if (key == PICCO_KEY_SELECT) toddler_action(0);
+        else toddler_action(9);
         break;
     case HUB_WORDS:
         /* Side buttons are the parent's next-card key; Select taps
@@ -53897,6 +54679,7 @@ static bool finish_async_open(void)
             s_open_queued = nullptr;
             open_job_free(job);
             s_open_job = next;
+            next->gen = s_open_gen;
             s_open_busy = true;
             if (picco_task_spawn(open_worker, "picco_open", 16384,
                                  next, 3)) {
@@ -54137,6 +54920,7 @@ static bool hub_tick_inner(void)
     if (s_active && s_page == HUB_KN && kn_tick()) return true;
     if (s_active && s_page == HUB_BG && bg_tick()) return true;
     if (s_active && s_page == HUB_WORDS && words_tick()) return true;
+    if (s_active && s_page == HUB_TODDLER && toddler_tick()) return true;
     if (s_active && s_page == HUB_CANTONESE && cantonese_tick()) return true;
     if (s_active && s_page == HUB_LOCK && lock_tick()) return true;
     if (s_active && s_page == HUB_STOCKS && stocks_tick()) return true;
@@ -54852,6 +55636,8 @@ void picco_hub_on_button(unsigned btn_mask)
     } else if (s_page == HUB_SC) {
         if (btn_mask & MUSE_BTN_UP) sc_action(5);        /* price */
         else if (btn_mask & MUSE_BTN_DOWN) sc_action(4); /* reveal */
+    } else if (s_page == HUB_TODDLER) {
+        if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) toddler_action(9);
     } else if (s_page == HUB_WORDS) {
         if (btn_mask & (MUSE_BTN_UP | MUSE_BTN_DOWN)) words_action(9);
     } else if (s_page == HUB_CANTONESE) {
@@ -55147,6 +55933,9 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     }
     case HUB_WORDS:
         words_action(0);   /* a swipe is a tap: celebrate / ignored */
+        return true;
+    case HUB_TODDLER:
+        toddler_action(0); /* toddler-proof: swipe never escapes */
         return true;
     case HUB_CANTONESE:
         cantonese_action(0);   /* a swipe presses the primary button */

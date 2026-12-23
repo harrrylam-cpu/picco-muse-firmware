@@ -70,6 +70,13 @@ int main(void)
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_STORE), "Store") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_PAIR), "Sign-in") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_LOGS), "Log upload") == 0);
+    /* Stale-claim rule: hung TLS owners expire, Sync/Update don't. */
+    assert(picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 181000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 179000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_SYNC, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_OTA, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_NONE, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_DASH, 0, 999000000LL));
     printf("test_picco_heavy: ok\n");
     return 0;
 }

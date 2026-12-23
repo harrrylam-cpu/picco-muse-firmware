@@ -1331,7 +1331,7 @@ class FontsLandscapeGamesTest(unittest.TestCase):
 
     def test_landscape_reader_only(self):
         self.assertIn('"Horizontal reading"', UI)
-        self.assertIn("s_page == HUB_WORDS) &&", UI)
+        self.assertIn("(s_page == HUB_WORDS || s_page == HUB_TODDLER)) &&", UI)
         self.assertIn("!s_rmenu && !s_quick && !s_endcard", UI)
         self.assertIn('"Sideways: on"', UI)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
@@ -2487,7 +2487,7 @@ class WeatherGraphTest(unittest.TestCase):
 class PlayGridTest(unittest.TestCase):
     def test_play_icon_grid_home_pin_light_settings(self):
         self.assertIn("#define PLAY_PER_PAGE 16", UI)
-        self.assertIn("#define PLAY_ROW_COUNT 48", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 49", UI)
         self.assertIn('"pet", "Dash"', UI)
         self.assertIn('"stocks", "Stocks"', UI)
         self.assertIn("HI_PLAY", UI)
@@ -2625,6 +2625,61 @@ class MangaSubfolderScrollTest(unittest.TestCase):
             "static void open_library(", 1)[0]
         self.assertIn("s_covers_paused = true", scan)
         self.assertIn("cover_queue_purge()", scan)
+
+
+class ToddlerCategoryTest(unittest.TestCase):
+    """Harry 2026-12-22: toddler games were a hit; 30 different
+    ones in their own category, big buttons, animated, repeatable."""
+
+    def test_thirty_games_own_category(self):
+        self.assertIn("#define TOD_COUNT 30", UI)
+        table = UI.split("TOD_GAMES[TOD_COUNT]", 1)[1].split("};", 1)[0]
+        names = re.findall(r'\{"([^"]+)",\d\}', table)
+        self.assertEqual(len(names), 30, names)
+        self.assertEqual(len(set(names)), 30)  # no repeating tiles
+        for want in ("Shapes", "Colours", "Count Stars", "Big or Small",
+                     "Same One", "Animals", "Letters", "Numbers",
+                     "Follow Dash", "Pop Bubbles", "Sort by Size",
+                     "Copy Pattern"):
+            self.assertIn(want, names)
+        # Own category entry in Play, dispatch + icon wired.
+        self.assertIn('{"toddler", "Toddler", "30 tiny games"}', UI)
+        self.assertIn('strcmp(type, "toddler") == 0', UI)
+        self.assertIn("open_toddler(); return true;", UI)
+        self.assertIn("PICCO_ICON_G_TODDLER", UI)
+        icons = (ROOT / "components/muse/picco/picco_icons.h").read_text()
+        self.assertIn("PICCO_ICON_G_TODDLER[128]", icons)
+
+    def test_big_targets_exit_repeat(self):
+        # Category: 4x3 tiles, obvious paging, grid action opens.
+        self.assertIn("#define TOD_PER_PAGE 12", UI)
+        self.assertIn("toddler_grid_action", UI)
+        self.assertIn("More games >", UI)
+        # Quiz cards are huge (200px tall, third of the screen).
+        self.assertIn("const int gap = 16, cy = g == 11 ? 268 : 226, ch = 200;", UI)
+        # Back: game -> category; celebrate deals a fresh round.
+        self.assertIn("Back: game -> Toddler category", UI)
+        self.assertIn("if (celebrate && TOD_GAMES[s_tod_game].kind != 2) tod_deal();", UI)
+        # No fail state: wrong taps only wiggle/mark tried.
+        self.assertIn("Try again!", UI)
+        self.assertIn("s_tod_tried |= 1 << (row - 1);", UI)
+        # Landscape like Words, tick animation, swipe cannot escape.
+        self.assertIn("s_page == HUB_TODDLER", UI)
+        self.assertIn("toddler_tick()) return true;", UI)
+        self.assertIn("toddler-proof: swipe never escapes", UI)
+
+
+class BasicsTrioWatchdogTest(unittest.TestCase):
+    """Harry 2026-12-22 21:39: Reddit + Books + manga all broken.
+    A hung worker/claim must never brick a basic app forever."""
+
+    def test_open_and_reddit_watchdogs(self):
+        self.assertIn("open hung >90s", UI)
+        self.assertIn("reddit fetch hung >120s", UI)
+        self.assertIn("job->gen == s_open_gen", UI)
+        self.assertIn("gen == s_reddit_gen", UI)
+        heavy = (ROOT / "components/muse/picco/picco_heavy.h").read_text()
+        self.assertIn("picco_heavy_stale", heavy)
 
 
 class MangaSiblingOrderTest(unittest.TestCase):
