@@ -53,7 +53,10 @@ static inline int picco_sleep_news_wake_minutes(bool plugged, int pct,
     if (plugged) return base_minutes < 60 ? base_minutes : 60;
     if (mv >= 3000 && mv < 3500) return 0;
     if (pct >= 0 && pct <= 50) return 0;   /* preservation first */
-    if (mv >= 3000 && mv < 3650)   /* voltage sagging: no quiet work */
+    if (pct >= 0 && mv >= 3000 && mv < 3650)
+        /* pct claims charge but voltage sags: rare check-in only.
+         * No pct: fall through, the voltage estimate below decides
+         * (<=3780 is preservation, not a check-in). */
         return base_minutes < 360 ? 360 : base_minutes;
     if (pct >= 0) return base_minutes < 60 ? base_minutes : 60;
     if (mv >= 3000) {              /* no pct: voltage estimate >50% */

@@ -55,6 +55,11 @@ int main(void)
     assert(picco_sleep_news_wake_minutes(false, -1, 4000, 360) == 60);
     assert(picco_sleep_news_wake_minutes(false, -1, 3820, 360) == 60);
     assert(picco_sleep_news_wake_minutes(false, -1, 3700, 60) == 0);
+    /* No pct + sagging voltage is preservation, not a 6 h check-in:
+     * the voltage estimate (<=3780) must win over the sagging branch,
+     * which only applies when a pct claim exists to distrust. */
+    assert(picco_sleep_news_wake_minutes(false, -1, 3600, 60) == 0);
+    assert(picco_sleep_news_wake_minutes(false, -1, 3500, 60) == 0);
     assert(picco_sleep_news_wake_minutes(false, -1, 0, 60) == 360);
     assert(picco_sleep_news_wake_minutes(false, 100, 4100, 0) == 0);
     /* No wake wanted stays no wake. */
