@@ -168,3 +168,21 @@ static inline bool picco_weather_preload_due(long long now,
     if (mtime > now + 300) return true;     /* fast-clock write */
     return now - mtime >= 2 * 3600;
 }
+
+/* Weather graph stack offsets from the divider (wy). The hourly
+ * range label used to sit under the graph at graph_bottom+6 =
+ * wy+166 while the 14-day title drew at wy+172: 6px apart for a
+ * 14px font, so the two lines garbled into each other whenever
+ * both graphs showed (the normal case). The range now rides on
+ * the hourly title line; these offsets keep every row clear of
+ * the next (host-tested in test_picco_store_text.c). */
+enum {
+    PICCO_WX_HOURLY_TITLE_DY = 20,
+    PICCO_WX_HOURLY_GRAPH_DY = 50,
+    PICCO_WX_HOURLY_GRAPH_H = 110,
+    PICCO_WX_DAILY_TITLE_DY = 172,
+    PICCO_WX_DAILY_ROW1_DY = 192,
+    PICCO_WX_DAILY_ROW2_DY = 232,
+    PICCO_WX_DAILY_BAR_H = 30,
+    PICCO_WX_DASHBOARD_DY = 292,
+};

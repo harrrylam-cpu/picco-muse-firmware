@@ -102,6 +102,21 @@ int main(void)
     CHECK(!picco_weather_preload_due(1000LL, 900LL, true)); /* clock unset */
     CHECK(picco_weather_preload_due(1000LL, 0, false));
 
+    /* Weather graph stack: no row may draw into the next. M14
+     * line height is at least its 14px nominal size; require a
+     * full line plus breathing room between text rows, and the
+     * hourly graph bottom clear of the 14-day title (the range
+     * label that used to sit at graph_bottom+6 garbled into it). */
+    CHECK(PICCO_WX_HOURLY_TITLE_DY + 18 <= PICCO_WX_HOURLY_GRAPH_DY);
+    CHECK(PICCO_WX_HOURLY_GRAPH_DY + PICCO_WX_HOURLY_GRAPH_H + 6
+          <= PICCO_WX_DAILY_TITLE_DY);
+    CHECK(PICCO_WX_DAILY_TITLE_DY + 18 <= PICCO_WX_DAILY_ROW1_DY);
+    CHECK(PICCO_WX_DAILY_ROW1_DY + PICCO_WX_DAILY_BAR_H
+          < PICCO_WX_DAILY_ROW2_DY);
+    /* Row2 bars + selected-day label line clear the dashboard. */
+    CHECK(PICCO_WX_DAILY_ROW2_DY + PICCO_WX_DAILY_BAR_H + 6 + 18
+          <= PICCO_WX_DASHBOARD_DY);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;

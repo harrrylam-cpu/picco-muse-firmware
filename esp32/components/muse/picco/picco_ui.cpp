@@ -11943,16 +11943,23 @@ static void render_app(Screen &screen)
             if (nh >= 4) {
                 auto &t = screen.frame().target();
                 const int gx = 30, gw = g_w - 60;
-                const int gy = wy + 50, gh = 110;
-                draw_text(18, wy + 20, FONT_M14,
-                          wx_age >= 1 ? "Saved hourly temp / rain %"
-                                      : "Next 24h temp / rain %", Color::DarkGray);
+                const int gy = wy + PICCO_WX_HOURLY_GRAPH_DY,
+                          gh = PICCO_WX_HOURLY_GRAPH_H;
                 int tmin = hourly[0], tmax = hourly[0];
                 for (int i = 0; i < nh; i++) {
                     if (hourly[i] < tmin) tmin = hourly[i];
                     if (hourly[i] > tmax) tmax = hourly[i];
                 }
                 if (tmax - tmin < 4) { tmax += 2; tmin -= 2; }
+                /* Range rides on the title line: under the graph
+                 * it collided with the 14-day title 6px below. */
+                char htitle[64];
+                snprintf(htitle, sizeof(htitle), "%s  %dC .. %dC",
+                         wx_age >= 1 ? "Saved hourly temp / rain %"
+                                     : "Next 24h temp / rain %",
+                         tmin, tmax);
+                draw_text(18, wy + PICCO_WX_HOURLY_TITLE_DY, FONT_M14,
+                          htitle, Color::DarkGray);
                 /* precip bars */
                 for (int i = 0; i < np && i < nh; i++) {
                     int bw = gw / nh;
@@ -11978,10 +11985,6 @@ static void render_app(Screen &screen)
                                Paint::solid(Color::Black));
                     px = x; py = y;
                 }
-                char lbl[64];
-                snprintf(lbl, sizeof(lbl), "%dC .. %dC", tmin, tmax);
-                draw_text(gx, gy + gh + 6, FONT_M14, lbl,
-                          Color::DarkGray);
             }
             /* 14-day hi/lo bars (Harry); old payloads show 7.
              * Tap a day: selects it, hi/lo labelled (hourly data
@@ -11992,10 +11995,13 @@ static void render_app(Screen &screen)
                 const int gx = 30, gw = g_w - 60;
                 /* Two rows of 7: ~60px tap targets (one row of
                  * 14 was ~30px, misclick-prone). */
-                const int gy = wy + 192, gh = 30, row2 = wy + 232;
+                const int gy = wy + PICCO_WX_DAILY_ROW1_DY,
+                          gh = PICCO_WX_DAILY_BAR_H,
+                          row2 = wy + PICCO_WX_DAILY_ROW2_DY;
                 char lbl[48];
                 snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
-                draw_text(18, wy + 172, FONT_M14, lbl, Color::DarkGray);
+                draw_text(18, wy + PICCO_WX_DAILY_TITLE_DY, FONT_M14, lbl,
+                          Color::DarkGray);
                 int dmin, dmax;
                 picco_weather_daily_range(daily_hi, daily_lo, nd,
                                           &dmin, &dmax);
@@ -12062,7 +12068,8 @@ static void render_app(Screen &screen)
         }
         if (dash_buf[0]) {
             auto &t = screen.frame().target();
-            t.fill(Rect{18, (int16_t)(wy + 292), (int16_t)(g_w - 36), 2},
+            t.fill(Rect{18, (int16_t)(wy + PICCO_WX_DASHBOARD_DY),
+                        (int16_t)(g_w - 36), 2},
                    Paint::solid(Color::Black));
             draw_text(18, wy + 300, FONT_M14, "Dashboard", Color::DarkGray);
             draw_page(18, wy + 326, g_w - 36, FONT_M16, dash_buf, 2, 6);
