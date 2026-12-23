@@ -147,6 +147,12 @@ static inline size_t picco_epub_prog_est_total(const picco_epub_prog_t *s)
     uint64_t est = (uint64_t)s->bytes * (uint64_t)s->spine_total /
                    (uint64_t)s->next_spine;
     if (est < s->bytes) est = s->bytes;
+    /* Clamp to the 64MiB conversion cap: a huge first chapter of
+     * a long spine scales past 32-bit size_t, truncating below
+     * the converted bytes on device. */
+    uint64_t cap = 64ull * 1024ull * 1024ull;
+    if (cap < s->bytes) cap = s->bytes;
+    if (est > cap) est = cap;
     return (size_t)est;
 }
 

@@ -86,6 +86,15 @@ int main(void)
     e.complete = true;
     e.next_spine = 50;
     assert(picco_epub_prog_est_total(&e) == 100000);
+    /* Huge first chapter of a long spine: raw scaling exceeds
+     * 32-bit size_t on device (16MiB * 256 = 4GiB, truncating
+     * below the converted bytes). Estimate clamps to the 64MiB
+     * conversion cap and never drops below converted bytes. */
+    picco_epub_prog_t big = {.spine_total = 256, .next_spine = 1,
+                             .bytes = 16u * 1024u * 1024u};
+    size_t big_est = picco_epub_prog_est_total(&big);
+    assert(big_est >= big.bytes);
+    assert(big_est <= 64u * 1024u * 1024u);
     picco_epub_prog_t z = {0};
     assert(picco_epub_prog_est_total(&z) == 0);
     assert(picco_epub_prog_est_total(NULL) == 0);
