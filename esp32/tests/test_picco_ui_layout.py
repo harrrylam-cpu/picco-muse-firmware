@@ -2694,6 +2694,23 @@ class RedditPicsAdvanceTest(unittest.TestCase):
         self.assertIn("s_reddit_detail && s_reddit_detail_advance", UI)
 
 
+class RedditCustomModeTest(unittest.TestCase):
+    def test_custom_sub_presets_mode_before_open(self):
+        # reddit_cat_mode() returns s_reddit_mode for a CUSTOM cat,
+        # so open_reddit(mode) reads a cross-mode custom tap as a
+        # built-in switch and opens r/pics / AskReddit instead of
+        # the tapped suggestion/search/typed sub. Every custom
+        # call site must preset s_reddit_mode before opening.
+        sites = [m.start() for m in
+                 re.finditer(r"s_reddit_cat = REDDIT_CAT_CUSTOM;", UI)]
+        self.assertEqual(len(sites), 3)
+        for at in sites:
+            seg = UI[at:at + 500]
+            self.assertIn("s_reddit_mode =", seg)
+            self.assertLess(seg.index("s_reddit_mode ="),
+                            seg.index("open_reddit("))
+
+
 class TruncatedDeleteLaneTest(unittest.TestCase):
     def test_epub_trunc_sidecar_before_rename_and_reader_bg(self):
         fmt = (ROOT / "components/muse/picco/picco_formats.c").read_text()

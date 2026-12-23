@@ -7715,6 +7715,10 @@ static void open_reddit(int mode)
 {
     if (s_page != HUB_REDDIT && s_page != HUB_KEYBOARD)
         s_reddit_return = s_page;   /* Back from picker returns here */
+    /* A CUSTOM cat's mode IS s_reddit_mode, so a custom-sub caller
+     * presets s_reddit_mode to the tapped mode first; without that
+     * a cross-mode tap reads as a built-in switch here and opens
+     * r/pics / AskReddit instead of the tapped sub. */
     int target_cat = reddit_cat_mode() != mode
                          ? (mode == PICCO_REDDIT_PICS ? 1 : 0)
                          : s_reddit_cat;
@@ -12491,6 +12495,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
                 strlcpy(s_reddit_custom, name, sizeof(s_reddit_custom));
                 picco_reddit_set_allow_nsfw(sugg_is_adult_sub(name));
                 s_reddit_cat = REDDIT_CAT_CUSTOM;
+                s_reddit_mode = mode;   /* CUSTOM cat_mode = mode */
                 s_reddit_show_results = false;
                 s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
                 s_reddit_detail = false; s_reddit_list_page = 0;
@@ -12510,6 +12515,7 @@ static void on_app_grid(const freeink::ui::ActionEvent &ev, void *)
             picco_reddit_set_allow_nsfw(e.cat >= 6 ||
                                         sugg_is_adult_sub(e.sub));
             s_reddit_cat = REDDIT_CAT_CUSTOM;
+            s_reddit_mode = e.mode;   /* CUSTOM cat_mode = mode */
             s_reddit_show_results = false;
             s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
                 s_reddit_detail = false; s_reddit_list_page = 0;
@@ -50990,6 +50996,7 @@ static void kb_submit(void)
         strlcpy(s_reddit_custom, nm, sizeof(s_reddit_custom));
         picco_reddit_set_allow_nsfw(sugg_is_adult_sub(nm));
         s_reddit_cat = REDDIT_CAT_CUSTOM;
+        s_reddit_mode = PICCO_REDDIT_ASK;   /* CUSTOM cat_mode */
         s_reddit_count = 0; s_reddit_at = 0; s_reddit_sub = 0;
         s_reddit_detail = false; s_reddit_list_page = 0;
         kb_clear_draft();
