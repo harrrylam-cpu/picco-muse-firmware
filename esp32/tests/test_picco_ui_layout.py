@@ -2615,6 +2615,22 @@ class MangaSiblingOrderTest(unittest.TestCase):
         self.assertIn("Nearest first in the jump direction", UI)
         self.assertNotIn("for (int i = cur + dir; i >= 0 && i < s_item_count", UI)
 
+    def test_nearest_sort_uses_flattened_item_names(self):
+        # Flattened rows carry the vol in the item name
+        # ("Vol.01 - Chapter 12"); the path basename ("Chapter 12")
+        # loses it, so basename order put Vol.02 Ch.1 before
+        # Vol.01 Ch.12 and Next skipped a chapter. The loose-pages
+        # unit's basename is "." (unknown vol/chapter), which
+        # sorted it after every numbered chapter. Nearest-first
+        # must compare the same item names the candidate filter
+        # compared against the current chapter.
+        body = UI.split("static int manga_sibling(int dir)", 1)[1].split(
+            "\n}\n", 1)[0]
+        self.assertIn("s_items[tmp.list_idx].name", body)
+        self.assertIn("s_items[cands[j].list_idx].name", body)
+        self.assertNotIn("strrchr(tmp.path", body)
+        self.assertNotIn("strrchr(cands[j].path", body)
+
 
 class ClocksRestoreTest(unittest.TestCase):
     def test_clamps_and_preserved_timer(self):

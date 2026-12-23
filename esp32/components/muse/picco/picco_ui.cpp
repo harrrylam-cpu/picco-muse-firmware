@@ -20830,16 +20830,20 @@ static int manga_sibling(int dir)
         cands[n].is_dir = s_items[i].is_dir;
         n++;
     }
-    /* Nearest first in the jump direction (insertion sort, n small). */
+    /* Nearest first in the jump direction (insertion sort, n small).
+     * Compare the flattened item names, not path basenames: the
+     * basename loses the vol prefix ("Chapter 12" for
+     * "Vol.01 - Chapter 12"), so Vol.02 Ch.1 sorted before
+     * Vol.01 Ch.12 and Next skipped a chapter; the loose-pages
+     * unit's basename is "." and sorted after every numbered
+     * chapter. Item names are what the filter above compared. */
     for (int i = 1; i < n; i++) {
         OpenCand tmp = cands[i];
-        const char *tn = strrchr(tmp.path, '/');
-        tn = tn ? tn + 1 : tmp.path;
         int j = i - 1;
         while (j >= 0) {
-            const char *jn = strrchr(cands[j].path, '/');
-            jn = jn ? jn + 1 : cands[j].path;
-            int cmp = picco_reader_manga_name_cmp(tn, jn, parent_name);
+            int cmp = picco_reader_manga_name_cmp(
+                s_items[tmp.list_idx].name,
+                s_items[cands[j].list_idx].name, parent_name);
             if ((dir > 0 && cmp >= 0) || (dir < 0 && cmp <= 0)) break;
             cands[j + 1] = cands[j];
             j--;
