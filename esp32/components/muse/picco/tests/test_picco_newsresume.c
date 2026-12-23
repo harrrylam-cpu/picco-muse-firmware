@@ -409,6 +409,17 @@ int main(void)
                    PICCO_NEWS_TOPIC_MANGA) == -1);
         assert(picco_news_next_unread_topic(NULL, NULL, 0, -1,
                    PICCO_NEWS_TOPIC_ALL) == -1);
+        /* Short keyword "bc" needs a right boundary too: BCE is
+         * not British Columbia, but BC / B.C / B.C. ferry are. */
+        const char *arch2 =
+            "Ancient tomb dated 400 BCE found\n- a\n- b\n\n"
+            "BC ferry sailings cancelled today\n- a\n- b\n\n"
+            "B.C ferry sailings cancelled today\n- a\n- b\n\n"
+            "B.C. ferry sailings cancelled today\n- a\n- b\n";
+        assert(picco_news_topic_at(arch2, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch2, 1) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch2, 2) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch2, 3) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,

@@ -851,6 +851,15 @@ static inline bool picco_news__word_in(const char *text, size_t len,
                 (b >= '0' && b <= '9'))
                 continue;
         }
+        /* Short keywords also need a right boundary: "bc" must
+         * not prefix-match BCE/bcd (longer keywords keep suffix
+         * matching, e.g. "canada" in "Canadian"). */
+        if (wl <= 2 && i + wl < len) {
+            unsigned char b = (unsigned char)text[i + wl];
+            if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                (b >= '0' && b <= '9'))
+                continue;
+        }
         bool same = true;
         for (size_t k = 0; k < wl; k++) {
             char a = text[i + k], b = word[k];
@@ -878,7 +887,7 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         "ottawa", "alberta", "quebec", "ontario", "manitoba",
         "saskatchewan", "yukon", "nunavut", "nova scotia",
         "new brunswick", "carney", "loonie", "british columbia",
-        "bc", "b.c.", "calgary", "edmonton", "winnipeg", "montreal",
+        "bc", "b.c", "calgary", "edmonton", "winnipeg", "montreal",
         "halifax", "victoria", "kelowna", "surrey", "burnaby",
         "coquitlam", "langley", "abbotsford", "nanaimo", "kamloops",
     };
