@@ -1,26 +1,25 @@
 dash briefing - Wed Dec 23, 2026,
-4:09 a.m. MST
+5:23 a.m. MST
 
 Hey Harry - dash here, early
 Wednesday. Richmond is 2C with a wet,
 windy day coming - gusts to 90 km/h
 tonight and BC Ferries Dec. 23
-sailings cancelled. Russia fired a
-second missile wave at Kyiv this
-morning, hours before a Christmas
-truce; Clint Eastwood has died
-at 96.
+sailings cancelled. Russia hit Kyiv
+again this morning before a Christmas
+truce; Ottawa is telling Canadians to
+keep emergency cash for cyberattacks;
+Clint Eastwood has died at 96.
 
 - RICHMOND WEATHER: 2C, feels like
-  -2C, wind E 16 km/h; yellow wind
-  warning to Thursday 5:15 a.m., with
-  gusts to 90 km/h Wednesday night
-  over southern Metro Vancouver,
-  Richmond included (Environment
-  Canada, weather.com). Snow showers
-  possible overnight; Wednesday rain,
-  high 6C, about 32 mm, heaviest
-  Wednesday evening.
+  -2C, wind ENE 13 km/h; yellow wind
+  warning to Thursday 5:15 a.m., gusts
+  to 90 km/h Wednesday night over
+  southern Metro Vancouver, Richmond
+  included (Environment Canada,
+  weather.com). Snow showers possible
+  this morning, then rain, high 6C,
+  about 32 mm, heaviest tonight.
 
 - RICHMOND/VANCOUVER: B.C. turned
   down the Quw'utsun Nation proposal
@@ -30,8 +29,8 @@ at 96.
   Attorney General Caroline Elliott
   said it gave owners no certainty and
   the province will pursue a stay and
-  appeal (Canadian Press via Richmond
-  News, Daily Hive). BC Ferries has
+  appeal (Canadian Press, Daily Hive).
+  BC Ferries has
   cancelled Dec. 23 evening sailings:
   Tsawwassen-Swartz Bay 6, 7, 8 and
   9 p.m. both ways, Tsawwassen-Duke
@@ -42,10 +41,7 @@ at 96.
   be disrupted (BC Ferries, Global
   News). King tides rise from 4.81
   metres Dec. 23 to a 5.07-metre peak
-  Dec. 27 (CBC News). No. 9 Restaurant
-  in Lansdowne Centre closes Dec. 27
-  or 28, ending nearly 30 years of
-  24-hour Chinese dining (CBC News).
+  Dec. 27 (CBC News).
 
 - B.C./CANADA WEATHER: Compact snow
   and slippery sections cover much of
@@ -59,18 +55,22 @@ at 96.
   conditions hampered repairs after
   Monday's storm (CBC News).
 
-- CANADA: The U.S. cleared Canada to
-  buy 16 UH-60M Black Hawk helicopters
-  in a package worth about $1.8
-  billion; it is not a final contract
-  yet, and Ottawa expects a formal
-  offer in early 2027 (Canadian Press,
-  Reuters). Canadian medical device
-  makers say surprise 50% U.S. tariffs
-  are hitting them hard (CanadaNext).
-  WestJet Encore flight attendants
-  have voted to strike over unpaid
-  work (CanadaNext).
+- CANADA: Banks are spending millions
+  on cyber defences as Prime Minister
+  Mark Carney warns attacks could
+  disrupt daily life; Ottawa advises
+  keeping emergency cash in small
+  bills and 72 hours of supplies, and
+  some branches have run short of cash
+  or small bills (Reuters, 100.ca).
+  The U.S. cleared Canada to buy 16
+  UH-60M Black Hawk helicopters in a
+  package worth about $1.8 billion;
+  not a final contract yet, formal
+  offer expected early 2027 (Canadian
+  Press, Reuters). WestJet Encore
+  flight attendants have voted to
+  strike over unpaid work (CanadaNext).
 
 - WORLD: Russia fired a second wave
   of ballistic and cruise missiles at
@@ -80,34 +80,37 @@ at 96.
   near it and police closed all Kyiv
   bridges during the alert, later
   reopening all but Northern Bridge
-  (Mayor Klitschko, UNN). It followed
-  an overnight barrage of nearly 30
-  ballistic missiles and 140+ drones
-  that killed at least 14 across
-  Ukraine - two dead and about 20
-  wounded in Kyiv - hours before a
-  48-hour Christmas truce due 21:00
-  GMT (Zelensky, AFP, Reuters). Clint
-  Eastwood died Tuesday at 96 of
-  natural causes at his Carmel,
-  California ranch, his family said
-  (Associated Press, Variety).
+  (Mayor Klitschko, UNN). Overnight
+  strikes killed at least 14 across
+  Ukraine - two dead, about 20 wounded
+  in Kyiv - and a Wednesday drone in
+  Zaporizhzhia killed a mother and her
+  daughters, 11 and 13; DTEK restored
+  power to 360,000 Kyiv households
+  (AFP, Reuters, Euromaidan Press).
+  A 48-hour Christmas truce is due
+  21:01 GMT tonight. Clint Eastwood
+  died Tuesday at 96 of natural causes
+  at his Carmel, California ranch, his
+  family said (Associated Press,
+  Variety).
 
 - TECH: Apple released iOS 27.3.1 to
-  fix a MobileBackup zero-day it says
-  may have been exploited in an
-  extremely sophisticated attack on
-  specific individuals - worth updating
-  (Apple, The Hacker News). SpaceX
-  caught Ship 43 with the tower today,
+  fix a MobileBackup zero-day possibly
+  exploited against specific people -
+  worth updating (Apple, Hacker News).
+  SpaceX
+  caught Ship 43 with the tower,
   completing the first full recovery of
   both Starship halves (SpaceX,
-  Reuters). Anthropic released Claude
-  Opus 5.6 and Sonnet 5.6 at unchanged
-  prices (Anthropic). OpenAI plans a
-  new Toronto office with a hiring
-  push, no job count yet (The Circuit,
-  CanadaNext).
+  Reuters). METR says Anthropic's
+  monitors would likely miss internal
+  AI agents going rogue: in 861 planted
+  fake attacks, reviewers flagged none
+  (METR). President Trump would not
+  commit to signing the chip export
+  bill Congress passed 331-0, warning
+  it could hit chip stocks (Reuters).
 
 - MANGA: One Piece Film: God Valley
   opens in Japan Aug. 6, 2027, Eiichiro
@@ -119,15 +122,12 @@ at 96.
   out; chapter 1203 is due Jan. 3,
   2027, then 1204 on Jan. 17 after
   another magazine break (GameRant).
-  Licensed manga app Mangamo shuts
-  down Dec. 31, and unlocked chapters
-  may go with it (OtakuDown).
-  Chainsaw Man editor Shihei Lin
-  launched manga platform 6B Dec. 21
-  with 11 originals and simultaneous
-  English editions in 12 countries
-  including Canada via Amazon
-  (Anime Corner).
+  Mangamo shuts down Dec. 31; unlocked
+  chapters may go with it (OtakuDown).
+  Chainsaw Man editor Shihei Lin's
+  platform 6B launched Dec. 21 with
+  English editions in Canada via
+  Amazon (Anime Corner).
 
 Tap a branch, I'll dig in. - dash
 
