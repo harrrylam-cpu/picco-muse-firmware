@@ -94,6 +94,26 @@ int main(void)
     CHECK(strcmp(inherit[1].volume, "2") == 0 &&
           inherit[1].pages == 30);
 
+    /* Same release listed twice (feed overlap) after its slot adopted
+     * a volume: the better copy must not drop the adopted volume, or
+     * the slot goes unlabelled again and a later Vol.2 Ch.1 collapses
+     * into it. mk() ids are chapter+group, so adopt[0]/dup[3] share
+     * an id only when forced below. */
+    picco_md_chapter_t dupvol[4] = {
+        mk("1", "A", 21, false), mk("1", "B", 4, false),
+        mk("1", "C", 37, false), mk("1", "A", 44, false),
+    };
+    snprintf(dupvol[1].volume, sizeof(dupvol[1].volume), "1");
+    snprintf(dupvol[2].volume, sizeof(dupvol[2].volume), "3");
+    /* dupvol[0] and dupvol[3] are the same release (same id, unlabelled);
+     * dupvol[3] is the better copy. */
+    n = picco_md_dedupe_chapters(dupvol, 4);
+    CHECK(n == 2);
+    CHECK(strcmp(dupvol[0].volume, "1") == 0 && dupvol[0].pages == 44);
+    CHECK(strcmp(dupvol[1].volume, "3") == 0 && dupvol[1].pages == 37);
+    /* And dedupvole is idempotent on its own output. */
+    CHECK(picco_md_dedupe_chapters(dupvol, n) == 2);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };

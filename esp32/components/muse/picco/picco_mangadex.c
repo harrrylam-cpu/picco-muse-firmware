@@ -42,7 +42,21 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
             for (size_t j = 0; j < out; j++)
                 if (strcmp(ch[j].id, ch[i].id) == 0) { dup = j; break; }
             if (dup < out) {
-                if (better(&ch[i], &ch[dup])) ch[dup] = ch[i];
+                if (better(&ch[i], &ch[dup])) {
+                    /* Same inherit rule as the slot path below: the
+                     * slot may have adopted a volume from a labelled
+                     * release, and the better copy of this release
+                     * dropping it re-opens the slot to another
+                     * volume's same-number chapter. */
+                    char vol[sizeof(ch[dup].volume)];
+                    memcpy(vol, ch[dup].volume, sizeof(vol));
+                    ch[dup] = ch[i];
+                    if (!ch[dup].volume[0])
+                        memcpy(ch[dup].volume, vol, sizeof(vol));
+                } else if (!ch[dup].volume[0] && ch[i].volume[0]) {
+                    memcpy(ch[dup].volume, ch[i].volume,
+                           sizeof(ch[dup].volume));
+                }
                 continue;
             }
         }
