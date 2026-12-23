@@ -126,6 +126,55 @@ void picco_libidx_builder_init(picco_libidx_builder_t *b,
     b->pool_len = (pool && pool_cap) ? 1 : 0;
 }
 
+void picco_libidx_builder_page_scratch(picco_libidx_builder_t *b,
+                                       uint64_t *slots, size_t cap)
+{
+    if (!b) return;
+    if (!slots) cap = 0;
+    while (cap & (cap - 1))
+        cap &= cap - 1;
+    b->page_slots = slots;
+    b->page_slot_cap = cap;
+    if (slots && cap)
+        memset(slots, 0, cap * sizeof(*slots)); /* empty = 0 */
+}
+
+/* Seen-page probe: returns the slot holding this page path, the
+ * empty slot it should occupy, or SIZE_MAX when there is no scratch
+ * or the table is full. *seen says the page was already counted.
+ * Case-folded like unit_rec: FAT paths differing only in case are
+ * one file. 64-bit FNV-1a so a hash collision dropping a real page
+ * from the count is negligible at manifest scale. */
+static size_t page_slot(picco_libidx_builder_t *b, const char *path,
+                        size_t len, uint64_t *hash_out, bool *seen)
+{
+    *seen = false;
+    *hash_out = 0;
+    if (!b->page_slots || !b->page_slot_cap)
+        return SIZE_MAX;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    if (!h) h = 1; /* 0 is the empty sentinel */
+    *hash_out = h;
+    size_t mask = b->page_slot_cap - 1;
+    size_t at = (size_t)h & mask;
+    for (size_t probe = 0; probe < b->page_slot_cap; ++probe) {
+        if (b->page_slots[at] == h) {
+            *seen = true;
+            return at;
+        }
+        if (!b->page_slots[at])
+            return at;
+        at = (at + 1) & mask;
+    }
+    return SIZE_MAX; /* full: count the page, prove nothing */
+}
+
 /* Append s (len bytes) to the pool; returns offset or UINT32_MAX. */
 static uint32_t pool_add(picco_libidx_builder_t *b, const char *s, size_t len)
 {
@@ -477,6 +526,12 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
         const char *unit = ncomp == 3 ? comp[1] : ncomp == 4 ? comp[2] : prev;
         size_t unit_clen = ncomp == 3 ? clen[1] : ncomp == 4 ? clen[2] : prev_len;
         size_t unit_len = (size_t)(unit + unit_clen - path);
+        /* Duplicate manifest entry for this page: counting it again
+         * inflates pages and the chapter size (the book branch
+         * already guards its duplicate). */
+        uint64_t page_hash = 0;
+        bool page_seen = false;
+        size_t page_at = page_slot(b, path, len, &page_hash, &page_seen);
         size_t pool_snap = b->pool_len;
         r = unit_rec(b, path, unit_len, &created);
         if (!r) {
@@ -519,6 +574,12 @@ bool picco_libidx_add(picco_libidx_builder_t *b,
                 r->vol_x100 = parent_vol;
             r->flags |= PICCO_LIBIDX_F_PAGES;
         }
+        if (page_seen) {
+            if (e->added_ts > r->added_ts) r->added_ts = e->added_ts;
+            return true;
+        }
+        if (page_at != SIZE_MAX)
+            b->page_slots[page_at] = page_hash;
         if (r->pages < UINT16_MAX)
             r->pages++;
     } else if (is_book_file(last, last_len, manga) ||

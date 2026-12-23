@@ -452,6 +452,31 @@ int main(void)
     CHECK(picco_libidx_shrink_refused(59, 120));
     CHECK(!picco_libidx_shrink_refused(60, 120));
 
+    /* Duplicate manifest page entry counts once with page scratch
+     * (exact and case-only repeats; FAT is case-insensitive), a
+     * distinct page still counts, and a newer duplicate stamp
+     * still lands. */
+    {
+        static picco_libidx_rec_t dr[8];
+        static char dp[4096];
+        static uint32_t ds[32];
+        static uint64_t dps[64];
+        picco_libidx_builder_t db2;
+        picco_libidx_builder_init(&db2, dr, 8, dp, sizeof(dp), ds, 32);
+        picco_libidx_builder_page_scratch(&db2, dps, 64);
+        picco_libidx_entry_t p1 = { "manga/Gantz/Ch.0001/001.jpg", 100, 10 };
+        picco_libidx_entry_t p1b = { "MANGA/GANTZ/CH.0001/001.JPG", 100, 20 };
+        picco_libidx_entry_t p2 = { "manga/Gantz/Ch.0001/002.jpg", 50, 10 };
+        CHECK(picco_libidx_add(&db2, &p1));
+        CHECK(picco_libidx_add(&db2, &p1));
+        CHECK(picco_libidx_add(&db2, &p1b));
+        CHECK(picco_libidx_add(&db2, &p2));
+        CHECK(db2.rec_count == 1);
+        CHECK(dr[0].pages == 2);
+        CHECK(dr[0].size == 150);
+        CHECK(dr[0].added_ts == 20);
+    }
+
     if (failures)
         printf("%d failures\n", failures);
     else

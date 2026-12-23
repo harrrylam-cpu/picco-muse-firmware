@@ -76,6 +76,8 @@ typedef struct {
     size_t pool_len;
     uint32_t *slots;     /* hash scratch, slot_cap a power of two */
     size_t slot_cap;
+    uint64_t *page_slots; /* seen page-path hashes, optional scratch */
+    size_t page_slot_cap;
     size_t dropped;      /* units skipped: caps hit or unreadable */
 } picco_libidx_builder_t;
 
@@ -85,6 +87,15 @@ void picco_libidx_builder_init(picco_libidx_builder_t *b,
                                picco_libidx_rec_t *recs, size_t rec_cap,
                                char *pool, size_t pool_cap,
                                uint32_t *slots, size_t slot_cap);
+
+/* Optional seen-page scratch: with it, a duplicate manifest entry
+ * for the same manga page (Drive can list one path twice) counts
+ * once, like a duplicate book file already does; without it pages
+ * count per entry. Caller storage, cap rounded down to a power of
+ * two; size it well past the manifest file count. A full table
+ * degrades to counting, never to dropping a real page. */
+void picco_libidx_builder_page_scratch(picco_libidx_builder_t *b,
+                                       uint64_t *slots, size_t cap);
 
 /* Feed one manifest file. Manga page files collapse into their
  * chapter-folder record; book/.cbz files become their own record;

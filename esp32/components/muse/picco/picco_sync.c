@@ -1045,6 +1045,8 @@ static int mirror_deletions(void)
 #define LIBIDX_REC_CAP 8192
 #define LIBIDX_POOL_CAP (512 * 1024)
 #define LIBIDX_SLOT_CAP 16384
+/* Seen-page dedupe scratch: 32k hashes past a ~3k-file manifest. */
+#define LIBIDX_PAGE_SLOT_CAP 32768
 #define LIBIDX_FILE "/sdcard/.picco_state/library.idx"
 static picco_libidx_builder_t s_libidx;
 static bool s_libidx_on;
@@ -1063,6 +1065,13 @@ static void libidx_begin(void)
     }
     picco_libidx_builder_init(&s_libidx, recs, LIBIDX_REC_CAP,
                               pool, LIBIDX_POOL_CAP, slots, LIBIDX_SLOT_CAP);
+    /* Optional: without it a duplicate manifest page entry counts
+     * twice; allocation failure must not skip the whole index. */
+    uint64_t *page_slots = heap_caps_calloc(LIBIDX_PAGE_SLOT_CAP,
+                                            sizeof(*page_slots),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    picco_libidx_builder_page_scratch(&s_libidx, page_slots,
+                                      LIBIDX_PAGE_SLOT_CAP);
     s_libidx_on = true;
 }
 
@@ -1113,6 +1122,7 @@ static void libidx_finish(bool complete)
         free(s_libidx.recs);
         free(s_libidx.pool);
         free(s_libidx.slots);
+        free(s_libidx.page_slots);
         memset(&s_libidx, 0, sizeof(s_libidx));
         return;
     }
@@ -1145,6 +1155,7 @@ static void libidx_finish(bool complete)
     free(s_libidx.recs);
     free(s_libidx.pool);
     free(s_libidx.slots);
+    free(s_libidx.page_slots);
     memset(&s_libidx, 0, sizeof(s_libidx));
 }
 
