@@ -44,6 +44,13 @@ int main(void)
     CHECK(picco_search_match("cafe", "/x", "cafe\xcc\x81"));
     /* A combining mark alone is not a search. */
     CHECK(!picco_search_match("Dune", "/x", "\xcc\x81"));
+    /* Invalid UTF-8 lookalikes are not combining marks: a legacy
+     * FAT byte 0xCD before a letter (or 0xCC before >0xBF) must
+     * not swallow that letter during matching. */
+    CHECK(!picco_search_match("caf\xcd" "ax", "/x", "cafx"));
+    CHECK(!picco_search_match("cafe", "/x", "cafe\xcd" "a"));
+    CHECK(!picco_search_match("caf\xcc\xc3x", "/x", "cafx"));
+    CHECK(picco_search_match("cafe\xcd\xaf", "/x", "cafe")); /* U+036F edge */
     /* Ranking: exact/prefix > word-start > name > path-only. */
     CHECK(picco_search_score("Dune", "/sdcard/books/dune.epub", "dune") == 3);
     CHECK(picco_search_score("Dune Messiah", "/x", "dune") == 3);

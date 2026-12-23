@@ -113,7 +113,7 @@ static inline bool picco_search_combining(const char *s, size_t avail)
     unsigned char a = (unsigned char)s[0];
     if (avail < 2 || (a != 0xCC && a != 0xCD) || !s[1]) return false;
     unsigned char b = (unsigned char)s[1];
-    return (a == 0xCC && b >= 0x80) || (a == 0xCD && b <= 0xAF);
+    return b >= 0x80 && b <= 0xBF && (a == 0xCC || b <= 0xAF);
 }
 
 /* Apostrophe length at s[0..avail): ASCII ' or the curly ’/‘
