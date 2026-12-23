@@ -152,6 +152,24 @@ int main(void)
         CHECK(((unsigned char)tiny[strlen(tiny) - 1] & 0xC0) != 0xC0);
     }
 
+    /* Control bytes / invalid UTF-8 in briefing or filename text
+     * never reach the card renderer as tofu (clean_note already
+     * sanitizes the note card the same way). */
+    CHECK(picco_lock_headline(
+        "Storm\tcleanup\x01 begins across Richmond today\n- Crews out\n",
+        out, sizeof(out)));
+    CHECK(strchr(out, '\t') == NULL && strchr(out, '\x01') == NULL);
+    CHECK(strstr(out, "Storm cleanup") != NULL);
+    CHECK(picco_lock_headline(
+        "Caf\xe9 society opens on the coast today now\n- Doors open\n",
+        out, sizeof(out)));
+    CHECK(strchr(out, '\xe9') == NULL);
+    CHECK(strstr(out, "society opens") != NULL);
+    CHECK(picco_lock_news_name("Caf\xe9_society_opens_today.txt",
+                               out, sizeof(out)));
+    CHECK(strchr(out, '\xe9') == NULL);
+    CHECK(strstr(out, "society opens today") != NULL);
+
     /* OPTIONS headline is content, not the marker block. */
     CHECK(picco_lock_headline(
         "OPTIONS trading surges on the coast today\n- Volume doubled\n"

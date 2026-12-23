@@ -221,6 +221,32 @@ static size_t utf8_fit_len(const char *s, size_t n)
     return n - (i - 1) < need ? i - 1 : n;
 }
 
+/* Replace each invalid UTF-8 byte with a space in place, keeping
+ * the rest of the text (utf8_trim would truncate a headline at a
+ * single OEM-codepage byte: "Caf\xe9 society..." -> "Caf"). */
+static void utf8_sanitize(char *s)
+{
+    size_t i = 0;
+    while (s[i]) {
+        unsigned char lead = (unsigned char)s[i];
+        if (lead < 0x80) { i++; continue; }
+        size_t need = lead >= 0xF0 && lead <= 0xF4 ? 4 :
+                      lead >= 0xE0 && lead <= 0xEF ? 3 :
+                      lead >= 0xC2 && lead <= 0xDF ? 2 : 0;
+        bool ok = need != 0;
+        for (size_t k = 1; ok && k < need; k++)
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80) ok = false;
+        if (ok && need >= 3) {
+            unsigned char b2 = (unsigned char)s[i + 1];
+            if ((lead == 0xE0 && b2 < 0xA0) || (lead == 0xED && b2 > 0x9F) ||
+                (lead == 0xF0 && b2 < 0x90) || (lead == 0xF4 && b2 > 0x8F))
+                ok = false;
+        }
+        if (ok) { i += need; continue; }
+        s[i++] = ' ';
+    }
+}
+
 /* Copy one line of src (up to cap-1), trimming spaces, markdown
  * heading marks and wrapping asterisks. Returns the line length. */
 static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
@@ -237,6 +263,21 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
     if (n < len) {   /* don't end on a split UTF-8 sequence */
         n = utf8_fit_len(out, n);
         out[n] = '\0';
+    }
+    /* Briefing text is synced/generated, not trusted clean: tabs,
+     * control bytes and invalid UTF-8 drew tofu on the lock card
+     * (the note card already sanitizes via clean_note). Controls
+     * and invalid UTF-8 bytes become spaces. */
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
+    utf8_sanitize(out);
+    n = strlen(out);
+    while (n && out[n - 1] == ' ') out[--n] = '\0';
+    size_t lead = 0;
+    while (out[lead] == ' ') lead++;
+    if (lead) {
+        memmove(out, out + lead, n - lead + 1);
+        n -= lead;
     }
     /* A truncated headline should not end mid-word if it can help it. */
     if (n < len) {
@@ -345,7 +386,8 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
     bool last_space = true; /* also trims leading separators */
     for (size_t i = 0; i < len && n < cap - 1; i++) {
         char c = base[i];
-        if (c == '_' || c == '-') c = ' ';
+        if (c == '_' || c == '-' ||
+            (unsigned char)c < 0x20 || c == 0x7f) c = ' ';
         if (c == ' ' && last_space) continue;
         out[n++] = c;
         last_space = c == ' ';
@@ -356,6 +398,11 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
         while (n && out[n - 1] == ' ') n--;
     }
     out[n] = '\0';
+    /* A non-UTF-8 filename byte (OEM-codepage copy over USB) is
+     * tofu on the card; blank it and keep the rest of the name. */
+    utf8_sanitize(out);
+    n = strlen(out);
+    while (n && out[n - 1] == ' ') out[--n] = '\0';
     return n >= 8;
 }
 
