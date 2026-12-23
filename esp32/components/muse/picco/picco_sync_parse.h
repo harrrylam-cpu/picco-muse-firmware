@@ -348,6 +348,35 @@ static inline void picco_sync_status_sane(int *downloaded, int *total,
     }
 }
 
+/* Seen-set identity for mirror deletion: FAT is case-insensitive,
+ * so a case-only rename in Drive ("Comics/..." this sync,
+ * "comics/..." in synced.txt) is the same card file. Exact-case
+ * matching read it as gone and mirror-deleted the file sync had
+ * just proven present (or, past 20 files, tripped the wrong-list
+ * guard and blocked cleanup + the synced-list rewrite every sync).
+ * Hash and compare both fold ASCII case; the sizes index shares
+ * the hash but still compares exact, so case variants there just
+ * probe past each other. */
+static inline uint32_t picco_sync_path_hash_ci(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* One seen-blob line (path bytes, then '\n') vs a synced.txt path. */
+static inline bool picco_sync_seen_match(const char *seen_line,
+                                         const char *rel, size_t n)
+{
+    return seen_line && rel &&
+           strncasecmp(seen_line, rel, n) == 0 && seen_line[n] == '\n';
+}
+
 /* A download that failed (or landed unprovable): a non-empty old
  * copy on the card is still readable, so it stays in the library
  * index and sizes index at its OLD size — stored != manifest size,

@@ -243,6 +243,26 @@ int main(void)
     CHECK(picco_sync_rss_purge_ok("news/item.txt.bak"));
     CHECK(!picco_sync_rss_purge_ok("books/Dune.epub.part"));
 
+    /* Seen-set identity is case-insensitive (FAT): a case-only
+     * Drive rename must not read as "gone" to mirror deletion. */
+    {
+        const char *a = "Comics/Garfield/2026-12-22.jpg";
+        const char *b = "comics/garfield/2026-12-22.JPG";
+        CHECK(picco_sync_path_hash_ci(a, strlen(a)) ==
+              picco_sync_path_hash_ci(b, strlen(b)));
+        CHECK(picco_sync_path_hash_ci(a, strlen(a)) !=
+              picco_sync_path_hash_ci("comics/garfield/2026-12-23.jpg",
+                                      strlen("comics/garfield/2026-12-23.jpg")));
+        CHECK(picco_sync_seen_match("Comics/Garfield/2026-12-22.jpg\n",
+                                    b, strlen(b)));
+        CHECK(!picco_sync_seen_match("Comics/Garfield/2026-12-22.jpg\n",
+                                     "comics/garfield/2026-12-22.jp",
+                                     strlen("comics/garfield/2026-12-22.jp")));
+        CHECK(!picco_sync_seen_match("comics/garfield/2026-12-22.jpg.bak\n",
+                                     b, strlen(b)));
+        CHECK(!picco_sync_seen_match(NULL, b, strlen(b)));
+    }
+
     /* Failed re-download: a non-empty old copy stays in the index
      * (recorded at its old size, so the next sync retries); no old
      * copy means the pass cannot prove the item, index incomplete. */

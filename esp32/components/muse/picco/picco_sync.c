@@ -833,11 +833,12 @@ static void seen_free(void)
     s_seen_slot_cap = 0;
 }
 
+/* Case-insensitive (FAT): see picco_sync_path_hash_ci. The sizes
+ * index shares this hash but compares exact, so its case variants
+ * merely probe past each other. */
 static uint32_t seen_hash(const char *s, size_t n)
 {
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 16777619u; }
-    return h;
+    return picco_sync_path_hash_ci(s, n);
 }
 
 static void seen_index_build(void)
@@ -875,13 +876,21 @@ static bool seen_has(const char *rel)
         size_t slot = seen_hash(rel, n) & (s_seen_slot_cap - 1);
         while (s_seen_slots[slot]) {
             const char *p = s_seen + s_seen_slots[slot];
-            if (strncmp(p, rel, n) == 0 && p[n] == '\n') return true;
+            if (picco_sync_seen_match(p, rel, n)) return true;
             slot = (slot + 1) & (s_seen_slot_cap - 1);
         }
         return false;
     }
-    for (const char *p = strstr(s_seen, rel); p; p = strstr(p + 1, rel))
-        if (p[-1] == '\n' && p[n] == '\n') return true;
+    /* No slot table (OOM): scan lines, still case-insensitively —
+     * strstr exact-case missed a case-only rename and the mirror
+     * deleted the just-synced file. */
+    for (const char *p = s_seen + 1; *p;) {
+        const char *eol = strchr(p, '\n');
+        if (!eol) break;
+        if ((size_t)(eol - p) == n && picco_sync_seen_match(p, rel, n))
+            return true;
+        p = eol + 1;
+    }
     return false;
 }
 
