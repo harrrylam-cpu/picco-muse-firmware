@@ -26,9 +26,24 @@ int main(void)
     /* Token longer than the haystack, and partial-token boundaries. */
     CHECK(!picco_search_match("Du", "/x", "dune"));
     CHECK(picco_search_match("Dune", "/x", "une"));
-    /* Non-ASCII bytes still match exactly. */
+    /* Accents fold to the base letter both ways: the keyboard is
+     * ASCII, so plain spelling must find accented titles. */
     CHECK(picco_search_match("caf\xc3\xa9", "/x", "caf\xc3\xa9"));
-    CHECK(!picco_search_match("cafe", "/x", "caf\xc3\xa9"));
+    CHECK(picco_search_match("caf\xc3\xa9", "/x", "cafe"));
+    CHECK(picco_search_match("cafe", "/x", "caf\xc3\xa9"));
+    CHECK(picco_search_match("Pok\xc3\xa9mon", "/x", "pokemon"));
+    CHECK(picco_search_match("Montr\xc3\xa9" "al", "/x", "montreal"));
+    CHECK(picco_search_match("Montr\xc3\xa9" "al", "/x", "MONTR\xc3\x89" "AL"));
+    CHECK(picco_search_match("Qu\xc3\xa9" "bec", "/x", "quebec"));
+    CHECK(picco_search_match("Na\xc3\xafve", "/x", "naive"));
+    CHECK(picco_search_match("\xc3\x9c" "ber", "/x", "uber"));
+    CHECK(picco_search_score("Pok\xc3\xa9mon", "/x", "pokemon") == 3);
+    CHECK(!picco_search_match("Pok\xc3\xa9mon", "/x", "pokeman"));
+    /* Decomposed form (e + combining acute) folds the same. */
+    CHECK(picco_search_match("cafe\xcc\x81", "/x", "cafe"));
+    CHECK(picco_search_match("cafe", "/x", "cafe\xcc\x81"));
+    /* A combining mark alone is not a search. */
+    CHECK(!picco_search_match("Dune", "/x", "\xcc\x81"));
     /* Ranking: exact/prefix > word-start > name > path-only. */
     CHECK(picco_search_score("Dune", "/sdcard/books/dune.epub", "dune") == 3);
     CHECK(picco_search_score("Dune Messiah", "/x", "dune") == 3);

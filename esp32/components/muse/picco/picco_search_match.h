@@ -2,7 +2,10 @@
  * appear in the name or path (AND, so "one piece" finds
  * "One_Piece/Vol.01"), case-insensitive for ASCII, and space / '_'
  * / '-' are interchangeable separators (filenames use underscores,
- * people type spaces). Non-ASCII bytes compare exactly. */
+ * people type spaces). Accented Latin letters fold to their base
+ * letter (the on-screen keyboard is ASCII, so "pokemon" must find
+ * Pokémon and "montreal" Montréal); other non-ASCII compares
+ * exactly. */
 #pragma once
 
 #include <stdbool.h>
@@ -40,6 +43,49 @@ static inline char picco_search_fold(char c)
     return c;
 }
 
+/* One match unit at s[0..avail): an accented Latin-1 letter in
+ * UTF-8 (C3 xx: À-ÿ) folds to its base letter, consuming 2 bytes;
+ * anything else folds as one byte. Æ/ß/Œ-class letters fold to
+ * their first base letter only (no two-letter expansion), which
+ * still beats not matching at all. avail bounds the token side,
+ * which is not NUL-terminated; the hay side passes its remaining
+ * length as a large avail and relies on the NUL. */
+static inline char picco_search_base(const char *s, size_t avail,
+                                     size_t *used)
+{
+    *used = 1;
+    if (avail < 2 || (unsigned char)s[0] != 0xC3 || !s[1])
+        return picco_search_fold(s[0]);
+    unsigned char b = (unsigned char)s[1];
+    char base = 0;
+    if ((b >= 0x80 && b <= 0x86) || (b >= 0xA0 && b <= 0xA6)) base = 'a';
+    else if (b == 0x87 || b == 0xA7) base = 'c';
+    else if ((b >= 0x88 && b <= 0x8B) || (b >= 0xA8 && b <= 0xAB)) base = 'e';
+    else if ((b >= 0x8C && b <= 0x8F) || (b >= 0xAC && b <= 0xAF)) base = 'i';
+    else if (b == 0x90 || b == 0xB0) base = 'd';
+    else if (b == 0x91 || b == 0xB1) base = 'n';
+    else if ((b >= 0x92 && b <= 0x96) || b == 0x98 ||
+             (b >= 0xB2 && b <= 0xB6) || b == 0xB8) base = 'o';
+    else if ((b >= 0x99 && b <= 0x9C) || (b >= 0xB9 && b <= 0xBC)) base = 'u';
+    else if (b == 0x9D || b == 0xBD || b == 0xBF) base = 'y';
+    else if (b == 0x9E || b == 0xBE) base = 't';
+    else if (b == 0x9F) base = 's';
+    if (!base) return picco_search_fold(s[0]);  /* × ÷ and stray bytes */
+    *used = 2;
+    return base;
+}
+
+/* Combining diacritic (U+0300-U+036F, UTF-8 CC 80 - CD AF): the
+ * decomposed form of café is e + combining acute, and the mark
+ * must not break the match. */
+static inline bool picco_search_combining(const char *s, size_t avail)
+{
+    unsigned char a = (unsigned char)s[0];
+    if (avail < 2 || (a != 0xCC && a != 0xCD) || !s[1]) return false;
+    unsigned char b = (unsigned char)s[1];
+    return (a == 0xCC && b >= 0x80) || (a == 0xCD && b <= 0xAF);
+}
+
 /* Match tok at hay[0..], separator/case-insensitively, collapsing
  * separator RUNS on both sides ("piece-vol" finds "Piece - Vol").
  * With exact_numeric, digit runs compare by value ("01" == "1",
@@ -51,7 +97,16 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
                                          size_t tlen, bool exact_numeric)
 {
     size_t hi = 0, ti = 0;
+    bool any = false;
     while (ti < tlen) {
+        if (picco_search_combining(tok + ti, tlen - ti)) {
+            ti += 2;
+            continue;
+        }
+        if (picco_search_combining(hay + hi, 2)) {
+            hi += 2;
+            continue;
+        }
         /* Apostrophe between letters is skippable on either side:
          * "dont" finds Don't, "don't" finds Dont. (It stays a
          * separator at word edges, e.g. JoJo's -> jojo s.) */
@@ -88,14 +143,19 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
             if (ti - ts != hi - hs) return -1;
             for (size_t k = 0; k < ti - ts; k++)
                 if (tok[ts + k] != hay[hs + k]) return -1;
+            any = true;
             continue;
         }
-        if (picco_search_fold(hay[hi]) != picco_search_fold(tok[ti]))
+        size_t hused, tused;
+        if (picco_search_base(hay + hi, 2, &hused) !=
+            picco_search_base(tok + ti, tlen - ti, &tused))
             return -1;
-        hi++;
-        ti++;
+        hi += hused;
+        ti += tused;
+        any = true;
     }
-    return (long)hi;
+    /* A token of only combining marks matched nothing real. */
+    return any ? (long)hi : -1;
 }
 
 /* Is token[0..tlen) a substring of hay, separator/case-insensitively? */
