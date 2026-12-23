@@ -1,119 +1,135 @@
 dash briefing - Wed Dec 23, 2026,
-10:08 a.m. MST
+11:53 a.m. MST
 
 Hey Harry - dash here, Wednesday
-morning. Richmond is 2C, wet and
-windy, BC Ferries evening sailings
-cancelled, gusts to 90 km/h tonight.
-New since last time: Ukraine's toll
-rose to at least 19, Iran says four
-tankers caught fire in the Strait of
-Hormuz, Kakao is selling its webtoon
-business to Piccoma, and the Lummi
-Nation is challenging Roberts Bank
-Terminal 2.
+late morning. Richmond is wet and
+windy, gusts to 90 km/h tonight,
+and BC Ferries cancellations have
+spread to the Departure Bay route.
+New since last time: a Russian
+drone hit Canadian diplomat housing
+in Ukraine, the Bank of Canada
+defended its December rate hike,
+and Kagurabachi got its first anime
+trailer.
 
-- RICHMOND WEATHER: 2C, feels like
-  -2C, wind E 13 km/h, snow this
-  morning turning to rain, high 6C,
-  about 31 mm today, heaviest
-  tonight (weather.com). Yellow wind
-  warning runs to Thursday 5:15 a.m.,
-  gusts to 90 km/h tonight over
-  southern Metro Vancouver, Richmond
-  included (Environment Canada).
+- RICHMOND WEATHER: Yellow wind
+  warning for southern Metro
+  Vancouver, Richmond included,
+  gusts to 90 km/h tonight, about
+  5 mm of rain today and 10-20 mm
+  overnight, storm moving out
+  Thursday morning (Environment
+  Canada). King tides rise from
+  4.81 metres today to a 5.07-metre
+  peak Dec. 27 (CBC News).
 
-- RICHMOND/VANCOUVER: No. 9
+- RICHMOND/VANCOUVER: BC Ferries
+  has cancelled dozens of sailings
+  from mid-afternoon into tonight,
+  now including Tsawwassen-Swartz
+  Bay 6-9 p.m. both ways, Duke
+  Point, Departure Bay, the Southern
+  Gulf Islands and Comox-Powell
+  River, with 10 routes under
+  weather advisories (BC Ferries,
+  The Canadian Press). No. 9
   Restaurant, Richmond's 24-hour
-  Hong Kong-style spot since January
-  1997, permanently closes in the
-  early hours of Dec. 28 (Richmond
-  News). The Lummi Nation is legally
-  challenging the listing of Roberts
-  Bank Terminal 2 under the Building
-  Canada Act, arguing bad faith
-  (Shelly's World News). BC Ferries
-  cancelled Dec. 23 evening sailings
-  on four routes, including
-  Tsawwassen-Swartz Bay 6-9 p.m. both
-  ways, with more routes at risk
-  (BC Ferries, Global News).
+  Hong Kong-style spot since 1997,
+  closes for good early Dec. 28
+  (Richmond News). B.C. rejected a
+  Cowichan proposal to limit
+  private land sales in the Richmond
+  title area to the Crown (CBC).
 
-- B.C./CANADA WEATHER: Compact snow
-  and slippery sections cover much of
-  the Coquihalla and other Interior
-  highways, snowfall warnings around
-  Hope and Allison Pass (DriveBC).
-  King tides rise from 4.81 metres
-  today to a 5.07-metre peak Dec. 27
-  (CBC News). Northwestern Ontario
-  faces an orange winter storm
-  warning, 25-50 cm possible through
-  Christmas Eve (Environment Canada,
-  CanMen).
+- B.C./CANADA WEATHER: Up to 40 cm
+  of snow is forecast for Squamish
+  and Whistler by Thursday morning,
+  and up to 40 cm plus possible
+  freezing rain on the Coquihalla
+  from Hope to Merritt (Environment
+  Canada, The Canadian Press).
+  Compact snow and slippery sections
+  cover much of the Coquihalla and
+  other Interior highways (DriveBC).
+  Northwestern Ontario faces an
+  orange winter storm warning,
+  25-50 cm possible through
+  Christmas Eve (Environment Canada).
 
-- CANADA: The Pentagon has barred
+- CANADA: A Russian drone strike
+  hit Canadian diplomat housing in
+  Ukraine; Foreign Affairs Minister
+  Anita Anand said Canada summoned
+  the Russian ambassador and called
+  any threat to diplomatic missions
+  indefensible (Global Affairs
+  Canada). The Pentagon has barred
   Canada from two low-level military
-  exercises, a general said (CBC).
-  Canadian Blood Services shut its
-  online system after a cybersecurity
-  breach, as Ottawa's warning to keep
-  emergency cash left some bank
-  branches short of cash (Reuters).
-  Alberta says about 350,000 people's
-  data was likely compromised in a
-  provincial breach (Reuters). Flu
-  and COVID cases are climbing ahead
-  of the holidays (Canada One Twenty).
+  exercises, Lt.-Gen. Steve Boivin
+  told CBC News (Reuters). The Bank
+  of Canada says there was clear
+  consensus for its Dec. 9 hike to
+  2.75 per cent; real GDP rose
+  0.2 per cent in October
+  (The Canadian Press, Statistics
+  Canada). Canadian Blood Services
+  shut its online system after a
+  cybersecurity breach (Reuters).
 
 - WORLD: Russian strikes across
   Ukraine have killed at least 19,
-  up from at least 14 earlier, ahead
-  of a 48-hour Christmas truce due
-  21:01 GMT tonight (CrispNG, AFP,
-  Reuters). Iran says four oil
+  ahead of a 48-hour Christmas
+  truce due 21:01 GMT tonight
+  (Reuters, AFP). Iran says four oil
   tankers caught fire after striking
   mines in the Strait of Hormuz
-  Wednesday (CrispNG); President
-  Trump had said no immediate plan
-  for new Iran action (One Turn). A
-  second Peru mudslide in five days
-  killed at least 31 in Puno (Daily
-  News). Clint Eastwood died Tuesday
-  at 96 (Associated Press).
+  Wednesday; the claims are
+  unverified and no ships were named
+  (CrispNG, Mehr News). Kabul and
+  Islamabad dispute overnight
+  Pakistani air raids in Paktika:
+  the Taliban say at least 12 dead
+  (CrispNG). Clint Eastwood died
+  Tuesday at 96 (Associated Press).
 
-- TECH: Apple released iOS 27.3.1 to
-  fix a MobileBackup zero-day possibly
-  exploited against specific people -
-  worth updating (Apple, Hacker
-  News). SpaceX caught Ship 43 with
-  the tower, first full recovery of
-  both Starship halves (SpaceX,
-  Reuters). METR says Anthropic's
-  monitors would likely miss internal
-  AI agents going rogue: reviewers
-  flagged none of 861 planted fake
-  attacks (METR).
+- TECH: Apple released iOS 27.3.1
+  to fix a MobileBackup zero-day
+  possibly exploited against specific
+  people - worth updating (Apple,
+  MacRumors). SpaceX caught Ship 43
+  with the tower, the first full
+  recovery of both Starship halves
+  (SpaceX, Reuters). Intel won
+  commitments from ByteDance,
+  Alibaba and Tencent for over
+  2 million Crescent Island AI chips,
+  worth $16-22 billion (Reuters).
+  NASA is prepping emergency
+  spacewalks after an ISS ammonia
+  cooling loop shut down Dec. 21
+  and would not restart (Ars
+  Technica).
 
-- MANGA: Kakao will spin off its
-  webtoon/web-novel business as
-  KakaoPage and sell it to affiliate
+- MANGA: Kagurabachi unveiled its
+  first anime trailer and key visual;
+  it premieres April 2027, with
+  Crunchyroll streaming outside
+  Japan (Anikoto). Mari Okazaki
+  launched Kowloon Walled City
+  spinoff Kowloon Jyosai: Tatsuki
+  Dai Itto on Kodansha's Comic Days
+  today (Anime News Network). Kakao
+  will sell its webtoon business to
   Piccoma for 310 billion won, about
   $231.8 million, closing in early
-  2027 (Comics Beat). One Piece/
-  Jujutsu Kaisen director Yuji Tokuno
-  asked people to stop AI-animating
-  unadapted manga (Kotaku).
-  Kadokawa's KadoComi is beta-testing
-  Mantra AI English translation, free
-  since Dec. 9 (Anime News Network).
-  Mangamo shuts down Dec. 31
-  (OtakuDown).
+  2027 (Comics Beat). Mangamo shuts
+  down Dec. 31 (OtakuDown).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Hormuz tankers and Ukraine truce
-4. Richmond storm, ferries and No. 9
+3. Richmond storm and ferry cancellations
+4. Ukraine truce and Hormuz tankers
