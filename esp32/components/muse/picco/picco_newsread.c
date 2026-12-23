@@ -5,6 +5,7 @@
  * /sdcard/.picco_state/news_gone.txt  "<path>" per article deleted after reading (sync skips them)
  */
 #include "picco_newsread.h"
+#include "picco_gone.h"
 #include "picco_hw.h"
 
 #include <dirent.h>
@@ -526,11 +527,7 @@ static bool gone_has(const gone_list_t *g, const char *rel)
         const char *nl = strchr(line, '\n');
         size_t len = nl ? (size_t)(nl - line) : strlen(line);
         if (len && line[len - 1] == '\r') len--;
-        if (len) {
-            bool folder = line[len - 1] == '/';
-            if (folder ? strncmp(rel, line, len) == 0 : (strlen(rel) == len && strncmp(rel, line, len) == 0))
-                return true;
-        }
+        if (picco_gone_line_covers(line, len, rel)) return true;
         if (!nl) break;
         line = nl + 1;
     }
@@ -566,7 +563,7 @@ bool picco_was_deleted_exact(const char *rel_path)
             const char *nl = strchr(line, '\n');
             size_t len = nl ? (size_t)(nl - line) : strlen(line);
             if (len && line[len - 1] == '\r') len--;
-            if (len == rel_len && strncmp(rel_path, line, len) == 0)
+            if (len == rel_len && picco_gone_exact(line, len, rel_path))
                 found = true;
             if (!nl) break;
             line = nl + 1;
@@ -612,14 +609,8 @@ static void undelete_impl(const char *rel_path, bool exact_only)
             strlcpy(clean, line, sizeof(clean));
             clean[strcspn(clean, "\r\n")] = '\0';
             size_t len = strlen(clean);
-            bool drop = false;
-            if (len) {
-                if (strcmp(clean, rel_path) == 0) drop = true;
-                else if (!exact_only && clean[len - 1] == '/' &&
-                         strncmp(rel_path, clean, len) == 0) drop = true;
-                else if (!exact_only && rel_len && rel_path[rel_len - 1] == '/' &&
-                         strncmp(clean, rel_path, rel_len) == 0) drop = true;
-            }
+            bool drop = picco_gone_drop(clean, len, rel_path, rel_len,
+                                        exact_only);
             if (drop) changed = true;
             else fputs(line, o);
         }
