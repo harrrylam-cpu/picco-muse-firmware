@@ -433,11 +433,12 @@ static size_t s_last_page_chars = 650;
 static bool s_last_page_valid = false;
 static int s_feed_pos = 0, s_feed_count = 0;   /* a news article's place in its folder, 1-based */
 
-/* A manga folder containing chapter subfolders (or .cbz
- * chapters) is a series: browse its one ordered scroll list.
- * Only a folder of pages itself opens as a chapter. Trying to
- * open the series flattened every chapter into one huge scan
- * (Harry 2026-12-22: "cant open a thing"). */
+/* Folder browsing, the old way (Harry 2026-12-23: "open a
+ * folder and find everything before / Even if they are in
+ * subfolders"): a manga folder containing subfolders (or .cbz
+ * chapters) browses into it and shows everything inside; keep
+ * opening subfolders until a chapter folder of pages, which
+ * opens and reads. No flattened chapter scroll. */
 static bool manga_dir_has_chapter_subfolders(const char *path)
 {
     /* Loose-pages unit ("/." marker from the flattened list):
@@ -20925,9 +20926,8 @@ static int manga_sibling(int dir)
         if (i == cur) continue;
         if (!s_items[i].is_dir && !picco_fmt_is_cbz(s_items[i].path))
             continue;
-        /* Continuation crosses vol/sub-chapter subfolders inside
-         * the same series (flattened list), never into another
-         * series from Fav/Recent/Search. */
+        /* Next/previous stays inside the same series, never into
+         * another series from Fav/Recent/Search. */
         if (!picco_manga_same_series(src, s_items[i].path)) continue;
         int cmp = picco_reader_manga_name_cmp(
             s_items[i].name, s_items[cur].name, parent_name);
@@ -20940,13 +20940,8 @@ static int manga_sibling(int dir)
         cands[n].is_dir = s_items[i].is_dir;
         n++;
     }
-    /* Nearest first in the jump direction (insertion sort, n small).
-     * Compare the flattened item names, not path basenames: the
-     * basename loses the vol prefix ("Chapter 12" for
-     * "Vol.01 - Chapter 12"), so Vol.02 Ch.1 sorted before
-     * Vol.01 Ch.12 and Next skipped a chapter; the loose-pages
-     * unit's basename is "." and sorted after every numbered
-     * chapter. Item names are what the filter above compared. */
+    /* Nearest first in the jump direction (insertion sort, n small),
+     * comparing item names -- the same keys the filter above used. */
     for (int i = 1; i < n; i++) {
         OpenCand tmp = cands[i];
         int j = i - 1;
@@ -51549,7 +51544,7 @@ static void open_list_item(int idx)
                               ? PICCO_LIB_MANGA : PICCO_LIB_BOOKS;
         if (lib == PICCO_LIB_MANGA &&
             manga_dir_has_chapter_subfolders(path)) {
-            open_library(lib, path);   /* series: chapter scroll */
+            open_library(lib, path);   /* folder: show its contents */
             return;
         }
         if (open_document_ex(path, true, -1, true, OPEN_FB_LIST_DIR,
@@ -51567,7 +51562,7 @@ static void open_list_item(int idx)
     if (it.is_dir && s_cur_lib == PICCO_LIB_MANGA &&
         manga_dir_has_chapter_subfolders(path)) {
         series_mark_seen(path);
-        open_library(s_cur_lib, path);   /* one ordered chapter scroll */
+        open_library(s_cur_lib, path);   /* folder: show its contents */
         return;
     }
     if (open_document_ex(path, it.is_dir, -1, true,

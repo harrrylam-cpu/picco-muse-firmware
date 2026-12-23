@@ -2579,32 +2579,38 @@ class CasinoMirrorDeleteGuardTest(unittest.TestCase):
         self.assertIn("strlen(s_search_idx[i].path) >= sizeof(s_items[0].path)", UI)
 
 
-class MangaSubfolderScrollTest(unittest.TestCase):
-    def test_one_ordered_scroll_flattens_chapter_subfolders(self):
-        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
-        # Series/vol folders flatten to chapter units in one list.
-        self.assertIn("manga_list_flatten", reader)
-        self.assertIn("one ordered scroll", reader)
-        # A folder with chapter subfolders browses, never opens flattened.
-        self.assertIn("manga_dir_has_chapter_subfolders", UI)
-        # Continuation crosses vol/sub-chapter boundaries in same series.
-        self.assertIn("picco_manga_same_series", UI)
-        self.assertNotIn("picco_manga_same_parent(src, s_items[i].path)", UI)
+class MangaFolderBrowseTest(unittest.TestCase):
+    """Harry 2026-12-23: "Manga doesnt work still / Revert back to
+    the old way please / Where you open a folder and find
+    everything before / Even if they are in subfolders." Folder
+    browsing, no one-ordered-scroll flattening."""
 
-    def test_flatten_counts_every_page_ext_and_keeps_loose_pages(self):
+    def test_folder_browsing_no_flatten(self):
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        # The flattened chapter list is gone: listing a folder shows
+        # its direct contents (subfolders, .cbz), and Harry keeps
+        # opening subfolders until he reaches chapter/pages.
+        self.assertNotIn("manga_list_flatten", reader)
+        self.assertNotIn("s_manga_flatten", reader)
+        self.assertNotIn("chapters flattened", reader)
+        # A folder with chapter subfolders browses into it.
+        self.assertIn("manga_dir_has_chapter_subfolders", UI)
+        self.assertIn("open_library(s_cur_lib, path)", UI)
+        # Chapter order inside a folder still vol/chapter sorted,
+        # folders before archives (old dirs-first listing).
+        self.assertIn("if (ia->is_dir != ib->is_dir)", reader)
+
+    def test_chapter_detection_full_page_ext_set(self):
         reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
         # Chapter detection reuses the full page-ext set: an all-GIF
-        # (or avif/tif/heic) chapter must not vanish from the scroll.
+        # (or avif/tif/heic) chapter folder still opens as a chapter.
         direct = reader.split("manga_dir_direct_pages", 1)[1].split(
-            "manga_list_flatten", 1)[0]
+            "picco_manga_dir_is_chapter", 1)[0]
         self.assertIn("manga_image_ext(e->d_name)", direct)
-        # Loose pages beside chapter subfolders/CBZ stay as their own
-        # ordered unit ("/." marker = direct pages only), never dropped.
-        self.assertIn("Loose pages", reader)
-        self.assertIn('"/."', reader)
-        self.assertIn("s_manga_direct_only", reader)
-        # The marker unit opens as a chapter, and delete can never
+        # A saved loose-pages ("/.") resume path from the flattened
+        # era still opens direct-only, and delete can never
         # remove_tree the whole series through it.
+        self.assertIn("s_manga_direct_only", reader)
         self.assertIn("loose-pages unit", UI)
         self.assertIn("Never remove_tree", UI)
 

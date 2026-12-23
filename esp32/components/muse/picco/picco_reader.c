@@ -200,15 +200,15 @@ int picco_reader_manga_name_cmp(const char *a, const char *b,
     s_manga_parent = parent;
     return manga_key_cmp(&ia, &ib);
 }
-/* Flattened chapter list: folder chapters and .cbz chapters order
- * purely by vol/chapter (sub-chapters 10.5 between 10 and 11), never
- * dirs-first. Shelf root keeps series folders first. */
-static bool s_manga_flatten;
+/* Folder browsing (Harry 2026-12-23, reverting the one-ordered-
+ * scroll flattening): a folder lists its direct contents --
+ * subfolders first, then .cbz/archives -- each vol/chapter
+ * ordered, and he keeps opening subfolders until chapter/pages. */
 static int cmp_manga_asc(const void *a, const void *b)
 {
     const picco_item_t *ia = (const picco_item_t *)a;
     const picco_item_t *ib = (const picco_item_t *)b;
-    if (!s_manga_flatten && ia->is_dir != ib->is_dir)
+    if (ia->is_dir != ib->is_dir)
         return ia->is_dir ? -1 : 1;
     return manga_key_cmp(ia, ib);
 }
@@ -216,7 +216,7 @@ static int cmp_manga_desc(const void *a, const void *b)
 {
     const picco_item_t *ia = (const picco_item_t *)a;
     const picco_item_t *ib = (const picco_item_t *)b;
-    if (!s_manga_flatten && ia->is_dir != ib->is_dir)
+    if (ia->is_dir != ib->is_dir)
         return ia->is_dir ? -1 : 1;
     return manga_key_cmp(ib, ia);
 }
@@ -225,8 +225,8 @@ static bool manga_image_ext(const char *name);   /* defined below */
 
 /* Direct page images in a folder (cover art beside chapter
  * subfolders is not a page). Same ext set manga_scan counts:
- * an all-GIF/avif/tif/heic chapter is still a chapter row in
- * the one-scroll list, never vanished (its pages may be unseen,
+ * an all-GIF/avif/tif/heic chapter folder still opens as a
+ * chapter, never vanished (its pages may be unseen,
  * which manga_scan already marks truncated). */
 static bool manga_dir_direct_pages(const char *path)
 {
@@ -249,103 +249,6 @@ static bool manga_dir_direct_pages(const char *path)
 bool picco_manga_dir_is_chapter(const char *path)
 {
     return path && manga_dir_direct_pages(path);
-}
-
-/* One ordered scroll for everything in subfolders (Harry
- * 2026-12-22): inside a series, chapter units at any nesting
- * (Series/Chapter/pages, Series/Vol.01/Chapter 10.5/pages,
- * .cbz chapters beside folder chapters) flatten into ONE list,
- * sorted by vol/chapter incl. sub-chapters. A folder holding
- * pages is a chapter row and is not descended into. */
-static void manga_list_flatten(const char *dir_path, const char *rel,
-                               int depth, picco_item_t *out, int *count,
-                               int max_out,
-                               int (*cmp)(const void *, const void *),
-                               int *worst, int *total, int *budget)
-{
-    if (depth > 4 || *budget <= 0) return;
-    DIR *d = opendir(dir_path);
-    if (!d) return;
-    bool loose = false;   /* page images directly in this folder */
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && *budget > 0) {
-        if (ent->d_name[0] == '.') continue;
-        (*budget)--;
-        char path[192];
-        if (snprintf(path, sizeof(path), "%s/%s", dir_path,
-                     ent->d_name) >= (int)sizeof(path))
-            continue;
-        struct stat st;
-        if (stat(path, &st) != 0) continue;
-        bool is_dir = S_ISDIR(st.st_mode);
-        char name[96];
-        strlcpy(name, rel, sizeof(name));
-        if (rel[0]) strlcat(name, " - ", sizeof(name));
-        strlcat(name, ent->d_name, sizeof(name));
-        if (is_dir) {
-            if (manga_dir_direct_pages(path)) {
-                (*total)++;
-                picco_item_t it;
-                memset(&it, 0, sizeof(it));
-                strlcpy(it.name, name, sizeof(it.name));
-                strlcpy(it.path, path, sizeof(it.path));
-                it.is_dir = true;
-                it.mtime = (uint32_t)st.st_mtime;
-                picco_reader_topk_offer(out, count, max_out,
-                                        sizeof(it), &it, cmp, worst);
-            } else {
-                manga_list_flatten(path, name, depth + 1, out, count,
-                                   max_out, cmp, worst, total, budget);
-            }
-            continue;
-        }
-        const char *dot = strrchr(ent->d_name, '.');
-        if (dot && (!strcasecmp(dot, ".cbz") ||
-                    !strcasecmp(dot, ".zip"))) {
-            (*total)++;
-            picco_item_t it;
-            memset(&it, 0, sizeof(it));
-            strlcpy(it.name, name, sizeof(it.name));
-            strlcpy(it.path, path, sizeof(it.path));
-            it.is_dir = false;
-            it.size = (size_t)st.st_size;
-            it.mtime = (uint32_t)st.st_mtime;
-            picco_reader_topk_offer(out, count, max_out, sizeof(it),
-                                    &it, cmp, worst);
-        } else if (manga_image_ext(ent->d_name) &&
-                   !picco_lib_cover_art(ent->d_name)) {
-            loose = true;
-        }
-    }
-    closedir(d);
-    /* Loose pages beside chapter subfolders/CBZ are their own
-     * chapter unit in ordered position (rel vol/series prefix
-     * keeps the sort key with its siblings; unknown chapter
-     * sorts after that vol's numbered chapters), never dropped
-     * because chapters exist. Path carries a "/." marker:
-     * opening it scans direct pages only, not the whole series,
-     * and its .mpos/read state stays distinct. */
-    if (loose) {
-        char path[192];
-        if (snprintf(path, sizeof(path), "%s/.", dir_path) <
-            (int)sizeof(path)) {
-            (*total)++;
-            picco_item_t it;
-            memset(&it, 0, sizeof(it));
-            const char *base = rel[0] ? rel : strrchr(dir_path, '/');
-            strlcpy(it.name, base ? (rel[0] ? base : base + 1)
-                                  : dir_path,
-                    sizeof(it.name));
-            strlcat(it.name, " - Loose pages", sizeof(it.name));
-            strlcpy(it.path, path, sizeof(it.path));
-            it.is_dir = true;
-            struct stat st;
-            if (stat(dir_path, &st) == 0)
-                it.mtime = (uint32_t)st.st_mtime;
-            picco_reader_topk_offer(out, count, max_out, sizeof(it),
-                                    &it, cmp, worst);
-        }
-    }
 }
 
 static int s_list_total;
@@ -384,30 +287,6 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     int count = 0;
     int total = 0;
     int worst = -1;   /* cached worst kept row (topk helper) */
-    /* Inside a series: one ordered scroll of every chapter in
-     * subfolders, not folder-by-folder navigation. The shelf root
-     * still lists series. A chapter folder itself (no chapter
-     * units below) falls through to the plain listing. */
-    if (is_manga && strcmp(dir_path, "/sdcard/manga") != 0) {
-        int budget = 8192;
-        s_manga_flatten = true;
-        manga_list_flatten(dir_path, "", 0, out, &count, max_out,
-                           cmp, &worst, &total, &budget);
-        if (count > 0) {
-            closedir(d);
-            s_list_total = total;
-            ESP_LOGI("picco.reader",
-                     "scan %s: %d chapters flattened, showing %d%s",
-                     dir_path, total, count,
-                     total > count ? " (CAPPED)" : "");
-            qsort(out, (size_t)count, sizeof(picco_item_t), cmp);
-            s_manga_flatten = false;
-            return count;
-        }
-        s_manga_flatten = false;
-        total = 0;
-        worst = -1;
-    }
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
@@ -809,7 +688,8 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n,
     }
     closedir(d);
 }
-/* Loose-pages unit marker (see manga_list_flatten): path ends
+/* Loose-pages unit marker (saved resume paths from the brief
+ * flattened-list era): path ends
  * "/." and means direct pages of that folder only. */
 static bool manga_loose_marker(const char *path)
 {
