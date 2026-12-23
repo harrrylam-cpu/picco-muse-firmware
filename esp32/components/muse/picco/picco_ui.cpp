@@ -445,6 +445,13 @@ static bool manga_dir_has_chapter_subfolders(const char *path)
     size_t n = path ? strlen(path) : 0;
     if (n >= 2 && path[n - 2] == '/' && path[n - 1] == '.')
         return false;
+    /* A chapter folder with pages of its own is a chapter, even
+     * when a subfolder/.cbz also sits inside it (extras, a nested
+     * copy): browsing into it listed "0 chapters" and Harry could
+     * not read (Gantz E, 2026-12-22 video). Open it; manga_scan
+     * recurses and dedupes. Only a folder with NO direct pages
+     * is a series to browse. */
+    if (picco_manga_dir_is_chapter(path)) return false;
     DIR *d = opendir(path);
     if (!d) return false;
     bool found = false;
@@ -5771,6 +5778,14 @@ static bool scan_tick(void)
     ScanKind kind = s_scan.kind;
     s_scan.kind = SCAN_NONE;
     s_scan.presented = false;
+    /* Covers yield to the scan, like they yield to a document
+     * open: cover decodes queued from the shelf raced this SD
+     * scan on the UI task and the loading timer froze at 0s
+     * (Gantz E, 2026-12-22). Resume after, unless an open job
+     * owns the pause. */
+    bool covers_were_paused = s_covers_paused;
+    s_covers_paused = true;
+    cover_queue_purge();
     switch (kind) {
     case SCAN_LIBRARY: open_library_now(s_scan.lib, s_scan.dir); break;
     case SCAN_FAV_RECENT: open_recent_favorites_now(); break;
@@ -5788,6 +5803,7 @@ static bool scan_tick(void)
      * that only toasted (delete/refresh) stranded Harry on the
      * loading screen; land on the list instead, always. */
     if (s_page == HUB_OPENING) enter_page(HUB_LIST);
+    if (!covers_were_paused && !s_open_busy) s_covers_paused = false;
     request_draw();
     return true;
 }

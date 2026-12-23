@@ -2608,6 +2608,24 @@ class MangaSubfolderScrollTest(unittest.TestCase):
         self.assertIn("loose-pages unit", UI)
         self.assertIn("Never remove_tree", UI)
 
+    def test_chapter_with_pages_opens_not_browses(self):
+        # Gantz E video 2026-12-22: chapter folder holding pages
+        # plus a subfolder/.cbz was browsed into an empty
+        # "0 chapters" list instead of opening. Direct pages =
+        # chapter, checked before the subfolder probe.
+        reader = (ROOT / "components/muse/picco/picco_reader.c").read_text()
+        self.assertIn("picco_manga_dir_is_chapter", reader)
+        probe = UI.split("manga_dir_has_chapter_subfolders", 1)[1]
+        self.assertLess(probe.index("picco_manga_dir_is_chapter(path)"),
+                        probe.index("opendir(path)"))
+        # The library scan pauses cover decodes like a document
+        # open does, so the loading timer cannot freeze at 0s
+        # behind SD contention.
+        scan = UI.split("static bool scan_tick", 1)[1].split(
+            "static void open_library(", 1)[0]
+        self.assertIn("s_covers_paused = true", scan)
+        self.assertIn("cover_queue_purge()", scan)
+
 
 class MangaSiblingOrderTest(unittest.TestCase):
     def test_canonical_chapter_order_not_list_order(self):

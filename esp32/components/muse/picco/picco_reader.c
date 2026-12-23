@@ -246,6 +246,11 @@ static bool manga_dir_direct_pages(const char *path)
     return found;
 }
 
+bool picco_manga_dir_is_chapter(const char *path)
+{
+    return path && manga_dir_direct_pages(path);
+}
+
 /* One ordered scroll for everything in subfolders (Harry
  * 2026-12-22): inside a series, chapter units at any nesting
  * (Series/Chapter/pages, Series/Vol.01/Chapter 10.5/pages,

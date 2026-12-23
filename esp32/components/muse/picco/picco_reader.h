@@ -53,6 +53,11 @@ int picco_reader_manga_name_cmp(const char *a, const char *b,
  * auto-deleted). Either out pointer may be NULL. */
 int picco_manga_read_state(const char *chapter_path, int *page, int *pages);
 
+/* True when a folder holds page images directly: it IS a chapter
+ * (open it), even if a subfolder/.cbz also sits inside it. A series
+ * folder holds only chapter units, no direct pages. */
+bool picco_manga_dir_is_chapter(const char *path);
+
 /* Read state of one book file: 0 unread, 1 in progress (*pct =
  * 0..99 when the total is knowable from the shelf, else -1),
  * 2 finished (turned past the last page; persisted .bread, never
