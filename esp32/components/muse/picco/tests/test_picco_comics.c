@@ -541,6 +541,32 @@ int main(void)
         picco_comics_img_url_fix(url, sizeof(url));
         CHECK(strstr(url, "width=00000000000000000000000720") != NULL);
         CHECK(strstr(url, "quality=00000000000000000000000070") != NULL);
+        /* Wix path transforms (Extra Fab feed, real URL shape)
+         * bypassed the cap: w_1000,h_1000,q_80 downloaded
+         * 536KB where the capped 720/q70 is 356KB. Cap w_/h_
+         * at 720 and q_ at 70, scaling w/h together so a
+         * fill crop keeps its aspect instead of cutting the
+         * strip. Filenames/slugs that merely look like params
+         * (w_1000.png, w_1000-strip) must not rewrite. */
+        strcpy(url, "https://static.wixstatic.com/media/904535_x~mv2.png"
+                    "/v1/fit/w_1000,h_1000,al_c,q_80/file.png");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "/fit/w_0720,h_0720,al_c,q_70/") != NULL);
+        strcpy(url, "https://static.wixstatic.com/media/x.jpg"
+                    "/v1/fill/w_1200,h_600,al_c,q_85,enc_avif/file.jpg");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "/fill/w_0720,h_360,al_c,q_70/") != NULL);
+        strcpy(url, "https://static.wixstatic.com/media/x.png"
+                    "/v1/fit/w_400,h_300,q_60/file.png");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "/fit/w_400,h_300,q_60/") != NULL);
+        strcpy(url, "https://example.com/comics/w_1000.png");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strcmp(url, "https://example.com/comics/w_1000.png") == 0);
+        strcpy(url, "https://example.com/comics/w_1000-strip,q_99.png");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strcmp(url,
+                     "https://example.com/comics/w_1000-strip,q_99.png") == 0);
     }
 
     /* Transparent GIF (100x100, left black, right transparent)

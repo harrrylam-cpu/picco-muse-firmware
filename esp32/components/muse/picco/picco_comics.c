@@ -326,6 +326,42 @@ static void cap_query_param(char *url, const char *name, long max)
     }
 }
 
+/* Wix path transform param ("/v1/fit/w_1000,h_1000,al_c,q_80/"):
+ * name preceded by ',' or '/' and digits ended by ',', '/',
+ * '?', '#' or NUL. A filename "w_1000.png" or slug
+ * "w_1000-strip" is not a transform and must not rewrite.
+ * Returns the digit run, or NULL. */
+static char *wix_param(char *url, const char *name, int *len, long *val)
+{
+    size_t nlen = strlen(name);
+    for (char *p = strstr(url, name); p; p = strstr(p + nlen, name)) {
+        if (p == url || (p[-1] != ',' && p[-1] != '/')) continue;
+        char *d = p + nlen;
+        if (*d < '0' || *d > '9') continue;
+        long v = 0;
+        char *e = d;
+        while (*e >= '0' && *e <= '9') {
+            if (v < 100000) v = v * 10 + (*e - '0');
+            e++;
+        }
+        if (*e && *e != ',' && *e != '/' && *e != '?' && *e != '#')
+            continue;
+        *len = (int)(e - d);
+        *val = v;
+        return d;
+    }
+    return NULL;
+}
+
+static void rewrite_digits(char *d, int nd, long v)
+{
+    char digits[16];
+    int md = snprintf(digits, sizeof(digits), "%ld", v);
+    if (md > nd) return;   /* never grow the URL */
+    for (int i = 0; i < nd; i++)
+        d[i] = i < nd - md ? '0' : digits[i - (nd - md)];
+}
+
 void picco_comics_img_url_fix(char *url, size_t cap)
 {
     if (!url || !cap) return;
@@ -347,6 +383,24 @@ void picco_comics_img_url_fix(char *url, size_t cap)
      * quality=100 is three digits and slipped the old cap. */
     cap_query_param(url, "width=", 720);
     cap_query_param(url, "quality=", 70);
+    /* Wix transforms carry size in the path, not the query
+     * (Extra Fab: w_1000,h_1000,q_80 = 536KB vs 356KB capped).
+     * Scale w_/h_ together so a fill crop keeps its aspect. */
+    {
+        int wl = 0, hl = 0, ql = 0;
+        long wv = 0, hv = 0, qv = 0;
+        char *wd = wix_param(url, "w_", &wl, &wv);
+        char *hd = wix_param(url, "h_", &hl, &hv);
+        long big = wv > hv ? wv : hv;
+        if (big > 720) {
+            if (wd) rewrite_digits(wd, wl, wv * 720 / big < 1 ? 1
+                                            : wv * 720 / big);
+            if (hd) rewrite_digits(hd, hl, hv * 720 / big < 1 ? 1
+                                            : hv * 720 / big);
+        }
+        char *qd = wix_param(url, "q_", &ql, &qv);
+        if (qd && qv > 70) rewrite_digits(qd, ql, 70);
+    }
     char *a;
     while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
         memmove(a, a + 9, strlen(a + 9) + 1);
