@@ -314,13 +314,24 @@ int main(void)
      * the negative cache erases itself and every revisit
      * re-downloads/re-decodes the same undecodable strip. */
     CHECK(strcmp(picco_comics_bad_reason("This comic didn't decode"),
-                 "Image format the Picco can't show") == 0);
+                 "Image format the Picco can't show yet") == 0);
     CHECK(strcmp(picco_comics_bad_reason("decode failed"),
-                 "Image format the Picco can't show") == 0);
+                 "Image format the Picco can't show yet") == 0);
     CHECK(strcmp(picco_comics_bad_reason(NULL),
-                 "Image format the Picco can't show") == 0);
+                 "Image format the Picco can't show yet") == 0);
     CHECK(strcmp(picco_comics_bad_reason(""),
-                 "Image format the Picco can't show") == 0);
+                 "Image format the Picco can't show yet") == 0);
+    /* Pre-GIF-decoder .bad verdicts (Calvin/Garfield strips
+     * visited before 2026-12-22) are stale: purge + retry.
+     * Fresh generic + specific format verdicts stay cached. */
+    CHECK(picco_comics_bad_stale(
+        "Image format the Picco can't show"));
+    CHECK(picco_comics_bad_stale("This comic didn't decode"));
+    CHECK(!picco_comics_bad_stale(
+        "Image format the Picco can't show yet"));
+    CHECK(!picco_comics_bad_stale(
+        "WebP - can't show this one"));
+    CHECK(!picco_comics_bad_stale(NULL));
     CHECK(strcmp(picco_comics_bad_reason("Image too large to show"),
                  "Image too large to show") == 0);
     {

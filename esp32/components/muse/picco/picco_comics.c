@@ -54,10 +54,26 @@ bool picco_comics_img_ext(const char *url, char *out, size_t cap)
 
 const char *picco_comics_bad_reason(const char *reason)
 {
+    /* Fresh generic verdicts carry "yet": the exact pre-GIF
+     * wording is the stale marker picco_comics_bad_stale purges,
+     * so a strip condemned before the GIF decoder existed
+     * (Calvin/Garfield, Harry 2026-12-22) retries once, while a
+     * strip that still fails today stays negative-cached. */
     if (!reason || !reason[0] || strstr(reason, "didn't decode") ||
-        strstr(reason, "decode failed") || strstr(reason, "Couldn't show"))
-        return "Image format the Picco can't show";
+        strstr(reason, "decode failed") ||
+        strstr(reason, "Couldn't show") ||
+        strcmp(reason, "Image format the Picco can't show") == 0)
+        return "Image format the Picco can't show yet";
     return reason;
+}
+
+bool picco_comics_bad_stale(const char *line)
+{
+    if (!line || !line[0]) return false;
+    return strstr(line, "didn't decode") ||
+           strstr(line, "decode failed") ||
+           strstr(line, "Couldn't show") ||
+           strcmp(line, "Image format the Picco can't show") == 0;
 }
 
 void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
@@ -1489,11 +1505,12 @@ static bool read_bad_path(const char *path, char *err, size_t err_cap)
     fclose(f);
     line[n] = '\0';
     line[strcspn(line, "\r\n")] = '\0';
-    /* A generic decode verdict from the broken-inflate build
-     * (dd3922c) poisoned good strips forever: purge and retry.
-     * Real format verdicts ("can't show") stay negative-cached. */
-    if (strstr(line, "didn't decode") || strstr(line, "decode failed") ||
-        strstr(line, "Couldn't show")) {
+    /* Stale verdicts poisoned good strips forever: the broken-
+     * inflate build's generic decode verdict, and the exact
+     * pre-GIF-decoder generic format verdict (Calvin/Garfield
+     * GIFs condemned before they could decode). Purge and
+     * retry; fresh/specific verdicts stay negative-cached. */
+    if (picco_comics_bad_stale(line)) {
         remove(path);
         return false;
     }

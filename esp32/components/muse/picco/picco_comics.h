@@ -57,6 +57,12 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src);
  * re-download/re-decode forever. Map those (and empty) to the
  * format verdict that stays cached. Pure, host-tested. */
 const char *picco_comics_bad_reason(const char *reason);
+/* A .bad verdict from before a decoder existed (GIF strips --
+ * Calvin/Garfield -- visited pre-2026-12-22) is stale: purge
+ * and retry instead of skipping the strip forever. Fresh
+ * generic ("...can't show yet") and specific format verdicts
+ * (WebP/progressive/interlaced) stay cached. Pure. */
+bool picco_comics_bad_stale(const char *line);
 
 /* Parse a cache filename: "<num>.jpg|jpeg|png" (image),
  * "<num>.json" (sidecar) or "<num>.bad" (negative cache: the image

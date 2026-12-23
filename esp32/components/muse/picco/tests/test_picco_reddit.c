@@ -221,7 +221,7 @@ int main(void)
         n = picco_reddit_parse_gas(DUP, posts, 20);
         CHECK(n == 3);
         CHECK(posts[1].img[0] == '\0');   /* http downgrade dropped */
-        CHECK(posts[2].img[0] == '\0');   /* gif can't decode */
+        CHECK(strcmp(posts[2].img, "https://i.example/a.gif") == 0); /* gif decodes */
         static const char *DUPC =
             "{\"ok\":true,\"comments\":["
             "{\"text\":\"No\",\"author\":\"amy\"},"
@@ -354,11 +354,13 @@ int main(void)
             "]}";
         n = picco_reddit_parse_gas(GAL, posts, 20);
         CHECK(n == 2);
-        CHECK(posts[0].img_count == 3);
+        CHECK(posts[0].img_count == 4);
         CHECK(strcmp(posts[0].img, "https://i.example/1.jpg") == 0);
         CHECK(strcmp(posts[0].imgs[1],
                      "https://i.example/2.png") == 0);
         CHECK(strcmp(posts[0].imgs[2],
+                     "https://i.example/3.gif") == 0);
+        CHECK(strcmp(posts[0].imgs[3],
                      "https://i.example/5.jpg") == 0);
         CHECK(posts[1].img_count == 1);
         CHECK(strcmp(posts[1].imgs[0],

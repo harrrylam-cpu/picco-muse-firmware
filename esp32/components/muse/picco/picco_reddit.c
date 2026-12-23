@@ -556,11 +556,13 @@ int picco_reddit_parse_gas(const char *json,
                 if (body) clean_copy(o->body, sizeof(o->body), body);
                 /* Whole decodable URL or none: a truncated one
                  * fetches the wrong thing, whitespace/controls
-                 * break the proxy + request line, and a gif/mp4/
+                 * break the proxy + request line, and an mp4/
                  * extensionless URL can never decode on device
                  * (it filled pics lists, then auto-skipped).
                  * picco_comics_img_ext enforces https + host +
-                 * jpg/jpeg/png, matching Code.gs. Gallery posts
+                 * jpg/jpeg/png/gif (GIF first frame decodes
+                 * since 2026-12-22; proxy converts to JPEG).
+                 * Gallery posts
                  * carry "images" (every pic, Harry 2026-12-21);
                  * older Code.gs sends only "image". */
                 char iext[8];
