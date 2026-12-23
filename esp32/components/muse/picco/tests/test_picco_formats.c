@@ -319,6 +319,21 @@ int main(void)
         assert(!picco_manga_kept_unseen(&good, 2, NULL));
     }
 
+    /* Nested archive in a chapter folder: pages the folder scan
+     * never showed, so the chapter is truncated and its last loose
+     * page cannot mark it finished over the archive. At a loose
+     * unit's root the same archive is a sibling chapter row and
+     * must not block the loose unit finishing. */
+    assert(picco_manga_archive_unseen("extras.cbz", false));
+    assert(picco_manga_archive_unseen("Extras.ZIP", false));
+    assert(picco_manga_archive_unseen("ch.01.cbz", false));
+    assert(!picco_manga_archive_unseen("extras.cbz", true));
+    assert(!picco_manga_archive_unseen("001.jpg", false));
+    assert(!picco_manga_archive_unseen("notes.txt", false));
+    assert(!picco_manga_archive_unseen("cbz", false));
+    assert(!picco_manga_archive_unseen(".cbz", false));
+    assert(!picco_manga_archive_unseen(NULL, false));
+
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
      * re-recorded after a neighbour was cleared). */

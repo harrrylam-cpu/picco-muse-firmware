@@ -1732,6 +1732,17 @@ static bool manga_image_ext(const char *name)
                    !strcasecmp(dot, ".heic") || !strcasecmp(dot, ".heif"));
 }
 
+/* A skipped file whose pages were never shown: an image the scan
+ * could not keep, or a nested .cbz/.zip archive (its pages are not
+ * in the scan at all). At a loose-pages unit's root an archive is a
+ * sibling chapter row, not unseen pages of the loose unit. */
+static bool manga_skipped_unseen(const char *name, int depth)
+{
+    return manga_image_ext(name) ||
+           picco_manga_archive_unseen(name,
+                                      s_manga_direct_only && depth == 0);
+}
+
 static void manga_scan(const char *dir_path, int depth)
 {
     DIR *d = opendir(dir_path);
@@ -1749,7 +1760,7 @@ static void manga_scan(const char *dir_path, int depth)
         if (strlen(dir_path) + 1 + strlen(nm) >= sizeof(s_manga_pages[0].path) ||
             strlen(nm) >= sizeof(s_manga_pages[0].name)) {
             s_manga_skipped++;   /* path/name too long to hold whole */
-            if (manga_image_ext(nm))
+            if (manga_skipped_unseen(nm, depth))
                 s_manga_truncated = true;   /* a real page is missing */
             continue;
         }
@@ -1760,7 +1771,7 @@ static void manga_scan(const char *dir_path, int depth)
         struct stat st;
         if (stat(path, &st) != 0) {
             s_manga_skipped++;
-            if (manga_image_ext(nm)) s_manga_truncated = true;
+            if (manga_skipped_unseen(nm, depth)) s_manga_truncated = true;
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
@@ -1776,7 +1787,7 @@ static void manga_scan(const char *dir_path, int depth)
                             !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw"));
         if (!page) {
             s_manga_skipped++;
-            if (manga_image_ext(nm)) s_manga_truncated = true;
+            if (manga_skipped_unseen(nm, depth)) s_manga_truncated = true;
             continue;
         }
         /* A page the decoder can never show (0-byte sync stub,

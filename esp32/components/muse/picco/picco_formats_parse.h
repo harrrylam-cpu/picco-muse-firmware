@@ -574,6 +574,32 @@ static inline bool picco_manga_kept_unseen(void *ctx, int n,
     return false;
 }
 
+/* A .cbz/.zip skipped by the folder scan holds pages the scan never
+ * showed: a chapter folder with loose pages plus a nested archive
+ * (the Gantz E shape) must report truncated, or its last loose page
+ * marks it finished and Delete-all-read takes the archive unseen.
+ * Exception: at a loose-pages unit's root the archive is a sibling
+ * chapter with its own row (like the subfolders that scan skips
+ * there), so it must not block the loose unit finishing. */
+static inline bool picco_manga_archive_unseen(const char *name,
+                                              bool sibling_chapter)
+{
+    if (!name || sibling_chapter) return false;
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++)
+        if (*p == '.') dot = p;
+    if (!dot || dot == name) return false;
+    char ext[5];
+    size_t el = strlen(dot);
+    if (el >= sizeof(ext)) return false;
+    for (size_t i = 0; i < el; i++) {
+        char c = dot[i];
+        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    ext[el] = '\0';
+    return !strcmp(ext, ".cbz") || !strcmp(ext, ".zip");
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure
