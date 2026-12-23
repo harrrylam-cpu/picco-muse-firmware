@@ -9,6 +9,7 @@
  *   else parent folder = series, own name = title.
  */
 #include "picco_library.h"
+#include "picco_search_match.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -762,12 +763,35 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
     bool pending_space = false;
     for (const char *p = series; *p; p++) {
         unsigned char c = (unsigned char)*p;
-        if (isalnum(c)) {
+        /* Fold accented Latin to its base letter, drop combining
+         * marks, and treat a curly apostrophe as the separator a
+         * straight one is — the same folds search applies, so
+         * "Pokemon"/"Pok\xc3\xa9mon" folders from different sources
+         * group as one series instead of splitting in two. */
+        if (picco_search_combining(p, 2)) {
+            p++;                    /* decomposed accent: no key byte */
+            continue;
+        }
+        if (picco_search_apos_len(p, 3) == 3) {
+            pending_space = true;   /* curly ' like straight ' */
+            p += 2;
+            continue;
+        }
+        size_t used = 1;
+        char base = (c >= 0xC3 && c <= 0xC5)
+                        ? picco_search_base(p, 2, &used) : 0;
+        if (used == 2 && base >= 'a' && base <= 'z') {
+            if (pending_space && w > 0 && w + 1 < cap) out[w++] = ' ';
+            pending_space = false;
+            if (w + 1 < cap) out[w++] = base;
+            p++;                    /* consumed the second byte too */
+        } else if (isalnum(c)) {
             if (pending_space && w > 0 && w + 1 < cap) out[w++] = ' ';
             pending_space = false;
             if (w + 1 < cap) out[w++] = (char)tolower(c);
         } else if (c >= 0x80) {
-            /* Keep UTF-8 bytes verbatim so non-Latin series still group. */
+            /* Keep other UTF-8 bytes verbatim so non-Latin series
+             * still group. */
             if (pending_space && w > 0 && w + 1 < cap) out[w++] = ' ';
             pending_space = false;
             if (w + 1 < cap) out[w++] = (char)c;

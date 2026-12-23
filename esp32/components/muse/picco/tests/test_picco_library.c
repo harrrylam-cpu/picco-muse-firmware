@@ -187,6 +187,24 @@ int main(void)
         printf("FAIL series_id empty\n");
         failures++;
     }
+    /* Accent/curly-apostrophe variants of one series group together,
+     * like search already folds them: folders from different sources
+     * ("Pokemon" vs "Pok\xc3\xa9mon") must not split the series. */
+    CHECK(picco_lib_series_id("Pok\xc3\xa9mon") ==
+          picco_lib_series_id("Pokemon"));
+    CHECK(picco_lib_series_id("Sh\xc5\x8dnen Jump") ==
+          picco_lib_series_id("Shonen Jump"));
+    CHECK(picco_lib_series_id("Caf\xc3\xa9") ==
+          picco_lib_series_id("Cafe"));
+    CHECK(picco_lib_series_id("Cafe\xcc\x81") ==  /* decomposed e + acute */
+          picco_lib_series_id("Cafe"));
+    CHECK(picco_lib_series_id("JoJo\xe2\x80\x99s Bizarre Adventure") ==
+          picco_lib_series_id("JoJo's Bizarre Adventure"));
+    /* Folding must not merge different series. */
+    CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
+          picco_lib_series_id("Cafes"));
+    CHECK(picco_lib_series_id("Dune") !=
+          picco_lib_series_id("Dune Messiah"));
     /* English tag flag. */
     {
         picco_lib_parsed_t p;
