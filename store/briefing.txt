@@ -1,14 +1,16 @@
 dash briefing - Tue Dec 22, 2026,
-4:54 p.m. MST
+5:40 p.m. MST
 
 Hey Harry - dash here, Tuesday
 afternoon. Richmond is 2C and cloudy
-with a wet, windy Wednesday coming,
-a Russian ballistic attack on Kyiv
-killed at least one person and cut
-power, heat and water in places, and
-Apple patched an exploited iPhone
-zero-day - worth updating your phone.
+with a wet, windy Wednesday coming -
+BC Ferries has now cancelled some
+Dec. 23 sailings. A Russian ballistic
+attack on Kyiv killed at least one
+person and cut power, heat and water
+in places, and Apple patched an
+exploited iPhone zero-day - worth
+updating your phone.
 
 - RICHMOND WEATHER: 2C and cloudy,
   wind E 14 km/h, no alerts
@@ -17,13 +19,17 @@ zero-day - worth updating your phone.
   about 32 mm in all, wind E 27 km/h
   turning SE 34 km/h Wednesday night.
 
-- RICHMOND/VANCOUVER: BC Ferries warns
-  possible sailing disruptions on 10
-  routes, including Tsawwassen-Swartz
-  Bay, as a Gulf of Alaska storm hits
-  Dec. 23 alongside king tides rising
-  from 4.81 metres Dec. 23 to a
-  5.07-metre peak Dec. 27 (CBC News).
+- RICHMOND/VANCOUVER: BC Ferries has
+  cancelled a batch of Dec. 23 sailings
+  as gale warnings hit, including late
+  evening Duke Point-Tsawwassen round
+  trips (8:15 and 10:45 p.m. from Duke
+  Point) and afternoon/evening Southern
+  Gulf Islands runs, with more possible
+  on 10 routes (Global News, BC
+  Ferries). King tides rise from 4.81
+  metres Dec. 23 to a 5.07-metre peak
+  Dec. 27 (CBC News).
   B.C.'s police watchdog is investigating
   after a man fell from the Knight
   Street Bridge into the Fraser River
@@ -103,7 +109,12 @@ zero-day - worth updating your phone.
   magazine break (GameRant). Licensed
   manga app Mangamo shuts down Dec. 31,
   and unlocked chapters may go with it
-  (OtakuDown).
+  (OtakuDown). Chainsaw Man editor
+  Shihei Lin launched manga platform 6B
+  Dec. 21 with 11 originals and
+  simultaneous English editions in 12
+  countries including Canada via Amazon
+  (Anime Corner).
 
 Tap a branch, I'll dig in. - dash
 
@@ -111,4 +122,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Kyiv attack and holiday ceasefire
-4. King tides and BC Ferries disruptions
+4. BC Ferries cancellations and king tides
