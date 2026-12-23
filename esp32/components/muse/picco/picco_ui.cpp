@@ -11909,12 +11909,9 @@ static void render_app(Screen &screen)
                 char lbl[48];
                 snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
                 draw_text(18, wy + 172, FONT_M14, lbl, Color::DarkGray);
-                int dmin = daily_lo[0], dmax = daily_hi[0];
-                for (int i = 0; i < nd; i++) {
-                    if (daily_lo[i] < dmin) dmin = daily_lo[i];
-                    if (daily_hi[i] > dmax) dmax = daily_hi[i];
-                }
-                if (dmax - dmin < 4) { dmax += 2; dmin -= 2; }
+                int dmin, dmax;
+                picco_weather_daily_range(daily_hi, daily_lo, nd,
+                                          &dmin, &dmax);
                 int per = nd > 7 ? 7 : nd;
                 int bw = gw / per;
                 for (int i = 0; i < nd; i++) {

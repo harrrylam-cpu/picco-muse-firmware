@@ -76,6 +76,20 @@ int main(void)
     picco_weather_row_label(lb,sizeof(lb),20261222,3,1); CHECK(strcmp(lb,"Wednesday")==0);
     CHECK(strcmp(picco_ymd_weekday(20261222),"Tuesday")==0);
 
+    /* Daily hi/lo graph range: denominator must never be <= 0,
+     * even for a corrupt inverted payload (hi 0 / lo 4 made the
+     * old lo-min/hi-max range widen to exactly zero). */
+    int dmn, dmx;
+    const int hi_n[3] = {10, 8, 12}, lo_n[3] = {5, 4, 6};
+    picco_weather_daily_range(hi_n, lo_n, 3, &dmn, &dmx);
+    CHECK(dmn == 4 && dmx == 12);
+    const int hi_f[2] = {7, 7}, lo_f[2] = {7, 7};
+    picco_weather_daily_range(hi_f, lo_f, 2, &dmn, &dmx);
+    CHECK(dmx - dmn == 4);
+    const int hi_i[4] = {0, 0, 0, 0}, lo_i[4] = {4, 4, 4, 4};
+    picco_weather_daily_range(hi_i, lo_i, 4, &dmn, &dmx);
+    CHECK(dmx - dmn >= 4 && dmn <= 0 && dmx >= 4);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;

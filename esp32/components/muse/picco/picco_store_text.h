@@ -119,6 +119,25 @@ static inline const char *picco_ymd_weekday(int ymd)
     int n = picco_ymd_day_number(ymd) % 7; if (n < 0) n += 7;
     return W[n];
 }
+/* Daily hi/lo graph range: min/max over BOTH arrays, widened to
+ * at least 4. Taking dmin from lo and dmax from hi alone lets a
+ * corrupt/inverted saved payload (DAILYHI 0 / DAILYLO 4) make
+ * dmax-dmin == -4, which the widening turned into a zero graph
+ * denominator (division by zero opening Weather). */
+static inline void picco_weather_daily_range(const int *hi, const int *lo,
+                                             int n, int *dmin, int *dmax)
+{
+    int mn = lo[0] < hi[0] ? lo[0] : hi[0];
+    int mx = lo[0] > hi[0] ? lo[0] : hi[0];
+    for (int i = 1; i < n; i++) {
+        if (lo[i] < mn) mn = lo[i];
+        if (hi[i] < mn) mn = hi[i];
+        if (lo[i] > mx) mx = lo[i];
+        if (hi[i] > mx) mx = hi[i];
+    }
+    if (mx - mn < 4) { mx += 2; mn -= 2; }
+    *dmin = mn; *dmax = mx;
+}
 /* Relative label for forecast row `row` (0=DATE day) at `age`:
  * writes Today/Tomorrow/Yesterday/weekday into buf. */
 static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, int age, int row)
