@@ -97,6 +97,33 @@ static inline bool picco_manga_same_parent(const char *a, const char *b)
     return true;
 }
 
+/* Same series = same first folder under either shelf (chapters may
+ * nest under Vol/sub-chapter folders below it). A CBZ opened from
+ * under books/ is still manga and Search/Recent/Fav mix shelves, so
+ * both prefixes strip; the old manga-only strip left books paths
+ * with an empty first component and ANY two books chapters counted
+ * as one series, jumping Next/Prev into a different series. A loose
+ * chapter at the shelf root only continues to its parent. */
+static inline bool picco_manga_same_series(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    const char *ra = a, *rb = b;
+    if (strncmp(ra, "/sdcard/manga/", 14) == 0 ||
+        strncmp(ra, "/sdcard/books/", 14) == 0) ra += 14;
+    else if (strncmp(ra, "manga/", 6) == 0 ||
+             strncmp(ra, "books/", 6) == 0) ra += 6;
+    if (strncmp(rb, "/sdcard/manga/", 14) == 0 ||
+        strncmp(rb, "/sdcard/books/", 14) == 0) rb += 14;
+    else if (strncmp(rb, "manga/", 6) == 0 ||
+             strncmp(rb, "books/", 6) == 0) rb += 6;
+    const char *sa = strchr(ra, '/');
+    const char *sb = strchr(rb, '/');
+    if (!sa || !sb || sa == ra || sb == rb)
+        return picco_manga_same_parent(a, b);
+    return (sa - ra) == (sb - rb) &&
+           strncmp(ra, rb, (size_t)(sa - ra)) == 0;
+}
+
 /* Per-series zoom key match: the key is the series folder (chapter
  * under it) or, for a shelf-level chapter, the chapter itself.
  * A bare prefix must not match a longer sibling name. */

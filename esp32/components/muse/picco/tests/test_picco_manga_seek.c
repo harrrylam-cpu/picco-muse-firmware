@@ -46,6 +46,25 @@ int main(void)
                                     "/sdcard/manga/Berserk Ch 1.cbz"));
     assert(picco_manga_same_parent("/sdcard/manga/Gantz/Ch 1/",
                                    "/sdcard/manga/Gantz/Ch 2/"));
+    /* Same series = same first folder under either shelf (a CBZ
+     * opened from books/ is still manga; Search/Recent mix shelves).
+     * The old manga-only strip left books paths with an empty first
+     * component, so ANY two books chapters counted as one series. */
+    assert(picco_manga_same_series("/sdcard/manga/Gantz/Vol 1/Ch 1",
+                                   "/sdcard/manga/Gantz/Vol 2/Ch 9"));
+    assert(!picco_manga_same_series("/sdcard/manga/Gantz/Ch 1",
+                                    "/sdcard/manga/Berserk/Ch 2"));
+    assert(picco_manga_same_series("/sdcard/books/Alpha/Ch 1.cbz",
+                                   "/sdcard/books/Alpha/Ch 2.cbz"));
+    assert(!picco_manga_same_series("/sdcard/books/Alpha/Ch 1.cbz",
+                                    "/sdcard/books/Beta/Ch 2.cbz"));
+    assert(!picco_manga_same_series("books/Alpha/Ch 1",
+                                    "books/Beta/Ch 2"));
+    assert(!picco_manga_same_series("/sdcard/books/Alpha Ch 1.cbz",
+                                    "/sdcard/books/Beta Ch 1.cbz"));
+    assert(!picco_manga_same_series("/sdcard/other/Alpha/Ch 1",
+                                    "/sdcard/other/Beta/Ch 2"));
+    assert(!picco_manga_same_series(NULL, "/sdcard/books/Alpha/Ch 1"));
     /* Zoom key: series folder, shelf-level chapter, no prefix bleed */
     assert(picco_manga_zoom_key_matches("/sdcard/manga/Gantz",
                                         "/sdcard/manga/Gantz/Ch 1"));

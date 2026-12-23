@@ -20881,20 +20881,6 @@ static void begin_sleep(void)
     request_draw();
 }
 
-/* Same series = same first folder under /sdcard/manga (chapters
- * may nest under Vol/sub-chapter folders below it). A loose
- * chapter at the shelf root only continues to its parent. */
-static bool picco_manga_same_series(const char *a, const char *b)
-{
-    const char *ra = strncmp(a, "/sdcard/manga/", 14) == 0 ? a + 14 : a;
-    const char *rb = strncmp(b, "/sdcard/manga/", 14) == 0 ? b + 14 : b;
-    const char *sa = strchr(ra, '/');
-    const char *sb = strchr(rb, '/');
-    if (!sa || !sb) return picco_manga_same_parent(a, b);
-    return (sa - ra) == (sb - rb) &&
-           strncmp(ra, rb, (size_t)(sa - ra)) == 0;
-}
-
 /* Next/previous chapter in the series: a folder or a .cbz file,
  * same parent only (from Fav/Recent/Search the next folder is a
  * different series). Async like every manga open: the worker
