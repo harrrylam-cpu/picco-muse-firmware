@@ -134,6 +134,21 @@ int picco_md_browse(const char *order, const char *tag, bool adult,
 int picco_md_chapters(const char *series_id, bool adult,
                       picco_md_chapter_t *out,
                       size_t max_out, char *err, size_t err_cap);
+/* Chapters truncation rule: the earliest-first feed is capped at
+ * max_out stored releases. Truncated when valid releases were
+ * dropped mid-page (dropped > 0 — offset still reaches total, so
+ * offset alone misses it), when the feed total says more pages
+ * remain unscanned, or when total is unknown and a full last page
+ * filled the cap exactly. */
+static inline bool picco_md_chapters_truncated(int total, size_t offset,
+                                               size_t stored, size_t max_out,
+                                               size_t last_raw,
+                                               size_t dropped)
+{
+    if (dropped > 0) return true;
+    if (total >= 0) return offset < (size_t)total;
+    return stored >= max_out && last_raw >= 100;
+}
 /* Device-side auth: credentials from SD
  * /sdcard/.picco_state/mangadex.txt, four lines in order:
  * client_id, client_secret, username, password (key=value also

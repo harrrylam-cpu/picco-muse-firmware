@@ -391,6 +391,17 @@ int main(void)
     CHECK(!picco_md_follows_more(3, 24, 50, 50, 400, 400)); /* total hit */
     CHECK(!picco_md_follows_more(0, 24, 0, 50, 0, 0));      /* empty feed */
 
+    /* Chapters truncation: cap hit mid-page still reaches offset ==
+     * total, so dropped releases must flag it on their own. */
+    CHECK(picco_md_chapters_truncated(550, 550, 512, 512, 50, 38));
+    CHECK(picco_md_chapters_truncated(900, 600, 512, 512, 100, 0));
+    CHECK(picco_md_chapters_truncated(-1, 600, 512, 512, 100, 0));
+    CHECK(picco_md_chapters_truncated(-1, 550, 512, 512, 50, 38));
+    CHECK(!picco_md_chapters_truncated(512, 512, 512, 512, 12, 0));
+    CHECK(!picco_md_chapters_truncated(300, 300, 300, 512, 100, 0));
+    CHECK(!picco_md_chapters_truncated(-1, 300, 300, 512, 100, 0));
+    CHECK(!picco_md_chapters_truncated(0, 0, 0, 512, 0, 0));
+
     /* Guest-first (Harry 2026-12-20, MangaDex unreachable as guest):
      * public browsing must not wait on / fail with the login POST;
      * only /user/ endpoints (Follows) need a login attempt, and a

@@ -1420,6 +1420,7 @@ int picco_md_chapters(const char *series_id, bool adult,
     size_t n = 0;
     size_t offset = 0;
     size_t last_raw = 0;
+    size_t dropped = 0; /* valid releases past the cap, mid-page */
     int total = -1;
     while (n < max_out) {
         char url[512];
@@ -1482,10 +1483,10 @@ int picco_md_chapters(const char *series_id, bool adult,
         size_t raw = 0;
         for (const cJSON *it = data->child; it; it = it->next) {
             raw++;
-            if (n >= max_out) continue;
             const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
             if (!cJSON_IsString(id) || !md_uuid_ok(id->valuestring))
                 continue;
+            if (n >= max_out) { dropped++; continue; }
             const cJSON *at =
                 cJSON_GetObjectItemCaseSensitive(it, "attributes");
             picco_md_chapter_t *ch = &out[n];
@@ -1532,8 +1533,8 @@ int picco_md_chapters(const char *series_id, bool adult,
         if (raw < 100) break;
         if (total >= 0 && offset >= (size_t)total) break;
     }
-    if ((total >= 0 && offset < (size_t)total) ||
-        (total < 0 && n >= max_out && last_raw >= 100)) {
+    if (picco_md_chapters_truncated(total, offset, n, max_out,
+                                    last_raw, dropped)) {
         /* Raw cap hit before the feed ran out: earliest chapters are
          * here, the newest are not. Surface it instead of silently
          * presenting a truncated list as complete. */
