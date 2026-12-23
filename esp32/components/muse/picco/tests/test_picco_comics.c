@@ -319,6 +319,32 @@ int main(void)
         CHECK(!picco_comics_og_image("<html>no image</html>",
                                      url, sizeof(url)));
         CHECK(!picco_comics_og_image(NULL, url, sizeof(url)));
+        /* Wix webp original behind a transform path (no .webp at
+         * the URL tail) is still webp: fall through to twitter. */
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://static.wixstatic.com/media/abc_x~mv2.webp/v1/fill/w_980,h_980,quality_auto\">"
+            "<meta name=\"twitter:image\" content=\"https://cdn.example.com/tw.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "tw.jpg") != NULL);
+    }
+    {   /* Unshowable enclosure (tiff/audio) must not shadow the
+         * usable thumbnail/img fallback: it used to download,
+         * fail the sniff and negative-cache the strip. */
+        static const char encl[] =
+            "<rss><channel><item><title>X</title>"
+            "<link>https://example.com/x</link>"
+            "<enclosure url=\"https://cdn.example.com/strip.tiff\" type=\"image/tiff\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/strip.jpg\"/>"
+            "</item>"
+            "<item><title>Y</title><link>https://example.com/y</link>"
+            "<enclosure url=\"https://cdn.example.com/episode.mp3\" type=\"audio/mpeg\"/>"
+            "<description>&lt;img src=&quot;https://cdn.example.com/y.png&quot;&gt;</description>"
+            "</item></channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(encl, items, 4);
+        CHECK(n == 2);
+        CHECK(strstr(items[0].img, "strip.jpg") != NULL);
+        CHECK(strstr(items[1].img, "y.png") != NULL);
     }
     /* .bad reasons must survive read_bad's legacy-poison purge:
      * a fresh "didn't decode" verdict is stored canonically, or

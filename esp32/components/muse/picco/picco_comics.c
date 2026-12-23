@@ -633,8 +633,8 @@ static void parse_feed_date(const char *text, int *y, int *m, int *d)
 }
 
 /* A strip image the Picco can plausibly show: https, no userinfo,
- * jpg/png or extensionless (GoComics/Wix asset URLs); never
- * gif/webp/svg/avif, never site furniture. */
+ * jpg/png/gif or extensionless (GoComics/Wix asset URLs); never
+ * webp/svg/avif/tiff/audio, never site furniture. */
 static bool feed_img_ok(const char *url)
 {
     if (!ci_starts(url, "https://") || !url[8] || url[8] == '/')
@@ -651,16 +651,48 @@ static bool feed_img_ok(const char *url)
         if (find_ci(url, url + strlen(url), junk[i])) return false;
     char ext[8];
     if (picco_comics_img_ext(url, ext, sizeof(ext))) return true;
-    /* Extensionless or Wix-style .png/v1/...: reject known-bad only. */
-    static const char *bad[] = { ".gif", ".webp", ".svg", ".avif",
-                                 ".mp4", ".ico" };
+    /* Extensionless (GoComics assets) or Wix-style .png/v1/...:
+     * reject a known-unshowable extension on ANY path component,
+     * not just the URL tail. A .tiff/.mp3 enclosure or a Wix
+     * .webp/v1/fill/.../quality_auto og:image used to pass, get
+     * downloaded, fail the sniff and negative-cache the strip
+     * without ever trying the thumbnail/twitter fallback. */
+    static const char *bad[] = {
+        "webp", "avif", "svg", "tif", "tiff", "bmp", "ico",
+        "heic", "heif", "jxl", "mp3", "m4a", "mp4", "mov",
+        "wav", "ogg", "pdf", "zip", "gz", "txt", "html",
+        "htm", "xml", "json",
+    };
     const char *end = url + strlen(url);
     const char *q = strchr(url, '?');
     if (q) end = q;
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        size_t n = strlen(bad[i]);
-        if ((size_t)(end - url) > n && ci_starts(end - n, bad[i]))
-            return false;
+    const char *frag = strchr(url, '#');
+    if (frag && frag < end) end = frag;
+    const char *path = strchr(url + 8, '/');
+    if (!path || path >= end) return true;   /* host only */
+    for (const char *comp = path + 1; comp < end;) {
+        const char *slash = memchr(comp, '/', (size_t)(end - comp));
+        const char *cend = slash ? slash : end;
+        const char *dot = NULL;
+        for (const char *p = comp; p < cend; p++)
+            if (*p == '.') dot = p;
+        if (dot && dot > comp) {
+            size_t n = (size_t)(cend - (dot + 1));
+            bool alpha = n >= 2 && n <= 5;
+            for (size_t i = 0; alpha && i < n; i++) {
+                char c = dot[1 + i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9')))
+                    alpha = false;
+            }
+            if (alpha)
+                for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+                    if (strlen(bad[i]) == n &&
+                        ci_starts(dot + 1, bad[i]))
+                        return false;
+        }
+        if (!slash) break;
+        comp = slash + 1;
     }
     return true;
 }
