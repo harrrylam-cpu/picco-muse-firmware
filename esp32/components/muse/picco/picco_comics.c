@@ -947,9 +947,16 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                 uint8_t idx = stack[--sp];
                 int x = (int)(px % iw);
                 int y = interlaced ? row : (int)(px / iw);
-                if (idx != trans && idx < pal_n) {
-                    const uint8_t *rgb = pal + idx * 3;
-                    int v = (rgb[0] * 77 + rgb[1] * 150 + rgb[2] * 29) >> 8;
+                if (idx == trans || idx < pal_n) {
+                    /* Transparent composites on white and counts as
+                     * covered: leaving it uncounted let the upscale
+                     * hole-fill below smear the left/top neighbour
+                     * across transparent areas (black right half). */
+                    int v = 255;
+                    if (idx != trans) {
+                        const uint8_t *rgb = pal + idx * 3;
+                        v = (rgb[0] * 77 + rgb[1] * 150 + rgb[2] * 29) >> 8;
+                    }
                     /* Inverse of fit_to_size rotation (sx=ry,
                      * sy=ih-1-rx): rx=ih-1-y, ry=x. The old
                      * ry=ih-1-x dropped every column past ih —
