@@ -87,6 +87,19 @@ int main(void)
     CHECK(picco_search_match("Howls Moving Castle", "/x", "howl's"));
     CHECK(picco_search_score("Don't Look Up", "/x", "dont") == 3);
     CHECK(!picco_search_match("Donut", "/x", "dont"));
+    /* Curly apostrophe (real metadata spelling) skips the same. */
+    CHECK(picco_search_match("Don\xe2\x80\x99t Look Up", "/x", "dont"));
+    CHECK(picco_search_match("Howl\xe2\x80\x99s Moving Castle", "/x", "howls"));
+    CHECK(picco_search_score("Don\xe2\x80\x99t Look Up", "/x", "dont") == 3);
+    CHECK(!picco_search_match("Don\xe2\x80\x99t", "/x", "donut"));
+    /* Latin Extended-A folds too: macrons/carons in romanized
+     * manga titles must find from the ASCII keyboard. */
+    CHECK(picco_search_match("Sh\xc5\x8dnen Jump", "/x", "shonen"));
+    CHECK(picco_search_match("T\xc5\x8dky\xc5\x8d Ghoul", "/x", "tokyo"));
+    CHECK(picco_search_score("T\xc5\x8dky\xc5\x8d Ghoul", "/x", "tokyo") == 3);
+    CHECK(picco_search_match("\xc5\xa0" "aman King", "/x", "saman"));
+    CHECK(picco_search_match("Caf\xc4\x93", "/x", "cafe"));
+    CHECK(!picco_search_match("Sh\xc5\x8dnen", "/x", "shaman"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

@@ -44,20 +44,50 @@ static inline char picco_search_fold(char c)
 }
 
 /* One match unit at s[0..avail): an accented Latin-1 letter in
- * UTF-8 (C3 xx: À-ÿ) folds to its base letter, consuming 2 bytes;
- * anything else folds as one byte. Æ/ß/Œ-class letters fold to
- * their first base letter only (no two-letter expansion), which
- * still beats not matching at all. avail bounds the token side,
- * which is not NUL-terminated; the hay side passes its remaining
- * length as a large avail and relies on the NUL. */
+ * UTF-8 (C3 xx: À-ÿ) or Latin Extended-A letter (C4/C5 xx:
+ * Ā-ſ, the macrons/carons in Shōnen, Tōkyō, Šaman) folds to its
+ * base letter, consuming 2 bytes; anything else folds as one
+ * byte. Æ/ß/Œ-class letters fold to their first base letter only
+ * (no two-letter expansion), which still beats not matching at
+ * all. avail bounds the token side, which is not NUL-terminated;
+ * the hay side passes its remaining length as a large avail and
+ * relies on the NUL. */
 static inline char picco_search_base(const char *s, size_t avail,
                                      size_t *used)
 {
     *used = 1;
-    if (avail < 2 || (unsigned char)s[0] != 0xC3 || !s[1])
+    unsigned char a = (unsigned char)s[0];
+    if (avail < 2 || !s[1] || (a != 0xC3 && a != 0xC4 && a != 0xC5))
         return picco_search_fold(s[0]);
     unsigned char b = (unsigned char)s[1];
+    if (b < 0x80 || b > 0xBF) return picco_search_fold(s[0]);
     char base = 0;
+    if (a != 0xC3) {
+        /* U+0100-U+017F in codepoint order, grouped by base. */
+        unsigned cp = ((unsigned)(a & 0x1F) << 6) | (b & 0x3F);
+        if (cp <= 0x105) base = 'a';
+        else if (cp <= 0x10D) base = 'c';
+        else if (cp <= 0x111) base = 'd';
+        else if (cp <= 0x11B) base = 'e';
+        else if (cp <= 0x123) base = 'g';
+        else if (cp <= 0x127) base = 'h';
+        else if (cp <= 0x133) base = 'i';   /* incl. Ĳ/ĳ */
+        else if (cp <= 0x135) base = 'j';
+        else if (cp <= 0x138) base = 'k';
+        else if (cp <= 0x142) base = 'l';
+        else if (cp <= 0x14B) base = 'n';
+        else if (cp <= 0x153) base = 'o';   /* incl. Œ/œ */
+        else if (cp <= 0x159) base = 'r';
+        else if (cp <= 0x161) base = 's';
+        else if (cp <= 0x167) base = 't';
+        else if (cp <= 0x173) base = 'u';
+        else if (cp <= 0x175) base = 'w';
+        else if (cp <= 0x178) base = 'y';
+        else if (cp <= 0x17E) base = 'z';
+        else base = 's';                    /* ſ */
+        *used = 2;
+        return base;
+    }
     if ((b >= 0x80 && b <= 0x86) || (b >= 0xA0 && b <= 0xA6)) base = 'a';
     else if (b == 0x87 || b == 0xA7) base = 'c';
     else if ((b >= 0x88 && b <= 0x8B) || (b >= 0xA8 && b <= 0xAB)) base = 'e';
@@ -86,6 +116,29 @@ static inline bool picco_search_combining(const char *s, size_t avail)
     return (a == 0xCC && b >= 0x80) || (a == 0xCD && b <= 0xAF);
 }
 
+/* Apostrophe length at s[0..avail): ASCII ' or the curly ’/‘
+ * (E2 80 99/98) real book/manga metadata uses ("Don’t"), else 0.
+ * The hay side passes avail 3 and relies on the NUL: s[1] is read
+ * only as the terminator or a real byte, s[2] only when s[1] is
+ * 0x80, so neither read passes the terminator. */
+static inline size_t picco_search_apos_len(const char *s, size_t avail)
+{
+    if (s[0] == '\'') return 1;
+    if (avail >= 3 && (unsigned char)s[0] == 0xE2 &&
+        (unsigned char)s[1] == 0x80 &&
+        ((unsigned char)s[2] == 0x99 || (unsigned char)s[2] == 0x98))
+        return 3;
+    return 0;
+}
+
+/* Letter-ish neighbour for the apostrophe skip: ASCII letter, or
+ * any high byte (the tail of an accented letter, "café's"). */
+static inline bool picco_search_letterish(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (unsigned char)c >= 0x80;
+}
+
 /* Match tok at hay[0..], separator/case-insensitively, collapsing
  * separator RUNS on both sides ("piece-vol" finds "Piece - Vol").
  * With exact_numeric, digit runs compare by value ("01" == "1",
@@ -108,22 +161,20 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
             continue;
         }
         /* Apostrophe between letters is skippable on either side:
-         * "dont" finds Don't, "don't" finds Dont. (It stays a
-         * separator at word edges, e.g. JoJo's -> jojo s.) */
-        if (tok[ti] == '\'' && ti > 0 && ti + 1 < tlen &&
-            ((tok[ti - 1] >= 'a' && tok[ti - 1] <= 'z') ||
-             (tok[ti - 1] >= 'A' && tok[ti - 1] <= 'Z')) &&
-            ((tok[ti + 1] >= 'a' && tok[ti + 1] <= 'z') ||
-             (tok[ti + 1] >= 'A' && tok[ti + 1] <= 'Z'))) {
-            ti++;
+         * "dont" finds Don't and Don’t, "don't" finds Dont. (It
+         * stays a separator at word edges, e.g. JoJo's -> jojo s.) */
+        size_t talen = picco_search_apos_len(tok + ti, tlen - ti);
+        if (talen && ti > 0 && ti + talen < tlen &&
+            picco_search_letterish(tok[ti - 1]) &&
+            picco_search_letterish(tok[ti + talen])) {
+            ti += talen;
             continue;
         }
-        if (hay[hi] == '\'' && hi > 0 &&
-            ((hay[hi - 1] >= 'a' && hay[hi - 1] <= 'z') ||
-             (hay[hi - 1] >= 'A' && hay[hi - 1] <= 'Z')) &&
-            ((hay[hi + 1] >= 'a' && hay[hi + 1] <= 'z') ||
-             (hay[hi + 1] >= 'A' && hay[hi + 1] <= 'Z'))) {
-            hi++;
+        size_t halen = picco_search_apos_len(hay + hi, 3);
+        if (halen && hi > 0 &&
+            picco_search_letterish(hay[hi - 1]) &&
+            picco_search_letterish(hay[hi + halen])) {
+            hi += halen;
             continue;
         }
         if (picco_search_is_sep(tok[ti])) {
