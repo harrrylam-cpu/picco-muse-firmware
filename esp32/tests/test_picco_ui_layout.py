@@ -3160,6 +3160,15 @@ class HomeAppsUiBundleTest(unittest.TestCase):
         self.assertIn("play_type_known(a.type)", scan)
         self.assertIn('"Play"', scan)
 
+    def test_duplicate_tile_suffix_avoids_real_name(self):
+        # Second "Foo" must not become "Foo 2" when a real app is
+        # already named "Foo 2": bump the suffix until the candidate
+        # collides with no existing tile name.
+        scan = UI.split("static void scan_apps_inner(void)\n{")[1]
+        scan = scan.split("static void scan_apps_preserving")[0]
+        self.assertIn("candidate", scan)
+        self.assertIn("picco_app_name_cmp(s_apps[j].name, candidate)", scan)
+
     def test_page1_full_16(self):
         self.assertIn("HOME_GRID_TILES[16]", UI)
         grid = UI.split("HOME_GRID_TILES[16]")[1][:500]

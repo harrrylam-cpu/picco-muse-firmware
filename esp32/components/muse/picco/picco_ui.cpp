@@ -10789,17 +10789,32 @@ static void scan_apps_inner(void)
         for (int b = 0; b < builtins; b++)
             if (picco_app_name_cmp(s_apps[b].name, base) == 0) { eff++; break; }
         if (eff > 1) {
-            char suffix[16];
-            snprintf(suffix, sizeof(suffix), " %d", eff);
-            size_t sl = strlen(suffix);
-            size_t nl = strlen(s_apps[i].name);
-            if (nl + sl >= sizeof(s_apps[i].name)) {
-                nl = sizeof(s_apps[i].name) - 1 - sl;
-                s_apps[i].name[nl] = '\0';
-                trim_utf8_tail(s_apps[i].name);
-                nl = strlen(s_apps[i].name);
+            /* Bump past any real tile already carrying that number:
+             * "Foo", "Foo", "Foo 2" must not yield two "Foo 2". */
+            char candidate[48];
+            for (;; eff++) {
+                char suffix[16];
+                snprintf(suffix, sizeof(suffix), " %d", eff);
+                size_t sl = strlen(suffix);
+                strlcpy(candidate, base, sizeof(candidate));
+                size_t nl = strlen(candidate);
+                if (nl + sl >= sizeof(candidate)) {
+                    nl = sizeof(candidate) - 1 - sl;
+                    candidate[nl] = '\0';
+                    trim_utf8_tail(candidate);
+                    nl = strlen(candidate);
+                }
+                memcpy(candidate + nl, suffix, sl + 1);
+                bool collides = false;
+                for (int j = 0; j < s_app_count; j++)
+                    if (j != i &&
+                        picco_app_name_cmp(s_apps[j].name, candidate) == 0) {
+                        collides = true;
+                        break;
+                    }
+                if (!collides) break;
             }
-            memcpy(s_apps[i].name + nl, suffix, sl + 1);
+            strlcpy(s_apps[i].name, candidate, sizeof(s_apps[i].name));
         }
     }
 }
