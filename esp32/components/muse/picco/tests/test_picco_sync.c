@@ -3,6 +3,7 @@
  */
 #include "picco_sync_parse.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +68,8 @@ int main(void)
     CHECK(picco_sync_manifest_epoch(true, 1e30) == 0);
     CHECK(picco_sync_manifest_epoch(true, 123) == 0);
     CHECK(picco_sync_manifest_epoch(false, 1766000000) == 0);
+    CHECK(picco_sync_manifest_epoch(true, NAN) == 0);
+    CHECK(picco_sync_manifest_size(true, NAN) == -1);
 
     /* Query encoding: separators and spaces can't smuggle params. */
     {

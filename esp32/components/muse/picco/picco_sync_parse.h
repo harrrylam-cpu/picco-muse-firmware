@@ -61,7 +61,7 @@ static inline int64_t picco_sync_manifest_size(bool is_number, double v)
  * like the library index: (time_t)1e30 is UB, not a date. */
 static inline int64_t picco_sync_manifest_epoch(bool is_number, double v)
 {
-    if (!is_number || v < 1e9 || v >= 4e9) return 0;
+    if (!is_number || !(v >= 1e9) || v >= 4e9) return 0;  /* !(>=) also rejects NaN */
     return (int64_t)v;
 }
 
