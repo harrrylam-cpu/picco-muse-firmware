@@ -100,6 +100,7 @@ static inline bool picco_sleep_quiet_ota_ok(bool plugged, int pct, int mv,
 static inline bool picco_sleep_quiet_full_ok(bool plugged, int pct, int mv)
 {
     if (plugged) return true;
+    if (mv >= 3000 && mv < 3650) return false;   /* sagging: as work_ok */
     if (pct >= 0) return pct > 55;
     return mv > 3850;
 }

@@ -86,6 +86,10 @@ int main(void)
     assert(!picco_sleep_quiet_full_ok(false, -1, 3820));
     assert(!picco_sleep_quiet_full_ok(false, -1, 3850));
     assert(!picco_sleep_quiet_full_ok(false, -1, 0));
+    /* Sagging voltage beats a high pct claim, same as quiet_work_ok:
+     * full must never be true while work is false. */
+    assert(!picco_sleep_quiet_full_ok(false, 90, 3600));
+    assert(picco_sleep_quiet_full_ok(false, 90, 3900));
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
     puts("sleep policy ok");

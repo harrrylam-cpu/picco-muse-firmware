@@ -3223,3 +3223,23 @@ class HomeAppsUiBundleTest(unittest.TestCase):
         # pet_frame_advance stays a no-op outside loading.
         adv = UI.split("static void pet_frame_advance(void)")[1][:600]
         self.assertNotIn("s_pet_frame++", adv)
+
+
+class PreservedTimerTest(unittest.TestCase):
+    """A timer deadline preserved across an invalid-epoch boot must
+    not be wiped by the first clocks_save after NTP makes the epoch
+    valid (sleep entry included): it converts back to a live timer
+    if still future, stays preserved if already past, and manual
+    stop paths clear it so it cannot resurrect."""
+
+    def test_preserved_timer_survives_valid_epoch_save(self):
+        save = UI.split("static void clocks_save(void)\n{")[1][:1600]
+        self.assertNotIn("!valid && s_clk_preserved_timer_end", save)
+        self.assertIn("s_clk_preserved_timer_end > now", save)
+        self.assertIn("timer_end = s_clk_preserved_timer_end", save)
+
+    def test_manual_stop_clears_preserved(self):
+        # Timer-app SELECT (start replaces / stop cancels) and the
+        # full-screen clock tap-to-stop both clear the preserved
+        # deadline; the preset start (id 30) already did.
+        self.assertGreaterEqual(UI.count("s_clk_preserved_timer_end = 0"), 4)

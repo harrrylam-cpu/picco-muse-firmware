@@ -2961,6 +2961,7 @@ static int s_app_idx = 0;                   /* card / item / quote / preset */
 static bool s_app_flag = false;             /* card flipped, timer running */
 static uint64_t s_app_checks = 0;           /* checklist marks, 64 items */
 static int64_t s_timer_end_us = 0;
+static int64_t s_clk_preserved_timer_end;   /* deadline kept across invalid-epoch boot */
 static int s_timer_min = 25;            /* the timer's length, minutes (slider, presets, Up/Down) */
 static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped) */
 static int64_t s_sw_accum_us = 0;       /* stopwatch: time before the last start */
@@ -12040,6 +12041,7 @@ static void apps_key(int key)
         if (!save_app_state()) toast("Couldn't save - check SD");
     } else if (strcmp(type, "timer") == 0) {
         if (key == PICCO_KEY_SELECT) {
+            s_clk_preserved_timer_end = 0;   /* start replaces / stop cancels */
             if (s_timer_end_us) s_timer_end_us = 0;
             else s_timer_end_us = esp_timer_get_time() + (int64_t)timer_min_clamped() * 60 * 1000000;
         } else if (!s_timer_end_us) {
@@ -19352,17 +19354,31 @@ static bool pomo_tick(void)
  * clock had no valid epoch when saved: value is remaining seconds,
  * restored as-is (sleep duration unknowable without a clock). */
 static bool epoch_valid(int64_t e) { return e > 1735689600LL; } /* 2025+ */
-/* Timer deadline that could not restore (epoch invalid at boot):
+/* s_clk_preserved_timer_end (declared with the timer state above):
+ * a deadline that could not restore (epoch invalid at boot) is
  * preserved in NVS instead of being overwritten with 0. */
-static int64_t s_clk_preserved_timer_end;
 
 static void clocks_save(void)
 {
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
     int64_t timer_end = 0;
-    if (!s_timer_end_us && !valid && s_clk_preserved_timer_end > 0)
-        timer_end = s_clk_preserved_timer_end;
+    if (!s_timer_end_us && s_clk_preserved_timer_end > 0) {
+        if (valid && s_clk_preserved_timer_end > now) {
+            /* Epoch became valid (NTP) after an invalid-epoch boot
+             * preserved this deadline: it is a live timer again, not
+             * something this save may wipe. Convert so the tick and
+             * arm_sleep_timer see it; the write below re-anchors it. */
+            int64_t left = s_clk_preserved_timer_end - now;
+            if (left > 180 * 60) left = 180 * 60;  /* corrupt NVS */
+            s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
+            s_clk_preserved_timer_end = 0;
+        } else {
+            /* Still no valid epoch, or already past: keep the
+             * deadline in NVS (next valid boot fires/toasts it). */
+            timer_end = s_clk_preserved_timer_end;
+        }
+    }
     if (s_timer_end_us) {
         int left = timer_left_s();
         timer_end = valid ? now + left : -(int64_t)left;
@@ -49789,7 +49805,7 @@ static void on_app_extra(const freeink::ui::ActionEvent &ev, void *)
         s_sw_lap_n = 0;
     } else if (id == 34) {   /* a tap on the full-screen clock: stop the timer, pause the stopwatch */
         if (strcmp(app_type(), "stopwatch") == 0) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
-        else s_timer_end_us = 0;
+        else { s_timer_end_us = 0; s_clk_preserved_timer_end = 0; }
     }
     if (strcmp(app_type(), "timer") == 0) { s_app_idx = s_timer_min; save_app_state(); }
     clocks_save();
