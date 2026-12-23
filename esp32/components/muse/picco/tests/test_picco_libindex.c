@@ -401,6 +401,41 @@ int main(void)
         }
     }
 
+    /* Case-only variants are one FAT file: unit_rec compares paths
+     * case-insensitively, so the slot probe must hash case-folded
+     * too, or "Books/dune.epub" duplicates "books/Dune.epub" and
+     * manga pages under case-variant folders split into two
+     * records. Also after sort (slot rebuild) and with the stored
+     * path_hash staying exact-case for the reader .pos join. */
+    {
+        static picco_libidx_rec_t kr[8];
+        static char kp[2048];
+        static uint32_t ks[128];
+        picco_libidx_builder_t kb;
+        picco_libidx_builder_init(&kb, kr, 8, kp, sizeof(kp), ks, 128);
+        const char *paths[] = {
+            "books/Dune.epub",
+            "Books/dune.epub",
+            "manga/Gantz/Ch.0001/001.jpg",
+            "Manga/gantz/CH.0001/002.jpg",
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+            picco_libidx_entry_t e = { paths[i], 100, 1 };
+            CHECK(picco_libidx_add(&kb, &e));
+        }
+        CHECK(kb.rec_count == 2);
+        picco_libidx_sort(&kb);
+        picco_libidx_entry_t e = { "MANGA/GANTZ/ch.0001/003.jpg", 100, 2 };
+        CHECK(picco_libidx_add(&kb, &e));
+        CHECK(kb.rec_count == 2);
+        for (size_t i = 0; i < kb.rec_count; i++) {
+            if (strstr(kp + kr[i].path_off, "h.0001"))
+                CHECK(kr[i].pages == 3);
+            CHECK(kr[i].path_hash ==
+                  picco_libidx_path_hash(kp + kr[i].path_off));
+        }
+    }
+
     /* Replace guard: an empty-but-valid manifest (items:[]) must not
      * wipe a good index to 0 records; partial/dropped never replace;
      * a first sync with no previous index may still write empty. */

@@ -78,6 +78,27 @@ uint32_t picco_libidx_path_hash(const char *rel_path)
     return h;
 }
 
+/* Slot-table hash: case-folded, matching unit_rec's ci_cmp_n unit
+ * comparison (FAT paths differing only in case are one file).
+ * Hashing exact case probed a different slot and duplicated the
+ * record. The stored path_hash stays exact for the reader .pos
+ * join; only slot placement folds. */
+static uint32_t slot_hash(const char *unit, size_t unit_len)
+{
+    uint32_t h = 2166136261u;
+    for (const char *p = "/sdcard/"; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    for (size_t i = 0; i < unit_len; ++i) {
+        unsigned char c = (unsigned char)unit[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
 void picco_libidx_builder_init(picco_libidx_builder_t *b,
                                picco_libidx_rec_t *recs, size_t rec_cap,
                                char *pool, size_t pool_cap,
@@ -207,7 +228,7 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
     }
 
     size_t mask = b->slot_cap ? b->slot_cap - 1 : 0;
-    size_t at = hash & mask;
+    size_t at = slot_hash(unit, unit_len) & mask;
     size_t tomb_at = SIZE_MAX;
     bool empty_slot = false;
     for (size_t probe = 0; b->slot_cap && probe < b->slot_cap; ++probe) {
@@ -615,7 +636,8 @@ void picco_libidx_sort(picco_libidx_builder_t *b)
         memset(b->slots, 0xff, b->slot_cap * sizeof(*b->slots));
         size_t mask = b->slot_cap - 1;
         for (size_t i = 0; i < b->rec_count; i++) {
-            size_t at = b->recs[i].path_hash & mask;
+            const char *path = b->pool + b->recs[i].path_off;
+            size_t at = slot_hash(path, strlen(path)) & mask;
             size_t probe = 0;
             while (probe < b->slot_cap && b->slots[at] != UINT32_MAX) {
                 at = (at + 1) & mask;
