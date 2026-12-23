@@ -408,6 +408,31 @@ int main(void)
         "\"feature_name_en\":\"Metro Vancouver - southeast\"}}]}",
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(sub, "+more") == NULL);
+    /* Equal-severity areas: Harry's own (Richmond) wins over
+     * whichever area the feed lists first (live 2026-12-23: the
+     * Surrey/Langley wind warning hid the Richmond one). A more
+     * severe alert elsewhere still outranks a Richmond statement. */
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"issued\","
+        "\"feature_name_en\":\"Metro Vancouver - southeast including Surrey and Langley\"}},"
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"issued\","
+        "\"feature_name_en\":\"Metro Vancouver - southwest including Richmond and Delta\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "Richmond") != NULL);
+    CHECK(strstr(sub, "+more") == NULL);
+    CHECK(picco_api_parse_alerts(
+        "{\"features\":["
+        "{\"properties\":{\"alert_name_en\":\"special weather statement\","
+        "\"alert_type\":\"statement\",\"status_en\":\"issued\","
+        "\"feature_name_en\":\"Metro Vancouver - southwest including Richmond and Delta\"}},"
+        "{\"properties\":{\"alert_name_en\":\"wind warning\","
+        "\"alert_type\":\"warning\",\"status_en\":\"issued\","
+        "\"feature_name_en\":\"Metro Vancouver - southeast including Surrey and Langley\"}}]}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind warning") != NULL);
     /* Unknown alert_type falls back to the name's severity. */
     CHECK(picco_api_parse_alerts(
         "{\"features\":["

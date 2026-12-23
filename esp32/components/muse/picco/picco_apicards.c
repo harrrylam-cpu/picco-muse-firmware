@@ -388,7 +388,7 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
          * first must not hide the warning behind it, and one
          * malformed feature must not hide either. */
         ok = false;
-        int best_score = -1;
+        int best_score = -1;  /* severity*2 + home-area tie-break */
         bool any_ended = false;  /* named but ended: evidence of none */
         bool any_unusable = false; /* nameless/unreadable: not evidence */
         int usable = 0;          /* distinct active alerts, for "(+more)" */
@@ -461,8 +461,24 @@ bool picco_api_parse_alerts(const char *json, char *body, size_t body_cap,
                 else if (score < 1 && strncmp(w, "advisory", 8) == 0) score = 1;
                 if (score == 3) break;
             }
-            if (score <= best_score) continue;
-            best_score = score;
+            /* Equal severity: Harry's own area wins over feed
+             * order (the same wind warning for Surrey/Langley
+             * listed first hid the Richmond one). Severity still
+             * dominates: a warning elsewhere beats a home
+             * statement. */
+            int rank = score * 2;
+            for (const char *s = aclean; *s; s++) {
+                char w[9];
+                size_t wi = 0;
+                while (s[wi] && wi < sizeof(w) - 1) {
+                    char ch = s[wi];
+                    w[wi++] = (char)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+                }
+                w[wi] = '\0';
+                if (strncmp(w, "richmond", 8) == 0) { rank++; break; }
+            }
+            if (rank <= best_score) continue;
+            best_score = rank;
             if (aclean[0])
                 snprintf(best_body, sizeof(best_body), "%.90s - %.60s",
                          clean, aclean);
