@@ -361,6 +361,34 @@ int main(void)
         assert(strstr(merged, "Archive headline number 100\n") == NULL);
         assert(strstr(merged, "Brand new headline here") != NULL);
         assert(picco_news_article_count(merged) == 100);
+        /* Roll-append over an archive already carrying repeats
+         * (raw-adopted / SD-loaded): the kept old window must
+         * dedupe old-vs-old too, not preserve the repeat through
+         * every top-up (Harry: no repeats). First copy stays. */
+        n = picco_news_merge_roll_append(out, sizeof(out),
+            "Alpha story headline\n- first copy\n\n"
+            "Bravo story headline\n- b\n\n"
+            "Alpha story headline\n- repeat copy\n\n"
+            "Charlie story headline\n- c\n",
+            "Delta story headline\n- d\n",
+            100, &dropped, &added);
+        assert(n == 4 && added == 1 && dropped == 1);
+        assert(strstr(out, "first copy") != NULL);
+        assert(strstr(out, "repeat copy") == NULL);
+        assert(picco_news_article_count(out) == 4);
+        /* Same at the cap: repeat inside the kept window drops,
+         * freeing its slot instead of pushing a real article off
+         * the front. */
+        n = picco_news_merge_roll_append(out, sizeof(out),
+            "Alpha story headline\n- first copy\n\n"
+            "Bravo story headline\n- b\n\n"
+            "Alpha story headline\n- repeat copy\n",
+            "Delta story headline\n- d\n",
+            3, &dropped, &added);
+        assert(n == 3 && added == 1 && dropped == 1);
+        assert(strstr(out, "Alpha story headline") == out);
+        assert(strstr(out, "repeat copy") == NULL);
+        assert(strstr(out, "Delta story headline") != NULL);
     }
 
     /* Two-lane read state: hashes, unread count, first unread,

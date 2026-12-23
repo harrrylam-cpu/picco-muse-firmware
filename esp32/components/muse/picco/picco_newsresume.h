@@ -672,15 +672,24 @@ static inline int picco_news_merge_roll_append(
     out[0] = '\0';
     if (max_articles > PICCO_NEWS_MAX_ARTICLES)
         max_articles = PICCO_NEWS_MAX_ARTICLES;
-    /* Old headline hashes + lengths, last PICCO_NEWS_MAX_ARTICLES kept. */
+    /* Old headline hashes + lengths, last PICCO_NEWS_MAX_ARTICLES
+     * kept, deduped old-vs-old: a raw-adopted or SD-loaded archive
+     * carrying repeats kept them through every roll top-up (only
+     * new-vs-old was deduped), against the no-repeats rule. First
+     * copy wins; old_pos records its raw index so the write phase
+     * emits that copy, not an earlier repeat of a kept headline
+     * whose first copy already fell out of the window. */
     uint32_t old_hash[PICCO_NEWS_MAX_ARTICLES];
     uint32_t old_len[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t old_pos[PICCO_NEWS_MAX_ARTICLES];
     int no = 0, old_total = 0;
     if (old_text) {
         const char *cur = old_text;
         picco_news_span_t span;
         while (picco_news__next_span(&cur, &span)) {
-            old_total++;
+            int pos = old_total++;
+            if (picco_news__hash_in(old_hash, no, span.head_hash))
+                continue;
             if (no == PICCO_NEWS_MAX_ARTICLES) {
                 /* Keep the LAST window of hashes/lengths whole: dropping
                  * in chunks left the window short of keep_old
@@ -690,12 +699,14 @@ static inline int picco_news_merge_roll_append(
                 for (int i = 1; i < no; i++) {
                     old_hash[i - 1] = old_hash[i];
                     old_len[i - 1] = old_len[i];
+                    old_pos[i - 1] = old_pos[i];
                 }
                 no--;
             }
             old_hash[no] = span.head_hash;
             old_len[no] = span.len > 0xffffffffu ? 0xffffffffu
                                                  : (uint32_t)span.len;
+            old_pos[no] = (uint32_t)pos;
             no++;
         }
     }
@@ -721,7 +732,7 @@ static inline int picco_news_merge_roll_append(
     }
     uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
     int nk = 0;
-    int keep_old = old_total < max_articles ? old_total : max_articles;
+    int keep_old = no < max_articles ? no : max_articles;
     for (;;) {
         nk = 0;
         int from = no - keep_old;
@@ -734,7 +745,7 @@ static inline int picco_news_merge_roll_append(
             nk++;
         }
         int keep2 = max_articles - nk;
-        if (keep2 > old_total) keep2 = old_total;
+        if (keep2 > no) keep2 = no;
         if (keep2 < 0) keep2 = 0;
         if (keep2 > keep_old) keep2 = keep_old;
         /* Byte cap: drop more front articles before dropping new. */
@@ -762,10 +773,17 @@ static inline int picco_news_merge_roll_append(
     if (old_text && keep_old > 0) {
         const char *cur = old_text;
         picco_news_span_t span;
-        int skip = old_total - keep_old;
+        int from = no - keep_old;
+        if (from < 0) from = 0;
+        int pos = 0;
         while (picco_news__next_span(&cur, &span)) {
-            if (skip > 0) { skip--; continue; }
+            int at = pos++;
             if (wrote_old >= keep_old) break;
+            /* Only the recorded first copy of a kept headline. */
+            bool kept = false;
+            for (int i = from; i < no; i++)
+                if (old_pos[i] == (uint32_t)at) { kept = true; break; }
+            if (!kept) continue;
             if (picco_news__write_one(out, cap, &used, &span))
                 wrote_old++;
         }
