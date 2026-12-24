@@ -1204,7 +1204,13 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
     bool is_berserk = wl == 7 && word[0] == 'b' && word[1] == 'e';
     bool is_one_piece = wl == 9 && word[0] == 'o' && word[3] == ' ';
     bool is_victoria = wl == 8 && word[0] == 'v' && word[1] == 'i';
-    if (!is_bc && !is_berserk && !is_one_piece && !is_victoria)
+    /* Same-name foreign places: Richmond VA, Surrey England,
+     * Victoria Australia, Langley (CIA) laned Canada. */
+    bool is_place = is_victoria ||
+        (wl == 8 && word[0] == 'r' && word[1] == 'i') ||  /* richmond */
+        (wl == 6 && word[0] == 's' && word[1] == 'u') ||  /* surrey */
+        (wl == 7 && word[0] == 'l' && word[1] == 'a');    /* langley */
+    if (!is_bc && !is_berserk && !is_one_piece && !is_place)
         return picco_news__word_in(text, len, word);
     for (size_t i = 0; i + wl <= len; i++) {
         if (!picco_news__word_at(text, len, word, wl, i)) continue;
@@ -1224,6 +1230,42 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
             if (j + 7 <= len &&
                 picco_news__word_at(text, len, "beckham", 7, j))
                 continue;
+        }
+        if (is_place) {
+            /* Foreign qualifier right after the place, with an
+             * optional comma / "in": "Richmond, Virginia",
+             * "Surrey in England". A later local occurrence in
+             * the same article still counts. */
+            static const char *const foreign[] = {
+                "virginia", "england", "australia", "texas",
+                "california", "kentucky", "indiana", "london",
+            };
+            size_t j = i + wl;
+            while (j < len && (text[j] == ' ' || text[j] == ',')) j++;
+            if (j + 2 <= len &&
+                picco_news__word_at(text, len, "in", 2, j)) {
+                j += 2;
+                while (j < len && text[j] == ' ') j++;
+            }
+            bool foreign_q = false;
+            for (size_t f = 0; f < sizeof(foreign) / sizeof(foreign[0]); f++) {
+                size_t fl = 0;
+                while (foreign[f][fl]) fl++;
+                if (j + fl <= len &&
+                    picco_news__word_at(text, len, foreign[f], fl, j))
+                    foreign_q = true;
+            }
+            if (foreign_q) continue;
+            /* "CIA headquarters in Langley": agency named just
+             * before the place. */
+            if (wl == 7 && word[0] == 'l') {
+                size_t lo = i > 48 ? i - 48 : 0;
+                bool cia = false;
+                for (size_t k = lo; k + 3 <= i; k++)
+                    if (picco_news__word_at(text, len, "cia", 3, k))
+                        cia = true;
+                if (cia) continue;
+            }
         }
         if (is_bc) {
             /* Era: a number right before BC ("400 BC", "44 B.C."),

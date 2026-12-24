@@ -510,6 +510,28 @@ int main(void)
         assert(picco_news_topic_at(arch4, 7) == PICCO_NEWS_TOPIC_MANGA);
         assert(picco_news_topic_at(arch4, 8) == PICCO_NEWS_TOPIC_MANGA);
         assert(picco_news_topic_at(arch4, 9) == PICCO_NEWS_TOPIC_CANADA);
+
+        /* Same-name foreign places must not lane Canada when
+         * SUGGESTIONS has no World token; the local places do. */
+        const char *arch5 =
+            "Richmond, Virginia mayor unveils transit plan\n- a\n"
+            "SUGGESTIONS: Top story | Local\n\n"
+            "Surrey, England village floods after storm\n- a\n"
+            "SUGGESTIONS: Top story | Local\n\n"
+            "Victoria, Australia bushfire warnings issued\n- a\n"
+            "SUGGESTIONS: Top story | Local\n\n"
+            "CIA headquarters in Langley expands campus\n- a\n"
+            "SUGGESTIONS: Top story | Local\n\n"
+            "Richmond council approves new library branch\n- a\n"
+            "SUGGESTIONS: Top story | Local\n\n"
+            "Surrey in England and Surrey council both react\n- a\n"
+            "SUGGESTIONS: Top story | Local\n";
+        assert(picco_news_topic_at(arch5, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch5, 1) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch5, 2) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch5, 3) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch5, 4) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch5, 5) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,
