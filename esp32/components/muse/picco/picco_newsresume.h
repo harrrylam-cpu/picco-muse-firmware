@@ -199,6 +199,184 @@ static inline bool picco_news_has_text(const char *s)
     return false;
 }
 
+/* Anchored date-shape check for the value after "Date:".
+ * Merely containing a month word or digit-dash-digit ate real
+ * headlines ("Date: May 2027 tour dates announced...",
+ * "Date: 5-3 win seals series...", "Date: March 5 rally...")
+ * as the date line: headline gone, lane row showed the first
+ * bullet, stamp_dates never stamped it. The batch/stamp shapes
+ * are '[Weekday[,]] Month Day[, Year]', 'Day Month [Year]' and
+ * numeric dates with a year (or MM/DD), each optionally followed
+ * by ' - source'; anything else trailing is a headline. */
+static inline size_t picco_news_word_at(const char *s, size_t a,
+                                        size_t b, const char *word)
+{
+    size_t wl = 0;
+    while (word[wl]) wl++;
+    if (a + wl > b) return 0;
+    for (size_t k = 0; k < wl; k++) {
+        char x = s[a + k];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (x != word[k]) return 0;
+    }
+    size_t e = a + wl;
+    if (e < b && s[e] == '.') e++;   /* "Dec. 23" */
+    if (e < b && ((s[e] >= 'a' && s[e] <= 'z') ||
+                  (s[e] >= 'A' && s[e] <= 'Z')))
+        return 0;                    /* "decade" is not December */
+    return e - a;
+}
+
+static inline size_t picco_news_skip_sp(const char *s, size_t a,
+                                        size_t b)
+{
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) a++;
+    return a;
+}
+
+/* Number at a: value in *out, digit count returned (0 = none). */
+static inline size_t picco_news_num_at(const char *s, size_t a,
+                                       size_t b, int *out)
+{
+    size_t i = a;
+    int v = 0;
+    while (i < b && s[i] >= '0' && s[i] <= '9') {
+        if (v < 100000) v = v * 10 + (s[i] - '0');
+        i++;
+    }
+    *out = v;
+    return i - a;
+}
+
+static inline bool picco_news_date_shape(const char *s, size_t a,
+                                         size_t b)
+{
+    static const char *const weekdays[] = {
+        "monday", "tuesday", "wednesday", "thursday", "friday",
+        "saturday", "sunday", "mon", "tue", "tues", "wed", "thu",
+        "thur", "thurs", "fri", "sat", "sun",
+    };
+    static const char *const months[] = {
+        "january", "february", "march", "april", "may", "june",
+        "july", "august", "september", "october", "november",
+        "december", "jan", "feb", "mar", "apr", "jun", "jul",
+        "aug", "sep", "sept", "oct", "nov", "dec",
+    };
+    a = picco_news_skip_sp(s, a, b);
+    for (size_t i = 0; i < sizeof(weekdays) / sizeof(weekdays[0]);
+         i++) {
+        size_t w = picco_news_word_at(s, a, b, weekdays[i]);
+        if (w) {
+            a += w;
+            a = picco_news_skip_sp(s, a, b);
+            if (a < b && s[a] == ',') a++;
+            a = picco_news_skip_sp(s, a, b);
+            break;
+        }
+    }
+    int month = 0, day = 0, year = 0;
+    size_t mw = 0;
+    for (size_t i = 0; i < sizeof(months) / sizeof(months[0]);
+         i++) {
+        size_t w = picco_news_word_at(s, a, b, months[i]);
+        if (w > mw) { mw = w; month = (int)(i % 12) + 1; }
+    }
+    if (mw) {                        /* Month Day[, Year] */
+        a += mw;
+        size_t sp = picco_news_skip_sp(s, a, b);
+        if (sp == a) return false;
+        a = sp;
+        size_t nd = picco_news_num_at(s, a, b, &day);
+        if (nd < 1 || nd > 2) return false;
+        a += nd;
+        static const char *const ord[] = {"st", "nd", "rd", "th"};
+        for (size_t i = 0; i < 4; i++) {
+            size_t w = picco_news_word_at(s, a, b, ord[i]);
+            if (w) { a += w; break; }
+        }
+    } else if (a < b && s[a] >= '0' && s[a] <= '9') {
+        int first = 0;
+        size_t nd = picco_news_num_at(s, a, b, &first);
+        size_t p = a + nd;
+        if (p < b && (s[p] == '-' || s[p] == '/')) {
+            /* Numeric date. A bare dash pair is a score
+             * ("5-3 win..."), so dash forms need a year. */
+            char sep = s[p];
+            int second = 0, third = 0;
+            size_t n2 = picco_news_num_at(s, p + 1, b, &second);
+            if (n2 < 1 || n2 > 2) return false;
+            p += 1 + n2;
+            bool have_year = false;
+            if (p < b && s[p] == sep) {
+                size_t n3 = picco_news_num_at(s, p + 1, b, &third);
+                if (n3 != 2 && n3 != 4) return false;
+                have_year = true;
+                p += 1 + n3;
+            }
+            if (nd == 4) {           /* YYYY-MM-DD */
+                if (!have_year) return false;
+                year = first; month = second; day = third;
+            } else if (nd <= 2) {    /* MM/DD[/YYYY], MM-DD-YYYY */
+                if (sep == '-' && !have_year) return false;
+                month = first; day = second;
+                year = have_year ? third : 0;
+            } else return false;
+            a = p;
+        } else {                     /* Day Month [Year] */
+            if (nd > 2) return false;
+            day = first;
+            size_t sp = picco_news_skip_sp(s, p, b);
+            if (sp == p) return false;
+            a = sp;
+            for (size_t i = 0;
+                 i < sizeof(months) / sizeof(months[0]); i++) {
+                size_t w = picco_news_word_at(s, a, b, months[i]);
+                if (w > mw) { mw = w; month = (int)(i % 12) + 1; }
+            }
+            if (!mw) return false;
+            a += mw;
+        }
+    } else return false;
+    if (month < 1 || month > 12 || day < 1 || day > 31)
+        return false;
+    /* Optional year after a month-name date. */
+    if (mw) {
+        size_t p = picco_news_skip_sp(s, a, b);
+        bool comma = p < b && s[p] == ',';
+        if (comma) p = picco_news_skip_sp(s, p + 1, b);
+        int y = 0;
+        size_t ny = picco_news_num_at(s, p, b, &y);
+        if (ny == 4) { year = y; a = p + ny; }
+        else if (comma) return false;   /* "Dec 23, rally..." */
+    }
+    if (year && year < 100) year += 2000;
+    if (year && (year < 1900 || year > 2100)) return false;
+    static const int dim[12] = {31, 29, 31, 30, 31, 30,
+                                31, 31, 30, 31, 30, 31};
+    if (day > dim[month - 1]) return false;
+    if (month == 2 && day == 29 && year &&
+        !(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)))
+        return false;
+    a = picco_news_skip_sp(s, a, b);
+    if (a == b) return true;
+    if (a + 1 == b && s[a] == '.') return true;
+    /* Optional ' - source' tail (hyphen or en/em dash). */
+    if (s[a] == '-') a++;
+    else if (a + 2 < b && (unsigned char)s[a] == 0xE2 &&
+             (unsigned char)s[a + 1] == 0x80 &&
+             ((unsigned char)s[a + 2] == 0x93 ||
+              (unsigned char)s[a + 2] == 0x94))
+        a += 3;
+    else return false;
+    a = picco_news_skip_sp(s, a, b);
+    /* Source must be present and word-like: "June 12-14
+     * festival..." is a date range in a headline, not a
+     * date plus a source called "14 festival...". */
+    return a < b && ((s[a] >= 'a' && s[a] <= 'z') ||
+                     (s[a] >= 'A' && s[a] <= 'Z') ||
+                     (unsigned char)s[a] >= 0x80);
+}
+
 /* Article date line (Harry: Dash News needs a date): "Date: Sat
  * Dec 19" right after the headline, stamped device-side on
  * arrival (batch/fetched date) or supplied by dash in the batch.
@@ -246,57 +424,10 @@ static inline bool picco_news_date_value(const char *line, size_t len,
         if (c < ' ' || c == '|') return false;
     }
     if (!digit) return false;
-    /* A digit alone is not enough: a headline that merely starts
-     * "Date:" ("Date: 2027 tour dates announced...") was eaten
-     * as the date line -- headline gone, lane row showed the
-     * first bullet, stamp_dates never stamped it. The batch
-     * format is 'Date: Sat Dec 19 - Global', so require a month
-     * name/abbreviation or a numeric date (2026-12-23, 12/23). */
-    {
-        static const char *const months[] = {
-            "january", "february", "march", "april", "may", "june",
-            "july", "august", "september", "october", "november",
-            "december", "jan", "feb", "mar", "apr", "jun", "jul",
-            "aug", "sep", "sept", "oct", "nov", "dec",
-        };
-        bool dated_shape = false;
-        for (size_t i = 0; i < n && !dated_shape; i++) {
-            unsigned char c = (unsigned char)line[a + i];
-            /* numeric date: digit, then - or /, then digit */
-            if (c >= '0' && c <= '9' && i + 2 < n &&
-                (line[a + i + 1] == '-' || line[a + i + 1] == '/') &&
-                line[a + i + 2] >= '0' && line[a + i + 2] <= '9')
-                dated_shape = true;
-            if (i > 0) {
-                unsigned char b = (unsigned char)line[a + i - 1];
-                if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'))
-                    continue;   /* month must start a word */
-            }
-            for (size_t m = 0;
-                 m < sizeof(months) / sizeof(months[0]) && !dated_shape;
-                 m++) {
-                size_t wl = 0;
-                while (months[m][wl]) wl++;
-                if (i + wl > n) continue;
-                if (i + wl < n) {
-                    unsigned char b =
-                        (unsigned char)line[a + i + wl];
-                    if ((b >= 'a' && b <= 'z') ||
-                        (b >= 'A' && b <= 'Z'))
-                        continue;   /* "decade" is not December */
-                }
-                bool same = true;
-                for (size_t k = 0; k < wl; k++) {
-                    char x = line[a + i + k];
-                    if (x >= 'A' && x <= 'Z')
-                        x = (char)(x - 'A' + 'a');
-                    if (x != months[m][k]) { same = false; break; }
-                }
-                if (same) dated_shape = true;
-            }
-        }
-        if (!dated_shape) return false;
-    }
+    /* A digit alone is not enough: the value must be an
+     * anchored date shape, or a headline that merely starts
+     * "Date:" is eaten as the date line (see date_shape). */
+    if (!picco_news_date_shape(line, a, b)) return false;
     size_t m = n < cap - 1 ? n : cap - 1;
     while (m > 0 && m < n &&
            ((unsigned char)line[a + m] & 0xC0) == 0x80)

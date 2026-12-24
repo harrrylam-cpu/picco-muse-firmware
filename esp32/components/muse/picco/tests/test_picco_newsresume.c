@@ -611,8 +611,8 @@ int main(void)
                                          head, sizeof(head)));
         /* Truncation never splits a UTF-8 sequence at the cap. */
         char utfdate[64];
-        strcpy(utfdate, "Date: Dec 23 ");
-        memset(utfdate + 13, 'x', 23);
+        strcpy(utfdate, "Date: Dec 23 - ");
+        memset(utfdate + 15, 'x', 21);
         memcpy(utfdate + 36, "\xc3\xa9 tail", 7);
         assert(picco_news_date_value(utfdate, strlen(utfdate),
                                      dv, sizeof(dv)));
@@ -642,6 +642,36 @@ int main(void)
                                      dv, sizeof(dv)));
         assert(picco_news_date_value(
                    "Date: December 23, 2026 - Global", 32,
+                   dv, sizeof(dv)));
+        /* Anchored shape: a month word or digit-dash-digit
+         * anywhere in a headline is not a date line. */
+        const char *datehead3 =
+            "Date: May 2027 tour dates announced for the band";
+        assert(!picco_news_date_value(datehead3, strlen(datehead3),
+                                      dv, sizeof(dv)));
+        const char *datehead4 =
+            "Date: 5-3 win seals series for the home team";
+        assert(!picco_news_date_value(datehead4, strlen(datehead4),
+                                      dv, sizeof(dv)));
+        const char *datehead5 =
+            "Date: March 5 rally draws thousands downtown";
+        assert(!picco_news_date_value(datehead5, strlen(datehead5),
+                                      dv, sizeof(dv)));
+        const char *datehead6 =
+            "Date: June 12-14 festival lineup revealed";
+        assert(!picco_news_date_value(datehead6, strlen(datehead6),
+                                      dv, sizeof(dv)));
+        /* Real shapes still accepted. */
+        assert(picco_news_date_value("Date: 23 Dec 2026", 17,
+                                     dv, sizeof(dv)));
+        assert(picco_news_date_value(
+                   "Date: Dec 23rd, 2026 - Canada", 29,
+                   dv, sizeof(dv)));
+        assert(picco_news_date_value(
+                   "Date: 12/23/2026 - Global", 25,
+                   dv, sizeof(dv)));
+        assert(picco_news_date_value(
+                   "Date: Sat, Dec 19 - Global", 26,
                    dv, sizeof(dv)));
         const char *datebatch =
             "Date: 2027 tour dates announced for the band\n"
