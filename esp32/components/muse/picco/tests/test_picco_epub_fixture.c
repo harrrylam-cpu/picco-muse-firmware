@@ -398,6 +398,56 @@ int main(void)
         assert(picco_fmt_prune_cache(2, 5) == 0);     /* at cap */
     }
 
+    /* Producer quirks: a JS string holding "<body>" in the head must
+     * not hijack the chapter start, long HTML5 space entities must
+     * not leak literally or as '?', and linear="No" still skips. */
+    {
+        static const char *qcontainer =
+            "<?xml version=\"1.0\"?><container><rootfiles>"
+            "<rootfile full-path=\"OEBPS/content.opf\" "
+            "media-type=\"application/oebps-package+xml\"/>"
+            "</rootfiles></container>";
+        static const char *qopf =
+            "<?xml version=\"1.0\"?><package><manifest>"
+            "<item id=\"q1\" href=\"q1.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "<item id=\"qs\" href=\"qs.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "</manifest><spine>"
+            "<itemref idref=\"q1\"/>"
+            "<itemref idref=\"qs\" linear=\"No\"/>"
+            "</spine></package>";
+        entry_t qents[] = {
+            {"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml", qcontainer},
+            {"OEBPS/content.opf", qopf},
+            {"OEBPS/q1.xhtml",
+             "<html><head><script>var s=\"<body>FAKEBODY\";</script>"
+             "<title>HEADTITLE</title></head><body>"
+             "<p>QUIRKALPHA &ZeroWidthSpace; beta&NonBreakingSpace;gamma "
+             "&ThickSpace; delta</p></body></html>"},
+            {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
+        };
+        write_zip(ROOT "/quirks.epub", qents, 5);
+        s_stop = false;
+        assert(picco_fmt_open_cache(ROOT "/quirks.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(picco_fmt_convert_rest(ROOT "/quirks.epub", &s_stop, false,
+                                     NULL, NULL) == ESP_OK);
+        assert(picco_fmt_prog_info(ROOT "/quirks.epub", &info, cache,
+                                   sizeof(cache)));
+        assert(info.complete);
+        text = read_all(cache, &tlen);
+        assert(count_sub(text, "QUIRKALPHA") == 1);
+        assert(count_sub(text, "FAKEBODY") == 0);
+        assert(count_sub(text, "HEADTITLE") == 0);
+        assert(count_sub(text, "ZeroWidthSpace") == 0);
+        assert(count_sub(text, "NonBreakingSpace") == 0);
+        assert(count_sub(text, "gamma ?") == 0);
+        assert(count_sub(text, "SKIPTOKEN") == 0);
+        free(text);
+    }
+
     puts("all epub fixture tests passed");
     return 0;
 }

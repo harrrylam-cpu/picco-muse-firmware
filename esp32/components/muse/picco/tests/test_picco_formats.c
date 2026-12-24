@@ -98,7 +98,9 @@ int main(void)
     assert(!picco_fmt_entity_body_ok("", 0));
     assert(!picco_fmt_entity_body_ok("#", 1));
     assert(!picco_fmt_entity_body_ok("a b", 3));
-    assert(!picco_fmt_entity_body_ok("toolongentity", 13));
+    assert(picco_fmt_entity_body_ok("ZeroWidthSpace", 14));
+    assert(picco_fmt_entity_body_ok("NonBreakingSpace", 16));
+    assert(!picco_fmt_entity_body_ok("NegativeVeryThinSpace", 21));
 
     /* ZIP names: Windows separators, "./" prefixes, doubled slashes. */
     char z1[] = "ch01\\001.jpg";

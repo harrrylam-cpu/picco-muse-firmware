@@ -193,7 +193,7 @@ static inline int picco_pdf_hex_decode(const char *s, size_t len, uint8_t *out, 
  * after the '&', and treating "& Jerry;" as an entity ate the word. */
 static inline bool picco_fmt_entity_body_ok(const char *body, size_t len)
 {
-    if (!body || len < 1 || len > 10) return false;
+    if (!body || len < 1 || len > 18) return false;   /* &NonBreakingSpace; */
     if (body[0] == '#') {
         if (len < 2) return false;
         for (size_t i = 1; i < len; ++i) {

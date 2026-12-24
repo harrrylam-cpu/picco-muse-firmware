@@ -108,6 +108,8 @@ static const char *ci_find(const char *hay, const char *needle)
     return NULL;
 }
 
+static const char *tag_end(const char *p);
+
 /* The tag "<name ...>" itself, not a longer one that starts the same
  * ("<rootfile" vs "<rootfiles>"), with an optional namespace prefix:
  * valid OPFs written as <opf:item .../> were refused wholesale. */
@@ -137,6 +139,25 @@ static const char *find_tag(const char *hay, const char *name)
                                        *r == '_' || *r == '.' || *r == ':'); r++)
             if (*r == ':') { colon = r; break; }
         const char *local = colon ? colon + 1 : q;
+        /* Script/style contents are not markup: a JS string holding
+         * "<body>" in the head hijacked the chapter start and leaked
+         * the script tail + title into the book text. */
+        if (strcasecmp(name, "script") != 0 && strcasecmp(name, "style") != 0) {
+            const char *raw = NULL;
+            if (strncasecmp(local, "script", 6) == 0 &&
+                strchr(" \t\r\n/>", local[6])) raw = "</script";
+            else if (strncasecmp(local, "style", 5) == 0 &&
+                     strchr(" \t\r\n/>", local[5])) raw = "</style";
+            const char *te = raw ? tag_end(p) : NULL;
+            if (raw && !(te && te > p && te[-1] == '/')) {   /* not <script/> */
+                const char *c = ci_find(local, raw);
+                if (!c) return NULL;   /* rest of file is script/style */
+                const char *ce = strchr(c, '>');
+                if (!ce) return NULL;
+                p = ce;   /* loop p++ lands past the close tag */
+                continue;
+            }
+        }
         if (strncasecmp(local, name, nl) != 0) continue;
         char c = local[nl];
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/' || c == '>')
@@ -349,7 +370,7 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
 {
     /* p points at '&' */
     const char *semi = NULL;
-    for (int i = 1; i <= 12 && p[i]; ++i) if (p[i] == ';') { semi = p + i; break; }
+    for (int i = 1; i <= 20 && p[i]; ++i) if (p[i] == ';') { semi = p + i; break; }
     if (!semi || !picco_fmt_entity_body_ok(p + 1, (size_t)(semi - p - 1))) {
         /* Not an entity ("Tom & Jerry; ..."): keep the '&', eat nothing. */
         *consumed = 1;
@@ -437,6 +458,17 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
         {"lcub", 0x7B}, {"vert", 0x7C}, {"rcub", 0x7D}, {"check", 0x2713},
         {"cross", 0x2717}, {"star", 0x2605}, {"phone", 0x260E},
         {"female", 0x2640}, {"male", 0x2642}, {"sung", 0x266A},
+        /* HTML5/MathML space names: past the old 10-char body cap
+         * these leaked literally ("&ZeroWidthSpace;") or, when in
+         * cap but unknown ("&ThickSpace;"), became '?'. */
+        {"ThickSpace", 0x205F}, {"ThinSpace", 0x2009},
+        {"VeryThinSpace", 0x2009}, {"MediumSpace", 0x205F},
+        {"ZeroWidthSpace", 0x200B}, {"NonBreakingSpace", 0xA0},
+        {"NegativeThinSpace", 0x200B}, {"NegativeMediumSpace", 0x200B},
+        {"NegativeThickSpace", 0x200B}, {"HairSpace", 0x200A},
+        {"PunctuationSpace", 0x2008}, {"FigureSpace", 0x2007},
+        {"SixPerEmSpace", 0x2006}, {"FourPerEmSpace", 0x2005},
+        {"ThreePerEmSpace", 0x2004},
     };
     for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
         size_t nl = strlen(tbl[i].n);
@@ -1048,7 +1080,7 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
          * missing chapter, not a silent skip. */
         if (ci_find(p, "idref") && ci_find(p, "idref") < end) missing = 1;
     } else if (tag_attr(p, end, "linear", linear, sizeof(linear)) &&
-               strcmp(linear, "no") == 0) {
+               strcasecmp(linear, "no") == 0) {
         /* Non-linear spine item: not part of the reading order. */
     } else {
         bool matched = false;
