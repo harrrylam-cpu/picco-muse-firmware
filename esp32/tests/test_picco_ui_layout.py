@@ -1790,8 +1790,9 @@ class SyncStopBannerTest(unittest.TestCase):
 
 class DashNewsDoomscrollTest(unittest.TestCase):
     def test_prompt_25_5bullets_no_repeats(self):
+        # 3 short bullets since Harry 2026-12-23 evening ("too long").
         mt = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
-        for needle in ("10 articles", "exactly 5 bullet",
+        for needle in ("10 articles", "3 short bullet",
                        "NO intro", "seen-headlines.txt",
                        "append_seen_exclusion", "Do NOT repeat"):
             self.assertIn(needle, mt)
@@ -2407,8 +2408,10 @@ class AuditBundle4Test(unittest.TestCase):
 
 
 class Wifi16NewsFillTest(unittest.TestCase):
-    """Harry riders 21:08-21:12: 16 saved WiFi; Dash News article
-    fills one page exactly (5 bullets), no source."""
+    """Harry riders 21:08-21:12: 16 saved WiFi; Dash News no
+    source bullet. Article length superseded 2026-12-23 evening:
+    "All news articles are too long" - 3 short bullets, short
+    wins over filling the page; Local = Vancouver/Richmond BC."""
 
     def test_wifi_saved_16(self):
         wifi = (ROOT / "components/muse/muse_wifi.h").read_text()
@@ -2420,9 +2423,16 @@ class Wifi16NewsFillTest(unittest.TestCase):
 
     def test_news_prompt_one_page_fill_no_source(self):
         txt = (ROOT / "components/muse/picco/picco_muse_text.c").read_text()
-        self.assertIn("exactly 5 bullet", txt)
-        self.assertIn("16-19 words", txt)
-        self.assertIn("6500 characters", txt)
+        # Both prompt sites (fresh batch + tap option): 3 short
+        # bullets, no fill-the-page padding, Local = Vancouver.
+        self.assertEqual(txt.count("3 short"), 2)
+        self.assertEqual(txt.count("10-14 words"), 2)
+        self.assertEqual(txt.count("4500 characters"), 2)
+        self.assertEqual(txt.count("Local' always means "
+                                   "Vancouver/Richmond BC"), 2)
+        self.assertNotIn("exactly 5 bullet", txt)
+        self.assertNotIn("16-19 words", txt)
+        self.assertNotIn("6500 characters", txt)
         self.assertNotIn("7 to 9", txt)
         self.assertNotIn("18-24 words", txt)
         self.assertNotIn("Name the source", txt)
