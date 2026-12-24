@@ -1312,7 +1312,12 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                 px++;
                 if (interlaced && px % iw == 0 && px < total) {
                     row += interlace_step[pass];
-                    if (row >= ih && pass < 3) {
+                    /* While, not if: on a short image (ih <= 4)
+                     * a pass start (4, then 2) can itself fall
+                     * past the last row, so whole passes must
+                     * be skipped or rows land out of bounds /
+                     * hole-filled from a neighbour. */
+                    while (row >= ih && pass < 3) {
                         pass++;
                         row = interlace_start[pass];
                     }

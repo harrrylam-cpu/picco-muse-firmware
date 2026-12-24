@@ -793,6 +793,40 @@ int main(void)
         CHECK(gray[100 * 200 + 199] > 192);
     }
 
+    /* Tiny interlaced GIFs (ih 2/3/4, rows 0/64/128/192,
+     * PIL-validated): pass starts 4 and 2 fall past the image,
+     * so the pass advance must skip whole passes. A single
+     * if-advance mapped ih=4 stream rows to y 0,4,2,1 — row 3
+     * hole-filled from row 2 and the 192 row lost. */
+    {
+        static const uint8_t gif2[] = {
+            71,73,70,56,55,97,2,0,2,0,129,0,0,0,0,0,
+            64,64,64,0,0,0,0,0,0,44,0,0,0,0,2,0,
+            2,0,64,8,7,0,1,0,8,16,32,32,0,59};
+        static const uint8_t gif3[] = {
+            71,73,70,56,55,97,2,0,3,0,129,0,0,0,0,0,
+            64,64,64,128,128,128,0,0,0,44,0,0,0,0,2,0,
+            3,0,64,8,9,0,1,0,16,32,32,64,128,128,0,59};
+        static const uint8_t gif4[] = {
+            71,73,70,56,55,97,2,0,4,0,129,0,0,0,0,0,
+            64,64,64,128,128,128,192,192,192,44,0,0,0,0,2,0,
+            4,0,64,8,12,0,1,0,16,32,32,64,128,1,3,2,
+            2,0,59};
+        uint8_t gray[8];
+        uint32_t sums[8];
+        uint16_t counts[8];
+        CHECK(picco_comics_gif_gray(gif2, sizeof(gif2), gray, 2, 2,
+                                    sums, counts));
+        CHECK(gray[0] == 0 && gray[2] == 64);
+        CHECK(picco_comics_gif_gray(gif3, sizeof(gif3), gray, 2, 3,
+                                    sums, counts));
+        CHECK(gray[0] == 0 && gray[2] == 64 && gray[4] == 128);
+        CHECK(picco_comics_gif_gray(gif4, sizeof(gif4), gray, 2, 4,
+                                    sums, counts));
+        CHECK(gray[0] == 0 && gray[2] == 64 && gray[4] == 128 &&
+              gray[6] == 192);
+    }
+
     {   /* Sniff keep/reject: a baseline JPEG whose SOF sits past
          * the 64 KB head (one max-size EXIF segment) sniffs
          * UNKNOWN; rejecting it .bad-cached a good strip forever.
