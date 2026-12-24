@@ -425,7 +425,9 @@ int main(void)
              "<html><head><script>var s=\"<body>FAKEBODY\";</script>"
              "<title>HEADTITLE</title></head><body>"
              "<p>QUIRKALPHA &ZeroWidthSpace; beta&NonBreakingSpace;gamma "
-             "&ThickSpace; delta</p></body></html>"},
+             "&ThickSpace; delta</p>"
+             "<script src=\"x.js\"/><p>AFTERSCRIPT</p>"
+             "<style/><p>AFTERSTYLE</p></body></html>"},
             {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
         };
         write_zip(ROOT "/quirks.epub", qents, 5);
@@ -444,6 +446,9 @@ int main(void)
         assert(count_sub(text, "ZeroWidthSpace") == 0);
         assert(count_sub(text, "NonBreakingSpace") == 0);
         assert(count_sub(text, "gamma ?") == 0);
+        /* Self-closing <script/>/<style/> must not eat the chapter. */
+        assert(count_sub(text, "AFTERSCRIPT") == 1);
+        assert(count_sub(text, "AFTERSTYLE") == 1);
         assert(count_sub(text, "SKIPTOKEN") == 0);
         free(text);
     }

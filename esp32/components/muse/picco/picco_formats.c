@@ -517,7 +517,11 @@ static void html_to_text(const char *html, txt_t *t)
             }
             name[i] = '\0';
 
-            if (!closing && (strcasecmp(name, "script") == 0 || strcasecmp(name, "style") == 0)) {
+            /* Self-closing <script src="x.js"/> / <style/> (valid XHTML)
+             * has no close tag to find; scanning for one would eat the
+             * rest of the chapter. */
+            if (!closing && !(end > p && end[-1] == '/') &&
+                (strcasecmp(name, "script") == 0 || strcasecmp(name, "style") == 0)) {
                 char close_tag[24];   /* "</" + name[15] + NUL, no truncation warning */
                 snprintf(close_tag, sizeof(close_tag), "</%s", name);
                 const char *c = ci_find(end, close_tag);
