@@ -2437,7 +2437,9 @@ static void png_pass_setup(png_t *g)
         if (pw > 0 && ph > 0) {
             g->pass_w = pw; g->pass_h = ph; g->pass_y = 0;
             g->rowbytes = ((size_t)pw * g->channels * g->depth + 7) / 8;
-            memset(g->prev, 0, g->rowbytes + 1);
+            /* Prior row for the pass's first row is zero: calloc
+             * covers pass 0, png_row_done zeroes prev after the
+             * cur/prev swap on later pass changes. */
             return;
         }
         g->pass++;
@@ -2509,6 +2511,7 @@ static void png_row_done(png_t *g)
     uint8_t *row = g->cur + 1;
     const uint8_t *up = g->prev + 1;
     const int bpp = g->bpp;
+    bool new_pass = false;
     if (g->cur[0] > 4) g->bad = true;   /* filter types are 0-4; else corrupt */
     switch (g->cur[0]) {   /* unfilter */
     case 1: for (size_t i = bpp; i < g->rowbytes; ++i) row[i] += row[i - bpp]; break;
@@ -2558,7 +2561,11 @@ static void png_row_done(png_t *g)
             if (g->acc2_16) ((uint16_t *)g->acc2)[oi] += g->grow[px];
             else ((uint32_t *)g->acc2)[oi] += g->grow[px];
         }
-        if (++g->pass_y >= g->pass_h) { g->pass++; png_pass_setup(g); }
+        if (++g->pass_y >= g->pass_h) {
+            g->pass++;
+            png_pass_setup(g);
+            new_pass = true;
+        }
     } else if (g->y < g->oh * g->f) {   /* box-average into the output */
         for (int ox = 0; ox < g->ow; ++ox) {
             uint32_t sum = 0;
@@ -2573,6 +2580,13 @@ static void png_row_done(png_t *g)
         }
     }
     uint8_t *t = g->prev; g->prev = g->cur; g->cur = t;
+    /* Adam7: the first row of a pass unfilters against a zero
+     * prior row, not the previous pass's last row. Zeroing prev
+     * inside png_pass_setup hit the wrong buffer (it runs before
+     * this swap, so it cleared the next cur) and Up/Average/Paeth
+     * first rows -- and every row chained below them -- decoded
+     * garbled on interlaced pages. */
+    if (new_pass) memset(g->prev, 0, g->rowbytes + 1);
     g->filled = 0;
     g->y++;
 }
