@@ -673,6 +673,54 @@ int main(void)
         assert(picco_news_date_value(
                    "Date: Sat, Dec 19 - Global", 26,
                    dv, sizeof(dv)));
+        /* Parenthesized source instead of the prompted dash
+         * form is still the date line: unrecognized, stamp
+         * inserted a second date and a Date-first article
+         * hashed the date line as its identity. */
+        const char *parendate = "Date: Thu Dec 24 (CBC)";
+        assert(picco_news_date_value(parendate, strlen(parendate),
+                                     dv, sizeof(dv)) &&
+               strcmp(dv, "Thu Dec 24 (CBC)") == 0);
+        const char *parendate2 =
+            "Date: Wednesday, Dec 23, 2026 (Global News)";
+        assert(picco_news_date_value(parendate2,
+                                     strlen(parendate2),
+                                     dv, sizeof(dv)));
+        const char *parenbatch =
+            "Date: Thu Dec 24 (CBC)\n"
+            "Orcas return to Richmond waters\n"
+            "- a bullet\n\n"
+            "Date: Thu Dec 24 (CBC)\n"
+            "Canucks win in overtime thriller\n"
+            "- a bullet\n";
+        assert(picco_news_article_count(parenbatch) == 2);
+        {
+            uint32_t ph[2];
+            assert(picco_news_article_hashes(parenbatch, ph, 2)
+                   == 2 && ph[0] != ph[1]);
+        }
+        assert(picco_news_stamp_dates(out, sizeof(out),
+                                      parenbatch,
+                                      "Fri Dec 25") == 2);
+        assert(!strstr(out, "Fri Dec 25"));
+        assert(picco_news_headline_at(parenbatch, 1, head,
+                                      sizeof(head)) &&
+               strcmp(head,
+                      "Canucks win in overtime thriller") == 0);
+        /* Paren lookalikes stay headlines. */
+        const char *parenhead =
+            "Date: Dec 23 (rally draws thousands downtown)";
+        assert(!picco_news_date_value(parenhead,
+                                      strlen(parenhead),
+                                      dv, sizeof(dv)));
+        const char *parenhead2 = "Date: Dec 23 (CBC";
+        assert(!picco_news_date_value(parenhead2,
+                                      strlen(parenhead2),
+                                      dv, sizeof(dv)));
+        const char *parenhead3 = "Date: Dec 23 ()";
+        assert(!picco_news_date_value(parenhead3,
+                                      strlen(parenhead3),
+                                      dv, sizeof(dv)));
         const char *datebatch =
             "Date: 2027 tour dates announced for the band\n"
             "- First bullet here.\n";

@@ -207,7 +207,8 @@ static inline bool picco_news_has_text(const char *s)
  * bullet, stamp_dates never stamped it. The batch/stamp shapes
  * are '[Weekday[,]] Month Day[, Year]', 'Day Month [Year]' and
  * numeric dates with a year (or MM/DD), each optionally followed
- * by ' - source'; anything else trailing is a headline. */
+ * by ' - source' or '(Source)'; anything else trailing is a
+ * headline. */
 static inline size_t picco_news_word_at(const char *s, size_t a,
                                         size_t b, const char *word)
 {
@@ -360,6 +361,32 @@ static inline bool picco_news_date_shape(const char *s, size_t a,
     a = picco_news_skip_sp(s, a, b);
     if (a == b) return true;
     if (a + 1 == b && s[a] == '.') return true;
+    /* Optional '(Source)' tail: dash sometimes parenthesizes
+     * the source ("Date: Thu Dec 24 (CBC)") instead of the
+     * prompted dash form. Unrecognized, stamp_dates inserted a
+     * second date above it and a Date-first article's identity
+     * hashed the date line, deduping same-date articles away.
+     * Capitalized words only, short, closing paren at the end,
+     * so "(rally draws thousands)" stays a headline. */
+    if (s[a] == '(' && b - a >= 3 && b - a <= 34 &&
+        s[b - 1] == ')') {
+        int words = 0;
+        size_t i = a + 1;
+        while (i < b - 1) {
+            unsigned char c = (unsigned char)s[i];
+            if (!((c >= 'A' && c <= 'Z') || c >= 0x80))
+                return false;
+            words++;
+            while (i < b - 1 && s[i] != ' ') {
+                c = (unsigned char)s[i];
+                if (c == '(' || c == ')' || c == '|')
+                    return false;
+                i++;
+            }
+            i = picco_news_skip_sp(s, i, b - 1);
+        }
+        return words >= 1 && words <= 4;
+    }
     /* Optional ' - source' tail (hyphen or en/em dash). */
     if (s[a] == '-') a++;
     else if (a + 2 < b && (unsigned char)s[a] == 0xE2 &&
