@@ -114,6 +114,23 @@ int main(void)
     /* And dedupvole is idempotent on its own output. */
     CHECK(picco_md_dedupe_chapters(dupvol, n) == 2);
 
+    /* Whitespace-padded chapter/volume: "1 " vol " 1" and " 1" vol
+     * "1 " are the same chapter (one folder), and "10 " is numeric
+     * so it sorts before 11, not with the oneshots. */
+    picco_md_chapter_t ws[4] = {
+        mk("1 ", "A", 20, false), mk(" 1", "B", 30, false),
+        mk("10 ", "A", 18, false), mk("11", "A", 18, false),
+    };
+    snprintf(ws[0].volume, sizeof(ws[0].volume), " 1");
+    snprintf(ws[1].volume, sizeof(ws[1].volume), "1 ");
+    n = picco_md_dedupe_chapters(ws, 4);
+    CHECK(n == 3);
+    CHECK(strcmp(ws[0].chapter, "1") == 0 &&
+          strcmp(ws[0].volume, "1") == 0 && ws[0].pages == 30);
+    picco_md_sort_chapters(ws, n);
+    CHECK(strcmp(ws[1].chapter, "10") == 0);
+    CHECK(strcmp(ws[2].chapter, "11") == 0);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };

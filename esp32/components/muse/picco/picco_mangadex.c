@@ -7,6 +7,17 @@
 
 static int32_t chapter_x1000(const char *s);
 
+/* Trim leading/trailing space/tab/CR/LF in place. */
+static void md_trim(char *s)
+{
+    size_t n = strlen(s);
+    while (n && (s[n-1]=='\n'||s[n-1]=='\r'||s[n-1]==' '||s[n-1]=='\t'))
+        s[--n] = '\0';
+    size_t i = 0;
+    while (s[i]==' '||s[i]=='\t') i++;
+    if (i) memmove(s, s+i, strlen(s+i)+1);
+}
+
 /* Is candidate a better release of the same chapter than current? */
 static bool better(const picco_md_chapter_t *cand,
                    const picco_md_chapter_t *cur)
@@ -33,6 +44,16 @@ static bool volume_matches(const char *a, const char *b, bool exact_only)
 size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
 {
     if (!ch) return 0;
+    /* Chapter/volume arrive raw from the API: "1 " vs " 1" survived
+     * dedupe as two chapters yet mapped to the same download folder
+     * (second download overwrote/opened the first's pages), and
+     * "10 " is non-numeric to chapter_x1000 so it sorted after 11
+     * with the oneshots. Trim once here — dedupe always runs before
+     * sort/folder naming, so this covers parse and cached lists. */
+    for (size_t i = 0; i < count; i++) {
+        md_trim(ch[i].chapter);
+        md_trim(ch[i].volume);
+    }
     size_t out = 0;
     for (size_t i = 0; i < count; i++) {
         /* The exact same release listed twice (feed overlap) is one
@@ -596,16 +617,6 @@ bool picco_md_has_creds(void)
     if (!f) return false;
     fclose(f);
     return true;
-}
-
-static void md_trim(char *s)
-{
-    size_t n = strlen(s);
-    while (n && (s[n-1]=='\n'||s[n-1]=='\r'||s[n-1]==' '||s[n-1]=='\t'))
-        s[--n] = '\0';
-    size_t i = 0;
-    while (s[i]==' '||s[i]=='\t') i++;
-    if (i) memmove(s, s+i, strlen(s+i)+1);
 }
 
 /* Read 4 credential lines. Returns 1 ok, 0 file absent (guest),
