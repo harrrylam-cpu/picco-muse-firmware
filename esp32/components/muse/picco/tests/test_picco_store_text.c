@@ -39,6 +39,15 @@ int main(void)
     CHECK(!picco_store_dashboard_text_ok(
         "<!DOCTYPE html><html><body>Sign in</body></html>"));
     CHECK(!picco_store_dashboard_text_ok("  \n<HTML lang=en>wall"));
+    /* Tag-name prefix alone is not HTML: author's own words that
+     * merely start like a tag must not be dropped as a sign-in wall. */
+    CHECK(picco_store_dashboard_text_ok("<headache diary: day 3"));
+    CHECK(picco_store_dashboard_text_ok("<bodywork notes for the van"));
+    CHECK(picco_store_dashboard_text_ok("<htmlish doodles"));
+    CHECK(!picco_store_dashboard_text_ok("<head><title>Sign in</title>"));
+    CHECK(!picco_store_dashboard_text_ok("<body class=wall>Sign in"));
+    CHECK(!picco_store_dashboard_text_ok("<html>"));
+    CHECK(!picco_store_dashboard_text_ok("<head"));
     CHECK(!picco_store_dashboard_text_ok("   \n\t "));
     CHECK(!picco_store_dashboard_text_ok(""));
     CHECK(!picco_store_dashboard_text_ok(NULL));

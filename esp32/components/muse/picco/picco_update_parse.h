@@ -59,6 +59,10 @@ static inline bool picco_update_same_build(const char *latest, const char *runni
          * same build -- update skipped, descriptor check passed. */
         const char *suffix = plus + 1;
         if (suffix[0] == 'g') suffix++;
+        /* The 7 must be hex, not 6 hex behind the "g": "+g<6hex>"
+         * matched any build sharing those 6, the same hole the
+         * strip above closed for "+g<sha7>". */
+        if (strlen(suffix) < 7) return false;
         char sha7[8];
         size_t n = strlen(suffix);
         if (n > 7) n = 7;

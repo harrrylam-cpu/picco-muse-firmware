@@ -45,7 +45,13 @@ static inline bool picco_store_dashboard_text_ok(const char *text)
         size_t k = 0;
         while (k < n && text[k] &&
                (text[k] | 0x20) == HTML[i][k]) k++;
-        if (k == n) return false;
+        /* The tag name must end there: "<headache..." and
+         * "<bodywork..." are the author's words, not an HTML wall. */
+        if (k == n && (text[k] == '\0' || text[k] == ' ' ||
+                       text[k] == '\t' || text[k] == '\r' ||
+                       text[k] == '\n' || text[k] == '>' ||
+                       text[k] == '/'))
+            return false;
     }
     return true;
 }

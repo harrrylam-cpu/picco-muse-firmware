@@ -33,8 +33,14 @@ int main(void)
                                    "2026-12-19-049+751e9ae"));
     assert(picco_update_same_build("2026-12-19-049+751e9ae",
                                    "751e9ae-dirty"));
-    assert(picco_update_same_build("2026-12-19-049+g751e9a",
-                                   "x751e9a"));
+    /* "+g" plus only 6 hex is not a sha7: it must not match a
+     * build that merely shares those 6 (plain "+<6hex>" already
+     * fails the length gate; the g form must too). */
+    assert(!picco_update_same_build("2026-12-19-049+g751e9a",
+                                    "2026-12-19-050+751e9af"));
+    assert(!picco_update_desc_ok("2026-12-19-049+g751e9a",
+                                 "2026-12-19-050+751e9af",
+                                 "muse", "muse"));
     /* "+g<sha7>" must compare all 7 hex chars: a build differing
      * only in the last sha digit is a different build. */
     assert(picco_update_same_build("2026-12-19-049+g751e9ae",
