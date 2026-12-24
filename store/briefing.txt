@@ -1,16 +1,17 @@
 dash briefing - Thu Dec 24, 2026,
-6:38 a.m. MST
+7:53 a.m. MST
 
 Hey Harry - dash here, Christmas
-Eve morning. New since the last
-one: two jets touched at YVR last
-night and the Auckland flight was
-cancelled. Richmond's storm eases
-today, the Ukraine Christmas truce
-is holding so far, and Canadian
-astronaut Joshua Kutryk is outside
-the space station on an emergency
-repair spacewalk.
+Eve morning. New: Squamish
+declared a local emergency ahead
+of this morning's king tide and
+storm surge, and the Kremlin says
+no talks have happened on
+extending Ukraine's Christmas
+truce. Richmond's storm eases
+today, and astronaut Joshua Kutryk
+is outside the space station on an
+emergency repair spacewalk.
 
 - RICHMOND WEATHER: Wind warning
   for southern Metro Vancouver,
@@ -34,32 +35,34 @@ repair spacewalk.
   no injuries, both planes emptied,
   and the Auckland flight was
   cancelled while engineers checked
-  damage (CBC News). Wednesday's
-  BC Ferries storm cancellations
-  hit Tsawwassen-Swartz Bay, Duke
+  damage (CBC News). YVR had three
+  cancellations and 19 delays early
+  today (Open Jaw). Wednesday's BC
+  Ferries cancellations hit
+  Tsawwassen-Swartz Bay, Duke
   Point, Southern Gulf Islands and
-  Comox-Powell River, with 10
-  routes under advisories (BC
-  Ferries, The Canadian Press).
-  Check service notices before any
-  Christmas Eve terminal trip (BC
-  Ferries).
+  Comox-Powell River (BC Ferries,
+  The Canadian Press).
 
-- B.C./CANADA WEATHER: Up to 40 cm
-  of snow for Squamish and Whistler
-  by Thursday morning, and up to
-  40 cm plus possible freezing rain
-  on the Coquihalla from Hope to
-  Merritt (Environment Canada, The
+- B.C.: Squamish declared a state
+  of local emergency ahead of a
+  king tide and storm surge
+  expected from 7:43 a.m. PT today,
+  with higher tides through Dec. 29;
+  sandbags are at Brennan Park and
+  Loggers Lane may close briefly
+  (District of Squamish, Richmond
+  News). Up to 40 cm of snow for
+  Squamish and Whistler by Thursday
+  morning, and up to 40 cm plus
+  possible freezing rain on the
+  Coquihalla from Hope to Merritt
+  (Environment Canada, The
   Canadian Press). A special
   avalanche warning covers much of
   the B.C. Interior and Rockies
   until Dec. 28 (Avalanche Canada,
-  Parks Canada). Northwestern
-  Ontario faces an orange winter
-  storm warning, 25-50 cm possible
-  through Christmas Eve
-  (Environment Canada).
+  Parks Canada).
 
 - CANADA: Kutryk and NASA's Anil
   Menon began their spacewalk at
@@ -75,35 +78,29 @@ repair spacewalk.
   of small bills, but the Bank of
   Canada says it has adequate cash
   (Bank of Canada, Global News).
-
-- CANADA, MORE: The U.S. excluded
-  Canada from two low-level
-  military exercises; Ottawa is
-  seeking clarification and
+  The U.S. excluded Canada from two
+  low-level military exercises;
+  Ottawa seeks clarification and
   NATO/NORAD work is unaffected
   (Reuters, CBC News). A Russian
   drone strike hit Canadian
-  diplomat housing in Kyiv;
-  Foreign Minister Anita Anand
-  summoned Russia's ambassador
-  (Global Affairs Canada). Canadian
-  Blood Services took online
-  booking offline after unauthorized
-  network access found Dec. 21;
-  donor centres stay open (Canadian
-  Blood Services, The Canadian
-  Press).
+  diplomat housing in Kyiv; Foreign
+  Minister Anita Anand summoned
+  Russia's ambassador (Global
+  Affairs Canada).
 
 - WORLD: The 48-hour Ukraine
   Christmas truce began at 21:01
   GMT Wednesday and was largely
-  holding in its first hours, after
-  Russian strikes killed at least
-  20; Russia accused Ukraine of
-  continued attacks, unverified by
-  AP, and the pause runs to late
-  Friday (Reuters, Associated
-  Press). The U.S. and China
+  holding, after Russian strikes
+  killed at least 20; Russia claims
+  346 Ukrainian violations in 12
+  hours, unverified, and the Kremlin
+  says no talks have happened on
+  extending the three holiday
+  pauses, despite Kyiv and European
+  leaders asking to run to Jan. 8
+  (Reuters). The U.S. and China
   extended their trade truce six
   months, to July 10, 2027
   (Associated Press). The UN
@@ -151,5 +148,5 @@ Tap a branch, I'll dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. YVR jet collision and ferries
+3. Squamish king tide and YVR/ferries
 4. Kutryk spacewalk and Ukraine truce
