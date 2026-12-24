@@ -169,15 +169,22 @@ static const char *find_tag(const char *hay, const char *name)
 /* The '>' ending the tag at p, skipping quoted attribute values: a
  * title/alt containing '>' ("a > b") ended the tag early, leaking
  * the rest of the attribute into the book text and hiding a later
- * src= from the picture pass. NULL when the tag never ends. */
+ * src= from the picture pass. Only a quote opening a value (after
+ * '=') counts, as in tag_attr: an apostrophe in a sloppy unquoted
+ * value (<p class=don't>) otherwise opened a quote that never
+ * closed and silently dropped the rest of the chapter. NULL when
+ * the tag never ends. */
 static const char *tag_end(const char *p)
 {
+    const char *tag = p;
     char quote = 0;
     for (; *p; p++) {
         if (quote) {
             if (*p == quote) quote = 0;
         } else if (*p == '"' || *p == '\'') {
-            quote = *p;
+            const char *b = p;
+            while (b > tag && isspace((unsigned char)b[-1])) b--;
+            if (b > tag && b[-1] == '=') quote = *p;
         } else if (*p == '>') {
             return p;
         }

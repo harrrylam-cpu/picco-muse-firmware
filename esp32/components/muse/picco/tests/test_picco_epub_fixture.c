@@ -427,7 +427,12 @@ int main(void)
              "<p>QUIRKALPHA &ZeroWidthSpace; beta&NonBreakingSpace;gamma "
              "&ThickSpace; delta</p>"
              "<script src=\"x.js\"/><p>AFTERSCRIPT</p>"
-             "<style/><p>AFTERSTYLE</p></body></html>"},
+             "<style/><p>AFTERSTYLE</p>"
+             /* Apostrophe in an unquoted attribute value is not a
+              * quote opener: it used to swallow the rest of the
+              * chapter. A quoted '>' must still not end the tag. */
+             "<p class=don't>APOSTEXT</p><p title='a > b'>AFTERAPOS</p>"
+             "</body></html>"},
             {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
         };
         write_zip(ROOT "/quirks.epub", qents, 5);
@@ -449,6 +454,8 @@ int main(void)
         /* Self-closing <script/>/<style/> must not eat the chapter. */
         assert(count_sub(text, "AFTERSCRIPT") == 1);
         assert(count_sub(text, "AFTERSTYLE") == 1);
+        assert(count_sub(text, "APOSTEXT") == 1);
+        assert(count_sub(text, "AFTERAPOS") == 1);
         assert(count_sub(text, "SKIPTOKEN") == 0);
         free(text);
     }
