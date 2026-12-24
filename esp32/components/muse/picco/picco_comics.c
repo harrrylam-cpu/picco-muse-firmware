@@ -775,6 +775,26 @@ static bool junk_img_url(const char *url)
     return false;
 }
 
+/* A comic-page link the Picco can actually fetch for og:image:
+ * https with a real host, no userinfo, no spaces/quotes. A
+ * relative or non-https link kept by the parser is a strip that
+ * errors on every visit (the fetch failure is not negative-
+ * cached), so the parser clears it and the item stands or falls
+ * on its image alone. */
+static bool feed_link_ok(const char *url)
+{
+    if (!ci_starts(url, "https://") || !url[8] || url[8] == '/')
+        return false;
+    for (const char *p = url + 8; *p && *p != '/' && *p != '?' &&
+         *p != '#'; p++)
+        if (*p == '@') return false;
+    for (const char *p = url; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == '"' || *p == '\\' ||
+            *p == '<' || *p == '>')
+            return false;
+    return true;
+}
+
 /* A strip image the Picco can plausibly show: https, no userinfo,
  * jpg/png/gif or extensionless (GoComics/Wix asset URLs); never
  * webp/svg/avif/tiff/audio, never site furniture. */
@@ -975,6 +995,8 @@ int picco_comics_feed_parse(const char *xml,
             }
         }
         picco_comics_img_url_fix(it->link, sizeof(it->link));
+        if (it->link[0] && !feed_link_ok(it->link))
+            it->link[0] = '\0';
         char date[64] = {0};
         if (!tag_text(gt + 1, end, "pubDate", date, sizeof(date)) ||
             !date[0])

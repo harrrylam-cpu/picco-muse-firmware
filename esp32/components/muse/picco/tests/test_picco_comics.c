@@ -544,6 +544,38 @@ int main(void)
         CHECK(picco_comics_feed_parse(feed, items, 3) == 3);
         CHECK(items[0].year == 0 && items[1].year == 0);
     }
+    {   /* A link the device can never fetch (relative, non-https
+         * scheme, userinfo, empty host) must not survive parsing:
+         * link-only feeds fetch it for og:image, so a kept bad
+         * link is a strip that errors on every visit and never
+         * negative-caches. With an image the strip stays, keyed
+         * on the image; without one the item drops. */
+        const char *feed =
+            "<rss><channel>"
+            "<item><title>RelImg</title><link>/comics/1</link>"
+            "<enclosure url=\"https://example.com/1.png\"/></item>"
+            "<item><title>RelOnly</title><link>/comics/2</link></item>"
+            "<item><title>JsOnly</title>"
+            "<link>javascript:alert(1)</link></item>"
+            "<item><title>Userinfo</title>"
+            "<link>https://user@example.com/comics/3</link></item>"
+            "<item><title>NoHost</title>"
+            "<link>https:///comics/4</link></item>"
+            "<item><title>ProtoRel</title>"
+            "<link>//explosm.net/comics/5</link></item>"
+            "<item><title>Good</title>"
+            "<link>https://example.com/comics/6</link></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[8];
+        int n = picco_comics_feed_parse(feed, items, 8);
+        CHECK(n == 3);
+        CHECK(strcmp(items[0].title, "RelImg") == 0);
+        CHECK(items[0].link[0] == '\0' && items[0].img[0]);
+        CHECK(strcmp(items[1].title, "ProtoRel") == 0);
+        CHECK(strcmp(items[1].link,
+                     "https://explosm.net/comics/5") == 0);
+        CHECK(strcmp(items[2].title, "Good") == 0);
+    }
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
     {   /* Undated strips cache under the 21000101 sentinel stem
