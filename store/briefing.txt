@@ -1,15 +1,16 @@
 dash briefing - Wed Dec 23, 2026,
-2:42 p.m. MST
+5:39 p.m. MST
 
 Hey Harry - dash here, Wednesday
-afternoon. Richmond is wet and
+evening. Richmond is wet and
 windy, gusts to 90 km/h tonight,
 and BC Ferries cancellations cover
 the evening sailings. New since
-last time: the 48-hour Ukraine
-Christmas truce has begun, and
-Ottawa pushed B.C.'s open-net
-salmon farm ban back to 2034.
+last time: the U.S. and China
+extended their trade truce, the UN
+named a caretaker chief, and
+Canadian Blood Services is dealing
+with a cyber incident.
 
 - RICHMOND WEATHER: Yellow wind
   warning for southern Metro
@@ -25,20 +26,16 @@ salmon farm ban back to 2034.
 - RICHMOND/VANCOUVER: BC Ferries
   has cancelled dozens of sailings
   from mid-afternoon into tonight,
-  now including Tsawwassen-Swartz
-  Bay 6-9 p.m. both ways, Duke
-  Point, Departure Bay, the Southern
-  Gulf Islands and Comox-Powell
-  River, with 10 routes under
-  weather advisories (BC Ferries,
-  The Canadian Press). No. 9
-  Restaurant, Richmond's 24-hour
-  Hong Kong-style spot since 1997,
-  closes for good early Dec. 28
-  (Richmond News). B.C. rejected a
-  Cowichan proposal to limit
-  private land sales in the Richmond
-  title area to the Crown (CBC).
+  including Tsawwassen-Swartz Bay
+  6-9 p.m. both ways, Duke Point,
+  Departure Bay, the Southern Gulf
+  Islands and Comox-Powell River,
+  with 10 routes under weather
+  advisories (BC Ferries, The
+  Canadian Press). No. 9 Restaurant,
+  Richmond's 24-hour Hong Kong-style
+  spot since 1997, closes for good
+  early Dec. 28 (Richmond News).
 
 - B.C./CANADA WEATHER: Up to 40 cm
   of snow is forecast for Squamish
@@ -47,87 +44,70 @@ salmon farm ban back to 2034.
   freezing rain on the Coquihalla
   from Hope to Merritt (Environment
   Canada, The Canadian Press).
-  Compact snow and slippery sections
-  cover much of the Coquihalla and
-  other Interior highways (DriveBC).
   Northwestern Ontario faces an
   orange winter storm warning,
   25-50 cm possible through
   Christmas Eve (Environment Canada).
 
-- CANADA: A Russian drone strike
-  hit Canadian diplomat housing in
-  Ukraine; Foreign Affairs Minister
-  Anita Anand said Canada summoned
-  the Russian ambassador and called
-  any threat to diplomatic missions
-  indefensible (Global Affairs
-  Canada). The Pentagon has barred
-  Canada from two low-level military
-  exercises, Lt.-Gen. Steve Boivin
-  told CBC News (Reuters). The Bank
-  of Canada says there was clear
-  consensus for its Dec. 9 hike to
-  2.75 per cent; real GDP rose
-  0.2 per cent in October
-  (The Canadian Press, Statistics
-  Canada). Ottawa will let B.C.
+- CANADA: Canadian Blood Services
+  took online booking offline after
+  unauthorized network access found
+  Dec. 21; donor centres stay open,
+  booked appointments stand, and it
+  reports no evidence information
+  was misused (Canadian Blood
+  Services, The Canadian Press).
+  Ambassador Mark Wiseman met House
+  Democrats, including incoming
+  foreign affairs chair Gregory
+  Meeks, ahead of next month's
+  Congress changeover (The Canadian
+  Press). Ottawa will let B.C.
   open-net salmon farms run until
-  2034, not 2029, dropping the
-  closed-containment rule for an
-  outcome-based one (Fisheries and
+  2034, not 2029 (Fisheries and
   Oceans Canada, Global News).
 
 - WORLD: The 48-hour Ukraine
   Christmas truce began at 21:01
   GMT today, after Russian strikes
   killed at least 19; no breach was
-  reported in its first minutes, and
+  reported in its first hours, and
   it runs to late Friday (Reuters,
-  AFP). Iran says four oil
-  tankers caught fire after striking
-  mines in the Strait of Hormuz
-  Wednesday; the claims are
-  unverified and no ships were named
-  (CrispNG, Mehr News). Kabul and
-  Islamabad dispute overnight
-  Pakistani air raids in Paktika:
-  the Taliban say at least 12 dead
-  (CrispNG). Clint Eastwood died
-  Tuesday at 96 (Associated Press).
+  AFP). The U.S. and China extended
+  their trade truce six months, to
+  July 10, 2027 (Associated Press).
+  The UN General Assembly appointed
+  Catherine Pollard caretaker
+  secretary-general Jan. 1 to
+  Feb. 28, 2027, the first woman to
+  lead the UN (UN News, Reuters).
 
 - TECH: Apple released iOS 27.3.1
   to fix a MobileBackup zero-day
   possibly exploited against specific
   people - worth updating (Apple,
-  MacRumors). SpaceX caught Ship 43
+  MacRumors). OpenAI CEO Sam Altman
+  called for a federal AI safety
+  agency for the most capable labs
+  (TechCrunch). Tesla delivered its
+  first Cybercab to a private buyer
+  (The Verge). SpaceX caught Ship 43
   with the tower, the first full
   recovery of both Starship halves
-  (SpaceX, Reuters). Intel won
-  commitments from ByteDance,
-  Alibaba and Tencent for over
-  2 million Crescent Island AI chips,
-  worth $16-22 billion (Reuters).
-  NASA is prepping emergency
-  spacewalks after an ISS ammonia
-  cooling loop shut down Dec. 21
-  and would not restart (Ars
-  Technica).
+  (SpaceX, Reuters).
 
-- MANGA: Kagurabachi unveiled its
-  first anime trailer and key visual;
-  it premieres April 2027, with
-  Crunchyroll streaming outside
-  Japan (Anikoto). Mari Okazaki
-  launched Kowloon Walled City
-  spinoff Kowloon Jyosai: Tatsuki
-  Dai Itto on Kodansha's Comic Days
-  today (Anime News Network). Kakao
-  will sell its webtoon business to
-  Piccoma for 310 billion won, about
-  $231.8 million, closing in early
-  2027 (Comics Beat). Mangamo shuts
-  down Dec. 31 (OtakuDown).
+- MANGA: The Darwin Incident ends
+  with its 13th volume, and My Deer
+  Friend Nokotan ends with its next
+  chapter (Anime News Network).
+  Bocchi the Rock! spinoff Another
+  Story SIDEROS RISING debuts
+  Jan. 22 (Anime News Network).
+  Kagurabachi unveiled its first
+  anime trailer; it premieres April
+  2027, with Crunchyroll streaming
+  outside Japan (Anikoto). Mangamo
+  shuts down Dec. 31 (OtakuDown).
 
 Tap a branch, I'll dig in. - dash
 
@@ -135,4 +115,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Richmond storm and ferry cancellations
-4. Ukraine truce and B.C. salmon farms
+4. Ukraine truce, trade truce and UN chief
