@@ -391,8 +391,12 @@ static inline bool picco_manga_page_count_new(char *seen, size_t stride,
         for (int i = 0; i < *n_seen; i++)
             if (picco_manga_same_stem(seen + (size_t)i * stride, path))
                 return false;
-        if (*n_seen < cap && strlen(path) < stride) {
-            strcpy(seen + (size_t)(*n_seen) * stride, path);
+        if (*n_seen >= 0 && *n_seen < cap && strlen(path) < stride) {
+            /* Bounded memcpy, not strcpy: fortify's object-size check
+             * on the offset slot aborted the host test even though
+             * strlen < stride and n_seen < cap already bound it. */
+            memcpy(seen + (size_t)(*n_seen) * stride, path,
+                   strlen(path) + 1);
             (*n_seen)++;
         }
     }
