@@ -1,14 +1,16 @@
 dash briefing - Thu Dec 24, 2026,
-6:24 a.m. MST
+6:38 a.m. MST
 
 Hey Harry - dash here, Christmas
-Eve morning. Richmond's storm is
-easing through today, the Ukraine
-Christmas truce is holding, and
-Canadian astronaut Joshua Kutryk
-is outside the space station right
-now on an emergency repair
-spacewalk.
+Eve morning. New since the last
+one: two jets touched at YVR last
+night and the Auckland flight was
+cancelled. Richmond's storm eases
+today, the Ukraine Christmas truce
+is holding so far, and Canadian
+astronaut Joshua Kutryk is outside
+the space station on an emergency
+repair spacewalk.
 
 - RICHMOND WEATHER: Wind warning
   for southern Metro Vancouver,
@@ -24,22 +26,24 @@ spacewalk.
   Dec. 27 (Environment Canada,
   CBC News).
 
-- RICHMOND/VANCOUVER: Wednesday
-  evening's BC Ferries storm
-  cancellations hit Tsawwassen-
-  Swartz Bay, Duke Point, Southern
-  Gulf Islands and Comox-Powell
-  River, with 10 routes under
-  weather advisories (BC Ferries,
-  The Canadian Press). Christmas
-  Eve is busiest morning and
-  midday outbound, so check service
-  notices before heading to a
-  terminal (BC Ferries). No. 9
-  Restaurant, Richmond's 24-hour
-  Hong Kong-style spot since 1997,
-  closes for good early Dec. 28
-  (Richmond News).
+- RICHMOND/VANCOUVER: At YVR on
+  Sea Island Wednesday evening, a
+  London-bound Air Canada jet
+  pushing back hit an Air New
+  Zealand jet bound for Auckland;
+  no injuries, both planes emptied,
+  and the Auckland flight was
+  cancelled while engineers checked
+  damage (CBC News). Wednesday's
+  BC Ferries storm cancellations
+  hit Tsawwassen-Swartz Bay, Duke
+  Point, Southern Gulf Islands and
+  Comox-Powell River, with 10
+  routes under advisories (BC
+  Ferries, The Canadian Press).
+  Check service notices before any
+  Christmas Eve terminal trip (BC
+  Ferries).
 
 - B.C./CANADA WEATHER: Up to 40 cm
   of snow for Squamish and Whistler
@@ -95,12 +99,13 @@ spacewalk.
   GMT Wednesday and was largely
   holding in its first hours, after
   Russian strikes killed at least
-  19; it runs to late Friday, with
-  more holiday pauses planned for
-  New Year and Orthodox Christmas
-  (Reuters, AFP). The U.S. and
-  China extended their trade truce
-  six months, to July 10, 2027
+  20; Russia accused Ukraine of
+  continued attacks, unverified by
+  AP, and the pause runs to late
+  Friday (Reuters, Associated
+  Press). The U.S. and China
+  extended their trade truce six
+  months, to July 10, 2027
   (Associated Press). The UN
   General Assembly appointed
   Catherine Pollard caretaker
@@ -112,40 +117,39 @@ spacewalk.
   to fix a MobileBackup zero-day
   possibly exploited against
   specific people - worth updating
-  (Apple, MacRumors). Apple also
-  asked a judge to dismiss all 12
-  of OpenAI's trade-secret
-  countersuit claims over AI
-  hardware; hearing Feb. 25
-  (MacRumors). SpaceX says it
-  limited Starlink speed in Ukraine
-  over unauthorized drone use
-  (BBC News). OpenAI ends ChatGPT
-  and Codex support for Intel Macs
-  on Jan. 15, 2027 (OpenAI).
+  (Apple, MacRumors). Canada's
+  Cohere and Germany's Aleph Alpha
+  are now one company (The
+  Circuit). Tesla delivered its
+  first steering-wheel-free
+  Cybercab to a buyer (The
+  Circuit). SpaceX says it limited
+  Starlink speed in Ukraine over
+  unauthorized drone use (BBC
+  News).
 
-- MANGA: Bocchi the Rock! gets two
-  new spin-offs - one starting today
-  on X, and Another Story SIDEROS
-  RISING in Manga Time Kirara
-  Forward on Jan. 22 (Houbunsha).
+- MANGA: KADOKAWA and Mantra are
+  trialling free AI English
+  translation on 60,000-plus
+  KadoComi manga pages, in bubbles
+  or subtitles (Anime Corner).
+  Bocchi the Rock! gets two new
+  spin-offs - one starting today on
+  X, and Another Story SIDEROS
+  RISING on Jan. 22 (Houbunsha).
   Cells at Work! Oriental, themed
   on traditional Chinese medicine,
-  starts in Comic Days, updating
-  every other Wednesday from
-  Feb. 17 (Kodansha). Gabriel
-  DropOut ends with its 17th volume
-  out today (ACGCH). Kakao will
-  spin off its webtoon business as
-  KakaoPage and sell it to Japan
-  affiliate Piccoma for about
-  $231.8 million, targeted for the
-  first half of 2027 (Comics Beat).
+  starts in Comic Days Feb. 17
+  (Kodansha). Kakao will spin off
+  its webtoon business as
+  KakaoPage and sell it to Piccoma
+  for about $231.8 million
+  (Comics Beat).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Richmond storm and Christmas Eve ferries
+3. YVR jet collision and ferries
 4. Kutryk spacewalk and Ukraine truce
