@@ -228,11 +228,18 @@ static inline size_t picco_news_word_at(const char *s, size_t a,
     return e - a;
 }
 
+/* Spaces in a date line, NBSP included: the generator that
+ * emits "-\u00a0" bullets also puts NBSP inside Date: lines, and
+ * an unrecognized date got a second, wrong stamp above it. */
 static inline size_t picco_news_skip_sp(const char *s, size_t a,
                                         size_t b)
 {
-    while (a < b && (s[a] == ' ' || s[a] == '\t')) a++;
-    return a;
+    for (;;) {
+        if (a < b && (s[a] == ' ' || s[a] == '\t')) { a++; continue; }
+        if (a + 1 < b && (unsigned char)s[a] == 0xC2 &&
+            (unsigned char)s[a + 1] == 0xA0) { a += 2; continue; }
+        return a;
+    }
 }
 
 /* Number at a: value in *out, digit count returned (0 = none). */
@@ -417,9 +424,13 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     if (!line || !out || cap < 8) return false;
     out[0] = '\0';
     size_t a = 0, b = len;
-    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    a = picco_news_skip_sp(line, a, b);
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
-                     line[b - 1] == '\r' || line[b - 1] == '\n')) b--;
+                     line[b - 1] == '\r' || line[b - 1] == '\n' ||
+                     (b - a >= 2 &&
+                      (unsigned char)line[b - 2] == 0xC2 &&
+                      (unsigned char)line[b - 1] == 0xA0)))
+        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
     if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
     static const char word[4] = {'D', 'A', 'T', 'E'};
     if (b - a < 6) return false;
@@ -433,9 +444,13 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     if (a >= b || line[a] != ':') return false;
     a++;
     if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
-    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    a = picco_news_skip_sp(line, a, b);
     if (b - a >= 2 && line[b - 2] == '*' && line[b - 1] == '*') b -= 2;
-    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
+                     (b - a >= 2 &&
+                      (unsigned char)line[b - 2] == 0xC2 &&
+                      (unsigned char)line[b - 1] == 0xA0)))
+        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
     size_t n = b - a;
     if (n < 4) return false;
     /* A long value (weekday + year + source) is still a date
@@ -459,8 +474,17 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     while (m > 0 && m < n &&
            ((unsigned char)line[a + m] & 0xC0) == 0x80)
         m--;   /* cut before a split UTF-8 sequence */
-    for (size_t i = 0; i < m; i++) out[i] = line[a + i];
-    out[m] = '\0';
+    size_t w = 0;
+    for (size_t i = 0; i < m; i++) {
+        if (i + 1 < m && (unsigned char)line[a + i] == 0xC2 &&
+            (unsigned char)line[a + i + 1] == 0xA0) {
+            out[w++] = ' ';   /* NBSP renders as a gap/tofu */
+            i++;
+        } else {
+            out[w++] = line[a + i];
+        }
+    }
+    out[w] = '\0';
     return true;
 }
 

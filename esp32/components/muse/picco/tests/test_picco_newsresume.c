@@ -876,6 +876,34 @@ int main(void)
         assert(picco_news_blank_sep("\n\nNext") == 2);
         assert(picco_news_blank_sep("\nNext line\n") == 0);
         assert(picco_news_blank_sep("x\n\nNext") == 0);
+        /* NBSP inside a Date: line is still that article's date:
+         * unrecognized, stamp_dates inserted a second (wrong,
+         * today) date above it and the lane row lost the date. */
+        char dv[32];
+        const char *nbsp_date = "Date:\xc2\xa0Thu Dec 24";
+        assert(picco_news_date_value(nbsp_date, strlen(nbsp_date),
+                                     dv, sizeof(dv)));
+        assert(strcmp(dv, "Thu Dec 24") == 0);
+        const char *nbsp_date2 = "\xc2\xa0" "Date: Thu\xc2\xa0" "Dec\xc2\xa0"
+                                 "24\xc2\xa0-\xc2\xa0" "CBC";
+        assert(picco_news_date_value(nbsp_date2, strlen(nbsp_date2),
+                                     dv, sizeof(dv)));
+        assert(strcmp(dv, "Thu Dec 24 - CBC") == 0);
+        const char *dated =
+            "Big headline here\nDate:\xc2\xa0Thu Dec 24\n"
+            "- bullet one\n\nSecond headline\n- b\n";
+        char stamped[512];
+        assert(picco_news_stamp_dates(stamped, sizeof(stamped),
+                                      dated, "Fri Dec 25") == 2);
+        assert(strstr(stamped, "Date: Fri Dec 25\nDate:") == NULL);
+        assert(picco_news_date_at(dated, 0, dv, sizeof(dv)));
+        assert(strcmp(dv, "Thu Dec 24") == 0);
+        /* A headline merely starting "Date:" with NBSP spacing
+         * is still a headline, not a date. */
+        const char *not_date = "Date:\xc2\xa0May\xc2\xa0" "2027 tour"
+                               " dates announced for the band";
+        assert(!picco_news_date_value(not_date, strlen(not_date),
+                                      dv, sizeof(dv)));
     }
 
     puts("newsresume ok");
