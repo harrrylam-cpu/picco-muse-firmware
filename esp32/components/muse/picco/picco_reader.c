@@ -2144,18 +2144,22 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
          * through to the gray path below. */
         const char *path = s_manga_pages[page_idx].path;
         const char *dot = strrchr(path, '.');
-        if (dot && (strcasecmp(dot, ".jpg") == 0 ||
-                    strcasecmp(dot, ".jpeg") == 0)) {
-            esp_err_t serr = picco_fmt_jpeg_file_bw1(path, bw1);
-            if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
-        } else if (dot && strcasecmp(dot, ".png") == 0) {
-            /* PNG pages strip-decode the same way: gray-path OOM
-             * placeholdered 04.png and crash-looped on 06.png
-             * (Harry 2026-12-23). Interlaced/landscape refuse
-             * to the checked gray path below. */
-            esp_err_t serr = picco_fmt_png_file_bw1(path, bw1);
-            if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
-        }
+        bool png_first = dot && strcasecmp(dot, ".png") == 0;
+        /* PNG pages strip-decode the same way: gray-path OOM
+         * placeholdered 04.png and crash-looped on 06.png
+         * (Harry 2026-12-23). Interlaced/landscape refuse
+         * to the checked gray path below.
+         * Manga packs misname pages (PNG-in-.jpg, JPEG-in-.png,
+         * either under .webp/.gif): both strip entries refuse
+         * wrong-format content with NOT_SUPPORTED before touching
+         * bw1, so on refusal try the other decoder before the
+         * 384K gray path that OOMs at manga-open headroom. */
+        esp_err_t serr = png_first ? picco_fmt_png_file_bw1(path, bw1)
+                                   : picco_fmt_jpeg_file_bw1(path, bw1);
+        if (serr == ESP_ERR_NOT_SUPPORTED)
+            serr = png_first ? picco_fmt_jpeg_file_bw1(path, bw1)
+                             : picco_fmt_png_file_bw1(path, bw1);
+        if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
     }
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
