@@ -290,11 +290,109 @@ static bool comment_dup(const picco_reddit_comment_t *out, int n,
 /* Defined with strip_links below (comment text size scratch). */
 static void clean_body(char *dst, size_t cap, const char *src);
 
+/* cJSON rejects the WHOLE document over one lone surrogate
+ * escape, and Code.gs JSON.stringify emits exactly that for a
+ * Reddit title/comment carrying a broken emoji (JS strings hold
+ * unpaired surrogates) — one bad post emptied the entire feed
+ * or comment batch. On parse failure, sanitize a copy (lone
+ * surrogates and malformed escapes become U+FFFD, valid pairs
+ * and escapes untouched) and retry once. Output is never
+ * longer than the input. */
+static int hex4(const char *p)
+{
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= c - '0';
+        else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+        else return -1;
+    }
+    return v;
+}
+static cJSON *parse_lenient(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (root) return root;
+    size_t len = strlen(json);
+    char *copy = malloc(len + 1);
+    if (!copy) return NULL;
+    size_t o = 0;
+    bool in_str = false;
+    for (size_t i = 0; i < len; i++) {
+        char c = json[i];
+        if (!in_str) {
+            copy[o++] = c;
+            if (c == '"') in_str = true;
+            continue;
+        }
+        if (c == '"') {
+            copy[o++] = c;
+            in_str = false;
+            continue;
+        }
+        if (c != '\\' || i + 1 >= len) {
+            copy[o++] = c;
+            continue;
+        }
+        char e = json[i + 1];
+        if (e == 'u') {
+            int v = (i + 5 < len) ? hex4(json + i + 2) : -1;
+            if (v >= 0xD800 && v <= 0xDBFF && i + 11 < len &&
+                json[i + 6] == '\\' && json[i + 7] == 'u') {
+                int w = hex4(json + i + 8);
+                if (w >= 0xDC00 && w <= 0xDFFF) {
+                    memcpy(copy + o, json + i, 12);
+                    o += 12;
+                    i += 11;
+                    continue;
+                }
+            }
+            if (v < 0 || (v >= 0xD800 && v <= 0xDFFF)) {
+                memcpy(copy + o, "\\ufffd", 6);
+                o += 6;
+                i += 1; /* skip 'u' */
+                if (v >= 0) {
+                    i += 4;
+                } else { /* and any partial hex digits */
+                    int skipped = 0;
+                    while (skipped < 4 && i + 1 < len &&
+                           strchr("0123456789abcdefABCDEF",
+                                  json[i + 1])) {
+                        i++;
+                        skipped++;
+                    }
+                }
+                continue;
+            }
+            memcpy(copy + o, json + i, 6);
+            o += 6;
+            i += 5;
+            continue;
+        }
+        if (strchr("\"\\/bfnrt", e)) {
+            copy[o++] = c;
+            copy[o++] = e;
+            i++;
+            continue;
+        }
+        /* Malformed escape (\x, \', ...): keep the char itself,
+         * unless it would end the string. */
+        copy[o++] = (e == '"' || e == '\\') ? '?' : e;
+        i++;
+    }
+    copy[o] = '\0';
+    root = cJSON_Parse(copy);
+    free(copy);
+    return root;
+}
+
 int picco_reddit_parse(const char *json, bool want_images,
                        picco_reddit_post_t *out, int max_posts)
 {
     if (!json || !out || max_posts <= 0) return 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return 0;
     const cJSON *posts = cJSON_GetObjectItemCaseSensitive(root, "posts");
     int n = 0;
@@ -614,7 +712,7 @@ int picco_reddit_parse_comments(const char *json,
                                 int max_comments)
 {
     if (!json || !out || max_comments <= 0) return 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return 0;
     const cJSON *comments =
         cJSON_GetObjectItemCaseSensitive(root, "comments");
@@ -669,7 +767,7 @@ int picco_reddit_parse_gas(const char *json,
                            picco_reddit_post_t *out, int max_posts)
 {
     if (!json || !out || max_posts <= 0) return 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return 0;
     int n = 0;
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
@@ -753,7 +851,7 @@ int picco_reddit_parse_gas_comments(const char *json,
                                     int max_comments)
 {
     if (!json || !out || max_comments <= 0) return 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return 0;
     int n = 0;
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
@@ -788,7 +886,7 @@ int picco_reddit_parse_gas_subs(const char *json,
                                 picco_reddit_sub_t *out, int max_subs)
 {
     if (!json || !out || max_subs <= 0) return 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return 0;
     int n = 0;
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
@@ -856,7 +954,7 @@ bool picco_reddit_parse_gas_after(const char *json, char *out,
     if (!out || !cap) return false;
     out[0] = '\0';
     if (!json) return false;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return false;
     const char *after = str_field(root, "after");
     bool ok = after && id_fits(after, cap);
@@ -868,7 +966,7 @@ bool picco_reddit_parse_gas_after(const char *json, char *out,
 bool picco_reddit_parse_gas_more(const char *json)
 {
     if (!json) return false;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return false;
     bool more = cJSON_IsTrue(
         cJSON_GetObjectItemCaseSensitive(root, "more"));
@@ -879,7 +977,7 @@ bool picco_reddit_parse_gas_more(const char *json)
 int picco_reddit_gas_array_count(const char *json, const char *key)
 {
     if (!json || !key) return -1;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return -1;
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, key);
     int n = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : -1;
@@ -890,7 +988,7 @@ int picco_reddit_gas_array_count(const char *json, const char *key)
 bool picco_reddit_gas_reply_ok(const char *json)
 {
     if (!json) return false;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse_lenient(json);
     if (!root) return false;
     bool ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
     if (!ok && !str_field(root, "error")) {

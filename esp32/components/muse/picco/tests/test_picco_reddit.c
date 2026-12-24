@@ -688,6 +688,34 @@ int main(void)
         CHECK(strcmp(posts[0].body, "See source for details.") == 0);
     }
 
+    /* Lone surrogates (2026-12-24): Code.gs JSON.stringify emits
+     * \ud800-style escapes for broken-emoji titles/comments and
+     * cJSON rejected the whole document, emptying the feed. The
+     * bad post survives as U+FFFD and its neighbours are intact;
+     * valid pairs still decode to the emoji. */
+    {
+        static const char *SURR =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"s1\",\"title\":\"lone \\ud800 end\"},"
+            "{\"id\":\"s2\",\"title\":\"good\"},"
+            "{\"id\":\"s3\",\"title\":\"low \\udc00 tail\"},"
+            "{\"id\":\"s4\",\"title\":\"pair \\ud83d\\ude00 ok\"}]}";
+        n = picco_reddit_parse_gas(SURR, posts, 20);
+        CHECK(n == 4);
+        CHECK(strcmp(posts[0].title, "lone \xef\xbf\xbd end") == 0);
+        CHECK(strcmp(posts[1].title, "good") == 0);
+        CHECK(strcmp(posts[2].title, "low \xef\xbf\xbd tail") == 0);
+        CHECK(strcmp(posts[3].title,
+                     "pair \xf0\x9f\x98\x80 ok") == 0);
+        static const char *SURRC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"broken \\ud83d emoji\",\"author\":\"a\"},"
+            "{\"text\":\"fine\",\"author\":\"b\"}]}";
+        cn = picco_reddit_parse_gas_comments(SURRC, top, 32);
+        CHECK(cn == 2);
+        CHECK(strcmp(top[1].text, "fine") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
