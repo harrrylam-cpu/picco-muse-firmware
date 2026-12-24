@@ -1,114 +1,109 @@
 dash briefing - Thu Dec 24, 2026,
-7:53 a.m. MST
+1:24 p.m. MST
 
 Hey Harry - dash here, Christmas
-Eve morning. New: Squamish
-declared a local emergency ahead
-of this morning's king tide and
-storm surge, and the Kremlin says
-no talks have happened on
-extending Ukraine's Christmas
-truce. Richmond's storm eases
-today, and astronaut Joshua Kutryk
-is outside the space station on an
-emergency repair spacewalk.
+Eve afternoon. New: Joshua
+Kutryk's spacewalk is done, but a
+jammed connector delayed the
+station cooling-pump swap, and
+Ukraine and Russia now accuse
+each other of truce breaches.
+Squamish is under a local
+emergency for king tide and storm
+surge; Richmond's storm eases
+today.
 
 - RICHMOND WEATHER: Wind warning
   for southern Metro Vancouver,
-  Richmond included, runs into
+  Richmond included, ran into
   Thursday morning, gusts to
   90 km/h, easing later today
   (Environment Canada, The Weather
   Network). Showers today, high
-  near 8C, rain easing by noon
-  (Environment Canada). A coastal
-  flooding statement is up as king
-  tides rise to a 5.07-metre peak
-  Dec. 27 (Environment Canada,
-  CBC News).
+  near 8C (Environment Canada). A
+  coastal flooding statement is up
+  as king tides rise to a
+  5.07-metre peak Dec. 27
+  (Environment Canada, CBC News).
 
-- RICHMOND/VANCOUVER: At YVR on
-  Sea Island Wednesday evening, a
+- RICHMOND/VANCOUVER: Richmond's
+  24-hour No. 9 Restaurant at
+  Lansdowne, open round the clock
+  since January 1997, closes for
+  good in the early hours of
+  Dec. 28; owner Wai Shing blames
+  rising costs, rent and staffing
+  (The Canadian Press). At YVR
+  Wednesday evening, a
   London-bound Air Canada jet
   pushing back hit an Air New
-  Zealand jet bound for Auckland;
-  no injuries, both planes emptied,
-  and the Auckland flight was
-  cancelled while engineers checked
-  damage (CBC News). YVR had three
-  cancellations and 19 delays early
-  today (Open Jaw). Wednesday's BC
-  Ferries cancellations hit
-  Tsawwassen-Swartz Bay, Duke
-  Point, Southern Gulf Islands and
-  Comox-Powell River (BC Ferries,
-  The Canadian Press).
+  Zealand jet; no injuries, both
+  planes emptied, Auckland flight
+  cancelled (CBC News). BC Ferries
+  app bookings stay off over a
+  security flaw - book on its
+  website (BC Ferries).
 
 - B.C.: Squamish declared a state
   of local emergency ahead of a
-  king tide and storm surge
-  expected from 7:43 a.m. PT today,
-  with higher tides through Dec. 29;
-  sandbags are at Brennan Park and
-  Loggers Lane may close briefly
-  (District of Squamish, Richmond
-  News). Up to 40 cm of snow for
-  Squamish and Whistler by Thursday
-  morning, and up to 40 cm plus
-  possible freezing rain on the
-  Coquihalla from Hope to Merritt
-  (Environment Canada, The
-  Canadian Press). A special
-  avalanche warning covers much of
-  the B.C. Interior and Rockies
-  until Dec. 28 (Avalanche Canada,
-  Parks Canada).
+  king tide and storm surge from
+  7:43 a.m. PT today, higher tides
+  through Dec. 29; sandbags at
+  Brennan Park, Loggers Lane may
+  close briefly (District of
+  Squamish, Richmond News). Up to
+  40 cm of snow Squamish-Whistler
+  and on the Coquihalla, possible
+  freezing rain there (Environment
+  Canada, The Canadian Press).
+  Ottawa will let B.C. salmon farms
+  with rights-holding First
+  Nations support keep current
+  open-net pens until 2034, not
+  2029 (Fisheries and Oceans
+  Canada).
 
 - CANADA: Kutryk and NASA's Anil
-  Menon began their spacewalk at
-  7:22 a.m. EST to start replacing
-  a failed station cooling pump,
-  with Canadarm2 helping and
-  follow-ups Dec. 26 and maybe
-  Dec. 29 (NASA, Canadian Space
-  Agency). Cash demand is "over and
-  above regular holiday demand"
-  after Ottawa's cyber-disruption
-  advice; some branches ran short
-  of small bills, but the Bank of
-  Canada says it has adequate cash
-  (Bank of Canada, Global News).
-  The U.S. excluded Canada from two
+  Menon ended their spacewalk at
+  1:42 p.m. EST after 6 hours
+  20 minutes; a stuck clamp kept
+  one fluid line attached, so the
+  failed cooling pump is not yet
+  swapped and NASA is reassessing
+  the Dec. 26 and possible Dec. 29
+  follow-ups (NASA). Cash demand
+  is "over and above regular
+  holiday demand" after Ottawa's
+  cyber-disruption advice; some
+  branches ran short of small
+  bills, but the Bank of Canada
+  says cash is adequate (Bank of
+  Canada, Global News). The U.S.
+  excluded Canada from two
   low-level military exercises;
-  Ottawa seeks clarification and
-  NATO/NORAD work is unaffected
-  (Reuters, CBC News). A Russian
-  drone strike hit Canadian
-  diplomat housing in Kyiv; Foreign
-  Minister Anita Anand summoned
-  Russia's ambassador (Global
-  Affairs Canada).
+  Ottawa seeks clarification,
+  NATO/NORAD unaffected (Reuters,
+  CBC News).
 
-- WORLD: The 48-hour Ukraine
-  Christmas truce began at 21:01
-  GMT Wednesday and was largely
-  holding, after Russian strikes
-  killed at least 20; Russia claims
-  346 Ukrainian violations in 12
-  hours, unverified, and the Kremlin
-  says no talks have happened on
-  extending the three holiday
-  pauses, despite Kyiv and European
-  leaders asking to run to Jan. 8
-  (Reuters). The U.S. and China
-  extended their trade truce six
-  months, to July 10, 2027
-  (Associated Press). The UN
-  General Assembly appointed
+- WORLD: Ukraine's 48-hour
+  Christmas truce, from 21:01 GMT
+  Wednesday, has no reported
+  long-range strikes, but both
+  sides accuse the other of front-
+  line breaches: Kyiv counts 100+
+  Russian violations, Moscow claims
+  346 Ukrainian ones, unverified;
+  the Kremlin says no talks have
+  happened on extending the pauses
+  to Jan. 8 (Reuters, ABC News).
+  The U.S. and China extended
+  their trade truce six months, to
+  July 10, 2027 (Associated
+  Press). The UN appointed
   Catherine Pollard caretaker
   secretary-general Jan. 1 to
-  Feb. 28, 2027, the first woman to
-  lead the UN (UN News, Reuters).
+  Feb. 28, 2027, its first woman
+  leader (UN News, Reuters).
 
 - TECH: Apple released iOS 27.3.1
   to fix a MobileBackup zero-day
@@ -148,5 +143,5 @@ Tap a branch, I'll dig in. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Squamish king tide and YVR/ferries
+3. Squamish king tide and No. 9 closing
 4. Kutryk spacewalk and Ukraine truce
