@@ -371,6 +371,15 @@ static void rewrite_digits(char *d, int nd, long v)
 void picco_comics_img_url_fix(char *url, size_t cap)
 {
     if (!url || !cap) return;
+    /* Drop enc_avif first: it frees room, and a near-cap http://
+     * (or protocol-relative) Wix URL otherwise had no space for
+     * the scheme upgrade below and was rejected as not-https
+     * even though the avif removal then left it short enough. */
+    char *a;
+    while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
+        memmove(a, a + 9, strlen(a + 9) + 1);
+    while ((a = strstr(url, ",enc_avif")) != NULL)
+        memmove(a, a + 9, strlen(a + 9) + 1);
     /* Scheme is case-insensitive: "HTTP://..." is the same strip,
      * and feed_img_ok would reject it as not-https. */
     bool http = true;
@@ -415,11 +424,6 @@ void picco_comics_img_url_fix(char *url, size_t cap)
         char *qd = wix_param(url, "q_", &ql, &qv);
         if (qd && qv > 70) rewrite_digits(qd, ql, 70);
     }
-    char *a;
-    while ((a = strstr(url, "enc_avif,")) != NULL)   /* Wix: no AVIF */
-        memmove(a, a + 9, strlen(a + 9) + 1);
-    while ((a = strstr(url, ",enc_avif")) != NULL)
-        memmove(a, a + 9, strlen(a + 9) + 1);
 }
 
 static char lower_c(char c)
@@ -640,6 +644,94 @@ static void parse_feed_date(const char *text, int *y, int *m, int *d)
     }
 }
 
+/* Site-furniture image (logo/avatar/spacer/...), matched as a
+ * filename token, not a substring: a strip whose slug merely
+ * contains the word ("the-logo-strip.png", "banner-day.png",
+ * a host or query mentioning it) is the comic Harry asked for,
+ * and substring matching rejected it as unshowable. Furniture
+ * shapes kept: a path component or basename stem that is the
+ * word (logo.png, /avatar/x), word+digits (favicon32), or the
+ * word paired with a furniture qualifier (site-logo, logo-dark,
+ * banner-ad, sprite-sheet, avatar-default). */
+static bool ci_range_eq(const char *s, const char *e, const char *word)
+{
+    size_t n = strlen(word);
+    return (size_t)(e - s) == n && ci_starts(s, word);
+}
+static bool junk_token(const char *s, const char *e)
+{
+    static const char *junk[] = { "favicon", "logo", "avatar",
+                                  "spacer", "sprite", "banner" };
+    for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) {
+        if (ci_range_eq(s, e, junk[i])) return true;
+        size_t n = strlen(junk[i]);
+        if ((size_t)(e - s) > n && ci_starts(s, junk[i])) {
+            bool digits = true;
+            for (const char *p = s + n; p < e; p++)
+                if (*p < '0' || *p > '9') digits = false;
+            if (digits) return true;   /* favicon32, logo2 */
+        }
+    }
+    return false;
+}
+static bool junk_qualifier(const char *s, const char *e)
+{
+    static const char *qual[] = {
+        "ad", "ads", "dark", "light", "white", "black", "default",
+        "sheet", "icon", "small", "large", "main", "site", "header",
+        "footer", "img", "image", "photo", "pic", "transparent",
+        "full", "wide", "round", "square", "profile", "user",
+        "blank", "clear", "empty", "placeholder", "brand", "nav",
+        "top", "v1", "v2",
+    };
+    if (s < e && *s >= '0' && *s <= '9') return true;  /* 32x32 */
+    for (size_t i = 0; i < sizeof(qual) / sizeof(qual[0]); i++)
+        if (ci_range_eq(s, e, qual[i])) return true;
+    return false;
+}
+static bool junk_img_url(const char *url)
+{
+    const char *end = url + strlen(url);
+    const char *q = strchr(url, '?');
+    if (q) end = q;
+    const char *frag = strchr(url, '#');
+    if (frag && frag < end) end = frag;
+    const char *path = strchr(url + 8, '/');
+    if (!path || path >= end) return false;
+    /* A furniture directory component (/logo/, /avatar/). */
+    const char *base = path + 1;
+    for (const char *comp = path + 1; comp < end;) {
+        const char *slash = memchr(comp, '/', (size_t)(end - comp));
+        const char *cend = slash ? slash : end;
+        if (slash && junk_token(comp, cend)) return true;
+        base = comp;
+        if (!slash) break;
+        comp = slash + 1;
+    }
+    /* Basename stem tokens split on '-'/'_'. */
+    const char *stem_end = end;
+    for (const char *p = base; p < end; p++)
+        if (*p == '.') stem_end = p;
+    if (stem_end == base) stem_end = end;
+    const char *tok[16];
+    const char *toke[16];
+    int nt = 0;
+    for (const char *p = base; p < stem_end && nt < 16;) {
+        const char *t = p;
+        while (t < stem_end && *t != '-' && *t != '_' && *t != '.') t++;
+        if (t > p) { tok[nt] = p; toke[nt] = t; nt++; }
+        p = t + 1;
+    }
+    for (int i = 0; i < nt; i++) {
+        if (!junk_token(tok[i], toke[i])) continue;
+        if (nt == 1) return true;
+        if (i == 0 && junk_qualifier(tok[1], toke[1])) return true;
+        if (i == nt - 1 &&
+            junk_qualifier(tok[nt - 2], toke[nt - 2])) return true;
+    }
+    return false;
+}
+
 /* A strip image the Picco can plausibly show: https, no userinfo,
  * jpg/png/gif or extensionless (GoComics/Wix asset URLs); never
  * webp/svg/avif/tiff/audio, never site furniture. */
@@ -653,10 +745,7 @@ static bool feed_img_ok(const char *url)
         if ((unsigned char)*p <= ' ' || *p == '"' || *p == '\\' ||
             *p == '<' || *p == '>')
             return false;
-    static const char *junk[] = { "favicon", "logo", "avatar",
-                                  "spacer", "sprite", "banner" };
-    for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++)
-        if (find_ci(url, url + strlen(url), junk[i])) return false;
+    if (junk_img_url(url)) return false;
     char ext[8];
     if (picco_comics_img_ext(url, ext, sizeof(ext))) return true;
     /* Extensionless (GoComics assets) or Wix-style .png/v1/...:

@@ -345,6 +345,24 @@ int main(void)
             " data-src=\"https://files.explosm.net/comics/d.jpg\">",
             url, sizeof(url)));
         CHECK(strstr(url, "d.jpg") != NULL);
+        /* Furniture words are filename tokens, not substrings:
+         * a strip slug containing one is still the strip, while
+         * logo.png / site-logo / banner-ad stay furniture. */
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/the-logo-strip.png\">",
+            url, sizeof(url)));
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/banner-day.png\">",
+            url, sizeof(url)));
+        CHECK(!picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/site-logo.png\">",
+            url, sizeof(url)));
+        CHECK(!picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/banner-ad.jpg\">",
+            url, sizeof(url)));
+        CHECK(!picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/favicon-32x32.png\">",
+            url, sizeof(url)));
     }
     {   /* Unshowable enclosure (tiff/audio) must not shadow the
          * usable thumbnail/img fallback: it used to download,
@@ -623,6 +641,17 @@ int main(void)
         picco_comics_img_url_fix(url, sizeof(url));
         CHECK(strcmp(url,
                      "https://example.com/comics/w_1000-strip,q_99.png") == 0);
+        /* enc_avif removal frees the room the scheme upgrade
+         * needs: a near-cap http Wix URL must still upgrade
+         * instead of being rejected as not-https. */
+        {
+            char tight[70];   /* exactly full: no room to upgrade */
+            strcpy(tight, "http://static.wixstatic.com/media/x.png"
+                          "/v1/fill/enc_avif,w_1000/x.png");
+            picco_comics_img_url_fix(tight, sizeof(tight));
+            CHECK(strncmp(tight, "https://", 8) == 0);
+            CHECK(strstr(tight, "enc_avif") == NULL);
+        }
     }
 
     /* Transparent GIF (100x100, left black, right transparent)
