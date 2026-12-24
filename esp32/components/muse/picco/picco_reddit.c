@@ -227,6 +227,21 @@ static int num_field(const cJSON *obj, const char *key, bool nonneg)
                          : NULL;
     return cJSON_IsNumber(v) ? clamp_num(v->valuedouble, nonneg) : 0;
 }
+/* Post ids are identity, not votes: lemmy.world ids passed 56M
+ * (2026-12), so the 10M vote clamp collapsed every fallback post
+ * to id 10000000 — post_dup kept only the first and the read
+ * lane shared one key. Keep the whole id; an out-of-range or
+ * fractional value becomes 0 (title identity), never a clamp
+ * another post can collide with. */
+static int id_field(const cJSON *obj, const char *key)
+{
+    const cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                         : NULL;
+    if (!cJSON_IsNumber(v)) return 0;
+    double d = v->valuedouble;
+    if (!(d >= 1.0 && d <= 2000000000.0)) return 0;
+    return (double)(int)d == d ? (int)d : 0;
+}
 /* Ids / sub names go into query strings and cache filenames, and a
  * truncated one silently targets the wrong post/sub: only accept
  * whole, plain [A-Za-z0-9_] values that fit. */
@@ -314,7 +329,7 @@ int picco_reddit_parse(const char *json, bool want_images,
             if (want_images && !o->img[0]) continue;
             const cJSON *counts =
                 cJSON_GetObjectItemCaseSensitive(item, "counts");
-            o->id = num_field(post, "id", true);
+            o->id = id_field(post, "id");
             o->score = num_field(counts, "score", false);
             o->upvotes = num_field(counts, "upvotes", true);
             o->downvotes = num_field(counts, "downvotes", true);

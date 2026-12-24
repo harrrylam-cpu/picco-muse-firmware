@@ -473,6 +473,28 @@ int main(void)
         CHECK(strcmp(ka, legacy) == 0);
     }
 
+    /* Lemmy ids are identity, not votes: lemmy.world passed 56M,
+     * past the 10M vote clamp that collapsed every fallback post
+     * to one id (only the first survived dedupe). Whole ids are
+     * kept; fractional / out-of-range ids become 0, not a clamp
+     * another post collides with. */
+    {
+        static const char *BIGID =
+            "{\"posts\":["
+            "{\"post\":{\"id\":56112241,\"name\":\"First\"},"
+            "\"counts\":{\"score\":1}},"
+            "{\"post\":{\"id\":56082108,\"name\":\"Second\"},"
+            "\"counts\":{\"score\":2}},"
+            "{\"post\":{\"id\":1.5,\"name\":\"Fractional\"},"
+            "\"counts\":{\"score\":3}},"
+            "{\"post\":{\"id\":3000000000,\"name\":\"Huge\"},"
+            "\"counts\":{\"score\":4}}]}";
+        n = picco_reddit_parse(BIGID, false, posts, 8);
+        CHECK(n == 4);
+        CHECK(posts[0].id == 56112241 && posts[1].id == 56082108);
+        CHECK(posts[2].id == 0 && posts[3].id == 0);
+    }
+
     /* Lemmy comment paging: fixed 32-raw pages, offset may start
      * mid-page from the cached top few. The window must skip the
      * already-shown parsed comments, copy the rest of the page,
