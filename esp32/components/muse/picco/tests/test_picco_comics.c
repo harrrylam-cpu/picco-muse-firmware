@@ -328,6 +328,31 @@ int main(void)
         CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
     }
     {
+        /* Img value scanning is quote-aware like attr_value: an
+         * apostrophe inside a double-quoted URL must not truncate
+         * it to an extensionless URL that passes feed_img_ok and
+         * negative-caches; spaces/newline around '=' and an
+         * unquoted value (ending at '>') still parse. */
+        static const char quoted[] =
+            "<rss><channel>"
+            "<item><title>A</title><link>https://example.com/a</link>"
+            "<description><![CDATA[<img src=\"https://cdn.example.com/strip's-day.jpg\">]]></description></item>"
+            "<item><title>B</title><link>https://example.com/b</link>"
+            "<description><![CDATA[<img src = \"https://cdn.example.com/strip-b.jpg\">]]></description></item>"
+            "<item><title>C</title><link>https://example.com/c</link>"
+            "<description><![CDATA[<img src=https://cdn.example.com/strip-c.jpg>]]></description></item>"
+            "<item><title>D</title><link>https://example.com/d</link>"
+            "<description><![CDATA[<img src=\n\"https://cdn.example.com/strip-d.jpg\">]]></description></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(quoted, items, 4);
+        CHECK(n == 4);
+        CHECK(strstr(items[0].img, "strip's-day.jpg") != NULL);
+        CHECK(strstr(items[1].img, "strip-b.jpg") != NULL);
+        CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
+        CHECK(strstr(items[3].img, "strip-d.jpg") != NULL);
+    }
+    {
         char url[320];
         CHECK(picco_comics_og_image(
             "<meta property=\"og:image\" content=\"https://files.explosm.net/comics/Rob/wisemen.png\">",

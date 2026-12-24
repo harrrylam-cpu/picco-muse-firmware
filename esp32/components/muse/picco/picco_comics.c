@@ -867,20 +867,47 @@ static bool feed_img_from(const char *s, const char *e,
         const char *limit = p + 600 < e ? p + 600 : e;
         const char *scan = p;
         for (int cand = 0; cand < 8; cand++) {
-            const char *src = find_ci(scan, limit, "src=");
+            const char *src = find_ci(scan, limit, "src");
             if (!src) break;
-            const char *v = src + 4;
-            if (ci_starts(v, "&quot;")) v += 6;
-            else if (*v == '"' || *v == '\'') v++;
-            const char *end = v;
-            while (end < e && *end != '"' && *end != '\'' &&
-                   *end != ' ' && *end != '<' && *end != '\t' &&
-                   !ci_starts(end, "&quot;") && !ci_starts(end, "&lt;"))
-                end++;
+            scan = src + 3;
+            /* Spaces/newline may surround '=' (srcset= is not src:
+             * the char after "src" there is neither space nor '='). */
+            const char *v = src + 3;
+            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+                v++;
+            if (v >= limit || *v != '=') continue;
+            v++;
+            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+                v++;
+            if (v >= e) break;
+            /* Quote-aware value scan, mirroring attr_value: only
+             * the opening quote ends a quoted value, so an
+             * apostrophe in a double-quoted URL cannot truncate
+             * it to an extensionless URL feed_img_ok accepts;
+             * an unquoted value ends at '>'/space. Entity-escaped
+             * &quot; quoting (description HTML) ends at &quot;. */
+            const char *end;
+            if (ci_starts(v, "&quot;")) {
+                v += 6;
+                end = v;
+                while (end < e && !ci_starts(end, "&quot;") &&
+                       !ci_starts(end, "&lt;"))
+                    end++;
+            } else if (*v == '"' || *v == '\'') {
+                char quote = *v++;
+                end = memchr(v, quote, (size_t)(e - v));
+                if (!end) end = e;
+            } else {
+                end = v;
+                while (end < e && *end != ' ' && *end != '\t' &&
+                       *end != '\n' && *end != '>' && *end != '<' &&
+                       !ci_starts(end, "&quot;") &&
+                       !ci_starts(end, "&lt;"))
+                    end++;
+            }
             decode_range(v, end, false, out, cap);
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
-            scan = src + 4;
         }
         p += 3;
     }
