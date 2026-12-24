@@ -11,6 +11,7 @@
  * Toggle off (or eject on the computer) to get the COM port back.
  */
 #include "picco_usbdrive.h"
+#include "picco_usbdrive_logic.h"
 #include "picco_ai.h"
 #include "picco_heavy.h"
 #include "picco_hw.h"
@@ -312,7 +313,10 @@ fail:
 
 static esp_err_t drive_disable(void)
 {
-    if (!s_on) return ESP_OK;
+    /* Also runs with s_on false when a failed enable left TinyUSB
+     * pieces behind: toggle-off is the teardown retry that hands
+     * the card back (see picco_usbdrive_logic.h). */
+    if (!s_on && !s_driver_installed && !s_storage) return ESP_OK;
     /* Stepwise and retryable: each step's flag clears only on
      * success, and s_on stays true until the card is ours again,
      * so the sync/OTA/sleep guards keep treating it as the
@@ -368,19 +372,28 @@ esp_err_t picco_usbdrive_set(bool enable, const char **why)
         if (why) *why = "USB drive is switching: one moment";
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t err = enable == s_on ? ESP_OK
-                    : enable ? drive_enable(why) : drive_disable();
+    int action = picco_usbdrive_logic_action(
+        enable, s_on, s_driver_installed || s_storage != NULL);
+    esp_err_t err = action == PICCO_USBDRIVE_ACTION_NONE ? ESP_OK
+                    : action == PICCO_USBDRIVE_ACTION_ENABLE
+                          ? drive_enable(why)
+                          : drive_disable();
     transition_release();
     return err;
 }
 
 picco_usbdrive_state_t picco_usbdrive_state(void)
 {
-    /* Transition counts as on: OTA/sync guards checking != OFF must
-     * not slip through while enable/disable is mid-flight. */
-    if (s_transition) return PICCO_USBDRIVE_WAITING;
-    if (!s_on) return PICCO_USBDRIVE_OFF;
-    return tud_mounted() ? PICCO_USBDRIVE_CONNECTED : PICCO_USBDRIVE_WAITING;
+    /* Transition and failed-teardown leftovers count as on: OTA/sync/
+     * sleep guards checking != OFF must not slip through while
+     * enable/disable is mid-flight or TinyUSB still holds the card. */
+    _Static_assert((int)PICCO_USBDRIVE_OFF == PICCO_USBDRIVE_LOGIC_OFF &&
+                   (int)PICCO_USBDRIVE_WAITING == PICCO_USBDRIVE_LOGIC_WAITING &&
+                   (int)PICCO_USBDRIVE_CONNECTED == PICCO_USBDRIVE_LOGIC_CONNECTED,
+                   "usbdrive logic state values must match the public enum");
+    return (picco_usbdrive_state_t)picco_usbdrive_logic_state(
+        s_transition, s_on, s_driver_installed || s_storage != NULL,
+        s_on && tud_mounted());
 }
 
 bool picco_usbdrive_poll_ejected(void)
