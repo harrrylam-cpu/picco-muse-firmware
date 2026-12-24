@@ -619,27 +619,70 @@ static void parse_feed_date(const char *text, int *y, int *m, int *d)
                                     "Jul","Aug","Sep","Oct","Nov","Dec" };
     *y = *m = *d = 0;
     int a, b, c;
-    if (sscanf(text, "%d-%d-%d", &a, &b, &c) == 3 &&
+    if (sscanf(text, "%4d-%2d-%2d", &a, &b, &c) == 3 &&
         feed_date_valid(a, b, c)) {
         *y = a; *m = b; *d = c;   /* ISO: 2026-09-24T... */
         return;
     }
+    static const char *full[] = { "January","February","March","April",
+                                  "May","June","July","August",
+                                  "September","October","November",
+                                  "December" };
     for (int i = 0; i < 12; i++) {
-        const char *p = strstr(text, months[i]);
-        if (!p) continue;
-        /* RFC 822: "Sun, 20 Dec 2026 ..." */
-        if (sscanf(p + 3, "%d", &a) == 1 && a > 1990) {
-            *y = a; *m = i + 1;
-            const char *q = p;
-            while (q > text && q[-1] == ' ') q--;
-            const char *day_end = q;
-            while (q > text && q[-1] >= '0' && q[-1] <= '9') q--;
-            if (q == day_end) q = p;
-            if (q < p && sscanf(q, "%d", &b) == 1 &&
-                feed_date_valid(a, i + 1, b))
-                *d = b;
-            else { *y = *m = *d = 0; }   /* Feb 30: undated */
-            return;
+        const char *p = text;
+        while ((p = strstr(p, months[i])) != NULL) {
+            /* Abbrev ("Dec") or full name ("December") only, at a
+             * word boundary — not "Decade" or a slug fragment. */
+            const char *after = p + 3;
+            bool boundary = p == text ||
+                !((p[-1] >= 'a' && p[-1] <= 'z') ||
+                  (p[-1] >= 'A' && p[-1] <= 'Z'));
+            if (boundary && strncmp(p, full[i], strlen(full[i])) == 0)
+                after = p + strlen(full[i]);
+            else if (!boundary ||
+                     (*after >= 'a' && *after <= 'z') ||
+                     (*after >= 'A' && *after <= 'Z')) {
+                p += 3;
+                continue;
+            }
+            /* Integers after the month, skipping separators:
+             * "Dec 2026" (day before), "December 20, 2026". */
+            int nums[2] = {0, 0}, nn = 0;
+            for (const char *q = after; *q && nn < 2; q++) {
+                if (*q >= '0' && *q <= '9') {
+                    int v = 0;
+                    while (*q >= '0' && *q <= '9') {
+                        /* Saturate: a hostile feed date with a
+                         * 20-digit number must not overflow. */
+                        if (v < 100000) v = v * 10 + (*q - '0');
+                        q++;
+                    }
+                    nums[nn++] = v;
+                    q--;
+                } else if (*q != ' ' && *q != ',' && *q != '\t')
+                    break;
+            }
+            if (nn == 2 && nums[0] <= 31 && nums[1] > 1990) {
+                if (feed_date_valid(nums[1], i + 1, nums[0])) {
+                    *y = nums[1]; *m = i + 1; *d = nums[0];
+                }   /* else Feb 30: undated */
+                return;
+            }
+            /* RFC 822: "Sun, 20 Dec 2026 ..." / "20 December 2026" */
+            if (nn >= 1 && nums[0] > 1990) {
+                a = nums[0];
+                const char *q = p;
+                while (q > text && q[-1] == ' ') q--;
+                const char *day_end = q;
+                while (q > text && q[-1] >= '0' && q[-1] <= '9') q--;
+                if (q < day_end && day_end - q <= 2 &&
+                    sscanf(q, "%2d", &b) == 1 &&
+                    feed_date_valid(a, i + 1, b)) {
+                    *y = a; *m = i + 1; *d = b;
+                }   /* else Feb 30: undated */
+                return;
+            }
+            p += 3;
         }
     }
 }
@@ -845,16 +888,24 @@ int picco_comics_feed_parse(const char *xml,
     const char *p = xml;
     int count = 0;
     while (count < max) {
-        const char *item = find_ci(p, e, "<item");
-        const char *entry = find_ci(p, e, "<entry");
+        /* Next real <item>/<entry> start: the after-char guard
+         * keeps <items>/<entrypoint> from swallowing a strip. */
+        const char *item = NULL, *entry = NULL;
+        for (const char *q = p; (q = find_ci(q, e, "<item")) != NULL; q += 5) {
+            char after = q[5];
+            if (after == '>' || after == ' ' || after == '\t' ||
+                after == '\n' || after == '/') { item = q; break; }
+        }
+        for (const char *q = p; (q = find_ci(q, e, "<entry")) != NULL; q += 6) {
+            char after = q[6];
+            if (after == '>' || after == ' ' || after == '\t' ||
+                after == '\n' || after == '/') { entry = q; break; }
+        }
         const char *start;
         const char *close_tag;
         if (entry && (!item || entry < item)) {
             start = entry; close_tag = "</entry>";
         } else if (item) {
-            char after = item[5];
-            if (!(after == '>' || after == ' ' || after == '\t' ||
-                  after == '\n' || after == '/')) { p = item + 5; continue; }
             start = item; close_tag = "</item>";
         } else break;
         const char *gt = memchr(start, '>', (size_t)(e - start));
@@ -903,7 +954,11 @@ int picco_comics_feed_parse(const char *xml,
         if (!it->link[0] && !it->img[0]) continue;
         bool dup = false;
         for (int i = 0; i < count; i++)
-            if (it->link[0] && strcmp(items[i].link, it->link) == 0)
+            if ((it->link[0] && strcmp(items[i].link, it->link) == 0) ||
+                /* Img-only items have no link to key on: same
+                 * image is the same strip shown twice. */
+                (it->img[0] && strcmp(items[i].img, it->img) == 0 &&
+                 (!it->link[0] || !items[i].link[0])))
                 dup = true;
         if (!dup) count++;
     }

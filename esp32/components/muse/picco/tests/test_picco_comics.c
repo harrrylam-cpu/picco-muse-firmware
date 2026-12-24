@@ -447,6 +447,53 @@ int main(void)
         CHECK(items[0].year == 0 && items[1].year == 0);
         CHECK(items[2].year == 2024 && items[2].day == 29);
     }
+    {   /* Img-only items dedupe on the image (no link to key on);
+         * full month names date the strip instead of the 2100
+         * sentinel; a non-entry <entrypoint> must not swallow the
+         * first real Atom entry. */
+        const char *feed =
+            "<feed><entrypoint>junk</entrypoint>"
+            "<entry><title>A</title>"
+            "<link href=\"https://example.com/a\"/>"
+            "<published>December 20, 2026</published></entry>"
+            "<entry><title>B</title>"
+            "<link href=\"https://example.com/b\"/>"
+            "<published>21 December 2026</published></entry>"
+            "</feed>"
+            "<rss><channel>"
+            "<item><title>C</title><enclosure "
+            "url=\"https://example.com/c.png\"/></item>"
+            "<item><title>C again</title><enclosure "
+            "url=\"https://example.com/c.png\"/></item>"
+            "<item><title>D</title><enclosure "
+            "url=\"https://example.com/d.png\"/></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[6];
+        int n = picco_comics_feed_parse(feed, items, 6);
+        CHECK(n == 4);
+        CHECK(strcmp(items[0].title, "A") == 0);
+        CHECK(items[0].year == 2026 && items[0].month == 12 &&
+              items[0].day == 20);
+        CHECK(items[1].year == 2026 && items[1].month == 12 &&
+              items[1].day == 21);
+        CHECK(strcmp(items[2].title, "C") == 0);
+        CHECK(strcmp(items[3].title, "D") == 0);
+    }
+    {   /* Hostile feed dates: 20-digit numbers must saturate to
+         * undated, never signed-overflow. */
+        const char *feed =
+            "<rss><channel>"
+            "<item><title>X</title><link>https://e.com/x</link>"
+            "<pubDate>Dec 99999999999999999999, 2026</pubDate></item>"
+            "<item><title>Y</title><link>https://e.com/y</link>"
+            "<pubDate>99999999999999999999 Dec 2026</pubDate></item>"
+            "<item><title>Z</title><link>https://e.com/z</link>"
+            "<pubDate>99999999999999999999-12-20</pubDate></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[3];
+        CHECK(picco_comics_feed_parse(feed, items, 3) == 3);
+        CHECK(items[0].year == 0 && items[1].year == 0);
+    }
     CHECK(picco_comics_feed_parse("", NULL, 0) == 0);
     CHECK(picco_comics_feed_parse(NULL, NULL, 4) == 0);
     {   /* Undated strips cache under the 21000101 sentinel stem
