@@ -131,6 +131,28 @@ int main(void)
     CHECK(strcmp(ws[1].chapter, "10") == 0);
     CHECK(strcmp(ws[2].chapter, "11") == 0);
 
+    /* Non-numeric volume identity must equal folder identity:
+     * chapter_folder safe_names the volume, so "Part 1"/"Part  1"
+     * and "Unknown"/"?" land in the same folder, and "Extra"/"extra"
+     * collide on case-insensitive FAT. Dedupe must collapse those
+     * pairs (else the second download overwrites the first), while
+     * genuinely different labels stay separate. */
+    picco_md_chapter_t vf[8] = {
+        mk("1", "A", 20, false), mk("1", "B", 30, false),
+        mk("2", "A", 20, false), mk("2", "B", 30, false),
+        mk("3", "A", 20, false), mk("3", "B", 30, false),
+        mk("4", "A", 20, false), mk("4", "B", 30, false),
+    };
+    snprintf(vf[0].volume, sizeof(vf[0].volume), "Part 1");
+    snprintf(vf[1].volume, sizeof(vf[1].volume), "Part  1");
+    snprintf(vf[2].volume, sizeof(vf[2].volume), "Unknown");
+    snprintf(vf[3].volume, sizeof(vf[3].volume), "?");
+    snprintf(vf[4].volume, sizeof(vf[4].volume), "Extra");
+    snprintf(vf[5].volume, sizeof(vf[5].volume), "extra");
+    snprintf(vf[6].volume, sizeof(vf[6].volume), "Part 1");
+    snprintf(vf[7].volume, sizeof(vf[7].volume), "Part 2");
+    CHECK(picco_md_dedupe_chapters(vf, 8) == 5);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };

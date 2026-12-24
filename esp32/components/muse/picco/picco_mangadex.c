@@ -28,17 +28,44 @@ static bool better(const picco_md_chapter_t *cand,
     return cand->pages > cur->pages;
 }
 
-/* Volumes match when both are present and equal (numeric normalized,
- * so "01" == "1"); a missing volume on either side also matches,
- * because releases often omit it. Vol.1 Ch.1 vs Vol.2 Ch.1 do NOT
- * match: volume-restarted numbering makes them different chapters. */
+/* The volume label chapter_folder puts in the download folder:
+ * pure-digit volumes zero-padded ("01" and "1" both "01"), anything
+ * else through safe_name. Shared so dedupe identity is exactly
+ * folder identity. */
+static void volume_folder_label(const char *volume, char *out, size_t cap)
+{
+    int vol = 0;
+    bool numeric = true;
+    for (const char *p = volume; *p; p++) {
+        if (*p < '0' || *p > '9') { numeric = false; break; }
+        vol = vol * 10 + (*p - '0');
+        if (vol > 99999) { numeric = false; break; }
+    }
+    if (numeric) snprintf(out, cap, "%02d", vol);
+    else picco_md_safe_name(volume, out, cap);
+}
+
+/* Volumes match when both are present and map to the same download
+ * folder label (case-insensitive: FAT is); a missing volume on
+ * either side also matches, because releases often omit it.
+ * Vol.1 Ch.1 vs Vol.2 Ch.1 do NOT match: volume-restarted numbering
+ * makes them different chapters. Raw strcmp here let "Part 1" /
+ * "Part  1" and "Unknown" / "?" survive dedupe as two chapters
+ * sharing one folder, so the second download overwrote the first. */
 static bool volume_matches(const char *a, const char *b, bool exact_only)
 {
     if (!a[0] || !b[0]) return !exact_only;
-    int32_t ax = chapter_x1000(a);
-    int32_t bx = chapter_x1000(b);
-    if (ax >= 0 && bx >= 0) return ax == bx;
-    return strcmp(a, b) == 0;
+    char la[16], lb[16];
+    volume_folder_label(a, la, sizeof(la));
+    volume_folder_label(b, lb, sizeof(lb));
+    for (size_t i = 0;; i++) {
+        unsigned char ca = (unsigned char)la[i];
+        unsigned char cb = (unsigned char)lb[i];
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return false;
+        if (!ca) return true;
+    }
 }
 
 size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
@@ -314,16 +341,8 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
      * volumes pass through safe_name instead of atoi mangling. */
     char volpre[24] = "";
     if (ch->volume[0]) {
-        int vol = 0;
-        bool numeric = true;
-        for (const char *p = ch->volume; *p; p++) {
-            if (*p < '0' || *p > '9') { numeric = false; break; }
-            vol = vol * 10 + (*p - '0');
-            if (vol > 99999) { numeric = false; break; }
-        }
         char volbuf[16];
-        if (numeric) snprintf(volbuf, sizeof(volbuf), "%02d", vol);
-        else picco_md_safe_name(ch->volume, volbuf, sizeof(volbuf));
+        volume_folder_label(ch->volume, volbuf, sizeof(volbuf));
         snprintf(volpre, sizeof(volpre), "Vol.%s ", volbuf);
     }
 
