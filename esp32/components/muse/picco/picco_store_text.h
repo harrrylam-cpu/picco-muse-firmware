@@ -134,6 +134,36 @@ static inline const char *picco_ymd_weekday(int ymd)
     int n = picco_ymd_day_number(ymd) % 7; if (n < 0) n += 7;
     return W[n];
 }
+/* Actual forecast extremes, for printed range labels. The graph
+ * ranges below widen a calm span to at least 4 so scaling has a
+ * usable denominator; printing the widened bounds titled a flat
+ * 7C day "5C .. 9C" — temps nobody forecast. Labels use these. */
+static inline void picco_weather_series_actual(const int *v, int n,
+                                               int *mn, int *mx)
+{
+    int a = n > 0 ? v[0] : 0, b = a;
+    for (int i = 1; i < n; i++) {
+        if (v[i] < a) a = v[i];
+        if (v[i] > b) b = v[i];
+    }
+    *mn = a; *mx = b;
+}
+static inline void picco_weather_daily_actual(const int *hi, const int *lo,
+                                              int n, int *mn, int *mx)
+{
+    int a = 0, b = 0;
+    if (n > 0) {
+        a = lo[0] < hi[0] ? lo[0] : hi[0];
+        b = lo[0] > hi[0] ? lo[0] : hi[0];
+        for (int i = 1; i < n; i++) {
+            if (lo[i] < a) a = lo[i];
+            if (hi[i] < a) a = hi[i];
+            if (lo[i] > b) b = lo[i];
+            if (hi[i] > b) b = hi[i];
+        }
+    }
+    *mn = a; *mx = b;
+}
 /* Daily hi/lo graph range: min/max over BOTH arrays, widened to
  * at least 4. Taking dmin from lo and dmax from hi alone lets a
  * corrupt/inverted saved payload (DAILYHI 0 / DAILYLO 4) make
@@ -142,14 +172,8 @@ static inline const char *picco_ymd_weekday(int ymd)
 static inline void picco_weather_daily_range(const int *hi, const int *lo,
                                              int n, int *dmin, int *dmax)
 {
-    int mn = lo[0] < hi[0] ? lo[0] : hi[0];
-    int mx = lo[0] > hi[0] ? lo[0] : hi[0];
-    for (int i = 1; i < n; i++) {
-        if (lo[i] < mn) mn = lo[i];
-        if (hi[i] < mn) mn = hi[i];
-        if (lo[i] > mx) mx = lo[i];
-        if (hi[i] > mx) mx = hi[i];
-    }
+    int mn, mx;
+    picco_weather_daily_actual(hi, lo, n, &mn, &mx);
     if (mx - mn < 4) { mx += 2; mn -= 2; }
     *dmin = mn; *dmax = mx;
 }

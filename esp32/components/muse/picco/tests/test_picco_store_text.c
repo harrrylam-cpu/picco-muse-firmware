@@ -94,6 +94,24 @@ int main(void)
     picco_weather_daily_range(hi_i, lo_i, 4, &dmn, &dmx);
     CHECK(dmx - dmn >= 4 && dmn <= 0 && dmx >= 4);
 
+    /* Printed range labels use actual extremes, never the widened
+     * graph bounds: flat 7C labelled "5C .. 9C", 7..8C "5C .. 10C". */
+    int amn, amx;
+    picco_weather_daily_actual(hi_f, lo_f, 2, &amn, &amx);
+    CHECK(amn == 7 && amx == 7);
+    const int hi_c[3] = {8, 7, 8}, lo_c[3] = {7, 7, 7};
+    picco_weather_daily_actual(hi_c, lo_c, 3, &amn, &amx);
+    CHECK(amn == 7 && amx == 8);
+    picco_weather_daily_actual(hi_n, lo_n, 3, &amn, &amx);
+    CHECK(amn == 4 && amx == 12);
+    picco_weather_daily_actual(hi_i, lo_i, 4, &amn, &amx);
+    CHECK(amn == 0 && amx == 4);
+    const int hr_flat[4] = {7, 7, 7, 7}, hr_norm[4] = {5, 9, 6, 12};
+    picco_weather_series_actual(hr_flat, 4, &amn, &amx);
+    CHECK(amn == 7 && amx == 7);
+    picco_weather_series_actual(hr_norm, 4, &amn, &amx);
+    CHECK(amn == 5 && amx == 12);
+
     /* Weather preload freshness: future mtime must not read as
      * fresh (fast-clock write suppressed preload for hours). */
     CHECK(picco_weather_preload_due(1800000000LL, 0, false));

@@ -12037,11 +12037,12 @@ static void render_app(Screen &screen)
                 const int gx = 30, gw = g_w - 60;
                 const int gy = wy + PICCO_WX_HOURLY_GRAPH_DY,
                           gh = PICCO_WX_HOURLY_GRAPH_H;
-                int tmin = hourly[0], tmax = hourly[0];
-                for (int i = 0; i < nh; i++) {
-                    if (hourly[i] < tmin) tmin = hourly[i];
-                    if (hourly[i] > tmax) tmax = hourly[i];
-                }
+                int tmin, tmax;
+                picco_weather_series_actual(hourly, nh, &tmin, &tmax);
+                /* Title shows the actual forecast extremes; the
+                 * widening below is graph scaling only (a flat
+                 * 7C day titled "5C .. 9C" before). */
+                const int lmin = tmin, lmax = tmax;
                 if (tmax - tmin < 4) { tmax += 2; tmin -= 2; }
                 /* Range rides on the title line: under the graph
                  * it collided with the 14-day title 6px below. */
@@ -12049,7 +12050,7 @@ static void render_app(Screen &screen)
                 snprintf(htitle, sizeof(htitle), "%s  %dC .. %dC",
                          wx_age >= 1 ? "Saved hourly temp / rain %"
                                      : "Next 24h temp / rain %",
-                         tmin, tmax);
+                         lmin, lmax);
                 draw_text(18, wy + PICCO_WX_HOURLY_TITLE_DY, FONT_M14,
                           htitle, Color::DarkGray);
                 /* precip bars */
@@ -12094,9 +12095,13 @@ static void render_app(Screen &screen)
                 snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
                 draw_text(18, wy + PICCO_WX_DAILY_TITLE_DY, FONT_M14, lbl,
                           Color::DarkGray);
-                int dmin, dmax;
+                int dmin, dmax, amin, amax;
                 picco_weather_daily_range(daily_hi, daily_lo, nd,
                                           &dmin, &dmax);
+                /* Label below prints actual extremes, not the
+                 * widened graph bounds. */
+                picco_weather_daily_actual(daily_hi, daily_lo, nd,
+                                           &amin, &amax);
                 int per = nd > 7 ? 7 : nd;
                 int bw = gw / per;
                 for (int i = 0; i < nd; i++) {
@@ -12108,7 +12113,7 @@ static void render_app(Screen &screen)
                                 (int16_t)(bw - 6), (int16_t)(y2 - y1)},
                            Paint::solid(i == 0 ? Color::Black : Color::DarkGray));
                 }
-                snprintf(lbl, sizeof(lbl), "%dC .. %dC", dmin, dmax);
+                snprintf(lbl, sizeof(lbl), "%dC .. %dC", amin, amax);
                 draw_text(gx, row2 + gh + 6, FONT_M14, lbl, Color::DarkGray);
                 int s_wx_day = (s_wx_day_sel >= 0 && s_wx_day_sel < nd) ? s_wx_day_sel : 0;
                 for (int i = 0; i < nd; i++)
