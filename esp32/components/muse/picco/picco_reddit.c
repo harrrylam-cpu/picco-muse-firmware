@@ -550,6 +550,46 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
     }
 }
 
+/* True when text holds a "[label]: <url>" reference definition
+ * for label (ASCII case-insensitive, edge spaces ignored). Lets
+ * a shortcut image ![alt] vanish only when it really resolves;
+ * a stray ![gif] with no definition stays as typed. */
+static bool ref_definition_exists(const char *text, const char *label,
+                                  size_t len)
+{
+    while (len && (*label == ' ' || *label == '\t')) { label++; len--; }
+    while (len && (label[len - 1] == ' ' || label[len - 1] == '\t'))
+        len--;
+    if (!len) return false;
+    for (const char *p = text; *p; p++) {
+        if (*p != '[') continue;
+        const char *close = strchr(p + 1, ']');
+        if (!close || close[1] != ':') continue;
+        const char *l = p + 1;
+        size_t n = (size_t)(close - l);
+        while (n && (*l == ' ' || *l == '\t')) { l++; n--; }
+        while (n && (l[n - 1] == ' ' || l[n - 1] == '\t')) n--;
+        if (n != len) continue;
+        size_t i = 0;
+        while (i < len) {
+            char a = label[i], b = l[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) break;
+            i++;
+        }
+        if (i != len) continue;
+        const char *u = close + 2;
+        while (*u == ' ' || *u == '\t') u++;
+        if (*u == '<') u++;
+        if (strncmp(u, "http://", 7) == 0 ||
+            strncmp(u, "https://", 8) == 0 ||
+            strncmp(u, "www.", 4) == 0)
+            return true;
+    }
+    return false;
+}
+
 /* Strip URLs / markdown links / images from comment text (Harry:
  * skip images and links). [text](url) keeps text; bare URLs and
  * ![alt](url) vanish. Returns false if nothing readable remains
@@ -597,15 +637,26 @@ static bool strip_links(char *text)
                     continue;
                 }
             }
-            /* Reference-style [text][label]: keep text only. */
-            if (close && !img && close[1] == '[') {
+            /* Reference-style [text][label] / ![alt][label] /
+             * collapsed ![alt][]: links keep text, images
+             * vanish whole like inline ![alt](url). */
+            if (close && close[1] == '[') {
                 const char *close2 = strchr(close + 2, ']');
                 if (close2) {
-                    copy_link_text(out, &o, sizeof(out),
-                                   open + 1, close, 0);
+                    if (!img)
+                        copy_link_text(out, &o, sizeof(out),
+                                       open + 1, close, 0);
                     p = close2 + 1;
                     continue;
                 }
+            }
+            /* Shortcut image ![alt] with a matching definition
+             * later (or earlier) in the text vanishes too. */
+            if (close && img &&
+                ref_definition_exists(text, open + 1,
+                                      (size_t)(close - open - 1))) {
+                p = close + 1;
+                continue;
             }
             /* Reference definition [label]: url (+ optional
              * "title") vanishes whole instead of leaving the

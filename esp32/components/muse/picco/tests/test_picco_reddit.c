@@ -477,6 +477,30 @@ int main(void)
         CHECK(strcmp(top[4].text, "read the study today") == 0);
     }
 
+    /* Reference-style images vanish like inline ones: full
+     * ![alt][label], collapsed ![alt][], and shortcut ![alt]
+     * with a matching definition. An image-only reference
+     * comment is skipped, not shown as "!cat". */
+    {
+        static const char *REFIMG =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"look ![cat pic][1] wow\\n\\n"
+            "[1]: https://x.example/i.png\",\"author\":\"amy\"},"
+            "{\"text\":\"collapsed ![cat][] here\\n\\n"
+            "[cat]: https://x.example/i.png\",\"author\":\"ben\"},"
+            "{\"text\":\"![cat][1]\\n\\n"
+            "[1]: https://x.example/i.png\",\"author\":\"cy\"},"
+            "{\"text\":\"shortcut ![cat] here\\n\\n"
+            "[cat]: https://x.example/i.png\",\"author\":\"dee\"},"
+            "{\"text\":\"real one\",\"author\":\"eli\"}]}";
+        cn = picco_reddit_parse_gas_comments(REFIMG, top, 8);
+        CHECK(cn == 4);
+        CHECK(strcmp(top[0].text, "look  wow") == 0);
+        CHECK(strcmp(top[1].text, "collapsed  here") == 0);
+        CHECK(strcmp(top[2].text, "shortcut  here") == 0);
+        CHECK(strcmp(top[3].text, "real one") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
