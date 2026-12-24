@@ -1,16 +1,16 @@
 dash briefing - Wed Dec 23, 2026,
-5:39 p.m. MST
+5:53 p.m. MST
 
 Hey Harry - dash here, Wednesday
 evening. Richmond is wet and
 windy, gusts to 90 km/h tonight,
 and BC Ferries cancellations cover
-the evening sailings. New since
-last time: the U.S. and China
-extended their trade truce, the UN
-named a caretaker chief, and
-Canadian Blood Services is dealing
-with a cyber incident.
+the evening sailings. Also new:
+Washington barred Canada from two
+military exercises, a Russian drone
+hit Canadian diplomat housing in
+Kyiv, and Kakao is spinning off
+its webtoon business.
 
 - RICHMOND WEATHER: Yellow wind
   warning for southern Metro
@@ -32,7 +32,11 @@ with a cyber incident.
   Islands and Comox-Powell River,
   with 10 routes under weather
   advisories (BC Ferries, The
-  Canadian Press). No. 9 Restaurant,
+  Canadian Press). Gusts hit
+  144 km/h at northern Vancouver
+  Island and over 120 km/h on the
+  central coast (The Canadian
+  Press). No. 9 Restaurant,
   Richmond's 24-hour Hong Kong-style
   spot since 1997, closes for good
   early Dec. 28 (Richmond News).
@@ -43,29 +47,36 @@ with a cyber incident.
   and up to 40 cm plus possible
   freezing rain on the Coquihalla
   from Hope to Merritt (Environment
-  Canada, The Canadian Press).
+  Canada, The Canadian Press). A
+  special avalanche warning covers
+  much of the B.C. Interior and
+  Rockies until Dec. 28 (Avalanche
+  Canada, Parks Canada).
   Northwestern Ontario faces an
   orange winter storm warning,
   25-50 cm possible through
   Christmas Eve (Environment Canada).
 
-- CANADA: Canadian Blood Services
-  took online booking offline after
-  unauthorized network access found
-  Dec. 21; donor centres stay open,
-  booked appointments stand, and it
-  reports no evidence information
-  was misused (Canadian Blood
+- CANADA: The U.S. excluded Canada
+  from two low-level military
+  exercises, Lt.-Gen. Steve Boivin
+  told CBC News; Ottawa is seeking
+  clarification and NATO/NORAD work
+  is unaffected (Reuters, CBC News).
+  A Russian drone strike hit
+  Canadian diplomat housing in
+  Kyiv; Foreign Minister Anita Anand
+  summoned Russia's ambassador
+  (Global Affairs Canada). Canadian
+  Blood Services took online booking
+  offline after unauthorized network
+  access found Dec. 21; donor
+  centres stay open (Canadian Blood
   Services, The Canadian Press).
-  Ambassador Mark Wiseman met House
-  Democrats, including incoming
-  foreign affairs chair Gregory
-  Meeks, ahead of next month's
-  Congress changeover (The Canadian
-  Press). Ottawa will let B.C.
-  open-net salmon farms run until
-  2034, not 2029 (Fisheries and
-  Oceans Canada, Global News).
+  Ottawa will let B.C. open-net
+  salmon farms run until 2034, not
+  2029 (Fisheries and Oceans Canada,
+  Global News).
 
 - WORLD: The 48-hour Ukraine
   Christmas truce began at 21:01
@@ -96,18 +107,24 @@ with a cyber incident.
   recovery of both Starship halves
   (SpaceX, Reuters).
 
-- MANGA: The Darwin Incident ends
+- MANGA: Kakao will spin off its
+  webtoon/web-novel story business
+  as KakaoPage and sell it to its
+  Japan affiliate Piccoma for
+  310 billion won, about
+  $231.8 million, targeted for the
+  first half of 2027 (Comics Beat).
+  Kadokawa is beta-testing Mantra
+  AI English translation on its
+  KadoComi manga site (Anime News
+  Network). The Darwin Incident ends
   with its 13th volume, and My Deer
   Friend Nokotan ends with its next
   chapter (Anime News Network).
-  Bocchi the Rock! spinoff Another
-  Story SIDEROS RISING debuts
-  Jan. 22 (Anime News Network).
   Kagurabachi unveiled its first
   anime trailer; it premieres April
   2027, with Crunchyroll streaming
-  outside Japan (Anikoto). Mangamo
-  shuts down Dec. 31 (OtakuDown).
+  outside Japan (Anikoto).
 
 Tap a branch, I'll dig in. - dash
 
@@ -115,4 +132,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Richmond storm and ferry cancellations
-4. Ukraine truce, trade truce and UN chief
+4. Canada-U.S. exercises and Kyiv strike
