@@ -303,6 +303,31 @@ int main(void)
         CHECK(items[0].year == 2025);
     }
     {
+        /* Lazy-load feed imgs: the first src= is a spacer or a
+         * data: placeholder and the real strip sits in data-src=
+         * in the same tag; alt text may even contain "src="
+         * before the real attribute. Every candidate in the tag
+         * gets tried, not just the first. */
+        static const char lazy[] =
+            "<rss><channel>"
+            "<item><title>A</title>"
+            "<link>https://example.com/a</link>"
+            "<description><![CDATA[<img src=\"https://cdn.example.com/spacer.gif\" data-src=\"https://cdn.example.com/strip-a.jpg\">]]></description></item>"
+            "<item><title>B</title>"
+            "<link>https://example.com/b</link>"
+            "<description><![CDATA[<img src=\"data:image/gif;base64,R0lGOD\" data-src=\"https://cdn.example.com/strip-b.jpg\">]]></description></item>"
+            "<item><title>C</title>"
+            "<link>https://example.com/c</link>"
+            "<description><![CDATA[<img alt=\"src=none\" src=\"https://cdn.example.com/strip-c.jpg\">]]></description></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(lazy, items, 4);
+        CHECK(n == 3);
+        CHECK(strstr(items[0].img, "strip-a.jpg") != NULL);
+        CHECK(strstr(items[1].img, "strip-b.jpg") != NULL);
+        CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
+    }
+    {
         char url[320];
         CHECK(picco_comics_og_image(
             "<meta property=\"og:image\" content=\"https://files.explosm.net/comics/Rob/wisemen.png\">",

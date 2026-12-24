@@ -855,13 +855,20 @@ static bool feed_img_from(const char *s, const char *e,
             p = gt + 1;
         }
     }
-    /* Then <img src= (raw in CDATA or entity-escaped in description). */
+    /* Then <img src= (raw in CDATA or entity-escaped in
+     * description). Try every src=/data-src= candidate in the
+     * tag ("src=" matches inside "data-src=" too): a lazy-load
+     * tag's first src= is a spacer/data: placeholder with the
+     * real strip in data-src=, and alt text can contain "src="
+     * before the real attribute — first-candidate-only left
+     * img="" and forced the og:image fallback fetch. */
     const char *p = s;
     while ((p = find_ci(p, e, "img")) != NULL) {
         const char *limit = p + 600 < e ? p + 600 : e;
-        const char *src = find_ci(p, limit, "src=");
-        if (!src) src = find_ci(p, limit, "src=&quot;");
-        if (src) {
+        const char *scan = p;
+        for (int cand = 0; cand < 8; cand++) {
+            const char *src = find_ci(scan, limit, "src=");
+            if (!src) break;
             const char *v = src + 4;
             if (ci_starts(v, "&quot;")) v += 6;
             else if (*v == '"' || *v == '\'') v++;
@@ -873,6 +880,7 @@ static bool feed_img_from(const char *s, const char *e,
             decode_range(v, end, false, out, cap);
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
+            scan = src + 4;
         }
         p += 3;
     }
