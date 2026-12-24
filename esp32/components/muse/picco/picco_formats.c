@@ -477,17 +477,6 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
     return '?';
 }
 
-static bool is_block_tag(const char *name)
-{
-    static const char *blocks[] = {"p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
-                                   "li", "ul", "ol", "tr", "td", "th", "table", "blockquote",
-                                   "section", "header", "footer", "figure", "figcaption", "title"};
-    for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
-        if (strcasecmp(name, blocks[i]) == 0) return true;
-    }
-    return false;
-}
-
 static void html_to_text(const char *html, txt_t *t)
 {
     const char *p = html;
@@ -596,7 +585,7 @@ static void html_to_text(const char *html, txt_t *t)
                     picco_fmt_pre_open(&pre);
                 }
             }
-            if (is_block_tag(name))
+            if (picco_fmt_is_block_tag(name))
                 txt_newline(t, picco_fmt_block_newlines(name, closing, t->newlines));
             p = end + 1;
         } else if (*p == '&') {

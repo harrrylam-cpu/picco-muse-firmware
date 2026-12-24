@@ -446,6 +446,35 @@ static inline bool picco_zip_name_ok(const char *name, size_t len)
     return true;
 }
 
+/* Tags whose boundaries separate text when an EPUB chapter is
+ * converted. Minified chapters put no whitespace between tags, so
+ * a missing entry runs words together ("AlphaEndsBetaStarts" from
+ * <article>/<aside>, "TermOneDefinitionOne" from <dt>/<dd>).
+ * Inline tags stay out: <em>word</em>s must not split. */
+static inline bool picco_fmt_is_block_tag(const char *name)
+{
+    static const char *blocks[] = {
+        "p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "ul", "ol", "tr", "td", "th", "table", "blockquote",
+        "section", "header", "footer", "figure", "figcaption", "title",
+        "article", "aside", "main", "nav", "address", "dl", "dt", "dd",
+        "details", "summary", "caption", "menu", "fieldset", "legend",
+        "form", "hgroup", "search", "dialog", "thead", "tbody", "tfoot",
+    };
+    if (!name || !name[0]) return false;
+    for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
+        const char *a = name, *b = blocks[i];
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+            if (ca != *b) break;
+            a++;
+            b++;
+        }
+        if (!*a && !*b) return true;
+    }
+    return false;
+}
+
 /* Newlines a block tag wants, given how many were just written.
  * Older/Gutenberg-style EPUBs break paragraphs and scenes with
  * <br><br> instead of <p>: each <br> adds one newline, capped at a

@@ -524,6 +524,33 @@ int main(void)
     assert(picco_fmt_block_newlines("div", true, 0) == 1);
     assert(picco_fmt_block_newlines(NULL, false, 0) == 1);
 
+    /* Block tags separate text in minified EPUBs: a chapter written
+     * <article>Alpha</article><aside>Beta</aside> with no whitespace
+     * between tags ran together ("AlphaBeta") for every block tag
+     * the old list missed. Inline tags must stay non-block or
+     * <em>word</em>s would split mid-sentence. */
+    static const char *block_tags[] = {
+        "p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "ul", "ol", "tr", "td", "th", "table", "blockquote",
+        "section", "header", "footer", "figure", "figcaption", "title",
+        "article", "aside", "main", "nav", "address", "dl", "dt", "dd",
+        "details", "summary", "caption", "menu", "fieldset", "legend",
+        "form", "hgroup", "search", "dialog", "thead", "tbody", "tfoot",
+    };
+    for (size_t i = 0; i < sizeof(block_tags) / sizeof(block_tags[0]); i++)
+        assert(picco_fmt_is_block_tag(block_tags[i]));
+    assert(picco_fmt_is_block_tag("ARTICLE"));
+    assert(picco_fmt_is_block_tag("Dt"));
+    static const char *inline_tags[] = {
+        "a", "em", "strong", "span", "i", "b", "sup", "sub", "code",
+        "small", "mark", "abbr", "cite", "q", "time", "wbr", "",
+    };
+    for (size_t i = 0; i < sizeof(inline_tags) / sizeof(inline_tags[0]); i++)
+        assert(!picco_fmt_is_block_tag(inline_tags[i]));
+    assert(!picco_fmt_is_block_tag(NULL));
+    assert(!picco_fmt_is_block_tag("articles"));   /* no prefix match */
+    assert(!picco_fmt_is_block_tag("p2"));
+
     /* CBZ page names: every image ext the folder scan counts as a
      * page must count inside a CBZ too, or gif/avif/heic pages are
      * silently dropped and the chapter marks finished over pages
