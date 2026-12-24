@@ -46,24 +46,24 @@ static inline uint8_t picco_safemode_next_bad(picco_safe_stored_t stored,
         return bad;
     case PICCO_SAFE_RESET_CLEAN:
     default:
-        /* Reached normal boot code cleanly: proven, unless already
-         * in safe mode (leaving that is an explicit choice). */
-        if (bad > 0 && bad < limit) {
-            if (store_needed) *store_needed = true;
-            return 0;
-        }
+        /* A clean reset proves nothing by itself: Harry's reader
+         * rendered a page then panicked, 26 times (2026-12-23),
+         * and first-render/clean clears kept the counter at zero
+         * so safe mode never landed. Only 60 s of stable uptime
+         * (picco_safemode_healthy_clears) clears the count. */
         return bad;
     }
 }
 
-/* First successful render proves the boot: clear a sub-limit
- * bad-boot count then, not after a long uptime window (opening
- * apps in succession inside the window stacked unproven boots).
- * Safe mode never proves itself by rendering its own page, and a
- * crash before any render leaves the count standing. */
-static inline bool picco_safemode_first_render_clears(uint8_t bad,
-                                                      uint8_t limit,
-                                                      bool safe_active)
+/* Stable uptime proves the boot. First render does not: the
+ * crashing reader rendered fine, then panicked on the next page
+ * decode, every reboot. Safe mode never proves itself. */
+#define PICCO_SAFEMODE_HEALTHY_MS 60000
+static inline bool picco_safemode_healthy_clears(uint8_t bad,
+                                                 uint8_t limit,
+                                                 bool safe_active,
+                                                 int64_t uptime_ms)
 {
-    return !safe_active && bad > 0 && bad < limit;
+    return !safe_active && bad > 0 && bad < limit &&
+           uptime_ms >= PICCO_SAFEMODE_HEALTHY_MS;
 }

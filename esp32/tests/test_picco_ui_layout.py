@@ -2178,16 +2178,19 @@ class CrashSurvivalTest(unittest.TestCase):
         self.assertIn("s_open_guard != OPEN_GUARD_MAGIC", resume)
         self.assertIn("s_app_crashed_hash", resume)
 
-    def test_bad_boot_clears_on_first_render(self):
-        # Healthy clear moves from 120 s uptime to first real render
-        # (Home/app), so opening apps in succession after a crash
-        # doesn't stack bad boots toward safe mode.
-        self.assertIn("picco_safemode_first_render", UI)
-        tick = self._slice(UI, "if (!picco_safemode_active()) {\n        if (now_us > 60000000LL)",
+    def test_bad_boot_clears_after_60s_stable_not_first_render(self):
+        # Harry 2026-12-23: reader rendered, then panicked decoding
+        # the next PNG page, 26 reboots -- first-render clear kept
+        # safe mode from ever landing. Only 60 s stable uptime
+        # clears now, and the reader-session guard stops the
+        # auto-resume into the crashing page.
+        tick = self._slice(UI, "if (!picco_safemode_active()) {",
                            "auto_sync_tick(now_us);")
-        self.assertNotIn("PICCO_SAFEMODE_HEALTHY_S", tick)
-        safe_h = (ROOT / "components/muse/picco/picco_safemode.h").read_text()
-        self.assertIn("picco_safemode_first_render", safe_h)
+        self.assertIn("picco_safemode_mark_healthy()", tick)
+        self.assertIn("Reader crashed last time - tap to reopen", UI)
+        self.assertIn("reader_guard_arm()", UI)
+        safe_c = (ROOT / "components/muse/picco/picco_safemode.c").read_text()
+        self.assertIn("stable_uptime()", safe_c)
 
     def test_leave_current_page_flushes_dirty_only(self):
         leave = self._slice(UI, "static void leave_current_page(void)\n{",

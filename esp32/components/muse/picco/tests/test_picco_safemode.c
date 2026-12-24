@@ -28,9 +28,11 @@ int main(void)
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 0,
            PICCO_SAFE_RESET_BROWNOUT, LIMIT, &store) == 0 && !store);
 
-    /* Clean boot clears a sub-limit count, never a safe-mode one. */
+    /* Clean boot alone does NOT clear: a crash loop that renders
+     * then panics (Harry 2026-12-23, 26 panics) must accumulate to
+     * safe mode; only 60 s stable uptime proves a boot. */
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 2,
-           PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 0 && store);
+           PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 2 && !store);
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 3,
            PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 3 && !store);
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 0,
@@ -57,13 +59,24 @@ int main(void)
     assert(picco_safemode_next_bad(PICCO_SAFE_STORED_OK, 0,
            PICCO_SAFE_RESET_CLEAN, LIMIT, &store) == 0 && !store);
 
-    /* First render proves the boot (sub-limit only, never in safe
-     * mode); crash before render leaves the count to accumulate. */
-    assert(picco_safemode_first_render_clears(1, LIMIT, false));
-    assert(picco_safemode_first_render_clears(2, LIMIT, false));
-    assert(!picco_safemode_first_render_clears(0, LIMIT, false));
-    assert(!picco_safemode_first_render_clears(3, LIMIT, false));
-    assert(!picco_safemode_first_render_clears(1, LIMIT, true));
+    /* First render does NOT prove the boot (the reader rendered,
+     * then panicked, every reboot). 60 s stable uptime does;
+     * clean sleep is gated the same way in picco_safemode.c. */
+    assert(!picco_safemode_healthy_clears(1, LIMIT, false, 0));
+    assert(!picco_safemode_healthy_clears(2, LIMIT, false, 59999));
+    assert(picco_safemode_healthy_clears(1, LIMIT, false, 60000));
+    assert(picco_safemode_healthy_clears(2, LIMIT, false, 3600000));
+    assert(!picco_safemode_healthy_clears(0, LIMIT, false, 60000));
+    assert(!picco_safemode_healthy_clears(3, LIMIT, false, 60000));
+    assert(!picco_safemode_healthy_clears(1, LIMIT, true, 60000));
+    /* Simulated loop: crash, render, panic ... reaches the limit. */
+    {
+        uint8_t bad = 0;
+        for (int i = 0; i < LIMIT; i++)
+            bad = picco_safemode_next_bad(PICCO_SAFE_STORED_OK, bad,
+                    PICCO_SAFE_RESET_CRASH, LIMIT, &store);
+        assert(bad == LIMIT);
+    }
 
     printf("safemode ok\n");
     return 0;

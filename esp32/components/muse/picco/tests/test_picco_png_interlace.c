@@ -135,6 +135,37 @@ static void check(int w, int h, int ch, int interlace)
     free(png);
 }
 
+/* Strip bw1 path (Harry 2026-12-23: PNG pages OOMed the gray
+ * path at ~135K free PSRAM): a big portrait PNG decodes row by
+ * row into the 48K bitmap; interlaced/landscape refuse to the
+ * checked gray path instead of crashing. */
+static void check_bw1(int w, int h, int interlace, esp_err_t want)
+{
+    size_t len = 0;
+    uint8_t *png = encode_png(w, h, 1, interlace, &len);
+    const char *path = "/tmp/picco_png_bw1_test.png";
+    FILE *f = fopen(path, "wb");
+    assert(f);
+    assert(fwrite(png, 1, len, f) == len);
+    fclose(f);
+    static uint8_t bw1[60 * 800];
+    memset(bw1, 0xA5, sizeof(bw1));
+    esp_err_t e = picco_fmt_png_file_bw1(path, bw1);
+    if (e != want)
+        printf("FAIL bw1 %dx%d interlace%d: err %d want %d\n",
+               w, h, interlace, (int)e, (int)want);
+    assert(e == want);
+    if (want == ESP_OK) {
+        int ink = 0;
+        for (size_t i = 0; i < sizeof(bw1); i++) {
+            uint8_t b = bw1[i];
+            while (b) { ink += b & 1; b >>= 1; }
+        }
+        assert(ink > 1000 && ink < 480 * 800 - 1000);
+    }
+    free(png);
+}
+
 int main(void)
 {
     check(64, 64, 1, 1);   /* the regression */
@@ -142,6 +173,9 @@ int main(void)
     check(37, 53, 3, 1);   /* RGB, odd size, Adam7 */
     check(37, 53, 3, 0);
     check(9, 11, 1, 1);    /* tiny: several passes nearly empty */
+    check_bw1(1200, 1800, 0, ESP_OK);          /* manga-size page */
+    check_bw1(64, 64, 1, ESP_ERR_NOT_SUPPORTED); /* interlaced: gray path */
+    check_bw1(1600, 960, 0, ESP_ERR_NOT_SUPPORTED); /* landscape spread */
     printf("png interlace ok\n");
     return 0;
 }

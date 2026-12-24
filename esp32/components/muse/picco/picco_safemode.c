@@ -121,7 +121,7 @@ bool picco_safemode_boot_check(void)
         ESP_LOGE(TAG, "SAFE MODE: %s; autosync/auto-update/pet/apps off, "
                       "OTA trial NOT marked healthy", s_reason);
     } else {
-        ESP_LOGI(TAG, "start-up %d of %d before safe mode (clears on first render or clean sleep)",
+        ESP_LOGI(TAG, "start-up %d of %d before safe mode (clears after 60s stable uptime)",
                  s_bad, PICCO_SAFEMODE_BAD_LIMIT);
     }
     return s_active;
@@ -149,13 +149,28 @@ static void clear_counter(const char *why)
 
 void picco_safemode_first_render(void)
 {
-    if (picco_safemode_first_render_clears((uint8_t)s_bad,
-                                           PICCO_SAFEMODE_BAD_LIMIT,
-                                           s_active))
-        clear_counter("first render");
+    /* No longer proof of a healthy boot: Harry's reader rendered,
+     * then panicked decoding the next PNG page, 26 reboots in a
+     * row, and this clear kept safe mode from ever landing.
+     * Kept as a no-op for callers; 60 s stable uptime clears. */
 }
-void picco_safemode_mark_healthy(void) { clear_counter("stable uptime"); }
-void picco_safemode_clean_sleep(void) { clear_counter("clean sleep"); }
+static bool stable_uptime(void)
+{
+    return picco_safemode_healthy_clears((uint8_t)s_bad,
+                                         PICCO_SAFEMODE_BAD_LIMIT,
+                                         s_active,
+                                         esp_timer_get_time() / 1000);
+}
+void picco_safemode_mark_healthy(void)
+{
+    if (stable_uptime()) clear_counter("stable uptime");
+}
+void picco_safemode_clean_sleep(void)
+{
+    /* Gated the same way: sleeping 5 s after a crash boot must
+     * not clear the count the crash just earned. */
+    if (stable_uptime()) clear_counter("clean sleep");
+}
 
 void picco_safemode_clear_counter(void)
 {

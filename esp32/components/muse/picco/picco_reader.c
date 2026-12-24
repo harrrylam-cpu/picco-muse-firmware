@@ -2148,6 +2148,13 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
                     strcasecmp(dot, ".jpeg") == 0)) {
             esp_err_t serr = picco_fmt_jpeg_file_bw1(path, bw1);
             if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
+        } else if (dot && strcasecmp(dot, ".png") == 0) {
+            /* PNG pages strip-decode the same way: gray-path OOM
+             * placeholdered 04.png and crash-looped on 06.png
+             * (Harry 2026-12-23). Interlaced/landscape refuse
+             * to the checked gray path below. */
+            esp_err_t serr = picco_fmt_png_file_bw1(path, bw1);
+            if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
         }
     }
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);

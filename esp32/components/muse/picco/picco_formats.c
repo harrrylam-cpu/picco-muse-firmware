@@ -40,6 +40,9 @@ static const char *TAG = "picco.fmt";
 #define PAGE_W 480
 #define PAGE_H 800
 
+#define PICCO_STRIP_MALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
+#include "picco_manga_strip.h"
+
 /* ─── helpers ────────────────────────────────────────────────────────────── */
 
 static bool has_ext(const char *path, const char *ext)
@@ -2422,6 +2425,11 @@ typedef struct {
     bool bad;   /* invalid filter type etc: decode must fail, not garble */
     void *acc2;                              /* interlaced: ow*oh sums, u16 when f<=16 */
     bool acc2_16;
+    /* Strip sink (bw1 manga pages): each decoded gray row goes
+     * straight to the strip renderer, no out/acc buffers at all.
+     * Non-interlaced only; interlaced rows arrive out of order. */
+    void (*row_sink)(void *ctx, const uint8_t *grow, int w, int y);
+    void *sink_ctx;
 } png_t;
 static const int PNG_X0[7] = {0, 4, 0, 2, 0, 1, 0};
 static const int PNG_Y0[7] = {0, 0, 4, 0, 2, 0, 1};
@@ -2566,6 +2574,8 @@ static void png_row_done(png_t *g)
             png_pass_setup(g);
             new_pass = true;
         }
+    } else if (g->row_sink) {
+        g->row_sink(g->sink_ctx, g->grow, g->w, g->y);
     } else if (g->y < g->oh * g->f) {   /* box-average into the output */
         for (int ox = 0; ox < g->ow; ++ox) {
             uint32_t sum = 0;
@@ -2794,7 +2804,13 @@ esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
 }
 
 
-esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H)
+static void png_strip_sink(void *ctx, const uint8_t *grow, int w, int y)
+{
+    picco_strip_rows((picco_strip_t *)ctx, grow, w, y, 1);
+}
+
+static esp_err_t png_file_common(const char *path, uint8_t *gray,
+                                 int W, int H, uint8_t *bw1)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
@@ -2828,12 +2844,35 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     g.channels = g.ctype == 2 ? 3 : g.ctype == 4 ? 2 : g.ctype == 6 ? 4 : 1;
     g.bpp = (g.channels * g.depth + 7) / 8;
     g.rowbytes = ((size_t)g.w * g.channels * g.depth + 7) / 8;
-    png_setup_scale(&g, W, W);
+    /* Strip (bw1) mode: rows arrive in order into the 48K bitmap,
+     * tens of KB total -- the gray path's 384K page + decode
+     * buffers OOMed at ~135K free PSRAM and Harry's PNG pages
+     * placeholdered / crash-looped (2026-12-23). Interlaced rows
+     * arrive out of order and landscape spreads rotate, so both
+     * refuse to the checked gray path; a row wider than 32K of
+     * raw samples does too (cur+prev would eat the headroom). */
+    picco_strip_t strip;
+    bool strip_ok = false;
+    if (bw1) {
+        if (g.interlace || g.w > g.h * 12 / 10 || g.rowbytes > 32768) {
+            fclose(f);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        strip_ok = picco_strip_init(&strip, bw1, g.w, g.h);
+        if (!strip_ok) { fclose(f); return ESP_ERR_NO_MEM; }
+        g.f = 1; g.ow = g.w; g.oh = g.h;
+        g.row_sink = png_strip_sink;
+        g.sink_ctx = &strip;
+    } else {
+        png_setup_scale(&g, W, W);
+    }
     g.cur = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
     g.prev = (uint8_t *)heap_caps_calloc(1, g.rowbytes + 1, MALLOC_CAP_SPIRAM);
     g.grow = (uint8_t *)heap_caps_malloc((size_t)g.w, MALLOC_CAP_SPIRAM);
-    g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-    g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
+    if (!bw1) {
+        g.acc = (uint32_t *)heap_caps_calloc((size_t)g.ow, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        g.out = (uint8_t *)heap_caps_malloc((size_t)g.ow * g.oh, MALLOC_CAP_SPIRAM);
+    }
     uint8_t *pal = NULL;
     uint8_t *pal_alpha = NULL;
     uint8_t *dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE + 8, MALLOC_CAP_SPIRAM);
@@ -2856,10 +2895,11 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     /* Alloc failure is OOM, not a bad file: the caller frees its
      * prefetch cache and retries instead of showing "couldn't
      * show this page" for a good PNG (Harry 2026-12-20). */
-    bool oom = !(g.cur && g.prev && g.grow && g.acc && g.out && dict &&
+    bool oom = !(g.cur && g.prev && g.grow &&
+                 (bw1 || (g.acc && g.out)) && dict &&
                  inbuf && d && (!g.interlace || g.acc2));
     if (!oom) {
-        memset(g.out, 0xFF, (size_t)g.ow * g.oh);
+        if (g.out) memset(g.out, 0xFF, (size_t)g.ow * g.oh);
         tinfl_init(d);
         png_inflate_t z = {.d = d, .dict = dict, .dict_ofs = 0, .first = true};
         size_t stage_len = 0;   /* unconsumed tail kept in inbuf */
@@ -2931,6 +2971,7 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
             if (g.y >= g.total_rows) done = true;
         }
         ok = g.y >= g.total_rows && !g.bad;
+        if (ok && bw1) ok = picco_strip_finish(&strip);
         if (ok && g.interlace) png_interlace_finish(&g);
         if (!ok)
             ESP_LOGW(TAG, "PNG file %dx%d depth %d type %d interlace %d "
@@ -2943,13 +2984,26 @@ esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H
     free(pal); free(pal_alpha); free(d); free(dict); free(inbuf);
     free(g.cur); free(g.prev); free(g.grow); free(g.acc);
     free(g.acc2);
+    if (strip_ok) picco_strip_free(&strip);
     if (!ok) {
         free(g.out);
         return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
-    fit_to_size(g.out, g.ow, g.oh, gray, W, H);
+    if (!bw1) fit_to_size(g.out, g.ow, g.oh, gray, W, H);
     free(g.out);
     return ESP_OK;
+}
+
+esp_err_t picco_fmt_png_file_sized(const char *path, uint8_t *gray, int W, int H)
+{
+    if (!path || !gray) return ESP_ERR_INVALID_ARG;
+    return png_file_common(path, gray, W, H, NULL);
+}
+
+esp_err_t picco_fmt_png_file_bw1(const char *path, uint8_t *bw1)
+{
+    if (!path || !bw1) return ESP_ERR_INVALID_ARG;
+    return png_file_common(path, NULL, PAGE_W, PAGE_H, bw1);
 }
 
 esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, int W, int H)
@@ -3023,9 +3077,6 @@ esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray,
     fclose(f);
     return err;
 }
-
-#define PICCO_STRIP_MALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
-#include "picco_manga_strip.h"
 
 typedef struct {
     FILE *file;

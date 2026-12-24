@@ -3475,8 +3475,27 @@ static bool wifi_known(void)
 }
 static void apply_orientation(void);   /* horizontal reading, below */
 
+/* Reader-session crash guard: armed while a reader page is up,
+ * cleared only on clean exit to a non-reader page or clean
+ * sleep. The open guard clears after decode, so a panic while
+ * reading (Harry 2026-12-23: PNG decode OOM on page 6) rebooted
+ * straight back into the same resume page, 26 times. Found set
+ * at boot, load_ui_state lands on the chapter list instead of
+ * auto-resuming the crashing page. RTC_NOINIT survives a crash
+ * restart, not a power-on (magic). */
+#define READER_GUARD_MAGIC 0x12EAD12Eu
+static RTC_NOINIT_ATTR uint32_t s_reader_guard;
+static void reader_guard_arm(void) { s_reader_guard = READER_GUARD_MAGIC; }
+static void reader_guard_clear(void) { s_reader_guard = 0; }
+
 static void enter_page(HubPage p)
 {
+    /* Clean exit from the reader disarms the session guard;
+     * opening/sleep transitions keep it (sleep clears it in
+     * begin_sleep / the deep-sleep bless hook). */
+    if (p != HUB_TEXT_READ && p != HUB_MANGA_READ &&
+        p != HUB_OPENING && p != HUB_SLEEP && p != HUB_BOOT)
+        reader_guard_clear();
     /* Leaving a JSON app frees its parsed tree at once: opening apps
      * in succession retained up to 64 KB of cJSON until the next
      * JSON app or Back. Resume re-parses from the recorded app id. */
@@ -4166,12 +4185,16 @@ static void app_guard_clear_after_render(void)
         s_app_guard_magic = 0;
         s_app_guard_hash = 0;
     }
-    /* First real page rendered: this boot is proven. Clearing the
-     * bad-boot counter here (not after 120 s) means a crash while
-     * opening the next app counts once, not toward safe mode for
-     * every app Harry opened in succession. Crash before any
-     * render still counts (nothing clears it). */
-    if (!picco_safemode_active()) picco_safemode_first_render();
+    /* A reader page is up: arm the session guard. It stays armed
+     * across page turns (decode happens before the next render)
+     * until clean exit/sleep. First render no longer clears the
+     * bad-boot counter -- that hid Harry's 26-panic loop; 60 s
+     * stable uptime clears it (hub tick). */
+    if (s_page == HUB_TEXT_READ || s_page == HUB_MANGA_READ)
+        reader_guard_arm();
+    else if (s_page != HUB_OPENING && s_page != HUB_SLEEP &&
+             s_page != HUB_BOOT)
+        reader_guard_clear();   /* some other page rendered: clean exit */
 }
 
 /* Covers too: a cover whose decoding crashed turns covers off until the next
@@ -5639,6 +5662,23 @@ static void load_ui_state(void)
         forget_continue_doc();
         if (page == HUB_TEXT_READ || page == HUB_MANGA_READ) page = HUB_LIST;
     }
+    if ((s_reader_guard == READER_GUARD_MAGIC ||
+         picco_safemode_bad_boots() > 0) &&
+        (page == HUB_TEXT_READ || page == HUB_MANGA_READ)) {
+        /* The reader crashed last boot (session guard still armed,
+         * or a bad boot with a reader resume pending): never
+         * auto-resume the crashing page. Land on the chapter
+         * list; Harry taps to reopen when he chooses. */
+        ESP_LOGW("picco.hub", "reader crashed last time (guard %d, bad %d): chapter list, not resuming %s",
+                 (int)(s_reader_guard == READER_GUARD_MAGIC),
+                 picco_safemode_bad_boots(), s_doc_path);
+        strlcpy(s_app_crash_toast,
+                "Reader crashed last time - tap to reopen",
+                sizeof(s_app_crash_toast));
+        page = HUB_LIST;
+        s_resume_page = HUB_LIST;
+    }
+    reader_guard_clear();
     if ((page == HUB_TEXT_READ || page == HUB_MANGA_READ) && s_doc_path[0]) {
         struct stat st;
         bool is_dir = stat(s_doc_path, &st) == 0 && S_ISDIR(st.st_mode);
@@ -20909,6 +20949,7 @@ static void begin_sleep(void)
     pet_flush();      /* throttled tap XP survives the night */
     s_app_guard_magic = 0;   /* clean sleep is not an app crash */
     s_app_guard_hash = 0;
+    reader_guard_clear();    /* clean sleep is not a reader crash */
     picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
     news_save_state_flush();   /* deferred news state survives sleep */
@@ -54534,6 +54575,7 @@ static bool hub_tick_inner(void);
  * reaches the UI sleep sites. Safe mode never blesses. */
 extern "C" void picco_bless_before_deep_sleep(void)
 {
+    reader_guard_clear();   /* every deep-sleep path is a clean exit */
     bless_before_sleep();
 }
 
@@ -55451,11 +55493,10 @@ static bool hub_tick_inner(void)
         }
     }
     if (!picco_safemode_active()) {
-        if (now_us > 60000000LL) picco_update_mark_healthy();   /* up a minute: the build works */
-        /* Bad-boot counter clears on first render (see
-         * app_guard_clear_after_render), not after 120 s: opening
-         * apps in succession inside two minutes used to stack
-         * unproven boots toward safe mode. */
+        if (now_us > 60000000LL) {
+            picco_update_mark_healthy();   /* up a minute: the build works */
+            picco_safemode_mark_healthy(); /* and the boot is proven */
+        }
     }
     auto_sync_tick(now_us);
     {
