@@ -11962,17 +11962,21 @@ static void render_app(Screen &screen)
                     size_t ln = eol ? (size_t)(eol - p) : strlen(p);
                     bool machine = false;
                     int *dst = nullptr; int *cnt = nullptr;
-                    if (ln > 7 && !strncmp(p, "HOURLY ", 7)) {
+                    /* >=, not >: Code.gs can emit a bare "HOURLY "
+                     * (null temp at the current hour truncates the
+                     * series to empty); a bare machine line must
+                     * still be hidden, not rendered raw. */
+                    if (ln >= 7 && !strncmp(p, "HOURLY ", 7)) {
                         dst = hourly; cnt = &nh; machine = true;
-                    } else if (ln > 7 && !strncmp(p, "PRECIP ", 7)) {
+                    } else if (ln >= 7 && !strncmp(p, "PRECIP ", 7)) {
                         dst = precip; cnt = &np; machine = true;
-                    } else if (ln > 8 && !strncmp(p, "DAILYHI ", 8)) {
+                    } else if (ln >= 8 && !strncmp(p, "DAILYHI ", 8)) {
                         dst = daily_hi; cnt = &ndh; machine = true;
-                    } else if (ln > 8 && !strncmp(p, "DAILYLO ", 8)) {
+                    } else if (ln >= 8 && !strncmp(p, "DAILYLO ", 8)) {
                         dst = daily_lo; cnt = &ndl; machine = true;
-                    } else if (ln > 3 && !strncmp(p, "UV ", 3)) {
+                    } else if (ln >= 3 && !strncmp(p, "UV ", 3)) {
                         machine = true;
-                    } else if (ln > 5 && !strncmp(p, "DATE ", 5)) {
+                    } else if (ln >= 5 && !strncmp(p, "DATE ", 5)) {
                         machine = true;
                     }
                     if (dst) {
