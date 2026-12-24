@@ -631,6 +631,36 @@ int main(void)
         CHECK(strlen(tiny) < sizeof(tiny));
     }
 
+    /* Post body: markdown links/images and bare URLs are stripped
+     * before the 320-char cap (like comments), so link syntax and
+     * long URLs cannot eat the body and push the real text out. */
+    {
+        static const char *BODY =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"b1\",\"title\":\"Linked\",\"body\":"
+            "\"Read [the study](https://example.com/very/long/path/"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) "
+            "and ![chart](https://i.example/c.png) then "
+            "https://example.com/another/long/url/"
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb the actual "
+            "point follows here.\"},"
+            "{\"id\":\"b2\",\"title\":\"Pic only\",\"body\":"
+            "\"![chart](https://i.example/c.png)\"}]}";
+        n = picco_reddit_parse_gas(BODY, posts, 20);
+        CHECK(n == 2);
+        CHECK(strcmp(posts[0].body,
+                     "Read the study and then the actual point "
+                     "follows here.") == 0);
+        CHECK(posts[1].body[0] == '\0');  /* post still listed */
+        static const char *LBODY =
+            "{\"posts\":[{\"post\":{\"id\":7,\"name\":\"Lemmy\","
+            "\"body\":\"See [source](https://example.com/x) for "
+            "details.\"},\"counts\":{}}]}";
+        n = picco_reddit_parse(LBODY, false, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].body, "See source for details.") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

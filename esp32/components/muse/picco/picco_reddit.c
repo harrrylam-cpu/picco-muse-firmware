@@ -9,6 +9,12 @@
 #include "cJSON.h"
 #include "picco_comics.h"   /* img ext sniff, shared with Comics */
 
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"   /* EXT_RAM_BSS_ATTR: body scratch in PSRAM */
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
+
 
 /* Reddit/Lemmy text carries HTML entities (&amp; &gt; &#39;
  * &hellip;): decode to the intended character instead of
@@ -281,6 +287,9 @@ static bool comment_dup(const picco_reddit_comment_t *out, int n,
     return false;
 }
 
+/* Defined with strip_links below (comment text size scratch). */
+static void clean_body(char *dst, size_t cap, const char *src);
+
 int picco_reddit_parse(const char *json, bool want_images,
                        picco_reddit_post_t *out, int max_posts)
 {
@@ -310,7 +319,7 @@ int picco_reddit_parse(const char *json, bool want_images,
             clean_copy(o->title, sizeof(o->title), name);
             if (!o->title[0]) continue;
             const char *body = str_field(post, "body");
-            if (body) clean_copy(o->body, sizeof(o->body), body);
+            if (body) clean_body(o->body, sizeof(o->body), body);
             const char *img = str_field(post, "url");
             char ext[8];
             if (!img || !picco_comics_img_ext(img, ext, sizeof(ext))) {
@@ -488,6 +497,24 @@ static bool strip_links(char *text)
     return true;
 }
 
+/* Post self-text gets the comment treatment: strip markdown
+ * links/images and bare URLs BEFORE the 320-char body cap, or a
+ * link-heavy post showed raw [text](https://...) syntax and the
+ * URL ate the whole body, pushing the real text past the cap.
+ * Strip on a comment-sized raw scratch (entities still encoded,
+ * so clean_copy decodes exactly once), then clean/truncate. A
+ * link/image-only body clears; the post itself still shows. */
+static void clean_body(char *dst, size_t cap, const char *src)
+{
+    static EXT_RAM_BSS_ATTR char
+        scratch[sizeof(((picco_reddit_comment_t *)0)->text)];
+    if (!cap) return;
+    strlcpy(scratch, src, sizeof(scratch));
+    finish_copy(scratch, sizeof(scratch), strlen(scratch), false);
+    if (!strip_links(scratch)) { dst[0] = '\0'; return; }
+    clean_copy(dst, cap, scratch);
+}
+
 int picco_reddit_parse_comments(const char *json,
                                 picco_reddit_comment_t *out,
                                 int max_comments)
@@ -568,7 +595,7 @@ int picco_reddit_parse_gas(const char *json,
                 if (!o->title[0]) continue;
                 memcpy(o->rid, rid, strlen(rid) + 1);
                 const char *body = str_field(item, "body");
-                if (body) clean_copy(o->body, sizeof(o->body), body);
+                if (body) clean_body(o->body, sizeof(o->body), body);
                 /* Whole decodable URL or none: a truncated one
                  * fetches the wrong thing, whitespace/controls
                  * break the proxy + request line, and an mp4/
