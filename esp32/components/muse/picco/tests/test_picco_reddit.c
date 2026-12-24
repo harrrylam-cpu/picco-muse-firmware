@@ -450,6 +450,33 @@ int main(void)
         CHECK(strcmp(top[2].text, "hi there") == 0);
     }
 
+    /* Nested brackets: linked images vanish whole, nested-bracket
+     * link text keeps its words, autolinks leave no <> husk, and
+     * reference-style links/definitions don't show raw syntax. */
+    {
+        static const char *NESTED =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"[![cat](https://x.example/i.png)]"
+            "(https://x.example/post) look at this\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"[the [1] result](https://x.example/a) wow\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"![a [b] c](https://x.example/i.png) hi there\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"see <https://x.example/b> ok\","
+            "\"author\":\"dee\"},"
+            "{\"text\":\"read [the study][1] today\\n\\n"
+            "[1]: https://x.example/s\",\"author\":\"eli\"}]}";
+        cn = picco_reddit_parse_gas_comments(NESTED, top, 8);
+        CHECK(cn == 5);
+        CHECK(strcmp(top[0].text, "look at this") == 0);
+        CHECK(strcmp(top[1].text, "the [1] result wow") == 0);
+        CHECK(strcmp(top[2].text, "hi there") == 0);
+        CHECK(strchr(top[3].text, '<') == NULL);
+        CHECK(strchr(top[3].text, '>') == NULL);
+        CHECK(strcmp(top[4].text, "read the study today") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the

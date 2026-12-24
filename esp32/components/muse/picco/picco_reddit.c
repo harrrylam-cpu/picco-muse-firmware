@@ -412,6 +412,46 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     finish_copy(dst, cap, w, truncated);
 }
 
+/* Copy link text, dropping nested image markup whole (a linked
+ * image [![alt](img)](url) must not leave ![alt](img) behind)
+ * and keeping nested link text. Plain bracketed words copy as-is. */
+static void copy_link_text(char *out, size_t *o, size_t cap,
+                           const char *t, const char *close, int depth)
+{
+    while (t < close && *o + 1 < cap) {
+        if (depth < 4 &&
+            ((t[0] == '!' && t + 1 < close && t[1] == '[') ||
+             t[0] == '[')) {
+            bool img = t[0] == '!';
+            const char *open = img ? t + 1 : t;
+            const char *c = NULL;
+            int d = 0;
+            for (const char *q = open; q < close; q++) {
+                if (*q == '[') d++;
+                else if (*q == ']' && --d == 0) { c = q; break; }
+            }
+            if (c && c + 1 < close && c[1] == '(') {
+                const char *e = c + 1;
+                int pd = 0;
+                bool ok = false;
+                while (e < close) {
+                    if (*e == '(') pd++;
+                    else if (*e == ')' && --pd == 0) { ok = true; break; }
+                    e++;
+                }
+                if (ok) {
+                    if (!img)
+                        copy_link_text(out, o, cap, open + 1, c,
+                                       depth + 1);
+                    t = e + 1;
+                    continue;
+                }
+            }
+        }
+        out[(*o)++] = *t++;
+    }
+}
+
 /* Strip URLs / markdown links / images from comment text (Harry:
  * skip images and links). [text](url) keeps text; bare URLs and
  * ![alt](url) vanish. Returns false if nothing readable remains
@@ -426,11 +466,20 @@ static bool strip_links(char *text)
     while (*p && o + 1 < sizeof(out)) {
         if ((p[0] == '!' && p[1] == '[') || p[0] == '[') {
             bool img = p[0] == '!';
-            /* Only a link/image when the FIRST ']' is immediately
-             * followed by '(': searching for any later "](" ate
-             * everything between a stray ![gif] / [not a link]
-             * and the next real link in the comment. */
-            const char *close = strchr(p, ']');
+            const char *open = img ? p + 1 : p;
+            /* Only a link/image when the MATCHING ']' (nested
+             * '[' balanced, so [the [1] result](url) and linked
+             * images [![alt](img)](url) close at the outer ']')
+             * is immediately followed by '(' / '[' / ': '.
+             * Searching for any later "](" ate everything between
+             * a stray ![gif] / [not a link] and the next real
+             * link in the comment. */
+            const char *close = NULL;
+            int bdepth = 0;
+            for (const char *q = open; *q; q++) {
+                if (*q == '[') bdepth++;
+                else if (*q == ']' && --bdepth == 0) { close = q; break; }
+            }
             if (close && close[1] == '(') {
                 /* Balance parens: Wikipedia .../Mercury_(planet)
                  * must not leave a stray ')' behind. */
@@ -443,15 +492,58 @@ static bool strip_links(char *text)
                 }
                 if (!*end) end = NULL;
                 if (end) {
-                    if (!img) {
-                        const char *t = p + 1;
-                        while (t < close && o + 1 < sizeof(out))
-                            out[o++] = *t++;
-                    }
+                    if (!img)
+                        copy_link_text(out, &o, sizeof(out),
+                                       open + 1, close, 0);
                     p = end + 1;
                     continue;
                 }
             }
+            /* Reference-style [text][label]: keep text only. */
+            if (close && !img && close[1] == '[') {
+                const char *close2 = strchr(close + 2, ']');
+                if (close2) {
+                    copy_link_text(out, &o, sizeof(out),
+                                   open + 1, close, 0);
+                    p = close2 + 1;
+                    continue;
+                }
+            }
+            /* Reference definition [label]: url (+ optional
+             * "title") vanishes whole instead of leaving the
+             * "[1]:" husk. Only when a URL actually follows, so
+             * ordinary "[1]: note" text stays. */
+            if (close && !img && close[1] == ':') {
+                const char *u = close + 2;
+                while (*u == ' ' || *u == '\t') u++;
+                if (*u == '<') u++;
+                if (strncmp(u, "http://", 7) == 0 ||
+                    strncmp(u, "https://", 8) == 0 ||
+                    strncmp(u, "www.", 4) == 0) {
+                    while (*u && *u != ' ' && *u != '\n' &&
+                           *u != '\t' && *u != '>')
+                        u++;
+                    if (*u == '>') u++;
+                    const char *t = u;
+                    while (*t == ' ' || *t == '\t') t++;
+                    if (*t == '"') {
+                        const char *qe = strchr(t + 1, '"');
+                        const char *nl = strchr(t, '\n');
+                        if (qe && (!nl || qe < nl)) u = qe + 1;
+                    }
+                    p = u;
+                    continue;
+                }
+            }
+        }
+        /* Autolink <https://...>: drop the '<' too; the bare-URL
+         * branch below drops the matching '>'. */
+        if (*p == '<' &&
+            (strncmp(p + 1, "http://", 7) == 0 ||
+             strncmp(p + 1, "https://", 8) == 0 ||
+             strncmp(p + 1, "www.", 4) == 0)) {
+            p++;
+            continue;
         }
         /* Bare URLs only at a word boundary: "awww." / "xhttps://"
          * in ordinary text is not a link to eat. */
@@ -462,6 +554,7 @@ static bool strip_links(char *text)
             (strncmp(p, "http://", 7) == 0 ||
              strncmp(p, "https://", 8) == 0 ||
              strncmp(p, "www.", 4) == 0)) {
+            bool autolink = p > text && p[-1] == '<';
             int depth = 0;
             while (*p && *p != ' ' && *p != '\n' && *p != '\t' &&
                    *p != ']' && *p != '>' &&
@@ -473,6 +566,7 @@ static bool strip_links(char *text)
                 }
                 p++;
             }
+            if (autolink && *p == '>') p++;
             continue;
         }
         out[o++] = *p++;
