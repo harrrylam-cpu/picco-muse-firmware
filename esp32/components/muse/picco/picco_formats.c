@@ -751,6 +751,7 @@ typedef struct {
     int mcount;
     bool manifest_capped;
     int spine_total;
+    bool spine_all_nonlinear;   /* every itemref linear="no": producer bug, read them anyway */
     const char *spine_cursor;   /* itemref tag at cursor_idx */
     int cursor_idx;
     char opf_dir[256];
@@ -956,9 +957,21 @@ static esp_err_t epub_sess_open(epub_sess_t *s)
         }
     }
     s->spine_total = 0;
+    int spine_nonlinear = 0;
     for (const char *p = find_tag((const char *)s->opf, "itemref"); p;
-         p = find_tag(p + 1, "itemref"))
+         p = find_tag(p + 1, "itemref")) {
         s->spine_total++;
+        const char *end = tag_end(p);
+        char linear[8] = {0};
+        if (end && tag_attr(p, end, "linear", linear, sizeof(linear)) &&
+            strcasecmp(linear, "no") == 0)
+            spine_nonlinear++;
+    }
+    /* Some producers mark every spine item linear="no"; honouring
+     * that leaves an empty book that refuses to open, so when the
+     * whole spine is non-linear it IS the reading order. */
+    s->spine_all_nonlinear =
+        s->spine_total > 0 && spine_nonlinear == s->spine_total;
     s->spine_cursor = find_tag((const char *)s->opf, "itemref");
     s->cursor_idx = 0;
 
@@ -1072,7 +1085,8 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
         /* An idref that is present but unparseable (over-long) is a
          * missing chapter, not a silent skip. */
         if (ci_find(p, "idref") && ci_find(p, "idref") < end) missing = 1;
-    } else if (tag_attr(p, end, "linear", linear, sizeof(linear)) &&
+    } else if (!s->spine_all_nonlinear &&
+               tag_attr(p, end, "linear", linear, sizeof(linear)) &&
                strcasecmp(linear, "no") == 0) {
         /* Non-linear spine item: not part of the reading order. */
     } else {

@@ -453,6 +453,46 @@ int main(void)
         free(text);
     }
 
+    /* Producer bug: every spine item linear="no" used to leave an
+     * empty book that refused to open; the whole spine is then the
+     * reading order. (Mixed linear/non-linear still skips, above.) */
+    {
+        static const char *nopf =
+            "<?xml version=\"1.0\"?><package><manifest>"
+            "<item id=\"n1\" href=\"n1.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "<item id=\"n2\" href=\"n2.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "</manifest><spine>"
+            "<itemref idref=\"n1\" linear=\"no\"/>"
+            "<itemref idref=\"n2\" linear=\"No\"/>"
+            "</spine></package>";
+        entry_t nents[] = {
+            {"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml",
+             "<?xml version=\"1.0\"?><container><rootfiles>"
+             "<rootfile full-path=\"OEBPS/content.opf\" "
+             "media-type=\"application/oebps-package+xml\"/>"
+             "</rootfiles></container>"},
+            {"OEBPS/content.opf", nopf},
+            {"OEBPS/n1.xhtml", "<html><body><p>NONLINONE</p></body></html>"},
+            {"OEBPS/n2.xhtml", "<html><body><p>NONLINTWO</p></body></html>"},
+        };
+        write_zip(ROOT "/nonlin.epub", nents, 5);
+        s_stop = false;
+        assert(picco_fmt_open_cache(ROOT "/nonlin.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(picco_fmt_convert_rest(ROOT "/nonlin.epub", &s_stop, false,
+                                      NULL, NULL) == ESP_OK);
+        assert(picco_fmt_prog_info(ROOT "/nonlin.epub", &info, cache,
+                                   sizeof(cache)));
+        assert(info.complete);
+        text = read_all(cache, &tlen);
+        assert(count_sub(text, "NONLINONE") == 1);
+        assert(count_sub(text, "NONLINTWO") == 1);
+        free(text);
+    }
+
     puts("all epub fixture tests passed");
     return 0;
 }
