@@ -74,6 +74,10 @@ int main(void)
     picco_weather_row_label(lb,sizeof(lb),20261222,2,1); CHECK(strcmp(lb,"Yesterday")==0);
     picco_weather_row_label(lb,sizeof(lb),20261222,3,0); CHECK(strcmp(lb,"Tuesday")==0);
     picco_weather_row_label(lb,sizeof(lb),20261222,3,1); CHECK(strcmp(lb,"Wednesday")==0);
+    /* age -1 = DATE missing/unset clock: legacy Today/Tomorrow,
+     * never Tomorrow/weekday shifted a day late. */
+    picco_weather_row_label(lb,sizeof(lb),20261222,-1,0); CHECK(strcmp(lb,"Today")==0);
+    picco_weather_row_label(lb,sizeof(lb),20261222,-1,1); CHECK(strcmp(lb,"Tomorrow")==0);
     CHECK(strcmp(picco_ymd_weekday(20261222),"Tuesday")==0);
 
     /* Daily hi/lo graph range: denominator must never be <= 0,

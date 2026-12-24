@@ -383,6 +383,14 @@ void picco_comics_img_url_fix(char *url, size_t cap)
         memmove(url + 8, url + 7, strlen(url + 7) + 1);
         memcpy(url, "https://", 8);
     }
+    /* Protocol-relative "//cdn/..." inherits the page scheme;
+     * og:image/main-comic on https pages means https. Without
+     * this feed_img_ok rejects the strip outright. */
+    if (url[0] == '/' && url[1] == '/' && url[2] && url[2] != '/' &&
+        strlen(url) + 7 <= cap) {
+        memmove(url + 6, url, strlen(url) + 1);
+        memcpy(url, "https:", 6);
+    }
     /* Optimizer params (GoComics/Wix): Picco is 480 wide, zoom 2x.
      * width=2800&quality=85 strips (Garfield) wasted bandwidth and
      * decode RAM; cap at 720 / q70 in place, same length.
@@ -835,15 +843,24 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             p = te + 1;
         }
     }
-    const char *mc = find_ci(html, e, "main-comic");
-    if (mc) {
+    /* Every "main-comic" occurrence, like og:image above: a CSS
+     * or JS mention before the real <img> must not kill the
+     * fallback, and a lazy-loaded tag carries the strip in
+     * data-src behind a spacer src. */
+    const char *mc = html;
+    while ((mc = find_ci(mc, e, "main-comic")) != NULL) {
         const char *ts = mc;
         while (ts > html && mc - ts < 400 && ts[-1] != '<') ts--;
         const char *te = memchr(mc, '>', (size_t)(e - mc));
-        if (te && attr_value(ts, te, "src", out, cap)) {
-            picco_comics_img_url_fix(out, cap);
-            if (feed_img_ok(out)) return true;
+        if (!te) break;
+        static const char *attrs[] = { "src", "data-src" };
+        for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+            if (attr_value(ts, te, attrs[i], out, cap)) {
+                picco_comics_img_url_fix(out, cap);
+                if (feed_img_ok(out)) return true;
+            }
         }
+        mc = te + 1;
     }
     out[0] = '\0';
     return false;

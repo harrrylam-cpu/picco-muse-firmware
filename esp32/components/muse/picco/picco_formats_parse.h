@@ -849,7 +849,8 @@ static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
 typedef struct {
     int depth;      /* nested <pre> count */
     int spaces;     /* current consecutive-space run (capped) */
-    bool skip_lf;   /* swallow one LF: after <pre> open, or the LF of CRLF */
+    bool skip_lf;   /* swallow the LF of a CRLF (only LF, never a CR) */
+    bool fresh;     /* first char after <pre> open: one markup newline */
 } picco_fmt_pre_t;
 
 typedef enum {
@@ -865,7 +866,8 @@ static inline void picco_fmt_pre_open(picco_fmt_pre_t *s)
 {
     s->depth++;
     s->spaces = 0;
-    s->skip_lf = true;   /* "<pre>\n" is markup, not a leading blank line */
+    s->skip_lf = false;
+    s->fresh = true;   /* "<pre>\n" is markup, not a leading blank line */
 }
 
 /* True when a <pre> was actually open (caller emits the block break). */
@@ -875,6 +877,7 @@ static inline bool picco_fmt_pre_close(picco_fmt_pre_t *s)
     s->depth--;
     s->spaces = 0;
     s->skip_lf = false;
+    s->fresh = false;
     return true;
 }
 
@@ -883,10 +886,15 @@ static inline picco_fmt_pre_action_t picco_fmt_pre_feed(picco_fmt_pre_t *s,
 {
     *nspaces = 0;
     if (s->depth <= 0) return PICCO_PRE_CHAR;
-    if (s->skip_lf) {
-        s->skip_lf = false;
+    if (s->fresh) {
+        s->fresh = false;
         if (cp == '\n') return PICCO_PRE_NONE;
         if (cp == '\r') { s->skip_lf = true; return PICCO_PRE_NONE; }
+    } else if (s->skip_lf) {
+        s->skip_lf = false;
+        if (cp == '\n') return PICCO_PRE_NONE;
+        /* A CR here is a new break (CR-only blank line), not the
+         * second half of CRLF: fall through to the newline below. */
     }
     if (cp == '\r') {
         s->spaces = 0;

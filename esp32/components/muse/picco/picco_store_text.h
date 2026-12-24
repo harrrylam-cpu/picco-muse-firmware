@@ -157,6 +157,7 @@ static inline void picco_weather_daily_range(const int *hi, const int *lo,
  * writes Today/Tomorrow/Yesterday/weekday into buf. */
 static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, int age, int row)
 {
+    if (age < 0) age = 0;   /* DATE missing/unset clock: legacy labels */
     int rel = row - age;
     const char *s = rel == 0 ? "Today" : rel == 1 ? "Tomorrow" : rel == -1 ? "Yesterday" : NULL;
     if (s) { size_t n = strlen(s); if (n >= cap) n = cap-1; memcpy(buf,s,n); buf[n]=0; return; }

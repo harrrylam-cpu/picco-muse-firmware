@@ -487,6 +487,18 @@ int main(void)
         /* CRLF is one break, not two. */
         assert(picco_fmt_pre_feed(&pre, '\r', &n) == PICCO_PRE_NEWLINE);
         assert(picco_fmt_pre_feed(&pre, '\n', &n) == PICCO_PRE_NONE);
+        /* CR-only blank line is two breaks (old-Mac verse): the
+         * second CR is a new break, not CRLF's second half. */
+        assert(picco_fmt_pre_feed(&pre, '\r', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_feed(&pre, '\r', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_feed(&pre, 'x', &n) == PICCO_PRE_CHAR);
+        /* "<pre>\r\rx": markup CR swallowed, second CR is one
+         * leading blank line, not zero. */
+        picco_fmt_pre_t pre2 = {0};
+        picco_fmt_pre_open(&pre2);
+        assert(picco_fmt_pre_feed(&pre2, '\r', &n) == PICCO_PRE_NONE);
+        assert(picco_fmt_pre_feed(&pre2, '\r', &n) == PICCO_PRE_NEWLINE);
+        assert(picco_fmt_pre_feed(&pre2, 'x', &n) == PICCO_PRE_CHAR);
         /* Nested <pre> needs both closes before flowing resumes. */
         picco_fmt_pre_open(&pre);
         assert(picco_fmt_pre_close(&pre));

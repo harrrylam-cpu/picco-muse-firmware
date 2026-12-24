@@ -326,6 +326,25 @@ int main(void)
             "<meta name=\"twitter:image\" content=\"https://cdn.example.com/tw.jpg\">",
             url, sizeof(url)));
         CHECK(strstr(url, "tw.jpg") != NULL);
+        /* A CSS/JS mention of main-comic before the real tag must
+         * not kill the fallback: try every occurrence. */
+        CHECK(picco_comics_og_image(
+            "<style>#main-comic{border:0}</style>"
+            "<img id=\"main-comic\" src=\"https://files.explosm.net/comics/b.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "b.jpg") != NULL);
+        /* Protocol-relative og:image upgrades to https. */
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" content=\"//cdn.example.com/c.jpg\">",
+            url, sizeof(url)));
+        CHECK(strcmp(url, "https://cdn.example.com/c.jpg") == 0);
+        /* Lazy-loaded main-comic: spacer src, real strip in
+         * data-src. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" src=\"https://cdn.example.com/spacer.gif\""
+            " data-src=\"https://files.explosm.net/comics/d.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "d.jpg") != NULL);
     }
     {   /* Unshowable enclosure (tiff/audio) must not shadow the
          * usable thumbnail/img fallback: it used to download,
