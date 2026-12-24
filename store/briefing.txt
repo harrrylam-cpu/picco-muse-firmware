@@ -1,71 +1,81 @@
-dash briefing - Wed Dec 23, 2026,
-5:53 p.m. MST
+dash briefing - Thu Dec 24, 2026,
+12:08 a.m. MST
 
-Hey Harry - dash here, Wednesday
-evening. Richmond is wet and
-windy, gusts to 90 km/h tonight,
-and BC Ferries cancellations cover
-the evening sailings. Also new:
-Washington barred Canada from two
-military exercises, a Russian drone
-hit Canadian diplomat housing in
-Kyiv, and Kakao is spinning off
-its webtoon business.
+Hey Harry - dash here, just past
+midnight into Christmas Eve.
+Richmond is still in the storm:
+heavy rain overnight, wind warning
+into Thursday morning, easing
+later today. The Ukraine Christmas
+truce is holding in its first
+hours, and a Canadian astronaut
+heads out on a spacewalk this
+morning.
 
-- RICHMOND WEATHER: Yellow wind
+- RICHMOND WEATHER: Rain at times
+  heavy overnight, about 6C, wind
   warning for southern Metro
   Vancouver, Richmond included,
-  gusts to 90 km/h tonight, about
-  5 mm of rain today and 10-20 mm
-  overnight, storm moving out
-  Thursday morning (Environment
-  Canada). King tides rise from
-  4.81 metres today to a 5.07-metre
-  peak Dec. 27 (CBC News).
+  running into Thursday morning
+  with gusts to 90 km/h tonight
+  (Environment Canada, The Weather
+  Network). Thursday: showers,
+  high near 8C, rain easing by
+  noon, then cloudy with a chance
+  of showers (Environment Canada).
+  King tides keep rising to a
+  5.07-metre peak Dec. 27
+  (CBC News).
 
-- RICHMOND/VANCOUVER: BC Ferries
-  has cancelled dozens of sailings
-  from mid-afternoon into tonight,
-  including Tsawwassen-Swartz Bay
+- RICHMOND/VANCOUVER: Wednesday
+  evening's BC Ferries cancellations
+  are done - Tsawwassen-Swartz Bay
   6-9 p.m. both ways, Duke Point,
-  Departure Bay, the Southern Gulf
-  Islands and Comox-Powell River,
-  with 10 routes under weather
-  advisories (BC Ferries, The
-  Canadian Press). Gusts hit
-  144 km/h at northern Vancouver
-  Island and over 120 km/h on the
-  central coast (The Canadian
-  Press). No. 9 Restaurant,
-  Richmond's 24-hour Hong Kong-style
-  spot since 1997, closes for good
-  early Dec. 28 (Richmond News).
+  Southern Gulf Islands and
+  Comox-Powell River were off, with
+  10 routes under weather advisories
+  (BC Ferries, The Canadian Press).
+  Christmas Eve is busiest morning
+  and midday outbound, so check
+  service notices before heading to
+  a terminal (BC Ferries). No. 9
+  Restaurant, Richmond's 24-hour
+  Hong Kong-style spot since 1997,
+  closes for good early Dec. 28
+  (Richmond News).
 
 - B.C./CANADA WEATHER: Up to 40 cm
-  of snow is forecast for Squamish
-  and Whistler by Thursday morning,
-  and up to 40 cm plus possible
-  freezing rain on the Coquihalla
-  from Hope to Merritt (Environment
-  Canada, The Canadian Press). A
-  special avalanche warning covers
-  much of the B.C. Interior and
-  Rockies until Dec. 28 (Avalanche
-  Canada, Parks Canada).
-  Northwestern Ontario faces an
-  orange winter storm warning,
-  25-50 cm possible through
-  Christmas Eve (Environment Canada).
+  of snow for Squamish and Whistler
+  by Thursday morning, and up to
+  40 cm plus possible freezing rain
+  on the Coquihalla from Hope to
+  Merritt (Environment Canada, The
+  Canadian Press). A special
+  avalanche warning covers much of
+  the B.C. Interior and Rockies
+  until Dec. 28 (Avalanche Canada,
+  Parks Canada). Northwestern
+  Ontario faces an orange winter
+  storm warning, 25-50 cm possible
+  through Christmas Eve
+  (Environment Canada).
 
-- CANADA: The U.S. excluded Canada
-  from two low-level military
-  exercises, Lt.-Gen. Steve Boivin
-  told CBC News; Ottawa is seeking
+- CANADA: Canadian Space Agency
+  astronaut Joshua Kutryk and NASA's
+  Anil Menon spacewalk this morning
+  from about 7:30 a.m. EST to start
+  replacing a failed space station
+  cooling pump, with Canadarm2
+  helping and follow-ups Dec. 26
+  and maybe Dec. 29 (Canadian Space
+  Agency, NASA). The U.S. excluded
+  Canada from two low-level military
+  exercises; Ottawa is seeking
   clarification and NATO/NORAD work
   is unaffected (Reuters, CBC News).
   A Russian drone strike hit
-  Canadian diplomat housing in
-  Kyiv; Foreign Minister Anita Anand
+  Canadian diplomat housing in Kyiv;
+  Foreign Minister Anita Anand
   summoned Russia's ambassador
   (Global Affairs Canada). Canadian
   Blood Services took online booking
@@ -73,21 +83,20 @@ its webtoon business.
   access found Dec. 21; donor
   centres stay open (Canadian Blood
   Services, The Canadian Press).
-  Ottawa will let B.C. open-net
-  salmon farms run until 2034, not
-  2029 (Fisheries and Oceans Canada,
-  Global News).
 
 - WORLD: The 48-hour Ukraine
   Christmas truce began at 21:01
-  GMT today, after Russian strikes
-  killed at least 19; no breach was
-  reported in its first hours, and
-  it runs to late Friday (Reuters,
-  AFP). The U.S. and China extended
-  their trade truce six months, to
-  July 10, 2027 (Associated Press).
-  The UN General Assembly appointed
+  GMT Wednesday and was largely
+  holding in its first hours, after
+  Russian strikes killed at least
+  19; it runs to late Friday, with
+  more holiday pauses planned for
+  New Year and Orthodox Christmas
+  (Reuters, AFP, dpa). The U.S. and
+  China extended their trade truce
+  six months, to July 10, 2027
+  (Associated Press). The UN
+  General Assembly appointed
   Catherine Pollard caretaker
   secretary-general Jan. 1 to
   Feb. 28, 2027, the first woman to
@@ -95,41 +104,44 @@ its webtoon business.
 
 - TECH: Apple released iOS 27.3.1
   to fix a MobileBackup zero-day
-  possibly exploited against specific
-  people - worth updating (Apple,
-  MacRumors). OpenAI CEO Sam Altman
-  called for a federal AI safety
-  agency for the most capable labs
+  possibly exploited against
+  specific people - worth updating
+  (Apple, MacRumors). OpenAI ends
+  ChatGPT and Codex support for
+  Intel Macs on Jan. 15, 2027
+  (OpenAI, Marketing Herald).
+  OpenAI CEO Sam Altman called for
+  a federal AI safety agency for
+  the most capable labs
   (TechCrunch). Tesla delivered its
   first Cybercab to a private buyer
-  (The Verge). SpaceX caught Ship 43
-  with the tower, the first full
+  (The Verge). SpaceX caught Ship
+  43 with the tower, the first full
   recovery of both Starship halves
   (SpaceX, Reuters).
 
-- MANGA: Kakao will spin off its
-  webtoon/web-novel story business
-  as KakaoPage and sell it to its
-  Japan affiliate Piccoma for
-  310 billion won, about
+- MANGA: Bocchi the Rock! gets two
+  new spin-offs - one starting today
+  on X, and Another Story SIDEROS
+  RISING in Manga Time Kirara
+  Forward on Jan. 22 (Houbunsha).
+  Cells at Work! Oriental, themed
+  on traditional Chinese medicine,
+  starts in Comic Days, updating
+  every other Wednesday from
+  Feb. 17 (Kodansha). Gabriel
+  DropOut ends with its 17th volume
+  out today (ACGCH). Kakao will
+  spin off its webtoon business as
+  KakaoPage and sell it to Japan
+  affiliate Piccoma for about
   $231.8 million, targeted for the
   first half of 2027 (Comics Beat).
-  Kadokawa is beta-testing Mantra
-  AI English translation on its
-  KadoComi manga site (Anime News
-  Network). The Darwin Incident ends
-  with its 13th volume, and My Deer
-  Friend Nokotan ends with its next
-  chapter (Anime News Network).
-  Kagurabachi unveiled its first
-  anime trailer; it premieres April
-  2027, with Crunchyroll streaming
-  outside Japan (Anikoto).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Richmond storm and ferry cancellations
-4. Canada-U.S. exercises and Kyiv strike
+3. Richmond storm and Christmas Eve ferries
+4. Ukraine truce and Kutryk spacewalk
