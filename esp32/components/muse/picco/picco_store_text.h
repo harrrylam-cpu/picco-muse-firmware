@@ -185,6 +185,11 @@ static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, 
     int rel = row - age;
     const char *s = rel == 0 ? "Today" : rel == 1 ? "Tomorrow" : rel == -1 ? "Yesterday" : NULL;
     if (s) { size_t n = strlen(s); if (n >= cap) n = cap-1; memcpy(buf,s,n); buf[n]=0; return; }
+    if (!date_ymd) {   /* no DATE anchor: no weekday to name */
+        s = rel > 1 ? "Later" : "Earlier";
+        size_t n = strlen(s); if (n >= cap) n = cap-1;
+        memcpy(buf,s,n); buf[n]=0; return;
+    }
     /* weekday of date+row: shift ymd via day number inverse is
      * overkill; weekday only needs (date weekday + row). */
     static const char *const W[7] = {"Thursday","Friday","Saturday","Sunday","Monday","Tuesday","Wednesday"};

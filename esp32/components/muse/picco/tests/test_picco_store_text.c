@@ -78,6 +78,13 @@ int main(void)
      * never Tomorrow/weekday shifted a day late. */
     picco_weather_row_label(lb,sizeof(lb),20261222,-1,0); CHECK(strcmp(lb,"Today")==0);
     picco_weather_row_label(lb,sizeof(lb),20261222,-1,1); CHECK(strcmp(lb,"Tomorrow")==0);
+    /* Legacy saved weather with no DATE line (date_ymd=0): the
+     * selected-day label must still say Tomorrow for row 1 (the UI
+     * used to default to "Today"), and rows past tomorrow must not
+     * print a weekday computed from a bogus epoch date. */
+    picco_weather_row_label(lb,sizeof(lb),0,-1,0); CHECK(strcmp(lb,"Today")==0);
+    picco_weather_row_label(lb,sizeof(lb),0,-1,1); CHECK(strcmp(lb,"Tomorrow")==0);
+    picco_weather_row_label(lb,sizeof(lb),0,-1,5); CHECK(strcmp(lb,"Later")==0);
     CHECK(strcmp(picco_ymd_weekday(20261222),"Tuesday")==0);
 
     /* Daily hi/lo graph range: denominator must never be <= 0,

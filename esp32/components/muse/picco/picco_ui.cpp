@@ -12141,8 +12141,11 @@ static void render_app(Screen &screen)
                 {
                     int rel = s_wx_day - (wx_age > 0 ? wx_age : 0);
                     char lb[16] = "Today";
-                    if (wx_date) picco_weather_row_label(lb, sizeof(lb), wx_date,
-                                                         wx_age > 0 ? wx_age : 0, s_wx_day);
+                    /* Unconditional: a legacy saved copy with no
+                     * DATE line still needs "Tomorrow" for row 1,
+                     * not the "Today" default. */
+                    picco_weather_row_label(lb, sizeof(lb), wx_date,
+                                            wx_age > 0 ? wx_age : 0, s_wx_day);
                     if (rel > 1)
                         snprintf(lbl, sizeof(lbl), "In %d days: hi %dC lo %dC",
                                  rel, daily_hi[s_wx_day], daily_lo[s_wx_day]);
