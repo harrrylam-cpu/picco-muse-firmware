@@ -6605,9 +6605,10 @@ static void md_list_cache_save(int scope, const picco_md_series_t *list,
     if (scope < 0 || scope > 2 || !list || n <= 0) return;
     if (n > MD_SERIES_MAX) n = MD_SERIES_MAX;
     mkdir("/sdcard/.picco_state", 0777);
-    char path[64], tmp[72];
+    char path[64], tmp[72], bak[72];
     md_list_cache_path(scope, path, sizeof(path));
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    snprintf(bak, sizeof(bak), "%s.bak", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     uint32_t hdr[3] = {0x4d444c31u, (uint32_t)scope, (uint32_t)n};
@@ -6615,8 +6616,18 @@ static void md_list_cache_save(int scope, const picco_md_series_t *list,
               fwrite(list, sizeof(picco_md_series_t), (size_t)n, f) ==
                   (size_t)n;
     if (fclose(f) != 0) ok = false;
-    if (ok) rename(tmp, path);
-    else remove(tmp);
+    if (!ok) { remove(tmp); return; }
+    /* .bak swap: FAT rename does not overwrite, so a plain
+     * rename(tmp, path) failed silently once the cache existed
+     * and the offline list froze at the first-ever save. */
+    remove(bak);
+    bool had_old = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        if (had_old) rename(bak, path);
+        return;
+    }
+    if (had_old) remove(bak);
 }
 static int md_list_cache_load(int scope, picco_md_series_t *out)
 {
