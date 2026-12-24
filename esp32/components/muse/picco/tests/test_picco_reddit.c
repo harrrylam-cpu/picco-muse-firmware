@@ -501,6 +501,26 @@ int main(void)
         CHECK(strcmp(top[3].text, "real one") == 0);
     }
 
+    /* Shortcut reference links [label] with a matching definition
+     * keep their words without brackets, like full/collapsed
+     * forms; an undefined bracketed note stays as typed, and the
+     * definition itself is not echoed. */
+    {
+        static const char *SHORTCUT =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"See [the guide] for details.\\n\\n"
+            "[the guide]: https://x.example/g\",\"author\":\"amy\"},"
+            "{\"text\":\"a [bracketed note] stays\\n\\n"
+            "[other]: https://x.example/o\",\"author\":\"ben\"},"
+            "{\"text\":\"[Guide] first\\n\\n"
+            "[guide]: https://x.example/g\",\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(SHORTCUT, top, 8);
+        CHECK(cn == 3);
+        CHECK(strcmp(top[0].text, "See the guide for details.") == 0);
+        CHECK(strcmp(top[1].text, "a [bracketed note] stays") == 0);
+        CHECK(strcmp(top[2].text, "Guide first") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the

@@ -684,6 +684,19 @@ static bool strip_links(char *text)
                     continue;
                 }
             }
+            /* Shortcut reference link [label] with a matching
+             * definition keeps its words, brackets dropped, like
+             * the full/collapsed forms. close[1] != ':' so a
+             * definition (or "[label]: note") is never treated
+             * as its own shortcut; undefined brackets stay. */
+            if (close && !img && close[1] != ':' &&
+                ref_definition_exists(text, open + 1,
+                                      (size_t)(close - open - 1))) {
+                copy_link_text(out, &o, sizeof(out),
+                               open + 1, close, 0);
+                p = close + 1;
+                continue;
+            }
         }
         /* Autolink <https://...>: drop the '<' too; the bare-URL
          * branch below drops the matching '>'. */
