@@ -764,17 +764,25 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
     for (const char *p = series; *p; p++) {
         unsigned char c = (unsigned char)*p;
         /* Fold accented Latin to its base letter, drop combining
-         * marks, and treat a curly apostrophe as the separator a
-         * straight one is — the same folds search applies, so
-         * "Pokemon"/"Pok\xc3\xa9mon" folders from different sources
-         * group as one series instead of splitting in two. */
+         * marks, and fold apostrophes the way search does — the
+         * same folds search applies, so "Pokemon"/"Pok\xc3\xa9mon"
+         * folders from different sources group as one series
+         * instead of splitting in two. */
         if (picco_search_combining(p, 2)) {
             p++;                    /* decomposed accent: no key byte */
             continue;
         }
-        if (picco_search_apos_len(p, 3) == 3) {
-            pending_space = true;   /* curly ' like straight ' */
-            p += 2;
+        size_t alen = picco_search_apos_len(p, 3);
+        if (alen) {
+            /* Between letters the apostrophe joins, as in search
+             * ("dont" finds Don't): "JoJo's"/"JoJos" and
+             * "Don't"/"Dont" folders are one series, not two.
+             * At a word edge it stays a separator. */
+            bool between = p > series &&
+                           picco_search_letterish(p[-1]) &&
+                           picco_search_letterish(p[alen]);
+            if (!between) pending_space = true;
+            p += alen - 1;
             continue;
         }
         size_t used = 1;

@@ -200,6 +200,14 @@ int main(void)
           picco_lib_series_id("Cafe"));
     CHECK(picco_lib_series_id("JoJo\xe2\x80\x99s Bizarre Adventure") ==
           picco_lib_series_id("JoJo's Bizarre Adventure"));
+    /* An apostrophe between letters joins, as in search: a source
+     * that strips it ("JoJos", "Dont") is the same series. */
+    CHECK(picco_lib_series_id("JoJo's Bizarre Adventure") ==
+          picco_lib_series_id("JoJos Bizarre Adventure"));
+    CHECK(picco_lib_series_id("Don't Toy With Me") ==
+          picco_lib_series_id("Dont Toy With Me"));
+    CHECK(picco_lib_series_id("Don\xe2\x80\x99t Toy With Me") ==
+          picco_lib_series_id("Dont Toy With Me"));
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));
