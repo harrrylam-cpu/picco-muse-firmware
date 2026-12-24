@@ -464,6 +464,34 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     return true;
 }
 
+/* A bullet line, any glyph the generator might emit: "- ", "-\t",
+ * "* ", "*\t", or "• " (U+2022). "*italic*" is not a bullet: the
+ * marker must be followed by space/tab. Leading indent allowed.
+ * Returns bytes to skip to reach the bullet text, 0 if not one. */
+static inline size_t picco_news_bullet_prefix(const char *p, size_t len)
+{
+    if (!p) return 0;
+    size_t i = 0;
+    while (i < len && (p[i] == ' ' || p[i] == '\t')) i++;
+    size_t m = 0;
+    if (len - i >= 2 && (p[i] == '-' || p[i] == '*') &&
+        (p[i + 1] == ' ' || p[i + 1] == '\t'))
+        m = i + 1;
+    else if (len - i >= 4 && (unsigned char)p[i] == 0xE2 &&
+             (unsigned char)p[i + 1] == 0x80 &&
+             (unsigned char)p[i + 2] == 0xA2 &&
+             (p[i + 3] == ' ' || p[i + 3] == '\t'))
+        m = i + 3;
+    if (!m) return 0;
+    while (m < len && (p[m] == ' ' || p[m] == '\t')) m++;
+    return m;
+}
+
+static inline bool picco_news_bullet_line(const char *p, size_t len)
+{
+    return picco_news_bullet_prefix(p, len) != 0;
+}
+
 /* Seen-headline extraction from one reply line: cleaned headline
  * in out (markdown/bold stripped, CRLF/space trimmed, whole UTF-8
  * at the cap), false for bullets, OPTIONS/SUGGESTIONS markers and
@@ -493,7 +521,8 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
     if (b - a < 8) return false;
-    if (line[a] == '-' || line[a] == '*') return false;   /* bullet */
+    if (line[a] == '-' || line[a] == '*' ||
+        picco_news_bullet_line(line + a, b - a)) return false;
     {   /* a Date: line is not a headline to exclude next batch */
         char dv[32];
         if (picco_news_date_value(line, len, dv, sizeof(dv)))
@@ -717,9 +746,7 @@ static inline bool picco_news__next_span(const char **cursor,
                     head = p; head_len = len; head_set = true;
                 }
             }
-            const char *t = p;
-            while (t < p + len && (*t == ' ' || *t == '\t')) t++;
-            if ((size_t)(p + len - t) >= 2 && t[0] == '-' && t[1] == ' ')
+            if (picco_news_bullet_line(p, len))
                 has_bullet = true;
             end = p + len;
             p = *nl ? nl + 1 : nl;

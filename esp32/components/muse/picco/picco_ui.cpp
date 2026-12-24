@@ -24408,11 +24408,15 @@ static void render_muse_chat(Screen &screen)
                 while (*t == '\n' || *t == '\r' || *t == ' ') t++;
                 if (*t && n_art < PICCO_NEWS_MAX_ARTICLES && t != starts[n_art - 1])
                     starts[n_art++] = t;
-            } else if (r[0] == '\n' && r[1] == '-' && r[2] == ' ' && r + 1 != starts[n_art - 1]) {
+            } else if (r[0] == '\n' &&
+                       picco_news_bullet_line(r + 1, strcspn(r + 1, "\r\n")) &&
+                       r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
                 /* Old format only: an article that itself starts with a
                  * bullet; headline+bullets stays one page. */
-                if (n_art < PICCO_NEWS_MAX_ARTICLES && starts[n_art - 1][0] == '-')
+                if (n_art < PICCO_NEWS_MAX_ARTICLES &&
+                    picco_news_bullet_line(starts[n_art - 1],
+                                           strcspn(starts[n_art - 1], "\r\n")))
                     starts[n_art++] = r + 1;
             }
         }
@@ -24423,7 +24427,9 @@ static void render_muse_chat(Screen &screen)
             const char *a1 = starts[1];
             bool has_bullet = false;
             for (const char *r = a0; r < a1; r++)
-                if (r[0] == '\n' && r[1] == '-' && r[2] == ' ') has_bullet = true;
+                if ((r == a0 || r[-1] == '\n') &&
+                    picco_news_bullet_line(r, (size_t)(a1 - r)))
+                    has_bullet = true;
             if (has_bullet) break;
             memmove(&starts[0], &starts[1], (size_t)(n_art - 1) * sizeof(starts[0]));
             n_art--;
@@ -24623,12 +24629,11 @@ static void render_muse_chat(Screen &screen)
                 int lh;
                 if (is_date0)
                     lh = line_height(FONT_M14) + 10;
-                else if (first && line[0] != '-') {
+                else if (first && !picco_news_bullet_line(line, strlen(line))) {
                     int wl = wrapped_lines(g_w - 36, hf0, line);
                     lh = (wl < 3 ? wl : 3) * (line_height(hf0) + 6) + 14;
                 } else {
-                    const char *tx = (line[0] == '-' && line[1] == ' ')
-                                         ? line + 2 : line;
+                    const char *tx = line + picco_news_bullet_prefix(line, strlen(line));
                     lh = wrapped_lines(g_w - 66, bf0, tx) *
                              (line_height(bf0) + 3) + 8;
                 }
@@ -24658,7 +24663,7 @@ static void render_muse_chat(Screen &screen)
                                  g_w - 36);
                     draw_text(18, y, FONT_M14, fit, Color::DarkGray);
                     y += line_height(FONT_M14) + 10;
-                } else if (first && line[0] != '-') {
+                } else if (first && !picco_news_bullet_line(line, strlen(line))) {
                     FontId hf = two_min ? FONT_M36 : FONT_M28;
                     int remaining = (bottom - y) / (line_height(hf) + 6);
                     if (remaining <= 0) break;
@@ -24666,7 +24671,7 @@ static void render_muse_chat(Screen &screen)
                                              remaining < 3 ? remaining : 3, 6, false);
                     y += lines * (line_height(hf) + 6) + 14;
                 } else {
-                    const char *txt = (line[0] == '-' && line[1] == ' ') ? line + 2 : line;
+                    const char *txt = line + picco_news_bullet_prefix(line, strlen(line));
                     /* A long bullet wraps only into the space left above the
                      * footer nav (draw_wrapped dots the overflow).
                      * 2-minute mode: big bullets, grid hidden. */

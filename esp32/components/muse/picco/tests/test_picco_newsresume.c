@@ -829,6 +829,33 @@ int main(void)
                picco_news_read_fingerprint(full, 0));
     }
 
+    /* Bullet glyphs: a batch bulleted with •, * or "-\t" must
+     * still count/adopt as articles, not vanish as intro text. */
+    {
+        const char *glyphs =
+            "Headline one here\n\xe2\x80\xa2 first point\n"
+            "\xe2\x80\xa2 second point\n\n"
+            "Headline two here\n* first point\n* second point\n\n"
+            "Headline three here\n-\tfirst point\n-\tsecond point\n";
+        assert(picco_news_article_count(glyphs) == 3);
+        char head[72];
+        assert(picco_news_headline_at(glyphs, 0, head, sizeof(head)));
+        assert(strcmp(head, "Headline one here") == 0);
+        assert(picco_news_headline_at(glyphs, 2, head, sizeof(head)));
+        assert(strcmp(head, "Headline three here") == 0);
+        char merged[1024]; int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged), glyphs, NULL,
+                                100, &fi) == 3);
+        /* *italic* at line start is not a bullet. */
+        assert(!picco_news_bullet_line("*italic* words here", 19));
+        assert(picco_news_bullet_line("\xe2\x80\xa2 point", 9));
+        assert(picco_news_bullet_prefix("\xe2\x80\xa2 point", 9) == 4);
+        assert(picco_news_bullet_prefix("-  point", 8) == 3);
+        /* A • bullet is not a seen-headline either. */
+        assert(!picco_news_seen_headline("\xe2\x80\xa2 some long bullet text",
+                                         25, head, sizeof(head)));
+    }
+
     puts("newsresume ok");
     return 0;
 }
