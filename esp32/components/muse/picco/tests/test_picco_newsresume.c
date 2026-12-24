@@ -856,6 +856,28 @@ int main(void)
                                          25, head, sizeof(head)));
     }
 
+    /* NBSP (U+00A0) typography: "-\u00a0" bullets and a blank
+     * separator line holding only NBSP/spaces must still split
+     * and count articles, not drop/merge the whole batch. */
+    {
+        const char *nbsp =
+            "Headline one here\n-\xc2\xa0" "first point\n"
+            "\xc2\xa0\n"
+            "Headline two here\n- second point\n"
+            "   \n"
+            "Headline three here\n\xe2\x80\xa2\xc2\xa0" "third point\n";
+        assert(picco_news_article_count(nbsp) == 3);
+        char head[72];
+        assert(picco_news_headline_at(nbsp, 1, head, sizeof(head)));
+        assert(strcmp(head, "Headline two here") == 0);
+        assert(picco_news_bullet_prefix("-\xc2\xa0point", 8) == 3);
+        assert(picco_news_blank_sep("\n\xc2\xa0\nNext") == 4);
+        assert(picco_news_blank_sep("\n   \nNext") == 5);
+        assert(picco_news_blank_sep("\n\nNext") == 2);
+        assert(picco_news_blank_sep("\nNext line\n") == 0);
+        assert(picco_news_blank_sep("x\n\nNext") == 0);
+    }
+
     puts("newsresume ok");
     return 0;
 }

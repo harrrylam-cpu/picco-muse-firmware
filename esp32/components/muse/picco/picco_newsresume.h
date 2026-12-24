@@ -464,27 +464,64 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     return true;
 }
 
+/* Blank-ish bytes in generated batches: space, tab, CR and NBSP
+ * (U+00A0, C2 A0). A separator line holding only NBSP/spaces, or
+ * a "-\u00a0" bullet, used to merge/drop whole articles. */
+static inline size_t picco_news__skip_blank(const char *p, size_t i,
+                                            size_t len)
+{
+    for (;;) {
+        if (i < len && (p[i] == ' ' || p[i] == '\t')) { i++; continue; }
+        if (i + 1 < len && (unsigned char)p[i] == 0xC2 &&
+            (unsigned char)p[i + 1] == 0xA0) { i += 2; continue; }
+        return i;
+    }
+}
+
+static inline bool picco_news_blank_line(const char *p, size_t len)
+{
+    if (!p) return false;
+    size_t i = picco_news__skip_blank(p, 0, len);
+    while (i < len && p[i] == '\r')
+        i = picco_news__skip_blank(p, i + 1, len);
+    return i >= len;
+}
+
+/* Bytes from r (at a '\n') through a following blank separator
+ * line, 0 if the next line has text. "\n\n", "\n\r\n",
+ * "\n   \n" and "\n\u00a0\n" all separate articles; the UI
+ * pager and the span counter must agree on this. */
+static inline size_t picco_news_blank_sep(const char *r)
+{
+    if (!r || r[0] != '\n') return 0;
+    const char *p = r + 1;
+    const char *q = p;
+    while (*q && *q != '\n') q++;
+    if (*q != '\n') return 0;
+    if (!picco_news_blank_line(p, (size_t)(q - p))) return 0;
+    return (size_t)(q + 1 - r);
+}
+
 /* A bullet line, any glyph the generator might emit: "- ", "-\t",
- * "* ", "*\t", or "• " (U+2022). "*italic*" is not a bullet: the
- * marker must be followed by space/tab. Leading indent allowed.
- * Returns bytes to skip to reach the bullet text, 0 if not one. */
+ * "* ", "*\t", or "• " (U+2022), NBSP after the marker included.
+ * "*italic*" is not a bullet: the marker must be followed by a
+ * blank. Leading indent allowed. Returns bytes to skip to reach
+ * the bullet text, 0 if not one. */
 static inline size_t picco_news_bullet_prefix(const char *p, size_t len)
 {
     if (!p) return 0;
-    size_t i = 0;
-    while (i < len && (p[i] == ' ' || p[i] == '\t')) i++;
+    size_t i = picco_news__skip_blank(p, 0, len);
     size_t m = 0;
-    if (len - i >= 2 && (p[i] == '-' || p[i] == '*') &&
-        (p[i + 1] == ' ' || p[i + 1] == '\t'))
+    if (i < len && (p[i] == '-' || p[i] == '*') &&
+        picco_news__skip_blank(p, i + 1, len) > i + 1)
         m = i + 1;
-    else if (len - i >= 4 && (unsigned char)p[i] == 0xE2 &&
+    else if (len - i >= 3 && (unsigned char)p[i] == 0xE2 &&
              (unsigned char)p[i + 1] == 0x80 &&
              (unsigned char)p[i + 2] == 0xA2 &&
-             (p[i + 3] == ' ' || p[i + 3] == '\t'))
+             picco_news__skip_blank(p, i + 3, len) > i + 3)
         m = i + 3;
     if (!m) return 0;
-    while (m < len && (p[m] == ' ' || p[m] == '\t')) m++;
-    return m;
+    return picco_news__skip_blank(p, m, len);
 }
 
 static inline bool picco_news_bullet_line(const char *p, size_t len)
@@ -704,6 +741,8 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
         unsigned char c = (unsigned char)src[i];
         if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
         if (c == ' ' || c == '\t' || c == '\r') continue;
+        if (c == 0xC2 && i + 1 < n &&
+            (unsigned char)src[i + 1] == 0xA0) { i++; continue; }
         h ^= c;
         h *= 16777619u;
     }
@@ -718,7 +757,10 @@ static inline bool picco_news__next_span(const char **cursor,
     const char *p = *cursor;
     if (!p) return false;
     for (;;) {
-        while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t') p++;
+        while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t' ||
+               ((unsigned char)p[0] == 0xC2 &&
+                (unsigned char)p[1] == 0xA0))
+            p += (unsigned char)p[0] == 0xC2 ? 2 : 1;
         if (!*p) { *cursor = p; return false; }
         const char *start = p;
         const char *head = p;
@@ -732,7 +774,9 @@ static inline bool picco_news__next_span(const char **cursor,
             while (*nl && *nl != '\n') nl++;
             size_t len = (size_t)(nl - p);
             while (len && p[len - 1] == '\r') len--;
-            if (len == 0) { p = *nl ? nl + 1 : nl; break; }
+            if (picco_news_blank_line(p, len)) {
+                p = *nl ? nl + 1 : nl; break;
+            }
             if (picco_news__marker_line(p, len, "OPTIONS", 7)) {
                 stop_all = true;
                 break;

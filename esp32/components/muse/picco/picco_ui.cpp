@@ -24397,18 +24397,20 @@ static void render_muse_chat(Screen &screen)
                         starts[n_art++] = t;
                 }
             }
-            /* Blank line, LF or CRLF (cached briefing may be CRLF:
-             * "\r\n\r\n" used to merge every article into one). */
-            const char *blank = nullptr;
-            if (r[0] == '\n' && r[1] == '\n') blank = r + 2;
-            else if (r[0] == '\n' && r[1] == '\r' && r[2] == '\n')
-                blank = r + 3;
-            if (blank) {
-                const char *t = blank;
-                while (*t == '\n' || *t == '\r' || *t == ' ') t++;
+            /* Blank separator line: LF/CRLF, or one holding only
+             * spaces/tabs/NBSP (shared with the span counter so
+             * paging and archive counts agree). */
+            size_t sep = picco_news_blank_sep(r);
+            if (sep) {
+                const char *t = r + sep;
+                while (*t == '\n' || *t == '\r' || *t == ' ' ||
+                       *t == '\t' ||
+                       ((unsigned char)t[0] == 0xC2 &&
+                        (unsigned char)t[1] == 0xA0))
+                    t += (unsigned char)t[0] == 0xC2 ? 2 : 1;
                 if (*t && n_art < PICCO_NEWS_MAX_ARTICLES && t != starts[n_art - 1])
                     starts[n_art++] = t;
-            } else if (r[0] == '\n' &&
+            } else if (r[0] == '\n' && r[1] &&
                        picco_news_bullet_line(r + 1, strcspn(r + 1, "\r\n")) &&
                        r + 1 != starts[n_art - 1]) {
                 /* a bullet right after the intro/headline starts its article */
