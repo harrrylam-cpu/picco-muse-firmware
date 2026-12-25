@@ -119,6 +119,10 @@ int picco_cbz_page_count(void);
 /* Image pages past the 1024-page cap were dropped on open. */
 bool picco_cbz_truncated(void);
 const char *picco_cbz_page_name(int idx);   /* entry basename, "" if none */
+/* Whole entry bytes for page idx (caller frees), NULL on failure.
+ * For formats the page decoder does not take itself (GIF pages go
+ * through the Comics decoder in the reader). */
+uint8_t *picco_cbz_extract_page(int idx, size_t *len);
 /* Decode page idx into a caller-supplied 480*800 8-bit grayscale buffer. */
 esp_err_t picco_cbz_render_page(int idx, uint8_t *gray_480x800);
 /* The first page of the previous (dir < 0) or next chapter, a chapter being a

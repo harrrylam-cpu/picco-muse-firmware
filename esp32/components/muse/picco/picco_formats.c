@@ -2431,7 +2431,12 @@ esp_err_t picco_cbz_open(const char *path)
                 uint8_t *img = picco_zip_extract(&s_cbz, s_cbz_pages[k],
                                                  &len);
                 if (!img) continue;
-                bool ok = picco_fmt_image_decodable(img, len);
+                /* GIF pages render via the Comics decoder, so a
+                 * GIF duplicate beats a progressive JPEG twin. */
+                bool ok = picco_fmt_image_decodable(img, len) ||
+                          (len >= 13 && !memcmp(img, "GIF8", 4) &&
+                           (img[4] == '7' || img[4] == '9') &&
+                           img[5] == 'a');
                 free(img);
                 if (ok) { keep = k; keep_ok = true; break; }
             }
@@ -2456,7 +2461,7 @@ esp_err_t picco_cbz_open(const char *path)
         ESP_LOGW(TAG, "%s: %d image pages, keeping first %d", path, s_cbz_count, capped);
     s_cbz_truncated = s_cbz_truncated || dedupe_truncated;
     s_cbz_count = capped;
-    /* Kept pages that can never render (WebP/BMP, oversize, encrypted,
+    /* Kept pages that can never render (WebP/BMP, oversize GIF, encrypted,
      * unsupported method) are unseen pages, same as the folder path's
      * unrenderable images: report truncated so the last kept page
      * cannot mark the chapter finished/.mread at open. */
@@ -2474,6 +2479,13 @@ esp_err_t picco_cbz_open(const char *path)
 }
 
 int picco_cbz_page_count(void) { return s_cbz_count; }
+
+uint8_t *picco_cbz_extract_page(int idx, size_t *len)
+{
+    if (len) *len = 0;
+    if (idx < 0 || idx >= s_cbz_count || !s_cbz_pages) return NULL;
+    return picco_zip_extract(&s_cbz, s_cbz_pages[idx], len);
+}
 
 /* Entry basename of page idx (footer / couldn't-show placeholder);
  * "" when out of range. Points into the open archive's table. */

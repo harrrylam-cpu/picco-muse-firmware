@@ -604,8 +604,9 @@ static inline int picco_cbz_cap_count(int count, bool *truncated)
     return count > PICCO_CBZ_MAX_PAGES ? PICCO_CBZ_MAX_PAGES : count;
 }
 
-/* A kept CBZ page can actually show: JPEG/PNG (the page decoder takes
- * nothing else — WebP/BMP entries are listed but refused at render)
+/* A kept CBZ page can actually show: JPEG/PNG/GIF (GIF via the
+ * Comics LZW decoder, capped at 4 MiB whole-entry; WebP/BMP entries
+ * are listed but refused at render)
  * in an entry picco_zip_extract will serve (stored/deflate, not
  * encrypted, sizes within PICCO_ZIP_MAX_ENTRY_BYTES, stored sizes
  * agreeing, non-empty). A chapter holding a page that fails this has
@@ -629,13 +630,15 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
         ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
     ext[el] = '\0';
-    if (strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") &&
+    bool gif = !strcmp(ext, ".gif");
+    if (!gif && strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") &&
         strcmp(ext, ".jfif") && strcmp(ext, ".jpe") && strcmp(ext, ".png"))
         return false;
     if (method != 0 && method != 8) return false;
     if (flags & 0x1) return false;   /* encrypted */
     if (usize == 0 || csize == 0) return false;
     if (usize > 8u * 1024u * 1024u || csize > 8u * 1024u * 1024u) return false;
+    if (gif && usize > 4u * 1024u * 1024u) return false;   /* whole-entry GIF cap */
     if (method == 0 && csize != usize) return false;
     return true;
 }
@@ -669,6 +672,8 @@ static inline bool picco_folder_page_renderable(const char *name,
         return size >= 3 && size <= 8u * 1024u * 1024u;
     if (!strcmp(ext, ".png")) return size >= 33;
     if (!strcmp(ext, ".bmp")) return size >= 54;
+    if (!strcmp(ext, ".gif"))
+        return size >= 14 && size <= 4u * 1024u * 1024u;   /* header+LSD, whole-file cap */
     if (!strcmp(ext, ".raw")) return size >= 480;
     return false;
 }

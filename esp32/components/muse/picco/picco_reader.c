@@ -8,6 +8,7 @@
 #include <time.h>
 #include "picco_hw.h"
 #include "picco_formats.h"
+#include "picco_comics.h"   /* GIF page decoder, shared with Comics */
 #include "picco_formats_parse.h"
 #include "picco_textnorm.h"
 #include "picco_natural.h"
@@ -1722,6 +1723,11 @@ static bool manga_page_sniff_decodable(const picco_item_t *it,
     if (!f) return false;
     size_t n = fread(head, 1, head_cap, f);
     fclose(f);
+    /* GIF pages render via the Comics decoder: a GIF duplicate
+     * beats a progressive-JPEG twin instead of placeholdering. */
+    if (n >= 13 && !memcmp(head, "GIF8", 4) &&
+        (head[4] == '7' || head[4] == '9') && head[5] == 'a')
+        return it->size >= 14 && it->size <= 4u * 1024u * 1024u;
     return picco_fmt_image_decodable(head, n);
 }
 
@@ -1886,6 +1892,42 @@ const char *picco_manga_page_name(void)
 static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H);
 static esp_err_t manga_page_gray(int page_idx, uint8_t *gray) { return manga_page_gray_sized(page_idx, gray, 480, 800); }
 
+/* GIF manga page (older scanlations): first frame via the Comics
+ * LZW decoder. Its box-average scratch is W*H sums+counts, so decode
+ * at fit size (480x800) and nearest-upscale for zoom instead of
+ * asking PSRAM for ~9 MB of scratch at 960x1600. */
+static esp_err_t manga_gif_gray(const uint8_t *img, size_t len,
+                                uint8_t *gray, int W, int H)
+{
+    int dw = W < 480 ? W : 480;
+    int dh = H * dw / W;
+    if (dh < 1) dh = 1;
+    uint8_t *tmp = gray;
+    if (dw != W || dh != H) {
+        tmp = (uint8_t *)heap_caps_malloc((size_t)dw * dh, MALLOC_CAP_SPIRAM);
+        if (!tmp) return ESP_ERR_NO_MEM;
+    }
+    uint32_t *sums = (uint32_t *)heap_caps_malloc(
+        (size_t)dw * dh * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    uint16_t *counts = (uint16_t *)heap_caps_malloc(
+        (size_t)dw * dh * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    esp_err_t err = ESP_ERR_NO_MEM;
+    if (sums && counts)
+        err = picco_comics_gif_gray(img, len, tmp, dw, dh, sums, counts)
+                  ? ESP_OK : ESP_FAIL;
+    free(sums);
+    free(counts);
+    if (err == ESP_OK && tmp != gray) {
+        for (int y = 0; y < H; ++y) {
+            const uint8_t *src = tmp + (size_t)(y * dh / H) * dw;
+            uint8_t *dst = gray + (size_t)y * W;
+            for (int x = 0; x < W; ++x) dst[x] = src[x * dw / W];
+        }
+    }
+    if (tmp != gray) free(tmp);
+    return err;
+}
+
 /* Page idx as W x H gray: 480 x 800, or 960 x 1600 zoomed (JPEG and PNG pages;
  * a BMP or raw page is drawn at 480 x 800 in the corner). */
 static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H)
@@ -1894,8 +1936,20 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
     if (s_cbz_mode) {
         /* Unsupported CBZ pages (WebP/BMP entries) must fail like
          * folder pages do, so the placeholder names the file and
-         * Next skips it -- a blank "success" looked like a lost page. */
-        return picco_cbz_render_page_sized(page_idx, gray, W, H);
+         * Next skips it -- a blank "success" looked like a lost page.
+         * GIF entries (or GIF bytes under another name) render via
+         * the Comics decoder instead of placeholdering. */
+        esp_err_t cerr = picco_cbz_render_page_sized(page_idx, gray, W, H);
+        if (cerr == ESP_OK || cerr == ESP_ERR_NO_MEM) return cerr;
+        size_t glen = 0;
+        uint8_t *gimg = picco_cbz_extract_page(page_idx, &glen);
+        if (!gimg) return cerr;
+        esp_err_t gerr = cerr;
+        if (glen >= 13 && glen <= 4u * 1024u * 1024u &&
+            !memcmp(gimg, "GIF8", 4))
+            gerr = manga_gif_gray(gimg, glen, gray, W, H);
+        free(gimg);
+        return gerr;
     }
     FILE *f = fopen(s_manga_pages[page_idx].path, "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
@@ -1930,6 +1984,26 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         }
         if (err != ESP_OK)
             ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
+    } else if (got >= 6 && !memcmp(hdr, "GIF8", 4)) {
+        /* GIF page: whole file (4 MiB cap) into the Comics decoder. */
+        long sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
+        if (sz <= 0 || sz > 4 * 1024 * 1024) {
+            err = ESP_ERR_NOT_SUPPORTED;
+        } else {
+            uint8_t *img = (uint8_t *)heap_caps_malloc((size_t)sz,
+                                                       MALLOC_CAP_SPIRAM);
+            if (!img) err = ESP_ERR_NO_MEM;
+            else {
+                err = (fseek(f, 0, SEEK_SET) == 0 &&
+                       fread(img, 1, (size_t)sz, f) == (size_t)sz)
+                          ? manga_gif_gray(img, (size_t)sz, gray, W, H)
+                          : ESP_FAIL;
+                free(img);
+            }
+        }
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "page %s: GIF didn't decode (%s)",
+                     s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
         /* Uncompressed BMP (1/4/8-bit palette, 24-bit RGB, 32-bit BGRA), fitted
          * whole into W x H like JPEG/PNG pages: the old code drew

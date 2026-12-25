@@ -301,6 +301,8 @@ int main(void)
     assert(picco_cbz_page_renderable("001.png", 8, 0, 100, 200));
     assert(picco_cbz_page_renderable("001.jfif", 8, 0, 100, 200));  /* JPEG alias */
     assert(picco_cbz_page_renderable("001.JPE", 8, 0, 100, 200));
+    assert(picco_cbz_page_renderable("001.gif", 8, 0, 100, 200));   /* GIF decoder shared with Comics */
+    assert(!picco_cbz_page_renderable("001.gif", 8, 0, 100, 4u * 1024u * 1024u + 1u));
     assert(!picco_cbz_page_renderable("001.webp", 8, 0, 100, 200));
     assert(!picco_cbz_page_renderable("001.bmp", 8, 0, 100, 200));
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 100, 8u * 1024u * 1024u + 1u));
@@ -333,6 +335,9 @@ int main(void)
     assert(!picco_folder_page_renderable("001.bmp", 53));
     assert(picco_folder_page_renderable("001.raw", 480));
     assert(!picco_folder_page_renderable("001.raw", 479));
+    assert(picco_folder_page_renderable("001.gif", 200000));
+    assert(!picco_folder_page_renderable("001.gif", 13));
+    assert(!picco_folder_page_renderable("001.gif", 4u * 1024u * 1024u + 1u));
     assert(!picco_folder_page_renderable("001.webp", 200000));
     assert(!picco_folder_page_renderable(NULL, 200000));
 
