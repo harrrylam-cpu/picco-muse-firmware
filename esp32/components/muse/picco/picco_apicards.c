@@ -135,12 +135,19 @@ bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
     if (ok) {
         if (!num_field(cur, "apparent_temperature", &feels) ||
             feels < -60 || feels > 60) feels = temp;
-        if (!num_field(cur, "wind_speed_10m", &wind) || wind < 0 || wind > 300) wind = 0;
+        /* Missing/null/absurd wind is unknown, not a calm 0 km/h:
+         * omit the clause instead of inventing a reading. */
+        bool wind_ok = num_field(cur, "wind_speed_10m", &wind) &&
+                       wind >= 0 && wind <= 300;
+        char wind_txt[24] = "";
+        if (wind_ok)
+            snprintf(wind_txt, sizeof(wind_txt), ", wind %d km/h",
+                     (int)lround(wind));
         char date[11], at[16];
         bool stamped = weather_stamp(cur, date, at);
-        snprintf(body, body_cap, "Vancouver %dC, %s. Feels %dC, wind %d km/h%s%s%s",
+        snprintf(body, body_cap, "Vancouver %dC, %s. Feels %dC%s%s%s%s",
                  (int)lround(temp), weather_text((int)code),
-                 (int)lround(feels), (int)lround(wind),
+                 (int)lround(feels), wind_txt,
                  stamped ? " (" : ".", stamped ? at : "",
                  stamped ? ")." : "");
         /* Daily high/low + rain chance for the observation's own

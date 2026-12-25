@@ -203,6 +203,15 @@ int main(void)
         "{\"current\":{\"temperature_2m\":8,\"apparent_temperature\":1e30,"
         "\"weather_code\":0}}", body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "Feels 8C") != NULL);
+    /* Missing/null/absurd wind is unknown, not a calm 0 km/h. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":0,"
+        "\"wind_speed_10m\":null}}", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind") == NULL);
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":0,"
+        "\"wind_speed_10m\":9999}}", body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "wind") == NULL);
     CHECK(!picco_api_parse_weather(
         "{\"current\":{\"temperature_2m\":8,\"weather_code\":61.5}}",
         body, sizeof(body), sub, sizeof(sub)));
