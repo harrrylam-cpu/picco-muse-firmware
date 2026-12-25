@@ -476,6 +476,11 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
         {"PunctuationSpace", 0x2008}, {"FigureSpace", 0x2007},
         {"SixPerEmSpace", 0x2006}, {"FourPerEmSpace", 0x2005},
         {"ThreePerEmSpace", 0x2004},
+        /* Short HTML5 names some EPUB producers emit; textnorm
+         * already maps every codepoint here (spaces, .../-). */
+        {"hairsp", 0x200A}, {"puncsp", 0x2008}, {"numsp", 0x2007},
+        {"mldr", 0x2026}, {"hyphen", 0x2010}, {"dash", 0x2010},
+        {"horbar", 0x2015}, {"nldr", 0x2025}, {"midast", 0x2A},
     };
     for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
         size_t nl = strlen(tbl[i].n);

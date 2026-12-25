@@ -426,6 +426,12 @@ int main(void)
              "<title>HEADTITLE</title></head><body>"
              "<p>QUIRKALPHA &ZeroWidthSpace; beta&NonBreakingSpace;gamma "
              "&ThickSpace; delta</p>"
+             /* Short HTML5 names some producers emit: unknown ones
+              * used to land as '?' mid-text (hairsp between
+              * initials is the common case). */
+             "<p>J.&hairsp;R.&puncsp;Tolkien &numsp;one&mldr; "
+             "wait&hyphen;what &dash;dash &horbar;bar &nldr;dots "
+             "a&midast;b</p>"
              "<script src=\"x.js\"/><p>AFTERSCRIPT</p>"
              "<style/><p>AFTERSTYLE</p>"
              /* Apostrophe in an unquoted attribute value is not a
@@ -473,6 +479,8 @@ int main(void)
         assert(count_sub(text, "ZeroWidthSpace") == 0);
         assert(count_sub(text, "NonBreakingSpace") == 0);
         assert(count_sub(text, "gamma ?") == 0);
+        assert(count_sub(text, "J. R. Tolkien one... wait-what "
+                               "-dash --bar ..dots a*b") == 1);
         /* Self-closing <script/>/<style/> must not eat the chapter. */
         assert(count_sub(text, "AFTERSCRIPT") == 1);
         assert(count_sub(text, "AFTERSTYLE") == 1);
