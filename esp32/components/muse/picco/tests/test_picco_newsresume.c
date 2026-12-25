@@ -129,6 +129,13 @@ int main(void)
     assert(!picco_news_has_text(NULL));
     assert(!picco_news_has_text(""));
     assert(!picco_news_has_text(" \t\r\n  \n"));
+    /* Unicode-blank-only bodies are no batch either (zero
+     * articles, but every byte > ' '): NBSP, BOM, ZWSP,
+     * ideographic/em spaces. Real text after them still counts. */
+    assert(!picco_news_has_text("\u00a0\n\u00a0\n"));
+    assert(!picco_news_has_text("\ufeff\u200b\n"));
+    assert(!picco_news_has_text("\u3000\u2003\u2009\n"));
+    assert(picco_news_has_text("\u00a0Headline\n- bullet"));
     assert(picco_news_has_text(" \nHeadline\n- bullet"));
 
     /* Seen-headline extraction */

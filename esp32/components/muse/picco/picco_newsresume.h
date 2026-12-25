@@ -190,12 +190,33 @@ static inline int picco_news_pref_apply(int score, int delta)
 
 /* A reply/archive/briefing with only whitespace is no batch at
  * all: adopting it blocked the briefing fallback, and rendering
- * it computed zero articles and indexed starts[-1]. */
+ * it computed zero articles and indexed starts[-1]. Unicode
+ * blanks count too: an NBSP/BOM/ZWSP-only body (the generator
+ * that emits NBSP bullets and separators) has zero articles
+ * but its bytes are all > ' ', so it used to pass as text and
+ * raw-adopt into an empty archive. */
 static inline bool picco_news_has_text(const char *s)
 {
     if (!s) return false;
-    for (; *s; s++)
-        if ((unsigned char)*s > ' ') return true;
+    for (const unsigned char *p = (const unsigned char *)s; *p;) {
+        if (*p <= ' ') { p++; continue; }
+        if (*p < 0xC2) return true;   /* ASCII text / invalid byte */
+        size_t want = *p >= 0xF0 ? 4 : *p >= 0xE0 ? 3 : 2;
+        uint32_t cp = *p & (want == 4 ? 0x07 : want == 3 ? 0x0F : 0x1F);
+        bool valid = true;
+        for (size_t k = 1; k < want; k++) {
+            if ((p[k] & 0xC0) != 0x80) { valid = false; break; }
+            cp = (cp << 6) | (p[k] & 0x3F);
+        }
+        if (!valid) return true;
+        if (cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200B) ||
+            cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
+            cp == 0x205F || cp == 0x3000 || cp == 0xFEFF) {
+            p += want;
+            continue;
+        }
+        return true;
+    }
     return false;
 }
 
