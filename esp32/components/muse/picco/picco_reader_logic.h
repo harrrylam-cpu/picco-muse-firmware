@@ -210,7 +210,11 @@ static inline void picco_bmp_fit_dims(int w, int h, int W, int H,
 /* BMP page header sanity, incl. the pixel offset against the real
  * file size: a crafted data_off near 4 GB overflowed the 32-bit
  * fseek arithmetic (long) in the page decoder. At least one full
- * row must fit; a truncated tail still renders its whole rows. */
+ * row must fit; a truncated tail still renders its whole rows.
+ * 32bpp (BGRA, alpha ignored -- many converters emit it, sometimes
+ * with zero alpha over valid RGB) decodes like 24bpp: refusing it
+ * placeholdered the page while the name+size renderable predicate
+ * counted it seen, so the chapter could mark finished unseen. */
 static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
                                        int planes, uint32_t compression,
                                        uint32_t dib_size, uint32_t data_off,
@@ -218,7 +222,8 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
 {
     int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
     if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
-    if ((bpp != 8 && bpp != 24) || planes != 1 || compression != 0)
+    if ((bpp != 8 && bpp != 24 && bpp != 32) || planes != 1 ||
+        compression != 0)
         return false;
     if (dib_size < 40 || data_off < 14u + dib_size) return false;
     int64_t stride = (((int64_t)w * (bpp / 8)) + 3) & ~3;

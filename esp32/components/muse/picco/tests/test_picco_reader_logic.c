@@ -121,7 +121,10 @@ int main(void)
     assert(!picco_bmp_header_ok(0, 800, 8, 1, 0, 40, 54, 100000));
     assert(!picco_bmp_header_ok(480, INT32_MIN, 8, 1, 0, 40, 54, 100000));
     assert(!picco_bmp_header_ok(8193, 800, 8, 1, 0, 40, 54, 10000000));
-    assert(!picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 100000));
+    /* 32bpp BGRA decodes like 24bpp (stride 480*4); 16bpp still refused. */
+    assert(picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 54 + 1920));
+    assert(!picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 54 + 1919));
+    assert(!picco_bmp_header_ok(480, 800, 16, 1, 0, 40, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 1, 40, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 12, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 53, 100000));

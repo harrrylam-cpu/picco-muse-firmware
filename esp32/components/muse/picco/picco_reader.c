@@ -1931,7 +1931,7 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (err != ESP_OK)
             ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
-        /* Uncompressed BMP (8-bit palette or 24-bit RGB), fitted
+        /* Uncompressed BMP (8-bit palette, 24-bit RGB, 32-bit BGRA), fitted
          * whole into W x H like JPEG/PNG pages: the old code drew
          * 1:1 in the top-left corner, cropping big pages and
          * shrinking small ones into a corner. */
@@ -1996,8 +1996,10 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
                     if (sx >= w) sx = w - 1;
                     if (bpp == 8) {
                         dst[dx] = have_pal ? pal_gray[row[sx]] : row[sx];
-                    } else {
-                        uint8_t b = row[sx * 3], g = row[sx * 3 + 1], r = row[sx * 3 + 2];
+                    } else {   /* 24bpp BGR / 32bpp BGRA (alpha ignored) */
+                        int pb = bpp / 8;
+                        uint8_t b = row[sx * pb], g = row[sx * pb + 1],
+                                r = row[sx * pb + 2];
                         dst[dx] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
                     }
                 }
