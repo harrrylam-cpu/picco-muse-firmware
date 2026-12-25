@@ -153,6 +153,25 @@ int main(void)
     snprintf(vf[7].volume, sizeof(vf[7].volume), "Part 2");
     CHECK(picco_md_dedupe_chapters(vf, 8) == 5);
 
+    /* Decimal volume spellings are the same volume: "1"/"1.0",
+     * "01.50"/"1.5" and "2.0"/"02" must collapse into one chapter
+     * (and one folder), while "1.5"/"1.6" stay separate. */
+    picco_md_chapter_t dv[8] = {
+        mk("1", "A", 20, false), mk("1", "B", 30, false),
+        mk("2", "A", 20, false), mk("2", "B", 30, false),
+        mk("3", "A", 20, false), mk("3", "B", 30, false),
+        mk("4", "A", 20, false), mk("4", "B", 30, false),
+    };
+    snprintf(dv[0].volume, sizeof(dv[0].volume), "1");
+    snprintf(dv[1].volume, sizeof(dv[1].volume), "1.0");
+    snprintf(dv[2].volume, sizeof(dv[2].volume), "01.50");
+    snprintf(dv[3].volume, sizeof(dv[3].volume), "1.5");
+    snprintf(dv[4].volume, sizeof(dv[4].volume), "1.5");
+    snprintf(dv[5].volume, sizeof(dv[5].volume), "1.6");
+    snprintf(dv[6].volume, sizeof(dv[6].volume), "2.0");
+    snprintf(dv[7].volume, sizeof(dv[7].volume), "02");
+    CHECK(picco_md_dedupe_chapters(dv, 8) == 5);
+
     /* External-only chapter is kept (listed, not downloadable). */
     picco_md_chapter_t ext[2] = { mk("5", "A", 0, true),
                                   mk("5", "B", 0, true) };
@@ -201,6 +220,14 @@ int main(void)
     snprintf(f.volume, sizeof(f.volume), "1");
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
     CHECK(strcmp(buf, "Vol.01 Ch.0001 (en) [Box]") == 0);
+    /* Decimal spellings land in the same folder as the plain volume,
+     * and an existing Vol.1.5 folder keeps its name. */
+    snprintf(f.volume, sizeof(f.volume), "1.0");
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Vol.01 Ch.0001 (en) [Box]") == 0);
+    snprintf(f.volume, sizeof(f.volume), "01.50");
+    CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "Vol.1.5 Ch.0001 (en) [Box]") == 0);
     f = mk("10.5", "", 3, false);
     CHECK(picco_md_chapter_folder(&f, buf, sizeof(buf)));
     CHECK(strcmp(buf, "Ch.0010.50 (en)") == 0);

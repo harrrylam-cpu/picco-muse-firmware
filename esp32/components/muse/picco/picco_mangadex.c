@@ -29,20 +29,42 @@ static bool better(const picco_md_chapter_t *cand,
 }
 
 /* The volume label chapter_folder puts in the download folder:
- * pure-digit volumes zero-padded ("01" and "1" both "01"), anything
- * else through safe_name. Shared so dedupe identity is exactly
- * folder identity. */
+ * pure-digit volumes zero-padded ("01" and "1" both "01"), decimal
+ * spellings normalized the same way ("1.0" is "01", "01.50" is
+ * "1.5" — the folder a plain "1.5" already uses), anything else
+ * through safe_name. Shared so dedupe identity is exactly folder
+ * identity: without the decimal case, Vol.1 and Vol.1.0 Ch.1 both
+ * survived dedupe and downloaded as two chapters. */
 static void volume_folder_label(const char *volume, char *out, size_t cap)
 {
+    const char *p = volume;
     int vol = 0;
-    bool numeric = true;
-    for (const char *p = volume; *p; p++) {
-        if (*p < '0' || *p > '9') { numeric = false; break; }
+    bool digits = false;
+    while (*p >= '0' && *p <= '9') {
+        digits = true;
         vol = vol * 10 + (*p - '0');
-        if (vol > 99999) { numeric = false; break; }
+        if (vol > 99999) goto safe;
+        p++;
     }
-    if (numeric) snprintf(out, cap, "%02d", vol);
-    else picco_md_safe_name(volume, out, cap);
+    if (!digits && *p) goto safe;
+    if (*p == '\0') { /* pure digit (or empty, as before: "00") */
+        snprintf(out, cap, "%02d", vol);
+        return;
+    }
+    if (*p != '.') goto safe;
+    const char *frac = ++p;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p) goto safe;
+    while (p > frac && p[-1] == '0') p--; /* "50" -> "5", "0" -> "" */
+    if (p == frac) { /* "1.0" / "1." is volume 1 */
+        snprintf(out, cap, "%02d", vol);
+        return;
+    }
+    if ((size_t)(p - frac) > 9) goto safe; /* label must fit cap */
+    snprintf(out, cap, "%d.%.*s", vol, (int)(p - frac), frac);
+    return;
+safe:
+    picco_md_safe_name(volume, out, cap);
 }
 
 /* Volumes match when both are present and map to the same download
