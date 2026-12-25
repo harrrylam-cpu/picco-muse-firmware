@@ -589,11 +589,11 @@ int main(void)
         cn = picco_reddit_parse_gas_comments(PREFIXED, top, 8);
         CHECK(cn == 7);
         CHECK(strcmp(top[0].text, "> quoted") == 0);
-        CHECK(strcmp(top[1].text, "** bold") == 0);
+        CHECK(strcmp(top[1].text, "bold") == 0);
         CHECK(strcmp(top[2].text, "link: end") == 0);
         CHECK(strcmp(top[3].text, "- item") == 0);
-        CHECK(strcmp(top[4].text, "~~ gone") == 0);
-        CHECK(strcmp(top[5].text, "__ gone") == 0);
+        CHECK(strcmp(top[4].text, "gone") == 0);
+        CHECK(strcmp(top[5].text, "gone") == 0);
         CHECK(strcmp(top[6].text,
                      "awww.example and xhttps://x.example/a stay") == 0);
     }
@@ -611,6 +611,43 @@ int main(void)
         CHECK(cn == 2);
         CHECK(strcmp(top[0].text, "a]b link") == 0);
         CHECK(strcmp(top[1].text, "see [1] now end") == 0);
+    }
+
+    /* Emphasis/strikethrough/superscript markers are markdown
+     * syntax, not words (same treatment as spoilers): paired
+     * ** __ ~~ * _ and ^word / ^(words) keep their text without
+     * the markers. Ordinary text that merely contains the
+     * characters stays: snake_case, spaced multiplication,
+     * bullet asterisks, ^^ emoticons. */
+    {
+        static const char *EMPH =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"This is **very** important and *really* "
+            "true\",\"author\":\"amy\"},"
+            "{\"text\":\"~~deleted~~ kept __bold__ and _soft_ end\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"snake_case_name and 2 * 3 * 4 stay\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"hello ^world and ^(tiny text) end ^^ stays\","
+            "\"author\":\"dee\"},"
+            "{\"text\":\"* first\\n* second\",\"author\":\"eli\"},"
+            "{\"text\":\"**[link text](https://x.example)** end\","
+            "\"author\":\"fay\"},"
+            "{\"text\":\"[**bold link**](https://x.example) end\","
+            "\"author\":\"gil\"}]}";
+        cn = picco_reddit_parse_gas_comments(EMPH, top, 8);
+        CHECK(cn == 7);
+        CHECK(strcmp(top[0].text,
+                     "This is very important and really true") == 0);
+        CHECK(strcmp(top[1].text,
+                     "deleted kept bold and soft end") == 0);
+        CHECK(strcmp(top[2].text,
+                     "snake_case_name and 2 * 3 * 4 stay") == 0);
+        CHECK(strcmp(top[3].text,
+                     "hello world and tiny text end ^^ stays") == 0);
+        CHECK(strcmp(top[4].text, "* first\n* second") == 0);
+        CHECK(strcmp(top[5].text, "link text end") == 0);
+        CHECK(strcmp(top[6].text, "bold link end") == 0);
     }
 
     /* Read-lane identity: same-title Lemmy posts must not share a

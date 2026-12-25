@@ -517,6 +517,16 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
                            const char *t, const char *close, int depth)
 {
     while (t < close && *o + 1 < cap) {
+        /* Emphasis markers inside link text ([**bold**](url))
+         * are syntax like the brackets: drop ** __ ~~ pairs,
+         * keep the words. Single * / _ stay (too ambiguous). */
+        if (t + 1 < close &&
+            ((t[0] == '*' && t[1] == '*') ||
+             (t[0] == '_' && t[1] == '_') ||
+             (t[0] == '~' && t[1] == '~'))) {
+            t += 2;
+            continue;
+        }
         /* Escaped punctuation (\], \[) is a word character here,
          * not link syntax: emit it without the backslash. */
         if (t[0] == '\\' && t + 1 < close &&
@@ -627,6 +637,8 @@ static bool strip_links(char *text)
     size_t o = 0;
     const char *p = text;
     int spoiler = 0;
+    int emph[5] = {0};   /* ** __ ~~ * _ open counts */
+    int sup = 0;         /* ^(...) paren depth */
     while (*p && o + 1 < sizeof(out)) {
         /* Spoiler >!...!<: no tap-to-reveal on ePaper, so keep
          * the words and drop the markers. Depth-tracked so an
@@ -648,6 +660,71 @@ static bool strip_links(char *text)
             strchr("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", p[1])) {
             out[o++] = p[1];
             p += 2;
+            continue;
+        }
+        /* Emphasis / strikethrough markers (** __ ~~ * _): no
+         * styled text on ePaper, so keep the words and drop the
+         * markers, like spoilers. An opener needs a non-word
+         * char before and a non-space after; a closer needs a
+         * non-space before (single * / _ also a non-word after).
+         * That leaves snake_case, "2 * 3", bullet "* item" and
+         * intraword a**b as typed. */
+        {
+            int kind = -1, mlen = 0;
+            if (p[0] == '*' && p[1] == '*') { kind = 0; mlen = 2; }
+            else if (p[0] == '_' && p[1] == '_') { kind = 1; mlen = 2; }
+            else if (p[0] == '~' && p[1] == '~') { kind = 2; mlen = 2; }
+            else if (p[0] == '*') { kind = 3; mlen = 1; }
+            else if (p[0] == '_') { kind = 4; mlen = 1; }
+            if (kind >= 0) {
+                char prev = p > text ? p[-1] : '\0';
+                char next = p[mlen];
+                bool prev_word = (prev >= 'a' && prev <= 'z') ||
+                                 (prev >= 'A' && prev <= 'Z') ||
+                                 (prev >= '0' && prev <= '9');
+                bool next_word = (next >= 'a' && next <= 'z') ||
+                                 (next >= 'A' && next <= 'Z') ||
+                                 (next >= '0' && next <= '9');
+                bool can_open = next && next != ' ' &&
+                                next != '\n' && next != '\t' &&
+                                !prev_word;
+                bool can_close = emph[kind] > 0 && prev &&
+                                 prev != ' ' && prev != '\n' &&
+                                 prev != '\t' &&
+                                 (mlen == 2 || !next_word);
+                if (can_close) {
+                    emph[kind]--;
+                    p += mlen;
+                    continue;
+                }
+                if (can_open) {
+                    emph[kind]++;
+                    p += mlen;
+                    continue;
+                }
+            }
+        }
+        /* Superscript ^word / ^(words): keep the words, drop
+         * the caret (and the parens). ^^ and ^_^ emoticons
+         * stay: the next char is not a word char or '('. */
+        if (p[0] == '^' && p[1] == '(') {
+            const char *q = p + 2;
+            while (*q && *q != ')' && *q != '\n') q++;
+            if (*q == ')' && q > p + 2) {
+                sup = 1;
+                p += 2;
+                continue;
+            }
+        }
+        if (sup > 0 && (*p == '(' || *p == ')')) {
+            if (*p == '(') sup++;
+            else if (--sup == 0) { p++; continue; }
+        }
+        if (p[0] == '^' &&
+            ((p[1] >= 'a' && p[1] <= 'z') ||
+             (p[1] >= 'A' && p[1] <= 'Z') ||
+             (p[1] >= '0' && p[1] <= '9'))) {
+            p++;
             continue;
         }
         if ((p[0] == '!' && p[1] == '[') || p[0] == '[') {
