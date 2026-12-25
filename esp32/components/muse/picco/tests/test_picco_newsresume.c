@@ -753,6 +753,25 @@ int main(void)
         assert(picco_news_date_value(
                    "Date: Sat, Dec 19 - Global", 26,
                    dv, sizeof(dv)));
+        /* Abbreviated months map to their real month: the
+         * abbrev list omits "may" and adds "sept", so an
+         * index-derived month shifted Jun-Sep one early —
+         * Jul 31 was rejected (second date stamped) while
+         * Jun 31 / Sep 31 passed. */
+        assert(picco_news_date_value("Date: Thu Jul 31", 16,
+                                     dv, sizeof(dv)));
+        assert(picco_news_date_value("Date: 31 Jul", 12,
+                                     dv, sizeof(dv)));
+        assert(picco_news_date_value("Date: Aug 31", 12,
+                                     dv, sizeof(dv)));
+        assert(picco_news_date_value("Date: Sept 30", 13,
+                                     dv, sizeof(dv)));
+        assert(!picco_news_date_value("Date: Jun 31", 12,
+                                      dv, sizeof(dv)));
+        assert(!picco_news_date_value("Date: Sep 31", 12,
+                                      dv, sizeof(dv)));
+        assert(!picco_news_date_value("Date: 31 Sept", 13,
+                                      dv, sizeof(dv)));
         /* Parenthesized source instead of the prompted dash
          * form is still the date line: unrecognized, stamp
          * inserted a second date and a Date-first article

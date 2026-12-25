@@ -291,6 +291,13 @@ static inline bool picco_news_date_shape(const char *s, size_t a,
         "december", "jan", "feb", "mar", "apr", "jun", "jul",
         "aug", "sep", "sept", "oct", "nov", "dec",
     };
+    /* Parallel month numbers: the abbrev run omits "may"
+     * (the full name doubles) and adds "sept", so deriving
+     * the month from the index shifts Jun-Sep one early. */
+    static const int month_nums[] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        1, 2, 3, 4, 6, 7, 8, 9, 9, 10, 11, 12,
+    };
     a = picco_news_skip_sp(s, a, b);
     for (size_t i = 0; i < sizeof(weekdays) / sizeof(weekdays[0]);
          i++) {
@@ -308,7 +315,7 @@ static inline bool picco_news_date_shape(const char *s, size_t a,
     for (size_t i = 0; i < sizeof(months) / sizeof(months[0]);
          i++) {
         size_t w = picco_news_word_at(s, a, b, months[i]);
-        if (w > mw) { mw = w; month = (int)(i % 12) + 1; }
+        if (w > mw) { mw = w; month = month_nums[i]; }
     }
     if (mw) {                        /* Month Day[, Year] */
         a += mw;
@@ -360,7 +367,7 @@ static inline bool picco_news_date_shape(const char *s, size_t a,
             for (size_t i = 0;
                  i < sizeof(months) / sizeof(months[0]); i++) {
                 size_t w = picco_news_word_at(s, a, b, months[i]);
-                if (w > mw) { mw = w; month = (int)(i % 12) + 1; }
+                if (w > mw) { mw = w; month = month_nums[i]; }
             }
             if (!mw) return false;
             a += mw;
