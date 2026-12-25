@@ -110,6 +110,25 @@ static inline int picco_app_name_cmp(const char *a, const char *b)
     return strcmp(a, b);
 }
 
+/* Case-insensitive identity (FAT names, tile names): picco_app_name_cmp
+ * breaks fold-ties by exact spelling for a total order, so cmp == 0 is
+ * NOT identity -- "Weather.JSON" missed the weather exemption and
+ * vanished as an unused builtin, a JSON app named "briefing" dodged
+ * the Briefing hide, and "Tetris"/"tetris" never numbered. */
+static inline bool picco_app_name_eq(const char *a, const char *b)
+{
+    if (!a) a = "";
+    if (!b) b = "";
+    while (*a && *b) {
+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return false;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
 static inline int picco_app_hex(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';

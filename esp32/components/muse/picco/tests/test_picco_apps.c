@@ -54,6 +54,18 @@ int main(void)
     assert(picco_app_name_cmp("Same", "same") != 0);   /* total order */
     assert(picco_app_name_cmp(NULL, "a") < 0);
 
+    /* identity is fold-equal, unlike cmp's exact tiebreak */
+    assert(picco_app_name_eq("Weather.JSON", "weather.json"));
+    assert(picco_app_name_eq("briefing", "Briefing"));
+    assert(picco_app_name_eq("tetris", "Tetris"));
+    assert(picco_app_name_eq("same", "same"));
+    assert(picco_app_name_eq("", ""));
+    assert(!picco_app_name_eq("app", "apple"));
+    assert(!picco_app_name_eq("apple", "app"));
+    assert(!picco_app_name_eq("weather.json", "weather2.json"));
+    assert(!picco_app_name_eq(NULL, "a"));
+    assert(picco_app_name_eq(NULL, ""));
+
     /* top-level string extraction */
     char out[48];
     assert(picco_app_json_string(

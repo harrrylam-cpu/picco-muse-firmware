@@ -10883,7 +10883,7 @@ static void scan_apps_inner(void)
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (!picco_app_file_name(e->d_name)) continue;
-        bool is_weather = picco_app_name_cmp(e->d_name, "weather.json") == 0;
+        bool is_weather = picco_app_name_eq(e->d_name, "weather.json");
         if ((pass == 0) != is_weather) continue;
         if (s_app_count >= PICCO_APP_MAX) { s_apps_hidden++; continue; }
         AppEntry &a = s_apps[s_app_count];
@@ -10929,12 +10929,12 @@ static void scan_apps_inner(void)
         if (play_type_known(a.type) ||
             picco_app_hub_type(a.type) ||
             (picco_app_builtin_file(e->d_name) &&
-             picco_app_name_cmp(e->d_name, "weather.json") != 0 &&
+             !picco_app_name_eq(e->d_name, "weather.json") &&
              app_uses_get(app_identity_hash(a)) == 0) ||
             strcmp(a.type, "dashboard") == 0 ||
             strcmp(a.type, "briefing") == 0 ||
-            picco_app_name_cmp(a.name, "Briefing") == 0 ||
-            picco_app_name_cmp(a.name, "Dashboard") == 0)
+            picco_app_name_eq(a.name, "Briefing") ||
+            picco_app_name_eq(a.name, "Dashboard"))
             continue;
         s_app_count++;
     }
@@ -10963,7 +10963,7 @@ static void scan_apps_inner(void)
      * duplicates stayed identical. */
     char base[48] = "";
     for (int i = builtins, run = 1; i < s_app_count; i++) {
-        if (i > builtins && picco_app_name_cmp(s_apps[i].name, base) == 0)
+        if (i > builtins && picco_app_name_eq(s_apps[i].name, base))
             run++;
         else {
             run = 1;
@@ -10971,7 +10971,7 @@ static void scan_apps_inner(void)
         }
         int eff = run;
         for (int b = 0; b < builtins; b++)
-            if (picco_app_name_cmp(s_apps[b].name, base) == 0) { eff++; break; }
+            if (picco_app_name_eq(s_apps[b].name, base)) { eff++; break; }
         if (eff > 1) {
             /* Bump past any real tile already carrying that number:
              * "Foo", "Foo", "Foo 2" must not yield two "Foo 2". */
@@ -10992,7 +10992,7 @@ static void scan_apps_inner(void)
                 bool collides = false;
                 for (int j = 0; j < s_app_count; j++)
                     if (j != i &&
-                        picco_app_name_cmp(s_apps[j].name, candidate) == 0) {
+                        picco_app_name_eq(s_apps[j].name, candidate)) {
                         collides = true;
                         break;
                     }
