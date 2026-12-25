@@ -563,13 +563,16 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
 {
     if (!line || !out || cap < 16) return false;
     out[0] = '\0';
-    size_t a = 0, b = len;
-    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    size_t a = picco_news__skip_blank(line, 0, len), b = len;
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
                      line[b - 1] == '\r' || line[b - 1] == '\n' ||
-                     line[b - 1] == '\0')) b--;
+                     line[b - 1] == '\0' ||
+                     (b - a >= 2 &&
+                      (unsigned char)line[b - 2] == 0xC2 &&
+                      (unsigned char)line[b - 1] == 0xA0)))
+        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
     while (a < b && line[a] == '#') a++;            /* markdown heading */
-    while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
+    a = picco_news__skip_blank(line, a, b);
     /* "**Foo:**" strips both ends to "Foo:"; "**Foo**:" keeps
      * the colon after the closing **, which the copy below
      * skips so both clean to the plain "Foo:" identity. */
@@ -599,10 +602,12 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
             if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
             if (c != markers[m][i]) same = false;
         }
-        /* Colon/end/bold-close only: "Options trading..." is a
+        /* Colon/end/bold-close only, blanks before the colon
+         * included ("OPTIONS :", "SUGGESTIONS\u00a0:" recorded
+         * as seen headlines): "Options trading..." is a
          * headline, not the marker. */
-        if (same && (b - a == wl || line[a + wl] == ':' ||
-                     line[a + wl] == '*'))
+        size_t j = picco_news__skip_blank(line, a + wl, b);
+        if (same && (j >= b || line[j] == ':' || line[j] == '*'))
             return false;
     }
     size_t n = b - a;
@@ -703,8 +708,7 @@ typedef struct {
 static inline bool picco_news__marker_line(const char *line, size_t len,
                                            const char *word, size_t wl)
 {
-    size_t i = 0;
-    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+    size_t i = picco_news__skip_blank(line, 0, len);
     if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') i += 2;
     if (len - i < wl) return false;
     for (size_t k = 0; k < wl; k++) {
@@ -720,9 +724,14 @@ static inline bool picco_news__marker_line(const char *line, size_t len,
     }
     /* Colon/end/bold-close only: "Options trading surges" is a
      * headline, not the OPTIONS marker (space after the bare
-     * word ate whole batches). */
-    return i >= len || line[i] == ':' || line[i] == '\r' ||
-           (bold_close && (line[i] == ' ' || line[i] == '\t'));
+     * word ate whole batches). Blanks (space/tab/NBSP) may sit
+     * before the colon or trail the bare word, though: an
+     * unrecognized "OPTIONS " / "OPTIONS\u00a0:" tail counted as
+     * a fake article, and "SUGGESTIONS\u00a0:" glued the next
+     * article onto this one. */
+    size_t j = picco_news__skip_blank(line, i, len);
+    if (bold_close && j > i) return true;
+    return j >= len || line[j] == ':' || line[j] == '\r';
 }
 
 static inline uint32_t picco_news__head_hash(const char *line, size_t len)

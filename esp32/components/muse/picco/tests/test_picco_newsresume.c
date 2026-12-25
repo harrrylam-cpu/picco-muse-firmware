@@ -156,6 +156,14 @@ int main(void)
     assert(!picco_news_seen_headline("- a bullet point here", 21,
                                      head, sizeof(head)));
     assert(!picco_news_seen_headline("OPTIONS:", 8, head, sizeof(head)));
+    /* Blanks before the marker colon are still the marker, not a
+     * seen headline; NBSP around a headline cleans off. */
+    assert(!picco_news_seen_headline("OPTIONS :", 9, head, sizeof(head)));
+    assert(!picco_news_seen_headline("SUGGESTIONS\xc2\xa0:", 14,
+                                     head, sizeof(head)));
+    assert(picco_news_seen_headline("\xc2\xa0" "Orcas return\xc2\xa0", 16,
+                                    head, sizeof(head)));
+    assert(strcmp(head, "Orcas return") == 0);
     assert(!picco_news_seen_headline("Options: 1. New items", 21,
                                      head, sizeof(head)));
     assert(!picco_news_seen_headline("SUGGESTIONS: Canada | BC", 24,
@@ -217,6 +225,19 @@ int main(void)
             "Suggestions for winter driving\n- b\n\n"
             "Third story here\n- c\n"
             "OPTIONS:\n1. New items\n") == 3);
+        /* Marker blanks: trailing space / space-or-NBSP before
+         * the colon must not turn the OPTIONS tail into a fake
+         * article or glue the next article past SUGGESTIONS. */
+        assert(picco_news_article_count(
+            "Ferry sailings cancelled today\n- a\n\n"
+            "OPTIONS \n- More local\n") == 1);
+        assert(picco_news_article_count(
+            "Ferry sailings cancelled today\n- a\n\n"
+            "OPTIONS\xc2\xa0:\n- More local\n") == 1);
+        assert(picco_news_article_count(
+            "First story headline here\n- a\n"
+            "SUGGESTIONS\xc2\xa0: Canada\n"
+            "Second story headline\n- b\n") == 2);
         int n = picco_news_merge(out, sizeof(out), fresh, cached, 100, &fi);
         assert(n == 4 && fi == 2);
         assert(strstr(out, "Newest story headline") == out);
