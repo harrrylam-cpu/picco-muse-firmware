@@ -18,6 +18,17 @@ int main(void)
     assert(picco_natural_cmp("p99999999999999999999", "p100000000000000000000") < 0);
     assert(picco_natural_cmp("p18446744073709551616", "p18446744073709551615") > 0);
     assert(picco_natural_cmp("p00018446744073709551616", "p18446744073709551616") > 0);
+    /* Decimal extra pages/chapters sort after their base, before the next
+     * whole number — ".5" must not lose to the ".jpg" extension. */
+    assert(picco_natural_cmp("010.5.jpg", "010.jpg") > 0);
+    assert(picco_natural_cmp("010.jpg", "010.5.jpg") < 0);
+    assert(picco_natural_cmp("010.5.jpg", "011.jpg") < 0);
+    assert(picco_natural_cmp("Chapter 10.5.cbz", "Chapter 10.cbz") > 0);
+    assert(picco_natural_cmp("Chapter 10.5", "Chapter 10") > 0);
+    assert(picco_natural_cmp("010.1.jpg", "010.2.jpg") < 0);  /* parts keep order */
+    assert(picco_natural_cmp("010a.jpg", "010.jpg") > 0);
+    /* A dot not after a number is untouched: "a.5" is not a decimal. */
+    assert(picco_natural_cmp("a.5", "a.jpg") < 0);
     puts("natural ok");
     return 0;
 }

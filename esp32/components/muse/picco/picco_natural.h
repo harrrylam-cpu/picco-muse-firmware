@@ -36,6 +36,17 @@ static inline int picco_natural_cmp(const char *a, const char *b)
             a = ea;
             b = eb;
         } else {
+            /* Decimal extra page/chapter ("010.5.jpg") vs its base
+             * ("010.jpg"): both sides sit on '.', but only one dot is a
+             * decimal point (digit before and after). The decimal side is
+             * the larger number; plain char compare put ".5" before
+             * ".jpg" ('5' < 'j'), reading the extra page first. */
+            if (*a == '.' && *b == '.' && a > oa && b > ob &&
+                isdigit((unsigned char)a[-1]) && isdigit((unsigned char)b[-1])) {
+                int da = isdigit((unsigned char)a[1]);
+                int db = isdigit((unsigned char)b[1]);
+                if (da != db) return da ? 1 : -1;
+            }
             int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
             if (ca != cb) return ca < cb ? -1 : 1;
             a++;
