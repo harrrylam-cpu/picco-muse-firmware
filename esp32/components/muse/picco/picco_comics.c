@@ -450,24 +450,33 @@ static const char *find_ci(const char *s, const char *e, const char *needle)
 
 /* Decode [s,e) into out: CDATA unwrapped, entities decoded, tags
  * optionally stripped, whitespace collapsed. UTF-8 safe via
- * picco_comics_copy_utf8 on the result. */
-static void decode_range(const char *s, const char *e, bool strip_tags,
+ * picco_comics_copy_utf8 on the result. Returns false when the
+ * decoded text did not fit whole (tmp or out): a truncated URL
+ * cuts extensionless and passes feed_img_ok/feed_link_ok, so URL
+ * callers must reject it and try the next candidate; title/date
+ * callers ignore the result and keep the truncated text. */
+static bool decode_range(const char *s, const char *e, bool strip_tags,
                          char *out, size_t cap)
 {
     char tmp[640];
     size_t o = 0;
-    if (!cap) return;
+    bool truncated = false;
+    if (!cap) return false;
     out[0] = '\0';
     while (s < e && o + 8 < sizeof(tmp)) {
         if (e - s >= 9 && strncmp(s, "<![CDATA[", 9) == 0) {
             const char *end = find_ci(s + 9, e, "]]>");
             if (!end) end = e;
-            for (const char *p = s + 9; p < end && o + 1 < sizeof(tmp); p++) {
+            const char *p = s + 9;
+            for (; p < end && o + 1 < sizeof(tmp); p++) {
                 char c = *p;
                 if (c == '\r' || c == '\n' || c == '\t') c = ' ';
                 if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
                 tmp[o++] = c;
             }
+            for (; p < end; p++)
+                if (*p != ' ' && *p != '\r' && *p != '\n' && *p != '\t')
+                    truncated = true;
             s = end < e ? end + 3 : e;
             continue;
         }
@@ -540,14 +549,22 @@ static void decode_range(const char *s, const char *e, bool strip_tags,
         if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
         tmp[o++] = c;
     }
+    /* Loop stopped on tmp full with input left: truncated unless
+     * only collapsible whitespace remained. */
+    for (; s < e; s++)
+        if (*s != ' ' && *s != '\r' && *s != '\n' && *s != '\t')
+            truncated = true;
     while (o && tmp[o - 1] == ' ') o--;
     tmp[o] = '\0';
+    if (o >= cap) truncated = true;
     picco_comics_copy_utf8(out, cap, tmp);
+    return !truncated;
 }
 
-/* Text of <tag>...</tag> inside [s,e); false when absent. */
+/* Text of <tag>...</tag> inside [s,e); false when absent.
+ * *trunc (when non-NULL) reports decode_range truncation. */
 static bool tag_text(const char *s, const char *e, const char *tag,
-                     char *out, size_t cap)
+                     char *out, size_t cap, bool *trunc)
 {
     char open[40], close[40];
     snprintf(open, sizeof(open), "<%s", tag);
@@ -559,20 +576,24 @@ static bool tag_text(const char *s, const char *e, const char *tag,
             after == '\n' || after == '/') break;
         p++;
     }
+    if (trunc) *trunc = false;
     if (!p) return false;
     const char *gt = memchr(p, '>', (size_t)(e - p));
     if (!gt) return false;
     if (gt > p && gt[-1] == '/') { if (cap) out[0] = '\0'; return true; }
     const char *end = find_ci(gt + 1, e, close);
     if (!end) end = e;
-    decode_range(gt + 1, end, true, out, cap);
+    bool whole = decode_range(gt + 1, end, true, out, cap);
+    if (trunc) *trunc = !whole;
     return true;
 }
 
-/* Attribute name="value" (either quote, entity-decoded) in [s,e). */
+/* Attribute name="value" (either quote, entity-decoded) in [s,e).
+ * *trunc (when non-NULL) reports decode_range truncation. */
 static bool attr_value(const char *s, const char *e, const char *name,
-                       char *out, size_t cap)
+                       char *out, size_t cap, bool *trunc)
 {
+    if (trunc) *trunc = false;
     const char *p = s;
     size_t n = strlen(name);
     while ((p = find_ci(p, e, name)) != NULL) {
@@ -588,13 +609,15 @@ static bool attr_value(const char *s, const char *e, const char *name,
                 char quote = *q++;
                 const char *end = memchr(q, quote, (size_t)(e - q));
                 if (!end) end = e;
-                decode_range(q, end, false, out, cap);
+                bool whole = decode_range(q, end, false, out, cap);
+                if (trunc) *trunc = !whole;
                 return out[0] != '\0';
             }
             const char *end = q;
             while (end < e && *end != ' ' && *end != '>' && *end != '\t')
                 end++;
-            decode_range(q, end, false, out, cap);
+            bool whole = decode_range(q, end, false, out, cap);
+            if (trunc) *trunc = !whole;
             return out[0] != '\0';
         }
         p += n;
@@ -869,7 +892,8 @@ static bool feed_img_from(const char *s, const char *e,
         while ((p = find_ci(p, e, tags[i])) != NULL) {
             const char *gt = memchr(p, '>', (size_t)(e - p));
             if (!gt) break;
-            if (attr_value(p, gt, "url", out, cap)) {
+            bool trunc;
+            if (attr_value(p, gt, "url", out, cap, &trunc) && !trunc) {
                 picco_comics_img_url_fix(out, cap);
                 if (feed_img_ok(out)) return true;
             }
@@ -926,7 +950,7 @@ static bool feed_img_from(const char *s, const char *e,
                        !ci_starts(end, "&lt;"))
                     end++;
             }
-            decode_range(v, end, false, out, cap);
+            if (!decode_range(v, end, false, out, cap)) continue;
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
         }
@@ -983,7 +1007,7 @@ static bool feed_img_from(const char *s, const char *e,
             /* A token that cannot fit whole would truncate to an
              * extensionless URL feed_img_ok accepts; skip it. */
             if (tok == v || (size_t)(tok - v) >= cap) continue;
-            decode_range(v, tok, false, out, cap);
+            if (!decode_range(v, tok, false, out, cap)) continue;
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
         }
@@ -1027,27 +1051,36 @@ int picco_comics_feed_parse(const char *xml,
         if (!end) end = e;
         picco_comic_feed_item_t *it = &items[count];
         memset(it, 0, sizeof(*it));
-        tag_text(gt + 1, end, "title", it->title, sizeof(it->title));
+        tag_text(gt + 1, end, "title", it->title, sizeof(it->title),
+                 NULL);
         /* Explosm: "Comic for 2026.12.18 - Wise Men 2" -> "Wise Men 2". */
         if (strncmp(it->title, "Comic for ", 10) == 0) {
             char *dash = strstr(it->title, " - ");
             if (dash && dash < it->title + 24)
                 memmove(it->title, dash + 3, strlen(dash + 3) + 1);
         }
-        if (!tag_text(gt + 1, end, "link", it->link, sizeof(it->link)) ||
-            !it->link[0]) {
-            /* Atom: <link href="..."/> (skip rel="self"). */
+        bool link_trunc;
+        if (!tag_text(gt + 1, end, "link", it->link, sizeof(it->link),
+                      &link_trunc) ||
+            !it->link[0] || link_trunc) {
+            /* Atom: <link href="..."/> (skip rel="self"). A
+             * truncated href is rejected whole, next alternate
+             * tried, like the RSS link above. */
             const char *lp = gt + 1;
             it->link[0] = '\0';
             while ((lp = find_ci(lp, end, "<link")) != NULL) {
                 const char *lgt = memchr(lp, '>', (size_t)(end - lp));
                 if (!lgt) break;
                 char rel[24];
-                if (!attr_value(lp, lgt, "rel", rel, sizeof(rel)) ||
+                if (!attr_value(lp, lgt, "rel", rel, sizeof(rel),
+                                NULL) ||
                     strcmp(rel, "alternate") == 0) {
+                    bool href_trunc;
                     if (attr_value(lp, lgt, "href", it->link,
-                                   sizeof(it->link)))
+                                   sizeof(it->link), &href_trunc) &&
+                        !href_trunc)
                         break;
+                    it->link[0] = '\0';
                 }
                 lp = lgt + 1;
             }
@@ -1056,13 +1089,16 @@ int picco_comics_feed_parse(const char *xml,
         if (it->link[0] && !feed_link_ok(it->link))
             it->link[0] = '\0';
         char date[64] = {0};
-        if (!tag_text(gt + 1, end, "pubDate", date, sizeof(date)) ||
+        if (!tag_text(gt + 1, end, "pubDate", date, sizeof(date),
+                      NULL) ||
             !date[0])
-            if (!tag_text(gt + 1, end, "dc:date", date, sizeof(date)) ||
+            if (!tag_text(gt + 1, end, "dc:date", date, sizeof(date),
+                          NULL) ||
                 !date[0])
                 if (!tag_text(gt + 1, end, "published", date,
-                              sizeof(date)) || !date[0])
-                    tag_text(gt + 1, end, "updated", date, sizeof(date));
+                              sizeof(date), NULL) || !date[0])
+                    tag_text(gt + 1, end, "updated", date,
+                             sizeof(date), NULL);
         parse_feed_date(date, &it->year, &it->month, &it->day);
         feed_img_from(gt + 1, end, it->img, sizeof(it->img));
         p = end < e ? end + strlen(close_tag) : e;
@@ -1095,7 +1131,9 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             while (ts > html && p - ts < 400 && ts[-1] != '<') ts--;
             const char *te = memchr(p, '>', (size_t)(e - p));
             if (!te) break;
-            if (attr_value(ts, te, "content", out, cap)) {
+            bool trunc;
+            if (attr_value(ts, te, "content", out, cap, &trunc) &&
+                !trunc) {
                 picco_comics_img_url_fix(out, cap);
                 if (feed_img_ok(out)) return true;
             }
@@ -1114,7 +1152,9 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
         if (!te) break;
         static const char *attrs[] = { "src", "data-src" };
         for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
-            if (attr_value(ts, te, attrs[i], out, cap)) {
+            bool trunc;
+            if (attr_value(ts, te, attrs[i], out, cap, &trunc) &&
+                !trunc) {
                 picco_comics_img_url_fix(out, cap);
                 if (feed_img_ok(out)) return true;
             }

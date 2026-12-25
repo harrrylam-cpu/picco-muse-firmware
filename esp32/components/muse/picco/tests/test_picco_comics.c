@@ -478,6 +478,83 @@ int main(void)
         CHECK(strstr(items[0].img, "strip.jpg") != NULL);
         CHECK(strstr(items[1].img, "y.png") != NULL);
     }
+    {   /* A signed-CDN URL longer than img[320]/link[224] must be
+         * rejected whole, never truncated: the cut lands
+         * extensionless, feed_img_ok/feed_link_ok accept it, it
+         * shadows the next candidate / og fallback and the broken
+         * URL negative-caches. Titles still truncate freely. */
+        char pad[340];
+        memset(pad, 'a', sizeof(pad) - 1);
+        pad[sizeof(pad) - 1] = '\0';
+        char feed[4096];
+        picco_comic_feed_item_t items[4];
+        /* Long enclosure falls through to the thumbnail. */
+        snprintf(feed, sizeof(feed),
+                 "<rss><channel><item><title>X</title>"
+                 "<link>https://example.com/x</link>"
+                 "<enclosure url=\"https://cdn.example.com/%s.jpg?sig=1\"/>"
+                 "<media:thumbnail url=\"https://cdn.example.com/thumb.jpg\"/>"
+                 "</item></channel></rss>", pad);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(strstr(items[0].img, "thumb.jpg") != NULL);
+        /* Long img src falls through to data-src in the same tag. */
+        snprintf(feed, sizeof(feed),
+                 "<rss><channel><item><title>X</title>"
+                 "<link>https://example.com/x</link>"
+                 "<description><![CDATA[<img src=\"https://cdn.example.com/%s.jpg?sig=1\""
+                 " data-src=\"https://cdn.example.com/real.jpg\">]]></description>"
+                 "</item></channel></rss>", pad);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(strstr(items[0].img, "real.jpg") != NULL);
+        /* Long og:image falls through to twitter:image. */
+        char html[2048], url[320];
+        snprintf(html, sizeof(html),
+                 "<meta property=\"og:image\" content=\"https://cdn.example.com/%s.jpg?sig=1\">"
+                 "<meta name=\"twitter:image\" content=\"https://cdn.example.com/tw.jpg\">",
+                 pad);
+        CHECK(picco_comics_og_image(html, url, sizeof(url)));
+        CHECK(strstr(url, "tw.jpg") != NULL);
+        /* Long RSS link: item stands on its image, link cleared;
+         * long link alone drops the item. */
+        snprintf(feed, sizeof(feed),
+                 "<rss><channel>"
+                 "<item><title>WithImg</title>"
+                 "<link>https://example.com/%s</link>"
+                 "<enclosure url=\"https://example.com/1.png\"/></item>"
+                 "<item><title>LinkOnly</title>"
+                 "<link>https://example.com/%s</link></item>"
+                 "</channel></rss>", pad, pad);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(strcmp(items[0].title, "WithImg") == 0);
+        CHECK(items[0].link[0] == '\0' && items[0].img[0]);
+        /* Long Atom href falls through to the next alternate. */
+        snprintf(feed, sizeof(feed),
+                 "<feed><entry><title>A</title>"
+                 "<link rel=\"alternate\" href=\"https://example.com/%s\"/>"
+                 "<link rel=\"alternate\" href=\"https://example.com/a\"/>"
+                 "</entry></feed>", pad);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(strcmp(items[0].link, "https://example.com/a") == 0);
+        /* Exactly-fitting img URL (319 chars) is kept whole. */
+        char fit[300];
+        memset(fit, 'b', sizeof(fit) - 1);
+        fit[sizeof(fit) - 1] = '\0';   /* 24 + 291 + 4 = 319 */
+        fit[291] = '\0';
+        snprintf(feed, sizeof(feed),
+                 "<rss><channel><item><title>X</title>"
+                 "<link>https://example.com/x</link>"
+                 "<enclosure url=\"https://cdn.example.com/%s.jpg\"/>"
+                 "</item></channel></rss>", fit);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(strlen(items[0].img) == 319);
+        /* Long title truncates, item kept. */
+        snprintf(feed, sizeof(feed),
+                 "<rss><channel><item><title>%s</title>"
+                 "<link>https://example.com/x</link></item>"
+                 "</channel></rss>", pad);
+        CHECK(picco_comics_feed_parse(feed, items, 4) == 1);
+        CHECK(items[0].title[0] == 'a');
+    }
     /* .bad reasons must survive read_bad's legacy-poison purge:
      * a fresh "didn't decode" verdict is stored canonically, or
      * the negative cache erases itself and every revisit
