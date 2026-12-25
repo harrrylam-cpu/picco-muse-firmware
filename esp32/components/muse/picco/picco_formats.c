@@ -1260,10 +1260,19 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
         for (int m = 0; m < s->mcount; ++m) {
             if (strcmp(s->man[m].id, idref) != 0) continue;
             matched = true;
+            /* Image spine item by media-type, or by extension when
+             * the producer omitted/wronged the type: a WebP/GIF page
+             * with no media-type fell into the HTML path and became
+             * a junk chapter ("RIFF"/"GIF89a") instead of the named
+             * placeholder. Fragment/query stripped first, as in
+             * join_path. */
+            char href_ext[256];
+            strlcpy(href_ext, s->man[m].href, sizeof(href_ext));
+            char *href_cut = strpbrk(href_ext, "#?");
+            if (href_cut) *href_cut = '\0';
             if (strncasecmp(s->man[m].type, "image/", 6) == 0 ||
-                has_ext(s->man[m].href, ".jpg") || has_ext(s->man[m].href, ".jpeg") ||
-                has_ext(s->man[m].href, ".jfif") || has_ext(s->man[m].href, ".jpe") ||
-                has_ext(s->man[m].href, ".png")) {
+                picco_manga_page_ext(href_ext) ||
+                has_ext(href_ext, ".svg")) {
                 /* Fixed-layout (manga) EPUB: the spine item IS the page. */
                 strlcpy(t.chap_dir, s->opf_dir, sizeof(t.chap_dir));
                 fputc('\f', out);

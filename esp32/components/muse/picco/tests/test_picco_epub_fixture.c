@@ -537,6 +537,57 @@ int main(void)
         free(text);
     }
 
+    /* Fixed-layout pages whose producer omitted media-type: a
+     * WebP/GIF spine item fell into the HTML path and became a
+     * junk chapter ("RIFF"/"GIF89a") instead of holding its place
+     * as the named placeholder. */
+    {
+        static const char *iopf =
+            "<?xml version=\"1.0\"?><package><manifest>"
+            "<item id=\"i1\" href=\"i1.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "<item id=\"p1\" href=\"page1.webp\"/>"
+            "<item id=\"p2\" href=\"page2.gif#frag\"/>"
+            "<item id=\"i2\" href=\"i2.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "</manifest><spine>"
+            "<itemref idref=\"i1\"/><itemref idref=\"p1\"/>"
+            "<itemref idref=\"p2\"/><itemref idref=\"i2\"/>"
+            "</spine></package>";
+        entry_t ients[] = {
+            {"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml",
+             "<?xml version=\"1.0\"?><container><rootfiles>"
+             "<rootfile full-path=\"OEBPS/content.opf\" "
+             "media-type=\"application/oebps-package+xml\"/>"
+             "</rootfiles></container>"},
+            {"OEBPS/content.opf", iopf},
+            {"OEBPS/i1.xhtml", "<html><body><p>IMGSPINEONE</p></body></html>"},
+            {"OEBPS/page1.webp", "RIFFxxxxWEBPVP8 junk"},
+            {"OEBPS/page2.gif", "GIF89a junk"},
+            {"OEBPS/i2.xhtml", "<html><body><p>IMGSPINETWO</p></body></html>"},
+        };
+        write_zip(ROOT "/imgspine.epub", ients, 7);
+        s_stop = false;
+        assert(picco_fmt_open_cache(ROOT "/imgspine.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(picco_fmt_convert_rest(ROOT "/imgspine.epub", &s_stop, false,
+                                      NULL, NULL) == ESP_OK);
+        assert(picco_fmt_prog_info(ROOT "/imgspine.epub", &info, cache,
+                                   sizeof(cache)));
+        assert(info.complete);
+        text = read_all(cache, &tlen);
+        assert(count_sub(text, "IMGSPINEONE") == 1);
+        assert(count_sub(text, "IMGSPINETWO") == 1);
+        assert(count_sub(text, "[Page image couldn't be shown: "
+                               "page1.webp]") == 1);
+        assert(count_sub(text, "[Page image couldn't be shown: "
+                               "page2.gif#frag]") == 1);
+        assert(count_sub(text, "RIFF") == 0);
+        assert(count_sub(text, "GIF89a") == 0);
+        free(text);
+    }
+
     puts("all epub fixture tests passed");
     return 0;
 }
