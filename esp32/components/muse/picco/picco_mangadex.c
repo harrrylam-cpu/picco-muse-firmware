@@ -369,6 +369,58 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
     return n;
 }
 
+/* Invisible-blank sequence at p: length in bytes, or 0. *space is
+ * set when it reads as a space (NBSP, narrow NBSP) rather than
+ * dropping (ZWSP, BOM, word joiner, soft hyphen). ZWNJ/ZWJ are not
+ * blanks. p[2] is read only when p[1] matched, so a sequence cut
+ * off by the NUL is never read past. */
+static size_t md_invisible_len(const unsigned char *p, bool *space)
+{
+    *space = false;
+    if (p[0] == 0xC2 && p[1] == 0xA0) { *space = true; return 2; }
+    if (p[0] == 0xC2 && p[1] == 0xAD) return 2;
+    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0xAF) {
+        *space = true;
+        return 3;
+    }
+    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) return 3;
+    if (p[0] == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) return 3;
+    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
+    return 0;
+}
+
+void picco_md_clean_str(char *s)
+{
+    if (!s) return;
+    unsigned char *r = (unsigned char *)s, *w = r;
+    while (*r) {
+        bool space;
+        size_t len = md_invisible_len(r, &space);
+        if (len) {
+            if (space) *w++ = ' ';
+            r += len;
+        } else {
+            *w++ = *r++;
+        }
+    }
+    *w = '\0';
+}
+
+bool picco_md_str_usable(const char *s)
+{
+    if (!s) return false;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        bool space;
+        size_t len = md_invisible_len(p, &space);
+        if (len) { p += len; continue; }
+        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+            return true;
+        p++;
+    }
+    return false;
+}
+
 bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
                              char *out, size_t cap)
 {
@@ -1256,15 +1308,15 @@ static void md_copy_str(char *dst, size_t cap, const cJSON *v)
         if (lead < 0x80) dst[i] = '\0';
         else if (!want || n - (i - 1) != want) dst[i - 1] = '\0';
     }
+    /* Invisible blanks in titles/groups draw as tofu; NBSP in a
+     * chapter/volume string also breaks its numeric parse. */
+    picco_md_clean_str(dst);
 }
 
 static bool md_usable_str(const cJSON *v)
 {
     if (!cJSON_IsString(v) || !v->valuestring) return false;
-    for (const char *t = v->valuestring; *t; t++)
-        if (*t != ' ' && *t != '\t' && *t != '\n' && *t != '\r')
-            return true;
-    return false;
+    return picco_md_str_usable(v->valuestring);
 }
 
 /* Localized map: prefer en, then ja-ro, then first usable entry.

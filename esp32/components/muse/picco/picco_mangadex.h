@@ -54,6 +54,16 @@ void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count);
  * (falls back to "Unknown"). UTF-8 bytes pass through. Returns length. */
 size_t picco_md_safe_name(const char *in, char *out, size_t cap);
 
+/* Display strings from the API (series/chapter titles, group,
+ * status): normalize invisible blanks in place — NBSP and narrow
+ * NBSP read as a space, ZWSP/BOM/word-joiner/soft-hyphen drop,
+ * ZWNJ/ZWJ keep their joining behaviour. Without this they draw
+ * as tofu and a ZWSP-only title shadows the real localized one. */
+void picco_md_clean_str(char *s);
+/* True when s carries anything visible: not empty, not only
+ * whitespace, and not only invisible blanks (see above). */
+bool picco_md_str_usable(const char *s);
+
 /* Chapter folder name the library parser understands, e.g.
  * "Vol.01 Ch.0001 (en) [Box]" / "Ch.0010.50 (en)" / "Oneshot (en) [Box]".
  * A non-empty non-numeric chapter keeps its name ("Ch.extra (en) [Box]")

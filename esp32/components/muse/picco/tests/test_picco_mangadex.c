@@ -548,6 +548,31 @@ int main(void)
     CHECK(picco_md_login_needed(true, false));
     CHECK(!picco_md_login_needed(true, true));
 
+    /* Invisible blanks in API display strings: NBSP/narrow NBSP read
+     * as a space, ZWSP/BOM/word-joiner/soft-hyphen drop, ZWNJ/ZWJ
+     * keep. A title of only invisible blanks is not usable, so it
+     * cannot shadow the real localized/alt title. */
+    {
+        char t1[] = "Foo\xC2\xA0" "Bar";          /* NBSP */
+        char t2[] = "Foo\xE2\x80\xAF" "Bar";      /* narrow NBSP */
+        char t3[] = "\xEF\xBB\xBF" "Foo\xE2\x80\x8B" "Bar\xE2\x81\xA0";
+        char t4[] = "Foo\xC2\xAD" "Bar";          /* soft hyphen */
+        char t5[] = "a\xE2\x80\x8C" "b\xE2\x80\x8D" "c"; /* ZWNJ/ZWJ */
+        picco_md_clean_str(t1); CHECK(strcmp(t1, "Foo Bar") == 0);
+        picco_md_clean_str(t2); CHECK(strcmp(t2, "Foo Bar") == 0);
+        picco_md_clean_str(t3); CHECK(strcmp(t3, "FooBar") == 0);
+        picco_md_clean_str(t4); CHECK(strcmp(t4, "FooBar") == 0);
+        picco_md_clean_str(t5);
+        CHECK(strcmp(t5, "a\xE2\x80\x8C" "b\xE2\x80\x8D" "c") == 0);
+        CHECK(!picco_md_str_usable("\xE2\x80\x8B"));       /* ZWSP only */
+        CHECK(!picco_md_str_usable("\xC2\xA0 \t"));        /* NBSP+space */
+        CHECK(!picco_md_str_usable("\xEF\xBB\xBF"));       /* BOM only */
+        CHECK(!picco_md_str_usable(""));
+        CHECK(!picco_md_str_usable(NULL));
+        CHECK(picco_md_str_usable("\xE2\x80\x8B" "x"));
+        CHECK(picco_md_str_usable("x"));
+    }
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }
