@@ -663,15 +663,24 @@ int main(void)
             "\"author\":\"ben\"},"
             "{\"text\":\"#hashtag and C# rocks --- really `oops\","
             "\"author\":\"cy\"},"
-            "{\"text\":\"``a ` b`` end\",\"author\":\"dee\"}]}";
+            "{\"text\":\"``a ` b`` end\",\"author\":\"dee\"},"
+            "{\"text\":\"Big Title\\n===\\n\\nIt worked.\","
+            "\"author\":\"eli\"},"
+            "{\"text\":\"2 + 2\\n== 4 and\\n\\n===\\n\\ndivider\","
+            "\"author\":\"fay\"}]}";
         cn = picco_reddit_parse_gas_comments(BLOCK, top, 8);
-        CHECK(cn == 4);
+        CHECK(cn == 6);
         CHECK(strcmp(top[0].text,
                      "Update\n\nIt worked.\n\nUse make test now") == 0);
         CHECK(strcmp(top[1].text, "int x = 1;\nafter") == 0);
         CHECK(strcmp(top[2].text,
                      "#hashtag and C# rocks --- really `oops") == 0);
         CHECK(strcmp(top[3].text, "a ` b end") == 0);
+        /* Setext === underline drops like the --- form; an
+         * equation line and a standalone === divider stay. */
+        CHECK(strcmp(top[4].text, "Big Title\n\nIt worked.") == 0);
+        CHECK(strcmp(top[5].text,
+                     "2 + 2\n== 4 and\n\n===\n\ndivider") == 0);
     }
 
     /* Markdown tables: the separator row drops and cell pipes

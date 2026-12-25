@@ -731,6 +731,26 @@ static bool strip_links(char *text)
                     continue;
                 }
             }
+            /* Setext heading underline (Title / ===): syntax
+             * like the --- form the rule branch below drops.
+             * Only under a non-blank line and only a pure run
+             * of '=', so an equation ("== 4") and a standalone
+             * === divider stay as typed. */
+            if (*q == '=' && p > text) {
+                const char *r = q;
+                while (*r == '=') r++;
+                const char *e = r;
+                while (*e == ' ' || *e == '\t') e++;
+                bool prev_text = false;
+                for (const char *b = p - 1; b > text && b[-1] != '\n';
+                     b--)
+                    if (b[-1] != ' ' && b[-1] != '\t') prev_text = true;
+                if (r - q >= 2 && prev_text &&
+                    (*e == '\n' || !*e)) {
+                    p = *e ? e + 1 : e;
+                    continue;
+                }
+            }
             if (*q == '-' || *q == '*' || *q == '_') {
                 char c = *q;
                 int n = 0;
