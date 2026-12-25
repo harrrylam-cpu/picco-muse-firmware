@@ -601,7 +601,30 @@ static bool strip_links(char *text)
     static char out[sizeof(((picco_reddit_comment_t *)0)->text)];
     size_t o = 0;
     const char *p = text;
+    int spoiler = 0;
     while (*p && o + 1 < sizeof(out)) {
+        /* Spoiler >!...!<: no tap-to-reveal on ePaper, so keep
+         * the words and drop the markers. Depth-tracked so an
+         * unmatched !< in ordinary text stays as typed. */
+        if (p[0] == '>' && p[1] == '!') {
+            spoiler++;
+            p += 2;
+            continue;
+        }
+        if (spoiler > 0 && p[0] == '!' && p[1] == '<') {
+            spoiler--;
+            p += 2;
+            continue;
+        }
+        /* Backslash escape of punctuation (\[sic\], 50\%): the
+         * backslash is syntax, and \[ must not open a link. A
+         * backslash before a letter (paths, \n in code) stays. */
+        if (p[0] == '\\' && p[1] &&
+            strchr("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", p[1])) {
+            out[o++] = p[1];
+            p += 2;
+            continue;
+        }
         if ((p[0] == '!' && p[1] == '[') || p[0] == '[') {
             bool img = p[0] == '!';
             const char *open = img ? p + 1 : p;

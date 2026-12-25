@@ -521,6 +521,26 @@ int main(void)
         CHECK(strcmp(top[2].text, "Guide first") == 0);
     }
 
+    /* Spoiler markers and backslash escapes are markdown syntax,
+     * not words: >!...!< keeps its text without the markers (no
+     * tap-to-reveal on ePaper), \[sic\] loses the backslashes, and
+     * an unmatched !< stays as typed. */
+    {
+        static const char *SPOILER =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"The killer is >!the butler!< obviously\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"Use \\\\[sic\\\\] here, 50\\\\% off\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"a!<b stays\",\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(SPOILER, top, 8);
+        CHECK(cn == 3);
+        CHECK(strcmp(top[0].text,
+                     "The killer is the butler obviously") == 0);
+        CHECK(strcmp(top[1].text, "Use [sic] here, 50% off") == 0);
+        CHECK(strcmp(top[2].text, "a!<b stays") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
