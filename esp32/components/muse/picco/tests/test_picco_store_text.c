@@ -153,6 +153,22 @@ int main(void)
     picco_weather_series_actual(hr_norm, 4, &amn, &amx);
     CHECK(amn == 5 && amx == 12);
 
+    /* Hourly title names the hours actually plotted: Code.gs
+     * truncates at the first null temp, so a 6-point series used
+     * to be titled "Next 24h" over a full-width stretched curve. */
+    char ht[64];
+    picco_weather_hourly_title(ht, sizeof(ht), 0, 24, 5, 12);
+    CHECK(strcmp(ht, "Next 24h temp / rain %  5C .. 12C") == 0);
+    picco_weather_hourly_title(ht, sizeof(ht), 0, 6, 5, 12);
+    CHECK(strcmp(ht, "Next 6h temp / rain %  5C .. 12C") == 0);
+    picco_weather_hourly_title(ht, sizeof(ht), -1, 6, -3, 1);
+    CHECK(strcmp(ht, "Next 6h temp / rain %  -3C .. 1C") == 0);
+    picco_weather_hourly_title(ht, sizeof(ht), 2, 6, 5, 12);
+    CHECK(strcmp(ht, "Saved hourly temp / rain %  5C .. 12C") == 0);
+    picco_weather_hourly_title(ht, sizeof(ht), 0, 99, 5, 12);
+    CHECK(strcmp(ht, "Next 24h temp / rain %  5C .. 12C") == 0);
+    picco_weather_hourly_title(NULL, 0, 0, 6, 5, 12);   /* no crash */
+
     /* Weather preload freshness: future mtime must not read as
      * fresh (fast-clock write suppressed preload for hours). */
     CHECK(picco_weather_preload_due(1800000000LL, 0, false));

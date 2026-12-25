@@ -3,6 +3,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The Apps Script weather action answers HTTP 200 even when it
@@ -299,6 +300,26 @@ static inline const char *picco_weather_snark(const char *text)
     if (fog) return "dash says: fog. Very moody, very BC.";
     if (clear) return "dash says: sun?! Take the Picco outside.";
     return "dash says: grey again. Perfect reading weather.";
+}
+
+/* Hourly graph title. Code.gs truncates the series at the first
+ * null temperature, so nh can be well under 24; the old inline
+ * title still said "Next 24h" while the curve stretched those
+ * few hours across the full graph width. Name the hours actually
+ * plotted (the daily title already names its day count). */
+static inline void picco_weather_hourly_title(char *buf, size_t cap,
+                                              int age, int nh,
+                                              int lmin, int lmax)
+{
+    if (!buf || cap == 0) return;
+    if (nh < 0) nh = 0;
+    if (nh > 24) nh = 24;
+    if (age >= 1)
+        snprintf(buf, cap, "Saved hourly temp / rain %%  %dC .. %dC",
+                 lmin, lmax);
+    else
+        snprintf(buf, cap, "Next %dh temp / rain %%  %dC .. %dC",
+                 nh, lmin, lmax);
 }
 
 /* Weather graph stack offsets from the divider (wy). The hourly

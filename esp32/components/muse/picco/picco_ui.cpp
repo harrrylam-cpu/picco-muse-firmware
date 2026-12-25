@@ -12067,10 +12067,8 @@ static void render_app(Screen &screen)
                 /* Range rides on the title line: under the graph
                  * it collided with the 14-day title 6px below. */
                 char htitle[64];
-                snprintf(htitle, sizeof(htitle), "%s  %dC .. %dC",
-                         wx_age >= 1 ? "Saved hourly temp / rain %"
-                                     : "Next 24h temp / rain %",
-                         lmin, lmax);
+                picco_weather_hourly_title(htitle, sizeof(htitle),
+                                           wx_age, nh, lmin, lmax);
                 draw_text(18, wy + PICCO_WX_HOURLY_TITLE_DY, FONT_M14,
                           htitle, Color::DarkGray);
                 /* precip bars */
