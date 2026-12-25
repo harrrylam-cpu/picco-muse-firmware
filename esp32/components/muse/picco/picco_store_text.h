@@ -183,6 +183,27 @@ static inline void picco_weather_daily_range(const int *hi, const int *lo,
     if (mx - mn < 4) { mx += 2; mn -= 2; }
     *dmin = mn; *dmax = mx;
 }
+/* One day's hi/lo bar inside its row [top, top+gh]: at least 4px
+ * tall, never past the baseline. The old inline min-height bump
+ * (y2 = y1 + 4) pushed a coldest-day bar 4px below the baseline
+ * into the selected-day marker; an inverted hi<lo payload drew
+ * from the wrong end. Clamp values to the graph range first. */
+static inline void picco_weather_daily_bar(int hi, int lo,
+                                           int dmin, int dmax,
+                                           int top, int gh,
+                                           int *y1, int *y2)
+{
+    if (hi < lo) { int t = hi; hi = lo; lo = t; }
+    if (hi > dmax) hi = dmax;
+    if (lo < dmin) lo = dmin;
+    int a = top + gh - (hi - dmin) * gh / (dmax - dmin);
+    int b = top + gh - (lo - dmin) * gh / (dmax - dmin);
+    if (b - a < 4) {
+        b = a + 4;
+        if (b > top + gh) { b = top + gh; a = b - 4; }
+    }
+    *y1 = a; *y2 = b;
+}
 /* Relative label for forecast row `row` (0=DATE day) at `age`:
  * writes Today/Tomorrow/Yesterday/weekday into buf. */
 static inline void picco_weather_row_label(char *buf, size_t cap, int date_ymd, int age, int row)

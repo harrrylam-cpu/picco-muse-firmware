@@ -12123,9 +12123,9 @@ static void render_app(Screen &screen)
                 int bw = gw / per;
                 for (int i = 0; i < nd; i++) {
                     int top = i < per ? gy : row2;
-                    int y1 = top + gh - (daily_hi[i] - dmin) * gh / (dmax - dmin);
-                    int y2 = top + gh - (daily_lo[i] - dmin) * gh / (dmax - dmin);
-                    if (y2 - y1 < 4) y2 = y1 + 4;
+                    int y1, y2;
+                    picco_weather_daily_bar(daily_hi[i], daily_lo[i],
+                                            dmin, dmax, top, gh, &y1, &y2);
                     t.fill(Rect{(int16_t)(gx + (i % per) * bw + 3), (int16_t)y1,
                                 (int16_t)(bw - 6), (int16_t)(y2 - y1)},
                            Paint::solid(i == 0 ? Color::Black : Color::DarkGray));

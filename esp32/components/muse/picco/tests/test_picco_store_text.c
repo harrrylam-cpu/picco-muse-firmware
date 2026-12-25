@@ -110,6 +110,24 @@ int main(void)
     picco_weather_daily_range(hi_i, lo_i, 4, &dmn, &dmx);
     CHECK(dmx - dmn >= 4 && dmn <= 0 && dmx >= 4);
 
+    /* Daily bar geometry stays inside its row: the min-height
+     * bump used to push a coldest-day bar 4px below the baseline
+     * into the selected-day marker (and an inverted hi<lo day
+     * drew from the wrong end). */
+    int by1, by2;
+    picco_weather_daily_bar(0, 0, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 218 && by2 == 222);
+    picco_weather_daily_bar(10, 10, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 192 && by2 == 196);
+    picco_weather_daily_bar(10, 0, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 192 && by2 == 222);
+    picco_weather_daily_bar(0, 10, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 192 && by2 == 222);
+    picco_weather_daily_bar(5, 5, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 207 && by2 == 211);
+    picco_weather_daily_bar(99, -99, 0, 10, 192, 30, &by1, &by2);
+    CHECK(by1 == 192 && by2 == 222);
+
     /* Printed range labels use actual extremes, never the widened
      * graph bounds: flat 7C labelled "5C .. 9C", 7..8C "5C .. 10C". */
     int amn, amx;
