@@ -560,6 +560,36 @@ int main(void)
         assert(picco_news_topic_at(arch5, 3) == PICCO_NEWS_TOPIC_WORLD);
         assert(picco_news_topic_at(arch5, 4) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch5, 5) == PICCO_NEWS_TOPIC_CANADA);
+
+        /* Suffix/prefix lookalikes and more same-name places:
+         * Victorian (not Victoria), Mangaluru (not manga),
+         * Halifax England, Ontario California, GMC Yukon (the
+         * SUV) must not lane Canada/Manga; the real senses do. */
+        const char *arch6 =
+            "Victorian terrace prices surge in London\n- a\n- b\n\n"
+            "Victorian-era shipwreck found off the coast\n- a\n- b\n\n"
+            "Mangaluru port expansion approved by cabinet\n- a\n- b\n\n"
+            "Halifax, England, mill fire evacuates street\n- a\n- b\n\n"
+            "Ontario, California, warehouse fire contained\n- a\n- b\n\n"
+            "GMC Yukon recall covers brake fault\n- a\n- b\n\n"
+            "Victoria council approves new housing plan\n- a\n- b\n\n"
+            "New manga volume tops sales chart\n- a\n- b\n\n"
+            "Halifax council approves harbour plan\n- a\n- b\n\n"
+            "Ontario budget tabled at legislature\n- a\n- b\n\n"
+            "Yukon wildfire smoke drifts south\n- a\n- b\n\n"
+            "Mangaka interview draws huge crowd\n- a\n- b\n";
+        assert(picco_news_topic_at(arch6, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 1) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 2) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 3) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 4) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 5) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch6, 6) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch6, 7) == PICCO_NEWS_TOPIC_MANGA);
+        assert(picco_news_topic_at(arch6, 8) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch6, 9) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch6, 10) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch6, 11) == PICCO_NEWS_TOPIC_MANGA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,

@@ -1329,13 +1329,19 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
     bool is_berserk = wl == 7 && word[0] == 'b' && word[1] == 'e';
     bool is_one_piece = wl == 9 && word[0] == 'o' && word[3] == ' ';
     bool is_victoria = wl == 8 && word[0] == 'v' && word[1] == 'i';
+    bool is_manga = wl == 5 && word[0] == 'm' && word[1] == 'a';
+    bool is_yukon = wl == 5 && word[0] == 'y' && word[1] == 'u';
     /* Same-name foreign places: Richmond VA, Surrey England,
-     * Victoria Australia, Langley (CIA) laned Canada. */
+     * Victoria Australia, Langley (CIA), Halifax England and
+     * Ontario California laned Canada. */
     bool is_place = is_victoria ||
         (wl == 8 && word[0] == 'r' && word[1] == 'i') ||  /* richmond */
         (wl == 6 && word[0] == 's' && word[1] == 'u') ||  /* surrey */
-        (wl == 7 && word[0] == 'l' && word[1] == 'a');    /* langley */
-    if (!is_bc && !is_berserk && !is_one_piece && !is_place)
+        (wl == 7 && word[0] == 'l' && word[1] == 'a') ||  /* langley */
+        (wl == 7 && word[0] == 'h' && word[1] == 'a') ||  /* halifax */
+        (wl == 7 && word[0] == 'o' && word[1] == 'n');    /* ontario */
+    if (!is_bc && !is_berserk && !is_one_piece && !is_place &&
+        !is_manga && !is_yukon)
         return picco_news__word_in(text, len, word);
     for (size_t i = 0; i + wl <= len; i++) {
         if (!picco_news__word_at(text, len, word, wl, i)) continue;
@@ -1348,6 +1354,15 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
              picco_news__prev_word_is(text, i, "gone") ||
              picco_news__prev_word_is(text, i, "going")))
             continue;   /* the verb, not the manga */
+        /* Suffix lookalikes: "Victorian" is the era, not the
+         * city; "Mangaluru" is a port city, not manga (mangas
+         * and mangaka still match). */
+        if ((is_victoria || is_manga) && i + wl < len &&
+            (text[i + wl] == (is_victoria ? 'n' : 'l') ||
+             text[i + wl] == (is_victoria ? 'N' : 'L')))
+            continue;
+        if (is_yukon && picco_news__prev_word_is(text, i, "gmc"))
+            continue;   /* the SUV, not the territory */
         if (is_victoria) {
             if (picco_news__prev_word_is(text, i, "queen")) continue;
             size_t j = i + wl;
