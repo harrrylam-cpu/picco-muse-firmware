@@ -1172,6 +1172,13 @@ static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
 #define REDDIT_DETAIL_MAX_COMMENTS 100  /* auto-loads in 32 batches */
 static EXT_RAM_BSS_ATTR picco_reddit_comment_t
     s_reddit_detail_comments[REDDIT_DETAIL_MAX_COMMENTS];
+/* ONE shared top-comments cache (was per-post: 6.4K x 60). Keyed
+ * by post key so sliding the window never mismatches it. */
+static EXT_RAM_BSS_ATTR picco_reddit_comment_t
+    s_reddit_top[PICCO_REDDIT_TOP_CACHE];
+static char s_reddit_top_key[24] = "";
+static int s_reddit_top_count = 0;
+static bool s_reddit_top_loaded = false;
 static int s_reddit_detail_count = 0;
 static int s_reddit_detail_offset = 0;  /* raw comments fetched (dupes incl.) */
 static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
@@ -2543,7 +2550,7 @@ static void start_reddit_job(bool fetch_list, bool append = false,
 static bool reddit_is_text_post(int i)
 {
     return i >= 0 && i < s_reddit_count &&
-           !s_reddit_posts[i].img[0];   /* skip image/link posts */
+           !s_reddit_posts[i].img_count;   /* skip image/link posts */
 }
 static void reddit_maybe_prefetch_comments(void);
 static void manga_seek_to(int page);
@@ -7443,7 +7450,15 @@ static void reddit_worker(void *arg)
     bool auto_comments = job->auto_comments;
     delete job;
     char err[128] = {0};
-    static EXT_RAM_BSS_ATTR picco_reddit_post_t more[20];
+    /* Fetch staging: heap transient, freed at job end (was 20
+     * posts static EXT_RAM forever). */
+    picco_reddit_post_t *more = fetch_list
+        ? (picco_reddit_post_t *)heap_caps_calloc(
+              20, sizeof(picco_reddit_post_t), MALLOC_CAP_SPIRAM)
+        : nullptr;
+    if (fetch_list && !more)
+        strlcpy(err, "Out of memory - Refresh to retry",
+                sizeof(err));
     ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
              (int)fetch_list);
     if (comments_offset >= 0 && s_reddit_at < s_reddit_count &&
@@ -7502,14 +7517,16 @@ static void reddit_worker(void *arg)
             s_reddit_detail_more = more &&
                 s_reddit_detail_count < REDDIT_DETAIL_MAX_COMMENTS;
             if (comments_offset == 0) {
-                /* Cache the top few on the post too. */
-                picco_reddit_post_t &post = s_reddit_posts[s_reddit_at];
+                /* Cache the top few in the shared cache. */
                 int c = added < PICCO_REDDIT_TOP_CACHE
                             ? added : PICCO_REDDIT_TOP_CACHE;
-                for (int i = 0; i < c; i++) post.top[i] =
+                for (int i = 0; i < c; i++) s_reddit_top[i] =
                     s_reddit_detail_comments[i];
-                post.top_count = c;
-                post.top_loaded = true;
+                reddit_post_key(s_reddit_posts[s_reddit_at],
+                                s_reddit_top_key,
+                                sizeof(s_reddit_top_key));
+                s_reddit_top_count = c;
+                s_reddit_top_loaded = true;
             } else if (!auto_comments) {
                 /* Manual More: jump to where the new comments
                  * start. Auto-prefetch stays on Harry's page. */
@@ -7541,7 +7558,7 @@ static void reddit_worker(void *arg)
                     sizeof(s_reddit_status));
             err[0] = '\0';
         }
-    } else if (fetch_list && append) {
+    } else if (fetch_list && append && more) {
         /* Endless: next page appended, read/dupes never repeat. */
         bool from_reddit = false;
         char next_after[24] = "";
@@ -7555,8 +7572,11 @@ static void reddit_worker(void *arg)
             strlcpy(s_reddit_after, next_after, sizeof(s_reddit_after));
         if (n > 0) {
             int added = 0;
-            if (s_reddit_count > 40) {   /* slide window, keep place */
-                int drop = 30;
+            if (s_reddit_count > 12) {   /* slide window, keep place:
+                                          * byte-capped 32-post table,
+                                          * evict oldest, cursor keeps
+                                          * endless feed going */
+                int drop = s_reddit_count - 12;
                 /* Doom prefetch can fire with the open post near
                  * the front (rest image/read): sliding 30 swapped
                  * the post on screen and orphaned its comments.
@@ -7628,7 +7648,7 @@ static void reddit_worker(void *arg)
             else if (err[0])
                 strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
         }
-    } else if (fetch_list) {
+    } else if (fetch_list && more) {
         strlcpy(s_reddit_status, "Loading posts...",
                 sizeof(s_reddit_status));
         request_draw();
@@ -7687,12 +7707,24 @@ static void reddit_worker(void *arg)
     if (comments_offset < 0) s_reddit_img_ok = false;
     if (comments_offset < 0 && s_reddit_detail &&
         mode == PICCO_REDDIT_ASK && s_reddit_count > 0 &&
-        s_reddit_at < s_reddit_count &&
-        !s_reddit_posts[s_reddit_at].top_loaded) {
-        if (!picco_reddit_fetch_comments(&s_reddit_posts[s_reddit_at]) &&
-            !err[0])
-            strlcpy(err, "Top comments didn't load - Next >",
-                    sizeof(err));
+        s_reddit_at < s_reddit_count) {
+        char key[24];
+        reddit_post_key(s_reddit_posts[s_reddit_at], key,
+                        sizeof(key));
+        if (!s_reddit_top_loaded ||
+            strcmp(key, s_reddit_top_key) != 0) {
+            bool loaded = false;
+            int c = picco_reddit_fetch_comments(
+                &s_reddit_posts[s_reddit_at], s_reddit_top,
+                PICCO_REDDIT_TOP_CACHE, &loaded);
+            strlcpy(s_reddit_top_key, key,
+                    sizeof(s_reddit_top_key));
+            s_reddit_top_count = c;
+            s_reddit_top_loaded = loaded;
+            if (!c && !err[0])
+                strlcpy(err, "Top comments didn't load - Next >",
+                        sizeof(err));
+        }
     }
     if (comments_offset < 0 && s_reddit_detail &&
         mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
@@ -7858,6 +7890,7 @@ static void reddit_worker(void *arg)
         }
     }
     reddit_maybe_prefetch_comments();   /* keep auto-loading */
+    free(more);
     picco_task_exit();
 }
 
@@ -8015,12 +8048,15 @@ static void reddit_open_detail(int idx)
     s_reddit_img_ok = false;   /* never show the previous post's pic */
     picco_reddit_post_t &post = s_reddit_posts[idx];
     if (s_reddit_mode == PICCO_REDDIT_ASK) {
-        if (post.top_loaded && post.top_count > 0) {
-            int c = post.top_count;
+        char key[24];
+        reddit_post_key(post, key, sizeof(key));
+        if (s_reddit_top_loaded && s_reddit_top_count > 0 &&
+            strcmp(key, s_reddit_top_key) == 0) {
+            int c = s_reddit_top_count;
             if (c > PICCO_REDDIT_TOP_CACHE)
                 c = PICCO_REDDIT_TOP_CACHE;
             for (int i = 0; i < c; i++)
-                s_reddit_detail_comments[i] = post.top[i];
+                s_reddit_detail_comments[i] = s_reddit_top[i];
             s_reddit_detail_count = c;
             s_reddit_detail_offset = c;
             /* Link-only comments parse away, so a short cached

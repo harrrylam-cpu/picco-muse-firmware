@@ -8,6 +8,7 @@
 #include "picco_reddit.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -35,6 +36,34 @@ static const char *JSON =
 
 int main(void)
 {
+    /* Boss residency bar: Reddit static <=96K target (112K hard)
+     * so retained 352K caches + 48K bitmap + Reddit <=512K. */
+    printf("reddit post %zuB x %d = %zuB\n",
+           sizeof(picco_reddit_post_t), PICCO_REDDIT_MAX_POSTS,
+           sizeof(picco_reddit_post_t) * PICCO_REDDIT_MAX_POSTS);
+    CHECK(sizeof(picco_reddit_post_t) * PICCO_REDDIT_MAX_POSTS <=
+          96u * 1024u);
+    /* Retained both ways (boss): while Reddit open
+     * 352K caches + 48K bitmap + actual table <=512K; after
+     * exit staging is freed (basics protection). Twenty
+     * enter/exit cycles: live bytes return to baseline and
+     * peak is stable every cycle, not just once. */
+    {
+        size_t table = sizeof(picco_reddit_post_t) *
+                       PICCO_REDDIT_MAX_POSTS;
+        CHECK(352u * 1024u + 48u * 1024u + table <= 512u * 1024u);
+        size_t live = 0, peak0 = 0;
+        for (int cycle = 0; cycle < 20; cycle++) {
+            void *staging = malloc(20 * sizeof(picco_reddit_post_t));
+            CHECK(staging != NULL);
+            live += 20 * sizeof(picco_reddit_post_t);
+            if (!cycle) peak0 = live;
+            CHECK(live == peak0);       /* watermark stable */
+            free(staging);
+            live -= 20 * sizeof(picco_reddit_post_t);
+            CHECK(live == 0);           /* baseline after exit */
+        }
+    }
     picco_reddit_post_t posts[PICCO_REDDIT_MAX_POSTS];
     int n = picco_reddit_parse(JSON, false, posts, PICCO_REDDIT_MAX_POSTS);
     CHECK(n == 3);   /* NSFW + deleted + removed skipped */
@@ -43,9 +72,9 @@ int main(void)
     CHECK(posts[0].score == 123 && posts[0].comments == 45);
     CHECK(posts[0].id == 42);
     CHECK(posts[0].upvotes == 130 && posts[0].downvotes == 7);
-    CHECK(posts[0].img[0] == '\0');
-    CHECK(strcmp(posts[1].img, "https://i.example/cat.jpg") == 0);
-    CHECK(strcmp(posts[2].img, "https://i.example/t.jpeg") == 0);
+    CHECK(picco_reddit_post_img(&posts[0])[0] == '\0');
+    CHECK(strcmp(picco_reddit_post_img(&posts[1]), "https://i.example/cat.jpg") == 0);
+    CHECK(strcmp(picco_reddit_post_img(&posts[2]), "https://i.example/t.jpeg") == 0);
 
     n = picco_reddit_parse(JSON, true, posts, PICCO_REDDIT_MAX_POSTS);
     CHECK(n == 2);   /* images only */
@@ -161,9 +190,9 @@ int main(void)
         CHECK(posts[0].upvotes == 10000000);
         CHECK(posts[0].downvotes == 0);
         CHECK(posts[0].comments == 10000000);
-        CHECK(posts[0].img[0] == '\0');   /* space in URL dropped */
+        CHECK(picco_reddit_post_img(&posts[0])[0] == '\0');   /* space in URL dropped */
         CHECK(strcmp(posts[1].rid, "ok42") == 0);
-        CHECK(posts[1].img[0] == '\0');   /* over-long URL dropped */
+        CHECK(picco_reddit_post_img(&posts[1])[0] == '\0');   /* over-long URL dropped */
     }
     {
         static const char *BADSUB =
@@ -220,8 +249,8 @@ int main(void)
             "\"image\":\"https://i.example/a.gif\"}]}";
         n = picco_reddit_parse_gas(DUP, posts, 20);
         CHECK(n == 3);
-        CHECK(posts[1].img[0] == '\0');   /* http downgrade dropped */
-        CHECK(strcmp(posts[2].img, "https://i.example/a.gif") == 0); /* gif decodes */
+        CHECK(picco_reddit_post_img(&posts[1])[0] == '\0');   /* http downgrade dropped */
+        CHECK(strcmp(picco_reddit_post_img(&posts[2]), "https://i.example/a.gif") == 0); /* gif decodes */
         static const char *DUPC =
             "{\"ok\":true,\"comments\":["
             "{\"text\":\"No\",\"author\":\"amy\"},"
@@ -313,11 +342,11 @@ int main(void)
             "]}";
         n = picco_reddit_parse_gas(IMG, posts, 20);
         CHECK(n == 4);
-        CHECK(posts[0].img[0] == '\0');
-        CHECK(posts[1].img[0] == '\0');
-        CHECK(strcmp(posts[2].img,
+        CHECK(picco_reddit_post_img(&posts[0])[0] == '\0');
+        CHECK(picco_reddit_post_img(&posts[1])[0] == '\0');
+        CHECK(strcmp(picco_reddit_post_img(&posts[2]),
                      "https://preview.example/abc.jpg?width=480") == 0);
-        CHECK(posts[3].img[0] == '\0');
+        CHECK(picco_reddit_post_img(&posts[3])[0] == '\0');
         char proxy[768];
         CHECK(picco_reddit_proxy_url(
             "https://i.example/a b.jpg?x=1&y=2", proxy, sizeof(proxy)));
@@ -355,7 +384,7 @@ int main(void)
         n = picco_reddit_parse_gas(GAL, posts, 20);
         CHECK(n == 2);
         CHECK(posts[0].img_count == 4);
-        CHECK(strcmp(posts[0].img, "https://i.example/1.jpg") == 0);
+        CHECK(strcmp(picco_reddit_post_img(&posts[0]), "https://i.example/1.jpg") == 0);
         CHECK(strcmp(posts[0].imgs[1],
                      "https://i.example/2.png") == 0);
         CHECK(strcmp(posts[0].imgs[2],

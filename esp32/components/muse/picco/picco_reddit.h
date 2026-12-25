@@ -16,7 +16,9 @@
 extern "C" {
 #endif
 
-#define PICCO_REDDIT_MAX_POSTS 60   /* endless doomscroll buffer */
+#define PICCO_REDDIT_MAX_POSTS 32   /* sliding window, endless via
+                                       * cursor; byte-capped table
+                                       * <=96K static (boss bar) */
 enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
 
 #define PICCO_REDDIT_MAX_COMMENTS 32  /* per fetch batch (Harry: 8 was
@@ -37,10 +39,9 @@ typedef struct {
 typedef struct {
     char title[256];  /* full title, wrapped multi-line (Harry) */
     char body[320];   /* self-text, cleaned + truncated (Ask) */
-    char img[224];    /* first https image URL, "" for text posts */
     /* Gallery (Harry 2026-12-21): every pic in the post, page
-     * through them in detail. img mirrors imgs[0]. PSRAM posts,
-     * so the table costs no internal RAM. */
+     * through them in detail. First pic is imgs[0] (no duplicate
+     * img field: residency bar). */
     char imgs[PICCO_REDDIT_MAX_IMGS][224];
     int img_count;
     int id;           /* Lemmy post id, for the comments fetch */
@@ -49,12 +50,17 @@ typedef struct {
     int upvotes;
     int downvotes;
     int comments;
-    /* Ask: exact top comments, fetched per shown thread. */
-    picco_reddit_comment_t top[PICCO_REDDIT_TOP_CACHE];
-    int top_count;
-    bool top_loaded;
-    bool img_failed;  /* pics: download/decode failed, Prev skips */
+    bool img_failed;  /* pics: download/decode failed, Prev skips.
+                       * Top comments live in ONE shared UI cache,
+                       * not per post (was 6.4K x every post). */
 } picco_reddit_post_t;
+
+/* First image URL, "" for text posts. */
+static inline const char *picco_reddit_post_img(
+    const picco_reddit_post_t *post)
+{
+    return post && post->img_count > 0 ? post->imgs[0] : "";
+}
 
 /* Pure (host-tested): read-lane identity. Reddit rid, else Lemmy
  * "l<id>" (same-title Lemmy posts must not share a key), else a
@@ -238,7 +244,9 @@ bool picco_reddit_image_url(const char *url, int width,
 /* Fetch exact top comments for one Ask thread (top sort, cached
  * top few; UI packs several short ones per page to fill screen).
  * Returns count. Worker-task only (TLS). */
-int picco_reddit_fetch_comments(picco_reddit_post_t *post);
+int picco_reddit_fetch_comments(picco_reddit_post_t *post,
+                                picco_reddit_comment_t *out,
+                                int max_comments, bool *loaded);
 /* One batch of exact top comments at offset (Harry: "I want
  * all comments" - More comments appends the next batch). Writes
  * into out, returns count (negative on transport/error reply, so

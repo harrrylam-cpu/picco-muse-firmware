@@ -450,13 +450,12 @@ int picco_reddit_parse(const char *json, bool want_images,
             }
             if (img) {
                 size_t l = strlen(img);
-                if (l < sizeof(o->img)) {
-                    memcpy(o->img, img, l + 1);
+                if (l < sizeof(o->imgs[0])) {
                     memcpy(o->imgs[0], img, l + 1);
                     o->img_count = 1;
                 }
             }
-            if (want_images && !o->img[0]) continue;
+            if (want_images && !o->img_count) continue;
             const cJSON *counts =
                 cJSON_GetObjectItemCaseSensitive(item, "counts");
             o->id = id_field(post, "id");
@@ -1313,9 +1312,6 @@ int picco_reddit_parse_gas(const char *json,
                     memcpy(o->imgs[0], image, strlen(image) + 1);
                     o->img_count = 1;
                 }
-                if (o->img_count > 0)
-                    memcpy(o->img, o->imgs[0],
-                           strlen(o->imgs[0]) + 1);
                 o->score = json_int(item, "score");
                 o->upvotes = json_count(item, "upvotes");
                 o->downvotes = json_count(item, "downvotes");
@@ -1831,7 +1827,7 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
             /* Keep only decodable image posts, like Lemmy pics. */
             int w = 0;
             for (int i = 0; i < gn; i++)
-                if (out[i].img[0]) out[w++] = out[i];
+                if (out[i].img_count) out[w++] = out[i];
             gn = w;
         }
         if (reply_ok) {
@@ -1927,7 +1923,7 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
             /* Cached text/video posts must not fill a pics list. */
             int w = 0;
             for (int i = 0; i < n; i++)
-                if (out[i].img[0]) out[w++] = out[i];
+                if (out[i].img_count) out[w++] = out[i];
             n = w;
         }
         if (n > 0) {
@@ -2102,7 +2098,8 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
                         char *img_path, size_t img_cap)
 {
     if (!post) return false;
-    return picco_reddit_image_url(post->img, 240, img_path, img_cap);
+    return picco_reddit_image_url(picco_reddit_post_img(post),
+                                  240, img_path, img_cap);
 }
 
 bool picco_reddit_image_url(const char *url, int width,
@@ -2275,9 +2272,12 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
     return w.copy;
 }
 
-int picco_reddit_fetch_comments(picco_reddit_post_t *post)
+int picco_reddit_fetch_comments(picco_reddit_post_t *post,
+                                picco_reddit_comment_t *out,
+                                int max_comments, bool *loaded)
 {
-    if (!post) return 0;
+    if (loaded) *loaded = false;
+    if (!post || !out || max_comments <= 0) return 0;
     if (post->rid[0]) {
         /* Real Reddit exact top comments via Code.gs. rid comes from
          * remote JSON and goes into the query unencoded, so only
@@ -2290,8 +2290,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
             if (!id_char) { rid_ok = false; break; }
         }
         if (!rid_ok) {
-            post->top_count = 0;
-            post->top_loaded = true;   /* malformed id: never retry */
+            if (loaded) *loaded = true;  /* malformed: never retry */
             return 0;
         }
         char extra[48];
@@ -2303,36 +2302,31 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post)
              * navigation, not a timer). A valid empty reply
              * below still marks loaded. */
             free(gas);
-            post->top_count = 0;
             return 0;
         }
-        int gn = picco_reddit_parse_gas_comments(
-            gas, post->top, PICCO_REDDIT_TOP_CACHE);
+        int gn = picco_reddit_parse_gas_comments(gas, out,
+                                                 max_comments);
         free(gas);
-        post->top_count = gn > 0 ? gn : 0;
-        post->top_loaded = true;
-        return post->top_count;
+        if (loaded) *loaded = true;
+        return gn > 0 ? gn : 0;
     }
     if (post->id <= 0) return 0;
     char url[160];
     snprintf(url, sizeof(url),
              "https://lemmy.world/api/v3/comment/list"
              "?post_id=%d&sort=Top&limit=%d&type_=All",
-             post->id, PICCO_REDDIT_TOP_CACHE);
+             post->id, max_comments);
     char *json = picco_http_get(url, 15000);
     if (!json) {
         /* Transport failure: leave top_loaded false so revisiting the
          * post retries (UI fetches on navigation, not a timer). */
-        post->top_count = 0;
         ESP_LOGW(TAG, "comments post %d: fetch failed, will retry",
                  post->id);
         return 0;
     }
-    int n = picco_reddit_parse_comments(json, post->top,
-                                        PICCO_REDDIT_TOP_CACHE);
+    int n = picco_reddit_parse_comments(json, out, max_comments);
     free(json);
-    post->top_count = n;
-    post->top_loaded = true;
+    if (loaded) *loaded = true;
     if (!n) ESP_LOGW(TAG, "comments post %d: none fetched", post->id);
     return n;
 }
