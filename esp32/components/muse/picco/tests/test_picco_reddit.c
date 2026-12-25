@@ -521,6 +521,31 @@ int main(void)
         CHECK(strcmp(top[2].text, "Guide first") == 0);
     }
 
+    /* Reference definitions also resolve when the destination
+     * sits on the next line, and 'title' / (title) titles vanish
+     * with the definition like "title" does. A "[1]: note" whose
+     * next line merely holds a bare URL is not a definition. */
+    {
+        static const char *REFDEF =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"See [the guide] today.\\n\\n"
+            "[the guide]:\\nhttps://x.example/g\",\"author\":\"amy\"},"
+            "{\"text\":\"See [the guide] today.\\n\\n"
+            "[the guide]: https://x.example/g 'Guide title'\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"See [the guide] today.\\n\\n"
+            "[the guide]: https://x.example/g (Guide title)\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"see [1] here\\n\\n[1]: note\\n"
+            "https://x.example/n\",\"author\":\"dee\"}]}";
+        cn = picco_reddit_parse_gas_comments(REFDEF, top, 8);
+        CHECK(cn == 4);
+        CHECK(strcmp(top[0].text, "See the guide today.") == 0);
+        CHECK(strcmp(top[1].text, "See the guide today.") == 0);
+        CHECK(strcmp(top[2].text, "See the guide today.") == 0);
+        CHECK(strcmp(top[3].text, "see [1] here\n\n[1]: note") == 0);
+    }
+
     /* Spoiler markers and backslash escapes are markdown syntax,
      * not words: >!...!< keeps its text without the markers (no
      * tap-to-reveal on ePaper), \[sic\] loses the backslashes, and

@@ -559,6 +559,28 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
     }
 }
 
+/* URL start of a "[label]: url" reference definition (close at
+ * the ']'), or NULL when no URL follows. The destination may
+ * sit on the next line ("[label]:\nhttps://..."), a form
+ * markdown allows and commenters use for long URLs. Only one
+ * newline, and only before any other word, so "[1]: note" with
+ * a bare URL on the next line is not a definition. */
+static const char *ref_url_start(const char *close)
+{
+    const char *u = close + 2;
+    while (*u == ' ' || *u == '\t') u++;
+    if (*u == '\n') {
+        u++;
+        while (*u == ' ' || *u == '\t') u++;
+    }
+    if (*u == '<') u++;
+    if (strncmp(u, "http://", 7) == 0 ||
+        strncmp(u, "https://", 8) == 0 ||
+        strncmp(u, "www.", 4) == 0)
+        return u;
+    return NULL;
+}
+
 /* True when text holds a "[label]: <url>" reference definition
  * for label (ASCII case-insensitive, edge spaces ignored). Lets
  * a shortcut image ![alt] vanish only when it really resolves;
@@ -588,13 +610,7 @@ static bool ref_definition_exists(const char *text, const char *label,
             i++;
         }
         if (i != len) continue;
-        const char *u = close + 2;
-        while (*u == ' ' || *u == '\t') u++;
-        if (*u == '<') u++;
-        if (strncmp(u, "http://", 7) == 0 ||
-            strncmp(u, "https://", 8) == 0 ||
-            strncmp(u, "www.", 4) == 0)
-            return true;
+        if (ref_url_start(close)) return true;
     }
     return false;
 }
@@ -694,24 +710,22 @@ static bool strip_links(char *text)
                 continue;
             }
             /* Reference definition [label]: url (+ optional
-             * "title") vanishes whole instead of leaving the
-             * "[1]:" husk. Only when a URL actually follows, so
-             * ordinary "[1]: note" text stays. */
+             * "title" / 'title' / (title)) vanishes whole instead
+             * of leaving the "[1]:" husk. Only when a URL
+             * actually follows, so ordinary "[1]: note" text
+             * stays. */
             if (close && !img && close[1] == ':') {
-                const char *u = close + 2;
-                while (*u == ' ' || *u == '\t') u++;
-                if (*u == '<') u++;
-                if (strncmp(u, "http://", 7) == 0 ||
-                    strncmp(u, "https://", 8) == 0 ||
-                    strncmp(u, "www.", 4) == 0) {
+                const char *u = ref_url_start(close);
+                if (u) {
                     while (*u && *u != ' ' && *u != '\n' &&
                            *u != '\t' && *u != '>')
                         u++;
                     if (*u == '>') u++;
                     const char *t = u;
                     while (*t == ' ' || *t == '\t') t++;
-                    if (*t == '"') {
-                        const char *qe = strchr(t + 1, '"');
+                    if (*t == '"' || *t == '\'' || *t == '(') {
+                        char endc = *t == '(' ? ')' : *t;
+                        const char *qe = strchr(t + 1, endc);
                         const char *nl = strchr(t, '\n');
                         if (qe && (!nl || qe < nl)) u = qe + 1;
                     }
