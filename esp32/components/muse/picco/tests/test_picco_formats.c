@@ -566,6 +566,11 @@ int main(void)
          * chart-label <text> elements glued ("Sales20242025"), and
          * the <svg> container glued to surrounding paragraphs. */
         "svg", "desc", "text",
+        /* Media/form containers: fallback and <option> text glued
+         * to neighbours in minified EPUB3 interactive chapters
+         * ("AlphaBeta"); <math> stays inline (see inline list). */
+        "audio", "video", "canvas", "object", "iframe", "picture",
+        "select", "option", "optgroup", "textarea",
     };
     for (size_t i = 0; i < sizeof(block_tags) / sizeof(block_tags[0]); i++)
         assert(picco_fmt_is_block_tag(block_tags[i]));
@@ -574,6 +579,7 @@ int main(void)
     static const char *inline_tags[] = {
         "a", "em", "strong", "span", "i", "b", "sup", "sub", "code",
         "small", "mark", "abbr", "cite", "q", "time", "wbr", "",
+        "math", "mi", "mo", "mn",   /* inline formulae stay inline */
     };
     for (size_t i = 0; i < sizeof(inline_tags) / sizeof(inline_tags[0]); i++)
         assert(!picco_fmt_is_block_tag(inline_tags[i]));

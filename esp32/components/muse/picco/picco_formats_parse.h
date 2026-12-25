@@ -492,6 +492,15 @@ static inline bool picco_fmt_is_block_tag(const char *name)
          * container glued to the paragraphs around it. <tspan>
          * stays inline: it styles runs inside one <text> label. */
         "svg", "desc", "text",
+        /* Replaced/media containers and form controls in EPUB3
+         * interactive chapters: their fallback or option text is
+         * book text, but minified markup glued it to neighbours
+         * ("AlphaBeta" from two <option>s, audio/video/canvas/
+         * object/iframe fallback run into the next paragraph).
+         * <math> stays inline on purpose: inline formulae must
+         * not break the sentence around them. */
+        "audio", "video", "canvas", "object", "iframe", "picture",
+        "select", "option", "optgroup", "textarea",
     };
     if (!name || !name[0]) return false;
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
