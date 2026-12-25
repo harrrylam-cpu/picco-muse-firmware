@@ -535,6 +535,44 @@ int main(void)
         CHECK(n == 1);
         CHECK(strcmp(items[0].link, "https://example.com/c/1") == 0);
     }
+    {   /* An attribute name inside an earlier quoted value is
+         * that value's text, not an attribute: title="see
+         * url=…/wrong.png" shadowed the real enclosure url=,
+         * and the Atom twin lost the item's link. An apostrophe
+         * in an unquoted value must not swallow the tag. */
+        picco_comic_feed_item_t items[2];
+        int n = picco_comics_feed_parse(
+            "<rss><channel><item><title>S</title>"
+            "<link>https://example.com/c</link>"
+            "<enclosure title=\"see url=https://cdn.example.com/wrong.png here\" "
+            "url=\"https://cdn.example.com/right.png\" type=\"image/png\"/>"
+            "</item></channel></rss>", items, 2);
+        CHECK(n == 1);
+        CHECK(strstr(items[0].img, "right.png") != NULL);
+        n = picco_comics_feed_parse(
+            "<feed><entry><title>S</title>"
+            "<link title=\"go href=https://example.com/wrong\" "
+            "href=\"https://example.com/right\"/>"
+            "<content><![CDATA[<img src=\"https://cdn.example.com/s.png\">]]></content>"
+            "</entry></feed>", items, 2);
+        CHECK(n == 1);
+        CHECK(strcmp(items[0].link, "https://example.com/right") == 0);
+        n = picco_comics_feed_parse(
+            "<rss><channel><item><title>S</title>"
+            "<link>https://example.com/c</link>"
+            "<enclosure title=don't url=\"https://cdn.example.com/apos.png\" "
+            "type=\"image/png\"/>"
+            "</item></channel></rss>", items, 2);
+        CHECK(n == 1);
+        CHECK(strstr(items[0].img, "apos.png") != NULL);
+        char url[512];
+        CHECK(picco_comics_og_image(
+            "<meta title=\"content=https://cdn.example.com/wrong.png\" "
+            "property=\"og:image\" "
+            "content=\"https://cdn.example.com/og-right.png\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "og-right.png") != NULL);
+    }
     {   /* Unshowable enclosure (tiff/audio) must not shadow the
          * usable thumbnail/img fallback: it used to download,
          * fail the sniff and negative-cache the strip. */

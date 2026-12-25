@@ -644,7 +644,26 @@ static bool attr_value(const char *s, const char *e, const char *name,
     if (trunc) *trunc = false;
     const char *p = s;
     size_t n = strlen(name);
-    while ((p = find_ci(p, e, name)) != NULL) {
+    /* Quote-aware scan (mirroring tag_end): a name inside an
+     * earlier attribute's quoted value is that value's text,
+     * not an attribute — title="see url=https://…/wrong.png"
+     * shadowed the real enclosure url=, and a " type=" inside
+     * the url value overrode the declared type. A quote opens
+     * only after '=', so an apostrophe in an unquoted value
+     * (title=don't) cannot swallow the rest of the tag. */
+    char quote = 0;
+    for (; p < e; p++) {
+        if (quote) {
+            if (*p == quote) quote = 0;
+            continue;
+        }
+        if (*p == '"' || *p == '\'') {
+            const char *b = p;
+            while (b > s && (b[-1] == ' ' || b[-1] == '\t')) b--;
+            if (b > s && b[-1] == '=') quote = *p;
+            continue;
+        }
+        if ((size_t)(e - p) < n || !ci_starts(p, name)) continue;
         /* Attribute name must stand alone (not data-src, srcset). */
         bool before_ok = p == s || p[-1] == ' ' || p[-1] == '\t' ||
                          p[-1] == '\n' || p[-1] == '<';
