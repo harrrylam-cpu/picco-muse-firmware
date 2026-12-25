@@ -456,6 +456,12 @@ int main(void)
              "STYLEHIDDEN</span>"
              "<span style=\"display:block\">DISPLAYBLOCK</span></p>"
              "<img hidden alt=\"HIDDENALT\"/>"
+             /* Alt text is book text when the picture cannot
+              * decode: named entities there printed literally
+              * ("caf&eacute; &mdash;") while the same entities in
+              * body text decoded. */
+             "<p><img src=\"missing.gif\" alt=\"caf&eacute; &mdash; "
+             "Tom &amp; Jerry&rsquo;s map\"/></p>"
              "<aside epub:type=\"footnote\" hidden>"
              "<p>FOOTNOTETEXT</p></aside>"
              "<aside role=\"doc-endnote\" style=\"display:none\">"
@@ -500,6 +506,9 @@ int main(void)
         assert(count_sub(text, "STYLEHIDDEN") == 0);
         assert(count_sub(text, "DISPLAYBLOCK") == 1);
         assert(count_sub(text, "HIDDENALT") == 0);
+        assert(count_sub(text, "&eacute;") == 0);
+        assert(count_sub(text, "&mdash;") == 0);
+        assert(count_sub(text, "Jerry's map") == 1);
         assert(count_sub(text, "FOOTNOTETEXT") == 1);
         assert(count_sub(text, "ENDNOTETEXT") == 1);
         free(text);

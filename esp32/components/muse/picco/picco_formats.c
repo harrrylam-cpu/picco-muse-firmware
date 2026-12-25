@@ -738,6 +738,16 @@ static void html_to_text(const char *html, txt_t *t)
                             txt_char(t, ' ');
                             txt_char(t, '[');
                             for (const char *a = alt; *a;) {
+                                /* Named entities decode like body
+                                 * text: tag_attr only unescapes the
+                                 * XML five, so "caf&eacute;" printed
+                                 * literally. */
+                                if (*a == '&') {
+                                    size_t used;
+                                    txt_char(t, decode_entity(a, &used));
+                                    a += used;
+                                    continue;
+                                }
                                 uint32_t cp;
                                 size_t used = picco_textnorm_decode(a, strnlen(a, 4), &cp);
                                 txt_char(t, cp);
