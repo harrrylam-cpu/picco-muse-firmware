@@ -328,6 +328,51 @@ int main(void)
         CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
     }
     {
+        /* Script/style/font URLs are not strips: a src-less <img>
+         * followed by a <script src=...> in the scan window, an
+         * <img src=...css>, and a .js enclosure used to pass as
+         * the strip image, download, fail the sniff and negative-
+         * cache instead of trying the og:image fallback. And a
+         * srcset-only strip (or spacer src + real srcset) yielded
+         * img="" forcing that fallback fetch; srcset is the
+         * second pass, after every src/data-src candidate, so a
+         * real src still beats it. Commas inside a Wix transform
+         * URL survive; only the candidate-separator comma goes. */
+        static const char assets[] =
+            "<rss><channel>"
+            "<item><title>A</title><link>https://example.com/a</link>"
+            "<description><![CDATA[<img alt=\"x\"><script src=\"https://cdn.example.com/app.js\"></script>]]></description></item>"
+            "<item><title>B</title><link>https://example.com/b</link>"
+            "<description><![CDATA[<img src=\"https://cdn.example.com/style.css\">]]></description></item>"
+            "<item><title>C</title><link>https://example.com/c</link>"
+            "<enclosure url=\"https://cdn.example.com/app.js\" type=\"text/javascript\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/strip-c.jpg\"/></item>"
+            "<item><title>D</title><link>https://example.com/d</link>"
+            "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip-d.jpg 980w, https://cdn.example.com/strip-d2.jpg 480w\">]]></description></item>"
+            "<item><title>E</title><link>https://example.com/e</link>"
+            "<description><![CDATA[<img src=\"https://cdn.example.com/spacer.gif\" srcset=\"https://cdn.example.com/strip-e.jpg 980w\">]]></description></item>"
+            "<item><title>F</title><link>https://example.com/f</link>"
+            "<description><![CDATA[<img srcset=\"https://cdn.example.com/other-f.jpg 980w\" src=\"https://cdn.example.com/strip-f.jpg\">]]></description></item>"
+            "<item><title>G</title><link>https://example.com/g</link>"
+            "<description><![CDATA[<img srcset=\"https://static.wixstatic.com/media/x~mv2.png/v1/fill/w_980,h_980,quality_auto/x.png 980w\">]]></description></item>"
+            "<item><title>H</title><link>https://example.com/h</link>"
+            "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip-h.jpg,\">]]></description></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[8];
+        int n = picco_comics_feed_parse(assets, items, 8);
+        CHECK(n == 8);
+        CHECK(items[0].img[0] == '\0');
+        CHECK(items[1].img[0] == '\0');
+        CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
+        CHECK(strcmp(items[3].img,
+                     "https://cdn.example.com/strip-d.jpg") == 0);
+        CHECK(strstr(items[4].img, "strip-e.jpg") != NULL);
+        CHECK(strstr(items[5].img, "strip-f.jpg") != NULL);
+        CHECK(strstr(items[6].img, ",quality_auto/x.png") != NULL);
+        CHECK(strcmp(items[7].img,
+                     "https://cdn.example.com/strip-h.jpg") == 0);
+    }
+    {
         /* Img value scanning is quote-aware like attr_value: an
          * apostrophe inside a double-quoted URL must not truncate
          * it to an extensionless URL that passes feed_img_ok and

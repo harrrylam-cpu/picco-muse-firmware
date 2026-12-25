@@ -821,7 +821,8 @@ static bool feed_img_ok(const char *url)
         "webp", "avif", "svg", "tif", "tiff", "bmp", "ico",
         "heic", "heif", "jxl", "mp3", "m4a", "mp4", "mov",
         "wav", "ogg", "pdf", "zip", "gz", "txt", "html",
-        "htm", "xml", "json",
+        "htm", "xml", "json", "js", "mjs", "css", "map",
+        "woff", "woff2", "ttf", "otf", "eot",
     };
     const char *end = url + strlen(url);
     const char *q = strchr(url, '?');
@@ -926,6 +927,63 @@ static bool feed_img_from(const char *s, const char *e,
                     end++;
             }
             decode_range(v, end, false, out, cap);
+            picco_comics_img_url_fix(out, cap);
+            if (feed_img_ok(out)) return true;
+        }
+        p += 3;
+    }
+    /* Second pass: srcset= (data-srcset= matches too), only
+     * after every src/data-src candidate failed, so a real src
+     * beats it and a spacer src + real srcset still lands.
+     * First candidate only: the URL is the first whitespace-
+     * delimited token, commas inside it (Wix transforms) kept,
+     * one trailing separator comma stripped. */
+    p = s;
+    while ((p = find_ci(p, e, "img")) != NULL) {
+        const char *limit = p + 600 < e ? p + 600 : e;
+        const char *scan = p;
+        for (int cand = 0; cand < 4; cand++) {
+            const char *src = find_ci(scan, limit, "srcset");
+            if (!src) break;
+            scan = src + 6;
+            const char *v = src + 6;
+            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+                v++;
+            if (v >= limit || *v != '=') continue;
+            v++;
+            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+                v++;
+            if (v >= e) break;
+            const char *end;
+            if (ci_starts(v, "&quot;")) {
+                v += 6;
+                end = v;
+                while (end < e && !ci_starts(end, "&quot;") &&
+                       !ci_starts(end, "&lt;"))
+                    end++;
+            } else if (*v == '"' || *v == '\'') {
+                char quote = *v++;
+                end = memchr(v, quote, (size_t)(e - v));
+                if (!end) end = e;
+            } else {
+                end = v;
+                while (end < e && *end != ' ' && *end != '\t' &&
+                       *end != '\n' && *end != '>' && *end != '<' &&
+                       !ci_starts(end, "&quot;") &&
+                       !ci_starts(end, "&lt;"))
+                    end++;
+            }
+            while (v < end && (*v == ' ' || *v == '\t' || *v == '\n'))
+                v++;
+            const char *tok = v;
+            while (tok < end && *tok != ' ' && *tok != '\t' &&
+                   *tok != '\n')
+                tok++;
+            if (tok > v && tok[-1] == ',') tok--;
+            /* A token that cannot fit whole would truncate to an
+             * extensionless URL feed_img_ok accepts; skip it. */
+            if (tok == v || (size_t)(tok - v) >= cap) continue;
+            decode_range(v, tok, false, out, cap);
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
         }
