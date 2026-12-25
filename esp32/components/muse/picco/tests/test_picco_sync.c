@@ -145,6 +145,31 @@ int main(void)
     CHECK(picco_sync_sizes_size("", 0) == -1);
     CHECK(picco_sync_sizes_size(NULL, 0) == -1);
 
+    /* Sizes lines carry the manifest "updated" epoch: a same-size
+     * replacement in Drive (or a re-converted page, size 0) must
+     * re-download, not trust size alone forever. Legacy lines have
+     * no epoch: unknown, trusted once, baseline recorded then. */
+    {
+        int64_t sz = -1, upd = -1;
+        size_t off = 0;
+        const char *nl = "123\t1766700000\tbooks/a.epub";
+        CHECK(picco_sync_sizes_parse(nl, strlen(nl), &sz, &upd, &off));
+        CHECK(sz == 123 && upd == 1766700000);
+        CHECK(strcmp(nl + off, "books/a.epub") == 0);
+        const char *leg = "123\tbooks/a.epub";
+        CHECK(picco_sync_sizes_parse(leg, strlen(leg), &sz, &upd, &off));
+        CHECK(sz == 123 && upd == 0);
+        CHECK(strcmp(leg + off, "books/a.epub") == 0);
+        const char *bad = "123\t99999999999\tbooks/a.epub";
+        CHECK(!picco_sync_sizes_parse(bad, strlen(bad), &sz, &upd, &off));
+        const char *bad2 = "123\t1766700000\t";
+        CHECK(!picco_sync_sizes_parse(bad2, strlen(bad2), &sz, &upd, &off));
+    }
+    CHECK(picco_sync_sizes_stale(1766700000, 1766703600));
+    CHECK(!picco_sync_sizes_stale(1766700000, 1766700000));
+    CHECK(!picco_sync_sizes_stale(0, 1766703600));   /* legacy: no baseline */
+    CHECK(!picco_sync_sizes_stale(1766700000, 0));   /* old script */
+
     /* Mirror eligibility: news/maps/comics yes, books/manga never. */
     CHECK(picco_sync_mirror_eligible("news/2026-12-19.txt"));
     CHECK(picco_sync_mirror_eligible("comics/xkcd/1.png"));

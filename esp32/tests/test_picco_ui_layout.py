@@ -2492,8 +2492,14 @@ class CustomOpdsTest(unittest.TestCase):
 
 class WeatherGraphTest(unittest.TestCase):
     def test_hourly_graph_and_snark(self):
-        self.assertIn("Next 24h temp / rain %", UI)
-        self.assertIn("dash says:", UI)
+        # Title names the hours actually plotted (Code.gs truncates
+        # HOURLY at the first null temp, so nh can be under 24);
+        # snark lives in picco_store_text.h, host-tested there.
+        self.assertIn("picco_weather_hourly_title(htitle", UI)
+        store_text = (ROOT / "components/muse/picco/"
+                      "picco_store_text.h").read_text()
+        self.assertIn('"Next %dh temp / rain %%', store_text)
+        self.assertIn("dash says:", store_text)
         self.assertIn('"HOURLY "', UI)
 
 
@@ -3328,7 +3334,9 @@ class HomeAppsUiBundleTest(unittest.TestCase):
         scan = UI.split("static void scan_apps_inner(void)\n{")[1]
         scan = scan.split("static void scan_apps_preserving")[0]
         self.assertIn("candidate", scan)
-        self.assertIn("picco_app_name_cmp(s_apps[j].name, candidate)", scan)
+        # Identity is picco_app_name_eq: name_cmp breaks fold-ties by
+        # exact spelling, so cmp == 0 missed "Tetris"/"tetris".
+        self.assertIn("picco_app_name_eq(s_apps[j].name, candidate)", scan)
 
     def test_page1_full_16(self):
         self.assertIn("HOME_GRID_TILES[16]", UI)

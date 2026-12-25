@@ -157,26 +157,68 @@ static inline bool picco_sync_prune_ok(const char *dir)
     return slash && slash != rest && slash[1] != '\0';
 }
 
-/* One synced-sizes line "<size>\t<path>" (len excludes the newline):
- * the size, or -1 when the line is not exactly that shape. A corrupt
- * line used to strtoll to 0, and a converted file (manifest size 0)
- * then "matched" a copy that was never on the card. */
-static inline int64_t picco_sync_sizes_size(const char *line, size_t len)
+/* One synced-sizes line "<size>\t<updated>\t<path>" (len excludes
+ * the newline); legacy lines are "<size>\t<path>" with updated 0
+ * (unknown). Size alone trusted forever meant a same-size
+ * replacement in Drive -- or any re-converted page, manifest size
+ * 0 -- never re-downloaded. A corrupt line used to strtoll to 0,
+ * and a converted file (manifest size 0) then "matched" a copy
+ * that was never on the card. */
+static inline bool picco_sync_sizes_parse(const char *line, size_t len,
+                                          int64_t *size_out,
+                                          int64_t *updated_out,
+                                          size_t *path_off_out)
 {
-    if (!line || len < 3) return -1;
+    if (!line || len < 3) return false;
     size_t i = 0;
     int64_t v = 0;
     while (i < len && line[i] >= '0' && line[i] <= '9') {
         v = v * 10 + (line[i] - '0');
-        if (v > 2147483647LL) return -1;
+        if (v > 2147483647LL) return false;
         i++;
     }
-    if (i == 0 || i >= len || line[i] != '\t' || i + 1 >= len) return -1;
-    for (size_t j = i + 1; j < len; j++) {
-        unsigned char c = (unsigned char)line[j];
-        if (c < ' ' || c == 0x7f) return -1;
+    if (i == 0 || i >= len || line[i] != '\t' || i + 1 >= len) return false;
+    size_t path = i + 1;
+    int64_t updated = 0;
+    /* Optional epoch field: digits then a second tab. A legacy
+     * path cannot contain a tab (control char, rejected below),
+     * so this is unambiguous. */
+    size_t j = path;
+    int64_t u = 0;
+    while (j < len && line[j] >= '0' && line[j] <= '9') {
+        u = u * 10 + (line[j] - '0');
+        if (u >= 4000000000LL) return false;
+        j++;
     }
-    return v;
+    if (j > path && j < len && line[j] == '\t') {
+        if (j + 1 >= len) return false;
+        updated = u;
+        path = j + 1;
+    }
+    for (size_t k = path; k < len; k++) {
+        unsigned char c = (unsigned char)line[k];
+        if (c < ' ' || c == 0x7f) return false;
+    }
+    if (size_out) *size_out = v;
+    if (updated_out) *updated_out = updated;
+    if (path_off_out) *path_off_out = path;
+    return true;
+}
+
+static inline int64_t picco_sync_sizes_size(const char *line, size_t len)
+{
+    int64_t v = -1;
+    return picco_sync_sizes_parse(line, len, &v, NULL, NULL) ? v : -1;
+}
+
+/* The card copy predates the Drive file: re-download even at the
+ * same size. No baseline (legacy line) or no manifest epoch (old
+ * script) trusts the copy -- never mass re-download the library
+ * on an index-format upgrade. */
+static inline bool picco_sync_sizes_stale(int64_t stored_updated,
+                                          int64_t manifest_updated)
+{
+    return stored_updated > 0 && manifest_updated > stored_updated;
 }
 
 /* Mirror deletion eligibility: only files sync itself manages

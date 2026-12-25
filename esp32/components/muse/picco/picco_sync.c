@@ -1209,7 +1209,7 @@ static int sync_queue_cmp(const void *pa, const void *pb)
 /* ─── Synced-sizes index: fast checking ─────────────────────────────
  * Harry's library is 3,079 manifest items; stat()ing every one on
  * FAT/SDMMC made "Checking" crawl and the ETA meaningless. After a
- * full sync we record "<size>\t<path>" for every file proven on the
+ * full sync we record "<size>\t<updated>\t<path>" for every file proven on the
  * card; the next sync trusts a size match and skips the stat (and
  * the mtime stamp). A file deleted behind our back via USB drive
  * mode is the trade: it re-downloads only when its Drive size
@@ -1265,23 +1265,26 @@ static void sizes_load(void)
     if (!s_sizes_slots) { free(s_sizes_in); s_sizes_in = NULL; return; }
     s_sizes_slot_cap = cap;
     for (char *line = s_sizes_in; *line;) {
-        char *tab = strchr(line, '\t');
         char *eol = strchr(line, '\n');
         if (!eol) break;
         /* Only well-formed lines index: a corrupt size strtoll'd to
          * 0 and matched converted files that were never downloaded. */
-        if (tab && tab < eol &&
-            picco_sync_sizes_size(line, (size_t)(eol - line)) >= 0) {
-            size_t n = (size_t)(eol - (tab + 1));
-            size_t slot = seen_hash(tab + 1, n) & (cap - 1);
+        size_t poff = 0;
+        if (picco_sync_sizes_parse(line, (size_t)(eol - line),
+                                   NULL, NULL, &poff)) {
+            size_t n = (size_t)(eol - (line + poff));
+            size_t slot = seen_hash(line + poff, n) & (cap - 1);
             while (s_sizes_slots[slot]) {
                 /* A duplicate path: the later line wins, not whichever
                  * the probe happened to reach first. */
                 const char *old = s_sizes_in + s_sizes_slots[slot] - 1;
-                const char *otab = strchr(old, '\t');
-                const char *oeol = otab ? strchr(otab, '\n') : NULL;
-                if (otab && oeol && (size_t)(oeol - (otab + 1)) == n &&
-                    strncmp(otab + 1, tab + 1, n) == 0)
+                const char *oeol = strchr(old, '\n');
+                size_t ooff = 0;
+                if (oeol &&
+                    picco_sync_sizes_parse(old, (size_t)(oeol - old),
+                                           NULL, NULL, &ooff) &&
+                    (size_t)(oeol - (old + ooff)) == n &&
+                    strncmp(old + ooff, line + poff, n) == 0)
                     break;
                 slot = (slot + 1) & (cap - 1);
             }
@@ -1292,27 +1295,35 @@ static void sizes_load(void)
     ESP_LOGI(TAG, "sync size index: %u files", (unsigned)lines);
 }
 
-/* Stored size for path, or -1. */
-static int64_t sizes_lookup(const char *path)
+/* Stored size for path, or -1; *updated_out gets the recorded
+ * manifest epoch (0 = legacy line, no baseline). */
+static int64_t sizes_lookup(const char *path, int64_t *updated_out)
 {
+    if (updated_out) *updated_out = 0;
     if (!s_sizes_slots || !s_sizes_slot_cap) return -1;
     size_t n = strlen(path);
     size_t slot = seen_hash(path, n) & (s_sizes_slot_cap - 1);
     while (s_sizes_slots[slot]) {
         const char *line = s_sizes_in + s_sizes_slots[slot] - 1;
-        const char *tab = strchr(line, '\t');
-        const char *eol = tab ? strchr(tab, '\n') : NULL;
-        if (tab && eol && strncmp(tab + 1, path, n) == 0 && tab[1 + n] == '\n')
-            return picco_sync_sizes_size(line, (size_t)(eol - line));
+        const char *eol = strchr(line, '\n');
+        int64_t sz = -1, upd = 0;
+        size_t poff = 0;
+        if (eol &&
+            picco_sync_sizes_parse(line, (size_t)(eol - line),
+                                   &sz, &upd, &poff) &&
+            strncmp(line + poff, path, n) == 0 && line[poff + n] == '\n') {
+            if (updated_out) *updated_out = upd;
+            return sz;
+        }
         slot = (slot + 1) & (s_sizes_slot_cap - 1);
     }
     return -1;
 }
 
-static void sizes_record(const char *path, int64_t size)
+static void sizes_record(const char *path, int64_t size, int64_t updated)
 {
     if (s_sizes_out_failed || size < 0) return;
-    size_t need = strlen(path) + 24;
+    size_t need = strlen(path) + 40;
     if (s_sizes_out_len + need >= s_sizes_out_cap) {
         size_t cap = s_sizes_out_cap ? s_sizes_out_cap * 2 : 32768;
         while (cap < s_sizes_out_len + need) cap *= 2;
@@ -1324,7 +1335,8 @@ static void sizes_record(const char *path, int64_t size)
     }
     int w = snprintf(s_sizes_out + s_sizes_out_len,
                      s_sizes_out_cap - s_sizes_out_len,
-                     "%lld\t%s\n", (long long)size, path);
+                     "%lld\t%lld\t%s\n", (long long)size,
+                     (long long)(updated > 0 ? updated : 0), path);
     if (w > 0) s_sizes_out_len += (size_t)w;
 }
 
@@ -1505,11 +1517,20 @@ static void download_items(cJSON *items, bool news)
          * that isn't an exact byte count (-1) never matches. */
         int64_t want = picco_sync_manifest_size(
             cJSON_IsNumber(j_size), j_size ? j_size->valuedouble : 0);
-        int64_t stored = sizes_lookup(j_path->valuestring);
-        if (stored >= 0 && want >= 0 &&
+        cJSON *j_upd = cJSON_GetObjectItem(it, "updated");
+        int64_t manifest_upd = picco_sync_manifest_epoch(
+            cJSON_IsNumber(j_upd), j_upd ? j_upd->valuedouble : 0);
+        int64_t stored_upd = 0;
+        int64_t stored = sizes_lookup(j_path->valuestring, &stored_upd);
+        /* Same size but newer in Drive: a replaced book / re-
+         * converted page. Size-only trust kept the old copy
+         * forever; the recorded epoch is the baseline. */
+        bool stale = picco_sync_sizes_stale(stored_upd, manifest_upd);
+        int64_t record_upd = manifest_upd > 0 ? manifest_upd : stored_upd;
+        if (!stale && stored >= 0 && want >= 0 &&
             (stored == want || (want == 0 && stored > 0))) {
             s_sizes_hits++;
-            sizes_record(j_path->valuestring, stored);
+            sizes_record(j_path->valuestring, stored, record_upd);
             if (!news) libidx_feed(j_path->valuestring, (off_t)stored, j_added);
             continue;
         }
@@ -1520,10 +1541,10 @@ static void download_items(cJSON *items, bool news)
         /* size 0 in the list means the script converts the file (WebP/GIF manga
          * page -> PNG): the card copy's size will never match, so any non-empty
          * copy counts as current. */
-        if (stat(local_path, &st) == 0 && want >= 0 &&
+        if (!stale && stat(local_path, &st) == 0 && want >= 0 &&
             (st.st_size == (off_t)want || (want == 0 && st.st_size > 0))) {
             stamp_added(local_path, &st, j_added);
-            sizes_record(j_path->valuestring, st.st_size);
+            sizes_record(j_path->valuestring, st.st_size, record_upd);
             if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             continue;
         }
@@ -1554,7 +1575,7 @@ static void download_items(cJSON *items, bool news)
             s_status.downloaded++;
             if (stat(local_path, &st) == 0) {
                 stamp_added(local_path, &st, j_added);
-                sizes_record(j_path->valuestring, st.st_size);
+                sizes_record(j_path->valuestring, st.st_size, record_upd);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             } else {
                 /* Landed but unprovable: replacing the index would
@@ -1573,7 +1594,9 @@ static void download_items(cJSON *items, bool news)
              * the index stays incomplete (previous one kept). */
             if (stat(local_path, &st) == 0 && S_ISREG(st.st_mode) &&
                 picco_sync_failed_keep_old(st.st_size)) {
-                sizes_record(j_path->valuestring, st.st_size);
+                /* Old epoch, not the manifest's: recording the
+                 * new one would mark the old copy current. */
+                sizes_record(j_path->valuestring, st.st_size, stored_upd);
                 if (!news) libidx_feed(j_path->valuestring, st.st_size, j_added);
             } else {
                 s_dl_index_incomplete = true;
