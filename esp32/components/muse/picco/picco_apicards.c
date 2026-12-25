@@ -160,18 +160,23 @@ bool picco_api_parse_weather(const char *json, char *body, size_t body_cap,
         const cJSON *lo = daily ? cJSON_GetObjectItemCaseSensitive(daily, "temperature_2m_min") : NULL;
         const cJSON *rain = daily ? cJSON_GetObjectItemCaseSensitive(daily, "precipitation_probability_max") : NULL;
         int idx = 0;
-        if (cJSON_IsArray(days)) {
+        bool time_present = cJSON_IsString(
+            cur ? cJSON_GetObjectItemCaseSensitive(cur, "time") : NULL);
+        if (cJSON_IsArray(days) && (stamped || time_present)) {
+            /* Stamped: only the observation's own row counts; a
+             * present-but-invalid stamp means a corrupt payload,
+             * so no row is trusted. No time field at all: the
+             * fetch just happened, so daily[0] is today, same as
+             * when the daily time array is absent entirely. */
             idx = -1;
-            if (stamped) {
-                const cJSON *d;
-                int i = 0;
-                cJSON_ArrayForEach(d, days) {
-                    if (cJSON_IsString(d) && strcmp(d->valuestring, date) == 0) {
-                        idx = i;
-                        break;
-                    }
-                    i++;
+            const cJSON *d;
+            int i = 0;
+            cJSON_ArrayForEach(d, days) {
+                if (cJSON_IsString(d) && strcmp(d->valuestring, date) == 0) {
+                    idx = i;
+                    break;
                 }
+                i++;
             }
         }
         const cJSON *hi0 = idx >= 0 && cJSON_IsArray(hi) ? cJSON_GetArrayItem(hi, idx) : NULL;

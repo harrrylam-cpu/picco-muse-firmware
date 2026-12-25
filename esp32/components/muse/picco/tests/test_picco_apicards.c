@@ -215,6 +215,26 @@ int main(void)
     CHECK(!picco_api_parse_weather(
         "{\"current\":{\"temperature_2m\":8,\"weather_code\":61.5}}",
         body, sizeof(body), sub, sizeof(sub)));
+    /* Daily rows present but current.time missing: the fetch
+     * just happened, so daily[0] is today -- dropping high/low
+     * only in this shape (keeping it when daily.time is absent)
+     * was inconsistent. A stamped date that matches no row still
+     * drops them (midnight guard). */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":61},"
+        "\"daily\":{\"time\":[\"2026-12-25\"],"
+        "\"temperature_2m_max\":[10],\"temperature_2m_min\":[4],"
+        "\"precipitation_probability_max\":[70]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "High 10C, low 4C, rain 70%") != NULL);
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":61,"
+        "\"time\":\"2026-12-26T00:05\"},"
+        "\"daily\":{\"time\":[\"2026-12-25\"],"
+        "\"temperature_2m_max\":[10],\"temperature_2m_min\":[4],"
+        "\"precipitation_probability_max\":[70]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(sub, "High") == NULL);
     /* FX: wrong base / junk date not labelled CAD/USD reference. */
     CHECK(!picco_api_parse_fx(
         "[{\"date\":\"2026-12-18\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":0.69}]",
