@@ -76,6 +76,13 @@ int main(void)
     CHECK(picco_weather_date_ymd("DATE 2024-02-29") == 0); /* <2025 */
     CHECK(picco_weather_date_ymd("xDATE 2026-12-22") == 0);
     CHECK(picco_weather_date_ymd("DATE bogus\nDATE 2026-12-22") == 0); /* first wins */
+    /* Trailing junk/extra digit: corrupt line, no anchor (same
+     * class as the weather_stamp junk fix in picco_apicards.c). */
+    CHECK(picco_weather_date_ymd("DATE 2026-12-255") == 0);
+    CHECK(picco_weather_date_ymd("DATE 2026-12-25junk") == 0);
+    CHECK(picco_weather_date_ymd("DATE 2026-12-25 \nHOURLY 1") == 0);
+    CHECK(picco_weather_date_ymd("DATE 2026-12-25\r\nHOURLY 1") == 20261225);
+    CHECK(picco_weather_date_ymd("DATE 2026-12-25") == 20261225);
     char lb[16];
     picco_weather_row_label(lb,sizeof(lb),20261222,0,0); CHECK(strcmp(lb,"Today")==0);
     picco_weather_row_label(lb,sizeof(lb),20261222,1,0); CHECK(strcmp(lb,"Yesterday")==0);

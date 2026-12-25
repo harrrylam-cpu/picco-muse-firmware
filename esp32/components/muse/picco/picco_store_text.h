@@ -105,6 +105,10 @@ static inline int picco_weather_date_ymd(const char *text)
                 q += n;
                 if (i < 2) { if (*q++ != '-') return 0; }
             }
+            /* End of line right after the day: trailing junk or an
+             * extra digit is a corrupt line, not an anchor. */
+            if (*q && *q != '\n' && !(*q == '\r' && (q[1] == '\n' || !q[1])))
+                return 0;
             static const int dim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
             if (v[0] < 2025 || v[0] > 2100 || v[1] < 1 || v[1] > 12) return 0;
             int maxd = dim[v[1]-1] + (v[1]==2 && ((v[0]%4==0 && v[0]%100) || v[0]%400==0));
