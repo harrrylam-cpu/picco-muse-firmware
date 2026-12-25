@@ -984,6 +984,43 @@ static bool feed_media_type_ok(const char *s, const char *e)
     return false;
 }
 
+/* End of the img tag starting near p: the first unquoted '>'
+ * (or &gt; in entity-escaped description HTML), capped at
+ * 8 KB. The old fixed 600-char scan missed src= behind a long
+ * alt/class/transcript, while still letting a src-less img
+ * borrow a following <script src="...png">; bounding by the
+ * tag itself fixes both. A quote opens only after '=' (raw
+ * or &quot;), mirroring tag_end, so '>' inside alt text and
+ * apostrophes in unquoted values do not end the tag early. */
+static const char *img_tag_limit(const char *p, const char *e)
+{
+    const char *cap = p + 8192 < e ? p + 8192 : e;
+    char quote = 0; /* '"' / '\'' / 'Q' for &quot; */
+    for (const char *q = p; q < cap; q++) {
+        if (quote == 'Q') {
+            if (ci_starts(q, "&quot;")) { quote = 0; q += 5; }
+            continue;
+        }
+        if (quote) {
+            if (*q == quote) quote = 0;
+            continue;
+        }
+        if (*q == '>') return q;
+        if (ci_starts(q, "&gt;")) return q;
+        if (*q == '"' || *q == '\'' || ci_starts(q, "&quot;")) {
+            const char *b = q;
+            while (b > p && (b[-1] == ' ' || b[-1] == '\t' ||
+                             b[-1] == '\n'))
+                b--;
+            if (b > p && b[-1] == '=') {
+                if (*q == '"' || *q == '\'') quote = *q;
+                else { quote = 'Q'; q += 5; }
+            }
+        }
+    }
+    return cap;
+}
+
 static bool feed_img_from(const char *s, const char *e,
                           char *out, size_t cap)
 {
@@ -1013,7 +1050,7 @@ static bool feed_img_from(const char *s, const char *e,
      * img="" and forced the og:image fallback fetch. */
     const char *p = s;
     while ((p = find_ci(p, e, "img")) != NULL) {
-        const char *limit = p + 600 < e ? p + 600 : e;
+        const char *limit = img_tag_limit(p, e);
         const char *scan = p;
         for (int cand = 0; cand < 8; cand++) {
             const char *src = find_ci(scan, limit, "src");
@@ -1068,7 +1105,7 @@ static bool feed_img_from(const char *s, const char *e,
      * one trailing separator comma stripped. */
     p = s;
     while ((p = find_ci(p, e, "img")) != NULL) {
-        const char *limit = p + 600 < e ? p + 600 : e;
+        const char *limit = img_tag_limit(p, e);
         const char *scan = p;
         for (int cand = 0; cand < 4; cand++) {
             const char *src = find_ci(scan, limit, "srcset");
@@ -1235,6 +1272,22 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             while (ts > html && p - ts < 400 && ts[-1] != '<') ts--;
             const char *te = tag_end(p, e);
             if (!te) break;
+            /* og:image:alt / twitter:image:alt (and :width,
+             * :height, :type) describe the image; a URL-like
+             * alt content must not win over the real image
+             * meta. :secure_url / :url are the image itself. */
+            const char *suf = p + strlen(props[i]);
+            bool img_suf =
+                (ci_starts(suf, ":secure_url") &&
+                 (suf[11] == '"' || suf[11] == '\'' ||
+                  suf[11] == ' ' || suf[11] == '\t')) ||
+                (ci_starts(suf, ":url") &&
+                 (suf[4] == '"' || suf[4] == '\'' ||
+                  suf[4] == ' ' || suf[4] == '\t'));
+            if (suf < te && *suf == ':' && !img_suf) {
+                p = te + 1;
+                continue;
+            }
             bool trunc;
             if (attr_value(ts, te, "content", out, cap, &trunc) &&
                 !trunc) {

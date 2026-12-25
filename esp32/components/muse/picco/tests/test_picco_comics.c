@@ -398,7 +398,63 @@ int main(void)
         CHECK(strstr(items[3].img, "strip-d.jpg") != NULL);
     }
     {
+        /* A long alt/class before src= pushes it past the old
+         * 600-char scan window and the strip was missed; the
+         * scan is bounded by the img tag itself instead, so a
+         * src-less img still cannot borrow a following tag's
+         * src (script/icon), raw or entity-escaped. */
+        static const char longalt[] =
+            "<rss><channel>"
+            "<item><title>A</title><link>https://example.com/a</link>"
+            "<description><![CDATA[<img alt=\""
+            "panel one the hero walks into a very long caption that "
+            "keeps going with more descriptive text about the scene "
+            "and the characters and what they are saying to each "
+            "other in this particular strip which the author wrote "
+            "out in full for accessibility purposes so screen "
+            "readers can describe every panel in detail including "
+            "the background details and the facial expressions and "
+            "the joke at the end which lands much better when you "
+            "can actually see the image that follows this text"
+            " and there is still more caption after that because "
+            "the author is thorough and the transcript runs long"
+            " panel two continues the conversation at some length "
+            "with additional dialogue and stage directions that "
+            "push the actual image source well past any fixed "
+            "scan window a parser might reasonably choose here"
+            "\" src=\"https://cdn.example.com/strip-long.jpg\">]]></description></item>"
+            "<item><title>B</title><link>https://example.com/b</link>"
+            "<description><![CDATA[<img alt=\"x\"><script src=\"https://cdn.example.com/icon.png\"></script>]]></description></item>"
+            "<item><title>C</title><link>https://example.com/c</link>"
+            "<description>&lt;img alt=&quot;x&quot;&gt;&lt;script src=&quot;https://cdn.example.com/icon2.png&quot;&gt;</description></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[3];
+        int n = picco_comics_feed_parse(longalt, items, 3);
+        CHECK(n == 3);
+        CHECK(strstr(items[0].img, "strip-long.jpg") != NULL);
+        CHECK(items[1].img[0] == '\0');
+        CHECK(items[2].img[0] == '\0');
+    }
+    {
         char url[320];
+        /* og:image:alt / twitter:image:alt are descriptions,
+         * not images: a URL-like alt content must not win over
+         * the real image meta that follows. :secure_url is a
+         * real image and still counts. */
+        CHECK(picco_comics_og_image(
+            "<meta name=\"twitter:image:alt\" content=\"https://cdn.example.com/alt-text.jpg\">"
+            "<meta name=\"twitter:image\" content=\"https://cdn.example.com/real-tw.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "real-tw.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image:alt\" content=\"https://cdn.example.com/alt-og.jpg\">"
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/real-og.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "real-og.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image:secure_url\" content=\"https://cdn.example.com/secure.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "secure.jpg") != NULL);
         CHECK(picco_comics_og_image(
             "<meta property=\"og:image\" content=\"https://files.explosm.net/comics/Rob/wisemen.png\">",
             url, sizeof(url)));
