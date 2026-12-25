@@ -440,6 +440,46 @@ int main(void)
             " data-src=\"https://files.explosm.net/comics/d.jpg\">",
             url, sizeof(url)));
         CHECK(strstr(url, "d.jpg") != NULL);
+        /* Srcset-only main-comic (the feed path got this second
+         * pass in 94f0da1, the page path did not): spacer src +
+         * srcset and data-srcset land too, a real src still
+         * beats srcset wherever it sits in the tag, and a
+         * multi-candidate srcset longer than the img buffer
+         * still yields its first token whole. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://files.explosm.net/comics/e.jpg 980w, https://files.explosm.net/comics/e2.jpg 480w\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "/e.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" src=\"https://cdn.example.com/spacer.gif\""
+            " srcset=\"https://files.explosm.net/comics/f.jpg 980w\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "/f.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" data-srcset=\"https://files.explosm.net/comics/g.jpg 980w\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "/g.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://files.explosm.net/comics/other.jpg 980w\""
+            " src=\"https://files.explosm.net/comics/h.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "/h.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://files.explosm.net/comics/i.jpg 980w,"
+            " https://files.explosm.net/comics/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg 480w\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "/i.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://files.explosm.net/comics/j.jpg,\">",
+            url, sizeof(url)));
+        CHECK(strcmp(url, "https://files.explosm.net/comics/j.jpg") == 0);
+        /* Formatted srcset values lead with newline/indent and
+         * separate the descriptor with a tab, like the feed
+         * path already handles. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"\n\t https://files.explosm.net/comics/k.jpg\t980w\">",
+            url, sizeof(url)));
+        CHECK(strcmp(url, "https://files.explosm.net/comics/k.jpg") == 0);
         /* Furniture words are filename tokens, not substrings:
          * a strip slug containing one is still the strip, while
          * logo.png / site-logo / banner-ad stay furniture. */

@@ -1166,6 +1166,35 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
                 if (feed_img_ok(out)) return true;
             }
         }
+        /* Srcset-only strip (or spacer src + real srcset), the
+         * page-path twin of feed_img_from's second pass: first
+         * candidate token only, one trailing separator comma
+         * stripped, commas inside the URL kept. Decoded into a
+         * larger temp than out: a multi-candidate value can
+         * exceed the img buffer while its first token fits.
+         * A token cut off by that temp (no whitespace terminator
+         * and the value truncated) or one that cannot fit out
+         * whole is skipped, never truncated into an
+         * extensionless URL feed_img_ok accepts. */
+        static const char *ss_attrs[] = { "srcset", "data-srcset" };
+        for (size_t i = 0; i < sizeof(ss_attrs) / sizeof(ss_attrs[0]);
+             i++) {
+            char ss[640];
+            bool trunc;
+            if (!attr_value(ts, te, ss_attrs[i], ss, sizeof(ss),
+                            &trunc))
+                continue;
+            const char *tok = ss;
+            while (*tok && *tok != ' ') tok++;
+            if (trunc && !*tok) continue;
+            size_t n = (size_t)(tok - ss);
+            if (n && ss[n - 1] == ',') n--;
+            if (!n || n >= cap) continue;
+            memcpy(out, ss, n);
+            out[n] = '\0';
+            picco_comics_img_url_fix(out, cap);
+            if (feed_img_ok(out)) return true;
+        }
         mc = te + 1;
     }
     out[0] = '\0';
