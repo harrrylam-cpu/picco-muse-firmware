@@ -145,6 +145,26 @@ static size_t finish_copy(char *dst, size_t cap, size_t w,
     return w;
 }
 
+/* Invisible blanks Reddit's editor inserts (&#x200B; blank
+ * paragraphs, raw ZWSP/BOM/word-joiner/soft-hyphen): no glyph
+ * on the panel, so they rendered as tofu. Same set the library
+ * and search matchers treat as blanks; ZWNJ/ZWJ stay (they join
+ * real script). */
+static bool invisible_cp(uint32_t cp)
+{
+    return cp == 0x200B || cp == 0xFEFF || cp == 0x2060 ||
+           cp == 0x00AD;
+}
+/* Raw UTF-8 form of invisible_cp: sequence length, else 0. */
+static size_t invisible_seq_len(const unsigned char *p)
+{
+    if (p[0] == 0xC2 && p[1] == 0xAD) return 2;            /* SHY */
+    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) return 3;
+    if (p[0] == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) return 3;
+    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
+    return 0;
+}
+
 static void clean_copy(char *dst, size_t cap, const char *src)
 {
     if (!cap) return;
@@ -156,7 +176,8 @@ static void clean_copy(char *dst, size_t cap, const char *src)
         size_t elen;
         if (*p == '&' && entity_decode(p, &cp, &elen)) {
             p += elen - 1;
-            if (cp == ' ' || cp == 0xA0 || cp < 0x20 || cp == 0x7F) {
+            if (cp == ' ' || cp == 0xA0 || cp < 0x20 || cp == 0x7F ||
+                invisible_cp(cp)) {
                 space = w > 0;
                 continue;
             }
@@ -184,6 +205,8 @@ static void clean_copy(char *dst, size_t cap, const char *src)
             if (w + 1 >= cap) { truncated = true; break; }
         }
         if (c >= 0x80) {
+            size_t inv = invisible_seq_len((const unsigned char *)p);
+            if (inv) { space = w > 0; p += inv - 1; continue; }
             size_t len = utf8_seq_len((const unsigned char *)p);
             if (!len) { dst[w++] = '?'; continue; }
             if (w + len >= cap) { truncated = true; break; }
@@ -463,6 +486,10 @@ static void exact_copy(char *dst, size_t cap, const char *src)
         size_t elen;
         if (*p == '&' && entity_decode(p, &cp, &elen)) {
             p += elen - 1;
+            /* Invisible blank: drop without resetting the
+             * blank-line count, so a &#x200B; paragraph still
+             * collapses to one blank line. */
+            if (invisible_cp(cp)) continue;
             if (cp == '\r') continue;
             if (cp < 0x20 && cp != '\n' && cp != '\t') continue;
             if (cp == 0x7F) continue;
@@ -487,6 +514,10 @@ static void exact_copy(char *dst, size_t cap, const char *src)
             if (++newlines > 2) continue;
             dst[w++] = '\n';
             continue;
+        }
+        if ((unsigned char)*p >= 0x80) {
+            size_t inv = invisible_seq_len((const unsigned char *)p);
+            if (inv) { p += inv - 1; continue; }
         }
         newlines = 0;
         if ((unsigned char)*p >= 0x80) {

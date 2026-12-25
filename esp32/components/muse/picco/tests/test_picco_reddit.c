@@ -711,6 +711,34 @@ int main(void)
                      "a | b \xC2\xB7 docs\nx \xC2\xB7 y") == 0);
     }
 
+    /* Invisible blanks Reddit's editor inserts (&#x200B; blank
+     * paragraphs, raw ZWSP/BOM/word-joiner/soft-hyphen) are not
+     * words: they rendered as tofu lines/glyphs. Comments drop
+     * them (blank-paragraph collapse still applies, a ZWSP-only
+     * comment is empty); one-line titles read them as a space so
+     * words do not glue. */
+    {
+        static const char *ZW =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"First para.\\n\\n&#x200B;\\n\\nSecond.\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"a\xE2\x80\x8B" "b\xEF\xBB\xBF" "c"
+            "\xE2\x81\xA0" "d\xC2\xAD" "e\",\"author\":\"ben\"},"
+            "{\"text\":\"&#x200B;\",\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(ZW, top, 8);
+        CHECK(cn == 2);
+        CHECK(strcmp(top[0].text, "First para.\n\nSecond.") == 0);
+        CHECK(strcmp(top[1].text, "abcde") == 0);
+        static const char *ZWT =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"a1\",\"title\":\"Hello&#x200B;world\"},"
+            "{\"id\":\"a2\",\"title\":\"\xEF\xBB\xBF" "Hi there\"}]}";
+        n = picco_reddit_parse_gas(ZWT, posts, PICCO_REDDIT_MAX_POSTS);
+        CHECK(n == 2);
+        CHECK(strcmp(posts[0].title, "Hello world") == 0);
+        CHECK(strcmp(posts[1].title, "Hi there") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
