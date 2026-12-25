@@ -179,6 +179,20 @@ int picco_comics_stem_index(char (*stems)[32], int n, const char *stem);
 int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
                                   char (*img_stems)[32], int nimg,
                                   int index, int *total_out);
+/* Cache-prune verdict for img_stems[idx] (filename order, newest
+ * first): true when it falls past keep_cap in DISPLAY order --
+ * manifest strips in manifest order first, then unlisted images
+ * in filename order -- so an old-dated strip near the head of
+ * the manifest is not deleted for ranking oldest by filename
+ * while undated 21000101-sentinel stems sort newest. Manifest
+ * stems with no image consume no keep slot. keep_stem (the strip
+ * being shown / just downloaded) is never a victim. With no
+ * manifest this is plain filename order past the cap. Pure,
+ * host-tested. */
+bool picco_comics_cache_prune_victim(char (*stems)[32], int ns,
+                                     char (*img_stems)[32], int nimg,
+                                     int idx, int keep_cap,
+                                     const char *keep_stem);
 
 
 /* Strip image from a comic page's HTML: og:image, else

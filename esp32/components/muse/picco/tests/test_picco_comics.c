@@ -785,6 +785,52 @@ int main(void)
         CHECK(total == 3);
     }
 
+    /* Cache prune victims follow display (manifest) order, not
+     * filename rank: an old-dated throwback at the head of the
+     * manifest ranks oldest by filename and the old filename-rank
+     * prune deleted it right after download, while undated
+     * 21000101-sentinel stems sorted newest and survived. */
+    {
+        char stems[3][32] = {"20200101-aaaaaaaa", "20261222-bbbbbbbb",
+                             "20261221-cccccccc"};
+        /* Filename order, newest first: sentinel, then dated. */
+        char imgs[4][32] = {"21000101-dddddddd", "20261222-bbbbbbbb",
+                            "20261221-cccccccc", "20200101-aaaaaaaa"};
+        /* Keep 3: manifest strips survive, unlisted sentinel goes. */
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, 3,
+                                               3, NULL));
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, 1,
+                                               3, NULL));
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, 2,
+                                               3, NULL));
+        CHECK(picco_comics_cache_prune_victim(stems, 3, imgs, 4, 0,
+                                              3, NULL));
+        /* The strip being shown is never pruned, even past cap. */
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, 0,
+                                               3, "21000101-dddddddd"));
+        /* Manifest stems with no image don't eat keep slots. */
+        char stems2[4][32] = {"20261223-eeeeeeee", "20261222-bbbbbbbb",
+                              "20261221-cccccccc", "20261220-ffffffff"};
+        char imgs2[3][32] = {"20261222-bbbbbbbb", "20261221-cccccccc",
+                             "20261220-ffffffff"};
+        CHECK(!picco_comics_cache_prune_victim(stems2, 4, imgs2, 3, 0,
+                                               2, NULL));
+        CHECK(!picco_comics_cache_prune_victim(stems2, 4, imgs2, 3, 1,
+                                               2, NULL));
+        CHECK(picco_comics_cache_prune_victim(stems2, 4, imgs2, 3, 2,
+                                              2, NULL));
+        /* No manifest (SMBC): plain filename order past the cap. */
+        CHECK(!picco_comics_cache_prune_victim(NULL, 0, imgs, 4, 2,
+                                               3, NULL));
+        CHECK(picco_comics_cache_prune_victim(NULL, 0, imgs, 4, 3,
+                                              3, NULL));
+        /* Out-of-range index is never a victim. */
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, 4,
+                                               3, NULL));
+        CHECK(!picco_comics_cache_prune_victim(stems, 3, imgs, 4, -1,
+                                               3, NULL));
+    }
+
     /* Garfield-like GIF strip (720x206, left black right white):
      * decodes fitted, never OOM-blank. Harry 2026-12-22.
      * Rotated to fit 480x500: left half lands in the top band,

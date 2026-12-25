@@ -1235,6 +1235,34 @@ int picco_comics_feed_cached_pick(char (*stems)[32], int ns,
     return -2;
 }
 
+bool picco_comics_cache_prune_victim(char (*stems)[32], int ns,
+                                     char (*img_stems)[32], int nimg,
+                                     int idx, int keep_cap,
+                                     const char *keep_stem)
+{
+    if (!img_stems || idx < 0 || idx >= nimg) return false;
+    if (keep_stem && keep_stem[0] &&
+        strcmp(img_stems[idx], keep_stem) == 0)
+        return false;
+    if (ns < 0 || !stems) ns = 0;
+    /* Display-order rank among images actually on the card:
+     * manifest position for listed strips, filename order after
+     * every listed strip for unlisted ones. */
+    int my_pos = picco_comics_stem_index(stems, ns, img_stems[idx]);
+    int rank = 0;
+    for (int j = 0; j < nimg; j++) {
+        if (j == idx) continue;
+        int pos = picco_comics_stem_index(stems, ns, img_stems[j]);
+        bool before;
+        if (my_pos >= 0)
+            before = pos >= 0 && pos < my_pos;
+        else
+            before = pos >= 0 || j < idx;
+        if (before) rank++;
+    }
+    return rank >= keep_cap;
+}
+
 bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
                                   const uint8_t *head, size_t len)
 {
@@ -2549,10 +2577,42 @@ int picco_smbc_index_of(const char *name)
     return idx;
 }
 
+/* Prune past the keep window in display order (manifest first
+ * when stems given), never keep_stem: filename rank alone
+ * deleted an old-dated in-manifest strip right after download
+ * while undated sentinel stems sorted newest and survived. */
 static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
-                            int n)
+                            int n, char (*stems)[32], int ns,
+                            const char *keep_stem)
 {
-    for (int i = PICCO_COMICS_CACHE_KEEP; i < n; i++) {
+    if (n <= PICCO_COMICS_CACHE_KEEP) return;
+    char (*img_stems)[32] = heap_caps_malloc(
+        SMBC_MAX_LIST * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (img_stems) {
+        for (int j = 0; j < n; j++) {
+            size_t nl = strlen(names[j]);
+            if (nl >= 18 && names[j][17] == '.') {
+                memcpy(img_stems[j], names[j], 17);
+                img_stems[j][17] = '\0';
+            } else {
+                img_stems[j][0] = '\0';   /* foreign name: unlisted */
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        bool victim;
+        if (img_stems) {
+            victim = picco_comics_cache_prune_victim(
+                stems, ns, img_stems, n, i, PICCO_COMICS_CACHE_KEEP,
+                keep_stem);
+        } else {
+            /* No scratch: filename rank, shown strip still safe. */
+            victim = i >= PICCO_COMICS_CACHE_KEEP &&
+                     !(keep_stem && keep_stem[0] &&
+                       strncmp(names[i], keep_stem, 17) == 0 &&
+                       names[i][17] == '.');
+        }
+        if (!victim) continue;
         char path[160];
         snprintf(path, sizeof(path), "%s/%.127s", dir, names[i]);
         /* Every extension for the stem, sidecar included: removing
@@ -2572,11 +2632,12 @@ static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
             remove(path);
         }
     }
+    free(img_stems);
 }
 
 static void smbc_prune(char (*names)[SMBC_NAME_MAX], int n)
 {
-    comic_dir_prune(PICCO_SMBC_DIR, names, n);
+    comic_dir_prune(PICCO_SMBC_DIR, names, n, NULL, 0, NULL);
 }
 
 int picco_smbc_load(int index, picco_comic_t *out,
@@ -2825,8 +2886,14 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
         free(names);
         return -1;   /* caller keeps the network error */
     }
-    comic_dir_prune(dir, names, n);
-    if (n > PICCO_COMICS_CACHE_KEEP) n = PICCO_COMICS_CACHE_KEEP;
+    /* No prune/cap here at all: an in-manifest strip can rank
+     * past the keep window by filename (old-dated throwback,
+     * undated sentinels sorting newest), and pruning first
+     * deleted it before it could be picked; pruning after the
+     * pick still deleted tail strips the reported total counts,
+     * so Older dead-ended into a missing strip. The download
+     * path prunes in display order, which bounds the folder;
+     * offline, everything saved stays pageable. */
     /* Index is a manifest position (same space as the online
      * feed index and picco_feed_index_of): a bad/undownloaded
      * strip keeps its slot instead of compacting the cached
@@ -2838,7 +2905,7 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
         char (*stems)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32,
                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         char (*img_stems)[32] = heap_caps_malloc(
-            PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            SMBC_MAX_LIST * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
         if (img_stems) {
             for (int j = 0; j < n; j++) {
@@ -3060,11 +3127,20 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     if (rc != 0) return rc;   /* 1 undecodable, -1 failed */
     feed_write_sidecar(dir, stem, &it);
     strlcpy(img_path, dest, img_cap);
-    /* Prune oldest past the keep window (never the shown strip:
-     * it is within the feed's newest FEED_MAX_ITEMS). */
+    /* Prune past the keep window in manifest order, never the
+     * just-downloaded strip: by filename rank an old-dated
+     * in-feed strip ranked oldest and was deleted here, before
+     * the worker rendered img_path, on every visit. */
     char (*names)[SMBC_NAME_MAX] = NULL;
     int listed = comic_dir_list(dir, &names);
-    if (listed > 0) comic_dir_prune(dir, names, listed);
+    if (listed > 0) {
+        char (*stems)[32] = heap_caps_malloc(
+            PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int ns = stems ? feed_manifest_read(dir, stems,
+                                            PICCO_COMICS_CACHE_KEEP) : 0;
+        comic_dir_prune(dir, names, listed, stems, ns, stem);
+        free(stems);
+    }
     free(names);
     return 0;
 }
