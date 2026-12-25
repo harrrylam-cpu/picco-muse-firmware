@@ -711,6 +711,7 @@ static bool strip_links(char *text)
     size_t o = 0;
     const char *p = text;
     int spoiler = 0;
+    int spoiler_box = 0; /* ::: spoiler container depth (Lemmy) */
     int emph[5] = {0};   /* ** __ ~~ * _ open counts */
     int sup = 0;         /* ^(...) paren depth */
     bool in_table = false, table_row = false;
@@ -741,6 +742,44 @@ static bool strip_links(char *text)
                     if (*q == ' ' || *q == '\t') q++;
                 }
                 if (quoted) p = q;
+            }
+            /* Lemmy spoiler container ("::: spoiler Title" ...
+             * ":::"): the fence lines are syntax like the >!
+             * markers below -- no tap-to-reveal on ePaper, so
+             * keep the title and the hidden words, drop the
+             * fences. A bare ":::" line only closes an open
+             * container, and a mid-line ":::" never reaches
+             * here, so ordinary colons stay as typed. */
+            {
+                const char *q = p;
+                while (*q == ' ' && q - p < 3) q++;
+                if (q[0] == ':' && q[1] == ':' && q[2] == ':') {
+                    const char *r = q;
+                    while (*r == ':') r++;
+                    const char *s = r;
+                    while (*s == ' ' || *s == '\t') s++;
+                    if (strncmp(s, "spoiler", 7) == 0 &&
+                        (s[7] == ' ' || s[7] == '\t' ||
+                         s[7] == ':' || s[7] == '\n' || !s[7])) {
+                        spoiler_box++;
+                        s += 7;
+                        if (*s == ':') s++;
+                        while (*s == ' ' || *s == '\t') s++;
+                        if (*s == '\n' || !*s) {
+                            p = *s ? s + 1 : s;
+                        } else {
+                            table_row = false;
+                            p = s;   /* title words stay */
+                        }
+                        continue;
+                    }
+                    if (spoiler_box > 0 &&
+                        (*s == '\n' || !*s)) {
+                        spoiler_box--;
+                        p = *s ? s + 1 : s;
+                        continue;
+                    }
+                }
             }
             /* Table separator row drops whole like a rule; the
              * header line before it and data rows after it are

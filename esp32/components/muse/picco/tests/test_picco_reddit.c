@@ -724,6 +724,42 @@ int main(void)
         CHECK(strcmp(top[4].text, "spoiler first then words") == 0);
     }
 
+    /* Lemmy spoiler containers ("::: spoiler Title" ... ":::")
+     * are syntax like >!...!<: title and hidden words stay, the
+     * fence lines drop. A bare ":::" with no open container and
+     * a mid-line ":::" stay as typed; nested containers close
+     * one level at a time; an unclosed container still shows. */
+    {
+        static const char *BOX =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"Before\\n\\n::: spoiler The ending\\n"
+            "He was dead all along\\n:::\\n\\nAfter\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\":::spoiler\\nsecret\\n:::\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"time 12:::30\\n::: alone\\n"
+            "::: spoilers are great\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"::: spoiler Outer\\n::: spoiler Inner\\n"
+            "deep\\n:::\\nstill outer\\n:::\\ndone\","
+            "\"author\":\"dee\"},"
+            "{\"text\":\"::: spoiler: unclosed\\nshown anyway\","
+            "\"author\":\"eli\"}]}";
+        cn = picco_reddit_parse_gas_comments(BOX, top, 8);
+        CHECK(cn == 5);
+        CHECK(strcmp(top[0].text,
+                     "Before\n\nThe ending\n"
+                     "He was dead all along\n\nAfter") == 0);
+        CHECK(strcmp(top[1].text, "secret") == 0);
+        CHECK(strcmp(top[2].text,
+                     "time 12:::30\n::: alone\n"
+                     "::: spoilers are great") == 0);
+        CHECK(strcmp(top[3].text,
+                     "Outer\nInner\ndeep\nstill outer\ndone") == 0);
+        CHECK(strcmp(top[4].text,
+                     "unclosed\nshown anyway") == 0);
+    }
+
     /* Escaped brackets inside link text are words, not syntax:
      * [a\]b](url) keeps "a]b", \[1\] keeps "[1]". */
     {
