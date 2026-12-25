@@ -1931,7 +1931,7 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (err != ESP_OK)
             ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got == 54 && hdr[0] == 'B' && hdr[1] == 'M') {
-        /* Uncompressed BMP (8-bit palette, 24-bit RGB, 32-bit BGRA), fitted
+        /* Uncompressed BMP (1/4/8-bit palette, 24-bit RGB, 32-bit BGRA), fitted
          * whole into W x H like JPEG/PNG pages: the old code drew
          * 1:1 in the top-left corner, cropping big pages and
          * shrinking small ones into a corner. */
@@ -1952,25 +1952,34 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         long bmp_sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
         bool bmp_ok = picco_bmp_header_ok(w, h, bpp, planes, compression,
                                           dib_size, data_off, bmp_sz);
-        int stride = bmp_ok ? ((w * (bpp / 8)) + 3) & ~3 : 0;
+        int stride = bmp_ok ? (int)picco_bmp_stride(w, bpp) : 0;
         /* Row can be 24 KB: PSRAM, not scarce internal RAM. */
         uint8_t *row = bmp_ok ? (uint8_t *)heap_caps_malloc((size_t)stride, MALLOC_CAP_SPIRAM) : NULL;
         if (!bmp_ok) err = ESP_ERR_NOT_SUPPORTED;   /* blank page must not read as success */
         else if (!row) err = ESP_ERR_NO_MEM;
-        /* 8-bit pages index a palette, not gray levels: a colour
-         * palette rendered as raw indexes is inverted/nonsense.
-         * No room for a palette before the pixels = grayscale. */
+        /* Palette pages (1/4/8-bit) index a palette, not gray
+         * levels: a colour palette rendered as raw indexes is
+         * inverted/nonsense, and a short colors_used palette
+         * (legal, optimizers emit it) used to fall back to raw
+         * indexes = near-black page. Read the entries actually
+         * present; missing entries default to scaled index gray. */
         uint8_t pal_gray[256];
-        bool have_pal = false;
-        if (row && bpp == 8 &&
-            (uint64_t)data_off >= 14ull + dib_size + 256 * 4 &&
+        uint32_t colors_used = (uint32_t)hdr[46] | ((uint32_t)hdr[47] << 8) |
+                               ((uint32_t)hdr[48] << 16) | ((uint32_t)hdr[49] << 24);
+        int pal_entries = row ? picco_bmp_palette_entries(bpp, colors_used,
+                                                          dib_size, data_off)
+                              : 0;
+        for (int i = 0; i < 256; ++i)
+            pal_gray[i] = (uint8_t)(bpp <= 8 && bpp > 0
+                                        ? i * 255 / ((1 << bpp) - 1)
+                                        : i);
+        if (pal_entries > 0 &&
             fseek(f, (long)(14 + dib_size), SEEK_SET) == 0) {
-            have_pal = true;
-            for (int i = 0; i < 256 && have_pal; ++i) {
+            for (int i = 0; i < pal_entries; ++i) {
                 uint8_t bgra[4];
-                if (fread(bgra, 1, 4, f) != 4) have_pal = false;
-                else pal_gray[i] = (uint8_t)((bgra[2] * 77 + bgra[1] * 150 +
-                                              bgra[0] * 29) >> 8);
+                if (fread(bgra, 1, 4, f) != 4) break;
+                pal_gray[i] = (uint8_t)((bgra[2] * 77 + bgra[1] * 150 +
+                                         bgra[0] * 29) >> 8);
             }
         }
         int rows = 0;
@@ -1994,8 +2003,8 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
                 for (int dx = 0; dx < dw; ++dx) {
                     int sx = (int)((int64_t)dx * w / dw);
                     if (sx >= w) sx = w - 1;
-                    if (bpp == 8) {
-                        dst[dx] = have_pal ? pal_gray[row[sx]] : row[sx];
+                    if (bpp <= 8) {
+                        dst[dx] = pal_gray[picco_bmp_row_index(row, bpp, sx)];
                     } else {   /* 24bpp BGR / 32bpp BGRA (alpha ignored) */
                         int pb = bpp / 8;
                         uint8_t b = row[sx * pb], g = row[sx * pb + 1],

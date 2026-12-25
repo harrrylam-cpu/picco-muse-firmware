@@ -129,6 +129,41 @@ int main(void)
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 12, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 53, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 54, -1));
+    /* 1bpp/4bpp palette BMPs (Paint/scanner monochrome + 16-colour)
+     * decode too: stride pads rows to 4 bytes (480px 1bpp = 60,
+     * 481px = 64; 480px 4bpp = 240, 481px = 244). Refusing them
+     * placeholdered the page while the size predicate counted it
+     * seen, so the chapter could mark finished unseen. */
+    assert(picco_bmp_stride(480, 1) == 60);
+    assert(picco_bmp_stride(481, 1) == 64);
+    assert(picco_bmp_stride(480, 4) == 240);
+    assert(picco_bmp_stride(481, 4) == 244);
+    assert(picco_bmp_stride(480, 8) == 480);
+    assert(picco_bmp_stride(481, 24) == 1444);
+    assert(picco_bmp_header_ok(480, 800, 1, 1, 0, 40, 62, 62 + 60));
+    assert(!picco_bmp_header_ok(480, 800, 1, 1, 0, 40, 62, 62 + 59));
+    assert(picco_bmp_header_ok(480, 800, 4, 1, 0, 40, 118, 118 + 240));
+    assert(!picco_bmp_header_ok(480, 800, 4, 1, 0, 40, 118, 118 + 239));
+    /* Palette entries actually present: full, short colors_used,
+     * and none when pixels start right after the header. */
+    assert(picco_bmp_palette_entries(8, 0, 40, 1078) == 256);
+    assert(picco_bmp_palette_entries(8, 16, 40, 118) == 16);
+    assert(picco_bmp_palette_entries(4, 0, 40, 118) == 16);
+    assert(picco_bmp_palette_entries(1, 0, 40, 62) == 2);
+    assert(picco_bmp_palette_entries(8, 0, 40, 54) == 0);
+    assert(picco_bmp_palette_entries(24, 0, 40, 54) == 0);
+    /* Sub-byte pixel unpack: MSB first within each byte. */
+    {
+        const uint8_t row1[] = {0xB2};        /* 10110010 */
+        const uint8_t row4[] = {0x3A, 0xF0};
+        assert(picco_bmp_row_index(row1, 1, 0) == 1);
+        assert(picco_bmp_row_index(row1, 1, 1) == 0);
+        assert(picco_bmp_row_index(row1, 1, 7) == 0);
+        assert(picco_bmp_row_index(row4, 4, 0) == 3);
+        assert(picco_bmp_row_index(row4, 4, 1) == 10);
+        assert(picco_bmp_row_index(row4, 4, 2) == 15);
+        assert(picco_bmp_row_index(row4, 8, 1) == 0xF0);
+    }
 
     /* Top-K offer: keeps first K in order, evicts worst, and the
      * worst cache means refused offers cost ONE compare, not a

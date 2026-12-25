@@ -215,6 +215,38 @@ static inline void picco_bmp_fit_dims(int w, int h, int W, int H,
  * with zero alpha over valid RGB) decodes like 24bpp: refusing it
  * placeholdered the page while the name+size renderable predicate
  * counted it seen, so the chapter could mark finished unseen. */
+/* BMP row stride: rows pad to 4 bytes, sub-byte pixels pack
+ * MSB-first (1bpp/4bpp monochrome + 16-colour pages from
+ * Paint/scanners placeholdered while the size predicate counted
+ * them seen, so a chapter could mark finished unseen). */
+static inline int64_t picco_bmp_stride(int32_t w, int bpp)
+{
+    return (((int64_t)w * bpp + 31) / 32) * 4;
+}
+
+/* Palette entries actually readable before the pixels: the
+ * colors_used count when set (short palettes are legal), capped
+ * by the room between header end and data_off. 0 = no palette. */
+static inline int picco_bmp_palette_entries(int bpp, uint32_t colors_used,
+                                            uint32_t dib_size,
+                                            uint32_t data_off)
+{
+    if (bpp > 8 || dib_size < 40 || data_off < 14u + dib_size) return 0;
+    int max_entries = 1 << bpp;
+    int want = colors_used ? (int)colors_used : max_entries;
+    if (want > max_entries) want = max_entries;
+    int room = (int)((data_off - 14u - dib_size) / 4u);
+    return want < room ? want : room;
+}
+
+/* Palette index of pixel x in a packed row (bpp 1/4/8). */
+static inline int picco_bmp_row_index(const uint8_t *row, int bpp, int x)
+{
+    if (bpp == 8) return row[x];
+    if (bpp == 4) return (x & 1) ? (row[x / 2] & 0x0F) : (row[x / 2] >> 4);
+    return (row[x / 8] >> (7 - (x & 7))) & 1;
+}
+
 static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
                                        int planes, uint32_t compression,
                                        uint32_t dib_size, uint32_t data_off,
@@ -222,13 +254,12 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
 {
     int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
     if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
-    if ((bpp != 8 && bpp != 24 && bpp != 32) || planes != 1 ||
-        compression != 0)
+    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) ||
+        planes != 1 || compression != 0)
         return false;
     if (dib_size < 40 || data_off < 14u + dib_size) return false;
-    int64_t stride = (((int64_t)w * (bpp / 8)) + 3) & ~3;
     if (file_size <= 0) return false;
-    return (int64_t)data_off + stride <= file_size;
+    return (int64_t)data_off + picco_bmp_stride(w, bpp) <= file_size;
 }
 
 /* Offer one item to a capped, display-ordered list: keep the first
