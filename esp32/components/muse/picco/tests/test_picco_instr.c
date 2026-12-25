@@ -52,6 +52,31 @@ int main(void)
     assert(st.agg.intervals == 2); /* overnight + short trusted */
     assert(st.agg.worst_drain_x10 == 72);
 
+    /* Reboot without sleeping (crash/OTA/manual): wake is recorded
+     * every boot, but must not re-pair the already-paired sleep --
+     * that would double-count the interval and stretch it over
+     * awake time, fabricating a drain verdict. */
+    picco_instr_t st3;
+    picco_instr_init(&st3);
+    s = ev(5000000, 90, PICCO_INSTR_SLEEP, 1);
+    picco_instr_push(&st3, &s);
+    w = ev(5000000 + 3600, 90, PICCO_INSTR_WAKE, 1);   /* 1 h sleep */
+    picco_instr_push(&st3, &w);
+    w = ev(5000000 + 10 * 3600, 80, PICCO_INSTR_WAKE, 1); /* reboot */
+    picco_instr_push(&st3, &w);
+    assert(st3.agg.intervals == 1);
+    assert(st3.agg.total_sleep_s == 3600);
+    assert(st3.agg.longest_s == 3600);
+    assert(st3.agg.last_drain_x10 == -1);  /* no verdict from awake time */
+    assert(st3.agg.last_interval_s == 3600);
+    /* A later real sleep still pairs normally. */
+    s = ev(5100000, 80, PICCO_INSTR_SLEEP, 1);
+    picco_instr_push(&st3, &s);
+    w = ev(5100000 + 8 * 3600, 78, PICCO_INSTR_WAKE, 1);
+    picco_instr_push(&st3, &w);
+    assert(st3.agg.intervals == 2);
+    assert(st3.agg.last_drain_x10 == 60); /* 2% / 8h = 6.0%/day */
+
     /* Ring eviction cannot erase aggregates */
     for (int i = 0; i < 200; i++) {
         s = ev(4000000 + i * 100, 80, PICCO_INSTR_SLEEP, 1);

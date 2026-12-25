@@ -106,11 +106,17 @@ static inline void picco_instr_push(picco_instr_t *st,
                                     const picco_instr_event_t *e)
 {
     if (e->kind == PICCO_INSTR_WAKE) {
-        /* Pair with the most recent sleep event still in the ring. */
+        /* Pair with the most recent sleep event still in the ring,
+         * but only if no wake already paired it: wake is recorded
+         * every boot, so a crash/OTA/manual reboot without sleeping
+         * would otherwise re-pair the same sleep, double-count the
+         * interval, and stretch it over awake time into a fake
+         * drain verdict. */
         for (int i = 1; i <= st->count; i++) {
             const picco_instr_event_t *s =
                 &st->ev[(st->head - i + PICCO_INSTR_EVENTS * 2) %
                         PICCO_INSTR_EVENTS];
+            if (s->kind == PICCO_INSTR_WAKE) break;  /* already paired */
             if (s->kind != PICCO_INSTR_SLEEP) continue;
             int64_t secs = e->ts - s->ts;
             bool trusted = s->trusted && e->trusted && secs > 0;
