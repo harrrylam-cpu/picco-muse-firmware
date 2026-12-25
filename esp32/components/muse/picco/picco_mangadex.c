@@ -573,9 +573,9 @@ bool picco_md_page_ext(const char *file, char *out, size_t cap)
         ext[i] = c;
     }
     ext[n] = '\0';
-    /* Only what the manga reader actually decodes (jpg/jpeg/png). */
+    /* Only what the manga reader actually decodes (jpg/jpeg/png/gif). */
     if (strcmp(ext, "jpg") != 0 && strcmp(ext, "jpeg") != 0 &&
-        strcmp(ext, "png") != 0)
+        strcmp(ext, "png") != 0 && strcmp(ext, "gif") != 0)
         return false;
     if (n + 1 > cap) return false;
     memcpy(out, ext, n + 1);
@@ -590,6 +590,10 @@ picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len)
     if (len >= 29 && memcmp(head, png_sig, 8) == 0 &&
         memcmp(head + 12, "IHDR", 4) == 0)
         return head[28] ? PICCO_MD_IMG_PNG_INTERLACED : PICCO_MD_IMG_PNG;
+    /* Header + logical screen descriptor, as the reader requires. */
+    if (len >= 13 && memcmp(head, "GIF8", 4) == 0 &&
+        (head[4] == '7' || head[4] == '9') && head[5] == 'a')
+        return PICCO_MD_IMG_GIF;
     if (len < 4 || head[0] != 0xFF || head[1] != 0xD8)
         return PICCO_MD_IMG_UNKNOWN;
     /* Walk JPEG segments to the first SOF: tjpgd decodes baseline
@@ -1814,10 +1818,16 @@ static picco_md_img_t md_sniff_file(const char *path, uint8_t *head,
     return picco_md_sniff_image(head, n);
 }
 
-static bool md_img_decodable(picco_md_img_t img, bool jpeg_magic)
+static bool md_img_decodable(picco_md_img_t img, bool jpeg_magic,
+                             size_t size)
 {
     /* Reader decodes Adam7 PNG; skipping interlaced deleted and
-     * refetched those pages on every resume, never saving. */
+     * refetched those pages on every resume, never saving. GIF
+     * renders via the Comics decoder, whole-file capped at 4 MiB
+     * (reader/folder renderable rule) — oversize GIFs skip instead
+     * of saving a page that only placeholders. */
+    if (img == PICCO_MD_IMG_GIF)
+        return size >= 14 && size <= 4u * 1024u * 1024u;
     if (img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
         img == PICCO_MD_IMG_PNG_INTERLACED) return true;
     /* Unproven but plausibly baseline (SOF past the sniff head). */
@@ -1973,7 +1983,7 @@ static enum md_page_rc md_download_page(md_session_t *sess,
     /* Skip what the reader cannot decode instead of saving it broken. */
     bool jpeg_magic = false;
     picco_md_img_t img = md_sniff_file(part, head_buf, &jpeg_magic);
-    if (!md_img_decodable(img, jpeg_magic)) {
+    if (!md_img_decodable(img, jpeg_magic, got)) {
         remove(part);
         *skipped = true;
         ESP_LOGW(MD_TAG, "page %d skipped: undecodable format %d",
@@ -1981,7 +1991,8 @@ static enum md_page_rc md_download_page(md_session_t *sess,
         return MD_PAGE_OK;
     }
     /* Name it for what it is, not what the feed claimed. */
-    const char *ext = (img == PICCO_MD_IMG_PNG ||
+    const char *ext = img == PICCO_MD_IMG_GIF ? "gif" :
+                      (img == PICCO_MD_IMG_PNG ||
                        img == PICCO_MD_IMG_PNG_INTERLACED) ? "png" : "jpg";
     char dest[200];
     w = snprintf(dest, sizeof(dest), "%s/%03d.%s", dir, page_no, ext);
@@ -2012,7 +2023,11 @@ static enum md_page_rc md_download_page(md_session_t *sess,
  * resume counts it skipped without re-fetching the whole page only
  * to skip it again. The reader scan skips dotfiles and counts image
  * extensions only, so page count/resume are unaffected;
- * .picco-incomplete still stays while skipped>0. */
+ * .picco-incomplete still stays while skipped>0. Markers carry a
+ * version byte: legacy empty markers on a .gif page predate GIF
+ * support (the ext alone skip-marked it, never downloaded), so
+ * those retry once instead of skipping a now-renderable page
+ * forever; a still-undecodable retry writes a versioned marker. */
 static void md_skip_path(char *dst, size_t cap, const char *dir, int page)
 {
     snprintf(dst, cap, "%s/.%03d.skip", dir, page);
@@ -2023,7 +2038,7 @@ static void md_skip_mark(const char *dir, int page)
     char mp[224];
     md_skip_path(mp, sizeof(mp), dir, page);
     FILE *mf = fopen(mp, "wb");
-    if (mf) fclose(mf);
+    if (mf) { fputs("2\n", mf); fclose(mf); }
 }
 
 static bool md_skip_marked(const char *dir, int page)
@@ -2032,6 +2047,14 @@ static bool md_skip_marked(const char *dir, int page)
     struct stat st;
     md_skip_path(mp, sizeof(mp), dir, page);
     return stat(mp, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+static bool md_skip_legacy(const char *dir, int page)
+{
+    char mp[224];
+    struct stat st;
+    md_skip_path(mp, sizeof(mp), dir, page);
+    return stat(mp, &st) == 0 && !S_ISDIR(st.st_mode) && st.st_size == 0;
 }
 
 static void md_skip_clear(const char *dir, int page)
@@ -2152,7 +2175,7 @@ int picco_md_download_chapter(const char *series_title,
             cJSON_IsString(file_j) ? file_j->valuestring : NULL;
         char ext[8];
         if (!file || !picco_md_page_ext(file, ext, sizeof(ext))) {
-            res.skipped++; /* webp/gif/traversal: reader can't show it */
+            res.skipped++; /* webp/traversal: reader can't show it */
             md_skip_mark(res.dir, i + 1);
             done++;
             if (progress && !progress(ctx, done, res.total)) {
@@ -2167,8 +2190,8 @@ int picco_md_download_chapter(const char *series_title,
          * existing non-empty page trustworthy; still sniff it so a
          * progressive page copied by sync counts as skipped, not read. */
         bool present = false;
-        static const char *const exts[3] = {"jpg", "jpeg", "png"};
-        for (int e = 0; e < 3 && !present; e++) {
+        static const char *const exts[4] = {"jpg", "jpeg", "png", "gif"};
+        for (int e = 0; e < 4 && !present; e++) {
             char dest[200];
             int w = snprintf(dest, sizeof(dest), "%s/%03d.%s", res.dir,
                              i + 1, exts[e]);
@@ -2178,7 +2201,7 @@ int picco_md_download_chapter(const char *series_title,
                 continue;
             bool jpeg_magic = false;
             picco_md_img_t img = md_sniff_file(dest, head_buf, &jpeg_magic);
-            if (md_img_decodable(img, jpeg_magic)) {
+            if (md_img_decodable(img, jpeg_magic, (size_t)st.st_size)) {
                 present = true;
             } else {
                 /* Undecodable copy (e.g. progressive page from sync):
@@ -2201,9 +2224,12 @@ int picco_md_download_chapter(const char *series_title,
             }
             continue;
         }
-        if (md_skip_marked(res.dir, i + 1)) {
+        if (md_skip_marked(res.dir, i + 1) &&
+            !md_skip_legacy(res.dir, i + 1)) {
             /* Skipped on an earlier run: count it without
-             * re-fetching a page the reader can't show. */
+             * re-fetching a page the reader can't show. (Legacy
+             * empty markers fall through once — GIF bytes may hide
+             * under a .jpg name too; see md_skip_mark.) */
             res.skipped++;
             done++;
             if (progress && !progress(ctx, done, res.total)) {

@@ -307,7 +307,8 @@ int main(void)
     CHECK(picco_md_page_ext("p.JPEG", pext, sizeof(pext)) &&
           strcmp(pext, "jpeg") == 0);
     CHECK(!picco_md_page_ext("p.webp", pext, sizeof(pext)));
-    CHECK(!picco_md_page_ext("p.gif", pext, sizeof(pext)));
+    CHECK(picco_md_page_ext("p.GIF", pext, sizeof(pext)) &&
+          strcmp(pext, "gif") == 0);
     CHECK(!picco_md_page_ext("noext", pext, sizeof(pext)));
     CHECK(!picco_md_page_ext(".jpg", pext, sizeof(pext)));
     CHECK(!picco_md_page_ext("../p.jpg", pext, sizeof(pext)));
@@ -335,6 +336,19 @@ int main(void)
     CHECK(picco_md_sniff_image(png, sizeof(png)) ==
           PICCO_MD_IMG_PNG_INTERLACED);
     CHECK(picco_md_sniff_image(png, 10) == PICCO_MD_IMG_UNKNOWN);
+    /* GIF pages render via the Comics decoder (reader dd5f566), so
+     * MangaDex must not skip-mark them forever. */
+    static const unsigned char gif89[13] = {'G','I','F','8','9','a',
+                                            1,0,1,0,0,0,0};
+    static const unsigned char gif87[13] = {'G','I','F','8','7','a',
+                                            1,0,1,0,0,0,0};
+    CHECK(picco_md_sniff_image(gif89, sizeof(gif89)) == PICCO_MD_IMG_GIF);
+    CHECK(picco_md_sniff_image(gif87, sizeof(gif87)) == PICCO_MD_IMG_GIF);
+    CHECK(picco_md_sniff_image(gif89, 6) == PICCO_MD_IMG_UNKNOWN);
+    unsigned char gif_bad[13];
+    memcpy(gif_bad, gif89, sizeof(gif_bad)); gif_bad[4] = '8';
+    CHECK(picco_md_sniff_image(gif_bad, sizeof(gif_bad)) ==
+          PICCO_MD_IMG_UNKNOWN);
     CHECK(picco_md_sniff_image(NULL, 0) == PICCO_MD_IMG_UNKNOWN);
 
     /* Same release listed twice (incl. oneshots) dedupes by id;

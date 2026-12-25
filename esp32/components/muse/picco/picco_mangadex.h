@@ -84,14 +84,16 @@ bool picco_md_chapter_path(const char *series_title,
 bool picco_md_page_ext(const char *file, char *out, size_t cap);
 
 /* What the first bytes of a page say it is. The reader's tjpgd is
- * baseline-only and its PNG decoder rejects interlaced images, so
- * those pages are skipped at download time instead of saved broken. */
+ * baseline-only, so progressive pages are skipped at download time
+ * instead of saved broken; PNG (incl. Adam7) and GIF (Comics
+ * decoder, whole-file capped) render. */
 typedef enum {
-    PICCO_MD_IMG_UNKNOWN = 0, /* not JPEG/PNG, or header incomplete */
+    PICCO_MD_IMG_UNKNOWN = 0, /* not JPEG/PNG/GIF, or header incomplete */
     PICCO_MD_IMG_JPEG,        /* baseline (SOF0): decodable */
     PICCO_MD_IMG_JPEG_OTHER,  /* progressive/extended SOF: not decodable */
     PICCO_MD_IMG_PNG,         /* non-interlaced: decodable */
     PICCO_MD_IMG_PNG_INTERLACED,
+    PICCO_MD_IMG_GIF,        /* GIF87a/89a: decodable within size cap */
 } picco_md_img_t;
 picco_md_img_t picco_md_sniff_image(const uint8_t *head, size_t len);
 
