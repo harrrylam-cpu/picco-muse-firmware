@@ -562,6 +562,10 @@ int main(void)
         /* Legacy blocks in older EPUBs: <center> scene breaks, <dir>
          * lists and <listing>/<xmp> verse glued to neighbours. */
         "center", "dir", "listing", "xmp",
+        /* Inline SVG: <title> already separated, but <desc> and
+         * chart-label <text> elements glued ("Sales20242025"), and
+         * the <svg> container glued to surrounding paragraphs. */
+        "svg", "desc", "text",
     };
     for (size_t i = 0; i < sizeof(block_tags) / sizeof(block_tags[0]); i++)
         assert(picco_fmt_is_block_tag(block_tags[i]));
