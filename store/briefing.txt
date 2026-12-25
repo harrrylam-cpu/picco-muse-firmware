@@ -1,132 +1,142 @@
 dash briefing - Fri Dec 25, 2026,
-10:38 a.m. MST
+2:08 p.m. MST
 
 Hey Harry - dash here, Merry
-Christmas. New: Finland says the
-object its jets shot down Wednesday
-was very likely an armed Russian
-cruise missile; Ukraine's Christmas
-truce is fraying, and Quebec's
-outages eased overnight but a flooded
-river forced 80 people from their
-homes. Rain here into Christmas
-morning; king tides keep the coast
+Christmas. New: Quebec outages fell
+to about 16,200 by early afternoon
+Eastern, but flood evacuations
+spread; Ukraine's Christmas truce
+expires this afternoon, no extension
+agreed; Finland summoned Russia's
+ambassador over the likely cruise
+missile. King tides keep our coast
 on watch.
 
-- RICHMOND WEATHER: Rain early today,
-  ending in the morning, then cloudy
-  with a 30% chance of showers, high
-  9C, south wind 30 km/h gusting to
-  50, risk of afternoon hail
-  (Environment Canada). A coastal
-  flooding statement covers Metro
-  Vancouver shorelines near high tide
-  Friday through early next week;
-  king-tide peak is Dec. 27
-  (Environment Canada, CBC News).
+- RICHMOND WEATHER: Rain early
+  today, ending in the morning, then
+  cloudy with a 30% chance of
+  showers, high 9C, south wind 30
+  km/h gusting to 50, risk of
+  afternoon hail (Environment
+  Canada). A coastal flooding
+  statement covers Metro Vancouver
+  shorelines near high tide through
+  early next week, some statements
+  to Dec. 30, with Saturday the
+  likeliest day for minor to
+  moderate shoreline flooding; king-
+  tide peak is Dec. 27 (Environment
+  Canada, CBC News).
 
 - RICHMOND/VANCOUVER: Richmond's
   24-hour No. 9 Restaurant at
   Lansdowne, open round the clock
-  since January 1997, closes for good
-  early Dec. 28; owner Wai Shing
-  blames costs, rent and staffing (The
-  Canadian Press). Italy's De Nora
-  will buy NORAM Electrolysis Systems,
-  with two Richmond facilities and 43
-  direct employees, for about $47
-  million (Business in Vancouver).
+  since January 1997, closes for
+  good early Dec. 28; owner Wai
+  Shing blames costs, rent and
+  staffing (The Canadian Press).
+  Italy's De Nora will buy NORAM
+  Electrolysis Systems, with two
+  Richmond facilities and 43 direct
+  employees, for about $47 million
+  (Business in Vancouver).
 
 - B.C.: Squamish is under a state of
   local emergency for king tide and
   storm surge, higher tides through
   Dec. 29; sandbags at Brennan Park,
   Loggers Lane may close briefly
-  (District of Squamish). Sections of
-  Stanley Park's seawall are closed
-  in phases, likely into January
-  (Vancouver Park Board).
+  (District of Squamish). Sections
+  of Stanley Park's seawall are
+  closed in phases, likely into
+  January (Vancouver Park Board).
 
-- CANADA: Prime Minister Mark Carney's
-  Christmas message urged compassion
-  and unity - "stronger together"
-  (Prime Minister's Office, The
-  Canadian Press). Quebec's windstorm
-  outages eased from nearly 60,000
-  Hydro-Quebec addresses Christmas Eve
-  to more than 28,000 Christmas
-  morning, the storm shifting east;
-  80 residents of Sainte-Brigitte-de-
-  Laval were moved out overnight after
-  the Montmorency River overflowed
-  (Radio-Canada, Hydro-Quebec).
-  Canadian Blood Services found
-  unauthorized network access Dec. 21
-  and took some systems offline;
-  online booking is down, donor
-  centres stay open, walk-ins welcome,
-  no evidence information was misused
-  (Canadian Blood Services, CBC News).
+- CANADA: Prime Minister Mark
+  Carney's Christmas message urged
+  compassion and unity - "stronger
+  together" (Prime Minister's
+  Office, The Canadian Press).
+  Quebec's windstorm outages fell
+  from nearly 60,000 Hydro-Quebec
+  addresses Christmas Eve to 16,212
+  by 2 p.m. ET Christmas Day; 80
+  residents of Sainte- Brigitte-de-
+  Laval moved out overnight as the
+  Montmorency River overflowed,
+  several more left Sainte-Emelie-
+  de-l'Energie as the Noire River
+  rose, and a collapsed culvert
+  washed out part of a street in
+  Prevost (Radio-Canada, Hydro-
+  Quebec). Canadian Blood Services
+  took some systems offline after
+  unauthorized access Dec. 21;
+  online booking is down, centres
+  open, walk-ins welcome (Canadian
+  Blood Services, CBC News).
 
 - WORLD: Finland says the object its
-  jets shot down Wednesday was highly
-  likely an armed Russian Kh-101
-  cruise missile, the first such
-  interception reported in the Nordic-
-  Baltic region in this war; President
-  Alexander Stubb sees no sign it was
-  aimed at Finland, but calls it very
-  serious (Reuters). Ukraine's 48-hour
-  Christmas truce is fraying:
-  Ukrainian police say Russian attacks
-  on Christmas Eve killed two people
-  and wounded six in Donetsk region,
-  and a drone wounded two in Kherson;
-  Russia claims 3,210 Ukrainian
-  violations in 24 hours, unverified
-  (Associated Press). Trump says
-  Ukraine will get Patriot missiles
-  via NATO allies, who pay, with no
-  number or date given (Bloomberg
-  News). Flooding in Kinshasa,
-  Congo's capital, killed at least
-  115 people (Associated Press).
+  jets shot down Wednesday was
+  highly likely an armed Russian
+  Kh-101 cruise missile, the first
+  such interception reported in the
+  Nordic-Baltic region in this war;
+  President Alexander Stubb sees no
+  sign it was aimed at Finland, and
+  Helsinki summoned Russia's
+  ambassador for an explanation
+  (Reuters). Ukraine's 48-hour
+  Christmas truce expires about 2
+  p.m. MST today with no extension
+  agreed - the Kremlin says it got
+  no concrete proposal; Ukrainian
+  police say Russian attacks
+  Christmas Eve killed two and
+  wounded six in Donetsk region,
+  Russia claims thousands of
+  Ukrainian violations, unverified
+  (Associated Press, BBC News).
+  Flooding in Kinshasa, Congo's
+  capital, killed at least 115
+  people (Associated Press).
 
 - TECH: Trump said Thursday he will
   sign the unanimously passed bill
   tightening restrictions on China's
   access to advanced U.S. AI chips,
-  despite warning it can cause lots of
-  problems; Beijing warned of
-  countermeasures, and the U.S.-China
-  trade truce was just extended to
-  July 10, 2027 (Reuters, Associated
-  Press). An Amsterdam court ordered
-  Meta to halt smart-glasses sales in
-  the Netherlands over covert-filming
-  risk and barred training AI on Dutch
-  recordings; Meta will appeal
-  (Reuters). Apple released iOS 27.3.1
-  fixing a MobileBackup zero-day
-  possibly exploited against specific
-  people - worth updating (Apple,
-  MacRumors).
+  despite warning it can cause lots
+  of problems; Beijing warned of
+  countermeasures, and the
+  U.S.-China trade truce was just
+  extended to July 10, 2027
+  (Reuters, Associated Press). An
+  Amsterdam court ordered Meta to
+  halt smart-glasses sales in the
+  Netherlands over covert-filming
+  risk and barred training AI on
+  Dutch recordings; Meta will appeal
+  (Reuters). Apple released iOS
+  27.3.1 fixing a MobileBackup zero-
+  day possibly exploited against
+  specific people - worth updating
+  (Apple, MacRumors).
 
 - MANGA: Kodansha named seven Grand
-  Prize winners in its first overseas
-  manga award, the KMA Award, with
-  English editions on K MANGA from
-  Dec. 25 Japan time and a Tokyo
-  ceremony Feb. 18 (Kodansha). Daruma
-  Matsuura's Steel of the Celestial
-  Shadows resumes Dec. 25 in Big Comic
+  Prize winners in its first
+  overseas manga award, the KMA
+  Award from 1,822 entries, English
+  editions on K MANGA from Dec. 25
+  Japan time, Tokyo ceremony Feb. 18
+  (Kodansha). Daruma Matsuura's
+  Steel of the Celestial Shadows
+  resumes Dec. 25 in Big Comic
   Superior after eight months
   (Shogakukan, via Comic Bastards).
   HundredBurger's A Ninja and an
   Assassin Under One Roof ended Dec.
-  25; its seventh and final volume is
-  due in February 2027 (Kadokawa, via
-  Comic Natalie).
+  25; its seventh and final volume
+  is due in February 2027 (Kadokawa,
+  via Comic Natalie).
 
 Tap a branch, I'll dig in. - dash
 
