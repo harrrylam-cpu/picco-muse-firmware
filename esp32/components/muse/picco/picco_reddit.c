@@ -625,6 +625,50 @@ static bool ref_definition_exists(const char *text, const char *label,
     return false;
 }
 
+/* Markdown table separator row ("|---|---:|", "---|---"): cells
+ * of optional colon + hyphens + optional colon split by pipes.
+ * At least one pipe and three hyphens total, so a plain "---"
+ * rule and a typed "- | -" are not separators. On a match
+ * *end_out points at the line's newline (or NUL). */
+static bool table_sep_line(const char *p, const char **end_out)
+{
+    const char *q = p;
+    int pipes = 0, hyphens = 0;
+    while (*q == ' ' && q - p < 3) q++;
+    if (*q == '|') { pipes++; q++; }
+    for (;;) {
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q == ':') q++;
+        int cell = 0;
+        while (*q == '-') { cell++; q++; }
+        if (!cell) return false;
+        hyphens += cell;
+        if (*q == ':') q++;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != '|') break;
+        pipes++;
+        q++;
+        const char *r = q;
+        while (*r == ' ' || *r == '\t') r++;
+        if (*r == '\n' || !*r) { q = r; break; }
+    }
+    if (!pipes || hyphens < 3) return false;
+    if (*q != '\n' && *q) return false;
+    if (end_out) *end_out = q;
+    return true;
+}
+
+/* Unescaped '|' on this line (a \| in a cell is a typed pipe,
+ * handled by the backslash-escape branch, not a cell split). */
+static bool line_has_pipe(const char *p)
+{
+    for (; *p && *p != '\n'; p++) {
+        if (*p == '\\' && p[1] && p[1] != '\n') { p++; continue; }
+        if (*p == '|') return true;
+    }
+    return false;
+}
+
 /* Strip URLs / markdown links / images from comment text (Harry:
  * skip images and links). [text](url) keeps text; bare URLs and
  * ![alt](url) vanish. Returns false if nothing readable remains
@@ -639,6 +683,7 @@ static bool strip_links(char *text)
     int spoiler = 0;
     int emph[5] = {0};   /* ** __ ~~ * _ open counts */
     int sup = 0;         /* ^(...) paren depth */
+    bool in_table = false, table_row = false;
     while (*p && o + 1 < sizeof(out)) {
         /* Block markers at line start (## heading, --- rule,
          * ``` / ~~~ code fence): syntax, not words, like the
@@ -647,6 +692,27 @@ static bool strip_links(char *text)
          * whole including their newline; the code between
          * fences stays. */
         if (p == text || p[-1] == '\n') {
+            /* Table separator row drops whole like a rule; the
+             * header line before it and data rows after it are
+             * table rows, whose cell pipes become " · " below.
+             * A pipe line is only a row in that context, so an
+             * ordinary "a | b" choice stays as typed. */
+            const char *sep_end = NULL;
+            if (table_sep_line(p, &sep_end)) {
+                in_table = true;
+                table_row = false;
+                p = *sep_end ? sep_end + 1 : sep_end;
+                continue;
+            }
+            if (line_has_pipe(p)) {
+                const char *nl = strchr(p, '\n');
+                table_row = in_table ||
+                    (nl && table_sep_line(nl + 1, NULL));
+                if (table_row) in_table = true;
+            } else {
+                table_row = false;
+                in_table = false;
+            }
             const char *q = p;
             while (*q == ' ' && q - p < 3) q++;
             if (strncmp(q, "```", 3) == 0 ||
@@ -725,6 +791,21 @@ static bool strip_links(char *text)
             strchr("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", p[1])) {
             out[o++] = p[1];
             p += 2;
+            continue;
+        }
+        /* Table cell split: edge pipes drop, inner pipes read
+         * as " · " between cells. */
+        if (table_row && *p == '|') {
+            const char *q = p + 1;
+            while (*q == ' ' || *q == '\t') q++;
+            while (o && out[o - 1] == ' ') o--;
+            if (o && out[o - 1] != '\n' && *q && *q != '\n') {
+                if (o + 4 < sizeof(out)) {
+                    memcpy(out + o, " \xC2\xB7 ", 4);
+                    o += 4;
+                }
+            }
+            p = q;
             continue;
         }
         /* Emphasis / strikethrough markers (** __ ~~ * _): no

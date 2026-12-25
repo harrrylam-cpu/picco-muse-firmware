@@ -674,6 +674,34 @@ int main(void)
         CHECK(strcmp(top[3].text, "a ` b end") == 0);
     }
 
+    /* Markdown tables: the separator row drops and cell pipes
+     * read as " · ", with or without edge pipes; links and
+     * escaped pipes inside cells still work. An ordinary
+     * "a | b" choice and a typed "- | -" stay as typed. */
+    {
+        static const char *TABLE =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"Results:\\n\\n| Name | Score |\\n"
+            "|---|---:|\\n| Alice | 10 |\\n\\nDone a | b\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"Name | Score\\n---|---\\nAlice | 10\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"pick a | b\\n- | -\\nreally\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"| a \\\\| b | [docs](https://x.example) |\\n"
+            "|---|---|\\n| x | y |\",\"author\":\"dee\"}]}";
+        cn = picco_reddit_parse_gas_comments(TABLE, top, 8);
+        CHECK(cn == 4);
+        CHECK(strcmp(top[0].text,
+                     "Results:\n\nName \xC2\xB7 Score\n"
+                     "Alice \xC2\xB7 10\n\nDone a | b") == 0);
+        CHECK(strcmp(top[1].text,
+                     "Name \xC2\xB7 Score\nAlice \xC2\xB7 10") == 0);
+        CHECK(strcmp(top[2].text, "pick a | b\n- | -\nreally") == 0);
+        CHECK(strcmp(top[3].text,
+                     "a | b \xC2\xB7 docs\nx \xC2\xB7 y") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
