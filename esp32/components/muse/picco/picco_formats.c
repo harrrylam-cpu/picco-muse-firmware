@@ -533,12 +533,12 @@ static bool attr_token(const char *value, const char *token)
  * and must stay. */
 static bool style_hides(const char *style)
 {
-    for (const char *p = style; *p;) {
-        const char *semi = strchr(p, ';');
-        const char *de = semi ? semi : p + strlen(p);
-        const char *colon = memchr(p, ':', (size_t)(de - p));
+    for (const char *decl = style; *decl;) {
+        const char *semi = strchr(decl, ';');
+        const char *de = semi ? semi : decl + strlen(decl);
+        const char *colon = memchr(decl, ':', (size_t)(de - decl));
         if (colon) {
-            const char *ps = p, *pe = colon;
+            const char *ps = decl, *pe = colon;
             while (ps < pe && isspace((unsigned char)*ps)) ps++;
             while (pe > ps && isspace((unsigned char)pe[-1])) pe--;
             const char *vs = colon + 1, *ve = de;
@@ -557,7 +557,7 @@ static bool style_hides(const char *style)
                 return true;
         }
         if (!semi) break;
-        p = semi + 1;
+        decl = semi + 1;
     }
     return false;
 }
