@@ -24,6 +24,12 @@ extern "C" {
  * page render (<=128K transient incl. the 48K bw1 bitmap) always
  * has headroom. */
 #define PICCO_CACHE_TOTAL_CAP   (512u * 1024u)
+/* Margin policy (boss 2026-12-25): retained peak target <=500,000,
+ * hard ceiling 524,288. Census peak was 520,224; extras bear cuts
+ * first (flow undo 24->8, apps 128->80), basics (manga prefetch
+ * 96K, cover thumbs 48K) untouched. */
+#define PICCO_RETAINED_PEAK_TARGET 500000u
+#define PICCO_RETAINED_PEAK_HARD   524288u
 #define PICCO_CACHE_COVER_CAP   (48u * 1024u)  /* cover thumbs, LRU;
     named trim 128K->48K (boss census 2026-12-25) funds the
     Reddit detail arena inside the 512K retained ceiling.

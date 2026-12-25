@@ -16,7 +16,9 @@
 #define PICCO_FLOW_MAX_CELLS 81
 #define PICCO_FLOW_MAX_PAIRS 10
 #define PICCO_FLOW_LEVELS 20
-#define PICCO_FLOW_UNDO_DEPTH 24
+#define PICCO_FLOW_UNDO_DEPTH 8  /* margin trim 24->8 (boss 2026-12-25):
+    undo snapshots were 19.4K of the 20,768B struct; 8 strokes of
+    undo is plenty, extras bear cuts before basics */
 #define PICCO_FLOW_SAVE_MAX 900
 
 typedef struct {

@@ -21,6 +21,9 @@ static void draw_hint(picco_flow_t *g, int colour)
 int main(void)
 {
     picco_flow_t g;
+    /* Margin trim: undo depth 8 keeps struct <=7,600B (was 20,768). */
+    assert(sizeof(picco_flow_t) <= 7600);
+    assert(PICCO_FLOW_UNDO_DEPTH == 8);
 
     /* Level pack: 20 levels, 5x5..9x9, endpoints pair up, and
      * every stored solution actually solves its level. */

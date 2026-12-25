@@ -97,6 +97,11 @@ int main(void)
     assert(PICCO_RENDER_BITMAP == 48000);
     assert(PICCO_RENDER_BITMAP < PICCO_RENDER_BUDGET);
     assert(picco_thumb_max_count(0) == 0);
+    /* Margin policy: census peak 520,224 - flow 13,168 - apps 7,776
+     * = 499,280 <= target; hard ceiling is the 512K cap. */
+    assert(520224u - 13168u - 7776u <= PICCO_RETAINED_PEAK_TARGET);
+    assert(PICCO_RETAINED_PEAK_TARGET < PICCO_RETAINED_PEAK_HARD);
+    assert(PICCO_RETAINED_PEAK_HARD == PICCO_CACHE_TOTAL_CAP);
 
     printf("test_picco_instr OK\n");
     return 0;

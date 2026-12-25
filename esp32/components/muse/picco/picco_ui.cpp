@@ -3001,7 +3001,8 @@ static int s_connect_focus = 0;
 
 /* Apps and the Store */
 struct AppEntry { char path[96]; char name[48]; char type[16]; uint16_t uses; };
-#define PICCO_APP_MAX 128
+#define PICCO_APP_MAX 80  /* margin trim 128->80 (boss 2026-12-25):
+    162B/entry, 80 = 5 full 4x4 pages; past-cap apps counted hidden */
 static EXT_RAM_BSS_ATTR AppEntry s_apps[PICCO_APP_MAX];
 static int s_app_count = 0, s_apps_focus = -1,   /* -1: no app opened yet */ s_apps_page = 0, s_store_focus = 0, s_store_count = 0;
 static int s_apps_hidden = 0;   /* valid app files past the grid cap */
@@ -4420,7 +4421,7 @@ static bool cover_adopt_ready(void)
             s_thumb_state[job.idx] = job.ok ? 1 : job.err == ESP_ERR_NO_MEM ? 0 : 2;
             if (job.ok) {
                 /* Retained-cache budget: cover thumbs hard-capped at
-                 * 128K (boss pass bar), LRU eviction. 89 chapter
+                 * 48K (named trim, boss census), LRU eviction. 89 chapter
                  * thumbs once held ~237K and starved page decode. */
                 s_thumb_age[job.idx] = ++s_thumb_clock;
                 int cap = picco_thumb_max_count(THUMB_BYTES), ready = 0;
