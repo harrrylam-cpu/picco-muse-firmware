@@ -221,6 +221,19 @@ int main(void)
           "One Piece", "", "", "", -1, 100);
     check("Series\xc2\xa0-\xc2\xa0" "001", NULL, PICCO_LIB_KIND_MANGA,
           "Series", "", "", "", -1, 100);
+    /* En/em dash (U+2013/U+2014) is the separator ebook metadata
+     * uses: author split must work and no trailing dash may stay
+     * in the series (it would split the group). */
+    check("Jane Austen \xe2\x80\x93 Pride and Prejudice.epub", NULL,
+          PICCO_LIB_KIND_BOOK, "", "Pride and Prejudice",
+          "Jane Austen", "", -1, -1);
+    check("Jane Austen \xe2\x80\x94 Pride and Prejudice.epub", NULL,
+          PICCO_LIB_KIND_BOOK, "", "Pride and Prejudice",
+          "Jane Austen", "", -1, -1);
+    check("Berserk \xe2\x80\x93 Ch. 364.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Berserk", "", "", "", -1, 36400);
+    check("One Piece \xe2\x80\x93 001.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 100);
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));

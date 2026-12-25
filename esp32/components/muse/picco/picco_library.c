@@ -443,6 +443,16 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                 (unsigned char)p[1] == 0xA0) {
                 *w++ = ' ';
                 p++;
+            } else if ((unsigned char)p[0] == 0xE2 &&
+                       (unsigned char)p[1] == 0x80 &&
+                       ((unsigned char)p[2] == 0x93 ||
+                        (unsigned char)p[2] == 0x94)) {
+                /* En/em dash (U+2013/U+2014, ebook metadata's
+                 * separator) is '-': "Author – Title" splits like
+                 * the hyphen form; "Series – Ch.1" keeps no
+                 * trailing dash in the series/group. */
+                *w++ = '-';
+                p += 2;
             } else {
                 *w++ = *p == '_' ? ' ' : *p;
             }
