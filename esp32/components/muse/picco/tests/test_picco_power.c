@@ -29,6 +29,14 @@ int main(void)
     s = picco_charger_decode(0x18);   /* done bits, no PG: not plugged */
     assert(!s.usb && !s.charging && !s.charge_done);
 
+    /* Last-good REG08 reuse expires: stale USB must not disable
+     * low-battery shutdown / 50% preservation after unplug. */
+    assert(!picco_charger_status_reusable(false, 0, 0));
+    assert(picco_charger_status_reusable(true, 1000000, 1000000));
+    assert(picco_charger_status_reusable(true, 1000000, 61000000));
+    assert(!picco_charger_status_reusable(true, 1000000, 61000001));
+    assert(!picco_charger_status_reusable(true, 61000000, 1000000));
+
     /* Stock LiHV curves (the linear map read 100% at 4180 mV). */
     assert(picco_battery_pct(4305, false) == 100);
     /* Near-full charging curve pinned (known slight overread). */

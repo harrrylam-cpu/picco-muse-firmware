@@ -1174,21 +1174,38 @@ static esp_err_t read_power(muse_power_t *out)
         /* A REG08 read error used to fabricate unplugged/not-charging
          * and compute pct on the discharge curve (72% shown vs 50%
          * charging at 3984 mV), overwriting good state and flapping
-         * sleep/OTA inputs. Reuse the last good status; with none
-         * yet, fail like the I2C-timeout path so the caller keeps
-         * its stale state. */
+         * sleep/OTA inputs. Reuse the last good status briefly
+         * (picco_charger_status_reusable); past that, or with none
+         * yet, report unplugged with the ADC voltage below instead
+         * of failing: a stale/unknown USB flag disables the
+         * low-battery shutdown and bypasses 50% preservation, and
+         * returning an error discards batt_mv so neither can fire
+         * at all when charger I2C is dead from boot. Unplugged on
+         * the discharge curve is the safe side. */
         static uint8_t s_last_status;
         static bool s_have_status;
+        static int64_t s_last_status_us;
+        static bool s_status_fallback_logged;
         if (chg_err == ESP_OK) {
             s_last_status = status;
             s_have_status = true;
-        } else if (s_dev_charger && s_have_status) {
+            s_last_status_us = esp_timer_get_time();
+            s_status_fallback_logged = false;
+        } else if (s_dev_charger &&
+                   picco_charger_status_reusable(s_have_status,
+                                                 s_last_status_us,
+                                                 esp_timer_get_time())) {
             status = s_last_status;
             chg_err = ESP_OK;
         } else if (s_dev_charger) {
-            ESP_LOGW(TAG, "power: charger status read failed (%s), no last-known",
-                     esp_err_to_name(chg_err));
-            return chg_err;
+            if (!s_status_fallback_logged) {
+                s_status_fallback_logged = true;
+                ESP_LOGW(TAG, "power: charger status read failed (%s), "
+                              "reporting unplugged + ADC",
+                         esp_err_to_name(chg_err));
+            }
+            status = 0;   /* no PG: usb/charging/done all false */
+            chg_err = ESP_OK;
         }
         if (chg_err == ESP_OK) {
             picco_charger_status_t cs = picco_charger_decode(status);

@@ -60,6 +60,22 @@ static inline picco_charger_status_t picco_charger_decode(uint8_t reg08)
     return s;
 }
 
+/* A failed REG08 read may reuse the last good status only
+ * briefly (transient I2C noise must not flap usb/charging or the
+ * pct curve). Never forever: a stale PG bit after Harry unplugs
+ * would keep reporting USB, which disables the low-battery
+ * shutdown and bypasses the 50% sleep-preservation gate while
+ * the cell drains. Past the window the caller reports unplugged
+ * on the discharge curve - the safe side, like the I2C-busy path.
+ * 60 s is ~30 awake power polls (2 s) of consecutive failures. */
+static inline bool picco_charger_status_reusable(bool have_last,
+                                                 int64_t last_good_us,
+                                                 int64_t now_us)
+{
+    return have_last && now_us >= last_good_us &&
+           now_us - last_good_us <= 60LL * 1000000LL;
+}
+
 /* Stock tables: battery mV at 100%, 95%, ..., 0%. */
 static inline int picco_battery_pct(int mv, bool charging)
 {
