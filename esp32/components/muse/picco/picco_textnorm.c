@@ -152,7 +152,10 @@ size_t picco_textnorm_cp(uint32_t cp, char *out, size_t cap)
     if (cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F ||
         cp == 0x205F || cp == 0x3000)
         return put_str(out, cap, " ");
-    if (cp == 0xAD) return put_str(out, cap, "-");            /* soft hyphen */
+    if (cp == 0xAD) return 0;   /* soft hyphen: a break hint only,
+                                 * invisible unless the line breaks
+                                 * there; the reader reflows, so a
+                                 * literal '-' would sit mid-word */
     if (cp >= 0x300 && cp <= 0x36F) return 0;                 /* combining accent: base stays */
     if (cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF ||
         cp == 0x061C || cp == 0x180E || (cp >= 0x2060 && cp <= 0x2064) ||

@@ -62,6 +62,11 @@ int main(void)
     /* CRLF, controls, BOM, zero-width. */
     check("\xEF\xBB\xBF" "a\r\nb\x01\xE2\x80\x8B" "c", "a\nbc");
 
+    /* Soft hyphen (&shy; in EPUBs) is a break hint, not a visible
+     * hyphen: words join back up with nothing between. */
+    check("extra" "\xC2\xAD" "ordinary hyphen" "\xC2\xAD" "ation",
+          "extraordinary hyphenation");
+
     /* Truncation never splits a sequence and always NUL-terminates. */
     char small[6];
     size_t n = picco_textnorm_utf8("caf\xC3\xA9\xE4\xB8\xADx", 9, small, sizeof(small));
