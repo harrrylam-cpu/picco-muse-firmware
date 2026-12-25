@@ -650,6 +650,30 @@ int main(void)
         CHECK(strcmp(top[6].text, "bold link end") == 0);
     }
 
+    /* Block/inline code and heading/rule markers are syntax too:
+     * ## headings, --- rules, ``` fences and `code` spans keep
+     * their words without the markers. A #hashtag, C#, a spaced
+     * --- mid-sentence and an unmatched backtick stay as typed. */
+    {
+        static const char *BLOCK =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"## Update\\n\\nIt worked.\\n\\n---\\n\\n"
+            "Use `make test` now\",\"author\":\"amy\"},"
+            "{\"text\":\"```c\\nint x = 1;\\n```\\nafter\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"#hashtag and C# rocks --- really `oops\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"``a ` b`` end\",\"author\":\"dee\"}]}";
+        cn = picco_reddit_parse_gas_comments(BLOCK, top, 8);
+        CHECK(cn == 4);
+        CHECK(strcmp(top[0].text,
+                     "Update\n\nIt worked.\n\nUse make test now") == 0);
+        CHECK(strcmp(top[1].text, "int x = 1;\nafter") == 0);
+        CHECK(strcmp(top[2].text,
+                     "#hashtag and C# rocks --- really `oops") == 0);
+        CHECK(strcmp(top[3].text, "a ` b end") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the

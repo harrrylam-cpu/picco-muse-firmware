@@ -640,6 +640,71 @@ static bool strip_links(char *text)
     int emph[5] = {0};   /* ** __ ~~ * _ open counts */
     int sup = 0;         /* ^(...) paren depth */
     while (*p && o + 1 < sizeof(out)) {
+        /* Block markers at line start (## heading, --- rule,
+         * ``` / ~~~ code fence): syntax, not words, like the
+         * emphasis markers below. #hashtag (no space), C# and a
+         * mid-sentence --- stay as typed. Fence/rule lines drop
+         * whole including their newline; the code between
+         * fences stays. */
+        if (p == text || p[-1] == '\n') {
+            const char *q = p;
+            while (*q == ' ' && q - p < 3) q++;
+            if (strncmp(q, "```", 3) == 0 ||
+                strncmp(q, "~~~", 3) == 0) {
+                const char *e = strchr(q, '\n');
+                p = e ? e + 1 : q + strlen(q);
+                continue;
+            }
+            if (*q == '#') {
+                int n = 0;
+                while (q[n] == '#') n++;
+                if (n <= 6 && (q[n] == ' ' || q[n] == '\t')) {
+                    q += n;
+                    while (*q == ' ' || *q == '\t') q++;
+                    p = q;
+                    continue;
+                }
+            }
+            if (*q == '-' || *q == '*' || *q == '_') {
+                char c = *q;
+                int n = 0;
+                const char *r = q;
+                while (*r == c || *r == ' ' || *r == '\t') {
+                    if (*r == c) n++;
+                    r++;
+                }
+                if (n >= 3 && (*r == '\n' || !*r)) {
+                    p = *r ? r + 1 : r;
+                    continue;
+                }
+            }
+        }
+        /* Inline code span `code` / ``code``: drop the ticks,
+         * keep the words verbatim (no link/emphasis stripping
+         * inside code). An unmatched tick stays as typed. */
+        if (*p == '`') {
+            int n = 0;
+            while (p[n] == '`') n++;
+            if (n <= 2) {
+                const char *q = p + n;
+                bool found = false;
+                while (*q) {
+                    if (*q == '`') {
+                        int m = 0;
+                        while (q[m] == '`') m++;
+                        if (m == n) { found = true; break; }
+                        q += m;
+                    } else q++;
+                }
+                if (found && q > p + n) {
+                    for (const char *s = p + n; s < q &&
+                         o + 1 < sizeof(out); s++)
+                        out[o++] = *s;
+                    p = q + n;
+                    continue;
+                }
+            }
+        }
         /* Spoiler >!...!<: no tap-to-reveal on ePaper, so keep
          * the words and drop the markers. Depth-tracked so an
          * unmatched !< in ordinary text stays as typed. */
@@ -863,6 +928,20 @@ static bool strip_links(char *text)
         out[o++] = *p++;
     }
     out[o] = '\0';
+    /* Dropping a rule/fence/link-only line can leave 3+ blank
+     * lines where the input had at most one: squeeze to one. */
+    {
+        size_t r2 = 0, w2 = 0;
+        int nl = 0;
+        while (out[r2]) {
+            if (out[r2] == '\n') {
+                if (++nl > 2) { r2++; continue; }
+            } else nl = 0;
+            out[w2++] = out[r2++];
+        }
+        out[w2] = '\0';
+        o = w2;
+    }
     size_t w = o;
     while (w && (out[w - 1] == ' ' || out[w - 1] == '\n')) w--;
     out[w] = '\0';
