@@ -148,13 +148,30 @@ def main():
             entries = [seed]
 
     # Newest first; a CI rerun of the same commit replaces its own entry.
-    entries = [new] + [e for e in entries if e["version"] != args.version]
+    # The version embeds the build time, so a rerun's version differs
+    # while its asset name (keyed by commit sha) is the same: dedupe by
+    # asset, not exact version, or the stale duplicate stays in the list
+    # pointing at the overwritten asset with the old sha256/size (an
+    # install of it fails CRC) and wastes a slot a real older build
+    # could hold. Same for duplicates already in the old history.
+    seen = {asset}
+    deduped = []
+    for e in entries:
+        key = asset_for(e["version"]) or e["version"]
+        if key in seen or e["version"] == args.version:
+            continue
+        seen.add(key)
+        deduped.append(e)
+    entries = [new] + deduped
     kept, dropped = entries[:MAX_ENTRIES], entries[MAX_ENTRIES:]
 
+    kept_assets = {e["url"].rsplit("/", 1)[-1] for e in kept}
     prune = []
     for e in dropped:
         name = e["url"].rsplit("/", 1)[-1]
-        if ASSET_RE.match(name) and name != asset and name not in prune:
+        # Never prune an asset a kept entry still points at (a
+        # duplicate deeper in the history shares the kept asset).
+        if ASSET_RE.match(name) and name not in kept_assets and name not in prune:
             prune.append(name)
 
     with open(args.out, "w") as f:
