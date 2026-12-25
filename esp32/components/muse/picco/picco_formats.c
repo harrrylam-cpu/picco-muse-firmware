@@ -689,7 +689,12 @@ static void html_to_text(const char *html, txt_t *t)
                     p = end + 1;
                     continue;
                 }
-                if (!closing && name[0] && tag_is_hidden(p, end)) {
+                /* Ruby annotation (rt/rp/rtc) skips like hidden:
+                 * its reading belongs above the base, not glued
+                 * into the sentence after it. */
+                if (!closing && name[0] &&
+                    (tag_is_hidden(p, end) ||
+                     picco_fmt_is_annotation_tag(name))) {
                     if (!self_closing && !tag_is_void(name))
                         strlcpy(skip[skip_n++], name, sizeof(skip[0]));
                     p = end + 1;

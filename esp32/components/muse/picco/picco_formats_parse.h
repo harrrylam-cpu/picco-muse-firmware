@@ -496,6 +496,25 @@ static inline bool picco_fmt_is_block_tag(const char *name)
     return false;
 }
 
+/* Ruby annotation tags: <rt>/<rtc> hold the reading rendered above
+ * the ruby base, <rp> the fallback parens for renderers without
+ * ruby. Flattened into the text stream they interleave with the
+ * base word by word, so the converter skips their content like a
+ * hidden element and keeps only the base. */
+static inline bool picco_fmt_is_annotation_tag(const char *name)
+{
+    if (!name) return false;
+    char n[4];
+    size_t i = 0;
+    for (; name[i] && i < sizeof(n) - 1; i++) {
+        char c = name[i];
+        n[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    n[i] = '\0';
+    if (name[i]) return false;   /* longer than any annotation tag */
+    return !strcmp(n, "rt") || !strcmp(n, "rp") || !strcmp(n, "rtc");
+}
+
 /* Newlines a block tag wants, given how many were just written.
  * Older/Gutenberg-style EPUBs break paragraphs and scenes with
  * <br><br> instead of <p>: each <br> adds one newline, capped at a

@@ -561,6 +561,22 @@ int main(void)
     assert(!picco_fmt_is_block_tag("articles"));   /* no prefix match */
     assert(!picco_fmt_is_block_tag("p2"));
 
+    /* Ruby annotation: <ruby>base<rt>reading</rt></ruby> renders the
+     * reading above the base; flattened naively it interleaves into
+     * the sentence ("base reading" glued per word, rp fallback
+     * parens included). rt/rp/rtc content is annotation, not book
+     * text; the ruby base itself stays. */
+    assert(picco_fmt_is_annotation_tag("rt"));
+    assert(picco_fmt_is_annotation_tag("rp"));
+    assert(picco_fmt_is_annotation_tag("rtc"));
+    assert(picco_fmt_is_annotation_tag("RT"));
+    assert(!picco_fmt_is_annotation_tag("ruby"));
+    assert(!picco_fmt_is_annotation_tag("rb"));
+    assert(!picco_fmt_is_annotation_tag("r"));
+    assert(!picco_fmt_is_annotation_tag("rt2"));
+    assert(!picco_fmt_is_annotation_tag(""));
+    assert(!picco_fmt_is_annotation_tag(NULL));
+
     /* Shared manga page-ext set: folder scan, chapter page count
      * (read-state growth protection) and the subdir-mtime gate must
      * agree, or a finished chapter gaining webp/gif/tif/heic pages
