@@ -329,7 +329,24 @@ static inline bool picco_manga_same_stem(const char *a, const char *b)
     for (const char *p = db; *p; p++)
         if (*p == '/') return false;
     size_t la = (size_t)(da - a), lb = (size_t)(db - b);
-    if (la != lb || memcmp(a, b, la) != 0) return false;
+    if (la != lb) return false;
+    /* Directory prefix exact (ch1 vs CH1 are distinct chapters),
+     * basename stem case-insensitive: Page01.jpg beside the
+     * converted page01.png is still one page. */
+    const char *ba = a, *bb = b;
+    for (const char *p = a; p < da; p++)
+        if (*p == '/') ba = p + 1;
+    for (const char *p = b; p < db; p++)
+        if (*p == '/') bb = p + 1;
+    if ((size_t)(ba - a) != (size_t)(bb - b) ||
+        memcmp(a, b, (size_t)(ba - a)) != 0)
+        return false;
+    for (size_t i = 0; i < (size_t)(da - ba); i++) {
+        char ca = ba[i], cb = bb[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
     /* Extensions must actually differ (case-insensitively). */
     const char *ea = da + 1, *eb = db + 1;
     while (*ea && *eb) {

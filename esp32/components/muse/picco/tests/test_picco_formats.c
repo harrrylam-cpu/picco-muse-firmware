@@ -187,6 +187,14 @@ int main(void)
     assert(!picco_manga_same_stem("/sdcard/manga/G/Ch.2/01.jpg",
                                   "/sdcard/manga/G/Ch.2/01.jpg"));
     assert(picco_manga_same_stem("01.jpg", "01.png"));
+    /* Case-variant stems with different extensions are the same
+     * converted page too; directory case still distinguishes. */
+    assert(picco_manga_same_stem("/m/ch1/Page01.jpg",
+                                 "/m/ch1/page01.PNG"));
+    assert(!picco_manga_same_stem("/m/Ch1/Page01.jpg",
+                                  "/m/ch1/page01.png"));
+    assert(!picco_manga_same_stem("/m/ch1/Page01.jpg",
+                                  "/m/ch1/Page02.png"));
     assert(!picco_manga_same_stem(NULL, "01.png"));
     assert(!picco_manga_same_stem("/a/01", "/a/01.png"));
 
@@ -199,6 +207,8 @@ int main(void)
     assert(picco_cbz_same_page("ch1/01.jpg", "ch1/01.JPG"));
     assert(!picco_cbz_same_page("ch1/01.jpg", "CH1/01.jpg"));
     assert(picco_cbz_same_page("01.jpg", "01.png"));
+    assert(picco_cbz_same_page("ch1/Page01.jpg", "ch1/page01.PNG"));
+    assert(!picco_cbz_same_page("Ch1/Page01.jpg", "ch1/page01.png"));
     assert(!picco_cbz_same_page("ch1/01.jpg", "ch2/01.jpg"));
     assert(!picco_cbz_same_page("01.jpg", "02.jpg"));
     assert(!picco_cbz_same_page("01.jpg", "01a.jpg"));
