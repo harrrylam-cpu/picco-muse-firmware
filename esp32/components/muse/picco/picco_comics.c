@@ -1030,6 +1030,97 @@ static const char *img_tag_limit(const char *p, const char *e)
     return cap;
 }
 
+/* Pick one srcset candidate from [v,e): the largest width
+ * descriptor up to 1000w, else the smallest above it, else
+ * the first candidate. Conventional srcsets ascend (480w
+ * before 980w), so first-candidate-only fetched the smallest
+ * strip, blurry on zoom. Candidates are whitespace tokens,
+ * never comma-split: commas inside a URL (Wix transforms)
+ * survive, only a trailing separator comma is stripped. A
+ * candidate whose URL cannot fit cap whole is skipped. When
+ * truncated_end, a final URL token running into e may be cut
+ * mid-URL and is excluded; earlier complete candidates stay
+ * usable. */
+static bool srcset_pick(const char *v, const char *e, size_t cap,
+                        bool truncated_end,
+                        const char **out_s, const char **out_e)
+{
+    const char *first_s = NULL, *first_e = NULL;
+    const char *le_s = NULL, *le_e = NULL;
+    const char *gt_s = NULL, *gt_e = NULL;
+    long le_w = 0, gt_w = 0;
+    const char *p = v;
+    while (p < e) {
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' ||
+                         *p == '\r' || *p == ','))
+            p++;
+        if (p >= e) break;
+        const char *us = p;
+        while (p < e && *p != ' ' && *p != '\t' && *p != '\n' &&
+               *p != '\r')
+            p++;
+        const char *ue = p;
+        if (ue == e && truncated_end) break; /* URL may be cut */
+        long width = 0;
+        if (ue > us && ue[-1] == ',') {
+            ue--; /* separator comma, no descriptor */
+        } else {
+            const char *q = p;
+            while (q < e && (*q == ' ' || *q == '\t' ||
+                             *q == '\n' || *q == '\r'))
+                q++;
+            const char *ts = q;
+            while (q < e && *q != ' ' && *q != '\t' &&
+                   *q != '\n' && *q != '\r')
+                q++;
+            const char *te = q;
+            if (te > ts && te[-1] == ',') te--;
+            /* Descriptor token: Nw (width), Nx / Nh accepted
+             * as a descriptor with no width. Anything else is
+             * the next candidate's URL (missing comma) and is
+             * not consumed. */
+            const char *d = ts;
+            long num = 0;
+            bool digits = false;
+            while (d < te && *d >= '0' && *d <= '9') {
+                if (num < 100000) num = num * 10 + (*d - '0');
+                digits = true;
+                d++;
+            }
+            bool desc = false;
+            if (digits && d < te && d + 1 == te &&
+                (*d == 'w' || *d == 'h')) {
+                desc = true;
+                if (*d == 'w') width = num;
+            } else if (digits && d < te && *d == '.') {
+                d++;
+                bool frac = false;
+                while (d < te && *d >= '0' && *d <= '9') {
+                    frac = true;
+                    d++;
+                }
+                if (frac && d < te && d + 1 == te && *d == 'x')
+                    desc = true;
+            } else if (digits && d < te && d + 1 == te &&
+                       *d == 'x') {
+                desc = true;
+            }
+            if (desc) p = q;
+        }
+        if (ue == us || (size_t)(ue - us) >= cap) continue;
+        if (!first_s) { first_s = us; first_e = ue; }
+        if (width > 0 && width <= 1000 && width > le_w) {
+            le_w = width; le_s = us; le_e = ue;
+        } else if (width > 1000 && (!gt_s || width < gt_w)) {
+            gt_w = width; gt_s = us; gt_e = ue;
+        }
+    }
+    if (le_s) { *out_s = le_s; *out_e = le_e; return true; }
+    if (gt_s) { *out_s = gt_s; *out_e = gt_e; return true; }
+    if (first_s) { *out_s = first_s; *out_e = first_e; return true; }
+    return false;
+}
+
 static bool feed_img_from(const char *s, const char *e,
                           char *out, size_t cap)
 {
@@ -1109,9 +1200,8 @@ static bool feed_img_from(const char *s, const char *e,
     /* Second pass: srcset= (data-srcset= matches too), only
      * after every src/data-src candidate failed, so a real src
      * beats it and a spacer src + real srcset still lands.
-     * First candidate only: the URL is the first whitespace-
-     * delimited token, commas inside it (Wix transforms) kept,
-     * one trailing separator comma stripped. */
+     * srcset_pick chooses by width descriptor (ascending
+     * srcsets would otherwise yield the smallest strip). */
     p = s;
     while ((p = find_ci(p, e, "img")) != NULL) {
         const char *limit = img_tag_limit(p, e);
@@ -1147,17 +1237,11 @@ static bool feed_img_from(const char *s, const char *e,
                        !ci_starts(end, "&lt;"))
                     end++;
             }
-            while (v < end && (*v == ' ' || *v == '\t' || *v == '\n'))
-                v++;
-            const char *tok = v;
-            while (tok < end && *tok != ' ' && *tok != '\t' &&
-                   *tok != '\n')
-                tok++;
-            if (tok > v && tok[-1] == ',') tok--;
-            /* A token that cannot fit whole would truncate to an
-             * extensionless URL feed_img_ok accepts; skip it. */
-            if (tok == v || (size_t)(tok - v) >= cap) continue;
-            if (!decode_range(v, tok, false, out, cap)) continue;
+            const char *tok_s, *tok_e;
+            if (!srcset_pick(v, end, cap, false, &tok_s, &tok_e))
+                continue;
+            if (!decode_range(tok_s, tok_e, false, out, cap))
+                continue;
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;
         }
@@ -1326,15 +1410,14 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             }
         }
         /* Srcset-only strip (or spacer src + real srcset), the
-         * page-path twin of feed_img_from's second pass: first
-         * candidate token only, one trailing separator comma
-         * stripped, commas inside the URL kept. Decoded into a
-         * larger temp than out: a multi-candidate value can
-         * exceed the img buffer while its first token fits.
-         * A token cut off by that temp (no whitespace terminator
-         * and the value truncated) or one that cannot fit out
-         * whole is skipped, never truncated into an
-         * extensionless URL feed_img_ok accepts. */
+         * page-path twin of feed_img_from's second pass:
+         * srcset_pick chooses by width descriptor, commas
+         * inside the URL kept. Decoded into a larger temp than
+         * out: a multi-candidate value can exceed the img
+         * buffer while a candidate fits. A candidate cut off
+         * by that temp or one that cannot fit out whole is
+         * skipped, never truncated into an extensionless URL
+         * feed_img_ok accepts. */
         static const char *ss_attrs[] = { "srcset", "data-srcset" };
         for (size_t i = 0; i < sizeof(ss_attrs) / sizeof(ss_attrs[0]);
              i++) {
@@ -1343,13 +1426,12 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             if (!attr_value(ts, te, ss_attrs[i], ss, sizeof(ss),
                             &trunc))
                 continue;
-            const char *tok = ss;
-            while (*tok && *tok != ' ') tok++;
-            if (trunc && !*tok) continue;
-            size_t n = (size_t)(tok - ss);
-            if (n && ss[n - 1] == ',') n--;
-            if (!n || n >= cap) continue;
-            memcpy(out, ss, n);
+            const char *tok_s, *tok_e;
+            if (!srcset_pick(ss, ss + strlen(ss), cap, trunc,
+                             &tok_s, &tok_e))
+                continue;
+            size_t n = (size_t)(tok_e - tok_s);
+            memcpy(out, tok_s, n);
             out[n] = '\0';
             picco_comics_img_url_fix(out, cap);
             if (feed_img_ok(out)) return true;

@@ -374,10 +374,17 @@ int main(void)
             "<description><![CDATA[<img srcset=\"https://static.wixstatic.com/media/x~mv2.png/v1/fill/w_980,h_980,quality_auto/x.png 980w\">]]></description></item>"
             "<item><title>H</title><link>https://example.com/h</link>"
             "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip-h.jpg,\">]]></description></item>"
+            /* Conventional ascending srcset: first candidate is
+             * the smallest, blurry on zoom. Pick the largest
+             * width up to ~1000w, wherever it sits. */
+            "<item><title>I</title><link>https://example.com/i</link>"
+            "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip-i-480.jpg 480w, https://cdn.example.com/strip-i-980.jpg 980w, https://cdn.example.com/strip-i-1960.jpg 1960w\">]]></description></item>"
+            "<item><title>J</title><link>https://example.com/j</link>"
+            "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip-j-1960.jpg 1960w, https://cdn.example.com/strip-j-1200.jpg 1200w\">]]></description></item>"
             "</channel></rss>";
-        picco_comic_feed_item_t items[8];
-        int n = picco_comics_feed_parse(assets, items, 8);
-        CHECK(n == 8);
+        picco_comic_feed_item_t items[10];
+        int n = picco_comics_feed_parse(assets, items, 10);
+        CHECK(n == 10);
         CHECK(items[0].img[0] == '\0');
         CHECK(items[1].img[0] == '\0');
         CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
@@ -388,6 +395,11 @@ int main(void)
         CHECK(strstr(items[6].img, ",quality_auto/x.png") != NULL);
         CHECK(strcmp(items[7].img,
                      "https://cdn.example.com/strip-h.jpg") == 0);
+        CHECK(strcmp(items[8].img,
+                     "https://cdn.example.com/strip-i-980.jpg") == 0);
+        /* All candidates above the cap: smallest above wins. */
+        CHECK(strcmp(items[9].img,
+                     "https://cdn.example.com/strip-j-1200.jpg") == 0);
     }
     {
         /* Img value scanning is quote-aware like attr_value: an
@@ -570,6 +582,13 @@ int main(void)
             "<img id=\"main-comic\" srcset=\"\n\t https://files.explosm.net/comics/k.jpg\t980w\">",
             url, sizeof(url)));
         CHECK(strcmp(url, "https://files.explosm.net/comics/k.jpg") == 0);
+        /* Ascending srcset on the page path too: not the
+         * smallest first candidate. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://files.explosm.net/comics/l-480.jpg 480w, https://files.explosm.net/comics/l-980.jpg 980w, https://files.explosm.net/comics/l-1960.jpg 1960w\">",
+            url, sizeof(url)));
+        CHECK(strcmp(url,
+                     "https://files.explosm.net/comics/l-980.jpg") == 0);
         /* Furniture words are filename tokens, not substrings:
          * a strip slug containing one is still the strip, while
          * logo.png / site-logo / banner-ad stay furniture. */
