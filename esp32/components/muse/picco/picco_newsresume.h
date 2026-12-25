@@ -778,16 +778,23 @@ typedef struct {
     uint32_t head_hash;
 } picco_news_span_t;
 
-static inline bool picco_news__marker_line(const char *line, size_t len,
-                                           const char *word, size_t wl)
+/* Bytes consumed by a protocol marker at a line start
+ * ("OPTIONS:", "Options", "**SUGGESTIONS:**", "OPTIONS :",
+ * "SUGGESTIONS\u00a0:"), through the colon when present, else 0.
+ * One parser for the span counter and the UI scan: the UI's own
+ * copy rejected blank-before-colon, so a marker the archive
+ * recognized still rendered as article text on screen. */
+static inline size_t picco_news__marker_len(const char *line, size_t len,
+                                            const char *word, size_t wl)
 {
+    if (!line || !word) return 0;
     size_t i = picco_news__skip_blank(line, 0, len);
     if (i + 1 < len && line[i] == '*' && line[i + 1] == '*') i += 2;
-    if (len - i < wl) return false;
+    if (len - i < wl) return 0;
     for (size_t k = 0; k < wl; k++) {
         char c = line[i + k];
         if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-        if (c != word[k]) return false;
+        if (c != word[k]) return 0;
     }
     i += wl;
     bool bold_close = false;
@@ -803,8 +810,28 @@ static inline bool picco_news__marker_line(const char *line, size_t len,
      * a fake article, and "SUGGESTIONS\u00a0:" glued the next
      * article onto this one. */
     size_t j = picco_news__skip_blank(line, i, len);
-    if (bold_close && j > i) return true;
-    return j >= len || line[j] == ':' || line[j] == '\r';
+    if (j < len && line[j] == ':') return j + 1;
+    if (bold_close && j > i) return j;
+    if (j >= len || line[j] == '\r' || line[j] == '\n') return j;
+    return 0;
+}
+
+static inline bool picco_news__marker_line(const char *line, size_t len,
+                                           const char *word, size_t wl)
+{
+    return picco_news__marker_len(line, len, word, wl) != 0;
+}
+
+/* Marker at a NUL-terminated line start (UI scan); consumed
+ * bytes including an optional colon, else 0. */
+static inline size_t picco_news_marker_len(const char *p, const char *word)
+{
+    if (!p || !word) return 0;
+    size_t len = 0;
+    while (p[len] && p[len] != '\n') len++;
+    size_t wl = 0;
+    while (word[wl]) wl++;
+    return picco_news__marker_len(p, len, word, wl);
 }
 
 static inline uint32_t picco_news__head_hash(const char *line, size_t len)

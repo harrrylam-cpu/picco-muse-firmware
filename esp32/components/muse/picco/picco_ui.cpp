@@ -23783,19 +23783,10 @@ static void open_dash_prompt(const char *title, const char *choice)
  * is a headline, not the block). */
 static size_t news_marker_len(const char *p, const char *word)
 {
-    const char *t = p;
-    while (*t == ' ' || *t == '\t') t++;
-    if (t[0] == '*' && t[1] == '*') t += 2;
-    size_t wl = strlen(word);
-    if (strncasecmp(t, word, wl) != 0) return 0;
-    t += wl;
-    bool bold_close = false;
-    if (t[0] == '*' && t[1] == '*') { t += 2; bold_close = true; }
-    if (*t == ':') t++;
-    else if (*t && *t != '\r' && *t != '\n' &&
-             !(bold_close && (*t == ' ' || *t == '\t')))
-        return 0;   /* "Options trading..." is a headline */
-    return (size_t)(t - p);
+    /* Shared with the archive span counter (picco_newsresume.h)
+     * so the screen and the archive agree on every marker form,
+     * blank-before-colon and NBSP included. */
+    return picco_news_marker_len(p, word);
 }
 
 /* Split reply into body (bullets) + options. Tolerant: OPTIONS:/Options:

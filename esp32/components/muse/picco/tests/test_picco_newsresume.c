@@ -245,6 +245,23 @@ int main(void)
             "First story headline here\n- a\n"
             "SUGGESTIONS\xc2\xa0: Canada\n"
             "Second story headline\n- b\n") == 2);
+        /* The UI marker scan must agree with the span counter:
+         * it had its own copy that rejected blank-before-colon,
+         * so "OPTIONS :" rendered as article text and a
+         * "SUGGESTIONS :" line neither split the article nor
+         * supplied its tiles. Consumed length runs through the
+         * colon so suggestion tokens start clean. */
+        assert(picco_news_marker_len("OPTIONS :\n1. New", "OPTIONS") == 9);
+        assert(picco_news_marker_len("OPTIONS \n1. New", "OPTIONS") == 8);
+        assert(picco_news_marker_len("SUGGESTIONS\xc2\xa0: Canada",
+                                     "SUGGESTIONS") == 14);
+        assert(picco_news_marker_len("**SUGGESTIONS** : Canada",
+                                     "SUGGESTIONS") == 17);
+        assert(picco_news_marker_len("\xc2\xa0OPTIONS:", "OPTIONS") == 10);
+        assert(picco_news_marker_len("Options trading surges",
+                                     "OPTIONS") == 0);
+        assert(picco_news_marker_len("Suggestions for winter",
+                                     "SUGGESTIONS") == 0);
         int n = picco_news_merge(out, sizeof(out), fresh, cached, 100, &fi);
         assert(n == 4 && fi == 2);
         assert(strstr(out, "Newest story headline") == out);
