@@ -445,8 +445,16 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                 p++;
             } else if ((unsigned char)p[0] == 0xE2 &&
                        (unsigned char)p[1] == 0x80 &&
-                       ((unsigned char)p[2] == 0x93 ||
-                        (unsigned char)p[2] == 0x94)) {
+                       ((unsigned char)p[2] <= 0x8A ||
+                        (unsigned char)p[2] == 0xAF)) {
+                /* Unicode spaces (thin space, narrow NBSP U+202F:
+                 * real metadata's blank) are spaces, like NBSP. */
+                *w++ = ' ';
+                p += 2;
+            } else if ((unsigned char)p[0] == 0xE2 &&
+                       (unsigned char)p[1] == 0x80 &&
+                       (unsigned char)p[2] >= 0x90 &&
+                       (unsigned char)p[2] <= 0x94) {
                 /* En/em dash (U+2013/U+2014, ebook metadata's
                  * separator) is '-': "Author – Title" splits like
                  * the hyphen form; "Series – Ch.1" keeps no
@@ -795,6 +803,15 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
         if (c == 0xC2 && (unsigned char)p[1] == 0xA0) {
             pending_space = true;   /* NBSP is a blank, not a letter */
             p++;
+            continue;
+        }
+        if (c == 0xE2 && (unsigned char)p[1] == 0x80 &&
+            picco_search_unicode_sep_tail((unsigned char)p[2])) {
+            /* Unicode space / en-em dash: a separator like ASCII
+             * space/'-', so a raw folder name keyed here groups
+             * with its hyphen/space spelling instead of splitting. */
+            pending_space = true;
+            p += 2;
             continue;
         }
         if (picco_search_combining(p, 2)) {

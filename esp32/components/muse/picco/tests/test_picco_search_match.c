@@ -114,6 +114,21 @@ int main(void)
     CHECK(picco_search_score("Vol One\xc2\xa0Piece", "/x", "piece") == 2);
     CHECK(picco_search_score("\xc2\xa0" "Dune", "/x", "dune") == 3);
     CHECK(picco_search_match("Dune", "/x", "dune\xc2\xa0"));
+    /* En/em dash and narrow NBSP are word breaks like '-'/space:
+     * a hyphen query must find an em-dash title, and the spaced
+     * query must rank an en-dash title as a name prefix. */
+    CHECK(picco_search_match("Berserk\xe2\x80\x94" "Ch 364", "/x",
+                             "berserk-ch"));
+    CHECK(picco_search_score("Jane Austen \xe2\x80\x93 Pride", "/x",
+                             "jane austen pride") == 3);
+    CHECK(picco_search_score("Vol Berserk\xe2\x80\x94" "Ch", "/x",
+                             "ch") == 2);
+    CHECK(picco_search_match("One\xe2\x80\xaf" "Piece", "/x",
+                             "one-piece"));
+    CHECK(picco_search_score("One\xe2\x80\xaf" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(!picco_search_match("Berserk\xe2\x80\x94" "Ch", "/x",
+                              "berserkx"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

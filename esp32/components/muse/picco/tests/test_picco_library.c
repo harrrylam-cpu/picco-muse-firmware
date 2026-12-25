@@ -234,6 +234,17 @@ int main(void)
           "Berserk", "", "", "", -1, 36400);
     check("One Piece \xe2\x80\x93 001.cbz", NULL, PICCO_LIB_KIND_MANGA,
           "One Piece", "", "", "", -1, 100);
+    /* Raw series names keyed directly (reader fallback) must
+     * group en-dash / narrow-NBSP spellings with hyphen/space. */
+    CHECK(picco_lib_series_id("Berserk \xe2\x80\x93") ==
+          picco_lib_series_id("Berserk"));
+    CHECK(picco_lib_series_id("One\xe2\x80\xaf" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    check("Jane Austen\xe2\x80\xaf-\xe2\x80\xaf"
+          "Pride and Prejudice.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Pride and Prejudice", "Jane Austen", "", -1, -1);
+    check("One\xe2\x80\xaf" "Piece Ch. 1", NULL,
+          PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));

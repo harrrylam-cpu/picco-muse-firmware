@@ -29,12 +29,26 @@ static inline bool picco_search_is_sep(char c)
  * "One Piece" must match the spaced query), else 0. The hay side
  * passes avail 2 and relies on the NUL: s[1] is read only when
  * s[0] is 0xC2, so it is a real byte or the terminator. */
+/* Third byte of a 3-byte Unicode separator (E2 80 xx): the
+ * spaces U+2000-U+200A / U+202F narrow NBSP and the dashes
+ * U+2010-U+2014 (hyphen through em dash, ebook metadata's
+ * separator) are word breaks like ASCII space/'-'. */
+static inline bool picco_search_unicode_sep_tail(unsigned char b)
+{
+    return (b >= 0x80 && b <= 0x8A) || b == 0xAF ||
+           (b >= 0x90 && b <= 0x94);
+}
+
 static inline size_t picco_search_sep_len(const char *s, size_t avail)
 {
     if (picco_search_is_sep(s[0])) return 1;
     if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
         (unsigned char)s[1] == 0xA0)
         return 2;
+    if (avail >= 3 && (unsigned char)s[0] == 0xE2 &&
+        (unsigned char)s[1] == 0x80 &&
+        picco_search_unicode_sep_tail((unsigned char)s[2]))
+        return 3;
     return 0;
 }
 
@@ -54,6 +68,12 @@ static inline void picco_search_token_trim(const char **tok, size_t *tlen)
                  (unsigned char)(*tok)[*tlen - 2] == 0xC2 &&
                  (unsigned char)(*tok)[*tlen - 1] == 0xA0)
             *tlen -= 2;
+        else if (*tlen >= 3 &&
+                 (unsigned char)(*tok)[*tlen - 3] == 0xE2 &&
+                 (unsigned char)(*tok)[*tlen - 2] == 0x80 &&
+                 picco_search_unicode_sep_tail(
+                     (unsigned char)(*tok)[*tlen - 1]))
+            *tlen -= 3;
         else
             break;
     }
@@ -202,15 +222,15 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
         }
         if (picco_search_sep_len(tok + ti, tlen - ti)) {
             size_t n;
-            if (!picco_search_sep_len(hay + hi, 2)) return -1;
+            if (!picco_search_sep_len(hay + hi, 3)) return -1;
             while (ti < tlen &&
                    (n = picco_search_sep_len(tok + ti, tlen - ti)) > 0)
                 ti += n;
-            while ((n = picco_search_sep_len(hay + hi, 2)) > 0)
+            while ((n = picco_search_sep_len(hay + hi, 3)) > 0)
                 hi += n;
             continue;
         }
-        if (!hay[hi] || picco_search_sep_len(hay + hi, 2)) return -1;
+        if (!hay[hi] || picco_search_sep_len(hay + hi, 3)) return -1;
         if (exact_numeric && tok[ti] >= '0' && tok[ti] <= '9' &&
             hay[hi] >= '0' && hay[hi] <= '9') {
             size_t ts = ti, hs = hi;
@@ -287,7 +307,12 @@ static inline bool picco_search_word_start(const char *hay,
         bool after_nbsp = h - hay >= 2 &&
                           (unsigned char)h[-2] == 0xC2 &&
                           (unsigned char)h[-1] == 0xA0;
-        if (h != hay && !picco_search_is_sep(h[-1]) && !after_nbsp)
+        bool after_unicode_sep =
+            h - hay >= 3 && (unsigned char)h[-3] == 0xE2 &&
+            (unsigned char)h[-2] == 0x80 &&
+            picco_search_unicode_sep_tail((unsigned char)h[-1]);
+        if (h != hay && !picco_search_is_sep(h[-1]) && !after_nbsp &&
+            !after_unicode_sep)
             continue;
         if (picco_search_match_at(h, tok, tlen, true) >= 0) return true;
     }
@@ -325,12 +350,12 @@ static inline int picco_search_score(const char *name, const char *path,
      * trimmed, digit runs exact: "vol 1" is Vol.01, not Vol.10). */
     const char *q = query;
     size_t n;
-    while (*q && (n = picco_search_sep_len(q, 2)) > 0) q += n;
+    while (*q && (n = picco_search_sep_len(q, 3)) > 0) q += n;
     size_t qlen = 0;
     while (q[qlen]) qlen++;
     picco_search_token_trim(&q, &qlen);
     const char *nm = name;
-    while (*nm && (n = picco_search_sep_len(nm, 2)) > 0)
+    while (*nm && (n = picco_search_sep_len(nm, 3)) > 0)
         nm += n;   /* "[Dune]" */
     if (qlen > 0 && picco_search_match_at(nm, q, qlen, true) >= 0)
         return 3;
