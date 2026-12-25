@@ -3413,3 +3413,20 @@ class PreservedTimerTest(unittest.TestCase):
         # full-screen clock tap-to-stop both clear the preserved
         # deadline; the preset start (id 30) already did.
         self.assertGreaterEqual(UI.count("s_clk_preserved_timer_end = 0"), 4)
+
+
+class TrashPruneEpochOverflowTest(unittest.TestCase):
+    """trash_prune parsed the deletion epoch from a trash filename
+    into a 32-bit long with up to 11 digits: a foreign name like
+    news-9999999999-x overflowed signed long (UB) before the
+    future-date fallback could reject it. Accumulate in 64-bit and
+    only accept values a generated name could hold; anything else
+    falls back to the file mtime below."""
+
+    def test_epoch_accumulates_wide_and_bounds(self):
+        newsread = (ROOT / "components/muse/picco/picco_newsread.c").read_text()
+        prune = newsread.split("static void trash_prune(void)")[1].split(
+            "\nbool picco_news_delete_now")[0]
+        self.assertIn("long long v = 0;", prune)
+        self.assertIn("v <= 2147483647LL", prune)
+        self.assertNotIn("\n            long v = 0;", prune)

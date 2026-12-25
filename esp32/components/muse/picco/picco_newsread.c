@@ -322,15 +322,19 @@ static void trash_prune(void)
         const char *dash = strchr(e->d_name, '-');
         if (dash) {
             /* Strict bounded epoch: strtol clamps a huge run to
-             * LONG_MAX, which then reads as newest forever. */
+             * LONG_MAX, which then reads as newest forever.
+             * Accumulate wide: 10-11 digits overflow a 32-bit long
+             * (signed-overflow UB) before any bound can reject a
+             * foreign name; only values a generated name could
+             * hold are accepted, the rest fall back to mtime. */
             const char *dp = dash + 1;
-            long v = 0;
+            long long v = 0;
             int nd = 0;
             while (*dp >= '0' && *dp <= '9' && nd < 11) {
                 v = v * 10 + (*dp - '0');
                 dp++; nd++;
             }
-            if (nd >= 10 && *dp == '-') t = v;
+            if (nd >= 10 && *dp == '-' && v <= 2147483647LL) t = (long)v;
         }
         if (t <= 1700000000L || (now > 1700000000 && t > (long)now + 86400)) {
             char full[256];
