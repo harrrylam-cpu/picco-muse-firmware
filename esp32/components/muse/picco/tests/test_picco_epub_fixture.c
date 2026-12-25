@@ -432,6 +432,28 @@ int main(void)
               * quote opener: it used to swallow the rest of the
               * chapter. A quoted '>' must still not end the tag. */
              "<p class=don't>APOSTEXT</p><p title='a > b'>AFTERAPOS</p>"
+             /* Hidden content is not book text: a hidden heading
+              * duplicated the visible one, a display:none page
+              * number landed mid-sentence, and an aria-hidden
+              * drop cap doubled the sr-only word ("TThehe").
+              * sr-only text is FOR text readers: keep it. Hidden
+              * footnote/endnote asides stay readable inline. */
+             "<h1 hidden>HIDDENHEAD</h1><h1>Visible Head</h1>"
+             "<p>bright <span style=\"display: none\">42</span> day</p>"
+             "<p><span aria-hidden=\"true\">T</span>"
+             "<span class=\"sr-only\">The</span>he rain fell</p>"
+             "<div hidden><div><p>NESTEDHIDDEN</p></div>"
+             "<p>STILLHIDDEN</p></div><p>AFTERNEST</p>"
+             "<p><span style=\"visibility:hidden\">VISIHIDDEN</span>"
+             "<span aria-hidden=\"false\">ARIAFALSE</span>"
+             "<span style=\"color:red;display:none !important\">"
+             "STYLEHIDDEN</span>"
+             "<span style=\"display:block\">DISPLAYBLOCK</span></p>"
+             "<img hidden alt=\"HIDDENALT\"/>"
+             "<aside epub:type=\"footnote\" hidden>"
+             "<p>FOOTNOTETEXT</p></aside>"
+             "<aside role=\"doc-endnote\" style=\"display:none\">"
+             "<p>ENDNOTETEXT</p></aside>"
              "</body></html>"},
             {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
         };
@@ -457,6 +479,21 @@ int main(void)
         assert(count_sub(text, "APOSTEXT") == 1);
         assert(count_sub(text, "AFTERAPOS") == 1);
         assert(count_sub(text, "SKIPTOKEN") == 0);
+        assert(count_sub(text, "HIDDENHEAD") == 0);
+        assert(count_sub(text, "Visible Head") == 1);
+        assert(count_sub(text, "bright day") == 1);
+        assert(count_sub(text, "TThe") == 0);
+        assert(count_sub(text, "Thehe rain") == 1);
+        assert(count_sub(text, "NESTEDHIDDEN") == 0);
+        assert(count_sub(text, "STILLHIDDEN") == 0);
+        assert(count_sub(text, "AFTERNEST") == 1);
+        assert(count_sub(text, "VISIHIDDEN") == 0);
+        assert(count_sub(text, "ARIAFALSE") == 1);
+        assert(count_sub(text, "STYLEHIDDEN") == 0);
+        assert(count_sub(text, "DISPLAYBLOCK") == 1);
+        assert(count_sub(text, "HIDDENALT") == 0);
+        assert(count_sub(text, "FOOTNOTETEXT") == 1);
+        assert(count_sub(text, "ENDNOTETEXT") == 1);
         free(text);
     }
 

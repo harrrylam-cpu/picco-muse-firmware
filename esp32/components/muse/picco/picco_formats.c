@@ -484,6 +484,120 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
     return '?';
 }
 
+/* Attribute present at all (hidden, hidden="", hidden="hidden"):
+ * tag_attr only sees name=value. Quoted values skipped like there. */
+static bool tag_attr_present(const char *tag, const char *end,
+                             const char *name)
+{
+    size_t nl = strlen(name);
+    for (const char *p = tag; p + nl <= end; ++p) {
+        if (*p == '"' || *p == '\'') {
+            const char *b = p;
+            while (b > tag && isspace((unsigned char)b[-1])) b--;
+            if (b > tag && b[-1] == '=') {
+                char quote = *p++;
+                while (p < end && *p != quote) p++;
+                if (p >= end) break;
+            }
+            continue;
+        }
+        if (strncasecmp(p, name, nl) != 0) continue;
+        if (p == tag || !isspace((unsigned char)p[-1])) continue;
+        const char *q = p + nl;
+        if (q >= end || isspace((unsigned char)*q) || *q == '=' ||
+            *q == '/' || *q == '>')
+            return true;
+    }
+    return false;
+}
+
+/* Whitespace-separated token in an attribute value (epub:type and
+ * role carry token lists), case-insensitive. */
+static bool attr_token(const char *value, const char *token)
+{
+    size_t tl = strlen(token);
+    for (const char *p = value; *p;) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        const char *s = p;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        if ((size_t)(p - s) == tl && strncasecmp(s, token, tl) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* Inline style that removes the element from the page:
+ * display:none / visibility:hidden, spacing and !important
+ * tolerated. Class-based hiding is NOT read: sr-only /
+ * visually-hidden text is written for text readers like this one
+ * and must stay. */
+static bool style_hides(const char *style)
+{
+    for (const char *p = style; *p;) {
+        const char *semi = strchr(p, ';');
+        const char *de = semi ? semi : p + strlen(p);
+        const char *colon = memchr(p, ':', (size_t)(de - p));
+        if (colon) {
+            const char *ps = p, *pe = colon;
+            while (ps < pe && isspace((unsigned char)*ps)) ps++;
+            while (pe > ps && isspace((unsigned char)pe[-1])) pe--;
+            const char *vs = colon + 1, *ve = de;
+            while (vs < ve && isspace((unsigned char)*vs)) vs++;
+            while (ve > vs && isspace((unsigned char)ve[-1])) ve--;
+            if (ve - vs >= 10 &&
+                strncasecmp(ve - 10, "!important", 10) == 0) {
+                ve -= 10;
+                while (ve > vs && isspace((unsigned char)ve[-1])) ve--;
+            }
+            size_t pl = (size_t)(pe - ps), vl = (size_t)(ve - vs);
+            if ((pl == 7 && strncasecmp(ps, "display", 7) == 0 &&
+                 vl == 4 && strncasecmp(vs, "none", 4) == 0) ||
+                (pl == 10 && strncasecmp(ps, "visibility", 10) == 0 &&
+                 vl == 6 && strncasecmp(vs, "hidden", 6) == 0))
+                return true;
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    return false;
+}
+
+/* Element the producer hid from the page: hidden attribute,
+ * display:none / visibility:hidden, aria-hidden="true". It used
+ * to leak into the book (hidden heading duplicating the visible
+ * one, display:none page number mid-sentence, aria-hidden drop
+ * cap doubling the sr-only word). Footnote/endnote asides are
+ * exempt: hidden there means popup-only, and inline is the only
+ * way Harry can read them. */
+static bool tag_is_hidden(const char *tag, const char *end)
+{
+    char v[256];
+    if (tag_attr(tag, end, "epub:type", v, sizeof(v)) &&
+        (attr_token(v, "footnote") || attr_token(v, "endnote")))
+        return false;
+    if (tag_attr(tag, end, "role", v, sizeof(v)) &&
+        (attr_token(v, "doc-footnote") || attr_token(v, "doc-endnote")))
+        return false;
+    if (tag_attr_present(tag, end, "hidden")) return true;
+    if (tag_attr(tag, end, "aria-hidden", v, sizeof(v)) &&
+        attr_token(v, "true"))
+        return true;
+    if (tag_attr(tag, end, "style", v, sizeof(v)) && style_hides(v))
+        return true;
+    return false;
+}
+
+static bool tag_is_void(const char *name)
+{
+    static const char *voids[] = {
+        "area", "base", "br", "col", "embed", "hr", "img", "image",
+        "input", "link", "meta", "param", "source", "track", "wbr",
+    };
+    for (size_t i = 0; i < sizeof(voids) / sizeof(voids[0]); i++)
+        if (strcasecmp(name, voids[i]) == 0) return true;
+    return false;
+}
+
 static void html_to_text(const char *html, txt_t *t)
 {
     const char *p = html;
@@ -491,6 +605,11 @@ static void html_to_text(const char *html, txt_t *t)
     const char *body = find_tag(html, "body");
     if (body) p = body;
     picco_fmt_pre_t pre = {0};
+    /* Hidden-element skip stack: names of open elements inside (and
+     * including) a hidden element; text emits only when empty.
+     * Overflow counts deeper nesting than the stack holds. */
+    char skip[16][16];
+    int skip_n = 0, skip_over = 0;
 
     unsigned iter = 0;
     while (*p) {
@@ -501,7 +620,8 @@ static void html_to_text(const char *html, txt_t *t)
                  * instead of leaking "]]>" and eating to the first '>'. */
                 const char *ce = strstr(p + 9, "]]>");
                 const char *stop = ce ? ce : p + strlen(p);
-                for (const char *a = p + 9; a < stop;) {
+                for (const char *a = p + 9; !skip_n && !skip_over &&
+                     a < stop;) {
                     uint32_t cp;
                     size_t used = picco_textnorm_decode(a, (size_t)(stop - a) < 4 ? (size_t)(stop - a) : 4, &cp);
                     txt_pre_char(t, &pre, cp);
@@ -541,6 +661,38 @@ static void html_to_text(const char *html, txt_t *t)
                 if (strncmp(p, "<!--", 4) == 0) {
                     const char *ce = strstr(p, "-->");
                     p = ce ? ce + 3 : end + 1;
+                    continue;
+                }
+            }
+            /* Hidden element (or anything nested in one): no text,
+             * no alt, no block breaks. Track nesting by name so a
+             * nested same-tag close cannot end the skip early. */
+            {
+                bool self_closing = end > p && end[-1] == '/';
+                if (skip_n || skip_over) {
+                    if (closing) {
+                        if (skip_over) skip_over--;
+                        else
+                            for (int i = skip_n - 1; i >= 0; i--)
+                                if (strcasecmp(skip[i], name) == 0) {
+                                    skip_n = i;
+                                    break;
+                                }
+                    } else if (!self_closing && !tag_is_void(name) &&
+                               name[0]) {
+                        if (skip_n < 16)
+                            strlcpy(skip[skip_n++], name,
+                                    sizeof(skip[0]));
+                        else
+                            skip_over++;
+                    }
+                    p = end + 1;
+                    continue;
+                }
+                if (!closing && name[0] && tag_is_hidden(p, end)) {
+                    if (!self_closing && !tag_is_void(name))
+                        strlcpy(skip[skip_n++], name, sizeof(skip[0]));
+                    p = end + 1;
                     continue;
                 }
             }
@@ -599,6 +751,8 @@ static void html_to_text(const char *html, txt_t *t)
             if (picco_fmt_is_block_tag(name))
                 txt_newline(t, picco_fmt_block_newlines(name, closing, t->newlines));
             p = end + 1;
+        } else if (skip_n || skip_over) {
+            p++;   /* text inside a hidden element */
         } else if (*p == '&') {
             size_t used;
             uint32_t cp = decode_entity(p, &used);
