@@ -69,6 +69,8 @@ void picco_lock_utf8_trim(char *s)
     s[i] = '\0';
 }
 
+static void utf8_sanitize(char *s);   /* defined with clean_line */
+
 bool picco_lock_clean_note(const char *src, char *out, size_t cap)
 {
     if (!src || !out || cap < 8) return false;
@@ -83,9 +85,19 @@ bool picco_lock_clean_note(const char *src, char *out, size_t cap)
     }
     while (n && out[n - 1] == ' ') n--;
     out[n] = '\0';
-    picco_lock_utf8_trim(out);
-    n = strlen(out);
-    while (n && out[n - 1] == ' ') out[--n] = '\0';
+    /* Invalid UTF-8 blanks byte-wise (a split sequence at the cap
+     * cut included) instead of truncating the note there; then
+     * re-collapse the spaces that blanking may have doubled. */
+    utf8_sanitize(out);
+    n = 0;
+    last_space = true;
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == ' ' && last_space) continue;
+        out[n++] = out[i];
+        last_space = out[i] == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
     return n > 0;
 }
 
@@ -471,7 +483,21 @@ void picco_lock_dash_line(char *out, size_t cap, int unread,
                  battery_pct, plugged ? ", plugged in" : "");
     else
         snprintf(out, cap, "Dash is keeping watch");
-    picco_lock_utf8_trim(out);
+    /* Headline/doc title may carry controls or invalid UTF-8
+     * (incl. a sequence split by the %.120s/%.80s cut): blank
+     * those bytes and keep the rest, never truncate the line. */
+    for (size_t i = 0; out[i]; i++)
+        if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
+    utf8_sanitize(out);
+    size_t n = 0;
+    bool last_space = false;
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == ' ' && last_space) continue;
+        out[n++] = out[i];
+        last_space = out[i] == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
 }
 
 static const char *const LOCK_PANEL_NAMES[PICCO_LOCK_PANEL_COUNT] = {

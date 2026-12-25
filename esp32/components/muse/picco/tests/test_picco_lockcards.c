@@ -266,6 +266,11 @@ int main(void)
     CHECK(!picco_lock_clean_note("\x01\x02\x7f", out, sizeof(out)));
     CHECK(!picco_lock_clean_note("  \n\t ", out, sizeof(out)));
     CHECK(!picco_lock_clean_note(NULL, out, sizeof(out)));
+    /* One OEM-codepage byte blanks, it does not truncate the note. */
+    CHECK(picco_lock_clean_note("Caf\xe9 society opens today",
+                                out, sizeof(out)));
+    CHECK(strcmp(out, "Caf society opens today") == 0);
+    CHECK(!picco_lock_clean_note("\xe9\xe9", out, sizeof(out)));
     {
         char tiny[12];
         CHECK(picco_lock_clean_note("abcdefghij\xc3\xa9klm", tiny, sizeof(tiny)));
@@ -374,6 +379,14 @@ int main(void)
     picco_lock_dash_line(line, sizeof(line), 0, NULL, -1,
                          false, false, -1, NULL, 0);
     CHECK(line[0]);
+    /* Invalid UTF-8 in headline/doc title blanks, keeps the rest. */
+    picco_lock_dash_line(line, sizeof(line), 3,
+                         "Caf\xe9 society opens today", 90,
+                         false, false, -1, NULL, 0);
+    CHECK(strstr(line, "Caf society opens today"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 90,
+                         false, false, 40, "Caf\xe9 Tales", 0);
+    CHECK(strstr(line, "40% through Caf Tales"));
 
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");
