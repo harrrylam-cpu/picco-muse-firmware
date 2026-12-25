@@ -322,6 +322,32 @@ static inline void picco_weather_hourly_title(char *buf, size_t cap,
                  nh, lmin, lmax);
 }
 
+/* Today's UV max from the "UV n" machine line Code.gs emits
+ * (uv_index_max[0]). The Weather page hid the line and never
+ * showed the value. -1 = absent/corrupt; first line wins, and
+ * the number must end the line like the DATE anchor. */
+static inline int picco_weather_uv(const char *text)
+{
+    if (!text) return -1;
+    const char *p = text;
+    while (*p) {
+        if ((p == text || p[-1] == '\n') && strncmp(p, "UV ", 3) == 0) {
+            const char *q = p + 3;
+            if (*q < '0' || *q > '9') return -1;
+            int v = 0;
+            while (*q >= '0' && *q <= '9') {
+                v = v * 10 + (*q++ - '0');
+                if (v > 20) return -1;   /* also bounds v */
+            }
+            if (*q && *q != '\n' && !(*q == '\r' && (q[1] == '\n' || !q[1])))
+                return -1;
+            return v <= 20 ? v : -1;
+        }
+        const char *e = strchr(p, '\n'); if (!e) break; p = e + 1;
+    }
+    return -1;
+}
+
 /* Weather graph stack offsets from the divider (wy). The hourly
  * range label used to sit under the graph at graph_bottom+6 =
  * wy+166 while the 14-day title drew at wy+172: 6px apart for a

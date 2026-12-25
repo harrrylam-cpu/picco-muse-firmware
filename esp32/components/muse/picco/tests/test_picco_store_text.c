@@ -238,6 +238,23 @@ int main(void)
     picco_store_text_release(&text_busy);
     CHECK(!text_busy);
 
+    /* UV max: Code.gs emits a bare "UV n" machine line (today's
+     * uv_index_max) which the Weather page hid and never showed.
+     * Parse it back for display; corrupt/absent stays unknown. */
+    CHECK(picco_weather_uv("Now: 8C\nUV 3\nDATE 2026-12-25") == 3);
+    CHECK(picco_weather_uv("UV 0") == 0);
+    CHECK(picco_weather_uv("UV 11\r\nToday: 10C") == 11);
+    CHECK(picco_weather_uv("Now: 8C\nToday: 10C") == -1);
+    CHECK(picco_weather_uv(NULL) == -1);
+    CHECK(picco_weather_uv("UV ") == -1);
+    CHECK(picco_weather_uv("UV x") == -1);
+    CHECK(picco_weather_uv("UV -1") == -1);
+    CHECK(picco_weather_uv("UV 21") == -1);
+    CHECK(picco_weather_uv("UV 3junk") == -1);
+    CHECK(picco_weather_uv("UV 3.5") == -1);
+    CHECK(picco_weather_uv("xUV 3") == -1);   /* line-anchored */
+    CHECK(picco_weather_uv("UV 3\nUV 9") == 3);   /* first wins */
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;

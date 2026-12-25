@@ -12211,6 +12211,15 @@ static void render_app(Screen &screen)
                 char htitle[64];
                 picco_weather_hourly_title(htitle, sizeof(htitle),
                                            wx_age, nh, lmin, lmax);
+                /* UV max rides the title; it is DATE day's value,
+                 * so a stale saved copy must not present it as
+                 * today's (age 0 only, like "(hourly above)"). */
+                int wx_uv = wx_age == 0 ? picco_weather_uv(text) : -1;
+                if (wx_uv >= 0) {
+                    size_t hl = strlen(htitle);
+                    snprintf(htitle + hl, sizeof(htitle) - hl,
+                             "  UV max %d", wx_uv);
+                }
                 draw_text(18, wy + PICCO_WX_HOURLY_TITLE_DY, FONT_M14,
                           htitle, Color::DarkGray);
                 /* precip bars */
@@ -12252,7 +12261,14 @@ static void render_app(Screen &screen)
                           gh = PICCO_WX_DAILY_BAR_H,
                           row2 = wy + PICCO_WX_DAILY_ROW2_DY;
                 char lbl[48];
-                snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
+                /* No hourly graph to carry it: UV max here. */
+                int wx_uv = (nh < 4 && wx_age == 0)
+                                ? picco_weather_uv(text) : -1;
+                if (wx_uv >= 0)
+                    snprintf(lbl, sizeof(lbl), "%d-day hi/lo  UV max %d",
+                             nd, wx_uv);
+                else
+                    snprintf(lbl, sizeof(lbl), "%d-day hi/lo", nd);
                 draw_text(18, wy + PICCO_WX_DAILY_TITLE_DY, FONT_M14, lbl,
                           Color::DarkGray);
                 int dmin, dmax, amin, amax;
