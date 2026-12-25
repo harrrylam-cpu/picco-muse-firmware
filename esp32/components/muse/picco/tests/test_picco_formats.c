@@ -551,6 +551,32 @@ int main(void)
     assert(!picco_fmt_is_block_tag("articles"));   /* no prefix match */
     assert(!picco_fmt_is_block_tag("p2"));
 
+    /* Shared manga page-ext set: folder scan, chapter page count
+     * (read-state growth protection) and the subdir-mtime gate must
+     * agree, or a finished chapter gaining webp/gif/tif/heic pages
+     * still counts unchanged, stays in the Read lane, and
+     * Delete-all-read takes pages never seen. */
+    assert(picco_manga_page_ext("001.jpg"));
+    assert(picco_manga_page_ext("002.JPEG"));
+    assert(picco_manga_page_ext("003.png"));
+    assert(picco_manga_page_ext("004.bmp"));
+    assert(picco_manga_page_ext("005.raw"));
+    assert(picco_manga_page_ext("006.webp"));
+    assert(picco_manga_page_ext("007.avif"));
+    assert(picco_manga_page_ext("008.gif"));
+    assert(picco_manga_page_ext("009.tif"));
+    assert(picco_manga_page_ext("010.TIFF"));
+    assert(picco_manga_page_ext("011.heic"));
+    assert(picco_manga_page_ext("012.heif"));
+    assert(picco_manga_page_ext("ch.01/013.jpg"));   /* basename ext */
+    assert(!picco_manga_page_ext("notes.txt"));
+    assert(!picco_manga_page_ext("001.jpg.txt"));
+    assert(!picco_manga_page_ext("001jpg"));
+    assert(!picco_manga_page_ext(".jpg"));            /* no stem */
+    assert(!picco_manga_page_ext("dir.jpg/page"));    /* dot in dir only */
+    assert(!picco_manga_page_ext(""));
+    assert(!picco_manga_page_ext(NULL));
+
     /* CBZ page names: every image ext the folder scan counts as a
      * page must count inside a CBZ too, or gif/avif/heic pages are
      * silently dropped and the chapter marks finished over pages

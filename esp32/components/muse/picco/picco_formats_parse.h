@@ -505,19 +505,21 @@ static inline int picco_fmt_block_newlines(const char *name, bool closing,
     return 1;
 }
 
-/* A CBZ entry that is a page: the exact image-ext set the manga
- * folder scan counts (picco_reader.c manga_image_ext). Counting
- * only the renderable exts here silently dropped gif/avif/heic
- * pages, so the last kept page marked the chapter finished and
- * Delete-all-read could take pages never seen; counted but
- * unrenderable pages set truncated via picco_cbz_page_renderable. */
-static inline bool picco_cbz_is_image_name(const char *name)
+/* The one manga page-extension set, shared by the folder scan,
+ * the chapter page count behind read-state growth protection,
+ * the subdir-mtime gate, and CBZ entries. The sites used to keep
+ * their own lists and disagreed: the count knew only
+ * jpg/jpeg/png/bmp/raw, so a finished chapter that gained
+ * webp/gif/avif/tif/heic pages still counted unchanged, stayed
+ * in the Read lane, and Delete-all-read could take pages never
+ * seen. Unrenderable formats count as pages on purpose: counted
+ * but unshowable sets truncated instead of marking finished. */
+static inline bool picco_manga_page_ext(const char *name)
 {
-    if (!name || strstr(name, "__MACOSX")) return false;
+    if (!name) return false;
     const char *base = name;
     for (const char *p = name; *p; p++)
         if (*p == '/') base = p + 1;
-    if (base[0] == '.') return false;   /* hidden file, root included */
     const char *dot = NULL;
     for (const char *p = base; *p; p++)
         if (*p == '.') dot = p;
@@ -536,6 +538,22 @@ static inline bool picco_cbz_is_image_name(const char *name)
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
         if (!strcmp(ext, exts[i])) return true;
     return false;
+}
+
+/* A CBZ entry that is a page: the shared set above, plus CBZ
+ * housekeeping (resource forks, hidden entries). Counting only
+ * the renderable exts here silently dropped gif/avif/heic
+ * pages, so the last kept page marked the chapter finished and
+ * Delete-all-read could take pages never seen; counted but
+ * unrenderable pages set truncated via picco_cbz_page_renderable. */
+static inline bool picco_cbz_is_image_name(const char *name)
+{
+    if (!name || strstr(name, "__MACOSX")) return false;
+    const char *base = name;
+    for (const char *p = name; *p; p++)
+        if (*p == '/') base = p + 1;
+    if (base[0] == '.') return false;   /* hidden file, root included */
+    return picco_manga_page_ext(base);
 }
 
 /* CBZ pages kept, mirroring the manga-folder cap: the first 1024 in

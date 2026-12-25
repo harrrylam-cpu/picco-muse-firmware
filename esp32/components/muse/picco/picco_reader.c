@@ -673,15 +673,14 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n,
         struct stat st;
         if (stat(child, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (depth < 3)
+            /* Same depth manga_scan reads to: pages 4-5 folders
+             * deep are shown, so they must count here too or a
+             * chapter that gained them reads as unchanged. */
+            if (depth < 5)
                 manga_chapter_pages_rec(child, depth + 1, n, seen, n_seen);
             continue;
         }
-        const char *dot = strrchr(ent->d_name, '.');
-        if (!dot) continue;
-        if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
-            !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
-            !strcasecmp(dot, ".raw")) {
+        if (picco_manga_page_ext(ent->d_name)) {
             if (picco_manga_page_count_new(seen, 192, n_seen,
                                            MANGA_COUNT_SEEN_CAP, child))
                 (*n)++;
@@ -706,7 +705,7 @@ static int manga_chapter_pages(const char *path)
         (size_t)MANGA_COUNT_SEEN_CAP * 192, MALLOC_CAP_SPIRAM);
     /* Loose unit: direct pages only (depth cap stops recursion),
      * not every chapter under the series folder. */
-    manga_chapter_pages_rec(path, manga_loose_marker(path) ? 3 : 0,
+    manga_chapter_pages_rec(path, manga_loose_marker(path) ? 5 : 0,
                             &n, seen, &n_seen);
     free(seen);
     return n;
@@ -717,7 +716,7 @@ static int manga_chapter_pages(const char *path)
  * gate below missed the growth and the chapter stayed Read.
  * Page-looking names are files; stat only the rest to find dirs,
  * so the gate stays cheaper than counting every page. */
-static bool chapter_subdir_newer(const char *path, time_t ts)
+static bool chapter_subdir_newer_rec(const char *path, time_t ts, int depth)
 {
     DIR *d = opendir(path);
     if (!d) return true;   /* unreadable: count honestly */
@@ -725,22 +724,26 @@ static bool chapter_subdir_newer(const char *path, time_t ts)
     struct dirent *ent;
     while (!newer && (ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
-        const char *dot = strrchr(ent->d_name, '.');
-        if (dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
-                    !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
-                    !strcasecmp(dot, ".raw") || !strcasecmp(dot, ".webp") ||
-                    !strcasecmp(dot, ".gif") || !strcasecmp(dot, ".avif")))
-            continue;
+        if (picco_manga_page_ext(ent->d_name)) continue;
         char child[320];
         if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >=
             (int)sizeof(child)) continue;
         struct stat st;
-        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode) &&
-            st.st_mtime > ts)
+        if (stat(child, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        /* A page added two folders down changes only that folder's
+         * mtime, not its parent's: checking direct subfolders
+         * alone missed nested growth and the chapter stayed Read.
+         * Walk as deep as manga_scan reads. */
+        if (st.st_mtime > ts ||
+            (depth < 5 && chapter_subdir_newer_rec(child, ts, depth + 1)))
             newer = true;
     }
     closedir(d);
     return newer;
+}
+static bool chapter_subdir_newer(const char *path, time_t ts)
+{
+    return chapter_subdir_newer_rec(path, ts, 0);
 }
 
 int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
@@ -1604,13 +1607,7 @@ static int s_manga_worst;   /* index of latest kept page, -1 = unknown */
  * mark it finished (Delete-all-read would take the unseen pages). */
 static bool manga_image_ext(const char *name)
 {
-    const char *dot = strrchr(name, '.');
-    return dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
-                   !strcasecmp(dot, ".png") || !strcasecmp(dot, ".bmp") ||
-                   !strcasecmp(dot, ".raw") || !strcasecmp(dot, ".webp") ||
-                   !strcasecmp(dot, ".avif") || !strcasecmp(dot, ".gif") ||
-                   !strcasecmp(dot, ".tif") || !strcasecmp(dot, ".tiff") ||
-                   !strcasecmp(dot, ".heic") || !strcasecmp(dot, ".heif"));
+    return picco_manga_page_ext(name);
 }
 
 /* A skipped file whose pages were never shown: an image the scan
