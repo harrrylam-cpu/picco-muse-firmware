@@ -328,7 +328,9 @@ static void cap_query_param(char *url, const char *name, long max)
             for (int i = 0; i < nd; i++)
                 d[i] = i < nd - md ? '0' : digits[i - (nd - md)];
         }
-        break;
+        /* No break: a duplicated param ("width=100&width=2800")
+         * is resolved last-wins by common CDNs, so capping only
+         * the first still fetched the 2800px strip. */
     }
 }
 
@@ -380,6 +382,11 @@ void picco_comics_img_url_fix(char *url, size_t cap)
         memmove(a, a + 9, strlen(a + 9) + 1);
     while ((a = strstr(url, ",enc_avif")) != NULL)
         memmove(a, a + 9, strlen(a + 9) + 1);
+    /* Sole transform ("/v1/fill/enc_avif/x.png") has no comma:
+     * it survived both loops above and Wix served AVIF the
+     * Picco can't decode, negative-caching the strip. */
+    while ((a = strstr(url, "/enc_avif/")) != NULL)
+        memmove(a + 1, a + 10, strlen(a + 10) + 1);
     /* Scheme is case-insensitive: "HTTP://..." is the same strip,
      * and feed_img_ok would reject it as not-https. */
     bool http = true;

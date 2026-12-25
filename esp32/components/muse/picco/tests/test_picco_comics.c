@@ -949,6 +949,22 @@ int main(void)
             CHECK(strncmp(tight, "https://", 8) == 0);
             CHECK(strstr(tight, "enc_avif") == NULL);
         }
+        /* Sole enc_avif transform has no comma to key on; it
+         * survived and Wix served undecodable AVIF. */
+        strcpy(url, "https://static.wixstatic.com/media/x~mv2.png"
+                    "/v1/fill/enc_avif/x.png");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strcmp(url, "https://static.wixstatic.com/media/"
+                          "x~mv2.png/v1/fill/x.png") == 0);
+        /* Duplicated optimizer params resolve last-wins on
+         * common CDNs: cap every occurrence, not just the
+         * first, or width=100&width=2800 still fetches huge. */
+        strcpy(url, "https://example.com/a.jpg?width=100&width=2800"
+                    "&quality=50&quality=100");
+        picco_comics_img_url_fix(url, sizeof(url));
+        CHECK(strstr(url, "width=2800") == NULL);
+        CHECK(strstr(url, "quality=100") == NULL);
+        CHECK(strstr(url, "width=100&width=0720") != NULL);
     }
 
     /* Transparent GIF (100x100, left black, right transparent)
