@@ -554,6 +554,43 @@ int main(void)
         CHECK(strstr(items[0].img, "strip.jpg") != NULL);
         CHECK(strstr(items[1].img, "y.png") != NULL);
     }
+    {   /* Extensionless enclosure/media URLs pass feed_img_ok
+         * (GoComics assets), so the declared type/medium is the
+         * only signal an audio/video/webp candidate is not the
+         * strip: it must not shadow the thumbnail/img fallback
+         * and negative-cache on the sniff. A showable image
+         * type (or ambiguous octet-stream) still wins. */
+        static const char typed[] =
+            "<rss><channel>"
+            "<item><title>A</title><link>https://example.com/a</link>"
+            "<enclosure url=\"https://cdn.example.com/episode42\" type=\"audio/mpeg\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/a.jpg\"/></item>"
+            "<item><title>B</title><link>https://example.com/b</link>"
+            "<media:content url=\"https://cdn.example.com/clip42\" type=\"video/mp4\" medium=\"video\"/>"
+            "<description>&lt;img src=&quot;https://cdn.example.com/b.png&quot;&gt;</description></item>"
+            "<item><title>C</title><link>https://example.com/c</link>"
+            "<enclosure url=\"https://cdn.example.com/asset42\" type=\"image/webp\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/c.jpg\"/></item>"
+            "<item><title>D</title><link>https://example.com/d</link>"
+            "<media:content url=\"https://cdn.example.com/movie42\" medium=\"video\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/d.jpg\"/></item>"
+            "<item><title>E</title><link>https://example.com/e</link>"
+            "<enclosure url=\"https://cdn.example.com/asset43\" type=\"image/png\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/e-thumb.jpg\"/></item>"
+            "<item><title>F</title><link>https://example.com/f</link>"
+            "<enclosure url=\"https://cdn.example.com/asset44\" type=\"application/octet-stream\"/>"
+            "<media:thumbnail url=\"https://cdn.example.com/f-thumb.jpg\"/></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[8];
+        int n = picco_comics_feed_parse(typed, items, 8);
+        CHECK(n == 6);
+        CHECK(strstr(items[0].img, "a.jpg") != NULL);
+        CHECK(strstr(items[1].img, "b.png") != NULL);
+        CHECK(strstr(items[2].img, "c.jpg") != NULL);
+        CHECK(strstr(items[3].img, "d.jpg") != NULL);
+        CHECK(strstr(items[4].img, "asset43") != NULL);
+        CHECK(strstr(items[5].img, "asset44") != NULL);
+    }
     {   /* A signed-CDN URL longer than img[320]/link[224] must be
          * rejected whole, never truncated: the cut lands
          * extensionless, feed_img_ok/feed_link_ok accept it, it

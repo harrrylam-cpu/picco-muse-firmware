@@ -929,6 +929,42 @@ static bool feed_img_ok(const char *url)
     return true;
 }
 
+/* Declared type/medium of an enclosure/media candidate in
+ * [s,e): extensionless URLs pass feed_img_ok (GoComics assets),
+ * so type="audio/mpeg" / type="image/webp" / medium="video"
+ * is the only signal the candidate is not a showable strip —
+ * taking it downloads, fails the sniff and negative-caches the
+ * strip without trying the thumbnail/img fallback. No type (or
+ * an ambiguous octet-stream) leaves the URL to decide. */
+static bool feed_media_type_ok(const char *s, const char *e)
+{
+    char v[64];
+    bool trunc;
+    if (attr_value(s, e, "medium", v, sizeof(v), &trunc)) {
+        if (trunc) return false;
+        if (!ci_range_eq(v, v + strlen(v), "image")) return false;
+    }
+    if (!attr_value(s, e, "type", v, sizeof(v), &trunc))
+        return true;
+    if (trunc) return false;
+    /* Parameters ("image/jpeg; charset=binary") don't change
+     * the media type; surrounding spaces neither. */
+    char *semi = strchr(v, ';');
+    if (semi) *semi = '\0';
+    size_t n = strlen(v);
+    while (n && v[n - 1] == ' ') v[--n] = '\0';
+    const char *t = v;
+    while (*t == ' ') t++;
+    if (!*t || !strchr(t, '/')) return true;   /* malformed: URL decides */
+    static const char *ok[] = {
+        "image/jpeg", "image/jpg", "image/pjpeg", "image/png",
+        "image/x-png", "image/gif", "application/octet-stream",
+    };
+    for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (ci_range_eq(t, t + strlen(t), ok[i])) return true;
+    return false;
+}
+
 static bool feed_img_from(const char *s, const char *e,
                           char *out, size_t cap)
 {
@@ -941,7 +977,8 @@ static bool feed_img_from(const char *s, const char *e,
             const char *gt = tag_end(p, e);
             if (!gt) break;
             bool trunc;
-            if (attr_value(p, gt, "url", out, cap, &trunc) && !trunc) {
+            if (feed_media_type_ok(p, gt) &&
+                attr_value(p, gt, "url", out, cap, &trunc) && !trunc) {
                 picco_comics_img_url_fix(out, cap);
                 if (feed_img_ok(out)) return true;
             }
