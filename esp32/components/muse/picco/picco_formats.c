@@ -571,18 +571,31 @@ static bool style_hides(const char *style)
  * display:none / visibility:hidden, aria-hidden="true". It used
  * to leak into the book (hidden heading duplicating the visible
  * one, display:none page number mid-sentence, aria-hidden drop
- * cap doubling the sr-only word). Footnote/endnote asides are
- * exempt: hidden there means popup-only, and inline is the only
- * way Harry can read them. */
+ * cap doubling the sr-only word). Print page-break markers skip
+ * the same way: epub:type="pagebreak" / role="doc-pagebreak"
+ * spans carry the print page number as text, and Project
+ * Gutenberg's class="pagenum">[Pg 13]</span> is the same marker
+ * by another name — neither is prose. (That one class token is
+ * read for what it names, not as class-based hiding.) Footnote/
+ * endnote asides are exempt: hidden there means popup-only, and
+ * inline is the only way Harry can read them. */
 static bool tag_is_hidden(const char *tag, const char *end)
 {
     char v[256];
-    if (tag_attr(tag, end, "epub:type", v, sizeof(v)) &&
-        (attr_token(v, "footnote") || attr_token(v, "endnote")))
-        return false;
-    if (tag_attr(tag, end, "role", v, sizeof(v)) &&
-        (attr_token(v, "doc-footnote") || attr_token(v, "doc-endnote")))
-        return false;
+    if (tag_attr(tag, end, "epub:type", v, sizeof(v))) {
+        if (attr_token(v, "footnote") || attr_token(v, "endnote"))
+            return false;
+        if (attr_token(v, "pagebreak")) return true;
+    }
+    if (tag_attr(tag, end, "role", v, sizeof(v))) {
+        if (attr_token(v, "doc-footnote") ||
+            attr_token(v, "doc-endnote"))
+            return false;
+        if (attr_token(v, "doc-pagebreak")) return true;
+    }
+    if (tag_attr(tag, end, "class", v, sizeof(v)) &&
+        attr_token(v, "pagenum"))
+        return true;
     if (tag_attr_present(tag, end, "hidden")) return true;
     if (tag_attr(tag, end, "aria-hidden", v, sizeof(v)) &&
         attr_token(v, "true"))

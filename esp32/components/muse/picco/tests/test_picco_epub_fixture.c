@@ -469,6 +469,17 @@ int main(void)
               * nested <q> takes single quotes like a browser. */
              "<template><p>TEMPLATETEXT</p></template>"
              "<p>He said <q>stay <q>here</q> now</q> then left</p>"
+             /* Print page-break markers are not prose: publishers
+              * emit epub:type="pagebreak" spans carrying the print
+              * page number as text, and Project Gutenberg uses
+              * class="pagenum">[Pg 13]</span> — both landed
+              * mid-sentence. A merely similar class stays. */
+             "<p>pagebreakalpha <span epub:type=\"pagebreak\" "
+             "title=\"12\">12</span> pagebreakbeta "
+             "<span role=\"doc-pagebreak\" aria-label=\"13\">13</span> "
+             "pagebreakgamma <span class=\"pagenum\">[Pg 14]</span> "
+             "pagebreakdelta <span class=\"pagenum-note\">"
+             "PAGENUMNOTE</span></p>"
              "<aside epub:type=\"footnote\" hidden>"
              "<p>FOOTNOTETEXT</p></aside>"
              "<aside role=\"doc-endnote\" style=\"display:none\">"
@@ -519,6 +530,10 @@ int main(void)
         assert(count_sub(text, "TEMPLATETEXT") == 0);
         assert(count_sub(text, "He said \"stay 'here' now\" "
                                "then left") == 1);
+        assert(count_sub(text, "pagebreakalpha pagebreakbeta "
+                               "pagebreakgamma pagebreakdelta "
+                               "PAGENUMNOTE") == 1);
+        assert(count_sub(text, "[Pg 14]") == 0);
         assert(count_sub(text, "FOOTNOTETEXT") == 1);
         assert(count_sub(text, "ENDNOTETEXT") == 1);
         free(text);
