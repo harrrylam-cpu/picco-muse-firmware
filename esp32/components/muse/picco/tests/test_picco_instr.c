@@ -90,8 +90,8 @@ int main(void)
     picco_instr_drain_line(&fresh.agg, line, sizeof(line));
     assert(strstr(line, "no interval") != NULL);
 
-    /* Budgets: cover cap holds 47 thumbs of 2688B, render fits */
-    assert(picco_thumb_max_count(2688) == 48);
+    /* Budgets: cover cap 48K (named trim) holds 18 thumbs of 2688B, render fits */
+    assert(picco_thumb_max_count(2688) == 18);
     assert(picco_thumb_max_count(2688) * 2688 <= (int)PICCO_CACHE_COVER_CAP);
     assert(PICCO_CACHE_COVER_CAP <= PICCO_CACHE_TOTAL_CAP);
     assert(PICCO_RENDER_BITMAP == 48000);

@@ -49,19 +49,90 @@ int main(void)
      * enter/exit cycles: live bytes return to baseline and
      * peak is stable every cycle, not just once. */
     {
+        /* Census full-count (boss 2026-12-25, map-measured):
+         * Reddit static = posts 91520 + read 11264 + lane 3584 +
+         * sub 1488 + top 6384 = 114240 (detail 159600 static
+         * GONE, now packed arena transient). Named cache trim:
+         * cover 128K->48K, heap caches 278528. Bitmap 49152.
+         * List/after-exit retained = 278528+49152+114240 =
+         * 441920. Detail peak += arena 57344 + segs cap 8192 +
+         * fetch staging 8 comments 12768 = 520224 <= 524288. Scroll preserved: posts resident,
+         * Back instant, no refetch. */
         size_t table = sizeof(picco_reddit_post_t) *
                        PICCO_REDDIT_MAX_POSTS;
-        CHECK(352u * 1024u + 48u * 1024u + table <= 512u * 1024u);
+        size_t reddit_static = table + 11264 + 3584 + 1488 +
+            PICCO_REDDIT_TOP_CACHE * sizeof(picco_reddit_comment_t);
+        CHECK(reddit_static == 114240u);
+        size_t retained_list = 278528u + 49152u + reddit_static;
+        size_t retained_detail = retained_list +
+            PICCO_REDDIT_DETAIL_ARENA + 8192u +
+            8u * sizeof(picco_reddit_comment_t);
+        printf("reddit static %zu list %zu detail %zu / 524288\n",
+               reddit_static, retained_list, retained_detail);
+        CHECK(retained_list == 441920u);
+        CHECK(retained_detail == 520224u);
+        CHECK(retained_detail <= 524288u);
+        /* 20 enter/exit (staging) + 20 post open/close (arena):
+         * watermark stable, live returns to baseline. */
         size_t live = 0, peak0 = 0;
         for (int cycle = 0; cycle < 20; cycle++) {
             void *staging = malloc(20 * sizeof(picco_reddit_post_t));
-            CHECK(staging != NULL);
-            live += 20 * sizeof(picco_reddit_post_t);
+            unsigned char *arena =
+                malloc(PICCO_REDDIT_DETAIL_ARENA);
+            CHECK(staging != NULL && arena != NULL);
+            live += 20 * sizeof(picco_reddit_post_t) +
+                    PICCO_REDDIT_DETAIL_ARENA;
             if (!cycle) peak0 = live;
-            CHECK(live == peak0);       /* watermark stable */
+            CHECK(live == peak0);
+            picco_reddit_detail_init(arena,
+                                     PICCO_REDDIT_DETAIL_ARENA);
+            picco_reddit_comment_t cm;
+            memset(&cm, 0, sizeof(cm));
+            strcpy(cm.text, "hello packed world");
+            strcpy(cm.author, "someone");
+            cm.score = 7; cm.upvotes = 9; cm.downvotes = 2;
+            CHECK(picco_reddit_detail_add(
+                arena, PICCO_REDDIT_DETAIL_ARENA, 0, &cm));
+            CHECK(strcmp(picco_reddit_detail_text(arena, 0),
+                         "hello packed world") == 0);
+            CHECK(strcmp(picco_reddit_detail_author(arena, 0),
+                         "someone") == 0);
+            CHECK(picco_reddit_detail_meta(arena, 0)->upvotes == 9);
+            free(arena);
             free(staging);
-            live -= 20 * sizeof(picco_reddit_post_t);
-            CHECK(live == 0);           /* baseline after exit */
+            live -= 20 * sizeof(picco_reddit_post_t) +
+                    PICCO_REDDIT_DETAIL_ARENA;
+            CHECK(live == 0);
+        }
+        /* Pool honesty: 100 avg comments fit; max-length fill
+         * stops cleanly, never truncates, earlier intact. */
+        {
+            unsigned char *arena =
+                malloc(PICCO_REDDIT_DETAIL_ARENA);
+            CHECK(arena != NULL);
+            picco_reddit_detail_init(arena,
+                                     PICCO_REDDIT_DETAIL_ARENA);
+            picco_reddit_comment_t cm;
+            memset(&cm, 0, sizeof(cm));
+            memset(cm.text, 'x', 500);
+            strcpy(cm.author, "a");
+            int added = 0;
+            while (picco_reddit_detail_add(
+                       arena, PICCO_REDDIT_DETAIL_ARENA, added, &cm))
+                added++;
+            CHECK(added == 100);
+            picco_reddit_detail_init(arena,
+                                     PICCO_REDDIT_DETAIL_ARENA);
+            memset(cm.text, 'y', 1535);
+            added = 0;
+            while (picco_reddit_detail_add(
+                       arena, PICCO_REDDIT_DETAIL_ARENA, added, &cm))
+                added++;
+            CHECK(added >= 36 && added < 100);
+            CHECK(strlen(picco_reddit_detail_text(arena, 0)) ==
+                  1535);
+            printf("arena max-length comments fit: %d\n", added);
+            free(arena);
         }
     }
     picco_reddit_post_t posts[PICCO_REDDIT_MAX_POSTS];

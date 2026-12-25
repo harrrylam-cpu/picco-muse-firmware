@@ -24,7 +24,10 @@ extern "C" {
  * page render (<=128K transient incl. the 48K bw1 bitmap) always
  * has headroom. */
 #define PICCO_CACHE_TOTAL_CAP   (512u * 1024u)
-#define PICCO_CACHE_COVER_CAP   (128u * 1024u)  /* cover thumbs, LRU */
+#define PICCO_CACHE_COVER_CAP   (48u * 1024u)  /* cover thumbs, LRU;
+    named trim 128K->48K (boss census 2026-12-25) funds the
+    Reddit detail arena inside the 512K retained ceiling.
+    Trade-off: ~17 thumbs retained vs ~47, LRU re-decode. */
 #define PICCO_RENDER_BUDGET     (128u * 1024u)  /* transient, incl bitmap */
 #define PICCO_RENDER_BITMAP     (480u * 800u / 8u) /* 48K bw1 page */
 

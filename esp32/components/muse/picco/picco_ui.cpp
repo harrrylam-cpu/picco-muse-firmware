@@ -1169,9 +1169,36 @@ static bool s_reddit_detail = false;
 static int s_reddit_list_page = 0;
 static bool s_reddit_list_advance = false;
 static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
-#define REDDIT_DETAIL_MAX_COMMENTS 100  /* auto-loads in 32 batches */
-static EXT_RAM_BSS_ATTR picco_reddit_comment_t
-    s_reddit_detail_comments[REDDIT_DETAIL_MAX_COMMENTS];
+#define REDDIT_DETAIL_MAX_COMMENTS PICCO_REDDIT_DETAIL_MAX
+/* Packed detail arena: heap transient (57,344B), allocated on
+ * detail open, freed on Back/exit. Was 159,600B static forever.
+ * Posts stay resident: scroll preserved, Back instant. */
+static unsigned char *s_reddit_detail_arena = nullptr;
+static bool s_reddit_arena_pending_free = false;
+static bool reddit_detail_arena_ensure(void)
+{
+    if (s_reddit_detail_arena) return true;
+    s_reddit_detail_arena = (unsigned char *)heap_caps_malloc(
+        PICCO_REDDIT_DETAIL_ARENA, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_reddit_detail_arena) return false;
+    picco_reddit_detail_init(s_reddit_detail_arena,
+                             PICCO_REDDIT_DETAIL_ARENA);
+    s_reddit_arena_pending_free = false;
+    return true;
+}
+static void reddit_detail_arena_reset(void)
+{
+    if (reddit_detail_arena_ensure())
+        picco_reddit_detail_init(s_reddit_detail_arena,
+                                 PICCO_REDDIT_DETAIL_ARENA);
+}
+static void reddit_detail_arena_release(bool worker_busy)
+{
+    if (worker_busy) { s_reddit_arena_pending_free = true; return; }
+    free(s_reddit_detail_arena);
+    s_reddit_detail_arena = nullptr;
+    s_reddit_arena_pending_free = false;
+}
 /* ONE shared top-comments cache (was per-post: 6.4K x 60). Keyed
  * by post key so sliding the window never mismatches it. */
 static EXT_RAM_BSS_ATTR picco_reddit_comment_t
@@ -2449,7 +2476,10 @@ static int s_reddit_segs_cap = 0;
 static bool reddit_seg_push(int *n, RedditSeg seg)
 {
     if (*n >= s_reddit_segs_cap) {
+        /* Hard cap 512 segs = 8,192B (census detail peak). */
+        if (s_reddit_segs_cap >= 512) return false;
         int cap = s_reddit_segs_cap ? s_reddit_segs_cap * 2 : 320;
+        if (cap > 512) cap = 512;
         RedditSeg *grown = (RedditSeg *)heap_caps_realloc(
             s_reddit_segs, sizeof(RedditSeg) * (size_t)cap,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2461,6 +2491,12 @@ static bool reddit_seg_push(int *n, RedditSeg seg)
     return true;
 }
 
+static void reddit_segs_release(void)
+{
+    free(s_reddit_segs);
+    s_reddit_segs = nullptr;
+    s_reddit_segs_cap = 0;
+}
 static int reddit_build_segs(int *n_segs)
 {
     *n_segs = 0;
@@ -2472,7 +2508,8 @@ static int reddit_build_segs(int *n_segs)
     int used = 0;
     for (int ci = 0; ci < s_reddit_detail_count; ci++) {
         int total = wrapped_lines(
-            g_w - 28, FONT_M20, s_reddit_detail_comments[ci].text);
+            g_w - 28, FONT_M20,
+            picco_reddit_detail_text(s_reddit_detail_arena, ci));
         if (total < 1) total = 1;
         int line0 = 0;
         while (line0 < total) {
@@ -7469,48 +7506,61 @@ static void reddit_worker(void *arg)
         int pages_before = reddit_comment_pages();
         int added = 0, offset = comments_offset;
         bool more = false, failed = false, dup_batch = false;
-        while (added < PICCO_REDDIT_MAX_COMMENTS &&
+        bool pool_full = false;
+        /* Packed arena + 8-comment heap staging (12,768B,
+         * census-counted). Posts stay resident: scroll
+         * preserved, Back instant, no refetch. */
+        picco_reddit_comment_t *stage =
+            (picco_reddit_comment_t *)heap_caps_malloc(
+                8 * sizeof(picco_reddit_comment_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!stage || !reddit_detail_arena_ensure())
+            failed = true;
+        while (!failed && added < PICCO_REDDIT_MAX_COMMENTS &&
                s_reddit_detail_count + added <
                    REDDIT_DETAIL_MAX_COMMENTS) {
             int room = PICCO_REDDIT_MAX_COMMENTS - added;
             int cap_room = REDDIT_DETAIL_MAX_COMMENTS -
                            s_reddit_detail_count - added;
             if (room > cap_room) room = cap_room;
+            if (room > 8) room = 8;
             bool batch_more = false;
             int consumed = 0;
             int base = s_reddit_detail_count + added;
             int n = picco_reddit_fetch_comments_page(
-                &s_reddit_posts[s_reddit_at],
-                &s_reddit_detail_comments[base], room, offset,
+                &s_reddit_posts[s_reddit_at], stage, room, offset,
                 &batch_more, &consumed);
             if (n < 0) { failed = true; break; }
             if (consumed > 0) offset += consumed;
             else if (n > 0) offset += n;
             more = batch_more;
-            /* Offset paging over a live sort can repeat the tail
-             * of the previous batch: drop dupes already shown. */
             int w = 0;
             for (int i = 0; i < n; i++) {
                 bool dup = false;
-                for (int j = 0; j < base && !dup; j++)
-                    dup = strcmp(s_reddit_detail_comments[base + i].author,
-                                 s_reddit_detail_comments[j].author) == 0 &&
-                          strcmp(s_reddit_detail_comments[base + i].text,
-                                 s_reddit_detail_comments[j].text) == 0;
-                if (!dup)
-                    s_reddit_detail_comments[base + w++] =
-                        s_reddit_detail_comments[base + i];
+                for (int j = 0; j < base + w && !dup; j++)
+                    dup = strcmp(stage[i].author,
+                                 picco_reddit_detail_author(
+                                     s_reddit_detail_arena, j)) == 0 &&
+                          strcmp(stage[i].text,
+                                 picco_reddit_detail_text(
+                                     s_reddit_detail_arena, j)) == 0;
+                if (dup) continue;
+                if (!picco_reddit_detail_add(
+                        s_reddit_detail_arena,
+                        PICCO_REDDIT_DETAIL_ARENA, base + w,
+                        &stage[i])) {
+                    pool_full = true;
+                    break;
+                }
+                w++;
             }
-            if (n > 0 && w == 0) dup_batch = true;
+            if (n > 0 && w == 0 && !pool_full) dup_batch = true;
             added += w;
-            /* Lemmy pages are fixed-size and offset already
-             * advanced past this page: a second batch in this
-             * job would copy only the shrinking room and drop
-             * the rest of its page. One Lemmy batch per job;
-             * More/auto-prefetch fetches the next page. */
-            if (!s_reddit_posts[s_reddit_at].rid[0]) break;
+            if (pool_full) { more = false; break; }
             if (!more || consumed == 0) break;
         }
+        free(stage);
+        if (pool_full) more = false;
         s_reddit_detail_offset = offset;
         if (added > 0) {
             s_reddit_detail_count += added;
@@ -7520,8 +7570,24 @@ static void reddit_worker(void *arg)
                 /* Cache the top few in the shared cache. */
                 int c = added < PICCO_REDDIT_TOP_CACHE
                             ? added : PICCO_REDDIT_TOP_CACHE;
-                for (int i = 0; i < c; i++) s_reddit_top[i] =
-                    s_reddit_detail_comments[i];
+                for (int i = 0; i < c; i++) {
+                    memset(&s_reddit_top[i], 0,
+                           sizeof(s_reddit_top[i]));
+                    strlcpy(s_reddit_top[i].text,
+                            picco_reddit_detail_text(
+                                s_reddit_detail_arena, i),
+                            sizeof(s_reddit_top[i].text));
+                    strlcpy(s_reddit_top[i].author,
+                            picco_reddit_detail_author(
+                                s_reddit_detail_arena, i),
+                            sizeof(s_reddit_top[i].author));
+                    const picco_reddit_detail_meta_t *mm =
+                        picco_reddit_detail_meta(
+                            s_reddit_detail_arena, i);
+                    s_reddit_top[i].score = mm->score;
+                    s_reddit_top[i].upvotes = mm->upvotes;
+                    s_reddit_top[i].downvotes = mm->downvotes;
+                }
                 reddit_post_key(s_reddit_posts[s_reddit_at],
                                 s_reddit_top_key,
                                 sizeof(s_reddit_top_key));
@@ -7890,6 +7956,10 @@ static void reddit_worker(void *arg)
         }
     }
     reddit_maybe_prefetch_comments();   /* keep auto-loading */
+    if (s_reddit_arena_pending_free && !s_reddit_detail) {
+        reddit_detail_arena_release(false);
+        reddit_segs_release();
+    }
     free(more);
     picco_task_exit();
 }
@@ -8055,8 +8125,15 @@ static void reddit_open_detail(int idx)
             int c = s_reddit_top_count;
             if (c > PICCO_REDDIT_TOP_CACHE)
                 c = PICCO_REDDIT_TOP_CACHE;
+            reddit_detail_arena_reset();
+            int packed = 0;
             for (int i = 0; i < c; i++)
-                s_reddit_detail_comments[i] = s_reddit_top[i];
+                if (picco_reddit_detail_add(
+                        s_reddit_detail_arena,
+                        PICCO_REDDIT_DETAIL_ARENA, packed,
+                        &s_reddit_top[i]))
+                    packed++;
+            c = packed;
             s_reddit_detail_count = c;
             s_reddit_detail_offset = c;
             /* Link-only comments parse away, so a short cached
@@ -8087,6 +8164,10 @@ static void reddit_close_detail(void)
     s_reddit_doom_empty_retry = false;
     s_reddit_doom_refetch = false;
     s_reddit_sub = 0;
+    /* Arena+segs freed on Back: retained returns to list
+     * state. Posts resident, scroll preserved, no refetch. */
+    reddit_detail_arena_release(s_reddit_busy);
+    if (!s_reddit_busy) reddit_segs_release();
     request_draw();
 }
 /* Doomscroll (Harry: top posts, text only, like Dash News):
@@ -25240,15 +25321,20 @@ static void render_reddit_detail(Screen &screen)
             const RedditSeg &seg = s_reddit_segs[si];
             if (seg.page != s_reddit_sub) continue;
             if (y + 40 >= area_end) break;
-            const picco_reddit_comment_t &cm =
-                s_reddit_detail_comments[seg.ci];
+            const picco_reddit_detail_meta_t *cm =
+                picco_reddit_detail_meta(s_reddit_detail_arena,
+                                         seg.ci);
+            const char *cm_text = picco_reddit_detail_text(
+                s_reddit_detail_arena, seg.ci);
+            const char *cm_author = picco_reddit_detail_author(
+                s_reddit_detail_arena, seg.ci);
             char head[96];
             snprintf(head, sizeof(head),
                      "Comment %d/%d%s - +%d / -%d%s%s", seg.ci + 1,
                      s_reddit_detail_count,
-                     seg.line0 > 0 ? " (cont.)" : "", cm.upvotes,
-                     cm.downvotes, cm.author[0] ? " - u/" : "",
-                     cm.author);
+                     seg.line0 > 0 ? " (cont.)" : "", cm->upvotes,
+                     cm->downvotes, cm_author[0] ? " - u/" : "",
+                     cm_author);
             char head_fit[96];
             ellipsize_to(head_fit, sizeof(head_fit), FONT_M14, head,
                          g_w - 28);
@@ -25258,7 +25344,7 @@ static void render_reddit_detail(Screen &screen)
             /* This segment's line slice only, so a continued
              * comment resumes exactly where the page broke. */
             const char *seg_start =
-                reddit_wrap_skip(cm.text, g_w - 28, seg.line0);
+                reddit_wrap_skip(cm_text, g_w - 28, seg.line0);
             const char *seg_end = reddit_wrap_skip(
                 seg_start, g_w - 28, seg.lines);
             static EXT_RAM_BSS_ATTR char seg_buf[1600];

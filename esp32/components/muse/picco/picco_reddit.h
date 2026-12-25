@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +35,100 @@ typedef struct {
     int upvotes;
     int downvotes;
 } picco_reddit_comment_t;
+
+/* Detail comments packed arena (boss census 2026-12-25): the old
+ * static detail table was 100 x 1596B = 159,600B EXT_RAM forever.
+ * Now one heap-transient arena, allocated on detail open and freed
+ * on Back/exit, packs text+author strings behind 16B metadata.
+ * Posts table stays resident, so Back is instant and scroll/list
+ * position is preserved (no refetch). Trade-off, recorded: pool
+ * holds ~55K of strings -- 100 comments averaging <=~550B, or ~36
+ * max-length (1536B) comments; a thread that fills the pool stops
+ * loading there (count shown is honest, more=false), it never
+ * truncates a comment mid-text. */
+#define PICCO_REDDIT_DETAIL_MAX 100
+#define PICCO_REDDIT_DETAIL_ARENA 57344u
+typedef struct {
+    int score;
+    int upvotes;
+    int downvotes;
+    unsigned short text_off;   /* from arena base */
+    unsigned short author_off;
+} picco_reddit_detail_meta_t;  /* 16B */
+#define PICCO_REDDIT_DETAIL_POOL_OFF \
+    (PICCO_REDDIT_DETAIL_MAX * sizeof(picco_reddit_detail_meta_t))
+static inline void picco_reddit_detail_init(unsigned char *arena,
+                                            size_t cap)
+{
+    if (arena && cap >= PICCO_REDDIT_DETAIL_POOL_OFF)
+        memset(arena, 0, PICCO_REDDIT_DETAIL_POOL_OFF);
+}
+/* Bytes of pool used by the first count comments (0 if none). */
+static inline size_t picco_reddit_detail_used(
+    const unsigned char *arena, int count)
+{
+    if (!arena || count <= 0) return PICCO_REDDIT_DETAIL_POOL_OFF;
+    const picco_reddit_detail_meta_t *m =
+        (const picco_reddit_detail_meta_t *)arena;
+    size_t end = PICCO_REDDIT_DETAIL_POOL_OFF;
+    for (int i = 0; i < count && i < PICCO_REDDIT_DETAIL_MAX; i++) {
+        size_t t = (size_t)m[i].text_off +
+                   strlen((const char *)arena + m[i].text_off) + 1;
+        size_t a = (size_t)m[i].author_off +
+                   strlen((const char *)arena + m[i].author_off) + 1;
+        if (t > end) end = t;
+        if (a > end) end = a;
+    }
+    return end;
+}
+/* Append comment at index count; false when pool full (caller
+ * stops loading, never truncates). */
+static inline bool picco_reddit_detail_add(
+    unsigned char *arena, size_t cap, int count,
+    const picco_reddit_comment_t *cm)
+{
+    if (!arena || !cm || count < 0 ||
+        count >= PICCO_REDDIT_DETAIL_MAX)
+        return false;
+    size_t used = picco_reddit_detail_used(arena, count);
+    size_t tl = strlen(cm->text) + 1, al = strlen(cm->author) + 1;
+    if (used + tl + al > cap || used + tl + al > 65535u)
+        return false;
+    picco_reddit_detail_meta_t *m =
+        (picco_reddit_detail_meta_t *)arena;
+    memcpy(arena + used, cm->text, tl);
+    memcpy(arena + used + tl, cm->author, al);
+    m[count].score = cm->score;
+    m[count].upvotes = cm->upvotes;
+    m[count].downvotes = cm->downvotes;
+    m[count].text_off = (unsigned short)used;
+    m[count].author_off = (unsigned short)(used + tl);
+    return true;
+}
+static inline const char *picco_reddit_detail_text(
+    const unsigned char *arena, int i)
+{
+    if (!arena || i < 0 || i >= PICCO_REDDIT_DETAIL_MAX) return "";
+    const picco_reddit_detail_meta_t *m =
+        (const picco_reddit_detail_meta_t *)arena;
+    return m[i].text_off ? (const char *)arena + m[i].text_off : "";
+}
+static inline const char *picco_reddit_detail_author(
+    const unsigned char *arena, int i)
+{
+    if (!arena || i < 0 || i >= PICCO_REDDIT_DETAIL_MAX) return "";
+    const picco_reddit_detail_meta_t *m =
+        (const picco_reddit_detail_meta_t *)arena;
+    return m[i].author_off ? (const char *)arena + m[i].author_off
+                           : "";
+}
+static inline const picco_reddit_detail_meta_t *
+picco_reddit_detail_meta(const unsigned char *arena, int i)
+{
+    static const picco_reddit_detail_meta_t zero = {0, 0, 0, 0, 0};
+    if (!arena || i < 0 || i >= PICCO_REDDIT_DETAIL_MAX) return &zero;
+    return (const picco_reddit_detail_meta_t *)arena + i;
+}
 
 #define PICCO_REDDIT_MAX_IMGS 10  /* gallery pics kept per post */
 typedef struct {
