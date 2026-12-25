@@ -481,6 +481,11 @@ static inline bool picco_fmt_is_block_tag(const char *name)
         "article", "aside", "main", "nav", "address", "dl", "dt", "dd",
         "details", "summary", "caption", "menu", "fieldset", "legend",
         "form", "hgroup", "search", "dialog", "thead", "tbody", "tfoot",
+        /* Legacy block elements older EPUBs still carry: a minified
+         * "...ends<center>* * *</center>Next..." scene break, a
+         * <dir> list, or <listing>/<xmp> verse glued to its
+         * neighbours without these. */
+        "center", "dir", "listing", "xmp",
     };
     if (!name || !name[0]) return false;
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {

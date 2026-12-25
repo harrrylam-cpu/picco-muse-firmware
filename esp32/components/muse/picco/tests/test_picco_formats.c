@@ -556,6 +556,9 @@ int main(void)
         "article", "aside", "main", "nav", "address", "dl", "dt", "dd",
         "details", "summary", "caption", "menu", "fieldset", "legend",
         "form", "hgroup", "search", "dialog", "thead", "tbody", "tfoot",
+        /* Legacy blocks in older EPUBs: <center> scene breaks, <dir>
+         * lists and <listing>/<xmp> verse glued to neighbours. */
+        "center", "dir", "listing", "xmp",
     };
     for (size_t i = 0; i < sizeof(block_tags) / sizeof(block_tags[0]); i++)
         assert(picco_fmt_is_block_tag(block_tags[i]));
