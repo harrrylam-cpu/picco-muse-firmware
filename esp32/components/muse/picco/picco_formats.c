@@ -616,6 +616,102 @@ static bool tag_is_void(const char *name)
     return false;
 }
 
+/* Ordered-list marker for <ol type>: decimal, alpha (a/A), or
+ * roman (i/I) like a browser; out-of-range values (alpha/roman
+ * past their range, negatives) fall back to decimal. */
+static void list_marker(char *out, size_t cap, char type, long v)
+{
+    if ((type == 'a' || type == 'A') && v >= 1 && v <= 26 * 27) {
+        /* CSS lower-alpha: a..z, aa..az, ba... (bijective base-26) */
+        char tmp[8];
+        int n = 0;
+        long x = v;
+        while (x > 0 && n < (int)sizeof(tmp)) {
+            x--;
+            tmp[n++] = (char)((type == 'A' ? 'A' : 'a') + (x % 26));
+            x /= 26;
+        }
+        size_t o = 0;
+        while (n > 0 && o + 1 < cap) out[o++] = tmp[--n];
+        out[o] = '\0';
+        return;
+    }
+    if ((type == 'i' || type == 'I') && v >= 1 && v <= 3999) {
+        static const struct { int v; const char *s; } rn[] = {
+            {1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"},
+            {100, "c"}, {90, "xc"}, {50, "l"}, {40, "xl"},
+            {10, "x"}, {9, "ix"}, {5, "v"}, {4, "iv"}, {1, "i"},
+        };
+        size_t o = 0;
+        long x = v;
+        for (size_t i = 0; i < sizeof(rn) / sizeof(rn[0]); i++)
+            while (x >= rn[i].v) {
+                x -= rn[i].v;
+                for (const char *s = rn[i].s; *s && o + 1 < cap; s++)
+                    out[o++] = (char)(type == 'I' ? *s - 'a' + 'A' : *s);
+            }
+        out[o] = '\0';
+        return;
+    }
+    snprintf(out, cap, "%ld", v);
+}
+
+/* Integer attribute (ol start / li value); false when absent or
+ * not a plain integer, so a junk value keeps the running counter. */
+static bool tag_attr_long(const char *tag, const char *end,
+                          const char *name, long *out)
+{
+    char v[32];
+    if (!tag_attr(tag, end, name, v, sizeof(v))) return false;
+    char *e = NULL;
+    long x = strtol(v, &e, 10);
+    if (e == v) return false;
+    while (*e == ' ' || *e == '\t') e++;
+    if (*e) return false;
+    *out = x;
+    return true;
+}
+
+/* Direct <li> count of the list whose open tag ends at p, for
+ * <ol reversed> without start: a browser counts down from the
+ * number of items, which the streaming pass cannot know yet. */
+static long count_list_items(const char *p)
+{
+    long count = 0;
+    int depth = 1;
+    for (unsigned iter = 0; *p && iter < 100000; iter++) {
+        const char *lt = strchr(p, '<');
+        if (!lt) break;
+        const char *end = tag_end(lt);
+        if (!end) break;
+        const char *n = lt + 1;
+        bool closing = (*n == '/');
+        if (closing) n++;
+        char name[16];
+        size_t i = 0;
+        while (n < end && (isalnum((unsigned char)*n) || *n == ':')) {
+            if (*n == ':') { i = 0; n++; continue; }
+            if (i < sizeof(name) - 1) name[i++] = *n;
+            n++;
+        }
+        name[i] = '\0';
+        bool self_closing = end > lt && end[-1] == '/';
+        bool is_list = strcasecmp(name, "ol") == 0 ||
+                       strcasecmp(name, "ul") == 0 ||
+                       strcasecmp(name, "menu") == 0 ||
+                       strcasecmp(name, "dir") == 0;
+        if (is_list && !self_closing) {
+            depth += closing ? -1 : 1;
+            if (depth == 0) break;
+        } else if (!closing && depth == 1 &&
+                   strcasecmp(name, "li") == 0) {
+            count++;
+        }
+        p = end + 1;
+    }
+    return count;
+}
+
 static void html_to_text(const char *html, txt_t *t)
 {
     const char *p = html;
@@ -629,6 +725,12 @@ static void html_to_text(const char *html, txt_t *t)
     char skip[16][16];
     int skip_n = 0, skip_over = 0;
     int q_depth = 0;   /* <q> nesting: outer ", inner ' like a browser */
+    /* List stack: markers are CSS-generated, so without them
+     * ordered steps lose their numbers and bullets vanish.
+     * Overflow counts lists nested deeper than the stack holds;
+     * their items still get a plain bullet. */
+    struct { bool ordered; char type; long next; int step; } lists[8];
+    int list_n = 0, list_over = 0;
 
     unsigned iter = 0;
     while (*p) {
@@ -798,7 +900,84 @@ static void html_to_text(const char *html, txt_t *t)
                     picco_fmt_pre_open(&pre);
                 }
             }
-            if (picco_fmt_is_block_tag(name))
+            /* Lists: push/pop the counter stack and emit the
+             * CSS-generated marker on <li>. <menu>/<dir> are
+             * unordered lists by another name. */
+            {
+                bool is_ol = strcasecmp(name, "ol") == 0;
+                bool is_ul = strcasecmp(name, "ul") == 0 ||
+                             strcasecmp(name, "menu") == 0 ||
+                             strcasecmp(name, "dir") == 0;
+                bool self_closing = end > p && end[-1] == '/';
+                if ((is_ol || is_ul) && !self_closing) {
+                    if (closing) {
+                        if (list_over > 0) list_over--;
+                        else
+                            for (int i = list_n - 1; i >= 0; i--)
+                                if (lists[i].ordered == is_ol) {
+                                    list_n = i;
+                                    break;
+                                }
+                    } else if (list_n < 8) {
+                        lists[list_n].ordered = is_ol;
+                        lists[list_n].type = '1';
+                        lists[list_n].next = 1;
+                        lists[list_n].step = 1;
+                        if (is_ol) {
+                            char tv[8];
+                            if (tag_attr(p, end, "type", tv, sizeof(tv)) &&
+                                tv[0] && !tv[1] &&
+                                strchr("1aAiI", tv[0]))
+                                lists[list_n].type = tv[0];
+                            long start;
+                            bool have_start =
+                                tag_attr_long(p, end, "start", &start);
+                            if (have_start)
+                                lists[list_n].next = start;
+                            if (tag_attr_present(p, end, "reversed")) {
+                                lists[list_n].step = -1;
+                                if (!have_start) {
+                                    long n = count_list_items(end + 1);
+                                    if (n > 0) lists[list_n].next = n;
+                                }
+                            }
+                        }
+                        list_n++;
+                    } else {
+                        list_over++;
+                    }
+                } else if (!closing && !self_closing &&
+                           strcasecmp(name, "li") == 0) {
+                    txt_newline(t, 1);
+                    int depth = list_n + list_over;
+                    for (int i = 1; i < depth && i < 8; i++) {
+                        fputc(' ', t->out);
+                        fputc(' ', t->out);
+                    }
+                    if (depth > 1) t->space = false;
+                    if (list_n > 0 && !list_over &&
+                        lists[list_n - 1].ordered) {
+                        long value;
+                        if (tag_attr_long(p, end, "value", &value))
+                            lists[list_n - 1].next = value;
+                        char marker[24];
+                        list_marker(marker, sizeof(marker),
+                                    lists[list_n - 1].type,
+                                    lists[list_n - 1].next);
+                        lists[list_n - 1].next += lists[list_n - 1].step;
+                        for (const char *m = marker; *m; m++)
+                            txt_char(t, (unsigned char)*m);
+                        txt_char(t, '.');
+                    } else {
+                        txt_char(t, '-');
+                    }
+                    txt_char(t, ' ');
+                }
+            }
+            /* Opening <li> already broke the line for its marker;
+             * the block break would strand the marker alone. */
+            if (picco_fmt_is_block_tag(name) &&
+                (closing || strcasecmp(name, "li") != 0))
                 txt_newline(t, picco_fmt_block_newlines(name, closing, t->newlines));
             p = end + 1;
         } else if (skip_n || skip_over) {

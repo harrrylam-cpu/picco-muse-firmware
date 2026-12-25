@@ -484,6 +484,24 @@ int main(void)
              "<p>FOOTNOTETEXT</p></aside>"
              "<aside role=\"doc-endnote\" style=\"display:none\">"
              "<p>ENDNOTETEXT</p></aside>"
+             /* List markers are CSS-generated like <q> quotes:
+              * ordered steps lost their numbers entirely and
+              * bullets vanished, so instructions read as loose
+              * paragraphs. Nested lists indent; start/value/
+              * reversed/type set the counter like a browser. */
+             "<ol><li>StepAlpha</li><li>StepBeta"
+             "<ol type=\"a\"><li>SubAlpha</li><li>SubBeta</li></ol>"
+             "</li><li value=\"7\">StepSeven</li>"
+             "<li>StepEight</li></ol>"
+             "<ol start=\"3\" reversed><li>CountThree</li>"
+             "<li>CountTwo</li></ol>"
+             "<ol reversed><li>RevTwo</li><li>RevOne</li></ol>"
+             "<ol type=\"i\"><li>RomanOne</li><li>RomanTwo</li>"
+             "<li>RomanThree</li><li>RomanFour</li></ol>"
+             "<ul><li>BulletAlpha</li><li>BulletBeta"
+             "<ul><li>NestedBullet</li></ul></li></ul>"
+             "<menu><li>MenuItem</li></menu>"
+             "<li>OrphanItem</li>"
              "</body></html>"},
             {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
         };
@@ -536,6 +554,24 @@ int main(void)
         assert(count_sub(text, "[Pg 14]") == 0);
         assert(count_sub(text, "FOOTNOTETEXT") == 1);
         assert(count_sub(text, "ENDNOTETEXT") == 1);
+        assert(count_sub(text, "1. StepAlpha") == 1);
+        assert(count_sub(text, "2. StepBeta") == 1);
+        assert(count_sub(text, "  a. SubAlpha") == 1);
+        assert(count_sub(text, "  b. SubBeta") == 1);
+        assert(count_sub(text, "7. StepSeven") == 1);
+        assert(count_sub(text, "8. StepEight") == 1);
+        assert(count_sub(text, "3. CountThree") == 1);
+        assert(count_sub(text, "2. CountTwo") == 1);
+        assert(count_sub(text, "2. RevTwo") == 1);
+        assert(count_sub(text, "1. RevOne") == 1);
+        assert(count_sub(text, "i. RomanOne") == 1);
+        assert(count_sub(text, "ii. RomanTwo") == 1);
+        assert(count_sub(text, "iii. RomanThree") == 1);
+        assert(count_sub(text, "iv. RomanFour") == 1);
+        assert(count_sub(text, "- BulletAlpha") == 1);
+        assert(count_sub(text, "  - NestedBullet") == 1);
+        assert(count_sub(text, "- MenuItem") == 1);
+        assert(count_sub(text, "- OrphanItem") == 1);
         free(text);
     }
 
