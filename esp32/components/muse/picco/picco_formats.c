@@ -3086,11 +3086,21 @@ static int png_feed(png_t *g, png_inflate_t *z, const uint8_t **in,
             if (g->filled == g->rowbytes + 1) png_row_done(g);
         }
         z->dict_ofs = (z->dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
-        if (st == TINFL_STATUS_DONE || g->y >= g->total_rows) return 1;
-        if (in_bytes == 0 && out_bytes == 0) return 0;   /* feed more */
-        if (st != TINFL_STATUS_HAS_MORE_OUTPUT &&
-            st != TINFL_STATUS_NEEDS_MORE_INPUT)
+        if (st != TINFL_STATUS_DONE &&
+            st != TINFL_STATUS_HAS_MORE_OUTPUT &&
+            st != TINFL_STATUS_NEEDS_MORE_INPUT) {
+            /* Corrupt stream (incl. Adler mismatch at the tail):
+             * bad even if every row already filled, so a flipped
+             * IDAT byte placeholders instead of rendering garbled
+             * (render-budget poison fixture, 2026-12-25). */
+            g->bad = true;
             return -1;
+        }
+        /* Rows done is not stream done: keep feeding until DONE
+         * so the zlib Adler tail is actually verified. Callers
+         * still accept rows-complete at end of IDATs. */
+        if (st == TINFL_STATUS_DONE) return 1;
+        if (in_bytes == 0 && out_bytes == 0) return 0;   /* feed more */
     }
     return 0;
 }
@@ -3300,12 +3310,16 @@ static esp_err_t png_file_common(const char *path, uint8_t *gray,
      * buffers OOMed at ~135K free PSRAM and Harry's PNG pages
      * placeholdered / crash-looped (2026-12-23). Interlaced rows
      * arrive out of order and landscape spreads rotate, so both
-     * refuse to the checked gray path; a row wider than 32K of
-     * raw samples does too (cur+prev would eat the headroom). */
+     * refuse to the checked gray path; a row wider than 16K of
+     * raw samples does too. 16K is the render-budget bound
+     * (boss pass bar, test_picco_render_budget): cur+prev 32K +
+     * grow 16K + tinfl dict 32K + inbuf 16K + strip/palette
+     * stays under the 128K transient cap (48K bw1 separate);
+     * at 32K rows the same sum breaks it. */
     picco_strip_t strip;
     bool strip_ok = false;
     if (bw1) {
-        if (g.interlace || g.w > g.h * 12 / 10 || g.rowbytes > 32768) {
+        if (g.interlace || g.w > g.h * 12 / 10 || g.rowbytes > 16384) {
             fclose(f);
             return ESP_ERR_NOT_SUPPORTED;
         }
