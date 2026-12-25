@@ -214,6 +214,24 @@ int main(void)
     CHECK(strcmp(buf, "Aux_. Tales") == 0);
     picco_md_safe_name("COM1.5", buf, sizeof(buf));
     CHECK(strcmp(buf, "COM1_.5") == 0);
+    /* Invisible blanks in API titles: NBSP/narrow NBSP read as a
+     * space (same folder as the plain-spaced twin), ZWSP/BOM/word
+     * joiner/soft hyphen drop, ZWNJ keeps joining. A ZWSP-only
+     * name falls back to "Unknown", not an invisible folder. */
+    picco_md_safe_name("Gantz\xc2\xa0" "E", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Gantz E") == 0);
+    picco_md_safe_name("Part\xe2\x80\xaf" "1", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Part 1") == 0);
+    picco_md_safe_name("\xe2\x80\x8b", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Unknown") == 0);
+    picco_md_safe_name("\xef\xbb\xbf" "Dune", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Dune") == 0);
+    picco_md_safe_name("Ber\xc2\xad" "serk", buf, sizeof(buf));
+    CHECK(strcmp(buf, "Berserk") == 0);
+    picco_md_safe_name("A\xe2\x81\xa0" "B", buf, sizeof(buf));
+    CHECK(strcmp(buf, "AB") == 0);
+    picco_md_safe_name("A\xe2\x80\x8c" "B", buf, sizeof(buf));
+    CHECK(strcmp(buf, "A\xe2\x80\x8c" "B") == 0);
 
     /* Chapter folders match the library parser's shape. */
     picco_md_chapter_t f = mk("1", "Box", 42, false);

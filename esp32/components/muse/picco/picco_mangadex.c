@@ -293,6 +293,25 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
                 pending_space = n > 0;
                 continue;
             }
+            /* Invisible blanks API titles/groups carry (NBSP, ZWSP,
+             * BOM...): NBSP and narrow NBSP read as a space so the
+             * folder matches its plain-spaced twin; ZWSP, BOM, word
+             * joiner and soft hyphen drop — a ZWSP-only name must
+             * fall back to "Unknown", not an invisible folder.
+             * ZWNJ/ZWJ keep their joining behaviour. */
+            if ((c == 0xC2 && p[1] == 0xA0) ||
+                (c == 0xE2 && p[1] == 0x80 && p[2] == 0xAF)) {
+                pending_space = n > 0;
+                p += (c == 0xC2) ? 1 : 2;
+                continue;
+            }
+            if ((c == 0xC2 && p[1] == 0xAD) ||
+                (c == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) ||
+                (c == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) ||
+                (c == 0xEF && p[1] == 0xBB && p[2] == 0xBF)) {
+                p += (c == 0xC2) ? 1 : 2;
+                continue;
+            }
             if (pending_space && n + 1 < cap) out[n++] = ' ';
             pending_space = false;
             if (n + 1 >= cap) break;
