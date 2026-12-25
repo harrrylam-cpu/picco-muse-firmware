@@ -715,6 +715,7 @@ static bool strip_links(char *text)
     int emph[5] = {0};   /* ** __ ~~ * _ open counts */
     int sup = 0;         /* ^(...) paren depth */
     bool in_table = false, table_row = false;
+    const char *heading_end = NULL;  /* ATX line end, for ## close */
     while (*p && o + 1 < sizeof(out)) {
         /* Block markers at line start (## heading, --- rule,
          * ``` / ~~~ code fence): syntax, not words, like the
@@ -758,6 +759,8 @@ static bool strip_links(char *text)
                 if (n <= 6 && (q[n] == ' ' || q[n] == '\t')) {
                     q += n;
                     while (*q == ' ' || *q == '\t') q++;
+                    heading_end = strchr(q, '\n');
+                    if (!heading_end) heading_end = q + strlen(q);
                     p = q;
                     continue;
                 }
@@ -794,6 +797,24 @@ static bool strip_links(char *text)
                     p = *r ? r + 1 : r;
                     continue;
                 }
+            }
+        }
+        /* ATX closing sequence ("## Title ##"): a space, a run
+         * of '#' and nothing else to end of the heading line is
+         * syntax. Only on a line that opened as a heading, so
+         * mid-text "C# notes ##" stays as typed. */
+        if (heading_end && p >= heading_end) heading_end = NULL;
+        if (heading_end && (*p == ' ' || *p == '\t')) {
+            const char *q = p;
+            while (*q == ' ' || *q == '\t') q++;
+            const char *h = q;
+            while (*h == '#') h++;
+            const char *e = h;
+            while (*e == ' ' || *e == '\t') e++;
+            if (h > q && e == heading_end) {
+                p = heading_end;
+                heading_end = NULL;
+                continue;
             }
         }
         /* Inline code span `code` / ``code``: drop the ticks,
@@ -873,6 +894,10 @@ static bool strip_links(char *text)
             else if (p[0] == '~' && p[1] == '~') { kind = 2; mlen = 2; }
             else if (p[0] == '*') { kind = 3; mlen = 1; }
             else if (p[0] == '_') { kind = 4; mlen = 1; }
+            /* ^_^ is an emoticon, not _emphasis_ between carets. */
+            if (kind == 4 && p > text && p[-1] == '^' &&
+                p[1] == '^')
+                kind = -1;
             if (kind >= 0) {
                 char prev = p > text ? p[-1] : '\0';
                 char next = p[mlen];
@@ -901,9 +926,18 @@ static bool strip_links(char *text)
                 }
             }
         }
-        /* Superscript ^word / ^(words): keep the words, drop
-         * the caret (and the parens). ^^ and ^_^ emoticons
-         * stay: the next char is not a word char or '('. */
+        /* Superscript ^word / ^(words), and the double form
+         * ^^word / ^^(words): keep the words, drop the carets
+         * (and the parens). ^^ and ^_^ emoticons stay: the
+         * char after the carets is not a word char or '('. */
+        if (p[0] == '^' && p[1] == '^' &&
+            (p[2] == '(' ||
+             (p[2] >= 'a' && p[2] <= 'z') ||
+             (p[2] >= 'A' && p[2] <= 'Z') ||
+             (p[2] >= '0' && p[2] <= '9'))) {
+            p++;
+            continue;
+        }
         if (p[0] == '^' && p[1] == '(') {
             const char *q = p + 2;
             while (*q && *q != ')' && *q != '\n') q++;
@@ -1002,6 +1036,32 @@ static bool strip_links(char *text)
                         const char *qe = strchr(t + 1, endc);
                         const char *nl = strchr(t, '\n');
                         if (qe && (!nl || qe < nl)) u = qe + 1;
+                    } else if (*t == '\n') {
+                        /* Title on the next line, indented and
+                         * alone on it ('  "Guide title"'):
+                         * part of the definition, not a quoted
+                         * sentence orphaned under it. Words
+                         * after the quote keep the line. */
+                        const char *s = t + 1;
+                        int indent = 0;
+                        while (*s == ' ' || *s == '\t') {
+                            indent++;
+                            s++;
+                        }
+                        if (indent >= 1 && indent <= 3 &&
+                            (*s == '"' || *s == '\'' ||
+                             *s == '(')) {
+                            char endc = *s == '(' ? ')' : *s;
+                            const char *qe = strchr(s + 1, endc);
+                            const char *nl = strchr(s, '\n');
+                            if (qe && (!nl || qe < nl)) {
+                                const char *e = qe + 1;
+                                while (*e == ' ' || *e == '\t')
+                                    e++;
+                                if (*e == '\n' || !*e)
+                                    u = qe + 1;
+                            }
+                        }
                     }
                     p = u;
                     continue;

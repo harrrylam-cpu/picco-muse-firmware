@@ -683,6 +683,41 @@ int main(void)
                      "2 + 2\n== 4 and\n\n===\n\ndivider") == 0);
     }
 
+    /* ATX closing hashes, double superscript and a reference
+     * title on the next indented line are syntax too. Mid-text
+     * ##, a closing run with words after it, ^^ / ^_^ emoticons
+     * and an indented quote with words after it stay as typed. */
+    {
+        static const char *LEAKS =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"## Big Title ##\\n\\nBody text\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"C# notes ## stay\\n\\n## C# ##\\nnext\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"## Title ## more\",\"author\":\"cy\"},"
+            "{\"text\":\"word^^tiny and ^^(small text) end "
+            "^^ stays ^_^\",\"author\":\"dee\"},"
+            "{\"text\":\"See [the guide] today.\\n\\n"
+            "[the guide]: https://x.example/g\\n"
+            "  \\\"Guide title\\\"\\n\\nAfter\",\"author\":\"eli\"},"
+            "{\"text\":\"See [the guide] today.\\n\\n"
+            "[the guide]: https://x.example/g\\n"
+            "  \\\"quoted\\\" she said\",\"author\":\"fay\"}]}";
+        cn = picco_reddit_parse_gas_comments(LEAKS, top, 8);
+        CHECK(cn == 6);
+        CHECK(strcmp(top[0].text, "Big Title\n\nBody text") == 0);
+        CHECK(strcmp(top[1].text,
+                     "C# notes ## stay\n\nC#\nnext") == 0);
+        CHECK(strcmp(top[2].text, "Title ## more") == 0);
+        CHECK(strcmp(top[3].text,
+                     "wordtiny and small text end ^^ stays ^_^") == 0);
+        CHECK(strcmp(top[4].text,
+                     "See the guide today.\n\nAfter") == 0);
+        CHECK(strcmp(top[5].text,
+                     "See the guide today.\n\n"
+                     "  \"quoted\" she said") == 0);
+    }
+
     /* Markdown tables: the separator row drops and cell pipes
      * read as " · ", with or without edge pipes; links and
      * escaped pipes inside cells still work. An ordinary
