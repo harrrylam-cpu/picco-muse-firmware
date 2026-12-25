@@ -574,6 +574,48 @@ static inline bool picco_news_bullet_line(const char *p, size_t len)
     return picco_news_bullet_prefix(p, len) != 0;
 }
 
+/* Leading enumeration of a numbered batch: "1. Foo" / "2) Foo"
+ * (1-2 digits, marker, blank, real text). Returns bytes to skip
+ * to reach the headline, 0 if not one. A decimal ("3.5 quake")
+ * has no blank after the dot and is headline text, not a list
+ * number; a 3+ digit year-like start is left alone too. */
+static inline size_t picco_news__enum_prefix(const char *p, size_t len)
+{
+    if (!p) return 0;
+    size_t i = 0;
+    while (i < len && i < 2 && p[i] >= '0' && p[i] <= '9') i++;
+    if (!i || i >= len || (p[i] != '.' && p[i] != ')')) return 0;
+    if (i + 1 < len && p[i + 1] >= '0' && p[i + 1] <= '9')
+        return 0;   /* decimal, or a longer number than a batch */
+    size_t j = picco_news__skip_blank(p, i + 1, len);
+    if (j == i + 1 || j >= len) return 0;
+    return j;
+}
+
+/* "**Foo** :" / "**Foo**:" bold-colon headline in p[a..b):
+ * true with [*lo,*hi) the closing "**" plus any blanks before
+ * the colon, which identity/lane copies skip so the headline
+ * cleans to the plain "Foo:" form. */
+static inline bool picco_news__bold_colon_skip(const char *p, size_t a,
+                                               size_t b, size_t *lo,
+                                               size_t *hi)
+{
+    if (b - a < 6 || p[a] != '*' || p[a + 1] != '*' ||
+        p[b - 1] != ':')
+        return false;
+    size_t j = b - 1;
+    while (j > a && (p[j - 1] == ' ' || p[j - 1] == '\t' ||
+                     (j - a >= 2 &&
+                      (unsigned char)p[j - 2] == 0xC2 &&
+                      (unsigned char)p[j - 1] == 0xA0)))
+        j -= (unsigned char)p[j - 1] == 0xA0 ? 2 : 1;
+    if (j - a < 5 || p[j - 2] != '*' || p[j - 1] != '*')
+        return false;
+    *lo = j - 2;
+    *hi = b - 1;
+    return true;
+}
+
 /* Seen-headline extraction from one reply line: cleaned headline
  * in out (markdown/bold stripped, CRLF/space trimmed, whole UTF-8
  * at the cap), false for bullets, OPTIONS/SUGGESTIONS markers and
@@ -594,15 +636,17 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
         b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
     while (a < b && line[a] == '#') a++;            /* markdown heading */
     a = picco_news__skip_blank(line, a, b);
-    /* "**Foo:**" strips both ends to "Foo:"; "**Foo**:" keeps
-     * the colon after the closing **, which the copy below
-     * skips so both clean to the plain "Foo:" identity. */
-    bool bold_colon = false;
+    a += picco_news__enum_prefix(line + a, b - a);  /* "1. Foo" batch */
+    /* "**Foo:**" strips both ends to "Foo:". "**Foo**:" and
+     * "**Foo** :" keep the colon after the closing **, which
+     * the copy below skips so all clean to the plain "Foo:"
+     * identity. */
+    size_t skip_lo = (size_t)-1, skip_hi = 0;
     if (b - a >= 4 && line[a] == '*' && line[a + 1] == '*' &&
         line[b - 2] == '*' && line[b - 1] == '*') { a += 2; b -= 2; }
-    else if (b - a >= 6 && line[a] == '*' && line[a + 1] == '*' &&
-             line[b - 3] == '*' && line[b - 2] == '*' &&
-             line[b - 1] == ':') { a += 2; bold_colon = true; }
+    else if (picco_news__bold_colon_skip(line, a, b,
+                                         &skip_lo, &skip_hi))
+        a += 2;
     while (a < b && (line[a] == ' ' || line[a] == '\t')) a++;
     while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) b--;
     if (b - a < 8) return false;
@@ -652,9 +696,10 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     if (n < 8) return false;
     size_t w = 0;
     for (size_t i = 0; i < n; i++) {
-        /* The ** before the trailing colon (may straddle the
-         * cap): positions are in the original slice. */
-        if (bold_colon && a + i >= b - 3 && a + i < b - 1) continue;
+        /* The ** (and blanks) before the trailing colon (may
+         * straddle the cap): positions are in the original
+         * slice. */
+        if (a + i >= skip_lo && a + i < skip_hi) continue;
         unsigned char c = (unsigned char)line[a + i];
         out[w++] = c < ' ' ? ' ' : (char)c;   /* tab/control: one line */
     }
@@ -760,7 +805,7 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
     char head[96];
     const char *src = line;
     size_t n = len;
-    bool bold_colon = false;   /* ** before trailing colon */
+    size_t skip_lo = (size_t)-1, skip_hi = 0;  /* ** before colon */
     if (n >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; n -= 2; }
     if (picco_news_seen_headline(src, n, head, sizeof(head))) {
         src = head;
@@ -775,15 +820,17 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
         while (n && src[n - 1] == '\r') n--;
         while (n && *src == '#') { src++; n--; }
         while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
+        size_t e = picco_news__enum_prefix(src, n);
+        src += e; n -= e;
+        while (n && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
         while (n >= 4 && src[0] == '*' && src[1] == '*' &&
                src[n - 2] == '*' && src[n - 1] == '*') {
             src += 2; n -= 4;
         }
-        /* Short "**Hi**:" form: same bold-colon identity. */
-        if (n >= 6 && src[0] == '*' && src[1] == '*' &&
-            src[n - 3] == '*' && src[n - 2] == '*' &&
-            src[n - 1] == ':') {
-            src += 2; n -= 2; bold_colon = true;
+        /* Short "**Hi**:" / "**Hi** :" form: same identity. */
+        if (picco_news__bold_colon_skip(src, 0, n,
+                                        &skip_lo, &skip_hi)) {
+            src += 2; n -= 2; skip_lo -= 2; skip_hi -= 2;
         }
         while (n && (*src == ' ' || *src == '\t')) { src++; n--; }
         while (n && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
@@ -791,7 +838,7 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
     }
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; i++) {
-        if (bold_colon && i + 3 >= n && i + 1 < n) continue;
+        if (i >= skip_lo && i < skip_hi) continue;
         unsigned char c = (unsigned char)src[i];
         if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
         if (c == ' ' || c == '\t' || c == '\r') continue;
@@ -1570,14 +1617,22 @@ static inline bool picco_news_headline_at(const char *text, int idx,
             src++; len--;
         }
         if (len >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; len -= 2; }
-        if (len >= 2 && src[0] == '*' && src[1] == '*') { src += 2; len -= 2; }
+        size_t e = picco_news__enum_prefix(src, len);
+        src += e; len -= e;
         while (len && (src[len - 1] == ' ' || src[len - 1] == '\t')) len--;
-        if (len >= 2 && src[len - 2] == '*' && src[len - 1] == '*')
+        /* "**Foo**:" / "**Foo** :" lane row: drop the ** (and
+         * blanks), keep the colon, so the row matches the
+         * "**Foo:**" / plain identity. */
+        size_t skip_lo = (size_t)-1, skip_hi = 0;
+        bool bold_colon = picco_news__bold_colon_skip(
+            src, 0, len, &skip_lo, &skip_hi);
+        if (len >= 2 && src[0] == '*' && src[1] == '*') {
+            src += 2; len -= 2;
+            if (bold_colon) { skip_lo -= 2; skip_hi -= 2; }
+        }
+        if (!bold_colon && len >= 2 && src[len - 2] == '*' &&
+            src[len - 1] == '*')
             len -= 2;
-        /* "**Foo**:" lane row: drop the **, keep the colon, so
-         * the row matches the "**Foo:**" / plain identity. */
-        bool bold_colon = len >= 3 && src[len - 3] == '*' &&
-                          src[len - 2] == '*' && src[len - 1] == ':';
         size_t full = len;
         if (len >= cap) len = cap - 1;
         /* Whole UTF-8 at the cap: a split sequence is a tofu row.
@@ -1598,7 +1653,7 @@ static inline bool picco_news_headline_at(const char *text, int idx,
         }
         size_t w = 0;
         for (size_t k = 0; k < len; k++) {
-            if (bold_colon && k + 3 >= full && k + 1 < full) continue;
+            if (k >= skip_lo && k < skip_hi && k < full) continue;
             out[w++] = src[k];
         }
         out[w] = '\0';

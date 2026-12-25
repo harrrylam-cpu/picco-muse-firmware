@@ -964,6 +964,44 @@ int main(void)
                                       dv, sizeof(dv)));
     }
 
+    /* Enumerated / bold-space-colon headlines: a batch numbered
+     * "1. Foo" / "2) Bar" or headed "**Foo** :" is the same
+     * article as the plain headline — lane rows must not show
+     * the number or literal **, and dedupe/read/seen identity
+     * must not split it in two (repeats Harry already read). */
+    {
+        const char *num =
+            "1. Foo bar baz qux\n- a\n\n"
+            "Foo bar baz qux\n- a\n\n"
+            "2) **Bar baz qux foo** :\n- b\n\n"
+            "Bar baz qux foo:\n- b\n\n"
+            "3. Hi\n- c\n\n"
+            "Hi\n- c\n\n"
+            "3.5 magnitude quake hits coast\n- d\n";
+        char head[72];
+        assert(picco_news_headline_at(num, 0, head, sizeof(head)));
+        assert(strcmp(head, "Foo bar baz qux") == 0);
+        assert(picco_news_headline_at(num, 2, head, sizeof(head)));
+        assert(strcmp(head, "Bar baz qux foo:") == 0);
+        assert(picco_news_headline_at(num, 4, head, sizeof(head)));
+        assert(strcmp(head, "Hi") == 0);
+        /* A decimal is not an enumeration. */
+        assert(picco_news_headline_at(num, 6, head, sizeof(head)));
+        assert(strcmp(head, "3.5 magnitude quake hits coast") == 0);
+        uint32_t nh[8];
+        assert(picco_news_article_hashes(num, nh, 8) == 7);
+        assert(nh[0] == nh[1] && nh[2] == nh[3] && nh[4] == nh[5]);
+        char merged[1024]; int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged), num, NULL,
+                                100, &fi) == 4);
+        assert(picco_news_seen_headline("1. Foo bar baz qux", 18,
+                                        head, sizeof(head)));
+        assert(strcmp(head, "Foo bar baz qux") == 0);
+        assert(picco_news_seen_headline("**Foo bar baz** :", 17,
+                                        head, sizeof(head)));
+        assert(strcmp(head, "Foo bar baz:") == 0);
+    }
+
     puts("newsresume ok");
     return 0;
 }
