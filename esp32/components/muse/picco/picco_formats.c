@@ -615,6 +615,7 @@ static void html_to_text(const char *html, txt_t *t)
      * Overflow counts deeper nesting than the stack holds. */
     char skip[16][16];
     int skip_n = 0, skip_over = 0;
+    int q_depth = 0;   /* <q> nesting: outer ", inner ' like a browser */
 
     unsigned iter = 0;
     while (*p) {
@@ -696,10 +697,13 @@ static void html_to_text(const char *html, txt_t *t)
                 }
                 /* Ruby annotation (rt/rp/rtc) skips like hidden:
                  * its reading belongs above the base, not glued
-                 * into the sentence after it. */
+                 * into the sentence after it. <template> content
+                 * is inert until script clones it (this reader
+                 * runs no script), so it is not book text either. */
                 if (!closing && name[0] &&
                     (tag_is_hidden(p, end) ||
-                     picco_fmt_is_annotation_tag(name))) {
+                     picco_fmt_is_annotation_tag(name) ||
+                     strcasecmp(name, "template") == 0)) {
                     if (!self_closing && !tag_is_void(name))
                         strlcpy(skip[skip_n++], name, sizeof(skip[0]));
                     p = end + 1;
@@ -758,6 +762,19 @@ static void html_to_text(const char *html, txt_t *t)
                         }
                         }
                     }
+                }
+            }
+            /* <q> quotation marks are CSS-generated in a browser;
+             * without them dialogue loses its quotes entirely. */
+            if (strcasecmp(name, "q") == 0) {
+                if (closing) {
+                    if (q_depth > 0) {
+                        q_depth--;
+                        txt_char(t, q_depth ? '\'' : '"');
+                    }
+                } else if (!(end > p && end[-1] == '/')) {
+                    txt_char(t, q_depth ? '\'' : '"');
+                    q_depth++;
                 }
             }
             if (strcasecmp(name, "pre") == 0) {

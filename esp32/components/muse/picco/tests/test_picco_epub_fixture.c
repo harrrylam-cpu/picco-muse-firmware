@@ -462,6 +462,13 @@ int main(void)
               * body text decoded. */
              "<p><img src=\"missing.gif\" alt=\"caf&eacute; &mdash; "
              "Tom &amp; Jerry&rsquo;s map\"/></p>"
+             /* <template> content is inert (never rendered until
+              * script clones it, and this reader runs no script):
+              * it leaked as prose. <q> quotes are CSS-generated,
+              * so dialogue lost its quotation marks entirely;
+              * nested <q> takes single quotes like a browser. */
+             "<template><p>TEMPLATETEXT</p></template>"
+             "<p>He said <q>stay <q>here</q> now</q> then left</p>"
              "<aside epub:type=\"footnote\" hidden>"
              "<p>FOOTNOTETEXT</p></aside>"
              "<aside role=\"doc-endnote\" style=\"display:none\">"
@@ -509,6 +516,9 @@ int main(void)
         assert(count_sub(text, "&eacute;") == 0);
         assert(count_sub(text, "&mdash;") == 0);
         assert(count_sub(text, "Jerry's map") == 1);
+        assert(count_sub(text, "TEMPLATETEXT") == 0);
+        assert(count_sub(text, "He said \"stay 'here' now\" "
+                               "then left") == 1);
         assert(count_sub(text, "FOOTNOTETEXT") == 1);
         assert(count_sub(text, "ENDNOTETEXT") == 1);
         free(text);
