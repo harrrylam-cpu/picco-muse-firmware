@@ -413,6 +413,23 @@ int main(void)
         CHECK(strncmp(url, "https://", 8) == 0);
         CHECK(!picco_comics_og_image("<html>no image</html>",
                                      url, sizeof(url)));
+        /* A '>' inside a quoted attribute before the wanted one
+         * is not the tag end: alt/title text like "a>b" used to
+         * truncate the tag and hide src/content after it. An
+         * apostrophe in an unquoted value must not swallow the
+         * real tag end either. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" alt=\"a>b\" src=\"https://files.explosm.net/comics/gt.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "gt.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<meta property=\"og:image\" data-x=\"a>b\" content=\"https://cdn.example.com/og-gt.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "og-gt.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" alt=don't src=\"https://files.explosm.net/comics/apos.jpg\">",
+            url, sizeof(url)));
+        CHECK(strstr(url, "apos.jpg") != NULL);
         CHECK(!picco_comics_og_image(NULL, url, sizeof(url)));
         /* Wix webp original behind a transform path (no .webp at
          * the URL tail) is still webp: fall through to twitter. */
@@ -498,6 +515,25 @@ int main(void)
         CHECK(!picco_comics_og_image(
             "<meta property=\"og:image\" content=\"https://cdn.example.com/favicon-32x32.png\">",
             url, sizeof(url)));
+    }
+    {   /* '>' inside a quoted attribute before url/href is not
+         * the tag end (feed twins of the og:image case above):
+         * the enclosure strip and the whole Atom item used to
+         * vanish. */
+        picco_comic_feed_item_t items[2];
+        int n = picco_comics_feed_parse(
+            "<rss><channel><item><title>S</title>"
+            "<link>https://example.com/c</link>"
+            "<enclosure title=\"a>b\" url=\"https://cdn.example.com/enc-gt.png\" type=\"image/png\"/>"
+            "</item></channel></rss>", items, 2);
+        CHECK(n == 1);
+        CHECK(strstr(items[0].img, "enc-gt.png") != NULL);
+        n = picco_comics_feed_parse(
+            "<feed><entry><title>S</title>"
+            "<link title=\"a>b\" rel=\"alternate\" href=\"https://example.com/c/1\"/>"
+            "</entry></feed>", items, 2);
+        CHECK(n == 1);
+        CHECK(strcmp(items[0].link, "https://example.com/c/1") == 0);
     }
     {   /* Unshowable enclosure (tiff/audio) must not shadow the
          * usable thumbnail/img fallback: it used to download,

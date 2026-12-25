@@ -455,6 +455,29 @@ static const char *find_ci(const char *s, const char *e, const char *needle)
     return NULL;
 }
 
+/* Tag-closing '>' in [s,e), or NULL: a '>' inside a quoted
+ * attribute value (alt="a>b" before src=) is not the tag end —
+ * the naive memchr truncated the tag there and the strip's
+ * src/url/href after it was never seen. A quote only opens a
+ * value right after '=' (spaces aside), so an apostrophe in an
+ * unquoted value cannot swallow the real tag end. */
+static const char *tag_end(const char *s, const char *e)
+{
+    char quote = 0;
+    for (const char *p = s; p < e; p++) {
+        if (quote) {
+            if (*p == quote) quote = 0;
+        } else if (*p == '>') {
+            return p;
+        } else if (*p == '"' || *p == '\'') {
+            const char *q = p;
+            while (q > s && (q[-1] == ' ' || q[-1] == '\t')) q--;
+            if (q > s && q[-1] == '=') quote = *p;
+        }
+    }
+    return NULL;
+}
+
 /* Decode [s,e) into out: CDATA unwrapped, entities decoded, tags
  * optionally stripped, whitespace collapsed. UTF-8 safe via
  * picco_comics_copy_utf8 on the result. Returns false when the
@@ -488,7 +511,7 @@ static bool decode_range(const char *s, const char *e, bool strip_tags,
             continue;
         }
         if (strip_tags && *s == '<') {
-            const char *gt = memchr(s, '>', (size_t)(e - s));
+            const char *gt = tag_end(s, e);
             if (!gt) break;
             s = gt + 1;
             if (o && tmp[o - 1] != ' ') tmp[o++] = ' ';
@@ -603,7 +626,7 @@ static bool tag_text(const char *s, const char *e, const char *tag,
     }
     if (trunc) *trunc = false;
     if (!p) return false;
-    const char *gt = memchr(p, '>', (size_t)(e - p));
+    const char *gt = tag_end(p, e);
     if (!gt) return false;
     if (gt > p && gt[-1] == '/') { if (cap) out[0] = '\0'; return true; }
     const char *end = find_ci(gt + 1, e, close);
@@ -915,7 +938,7 @@ static bool feed_img_from(const char *s, const char *e,
     for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
         const char *p = s;
         while ((p = find_ci(p, e, tags[i])) != NULL) {
-            const char *gt = memchr(p, '>', (size_t)(e - p));
+            const char *gt = tag_end(p, e);
             if (!gt) break;
             bool trunc;
             if (attr_value(p, gt, "url", out, cap, &trunc) && !trunc) {
@@ -1070,7 +1093,7 @@ int picco_comics_feed_parse(const char *xml,
         } else if (item) {
             start = item; close_tag = "</item>";
         } else break;
-        const char *gt = memchr(start, '>', (size_t)(e - start));
+        const char *gt = tag_end(start, e);
         if (!gt) break;
         const char *end = find_ci(gt + 1, e, close_tag);
         if (!end) end = e;
@@ -1094,7 +1117,7 @@ int picco_comics_feed_parse(const char *xml,
             const char *lp = gt + 1;
             it->link[0] = '\0';
             while ((lp = find_ci(lp, end, "<link")) != NULL) {
-                const char *lgt = memchr(lp, '>', (size_t)(end - lp));
+                const char *lgt = tag_end(lp, end);
                 if (!lgt) break;
                 char rel[24];
                 if (!attr_value(lp, lgt, "rel", rel, sizeof(rel),
@@ -1154,7 +1177,7 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
              * search the whole enclosing tag. */
             const char *ts = p;
             while (ts > html && p - ts < 400 && ts[-1] != '<') ts--;
-            const char *te = memchr(p, '>', (size_t)(e - p));
+            const char *te = tag_end(p, e);
             if (!te) break;
             bool trunc;
             if (attr_value(ts, te, "content", out, cap, &trunc) &&
@@ -1173,7 +1196,7 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
     while ((mc = find_ci(mc, e, "main-comic")) != NULL) {
         const char *ts = mc;
         while (ts > html && mc - ts < 400 && ts[-1] != '<') ts--;
-        const char *te = memchr(mc, '>', (size_t)(e - mc));
+        const char *te = tag_end(mc, e);
         if (!te) break;
         static const char *attrs[] = { "src", "data-src" };
         for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
