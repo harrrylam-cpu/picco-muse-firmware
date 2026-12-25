@@ -259,10 +259,14 @@ static void extract_tags(char *s, picco_lib_parsed_t *out, bool has_markers)
                 ci_equal(inner, "english"))
                 out->flags |= PICCO_LIB_F_LANG_EN;
         } else if (open == '(' && strchr(inner, '#')) {
-            /* "(Series #2)": series + chapter in one tag. */
+            /* "(Series #2)" / "(Series # 2)": series + chapter in one
+             * tag; a space after '#' is common in book filenames and
+             * used to leave the whole tag in the title, ungrouped. */
             char *hash = strchr(inner, '#');
+            char *num = hash + 1;
+            while (*num == ' ') num++;
             int32_t val;
-            size_t used = parse_number_x100(hash + 1, &val);
+            size_t used = parse_number_x100(num, &val);
             if (used && hash > inner) {
                 *hash = '\0';
                 clean(inner);
@@ -546,15 +550,17 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
     while (extract_marker_span(work, ch_words, 3, &sp_start, &sp_end) >= 0)
         if (sp_end > marker_end) marker_end = sp_end;
 
-    /* "#001" chapter. */
+    /* "#001" / "# 001" chapter. */
     if (out->chapter_x100 < 0) {
         char *hash = strchr(work, '#');
         if (hash) {
+            char *num = hash + 1;
+            while (*num == ' ') num++;
             int32_t val;
-            size_t used = parse_number_x100(hash + 1, &val);
+            size_t used = parse_number_x100(num, &val);
             if (used) {
                 out->chapter_x100 = val;
-                size_t end = (size_t)(hash - work) + 1 + used;
+                size_t end = (size_t)(num - work) + used;
                 /* "#1-3" range bundle: same tail blanking as markers. */
                 if (work[end] == '-') {
                     int32_t tail;

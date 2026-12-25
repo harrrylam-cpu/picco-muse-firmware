@@ -63,6 +63,14 @@ int main(void)
           "Some Series", "Title", "", "", -1, 100);
     check("Author - Title (Series #2).epub", NULL, PICCO_LIB_KIND_BOOK,
           "Series", "Title", "Author", "", -1, 200);
+    /* Space after '#': common book/manga filename style; used to
+     * leave the tag in the title with no series/chapter grouping. */
+    check("Series # 2.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 200);
+    check("Author - Title (Series # 2).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "Series", "Title", "Author", "", -1, 200);
+    check("Author - Title (Series # 2.5).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "Series", "Title", "Author", "", -1, 250);
     check("Some Book.epub", NULL, PICCO_LIB_KIND_BOOK,
           "", "Some Book", "", "", -1, -1);
     check("No Digits At All", NULL, PICCO_LIB_KIND_MANGA,
