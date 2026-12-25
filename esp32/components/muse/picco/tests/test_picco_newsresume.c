@@ -494,6 +494,22 @@ int main(void)
         assert(picco_news_topic_at(arch, 5) == PICCO_NEWS_TOPIC_WORLD);
         assert(picco_news_topic_at(arch, 99) == PICCO_NEWS_TOPIC_WORLD);
         assert(picco_news_topic_at(NULL, 0) == PICCO_NEWS_TOPIC_WORLD);
+        /* Comma-separated SUGGESTIONS (dash drops the pipes):
+         * same first-4 rule, or the whole line is one token and
+         * a related 5th topic steals the lane; the UI tile split
+         * shares the separator choice. A pipe anywhere wins, so
+         * a topic may still contain a comma. */
+        const char *comma =
+            "Peru landslide kills twenty one\n- a\n- b\n"
+            "SUGGESTIONS: World, Peru, Floods, Climate, Canada\n\n"
+            "Richmond council approves housing\n- a\n- b\n"
+            "SUGGESTIONS: Top story, Richmond, Housing, BC, x\n";
+        assert(picco_news_topic_at(comma, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(comma, 1) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_sugg_separator("World, Peru", 11) == ',');
+        assert(picco_news_sugg_separator("World | Peru, BC", 16) == '|');
+        assert(picco_news_sugg_separator("World", 5) == '|');
+        assert(picco_news_sugg_separator(NULL, 0) == '|');
         uint32_t hashes[8];
         int nh = picco_news_article_hashes(arch, hashes, 8);
         assert(nh == 6);

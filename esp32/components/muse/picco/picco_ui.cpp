@@ -24654,10 +24654,14 @@ static void render_muse_chat(Screen &screen)
             if (sg) {
                 const char *eol = strchr(sg, '\n');
                 if (!eol || eol > art_end0) eol = art_end0;
+                /* Comma-separated SUGGESTIONS (no pipes) split on
+                 * commas too, matching the topic scan. */
+                char sep = picco_news_sugg_separator(
+                    sg, (size_t)(eol - sg));
                 while (sg < eol && s_news_sugg_count < 8) {
-                    while (sg < eol && (*sg == ' ' || *sg == '|')) sg++;
+                    while (sg < eol && (*sg == ' ' || *sg == sep)) sg++;
                     const char *bar = sg;
-                    while (bar < eol && *bar != '|') bar++;
+                    while (bar < eol && *bar != sep) bar++;
                     size_t tl = (size_t)(bar - sg);
                     while (tl && (sg[tl - 1] == ' ' || sg[tl - 1] == '\r'))
                         tl--;

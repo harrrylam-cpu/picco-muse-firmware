@@ -149,6 +149,23 @@ static inline bool picco_news_option_ok(const char *t, size_t len)
            (c >= '0' && c <= '9');
 }
 
+/* SUGGESTIONS token separator for one line's value: '|' as
+ * prompted, ',' when dash drops the pipes and comma-separates
+ * instead (the whole line became one truncated tile, and the
+ * topic scan's first-4 rule never applied, so a related 5th
+ * topic stole the lane). A pipe anywhere wins, so a topic may
+ * still contain a comma. */
+static inline char picco_news_sugg_separator(const char *s, size_t len)
+{
+    bool comma = false;
+    if (!s) return '|';
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '|') return '|';
+        if (s[i] == ',') comma = true;
+    }
+    return comma ? ',' : '|';
+}
+
 /* Finish line (every article read): Next celebrates and fetches
  * more, staying on the article only when that fetch really
  * started or there is no next article to page to. Offline (Harry
@@ -1564,11 +1581,12 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         const char *colon = r;
         while (colon < nl && *colon != ':') colon++;
         const char *tok = colon < nl ? colon + 1 : nl;
+        char sep = picco_news_sugg_separator(tok, (size_t)(nl - tok));
         int seen = 0;
         bool canada = false, world = false;
         while (tok < nl && seen < 4) {
             const char *bar = tok;
-            while (bar < nl && *bar != '|') bar++;
+            while (bar < nl && *bar != sep) bar++;
             size_t tl = (size_t)(bar - tok);
             for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
                 if (picco_news__kw_in(tok, tl, manga_kw[i]))
