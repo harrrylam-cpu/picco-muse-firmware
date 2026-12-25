@@ -116,6 +116,7 @@ extern "C" {
 #include "picco_newsresume.h"
 #include "picco_briefing.h"
 #include "picco_logs.h"
+#include "picco_instr.h"
 #include "picco_textnorm.h"
 #include "picco_safemode.h"
 #include "picco_task.h"
@@ -3359,6 +3360,8 @@ static const int THUMB_W = 126, THUMB_H = 168;
 static const size_t THUMB_BYTES = (size_t)((126 + 7) / 8) * 168;
 static EXT_RAM_BSS_ATTR uint8_t *s_thumb[PICCO_LIST_MAX];
 static EXT_RAM_BSS_ATTR uint8_t s_thumb_state[PICCO_LIST_MAX];
+static EXT_RAM_BSS_ATTR uint32_t s_thumb_age[PICCO_LIST_MAX]; /* LRU clock */
+static uint32_t s_thumb_clock;
 /* thumb state: 0 not tried, 1 ready, 2 none, 3 queued/decoding */
 
 struct CoverJob {
@@ -4371,6 +4374,27 @@ static bool cover_adopt_ready(void)
             s_thumb[job.idx] = job.ok ? job.buf : nullptr;
             if (!job.ok) free(job.buf);
             s_thumb_state[job.idx] = job.ok ? 1 : job.err == ESP_ERR_NO_MEM ? 0 : 2;
+            if (job.ok) {
+                /* Retained-cache budget: cover thumbs hard-capped at
+                 * 128K (boss pass bar), LRU eviction. 89 chapter
+                 * thumbs once held ~237K and starved page decode. */
+                s_thumb_age[job.idx] = ++s_thumb_clock;
+                int cap = picco_thumb_max_count(THUMB_BYTES), ready = 0;
+                for (int i = 0; i < PICCO_LIST_MAX; i++)
+                    if (s_thumb_state[i] == 1 && s_thumb[i]) ready++;
+                while (ready > cap) {
+                    int victim = -1;
+                    for (int i = 0; i < PICCO_LIST_MAX; i++)
+                        if (i != job.idx && s_thumb_state[i] == 1 && s_thumb[i] &&
+                            (victim < 0 || s_thumb_age[i] < s_thumb_age[victim]))
+                            victim = i;
+                    if (victim < 0) break;
+                    free(s_thumb[victim]);
+                    s_thumb[victim] = nullptr;
+                    s_thumb_state[victim] = 0;
+                    ready--;
+                }
+            }
             if (job.err == ESP_ERR_NO_MEM) s_cover_oom_until_us = esp_timer_get_time() + 30000000LL;
             if (s_page == HUB_LIST) changed = true;
         } else {
@@ -20371,6 +20395,15 @@ static void render_stats(Screen &screen)
          * instead of silently omitting storage. */
         draw_wrapped(24, y, g_w - 48, FONT_M16, sd_line, 2, 4, false);
         y += 52;
+    }
+    {   /* Instrumentation (photo this for dash): drain + heap floor */
+        char drain[128], heap[128];
+        picco_instr_drain_summary(drain, sizeof(drain));
+        picco_instr_heap_line(heap, sizeof(heap));
+        draw_wrapped(24, y, g_w - 48, FONT_M14, drain, 2, 4, false,
+                     Color::DarkGray); y += 40;
+        draw_wrapped(24, y, g_w - 48, FONT_M14, heap, 2, 4, false,
+                     Color::DarkGray); y += 40;
     }
     draw_button(screen, Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
                 "Undo delete (restore from trash)",
@@ -50606,6 +50639,8 @@ static void auto_sync_tick(int64_t now_us)
                 muse_power_t pw = muse_state_power();
                 char ver[48];
                 current_version_display(ver, sizeof(ver));
+                char drain[160];
+                picco_instr_drain_summary(drain, sizeof(drain));
                 const char *tail = picco_logs_crash_tail();
                 size_t tl = strlen(tail);
                 if (tl > 2400) tail += tl - 2400;
@@ -50616,7 +50651,7 @@ static void auto_sync_tick(int64_t now_us)
                          "version: %s\nreset: %s\nbad boots: %d "
                          "safe: %d %s\npage: %d\n"
                          "heap int free %u min %u, DMA free %u, "
-                         "PSRAM free %u\n"
+                         "PSRAM free %u min %u\n%s\n"
                          "battery %d%% usb %d charging %d\n"
                          "library news %d books %d manga %d\n"
                          "--- log tail ---\n%s",
@@ -50632,6 +50667,9 @@ static void auto_sync_tick(int64_t now_us)
                              MALLOC_CAP_DMA),
                          (unsigned)heap_caps_get_free_size(
                              MALLOC_CAP_SPIRAM),
+                         (unsigned)heap_caps_get_minimum_free_size(
+                             MALLOC_CAP_SPIRAM),
+                         drain,
                          pw.battery_pct, (int)pw.usb,
                          (int)pw.charging,
                          s_counts[0], s_counts[1], s_counts[2],
@@ -52638,6 +52676,7 @@ void picco_hub_setup(App &app)
     picco_slide_debounce_feed(&s_slide_debounce, s_last_slide_sw,
                               esp_timer_get_time());   /* prime */
     picco_logs_init();
+    picco_instr_record_wake();   /* pairs with last sleep for drain */
     picco_update_boot_check();   /* a new build on trial: count this start-up, or roll back */
     if (!safe) {
         import_sd_token();
@@ -54602,6 +54641,7 @@ static bool hub_tick_inner(void);
 extern "C" void picco_bless_before_deep_sleep(void)
 {
     reader_guard_clear();   /* every deep-sleep path is a clean exit */
+    picco_instr_record_sleep();   /* drain log: every deep-sleep path */
     bless_before_sleep();
 }
 

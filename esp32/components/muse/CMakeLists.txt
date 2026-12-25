@@ -215,7 +215,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_reader.c" "picco/picco_muse_text.c"
                              "picco/picco_archive.c" "picco/picco_formats.c"
                              "picco/picco_update.c" "picco/picco_store.c" "picco/picco_ai.c" "picco/picco_pair.c"
-                             "picco/picco_sources.c" "picco/picco_logs.c" "picco/picco_newsread.c" "picco/picco_upload.c"
+                             "picco/picco_sources.c" "picco/picco_logs.c" "picco/picco_instr.c" "picco/picco_newsread.c" "picco/picco_upload.c"
                              "picco/picco_briefing.c" "picco/picco_safemode.c" "picco/picco_usbdrive.c"
                              "picco/picco_library.c" "picco/picco_libindex.c" "picco/picco_journal.c"
                              "picco/picco_mangadex.c" "picco/picco_comics.c" "picco/picco_reddit.c" "picco/picco_tetris.c"
