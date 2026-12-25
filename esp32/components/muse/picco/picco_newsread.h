@@ -24,7 +24,8 @@ int picco_news_delete_all_read(void);
 /* Copy up to max read-article paths (for batched delete with
  * progress); returns count. Delete each with picco_news_delete_now. */
 int picco_news_read_paths(char (*out)[192], int max);
-void picco_news_delete_now(const char *path);
+/* True when the article is gone (trashed/removed/already missing). */
+bool picco_news_delete_now(const char *path);
 /* A book or manga file or folder you deleted (path under /sdcard/books or /sdcard/manga):
  * remembered for good, so sync doesn't bring it back. */
 void picco_lib_note_deleted(const char *path, bool is_dir);

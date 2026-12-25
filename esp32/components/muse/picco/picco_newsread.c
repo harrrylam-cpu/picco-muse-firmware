@@ -378,9 +378,9 @@ static void trash_prune(void)
     free(when);
 }
 
-void picco_news_delete_now(const char *path)
+bool picco_news_delete_now(const char *path)
 {
-    if (!is_news(path)) return;
+    if (!is_news(path)) return false;
     lock();
     load();
     /* Undo delete: move to /sdcard/trash/news-<name> (Stats restores).
@@ -405,7 +405,7 @@ void picco_news_delete_now(const char *path)
     if (rename(path, trash) != 0 && remove(path) != 0 && errno != ENOENT) {
         ESP_LOGW(TAG, "trash failed, keeping listed: %s", path + 13);
         unlock();
-        return;
+        return false;
     }
     ESP_LOGI(TAG, "trashed: %s", path + 13);
     int w = 0;
@@ -420,6 +420,7 @@ void picco_news_delete_now(const char *path)
     trash_prune();
     if (listed) save();
     unlock();
+    return true;
 }
 
 int picco_news_read_paths(char (*out)[192], int max)

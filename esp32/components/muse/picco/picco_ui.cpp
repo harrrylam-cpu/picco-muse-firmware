@@ -55097,8 +55097,7 @@ static bool hub_tick_inner(void)
                     picco_lib_note_deleted(path, s_del_job.dirs[s_del_job.at]);
                     s_del_job.done++;
                 }
-            } else {
-                picco_news_delete_now(path);
+            } else if (picco_news_delete_now(path)) {
                 s_del_job.done++;
             }
         }

@@ -3123,6 +3123,16 @@ class SearchStaleAfterDeleteTest(unittest.TestCase):
         self.assertIn("lib_local_changed();", toggle)
         self.assertIn("s_cont_cover_state = 0;", toggle)
 
+    def test_news_delete_count_only_on_success(self):
+        # Batched delete-all-read: kind 0 (news) counted every path
+        # even when picco_news_delete_now failed and the article
+        # stayed listed, so the toast claimed "Deleted N" for
+        # articles still there. Count only on success, like kind!=0.
+        job = UI.split("if (s_del_job.active) {", 1)[1].split(
+            "if (s_del_job.at >= s_del_job.n) {")[0]
+        self.assertIn("if (picco_news_delete_now(path))", job)
+        self.assertNotIn("picco_news_delete_now(path);\n                s_del_job.done++;", job)
+
     def test_usb_off_remount_failure_still_hands_back(self):
         # Teardown done but /sdcard remount failed (card pulled or
         # FAT left dirty by the PC): the drive IS off and the hotplug
