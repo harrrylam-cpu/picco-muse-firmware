@@ -541,6 +541,53 @@ int main(void)
         CHECK(strcmp(top[2].text, "a!<b stays") == 0);
     }
 
+    /* Bare URLs after a non-space markdown/quote prefix strip
+     * too (>, **, link:, -, ~~, __): only a letter/digit directly
+     * before the URL ("awww.", "xhttps://") means ordinary text. */
+    {
+        static const char *PREFIXED =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\">https://x.example/a quoted\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"**https://x.example/a** bold\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"link:https://x.example/a end\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"-https://x.example/a item\","
+            "\"author\":\"dee\"},"
+            "{\"text\":\"~~https://x.example/a~~ gone\","
+            "\"author\":\"eli\"},"
+            "{\"text\":\"__https://x.example/a__ gone\","
+            "\"author\":\"fay\"},"
+            "{\"text\":\"awww.example and xhttps://x.example/a stay\","
+            "\"author\":\"gil\"}]}";
+        cn = picco_reddit_parse_gas_comments(PREFIXED, top, 8);
+        CHECK(cn == 7);
+        CHECK(strcmp(top[0].text, "> quoted") == 0);
+        CHECK(strcmp(top[1].text, "** bold") == 0);
+        CHECK(strcmp(top[2].text, "link: end") == 0);
+        CHECK(strcmp(top[3].text, "- item") == 0);
+        CHECK(strcmp(top[4].text, "~~ gone") == 0);
+        CHECK(strcmp(top[5].text, "__ gone") == 0);
+        CHECK(strcmp(top[6].text,
+                     "awww.example and xhttps://x.example/a stay") == 0);
+    }
+
+    /* Escaped brackets inside link text are words, not syntax:
+     * [a\]b](url) keeps "a]b", \[1\] keeps "[1]". */
+    {
+        static const char *ESCBRACKET =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"[a\\\\]b](https://x.example) link\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\"[see \\\\[1\\\\] now](https://x.example) end\","
+            "\"author\":\"ben\"}]}";
+        cn = picco_reddit_parse_gas_comments(ESCBRACKET, top, 8);
+        CHECK(cn == 2);
+        CHECK(strcmp(top[0].text, "a]b link") == 0);
+        CHECK(strcmp(top[1].text, "see [1] now end") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the

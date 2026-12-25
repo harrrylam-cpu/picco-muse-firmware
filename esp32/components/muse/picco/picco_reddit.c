@@ -517,6 +517,14 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
                            const char *t, const char *close, int depth)
 {
     while (t < close && *o + 1 < cap) {
+        /* Escaped punctuation (\], \[) is a word character here,
+         * not link syntax: emit it without the backslash. */
+        if (t[0] == '\\' && t + 1 < close &&
+            strchr("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", t[1])) {
+            out[(*o)++] = t[1];
+            t += 2;
+            continue;
+        }
         if (depth < 4 &&
             ((t[0] == '!' && t + 1 < close && t[1] == '[') ||
              t[0] == '[')) {
@@ -525,6 +533,7 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
             const char *c = NULL;
             int d = 0;
             for (const char *q = open; q < close; q++) {
+                if (*q == '\\' && q + 1 < close) { q++; continue; }
                 if (*q == '[') d++;
                 else if (*q == ']' && --d == 0) { c = q; break; }
             }
@@ -638,6 +647,9 @@ static bool strip_links(char *text)
             const char *close = NULL;
             int bdepth = 0;
             for (const char *q = open; *q; q++) {
+                /* \[ \] are escaped words, not bracket syntax:
+                 * [a\]b](url) closes at the unescaped ']'. */
+                if (*q == '\\' && q[1]) { q++; continue; }
                 if (*q == '[') bdepth++;
                 else if (*q == ']' && --bdepth == 0) { close = q; break; }
             }
@@ -731,10 +743,13 @@ static bool strip_links(char *text)
             continue;
         }
         /* Bare URLs only at a word boundary: "awww." / "xhttps://"
-         * in ordinary text is not a link to eat. */
-        bool boundary = p == text || p[-1] == ' ' || p[-1] == '\n' ||
-                        p[-1] == '\t' || p[-1] == '(' ||
-                        p[-1] == '"' || p[-1] == '\'' || p[-1] == '<';
+         * in ordinary text is not a link to eat, but a markdown
+         * or quote prefix glued to the URL (">https://",
+         * "**https://", "link:https://", "-https://") still is. */
+        bool boundary = p == text ||
+            !((p[-1] >= 'a' && p[-1] <= 'z') ||
+              (p[-1] >= 'A' && p[-1] <= 'Z') ||
+              (p[-1] >= '0' && p[-1] <= '9'));
         if (boundary &&
             (strncmp(p, "http://", 7) == 0 ||
              strncmp(p, "https://", 8) == 0 ||
