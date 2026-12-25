@@ -724,6 +724,25 @@ static bool strip_links(char *text)
          * whole including their newline; the code between
          * fences stays. */
         if (p == text || p[-1] == '\n') {
+            /* Blockquote prefix ("> quoted", ">> deep", "> > deep"):
+             * syntax, not words, like the heading/rule markers
+             * below -- quoting the parent comment is the commonest
+             * markdown in a thread and every line showed its '>'.
+             * Strip it first so a quoted heading/fence/table is
+             * then handled by the checks below. ">!spoiler!<" is
+             * not a quote (the spoiler branch owns it), and a '>'
+             * mid-line ("a > b") never reaches here. */
+            {
+                const char *q = p;
+                bool quoted = false;
+                while (*q == ' ' && q - p < 3) q++;
+                while (*q == '>' && q[1] != '!') {
+                    quoted = true;
+                    q++;
+                    if (*q == ' ' || *q == '\t') q++;
+                }
+                if (quoted) p = q;
+            }
             /* Table separator row drops whole like a rule; the
              * header line before it and data rows after it are
              * table rows, whose cell pipes become " · " below.

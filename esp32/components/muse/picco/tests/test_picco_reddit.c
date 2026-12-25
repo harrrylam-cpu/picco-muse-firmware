@@ -588,7 +588,7 @@ int main(void)
             "\"author\":\"gil\"}]}";
         cn = picco_reddit_parse_gas_comments(PREFIXED, top, 8);
         CHECK(cn == 7);
-        CHECK(strcmp(top[0].text, "> quoted") == 0);
+        CHECK(strcmp(top[0].text, "quoted") == 0);
         CHECK(strcmp(top[1].text, "bold") == 0);
         CHECK(strcmp(top[2].text, "link: end") == 0);
         CHECK(strcmp(top[3].text, "- item") == 0);
@@ -596,6 +596,32 @@ int main(void)
         CHECK(strcmp(top[5].text, "gone") == 0);
         CHECK(strcmp(top[6].text,
                      "awww.example and xhttps://x.example/a stay") == 0);
+    }
+
+    /* Blockquote prefixes are markdown syntax, not words:
+     * "> quoted" / ">> deep" / "> > deep" keep the quoted text
+     * without the markers (a quoted heading loses both), while
+     * a mid-line '>' and a line-start spoiler stay themselves. */
+    {
+        static const char *QUOTE =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"> quoted line\\nmy reply\","
+            "\"author\":\"amy\"},"
+            "{\"text\":\">> deep\\n> shallow\\nreply\","
+            "\"author\":\"ben\"},"
+            "{\"text\":\"> ## Quoted title\\n> body text\","
+            "\"author\":\"cy\"},"
+            "{\"text\":\"a > b and >!secret!< end\","
+            "\"author\":\"dee\"},"
+            "{\"text\":\">!spoiler first!< then words\","
+            "\"author\":\"eli\"}]}";
+        cn = picco_reddit_parse_gas_comments(QUOTE, top, 8);
+        CHECK(cn == 5);
+        CHECK(strcmp(top[0].text, "quoted line\nmy reply") == 0);
+        CHECK(strcmp(top[1].text, "deep\nshallow\nreply") == 0);
+        CHECK(strcmp(top[2].text, "Quoted title\nbody text") == 0);
+        CHECK(strcmp(top[3].text, "a > b and secret end") == 0);
+        CHECK(strcmp(top[4].text, "spoiler first then words") == 0);
     }
 
     /* Escaped brackets inside link text are words, not syntax:
