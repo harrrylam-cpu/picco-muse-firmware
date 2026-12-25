@@ -44,6 +44,17 @@ int main(void)
     assert(picco_usbdrive_logic_action(true, false, true) ==
            PICCO_USBDRIVE_ACTION_ENABLE);
 
+    /* Enable-failure remount: /sdcard may only come back once BOTH
+     * TinyUSB pieces are gone. Driver uninstalled but storage delete
+     * failed still leaves the storage object (and its SDMMC host/card)
+     * holding the card; remounting then gives one card two owners
+     * and clears the usbmsc flag so hotplug joins in. Toggle-off
+     * (DISABLE above) is the teardown retry that remounts. */
+    assert(picco_usbdrive_logic_remount_ok(false, false));
+    assert(!picco_usbdrive_logic_remount_ok(true, false));
+    assert(!picco_usbdrive_logic_remount_ok(false, true));
+    assert(!picco_usbdrive_logic_remount_ok(true, true));
+
     printf("usbdrive ok\n");
     return 0;
 }

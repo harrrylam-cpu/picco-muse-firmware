@@ -299,10 +299,13 @@ fail:
      * storage delete leaves s_storage/s_card for the next attempt
      * to retry instead of freeing under TinyUSB. */
     if (!s_storage && !s_driver_installed) card_deinit();
-    /* Remount only once the computer definitely can't have the
-     * card: a still-installed driver keeps the USB flag armed and
-     * the next enable retries the teardown above. */
-    if (!s_driver_installed && picco_usbmsc_set(false) != ESP_OK)
+    /* Remount only once nothing TinyUSB still holds the card: a
+     * still-installed driver OR a storage object whose delete failed
+     * keeps the USB flag armed, and toggle-off retries the teardown
+     * (drive_disable) and remounts then. */
+    if (picco_usbdrive_logic_remount_ok(s_driver_installed,
+                                        s_storage != NULL) &&
+        picco_usbmsc_set(false) != ESP_OK)
         ESP_LOGE(TAG, "drive mode fail: /sdcard remount failed");
     /* Release only after teardown/remount: freeing the slot first
      * let a heavy starter run against a card mid-remount. */
