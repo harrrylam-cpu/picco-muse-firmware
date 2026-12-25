@@ -154,8 +154,27 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
         int blen = 0;
         if (ch < 0x20) return -1;
         if (ch != '\\') {
-            buf[blen++] = (char)ch;
-            p++;
+            /* Invisible blanks draw tofu on tiles (and a ZWSP-only
+             * name bypassed the filename fallback, a padded type
+             * missed its hub): NBSP/narrow NBSP read as a space,
+             * ZWSP/BOM/word-joiner/soft-hyphen drop. ZWNJ/ZWJ are
+             * real joiners and stay. */
+            const unsigned char *u = (const unsigned char *)p;
+            if (u[0] == 0xC2 && (u[1] == 0xA0 || u[1] == 0xAD)) {
+                if (u[1] == 0xA0) buf[blen++] = ' ';
+                p += 2;
+            } else if (u[0] == 0xE2 && u[1] == 0x80 &&
+                       (u[2] == 0x8B || u[2] == 0xAF)) {
+                if (u[2] == 0xAF) buf[blen++] = ' ';
+                p += 3;
+            } else if (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0xA0) {
+                p += 3;
+            } else if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
+                p += 3;
+            } else {
+                buf[blen++] = (char)ch;
+                p++;
+            }
         } else {
             p++;
             switch (*p) {
@@ -192,7 +211,12 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                     cp = '?';
                 }
                 if (cp == 0) return -1;      /* NUL in a name/type */
-                if (cp < 0x20) {
+                if (cp == 0xA0 || cp == 0x202F) {
+                    buf[blen++] = ' ';       /* NBSP / narrow NBSP */
+                } else if (cp == 0xAD || cp == 0x200B ||
+                           cp == 0x2060 || cp == 0xFEFF) {
+                    /* soft hyphen / ZWSP / word joiner / BOM: drop */
+                } else if (cp < 0x20) {
                     buf[blen++] = ' ';
                 } else if (cp < 0x80) {
                     buf[blen++] = (char)cp;

@@ -103,6 +103,31 @@ int main(void)
     assert(picco_app_json_string("\xef\xbb\xbf{\"name\":\"BOM\"}",
                                  "name", out, sizeof(out)) &&
            strcmp(out, "BOM") == 0);
+    /* invisible blanks (raw or \u-escaped) draw tofu on tiles:
+     * NBSP/narrow NBSP read as a space, ZWSP/BOM/word-joiner/
+     * soft-hyphen drop; ZWNJ/ZWJ are real joiners and stay */
+    assert(picco_app_json_string(
+        "{\"name\":\"Morning\\u00a0Routine\\u200b\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Morning Routine") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"\xef\xbb\xbfNotes\xc2\xa0" "App\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Notes App") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"a\\u202fb\\u2060c\\u00add\"}",
+        "name", out, sizeof(out)) && strcmp(out, "a bcd") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"x\\u200cy\\u200dz\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "x\xe2\x80\x8c" "y\xe2\x80\x8d" "z") == 0);
+    /* a blank-only name is no name: filename fallback must win */
+    assert(!picco_app_json_string("{\"name\":\"\\u200b\\ufeff\"}",
+                                  "name", out, sizeof(out)));
+    /* and a padded type still matches its hub */
+    assert(picco_app_json_string("{\"type\":\"timer\\u200b\"}",
+                                 "type", out, sizeof(out)) &&
+           picco_app_hub_type(out));
 
     /* failures leave out untouched */
     strcpy(out, "keep");
