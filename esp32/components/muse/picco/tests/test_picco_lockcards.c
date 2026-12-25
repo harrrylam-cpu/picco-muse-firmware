@@ -424,6 +424,20 @@ int main(void)
     picco_lock_dash_line(line, sizeof(line), 0, NULL, 90,
                          false, false, 40, "Caf\xe9 Tales", 0);
     CHECK(strstr(line, "40% through Caf Tales"));
+    /* Invisible-only headline/title must not dangle at
+     * "First:" / "through": fall to the next line instead. */
+    picco_lock_dash_line(line, sizeof(line), 3,
+                         "\xe2\x80\x8b\xef\xbb\xbf", 90,
+                         false, false, -1, NULL, 0);
+    CHECK(strstr(line, "waiting in Dash News"));
+    picco_lock_dash_line(line, sizeof(line), 0, NULL, 90,
+                         false, false, 40, "\xc2\xa0\xe2\x80\x8b", 0);
+    CHECK(strstr(line, "all caught up"));
+    /* NBSP padding around a real headline still shows it. */
+    picco_lock_dash_line(line, sizeof(line), 3,
+                         "\xc2\xa0 Big story ", 90,
+                         false, false, -1, NULL, 0);
+    CHECK(strstr(line, "First: Big story"));
 
     if (failures) printf("%d failures\n", failures);
     else printf("all lockcards tests passed\n");

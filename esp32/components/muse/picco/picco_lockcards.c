@@ -515,6 +515,34 @@ int picco_lock_rotate_style(uint32_t day)
     };
     return ROTATION[day % (sizeof(ROTATION) / sizeof(ROTATION[0]))];
 }
+/* Clean a headline/title fragment before it earns a branch:
+ * an invisible-only headline (ZWSP/BOM from a synced archive)
+ * or doc title (NBSP-only filename copied over USB) is non-empty
+ * raw, so the line dangled at "First:" / "through" once the
+ * post-clean dropped it. False when nothing readable remains. */
+static bool clean_fragment(const char *src, char *out, size_t cap)
+{
+    if (!src || cap == 0) return false;
+    size_t n = strlen(src);
+    if (n > cap - 1) n = cap - 1;
+    memcpy(out, src, n);
+    out[n] = '\0';
+    for (size_t i = 0; out[i]; i++)
+        if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
+    utf8_sanitize(out);
+    invisible_sanitize(out);
+    n = 0;
+    bool last_space = true;
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == ' ' && last_space) continue;
+        out[n++] = out[i];
+        last_space = out[i] == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
+    return n > 0;
+}
+
 void picco_lock_dash_line(char *out, size_t cap, int unread,
                           const char *headline, int battery_pct,
                           bool charging, bool plugged, int doc_pct,
@@ -522,8 +550,11 @@ void picco_lock_dash_line(char *out, size_t cap, int unread,
 {
     if (!out || cap == 0) return;
     if (battery_pct > 100) battery_pct = 100;
-    if (unread > 0 && headline && headline[0])
-        snprintf(out, cap, "%d unread. First: %.120s", unread, headline);
+    char head[121], title[81];
+    bool have_head = clean_fragment(headline, head, sizeof(head));
+    bool have_title = clean_fragment(doc_title, title, sizeof(title));
+    if (unread > 0 && have_head)
+        snprintf(out, cap, "%d unread. First: %s", unread, head);
     else if (unread > 0)
         snprintf(out, cap, "%d unread articles waiting in Dash News",
                  unread);
@@ -534,9 +565,8 @@ void picco_lock_dash_line(char *out, size_t cap, int unread,
     else if (charging && battery_pct >= 0)
         snprintf(out, cap, "Charging: %d%%. News and books sync while "
                            "I sip", battery_pct);
-    else if (doc_pct >= 0 && doc_pct < 100 && doc_title && doc_title[0])
-        snprintf(out, cap, "You're %d%% through %.80s", doc_pct,
-                 doc_title);
+    else if (doc_pct >= 0 && doc_pct < 100 && have_title)
+        snprintf(out, cap, "You're %d%% through %s", doc_pct, title);
     else if (streak > 1)
         snprintf(out, cap, "%d-day reading streak. Keep it alive?",
                  streak);
@@ -545,9 +575,8 @@ void picco_lock_dash_line(char *out, size_t cap, int unread,
                  battery_pct, plugged ? ", plugged in" : "");
     else
         snprintf(out, cap, "Dash is keeping watch");
-    /* Headline/doc title may carry controls or invalid UTF-8
-     * (incl. a sequence split by the %.120s/%.80s cut): blank
-     * those bytes and keep the rest, never truncate the line. */
+    /* Fragments are pre-cleaned; this pass keeps the assembled
+     * line tidy if the caller's cap cut it mid-sequence. */
     for (size_t i = 0; out[i]; i++)
         if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
     utf8_sanitize(out);
