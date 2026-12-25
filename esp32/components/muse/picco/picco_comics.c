@@ -129,6 +129,15 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
                       (cp >= 0xD800 && cp <= 0xDFFF)))
             valid = false;
         if (!valid) { out[w++] = '?'; r++; continue; }
+        /* Invisible blanks feeds/editors insert (&#x200B; blank
+         * paragraphs, raw NBSP) draw tofu in titles/alt: NBSP and
+         * narrow NBSP read as a space; ZWSP, BOM, word joiner and
+         * soft hyphen drop. ZWNJ/ZWJ keep their joining behaviour. */
+        if (cp == 0xA0 || cp == 0x202F) { out[w++] = ' '; r += need; continue; }
+        if (cp == 0x200B || cp == 0xFEFF || cp == 0x2060 || cp == 0xAD) {
+            r += need;
+            continue;
+        }
         memmove(out + w, out + r, need);
         w += need;
         r += need;

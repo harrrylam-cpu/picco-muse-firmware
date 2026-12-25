@@ -208,6 +208,23 @@ int main(void)
         CHECK(strcmp(buf, "ok") == 0);
     }
 
+    /* Invisible blanks in feed titles/alt (&#x200B; blank paragraphs,
+     * raw NBSP): NBSP/narrow NBSP read as a space, ZWSP/BOM/word
+     * joiner/soft hyphen drop instead of drawing tofu; ZWNJ/ZWJ
+     * (real joining behaviour) stay. */
+    {
+        char buf[32];
+        picco_comics_copy_utf8(buf, sizeof(buf),
+                               "a\xc2\xa0" "b\xe2\x80\xaf" "c");
+        CHECK(strcmp(buf, "a b c") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf),
+            "a\xe2\x80\x8b" "b\xef\xbb\xbf" "c\xe2\x81\xa0" "d\xc2\xad" "e");
+        CHECK(strcmp(buf, "abcde") == 0);
+        picco_comics_copy_utf8(buf, sizeof(buf),
+                               "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c");
+        CHECK(strcmp(buf, "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c") == 0);
+    }
+
     /* Feed sources: table + parser against live-verified shapes
      * (ComicCaster GoComics, Explosm, Oatmeal RSS 1.0, WordPress,
      * Wix), checked 2026-12-20. */
