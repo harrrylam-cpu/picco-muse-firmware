@@ -486,6 +486,21 @@ int main(void)
         "\"weather_code\":61}}",
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "4:15") == NULL);
+    /* Seconds get the same range check as hour/minute: an
+     * impossible :99 suffix is a corrupt stamp, not a time. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-12-19T04:15:99\",\"temperature_2m\":8,"
+        "\"weather_code\":61},\"daily\":{\"time\":[\"2026-12-19\"],"
+        "\"temperature_2m_max\":[20],\"temperature_2m_min\":[15]}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "4:15") == NULL);
+    CHECK(strstr(sub, "High") == NULL);
+    /* A real :SS suffix still stamps. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"time\":\"2026-12-19T04:15:30\",\"temperature_2m\":8,"
+        "\"weather_code\":61}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "4:15 am") != NULL);
     /* Air: AQI over 300 is hazardous, not merely very unhealthy. */
     CHECK(picco_api_parse_air(
         "{\"current\":{\"us_aqi\":350,\"pm2_5\":200}}",

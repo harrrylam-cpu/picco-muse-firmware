@@ -107,7 +107,8 @@ static bool weather_stamp(const cJSON *cur, char date[11], char at[16])
     if (t->valuestring[16] == ':') {
         if (t->valuestring[17] < '0' || t->valuestring[17] > '9' ||
             t->valuestring[18] < '0' || t->valuestring[18] > '9' ||
-            t->valuestring[19] != '\0')
+            t->valuestring[19] != '\0' ||
+            (t->valuestring[17] - '0') * 10 + t->valuestring[18] - '0' > 59)
             return false;
     } else if (t->valuestring[16] != '\0') {
         return false;
