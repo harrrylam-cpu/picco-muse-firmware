@@ -1,27 +1,26 @@
-dash briefing - Thu Dec 24, 2026, 7:08
-p.m. MST
+dash briefing - Fri Dec 25, 2026,
+12:08 a.m. MST
 
-Hey Harry - dash here, Christmas Eve
-evening. New: a cyber wave hitting
-Canadian Blood Services and Alberta, a
-Dutch court banning Meta smart-glasses
-sales, and a Pakistan funeral bombing.
-Rain into Christmas morning; king
+Hey Harry - dash here, Merry
+Christmas, just past midnight. New:
+Trump says he will sign the China chip
+bill, Kinshasa flooding has killed at
+least 115, and Quebec's Christmas Eve
+outages were easing by 9 p.m. Rain
+here into Christmas morning; king
 tides keep the coast on watch.
 
-- RICHMOND WEATHER: Rain tonight, low
-  5C. Christmas rain ends in the
-  morning, then cloudy, 30% chance of
-  showers, high 9C, south wind 30 km/h
-  gusting to 50, risk of afternoon
-  hail (Environment Canada). A coastal
+- RICHMOND WEATHER: Rain early today,
+  ending in the morning, then cloudy
+  with a 30% chance of showers, high
+  9C, south wind 30 km/h gusting to
+  50, risk of afternoon hail
+  (Environment Canada). A coastal
   flooding statement covers Metro
   Vancouver shorelines near high tide
   Friday through early next week;
-  water may exceed the highest
-  astronomical tide (Environment
-  Canada). King-tide peak is Dec. 27
-  (CBC News).
+  king-tide peak is Dec. 27
+  (Environment Canada, CBC News).
 
 - RICHMOND/VANCOUVER: Richmond's
   24-hour No. 9 Restaurant at
@@ -29,15 +28,11 @@ tides keep the coast on watch.
   since January 1997, closes for good
   early Dec. 28; owner Wai Shing
   blames costs, rent and staffing (The
-  Canadian Press). At YVR Wednesday
-  evening, London-bound Air Canada
-  flight AC860's wingtip hit a parked
-  Air New Zealand jet pushing back;
-  minor damage, no injuries,
-  passengers deplaned (Air Canada,
-  YVR). BC Ferries app bookings stay
-  off over a security flaw - book on
-  its website (BC Ferries).
+  Canadian Press). Italy's De Nora
+  will buy NORAM Electrolysis Systems,
+  with two Richmond facilities and 43
+  direct employees, for about $47
+  million (Business in Vancouver).
 
 - B.C.: Squamish is under a state of
   local emergency for king tide and
@@ -46,96 +41,98 @@ tides keep the coast on watch.
   Loggers Lane may close briefly
   (District of Squamish). Snow of 30
   to 40 cm was expected Squamish to
-  Whistler, with pockets of heavy snow
-  on the Sea to Sky Thursday evening
-  into Friday morning (Environment
-  Canada).
+  Whistler into Friday morning
+  (Environment Canada). BC Ferries app
+  bookings stay off over a security
+  flaw - book on its website (BC
+  Ferries).
 
-- CANADA: Canadian Blood Services
-  found unauthorized network access
-  Dec. 21 and took some systems
-  offline; online booking is down, but
-  donor centres stay open,
-  appointments proceed, walk-ins
-  welcome, and it says no evidence
-  information was misused (Canadian
-  Blood Services, CBC News). Alberta
-  says about 350,000 people may be
-  affected by the Dec. 12 cyberattack;
-  notices are expected in early
-  January, about 100 government
-  systems were taken offline, and
-  credit monitoring will be offered
-  (Government of Alberta, CBC News).
-  Cash demand is above regular holiday
-  demand after Ottawa's cyber advice,
-  but supply is adequate (Bank of
-  Canada). Joshua Kutryk's spacewalk
-  ended after 6 hours 20 minutes with
-  a jammed connector preventing the
-  cooling-pump swap; NASA is
-  reassessing follow-ups (NASA).
+- CANADA: Quebec's windstorm knocked
+  out power to nearly 60,000 Hydro-
+  Quebec addresses at midday Christmas
+  Eve; by about 9 p.m. about 31,900
+  were still out, Montérégie hardest
+  hit, some Granby-area repairs may
+  wait until today (The Canadian
+  Press, Hydro-Quebec). Canadian Blood
+  Services found unauthorized network
+  access Dec. 21 and took some systems
+  offline; online booking is down,
+  donor centres stay open, walk-ins
+  welcome, no evidence information was
+  misused (Canadian Blood Services,
+  CBC News). Alberta says about
+  350,000 people may be affected by
+  its Dec. 12 cyberattack (Government
+  of Alberta, CBC News). Cash demand
+  is above regular holiday levels, but
+  supply is adequate (Bank of Canada).
+  A threatened doubling of U.S.
+  tariffs on Canadian vehicles and
+  parts to 50% on Jan. 1 still has no
+  formal order behind it (Bloomberg
+  News).
 
 - WORLD: Ukraine's 48-hour Christmas
   truce largely held Thursday with no
   reported long-range strikes, but
   Kyiv counts 100+ Russian front-line
   violations and Moscow claims 346
-  Ukrainian ones, unverified; Ukraine
-  and European allies push one
-  continuous truce to Jan. 8, the
+  Ukrainian ones, unverified; allies
+  push extending it to Jan. 8, the
   Kremlin says no extension talks have
-  happened (Reuters). A suicide bomber
-  at a funeral in Qambar Khel,
-  northwestern Pakistan, killed at
-  least 27 and wounded about 20; no
-  claim, and the Pakistani Taliban
-  denied it (Associated Press). The
-  U.S. and China extended their trade
-  truce to July 10, 2027 (Associated
-  Press). Clint Eastwood died Dec. 22
-  at his Carmel ranch, aged 96 (family
-  spokesperson, via BBC News).
+  happened (Reuters). Days of flooding
+  in Kinshasa, Congo's capital, killed
+  at least 115 people, 81 of them
+  Wednesday and Thursday, with 12
+  missing and 5,600-plus households
+  affected (Associated Press). A
+  suicide bomber at a funeral in
+  Qambar Khel, northwestern Pakistan,
+  killed at least 27 and wounded about
+  20; no claim, and the Pakistani
+  Taliban denied it (Associated
+  Press).
 
-- TECH: An Amsterdam court ordered
-  Meta to immediately halt smart-
-  glasses sales in the Netherlands,
-  ruling the discreet design enables
-  covert filming, and barred
-  processing Dutch residents'
-  recordings or training AI on them;
-  penalties of 100,000 euros a day,
-  capped at 10 million per order,
-  start Jan. 18, and Meta will appeal
-  (Reuters). OpenAI's Sam Altman
-  proposed a U.S. federal agency to
-  cap frontier AI capability, with
-  safety cases to pass limits - a
-  proposal only, no bill yet
-  (TechCrunch). Apple released iOS
-  27.3.1 fixing a MobileBackup zero-
-  day possibly exploited against
-  specific people - worth updating
-  (Apple, MacRumors).
+- TECH: Trump said Thursday he will
+  sign the unanimously passed bill
+  tightening restrictions on China's
+  access to advanced U.S. AI chips,
+  despite warning it can cause lots of
+  problems; Beijing warned of
+  countermeasures, and the U.S.-China
+  trade truce was just extended to
+  July 10, 2027 (Reuters, Associated
+  Press). An Amsterdam court ordered
+  Meta to halt smart-glasses sales in
+  the Netherlands over covert-filming
+  risk and barred training AI on Dutch
+  recordings; Meta will appeal
+  (Reuters). Apple released iOS 27.3.1
+  fixing a MobileBackup zero-day
+  possibly exploited against specific
+  people - worth updating (Apple,
+  MacRumors).
 
-- MANGA: Seven Seas will release a
-  deluxe 4-in-1 hardcover of Our
-  Dreams at Dusk: Shimanami Tasogare
-  in September 2027, $66.99 Canadian
-  (Seven Seas Entertainment). Bocchi
-  the Rock! gets two spin-offs - one
-  started today on X, Another Story
-  SIDEROS RISING lands Jan. 22
-  (Houbunsha). A new REBORN! anime
-  project is in production 16-plus
-  years after the original ended, and
-  MANGA Plus launched English chapters
-  1 to 143 (Anime News Network).
+- MANGA: Kodansha named seven Grand
+  Prize winners in its first overseas
+  manga award, the KMA Award, with
+  English editions on K MANGA from
+  Dec. 25 Japan time and a Tokyo
+  ceremony Feb. 18 (Kodansha).
+  Chainsaw Man chapter 232 was MANGA
+  Plus's most-read chapter of 2026,
+  ahead of Jujutsu Kaisen Modulo and
+  One Piece (Shueisha, via CBR). Seven
+  Seas' deluxe Our Dreams at Dusk
+  hardcover lands September 2027,
+  $66.99 Canadian (Seven Seas
+  Entertainment).
 
 Tap a branch, I'll dig in. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Canada cyber wave and cash demand
+3. Trump chip bill and China
 4. King tides and Christmas weather
