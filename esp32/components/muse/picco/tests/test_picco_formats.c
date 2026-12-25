@@ -292,10 +292,11 @@ int main(void)
     assert(picco_cbz_cap_count(-3, &trunc) == 0 && !trunc);
     assert(picco_cbz_cap_count(2000, NULL) == 1024);
 
-    /* CBZ page renderable: only JPEG/PNG the decoder takes, via an
-     * extractable entry. WebP/BMP pages, oversize, encrypted, and
+    /* CBZ page renderable: only formats the decoder takes, via an
+     * extractable entry. WebP pages, oversize, encrypted, and
      * unsupported-method entries can never show, so the chapter must
-     * not mark itself finished over them. */
+     * not mark itself finished over them. BMP entries decode from
+     * memory like folder BMPs (54-byte header minimum). */
     assert(picco_cbz_page_renderable("ch/001.jpg", 8, 0, 100, 200));
     assert(picco_cbz_page_renderable("001.JPEG", 0, 0, 200, 200));
     assert(picco_cbz_page_renderable("001.png", 8, 0, 100, 200));
@@ -304,7 +305,9 @@ int main(void)
     assert(picco_cbz_page_renderable("001.gif", 8, 0, 100, 200));   /* GIF decoder shared with Comics */
     assert(!picco_cbz_page_renderable("001.gif", 8, 0, 100, 4u * 1024u * 1024u + 1u));
     assert(!picco_cbz_page_renderable("001.webp", 8, 0, 100, 200));
-    assert(!picco_cbz_page_renderable("001.bmp", 8, 0, 100, 200));
+    assert(picco_cbz_page_renderable("001.bmp", 8, 0, 100, 200));
+    assert(picco_cbz_page_renderable("001.BMP", 0, 0, 200, 200));
+    assert(!picco_cbz_page_renderable("001.bmp", 8, 0, 40, 53));   /* under BMP header */
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 100, 8u * 1024u * 1024u + 1u));
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 8u * 1024u * 1024u + 1u, 200));
     assert(!picco_cbz_page_renderable("001.jpg", 8, 1, 100, 200));   /* encrypted */

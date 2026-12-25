@@ -13,6 +13,23 @@ static int cmp_int(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* Minimal BMP header (54 bytes, DIB 40) for decode tests. */
+static void bmp_hdr(uint8_t *b, int32_t w, int32_t h, uint16_t bpp,
+                    uint32_t data_off, uint32_t colors_used)
+{
+    memset(b, 0, 54);
+    b[0] = 'B'; b[1] = 'M';
+    memcpy(b + 10, &data_off, 4);
+    uint32_t dib = 40;
+    memcpy(b + 14, &dib, 4);
+    memcpy(b + 18, &w, 4);
+    memcpy(b + 22, &h, 4);
+    uint16_t planes = 1;
+    memcpy(b + 26, &planes, 2);
+    memcpy(b + 28, &bpp, 2);
+    memcpy(b + 46, &colors_used, 4);
+}
+
 int main(void)
 {
     const uint32_t chaps[] = {0, 1000, 2500, 4000};
@@ -85,6 +102,47 @@ int main(void)
     assert(dw == 8 && dh == 800 && ox == 236 && oy == 0);
     picco_bmp_fit_dims(0, 0, 480, 800, &dw, &dh, &ox, &oy);
     assert(dw == 480 && dh == 800);
+
+    /* In-memory BMP decode (CBZ entries): 24bpp bottom-up 2x2
+     * (top red/green, bottom blue/white), palette 8bpp, 1bpp,
+     * top-down 32bpp with zero alpha, and refusals. */
+    {
+        uint8_t bmp[80];
+        uint8_t gray[16];
+        bmp_hdr(bmp, 2, 2, 24, 54, 0);
+        uint8_t px24[] = {255,0,0, 255,255,255, 0,0,   /* bottom: blue, white */
+                          0,0,255, 0,255,0, 0,0};      /* top: red, green */
+        memcpy(bmp + 54, px24, sizeof(px24));
+        memset(gray, 0xAA, sizeof(gray));
+        assert(picco_bmp_decode_gray_mem(bmp, 54 + sizeof(px24), gray, 2, 2));
+        assert(gray[0] == 76 && gray[1] == 149);       /* red, green */
+        assert(gray[2] == 28 && gray[3] == 255);       /* blue, white */
+        assert(!picco_bmp_decode_gray_mem(bmp, 53, gray, 2, 2));
+        bmp[0] = 'Z';
+        assert(!picco_bmp_decode_gray_mem(bmp, 54 + sizeof(px24), gray, 2, 2));
+        bmp[0] = 'B';
+        bmp[30] = 1;                                   /* RLE compression */
+        assert(!picco_bmp_decode_gray_mem(bmp, 54 + sizeof(px24), gray, 2, 2));
+
+        bmp_hdr(bmp, 2, 1, 8, 62, 2);
+        uint8_t pal[] = {0,0,0,0, 255,255,255,0};      /* black, white */
+        memcpy(bmp + 54, pal, sizeof(pal));
+        bmp[62] = 0; bmp[63] = 1; bmp[64] = 0; bmp[65] = 0;
+        assert(picco_bmp_decode_gray_mem(bmp, 66, gray, 2, 1));
+        assert(gray[0] == 0 && gray[1] == 255);
+
+        bmp_hdr(bmp, 8, 1, 1, 62, 2);
+        memcpy(bmp + 54, pal, sizeof(pal));
+        bmp[62] = 0xAA; bmp[63] = 0; bmp[64] = 0; bmp[65] = 0;
+        assert(picco_bmp_decode_gray_mem(bmp, 66, gray, 8, 1));
+        assert(gray[0] == 255 && gray[1] == 0 && gray[7] == 0);   /* 0xAA MSB-first */
+
+        bmp_hdr(bmp, 1, -2, 32, 54, 0);                /* top-down */
+        uint8_t px32[] = {0,0,0,0, 255,255,255,0};     /* alpha ignored */
+        memcpy(bmp + 54, px32, sizeof(px32));
+        assert(picco_bmp_decode_gray_mem(bmp, 62, gray, 1, 2));
+        assert(gray[0] == 0 && gray[1] == 255);
+    }
 
     /* Manga read state: unread / in progress / read / grown. */
     {

@@ -262,6 +262,77 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
     return (int64_t)data_off + picco_bmp_stride(w, bpp) <= file_size;
 }
 
+/* Decode a whole BMP held in memory (a CBZ entry: folder BMPs stream
+ * from SD, but entries arrive extracted) fitted into W x H gray,
+ * white where the page doesn't reach. Same formats and palette rules
+ * as the folder decoder; a truncated tail renders its whole rows.
+ * BMP pages inside a .cbz used to placeholder while loose BMPs
+ * rendered, and counted unrenderable/truncated besides. */
+static inline bool picco_bmp_decode_gray_mem(const uint8_t *img, size_t len,
+                                             uint8_t *gray, int W, int H)
+{
+    if (!img || !gray || W <= 0 || H <= 0 || len < 54) return false;
+    if (img[0] != 'B' || img[1] != 'M') return false;
+    uint32_t data_off = (uint32_t)img[10] | ((uint32_t)img[11] << 8) |
+                        ((uint32_t)img[12] << 16) | ((uint32_t)img[13] << 24);
+    uint32_t dib_size = (uint32_t)img[14] | ((uint32_t)img[15] << 8) |
+                        ((uint32_t)img[16] << 16) | ((uint32_t)img[17] << 24);
+    int32_t w = (int32_t)((uint32_t)img[18] | ((uint32_t)img[19] << 8) |
+                          ((uint32_t)img[20] << 16) | ((uint32_t)img[21] << 24));
+    int32_t h = (int32_t)((uint32_t)img[22] | ((uint32_t)img[23] << 8) |
+                          ((uint32_t)img[24] << 16) | ((uint32_t)img[25] << 24));
+    uint16_t planes = (uint16_t)img[26] | ((uint16_t)img[27] << 8);
+    uint16_t bpp = (uint16_t)img[28] | ((uint16_t)img[29] << 8);
+    uint32_t compression = (uint32_t)img[30] | ((uint32_t)img[31] << 8) |
+                           ((uint32_t)img[32] << 16) | ((uint32_t)img[33] << 24);
+    if (!picco_bmp_header_ok(w, h, bpp, planes, compression,
+                             dib_size, data_off, (int64_t)len))
+        return false;
+    bool top_down = (h < 0);
+    int ah = top_down ? -h : h;
+    int64_t stride = picco_bmp_stride(w, bpp);
+    uint32_t colors_used = (uint32_t)img[46] | ((uint32_t)img[47] << 8) |
+                           ((uint32_t)img[48] << 16) | ((uint32_t)img[49] << 24);
+    int pal_entries = picco_bmp_palette_entries(bpp, colors_used,
+                                                dib_size, data_off);
+    uint8_t pal_gray[256];
+    for (int i = 0; i < 256; ++i)
+        pal_gray[i] = (uint8_t)(bpp <= 8 ? i * 255 / ((1 << bpp) - 1) : i);
+    for (int i = 0; i < pal_entries; ++i) {
+        const uint8_t *bgra = img + 14 + dib_size + (size_t)i * 4;
+        if (bgra + 4 > img + len) break;
+        pal_gray[i] = (uint8_t)((bgra[2] * 77 + bgra[1] * 150 +
+                                 bgra[0] * 29) >> 8);
+    }
+    memset(gray, 0xFF, (size_t)W * H);
+    int dw, dh, ox, oy;
+    picco_bmp_fit_dims(w, ah, W, H, &dw, &dh, &ox, &oy);
+    int rows = 0;
+    for (int dy = 0; dy < dh; ++dy) {
+        int sy = (int)((int64_t)dy * ah / dh);
+        if (sy >= ah) sy = ah - 1;
+        int file_y = top_down ? sy : (ah - 1 - sy);
+        int64_t off = (int64_t)data_off + (int64_t)file_y * stride;
+        if (off + stride > (int64_t)len) break;   /* truncated tail */
+        const uint8_t *row = img + off;
+        rows++;
+        uint8_t *dst = gray + (size_t)(oy + dy) * W + ox;
+        for (int dx = 0; dx < dw; ++dx) {
+            int sx = (int)((int64_t)dx * w / dw);
+            if (sx >= w) sx = w - 1;
+            if (bpp <= 8) {
+                dst[dx] = pal_gray[picco_bmp_row_index(row, bpp, sx)];
+            } else {   /* 24bpp BGR / 32bpp BGRA (alpha ignored) */
+                int pb = bpp / 8;
+                uint8_t b = row[sx * pb], g = row[sx * pb + 1],
+                        r = row[sx * pb + 2];
+                dst[dx] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+            }
+        }
+    }
+    return rows > 0;
+}
+
 /* Offer one item to a capped, display-ordered list: keep the first
  * max_out in cmp order, evicting the current worst for a better
  * arrival. *worst caches the worst index across offers (-1 =

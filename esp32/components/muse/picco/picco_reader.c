@@ -1934,11 +1934,13 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
 {
     memset(gray, 0xFF, (size_t)W * H);
     if (s_cbz_mode) {
-        /* Unsupported CBZ pages (WebP/BMP entries) must fail like
+        /* Unsupported CBZ pages (WebP entries) must fail like
          * folder pages do, so the placeholder names the file and
          * Next skips it -- a blank "success" looked like a lost page.
          * GIF entries (or GIF bytes under another name) render via
-         * the Comics decoder instead of placeholdering. */
+         * the Comics decoder, BMP entries (or BMP bytes under
+         * another name) via the in-memory BMP decoder, instead of
+         * placeholdering like loose pages never did. */
         esp_err_t cerr = picco_cbz_render_page_sized(page_idx, gray, W, H);
         if (cerr == ESP_OK || cerr == ESP_ERR_NO_MEM) return cerr;
         size_t glen = 0;
@@ -1948,6 +1950,9 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (glen >= 13 && glen <= 4u * 1024u * 1024u &&
             !memcmp(gimg, "GIF8", 4))
             gerr = manga_gif_gray(gimg, glen, gray, W, H);
+        else if (glen >= 54 && !memcmp(gimg, "BM", 2) &&
+                 picco_bmp_decode_gray_mem(gimg, glen, gray, W, H))
+            gerr = ESP_OK;
         free(gimg);
         return gerr;
     }
