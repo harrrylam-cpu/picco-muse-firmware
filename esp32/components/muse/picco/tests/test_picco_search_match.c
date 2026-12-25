@@ -107,6 +107,13 @@ int main(void)
     CHECK(picco_search_match("\xc5\xa0" "aman King", "/x", "saman"));
     CHECK(picco_search_match("Caf\xc4\x93", "/x", "cafe"));
     CHECK(!picco_search_match("Sh\xc5\x8dnen", "/x", "shaman"));
+    /* NBSP (U+00A0) in a name is a word break like a space, so the
+     * spaced query Harry types ranks it as word-start / prefix. */
+    CHECK(picco_search_match("One\xc2\xa0Piece", "/x", "one piece"));
+    CHECK(picco_search_score("One\xc2\xa0Piece", "/x", "one piece") == 3);
+    CHECK(picco_search_score("Vol One\xc2\xa0Piece", "/x", "piece") == 2);
+    CHECK(picco_search_score("\xc2\xa0" "Dune", "/x", "dune") == 3);
+    CHECK(picco_search_match("Dune", "/x", "dune\xc2\xa0"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

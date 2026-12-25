@@ -24,16 +24,39 @@ static inline bool picco_search_is_sep(char c)
            c == '{' || c == '}' || c == '<' || c == '>' || c == '=';
 }
 
+/* Separator length at s[0..avail): 1 for an ASCII separator, 2
+ * for NBSP (U+00A0, C2 A0 — real metadata uses it as a blank, so
+ * "One Piece" must match the spaced query), else 0. The hay side
+ * passes avail 2 and relies on the NUL: s[1] is read only when
+ * s[0] is 0xC2, so it is a real byte or the terminator. */
+static inline size_t picco_search_sep_len(const char *s, size_t avail)
+{
+    if (picco_search_is_sep(s[0])) return 1;
+    if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
+        (unsigned char)s[1] == 0xA0)
+        return 2;
+    return 0;
+}
+
 /* Leading/trailing separators are not part of the word:
  * "-piece-" and "_dune" still find Piece / Dune. */
 static inline void picco_search_token_trim(const char **tok, size_t *tlen)
 {
-    while (*tlen > 0 && picco_search_is_sep((*tok)[0])) {
-        (*tok)++;
-        (*tlen)--;
+    size_t n;
+    while (*tlen > 0 && (n = picco_search_sep_len(*tok, *tlen)) > 0) {
+        *tok += n;
+        *tlen -= n;
     }
-    while (*tlen > 0 && picco_search_is_sep((*tok)[*tlen - 1]))
-        (*tlen)--;
+    while (*tlen > 0) {
+        if (picco_search_is_sep((*tok)[*tlen - 1]))
+            (*tlen)--;
+        else if (*tlen >= 2 &&
+                 (unsigned char)(*tok)[*tlen - 2] == 0xC2 &&
+                 (unsigned char)(*tok)[*tlen - 1] == 0xA0)
+            *tlen -= 2;
+        else
+            break;
+    }
 }
 
 static inline char picco_search_fold(char c)
@@ -177,13 +200,17 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
             hi += halen;
             continue;
         }
-        if (picco_search_is_sep(tok[ti])) {
-            if (!picco_search_is_sep(hay[hi])) return -1;
-            while (ti < tlen && picco_search_is_sep(tok[ti])) ti++;
-            while (picco_search_is_sep(hay[hi])) hi++;
+        if (picco_search_sep_len(tok + ti, tlen - ti)) {
+            size_t n;
+            if (!picco_search_sep_len(hay + hi, 2)) return -1;
+            while (ti < tlen &&
+                   (n = picco_search_sep_len(tok + ti, tlen - ti)) > 0)
+                ti += n;
+            while ((n = picco_search_sep_len(hay + hi, 2)) > 0)
+                hi += n;
             continue;
         }
-        if (!hay[hi] || picco_search_is_sep(hay[hi])) return -1;
+        if (!hay[hi] || picco_search_sep_len(hay + hi, 2)) return -1;
         if (exact_numeric && tok[ti] >= '0' && tok[ti] <= '9' &&
             hay[hi] >= '0' && hay[hi] <= '9') {
             size_t ts = ti, hs = hi;
@@ -257,7 +284,10 @@ static inline bool picco_search_word_start(const char *hay,
     picco_search_token_trim(&tok, &tlen);
     if (tlen == 0) return false;
     for (const char *h = hay; *h; h++) {
-        if (h != hay && !picco_search_is_sep(h[-1]))
+        bool after_nbsp = h - hay >= 2 &&
+                          (unsigned char)h[-2] == 0xC2 &&
+                          (unsigned char)h[-1] == 0xA0;
+        if (h != hay && !picco_search_is_sep(h[-1]) && !after_nbsp)
             continue;
         if (picco_search_match_at(h, tok, tlen, true) >= 0) return true;
     }
@@ -294,12 +324,14 @@ static inline int picco_search_score(const char *name, const char *path,
     /* Whole-query name prefix (separator runs collapsed, edges
      * trimmed, digit runs exact: "vol 1" is Vol.01, not Vol.10). */
     const char *q = query;
-    while (*q && picco_search_is_sep(*q)) q++;
+    size_t n;
+    while (*q && (n = picco_search_sep_len(q, 2)) > 0) q += n;
     size_t qlen = 0;
     while (q[qlen]) qlen++;
-    while (qlen > 0 && picco_search_is_sep(q[qlen - 1])) qlen--;
+    picco_search_token_trim(&q, &qlen);
     const char *nm = name;
-    while (*nm && picco_search_is_sep(*nm)) nm++;   /* "[Dune]" */
+    while (*nm && (n = picco_search_sep_len(nm, 2)) > 0)
+        nm += n;   /* "[Dune]" */
     if (qlen > 0 && picco_search_match_at(nm, q, qlen, true) >= 0)
         return 3;
     return all_word ? 2 : all_name ? 1 : 0;

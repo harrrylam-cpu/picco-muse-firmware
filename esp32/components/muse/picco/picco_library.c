@@ -433,8 +433,22 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
     base = base ? base + 1 : name;
     char work[256];
     copy_base(work, sizeof(work), base);
-    for (char *p = work; *p; p++)
-        if (*p == '_') *p = ' ';
+    /* '_' and NBSP (U+00A0, C2 A0 — real metadata's blank) are
+     * spaces: "Author - Title" must split like the spaced form,
+     * and the parsed series must not carry NBSP into grouping. */
+    {
+        char *w = work;
+        for (char *p = work; *p; p++) {
+            if ((unsigned char)p[0] == 0xC2 &&
+                (unsigned char)p[1] == 0xA0) {
+                *w++ = ' ';
+                p++;
+            } else {
+                *w++ = *p == '_' ? ' ' : *p;
+            }
+        }
+        *w = '\0';
+    }
 
     /* A parent folder that itself parses ("Gantz Color Ban" is plain, but
      * "Series Vol.2" happens) contributes its series part only. */
@@ -768,6 +782,11 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
          * same folds search applies, so "Pokemon"/"Pok\xc3\xa9mon"
          * folders from different sources group as one series
          * instead of splitting in two. */
+        if (c == 0xC2 && (unsigned char)p[1] == 0xA0) {
+            pending_space = true;   /* NBSP is a blank, not a letter */
+            p++;
+            continue;
+        }
         if (picco_search_combining(p, 2)) {
             p++;                    /* decomposed accent: no key byte */
             continue;

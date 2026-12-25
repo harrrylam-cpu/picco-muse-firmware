@@ -208,6 +208,19 @@ int main(void)
           picco_lib_series_id("Dont Toy With Me"));
     CHECK(picco_lib_series_id("Don\xe2\x80\x99t Toy With Me") ==
           picco_lib_series_id("Dont Toy With Me"));
+    /* NBSP (U+00A0, C2 A0) is a blank like any space: real metadata
+     * uses it, and a series mixing NBSP/space spellings must not
+     * split in two, nor lose its author/chapter parse. */
+    CHECK(picco_lib_series_id("One\xc2\xa0Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xc2\xa0One Piece\xc2\xa0") ==
+          picco_lib_series_id("One Piece"));
+    check("Author\xc2\xa0-\xc2\xa0Title.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Title", "Author", "", -1, -1);
+    check("One\xc2\xa0Piece - 001", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 100);
+    check("Series\xc2\xa0-\xc2\xa0" "001", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "", "", "", -1, 100);
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));
