@@ -607,6 +607,24 @@ int main(void)
         assert(picco_news_topic_at(arch6, 9) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch6, 10) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch6, 11) == PICCO_NEWS_TOPIC_MANGA);
+
+        /* Bare "vinland" laned Norse history Manga (the manga
+         * is Vinland Saga); Atlantic/territory capitals laned
+         * World with no Canada token in SUGGESTIONS. */
+        const char *arch7 =
+            "Vinland settlement older than thought\n"
+            "- Norse timber dated at dig site\n- b\n\n"
+            "Vinland Saga chapter returns Friday\n- a\n- b\n\n"
+            "Yellowknife wildfire smoke drifts south\n- a\n- b\n\n"
+            "Charlottetown harbour festival draws crowds\n- a\n- b\n\n"
+            "Newfoundland ferry sailings cancelled today\n- a\n- b\n\n"
+            "Saskatoon council approves arena plan\n- a\n- b\n";
+        assert(picco_news_topic_at(arch7, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch7, 1) == PICCO_NEWS_TOPIC_MANGA);
+        assert(picco_news_topic_at(arch7, 2) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch7, 3) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch7, 4) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch7, 5) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,

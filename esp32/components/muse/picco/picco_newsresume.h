@@ -1523,8 +1523,10 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         "crunchyroll", "jump festa", "one piece", "naruto",
         "jujutsu kaisen", "kagurabachi", "sakamoto days",
         "dragon ball", "my hero academia", "demon slayer",
-        "chainsaw man", "spy x family", "berserk", "vinland",
-        "attack on titan",
+        "chainsaw man", "spy x family", "berserk",
+        /* Bare "vinland" laned Norse/Newfoundland history
+         * news Manga; the manga is Vinland Saga. */
+        "vinland saga", "attack on titan",
     };
     static const char *const canada_kw[] = {
         "canada", "canadian", "vancouver", "richmond", "toronto",
@@ -1538,6 +1540,14 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         "qu\xc3\xa9" "bec", "qu\xc3\x89" "bec",
         "halifax", "victoria", "kelowna", "surrey", "burnaby",
         "coquitlam", "langley", "abbotsford", "nanaimo", "kamloops",
+        /* Atlantic/territory/prairie capitals were missing, so
+         * their local news laned World whenever SUGGESTIONS
+         * carried no Canada token. ("labrador"/"st. john"
+         * omitted: dog breed / same-name foreign places.) */
+        "newfoundland", "prince edward island", "charlottetown",
+        "fredericton", "moncton", "saint john", "regina",
+        "saskatoon", "yellowknife", "whitehorse", "iqaluit",
+        "northwest territories",
     };
     /* SUGGESTIONS categories first: scan its first 4 tokens only,
      * the related topics after them would pollute the lane. */
