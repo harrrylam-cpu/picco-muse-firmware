@@ -258,6 +258,23 @@ int main(void)
           "", "Pride and Prejudice", "Jane Austen", "", -1, -1);
     check("One\xe3\x80\x80" "Piece - 001", NULL, PICCO_LIB_KIND_MANGA,
           "One Piece", "", "", "", -1, 100);
+    /* Invisible blanks (zero-width space U+200B, BOM U+FEFF, soft
+     * hyphen U+00AD) copied metadata carries: group with the spaced
+     * spelling and never stay in the parsed series/title. */
+    CHECK(picco_lib_series_id("One\xe2\x80\x8b" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xef\xbb\xbf" "Dune") ==
+          picco_lib_series_id("Dune"));
+    CHECK(picco_lib_series_id("Dune\xc2\xad" "Messiah") ==
+          picco_lib_series_id("Dune Messiah"));
+    check("One\xe2\x80\x8b" "Piece Ch. 1", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 100);
+    check("\xef\xbb\xbf" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Dune", "", "", -1, -1);
+    /* A name ending in a truncated UTF-8 sequence (E2 80, no third
+     * byte) must not read past the name: the tail drops. */
+    check("Series \xe2\x80", NULL, PICCO_LIB_KIND_MANGA,
+          "", "Series", "", "", -1, -1);
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));

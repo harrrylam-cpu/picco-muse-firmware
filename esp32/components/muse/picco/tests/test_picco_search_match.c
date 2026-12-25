@@ -161,6 +161,20 @@ int main(void)
                              "subtitle") == 2);
     CHECK(picco_search_match("Dune", "/x", "dune\xe2\x80\xa6"));
     CHECK(!picco_search_match("Dun\xe3\x80\x80" "e", "/x", "dune"));
+    /* Invisible blanks copied metadata carries — zero-width space /
+     * joiners (U+200B-U+200D), word joiner (U+2060), BOM (U+FEFF),
+     * soft hyphen (U+00AD) — are word breaks too: the spaced query
+     * must rank the exact title as a prefix, not a substring. */
+    CHECK(picco_search_score("One\xe2\x80\x8b" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("Vol One\xe2\x80\x8c" "Piece", "/x",
+                             "piece") == 2);
+    CHECK(picco_search_score("\xef\xbb\xbf" "Dune", "/x", "dune") == 3);
+    CHECK(picco_search_score("One\xe2\x81\xa0" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("Vol Dune\xc2\xad" "Messiah", "/x",
+                             "messiah") == 2);
+    CHECK(!picco_search_match("Dun\xe2\x80\x8b" "e", "/x", "dune"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

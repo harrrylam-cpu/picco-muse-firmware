@@ -440,15 +440,33 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         char *w = work;
         for (char *p = work; *p; p++) {
             if ((unsigned char)p[0] == 0xC2 &&
-                (unsigned char)p[1] == 0xA0) {
+                ((unsigned char)p[1] == 0xA0 ||
+                 (unsigned char)p[1] == 0xAD)) {
+                /* NBSP / soft hyphen U+00AD are blanks. */
                 *w++ = ' ';
                 p++;
             } else if ((unsigned char)p[0] == 0xE2 &&
+                       (unsigned char)p[1] == 0x80 && p[2] == '\0') {
+                break;      /* truncated sequence at the end: drop */
+            } else if ((unsigned char)p[0] == 0xE2 &&
                        (unsigned char)p[1] == 0x80 &&
-                       ((unsigned char)p[2] <= 0x8A ||
+                       (((unsigned char)p[2] >= 0x80 &&
+                         (unsigned char)p[2] <= 0x8D) ||
                         (unsigned char)p[2] == 0xAF)) {
                 /* Unicode spaces (thin space, narrow NBSP U+202F:
-                 * real metadata's blank) are spaces, like NBSP. */
+                 * real metadata's blank) and the invisible
+                 * zero-width space/joiners U+200B-U+200D are
+                 * spaces, like NBSP. The 0x80 floor matters: a
+                 * truncated E2 80 tail read past the name. */
+                *w++ = ' ';
+                p += 2;
+            } else if (((unsigned char)p[0] == 0xE2 &&
+                        (unsigned char)p[1] == 0x81 &&
+                        (unsigned char)p[2] == 0xA0) ||
+                       ((unsigned char)p[0] == 0xEF &&
+                        (unsigned char)p[1] == 0xBB &&
+                        (unsigned char)p[2] == 0xBF)) {
+                /* Word joiner U+2060 / BOM U+FEFF: invisible. */
                 *w++ = ' ';
                 p += 2;
             } else if (((unsigned char)p[0] == 0xE3 &&

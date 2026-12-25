@@ -34,14 +34,16 @@ static inline bool picco_search_is_sep(char c)
  * passes avail 2 and relies on the NUL: s[1] is read only when
  * s[0] is 0xC2, so it is a real byte or the terminator. */
 /* Third byte of a 3-byte Unicode separator (E2 80 xx): the
- * spaces U+2000-U+200A / U+202F narrow NBSP, the dashes
- * U+2010-U+2014 (hyphen through em dash, ebook metadata's
- * separator), curly double quotes U+201C/U+201D, bullet U+2022
- * and ellipsis U+2026 are word breaks like ASCII space/'-'.
- * (U+2018/U+2019 stay apostrophes, handled separately.) */
+ * spaces U+2000-U+200A / U+202F narrow NBSP, the invisible
+ * zero-width space/joiners U+200B-U+200D copied metadata carries,
+ * the dashes U+2010-U+2014 (hyphen through em dash, ebook
+ * metadata's separator), curly double quotes U+201C/U+201D,
+ * bullet U+2022 and ellipsis U+2026 are word breaks like ASCII
+ * space/'-'. (U+2018/U+2019 stay apostrophes, handled
+ * separately.) */
 static inline bool picco_search_unicode_sep_tail(unsigned char b)
 {
-    return (b >= 0x80 && b <= 0x8A) || b == 0xAF ||
+    return (b >= 0x80 && b <= 0x8D) || b == 0xAF ||
            (b >= 0x90 && b <= 0x94) || b == 0x9C || b == 0x9D ||
            b == 0xA2 || b == 0xA6;
 }
@@ -49,14 +51,24 @@ static inline bool picco_search_unicode_sep_tail(unsigned char b)
 static inline size_t picco_search_sep_len(const char *s, size_t avail)
 {
     if (picco_search_is_sep(s[0])) return 1;
-    /* NBSP U+00A0, guillemets U+00AB/U+00BB, middle dot U+00B7. */
+    /* NBSP U+00A0, guillemets U+00AB/U+00BB, soft hyphen U+00AD,
+     * middle dot U+00B7. */
     if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
         ((unsigned char)s[1] == 0xA0 || (unsigned char)s[1] == 0xAB ||
-         (unsigned char)s[1] == 0xBB || (unsigned char)s[1] == 0xB7))
+         (unsigned char)s[1] == 0xBB || (unsigned char)s[1] == 0xAD ||
+         (unsigned char)s[1] == 0xB7))
         return 2;
     if (avail >= 3 && (unsigned char)s[0] == 0xE2 &&
         (unsigned char)s[1] == 0x80 &&
         picco_search_unicode_sep_tail((unsigned char)s[2]))
+        return 3;
+    /* Word joiner U+2060 and BOM U+FEFF: invisible, never name
+     * text, so they break words like the zero-width space. */
+    if (avail >= 3 &&
+        (((unsigned char)s[0] == 0xE2 && (unsigned char)s[1] == 0x81 &&
+          (unsigned char)s[2] == 0xA0) ||
+         ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB &&
+          (unsigned char)s[2] == 0xBF)))
         return 3;
     /* Ideographic space U+3000 and katakana middle dot U+30FB,
      * Japanese metadata's word breaks. */
