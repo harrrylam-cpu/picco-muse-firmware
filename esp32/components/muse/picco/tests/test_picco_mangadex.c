@@ -397,6 +397,28 @@ int main(void)
     CHECK(picco_md_chapter_folder(&os[1], buf2, sizeof(buf2)));
     CHECK(strcmp(buf, buf2) != 0);
 
+    /* Long group credit + long title + volume must not push the
+     * oneshot/extra folder past the 96-char path buffer: the group
+     * credit shrinks to fit (the id prefix carries identity), so
+     * the download does not fail "Chapter path too long". */
+    f = mk("", "", 20, false);
+    memset(f.group, 'G', sizeof(f.group) - 1);
+    memset(f.title, 'T', sizeof(f.title) - 1);
+    memset(f.volume, 'V', sizeof(f.volume) - 1);
+    snprintf(f.id, sizeof(f.id), "aaaaaaaa-1111-2222");
+    CHECK(picco_md_chapter_path("Series", &f, path, sizeof(path)));
+    CHECK(strstr(path, "aaaaaaaa") != NULL);
+    CHECK(path[0] && path[strlen(path) - 1] == ']');
+    CHECK(strlen(path) + strlen("/1024.jpg.part") < 192);
+    f = mk("extra-long-name", "", 20, false);
+    memset(f.group, 'G', sizeof(f.group) - 1);
+    memset(f.title, 'T', sizeof(f.title) - 1);
+    memset(f.volume, 'V', sizeof(f.volume) - 1);
+    snprintf(f.id, sizeof(f.id), "bbbbbbbb-1111-2222");
+    CHECK(picco_md_chapter_path("Series", &f, path, sizeof(path)));
+    CHECK(strstr(path, "bbbbbbbb") != NULL);
+    CHECK(strlen(path) + strlen("/1024.jpg.part") < 192);
+
     /* Continuous numbering with mixed volume labels: no chapter
      * number repeats, so chapter order wins — an unlabelled later
      * chapter must not jump to the front (missing volume used to

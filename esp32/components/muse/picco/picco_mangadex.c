@@ -413,6 +413,42 @@ bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
         }
     }
 
+    /* A long group credit on a oneshot/extra (volume + title/id
+     * identity) can push the folder past the caller's 96-char
+     * buffer and fail the download outright. The credit is not
+     * identity — the id prefix is — so shrink only the credit to
+     * fit. Folders that already fit stay byte-identical, so
+     * downloaded chapters keep their place. */
+    if (has_group) {
+        size_t fixed = strlen(volpre) + strlen(chpart) +
+                       strlen(" (en) []");
+        if (fixed + strlen(group) >= cap) {
+            if (fixed + 1 >= cap) {
+                out[0] = '\0';
+                return false;
+            }
+            size_t keep = cap - 1 - fixed;
+            group[keep] = '\0';
+            /* Back off a UTF-8 sequence the cut split, and any
+             * trailing space/dot safe_name would have trimmed. */
+            size_t k = keep;
+            while (k > 0 && ((unsigned char)group[k - 1] & 0xC0) == 0x80 &&
+                   keep - k < 3)
+                k--;
+            if (k > 0) {
+                unsigned char lead = (unsigned char)group[k - 1];
+                size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                              : lead >= 0xC0 ? 2 : 1;
+                if (want > 1 && keep - (k - 1) < want) group[k - 1] = '\0';
+            } else if (((unsigned char)group[0] & 0xC0) == 0x80) {
+                group[0] = '\0';
+            }
+            size_t gl = strlen(group);
+            while (gl > 0 && (group[gl - 1] == ' ' || group[gl - 1] == '.'))
+                group[--gl] = '\0';
+            if (!group[0]) has_group = false;
+        }
+    }
     int w = has_group
                 ? snprintf(out, cap, "%s%s (en) [%s]", volpre, chpart, group)
                 : snprintf(out, cap, "%s%s (en)", volpre, chpart);
