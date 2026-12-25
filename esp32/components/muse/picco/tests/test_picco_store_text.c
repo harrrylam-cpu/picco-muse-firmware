@@ -180,6 +180,33 @@ int main(void)
     CHECK(PICCO_WX_DAILY_ROW2_DY + PICCO_WX_DAILY_BAR_H + 6 + 18
           <= PICCO_WX_DASHBOARD_DY);
 
+    /* Dash snark: Now:/Today: condition only. Every day row's
+     * ", rain N%" segment used to make clear/snow/fog days all
+     * read "Hood up", and rain later in the week counted too. */
+    CHECK(strstr(picco_weather_snark(
+        "Vancouver\nNow: 8C, Clear (feels 6C)\n"
+        "Today: 10C / 5C, Clear, rain 0%\n"
+        "Tomorrow: 9C / 4C, Light rain, rain 90%"), "sun?!") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: -2C, Snow\nToday: 0C / -4C, Snow, rain 80%"),
+        "snow") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 0C, Snow showers\nToday: 1C / -2C, Snow showers, rain 60%"),
+        "snow") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 4C, Fog\nToday: 7C / 3C, Fog, rain 20%"), "fog") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 8C, Light rain\nToday: 10C / 5C, Light rain, rain 70%"),
+        "Hood up") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 8C, Drizzle\nToday: 10C / 5C, Drizzle, rain 40%"),
+        "Hood up") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 8C, Cloudy\nToday: 10C / 5C, Cloudy, rain 10%"),
+        "grey") != NULL);
+    CHECK(strstr(picco_weather_snark(NULL), "grey") != NULL);
+    CHECK(strstr(picco_weather_snark(""), "grey") != NULL);
+
     /* Saved-copy claim is separate from the catalog/install job
      * gate: one holder at a time (a text fetch OR a cached load),
      * released claim can be retaken, double-claim refuses without

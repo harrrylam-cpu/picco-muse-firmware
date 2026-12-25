@@ -12046,17 +12046,10 @@ static void render_app(Screen &screen)
             }
             if (wlines < 1) wlines = 1;
             draw_page(18, top, g_w - 36, FONT_M16, wbuf, wlines, space);
-            const char *snark =
-                strstr(wbuf, "rain") || strstr(wbuf, "Rain") ||
-                strstr(wbuf, "Showers")
-                    ? "dash says: classic Vancouver. Hood up."
-                : strstr(wbuf, "Clear") || strstr(wbuf, "clear")
-                    ? "dash says: sun?! Take the Picco outside."
-                : strstr(wbuf, "snow") || strstr(wbuf, "Snow")
-                    ? "dash says: snow. Manga under a blanket wins."
-                : strstr(wbuf, "Fog")
-                    ? "dash says: fog. Very moody, very BC."
-                    : "dash says: grey again. Perfect reading weather.";
+            /* Now:/Today: condition only: wbuf's ", rain N%"
+             * segments made every day "Hood up" (see
+             * picco_weather_snark). */
+            const char *snark = picco_weather_snark(text);
             { int nl = 0; for (const char *q = wbuf; *q; q++) if (*q == '\n') nl++;
               if (nl <= 13) draw_text(18, wy - 22, FONT_M14, snark, Color::DarkGray); }
             if (nh >= 4) {

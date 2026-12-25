@@ -245,6 +245,62 @@ static inline bool picco_weather_preload_due(long long now,
     return now - mtime >= 2 * 3600;
 }
 
+/* Dash snark line for the Weather page, from the Now:/Today:
+ * condition words only. The old inline search scanned the whole
+ * forecast text, and every day row carries a ", rain N%" segment,
+ * so a clear day with rain 0% (and every snow/fog day) still got
+ * "classic Vancouver. Hood up." Rain later in the week also
+ * counted. Here "rain" followed by a number is the probability
+ * segment, not a condition; drizzle/showers/thunderstorm are wet
+ * too, and snow is checked before showers so "Snow showers"
+ * reads as snow. */
+static inline bool picco_weather_line_has(const char *p, size_t ln,
+                                          const char *word)
+{
+    size_t wn = strlen(word);
+    for (size_t i = 0; i + wn <= ln; i++) {
+        size_t k = 0;
+        while (k < wn && (p[i + k] | 0x20) == word[k]) k++;
+        if (k != wn) continue;
+        /* "rain 70%" is a probability, not falling rain. */
+        if (strcmp(word, "rain") == 0 && i + wn + 1 < ln &&
+            p[i + wn] == ' ' && p[i + wn + 1] >= '0' &&
+            p[i + wn + 1] <= '9')
+            continue;
+        return true;
+    }
+    return false;
+}
+static inline const char *picco_weather_snark(const char *text)
+{
+    bool wet = false, snow = false, fog = false, clear = false;
+    if (text) {
+        const char *p = text;
+        while (*p) {
+            const char *eol = strchr(p, '\n');
+            size_t ln = eol ? (size_t)(eol - p) : strlen(p);
+            if ((ln >= 4 && strncmp(p, "Now:", 4) == 0) ||
+                (ln >= 6 && strncmp(p, "Today:", 6) == 0)) {
+                if (picco_weather_line_has(p, ln, "snow")) snow = true;
+                if (picco_weather_line_has(p, ln, "rain") ||
+                    picco_weather_line_has(p, ln, "drizzle") ||
+                    picco_weather_line_has(p, ln, "showers") ||
+                    picco_weather_line_has(p, ln, "thunderstorm"))
+                    wet = true;
+                if (picco_weather_line_has(p, ln, "fog")) fog = true;
+                if (picco_weather_line_has(p, ln, "clear")) clear = true;
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+    if (snow) return "dash says: snow. Manga under a blanket wins.";
+    if (wet) return "dash says: classic Vancouver. Hood up.";
+    if (fog) return "dash says: fog. Very moody, very BC.";
+    if (clear) return "dash says: sun?! Take the Picco outside.";
+    return "dash says: grey again. Perfect reading weather.";
+}
+
 /* Weather graph stack offsets from the divider (wy). The hourly
  * range label used to sit under the graph at graph_bottom+6 =
  * wy+166 while the 14-day title drew at wy+172: 6px apart for a
