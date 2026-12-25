@@ -277,6 +277,23 @@ int main(void)
     CHECK(strncmp(path, "/sdcard/manga/", 14) == 0);
     CHECK(path[14 + 64] == '/'); /* exactly 64 series chars */
     CHECK(strlen(path) + strlen("/1024.jpg.part") < 192);
+    /* Distinct long series sharing the first 64 safe chars must not
+     * share a download folder (the second would resume/open the
+     * first series' pages); the same title stays deterministic, and
+     * a title that fits keeps its plain folder (checked above). */
+    char path2[192];
+    const char *arc1 =
+        "The Reincarnated Sage Who Mastered Every Spell in the "
+        "Kingdom - Arc One";
+    const char *arc2 =
+        "The Reincarnated Sage Who Mastered Every Spell in the "
+        "Kingdom - Arc Two";
+    CHECK(picco_md_chapter_path(arc1, &f, path, sizeof(path)));
+    CHECK(picco_md_chapter_path(arc2, &f, path2, sizeof(path2)));
+    CHECK(strcmp(path, path2) != 0);
+    CHECK(picco_md_chapter_path(arc1, &f, path2, sizeof(path2)));
+    CHECK(strcmp(path, path2) == 0);
+    CHECK(strlen(path) + strlen("/1024.jpg.part") < 192);
     CHECK(!picco_md_chapter_path("Gantz", &f, path, 20) && path[0] == '\0');
     CHECK(picco_md_chapter_path("", &f, path, sizeof(path)));
     CHECK(strncmp(path, "/sdcard/manga/Unknown/", 22) == 0);

@@ -507,9 +507,46 @@ bool picco_md_chapter_path(const char *series_title,
     out[0] = '\0';
     /* Series component capped: a 96-char title must not push the page
      * paths past the reader's 192-char buffers. safe_name keeps the
-     * cut UTF-8-clean and never returns ""/"."/"..". */
+     * cut UTF-8-clean and never returns ""/"."/"..". A title that
+     * actually truncates carries a short hash of the full title:
+     * two long series sharing the first 64 safe chars (sequels,
+     * arc splits) otherwise shared one folder, so the second
+     * series' download resumed/opened the first series' pages.
+     * Titles that fit stay byte-identical to the old folder. */
     char series[PICCO_MD_SERIES_COMPONENT_MAX + 1];
-    picco_md_safe_name(series_title, series, sizeof(series));
+    char full[128];
+    size_t fl = picco_md_safe_name(series_title, full, sizeof(full));
+    if (fl <= PICCO_MD_SERIES_COMPONENT_MAX) {
+        memcpy(series, full, fl + 1);
+    } else {
+        uint32_t h = 2166136261u; /* FNV-1a over the raw title */
+        for (const unsigned char *p =
+                 (const unsigned char *)(series_title ? series_title : "");
+             *p; p++)
+            h = (h ^ *p) * 16777619u;
+        size_t keep = PICCO_MD_SERIES_COMPONENT_MAX - 10; /* " ~xxxxxxxx" */
+        memcpy(series, full, keep);
+        series[keep] = '\0';
+        /* Back off a UTF-8 sequence the cut split, and any trailing
+         * space/dot safe_name would have trimmed. */
+        size_t k = keep;
+        while (k > 0 && ((unsigned char)series[k - 1] & 0xC0) == 0x80 &&
+               keep - k < 3)
+            k--;
+        if (k > 0) {
+            unsigned char lead = (unsigned char)series[k - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3
+                          : lead >= 0xC0 ? 2 : 1;
+            if (want > 1 && keep - (k - 1) < want) series[k - 1] = '\0';
+        } else if (((unsigned char)series[0] & 0xC0) == 0x80) {
+            series[0] = '\0';
+        }
+        size_t sl = strlen(series);
+        while (sl > 0 && (series[sl - 1] == ' ' || series[sl - 1] == '.'))
+            series[--sl] = '\0';
+        snprintf(series + sl, sizeof(series) - sl, " ~%08x",
+                 (unsigned)h);
+    }
     char folder[96];
     if (!picco_md_chapter_folder(ch, folder, sizeof(folder))) return false;
     int w = snprintf(out, cap, "/sdcard/manga/%s/%s", series, folder);
