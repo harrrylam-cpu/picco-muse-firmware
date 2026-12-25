@@ -166,6 +166,17 @@ int main(void)
     assert(picco_manga_jump_or_none(41, 41) == -1);
     assert(picco_manga_jump_or_none(41, 51) == 51);
     assert(picco_manga_jump_or_none(41, 31) == 31);
+    /* Render failure = unseen page (chapter must not finish over
+     * it), except OOM (transient, retry may show it) and bad index
+     * (no page was attempted). esp_err values: OK 0, FAIL -1,
+     * NO_MEM 0x101, INVALID_ARG 0x102, NOT_FOUND 0x105,
+     * NOT_SUPPORTED 0x106. */
+    assert(!picco_manga_render_unseen(0));
+    assert(picco_manga_render_unseen(-1));
+    assert(!picco_manga_render_unseen(0x101));
+    assert(!picco_manga_render_unseen(0x102));
+    assert(picco_manga_render_unseen(0x105));
+    assert(picco_manga_render_unseen(0x106));
     puts("manga_seek ok");
     return 0;
 }

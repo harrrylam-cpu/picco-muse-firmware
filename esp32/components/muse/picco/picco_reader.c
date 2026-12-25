@@ -2152,6 +2152,7 @@ esp_err_t picco_manga_show_page(int page_idx)
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = manga_page_gray(page_idx, gray);
+    if (picco_manga_render_unseen((int)err)) s_manga_truncated = true;
     if (err == ESP_OK) err = picco_eink_present_gray4(gray);
     free(gray);
     manga_unlock();
@@ -2246,7 +2247,13 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
         if (serr == ESP_ERR_NOT_SUPPORTED)
             serr = png_first ? picco_fmt_jpeg_file_bw1(path, bw1)
                              : picco_fmt_png_file_bw1(path, bw1);
-        if (serr != ESP_ERR_NOT_SUPPORTED) return serr;
+        if (serr != ESP_ERR_NOT_SUPPORTED) {
+            /* Fit render failed: page unseen, chapter must not
+             * finish over its placeholder (picco_manga_render_unseen). */
+            if (picco_manga_render_unseen((int)serr))
+                s_manga_truncated = true;
+            return serr;
+        }
     }
     uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
     int16_t *e0 = (int16_t *)heap_caps_calloc(482, sizeof(int16_t), MALLOC_CAP_SPIRAM);
@@ -2300,5 +2307,12 @@ static esp_err_t manga_render_locked_xy(int page_idx, uint8_t *bw1, int cx,
     free(gray);
     free(e0);
     free(e1);
+    /* Fit render failed: page unseen (a lone progressive JPEG
+     * placeholders here; open-time name+size checks called it
+     * renderable), so the chapter must not mark itself finished
+     * over it. Zoom-only failure proves nothing -- the fit retry
+     * may show the page -- so only fit renders mark. */
+    if (cx < 0 && picco_manga_render_unseen((int)err))
+        s_manga_truncated = true;
     return err;
 }

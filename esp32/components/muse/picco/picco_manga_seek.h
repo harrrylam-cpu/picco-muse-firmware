@@ -210,6 +210,21 @@ static inline void picco_manga_footer_name(char *out, size_t cap,
 }
 #endif
 
+/* A fit render that failed means the page was never seen: a lone
+ * progressive/CMYK JPEG (no converted twin for dedupe to sniff),
+ * a corrupt PNG, a vanished file. Name+size renderable checks at
+ * open cannot see those, so without this the chapter marked
+ * itself finished over a placeholder page and Delete-all-read
+ * could take it unseen. OOM is transient (the retry after
+ * dropping caches may show the page) and a bad index attempted
+ * no page, so neither counts. esp_err values, kept literal so
+ * this header stays host-pure: ESP_OK 0, ESP_ERR_NO_MEM 0x101,
+ * ESP_ERR_INVALID_ARG 0x102. */
+static inline bool picco_manga_render_unseen(int err)
+{
+    return err != 0 && err != 0x101 && err != 0x102;
+}
+
 /* Chapter jump that lands where Harry already is is no jump. */
 static inline int picco_manga_jump_or_none(int cur, int target)
 {
