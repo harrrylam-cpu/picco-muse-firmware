@@ -3516,6 +3516,16 @@ static void enter_page(HubPage p)
     s_quick = false;
     s_endcard = false;
     s_page = p;
+    if (p == HUB_LOCK) {
+        /* Returning to lock (Back from Settings/Sync opened over
+         * it via Control Center) starts a fresh idle window and
+         * drops any single-Power arm: both deadlines were set
+         * before the detour and used to fire on return, sleeping
+         * the device under the Back tap. */
+        s_lock_power_arm_us = 0;
+        s_lock_idle_until_us =
+            picco_lock_idle_deadline_us(esp_timer_get_time());
+    }
     apply_orientation();
     navigation_changed();
     request_draw();
@@ -15678,7 +15688,8 @@ static void draw_lock_dash_bubble(Screen &screen, int y)
 static void lock_idle_reset(void)
 {
     /* Idle on the lock page: back to sleep by itself (60 s). */
-    s_lock_idle_until_us = esp_timer_get_time() + 60000000LL;
+    s_lock_idle_until_us =
+        picco_lock_idle_deadline_us(esp_timer_get_time());
 }
 
 /* One panel's text from cached/local data only. */
@@ -16216,7 +16227,7 @@ static bool lock_tick(void)
 {
     int64_t now_us = esp_timer_get_time();
     /* Single Power on lock: sleep after the double-press window. */
-    if (s_lock_power_arm_us && now_us - s_lock_power_arm_us > 900000) {
+    if (picco_lock_power_sleep_due(s_lock_power_arm_us, now_us)) {
         s_lock_power_arm_us = 0;
         s_lock_edit = false;
         begin_sleep();
@@ -16224,8 +16235,8 @@ static bool lock_tick(void)
     }
     /* Idle on the lock page: back to sleep by itself (Harry).
      * Any tap/key resets the deadline in lock_action/apply_key. */
-    if (s_lock_idle_until_us && now_us >= s_lock_idle_until_us &&
-        !picco_ui_sleep_blocked()) {
+    if (picco_lock_idle_due(s_lock_idle_until_us, now_us,
+                            picco_ui_sleep_blocked())) {
         s_lock_idle_until_us = 0;
         s_lock_edit = false;
         begin_sleep();

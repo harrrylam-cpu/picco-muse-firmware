@@ -285,6 +285,21 @@ int main(void)
     CHECK(picco_lock_rebuild_due(1000000, 61000000, -1, -1));
     CHECK(picco_lock_rebuild_due(0, 1000, -1, -1));
 
+    /* Lock idle/power deadlines: entering lock re-arms a full
+     * 60 s idle window (a deadline set before a Settings/Sync
+     * detour must not sleep the device the moment Back returns
+     * to lock), a writer blocks the idle sleep, and a stale
+     * single-Power arm only fires inside its own window. */
+    CHECK(picco_lock_idle_deadline_us(1000000) == 61000000LL);
+    CHECK(!picco_lock_idle_due(61000000LL, 60999999LL, false));
+    CHECK(picco_lock_idle_due(61000000LL, 61000000LL, false));
+    CHECK(!picco_lock_idle_due(61000000LL, 999000000LL, true));
+    CHECK(!picco_lock_idle_due(0, 999000000LL, false));
+    CHECK(!picco_lock_power_sleep_due(0, 999000000LL));
+    CHECK(!picco_lock_power_sleep_due(1000000, 1900000));
+    CHECK(picco_lock_power_sleep_due(1000000, 1900001));
+    CHECK(!picco_lock_power_sleep_due(2000000, 1000000));
+
     /* Date-bound freshness: unset clock drops alerts/tides */
     CHECK(picco_lock_card_fresh(0, 0, 0));              /* keep-labelled */
     CHECK(!picco_lock_card_fresh(1800000000LL, 0, 36 * 3600));

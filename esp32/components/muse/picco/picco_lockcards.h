@@ -55,6 +55,22 @@ typedef struct {
 bool picco_lock_rebuild_due(int64_t built_us, int64_t now_us,
                             int minute, int shown_minute);
 
+/* Lock idle sleep: 60 s without a tap/key on the lock page.
+ * Entering lock (including Back from a Settings/Sync detour
+ * opened over it) re-arms a full window -- a deadline set
+ * before the detour used to fire the moment lock returned,
+ * sleeping the device under the Back tap. A running writer
+ * blocks the idle sleep; deadline 0 is disarmed. */
+int64_t picco_lock_idle_deadline_us(int64_t now_us);
+bool picco_lock_idle_due(int64_t deadline_us, int64_t now_us,
+                         bool blocked);
+
+/* Single Power on lock sleeps once the 900 ms double-press
+ * window passes with no second press. arm_us 0 is disarmed;
+ * a backwards clock never fires it. Leaving lock disarms it
+ * (enter_page), so a stale arm cannot sleep on return. */
+bool picco_lock_power_sleep_due(int64_t arm_us, int64_t now_us);
+
 /* Date-bound cards (alerts/tides): fresh enough to show?
  * max_age_s <= 0 means keep (labelled with its age). Otherwise
  * the epoch must be real and within max_age_s of a sane clock:

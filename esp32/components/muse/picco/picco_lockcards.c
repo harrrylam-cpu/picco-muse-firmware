@@ -13,6 +13,21 @@ bool picco_lock_rebuild_due(int64_t built_us, int64_t now_us,
     return now_us - built_us >= 60000000LL;
 }
 
+int64_t picco_lock_idle_deadline_us(int64_t now_us)
+{
+    return now_us + 60000000LL;
+}
+
+bool picco_lock_idle_due(int64_t deadline_us, int64_t now_us, bool blocked)
+{
+    return deadline_us > 0 && !blocked && now_us >= deadline_us;
+}
+
+bool picco_lock_power_sleep_due(int64_t arm_us, int64_t now_us)
+{
+    return arm_us > 0 && now_us > arm_us && now_us - arm_us > 900000LL;
+}
+
 bool picco_lock_card_fresh(int64_t epoch, int64_t now, int64_t max_age_s)
 {
     if (max_age_s <= 0) return true;
