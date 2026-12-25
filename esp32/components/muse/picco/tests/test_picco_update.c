@@ -71,6 +71,18 @@ int main(void)
     assert(!picco_update_url_ok("https://github.com/o/r/x.bin#frag", 256));
     assert(!picco_update_url_ok(NULL, 256));
     assert(!picco_update_url_ok("https://github.com/o/r/x.bin", 10));
+    /* Dot segments normalize off the named release onto another
+     * repo's asset; percent-encoding smuggles them back in. CI
+     * asset URLs are plain owner/repo/tag/file, dots only inside
+     * the file name. */
+    assert(picco_update_url_ok("https://github.com/o/r/releases/download/picco-latest/picco-firmware-abc1234.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/releases/download/picco-latest/../../other/repo/x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/./x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x.bin/..", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/%2e%2e/%2e%2e/other/x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x%2fy.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r//x.bin", 256));
+    assert(!picco_update_url_ok("https://github.com/o/r/x.bin/", 256));
 
     assert(picco_update_battery_blocks(false, 29, 3600, 30));
     assert(!picco_update_battery_blocks(false, 30, 3600, 30));

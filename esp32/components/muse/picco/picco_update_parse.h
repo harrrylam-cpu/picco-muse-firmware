@@ -133,7 +133,12 @@ static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, in
  * spaces/controls/backslashes/quotes to confuse the HTTP client or
  * smuggle a second request line, and no query/fragment - a release
  * asset URL needs neither, and both can redirect what is fetched
- * away from the path the manifest names. cap includes the NUL. */
+ * away from the path the manifest names. Dot segments walk the
+ * path the same way (".../picco-latest/../../other/repo/x.bin"
+ * normalizes off the named release), and percent-encoding only
+ * smuggles them back in ("%2e%2e", "%2f") - CI asset URLs are
+ * plain owner/repo/tag/file, so reject empty/dot segments and '%'
+ * outright. cap includes the NUL. */
 static inline bool picco_update_url_ok(const char *url, size_t cap)
 {
     if (!url || strlen(url) >= cap) return false;
@@ -141,8 +146,17 @@ static inline bool picco_update_url_ok(const char *url, size_t cap)
     for (const char *c = url; *c; ++c) {
         unsigned char ch = (unsigned char)*c;
         if (ch <= ' ' || ch == 0x7f || ch == '\\' || ch == '"' || ch == '<' ||
-            ch == '>' || ch == '?' || ch == '#')
+            ch == '>' || ch == '?' || ch == '#' || ch == '%')
             return false;
     }
-    return true;
+    const char *seg = url + 19;
+    for (;;) {
+        const char *slash = strchr(seg, '/');
+        size_t len = slash ? (size_t)(slash - seg) : strlen(seg);
+        if (len == 0) return false;                    /* "//" or trailing "/" */
+        if (len == 1 && seg[0] == '.') return false;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') return false;
+        if (!slash) return true;
+        seg = slash + 1;
+    }
 }
