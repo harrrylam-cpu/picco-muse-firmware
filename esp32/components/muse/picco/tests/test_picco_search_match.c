@@ -129,6 +129,38 @@ int main(void)
                              "one piece") == 3);
     CHECK(!picco_search_match("Berserk\xe2\x80\x94" "Ch", "/x",
                               "berserkx"));
+    /* Every ASCII punctuation is a word break, not just the common
+     * ones: typing "issue #1" / "dune ~" / "one | piece" must not
+     * return nothing against the plain spelling. */
+    CHECK(picco_search_match("Issue 1", "/x", "issue #1"));
+    CHECK(picco_search_match("Issue #1", "/x", "issue 1"));
+    CHECK(picco_search_score("Issue #1", "/x", "issue 1") == 3);
+    CHECK(picco_search_match("Dune", "/x", "dune ~"));
+    CHECK(picco_search_match("One Piece", "/x", "one | piece"));
+    CHECK(picco_search_match("Title Subtitle", "/x", "title~subtitle"));
+    CHECK(picco_search_score("Title ~Subtitle~", "/x",
+                             "title subtitle") == 3);
+    CHECK(!picco_search_match("Dune", "/x", "#~|"));
+    /* Ideographic space / katakana middle dot (Japanese metadata),
+     * curly double quotes, guillemets, middle dot, bullet and
+     * ellipsis are word breaks too: the exact title must rank as a
+     * prefix, not below substring matches. */
+    CHECK(picco_search_score("One\xe3\x80\x80" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("One\xe3\x83\xbb" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("\xe2\x80\x9c" "Dune\xe2\x80\x9d", "/x",
+                             "dune") == 3);
+    CHECK(picco_search_score("\xc2\xab" "Dune\xc2\xbb", "/x",
+                             "dune") == 3);
+    CHECK(picco_search_score("Vol Title\xc2\xb7Subtitle", "/x",
+                             "subtitle") == 2);
+    CHECK(picco_search_score("Vol Title\xe2\x80\xa2Subtitle", "/x",
+                             "subtitle") == 2);
+    CHECK(picco_search_score("Vol Title\xe2\x80\xa6Subtitle", "/x",
+                             "subtitle") == 2);
+    CHECK(picco_search_match("Dune", "/x", "dune\xe2\x80\xa6"));
+    CHECK(!picco_search_match("Dun\xe3\x80\x80" "e", "/x", "dune"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

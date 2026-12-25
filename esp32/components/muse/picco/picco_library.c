@@ -451,6 +451,17 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                  * real metadata's blank) are spaces, like NBSP. */
                 *w++ = ' ';
                 p += 2;
+            } else if (((unsigned char)p[0] == 0xE3 &&
+                        (unsigned char)p[1] == 0x80 &&
+                        (unsigned char)p[2] == 0x80) ||
+                       ((unsigned char)p[0] == 0xE3 &&
+                        (unsigned char)p[1] == 0x83 &&
+                        (unsigned char)p[2] == 0xBB)) {
+                /* Ideographic space U+3000 / katakana middle dot
+                 * U+30FB (Japanese metadata) are blanks too:
+                 * "Author　-　Title" splits like the spaced form. */
+                *w++ = ' ';
+                p += 2;
             } else if ((unsigned char)p[0] == 0xE2 &&
                        (unsigned char)p[1] == 0x80 &&
                        (unsigned char)p[2] >= 0x90 &&
@@ -800,19 +811,20 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
          * same folds search applies, so "Pokemon"/"Pok\xc3\xa9mon"
          * folders from different sources group as one series
          * instead of splitting in two. */
-        if (c == 0xC2 && (unsigned char)p[1] == 0xA0) {
-            pending_space = true;   /* NBSP is a blank, not a letter */
-            p++;
-            continue;
-        }
-        if (c == 0xE2 && (unsigned char)p[1] == 0x80 &&
-            picco_search_unicode_sep_tail((unsigned char)p[2])) {
-            /* Unicode space / en-em dash: a separator like ASCII
-             * space/'-', so a raw folder name keyed here groups
-             * with its hyphen/space spelling instead of splitting. */
-            pending_space = true;
-            p += 2;
-            continue;
+        if (c >= 0x80) {
+            /* Every Unicode separator search knows (NBSP, en/em
+             * dash, curly quotes, ideographic space, ...): a word
+             * break like ASCII space/'-', so a raw folder name
+             * keyed here groups with its hyphen/space spelling
+             * instead of splitting. ASCII separators fall through
+             * to the pending_space else below; the apostrophe
+             * check after this must still see ASCII '\''. */
+            size_t sl = picco_search_sep_len(p, 3);
+            if (sl) {
+                pending_space = true;
+                p += sl - 1;
+                continue;
+            }
         }
         if (picco_search_combining(p, 2)) {
             p++;                    /* decomposed accent: no key byte */

@@ -16,12 +16,16 @@ static inline bool picco_search_is_sep(char c)
     /* Punctuation in filenames/titles is a word break too:
      * "vol.01", "Re:Zero" and "manga/one" must match the spaced
      * forms Harry types (and vice versa). */
+    /* All ASCII punctuation: a typed "#1", "~" or "|" token must
+     * not make the whole search return nothing. */
     return c == ' ' || c == '_' || c == '-' || c == '\t' ||
            c == '.' || c == ':' || c == ';' || c == ',' ||
            c == '(' || c == ')' || c == '[' || c == ']' ||
            c == '/' || c == '\\' || c == '\'' || c == '&' ||
            c == '!' || c == '?' || c == '"' || c == '+' ||
-           c == '{' || c == '}' || c == '<' || c == '>' || c == '=';
+           c == '{' || c == '}' || c == '<' || c == '>' || c == '=' ||
+           c == '#' || c == '$' || c == '%' || c == '*' || c == '@' ||
+           c == '^' || c == '`' || c == '|' || c == '~';
 }
 
 /* Separator length at s[0..avail): 1 for an ASCII separator, 2
@@ -30,24 +34,37 @@ static inline bool picco_search_is_sep(char c)
  * passes avail 2 and relies on the NUL: s[1] is read only when
  * s[0] is 0xC2, so it is a real byte or the terminator. */
 /* Third byte of a 3-byte Unicode separator (E2 80 xx): the
- * spaces U+2000-U+200A / U+202F narrow NBSP and the dashes
+ * spaces U+2000-U+200A / U+202F narrow NBSP, the dashes
  * U+2010-U+2014 (hyphen through em dash, ebook metadata's
- * separator) are word breaks like ASCII space/'-'. */
+ * separator), curly double quotes U+201C/U+201D, bullet U+2022
+ * and ellipsis U+2026 are word breaks like ASCII space/'-'.
+ * (U+2018/U+2019 stay apostrophes, handled separately.) */
 static inline bool picco_search_unicode_sep_tail(unsigned char b)
 {
     return (b >= 0x80 && b <= 0x8A) || b == 0xAF ||
-           (b >= 0x90 && b <= 0x94);
+           (b >= 0x90 && b <= 0x94) || b == 0x9C || b == 0x9D ||
+           b == 0xA2 || b == 0xA6;
 }
 
 static inline size_t picco_search_sep_len(const char *s, size_t avail)
 {
     if (picco_search_is_sep(s[0])) return 1;
+    /* NBSP U+00A0, guillemets U+00AB/U+00BB, middle dot U+00B7. */
     if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
-        (unsigned char)s[1] == 0xA0)
+        ((unsigned char)s[1] == 0xA0 || (unsigned char)s[1] == 0xAB ||
+         (unsigned char)s[1] == 0xBB || (unsigned char)s[1] == 0xB7))
         return 2;
     if (avail >= 3 && (unsigned char)s[0] == 0xE2 &&
         (unsigned char)s[1] == 0x80 &&
         picco_search_unicode_sep_tail((unsigned char)s[2]))
+        return 3;
+    /* Ideographic space U+3000 and katakana middle dot U+30FB,
+     * Japanese metadata's word breaks. */
+    if (avail >= 3 &&
+        (((unsigned char)s[0] == 0xE3 && (unsigned char)s[1] == 0x80 &&
+          (unsigned char)s[2] == 0x80) ||
+         ((unsigned char)s[0] == 0xE3 && (unsigned char)s[1] == 0x83 &&
+          (unsigned char)s[2] == 0xBB)))
         return 3;
     return 0;
 }
@@ -62,20 +79,20 @@ static inline void picco_search_token_trim(const char **tok, size_t *tlen)
         *tlen -= n;
     }
     while (*tlen > 0) {
-        if (picco_search_is_sep((*tok)[*tlen - 1]))
-            (*tlen)--;
-        else if (*tlen >= 2 &&
-                 (unsigned char)(*tok)[*tlen - 2] == 0xC2 &&
-                 (unsigned char)(*tok)[*tlen - 1] == 0xA0)
-            *tlen -= 2;
-        else if (*tlen >= 3 &&
-                 (unsigned char)(*tok)[*tlen - 3] == 0xE2 &&
-                 (unsigned char)(*tok)[*tlen - 2] == 0x80 &&
-                 picco_search_unicode_sep_tail(
-                     (unsigned char)(*tok)[*tlen - 1]))
-            *tlen -= 3;
-        else
-            break;
+        /* Longest separator ending the token, if any. The byte
+         * patterns are exact UTF-8 sequences, so a match at the
+         * tail is that separator, never part of a longer char. */
+        size_t cut = 0;
+        for (size_t len = 3; len >= 1; len--) {
+            if (*tlen >= len &&
+                picco_search_sep_len(*tok + *tlen - len, len) == len) {
+                cut = len;
+                break;
+            }
+            if (len == 1) break;
+        }
+        if (!cut) break;
+        *tlen -= cut;
     }
 }
 
@@ -304,15 +321,11 @@ static inline bool picco_search_word_start(const char *hay,
     picco_search_token_trim(&tok, &tlen);
     if (tlen == 0) return false;
     for (const char *h = hay; *h; h++) {
-        bool after_nbsp = h - hay >= 2 &&
-                          (unsigned char)h[-2] == 0xC2 &&
-                          (unsigned char)h[-1] == 0xA0;
-        bool after_unicode_sep =
-            h - hay >= 3 && (unsigned char)h[-3] == 0xE2 &&
-            (unsigned char)h[-2] == 0x80 &&
-            picco_search_unicode_sep_tail((unsigned char)h[-1]);
-        if (h != hay && !picco_search_is_sep(h[-1]) && !after_nbsp &&
-            !after_unicode_sep)
+        bool after_sep = false;
+        for (size_t len = 1; len <= 3 && !after_sep; len++)
+            after_sep = h - hay >= (long)len &&
+                        picco_search_sep_len(h - len, len) == len;
+        if (h != hay && !after_sep)
             continue;
         if (picco_search_match_at(h, tok, tlen, true) >= 0) return true;
     }

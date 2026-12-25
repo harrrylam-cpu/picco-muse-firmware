@@ -245,6 +245,19 @@ int main(void)
           "", "Pride and Prejudice", "Jane Austen", "", -1, -1);
     check("One\xe2\x80\xaf" "Piece Ch. 1", NULL,
           PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
+    /* Ideographic space / katakana dot / curly quotes group with
+     * the spaced/plain spelling, as in search. */
+    CHECK(picco_lib_series_id("One\xe3\x80\x80" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("One\xe3\x83\xbb" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xe2\x80\x9c" "Dune\xe2\x80\x9d") ==
+          picco_lib_series_id("Dune"));
+    check("Jane Austen\xe3\x80\x80-\xe3\x80\x80"
+          "Pride and Prejudice.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Pride and Prejudice", "Jane Austen", "", -1, -1);
+    check("One\xe3\x80\x80" "Piece - 001", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 100);
     /* Folding must not merge different series. */
     CHECK(picco_lib_series_id("Caf\xc3\xa9") !=
           picco_lib_series_id("Cafes"));
