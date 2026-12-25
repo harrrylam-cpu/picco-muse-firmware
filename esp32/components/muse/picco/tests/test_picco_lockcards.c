@@ -185,6 +185,28 @@ int main(void)
         out, sizeof(out)));
     CHECK(strcmp(out, "Vancouver council approves housing plan today") == 0);
 
+    /* Invisible blanks (NBSP from web headlines, ZWSP/BOM from
+     * editors) drew tofu on the card; a ZWSP-only note counted as
+     * readable. NBSP reads as a space, the rest drop. */
+    CHECK(!picco_lock_clean_note("\xe2\x80\x8b", out, sizeof(out)));
+    CHECK(!picco_lock_clean_note("\xc2\xa0\xef\xbb\xbf", out, sizeof(out)));
+    CHECK(picco_lock_clean_note("Hello\xc2\xa0world\xe2\x80\x8b!",
+                                out, sizeof(out)));
+    CHECK(strcmp(out, "Hello world!") == 0);
+    CHECK(picco_lock_clean_note("\xef\xbb\xbfNote text here",
+                                out, sizeof(out)));
+    CHECK(strcmp(out, "Note text here") == 0);
+    CHECK(picco_lock_headline(
+        "Big\xc2\xa0story breaks today in town\n- Details\n",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Big story breaks today in town") == 0);
+    CHECK(picco_lock_news_name("2026-12-25_Big\xc2\xa0story_breaks_today.txt",
+                               out, sizeof(out)));
+    CHECK(strcmp(out, "Big story breaks today") == 0);
+    picco_lock_dash_line(out, sizeof(out), 3, "Big\xe2\x80\x8bstory",
+                         80, false, false, -1, NULL, 0);
+    CHECK(strcmp(out, "3 unread. First: Bigstory") == 0);
+
     /* OPTIONS headline is content, not the marker block. */
     CHECK(picco_lock_headline(
         "OPTIONS trading surges on the coast today\n- Volume doubled\n"

@@ -85,6 +85,7 @@ void picco_lock_utf8_trim(char *s)
 }
 
 static void utf8_sanitize(char *s);   /* defined with clean_line */
+static void invisible_sanitize(char *s);
 
 bool picco_lock_clean_note(const char *src, char *out, size_t cap)
 {
@@ -104,6 +105,7 @@ bool picco_lock_clean_note(const char *src, char *out, size_t cap)
      * cut included) instead of truncating the note there; then
      * re-collapse the spaces that blanking may have doubled. */
     utf8_sanitize(out);
+    invisible_sanitize(out);
     n = 0;
     last_space = true;
     for (size_t i = 0; out[i]; i++) {
@@ -274,6 +276,37 @@ static void utf8_sanitize(char *s)
     }
 }
 
+/* Invisible blanks synced/generated text carries (web headlines
+ * love NBSP, editors insert ZWSP/BOM): the card font has no glyph
+ * for them, so they drew tofu, and a ZWSP-only note counted as
+ * readable. NBSP/narrow NBSP become a space; ZWSP, BOM, word
+ * joiner and soft hyphen drop. ZWNJ/ZWJ stay (script joining).
+ * Run after utf8_sanitize, so sequences here are valid UTF-8. */
+static void invisible_sanitize(char *s)
+{
+    size_t r = 0, w = 0;
+    while (s[r]) {
+        unsigned char a = (unsigned char)s[r];
+        unsigned char b = (unsigned char)s[r + 1];
+        if (a == 0xC2 && b == 0xA0) { s[w++] = ' '; r += 2; continue; }
+        if (a == 0xC2 && b == 0xAD) { r += 2; continue; }
+        if (a == 0xE2 && b == 0x80 && (unsigned char)s[r + 2] == 0x8B) {
+            r += 3; continue;
+        }
+        if (a == 0xE2 && b == 0x80 && (unsigned char)s[r + 2] == 0xAF) {
+            s[w++] = ' '; r += 3; continue;
+        }
+        if (a == 0xE2 && b == 0x81 && (unsigned char)s[r + 2] == 0xA0) {
+            r += 3; continue;
+        }
+        if (a == 0xEF && b == 0xBB && (unsigned char)s[r + 2] == 0xBF) {
+            r += 3; continue;
+        }
+        s[w++] = s[r++];
+    }
+    s[w] = '\0';
+}
+
 /* Copy one line of src (up to cap-1), trimming spaces, markdown
  * heading marks and wrapping asterisks. Returns the line length. */
 static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
@@ -303,14 +336,18 @@ static size_t clean_line(const char *src, size_t len, char *out, size_t cap)
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
     utf8_sanitize(out);
-    n = strlen(out);
-    while (n && out[n - 1] == ' ') out[--n] = '\0';
-    size_t lead = 0;
-    while (out[lead] == ' ') lead++;
-    if (lead) {
-        memmove(out, out + lead, n - lead + 1);
-        n -= lead;
+    invisible_sanitize(out);
+    /* Collapse the spaces blanking/NBSP may have doubled or led
+     * with, so the headline never starts or gaps with blanks. */
+    n = 0;
+    bool last_space = true;
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == ' ' && last_space) continue;
+        out[n++] = out[i];
+        last_space = out[i] == ' ';
     }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
     /* A truncated headline should not end mid-word if it can help it. */
     if (truncated) {
         char *sp = strrchr(out, ' ');
@@ -433,8 +470,18 @@ bool picco_lock_news_name(const char *filename, char *out, size_t cap)
     /* A non-UTF-8 filename byte (OEM-codepage copy over USB) is
      * tofu on the card; blank it and keep the rest of the name. */
     utf8_sanitize(out);
-    n = strlen(out);
-    while (n && out[n - 1] == ' ') out[--n] = '\0';
+    invisible_sanitize(out);
+    /* Blanking an invalid/invisible byte can leave leading or
+     * doubled spaces; collapse like the other card text. */
+    n = 0;
+    last_space = true;
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == ' ' && last_space) continue;
+        out[n++] = out[i];
+        last_space = out[i] == ' ';
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = '\0';
     return n >= 8;
 }
 
@@ -504,6 +551,7 @@ void picco_lock_dash_line(char *out, size_t cap, int unread,
     for (size_t i = 0; out[i]; i++)
         if ((unsigned char)out[i] < 0x20 || out[i] == 0x7f) out[i] = ' ';
     utf8_sanitize(out);
+    invisible_sanitize(out);
     size_t n = 0;
     bool last_space = false;
     for (size_t i = 0; out[i]; i++) {
