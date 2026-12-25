@@ -1725,7 +1725,12 @@ function weatherText_(p) {
     /* Machine lines for the Picco graphs (hidden from text):
      * next 24h temps + precip probability, 14-day hi/lo, UV. */
     try {
-      const nowH = new Date().getHours();
+      /* hourly[0] is 00:00 at the forecast location (timezone=auto),
+       * so index from w.current.time (location-local), not the
+       * script timezone's hour: a script set to another zone shifted
+       * the whole 24h graph by the zone difference. */
+      let nowH = parseInt(String(c.time || '').slice(11, 13), 10);
+      if (!(nowH >= 0 && nowH < 24)) nowH = new Date().getHours();
       const ht = [], hp = [];
       for (let i = nowH; i < Math.min(nowH + 24, w.hourly.temperature_2m.length); i++) {
         /* Math.round(null) invents a 0C graph point. Truncate at
