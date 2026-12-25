@@ -299,6 +299,8 @@ int main(void)
     assert(picco_cbz_page_renderable("ch/001.jpg", 8, 0, 100, 200));
     assert(picco_cbz_page_renderable("001.JPEG", 0, 0, 200, 200));
     assert(picco_cbz_page_renderable("001.png", 8, 0, 100, 200));
+    assert(picco_cbz_page_renderable("001.jfif", 8, 0, 100, 200));  /* JPEG alias */
+    assert(picco_cbz_page_renderable("001.JPE", 8, 0, 100, 200));
     assert(!picco_cbz_page_renderable("001.webp", 8, 0, 100, 200));
     assert(!picco_cbz_page_renderable("001.bmp", 8, 0, 100, 200));
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 100, 8u * 1024u * 1024u + 1u));
@@ -317,6 +319,9 @@ int main(void)
      * means unseen pages, so it must not mark itself finished. */
     assert(picco_folder_page_renderable("001.jpg", 200000));
     assert(picco_folder_page_renderable("001.JPEG", 8u * 1024u * 1024u));
+    assert(picco_folder_page_renderable("001.jfif", 200000));  /* JPEG alias */
+    assert(picco_folder_page_renderable("001.jpe", 200000));
+    assert(!picco_folder_page_renderable("001.jfif", 8u * 1024u * 1024u + 1u));
     assert(!picco_folder_page_renderable("001.jpg", 0));
     assert(!picco_folder_page_renderable("001.jpg", 2));
     assert(!picco_folder_page_renderable("001.jpg", 8u * 1024u * 1024u + 1u));
@@ -594,6 +599,8 @@ int main(void)
     assert(picco_manga_page_ext("010.TIFF"));
     assert(picco_manga_page_ext("011.heic"));
     assert(picco_manga_page_ext("012.heif"));
+    assert(picco_manga_page_ext("013.jfif"));   /* JPEG aliases: a pack */
+    assert(picco_manga_page_ext("014.JPE"));    /* of these scanned to 0 */
     assert(picco_manga_page_ext("ch.01/013.jpg"));   /* basename ext */
     assert(!picco_manga_page_ext("notes.txt"));
     assert(!picco_manga_page_ext("001.jpg.txt"));
@@ -619,6 +626,8 @@ int main(void)
     assert(picco_cbz_is_image_name("010.heic"));
     assert(picco_cbz_is_image_name("011.heif"));
     assert(picco_cbz_is_image_name("012.raw"));
+    assert(picco_cbz_is_image_name("013.jfif"));
+    assert(picco_cbz_is_image_name("ch/014.jpe"));
     assert(!picco_cbz_is_image_name("ComicInfo.xml"));
     assert(!picco_cbz_is_image_name("__MACOSX/._001.jpg"));
     assert(!picco_cbz_is_image_name(".hidden.jpg"));

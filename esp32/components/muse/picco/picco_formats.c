@@ -1262,6 +1262,7 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
             matched = true;
             if (strncasecmp(s->man[m].type, "image/", 6) == 0 ||
                 has_ext(s->man[m].href, ".jpg") || has_ext(s->man[m].href, ".jpeg") ||
+                has_ext(s->man[m].href, ".jfif") || has_ext(s->man[m].href, ".jpe") ||
                 has_ext(s->man[m].href, ".png")) {
                 /* Fixed-layout (manga) EPUB: the spine item IS the page. */
                 strlcpy(t.chap_dir, s->opf_dir, sizeof(t.chap_dir));
@@ -3393,7 +3394,9 @@ esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)
 {
     if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
     const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
-    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") || has_ext(e->name, ".png"))) {
+    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") ||
+        has_ext(e->name, ".jfif") || has_ext(e->name, ".jpe") ||
+        has_ext(e->name, ".png"))) {
         memset(gray, 0xFF, (size_t)W * H);
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -3409,7 +3412,9 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
 {
     if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
     const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
-    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") || has_ext(e->name, ".png"))) {
+    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") ||
+        has_ext(e->name, ".jfif") || has_ext(e->name, ".jpe") ||
+        has_ext(e->name, ".png"))) {
         ESP_LOGW(TAG, "unsupported page format (convert to JPEG or PNG): %s", e->name);
         memset(gray, 0xFF, PAGE_W * PAGE_H);
         return ESP_ERR_NOT_SUPPORTED;
@@ -3523,7 +3528,7 @@ static uint8_t *epub_cover_jpeg(const char *path, size_t *out_len, bool *oom)
             tag_attr(it, ie, "media-type", type, sizeof(type));
             /* An SVG/WebP cover can't decode: don't let it block the
              * fallback scan for a JPEG/PNG cover behind it. */
-            if (!(has_ext(h, ".jpg") || has_ext(h, ".jpeg") || has_ext(h, ".png")))
+            if (!(has_ext(h, ".jpg") || has_ext(h, ".jpeg") || has_ext(h, ".jfif") || has_ext(h, ".jpe") || has_ext(h, ".png")))
                 continue;
             bool designated = (cover_id[0] && strcmp(id, cover_id) == 0) ||
                               strstr(props, "cover-image") != NULL;
@@ -3582,7 +3587,7 @@ static uint8_t *cbz_first_jpeg(const char *path, size_t *out_len, bool *oom)
         const char *name = z.ents[i].name;
         if (!is_image_name(name) || z.ents[i].usize > 8u * 1024u * 1024u)
             continue;
-        if (!(has_ext(name, ".jpg") || has_ext(name, ".jpeg") || has_ext(name, ".png")))
+        if (!(has_ext(name, ".jpg") || has_ext(name, ".jpeg") || has_ext(name, ".jfif") || has_ext(name, ".jpe") || has_ext(name, ".png")))
             continue;
         int pos = n;
         while (pos > 0 && natural_cmp(name, z.ents[cand[pos - 1]].name) < 0)
@@ -3673,7 +3678,7 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth, bool
             cover_cand_add(c->dirs, &c->n_dirs, 4, e->d_name);
             continue;
         }
-        if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg") || has_ext(e->d_name, ".png"))) continue;
+        if (!(has_ext(e->d_name, ".jpg") || has_ext(e->d_name, ".jpeg") || has_ext(e->d_name, ".jfif") || has_ext(e->d_name, ".jpe") || has_ext(e->d_name, ".png"))) continue;
         cover_cand_add(c->images, &c->n_images, 8, e->d_name);
     }
     closedir(d);
@@ -3823,7 +3828,7 @@ static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, i
     if (is_dir) jpg = dir_first_jpeg(path, &len, 0, &extract_oom);
     else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len, &extract_oom);
     else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len, &extract_oom);
-    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len, &extract_oom);
+    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".jfif") || has_ext(path, ".jpe") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len, &extract_oom);
     if (!jpg) {
         /* Extraction OOM is transient: no 15-min negative cache
          * (same policy as decode OOM below). Only a source that

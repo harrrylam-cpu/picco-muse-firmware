@@ -3543,9 +3543,11 @@ static bool dir_has_pages(const char *path)
         if (picco_lib_cover_art(e->d_name)) continue;
         size_t nl = strlen(e->d_name);
         if (nl > 4 && (strcasecmp(e->d_name + nl - 4, ".jpg") == 0 ||
+                       strcasecmp(e->d_name + nl - 4, ".jpe") == 0 ||
                        strcasecmp(e->d_name + nl - 4, ".png") == 0 ||
                        strcasecmp(e->d_name + nl - 4, ".bmp") == 0 ||
-                       (nl > 5 && strcasecmp(e->d_name + nl - 5, ".jpeg") == 0))) {
+                       (nl > 5 && (strcasecmp(e->d_name + nl - 5, ".jpeg") == 0 ||
+                                   strcasecmp(e->d_name + nl - 5, ".jfif") == 0)))) {
             found = true;
             break;
         }
@@ -14340,6 +14342,7 @@ static void name_without_ext(const char *name, char *out, size_t cap)
     static const char *const exts[] = {
         ".epub", ".cbz", ".cbr", ".pdf", ".txt", ".md", ".zip",
         ".mobi", ".azw3", ".azw", ".fb2", ".json", ".jpg", ".jpeg",
+        ".jfif", ".jpe",
         ".png", ".webp", ".gif", ".bmp", ".html", ".htm",
     };
     strlcpy(out, name, cap);

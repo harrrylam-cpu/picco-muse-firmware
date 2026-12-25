@@ -230,6 +230,7 @@ static bool is_page_image(const char *name, size_t len)
      * counts while listing on the shelf, and under-counted mixed
      * chapters. */
     return has_ext(name, len, ".jpg") || has_ext(name, len, ".jpeg") ||
+           has_ext(name, len, ".jfif") || has_ext(name, len, ".jpe") ||
            has_ext(name, len, ".png") ||
            has_ext(name, len, ".bmp") || has_ext(name, len, ".raw") ||
            has_ext(name, len, ".webp") || has_ext(name, len, ".gif") ||

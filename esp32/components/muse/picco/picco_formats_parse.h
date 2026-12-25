@@ -568,7 +568,8 @@ static inline bool picco_manga_page_ext(const char *name)
         ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
     ext[el] = '\0';
-    static const char *exts[] = {".jpg", ".jpeg", ".png", ".bmp", ".raw",
+    static const char *exts[] = {".jpg", ".jpeg", ".jfif", ".jpe",
+                                 ".png", ".bmp", ".raw",
                                  ".webp", ".avif", ".gif", ".tif", ".tiff",
                                  ".heic", ".heif"};
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
@@ -628,7 +629,8 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
         ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
     ext[el] = '\0';
-    if (strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") && strcmp(ext, ".png"))
+    if (strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") &&
+        strcmp(ext, ".jfif") && strcmp(ext, ".jpe") && strcmp(ext, ".png"))
         return false;
     if (method != 0 && method != 8) return false;
     if (flags & 0x1) return false;   /* encrypted */
@@ -662,7 +664,8 @@ static inline bool picco_folder_page_renderable(const char *name,
         ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
     ext[el] = '\0';
-    if (!strcmp(ext, ".jpg") || !strcmp(ext, ".jpeg"))
+    if (!strcmp(ext, ".jpg") || !strcmp(ext, ".jpeg") ||
+        !strcmp(ext, ".jfif") || !strcmp(ext, ".jpe"))
         return size >= 3 && size <= 8u * 1024u * 1024u;
     if (!strcmp(ext, ".png")) return size >= 33;
     if (!strcmp(ext, ".bmp")) return size >= 54;

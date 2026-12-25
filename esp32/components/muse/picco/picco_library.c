@@ -960,7 +960,8 @@ bool picco_lib_listable(const char *name, bool is_dir)
     if (!dot || dot == name) return true;   /* extensionless: keep */
     static const char *const junk_exts[] = {
         /* art / pages (a chapter folder is the unit, not its pages) */
-        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".raw",
+        ".jpg", ".jpeg", ".jfif", ".jpe", ".png", ".bmp", ".gif",
+        ".webp", ".raw",
         ".tiff", ".tif", ".avif", ".heic", ".heif", ".svg",
         ".lnk", ".url",
         /* metadata sidecars */
