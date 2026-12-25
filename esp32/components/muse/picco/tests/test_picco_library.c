@@ -61,6 +61,27 @@ int main(void)
           "Series", "", "", "", -1, 200);
     check("001 - Title", "Some Series", PICCO_LIB_KIND_MANGA,
           "Some Series", "Title", "", "", -1, 100);
+    /* "Series - 001 - Title": dash-number-dash is a chapter with a
+     * title, not one long title with no series/chapter grouping. */
+    check("Series - 001 - The Beginning.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "The Beginning", "", "", -1, 100);
+    check("Series - 10.5 - Side Title.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "Side Title", "", "", -1, 1050);
+    check("[Group] Series - 002 - Next.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "Next", "", "Group", -1, 200);
+    /* A year between dashes is title text, not a chapter. */
+    check("Series - 1984 - A Retrospective.cbz", NULL,
+          PICCO_LIB_KIND_MANGA,
+          "", "Series - 1984 - A Retrospective", "", "", -1, -1);
+    /* "(Series, Book 2)" / "(Series Book 2)": series + book number,
+     * not the author (Calibre/Amazon filename style). */
+    check("Author - Title (Series, Book 2).epub", NULL,
+          PICCO_LIB_KIND_BOOK,
+          "Series", "Title", "Author", "", -1, 200);
+    check("Title (Series Book 2).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "Series", "Title", "", "", -1, 200);
+    check("Title (Series, Book 2.5).epub", NULL, PICCO_LIB_KIND_BOOK,
+          "Series", "Title", "", "", -1, 250);
     check("Author - Title (Series #2).epub", NULL, PICCO_LIB_KIND_BOOK,
           "Series", "Title", "Author", "", -1, 200);
     /* Space after '#': common book/manga filename style; used to

@@ -215,6 +215,29 @@ static bool is_year(const char *s)
     return true;
 }
 
+/* "(Series, Book 2)" / "(Series Book 2.5)": on a hit, records the
+ * series and book number in out and returns true. The number must
+ * end the tag, so "(The Book 2 Club)"-style author/title text and
+ * "(Book 2)" alone (no series) do not match. */
+static bool book_tag_series(char *inner, picco_lib_parsed_t *out)
+{
+    size_t len = strlen(inner);
+    for (size_t i = 1; i + 6 < len; i++) {
+        if (!ci_equal_n(inner + i, " book ", 6)) continue;
+        int32_t val;
+        size_t used = parse_number_x100(inner + i + 6, &val);
+        if (!used || inner[i + 6 + used] != '\0') continue;
+        inner[i] = '\0';
+        clean(inner);
+        if (!inner[0]) return false;
+        if (!out->series[0])
+            copy_str(out->series, sizeof(out->series), inner);
+        if (out->chapter_x100 < 0) out->chapter_x100 = val;
+        return true;
+    }
+    return false;
+}
+
 /* Extract [..] and (..) tags. [..] is a scanlation group; (..) is a
  * language, a source tag, a year, "(Series #n)", or (when vol/chapter
  * markers are present elsewhere) a group — otherwise a book author. */
@@ -270,6 +293,13 @@ static void extract_tags(char *s, picco_lib_parsed_t *out, bool has_markers)
             if (used && hash > inner) {
                 *hash = '\0';
                 clean(inner);
+                /* "(Series, Book #2)": "Book" is the marker word,
+                 * not part of the series name. */
+                size_t il = strlen(inner);
+                if (il > 5 && ci_equal_n(inner + il - 5, " book", 5)) {
+                    inner[il - 5] = '\0';
+                    clean(inner);
+                }
                 if (inner[0]) {
                     if (!out->series[0])
                         copy_str(out->series, sizeof(out->series), inner);
@@ -280,6 +310,9 @@ static void extract_tags(char *s, picco_lib_parsed_t *out, bool has_markers)
             } else {
                 consumed = false; /* "(C# Programming)" is title text */
             }
+        } else if (open == '(' && book_tag_series(inner, out)) {
+            /* "(Series, Book 2)" / "(Series Book 2)": series + book
+             * number (Calibre/Amazon style), not the author. */
         } else if (looks_like_source_tag(inner) || is_year(inner) ||
                    ci_equal(inner, "deluxe edition") ||
                    ci_equal(inner, "unabridged") ||
@@ -619,6 +652,42 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
             memmove(work, rest + 2, strlen(rest + 2) + 1);
             clean(work);
             leading_chapter_title = true;
+        }
+    }
+
+    /* "Series - 001 - Chapter Title": dash-number-dash is a titled
+     * chapter. Without this the whole name stayed one title with no
+     * series/chapter, so titled chapters grouped apart and sorted
+     * by name. Padded or small numbers only, like the bare trailing
+     * number below, so a year between dashes stays title text. */
+    if (out->chapter_x100 < 0 && kind != PICCO_LIB_KIND_BOOK &&
+        !leading_chapter_title) {
+        for (char *d = work + 1; *d; d++) {
+            if (d[0] != ' ' || d[1] != '-' || d[2] != ' ') continue;
+            int32_t val;
+            size_t used = parse_number_x100(d + 3, &val);
+            if (!used) continue;
+            const char *rest = d + 3 + used;
+            if (rest[0] != ' ' || rest[1] != '-' || rest[2] != ' ' ||
+                !rest[3])
+                continue;
+            bool padded = d[3] == '0' && isdigit((unsigned char)d[4]);
+            if (!padded && val >= 100000) continue; /* year-like */
+            bool letters = false;
+            for (char *q = work; q < d; q++)
+                if (isalpha((unsigned char)*q) ||
+                    (unsigned char)*q >= 0x80)
+                    letters = true;
+            if (!letters) continue;
+            out->chapter_x100 = val;
+            *d = '\0';
+            clean(work);
+            if (!out->series[0] && work[0])
+                copy_str(out->series, sizeof(out->series), work);
+            memmove(work, rest + 3, strlen(rest + 3) + 1);
+            clean(work);
+            leading_chapter_title = true;
+            break;
         }
     }
 
