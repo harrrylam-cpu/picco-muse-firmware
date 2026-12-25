@@ -588,6 +588,33 @@ int main(void)
         CHECK(!picco_comics_og_image(
             "<meta property=\"og:image\" content=\"https://cdn.example.com/favicon-32x32.png\">",
             url, sizeof(url)));
+        /* Explosm's comic page (live 2026-12-25) has no og:image
+         * and no main-comic id: the strip is the hero image the
+         * page preloads. That preload is the last-resort signal,
+         * after og/twitter/main-comic; a font/script preload or a
+         * furniture image preload is not the strip. */
+        CHECK(picco_comics_og_image(
+            "<link rel=\"preload\" as=\"font\" href=\"https://cdn.example.com/f.woff2\"/>"
+            "<link rel=\"preload\" as=\"image\" href=\"https://static.explosm.net/2026/12/24183819/hello.png\"/>",
+            url, sizeof(url)) &&
+            strcmp(url, "https://static.explosm.net/2026/12/24183819/hello.png") == 0);
+        CHECK(picco_comics_og_image(
+            "<link href=\"https://cdn.example.com/strip.jpg\" as=\"image\" rel=\"preload\">",
+            url, sizeof(url)) &&
+            strcmp(url, "https://cdn.example.com/strip.jpg") == 0);
+        CHECK(!picco_comics_og_image(
+            "<link rel=\"preload\" as=\"image\" href=\"https://cdn.example.com/site-logo.png\">",
+            url, sizeof(url)));
+        CHECK(!picco_comics_og_image(
+            "<link rel=\"stylesheet\" as=\"image\" href=\"https://cdn.example.com/strip.png\">",
+            url, sizeof(url)));
+        /* og:image still beats a preload (the preload may be a
+         * different hero on pages that declare both). */
+        CHECK(picco_comics_og_image(
+            "<link rel=\"preload\" as=\"image\" href=\"https://cdn.example.com/hero.png\">"
+            "<meta property=\"og:image\" content=\"https://cdn.example.com/real.png\">",
+            url, sizeof(url)) &&
+            strcmp(url, "https://cdn.example.com/real.png") == 0);
     }
     {   /* '>' inside a quoted attribute before url/href is not
          * the tag end (feed twins of the og:image case above):

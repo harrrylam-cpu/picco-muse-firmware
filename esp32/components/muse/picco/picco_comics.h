@@ -196,7 +196,8 @@ bool picco_comics_cache_prune_victim(char (*stems)[32], int ns,
 
 
 /* Strip image from a comic page's HTML: og:image, else
- * twitter:image, else an img with id="main-comic" (Explosm).
+ * twitter:image, else an img with id="main-comic", else the
+ * hero image the page preloads (Explosm declares only that).
  * Pure, host-tested. */
 bool picco_comics_og_image(const char *html, char *out, size_t cap);
 

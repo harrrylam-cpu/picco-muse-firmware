@@ -1356,6 +1356,31 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
         }
         mc = te + 1;
     }
+    /* Last resort: the hero image the page preloads. Explosm's
+     * comic page (live 2026-12-25) declares no og:image and no
+     * main-comic id — the strip is only
+     * <link rel="preload" as="image" href=".../hello.png">, so
+     * the link-only fallback errored on every Cyanide strip
+     * whose feed item lacked an enclosure. og/twitter/
+     * main-comic above still win; furniture preloads are
+     * rejected by feed_img_ok like any other candidate. */
+    const char *lp = html;
+    while ((lp = find_ci(lp, e, "<link")) != NULL) {
+        const char *te = tag_end(lp, e);
+        if (!te) break;
+        char rel[24], as[16];
+        bool trunc;
+        if (attr_value(lp, te, "rel", rel, sizeof(rel), NULL) &&
+            ci_range_eq(rel, rel + strlen(rel), "preload") &&
+            attr_value(lp, te, "as", as, sizeof(as), NULL) &&
+            ci_range_eq(as, as + strlen(as), "image") &&
+            feed_media_type_ok(lp, te) &&
+            attr_value(lp, te, "href", out, cap, &trunc) && !trunc) {
+            picco_comics_img_url_fix(out, cap);
+            if (feed_img_ok(out)) return true;
+        }
+        lp = te + 1;
+    }
     out[0] = '\0';
     return false;
 }
