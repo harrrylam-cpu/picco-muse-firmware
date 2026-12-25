@@ -642,6 +642,21 @@ int main(void)
         CHECK(strcmp(items[2].title,
                      "Tom & Jerry \xe2\x80\x94 pals") == 0);
     }
+    {   /* Common named entities in feed titles decode, not print
+         * literally (same set Reddit/EPUB already handle). */
+        static const char named[] =
+            "<rss><channel><item>"
+            "<title>It&rsquo;s &ldquo;fine&rdquo; &mdash; wait&hellip; "
+            "5&deg; &copy; &unknown;</title>"
+            "<link>https://example.com/n</link></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[2];
+        CHECK(picco_comics_feed_parse(named, items, 2) == 1);
+        CHECK(strcmp(items[0].title,
+                     "It\xe2\x80\x99s \xe2\x80\x9c""fine\xe2\x80\x9d "
+                     "\xe2\x80\x94 wait\xe2\x80\xa6 5\xc2\xb0 "
+                     "\xc2\xa9 &unknown;") == 0);
+    }
     {   /* Feb 30 is undated, never a cache stem that vanishes */
         const char *bad =
             "<rss><channel><item><title>X</title>"

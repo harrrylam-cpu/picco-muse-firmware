@@ -509,6 +509,24 @@ static bool decode_range(const char *s, const char *e, bool strip_tags,
                     else if (!strcmp(ent, "quot")) cp = '"';
                     else if (!strcmp(ent, "apos") || !strcmp(ent, "#39")) cp = '\'';
                     else if (!strcmp(ent, "nbsp")) cp = ' ';
+                    /* Common named punctuation in feed titles
+                     * (same set Reddit/EPUB decode): literal
+                     * "&rsquo;" on screen is a title Harry
+                     * cannot read as written. */
+                    else if (!strcmp(ent, "hellip")) cp = 0x2026;
+                    else if (!strcmp(ent, "mdash")) cp = 0x2014;
+                    else if (!strcmp(ent, "ndash")) cp = 0x2013;
+                    else if (!strcmp(ent, "lsquo")) cp = 0x2018;
+                    else if (!strcmp(ent, "rsquo")) cp = 0x2019;
+                    else if (!strcmp(ent, "ldquo")) cp = 0x201C;
+                    else if (!strcmp(ent, "rdquo")) cp = 0x201D;
+                    else if (!strcmp(ent, "copy")) cp = 0xA9;
+                    else if (!strcmp(ent, "reg")) cp = 0xAE;
+                    else if (!strcmp(ent, "trade")) cp = 0x2122;
+                    else if (!strcmp(ent, "deg")) cp = 0xB0;
+                    else if (!strcmp(ent, "middot")) cp = 0xB7;
+                    else if (!strcmp(ent, "laquo")) cp = 0xAB;
+                    else if (!strcmp(ent, "raquo")) cp = 0xBB;
                     else if (ent[0] == '#' &&
                              (ent[1] == 'x' || ent[1] == 'X')) {
                         char *endp = NULL;
