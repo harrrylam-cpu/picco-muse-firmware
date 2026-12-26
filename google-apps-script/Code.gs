@@ -1720,7 +1720,23 @@ function weatherText_(p) {
       lines.push(day + ': ' + t(d.temperature_2m_max[i]) + ' / ' + t(d.temperature_2m_min[i]) +
           (cond ? ', ' + cond : '') + (rain == null ? '' : ', rain ' + rain + '%'));
     }
-    lines.push('', 'Updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a'),
+    /* "Updated" in the forecast location's clock, like DATE,
+     * hourly and sunrise: formatting in the script timezone
+     * showed another zone's time when the script is not set to
+     * Vancouver (same trap as the hourly index below). c.time
+     * is location-local ISO; fall back to script time only
+     * when it is missing/malformed. */
+    let upd = '';
+    const ct = String(c.time || '');
+    const chh = parseInt(ct.slice(11, 13), 10);
+    const cmm = parseInt(ct.slice(14, 16), 10);
+    if (ct[10] === 'T' && ct[13] === ':' &&
+        chh >= 0 && chh < 24 && cmm >= 0 && cmm < 60)
+      upd = (chh % 12 || 12) + ':' + (cmm < 10 ? '0' : '') + cmm +
+          (chh < 12 ? ' AM' : ' PM');
+    else
+      upd = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'h:mm a');
+    lines.push('', 'Updated ' + upd,
         'DATE ' + d.time[0]);  /* anchor: saved copy relabels Today/Tomorrow by age */
     /* Machine lines for the Picco graphs (hidden from text):
      * next 24h temps + precip probability, 14-day hi/lo, UV. */
