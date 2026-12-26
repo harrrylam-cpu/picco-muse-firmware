@@ -342,6 +342,20 @@ int main(void)
           PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
     check("\xe2\x80\x8e" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
           "", "Dune", "", "", -1, -1);
+    /* Invisible operators/selectors (U+2061-2064, deprecated
+     * U+206A-206F, Arabic mark U+061C, variation selectors
+     * U+FE00-FE0F, interlinear anchors U+FFF9-FFFB): group with
+     * the plain spelling and never stay in series/title. */
+    CHECK(picco_lib_series_id("One\xe2\x81\xa1" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xd8\x9c" "Dune") ==
+          picco_lib_series_id("Dune"));
+    CHECK(picco_lib_series_id("Dune\xef\xbf\xbb") ==
+          picco_lib_series_id("Dune"));
+    check("One\xef\xb8\x8f" "Piece\xe2\x81\xaf Ch. 1", NULL,
+          PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
+    check("\xef\xbf\xb9" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Dune", "", "", -1, -1);
     /* Control chars copied metadata carries: whitespace controls
      * and NEL are blanks, other C0/DEL/C1 drop, so the parsed
      * series/title group with the plain spelling. */

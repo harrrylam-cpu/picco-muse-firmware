@@ -256,6 +256,22 @@ int main(void)
     CHECK(picco_search_score("\x01" "Dune", "/x", "dune") == 3);
     CHECK(picco_search_score("Dune\x7f", "/x", "dune") == 3);
     CHECK(!picco_search_match("Du\x7f" "ne", "/x", "dunex"));
+    /* Invisible operators/selectors (Reddit/MangaDex/lock cards/
+     * Apps already drop them): U+2061-2064, deprecated
+     * U+206A-206F, Arabic mark U+061C, variation selectors
+     * U+FE00-FE0F and interlinear anchors U+FFF9-FFFB inside a
+     * word made search return nothing, and a leading one demoted
+     * the exact title. Like bidi marks they skip inside a word
+     * and read as a blank at a word edge. */
+    CHECK(picco_search_match("Du\xe2\x81\xa1" "ne", "/x", "dune"));
+    CHECK(picco_search_match("Du\xd8\x9c" "ne", "/x", "dune"));
+    CHECK(picco_search_match("Du\xef\xb8\x8f" "ne", "/x", "dune"));
+    CHECK(picco_search_score("One\xe2\x81\xaa" "Piece\xef\xbf\xb9",
+                             "/x", "one piece") == 3);
+    CHECK(picco_search_score("\xe2\x81\xa4" "Dune", "/x",
+                             "dune") == 3);
+    CHECK(picco_search_score("\xd8\x9c" "Dune", "/x", "dune") == 3);
+    CHECK(!picco_search_match("Du\xe2\x81\xa1" "ne", "/x", "dunex"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

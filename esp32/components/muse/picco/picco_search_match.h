@@ -52,25 +52,39 @@ static inline bool picco_search_unicode_sep_tail(unsigned char b)
            b == 0xA2 || b == 0xA6 || (b >= 0xA8 && b <= 0xAE);
 }
 
-/* Bidi mark/control length at s[0..avail): LRM/RLM
+/* Bidi/invisible mark length at s[0..avail): LRM/RLM
  * U+200E/U+200F, embeddings/override U+202A-U+202E, isolates
- * U+2066-U+2069, U+180E. Unlike the zero-width space these carry
+ * U+2066-U+2069, U+180E, invisible operators U+2061-U+2064,
+ * deprecated format controls U+206A-U+206F, Arabic letter mark
+ * U+061C, variation selectors U+FE00-U+FE0F and interlinear
+ * anchors U+FFF9-U+FFFB (the set Reddit/MangaDex/lock cards/
+ * Apps already drop). Unlike the zero-width space these carry
  * no word break, so matching skips them wherever they sit —
  * inside a word included — instead of splitting it. */
 static inline size_t picco_search_bidi_len(const char *s, size_t avail)
 {
     unsigned char a = (unsigned char)s[0];
-    if (avail < 3 || (a != 0xE2 && a != 0xE1) || !s[1]) return 0;
+    /* !a first: the hay side passes a nominal avail past the
+     * terminator, so s[1] is readable only when s[0] is a real
+     * byte (then s[1] is a byte or the terminator). */
+    if (!a || avail < 2 || !s[1]) return 0;
     unsigned char b = (unsigned char)s[1];
+    if (a == 0xD8 && b == 0x9C) return 2;   /* U+061C */
+    if (avail < 3) return 0;
     /* s[2] read only past a real second byte, so on the hay side
      * it is a real byte or the terminator, never past. */
     unsigned char c = (unsigned char)s[2];
     if (a == 0xE2 && b == 0x80 &&
         (c == 0x8E || c == 0x8F || (c >= 0xAA && c <= 0xAE)))
         return 3;
-    if (a == 0xE2 && b == 0x81 && c >= 0xA6 && c <= 0xA9)
-        return 3;
+    if (a == 0xE2 && b == 0x81 &&
+        ((c >= 0xA1 && c <= 0xA4) || (c >= 0xA6 && c <= 0xAF)))
+        return 3;   /* U+2061-2064, U+2066-2069, U+206A-206F */
     if (a == 0xE1 && b == 0xA0 && c == 0x8E) return 3;
+    if (a == 0xEF && b == 0xB8 && c >= 0x80 && c <= 0x8F)
+        return 3;   /* U+FE00-FE0F variation selectors */
+    if (a == 0xEF && b == 0xBF && c >= 0xB9 && c <= 0xBB)
+        return 3;   /* U+FFF9-FFFB interlinear anchors */
     return 0;
 }
 
@@ -99,6 +113,11 @@ static inline size_t picco_search_sep_len(const char *s, size_t avail)
      * word-start); match_at skips them inside a word first. */
     size_t cl = picco_search_ctrl_len(s, avail);
     if (cl) return cl;
+    /* Bidi/invisible marks likewise at a word edge (trim /
+     * word-start / series key); match_at skips them inside a
+     * word first. */
+    size_t bl = picco_search_bidi_len(s, avail);
+    if (bl) return bl;
     /* NBSP U+00A0, NEL U+0085, guillemets U+00AB/U+00BB, soft
      * hyphen U+00AD, middle dot U+00B7. */
     if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
@@ -380,17 +399,20 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
          * sep_len also knows them, so trim/word-start treat a
          * leading mark as blank; here the skip must come first or
          * the separator branch would split "Du<LRM>ne".) */
-        if (picco_search_bidi_len(tok + ti, tlen - ti)) {
-            ti += 3;
+        size_t tbl = picco_search_bidi_len(tok + ti, tlen - ti);
+        if (tbl) {
+            ti += tbl;
             continue;
         }
         /* ...but not when the token is at a separator: there the
          * mark itself is the word break the separator branch
          * below must consume ("one piece" vs "One<LRM>Piece"). */
-        if (!picco_search_sep_len(tok + ti, tlen - ti) &&
-            picco_search_bidi_len(hay + hi, 3)) {
-            hi += 3;
-            continue;
+        if (!picco_search_sep_len(tok + ti, tlen - ti)) {
+            size_t hbl = picco_search_bidi_len(hay + hi, 3);
+            if (hbl) {
+                hi += hbl;
+                continue;
+            }
         }
         /* Invisible controls likewise: skip on either side,
          * inside a word included ("Du<DEL>ne" is Dune); at a

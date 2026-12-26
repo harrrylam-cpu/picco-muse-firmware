@@ -530,11 +530,19 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                 *w++ = ' ';
                 p += 2;
             } else if (picco_search_bidi_len(p, 3)) {
-                /* Bidi marks/controls (LRM/RLM, embeddings,
-                 * isolates, U+180E) copied metadata carries:
-                 * invisible blanks, never series/title text. */
+                /* Bidi/invisible marks (LRM/RLM, embeddings,
+                 * isolates, U+180E, invisible operators
+                 * U+2061-2064, deprecated U+206A-206F, Arabic
+                 * mark U+061C, variation selectors U+FE00-FE0F,
+                 * interlinear anchors U+FFF9-FFFB) copied
+                 * metadata carries: invisible blanks, never
+                 * series/title text. U+061C is 2 bytes, the
+                 * rest 3, so advance by the matched length —
+                 * measured before the write, which lands on p
+                 * itself when nothing has shrunk yet. */
+                size_t bl = picco_search_bidi_len(p, 3);
                 *w++ = ' ';
-                p += 2;
+                p += bl - 1;
             } else if (((unsigned char)p[0] == 0xE3 &&
                         (unsigned char)p[1] == 0x80 &&
                         (unsigned char)p[2] == 0x80) ||
