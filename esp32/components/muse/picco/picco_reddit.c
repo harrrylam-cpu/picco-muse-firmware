@@ -161,10 +161,14 @@ static bool blank_cp(uint32_t cp)
 }
 static bool invisible_cp(uint32_t cp)
 {
-    return cp == 0x200B || cp == 0xFEFF || cp == 0x2060 ||
+    return cp == 0x200B || cp == 0xFEFF ||
+           (cp >= 0x2060 && cp <= 0x2064) ||
            cp == 0x00AD || cp == 0x180E || cp == 0x200E ||
-           cp == 0x200F || (cp >= 0x202A && cp <= 0x202E) ||
-           (cp >= 0x2066 && cp <= 0x2069) ||
+           cp == 0x200F || cp == 0x061C ||
+           (cp >= 0x202A && cp <= 0x202E) ||
+           (cp >= 0x2066 && cp <= 0x206F) ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           (cp >= 0xFFF9 && cp <= 0xFFFB) ||
            (cp >= 0x80 && cp <= 0x9F && cp != 0x85);
 }
 static uint32_t utf8_decode(const unsigned char *p, size_t len)
@@ -203,7 +207,8 @@ static void clean_copy(char *dst, size_t cap, const char *src)
             continue;
         }
         unsigned char c = (unsigned char)*p;
-        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ' ||
+            c == '\v' || c == '\f') {
             space = w > 0;
             continue;
         }
@@ -516,6 +521,11 @@ static void exact_copy(char *dst, size_t cap, const char *src)
                 continue;
             }
             if (cp == '\r') continue;
+            if (cp == '\v' || cp == '\f') {
+                if (w && dst[w - 1] != '\n' && dst[w - 1] != ' ')
+                    dst[w++] = ' ';
+                continue;
+            }
             if (cp < 0x20 && cp != '\n' && cp != '\t') continue;
             if (cp == 0x7F) continue;
             if (cp == '\n') {
@@ -532,6 +542,11 @@ static void exact_copy(char *dst, size_t cap, const char *src)
             continue;
         }
         if (*p == '\r') continue;
+        if (*p == '\v' || *p == '\f') {
+            if (w && dst[w - 1] != '\n' && dst[w - 1] != ' ')
+                dst[w++] = ' ';
+            continue;
+        }
         if ((unsigned char)*p < 0x20 && *p != '\n' && *p != '\t')
             continue;
         if ((unsigned char)*p == 0x7F) continue;

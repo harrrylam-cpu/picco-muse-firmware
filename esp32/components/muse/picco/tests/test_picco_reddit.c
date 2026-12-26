@@ -958,6 +958,31 @@ int main(void)
         CHECK(strcmp(top[0].text, "a b cde") == 0);
     }
 
+    /* Invisible operators (U+2061-2064), deprecated format
+     * controls (U+206A-206F), the Arabic letter mark, variation
+     * selectors and interlinear anchors tofu'd the same way
+     * (textnorm/Dash News already drop them); FF/VT glued words
+     * instead of spacing like tab/newline. */
+    {
+        static const char *IO =
+            "{\"ok\":true,\"posts\":[{\"id\":\"a1\",\"title\":"
+            "\"Hello\xE2\x81\xA1" "world\xD8\x9C" "again"
+            "\xE2\x81\xAA" "x\xEF\xB8\x8F" "y\xEF\xBF\xB9" "z"
+            "\f" "end\v" "here\"}]}";
+        n = picco_reddit_parse_gas(IO, posts, PICCO_REDDIT_MAX_POSTS);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].title,
+                     "Hello world again x y z end here") == 0);
+        static const char *IOC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"a\xE2\x81\xA2" "b&#x206A;c&#x061C;"
+            "d\xEF\xB8\x8E" "e\f" "f\v" "g\",\"author\":\"amy\"},"
+            "{\"text\":\"&#x2061;&#xFFF9;\",\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(IOC, top, 8);
+        CHECK(cn == 1);
+        CHECK(strcmp(top[0].text, "abcde f g") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
