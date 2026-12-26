@@ -342,6 +342,12 @@ int main(void)
         body, sizeof(body), sub, sizeof(sub)));
     CHECK(strstr(body, "changeable") != NULL);   /* 52 is not a WMO code */
     CHECK(strstr(body, "(11:05 pm)") != NULL);
+    /* 97 is: models without explicit hail (GEM over Vancouver)
+     * report heavy thunderstorm as 97, not 96/99. */
+    CHECK(picco_api_parse_weather(
+        "{\"current\":{\"temperature_2m\":8,\"weather_code\":97}}",
+        body, sizeof(body), sub, sizeof(sub)));
+    CHECK(strstr(body, "heavy thunderstorm") != NULL);
     CHECK(strstr(sub, "High") == NULL);          /* wrong day's row */
     CHECK(picco_api_parse_weather(
         "{\"current\":{\"temperature_2m\":8,\"weather_code\":61},"

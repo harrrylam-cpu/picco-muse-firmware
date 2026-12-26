@@ -69,6 +69,7 @@ static const char *weather_text(int code)
     case 85: case 86: return "snow showers";
     case 95: return "thunderstorm";
     case 96: case 99: return "thunderstorm with hail";
+    case 97: return "heavy thunderstorm";   /* no-hail models (GEM) */
     default: return "changeable";
     }
 }
@@ -1071,7 +1072,11 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
         "/sdcard/.picco_state/card-weather.txt",
         "https://api.open-meteo.com/v1/forecast?latitude=49.28&longitude=-123.12"
         "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m"
-        "&daily=time,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+        /* No daily=time: time is not a daily variable (the daily
+         * object always carries its time array); asking for it
+         * made Open-Meteo answer HTTP 400, so the lock weather
+         * card never refreshed. */
+        "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
         "&timezone=America%2FVancouver&forecast_days=2",
         3600, picco_api_parse_weather,
     },
