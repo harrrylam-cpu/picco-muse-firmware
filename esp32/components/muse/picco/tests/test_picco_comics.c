@@ -1125,6 +1125,16 @@ int main(void)
         CHECK(y == 0 && m == 0 && d == 0);
         picco_comics_feed_cache_date(NULL, &y, &m, &d);
         CHECK(y == 0 && m == 0 && d == 0);
+        /* Bare manifest stem (unsaved-strip placeholder path):
+         * same date, sentinel still hidden, garbage still 0. */
+        picco_comics_feed_cache_date("20261220-0123abcd", &y, &m, &d);
+        CHECK(y == 2026 && m == 12 && d == 20);
+        picco_comics_feed_cache_date("21000101-deadbeef", &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
+        picco_comics_feed_cache_date("20261340-0123abcd", &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
+        picco_comics_feed_cache_date("garbage", &y, &m, &d);
+        CHECK(y == 0 && m == 0 && d == 0);
     }
 
     /* Manifest merge + stem identity. */

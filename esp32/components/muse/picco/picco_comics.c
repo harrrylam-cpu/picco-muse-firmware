@@ -252,8 +252,18 @@ void picco_comics_feed_cache_date(const char *name,
 {
     bool is_image = false;
     int y = 0, m = 0, d = 0;
-    if (!picco_comics_smbc_name(name, &is_image, &y, &m, &d) ||
-        (y == 2100 && m == 1 && d == 1))   /* undated sentinel stem */
+    bool ok = picco_comics_smbc_name(name, &is_image, &y, &m, &d);
+    if (!ok && name) {
+        /* The unsaved-strip placeholder passes a bare manifest stem
+         * (no extension), which smbc_name rejects, so its date
+         * always showed as unknown. Retry with a dummy extension;
+         * the same date/slug validation still applies. */
+        char with_ext[64];
+        int w = snprintf(with_ext, sizeof(with_ext), "%s.png", name);
+        if (w > 0 && (size_t)w < sizeof(with_ext))
+            ok = picco_comics_smbc_name(with_ext, &is_image, &y, &m, &d);
+    }
+    if (!ok || (y == 2100 && m == 1 && d == 1))   /* undated sentinel */
         y = m = d = 0;
     if (year) *year = y;
     if (month) *month = m;
