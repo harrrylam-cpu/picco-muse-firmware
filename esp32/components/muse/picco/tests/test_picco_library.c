@@ -425,6 +425,32 @@ int main(void)
           "\xe3\x82\xb7\xe3\x83\xaa\xe3\x83\xbc\xe3\x82\xba", "",
           "", "", -1, 100);
 
+    /* Split chapters ("Ch. 100a"/"100b", common scanlation naming):
+     * the glued letter is part of the chapter number, not series
+     * text — it used to make series "One Piece a"/"One Piece b",
+     * splitting each half into its own group away from the series.
+     * The letter orders in the hundredths (100 < 100a < 100b < 101)
+     * so the halves sort in reading order and label distinctly. */
+    check("One Piece Ch. 100a.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 10001);
+    check("One Piece Ch. 100b - Dawn.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "Dawn", "", "", -1, 10002);
+    check("One Piece Chapter 100A.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 10001);
+    check("Ch. 100a.cbz", "One Piece", PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 10001);
+    check("One Piece - 100a.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 10001);
+    check("One Piece 100a.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 10001);
+    check("100a - Dawn.cbz", "One Piece", PICCO_LIB_KIND_MANGA,
+          "One Piece", "Dawn", "", "", -1, 10001);
+    check_label("One Piece Ch. 100a.cbz", NULL, PICCO_LIB_KIND_MANGA,
+                "Ch. 100.01");
+    /* A glued word is not a suffix: ordinals and titles stay text. */
+    check("Series Ch 1 - 2nd Part.cbz", NULL, PICCO_LIB_KIND_MANGA,
+          "Series", "2nd Part", "", "", -1, 100);
+
     /* Listable rows: junk never lists, books always do. */
     CHECK(!picco_lib_listable("cover.jpg", false));
     CHECK(!picco_lib_listable("COVER.PNG", false));

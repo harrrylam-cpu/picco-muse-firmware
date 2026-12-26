@@ -128,6 +128,18 @@ static size_t parse_number_x100(const char *s, int32_t *out_x100)
             i++;
         }
     }
+    /* Split chapter "100a"/"100b": a single letter glued to the
+     * number, ending the token, is part of the number. Leaving it
+     * behind made series "One Piece a"/"One Piece b", splitting
+     * each half into its own group. It orders in the hundredths
+     * (100 < 100a < 100b < 101); a glued word ("2nd", "100Dawn")
+     * or a revision tag ("100v2") is not a suffix. */
+    if (isalpha((unsigned char)s[i]) &&
+        !isalnum((unsigned char)s[i + 1])) {
+        int32_t off = tolower((unsigned char)s[i]) - 'a' + 1;
+        if (frac + off < 100) frac += off;
+        i++;
+    }
     *out_x100 = whole * 100 + frac;
     return i;
 }
@@ -755,6 +767,11 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
         !leading_chapter_title) {
         size_t len = strlen(work);
         size_t start = len;
+        /* Split chapter "Series 100a": step over the glued letter
+         * so the scan reaches the digits. */
+        if (len > 1 && isalpha((unsigned char)work[len - 1]) &&
+            isdigit((unsigned char)work[len - 2]))
+            start = len - 1;
         while (start > 0 && (isdigit((unsigned char)work[start - 1]) ||
                              work[start - 1] == '.'))
             start--;
