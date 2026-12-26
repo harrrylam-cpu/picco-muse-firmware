@@ -78,6 +78,23 @@ static inline size_t picco_search_sep_len(const char *s, size_t avail)
          ((unsigned char)s[0] == 0xE3 && (unsigned char)s[1] == 0x83 &&
           (unsigned char)s[2] == 0xBB)))
         return 3;
+    /* Fullwidth punctuation (U+FF01-U+FF0F, U+FF1A-U+FF20,
+     * U+FF3B-U+FF40, U+FF5B-U+FF5E; Japanese-release folders'
+     * Ｖｏｌ．０１) breaks words like its ASCII twin. U+FF07 ＇
+     * stays out: it is the apostrophe, handled below like ’. */
+    if (avail >= 3 && (unsigned char)s[0] == 0xEF &&
+        ((unsigned char)s[1] == 0xBC || (unsigned char)s[1] == 0xBD)) {
+        /* s[2] read only past a real second byte, so on the hay
+         * side it is a real byte or the terminator, never past. */
+        unsigned char b = (unsigned char)s[1];
+        unsigned char c = (unsigned char)s[2];
+        if (b == 0xBC &&
+            ((c >= 0x81 && c <= 0x8F && c != 0x87) ||
+             (c >= 0x9A && c <= 0xA0) || (c >= 0xBB && c <= 0xBF)))
+            return 3;
+        if (b == 0xBD && (c == 0x80 || (c >= 0x9B && c <= 0x9E)))
+            return 3;
+    }
     return 0;
 }
 
@@ -128,7 +145,27 @@ static inline char picco_search_base(const char *s, size_t avail,
                                      size_t *used)
 {
     *used = 1;
+    if (!s[0]) return 0;   /* never read past the terminator */
     unsigned char a = (unsigned char)s[0];
+    /* Fullwidth ASCII (U+FF01-U+FF5E, EF BC/BD xx) folds to its
+     * ASCII twin, consuming 3 bytes: Japanese-release folders
+     * spell Ｏｎｅ Ｐｉｅｃｅ Ｖｏｌ．０１ and the keyboard is
+     * ASCII. s[2] is read only past a real second byte, so on
+     * the hay side it is a real byte or the terminator. */
+    if (a == 0xEF && avail >= 3 &&
+        ((unsigned char)s[1] == 0xBC || (unsigned char)s[1] == 0xBD)) {
+        unsigned char b = (unsigned char)s[1];
+        unsigned char c = (unsigned char)s[2];
+        unsigned cp = 0;
+        if (b == 0xBC && c >= 0x81 && c <= 0xBF)
+            cp = 0xFF01u + (c - 0x81);
+        else if (b == 0xBD && c >= 0x80 && c <= 0x9E)
+            cp = 0xFF40u + (c - 0x80);
+        if (cp) {
+            *used = 3;
+            return picco_search_fold((char)(cp - 0xFEE0u));
+        }
+    }
     if (avail < 2 || !s[1] || (a != 0xC3 && a != 0xC4 && a != 0xC5))
         return picco_search_fold(s[0]);
     unsigned char b = (unsigned char)s[1];
@@ -200,7 +237,22 @@ static inline size_t picco_search_apos_len(const char *s, size_t avail)
         (unsigned char)s[1] == 0x80 &&
         ((unsigned char)s[2] == 0x99 || (unsigned char)s[2] == 0x98))
         return 3;
+    /* Fullwidth ＇ U+FF07, the Ｄｏｎ＇ｔ spelling. */
+    if (avail >= 3 && (unsigned char)s[0] == 0xEF &&
+        (unsigned char)s[1] == 0xBC && (unsigned char)s[2] == 0x87)
+        return 3;
     return 0;
+}
+
+/* Digit value at s[0..avail), ASCII or fullwidth, else -1. */
+static inline int picco_search_digit(const char *s, size_t avail,
+                                     size_t *used)
+{
+    size_t u;
+    char base = picco_search_base(s, avail, &u);
+    if (base < '0' || base > '9') return -1;
+    *used = u;
+    return base - '0';
 }
 
 /* Letter-ish neighbour for the apostrophe skip: ASCII letter, or
@@ -260,21 +312,48 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
             continue;
         }
         if (!hay[hi] || picco_search_sep_len(hay + hi, 3)) return -1;
-        if (exact_numeric && tok[ti] >= '0' && tok[ti] <= '9' &&
-            hay[hi] >= '0' && hay[hi] <= '9') {
-            size_t ts = ti, hs = hi;
-            while (ti < tlen && tok[ti] >= '0' && tok[ti] <= '9') ti++;
-            while (hay[hi] >= '0' && hay[hi] <= '9') hi++;
-            while (ts + 1 < ti && tok[ts] == '0') ts++;
-            while (hs + 1 < hi && hay[hs] == '0') hs++;
-            if (ti - ts != hi - hs) return -1;
-            for (size_t k = 0; k < ti - ts; k++)
-                if (tok[ts + k] != hay[hs + k]) return -1;
+        size_t tdused, hdused;
+        if (exact_numeric &&
+            picco_search_digit(tok + ti, tlen - ti, &tdused) >= 0 &&
+            picco_search_digit(hay + hi, 3, &hdused) >= 0) {
+            /* Digit runs compare by value, ASCII/fullwidth mixed:
+             * skip leading zeros (keeping one digit), then the
+             * runs must agree digit for digit and end together,
+             * so "vol 1" is Ｖｏｌ．０１, never Ｖｏｌ．１０. */
+            for (;;) {
+                size_t u, nu;
+                if (picco_search_digit(tok + ti, tlen - ti, &u) != 0)
+                    break;
+                if (ti + u >= tlen ||
+                    picco_search_digit(tok + ti + u,
+                                       tlen - ti - u, &nu) < 0)
+                    break;
+                ti += u;
+            }
+            for (;;) {
+                size_t u, nu;
+                if (picco_search_digit(hay + hi, 3, &u) != 0) break;
+                if (picco_search_digit(hay + hi + u, 3, &nu) < 0)
+                    break;
+                hi += u;
+            }
+            for (;;) {
+                size_t tu, hu;
+                int td = ti < tlen
+                             ? picco_search_digit(tok + ti,
+                                                  tlen - ti, &tu)
+                             : -1;
+                int hd = picco_search_digit(hay + hi, 3, &hu);
+                if (td < 0 && hd < 0) break;
+                if (td != hd) return -1;
+                ti += tu;
+                hi += hu;
+            }
             any = true;
             continue;
         }
         size_t hused, tused;
-        if (picco_search_base(hay + hi, 2, &hused) !=
+        if (picco_search_base(hay + hi, 3, &hused) !=
             picco_search_base(tok + ti, tlen - ti, &tused))
             return -1;
         hi += hused;

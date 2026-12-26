@@ -237,6 +237,15 @@ int main(void)
           picco_lib_series_id("Dont Toy With Me"));
     CHECK(picco_lib_series_id("Don\xe2\x80\x99t Toy With Me") ==
           picco_lib_series_id("Dont Toy With Me"));
+    /* Fullwidth spelling (Japanese-release folders) groups with
+     * the ASCII one, digits included. */
+    CHECK(picco_lib_series_id("\xef\xbc\xaf\xef\xbd\x8e\xef\xbd\x85 "
+                              "\xef\xbc\xb0\xef\xbd\x89\xef\xbd\x85"
+                              "\xef\xbd\x83\xef\xbd\x85") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xef\xbc\xa4\xef\xbd\x8f\xef\xbd\x8e"
+                              "\xef\xbc\x87\xef\xbd\x94") ==
+          picco_lib_series_id("Dont"));
     /* NBSP (U+00A0, C2 A0) is a blank like any space: real metadata
      * uses it, and a series mixing NBSP/space spellings must not
      * split in two, nor lose its author/chapter parse. */

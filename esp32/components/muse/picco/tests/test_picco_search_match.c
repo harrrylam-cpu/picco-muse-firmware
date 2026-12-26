@@ -175,6 +175,28 @@ int main(void)
     CHECK(picco_search_score("Vol Dune\xc2\xad" "Messiah", "/x",
                              "messiah") == 2);
     CHECK(!picco_search_match("Dun\xe2\x80\x8b" "e", "/x", "dune"));
+    /* Fullwidth Latin/digits/punctuation (Japanese-release manga
+     * folders: Ｏｎｅ　Ｐｉｅｃｅ Ｖｏｌ．０１) fold to ASCII: the
+     * keyboard is ASCII, so the plain query must find and rank it,
+     * and Ｖｏｌ．１０ must not rank exact for "vol 1". */
+    CHECK(picco_search_score("\xef\xbc\xaf\xef\xbd\x8e\xef\xbd\x85"
+                             "\xe3\x80\x80"
+                             "\xef\xbc\xb0\xef\xbd\x89\xef\xbd\x85"
+                             "\xef\xbd\x83\xef\xbd\x85 "
+                             "\xef\xbc\xb6\xef\xbd\x8f\xef\xbd\x8c"
+                             "\xef\xbc\x8e\xef\xbc\x90\xef\xbc\x91",
+                             "/x", "one piece") == 3);
+    CHECK(picco_search_score("\xef\xbc\xb6\xef\xbd\x8f\xef\xbd\x8c"
+                             "\xef\xbc\x8e\xef\xbc\x90\xef\xbc\x91",
+                             "/x", "vol 1") == 3);
+    CHECK(picco_search_score("\xef\xbc\xb6\xef\xbd\x8f\xef\xbd\x8c"
+                             "\xef\xbc\x8e\xef\xbc\x91\xef\xbc\x90",
+                             "/x", "vol 1") < 3);
+    CHECK(picco_search_match("\xef\xbc\xa4\xef\xbd\x8f\xef\xbd\x8e"
+                             "\xef\xbc\x87\xef\xbd\x94",
+                             "/x", "dont"));   /* Ｄｏｎ＇ｔ */
+    CHECK(!picco_search_match("\xef\xbc\xaf\xef\xbd\x8e\xef\xbd\x85",
+                              "/x", "two"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));
