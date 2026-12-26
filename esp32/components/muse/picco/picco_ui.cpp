@@ -21447,7 +21447,9 @@ static int manga_sibling(int dir)
     if (!src[0]) return -1;
     int cur = -1;
     for (int i = 0; i < s_item_count; ++i) {
-        if (strcmp(s_items[i].path, src) == 0) { cur = i; break; }
+        /* FAT case-insensitive: src may carry stored/manifest case
+         * while the list carries card case (case-only rename). */
+        if (strcasecmp(s_items[i].path, src) == 0) { cur = i; break; }
     }
     if (cur < 0) return -1;
     int page = picco_manga_current_page();

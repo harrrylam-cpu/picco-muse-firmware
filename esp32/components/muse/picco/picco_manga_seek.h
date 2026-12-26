@@ -90,6 +90,24 @@ static inline int picco_manga_pct(int page, int count)
     return pct < 1 ? 1 : pct;   /* first page of 1000 is not 0% */
 }
 
+/* FAT is case-insensitive and paths reach here from mixed sources
+ * (card scan, Drive manifest case, stored Recent/zoom keys): a
+ * case-only rename must not split one series into two, make
+ * shelf-level chapters siblings, or orphan the zoom key. ASCII
+ * fold only, like the gone list; other bytes compare exact. */
+static inline bool picco_manga__eq_ci(const char *a, const char *b,
+                                      size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)a[i];
+        unsigned char y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
 /* Same parent folder? Chapter siblings must share one: the list a
  * chapter was opened from may be Fav/Recent/Search, where the next
  * folder is a different series, not the next chapter. */
@@ -105,13 +123,13 @@ static inline bool picco_manga_same_parent(const char *a, const char *b)
     for (size_t i = 0; i < nb; i++) if (b[i] == '/') sb = b + i;
     if (!sa || !sb) return false;
     size_t la = (size_t)(sa - a), lb = (size_t)(sb - b);
-    if (la != lb || strncmp(a, b, la) != 0) return false;
+    if (la != lb || !picco_manga__eq_ci(a, b, la)) return false;
     /* Shelf-level chapters are not siblings: their parent is the
      * shelf itself, so "next chapter" jumped to a different series. */
-    if ((la == 13 && strncmp(a, "/sdcard/manga", 13) == 0) ||
-        (la == 13 && strncmp(a, "/sdcard/books", 13) == 0) ||
-        (la == 5 && (strncmp(a, "manga", 5) == 0 ||
-                     strncmp(a, "books", 5) == 0)))
+    if ((la == 13 && (picco_manga__eq_ci(a, "/sdcard/manga", 13) ||
+                      picco_manga__eq_ci(a, "/sdcard/books", 13))) ||
+        (la == 5 && (picco_manga__eq_ci(a, "manga", 5) ||
+                     picco_manga__eq_ci(a, "books", 5))))
         return false;
     return true;
 }
@@ -127,20 +145,20 @@ static inline bool picco_manga_same_series(const char *a, const char *b)
 {
     if (!a || !b) return false;
     const char *ra = a, *rb = b;
-    if (strncmp(ra, "/sdcard/manga/", 14) == 0 ||
-        strncmp(ra, "/sdcard/books/", 14) == 0) ra += 14;
-    else if (strncmp(ra, "manga/", 6) == 0 ||
-             strncmp(ra, "books/", 6) == 0) ra += 6;
-    if (strncmp(rb, "/sdcard/manga/", 14) == 0 ||
-        strncmp(rb, "/sdcard/books/", 14) == 0) rb += 14;
-    else if (strncmp(rb, "manga/", 6) == 0 ||
-             strncmp(rb, "books/", 6) == 0) rb += 6;
+    if (picco_manga__eq_ci(ra, "/sdcard/manga/", 14) ||
+        picco_manga__eq_ci(ra, "/sdcard/books/", 14)) ra += 14;
+    else if (picco_manga__eq_ci(ra, "manga/", 6) ||
+             picco_manga__eq_ci(ra, "books/", 6)) ra += 6;
+    if (picco_manga__eq_ci(rb, "/sdcard/manga/", 14) ||
+        picco_manga__eq_ci(rb, "/sdcard/books/", 14)) rb += 14;
+    else if (picco_manga__eq_ci(rb, "manga/", 6) ||
+             picco_manga__eq_ci(rb, "books/", 6)) rb += 6;
     const char *sa = strchr(ra, '/');
     const char *sb = strchr(rb, '/');
     if (!sa || !sb || sa == ra || sb == rb)
         return picco_manga_same_parent(a, b);
     return (sa - ra) == (sb - rb) &&
-           strncmp(ra, rb, (size_t)(sa - ra)) == 0;
+           picco_manga__eq_ci(ra, rb, (size_t)(sa - ra));
 }
 
 /* Per-series zoom key match: the key is the series folder (chapter
@@ -155,13 +173,13 @@ static inline bool picco_manga_zoom_key_matches(const char *key,
     /* A shelf/root key (stale zoom.txt, hand edit) would zoom every
      * series; the writer only ever stores a series folder or a
      * shelf-level chapter itself. */
-    if ((n == 7 && strncmp(key, "/sdcard", 7) == 0) ||
-        (n == 13 && (strncmp(key, "/sdcard/manga", 13) == 0 ||
-                     strncmp(key, "/sdcard/books", 13) == 0)) ||
-        (n == 5 && (strncmp(key, "manga", 5) == 0 ||
-                    strncmp(key, "books", 5) == 0)))
+    if ((n == 7 && picco_manga__eq_ci(key, "/sdcard", 7)) ||
+        (n == 13 && (picco_manga__eq_ci(key, "/sdcard/manga", 13) ||
+                     picco_manga__eq_ci(key, "/sdcard/books", 13))) ||
+        (n == 5 && (picco_manga__eq_ci(key, "manga", 5) ||
+                    picco_manga__eq_ci(key, "books", 5))))
         return false;
-    return strncmp(chapter, key, n) == 0 &&
+    return picco_manga__eq_ci(chapter, key, n) &&
            (chapter[n] == '\0' || chapter[n] == '/');
 }
 

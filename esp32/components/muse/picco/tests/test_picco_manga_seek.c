@@ -80,6 +80,23 @@ int main(void)
                                          "/sdcard/manga/Gantz/Ch 1"));
     assert(picco_manga_zoom_key_matches("/sdcard/manga/Gantz/",
                                         "/sdcard/manga/Gantz/Ch 1"));
+    /* FAT case-insensitivity: mixed-source path case (card scan vs
+     * manifest/stored) must not split a series, sibling shelf-level
+     * chapters, or orphan/reject the zoom key wrongly. */
+    assert(picco_manga_same_series("/sdcard/Manga/GANTZ/Ch 1",
+                                   "/sdcard/manga/gantz/Ch 2"));
+    assert(picco_manga_same_series("Manga/Gantz/Ch 1",
+                                   "manga/GANTZ/Ch 2"));
+    assert(picco_manga_same_parent("/sdcard/manga/GANTZ/Ch 1",
+                                   "/sdcard/manga/gantz/Ch 2"));
+    assert(!picco_manga_same_parent("/sdcard/Manga/Gantz Ch 1.cbz",
+                                    "/sdcard/Manga/Berserk Ch 1.cbz"));
+    assert(picco_manga_zoom_key_matches("/sdcard/manga/GANTZ",
+                                        "/sdcard/Manga/gantz/Ch 1"));
+    assert(!picco_manga_zoom_key_matches("/sdcard/Manga",
+                                         "/sdcard/Manga/Gantz/Ch 1"));
+    assert(!picco_manga_same_series("/sdcard/manga/Gantz/Ch 1",
+                                    "/sdcard/manga/BERSERK/Ch 2"));
     /* Percent: first page is not 0%, last is 100%, wild clamps */
     assert(picco_manga_pct(0, 44) == 2);
     assert(picco_manga_pct(0, 1000) == 1);
