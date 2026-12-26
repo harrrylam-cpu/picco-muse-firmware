@@ -1486,7 +1486,11 @@ static bool epub_append_staging(epub_sess_t *s, size_t *appended)
     FILE *in = fopen(s->staging, "rb");
     if (!in) return false;
     FILE *out = fopen(s->prog, "r+b");
-    if (!out) out = fopen(s->prog, "wb");
+    /* Create only when nothing is committed yet: with bytes > 0 a
+     * failed r+b (prog vanished, SD error) must fail the append,
+     * never wb-truncate/recreate and commit this chapter over a
+     * zero gap where the converted prefix was. */
+    if (!out && s->st.bytes == 0) out = fopen(s->prog, "wb");
     bool ok = out && fseek(out, (long)s->st.bytes, SEEK_SET) == 0;
     char buf[2048];
     size_t total = 0;
@@ -1688,8 +1692,11 @@ static esp_err_t epub_finalize(epub_sess_t *s, bool too_large)
         }
     }
     if (notes[0]) {
+        /* No wb fallback: chapters are committed, so a failed r+b
+         * means the converted prefix is unreachable; recreating
+         * would rename a notes-over-zero-gap file as the book.
+         * Fail and let the partial stand for a retry. */
         FILE *out = fopen(s->prog, "r+b");
-        if (!out) out = fopen(s->prog, "wb");
         bool ok = out && fseek(out, (long)s->st.bytes, SEEK_SET) == 0 &&
                   fwrite(notes, 1, strlen(notes), out) == strlen(notes);
         if (out && fclose(out) != 0) ok = false;

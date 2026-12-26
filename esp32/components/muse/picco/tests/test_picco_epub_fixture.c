@@ -222,6 +222,18 @@ static void stop_after_first(void *ctx, const picco_fmt_prog_info_t *info)
     s_stop = true;
 }
 
+static char s_vanish_prog[160];
+static void delete_prog_after_first(void *ctx,
+                                    const picco_fmt_prog_info_t *info)
+{
+    (void)ctx;
+    (void)info;
+    if (s_vanish_prog[0]) {
+        remove(s_vanish_prog);   /* .prog vanishes mid-conversion */
+        s_vanish_prog[0] = '\0';
+    }
+}
+
 int main(void)
 {
     mkdir(ROOT, 0777);
@@ -688,6 +700,36 @@ int main(void)
                                "page2.gif#frag]") == 1);
         assert(count_sub(text, "RIFF") == 0);
         assert(count_sub(text, "GIF89a") == 0);
+        free(text);
+    }
+
+    /* .prog vanishes mid-conversion (SD error / cache prune race)
+     * with chapters already committed: the next append must fail,
+     * never recreate the file and commit a zero-gap prefix as the
+     * book. Reopening discards the corrupt partial and reconverts
+     * a clean prefix. */
+    {
+        write_book(ROOT "/vanish.epub", false);
+        assert(picco_fmt_open_cache(ROOT "/vanish.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(info.partial && info.converted_bytes > 0);
+        char vtxt[160];
+        snprintf(s_vanish_prog, sizeof(s_vanish_prog), "%s", cache);
+        snprintf(vtxt, sizeof(vtxt), "%s", cache);
+        vtxt[strlen(vtxt) - 5] = '\0';       /* strip .prog */
+        s_stop = false;
+        assert(picco_fmt_convert_rest(ROOT "/vanish.epub", &s_stop, false,
+                                      delete_prog_after_first,
+                                      NULL) != ESP_OK);
+        assert(!exists(vtxt));               /* no garbage .txt */
+        assert(picco_fmt_open_cache(ROOT "/vanish.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(info.partial && info.converted_bytes > 0);
+        text = read_all(cache, &tlen);
+        assert(tlen == info.converted_bytes);
+        assert(memchr(text, '\0', tlen) == NULL);   /* no zero gap */
+        assert(count_sub(text, "CHAPTERONE") == 1);
+        assert(count_sub(text, "CHAPTERTWO") == 1);
         free(text);
     }
 
