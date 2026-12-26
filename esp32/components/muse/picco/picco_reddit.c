@@ -396,8 +396,19 @@ static cJSON *parse_lenient(const char *json)
                 }
             }
             if (v < 0 || (v >= 0xD800 && v <= 0xDFFF)) {
-                memcpy(copy + o, "\\ufffd", 6);
-                o += 6;
+                /* A lone surrogate consumed 6 bytes, so the
+                 * 6-byte replacement fits the len+1 copy; a
+                 * malformed/truncated escape may have consumed
+                 * as few as 2 ("\u" at a torn cache tail), and
+                 * writing 6 there overflowed the heap copy.
+                 * Malformed gets a single '?', never longer
+                 * than what it replaces. */
+                if (v >= 0) {
+                    memcpy(copy + o, "\\ufffd", 6);
+                    o += 6;
+                } else {
+                    copy[o++] = '?';
+                }
                 i += 1; /* skip 'u' */
                 if (v >= 0) {
                     i += 4;

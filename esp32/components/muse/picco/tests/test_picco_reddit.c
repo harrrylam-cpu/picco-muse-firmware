@@ -278,6 +278,32 @@ int main(void)
         CHECK(subs2[0].subscribers == 60000000);
     }
     {
+        /* Malformed/truncated \u escapes (torn cache tail):
+         * the lenient retry must not expand them past the
+         * input length (heap overflow), and the good post
+         * around them still parses. Lone surrogate keeps
+         * its 6-byte U+FFFD replacement. */
+        static const char *BADESC =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"a1\",\"title\":\"short \\u12 end\"},"
+            "{\"id\":\"a2\",\"title\":\"bad \\uXYZ end\"},"
+            "{\"id\":\"a3\",\"title\":\"lone \\ud83d end\"},"
+            "{\"id\":\"a4\",\"title\":\"pair \\ud83d\\ude00 end\"}]}";
+        n = picco_reddit_parse_gas(BADESC, posts, 20);
+        CHECK(n == 4);
+        CHECK(strcmp(posts[0].title, "short ? end") == 0);
+        CHECK(strcmp(posts[1].title, "bad ?XYZ end") == 0);
+        CHECK(strcmp(posts[2].title,
+                     "lone \xef\xbf\xbd end") == 0);
+        CHECK(strcmp(posts[3].title,
+                     "pair \xf0\x9f\x98\x80 end") == 0);
+        /* Truncated right at the escape: no crash, no post. */
+        CHECK(picco_reddit_parse_gas(
+                  "{\"ok\":true,\"posts\":[{\"id\":\"a1\","
+                  "\"title\":\"cut \\u",
+                  posts, 20) == 0);
+    }
+    {
         /* CJK-only comment must survive strip_links. */
         static const char *CJK =
             "{\"ok\":true,\"comments\":[{\"text\":\""
