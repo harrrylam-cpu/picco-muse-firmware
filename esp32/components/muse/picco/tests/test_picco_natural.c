@@ -29,6 +29,17 @@ int main(void)
     assert(picco_natural_cmp("010a.jpg", "010.jpg") > 0);
     /* A dot not after a number is untouched: "a.5" is not a decimal. */
     assert(picco_natural_cmp("a.5", "a.jpg") < 0);
+    /* Fullwidth digits/letters (Japanese-release manga) fold to ASCII:
+     * byte order read pages 1, 10, 2 and put fullwidth names last. */
+    assert(picco_natural_cmp("２.jpg", "１０.jpg") < 0);
+    assert(picco_natural_cmp("２.jpg", "10.jpg") < 0);
+    assert(picco_natural_cmp("10.jpg", "２.jpg") > 0);
+    assert(picco_natural_cmp("Ｖｏｌ．２", "Vol.10") < 0);
+    assert(picco_natural_cmp("Ｖｏｌ　２", "Vol 10") < 0);   /* U+3000 space */
+    assert(picco_natural_cmp("０１０．５.jpg", "０１０.jpg") > 0);
+    assert(picco_natural_cmp("０１０.jpg", "０１１.jpg") < 0);
+    assert(picco_natural_cmp("p００７", "p7") > 0);          /* zero-pad tie */
+    assert(picco_natural_cmp("２", "a") < 0);                /* digit < letter */
     puts("natural ok");
     return 0;
 }

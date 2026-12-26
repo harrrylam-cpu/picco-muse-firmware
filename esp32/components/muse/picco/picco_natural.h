@@ -6,51 +6,105 @@
  * same value and ordered by whatever followed. Equal values with
  * different zero padding ("01" vs "1") and case-only differences
  * ("A" vs "a") get a deterministic tie-break instead of comparing
- * equal, so qsort order never depends on readdir order. */
+ * equal, so qsort order never depends on readdir order.
+ *
+ * Fullwidth ASCII (Japanese-release manga: "Ｖｏｌ．２", page "１０.jpg")
+ * folds to ASCII, digits included, mixed runs too: byte order put
+ * "２" after "１０" and after every ASCII name, so pages read
+ * 1, 10, 2. Ideographic space (U+3000) folds to a plain space. */
 #pragma once
 
 #include <ctype.h>
 #include <string.h>
+
+/* Digit value at p (ASCII or fullwidth U+FF10-FF19), else -1.
+ * *w gets the byte width when a digit is found. */
+static inline int picco_nat_digit(const char *p, int *w)
+{
+    unsigned char c = (unsigned char)*p;
+    if (isdigit(c)) { *w = 1; return c - '0'; }
+    if (c == 0xEF && (unsigned char)p[1] == 0xBC &&
+        (unsigned char)p[2] >= 0x90 && (unsigned char)p[2] <= 0x99) {
+        *w = 3;
+        return (unsigned char)p[2] - 0x90;
+    }
+    return -1;
+}
+
+/* Folded char at p: fullwidth ASCII U+FF01-FF5E to ASCII, U+3000
+ * to space, anything else its first byte. *w gets the byte width
+ * consumed (1 unless folded). */
+static inline int picco_nat_fold(const char *p, int *w)
+{
+    unsigned char c = (unsigned char)*p;
+    *w = 1;
+    if (c == 0xEF && (unsigned char)p[1] == 0xBC &&
+        (unsigned char)p[2] >= 0x81 && (unsigned char)p[2] <= 0xBF) {
+        *w = 3;
+        return 0x21 + ((unsigned char)p[2] - 0x81);
+    }
+    if (c == 0xEF && (unsigned char)p[1] == 0xBD &&
+        (unsigned char)p[2] >= 0x80 && (unsigned char)p[2] <= 0x9E) {
+        *w = 3;
+        return 0x60 + ((unsigned char)p[2] - 0x80);
+    }
+    if (c == 0xE3 && (unsigned char)p[1] == 0x80 &&
+        (unsigned char)p[2] == 0x80) {
+        *w = 3;
+        return ' ';
+    }
+    return c;
+}
 
 static inline int picco_natural_cmp(const char *a, const char *b)
 {
     if (!a || !b) return a == b ? 0 : a ? 1 : -1;
     const char *oa = a, *ob = b;
     int zero_tie = 0;
+    int prev_digit = 0;   /* both sides just finished a digit run */
     while (*a && *b) {
-        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+        int wa = 0, wb = 0;
+        int da = picco_nat_digit(a, &wa);
+        int db = picco_nat_digit(b, &wb);
+        if (da >= 0 && db >= 0) {
+            size_t za = 0, zb = 0;   /* leading-zero counts */
+            while (da == 0) { za++; a += wa; da = picco_nat_digit(a, &wa); }
+            while (db == 0) { zb++; b += wb; db = picco_nat_digit(b, &wb); }
             const char *sa = a, *sb = b;
-            while (*a == '0') a++;
-            while (*b == '0') b++;
-            const char *ea = a, *eb = b;
-            while (isdigit((unsigned char)*ea)) ea++;
-            while (isdigit((unsigned char)*eb)) eb++;
-            size_t la = (size_t)(ea - a), lb = (size_t)(eb - b);
+            size_t la = 0, lb = 0;   /* significant digit counts */
+            int w = 1;
+            while (picco_nat_digit(a, &w) >= 0) { la++; a += w; }
+            while (picco_nat_digit(b, &w) >= 0) { lb++; b += w; }
             if (la != lb) return la < lb ? -1 : 1;
-            int c = la ? memcmp(a, b, la) : 0;
-            if (c) return c < 0 ? -1 : 1;
-            if (!zero_tie) {   /* same value: fewer leading zeros first */
-                size_t za = (size_t)(a - sa), zb = (size_t)(b - sb);
-                if (za != zb) zero_tie = za < zb ? -1 : 1;
+            const char *pa = sa, *pb = sb;
+            for (size_t i = 0; i < la; i++) {
+                int va = picco_nat_digit(pa, &w); pa += w;
+                int vb = picco_nat_digit(pb, &w); pb += w;
+                if (va != vb) return va < vb ? -1 : 1;
             }
-            a = ea;
-            b = eb;
+            if (!zero_tie && za != zb)   /* fewer leading zeros first */
+                zero_tie = za < zb ? -1 : 1;
+            prev_digit = 1;
         } else {
+            int ca = picco_nat_fold(a, &wa);
+            int cb = picco_nat_fold(b, &wb);
             /* Decimal extra page/chapter ("010.5.jpg") vs its base
              * ("010.jpg"): both sides sit on '.', but only one dot is a
              * decimal point (digit before and after). The decimal side is
              * the larger number; plain char compare put ".5" before
              * ".jpg" ('5' < 'j'), reading the extra page first. */
-            if (*a == '.' && *b == '.' && a > oa && b > ob &&
-                isdigit((unsigned char)a[-1]) && isdigit((unsigned char)b[-1])) {
-                int da = isdigit((unsigned char)a[1]);
-                int db = isdigit((unsigned char)b[1]);
-                if (da != db) return da ? 1 : -1;
+            if (ca == '.' && cb == '.' && prev_digit) {
+                int w = 1;
+                int na = picco_nat_digit(a + wa, &w) >= 0;
+                int nb = picco_nat_digit(b + wb, &w) >= 0;
+                if (na != nb) return na ? 1 : -1;
             }
-            int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+            ca = tolower(ca);
+            cb = tolower(cb);
             if (ca != cb) return ca < cb ? -1 : 1;
-            a++;
-            b++;
+            a += wa;
+            b += wb;
+            prev_digit = 0;
         }
     }
     if (*a || *b) return *a ? 1 : -1;
