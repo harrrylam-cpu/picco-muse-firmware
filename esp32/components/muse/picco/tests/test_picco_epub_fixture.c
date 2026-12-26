@@ -468,6 +468,14 @@ int main(void)
               * so dialogue lost its quotation marks entirely;
               * nested <q> takes single quotes like a browser. */
              "<template><p>TEMPLATETEXT</p></template>"
+             /* <datalist> options are an input's suggestion list,
+              * never rendered as page text: they leaked as prose
+              * lines in interactive chapters. A plain <select>'s
+              * options ARE its visible text and stay. */
+             "<p>pickalpha</p><datalist><option>DATALISTONE</option>"
+             "<option>DATALISTTWO</option></datalist>"
+             "<p>pickbeta <select><option>SELECTONE</option>"
+             "</select> pickgamma</p>"
              "<p>He said <q>stay <q>here</q> now</q> then left</p>"
              /* Print page-break markers are not prose: publishers
               * emit epub:type="pagebreak" spans carrying the print
@@ -556,6 +564,9 @@ int main(void)
         assert(count_sub(text, "&mdash;") == 0);
         assert(count_sub(text, "Jerry's map") == 1);
         assert(count_sub(text, "TEMPLATETEXT") == 0);
+        assert(count_sub(text, "DATALISTONE") == 0);
+        assert(count_sub(text, "DATALISTTWO") == 0);
+        assert(count_sub(text, "SELECTONE") == 1);
         assert(count_sub(text, "He said \"stay 'here' now\" "
                                "then left") == 1);
         assert(count_sub(text, "pagebreakalpha pagebreakbeta "

@@ -820,11 +820,14 @@ static void html_to_text(const char *html, txt_t *t)
                  * its reading belongs above the base, not glued
                  * into the sentence after it. <template> content
                  * is inert until script clones it (this reader
-                 * runs no script), so it is not book text either. */
+                 * runs no script), so it is not book text either.
+                 * <datalist> options are an input's suggestion
+                 * list, never rendered as page text. */
                 if (!closing && name[0] &&
                     (tag_is_hidden(p, end) ||
                      picco_fmt_is_annotation_tag(name) ||
-                     strcasecmp(name, "template") == 0)) {
+                     strcasecmp(name, "template") == 0 ||
+                     strcasecmp(name, "datalist") == 0)) {
                     if (!self_closing && !tag_is_void(name))
                         strlcpy(skip[skip_n++], name, sizeof(skip[0]));
                     p = end + 1;
