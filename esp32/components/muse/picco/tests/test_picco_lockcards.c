@@ -230,6 +230,22 @@ int main(void)
         "Big\xe2\x80\x83story breaks today in town\n- Details\n",
         out, sizeof(out)));
     CHECK(strcmp(out, "Big story breaks today in town") == 0);
+
+    /* Invisible operators (U+2061-2064), deprecated format
+     * controls (U+206A-206F), the Arabic letter mark (U+061C),
+     * variation selectors (U+FE00-FE0F) and interlinear anchors
+     * (U+FFF9-FFFB) lagged the Reddit/MangaDex tables: tofu on
+     * the card, and an operator/selector-only note counted as
+     * readable. All drop; ZWNJ/ZWJ stay for script joining. */
+    CHECK(!picco_lock_clean_note("\xe2\x81\xa1\xef\xb8\x8f\xd8\x9c"
+                                 "\xef\xbf\xb9", out, sizeof(out)));
+    CHECK(picco_lock_clean_note(
+        "Hi\xe2\x81\xa1there\xe2\x81\xaa\xd8\x9c!\xef\xb8\x8f"
+        "\xef\xbf\xba", out, sizeof(out)));
+    CHECK(strcmp(out, "Hithere!") == 0);
+    CHECK(picco_lock_clean_note("a\xe2\x80\x8c" "b\xe2\x80\x8d" "c",
+                                out, sizeof(out)));
+    CHECK(strcmp(out, "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c") == 0);
     CHECK(picco_lock_news_name(
         "2026-12-25_Big\xe3\x80\x80story_breaks_today.txt",
         out, sizeof(out)));

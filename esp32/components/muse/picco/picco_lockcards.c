@@ -282,8 +282,11 @@ static void utf8_sanitize(char *s)
  * readable. Unicode blanks (NBSP, U+1680, U+2000-U+200A, narrow
  * NBSP, U+205F, U+3000), NEL and line/paragraph separators become
  * a space; ZWSP, BOM, word joiner, soft hyphen, bidi marks/
- * embeddings/isolates (U+200E/F, U+202A-E, U+2066-9), U+180E and
- * the other C1 controls drop. ZWNJ/ZWJ stay (script joining).
+ * embeddings/isolates (U+200E/F, U+202A-E, U+2066-9), U+180E,
+ * invisible operators (U+2061-2064), deprecated format controls
+ * (U+206A-206F), the Arabic letter mark (U+061C), variation
+ * selectors (U+FE00-FE0F), interlinear anchors (U+FFF9-FFFB)
+ * and the other C1 controls drop. ZWNJ/ZWJ stay (script joining).
  * Run after utf8_sanitize, so sequences here are valid UTF-8. */
 static void invisible_sanitize(char *s)
 {
@@ -318,19 +321,35 @@ static void invisible_sanitize(char *s)
                 s[w++] = ' '; r += 3; continue;      /* LS/PS/NNBSP */
             }
         }
+        if (a == 0xD8 && b == 0x9C) { r += 2; continue; }  /* U+061C */
         if (a == 0xE2 && b == 0x81) {
             unsigned char c = (unsigned char)s[r + 2];
             if (c == 0x9F) { s[w++] = ' '; r += 3; continue; }
-            if (c == 0xA0 || (c >= 0xA6 && c <= 0xA9)) {
-                r += 3; continue;                    /* WJ/isolates */
+            if (c == 0xA0 || (c >= 0xA1 && c <= 0xA4) ||
+                (c >= 0xA6 && c <= 0xAF)) {
+                /* WJ, invisible operators, isolates, deprecated
+                 * format controls (U+2060-2064, U+2066-206F) */
+                r += 3; continue;
             }
         }
         if (a == 0xE3 && b == 0x80 &&
             (unsigned char)s[r + 2] == 0x80) {       /* U+3000 */
             s[w++] = ' '; r += 3; continue;
         }
+        if (a == 0xEF && b == 0xB8) {
+            unsigned char c = (unsigned char)s[r + 2];
+            if (c >= 0x80 && c <= 0x8F) {   /* U+FE00-FE0F selectors */
+                r += 3; continue;
+            }
+        }
         if (a == 0xEF && b == 0xBB && (unsigned char)s[r + 2] == 0xBF) {
-            r += 3; continue;
+            r += 3; continue;               /* BOM U+FEFF */
+        }
+        if (a == 0xEF && b == 0xBF) {
+            unsigned char c = (unsigned char)s[r + 2];
+            if (c >= 0xB9 && c <= 0xBB) {   /* U+FFF9-FFFB anchors */
+                r += 3; continue;
+            }
         }
         s[w++] = s[r++];
     }
