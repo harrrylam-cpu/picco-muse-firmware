@@ -748,6 +748,30 @@ int main(void)
         CHECK(strstr(items[4].img, "asset43") != NULL);
         CHECK(strstr(items[5].img, "asset44") != NULL);
     }
+    {   /* Atom enclosure is a link, not an <enclosure> tag:
+         * <link rel="enclosure" type="image/png" href=...> is
+         * the strip image. Missing it forced the og:image page
+         * fetch (erroring when that failed). An audio enclosure
+         * link must not shadow the img fallback. */
+        static const char atom[] =
+            "<feed>"
+            "<entry><title>S</title>"
+            "<link rel=\"alternate\" href=\"https://example.com/s\"/>"
+            "<link rel=\"enclosure\" type=\"image/png\" "
+            "href=\"https://cdn.example.com/s-strip.png\"/></entry>"
+            "<entry><title>T</title>"
+            "<link rel=\"alternate\" href=\"https://example.com/t\"/>"
+            "<link rel=\"enclosure\" type=\"audio/mpeg\" "
+            "href=\"https://cdn.example.com/episode42\"/>"
+            "<content>&lt;img src=&quot;https://cdn.example.com/t.png&quot;&gt;</content>"
+            "</entry></feed>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(atom, items, 4);
+        CHECK(n == 2);
+        CHECK(strcmp(items[0].link, "https://example.com/s") == 0);
+        CHECK(strstr(items[0].img, "s-strip.png") != NULL);
+        CHECK(strstr(items[1].img, "t.png") != NULL);
+    }
     {   /* A signed-CDN URL longer than img[320]/link[224] must be
          * rejected whole, never truncated: the cut lands
          * extensionless, feed_img_ok/feed_link_ok accept it, it

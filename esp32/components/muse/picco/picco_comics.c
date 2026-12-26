@@ -1141,6 +1141,30 @@ static bool feed_img_from(const char *s, const char *e,
             p = gt + 1;
         }
     }
+    /* Atom spells the enclosure as a link:
+     * <link rel="enclosure" type="image/png" href="..."/>.
+     * Missing it left img="" and forced the og:image page
+     * fetch (erroring the strip when that failed) even though
+     * the feed carried the strip image. Same guards as the
+     * RSS enclosure: declared audio/webp type rejects. */
+    {
+        const char *p = s;
+        while ((p = find_ci(p, e, "<link")) != NULL) {
+            const char *gt = tag_end(p, e);
+            if (!gt) break;
+            char rel[24];
+            bool trunc;
+            if (attr_value(p, gt, "rel", rel, sizeof(rel), NULL) &&
+                ci_range_eq(rel, rel + strlen(rel), "enclosure") &&
+                feed_media_type_ok(p, gt) &&
+                attr_value(p, gt, "href", out, cap, &trunc) &&
+                !trunc) {
+                picco_comics_img_url_fix(out, cap);
+                if (feed_img_ok(out)) return true;
+            }
+            p = gt + 1;
+        }
+    }
     /* Then <img src= (raw in CDATA or entity-escaped in
      * description). Try every src=/data-src= candidate in the
      * tag ("src=" matches inside "data-src=" too): a lazy-load
