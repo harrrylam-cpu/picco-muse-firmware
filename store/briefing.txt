@@ -1,11 +1,13 @@
 dash briefing - Sat Dec 26, 2026,
-11:08 a.m. MST
+11:53 a.m. MST
 
 Hey Harry - dash here, Boxing Day
-update: Boko Haram killed 56 Chadian
-soldiers, Gaza strikes killed eight
-Saturday, and Richmond's coastal
-flooding warning runs to 1 p.m. today.
+update: Iraq is on highest alert
+after a militia threat near the U.S.
+Embassy in Baghdad, 3,000 Kyiv
+buildings are without heat, and
+Richmond's coastal flooding warning
+runs to 1 p.m. today.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -42,16 +44,18 @@ flooding warning runs to 1 p.m. today.
   closes for good early Dec. 28 (The
   Canadian Press).
 
-- B.C.: Squamish is under a state of
-  local emergency for king tide and
+- B.C.: BC Hydro reported 10,904
+  customers without power on Vancouver
+  Island at 8:45 a.m. PT Saturday,
+  mostly in the south, as wind and
+  coastal flooding warnings covered
+  the Island (BC Hydro, Island
+  Magazine). Squamish is under a state
+  of local emergency for king tide and
   storm surge, higher tides through
   Dec. 29; sandbags at Brennan Park,
   Loggers Lane may close briefly
-  (District of Squamish). B.C. says
-  funding for paused home-energy
-  rebates ran out after record demand
-  (B.C. Energy Ministry, The Canadian
-  Press).
+  (District of Squamish).
 
 - CANADA: Rogers says a third party
   accessed an internal system serving
@@ -65,10 +69,7 @@ flooding warning runs to 1 p.m. today.
   the breach Dec. 20, engaged law
   enforcement, and has not said how
   many customers are affected (Rogers,
-  The Canadian Press). Astronaut
-  Joshua Kutryk is set for his fourth
-  spacewalk Sunday (The Canadian
-  Press, Canadian Space Agency).
+  The Canadian Press).
 
 - WORLD: Chad's army says Boko Haram
   killed 56 soldiers and wounded 145
@@ -83,19 +84,23 @@ flooding warning runs to 1 p.m. today.
   Defence said; Israel said it
   targeted militants (Reuters).
 
-- WORLD 2: Kyiv: one dead, at least 13
-  injured after Russian missiles hit
-  once the 48-hour Christmas truce
-  expired, water cut to much of the
-  city (State Emergency Service of
-  Ukraine, Associated Press). Congo's
-  Ebola outbreak has killed 7,021
-  people among 13,946 confirmed cases
-  - the country's worst outbreak, with
-  no approved vaccine or treatment for
-  the Bundibugyo virus (Congo Health
-  Ministry, Associated Press,
-  Reuters).
+- WORLD 2: Iraq put security and
+  military forces on highest alert
+  Saturday after Iran-backed Kataib
+  Hezbollah told people near the U.S.
+  Embassy in Baghdad to move at least
+  250 metres away and threatened
+  business partners of the prime
+  minister (Reuters). Kyiv: one dead,
+  14 injured after Russian missiles
+  and drones hit once the 48-hour
+  Christmas truce expired; about 3,000
+  apartment buildings lack heat and
+  water was cut to much of the city,
+  though DTEK restored power to
+  265,000 homes (Kyiv mayor, President
+  Zelenskyy, Reuters, Associated
+  Press).
 
 - TECH: Canada's Cohere completed its
   merger with Germany's Aleph Alpha on
@@ -131,5 +136,5 @@ Tap one. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Chad, Gaza and Kyiv
+3. Iraq, Kyiv and Gaza
 4. King tides and Boxing Day traffic
