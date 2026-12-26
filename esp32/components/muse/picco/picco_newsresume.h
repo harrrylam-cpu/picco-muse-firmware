@@ -26,6 +26,72 @@ static inline uint32_t picco_news_hash(const char *s)
     return h ? h : 1;
 }
 
+/* One blank/invisible sequence at p[i..len): byte length, 0 if
+ * real text. *space_like (when given) distinguishes a Unicode
+ * space (renders as a gap, copies out as ' ') from a pure
+ * invisible (ZWSP/BOM/bidi/C1, copies out as nothing). The
+ * generator varies its blanks: NBSP was handled, but an
+ * en-space/ideographic-space separator line merged articles,
+ * "-\u2002" bullets were not bullets (article count 0), and a
+ * Date:/SUGGESTIONS line spaced with them went unrecognized. */
+static inline size_t picco_news__blank_len(const char *p, size_t i,
+                                           size_t len, bool *space_like)
+{
+    if (space_like) *space_like = false;
+    if (!p || i >= len) return 0;
+    unsigned char c = (unsigned char)p[i];
+    if (c == ' ' || c == '\t') {
+        if (space_like) *space_like = true;
+        return 1;
+    }
+    if (c == 0x7F) return 1;                 /* DEL */
+    if (c < 0xC2) return 0;                  /* ASCII / invalid */
+    size_t want = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+    if (i + want > len) return 0;
+    uint32_t cp = c & (want == 4 ? 0x07 : want == 3 ? 0x0F : 0x1F);
+    for (size_t k = 1; k < want; k++) {
+        unsigned char t = (unsigned char)p[i + k];
+        if ((t & 0xC0) != 0x80) return 0;
+        cp = (cp << 6) | (t & 0x3F);
+    }
+    bool space = cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+                 (cp >= 0x2000 && cp <= 0x200A) ||
+                 cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
+                 cp == 0x205F || cp == 0x3000;
+    bool drop = (cp >= 0x80 && cp <= 0x9F) || cp == 0xAD ||
+                cp == 0x180E ||
+                (cp >= 0x200B && cp <= 0x200F) ||
+                (cp >= 0x202A && cp <= 0x202E) ||
+                cp == 0x2060 ||
+                (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+    if (!space && !drop) return 0;
+    if (space_like) *space_like = space;
+    return want;
+}
+
+/* End of p[a..b) with trailing blanks/invisibles (and CR/LF)
+ * trimmed: the reverse of skipping blanks at a line start. */
+static inline size_t picco_news__trim_blank_end(const char *p,
+                                                size_t a, size_t b)
+{
+    while (b > a) {
+        if (p[b - 1] == '\r' || p[b - 1] == '\n' || p[b - 1] == '\0') {
+            b--;
+            continue;
+        }
+        bool trimmed = false;
+        for (size_t back = 1; back <= 3 && back <= b - a; back++) {
+            if (picco_news__blank_len(p, b - back, b, NULL) == back) {
+                b -= back;
+                trimmed = true;
+                break;
+            }
+        }
+        if (!trimmed) break;
+    }
+    return b;
+}
+
 /* Page to reopen at: the saved page only if it was saved for this
  * exact batch/archive; a new batch always starts at article 1. */
 static inline int picco_news_resume_page(uint32_t saved_hash, int saved_page,
@@ -217,23 +283,11 @@ static inline int picco_news_pref_apply(int score, int delta)
 static inline bool picco_news_has_text(const char *s)
 {
     if (!s) return false;
-    for (const unsigned char *p = (const unsigned char *)s; *p;) {
-        if (*p <= ' ') { p++; continue; }
-        if (*p < 0xC2) return true;   /* ASCII text / invalid byte */
-        size_t want = *p >= 0xF0 ? 4 : *p >= 0xE0 ? 3 : 2;
-        uint32_t cp = *p & (want == 4 ? 0x07 : want == 3 ? 0x0F : 0x1F);
-        bool valid = true;
-        for (size_t k = 1; k < want; k++) {
-            if ((p[k] & 0xC0) != 0x80) { valid = false; break; }
-            cp = (cp << 6) | (p[k] & 0x3F);
-        }
-        if (!valid) return true;
-        if (cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200B) ||
-            cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
-            cp == 0x205F || cp == 0x3000 || cp == 0xFEFF) {
-            p += want;
-            continue;
-        }
+    size_t len = strlen(s);
+    for (size_t i = 0; i < len;) {
+        if ((unsigned char)s[i] <= ' ') { i++; continue; }
+        size_t bl = picco_news__blank_len(s, i, len, NULL);
+        if (bl) { i += bl; continue; }
         return true;
     }
     return false;
@@ -274,12 +328,10 @@ static inline size_t picco_news_word_at(const char *s, size_t a,
 static inline size_t picco_news_skip_sp(const char *s, size_t a,
                                         size_t b)
 {
-    for (;;) {
-        if (a < b && (s[a] == ' ' || s[a] == '\t')) { a++; continue; }
-        if (a + 1 < b && (unsigned char)s[a] == 0xC2 &&
-            (unsigned char)s[a + 1] == 0xA0) { a += 2; continue; }
-        return a;
-    }
+    size_t bl;
+    while ((bl = picco_news__blank_len(s, a, b, NULL)) != 0)
+        a += bl;
+    return a;
 }
 
 /* Number at a: value in *out, digit count returned (0 = none). */
@@ -472,12 +524,7 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     out[0] = '\0';
     size_t a = 0, b = len;
     a = picco_news_skip_sp(line, a, b);
-    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
-                     line[b - 1] == '\r' || line[b - 1] == '\n' ||
-                     (b - a >= 2 &&
-                      (unsigned char)line[b - 2] == 0xC2 &&
-                      (unsigned char)line[b - 1] == 0xA0)))
-        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
+    b = picco_news__trim_blank_end(line, a, b);
     if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
     static const char word[4] = {'D', 'A', 'T', 'E'};
     if (b - a < 6) return false;
@@ -493,11 +540,7 @@ static inline bool picco_news_date_value(const char *line, size_t len,
     if (b - a >= 2 && line[a] == '*' && line[a + 1] == '*') a += 2;
     a = picco_news_skip_sp(line, a, b);
     if (b - a >= 2 && line[b - 2] == '*' && line[b - 1] == '*') b -= 2;
-    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
-                     (b - a >= 2 &&
-                      (unsigned char)line[b - 2] == 0xC2 &&
-                      (unsigned char)line[b - 1] == 0xA0)))
-        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
+    b = picco_news__trim_blank_end(line, a, b);
     size_t n = b - a;
     if (n < 4) return false;
     /* A long value (weekday + year + source) is still a date
@@ -507,10 +550,13 @@ static inline bool picco_news_date_value(const char *line, size_t len,
      * value, copy truncated to cap-1 at a UTF-8 boundary (the
      * render ellipsizes). */
     bool digit = false;
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n;) {
+        size_t bl = picco_news__blank_len(line, a + i, b, NULL);
+        if (bl) { i += bl; continue; }
         unsigned char c = (unsigned char)line[a + i];
         if (c >= '0' && c <= '9') digit = true;
         if (c < ' ' || c == '|') return false;
+        i++;
     }
     if (!digit) return false;
     /* A digit alone is not enough: the value must be an
@@ -522,15 +568,17 @@ static inline bool picco_news_date_value(const char *line, size_t len,
            ((unsigned char)line[a + m] & 0xC0) == 0x80)
         m--;   /* cut before a split UTF-8 sequence */
     size_t w = 0;
-    for (size_t i = 0; i < m; i++) {
-        if (i + 1 < m && (unsigned char)line[a + i] == 0xC2 &&
-            (unsigned char)line[a + i + 1] == 0xA0) {
-            out[w++] = ' ';   /* NBSP renders as a gap/tofu */
-            i++;
+    for (size_t i = 0; i < m;) {
+        bool space = false;
+        size_t bl = picco_news__blank_len(line, a + i, a + m, &space);
+        if (bl) {
+            if (space) out[w++] = ' ';  /* Unicode blank: gap/tofu */
+            i += bl;
         } else {
-            out[w++] = line[a + i];
+            out[w++] = line[a + i++];
         }
     }
+    while (w && out[w - 1] == ' ') w--;
     out[w] = '\0';
     return true;
 }
@@ -541,12 +589,10 @@ static inline bool picco_news_date_value(const char *line, size_t len,
 static inline size_t picco_news__skip_blank(const char *p, size_t i,
                                             size_t len)
 {
-    for (;;) {
-        if (i < len && (p[i] == ' ' || p[i] == '\t')) { i++; continue; }
-        if (i + 1 < len && (unsigned char)p[i] == 0xC2 &&
-            (unsigned char)p[i + 1] == 0xA0) { i += 2; continue; }
-        return i;
-    }
+    size_t bl;
+    while ((bl = picco_news__blank_len(p, i, len, NULL)) != 0)
+        i += bl;
+    return i;
 }
 
 static inline bool picco_news_blank_line(const char *p, size_t len)
@@ -629,12 +675,7 @@ static inline bool picco_news__bold_colon_skip(const char *p, size_t a,
     if (b - a < 6 || p[a] != '*' || p[a + 1] != '*' ||
         p[b - 1] != ':')
         return false;
-    size_t j = b - 1;
-    while (j > a && (p[j - 1] == ' ' || p[j - 1] == '\t' ||
-                     (j - a >= 2 &&
-                      (unsigned char)p[j - 2] == 0xC2 &&
-                      (unsigned char)p[j - 1] == 0xA0)))
-        j -= (unsigned char)p[j - 1] == 0xA0 ? 2 : 1;
+    size_t j = picco_news__trim_blank_end(p, a, b - 1);
     if (j - a < 5 || p[j - 2] != '*' || p[j - 1] != '*')
         return false;
     *lo = j - 2;
@@ -653,13 +694,7 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     if (!line || !out || cap < 16) return false;
     out[0] = '\0';
     size_t a = picco_news__skip_blank(line, 0, len), b = len;
-    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' ||
-                     line[b - 1] == '\r' || line[b - 1] == '\n' ||
-                     line[b - 1] == '\0' ||
-                     (b - a >= 2 &&
-                      (unsigned char)line[b - 2] == 0xC2 &&
-                      (unsigned char)line[b - 1] == 0xA0)))
-        b -= (unsigned char)line[b - 1] == 0xA0 ? 2 : 1;
+    b = picco_news__trim_blank_end(line, a, b);
     while (a < b && line[a] == '#') a++;            /* markdown heading */
     a = picco_news__skip_blank(line, a, b);
     a += picco_news__enum_prefix(line + a, b - a);  /* "1. Foo" batch */
@@ -721,14 +756,24 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
     }
     if (n < 8) return false;
     size_t w = 0;
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n;) {
         /* The ** (and blanks) before the trailing colon (may
          * straddle the cap): positions are in the original
          * slice. */
-        if (a + i >= skip_lo && a + i < skip_hi) continue;
-        unsigned char c = (unsigned char)line[a + i];
+        if (a + i >= skip_lo && a + i < skip_hi) { i++; continue; }
+        bool space = false;
+        size_t bl = picco_news__blank_len(line, a + i, a + n, &space);
+        if (bl) {
+            /* Unicode space reads as a space; a pure invisible
+             * drops, so identity matches the plain spelling. */
+            if (space && w && out[w - 1] != ' ') out[w++] = ' ';
+            i += bl;
+            continue;
+        }
+        unsigned char c = (unsigned char)line[a + i++];
         out[w++] = c < ' ' ? ' ' : (char)c;   /* tab/control: one line */
     }
+    while (w && out[w - 1] == ' ') w--;
     if (w < 8) { out[0] = '\0'; return false; }
     out[w] = '\0';
     return true;
@@ -894,9 +939,9 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
         if (i >= skip_lo && i < skip_hi) continue;
         unsigned char c = (unsigned char)src[i];
         if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
-        if (c == ' ' || c == '\t' || c == '\r') continue;
-        if (c == 0xC2 && i + 1 < n &&
-            (unsigned char)src[i + 1] == 0xA0) { i++; continue; }
+        if (c == '\r') continue;
+        size_t bl = picco_news__blank_len(src, i, n, NULL);
+        if (bl) { i += bl - 1; continue; }
         h ^= c;
         h *= 16777619u;
     }
@@ -987,10 +1032,14 @@ static inline bool picco_news__next_span(const char **cursor,
     const char *p = *cursor;
     if (!p) return false;
     for (;;) {
-        while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t' ||
-               ((unsigned char)p[0] == 0xC2 &&
-                (unsigned char)p[1] == 0xA0))
-            p += (unsigned char)p[0] == 0xC2 ? 2 : 1;
+        size_t plen = strlen(p);
+        for (;;) {
+            if (*p == '\n' || *p == '\r') { p++; plen--; continue; }
+            size_t bl = picco_news__blank_len(p, 0, plen, NULL);
+            if (!bl) break;
+            p += bl;
+            plen -= bl;
+        }
         if (!*p) { *cursor = p; return false; }
         const char *start = p;
         const char *head = p;

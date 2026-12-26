@@ -137,6 +137,32 @@ int main(void)
     assert(!picco_news_has_text("\u3000\u2003\u2009\n"));
     assert(picco_news_has_text("\u00a0Headline\n- bullet"));
     assert(picco_news_has_text(" \nHeadline\n- bullet"));
+    /* Ogham space, bidi marks and C1 controls are blank too */
+    assert(!picco_news_has_text("\u1680\u200e\xc2\x85\n"));
+    /* The generator varies its blanks beyond NBSP: an en-space
+     * separator line and "-\u2002" bullets used to merge/drop
+     * whole articles (count 0), and Date:/SUGGESTIONS lines
+     * spaced with Unicode blanks went unrecognized. */
+    assert(picco_news_blank_line("\u2002", 3));
+    assert(picco_news_blank_line("\u3000\u200b", 6));
+    assert(picco_news_bullet_line("-\u2002" "bullet text", 14));
+    assert(picco_news_bullet_line("-\u3000" "bullet text", 14));
+    assert(picco_news_article_count(
+               "Headline one here\n-\u2002" "bullet one\n"
+               "\u2002\n"
+               "Headline two here\n-\u2002" "bullet two\n") == 2);
+    assert(picco_news_marker_len("SUGGESTIONS\u2002: Canada",
+                                 "SUGGESTIONS") == 15);
+    {
+        char dv[32];
+        const char *en = "Date:\u2002" "Sat\u2002" "Dec 26";
+        assert(picco_news_date_value(en, strlen(en), dv, sizeof(dv)));
+        assert(strcmp(dv, "Sat Dec 26") == 0);
+        const char *trail = "Date: Sat Dec 26\u2002";
+        assert(picco_news_date_value(trail, strlen(trail),
+                                     dv, sizeof(dv)));
+        assert(strcmp(dv, "Sat Dec 26") == 0);
+    }
 
     /* Seen-headline extraction */
     char head[96];
@@ -171,6 +197,11 @@ int main(void)
     assert(picco_news_seen_headline("\xc2\xa0" "Orcas return\xc2\xa0", 16,
                                     head, sizeof(head)));
     assert(strcmp(head, "Orcas return") == 0);
+    /* Unicode blanks inside a headline clean to plain spaces
+     * (identity matches the plain spelling), invisibles drop */
+    assert(picco_news_seen_headline("Orcas\u2002return\u200b home",
+                                    22, head, sizeof(head)));
+    assert(strcmp(head, "Orcas return home") == 0);
     assert(!picco_news_seen_headline("Options: 1. New items", 21,
                                      head, sizeof(head)));
     assert(!picco_news_seen_headline("SUGGESTIONS: Canada | BC", 24,
