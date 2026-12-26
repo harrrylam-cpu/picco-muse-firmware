@@ -596,6 +596,12 @@ static inline bool picco_fmt_is_block_tag(const char *name)
          * not break the sentence around them. */
         "audio", "video", "canvas", "object", "iframe", "picture",
         "select", "option", "optgroup", "textarea",
+        /* The rest of the interactive controls, plus <noscript>
+         * fallback (this reader runs no script, so it is the book
+         * text): minified quiz chapters glued choices together
+         * ("Choice AChoice B" from two <label>s, button/output/
+         * progress/meter text run into the next paragraph). */
+        "button", "label", "output", "progress", "meter", "noscript",
     };
     if (!name || !name[0]) return false;
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
@@ -611,23 +617,31 @@ static inline bool picco_fmt_is_block_tag(const char *name)
     return false;
 }
 
-/* Ruby annotation tags: <rt>/<rtc> hold the reading rendered above
- * the ruby base, <rp> the fallback parens for renderers without
- * ruby. Flattened into the text stream they interleave with the
- * base word by word, so the converter skips their content like a
- * hidden element and keeps only the base. */
+/* Annotation tags whose content duplicates the rendered text:
+ * ruby <rt>/<rtc> hold the reading rendered above the base, <rp>
+ * the fallback parens for renderers without ruby, and MathML
+ * <annotation>/<annotation-xml> carry a second copy of the formula
+ * (usually TeX source) beside the <semantics> presentation markup.
+ * Flattened into the text stream they interleave/duplicate, so the
+ * converter skips their content like a hidden element and keeps
+ * only the base/formula. */
 static inline bool picco_fmt_is_annotation_tag(const char *name)
 {
     if (!name) return false;
-    char n[4];
-    size_t i = 0;
-    for (; name[i] && i < sizeof(n) - 1; i++) {
-        char c = name[i];
-        n[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    static const char *tags[] = {
+        "rt", "rp", "rtc", "annotation", "annotation-xml",
+    };
+    for (size_t t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
+        const char *a = name, *b = tags[t];
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+            if (ca != *b) break;
+            a++;
+            b++;
+        }
+        if (!*a && !*b) return true;
     }
-    n[i] = '\0';
-    if (name[i]) return false;   /* longer than any annotation tag */
-    return !strcmp(n, "rt") || !strcmp(n, "rp") || !strcmp(n, "rtc");
+    return false;
 }
 
 /* Newlines a block tag wants, given how many were just written.

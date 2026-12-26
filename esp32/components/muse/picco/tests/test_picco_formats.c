@@ -592,6 +592,11 @@ int main(void)
          * ("AlphaBeta"); <math> stays inline (see inline list). */
         "audio", "video", "canvas", "object", "iframe", "picture",
         "select", "option", "optgroup", "textarea",
+        /* Remaining interactive controls + <noscript> fallback:
+         * minified quiz chapters glued choices ("Choice AChoice B"
+         * from two <label>s); noscript is the rendered text here
+         * because the reader runs no script. */
+        "button", "label", "output", "progress", "meter", "noscript",
     };
     for (size_t i = 0; i < sizeof(block_tags) / sizeof(block_tags[0]); i++)
         assert(picco_fmt_is_block_tag(block_tags[i]));
@@ -617,6 +622,16 @@ int main(void)
     assert(picco_fmt_is_annotation_tag("rp"));
     assert(picco_fmt_is_annotation_tag("rtc"));
     assert(picco_fmt_is_annotation_tag("RT"));
+    /* MathML <annotation> beside <semantics> presentation markup
+     * is a second copy of the formula (TeX source); flattened it
+     * printed the formula twice, glued. annotation-xml arrives
+     * from the tag-name parser as "annotation" (hyphen stops it),
+     * but the helper recognises the full name too. */
+    assert(picco_fmt_is_annotation_tag("annotation"));
+    assert(picco_fmt_is_annotation_tag("ANNOTATION"));
+    assert(picco_fmt_is_annotation_tag("annotation-xml"));
+    assert(!picco_fmt_is_annotation_tag("annotations"));
+    assert(!picco_fmt_is_annotation_tag("annotation2"));
     assert(!picco_fmt_is_annotation_tag("ruby"));
     assert(!picco_fmt_is_annotation_tag("rb"));
     assert(!picco_fmt_is_annotation_tag("r"));

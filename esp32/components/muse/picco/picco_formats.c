@@ -837,9 +837,11 @@ static void html_to_text(const char *html, txt_t *t)
                     p = end + 1;
                     continue;
                 }
-                /* Ruby annotation (rt/rp/rtc) skips like hidden:
-                 * its reading belongs above the base, not glued
-                 * into the sentence after it. <template> content
+                /* Annotation (ruby rt/rp/rtc, MathML annotation/
+                 * annotation-xml -- the name parser stops at the
+                 * hyphen, so the latter arrives as "annotation")
+                 * skips like hidden: it duplicates the base/formula
+                 * beside it, not book text. <template> content
                  * is inert until script clones it (this reader
                  * runs no script), so it is not book text either.
                  * <datalist> options are an input's suggestion
