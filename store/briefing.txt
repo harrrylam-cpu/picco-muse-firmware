@@ -1,29 +1,32 @@
-dash briefing - Fri Dec 25, 2026, 7:09
+dash briefing - Fri Dec 25, 2026, 7:39
 p.m. MST
 
 Hey Harry - dash here, Merry
-Christmas. New: Peru's
-mudslide toll is now 73 dead with
-about 60 missing, HelloFresh says AI-
-powered hackers reached customer data
-including in Canada, and Kyiv reports
-power and water outages after the
-post-truce missile strikes.
+Christmas. New: 19 people died in a
+Christmas food-handout crush in
+Calabar, Nigeria, NATO vowed stronger
+eastern defences after Finland's
+suspected Russian missile, and some
+Canadian bank branches ran short of
+small bills after Ottawa's cyberattack
+cash advice.
 
-- RICHMOND WEATHER: Coastal flooding
-  statement covers Metro Vancouver
+- RICHMOND WEATHER: A coastal flooding
+  warning covers Metro Vancouver
   shorelines near high tide into early
   next week, some to Dec. 30; Saturday
   is likeliest for minor to moderate
   shoreline flooding, king-tide peak
   Dec. 27 at 5.07 m (Environment
-  Canada, CBC News). Boxing Day: rain,
-  about 6-7C (Environment Canada).
+  Canada, CBC News). Boxing Day in
+  Richmond: rain, high about 8C, low
+  5C (The Weather Network /
+  weather.com).
 
 - RICHMOND/VANCOUVER: Richmond's
   24-hour No. 9 Restaurant at
-  Lansdowne, since 1997, closes for good
-  early Dec. 28; owner Wai Shing
+  Lansdowne, since 1997, closes for
+  good early Dec. 28; owner Wai Shing
   blames costs, rent and staffing (The
   Canadian Press). Italy's De Nora
   will buy NORAM Electrolysis Systems,
@@ -42,66 +45,55 @@ post-truce missile strikes.
   Heavy snow hit the Coquihalla and
   Highway 3 - check DriveBC before any
   Interior run (Environment Canada).
-  Kamloops RCMP investigate a man
-  found shot downtown after 2 a.m.
-  Christmas morning who died in
-  hospital (Canadian Press, RCMP).
 
 - CANADA: HelloFresh says hackers
   using "AI powered methods" accessed
   customer names, addresses, emails,
-  phone numbers and order details
-  across its brands, found Dec. 21;
-  passwords and full payment details
-  were not exposed, and how many
-  Canadians are affected is
-  undisclosed (The Canadian Press,
-  HelloFresh). Quebec windstorm
-  outages fell to 16,212 Hydro-Quebec
-  addresses by 2 p.m. ET Christmas Day
-  (Radio-Canada, Hydro-Quebec, CBC
-  News). One week out, Trump's
-  threatened Jan. 1 doubling of U.S.
-  tariffs on Canadian autos to 50%
-  still has no executive order behind
-  it (Associated Press, CTV News).
+  phone numbers and order details,
+  found Dec. 21; passwords and full
+  payment details were not exposed,
+  and how many Canadians are affected
+  is undisclosed (The Canadian Press,
+  HelloFresh). Some bank branches ran
+  short of $5, $10 and $20 bills after
+  Ottawa advised keeping emergency
+  cash for a possible cyberattack; the
+  Bank of Canada says it has adequate
+  cash and is meeting extra demand
+  (BBC, Global News, Bank of Canada).
 
 - WORLD: About an hour after Ukraine's
   48-hour Christmas truce expired at
   11 p.m. Kyiv time (2 p.m. MST),
   Russian ballistic missiles hit Kyiv;
-  Mayor Vitali Klitschko said
-  infrastructure was hit, a five-
-  storey building in Desnianskyi
-  district was damaged, power and
-  water outages were reported, a
-  second wave followed about 2:15 a.m.
-  Kyiv time, and no casualties were
-  reported yet (BBC, Kyiv Independent,
-  RFE/RL). Finland reported a new
-  suspected Russian military plane
-  violation Friday evening near
-  Porvoo, a day after saying
-  Wednesday's intruder was highly
-  likely an armed Russian Kh-101
-  cruise missile; Prime Minister Mark
-  Carney condemned the missile
-  incursion (Reuters, Associated
-  Press, CBC News).
+  Mayor Vitali Klitschko reported
+  infrastructure hit, a damaged five-
+  storey building, and power and water
+  outages, with no casualties reported
+  yet (BBC, Kyiv Independent). NATO
+  chief Mark Rutte vowed to keep
+  strengthening the eastern flank
+  after Finland said Wednesday's
+  downed object was highly likely an
+  armed Russian Kh-101 cruise missile,
+  and a new suspected Russian military
+  plane violation was reported Friday
+  evening near Porvoo; Prime Minister
+  Mark Carney condemned the missile
+  incursion (The Guardian, Reuters,
+  CBC News).
 
-- WORLD 2: Peru's mudslide toll rose
-  to 73 dead Friday after nine more
-  bodies were found near San Gaban in
-  Puno, with 71 injured and about 60
-  still missing; Monday night's slide
-  swept vehicles off the Interoceanic
-  Highway amid El Nino-linked rain
-  (AFP, EFE, Xinhua). The toll from
-  Thursday's suicide bombing at a
-  funeral in Qambar Khel, northwestern
-  Pakistan, rose to 27 dead and about
-  20 wounded; no group has claimed it
-  (Associated Press, Al Jazeera).
+- WORLD 2: In Calabar, Nigeria, at
+  least 19 people died and 12 were
+  injured in a Christmas Day crush
+  after erroneous reports circulated
+  of a rice distribution; police said
+  no distribution was taking place and
+  are investigating what triggered it
+  (Reuters, Associated Press). Peru's
+  mudslide toll rose to 73 dead near
+  San Gaban in Puno, with about 60
+  still missing (AFP, EFE, Xinhua).
   Flooding in Kinshasa, Congo's
   capital, killed at least 115 people
   (Associated Press).
@@ -114,29 +106,33 @@ post-truce missile strikes.
   court ordered Meta to halt smart-
   glasses sales in the Netherlands
   over covert-filming risk; Meta will
-  appeal (Reuters). Apple iOS 27.3.1
-  fixes a possibly exploited zero-day
-  that Calif says could let a nearby
-  laptop take over an iPhone over
-  AirDrop, no taps - update (Apple,
-  Calif).
+  appeal (Reuters). KFC Japan
+  disclosed a vendor breach covering
+  up to 17.45 million app members, and
+  South Korea's customs agency
+  reported a suspected AI-powered hack
+  exposing an estimated 860,000 people
+  (company disclosures, via tech
+  press). Apple iOS 27.3.1 fixes a
+  possibly exploited AirDrop zero-day
+  - update (Apple, Calif).
 
 - MANGA: Kodansha named seven Grand
   Prize winners in its first overseas
   KMA Award, from 1,822 entries;
-  English editions on K MANGA now
+  English editions are on K MANGA now
   (Kodansha). Daruma Matsuura's Steel
-  of the Celestial Shadows resumes
+  of the Celestial Shadows resumed
   Dec. 25 in Big Comic Superior after
-  eight months (Shogakukan, via Comic
-  Bastards). A Ninja and an Assassin
-  Under One Roof ended Dec. 25; final
-  volume due February 2027 (Kadokawa).
+  eight months (Shogakukan). A Ninja
+  and an Assassin Under One Roof ended
+  Dec. 25; final volume due February
+  2027 (Kadokawa).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Peru mudslide and Kyiv strikes
+3. Nigeria crush and NATO/Finland
 4. King tides and Boxing Day weather
