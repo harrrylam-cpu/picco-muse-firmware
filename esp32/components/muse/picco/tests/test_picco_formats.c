@@ -100,6 +100,9 @@ int main(void)
     assert(!picco_fmt_entity_body_ok("a b", 3));
     assert(picco_fmt_entity_body_ok("ZeroWidthSpace", 14));
     assert(picco_fmt_entity_body_ok("NonBreakingSpace", 16));
+    /* Longest name in the entity table: at an 18-char cap this one
+     * leaked literally ("&NegativeMediumSpace;") into book text. */
+    assert(picco_fmt_entity_body_ok("NegativeMediumSpace", 19));
     assert(!picco_fmt_entity_body_ok("NegativeVeryThinSpace", 21));
 
     /* ZIP names: Windows separators, "./" prefixes, doubled slashes. */

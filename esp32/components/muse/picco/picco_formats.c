@@ -502,6 +502,12 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
         {"hairsp", 0x200A}, {"puncsp", 0x2008}, {"numsp", 0x2007},
         {"mldr", 0x2026}, {"hyphen", 0x2010}, {"dash", 0x2010},
         {"horbar", 0x2015}, {"nldr", 0x2025}, {"midast", 0x2A},
+        /* Invisible MathML operators / word joiner / fj ligature:
+         * unknown, these became '?' mid-formula; textnorm drops
+         * 2060-2063 and expands FB03 to "ffi". */
+        {"NoBreak", 0x2060}, {"ApplyFunction", 0x2061}, {"af", 0x2061},
+        {"InvisibleTimes", 0x2062}, {"it", 0x2062},
+        {"InvisibleComma", 0x2063}, {"ic", 0x2063}, {"fjlig", 0xFB03},
     };
     for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
         size_t nl = strlen(tbl[i].n);
