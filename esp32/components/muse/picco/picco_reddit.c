@@ -540,6 +540,76 @@ static void exact_copy(char *dst, size_t cap, const char *src)
     finish_copy(dst, cap, w, truncated);
 }
 
+/* Inline HTML tag at p ("<sub>", "</sup>", "<br/>",
+ * "<a href=\"...\">"), or its entity-encoded form
+ * ("&lt;sub&gt;" -- post bodies are stripped before
+ * clean_copy decodes entities, comments after, so both
+ * forms reach here). Reddit allows <sub>/<sup> and pasted
+ * comments carry <br>/<del>/<kbd>/<a>; the tags are syntax
+ * and the inner words stay, like emphasis markers. Only
+ * known tag names drop, so a heart <3, "a < b" and an
+ * unknown <widget> stay as typed. Returns the tag length
+ * to skip (0 = not a tag); *is_br marks <br>, which the
+ * caller turns into a space so words never glue. */
+static size_t html_tag_len(const char *p, bool *is_br)
+{
+    static const char *const tags[] = {
+        "sub", "sup", "del", "s", "strike", "i", "em", "b",
+        "strong", "u", "ins", "kbd", "code", "br", "p", "a",
+        "span", "small", "big", "mark", "abbr", "cite", "q",
+        "time", "samp", "var", "dfn", "ruby", "rt", "rp",
+    };
+    bool encoded = strncmp(p, "&lt;", 4) == 0;
+    if (!encoded && p[0] != '<') return 0;
+    const char *q = p + (encoded ? 4 : 1);
+    if (*q == '/') q++;
+    const char *name = q;
+    while ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
+           (*q >= '0' && *q <= '9'))
+        q++;
+    size_t n = (size_t)(q - name);
+    if (!n || n > 6) return 0;
+    bool known = false;
+    *is_br = false;
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strlen(tags[i]) != n) continue;
+        size_t j = 0;
+        while (j < n) {
+            char c = name[j];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != tags[i][j]) break;
+            j++;
+        }
+        if (j == n) {
+            known = true;
+            *is_br = strcmp(tags[i], "br") == 0;
+            break;
+        }
+    }
+    if (!known) return 0;
+    /* After the name: the closer, a self-close slash, or
+     * attributes up to the closer on the same line. A '<'
+     * inside means this was never one tag. */
+    if (encoded) {
+        if (strncmp(q, "&gt;", 4) == 0) return (size_t)(q + 4 - p);
+        if (*q != ' ' && *q != '\t' && *q != '/') return 0;
+        for (const char *r = q; *r && *r != '\n' && r - p < 512;
+             r++) {
+            if (strncmp(r, "&gt;", 4) == 0)
+                return (size_t)(r + 4 - p);
+            if (*r == '<' || strncmp(r, "&lt;", 4) == 0) return 0;
+        }
+        return 0;
+    }
+    if (*q == '>') return (size_t)(q + 1 - p);
+    if (*q != ' ' && *q != '\t' && *q != '/') return 0;
+    for (const char *r = q; *r && *r != '\n' && r - p < 512; r++) {
+        if (*r == '>') return (size_t)(r + 1 - p);
+        if (*r == '<') return 0;
+    }
+    return 0;
+}
+
 /* Copy link text, dropping nested image markup whole (a linked
  * image [![alt](img)](url) must not leave ![alt](img) behind)
  * and keeping nested link text. Plain bracketed words copy as-is. */
@@ -547,6 +617,25 @@ static void copy_link_text(char *out, size_t *o, size_t cap,
                            const char *t, const char *close, int depth)
 {
     while (t < close && *o + 1 < cap) {
+        /* Inline HTML inside link text ([<b>bold</b>](url))
+         * drops like the emphasis markers below. */
+        {
+            bool is_br = false;
+            size_t tl = (*t == '<' || *t == '&')
+                            ? html_tag_len(t, &is_br) : 0;
+            if (tl && t + tl <= close) {
+                if (is_br) {
+                    if (*o && out[*o - 1] != ' ' &&
+                        out[*o - 1] != '\n')
+                        out[(*o)++] = ' ';
+                    while (t + tl < close &&
+                           (t[tl] == ' ' || t[tl] == '\t'))
+                        tl++;
+                }
+                t += tl;
+                continue;
+            }
+        }
         /* Emphasis markers inside link text ([**bold**](url))
          * are syntax like the brackets: drop ** __ ~~ pairs,
          * keep the words. Single * / _ stay (too ambiguous). */
@@ -1135,6 +1224,24 @@ static bool strip_links(char *text)
                 copy_link_text(out, &o, sizeof(out),
                                open + 1, close, 0);
                 p = close + 1;
+                continue;
+            }
+        }
+        /* Inline HTML tag: drop it, keep the inner words
+         * (<br> becomes a space). Before the autolink branch
+         * so <a href="..."> loses its URL with the tag. */
+        if (*p == '<' || *p == '&') {
+            bool is_br = false;
+            size_t tl = html_tag_len(p, &is_br);
+            if (tl) {
+                if (is_br) {
+                    if (o && out[o - 1] != ' ' &&
+                        out[o - 1] != '\n' &&
+                        o + 1 < sizeof(out))
+                        out[o++] = ' ';
+                    while (p[tl] == ' ' || p[tl] == '\t') tl++;
+                }
+                p += tl;
                 continue;
             }
         }

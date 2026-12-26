@@ -1175,6 +1175,34 @@ int main(void)
         CHECK(strcmp(top[1].text, "fine") == 0);
     }
 
+    /* Inline HTML (Reddit <sub>/<sup>, pasted <br>/<a>/<kbd>):
+     * tags are syntax, inner words stay; <br> is a space so
+     * words never glue. Entity-encoded tags in a post body
+     * (stripped before clean_copy decodes) drop too. A heart
+     * <3, a comparison and an unknown <widget> stay as typed. */
+    {
+        static const char *HTMLC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"H<sub>2</sub>O x<sup>2</sup> <del>gone</del> "
+            "<br>next <a href=\\\"https://example.com\\\">link</a> "
+            "<kbd>Ctrl</kbd>\",\"author\":\"a\"},"
+            "{\"text\":\"love <3 it, a < b > c, <widget> stays\","
+            "\"author\":\"b\"}]}";
+        cn = picco_reddit_parse_gas_comments(HTMLC, top, 32);
+        CHECK(cn == 2);
+        CHECK(strcmp(top[0].text,
+                     "H2O x2 gone next link Ctrl") == 0);
+        CHECK(strcmp(top[1].text,
+                     "love <3 it, a < b > c, <widget> stays") == 0);
+        static const char *HTMLB =
+            "{\"ok\":true,\"posts\":[{\"id\":\"h1\",\"title\":\"T\","
+            "\"body\":\"H&lt;sub&gt;2&lt;/sub&gt;O and "
+            "[<b>bold</b>](https://example.com)\"}]}";
+        n = picco_reddit_parse_gas(HTMLB, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].body, "H2O and bold") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
