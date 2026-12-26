@@ -24758,7 +24758,13 @@ static void render_muse_chat(Screen &screen)
                        ((unsigned char)t[0] == 0xC2 &&
                         (unsigned char)t[1] == 0xA0))
                     t += (unsigned char)t[0] == 0xC2 ? 2 : 1;
-                if (*t && n_art < PICCO_NEWS_MAX_ARTICLES && t != starts[n_art - 1])
+                /* Loose list: a blank before a bullet/Date:/
+                 * SUGGESTIONS continuation of a headline-led
+                 * article is not a new page (shared rule with
+                 * the span counter, so pages == archive count). */
+                if (*t && n_art < PICCO_NEWS_MAX_ARTICLES &&
+                    t != starts[n_art - 1] &&
+                    !picco_news_loose_continues(starts[n_art - 1], t))
                     starts[n_art++] = t;
             } else if (r[0] == '\n' && r[1] &&
                        picco_news_bullet_line(r + 1, strcspn(r + 1, "\r\n")) &&

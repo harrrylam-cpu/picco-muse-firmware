@@ -926,6 +926,59 @@ static inline bool picco_news__divider_line(const char *p, size_t len)
     return n >= 3;
 }
 
+/* Loose-list continuation: dash sometimes emits markdown with a
+ * blank line between bullets, after the headline, or after the
+ * Date: line. That blank is inside the article, not a separator:
+ * splitting there made per-bullet fragments with bullet-text
+ * headlines, no date and no SUGGESTIONS, burning the preload
+ * cap 3x faster. True when the article text in [art, next) is
+ * headline-led (not briefing bullet-first) and the next
+ * non-blank line continues it: a bullet once bullets or a Date:
+ * line have started, the Date: line itself before any bullet,
+ * or SUGGESTIONS after bullets. An intro block (no bullet, no
+ * date) before a bullet-first article still splits, so the
+ * intro drops instead of becoming the headline. Shared by the
+ * span counter and the UI pager so pages == archive count. */
+static inline bool picco_news_loose_continues(const char *art,
+                                              const char *next)
+{
+    if (!art || !next || next <= art) return false;
+    bool head_set = false, head_bullet = false;
+    bool has_bullet = false, has_date = false;
+    const char *p = art;
+    while (p < next) {
+        const char *nl = p;
+        while (nl < next && *nl != '\n') nl++;
+        size_t len = (size_t)(nl - p);
+        while (len && p[len - 1] == '\r') len--;
+        if (!picco_news_blank_line(p, len) &&
+            !picco_news__divider_line(p, len)) {
+            char dv[32];
+            if (picco_news_date_value(p, len, dv, sizeof(dv)))
+                has_date = true;
+            else if (!head_set) {
+                head_set = true;
+                head_bullet = picco_news_bullet_line(p, len);
+            }
+            if (picco_news_bullet_line(p, len)) has_bullet = true;
+        }
+        p = nl < next ? nl + 1 : nl;
+    }
+    if (!head_set || head_bullet) return false;
+    const char *nl = next;
+    while (*nl && *nl != '\n') nl++;
+    size_t len = (size_t)(nl - next);
+    while (len && next[len - 1] == '\r') len--;
+    char dv[32];
+    if (picco_news_date_value(next, len, dv, sizeof(dv)))
+        return !has_bullet;
+    if (picco_news_bullet_line(next, len))
+        return has_bullet || has_date;
+    if (picco_news__marker_line(next, len, "SUGGESTIONS", 11))
+        return has_bullet;
+    return false;
+}
+
 /* Next article span at/after *cursor; advances the cursor past
  * it. False at end of text / OPTIONS block. */
 static inline bool picco_news__next_span(const char **cursor,
@@ -952,6 +1005,24 @@ static inline bool picco_news__next_span(const char **cursor,
             size_t len = (size_t)(nl - p);
             while (len && p[len - 1] == '\r') len--;
             if (picco_news_blank_line(p, len)) {
+                /* Loose list: a blank before a bullet/Date:/
+                 * SUGGESTIONS continuation stays in the article. */
+                const char *q = *nl ? nl + 1 : nl;
+                for (;;) {
+                    const char *qn = q;
+                    while (*qn && *qn != '\n') qn++;
+                    size_t qlen = (size_t)(qn - q);
+                    while (qlen && q[qlen - 1] == '\r') qlen--;
+                    if (*q && picco_news_blank_line(q, qlen)) {
+                        q = *qn ? qn + 1 : qn;
+                        continue;
+                    }
+                    break;
+                }
+                if (*q && picco_news_loose_continues(start, q)) {
+                    p = q;
+                    continue;
+                }
                 p = *nl ? nl + 1 : nl; break;
             }
             if (picco_news__divider_line(p, len)) {
@@ -1817,11 +1888,14 @@ static inline bool picco_news_date_at(const char *text, int idx,
         if (i++ != idx) continue;
         const char *p = span.start;
         const char *end = span.start + span.len;
-        for (int line_no = 0; line_no < 2 && p < end; line_no++) {
+        for (int line_no = 0; line_no < 2 && p < end;) {
             const char *nl = p;
             while (nl < end && *nl != '\n') nl++;
             if (picco_news_date_value(p, (size_t)(nl - p), out, cap))
                 return true;
+            /* Loose list: a blank after the headline pushes the
+             * Date: line to line 3; blanks don't count. */
+            if (!picco_news_blank_line(p, (size_t)(nl - p))) line_no++;
             p = nl < end ? nl + 1 : nl;
         }
         return false;
@@ -1858,14 +1932,16 @@ static inline int picco_news_stamp_dates(char *out, size_t cap,
         const char *p = span.start;
         const char *end = span.start + span.len;
         size_t head_len = 0;
-        for (int line_no = 0; line_no < 2 && p < end; line_no++) {
+        for (int line_no = 0; line_no < 2 && p < end;) {
             const char *nl = p;
             while (nl < end && *nl != '\n') nl++;
-            if (line_no == 0) head_len = (size_t)(nl - span.start);
+            if (line_no == 0 && p == span.start)
+                head_len = (size_t)(nl - span.start);
             char dv[32];
             if (picco_news_date_value(p, (size_t)(nl - p), dv,
                                       sizeof(dv)))
                 dated = true;
+            if (!picco_news_blank_line(p, (size_t)(nl - p))) line_no++;
             p = nl < end ? nl + 1 : nl;
         }
         size_t add = dated ? 0 : dlen + 7;   /* "\nDate: " + date */

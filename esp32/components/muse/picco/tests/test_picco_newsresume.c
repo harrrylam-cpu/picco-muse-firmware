@@ -1146,6 +1146,57 @@ int main(void)
         assert(picco_news_article_count(spaced) == 3);
     }
 
+
+    /* Loose markdown lists: dash puts a blank line between
+     * bullets (and after the headline/Date: line). Every blank
+     * used to split, so one article became per-bullet fragments
+     * with bullet-text headlines, no date and no SUGGESTIONS,
+     * burning the preload cap 3x faster. A blank before a
+     * bullet/Date:/SUGGESTIONS continuation of a headline-led
+     * article is not a separator; briefing bullet-first blocks
+     * and an intro before a bullet-first article still split. */
+    {
+        const char *loose =
+            "SkyTrain service restored after fault\n"
+            "Date: Sat Dec 26 - Global\n"
+            "- Signal fault cleared before morning rush hour.\n\n"
+            "- Trains running normally on Expo Line again.\n\n"
+            "- TransLink apologized for delays to riders.\n\n"
+            "SUGGESTIONS: Top story | Local | Transit\n\n"
+            "Canucks win overtime thriller at home\n\n"
+            "Date: Sat Dec 26 - Sportsnet\n\n"
+            "- Winning goal came ninety seconds into overtime.\n\n"
+            "- Goalie stopped thirty eight shots in win.\n"
+            "SUGGESTIONS: Top story | Canada | Sports\n";
+        char head[72], dv[32];
+        assert(picco_news_article_count(loose) == 2);
+        assert(picco_news_headline_at(loose, 0, head, sizeof(head)));
+        assert(strcmp(head, "SkyTrain service restored after fault") == 0);
+        assert(picco_news_headline_at(loose, 1, head, sizeof(head)));
+        assert(strcmp(head, "Canucks win overtime thriller at home") == 0);
+        assert(picco_news_date_at(loose, 1, dv, sizeof(dv)));
+        assert(strcmp(dv, "Sat Dec 26 - Sportsnet") == 0);
+        /* Already dated despite the blanks: no second stamp. */
+        char stamped[2048];
+        assert(picco_news_stamp_dates(stamped, sizeof(stamped), loose,
+                                      "Sun Dec 27") == 2);
+        assert(strstr(stamped, "Sun Dec 27") == NULL);
+        char merged[2048]; int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged), loose, NULL,
+                                100, &fi) == 2);
+        /* Briefing bullet-first blocks still split on blanks,
+         * and an intro before one still drops. */
+        const char *brief =
+            "Here is your briefing for today, Harry.\n\n"
+            "- RICHMOND WEATHER: rain and flooding warning.\n"
+            "  High tide near nine this morning.\n\n"
+            "- B.C.: Squamish is under an emergency tonight.\n"
+            "  Crews are sandbagging the river bank.\n";
+        assert(picco_news_article_count(brief) == 2);
+        assert(picco_news_headline_at(brief, 0, head, sizeof(head)));
+        assert(strstr(head, "RICHMOND WEATHER") != NULL);
+    }
+
     puts("newsresume ok");
     return 0;
 }
