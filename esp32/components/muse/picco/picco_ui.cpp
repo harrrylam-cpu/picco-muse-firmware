@@ -5193,6 +5193,23 @@ static int quarantine_summary(char *out, size_t cap)
     return n;
 }
 
+/* Auto-diagnostics section: quarantine count + name/kind/reason
+ * per item, byte-capped by the caller's buffer with truncation
+ * stated (picco_q_diag_*). Absent file = "quarantine: 0". */
+static void quarantine_diag(char *out, size_t cap)
+{
+    picco_q_diag_t d;
+    picco_q_diag_init(&d, out, cap);
+    FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f))
+            picco_q_diag_add(&d, line);
+        fclose(f);
+    }
+    picco_q_diag_finish(&d);
+}
+
 /* A newer tap is waiting: this job's landing is already cancelled,
  * so skip work nobody will see (decode, further sibling probes,
  * restoring the old chapter) and hand the worker over sooner. */
@@ -50954,9 +50971,16 @@ static void auto_sync_tick(int64_t now_us)
                 current_version_display(ver, sizeof(ver));
                 char drain[160];
                 picco_instr_drain_summary(drain, sizeof(drain));
+                /* Quarantine list (512 B cap, truncation stated
+                 * in-payload); heap-transient so retained
+                 * residency is unchanged. Log tail shrinks to
+                 * keep the whole payload inside its 4000 cap. */
+                char *qdiag = (char *)heap_caps_malloc(
+                    512, MALLOC_CAP_SPIRAM);
+                if (qdiag) quarantine_diag(qdiag, 512);
                 const char *tail = picco_logs_crash_tail();
                 size_t tl = strlen(tail);
-                if (tl > 2400) tail += tl - 2400;
+                if (tl > 1900) tail += tl - 1900;
                 snprintf(payload, sizeof(payload),
                          "Picco diagnostics (auto-sent after crash/"
                          "safe boot). Please note it for Harry; "
@@ -50967,6 +50991,7 @@ static void auto_sync_tick(int64_t now_us)
                          "PSRAM free %u min %u\n%s\n"
                          "battery %d%% usb %d charging %d\n"
                          "library news %d books %d manga %d\n"
+                         "%s\n"
                          "--- log tail ---\n%s",
                          ver, picco_logs_reset_reason(),
                          picco_safemode_bad_boots(),
@@ -50986,7 +51011,9 @@ static void auto_sync_tick(int64_t now_us)
                          pw.battery_pct, (int)pw.usb,
                          (int)pw.charging,
                          s_counts[0], s_counts[1], s_counts[2],
+                         qdiag ? qdiag : "quarantine: unknown",
                          tail);
+                free(qdiag);
                 if (picco_muse_send_text(payload) == ESP_OK) {
                     s_diag_sent = true;
                     ESP_LOGI("picco.hub", "diagnostics sent to dash");

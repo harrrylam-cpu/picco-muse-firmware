@@ -115,6 +115,40 @@ int main(void)
                                reason, sizeof(reason), id, sizeof(id)));
     assert(picco_q_format_line(line, 8, "manga", "crash", manga) < 0);
 
+    /* Diagnostics payload: count + name/kind/reason per item. */
+    char diag[512];
+    picco_q_diag_t d;
+    picco_q_diag_init(&d, diag, sizeof(diag));
+    picco_q_diag_add(&d, "book\tcrash\t/sdcard/books/Pride.epub\n");
+    picco_q_diag_add(&d, "manga\tcrash\t/sdcard/manga/Gantz E/Ch.0001\n");
+    picco_q_diag_add(&d, "\n");            /* blank: not counted */
+    picco_q_diag_add(&d, "app\tcrash\t\n"); /* torn: not counted */
+    assert(picco_q_diag_finish(&d) == 2);
+    assert(strstr(diag, "quarantine: 2") != NULL);
+    assert(strstr(diag, "- Pride.epub (book, crash)") != NULL);
+    assert(strstr(diag, "- Ch.0001 (manga, crash)") != NULL);
+    assert(strstr(diag, "truncated") == NULL);
+
+    /* Absent/empty list parses as zero, stated explicitly. */
+    picco_q_diag_init(&d, diag, sizeof(diag));
+    assert(picco_q_diag_finish(&d) == 0);
+    assert(strcmp(diag, "quarantine: 0") == 0);
+
+    /* Byte cap: overflow items counted, truncation stated,
+     * output never exceeds the cap. */
+    char small[96];
+    picco_q_diag_init(&d, small, sizeof(small));
+    for (int i = 0; i < 10; i++) {
+        char l[256];
+        snprintf(l, sizeof(l), "book\tcrash\t/sdcard/books/Book-%d.epub", i);
+        picco_q_diag_add(&d, l);
+    }
+    assert(picco_q_diag_finish(&d) == 10);
+    assert(strlen(small) < sizeof(small));
+    assert(strstr(small, "quarantine: 10") != NULL);
+    assert(strstr(small, "more, truncated") != NULL);
+    assert(strstr(small, "Book-9") == NULL);
+
     printf("test_picco_quarantine OK\n");
     return 0;
 }
