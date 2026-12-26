@@ -213,7 +213,7 @@ int main(void)
      * joiner/soft hyphen drop instead of drawing tofu; ZWNJ/ZWJ
      * (real joining behaviour) stay. */
     {
-        char buf[32];
+        char buf[64];
         picco_comics_copy_utf8(buf, sizeof(buf),
                                "a\xc2\xa0" "b\xe2\x80\xaf" "c");
         CHECK(strcmp(buf, "a b c") == 0);
@@ -223,6 +223,20 @@ int main(void)
         picco_comics_copy_utf8(buf, sizeof(buf),
                                "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c");
         CHECK(strcmp(buf, "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c") == 0);
+        /* Unicode blanks (Ogham/en/em/thin/medium-math/ideographic),
+         * NEL and LS/PS read as a space, not tofu. */
+        picco_comics_copy_utf8(buf, sizeof(buf),
+            "a\xe1\x9a\x80" "b\xe2\x80\x82" "c\xe2\x80\x83" "d"
+            "\xe2\x80\x89" "e\xe2\x81\x9f" "f\xe3\x80\x80" "g"
+            "\xc2\x85" "h\xe2\x80\xa8" "i\xe2\x80\xa9" "j");
+        CHECK(strcmp(buf, "a b c d e f g h i j") == 0);
+        /* Bidi marks/embeddings/overrides/isolates, U+180E and C1
+         * controls drop instead of drawing tofu in the title. */
+        picco_comics_copy_utf8(buf, sizeof(buf),
+            "a\xe2\x80\x8e" "b\xe2\x80\x8f" "c\xe2\x80\xaa" "d"
+            "\xe2\x80\xae" "e\xe2\x81\xa6" "f\xe2\x81\xa9" "g"
+            "\xe1\xa0\x8e" "h\xc2\x9b" "i");
+        CHECK(strcmp(buf, "abcdefghi") == 0);
     }
 
     /* Feed sources: table + parser against live-verified shapes

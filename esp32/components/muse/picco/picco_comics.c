@@ -130,11 +130,24 @@ void picco_comics_copy_utf8(char *out, size_t cap, const char *src)
             valid = false;
         if (!valid) { out[w++] = '?'; r++; continue; }
         /* Invisible blanks feeds/editors insert (&#x200B; blank
-         * paragraphs, raw NBSP) draw tofu in titles/alt: NBSP and
-         * narrow NBSP read as a space; ZWSP, BOM, word joiner and
-         * soft hyphen drop. ZWNJ/ZWJ keep their joining behaviour. */
-        if (cp == 0xA0 || cp == 0x202F) { out[w++] = ' '; r += need; continue; }
-        if (cp == 0x200B || cp == 0xFEFF || cp == 0x2060 || cp == 0xAD) {
+         * paragraphs, raw NBSP) draw tofu in titles/alt: NBSP,
+         * narrow NBSP, Unicode blanks, NEL and LS/PS read as a
+         * space; ZWSP, BOM, word joiner, soft hyphen, bidi
+         * marks/embeddings/overrides/isolates, U+180E and C1
+         * controls drop. ZWNJ/ZWJ keep their joining behaviour. */
+        if (cp == 0xA0 || cp == 0x85 || cp == 0x1680 ||
+            (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+            cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+            cp == 0x3000) {
+            out[w++] = ' ';
+            r += need;
+            continue;
+        }
+        if (cp == 0x200B || cp == 0xFEFF || cp == 0x2060 || cp == 0xAD ||
+            cp == 0x180E || cp == 0x200E || cp == 0x200F ||
+            (cp >= 0x202A && cp <= 0x202E) ||
+            (cp >= 0x2066 && cp <= 0x2069) ||
+            (cp >= 0x80 && cp <= 0x9F)) {
             r += need;
             continue;
         }
