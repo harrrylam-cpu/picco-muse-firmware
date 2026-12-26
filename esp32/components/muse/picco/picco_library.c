@@ -501,12 +501,23 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                        (unsigned char)p[1] == 0x80 &&
                        (((unsigned char)p[2] >= 0x80 &&
                          (unsigned char)p[2] <= 0x8D) ||
+                        (unsigned char)p[2] == 0xA8 ||
+                        (unsigned char)p[2] == 0xA9 ||
                         (unsigned char)p[2] == 0xAF)) {
                 /* Unicode spaces (thin space, narrow NBSP U+202F:
-                 * real metadata's blank) and the invisible
-                 * zero-width space/joiners U+200B-U+200D are
+                 * real metadata's blank), the invisible
+                 * zero-width space/joiners U+200B-U+200D, and the
+                 * line/paragraph separators U+2028/U+2029 are
                  * spaces, like NBSP. The 0x80 floor matters: a
                  * truncated E2 80 tail read past the name. */
+                *w++ = ' ';
+                p += 2;
+            } else if ((unsigned char)p[0] == 0xE1 &&
+                       (unsigned char)p[1] == 0x9A &&
+                       (unsigned char)p[2] == 0x80) {
+                /* Ogham space U+1680 copied metadata carries is
+                 * a blank too (p[2] read only past a real second
+                 * byte, so it is a byte or the terminator). */
                 *w++ = ' ';
                 p += 2;
             } else if (((unsigned char)p[0] == 0xE2 &&

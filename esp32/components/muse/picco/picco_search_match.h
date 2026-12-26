@@ -113,7 +113,8 @@ static inline size_t picco_search_sep_len(const char *s, size_t avail)
     /* Word joiner U+2060 and BOM U+FEFF: invisible, never name
      * text, so they break words like the zero-width space. Bidi
      * isolates U+2066-U+2069 and U+180E likewise (the E2 80 marks
-     * are in the tail table above). */
+     * are in the tail table above). Ogham space U+1680 is a
+     * blank copied metadata carries. */
     if (avail >= 3 &&
         (((unsigned char)s[0] == 0xE2 && (unsigned char)s[1] == 0x81 &&
           ((unsigned char)s[2] == 0xA0 ||
@@ -122,7 +123,9 @@ static inline size_t picco_search_sep_len(const char *s, size_t avail)
          ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB &&
           (unsigned char)s[2] == 0xBF) ||
          ((unsigned char)s[0] == 0xE1 && (unsigned char)s[1] == 0xA0 &&
-          (unsigned char)s[2] == 0x8E)))
+          (unsigned char)s[2] == 0x8E) ||
+         ((unsigned char)s[0] == 0xE1 && (unsigned char)s[1] == 0x9A &&
+          (unsigned char)s[2] == 0x80)))
         return 3;
     /* Ideographic space U+3000 and katakana middle dot U+30FB,
      * Japanese metadata's word breaks. */

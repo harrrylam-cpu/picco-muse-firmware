@@ -302,6 +302,22 @@ int main(void)
           "", "Pride and Prejudice", "Jane Austen", "", -1, -1);
     check("One\xe3\x80\x80" "Piece - 001", NULL, PICCO_LIB_KIND_MANGA,
           "One Piece", "", "", "", -1, 100);
+    /* Line/paragraph separators U+2028/U+2029 and Ogham space
+     * U+1680 copied metadata carries are blanks like NBSP:
+     * author split must work, no tofu may stay in the series,
+     * and the spellings group with the spaced form. */
+    check("Frank Herbert\xe2\x80\xa8" "-\xe2\x80\xa8" "Dune.epub",
+          NULL, PICCO_LIB_KIND_BOOK, "", "Dune", "Frank Herbert",
+          "", -1, -1);
+    check("Frank Herbert\xe1\x9a\x80" "-\xe1\x9a\x80" "Dune.epub",
+          NULL, PICCO_LIB_KIND_BOOK, "", "Dune", "Frank Herbert",
+          "", -1, -1);
+    check("One\xe2\x80\xa9" "Piece Vol.2", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", 200, -1);
+    CHECK(picco_lib_series_id("One\xe1\x9a\x80" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("One\xe2\x80\xa8" "Piece") ==
+          picco_lib_series_id("One Piece"));
     /* Invisible blanks (zero-width space U+200B, BOM U+FEFF, soft
      * hyphen U+00AD) copied metadata carries: group with the spaced
      * spelling and never stay in the parsed series/title. */

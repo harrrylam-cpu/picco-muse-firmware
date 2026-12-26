@@ -235,6 +235,13 @@ int main(void)
                              "dune messiah"));
     CHECK(picco_search_score("One\xe2\x80\xa8" "Piece", "/x",
                              "one piece") == 3);
+    /* Ogham space U+1680 is a blank too (copied metadata): it
+     * must break words and rank like the spaced spelling, not
+     * demote the title to a substring hit. */
+    CHECK(picco_search_score("One\xe1\x9a\x80" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("\xe1\x9a\x80" "Dune", "/x",
+                             "dune") == 3);
     CHECK(!picco_search_match("Du\xe2\x80\x8e" "ne", "/x", "dunex"));
     /* Control chars copied metadata carries: whitespace controls
      * (\n \r \v \f, NEL U+0085) are word breaks, other C0/DEL/C1
