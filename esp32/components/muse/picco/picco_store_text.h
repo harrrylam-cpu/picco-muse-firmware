@@ -72,6 +72,35 @@ static inline void picco_store_text_release(bool *busy)
     __atomic_store_n(busy, false, __ATOMIC_RELEASE);
 }
 
+/* Swap a downloaded .part over its saved copy. FAT rename onto
+ * an existing file can fail, so park the old copy as .bak first
+ * and restore it if the swap fails. But when the canonical is
+ * missing (a crash mid-swap parked the only saved copy in .bak),
+ * deleting that .bak before a swap that then fails loses the
+ * saved weather/dashboard/catalog whole — the apicards cache
+ * swap already guards this; the store fetch did not. Keep the
+ * .bak until the new copy is actually in place. */
+static inline bool picco_store_swap_in(const char *tmp, const char *path,
+                                       const char *bak)
+{
+    FILE *probe = fopen(path, "rb");
+    bool have_canonical = probe != NULL;
+    if (probe) fclose(probe);
+    if (!have_canonical) {
+        if (rename(tmp, path) != 0) return false;   /* .bak survives */
+        remove(bak);   /* stale now the new copy landed */
+        return true;
+    }
+    remove(bak);
+    bool parked = rename(path, bak) == 0;
+    if (rename(tmp, path) != 0) {
+        if (parked) rename(bak, path);   /* previous good copy back */
+        return false;
+    }
+    remove(bak);
+    return true;
+}
+
 /* The UI copies the store status while the fetch task writes it:
  * a torn copy could carry no NUL inside the buffer (the page
  * then reads past it) or control bytes from a half-written

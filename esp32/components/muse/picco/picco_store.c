@@ -152,20 +152,18 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     }
     /* FAT rename onto an existing file can fail, but removing the old
      * file first loses the previous good copy if the rename then fails
-     * (SD hiccup). Park it as .bak, rename in, restore on failure. */
+     * (SD hiccup). Park it as .bak, rename in, restore on failure —
+     * and never delete a .bak that is the only copy left (canonical
+     * missing after a crash mid-swap) before the new copy lands. */
     char bak[208];
     if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) {
         remove(tmp);
         return ESP_FAIL;
     }
-    remove(bak);
-    bool parked = rename(path, bak) == 0;
-    if (rename(tmp, path) != 0) {
-        if (parked) rename(bak, path);
+    if (!picco_store_swap_in(tmp, path, bak)) {
         remove(tmp);
         return ESP_FAIL;
     }
-    if (parked) remove(bak);
     return ESP_OK;
 }
 

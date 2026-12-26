@@ -255,6 +255,46 @@ int main(void)
     CHECK(picco_weather_uv("xUV 3") == -1);   /* line-anchored */
     CHECK(picco_weather_uv("UV 3\nUV 9") == 3);   /* first wins */
 
+    /* Swap-in: a crash mid-swap parks the only saved copy in
+     * .bak (canonical missing). The next refresh must not delete
+     * that .bak before its own swap lands — the old sequence
+     * removed it first, so a failed rename (SD hiccup) lost the
+     * saved weather/dashboard/catalog whole. */
+    {
+        const char *tmp = "/tmp/picco_swap_weather.txt.part";
+        const char *path = "/tmp/picco_swap_weather.txt";
+        const char *bak = "/tmp/picco_swap_weather.txt.bak";
+        char buf[32];
+        FILE *f;
+        /* Only copy in .bak + swap rename fails: .bak survives. */
+        remove(tmp); remove(path);
+        f = fopen(bak, "wb"); fputs("saved weather", f); fclose(f);
+        CHECK(!picco_store_swap_in("/tmp/picco_swap_nope/x.part", path, bak));
+        f = fopen(bak, "rb"); CHECK(f != NULL);
+        if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
+                       strcmp(buf, "saved weather") == 0); fclose(f); }
+        /* Only copy in .bak + good .part: lands, stale .bak gone. */
+        f = fopen(tmp, "wb"); fputs("fresh weather", f); fclose(f);
+        CHECK(picco_store_swap_in(tmp, path, bak));
+        f = fopen(path, "rb"); CHECK(f != NULL);
+        if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
+                       strcmp(buf, "fresh weather") == 0); fclose(f); }
+        f = fopen(bak, "rb"); CHECK(f == NULL); if (f) fclose(f);
+        /* Canonical present + swap fails: canonical restored. */
+        CHECK(!picco_store_swap_in("/tmp/picco_swap_nope/x.part", path, bak));
+        f = fopen(path, "rb"); CHECK(f != NULL);
+        if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
+                       strcmp(buf, "fresh weather") == 0); fclose(f); }
+        /* Canonical present + good .part: replaced, no .bak left. */
+        f = fopen(tmp, "wb"); fputs("newer weather", f); fclose(f);
+        CHECK(picco_store_swap_in(tmp, path, bak));
+        f = fopen(path, "rb"); CHECK(f != NULL);
+        if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
+                       strcmp(buf, "newer weather") == 0); fclose(f); }
+        f = fopen(bak, "rb"); CHECK(f == NULL); if (f) fclose(f);
+        remove(tmp); remove(path); remove(bak);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;
