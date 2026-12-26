@@ -290,7 +290,12 @@ static inline bool picco_weather_preload_done(bool started,
 }
 
 /* Dash snark line for the Weather page, from the Now:/Today:
- * condition words only. The old inline search scanned the whole
+ * condition words only. A saved copy a day or more old (age>=1,
+ * same gate as the UV line and hourly title) must not present
+ * its condition as today's: offline days later dash still said
+ * "snow" / "Hood up" from the stale Now:/Today: rows under the
+ * Saved banner. Age -1 (no DATE anchor / unset clock) keeps the
+ * legacy reading, like the row labels. The old inline search scanned the whole
  * forecast text, and every day row carries a ", rain N%" segment,
  * so a clear day with rain 0% (and every snow/fog day) still got
  * "classic Vancouver. Hood up." Rain later in the week also
@@ -315,8 +320,9 @@ static inline bool picco_weather_line_has(const char *p, size_t ln,
     }
     return false;
 }
-static inline const char *picco_weather_snark(const char *text)
+static inline const char *picco_weather_snark(const char *text, int age)
 {
+    if (age >= 1) return "dash says: saved forecast. Tap to refresh.";
     bool wet = false, snow = false, fog = false, clear = false;
     if (text) {
         const char *p = text;

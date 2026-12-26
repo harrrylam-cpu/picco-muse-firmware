@@ -214,26 +214,43 @@ int main(void)
     CHECK(strstr(picco_weather_snark(
         "Vancouver\nNow: 8C, Clear (feels 6C)\n"
         "Today: 10C / 5C, Clear, rain 0%\n"
-        "Tomorrow: 9C / 4C, Light rain, rain 90%"), "sun?!") != NULL);
+        "Tomorrow: 9C / 4C, Light rain, rain 90%", 0), "sun?!") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: -2C, Snow\nToday: 0C / -4C, Snow, rain 80%"),
+        "Now: -2C, Snow\nToday: 0C / -4C, Snow, rain 80%", 0),
         "snow") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: 0C, Snow showers\nToday: 1C / -2C, Snow showers, rain 60%"),
+        "Now: 0C, Snow showers\nToday: 1C / -2C, Snow showers, rain 60%", 0),
         "snow") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: 4C, Fog\nToday: 7C / 3C, Fog, rain 20%"), "fog") != NULL);
+        "Now: 4C, Fog\nToday: 7C / 3C, Fog, rain 20%", 0), "fog") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: 8C, Light rain\nToday: 10C / 5C, Light rain, rain 70%"),
+        "Now: 8C, Light rain\nToday: 10C / 5C, Light rain, rain 70%", 0),
         "Hood up") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: 8C, Drizzle\nToday: 10C / 5C, Drizzle, rain 40%"),
+        "Now: 8C, Drizzle\nToday: 10C / 5C, Drizzle, rain 40%", 0),
         "Hood up") != NULL);
     CHECK(strstr(picco_weather_snark(
-        "Now: 8C, Cloudy\nToday: 10C / 5C, Cloudy, rain 10%"),
+        "Now: 8C, Cloudy\nToday: 10C / 5C, Cloudy, rain 10%", 0),
         "grey") != NULL);
-    CHECK(strstr(picco_weather_snark(NULL), "grey") != NULL);
-    CHECK(strstr(picco_weather_snark(""), "grey") != NULL);
+    CHECK(strstr(picco_weather_snark(NULL, 0), "grey") != NULL);
+    CHECK(strstr(picco_weather_snark("", 0), "grey") != NULL);
+    /* Stale saved copy: the snark must not present a days-old
+     * condition as today's (UV/hourly title already gate on
+     * age; the snark still said snow/Hood up/sun offline). */
+    CHECK(strstr(picco_weather_snark(
+        "Now: -2C, Snow\nToday: 0C / -4C, Snow, rain 80%", 6),
+        "saved forecast") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 8C, Light rain\nToday: 10C / 5C, Light rain, rain 70%", 1),
+        "saved forecast") != NULL);
+    CHECK(strstr(picco_weather_snark(
+        "Now: 8C, Clear\nToday: 10C / 5C, Clear, rain 0%", 2),
+        "saved forecast") != NULL);
+    /* Age unknown (-1: no DATE anchor / unset clock) keeps the
+     * legacy reading, like the row labels. */
+    CHECK(strstr(picco_weather_snark(
+        "Now: -2C, Snow\nToday: 0C / -4C, Snow, rain 80%", -1),
+        "snow") != NULL);
 
     /* Saved-copy claim is separate from the catalog/install job
      * gate: one holder at a time (a text fetch OR a cached load),

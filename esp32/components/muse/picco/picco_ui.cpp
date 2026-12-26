@@ -12343,7 +12343,7 @@ static void render_app(Screen &screen)
             /* Now:/Today: condition only: wbuf's ", rain N%"
              * segments made every day "Hood up" (see
              * picco_weather_snark). */
-            const char *snark = picco_weather_snark(text);
+            const char *snark = picco_weather_snark(text, wx_age);
             { int nl = 0; for (const char *q = wbuf; *q; q++) if (*q == '\n') nl++;
               if (nl <= 13) draw_text(18, wy - 22, FONT_M14, snark, Color::DarkGray); }
             if (nh >= 4) {
