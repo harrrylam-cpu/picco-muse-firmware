@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Minutes until the next timer wake, given the base cadence the
  * settings ask for (0 = no wake wanted). 0 = sleep until Power. */
@@ -106,6 +107,24 @@ static inline bool picco_sleep_quiet_full_ok(bool plugged, int pct, int mv)
     if (mv >= 3000 && mv < 3650) return false;   /* sagging: as work_ok */
     if (pct >= 0) return pct > 55;
     return mv > 3850;
+}
+
+/* Final timer wake: the policy wake (sync/news/cards, already
+ * battery-gated above) merged with a running Timer/Focus expiry.
+ * The alarm is Harry's own: it beats a later policy wake, stands
+ * alone in the preservation band, and survives safe mode -- safe
+ * mode drops every policy wake (no sync/news/OTA timer wakes
+ * while crash-quarantined) but must not sleep through his alarm;
+ * keep-page sleep already armed the alarm there while the other
+ * styles dropped it. 0 = sleep until Power. */
+static inline uint64_t picco_sleep_final_wake_us(bool safe_mode,
+                                                 uint64_t policy_us,
+                                                 uint64_t clock_us)
+{
+    if (safe_mode) return clock_us;
+    if (!policy_us) return clock_us;
+    if (clock_us && clock_us < policy_us) return clock_us;
+    return policy_us;
 }
 
 /* Hard cap on one quiet wake's work (OTA install excluded: it has

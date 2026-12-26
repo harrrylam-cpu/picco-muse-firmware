@@ -95,6 +95,24 @@ int main(void)
      * full must never be true while work is false. */
     assert(!picco_sleep_quiet_full_ok(false, 90, 3600));
     assert(picco_sleep_quiet_full_ok(false, 90, 3900));
+    /* Final wake merge: a Timer/Focus alarm beats a later policy
+     * wake and stands alone in preservation; safe mode drops every
+     * policy wake but keeps Harry's alarm (keep-page sleep already
+     * armed it there, other styles slept through it). */
+    assert(picco_sleep_final_wake_us(false, 3600000000ULL, 0) ==
+           3600000000ULL);
+    assert(picco_sleep_final_wake_us(false, 3600000000ULL, 600000000ULL) ==
+           600000000ULL);
+    assert(picco_sleep_final_wake_us(false, 600000000ULL, 3600000000ULL) ==
+           600000000ULL);
+    assert(picco_sleep_final_wake_us(false, 0, 600000000ULL) ==
+           600000000ULL);
+    assert(picco_sleep_final_wake_us(false, 0, 0) == 0);
+    assert(picco_sleep_final_wake_us(true, 3600000000ULL, 600000000ULL) ==
+           600000000ULL);
+    assert(picco_sleep_final_wake_us(true, 3600000000ULL, 0) == 0);
+    assert(picco_sleep_final_wake_us(true, 0, 600000000ULL) ==
+           600000000ULL);
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
     puts("sleep policy ok");

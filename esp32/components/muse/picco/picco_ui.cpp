@@ -54456,7 +54456,14 @@ static void arm_sleep_timer(void)
     uint64_t next_us = 0;
     muse_power_t pw = muse_state_power();
     bool plugged = pw.usb || pw.charging;
-    if (picco_safemode_active()) { picco_sleep_set_timer(0); return; }   /* no timer wakes in safe mode */
+    if (picco_safemode_active()) {
+        /* No sync/news/OTA timer wakes in safe mode, but a running
+         * Timer/Focus is Harry's alarm: keep-page sleep already
+         * armed it there, the other styles slept through it. */
+        picco_sleep_set_timer(picco_sleep_final_wake_us(
+            true, 0, clocks_next_wake_us()));
+        return;
+    }
     /* Dash cards and the photo frame both advance by time slot.
      * Plugged in they turn every 30 min; unplugged every 2 h - a
      * boot + Wi-Fi join just to change a dream is the expensive
@@ -54520,11 +54527,8 @@ static void arm_sleep_timer(void)
      * even at/below 50% or in quiet hours (brief wake + toast).
      * Applied after the preservation policy so it can't be
      * stretched away; an earlier sync/news wake still wins. */
-    {
-        uint64_t clock_us = clocks_next_wake_us();
-        if (clock_us && (!next_us || clock_us < next_us))
-            next_us = clock_us;
-    }
+    next_us = picco_sleep_final_wake_us(false, next_us,
+                                        clocks_next_wake_us());
     ESP_LOGI("picco.hub", "sleep: battery %d%% %dmV %s, next timer wake %s",
              pw.battery_pct, pw.battery_mv, plugged ? "plugged" : "unplugged",
              next_us ? "armed" : "none (preservation/off)");
