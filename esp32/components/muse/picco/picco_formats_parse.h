@@ -656,6 +656,56 @@ static inline int picco_fmt_block_newlines(const char *name, bool closing,
     return 1;
 }
 
+/* Folded extension of a basename (".jpg", lowercased) into ext[cap],
+ * fullwidth ASCII folded like picco_natural.h folds page names:
+ * Japanese-release packs name pages "００１．ｊｐｇ", and the
+ * ASCII-only predicates dropped those pages from the scan/CBZ
+ * entirely -- a chapter could mark itself finished with them never
+ * seen, and an all-fullwidth chapter scanned to zero pages. Mixed
+ * forms ("001．jpg", "001.ｊｐｇ") fold too. The dot must sit in
+ * the basename with a stem before it; an extension longer than
+ * cap-1 (or trailing junk after it) is no match, never truncated
+ * into one. */
+static inline bool picco_ext_folded(const char *name, char *ext,
+                                    size_t cap)
+{
+    if (!name || !ext || cap < 3) return false;
+    const char *base = name;
+    for (const char *p = name; *p; p++)
+        if (*p == '/') base = p + 1;
+    size_t stem = 0;      /* decoded chars before the current dot */
+    size_t stem_at_dot = 0;
+    size_t el = 0;        /* folded chars from the dot, 0 = no dot yet */
+    bool overflow = false;
+    for (const unsigned char *p = (const unsigned char *)base; *p; ) {
+        int c = *p, w = 1;
+        if (c == 0xEF && p[1] == 0xBC && p[2] >= 0x81 && p[2] <= 0xBF) {
+            c = 0x21 + (p[2] - 0x81);   /* U+FF01-FF3F */
+            w = 3;
+        } else if (c == 0xEF && p[1] == 0xBD &&
+                   p[2] >= 0x80 && p[2] <= 0x9E) {
+            c = 0x60 + (p[2] - 0x80);   /* U+FF40-FF5E */
+            w = 3;
+        }
+        p += w;
+        if (c == '.') {
+            stem += el;   /* chars before this dot, prior ext included */
+            stem_at_dot = stem;
+            el = 0;
+            overflow = false;
+        }
+        if (el == 0 && c != '.') { stem++; continue; }
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (el + 1 < cap) ext[el] = (char)c;
+        else overflow = true;
+        el++;
+    }
+    if (overflow || el < 2 || el >= cap || stem_at_dot == 0)
+        return false;   /* no dot, bare dot, or dotfile stem */
+    ext[el] = '\0';
+    return ext[0] == '.';
+}
+
 /* The one manga page-extension set, shared by the folder scan,
  * the chapter page count behind read-state growth protection,
  * the subdir-mtime gate, and CBZ entries. The sites used to keep
@@ -667,22 +717,8 @@ static inline int picco_fmt_block_newlines(const char *name, bool closing,
  * but unshowable sets truncated instead of marking finished. */
 static inline bool picco_manga_page_ext(const char *name)
 {
-    if (!name) return false;
-    const char *base = name;
-    for (const char *p = name; *p; p++)
-        if (*p == '/') base = p + 1;
-    const char *dot = NULL;
-    for (const char *p = base; *p; p++)
-        if (*p == '.') dot = p;
-    if (!dot || dot == base) return false;
     char ext[6];
-    size_t el = strlen(dot);
-    if (el >= sizeof(ext)) return false;
-    for (size_t i = 0; i < el; i++) {
-        char c = dot[i];
-        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-    }
-    ext[el] = '\0';
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
     static const char *exts[] = {".jpg", ".jpeg", ".jfif", ".jpe",
                                  ".png", ".bmp", ".raw",
                                  ".webp", ".avif", ".gif", ".tif", ".tiff",
@@ -733,19 +769,8 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
                                              uint16_t flags, uint32_t csize,
                                              uint32_t usize)
 {
-    if (!name || !name[0]) return false;
-    const char *dot = NULL;
-    for (const char *p = name; *p; p++)
-        if (*p == '.') dot = p;
-    if (!dot || dot == name) return false;
     char ext[6];
-    size_t el = strlen(dot);
-    if (el >= sizeof(ext)) return false;
-    for (size_t i = 0; i < el; i++) {
-        char c = dot[i];
-        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-    }
-    ext[el] = '\0';
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
     bool gif = !strcmp(ext, ".gif");
     bool bmp = !strcmp(ext, ".bmp");
     if (!gif && !bmp && strcmp(ext, ".jpg") && strcmp(ext, ".jpeg") &&
@@ -772,19 +797,8 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
 static inline bool picco_folder_page_renderable(const char *name,
                                                 uint64_t size)
 {
-    if (!name || !name[0]) return false;
-    const char *dot = NULL;
-    for (const char *p = name; *p; p++)
-        if (*p == '.') dot = p;
-    if (!dot || dot == name) return false;
     char ext[6];
-    size_t el = strlen(dot);
-    if (el >= sizeof(ext)) return false;
-    for (size_t i = 0; i < el; i++) {
-        char c = dot[i];
-        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-    }
-    ext[el] = '\0';
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
     if (!strcmp(ext, ".jpg") || !strcmp(ext, ".jpeg") ||
         !strcmp(ext, ".jfif") || !strcmp(ext, ".jpe"))
         return size >= 3 && size <= 8u * 1024u * 1024u;
@@ -828,19 +842,9 @@ static inline bool picco_manga_kept_unseen(void *ctx, int n,
 static inline bool picco_manga_archive_unseen(const char *name,
                                               bool sibling_chapter)
 {
-    if (!name || sibling_chapter) return false;
-    const char *dot = NULL;
-    for (const char *p = name; *p; p++)
-        if (*p == '.') dot = p;
-    if (!dot || dot == name) return false;
+    if (sibling_chapter) return false;
     char ext[5];
-    size_t el = strlen(dot);
-    if (el >= sizeof(ext)) return false;
-    for (size_t i = 0; i < el; i++) {
-        char c = dot[i];
-        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-    }
-    ext[el] = '\0';
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
     return !strcmp(ext, ".cbz") || !strcmp(ext, ".zip");
 }
 

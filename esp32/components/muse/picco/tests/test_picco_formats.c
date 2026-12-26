@@ -344,6 +344,27 @@ int main(void)
     assert(!picco_folder_page_renderable("001.webp", 200000));
     assert(!picco_folder_page_renderable(NULL, 200000));
 
+    /* Fullwidth extension (Japanese-release packs, same names the
+     * natural sort already folds: "００１．ｊｐｇ"): the page
+     * predicates were ASCII-only, so such pages were dropped from
+     * the scan/CBZ entirely -- a chapter could mark itself
+     * finished with those pages never seen, and an all-fullwidth
+     * chapter scanned to zero pages. Dot and letters fold, mixed
+     * forms included; a stem is still required. */
+    assert(picco_manga_page_ext("001．ｊｐｇ"));
+    assert(picco_manga_page_ext("001.ｊｐｇ"));
+    assert(picco_manga_page_ext("001．jpg"));
+    assert(picco_manga_page_ext("ch/００１．ＰＮＧ"));
+    assert(picco_cbz_is_image_name("ch/001．ｊｐｇ"));
+    assert(picco_cbz_page_renderable("001．ｊｐｇ", 8, 0, 100, 200));
+    assert(picco_folder_page_renderable("001．ｊｐｇ", 200000));
+    assert(picco_folder_page_renderable("001．ｐｎｇ", 200000));
+    assert(picco_manga_archive_unseen("extras．ｃｂｚ", false));
+    assert(!picco_manga_page_ext("．ｊｐｇ"));       /* no stem */
+    assert(!picco_manga_page_ext("001．ｊｐｇx"));   /* trailing junk */
+    assert(!picco_manga_page_ext("001．ｊｐ"));
+    assert(!picco_folder_page_renderable("001．ｗｅｂｐ", 200000));
+
     /* Kept-page unseen check runs post-dedupe: the stale 0-byte
      * 01.jpg beside converted 01.png is dropped by dedupe, so the
      * kept list alone decides — good kept pages are not truncated,

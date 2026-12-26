@@ -264,6 +264,27 @@ int main(void)
     CHECK(bb.rec_count == 2);
     CHECK(bb_recs[0].pages == 2);
 
+    /* Fullwidth-extension pages/chapters index like ASCII ones:
+     * the reader scans "００１．ｊｐｇ", so counts/search must not
+     * miss the chapter (or its "．ｃｂｚ" sibling). */
+    picco_libidx_rec_t fw_recs[4];
+    char fw_pool[1024];
+    uint32_t fw_slots[8];
+    picco_libidx_builder_t fb;
+    picco_libidx_builder_init(&fb, fw_recs, 4, fw_pool, sizeof(fw_pool),
+                              fw_slots, 8);
+    const char *fw_paths[3] = {
+        "manga/Fw Series/Ch.0001/００１．ｊｐｇ",
+        "manga/Fw Series/Ch.0001/００２．ｐｎｇ",
+        "manga/Fw Series/Ch.0002．ｃｂｚ",
+    };
+    for (int i = 0; i < 3; ++i) {
+        picco_libidx_entry_t fe = { fw_paths[i], 10, 1 };
+        CHECK(picco_libidx_add(&fb, &fe));
+    }
+    CHECK(fb.rec_count == 2);
+    CHECK(fw_recs[0].pages == 2);
+
     /* Cover art any case/name/depth never becomes a series chapter;
      * manga .zip chapters and mobi/azw3/fb2 books index like the
      * shelf lists them; a books-shelf .zip does not. */

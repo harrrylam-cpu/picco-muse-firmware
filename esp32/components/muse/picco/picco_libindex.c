@@ -1,5 +1,6 @@
 /* Unified library index records — see picco_libindex.h. Pure C. */
 #include "picco_libindex.h"
+#include "picco_formats_parse.h"   /* picco_ext_folded */
 
 #include <stdlib.h>
 #include <string.h>
@@ -206,18 +207,21 @@ static uint32_t pool_add_series(picco_libidx_builder_t *b, const char *s,
 
 static bool has_ext(const char *name, size_t len, const char *ext)
 {
-    size_t elen = strlen(ext);
-    if (len <= elen)
-        return false;
-    const char *tail = name + len - elen;
-    for (size_t i = 0; i < elen; ++i) {
-        char c = tail[i];
-        if (c >= 'A' && c <= 'Z')
-            c = (char)(c - 'A' + 'a');
-        if (c != ext[i])
-            return false;
-    }
-    return true;
+    /* Folded compare over the component tail (name is not
+     * NUL-terminated at len): fullwidth "００１．ｊｐｇ" pages the
+     * reader scans must index/count too. A truncated tail gets a
+     * placeholder stem char so a dot at its start still has the
+     * stem that precedes it in the full component. */
+    char tail[64];
+    size_t n = len < sizeof(tail) - 2 ? len : sizeof(tail) - 2;
+    size_t off = 0;
+    if (n < len)
+        tail[off++] = 'x';
+    memcpy(tail + off, name + len - n, n);
+    tail[off + n] = '\0';
+    char folded[16];
+    return picco_ext_folded(tail, folded, sizeof(folded)) &&
+           strcmp(folded, ext) == 0;
 }
 
 static bool is_page_image(const char *name, size_t len)

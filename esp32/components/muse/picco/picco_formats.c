@@ -47,8 +47,12 @@ static const char *TAG = "picco.fmt";
 
 static bool has_ext(const char *path, const char *ext)
 {
-    size_t pl = path ? strlen(path) : 0, el = strlen(ext);
-    return pl > el && strcasecmp(path + pl - el, ext) == 0;
+    /* Folded compare: a fullwidth "001．ｊｐｇ" CBZ entry counted
+     * as a page (picco_cbz_is_image_name) must also pass the render
+     * dispatch here, or it placeholders despite being decodable. */
+    char folded[16];
+    return picco_ext_folded(path, folded, sizeof(folded)) &&
+           strcmp(folded, ext) == 0;
 }
 
 bool picco_fmt_is_epub(const char *p) { return has_ext(p, ".epub"); }
