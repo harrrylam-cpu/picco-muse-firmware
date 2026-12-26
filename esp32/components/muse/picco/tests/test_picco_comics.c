@@ -790,6 +790,37 @@ int main(void)
         CHECK(strstr(items[0].img, "s-strip.png") != NULL);
         CHECK(strstr(items[1].img, "t.png") != NULL);
     }
+    {   /* rel/as are case-insensitive keywords: " Alternate "
+         * from a generator must not drop the strip link (the
+         * enclosure/preload checks already fold case; the
+         * alternate check was a lone strcmp). Padding is
+         * already trimmed by decode_range. Near-miss tokens
+         * "alternates"/"enclosures" still do not count. */
+        static const char atom[] =
+            "<feed><entry><title>U</title>"
+            "<link rel=\" Alternate \" href=\"https://example.com/u\"/>"
+            "<link rel=\" enclosure \" type=\"image/png\" "
+            "href=\"https://cdn.example.com/u-strip.png\"/></entry>"
+            "<entry><title>V</title>"
+            "<link rel=\"alternates\" href=\"https://example.com/v\"/>"
+            "<link rel=\"enclosures\" type=\"image/png\" "
+            "href=\"https://cdn.example.com/v-strip.png\"/>"
+            "<content>&lt;img src=&quot;https://cdn.example.com/v.png&quot;&gt;</content>"
+            "</entry></feed>";
+        picco_comic_feed_item_t items[4];
+        int n = picco_comics_feed_parse(atom, items, 4);
+        CHECK(n == 2);
+        CHECK(strcmp(items[0].link, "https://example.com/u") == 0);
+        CHECK(strstr(items[0].img, "u-strip.png") != NULL);
+        CHECK(items[1].link[0] == '\0');
+        CHECK(strstr(items[1].img, "v.png") != NULL);
+        char out[320];
+        CHECK(picco_comics_og_image(
+            "<link rel=\" preload \" as=\" image \" "
+            "href=\"https://cdn.example.com/hero.png\">",
+            out, sizeof(out)) &&
+            strcmp(out, "https://cdn.example.com/hero.png") == 0);
+    }
     {   /* A signed-CDN URL longer than img[320]/link[224] must be
          * rejected whole, never truncated: the cut lands
          * extensionless, feed_img_ok/feed_link_ok accept it, it

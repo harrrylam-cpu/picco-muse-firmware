@@ -1350,7 +1350,8 @@ int picco_comics_feed_parse(const char *xml,
                 char rel[24];
                 if (!attr_value(lp, lgt, "rel", rel, sizeof(rel),
                                 NULL) ||
-                    strcmp(rel, "alternate") == 0) {
+                    ci_range_eq(rel, rel + strlen(rel),
+                                "alternate")) {
                     bool href_trunc;
                     if (attr_value(lp, lgt, "href", it->link,
                                    sizeof(it->link), &href_trunc) &&
