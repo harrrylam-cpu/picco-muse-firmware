@@ -1429,6 +1429,12 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
     bool is_victoria = wl == 8 && word[0] == 'v' && word[1] == 'i';
     bool is_manga = wl == 5 && word[0] == 'm' && word[1] == 'a';
     bool is_yukon = wl == 5 && word[0] == 'y' && word[1] == 'u';
+    /* Regina King/Hall are people, not the Saskatchewan
+     * capital; a Newfoundland dog is the breed, not the
+     * province (same trap "labrador" was omitted for). */
+    bool is_regina = wl == 6 && word[0] == 'r' && word[1] == 'e';
+    bool is_newfoundland = wl == 12 && word[0] == 'n' &&
+                           word[1] == 'e';
     /* Same-name foreign places: Richmond VA, Surrey England,
      * Victoria Australia, Langley (CIA), Halifax England and
      * Ontario California laned Canada. */
@@ -1439,7 +1445,7 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
         (wl == 7 && word[0] == 'h' && word[1] == 'a') ||  /* halifax */
         (wl == 7 && word[0] == 'o' && word[1] == 'n');    /* ontario */
     if (!is_bc && !is_berserk && !is_one_piece && !is_place &&
-        !is_manga && !is_yukon)
+        !is_manga && !is_yukon && !is_regina && !is_newfoundland)
         return picco_news__word_in(text, len, word);
     for (size_t i = 0; i + wl <= len; i++) {
         if (!picco_news__word_at(text, len, word, wl, i)) continue;
@@ -1461,6 +1467,33 @@ static inline bool picco_news__kw_in(const char *text, size_t len,
             continue;
         if (is_yukon && picco_news__prev_word_is(text, i, "gmc"))
             continue;   /* the SUV, not the territory */
+        if (is_regina || is_newfoundland) {
+            if (is_regina &&
+                picco_news__prev_word_is(text, i, "queen"))
+                continue;
+            static const char *const regina_next[] = {
+                "king", "hall", "spektor", "george",
+            };
+            static const char *const breed_next[] = {
+                "dog", "puppy", "puppies",
+            };
+            const char *const *nexts = is_regina ? regina_next
+                                                 : breed_next;
+            size_t nnext = is_regina
+                ? sizeof(regina_next) / sizeof(regina_next[0])
+                : sizeof(breed_next) / sizeof(breed_next[0]);
+            size_t j = i + wl;
+            while (j < len && text[j] == ' ') j++;
+            bool lookalike = false;
+            for (size_t f = 0; f < nnext; f++) {
+                size_t fl = 0;
+                while (nexts[f][fl]) fl++;
+                if (j + fl <= len &&
+                    picco_news__word_at(text, len, nexts[f], fl, j))
+                    lookalike = true;
+            }
+            if (lookalike) continue;
+        }
         if (is_victoria) {
             if (picco_news__prev_word_is(text, i, "queen")) continue;
             size_t j = i + wl;

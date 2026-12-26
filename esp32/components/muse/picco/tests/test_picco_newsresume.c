@@ -641,6 +641,23 @@ int main(void)
         assert(picco_news_topic_at(arch7, 3) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch7, 4) == PICCO_NEWS_TOPIC_CANADA);
         assert(picco_news_topic_at(arch7, 5) == PICCO_NEWS_TOPIC_CANADA);
+
+        /* The capitals added above brought lookalikes: Regina
+         * King/Hall (people) and a Newfoundland dog laned
+         * Canada; the city and province still do. */
+        const char *arch8 =
+            "Regina King joins new thriller cast\n- a\n- b\n\n"
+            "Regina Hall hosts awards show Sunday\n- a\n- b\n\n"
+            "Newfoundland dog wins rescue award\n- a\n- b\n\n"
+            "Newfoundland puppies stolen from shelter\n- a\n- b\n\n"
+            "Regina council approves arena repairs\n- a\n- b\n\n"
+            "Newfoundland and Labrador budget tabled\n- a\n- b\n";
+        assert(picco_news_topic_at(arch8, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch8, 1) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch8, 2) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch8, 3) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(arch8, 4) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_topic_at(arch8, 5) == PICCO_NEWS_TOPIC_CANADA);
     }
 
     /* OPTIONS lines: single-letter quiz choices count,
