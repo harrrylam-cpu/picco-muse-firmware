@@ -167,6 +167,28 @@ int main(void)
     assert(picco_clock_pomo_left_s(300, -5) == 300);   /* clock stepped */
     assert(picco_clock_pomo_left_s(0, 10) == -10);
 
+    /* Preserved Timer deadline (invalid-epoch boot): a live
+     * replacement timer supersedes it -- keeping it resurrected
+     * the old deadline into NVS when the replacement was stopped
+     * (hub Timer start/stop never cleared it). Valid epoch +
+     * future deadline converts back to live; no epoch or a past
+     * deadline keeps it for the next valid boot's toast. */
+    assert(picco_clock_preserved_action(0, false, false, 0) ==
+           PICCO_CLOCK_PRESERVED_NONE);
+    assert(picco_clock_preserved_action(2000000000LL, true, false, 0) ==
+           PICCO_CLOCK_PRESERVED_DROP);
+    assert(picco_clock_preserved_action(2000000000LL, true, true,
+                                        1999999000LL) ==
+           PICCO_CLOCK_PRESERVED_DROP);
+    assert(picco_clock_preserved_action(2000000000LL, false, true,
+                                        1999999000LL) ==
+           PICCO_CLOCK_PRESERVED_CONVERT);
+    assert(picco_clock_preserved_action(2000000000LL, false, false, 0) ==
+           PICCO_CLOCK_PRESERVED_KEEP);
+    assert(picco_clock_preserved_action(2000000000LL, false, true,
+                                        2000000001LL) ==
+           PICCO_CLOCK_PRESERVED_KEEP);
+
     printf("all clock tests passed\n");
     return 0;
 }

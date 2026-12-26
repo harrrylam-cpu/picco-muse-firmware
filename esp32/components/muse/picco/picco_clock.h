@@ -162,6 +162,32 @@ static inline int64_t picco_clock_pomo_left_s(int64_t remaining_s,
     return remaining_s - elapsed_s;
 }
 
+/* A Timer deadline preserved across an invalid-epoch boot (kept in
+ * NVS until the epoch is trustworthy again): what a save may do
+ * with it. A live replacement timer supersedes it -- DROP, or
+ * stopping that replacement resurrects the preserved deadline
+ * into NVS (the hub Timer start/stop path never cleared it, only
+ * the JSON app path did). Epoch valid and deadline ahead:
+ * CONVERT back into a live timer. Otherwise KEEP it in NVS
+ * (still no epoch, or already past: the next valid boot fires
+ * the finished toast). */
+enum picco_clock_preserved_action {
+    PICCO_CLOCK_PRESERVED_NONE = 0,
+    PICCO_CLOCK_PRESERVED_KEEP,
+    PICCO_CLOCK_PRESERVED_CONVERT,
+    PICCO_CLOCK_PRESERVED_DROP,
+};
+static inline enum picco_clock_preserved_action
+picco_clock_preserved_action(int64_t preserved_end, bool has_live,
+                             bool epoch_valid, int64_t now)
+{
+    if (preserved_end <= 0) return PICCO_CLOCK_PRESERVED_NONE;
+    if (has_live) return PICCO_CLOCK_PRESERVED_DROP;
+    if (epoch_valid && preserved_end > now)
+        return PICCO_CLOCK_PRESERVED_CONVERT;
+    return PICCO_CLOCK_PRESERVED_KEEP;
+}
+
 /* POSIX TZ string validation for the picco_config ntp_tz override.
  * newlib has no tzdata: an IANA name ("America/Vancouver") or plain
  * garbage parses as a zone name with a zero offset, silently shifting

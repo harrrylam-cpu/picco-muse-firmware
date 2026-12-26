@@ -19813,8 +19813,16 @@ static void pomo_action(int row)
             if (s_timer_end_us) s_timer_end_us = 0;
             else s_timer_end_us = esp_timer_get_time() +
                                   (int64_t)timer_min_clamped() * 60 * 1000000;
+            /* Start replaces / stop cancels a preserved deadline
+             * too (the JSON app path already cleared it; here it
+             * survived and resurrected on the next save). */
+            s_clk_preserved_timer_end = 0;
             s_timer_left_drawn = -1;
-        } else if (row == 4) { s_timer_end_us = 0; s_timer_left_drawn = -1; }
+        } else if (row == 4) {
+            s_timer_end_us = 0;
+            s_clk_preserved_timer_end = 0;
+            s_timer_left_drawn = -1;
+        }
     } else if (s_timer_mode == 1) {   /* Stopwatch */
         if (row == 3) {
             if (s_sw_start_us) { s_sw_accum_us = stopwatch_us(); s_sw_start_us = 0; }
@@ -19914,21 +19922,32 @@ static void clocks_save(void)
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
     int64_t timer_end = 0;
-    if (!s_timer_end_us && s_clk_preserved_timer_end > 0) {
-        if (valid && s_clk_preserved_timer_end > now) {
-            /* Epoch became valid (NTP) after an invalid-epoch boot
-             * preserved this deadline: it is a live timer again, not
-             * something this save may wipe. Convert so the tick and
-             * arm_sleep_timer see it; the write below re-anchors it. */
-            int64_t left = s_clk_preserved_timer_end - now;
-            if (left > 180 * 60) left = 180 * 60;  /* corrupt NVS */
-            s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
-            s_clk_preserved_timer_end = 0;
-        } else {
-            /* Still no valid epoch, or already past: keep the
-             * deadline in NVS (next valid boot fires/toasts it). */
-            timer_end = s_clk_preserved_timer_end;
-        }
+    switch (picco_clock_preserved_action(s_clk_preserved_timer_end,
+                                         s_timer_end_us != 0, valid, now)) {
+    case PICCO_CLOCK_PRESERVED_CONVERT: {
+        /* Epoch became valid (NTP) after an invalid-epoch boot
+         * preserved this deadline: it is a live timer again, not
+         * something this save may wipe. Convert so the tick and
+         * arm_sleep_timer see it; the write below re-anchors it. */
+        int64_t left = s_clk_preserved_timer_end - now;
+        if (left > 180 * 60) left = 180 * 60;  /* corrupt NVS */
+        s_timer_end_us = esp_timer_get_time() + left * 1000000LL;
+        s_clk_preserved_timer_end = 0;
+        break;
+    }
+    case PICCO_CLOCK_PRESERVED_KEEP:
+        /* Still no valid epoch, or already past: keep the
+         * deadline in NVS (next valid boot fires/toasts it). */
+        timer_end = s_clk_preserved_timer_end;
+        break;
+    case PICCO_CLOCK_PRESERVED_DROP:
+        /* A live replacement timer supersedes the preserved
+         * deadline; keeping it would resurrect the old timer
+         * into NVS when the replacement is stopped. */
+        s_clk_preserved_timer_end = 0;
+        break;
+    case PICCO_CLOCK_PRESERVED_NONE:
+        break;
     }
     if (s_timer_end_us) {
         int left = timer_left_s();
