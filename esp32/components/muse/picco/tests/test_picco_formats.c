@@ -171,6 +171,30 @@ int main(void)
         0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
     assert(!picco_fmt_image_decodable(jpg_12bit, sizeof(jpg_12bit)));
 
+    /* Manga bytes decodable (duplicate-page dedupe): GIF and BMP
+     * pages render via their own decoders, so their bytes count
+     * decodable beside a progressive JPEG twin -- the old
+     * JPEG/PNG-only sniff kept the progressive copy and dropped
+     * the BMP that would have rendered. A BMP the decoder refuses
+     * (RLE compression, no whole pixel row, bad bpp) must not
+     * count, or it would win dedupe and placeholder instead. */
+    static const uint8_t gif89[13] = {'G', 'I', 'F', '8', '9', 'a',
+                                      1, 0, 1, 0, 0, 0, 0};
+    assert(picco_manga_bytes_decodable(gif89, sizeof(gif89)));
+    assert(picco_manga_bytes_decodable(jpg_base, sizeof(jpg_base)));
+    assert(!picco_manga_bytes_decodable(jpg_prog, sizeof(jpg_prog)));
+    uint8_t bmp1[58] = {0};   /* 1x1 24bpp, data at 54, stride 4 */
+    memcpy(bmp1, "BM", 2);
+    bmp1[10] = 54; bmp1[14] = 40; bmp1[18] = 1; bmp1[22] = 1;
+    bmp1[26] = 1; bmp1[28] = 24;
+    assert(picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
+    assert(!picco_manga_bytes_decodable(bmp1, 54));  /* no pixel row */
+    bmp1[30] = 1;                                   /* RLE compression */
+    assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
+    bmp1[30] = 0; bmp1[28] = 16;                    /* unsupported bpp */
+    assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
+    assert(!picco_manga_bytes_decodable(NULL, 0));
+
     /* Duplicate first pages: sync conversion renames a progressive
      * 01.jpg to 01.png but the stale 01.jpg stays on card (manga is
      * never mirror-deleted), so Harry hit both copies back to back

@@ -309,6 +309,51 @@ static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
     return false;
 }
 
+/* A manga page's bytes decode on device, whatever the name claims:
+ * PNG/baseline JPEG above, GIF via the Comics decoder (whole-entry
+ * 4 MiB cap, so len is the full page), or an uncompressed BMP whose
+ * header the BMP decoder accepts (mirrors picco_bmp_header_ok,
+ * incl. one whole pixel row present). Duplicate-page dedupe used
+ * only the JPEG/PNG sniff plus an inline GIF check, so a valid
+ * 01.bmp beside a progressive 01.jpg counted undecodable, the
+ * progressive copy was kept, and Harry placeholdered on a page
+ * whose twin would have rendered. */
+static inline bool picco_manga_bytes_decodable(const uint8_t *img,
+                                               size_t len)
+{
+    if (!img) return false;
+    if (picco_fmt_image_decodable(img, len)) return true;
+    if (len >= 13 && len <= 4u * 1024u * 1024u &&
+        !memcmp(img, "GIF8", 4) &&
+        (img[4] == '7' || img[4] == '9') && img[5] == 'a')
+        return true;
+    if (len < 54 || img[0] != 'B' || img[1] != 'M') return false;
+    uint32_t data_off = (uint32_t)img[10] | ((uint32_t)img[11] << 8) |
+                        ((uint32_t)img[12] << 16) |
+                        ((uint32_t)img[13] << 24);
+    uint32_t dib = (uint32_t)img[14] | ((uint32_t)img[15] << 8) |
+                   ((uint32_t)img[16] << 16) | ((uint32_t)img[17] << 24);
+    int32_t w = (int32_t)((uint32_t)img[18] | ((uint32_t)img[19] << 8) |
+                          ((uint32_t)img[20] << 16) |
+                          ((uint32_t)img[21] << 24));
+    int32_t h = (int32_t)((uint32_t)img[22] | ((uint32_t)img[23] << 8) |
+                          ((uint32_t)img[24] << 16) |
+                          ((uint32_t)img[25] << 24));
+    int planes = img[26] | (img[27] << 8);
+    int bpp = img[28] | (img[29] << 8);
+    uint32_t compression = (uint32_t)img[30] | ((uint32_t)img[31] << 8) |
+                           ((uint32_t)img[32] << 16) |
+                           ((uint32_t)img[33] << 24);
+    int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
+    if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
+    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) ||
+        planes != 1 || compression != 0)
+        return false;
+    if (dib < 40 || data_off < 14u + dib) return false;
+    int64_t stride = (((int64_t)w * bpp + 31) / 32) * 4;
+    return (int64_t)data_off + stride <= (int64_t)len;
+}
+
 /* Same page twice under two extensions: sync conversion renames a
  * progressive 01.jpg to 01.png, but manga is never mirror-deleted,
  * so the stale original stays beside the converted copy and Harry

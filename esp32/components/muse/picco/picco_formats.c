@@ -2680,12 +2680,9 @@ esp_err_t picco_cbz_open(const char *path)
                 uint8_t *img = picco_zip_extract(&s_cbz, s_cbz_pages[k],
                                                  &len);
                 if (!img) continue;
-                /* GIF pages render via the Comics decoder, so a
-                 * GIF duplicate beats a progressive JPEG twin. */
-                bool ok = picco_fmt_image_decodable(img, len) ||
-                          (len >= 13 && !memcmp(img, "GIF8", 4) &&
-                           (img[4] == '7' || img[4] == '9') &&
-                           img[5] == 'a');
+                /* GIF/BMP pages render via their decoders too, so
+                 * such a duplicate beats a progressive JPEG twin. */
+                bool ok = picco_manga_bytes_decodable(img, len);
                 free(img);
                 if (ok) { keep = k; keep_ok = true; break; }
             }

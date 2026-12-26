@@ -1731,7 +1731,9 @@ static bool manga_page_sniff_decodable(const picco_item_t *it,
     if (n >= 13 && !memcmp(head, "GIF8", 4) &&
         (head[4] == '7' || head[4] == '9') && head[5] == 'a')
         return it->size >= 14 && it->size <= 4u * 1024u * 1024u;
-    return picco_fmt_image_decodable(head, n);
+    /* BMP bytes under a JPEG/PNG name render by magic at page
+     * time; count them decodable here too. */
+    return picco_manga_bytes_decodable(head, n);
 }
 
 /* One page, two files: sync conversion renames a progressive
@@ -1956,14 +1958,20 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
          * GIF entries (or GIF bytes under another name) render via
          * the Comics decoder, BMP entries (or BMP bytes under
          * another name) via the in-memory BMP decoder, instead of
-         * placeholdering like loose pages never did. */
+         * placeholdering like loose pages never did. JPEG/PNG bytes
+         * under a WebP/GIF/BMP name likewise: the ext gate in
+         * picco_cbz_render_page_sized refused them sight unseen
+         * (NOT_SUPPORTED), while loose pages decode by magic. */
         esp_err_t cerr = picco_cbz_render_page_sized(page_idx, gray, W, H);
         if (cerr == ESP_OK || cerr == ESP_ERR_NO_MEM) return cerr;
         size_t glen = 0;
         uint8_t *gimg = picco_cbz_extract_page(page_idx, &glen);
         if (!gimg) return cerr;
         esp_err_t gerr = cerr;
-        if (glen >= 13 && glen <= 4u * 1024u * 1024u &&
+        if (cerr == ESP_ERR_NOT_SUPPORTED &&
+            picco_fmt_image_decodable(gimg, glen))
+            gerr = picco_fmt_image_sized(gimg, glen, gray, W, H);
+        else if (glen >= 13 && glen <= 4u * 1024u * 1024u &&
             !memcmp(gimg, "GIF8", 4))
             gerr = manga_gif_gray(gimg, glen, gray, W, H);
         else if (glen >= 54 && !memcmp(gimg, "BM", 2) &&
