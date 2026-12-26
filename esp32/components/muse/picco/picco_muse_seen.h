@@ -69,11 +69,43 @@ static inline void picco_muse_seen_add(picco_muse_seen_t *s, const char *id)
 /* Real reply content, not just bytes: a whitespace/control-only
  * final used to settle the turn as success, save a blank archive
  * file, and (news) could replace the briefing cache with blanks.
- * UTF-8 bytes >= 0x80 are content. */
+ * The generator varies its blanks, so Unicode spaces and pure
+ * invisibles (ZWSP/BOM/bidi/invisible operators/Arabic mark/
+ * variation selectors/interlinear anchors — the set Dash News
+ * and Apps already drop) are not content either: an
+ * invisible-only final committed, marked the message seen, and
+ * the same message's real final then dropped as already-seen.
+ * Any other well-formed UTF-8, and invalid bytes, are content. */
 static inline bool picco_muse_has_content(const char *text)
 {
     if (!text) return false;
-    for (const unsigned char *p = (const unsigned char *)text; *p; p++)
-        if (*p > ' ' && *p != 0x7f) return true;
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned char c = *p;
+        if (c <= ' ' || c == 0x7f) { p++; continue; }
+        if (c < 0xC2) return true;      /* ASCII / invalid lead */
+        size_t want = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+        uint32_t cp = c & (want == 4 ? 0x07 : want == 3 ? 0x0F : 0x1F);
+        size_t k = 1;
+        for (; k < want; k++) {
+            if ((p[k] & 0xC0) != 0x80) break;
+            cp = (cp << 6) | (p[k] & 0x3F);
+        }
+        if (k < want) return true;      /* truncated/invalid */
+        bool blank = cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+                     (cp >= 0x2000 && cp <= 0x200A) ||
+                     cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
+                     cp == 0x205F || cp == 0x3000 ||
+                     (cp >= 0x80 && cp <= 0x9F) || cp == 0xAD ||
+                     cp == 0x061C || cp == 0x180E ||
+                     (cp >= 0x200B && cp <= 0x200F) ||
+                     (cp >= 0x202A && cp <= 0x202E) ||
+                     (cp >= 0x2060 && cp <= 0x2064) ||
+                     (cp >= 0x2066 && cp <= 0x206F) ||
+                     (cp >= 0xFE00 && cp <= 0xFE0F) ||
+                     (cp >= 0xFFF9 && cp <= 0xFFFB) || cp == 0xFEFF;
+        if (!blank) return true;
+        p += want;
+    }
     return false;
 }

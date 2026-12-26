@@ -63,6 +63,20 @@ int main(void)
     assert(picco_muse_has_content(" x "));
     assert(picco_muse_has_content("\xe4\xb8\xad"));   /* UTF-8 is content */
 
+    /* Unicode-space / invisible-only finals are blank too: they
+     * committed, marked the message seen, and the real final
+     * after them dropped as already-seen. */
+    assert(!picco_muse_has_content("\xc2\xa0\xe2\x80\x83\xe3\x80\x80"));
+    assert(!picco_muse_has_content("\xe2\x81\xa1\xe2\x81\xa2")); /* operators */
+    assert(!picco_muse_has_content("\xef\xbb\xbf\xe2\x80\x8b")); /* BOM ZWSP */
+    assert(!picco_muse_has_content("\xef\xb8\x8f"));       /* variation sel. */
+    assert(!picco_muse_has_content("\xd8\x9c"));           /* Arabic mark */
+    assert(!picco_muse_has_content("\xc2\x85\xc2\xad"));   /* NEL soft hyphen */
+    assert(!picco_muse_has_content(" \xe2\x81\xa6\xe2\x81\xa9 "));
+    assert(picco_muse_has_content(" \xe2\x81\xa1x "));
+    assert(picco_muse_has_content("\xc2\xa0x\xe3\x80\x80"));
+    assert(picco_muse_has_content("\xff"));                /* invalid: content */
+
     picco_muse_seen_clear(&s);
     assert(!picco_muse_seen_contains(&s, "m39"));
 
