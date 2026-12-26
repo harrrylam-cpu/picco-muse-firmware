@@ -1030,6 +1030,11 @@ static void task_install_version(void *arg)
     s_st.progress = 0;
     if (idx < 0 || idx >= s_st.version_count) {
         set_status("That version is no longer listed");
+    } else if (same_build(s_st.versions[idx].version,
+                          esp_app_get_description()->version)) {
+        /* Belt to the UI guard: never pin/download/reboot into the
+         * running build (auto-update held for no change). */
+        set_status("That's the running build; not reinstalling");
     } else {
         /* Pin first: set_pin clears s_url (stale-offer guard), so
          * copying the target before pinning erased it and every

@@ -9831,12 +9831,20 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
         s_upd_ver_off = (s_upd_ver_off + 4 >= up.version_count)
                             ? 0 : s_upd_ver_off + 4;
     } else if (row >= 3) {
-        int idx = s_upd_ver_off + row - 3;
-        if (idx < up.version_count &&
-            picco_update_install_version_start(idx) == ESP_OK)
+        /* The running build's row is touch-disabled but Select
+         * reaches it: installing it would pin + download + reboot
+         * into the same build and hold auto-update. */
+        int running_idx = -1;
+        for (int i = 0; i < up.version_count; ++i)
+            if (up.versions[i].is_running) running_idx = i;
+        int idx = picco_update_version_row_install_idx(
+            up.version_count, s_upd_ver_off, row, running_idx);
+        if (idx >= 0 && picco_update_install_version_start(idx) == ESP_OK)
             toast("Installing that version");
         else
-            toast("Can't install that version");
+            toast(running_idx >= 0 && s_upd_ver_off + row - 3 == running_idx
+                      ? "That's the running build"
+                      : "Can't install that version");
     }
     request_draw();
 }

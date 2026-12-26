@@ -152,6 +152,23 @@ static inline int picco_update_version_pager_row(int count, int off)
     return 3 + picco_update_version_rows_shown(count, off);
 }
 
+/* Updates version-row activation -> versions[] index to install, or
+ * -1 for the pager, a row past the ones shown, a stale offset, and
+ * the running build (running_idx, -1 when unknown). That row renders
+ * disabled, but side+Power Select reaches disabled rows: installing
+ * it pinned Harry to the current build, downloaded and rebooted
+ * into the same build, and held auto-update -- the trap
+ * prev_slot_probe already refuses for a same-build revert. */
+static inline int picco_update_version_row_install_idx(int count, int off,
+                                                       int row, int running_idx)
+{
+    if (row < 3 || row == picco_update_version_pager_row(count, off))
+        return -1;
+    if (row - 3 >= picco_update_version_rows_shown(count, off)) return -1;
+    int idx = off + row - 3;
+    return idx == running_idx ? -1 : idx;
+}
+
 /* A manifest download URL: exactly our GitHub host over https, no
  * spaces/controls/backslashes/quotes to confuse the HTTP client or
  * smuggle a second request line, and no query/fragment - a release

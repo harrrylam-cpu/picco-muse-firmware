@@ -156,6 +156,25 @@ int main(void)
     assert(picco_update_version_rows_shown(8, 8) == 0);   /* stale off */
     assert(picco_update_version_rows_shown(3, -1) == 0);
 
+    /* Version-row activation -> install index, or -1. The running
+     * build's row renders disabled, but side+Power Select reaches
+     * disabled rows (focus cycles 0-7): activating it pinned Harry
+     * to the current build, downloaded and rebooted into the same
+     * build, and held auto-update -- the same trap prev_slot_probe
+     * refuses for a same-build revert. Pager/beyond-shown/stale
+     * rows install nothing either. */
+    assert(picco_update_version_row_install_idx(8, 0, 3, 0) == -1);
+    assert(picco_update_version_row_install_idx(8, 0, 4, 0) == 1);
+    assert(picco_update_version_row_install_idx(8, 4, 3, 0) == 4);
+    assert(picco_update_version_row_install_idx(8, 4, 6, 7) == -1);
+    assert(picco_update_version_row_install_idx(8, 0, 7, -1) == -1);
+    assert(picco_update_version_row_install_idx(6, 4, 5, -1) == -1);
+    assert(picco_update_version_row_install_idx(6, 4, 6, -1) == -1);
+    assert(picco_update_version_row_install_idx(5, 0, 7, -1) == 4);
+    assert(picco_update_version_row_install_idx(5, 0, 2, -1) == -1);
+    assert(picco_update_version_row_install_idx(8, 8, 3, -1) == -1);
+    assert(picco_update_version_row_install_idx(0, 0, 3, -1) == -1);
+
     puts("update ok");
     return 0;
 }
