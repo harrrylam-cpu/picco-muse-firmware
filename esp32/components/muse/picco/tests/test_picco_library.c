@@ -315,6 +315,17 @@ int main(void)
           "One Piece", "", "", "", -1, 100);
     check("\xef\xbb\xbf" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
           "", "Dune", "", "", -1, -1);
+    /* Bidi marks/controls (LRM U+200E, isolates U+2066/U+2069)
+     * copied metadata carries: group with the plain spelling and
+     * never stay in the parsed series/title. */
+    CHECK(picco_lib_series_id("One\xe2\x80\x8e" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("\xe2\x80\x8f" "Dune") ==
+          picco_lib_series_id("Dune"));
+    check("One\xe2\x81\xa6" "Piece\xe2\x81\xa9 Ch. 1", NULL,
+          PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
+    check("\xe2\x80\x8e" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Dune", "", "", -1, -1);
     /* A name ending in a truncated UTF-8 sequence (E2 80, no third
      * byte) must not read past the name: the tail drops. */
     check("Series \xe2\x80", NULL, PICCO_LIB_KIND_MANGA,

@@ -43,9 +43,34 @@ static inline bool picco_search_is_sep(char c)
  * separately.) */
 static inline bool picco_search_unicode_sep_tail(unsigned char b)
 {
-    return (b >= 0x80 && b <= 0x8D) || b == 0xAF ||
+    /* 0x8E/0x8F LRM/RLM and 0xAA-0xAE bidi embeddings/override
+     * are invisible marks copied metadata carries; 0xA8/0xA9 are
+     * the line/paragraph separators. */
+    return (b >= 0x80 && b <= 0x8F) || b == 0xAF ||
            (b >= 0x90 && b <= 0x94) || b == 0x9C || b == 0x9D ||
-           b == 0xA2 || b == 0xA6;
+           b == 0xA2 || b == 0xA6 || (b >= 0xA8 && b <= 0xAE);
+}
+
+/* Bidi mark/control length at s[0..avail): LRM/RLM
+ * U+200E/U+200F, embeddings/override U+202A-U+202E, isolates
+ * U+2066-U+2069, U+180E. Unlike the zero-width space these carry
+ * no word break, so matching skips them wherever they sit —
+ * inside a word included — instead of splitting it. */
+static inline size_t picco_search_bidi_len(const char *s, size_t avail)
+{
+    unsigned char a = (unsigned char)s[0];
+    if (avail < 3 || (a != 0xE2 && a != 0xE1) || !s[1]) return 0;
+    unsigned char b = (unsigned char)s[1];
+    /* s[2] read only past a real second byte, so on the hay side
+     * it is a real byte or the terminator, never past. */
+    unsigned char c = (unsigned char)s[2];
+    if (a == 0xE2 && b == 0x80 &&
+        (c == 0x8E || c == 0x8F || (c >= 0xAA && c <= 0xAE)))
+        return 3;
+    if (a == 0xE2 && b == 0x81 && c >= 0xA6 && c <= 0xA9)
+        return 3;
+    if (a == 0xE1 && b == 0xA0 && c == 0x8E) return 3;
+    return 0;
 }
 
 static inline size_t picco_search_sep_len(const char *s, size_t avail)
@@ -63,12 +88,18 @@ static inline size_t picco_search_sep_len(const char *s, size_t avail)
         picco_search_unicode_sep_tail((unsigned char)s[2]))
         return 3;
     /* Word joiner U+2060 and BOM U+FEFF: invisible, never name
-     * text, so they break words like the zero-width space. */
+     * text, so they break words like the zero-width space. Bidi
+     * isolates U+2066-U+2069 and U+180E likewise (the E2 80 marks
+     * are in the tail table above). */
     if (avail >= 3 &&
         (((unsigned char)s[0] == 0xE2 && (unsigned char)s[1] == 0x81 &&
-          (unsigned char)s[2] == 0xA0) ||
+          ((unsigned char)s[2] == 0xA0 ||
+           ((unsigned char)s[2] >= 0xA6 &&
+            (unsigned char)s[2] <= 0xA9))) ||
          ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB &&
-          (unsigned char)s[2] == 0xBF)))
+          (unsigned char)s[2] == 0xBF) ||
+         ((unsigned char)s[0] == 0xE1 && (unsigned char)s[1] == 0xA0 &&
+          (unsigned char)s[2] == 0x8E)))
         return 3;
     /* Ideographic space U+3000 and katakana middle dot U+30FB,
      * Japanese metadata's word breaks. */
@@ -316,6 +347,23 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
         }
         if (picco_search_combining(hay + hi, 2)) {
             hi += 2;
+            continue;
+        }
+        /* Bidi marks are invisible and break nothing: skip them
+         * on either side, inside a word included. (At a word edge
+         * sep_len also knows them, so trim/word-start treat a
+         * leading mark as blank; here the skip must come first or
+         * the separator branch would split "Du<LRM>ne".) */
+        if (picco_search_bidi_len(tok + ti, tlen - ti)) {
+            ti += 3;
+            continue;
+        }
+        /* ...but not when the token is at a separator: there the
+         * mark itself is the word break the separator branch
+         * below must consume ("one piece" vs "One<LRM>Piece"). */
+        if (!picco_search_sep_len(tok + ti, tlen - ti) &&
+            picco_search_bidi_len(hay + hi, 3)) {
+            hi += 3;
             continue;
         }
         /* Apostrophe between letters is skippable on either side:

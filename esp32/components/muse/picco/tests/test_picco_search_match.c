@@ -214,6 +214,28 @@ int main(void)
                               "one piece 1"));            /* ⑩ */
     CHECK(!picco_search_match("One Piece \xe2\x91\xa0", "/x",
                               "one piece 2"));
+    /* Bidi marks/controls copied metadata carries (LRM/RLM
+     * U+200E/U+200F, embeddings U+202A-U+202E, isolates
+     * U+2066-U+2069, U+180E) are invisible and carry no word
+     * break: inside a word they must not hide it, between words
+     * they rank like the spaced spelling, and a leading mark
+     * must not demote the exact title. Line/paragraph separators
+     * U+2028/U+2029 are real word breaks. */
+    CHECK(picco_search_match("Du\xe2\x80\x8e" "ne", "/x", "dune"));
+    CHECK(picco_search_match("One Pi\xe2\x80\x8f" "ece", "/x",
+                             "one piece"));
+    CHECK(picco_search_score("One\xe2\x80\x8e" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("\xe2\x80\x8f" "Dune", "/x", "dune") == 3);
+    CHECK(picco_search_score("One\xe2\x80\xaa" "Piece\xe2\x80\xac",
+                             "/x", "one piece") == 3);
+    CHECK(picco_search_score("One\xe2\x81\xa6" "Piece\xe2\x81\xa9",
+                             "/x", "one piece") == 3);
+    CHECK(picco_search_match("Dune\xe1\xa0\x8e" " Messiah", "/x",
+                             "dune messiah"));
+    CHECK(picco_search_score("One\xe2\x80\xa8" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(!picco_search_match("Du\xe2\x80\x8e" "ne", "/x", "dunex"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

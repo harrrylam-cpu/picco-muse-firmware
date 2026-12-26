@@ -506,6 +506,12 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                 /* Word joiner U+2060 / BOM U+FEFF: invisible. */
                 *w++ = ' ';
                 p += 2;
+            } else if (picco_search_bidi_len(p, 3)) {
+                /* Bidi marks/controls (LRM/RLM, embeddings,
+                 * isolates, U+180E) copied metadata carries:
+                 * invisible blanks, never series/title text. */
+                *w++ = ' ';
+                p += 2;
             } else if (((unsigned char)p[0] == 0xE3 &&
                         (unsigned char)p[1] == 0x80 &&
                         (unsigned char)p[2] == 0x80) ||
