@@ -149,6 +149,33 @@ int main(void)
     assert(strstr(small, "more, truncated") != NULL);
     assert(strstr(small, "Book-9") == NULL);
 
+    /* Forgive rewrite filter: forgiving one of 40 entries keeps
+     * the other 39 — the old 32-entry keep buffer in the UI
+     * silently un-quarantined entries past the cap. */
+    int kept = 0;
+    bool kept_last = false;
+    for (int i = 0; i < 40; i++) {
+        char l[256], idb[64];
+        snprintf(idb, sizeof(idb), "/sdcard/books/b%d.epub", i);
+        assert(picco_q_format_line(l, sizeof(l), "book", "crash",
+                                   idb) > 0);
+        if (picco_q_forgive_keep(l, "book", "/sdcard/books/b0.epub")) {
+            kept++;
+            if (i == 39) kept_last = true;
+        }
+    }
+    assert(kept == 39 && kept_last);
+    /* Kind-scoped: same id under another kind keeps. */
+    assert(picco_q_forgive_keep("manga\tcrash\t/sdcard/books/b0.epub",
+                                "book", "/sdcard/books/b0.epub"));
+    /* Forgive-all (Stats button) keeps nothing; blanks drop;
+     * torn lines keep (never delete what we cannot parse). */
+    assert(!picco_q_forgive_keep("book\tcrash\t/sdcard/books/b1.epub",
+                                 NULL, NULL));
+    assert(!picco_q_forgive_keep("", "book", book));
+    assert(!picco_q_forgive_keep("\n", "book", book));
+    assert(picco_q_forgive_keep("app\tcrash\t", "book", book));
+
     printf("test_picco_quarantine OK\n");
     return 0;
 }

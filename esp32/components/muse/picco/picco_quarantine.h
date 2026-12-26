@@ -118,6 +118,23 @@ static inline bool picco_q_line_matches(const char *line,
     return strcmp(k, kind) == 0 && strcmp(i, id) == 0;
 }
 
+/* Forgive rewrite filter: keep every entry except the forgiven
+ * one (kind NULL = forgive all, the Stats button). Blank lines
+ * drop; torn/unparseable lines keep — quarantine entries are
+ * never deleted except by Harry's explicit forgive, so the
+ * rewrite streams line by line with no entry cap (the old
+ * 32-entry keep buffer silently un-quarantined entry 33+ when
+ * Harry forgave any one item). */
+static inline bool picco_q_forgive_keep(const char *line,
+                                        const char *kind,
+                                        const char *id)
+{
+    if (!line || !line[0] || line[0] == '\r' || line[0] == '\n')
+        return false;
+    if (!kind) return false;   /* forgive all */
+    return !picco_q_line_matches(line, kind, id);
+}
+
 /* Diagnostics payload section (Boss A- minus, 2026-12-25): the
  * auto-sent crash diagnostics carry the quarantine list, not
  * just Stats. Streaming builder so the caller feeds opening_bad

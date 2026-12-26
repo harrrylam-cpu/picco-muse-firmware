@@ -5096,8 +5096,19 @@ static void suspect_clear_kind(const char *kind)
      * only quarantine_boot_apply may touch it. */
     if (strcmp(s_suspect_kind, kind) == 0) suspect_clear_all();
 }
+/* Crash mid-forgive-swap parks the list in .bak; restore it
+ * before any read or the quarantine silently vanishes and a
+ * crasher auto-resumes. */
+static void quarantine_restore_bak(void)
+{
+    struct stat st;
+    if (stat("/sdcard/.picco_state/opening_bad.txt", &st) != 0)
+        rename("/sdcard/.picco_state/opening_bad.txt.bak",
+               "/sdcard/.picco_state/opening_bad.txt");
+}
 static bool quarantined_id(const char *kind, const char *id)
 {
+    quarantine_restore_bak();
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (!f) return false;
     char line[256];
@@ -5112,29 +5123,45 @@ static bool quarantined_id(const char *kind, const char *id)
  * content forever. Rewrite opening_bad.txt without this entry. */
 static void quarantine_forgive(const char *kind, const char *id)
 {
+    quarantine_restore_bak();
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (!f) return;
-    char (*keep)[256] = (char (*)[256])heap_caps_malloc(
-        32 * 256, MALLOC_CAP_SPIRAM);
-    int n = 0;
-    char line[256];
-    while (keep && n < 32 && fgets(line, sizeof(line), f)) {
-        line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] && kind && !picco_q_line_matches(line, kind, id))
-            strlcpy(keep[n++], line, 256);
-    }
-    fclose(f);
-    if (!keep) return;
     FILE *t = fopen("/sdcard/.picco_state/opening_bad.txt.tmp", "w");
-    if (t) {
-        for (int i = 0; i < n; i++) fprintf(t, "%s\n", keep[i]);
-        if (fclose(t) == 0) {
-            remove("/sdcard/.picco_state/opening_bad.txt");
-            rename("/sdcard/.picco_state/opening_bad.txt.tmp",
-                   "/sdcard/.picco_state/opening_bad.txt");
-        } else remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+    if (!t) { fclose(f); return; }
+    /* Stream the filter: no entry cap and no PSRAM keep buffer —
+     * the old 32-entry buffer silently un-quarantined every
+     * entry past the cap when Harry forgave any one item. */
+    bool ok = true;
+    char line[256];
+    while (ok && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (picco_q_forgive_keep(line, kind, id))
+            ok = fprintf(t, "%s\n", line) >= 0;
     }
-    free(keep);
+    if (ferror(f)) ok = false;
+    fclose(f);
+    if (fclose(t) != 0) ok = false;
+    if (!ok) {
+        remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+        return;   /* original list untouched */
+    }
+    /* .bak swap (FAT rename does not overwrite): a failed or
+     * crashed swap restores the original instead of losing the
+     * whole quarantine list. */
+    remove("/sdcard/.picco_state/opening_bad.txt.bak");
+    if (rename("/sdcard/.picco_state/opening_bad.txt",
+               "/sdcard/.picco_state/opening_bad.txt.bak") != 0) {
+        remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+        return;
+    }
+    if (rename("/sdcard/.picco_state/opening_bad.txt.tmp",
+               "/sdcard/.picco_state/opening_bad.txt") == 0)
+        remove("/sdcard/.picco_state/opening_bad.txt.bak");
+    else {
+        rename("/sdcard/.picco_state/opening_bad.txt.bak",
+               "/sdcard/.picco_state/opening_bad.txt");
+        remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+    }
 }
 /* Boot: apply the decision to last boot's suspect record.
  * Returns true when an entry was quarantined this boot. */
@@ -5170,6 +5197,7 @@ static bool quarantine_boot_apply(bool guard_armed)
 static int quarantine_summary(char *out, size_t cap)
 {
     if (cap) out[0] = '\0';
+    quarantine_restore_bak();
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (!f) return 0;
     char line[256], kind[16], reason[24], id[224];
@@ -5200,6 +5228,7 @@ static void quarantine_diag(char *out, size_t cap)
 {
     picco_q_diag_t d;
     picco_q_diag_init(&d, out, cap);
+    quarantine_restore_bak();
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (f) {
         char line[256];
