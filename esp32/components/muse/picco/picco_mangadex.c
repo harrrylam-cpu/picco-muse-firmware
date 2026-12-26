@@ -289,8 +289,9 @@ void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count)
 }
 
 /* Invisible-blank sequence at p: length in bytes, or 0. *space is
- * set when it reads as a space (NBSP, narrow NBSP, the U+2000-200A
- * typographic spaces, medium math and ideographic space) rather
+ * set when it reads as a space (NBSP, narrow NBSP, Ogham space,
+ * the U+2000-200A typographic spaces, line/paragraph separators,
+ * medium math and ideographic space) rather
  * than dropping (ZWSP, BOM, word joiner, soft hyphen, bidi marks
  * and embedding/isolate controls, Mongolian vowel separator).
  * ZWNJ/ZWJ are not blanks. p[2] is read only when p[1] matched, so
@@ -311,9 +312,19 @@ static size_t md_invisible_len(const unsigned char *p, bool *space)
         return 2;
     }
     if (p[0] == 0xE1 && p[1] == 0xA0 && p[2] == 0x8E) return 3;
+    /* Ogham space (U+1680) reads as a space like the rest; an
+     * Ogham-only title counted usable and shadowed the real one,
+     * and its folder differed from the plain-spaced twin. */
+    if (p[0] == 0xE1 && p[1] == 0x9A && p[2] == 0x80) {
+        *space = true;
+        return 3;
+    }
     if (p[0] == 0xE2 && p[1] == 0x80) {
         unsigned char b = p[2];
-        if ((b >= 0x80 && b <= 0x8A) || b == 0xAF) {
+        /* LS/PS (U+2028/U+2029) are line breaks like NEL, so
+         * they read as a space, not tofu mid-title. */
+        if ((b >= 0x80 && b <= 0x8A) || b == 0xA8 || b == 0xA9 ||
+            b == 0xAF) {
             *space = true;
             return 3;
         }

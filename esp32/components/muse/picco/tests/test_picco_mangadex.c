@@ -614,6 +614,19 @@ int main(void)
         CHECK(!picco_md_str_usable("\xE2\x80\x8E"));       /* LRM only */
         char t6[] = "Foo\xE3\x80\x80" "Bar\xE2\x80\x8F";   /* ideo+RLM */
         picco_md_clean_str(t6); CHECK(strcmp(t6, "Foo Bar") == 0);
+        /* Ogham space and LS/PS were the blanks this table missed
+         * (comics/Reddit/lock cards already fold them): they drew
+         * tofu, an Ogham/LS-only title counted usable and shadowed
+         * the real one, and the folder differed from its twin. */
+        char t6a[] = "Foo\xE1\x9A\x80" "Bar";             /* Ogham */
+        char t6b[] = "Foo\xE2\x80\xA8" "Bar\xE2\x80\xA9" "Baz";
+        picco_md_clean_str(t6a); CHECK(strcmp(t6a, "Foo Bar") == 0);
+        picco_md_clean_str(t6b); CHECK(strcmp(t6b, "Foo Bar Baz") == 0);
+        CHECK(!picco_md_str_usable("\xE1\x9A\x80"));      /* Ogham only */
+        CHECK(!picco_md_str_usable("\xE2\x80\xA8\xE2\x80\xA9"));
+        char nm6[32];
+        picco_md_safe_name("Foo\xE1\x9A\x80" "Bar", nm6, sizeof(nm6));
+        CHECK(strcmp(nm6, "Foo Bar") == 0);
         CHECK(!picco_md_str_usable(""));
         CHECK(!picco_md_str_usable(NULL));
         CHECK(picco_md_str_usable("\xE2\x80\x8B" "x"));
