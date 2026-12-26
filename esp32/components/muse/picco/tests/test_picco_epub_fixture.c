@@ -502,6 +502,16 @@ int main(void)
              "<ul><li>NestedBullet</li></ul></li></ul>"
              "<menu><li>MenuItem</li></menu>"
              "<li>OrphanItem</li>"
+             /* Table rows: each cell used to land on its own line,
+              * so a stats/price table read as a column of loose
+              * values with the row pairing lost. Cells of one row
+              * join with " | "; rows stay separate lines. An empty
+              * cell keeps its slot; a cell holding paragraphs still
+              * breaks inside itself. */
+             "<table><tr><th>Year</th><th>Sales</th></tr>"
+             "<tr><td>2024</td><td>10</td></tr>"
+             "<tr><td>2025</td><td></td><td>note</td></tr></table>"
+             "<p>AFTERTABLE</p>"
              "</body></html>"},
             {"OEBPS/qs.xhtml", "<html><body>SKIPTOKEN</body></html>"},
         };
@@ -572,6 +582,10 @@ int main(void)
         assert(count_sub(text, "  - NestedBullet") == 1);
         assert(count_sub(text, "- MenuItem") == 1);
         assert(count_sub(text, "- OrphanItem") == 1);
+        assert(count_sub(text, "Year | Sales") == 1);
+        assert(count_sub(text, "2024 | 10") == 1);
+        assert(count_sub(text, "2025 | | note") == 1);
+        assert(count_sub(text, "AFTERTABLE") == 1);
         free(text);
     }
 

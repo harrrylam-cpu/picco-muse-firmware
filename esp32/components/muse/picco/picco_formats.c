@@ -731,6 +731,12 @@ static void html_to_text(const char *html, txt_t *t)
      * their items still get a plain bullet. */
     struct { bool ordered; char type; long next; int step; } lists[8];
     int list_n = 0, list_over = 0;
+    /* Table rows: cells of one row join with " | " on one line
+     * instead of each landing on its own line with the row
+     * pairing lost. Stack holds the cell count per open row
+     * (nested tables); overflow rows still separate cells. */
+    int row_cells[4];
+    int row_n = 0, row_over = 0, row_over_cells = 0;
 
     unsigned iter = 0;
     while (*p) {
@@ -974,10 +980,38 @@ static void html_to_text(const char *html, txt_t *t)
                     txt_char(t, ' ');
                 }
             }
+            /* Table rows/cells: <tr> breaks the line, cells after
+             * the first join with " | " (empty cells keep their
+             * slot). Orphan cells outside a row keep the plain
+             * block break below. */
+            bool in_row = row_n > 0 || row_over > 0;
+            bool is_cell = strcasecmp(name, "td") == 0 ||
+                           strcasecmp(name, "th") == 0;
+            if (strcasecmp(name, "tr") == 0) {
+                txt_newline(t, 1);
+                if (closing) {
+                    if (row_over > 0) row_over--;
+                    else if (row_n > 0) row_n--;
+                } else if (!(end > p && end[-1] == '/')) {
+                    if (row_n < 4) row_cells[row_n++] = 0;
+                    else { row_over++; row_over_cells = 0; }
+                }
+            } else if (is_cell && in_row && !closing) {
+                int cells = row_over > 0 ? row_over_cells++
+                                         : row_cells[row_n - 1]++;
+                if (cells > 0) {
+                    txt_char(t, ' ');
+                    txt_char(t, '|');
+                    txt_char(t, ' ');
+                }
+            }
             /* Opening <li> already broke the line for its marker;
-             * the block break would strand the marker alone. */
+             * the block break would strand the marker alone. Row
+             * and in-row cell tags already handled above. */
             if (picco_fmt_is_block_tag(name) &&
-                (closing || strcasecmp(name, "li") != 0))
+                (closing || strcasecmp(name, "li") != 0) &&
+                strcasecmp(name, "tr") != 0 &&
+                !(is_cell && in_row))
                 txt_newline(t, picco_fmt_block_newlines(name, closing, t->newlines));
             p = end + 1;
         } else if (skip_n || skip_over) {
