@@ -54630,6 +54630,7 @@ static bool quiet_sync_step(void)
 {
     static int s_state = 0;   /* 0 waiting for Wi-Fi, 1 syncing, 2 done, 3 updating */
     static bool s_quiet_comics_done = false;   /* attempted this wake */
+    static bool s_quiet_weather_done = false;  /* settled this wake */
     static int s_quiet_news_batches = 0;       /* preload batches this wake */
     static int64_t s_quiet_news_deadline = 0;
     static int64_t s_deadline = 0;
@@ -54838,7 +54839,14 @@ static bool quiet_sync_step(void)
         /* Fallback briefing, hands-off: dash's cron-published briefing.txt.
          * (Live Fresh news is on demand; this keeps the cache warm.) */
         if (picco_briefing_stale(6 * 3600)) picco_briefing_refresh_start();
-        weather_preload_start();   /* cached-first Weather, Harry */
+        /* Cached-first Weather, Harry. The briefing just claimed
+         * the heavy slot, so this attempt is usually refused on
+         * exactly the wakes both are due; a heavy-blocked refusal
+         * is retried after the join in state 5 (like comics),
+         * not dropped for the whole wake. */
+        if (picco_weather_preload_done(weather_preload_start(),
+                                       heavy_busy_what() != nullptr))
+            s_quiet_weather_done = true;
         /* Wait out comics AND the briefing just started: falling
          * through when comics couldn't start (briefing holds the
          * heavy slot) used to start OTA flash writes on top of the
@@ -54885,6 +54893,14 @@ static bool quiet_sync_step(void)
         if (!s_quiet_comics_done) {
             s_quiet_comics_done = true;
             if (offline_comics_start()) return true;
+        }
+        /* Same join-retry for weather: its state-1 attempt was
+         * refused while the briefing held the heavy slot. Wait
+         * for a free slot rather than marking it done on another
+         * holder's refusal; the join deadline bounds the wait. */
+        if (!s_quiet_weather_done && !heavy_busy_what()) {
+            s_quiet_weather_done = true;
+            if (weather_preload_start()) return true;
         }
         /* Never OTA over a writer; cap the join so a non-writer
          * heavy holder (dash/BT) can't pin the wake awake - past

@@ -181,6 +181,18 @@ int main(void)
     CHECK(!picco_weather_preload_due(1000LL, 900LL, true)); /* clock unset */
     CHECK(picco_weather_preload_due(1000LL, 0, false));
 
+    /* Quiet-wake weather attempt vs the heavy slot: the briefing
+     * refresh starts first and claims it, so the same-tick weather
+     * attempt is refused and (unlike comics) was never retried
+     * after the join — a wake that refreshed the briefing never
+     * preloaded weather, however stale. Only a heavy-blocked
+     * refusal earns the retry; not-due/no-credentials must not
+     * churn a second attempt in the same wake. */
+    CHECK(picco_weather_preload_done(true, false));   /* started */
+    CHECK(picco_weather_preload_done(true, true));    /* started anyway */
+    CHECK(!picco_weather_preload_done(false, true));  /* blocked: retry */
+    CHECK(picco_weather_preload_done(false, false));  /* refused on merits */
+
     /* Weather graph stack: no row may draw into the next. M14
      * line height is at least its 14px nominal size; require a
      * full line plus breathing room between text rows, and the

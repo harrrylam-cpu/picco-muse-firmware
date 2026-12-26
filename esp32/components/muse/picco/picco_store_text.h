@@ -275,6 +275,20 @@ static inline bool picco_weather_preload_due(long long now,
     return now - mtime >= 2 * 3600;
 }
 
+/* Did this wake's weather preload attempt settle it? The quiet
+ * wake starts the briefing refresh first, which claims the heavy
+ * slot, so the same-tick weather attempt is refused; comics got
+ * a retry after the join for exactly this, weather did not, so
+ * a wake that refreshed the briefing never preloaded weather
+ * however stale it was. Only a heavy-blocked refusal earns the
+ * post-join retry: not-due / no-credentials / bad URL must not
+ * churn a second attempt in the same wake. */
+static inline bool picco_weather_preload_done(bool started,
+                                              bool heavy_blocked)
+{
+    return started || !heavy_blocked;
+}
+
 /* Dash snark line for the Weather page, from the Now:/Today:
  * condition words only. The old inline search scanned the whole
  * forecast text, and every day row carries a ", rain N%" segment,
