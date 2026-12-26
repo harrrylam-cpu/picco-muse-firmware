@@ -1898,8 +1898,17 @@ picco_reddit_lemmy_window_t picco_reddit_lemmy_window(int offset,
     w.skip = in_page < parsed ? in_page : parsed;
     int avail = parsed - w.skip;
     w.copy = avail < room ? avail : room;
-    w.consumed = raw > in_page ? raw - in_page : 0;
-    w.more = raw >= PICCO_REDDIT_MAX_COMMENTS;
+    /* Room truncated the copy (the UI stages 8 at a time):
+     * advance only past the copied comments so the next call
+     * re-reads this page at skip+copy. Advancing to the page
+     * boundary here permanently skipped the unshown rest --
+     * the same bug the GAS window already guards. Only a
+     * fully-copied page advances past its raw tail (deleted
+     * entries included) to the next boundary. */
+    bool truncated = w.copy < avail;
+    w.consumed = truncated ? w.copy
+                           : (raw > in_page ? raw - in_page : 0);
+    w.more = truncated || raw >= PICCO_REDDIT_MAX_COMMENTS;
     return w;
 }
 

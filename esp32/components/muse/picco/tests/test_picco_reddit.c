@@ -1043,9 +1043,29 @@ int main(void)
         w = picco_reddit_lemmy_window(0, 10, 9, 32);
         CHECK(w.skip == 0 && w.copy == 9 && w.consumed == 10 &&
               !w.more);
-        /* Aligned second page, room truncates at the cap. */
+        /* Aligned second page, room truncates at the cap: offset
+         * must advance only the copied comments, or the rest of
+         * the page is skipped for good (the UI stages 8 at a
+         * time, so this is the normal path, not an edge). */
         w = picco_reddit_lemmy_window(32, 32, 32, 10);
-        CHECK(w.skip == 0 && w.copy == 10 && w.consumed == 32 &&
+        CHECK(w.skip == 0 && w.copy == 10 && w.consumed == 10 &&
+              w.more);
+        /* UI staging loop: 8 at a time through a 32-raw page
+         * with 2 deleted must copy all 30 parsed and land on
+         * the next page boundary. */
+        {
+            int off = 0, copied = 0, guard = 0;
+            while (off < 32 && guard++ < 10) {
+                w = picco_reddit_lemmy_window(off, 32, 30, 8);
+                copied += w.copy;
+                off += w.consumed;
+                CHECK(w.more);
+            }
+            CHECK(copied == 30 && off == 32);
+        }
+        /* Seeded mid-page plus room truncation stays in page. */
+        w = picco_reddit_lemmy_window(4, 32, 30, 8);
+        CHECK(w.skip == 4 && w.copy == 8 && w.consumed == 8 &&
               w.more);
         /* Mid second page (36 = 32 + 4 seeded into it). */
         w = picco_reddit_lemmy_window(36, 32, 28, 32);

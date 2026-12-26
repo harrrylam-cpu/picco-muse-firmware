@@ -179,9 +179,11 @@ bool picco_reddit_lane_visible(const char *entry_sub,
  * mid-page (detail seeding caches the top few parsed comments).
  * Given that page's raw/parsed counts and the caller's room,
  * returns how many parsed comments to skip (already shown), how
- * many to copy, how far offset advances (to the next page
- * boundary, or the raw end), and whether a further page may
- * exist. Varying limit with room misaligns the windows and
+ * many to copy, how far offset advances, and whether more may
+ * exist. When room truncates the copy, offset advances only
+ * past the copied comments (next call re-reads the page);
+ * a fully-copied page advances to the next page boundary.
+ * Varying limit with room misaligns the windows and
  * permanently skips raw comments. */
 typedef struct {
     int skip;
