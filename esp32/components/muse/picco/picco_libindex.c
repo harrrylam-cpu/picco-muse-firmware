@@ -228,7 +228,7 @@ static bool is_page_image(const char *name, size_t len)
 {
     /* The page set the manga reader counts (picco_reader.c
      * manga_image_ext): renderable pages plus the unseen formats
-     * (webp/gif/avif/tif/heic) it refuses to show but still counts
+     * (webp/gif/avif/tif/heic/jxl) it refuses to show but still counts
      * against finishing the chapter. Indexing only the renderable
      * set made a webp-only chapter invisible to search/favorites/
      * counts while listing on the shelf, and under-counted mixed
@@ -240,7 +240,7 @@ static bool is_page_image(const char *name, size_t len)
            has_ext(name, len, ".webp") || has_ext(name, len, ".gif") ||
            has_ext(name, len, ".avif") || has_ext(name, len, ".tif") ||
            has_ext(name, len, ".tiff") || has_ext(name, len, ".heic") ||
-           has_ext(name, len, ".heif");
+           has_ext(name, len, ".heif") || has_ext(name, len, ".jxl");
 }
 
 static bool is_book_file(const char *name, size_t len, bool manga)

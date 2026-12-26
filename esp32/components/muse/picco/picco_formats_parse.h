@@ -781,7 +781,7 @@ static inline bool picco_manga_page_ext(const char *name)
     static const char *exts[] = {".jpg", ".jpeg", ".jfif", ".jpe",
                                  ".png", ".bmp", ".raw",
                                  ".webp", ".avif", ".gif", ".tif", ".tiff",
-                                 ".heic", ".heif"};
+                                 ".heic", ".heif", ".jxl"};
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
         if (!strcmp(ext, exts[i])) return true;
     return false;

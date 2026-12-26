@@ -1147,7 +1147,7 @@ bool picco_lib_listable(const char *name, bool is_dir)
         /* art / pages (a chapter folder is the unit, not its pages) */
         ".jpg", ".jpeg", ".jfif", ".jpe", ".png", ".bmp", ".gif",
         ".webp", ".raw",
-        ".tiff", ".tif", ".avif", ".heic", ".heif", ".svg",
+        ".tiff", ".tif", ".avif", ".heic", ".heif", ".svg", ".jxl",
         ".lnk", ".url",
         /* metadata sidecars */
         ".opf", ".nfo", ".srt", ".xml", ".json", ".ini", ".db",

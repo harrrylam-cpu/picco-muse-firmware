@@ -490,6 +490,7 @@ int main(void)
     CHECK(!picco_lib_listable("Book.epub.part", false));
     CHECK(!picco_lib_listable("Book.epub.PART", false));
     CHECK(!picco_lib_listable("001.jpg", false));
+    CHECK(!picco_lib_listable("015.jxl", false));   /* page, not a row */
     CHECK(picco_lib_listable("cover.jpg", true));   /* a folder is a row */
     CHECK(picco_lib_listable("Dune.epub", false));
     CHECK(picco_lib_listable("notes.md", false));
