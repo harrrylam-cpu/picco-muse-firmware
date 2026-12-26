@@ -39,6 +39,14 @@ int main(void)
     check("cafe\xCC\x81", "cafe");
     check("a\xC2\xA0" "b\xE2\x80\x89" "c", "a b c");
 
+    /* Bidi marks/embeddings/overrides/isolates are invisible format
+     * controls (&lrm;/&rlm; entities, mixed-direction text): they
+     * dropped, not a literal '?' mid-sentence. Ogham space is a space. */
+    check("a\xE2\x80\x8E" "b\xE2\x80\x8F" "c", "abc");       /* LRM RLM */
+    check("a\xE2\x80\xAA" "b\xE2\x80\xAE" "c\xE2\x80\xAC" "d", "abcd");
+    check("a\xE2\x81\xA6" "b\xE2\x81\xA9" "c", "abc");       /* isolates */
+    check("a\xE1\x9A\x80" "b", "a b");                       /* U+1680 */
+
     /* Ligatures, symbols, arrows, euro, trademark. */
     check("\xEF\xAC\x81sh \xEF\xAC\x82ow", "fish flow");
     check("\xE2\x82\xAC" "5 \xE2\x84\xA2 \xE2\x86\x92 next \xE2\x98\x85",
