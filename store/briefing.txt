@@ -1,13 +1,11 @@
 dash briefing - Sat Dec 26, 2026,
-1:38 a.m. MST
+5:08 a.m. MST
 
 Hey Harry - dash here, Boxing Day
-edition. Update since last night:
-Kyiv's toll rose to one dead and 13
-injured, Brazil's care-home fire toll
-rose to 14 dead, Ecuador landslides
-killed 17, and Richmond faces rain
-plus a coastal flooding warning.
+morning update: Kyiv power is partly
+back, horror manga legend Hideshi Hino
+has died at 80, and Richmond's coastal
+flooding warning runs to 1 p.m. today.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -18,21 +16,24 @@ plus a coastal flooding warning.
   (Environment Canada,
   EmergencyInfoBC). Richmond today:
   rain, high 8C, low 6C, gusty east
-  wind (The Weather Channel). YVR
-  warns of heavy vehicle traffic Dec.
-  26-27 for McArthurGlen Boxing Day
-  sales - Canada Line beats driving
-  (Vancouver International Airport).
+  wind to 51 km/h (The Weather
+  Channel). YVR warns of heavy vehicle
+  traffic Dec. 26-27 for McArthurGlen
+  Boxing Day sales - Canada Line beats
+  driving (Vancouver International
+  Airport).
 
-- RICHMOND/VANCOUVER: A B.C. Supreme
-  Court receiver took over Richmond
-  parcel carrier UniUni Dec. 18 after
-  RBC said a loan due Oct. 9 went
-  unpaid, about US$28.2 million plus
-  nearly C$4 million owed; U.S.
-  pickups stopped Dec. 16, Canadian
-  operations continued Dec. 23 (Tech
-  BC). Richmond's 24-hour No. 9
+- RICHMOND/VANCOUVER: A Richmond
+  swimmer plans a 90-day cross-Canada
+  swim for clean water after repeated
+  sewer overflows kept her out of the
+  ocean (Richmond News). A court order
+  Dec. 23 authorized the $130.5
+  million sale of Vancouver's
+  28-storey Jameson tower at 2538
+  Birch Street, preserving BC
+  Housing's rental covenant (The
+  Daily). Richmond's 24-hour No. 9
   Restaurant at Lansdowne, open since
   1997, closes for good early Dec. 28
   (The Canadian Press).
@@ -46,96 +47,94 @@ plus a coastal flooding warning.
   funding for paused home-energy
   rebates ran out after record demand
   (B.C. Energy Ministry, The Canadian
-  Press). Heavy snow hit the
-  Coquihalla and Highway 3 - check
-  DriveBC before any Interior run
-  (Environment Canada).
+  Press). UniUni receivership: RBC
+  loan unpaid (Tech BC).
 
-- CANADA: HelloFresh says hackers
-  using "AI powered methods" accessed
-  customer names, addresses, emails,
-  phone numbers and order details,
-  found Dec. 21; passwords and full
-  payment details were not exposed
-  (The Canadian Press, HelloFresh).
-  Ottawa's Arctic plan puts over $35
-  billion into northern defence
-  infrastructure, mostly $32 billion
-  NORAD northern basing, plus a
-  permanent CSIS Arctic hub and closer
-  Nordic ties (Defence24).
+- CANADA: Canadians have claimed over
+  $460 million in federal EV rebates
+  this year, but few eligible models
+  are built in Canada (The Canadian
+  Press, Transport Canada). Canadian
+  astronaut Joshua Kutryk is set for
+  his fourth spacewalk Sunday (The
+  Canadian Press, Canadian Space
+  Agency). Ottawa is seeking
+  clarification after a senior
+  commander said Canada was excluded
+  from two low-level U.S. military
+  exercises (CBC News).
 
-- WORLD: Kyiv: Russian ballistic
-  missiles hit in two waves after the
-  48-hour Christmas truce expired
-  11:01 p.m. Kyiv time; one person
-  died and 13 were injured, apartment
-  buildings and a school in
-  Dniprovskyi were damaged, and water
-  was cut to the left bank and part of
-  the right (State Emergency Service
-  of Ukraine, BBC). NATO
-  vowed stronger eastern defences
+- WORLD: Kyiv: one dead, 13 injured
+  after Russian ballistic missiles hit
+  in two waves once the 48-hour
+  Christmas truce expired; 73 drones
+  were launched and 56 downed, water
+  was cut to much of the city, and
+  power was restored to 265,000 homes
+  by morning (State Emergency Service
+  of Ukraine, Associated Press,
+  Ukraine Air Force). Russia says it
+  hit the Darnytska heat and power
+  plant (Russia Defence Ministry).
+  NATO vowed stronger eastern defences
   after Finland's suspected Russian
-  missile and a fresh suspected
-  violation near Porvoo; Prime
-  Minister Mark Carney condemned it
-  (The Guardian, Reuters, CBC News).
+  missile incursion; Prime Minister
+  Mark Carney condemned it (The
+  Guardian, Reuters, CBC News).
 
 - WORLD 2: Porto Belo, Brazil: at
   least 14 died and eight were injured
   in the Christmas evening Lirio do
-  Campo care-home fire, up from 13;
-  cause unknown (The Guardian, BBC).
-  Northern Ecuador: landslides in
-  Esmeraldas and Atacames killed at
-  least 17 amid El Nino rains; a
-  90-day national emergency is in
-  effect (Reuters). Calabar, Nigeria
-  crush killed at least 19 over
-  erroneous rice-distribution reports
-  (Reuters, Associated Press);
-  Kinshasa flooding killed at least
-  115 (Associated Press).
+  Campo care-home fire; cause unknown
+  (The Guardian, BBC). Northern
+  Ecuador: landslides in Esmeraldas
+  and Atacames killed at least 17 amid
+  El Nino rains; a 90-day national
+  emergency is in effect (Reuters).
+  Calabar, Nigeria crush killed at
+  least 19 over erroneous
+  rice-distribution reports (Reuters,
+  Associated Press); Kinshasa flooding
+  killed at least 115 (Associated
+  Press).
 
-- TECH: The U.S. bill tightening
-  China's access to advanced AI chips
-  was still unsigned Christmas evening
-  after Trump said he would sign;
-  Beijing warned of countermeasures
-  (Reuters, Associated Press).
-  ZeroTier told users to rebuild
-  networks after an intruder was
-  inside Dec. 18-22, reaching internal
-  systems and possibly code
-  (ZeroTier). An Amsterdam court
-  ordered Meta to halt smart-glasses
-  sales in the Netherlands over
-  covert-filming risk; Meta will
-  appeal (Reuters). Apple iOS 27.3.1
-  fixes a possibly exploited AirDrop
-  zero-day - update (Apple).
+- TECH: Canada's Cohere completed its
+  merger with Germany's Aleph Alpha on
+  Dec. 23, one company under the
+  Cohere name, dual Toronto-Berlin
+  headquarters and over 1,000 staff
+  (Cohere, The Canadian Press). The
+  U.S. bill tightening China's access
+  to advanced AI chips was still
+  unsigned Christmas evening; Beijing
+  warned of countermeasures (Reuters,
+  Associated Press). ZeroTier told
+  users to rebuild networks after a
+  Dec. 18-22 intrusion (ZeroTier).
+  Apple iOS 27.3.1 fixes a possibly
+  exploited AirDrop zero-day - update
+  (Apple).
 
-- MANGA: Kodansha named seven Grand
-  Prize winners in its first overseas
-  KMA Award, from 1,822 entries;
-  English editions are on K MANGA now
-  (Kodansha). Chainsaw Man Part 2's
-  final chapter was Manga Plus's most-
-  read chapter of 2026 (Shueisha).
-  Steel of the Celestial Shadows
-  resumed Dec. 25 after eight months
-  (Shogakukan); A Ninja and an
-  Assassin Under One Roof ended Dec.
-  25, final volume February 2027
-  (Kadokawa). Comedians Bike Kawasaki
-  Bike and Morimoto Daihyakka launched
-  Oi Jinsei! Dec. 25 (Shogakukan).
+- MANGA: Horror manga artist Hideshi
+  Hino, known for Jigokuhen and
+  Dokumushi Kozo, died Dec. 21 at 80;
+  his family announced it Dec. 26
+  (family notice on X). Juuichi
+  Masumura's Susume! Hakubishin topped
+  Freestyle's THE BEST MANGA 2027
+  critics' ranking (Freestyle).
+  Kodansha named seven Grand Prize
+  winners in its first overseas KMA
+  Award, English editions on K MANGA
+  now (Kodansha). Chainsaw Man Part
+  2's final chapter was Manga Plus's
+  most-read chapter of 2026
+  (Shueisha).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Brazil and Ecuador updates
+3. Hideshi Hino and best manga 2027
 4. King tides and Boxing Day traffic
