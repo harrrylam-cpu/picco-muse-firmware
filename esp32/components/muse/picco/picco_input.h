@@ -130,6 +130,23 @@ static inline bool picco_pending_key_stale(int pending_key, int pending_page,
             elapsed_us > PICCO_PENDING_KEY_MAX_US);
 }
 
+/* A following key flushes the waiting press ahead of itself, but
+ * only while that press is still live: the flush path used to skip
+ * the expiry, so a press queued behind a busy UI fired minutes
+ * later ahead of Select and opened the wrong row. Page identity
+ * alone is not enough either — a touch into a folder/book on the
+ * same page type keeps the enum — so the caller also drops the
+ * pending press on any touch-down in between. */
+static inline bool picco_pending_key_flushable(int pending_key,
+                                               int pending_page, int page,
+                                               bool overlay,
+                                               int64_t elapsed_us)
+{
+    return pending_key != 0 &&
+           !picco_pending_key_stale(pending_key, pending_page, page,
+                                    overlay, elapsed_us);
+}
+
 /* Double-press is judged on the physical release times carried in
  * the key queue, never on when a busy UI task drains it: two single
  * presses 600 ms apart queued behind a refresh used to drain

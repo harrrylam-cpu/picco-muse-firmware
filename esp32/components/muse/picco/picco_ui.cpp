@@ -53070,7 +53070,13 @@ bool picco_hub_wants_drag_at(int x, int y)
 {
     return hub_wants_drag_at_impl(x, y);
 }
-void picco_hub_note_tap(int x, int y) { s_last_tap_x = x; s_last_tap_y = y; }
+void picco_hub_note_touch(void) { s_pending_key = 0; }
+void picco_hub_note_tap(int x, int y)
+{
+    s_last_tap_x = x;
+    s_last_tap_y = y;
+    s_pending_key = 0;   /* touch in between: never turn the new page */
+}
 void picco_hub_drag(int x, int y, bool down) { hub_drag_impl(x, y, down); }
 void picco_hub_drag_cancel(void) { hub_drag_cancel_impl(); }
 
@@ -54280,13 +54286,15 @@ static void pending_key_stop_timer(void)
 /* Fire a waiting short press now (order preserved ahead of the key
  * that follows it) instead of dropping it, as long-press/Select used
  * to: tap Up then hold Down and the tap simply vanished. */
-static void flush_pending_key(void)
+static void flush_pending_key(int64_t at_us)
 {
     if (!s_pending_key) return;
     int k = s_pending_key;
     s_pending_key = 0;
     pending_key_stop_timer();
-    if (s_pending_page == (int)s_page) {
+    if (picco_pending_key_flushable(k, s_pending_page, (int)s_page,
+                                    s_quick || s_endcard,
+                                    at_us - s_pending_at_us)) {
         s_perf_key_us = s_pending_at_us;
         apply_key(k);
     }
@@ -54318,6 +54326,8 @@ static void handle_key(int key, int64_t at_us)
         return;
     }
     if (s_page == HUB_BOOT || s_page == HUB_OPENING || s_page == HUB_SLEEP) {
+        s_pending_key = 0;   /* a press from before the detour must not
+                              * fire on the page it returns to */
         apply_key(key);   /* skip animation / wake behaviour unchanged */
         return;
     }
@@ -54411,7 +54421,7 @@ static void handle_key(int key, int64_t at_us)
             }
             return;
         }
-        flush_pending_key();   /* other side: fire it now (same page only) */
+        flush_pending_key(at_us);   /* other side: fire it now (same page only) */
         s_pending_key = key;
         s_pending_page = (int)s_page;
         s_pending_at_us = at_us;
@@ -54420,11 +54430,11 @@ static void handle_key(int key, int64_t at_us)
         return;
     }
     if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
-        flush_pending_key();
+        flush_pending_key(at_us);
         shortcut_now(key);
         return;
     }
-    flush_pending_key();   /* Select/Home act after the waiting press */
+    flush_pending_key(at_us);   /* Select/Home act after the waiting press */
     apply_key(key);
 }
 

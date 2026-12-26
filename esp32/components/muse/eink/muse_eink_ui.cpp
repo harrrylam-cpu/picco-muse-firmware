@@ -1065,6 +1065,11 @@ static void handle_touch(void)
             down_y = e.y;
             down_us = e.time_us;
 #if CONFIG_MUSE_PICCO_HUB
+            /* Touch in between cancels a waiting side press: it
+             * belongs to the content before this finger landed. */
+            muse_eink::picco_hub_note_touch();
+#endif
+#if CONFIG_MUSE_PICCO_HUB
             if (picco_drag_owner_feed(
                     &drag_owner, true, false,
                     muse_eink::picco_hub_wants_drag_at(e.x, e.y), true) ==

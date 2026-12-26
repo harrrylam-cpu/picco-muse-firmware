@@ -34,6 +34,11 @@ void picco_hub_drag_cancel(void);
 /* Touch coords of the tap about to route (ActionEvent has none):
  * finger-centre manga zoom reads these. */
 void picco_hub_note_tap(int x, int y);
+/* A finger touched down: a side press still waiting out its
+ * double-press window belongs to the content before the touch,
+ * so it must not turn/scroll whatever the touch opens (same page
+ * type included). UI task only. */
+void picco_hub_note_touch(void);
 
 /* Physical keys for the Hub. picco_hub_key() is safe from any task: it queues
  * the key and the UI task applies it (Up/Down move the focus, Select opens). */

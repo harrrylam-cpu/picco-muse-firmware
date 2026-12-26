@@ -109,6 +109,15 @@ int main(void)
     assert(!picco_pending_key_fires(1, 3, 3, false, 2000001));
     assert(!picco_pending_key_fires(1, 3, 3, false, 60000000));
     assert(picco_pending_key_stale(1, 3, 3, false, 60000000));
+    /* Flush ahead of a following key honours the same expiry/page:
+     * an expired press must not fire ahead of Select minutes later. */
+    assert(picco_pending_key_flushable(1, 3, 3, false, 0));
+    assert(picco_pending_key_flushable(1, 3, 3, false, 2000000));
+    assert(!picco_pending_key_flushable(1, 3, 3, false, 2000001));
+    assert(!picco_pending_key_flushable(1, 3, 3, false, 60000000));
+    assert(!picco_pending_key_flushable(1, 3, 4, false, 0));
+    assert(!picco_pending_key_flushable(1, 3, 3, true, 0));
+    assert(!picco_pending_key_flushable(0, 3, 3, false, 0));
     assert(picco_tma_clamp_axis(0, 0) == 0);
     assert(picco_tma_clamp_axis(0, -5) == 0);
     assert(picco_tma_clamp_axis(0, 40000) == 32767);
