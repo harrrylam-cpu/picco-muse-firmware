@@ -162,8 +162,9 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
              * name bypassed the filename fallback, a padded type
              * missed its hub): DEL/C1 controls drop (NEL reads as
              * a space), NBSP/narrow NBSP and the
-             * typographic/ideographic spaces (U+2000-200A, U+205F,
-             * U+3000) read as a space; ZWSP/BOM/word-joiner/
+             * typographic/ideographic spaces (U+1680, U+2000-200A,
+             * U+2028/U+2029, U+205F, U+3000) read as a space;
+             * ZWSP/BOM/word-joiner/
              * soft-hyphen and bidi marks/controls (LRM/RLM,
              * U+202A-202E, U+2066-2069, U+180E) drop. ZWNJ/ZWJ are
              * real joiners and stay. */
@@ -177,10 +178,14 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
             } else if (u[0] == 0xC2 && (u[1] == 0xA0 || u[1] == 0xAD)) {
                 if (u[1] == 0xA0) buf[blen++] = ' ';
                 p += 2;
+            } else if (u[0] == 0xE1 && u[1] == 0x9A && u[2] == 0x80) {
+                buf[blen++] = ' ';   /* U+1680 Ogham space */
+                p += 3;
             } else if (u[0] == 0xE2 && u[1] == 0x80 &&
                        ((u[2] >= 0x80 && u[2] <= 0x8A) ||
+                        u[2] == 0xA8 || u[2] == 0xA9 ||
                         u[2] == 0xAF)) {
-                buf[blen++] = ' ';   /* U+2000-200A, U+202F */
+                buf[blen++] = ' ';   /* U+2000-200A, U+2028/9, U+202F */
                 p += 3;
             } else if (u[0] == 0xE2 && u[1] == 0x80 &&
                        (u[2] == 0x8B || u[2] == 0x8E || u[2] == 0x8F ||
@@ -240,8 +245,9 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                     cp = '?';
                 }
                 if (cp == 0) return -1;      /* NUL in a name/type */
-                if (cp == 0xA0 || cp == 0x202F ||
+                if (cp == 0xA0 || cp == 0x1680 || cp == 0x202F ||
                     (cp >= 0x2000 && cp <= 0x200A) ||
+                    cp == 0x2028 || cp == 0x2029 ||
                     cp == 0x205F || cp == 0x3000) {
                     buf[blen++] = ' ';       /* NBSP / typographic */
                 } else if (cp == 0xAD || cp == 0x200B ||

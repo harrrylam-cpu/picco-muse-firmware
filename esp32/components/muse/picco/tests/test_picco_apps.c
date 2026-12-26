@@ -188,6 +188,32 @@ int main(void)
         "name", out, sizeof(out)) &&
         strcmp(out, "Foo BarBaz") == 0);
 
+    /* Ogham space + LS/PS were the blanks this table missed
+     * (comics/Reddit/MangaDex already fold them): they drew tofu
+     * in tile names, an Ogham/LS-only name shadowed the filename
+     * fallback, and "timer<Ogham>" missed its hub. Raw and
+     * \u-escaped both read as a space. */
+    assert(!picco_app_json_string(
+        "{\"name\":\"\\u1680\\u2028\\u2029\"}",
+        "name", out, sizeof(out)));
+    assert(!picco_app_json_string(
+        "{\"name\":\"\xe1\x9a\x80\xe2\x80\xa8\xe2\x80\xa9\"}",
+        "name", out, sizeof(out)));
+    assert(picco_app_json_string(
+        "{\"name\":\"Morning\\u1680Routine\\u2028x\\u2029y\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Morning Routine x y") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"Morning\xe1\x9a\x80" "Routine\xe2\x80\xa8" "x\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Morning Routine x") == 0);
+    assert(picco_app_json_string(
+        "{\"type\":\"timer\\u1680\"}", "type", out, sizeof(out)) &&
+        picco_app_hub_type(out));
+    assert(picco_app_json_string(
+        "{\"type\":\"\xe2\x80\xa9timer\"}", "type", out, sizeof(out)) &&
+        picco_app_hub_type(out));
+
     /* failures leave out untouched */
     strcpy(out, "keep");
     assert(!picco_app_json_string("{\"name\":\"\"}",
