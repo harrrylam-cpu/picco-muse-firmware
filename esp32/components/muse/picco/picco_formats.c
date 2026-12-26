@@ -192,8 +192,13 @@ static const char *tag_end(const char *p)
     return NULL;
 }
 
-/* Copy attribute `name` of the tag starting at `tag` (up to `end`) into out. */
-static bool tag_attr(const char *tag, const char *end, const char *name, char *out, size_t cap)
+/* Attribute value as a range into the tag, no copy: a srcset
+ * value longer than any fixed buffer still yields its candidates
+ * (copying it whole into 256 bytes failed multi-candidate
+ * srcsets and lost the picture to its alt text). */
+static bool tag_attr_range(const char *tag, const char *end,
+                           const char *name,
+                           const char **out_v, size_t *out_len)
 {
     size_t nl = strlen(name);
     for (const char *p = tag; p + nl < end; ++p) {
@@ -234,17 +239,27 @@ static bool tag_attr(const char *tag, const char *end, const char *name, char *o
             if (q > v && q[-1] == '/' && q == end) q--;
             if (q == v) continue;
         }
-        size_t len = (size_t)(q - v);
-        if (len >= cap) {   /* truncated value is a wrong path/id: fail, don't guess */
-            if (cap) out[0] = '\0';
-            return false;
-        }
-        memcpy(out, v, len);
-        out[len] = '\0';
-        picco_fmt_attr_unescape(out);   /* href="ch&amp;1.xhtml" names ch&1.xhtml */
+        *out_v = v;
+        *out_len = (size_t)(q - v);
         return true;
     }
     return false;
+}
+
+/* Copy attribute `name` of the tag starting at `tag` (up to `end`) into out. */
+static bool tag_attr(const char *tag, const char *end, const char *name, char *out, size_t cap)
+{
+    const char *v;
+    size_t len;
+    if (!tag_attr_range(tag, end, name, &v, &len)) return false;
+    if (len >= cap) {   /* truncated value is a wrong path/id: fail, don't guess */
+        if (cap) out[0] = '\0';
+        return false;
+    }
+    memcpy(out, v, len);
+    out[len] = '\0';
+    picco_fmt_attr_unescape(out);   /* href="ch&amp;1.xhtml" names ch&1.xhtml */
+    return true;
 }
 
 /* The package file named by container.xml. Multi-rendition EPUBs can
@@ -307,6 +322,8 @@ static bool txt_expired(txt_t *t)
     return t->aborted;
 }
 
+#define PICTURE_MAX_W 460
+#define PICTURE_MAX_H 660
 static bool epub_picture(txt_t *t, const char *src);   /* true when the picture page was written */
 static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom);
 static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int min_h, int *ow, int *oh, bool *oom);
@@ -840,17 +857,16 @@ static void html_to_text(const char *html, txt_t *t)
                                 tag_attr(p, end, "xlink:href", src, sizeof(src)) ||
                                 tag_attr(p, end, "href", src, sizeof(src));
                 if (!have_src) {
-                    /* EPUB3 srcset-only <img>: first candidate URL. */
-                    char ss[256];
-                    if (tag_attr(p, end, "srcset", ss, sizeof(ss))) {
-                        char *sp = ss;
-                        while (*sp == ' ' || *sp == '\t') sp++;
-                        size_t ln = strcspn(sp, " \t,");
-                        if (ln > 0 && ln < sizeof(src)) {
-                            memcpy(src, sp, ln);
-                            src[ln] = '\0';
-                            have_src = true;
-                        }
+                    /* EPUB3 srcset-only <img>: pick the candidate
+                     * covering the picture width from the value
+                     * range (no whole-value copy to overflow). */
+                    const char *ss;
+                    size_t ss_len;
+                    if (tag_attr_range(p, end, "srcset", &ss, &ss_len) &&
+                        picco_fmt_srcset_pick(ss, ss_len, PICTURE_MAX_W,
+                                              src, sizeof(src))) {
+                        picco_fmt_attr_unescape(src);
+                        have_src = true;
                     }
                 }
                 {
@@ -2011,8 +2027,6 @@ int picco_fmt_prog_chapters(const char *src_path, uint32_t *chaps, int cap)
  * little-endian, then BW1 rows), and marked in the text by a line
  * "\x01IMG <path>" that the reader shows as a picture page. */
 
-#define PICTURE_MAX_W 460
-#define PICTURE_MAX_H 660
 #define PICTURES_MAX 300
 
 static bool fit_dither_bw1(const uint8_t *src, int sw, int sh, int dw, int dh, uint8_t *bw1)

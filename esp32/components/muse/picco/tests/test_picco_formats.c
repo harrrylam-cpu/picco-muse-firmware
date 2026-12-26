@@ -657,6 +657,57 @@ int main(void)
     assert(!picco_cbz_is_image_name("noext"));
     assert(!picco_cbz_is_image_name(NULL));
 
+    /* EPUB srcset-only <img>: first-candidate-only took the
+     * smallest of a conventional ascending srcset (240w shown at
+     * the 460px picture width, blurry), split a comma-bearing
+     * filename at the comma (picture lost, alt only), and a
+     * srcset value past the old 256-byte copy buffer failed
+     * whole. Pick the smallest width that covers the picture
+     * width, else the largest below it, else the first. */
+    {
+        char out[64];
+        const char *asc = "images/map-240.jpg 240w, "
+                          "images/map-480.jpg 480w, "
+                          "images/map-960.jpg 960w";
+        assert(picco_fmt_srcset_pick(asc, strlen(asc), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "images/map-480.jpg"));
+        const char *below = "a-120.jpg 120w, a-240.jpg 240w";
+        assert(picco_fmt_srcset_pick(below, strlen(below), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "a-240.jpg"));
+        const char *above = "a-960.jpg 960w, a-1920.jpg 1920w";
+        assert(picco_fmt_srcset_pick(above, strlen(above), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "a-960.jpg"));
+        /* Comma inside the filename is not a separator; only a
+         * trailing comma is. */
+        const char *comma = "images/map,detail.jpg 480w, "
+                            "images/map,small.jpg 240w";
+        assert(picco_fmt_srcset_pick(comma, strlen(comma), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "images/map,detail.jpg"));
+        const char *trailing = "images/only.jpg,";
+        assert(picco_fmt_srcset_pick(trailing, strlen(trailing), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "images/only.jpg"));
+        /* Density-only srcset: first candidate (1x by convention). */
+        const char *dens = "a.jpg 1x, a@2x.jpg 2x";
+        assert(picco_fmt_srcset_pick(dens, strlen(dens), 460,
+                                     out, sizeof(out)));
+        assert(!strcmp(out, "a.jpg"));
+        /* A candidate that cannot fit whole is skipped, not
+         * truncated into a wrong path. */
+        char small[16];
+        const char *longfirst =
+            "images/a-very-long-name-480.jpg 480w, b.jpg 240w";
+        assert(picco_fmt_srcset_pick(longfirst, strlen(longfirst),
+                                     460, small, sizeof(small)));
+        assert(!strcmp(small, "b.jpg"));
+        assert(!picco_fmt_srcset_pick("", 0, 460, out, sizeof(out)));
+        assert(!picco_fmt_srcset_pick(NULL, 0, 460, out, sizeof(out)));
+    }
+
     puts("all formats tests passed");
     return 0;
 }

@@ -467,6 +467,101 @@ static inline bool picco_zip_name_ok(const char *name, size_t len)
     return true;
 }
 
+/* Pick one EPUB srcset candidate from v[0..len): the smallest
+ * width descriptor covering target_w (the picture page width),
+ * else the largest below it, else the first candidate.
+ * First-candidate-only took the smallest of a conventional
+ * ascending srcset (240w stretched over the 460px picture
+ * width) and split comma-bearing filenames at the comma, losing
+ * the picture to its alt text. Candidates are whitespace tokens,
+ * never comma-split: commas inside a filename survive, only a
+ * trailing separator comma is stripped. A candidate whose path
+ * cannot fit cap whole is skipped. The caller unescapes the
+ * copied path (the value range is not copied whole, so a long
+ * multi-candidate srcset no longer fails a fixed copy buffer). */
+static inline bool picco_fmt_srcset_pick(const char *v, size_t len,
+                                         int target_w,
+                                         char *out, size_t cap)
+{
+    if (!v || !out || cap == 0) return false;
+    const char *e = v + len;
+    const char *first_s = NULL, *first_e = NULL;
+    const char *ge_s = NULL, *ge_e = NULL;   /* smallest >= target */
+    const char *lt_s = NULL, *lt_e = NULL;   /* largest < target */
+    long ge_w = 0, lt_w = 0;
+    const char *p = v;
+    while (p < e) {
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' ||
+                         *p == '\r' || *p == '\f' || *p == ','))
+            p++;
+        if (p >= e) break;
+        const char *us = p;
+        while (p < e && *p != ' ' && *p != '\t' && *p != '\n' &&
+               *p != '\r' && *p != '\f')
+            p++;
+        const char *ue = p;
+        long width = 0;
+        if (ue > us && ue[-1] == ',') {
+            ue--;   /* separator comma, no descriptor */
+            while (ue > us && ue[-1] == ',') ue--;
+        } else {
+            const char *q = p;
+            while (q < e && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                             *q == '\r' || *q == '\f'))
+                q++;
+            const char *ts = q;
+            while (q < e && *q != ' ' && *q != '\t' && *q != '\n' &&
+                   *q != '\r' && *q != '\f')
+                q++;
+            const char *te = q;
+            if (te > ts && te[-1] == ',') te--;
+            /* Descriptor token: Nw (width), Nx / Nh accepted as a
+             * descriptor with no width. Anything else is the next
+             * candidate's path (missing comma), not consumed. */
+            const char *d = ts;
+            long num = 0;
+            bool digits = false;
+            while (d < te && *d >= '0' && *d <= '9') {
+                if (num < 100000) num = num * 10 + (*d - '0');
+                digits = true;
+                d++;
+            }
+            bool desc = false;
+            if (digits && d < te && d + 1 == te &&
+                (*d == 'w' || *d == 'h')) {
+                desc = true;
+                if (*d == 'w') width = num;
+            } else if (digits && d < te && *d == '.') {
+                d++;
+                bool frac = false;
+                while (d < te && *d >= '0' && *d <= '9') {
+                    frac = true;
+                    d++;
+                }
+                if (frac && d < te && d + 1 == te && *d == 'x')
+                    desc = true;
+            } else if (digits && d < te && d + 1 == te && *d == 'x') {
+                desc = true;
+            }
+            if (desc) p = q;
+        }
+        if (ue == us || (size_t)(ue - us) >= cap) continue;
+        if (!first_s) { first_s = us; first_e = ue; }
+        if (width > 0 && width >= target_w &&
+            (!ge_s || width < ge_w)) {
+            ge_w = width; ge_s = us; ge_e = ue;
+        } else if (width > 0 && width < target_w && width > lt_w) {
+            lt_w = width; lt_s = us; lt_e = ue;
+        }
+    }
+    const char *s = ge_s ? ge_s : lt_s ? lt_s : first_s;
+    const char *se = ge_s ? ge_e : lt_s ? lt_e : first_e;
+    if (!s) return false;
+    memcpy(out, s, (size_t)(se - s));
+    out[se - s] = '\0';
+    return true;
+}
+
 /* Tags whose boundaries separate text when an EPUB chapter is
  * converted. Minified chapters put no whitespace between tags, so
  * a missing entry runs words together ("AlphaEndsBetaStarts" from
