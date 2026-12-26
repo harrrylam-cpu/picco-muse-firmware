@@ -128,6 +128,20 @@ int main(void)
     assert(picco_app_json_string("{\"type\":\"timer\\u200b\"}",
                                  "type", out, sizeof(out)) &&
            picco_app_hub_type(out));
+    /* NBSP/space edge padding trims too: " Briefing " dodged the
+     * Briefing hide, "timer " missed its hub, " Tetris" never
+     * numbered against the builtin. Inner spaces stay. */
+    assert(picco_app_json_string(
+        "{\"name\":\"\\u00a0Briefing\\u00a0\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Briefing") == 0 &&
+        picco_app_name_eq(out, "Briefing"));
+    assert(picco_app_json_string("{\"type\":\"\\ttimer \"}",
+                                 "type", out, sizeof(out)) &&
+           picco_app_hub_type(out));
+    assert(picco_app_json_string("{\"name\":\"  Morning  Routine  \"}",
+                                 "name", out, sizeof(out)) &&
+           strcmp(out, "Morning  Routine") == 0);
 
     /* failures leave out untouched */
     strcpy(out, "keep");
@@ -149,6 +163,10 @@ int main(void)
     /* whole-or-nothing on size: exact fit ok, one over refused */
     char small[6];
     assert(picco_app_json_string("{\"type\":\"timer\"}",
+                                 "type", small, sizeof(small)) &&
+           strcmp(small, "timer") == 0);
+    /* padding doesn't count against the cap once trimmed */
+    assert(picco_app_json_string("{\"type\":\" timer \"}",
                                  "type", small, sizeof(small)) &&
            strcmp(small, "timer") == 0);
     strcpy(small, "keep");

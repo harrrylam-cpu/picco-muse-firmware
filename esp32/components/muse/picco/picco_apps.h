@@ -142,11 +142,15 @@ static inline int picco_app_hex(char c)
  * needs (excluding NUL), or -1 when the string is not valid JSON
  * (raw control, bad escape, unterminated in the head we read).
  * *end_out lands just past the closing quote. Whitespace escapes
- * become a space: tile names are one line. */
+ * become a space: tile names are one line. Edge spaces trim:
+ * an NBSP-padded " Briefing " dodged the Briefing hide and a
+ * "timer " type missed its hub, exactly the identity the
+ * invisible-blank decoding above was meant to restore. */
 static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                                       const char **end_out)
 {
     long n = 0;
+    long pending_spaces = 0;   /* held until a non-space follows */
     bool any_nonspace = false;
     while (*p && *p != '"') {
         unsigned char ch = (unsigned char)*p;
@@ -240,7 +244,16 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
             }
         }
         for (int i = 0; i < blen; i++) {
-            if (buf[i] != ' ') any_nonspace = true;
+            if (buf[i] == ' ') {
+                if (any_nonspace) pending_spaces++;
+                continue;               /* leading edge: drop */
+            }
+            any_nonspace = true;
+            while (pending_spaces > 0) {
+                if (out && (size_t)n + 1 < cap) out[n] = ' ';
+                n++;
+                pending_spaces--;
+            }
             if (out && (size_t)n + 1 < cap) out[n] = buf[i];
             n++;
         }
