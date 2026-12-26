@@ -160,19 +160,37 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
         if (ch != '\\') {
             /* Invisible blanks draw tofu on tiles (and a ZWSP-only
              * name bypassed the filename fallback, a padded type
-             * missed its hub): NBSP/narrow NBSP read as a space,
-             * ZWSP/BOM/word-joiner/soft-hyphen drop. ZWNJ/ZWJ are
+             * missed its hub): NBSP/narrow NBSP and the
+             * typographic/ideographic spaces (U+2000-200A, U+205F,
+             * U+3000) read as a space; ZWSP/BOM/word-joiner/
+             * soft-hyphen and bidi marks/controls (LRM/RLM,
+             * U+202A-202E, U+2066-2069, U+180E) drop. ZWNJ/ZWJ are
              * real joiners and stay. */
             const unsigned char *u = (const unsigned char *)p;
             if (u[0] == 0xC2 && (u[1] == 0xA0 || u[1] == 0xAD)) {
                 if (u[1] == 0xA0) buf[blen++] = ' ';
                 p += 2;
             } else if (u[0] == 0xE2 && u[1] == 0x80 &&
-                       (u[2] == 0x8B || u[2] == 0xAF)) {
-                if (u[2] == 0xAF) buf[blen++] = ' ';
+                       ((u[2] >= 0x80 && u[2] <= 0x8A) ||
+                        u[2] == 0xAF)) {
+                buf[blen++] = ' ';   /* U+2000-200A, U+202F */
                 p += 3;
-            } else if (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0xA0) {
+            } else if (u[0] == 0xE2 && u[1] == 0x80 &&
+                       (u[2] == 0x8B || u[2] == 0x8E || u[2] == 0x8F ||
+                        (u[2] >= 0xAA && u[2] <= 0xAE))) {
+                p += 3;              /* ZWSP, LRM/RLM, U+202A-202E */
+            } else if (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0x9F) {
+                buf[blen++] = ' ';   /* U+205F */
                 p += 3;
+            } else if (u[0] == 0xE2 && u[1] == 0x81 &&
+                       (u[2] == 0xA0 ||
+                        (u[2] >= 0xA6 && u[2] <= 0xA9))) {
+                p += 3;              /* word joiner, U+2066-2069 */
+            } else if (u[0] == 0xE3 && u[1] == 0x80 && u[2] == 0x80) {
+                buf[blen++] = ' ';   /* U+3000 ideographic space */
+                p += 3;
+            } else if (u[0] == 0xE1 && u[1] == 0xA0 && u[2] == 0x8E) {
+                p += 3;              /* U+180E */
             } else if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
                 p += 3;
             } else {
@@ -215,11 +233,18 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                     cp = '?';
                 }
                 if (cp == 0) return -1;      /* NUL in a name/type */
-                if (cp == 0xA0 || cp == 0x202F) {
-                    buf[blen++] = ' ';       /* NBSP / narrow NBSP */
+                if (cp == 0xA0 || cp == 0x202F ||
+                    (cp >= 0x2000 && cp <= 0x200A) ||
+                    cp == 0x205F || cp == 0x3000) {
+                    buf[blen++] = ' ';       /* NBSP / typographic */
                 } else if (cp == 0xAD || cp == 0x200B ||
+                           cp == 0x200E || cp == 0x200F ||
+                           (cp >= 0x202A && cp <= 0x202E) ||
+                           (cp >= 0x2066 && cp <= 0x2069) ||
+                           cp == 0x180E ||
                            cp == 0x2060 || cp == 0xFEFF) {
-                    /* soft hyphen / ZWSP / word joiner / BOM: drop */
+                    /* soft hyphen / ZWSP / bidi / word joiner /
+                     * BOM: drop */
                 } else if (cp < 0x20) {
                     buf[blen++] = ' ';
                 } else if (cp < 0x80) {

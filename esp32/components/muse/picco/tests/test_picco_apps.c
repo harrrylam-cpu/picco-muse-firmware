@@ -142,6 +142,31 @@ int main(void)
     assert(picco_app_json_string("{\"name\":\"  Morning  Routine  \"}",
                                  "name", out, sizeof(out)) &&
            strcmp(out, "Morning  Routine") == 0);
+    /* typographic/ideographic spaces and bidi marks are invisible
+     * blanks too (raw or \u-escaped): an ideographic-space-only
+     * name shadowed the filename fallback with a blank tile,
+     * "Briefing<ideographic>" dodged the Briefing hide, an
+     * em-space-padded type missed its hub, and an LRM-only name
+     * drew tofu instead of falling back */
+    assert(!picco_app_json_string("{\"name\":\"\\u3000\\u2003\"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string(
+        "{\"name\":\"\xe3\x80\x80\xe2\x80\x8e\"}",
+        "name", out, sizeof(out)));
+    assert(picco_app_json_string(
+        "{\"name\":\"Briefing\\u3000\"}",
+        "name", out, sizeof(out)) &&
+        picco_app_name_eq(out, "Briefing"));
+    assert(picco_app_json_string(
+        "{\"type\":\"\xe2\x80\x83" "timer\xe2\x80\x8f\"}",
+        "type", out, sizeof(out)) && picco_app_hub_type(out));
+    assert(picco_app_json_string(
+        "{\"name\":\"Morning\\u2003Routine\\u202a\\u2066x\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Morning Routinex") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"a\\u205fb\\u180ec\"}",
+        "name", out, sizeof(out)) && strcmp(out, "a bc") == 0);
 
     /* failures leave out untouched */
     strcpy(out, "keep");
