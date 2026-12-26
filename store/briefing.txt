@@ -1,16 +1,15 @@
 dash briefing - Sat Dec 26, 2026,
-12:24 p.m. MST
+12:38 p.m. MST
 
 Hey Harry - dash here, Boxing Day
-update: debris from an intercepted
-Houthi missile killed two women and
-injured 24 in Riyadh, a drone strike
-on a Taiz school shelter killed seven
-and wounded 60, Gaza's toll rose to
-11, Iraq has detained over 10 Kataib
-Hezbollah members, and Richmond's
-coastal flooding warning runs to 1
-p.m. today.
+update: B.C.'s windstorm cut power to
+about 15,000 south-coast customers and
+cancelled some ferries, an intercepted
+Houthi missile's debris killed two
+women in Riyadh, a Taiz drone strike
+killed seven, Gaza's toll rose to 11,
+and Richmond's coastal flooding
+warning runs to 1 p.m. today.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -47,17 +46,17 @@ p.m. today.
   closes for good early Dec. 28 (The
   Canadian Press).
 
-- B.C.: BC Hydro reported 10,904
-  customers without power on Vancouver
-  Island at 8:45 a.m. PT Saturday,
-  mostly in the south, as wind and
-  coastal flooding warnings covered
-  the Island (BC Hydro, Island
-  Magazine). Squamish is under a state
-  of local emergency for king tide and
-  storm surge, higher tides through
-  Dec. 29; sandbags at Brennan Park,
-  Loggers Lane may close briefly
+- B.C.: The windstorm cut power to
+  about 15,000 BC Hydro customers on
+  southern Vancouver Island, the Lower
+  Mainland and Sunshine Coast, plus
+  about 1,600 in northern B.C. (The
+  Canadian Press, BC Hydro). BC
+  Ferries cancelled some Whaletown-
+  Heriot Bay sailings; Campbell River-
+  Quathiaski Cove sailings are at risk
+  (BC Ferries). Squamish's king-tide
+  emergency runs through Dec. 29
   (District of Squamish).
 
 - CANADA: Rogers says a third party
@@ -141,4 +140,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Riyadh, Taiz, Gaza and Iraq
-4. King tides and Boxing Day traffic
+4. B.C. outages, ferries, king tides
