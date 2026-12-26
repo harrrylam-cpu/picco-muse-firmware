@@ -326,6 +326,21 @@ int main(void)
           PICCO_LIB_KIND_MANGA, "One Piece", "", "", "", -1, 100);
     check("\xe2\x80\x8e" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
           "", "Dune", "", "", -1, -1);
+    /* Control chars copied metadata carries: whitespace controls
+     * and NEL are blanks, other C0/DEL/C1 drop, so the parsed
+     * series/title group with the plain spelling. */
+    CHECK(picco_lib_series_id("One\nPiece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("One\xc2\x85" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    CHECK(picco_lib_series_id("One\xc2\x9b" "Piece") ==
+          picco_lib_series_id("One Piece"));
+    check("One\x7f" "Piece Ch. 1", NULL, PICCO_LIB_KIND_MANGA,
+          "OnePiece", "", "", "", -1, 100);
+    check("\x01" "Dune.epub", NULL, PICCO_LIB_KIND_BOOK,
+          "", "Dune", "", "", -1, -1);
+    check("One\nPiece Ch. 1", NULL, PICCO_LIB_KIND_MANGA,
+          "One Piece", "", "", "", -1, 100);
     /* A name ending in a truncated UTF-8 sequence (E2 80, no third
      * byte) must not read past the name: the tail drops. */
     check("Series \xe2\x80", NULL, PICCO_LIB_KIND_MANGA,

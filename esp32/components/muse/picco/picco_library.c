@@ -533,6 +533,19 @@ void picco_lib_parse_name(const char *name, const char *parent_series,
                  * trailing dash in the series/group. */
                 *w++ = '-';
                 p += 2;
+            } else if (*p == '\n' || *p == '\r' || *p == '\v' ||
+                       *p == '\f' ||
+                       ((unsigned char)p[0] == 0xC2 &&
+                        (unsigned char)p[1] == 0x85)) {
+                /* Whitespace controls and NEL U+0085 copied
+                 * metadata carries are blanks, like NBSP. */
+                *w++ = ' ';
+                if ((unsigned char)*p == 0xC2) p++;
+            } else if (picco_search_ctrl_len(p, 2)) {
+                /* Other C0/DEL/C1 controls are invisible junk:
+                 * drop, so "One<DEL>Piece" groups as OnePiece
+                 * and a leading control never reaches the title. */
+                p += picco_search_ctrl_len(p, 2) - 1;
             } else {
                 *w++ = *p == '_' ? ' ' : *p;
             }

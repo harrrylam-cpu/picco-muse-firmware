@@ -19,6 +19,7 @@ static inline bool picco_search_is_sep(char c)
     /* All ASCII punctuation: a typed "#1", "~" or "|" token must
      * not make the whole search return nothing. */
     return c == ' ' || c == '_' || c == '-' || c == '\t' ||
+           c == '\n' || c == '\r' || c == '\v' || c == '\f' ||
            c == '.' || c == ':' || c == ';' || c == ',' ||
            c == '(' || c == ')' || c == '[' || c == ']' ||
            c == '/' || c == '\\' || c == '\'' || c == '&' ||
@@ -73,15 +74,37 @@ static inline size_t picco_search_bidi_len(const char *s, size_t avail)
     return 0;
 }
 
+/* Invisible control length at s[0..avail): non-whitespace C0,
+ * DEL, and C1 (U+0080-U+009F, C2 80-9F) except NEL U+0085,
+ * which is a word break like \n. Copied metadata carries these;
+ * like bidi marks they break nothing, so matching skips them
+ * wherever they sit — inside a word included. */
+static inline size_t picco_search_ctrl_len(const char *s, size_t avail)
+{
+    unsigned char a = (unsigned char)s[0];
+    if (a == 0x7F || (a < 0x20 && a != '\t' && a != '\n' &&
+                      a != '\r' && a != '\v' && a != '\f'))
+        return a ? 1 : 0;
+    if (avail >= 2 && a == 0xC2 && s[1]) {
+        unsigned char b = (unsigned char)s[1];
+        if (b >= 0x80 && b <= 0x9F && b != 0x85) return 2;
+    }
+    return 0;
+}
+
 static inline size_t picco_search_sep_len(const char *s, size_t avail)
 {
     if (picco_search_is_sep(s[0])) return 1;
-    /* NBSP U+00A0, guillemets U+00AB/U+00BB, soft hyphen U+00AD,
-     * middle dot U+00B7. */
+    /* Invisible controls are blanks at a word edge (trim /
+     * word-start); match_at skips them inside a word first. */
+    size_t cl = picco_search_ctrl_len(s, avail);
+    if (cl) return cl;
+    /* NBSP U+00A0, NEL U+0085, guillemets U+00AB/U+00BB, soft
+     * hyphen U+00AD, middle dot U+00B7. */
     if (avail >= 2 && (unsigned char)s[0] == 0xC2 &&
-        ((unsigned char)s[1] == 0xA0 || (unsigned char)s[1] == 0xAB ||
-         (unsigned char)s[1] == 0xBB || (unsigned char)s[1] == 0xAD ||
-         (unsigned char)s[1] == 0xB7))
+        ((unsigned char)s[1] == 0xA0 || (unsigned char)s[1] == 0x85 ||
+         (unsigned char)s[1] == 0xAB || (unsigned char)s[1] == 0xBB ||
+         (unsigned char)s[1] == 0xAD || (unsigned char)s[1] == 0xB7))
         return 2;
     if (avail >= 3 && (unsigned char)s[0] == 0xE2 &&
         (unsigned char)s[1] == 0x80 &&
@@ -365,6 +388,21 @@ static inline long picco_search_match_at(const char *hay, const char *tok,
             picco_search_bidi_len(hay + hi, 3)) {
             hi += 3;
             continue;
+        }
+        /* Invisible controls likewise: skip on either side,
+         * inside a word included ("Du<DEL>ne" is Dune); at a
+         * separator the separator branch consumes them. */
+        size_t tcl = picco_search_ctrl_len(tok + ti, tlen - ti);
+        if (tcl) {
+            ti += tcl;
+            continue;
+        }
+        if (!picco_search_sep_len(tok + ti, tlen - ti)) {
+            size_t hcl = picco_search_ctrl_len(hay + hi, 2);
+            if (hcl) {
+                hi += hcl;
+                continue;
+            }
         }
         /* Apostrophe between letters is skippable on either side:
          * "dont" finds Don't and Don’t, "don't" finds Dont. (It

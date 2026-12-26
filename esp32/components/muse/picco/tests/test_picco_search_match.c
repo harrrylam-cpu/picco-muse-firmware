@@ -236,6 +236,19 @@ int main(void)
     CHECK(picco_search_score("One\xe2\x80\xa8" "Piece", "/x",
                              "one piece") == 3);
     CHECK(!picco_search_match("Du\xe2\x80\x8e" "ne", "/x", "dunex"));
+    /* Control chars copied metadata carries: whitespace controls
+     * (\n \r \v \f, NEL U+0085) are word breaks, other C0/DEL/C1
+     * are invisible junk inside a word, never title text. */
+    CHECK(picco_search_match("Du\x7f" "ne", "/x", "dune"));
+    CHECK(picco_search_match("Du\x01" "ne", "/x", "dune"));
+    CHECK(picco_search_match("Du\xc2\x9b" "ne", "/x", "dune"));
+    CHECK(picco_search_score("One\nPiece", "/x", "one piece") == 3);
+    CHECK(picco_search_score("One\r\nPiece", "/x", "one piece") == 3);
+    CHECK(picco_search_score("One\xc2\x85" "Piece", "/x",
+                             "one piece") == 3);
+    CHECK(picco_search_score("\x01" "Dune", "/x", "dune") == 3);
+    CHECK(picco_search_score("Dune\x7f", "/x", "dune") == 3);
+    CHECK(!picco_search_match("Du\x7f" "ne", "/x", "dunex"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));
