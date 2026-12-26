@@ -45,6 +45,51 @@ static inline bool picco_update_version_ok(const char *version, size_t cap)
     return true;
 }
 
+/* Parse store/pin.txt's first line into out (cap includes the NUL);
+ * false only when the line is overlong (a truncated pin could
+ * same_build-match by sha). Spaces/tabs are dropped as before, and
+ * so are the invisible marks a Windows editor or a copy-paste
+ * carries: a UTF-8 BOM, NBSP and the other Unicode blanks, word
+ * joiner/ZWSP, soft hyphen, and C0/DEL/C1 controls. A BOM'd pin
+ * used to same_build-match by sha yet fail version_ok inside
+ * set_pin, so it was silently dropped and auto-update ran straight
+ * past the pin; a BOM/NBSP "latest" never unpinned either. Other
+ * bytes pass through, so a genuinely malformed pin still fails
+ * version_ok and is ignored. */
+static inline bool picco_update_pin_parse(const char *body, char *out, size_t cap)
+{
+    if (!body || !out || cap == 0) return false;
+    size_t k = 0;
+    out[0] = '\0';
+    const unsigned char *c = (const unsigned char *)body;
+    for (; *c && *c != '\n' && *c != '\r'; ++c) {
+        if (*c == ' ' || *c == '\t' || *c < 0x20 || *c == 0x7f) continue;
+        if (c[0] == 0xc2 && c[1] >= 0x80 && c[1] <= 0xbf &&
+            (c[1] <= 0x9f || c[1] == 0xa0 || c[1] == 0xad)) {
+            c++;   /* C1 control, NBSP, soft hyphen */
+            continue;
+        }
+        if (c[0] == 0xe2 && c[1] == 0x80 &&
+            ((c[2] >= 0x80 && c[2] <= 0x8b) || c[2] == 0xaf)) {
+            c += 2;   /* U+2000-U+200B blanks/ZWSP, U+202F narrow NBSP */
+            continue;
+        }
+        if (c[0] == 0xe2 && c[1] == 0x81 && (c[2] == 0x9f || c[2] == 0xa0)) {
+            c += 2;   /* U+205F blank, U+2060 word joiner */
+            continue;
+        }
+        if ((c[0] == 0xe3 && c[1] == 0x80 && c[2] == 0x80) ||
+            (c[0] == 0xef && c[1] == 0xbb && c[2] == 0xbf)) {
+            c += 2;   /* U+3000 blank, U+FEFF BOM */
+            continue;
+        }
+        if (k + 1 >= cap) return false;   /* overlong: reject whole */
+        out[k++] = (char)*c;
+        out[k] = '\0';
+    }
+    return true;
+}
+
 /* Same build? Date-time versions end in "+<sha7>", old CI in
  * ".<sha7>", builds from a PC in "+g<sha>". */
 static inline bool picco_update_same_build(const char *latest, const char *running)

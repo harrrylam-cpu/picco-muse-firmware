@@ -603,15 +603,9 @@ static void fetch_remote_pin(void)
     char *body = http_get_text(url, 128);
     if (!body) return;   /* no pin file: the normal case */
     char want[40] = {0};
-    size_t k = 0;
-    bool overlong = false;
-    for (const char *c = body; *c && *c != '\n' && *c != '\r'; ++c) {
-        if (*c == ' ' || *c == '\t') continue;
-        if (k + 1 >= sizeof(want)) { overlong = true; break; }
-        want[k++] = *c;
-    }
+    bool parsed = picco_update_pin_parse(body, want, sizeof(want));
     free(body);
-    if (overlong) {   /* a truncated pin could same_build-match by sha */
+    if (!parsed) {   /* a truncated pin could same_build-match by sha */
         ESP_LOGW(TAG, "remote pin line too long; ignored");
         return;
     }
@@ -628,7 +622,8 @@ static void fetch_remote_pin(void)
         known = same_build(want, s_st.versions[i].version);
     if (known) {
         ESP_LOGW(TAG, "remote pin file: pinning to %s", want);
-        set_pin_internal(want);
+        if (set_pin_internal(want) != ESP_OK)
+            ESP_LOGW(TAG, "remote pin %s rejected; not pinned", want);
     } else {
         ESP_LOGW(TAG, "remote pin file names unknown build %s; ignored", want);
     }

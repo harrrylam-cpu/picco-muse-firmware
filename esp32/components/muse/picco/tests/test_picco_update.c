@@ -175,6 +175,34 @@ int main(void)
     assert(picco_update_version_row_install_idx(8, 8, 3, -1) == -1);
     assert(picco_update_version_row_install_idx(0, 0, 3, -1) == -1);
 
+    /* Remote pin file: a BOM/NBSP/invisible mark from a Windows
+     * editor or copy-paste must not silently drop the pin (it
+     * same_build-matched by sha, then failed version_ok inside
+     * set_pin) or block the "latest" unpin. Overlong still rejects
+     * whole; genuinely malformed bytes still fail version_ok. */
+    {
+        char want[40];
+        assert(picco_update_pin_parse("2026-12-26-029+26d728a\n", want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_pin_parse("\xef\xbb\xbf" "2026-12-26-029+26d728a\r\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_version_ok(want, sizeof(want)));
+        assert(picco_update_pin_parse("\xef\xbb\xbf" "latest\n", want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
+        assert(picco_update_pin_parse("\xc2\xa0" "latest\xe2\x80\x8b\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
+        assert(picco_update_pin_parse(" 2026-12-26-029 + 26d728a \nsecond",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_pin_parse("\n", want, sizeof(want)) && !want[0]);
+        assert(!picco_update_pin_parse("2026-12-26-029+26d728a-extra-long-tail-here",
+                                       want, sizeof(want)));
+        assert(picco_update_pin_parse("a/b+26d728a\n", want, sizeof(want)));
+        assert(!picco_update_version_ok(want, sizeof(want)));
+    }
+
     puts("update ok");
     return 0;
 }
