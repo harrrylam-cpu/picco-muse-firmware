@@ -100,6 +100,15 @@ size_t picco_md_dedupe_chapters(picco_md_chapter_t *ch, size_t count)
      * with the oneshots. Trim once here — dedupe always runs before
      * sort/folder naming, so this covers parse and cached lists. */
     for (size_t i = 0; i < count; i++) {
+        /* Invisible blanks/controls ride chapter/volume too, not
+         * just titles: "1<NBSP>" vs "<ZWSP>1" (volume) survived as
+         * duplicate rows in Vol.1/Vol.01 folders, "<ZWSP>10" sorted
+         * with the oneshots, and a ZWSP-only chapter became a
+         * "Ch.Unknown" extra instead of a oneshot. clean_str reads
+         * space-like blanks as a space and drops the rest; trim
+         * then removes the padding. */
+        picco_md_clean_str(ch[i].chapter);
+        picco_md_clean_str(ch[i].volume);
         md_trim(ch[i].chapter);
         md_trim(ch[i].volume);
     }

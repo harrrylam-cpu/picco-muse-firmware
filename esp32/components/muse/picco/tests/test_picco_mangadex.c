@@ -131,6 +131,40 @@ int main(void)
     CHECK(strcmp(ws[1].chapter, "10") == 0);
     CHECK(strcmp(ws[2].chapter, "11") == 0);
 
+    /* Invisible blanks/controls in chapter/volume themselves (not
+     * just titles): an NBSP-padded "1" and a ZWSP-volume twin are
+     * the same chapter, a ZWSP-led "10" is numeric (sorts before
+     * 11, not with the oneshots), and an invisible-only chapter is
+     * a oneshot, not a "Ch.Unknown" extra. Without this they
+     * survived dedupe as duplicate rows in duplicate folders. */
+    picco_md_chapter_t inv[6] = {
+        mk("1\xC2\xA0", "A", 20, false),          /* NBSP after */
+        mk("1", "B", 30, false),
+        mk("\xE2\x80\x8B" "10", "A", 18, false),  /* ZWSP before */
+        mk("11", "A", 18, false),
+        mk("2", "A", 20, false),
+        mk("2", "B", 30, false),
+    };
+    snprintf(inv[0].volume, sizeof(inv[0].volume), "1");
+    snprintf(inv[1].volume, sizeof(inv[1].volume), "\xE2\x80\x8B" "1");
+    snprintf(inv[2].volume, sizeof(inv[2].volume), "1");
+    snprintf(inv[3].volume, sizeof(inv[3].volume), "1");
+    snprintf(inv[4].volume, sizeof(inv[4].volume), "\xC2\xA0" "1");
+    snprintf(inv[5].volume, sizeof(inv[5].volume), "1\xC2\x85");
+    n = picco_md_dedupe_chapters(inv, 6);
+    CHECK(n == 4);
+    CHECK(strcmp(inv[0].chapter, "1") == 0 &&
+          strcmp(inv[0].volume, "1") == 0 && inv[0].pages == 30);
+    picco_md_sort_chapters(inv, n);
+    CHECK(strcmp(inv[2].chapter, "10") == 0);
+    CHECK(strcmp(inv[3].chapter, "11") == 0);
+    picco_md_chapter_t invone[1] = {
+        mk("\xE2\x80\x8B", "A", 10, false),
+    };
+    snprintf(invone[0].volume, sizeof(invone[0].volume), "\xC2\xA0");
+    CHECK(picco_md_dedupe_chapters(invone, 1) == 1);
+    CHECK(invone[0].chapter[0] == '\0' && invone[0].volume[0] == '\0');
+
     /* Non-numeric volume identity must equal folder identity:
      * chapter_folder safe_names the volume, so "Part 1"/"Part  1"
      * and "Unknown"/"?" land in the same folder, and "Extra"/"extra"
