@@ -398,7 +398,7 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
 {
     /* p points at '&' */
     const char *semi = NULL;
-    for (int i = 1; i <= 20 && p[i]; ++i) if (p[i] == ';') { semi = p + i; break; }
+    for (int i = 1; i <= 22 && p[i]; ++i) if (p[i] == ';') { semi = p + i; break; }
     if (!semi || !picco_fmt_entity_body_ok(p + 1, (size_t)(semi - p - 1))) {
         /* Not an entity ("Tom & Jerry; ..."): keep the '&', eat nothing. */
         *consumed = 1;
@@ -493,7 +493,8 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
         {"VeryThinSpace", 0x2009}, {"MediumSpace", 0x205F},
         {"ZeroWidthSpace", 0x200B}, {"NonBreakingSpace", 0xA0},
         {"NegativeThinSpace", 0x200B}, {"NegativeMediumSpace", 0x200B},
-        {"NegativeThickSpace", 0x200B}, {"HairSpace", 0x200A},
+        {"NegativeThickSpace", 0x200B}, {"NegativeVeryThinSpace", 0x200B},
+        {"HairSpace", 0x200A},
         {"PunctuationSpace", 0x2008}, {"FigureSpace", 0x2007},
         {"SixPerEmSpace", 0x2006}, {"FourPerEmSpace", 0x2005},
         {"ThreePerEmSpace", 0x2004},
@@ -508,6 +509,12 @@ static uint32_t decode_entity(const char *p, size_t *consumed)
         {"NoBreak", 0x2060}, {"ApplyFunction", 0x2061}, {"af", 0x2061},
         {"InvisibleTimes", 0x2062}, {"it", 0x2062},
         {"InvisibleComma", 0x2063}, {"ic", 0x2063}, {"fjlig", 0xFB03},
+        {"InvisibleSeparator", 0x2063},
+        /* Long curly-quote names some producers emit instead of
+         * &lsquo;/&ldquo;: past the old caps these leaked literally
+         * ("&CloseCurlyDoubleQuote;") into book text. */
+        {"OpenCurlyQuote", 0x2018}, {"CloseCurlyQuote", 0x2019},
+        {"OpenCurlyDoubleQuote", 0x201C}, {"CloseCurlyDoubleQuote", 0x201D},
     };
     for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
         size_t nl = strlen(tbl[i].n);

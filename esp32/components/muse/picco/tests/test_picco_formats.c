@@ -103,7 +103,11 @@ int main(void)
     /* Longest name in the entity table: at an 18-char cap this one
      * leaked literally ("&NegativeMediumSpace;") into book text. */
     assert(picco_fmt_entity_body_ok("NegativeMediumSpace", 19));
-    assert(!picco_fmt_entity_body_ok("NegativeVeryThinSpace", 21));
+    /* 21-char names in the table leaked literally at the 19 cap. */
+    assert(picco_fmt_entity_body_ok("NegativeVeryThinSpace", 21));
+    assert(picco_fmt_entity_body_ok("CloseCurlyDoubleQuote", 21));
+    assert(picco_fmt_entity_body_ok("InvisibleSeparator", 18));
+    assert(!picco_fmt_entity_body_ok("NegativeVeryThinSpaceX", 22));
 
     /* ZIP names: Windows separators, "./" prefixes, doubled slashes. */
     char z1[] = "ch01\\001.jpg";
