@@ -50,7 +50,8 @@ static inline bool picco_update_version_ok(const char *version, size_t cap)
  * same_build-match by sha). Spaces/tabs are dropped as before, and
  * so are the invisible marks a Windows editor or a copy-paste
  * carries: a UTF-8 BOM, NBSP and the other Unicode blanks, word
- * joiner/ZWSP, soft hyphen, and C0/DEL/C1 controls. A BOM'd pin
+ * joiner/ZWSP/ZWNJ/ZWJ, bidi marks/embeddings/isolates, U+1680,
+ * U+180E, soft hyphen, and C0/DEL/C1 controls. A BOM'd pin
  * used to same_build-match by sha yet fail version_ok inside
  * set_pin, so it was silently dropped and auto-update ran straight
  * past the pin; a BOM/NBSP "latest" never unpinned either. Other
@@ -70,12 +71,22 @@ static inline bool picco_update_pin_parse(const char *body, char *out, size_t ca
             continue;
         }
         if (c[0] == 0xe2 && c[1] == 0x80 &&
-            ((c[2] >= 0x80 && c[2] <= 0x8b) || c[2] == 0xaf)) {
-            c += 2;   /* U+2000-U+200B blanks/ZWSP, U+202F narrow NBSP */
+            ((c[2] >= 0x80 && c[2] <= 0x8f) ||
+             (c[2] >= 0xaa && c[2] <= 0xae) || c[2] == 0xaf)) {
+            c += 2;   /* U+2000-U+200F blanks/ZWSP/ZWNJ/ZWJ/LRM/RLM,
+                         U+202A-U+202E bidi, U+202F narrow NBSP */
             continue;
         }
-        if (c[0] == 0xe2 && c[1] == 0x81 && (c[2] == 0x9f || c[2] == 0xa0)) {
-            c += 2;   /* U+205F blank, U+2060 word joiner */
+        if (c[0] == 0xe2 && c[1] == 0x81 &&
+            (c[2] == 0x9f || c[2] == 0xa0 ||
+             (c[2] >= 0xa6 && c[2] <= 0xa9))) {
+            c += 2;   /* U+205F blank, U+2060 word joiner,
+                         U+2066-U+2069 bidi isolates */
+            continue;
+        }
+        if ((c[0] == 0xe1 && c[1] == 0x9a && c[2] == 0x80) ||
+            (c[0] == 0xe1 && c[1] == 0xa0 && c[2] == 0x8e)) {
+            c += 2;   /* U+1680 blank, U+180E */
             continue;
         }
         if ((c[0] == 0xe3 && c[1] == 0x80 && c[2] == 0x80) ||

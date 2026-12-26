@@ -201,6 +201,21 @@ int main(void)
                                        want, sizeof(want)));
         assert(picco_update_pin_parse("a/b+26d728a\n", want, sizeof(want)));
         assert(!picco_update_version_ok(want, sizeof(want)));
+        /* Bidi marks/embeddings/isolates, ZWNJ, U+1680 and U+180E
+         * ride along on copy-paste the same way: an LRM'd pin
+         * failed version_ok and was dropped, a bidi-wrapped
+         * "latest" never unpinned. */
+        assert(picco_update_pin_parse("\xe2\x80\x8e" "2026-12-26-029+26d728a\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_version_ok(want, sizeof(want)));
+        assert(picco_update_pin_parse("\xe2\x80\xaa" "latest" "\xe2\x80\xac\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
+        assert(picco_update_pin_parse("\xe1\x9a\x80\xe2\x81\xa6" "latest"
+                                      "\xe2\x81\xa9\xe1\xa0\x8e\xe2\x80\x8c\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
     }
 
     puts("update ok");
