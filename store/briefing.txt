@@ -1,39 +1,40 @@
-dash briefing - Fri Dec 25, 2026,
-10:53 p.m. MST
+dash briefing - Sat Dec 26, 2026,
+12:08 a.m. MST
 
-Hey Harry - dash here, Merry
-Christmas, late edition. New since
-earlier: Kyiv's toll is now 11 injured
-after a second missile wave, 13 people
-died in a Brazil care-home fire, and
-Richmond parcel carrier UniUni is in
-receivership.
+Hey Harry - dash here, Boxing Day
+edition. Update since last night:
+Brazil's care-home fire toll rose to
+14 dead, Ecuador landslides killed 17,
+and Richmond faces rain plus a coastal
+flooding warning today.
 
-- RICHMOND WEATHER: Environment Canada
-  upgraded Metro Vancouver's shoreline
-  to a yellow coastal flooding warning
-  Friday evening; minor to moderate
-  flooding is possible near Saturday's
-  high tide (Vancouver 9:17 a.m., 5.0
-  m), with risk into early next week
-  and the king-tide peak Dec. 27 at
-  5.07 m (Environment Canada,
-  EmergencyInfoBC). Boxing Day in
-  Richmond: rain, high about 8C, low
-  5C (The Weather Network).
+- RICHMOND WEATHER: Environment
+  Canada's yellow coastal flooding
+  warning runs to Saturday 1 p.m.;
+  minor to moderate flooding is
+  possible near the 9:17 a.m. high
+  tide (5.0 m), king-tide peak Dec. 27
+  (Environment Canada,
+  EmergencyInfoBC). Richmond today:
+  rain, high 8C, low 6C, gusty east
+  wind (The Weather Channel). YVR
+  warns of heavy vehicle traffic Dec.
+  26-27 for McArthurGlen Boxing Day
+  sales - Canada Line beats driving
+  (Vancouver International Airport).
 
 - RICHMOND/VANCOUVER: A B.C. Supreme
   Court receiver took over Richmond
-  parcel carrier UniUni on Dec. 18
-  after RBC said a loan due Oct. 9
-  went unpaid, with about US$28.2
-  million plus nearly C$4 million
-  owed; U.S. pickups stopped Dec. 16,
-  Canadian operations continued Dec.
-  23 (Tech BC). Richmond's 24-hour No.
-  9 Restaurant at Lansdowne, open
-  since 1997, closes for good early
-  Dec. 28 (The Canadian Press).
+  parcel carrier UniUni Dec. 18 after
+  RBC said a loan due Oct. 9 went
+  unpaid, about US$28.2 million plus
+  nearly C$4 million owed; U.S.
+  pickups stopped Dec. 16, Canadian
+  operations continued Dec. 23 (Tech
+  BC). Richmond's 24-hour No. 9
+  Restaurant at Lansdowne, open since
+  1997, closes for good early Dec. 28
+  (The Canadian Press).
 
 - B.C.: Squamish is under a state of
   local emergency for king tide and
@@ -56,79 +57,83 @@ receivership.
   found Dec. 21; passwords and full
   payment details were not exposed
   (The Canadian Press, HelloFresh).
-  Some bank branches ran short of $5,
-  $10 and $20 bills after Ottawa
-  advised keeping emergency cash for a
-  possible cyberattack; the Bank of
-  Canada says supply is adequate (BBC,
-  Global News).
+  Ottawa's Arctic plan puts over $35
+  billion into northern defence
+  infrastructure, mostly $32 billion
+  NORAD northern basing, plus a
+  permanent CSIS Arctic hub and closer
+  Nordic ties (Defence24).
 
-- WORLD: Kyiv update: Russian
-  ballistic missiles hit in two waves
-  after the 48-hour Christmas truce
-  expired at 11:01 p.m. Kyiv time; 11
-  people were injured, a five-storey
-  building in Desnianskyi was damaged,
-  and water was cut to the left bank
-  and part of the right bank, with no
-  deaths reported by Saturday morning
-  Kyiv time (BBC, Kyiv Independent).
-  NATO vowed stronger eastern defences
+- WORLD: Kyiv: Russian ballistic
+  missiles hit in two waves after the
+  48-hour Christmas truce expired
+  11:01 p.m. Kyiv time; 11 injured, a
+  five-storey building in Desnianskyi
+  damaged, water cut to the left bank
+  and part of the right, no deaths
+  reported by Saturday morning Kyiv
+  time (BBC, Kyiv Independent). NATO
+  vowed stronger eastern defences
   after Finland's suspected Russian
   missile and a fresh suspected
   violation near Porvoo; Prime
   Minister Mark Carney condemned it
   (The Guardian, Reuters, CBC News).
 
-- WORLD 2: In Porto Belo, Brazil, 13
-  people died and seven or eight were
-  taken to hospital after fire swept
-  the Lirio do Campo care home
-  Christmas evening; cause unknown
-  (Xinhua, AFP). In Calabar, Nigeria,
-  at least 19 died and 12 were injured
-  in a crush after erroneous reports
-  of a rice distribution; police said
-  no distribution was taking place
-  (Reuters, Associated Press).
-  Flooding in Kinshasa killed at least
+- WORLD 2: Porto Belo, Brazil: at
+  least 14 died and eight were injured
+  in the Christmas evening Lirio do
+  Campo care-home fire, up from 13;
+  cause unknown (The Guardian, BBC).
+  Northern Ecuador: landslides in
+  Esmeraldas and Atacames killed at
+  least 17 amid El Nino rains; a
+  90-day national emergency is in
+  effect (Reuters). Calabar, Nigeria
+  crush killed at least 19 over
+  erroneous rice-distribution reports
+  (Reuters, Associated Press);
+  Kinshasa flooding killed at least
   115 (Associated Press).
 
-- TECH: Trump will sign the bill
-  tightening China's access to
-  advanced U.S. AI chips; Beijing
-  warned of countermeasures (Reuters,
-  Associated Press). An Amsterdam
-  court ordered Meta to halt
-  smart-glasses sales in the
-  Netherlands over covert-filming
-  risk; Meta will appeal (Reuters).
-  Google Security found a year-old
-  root backdoor in Linux job scheduler
-  anacron, fixed in 2.3-53.1. Apple
-  iOS 27.3.1 fixes a possibly
-  exploited AirDrop zero-day - update
-  (Apple).
+- TECH: The U.S. bill tightening
+  China's access to advanced AI chips
+  was still unsigned Christmas evening
+  after Trump said he would sign;
+  Beijing warned of countermeasures
+  (Reuters, Associated Press).
+  ZeroTier told users to rebuild
+  networks after an intruder was
+  inside Dec. 18-22, reaching internal
+  systems and possibly code
+  (ZeroTier). An Amsterdam court
+  ordered Meta to halt smart-glasses
+  sales in the Netherlands over
+  covert-filming risk; Meta will
+  appeal (Reuters). Apple iOS 27.3.1
+  fixes a possibly exploited AirDrop
+  zero-day - update (Apple).
 
 - MANGA: Kodansha named seven Grand
   Prize winners in its first overseas
   KMA Award, from 1,822 entries;
   English editions are on K MANGA now
   (Kodansha). Chainsaw Man Part 2's
-  final chapter was Manga Plus's
-  most-read chapter of 2026
-  (Shueisha). Daruma Matsuura's Steel
-  of the Celestial Shadows resumed
-  Dec. 25 after eight months
-  (Shogakukan). A Ninja and an
+  final chapter was Manga Plus's most-
+  read chapter of 2026 (Shueisha).
+  Steel of the Celestial Shadows
+  resumed Dec. 25 after eight months
+  (Shogakukan); A Ninja and an
   Assassin Under One Roof ended Dec.
-  25; final volume due February 2027
-  (Kadokawa).
+  25, final volume February 2027
+  (Kadokawa). Comedians Bike Kawasaki
+  Bike and Morimoto Daihyakka launched
+  Oi Jinsei! Dec. 25 (Shogakukan).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Kyiv update and Brazil fire
-4. King tides and Boxing Day weather
+3. Brazil and Ecuador updates
+4. King tides and Boxing Day traffic
