@@ -1,11 +1,12 @@
 dash briefing - Sat Dec 26, 2026,
-5:08 a.m. MST
+9:38 a.m. MST
 
 Hey Harry - dash here, Boxing Day
-morning update: Kyiv power is partly
-back, horror manga legend Hideshi Hino
-has died at 80, and Richmond's coastal
-flooding warning runs to 1 p.m. today.
+update: Rogers warns some customers'
+data may have been accessed, Congo's
+Ebola toll passed 7,000, and
+Richmond's coastal flooding warning
+runs to 1 p.m. today.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -23,20 +24,19 @@ flooding warning runs to 1 p.m. today.
   driving (Vancouver International
   Airport).
 
-- RICHMOND/VANCOUVER: A Richmond
-  swimmer plans a 90-day cross-Canada
-  swim for clean water after repeated
-  sewer overflows kept her out of the
-  ocean (Richmond News). A court order
-  Dec. 23 authorized the $130.5
-  million sale of Vancouver's
-  28-storey Jameson tower at 2538
-  Birch Street, preserving BC
-  Housing's rental covenant (The
-  Daily). Richmond's 24-hour No. 9
-  Restaurant at Lansdowne, open since
-  1997, closes for good early Dec. 28
-  (The Canadian Press).
+- RICHMOND/VANCOUVER: Vancouver police
+  dog Kolt is recovering after
+  emergency surgery for glass wounds in a Christmas morning West
+  End break-in search; the suspect is
+  still outstanding (Vancouver Police
+  Department). A Richmond swimmer
+  plans a 90-day cross-Canada swim for
+  clean water after repeated sewer
+  overflows kept her out of the ocean
+  (Richmond News). Richmond's 24-hour
+  No. 9 Restaurant at Lansdowne, open
+  since 1997, closes for good early
+  Dec. 28 (The Canadian Press).
 
 - B.C.: Squamish is under a state of
   local emergency for king tide and
@@ -47,56 +47,61 @@ flooding warning runs to 1 p.m. today.
   funding for paused home-energy
   rebates ran out after record demand
   (B.C. Energy Ministry, The Canadian
-  Press). UniUni receivership: RBC
-  loan unpaid (Tech BC).
+  Press).
 
-- CANADA: Canadians have claimed over
-  $460 million in federal EV rebates
-  this year, but few eligible models
-  are built in Canada (The Canadian
-  Press, Transport Canada). Canadian
-  astronaut Joshua Kutryk is set for
-  his fourth spacewalk Sunday (The
-  Canadian Press, Canadian Space
-  Agency). Ottawa is seeking
-  clarification after a senior
-  commander said Canada was excluded
-  from two low-level U.S. military
-  exercises (CBC News).
+- CANADA: Rogers says a third party
+  accessed an internal system serving
+  internet and TV customers in
+  Ontario, New Brunswick and
+  Newfoundland and Labrador; names,
+  addresses, emails, phone numbers and
+  account numbers may have been
+  exposed, but not financial info,
+  birth dates or passwords. It found
+  the breach Dec. 20 and engaged law
+  enforcement (Rogers, The Canadian
+  Press). Canadians claimed over $460
+  million in federal EV rebates this
+  year, few eligible models built in
+  Canada (The Canadian Press,
+  Transport Canada). Astronaut Joshua
+  Kutryk is set for his fourth
+  spacewalk Sunday (The Canadian
+  Press, Canadian Space Agency).
 
-- WORLD: Kyiv: one dead, 13 injured
-  after Russian ballistic missiles hit
-  in two waves once the 48-hour
-  Christmas truce expired; 73 drones
-  were launched and 56 downed, water
-  was cut to much of the city, and
-  power was restored to 265,000 homes
-  by morning (State Emergency Service
-  of Ukraine, Associated Press,
-  Ukraine Air Force). Russia says it
-  hit the Darnytska heat and power
-  plant (Russia Defence Ministry).
-  NATO vowed stronger eastern defences
+- WORLD: Kyiv: one dead, at least 13
+  injured after Russian ballistic
+  missiles hit in two waves once the
+  48-hour Christmas truce expired; 73
+  drones launched, 56 downed, water
+  cut to much of the city, power
+  restored to 265,000 homes by morning
+  (State Emergency Service of Ukraine,
+  Associated Press, Ukraine Air
+  Force). Russia says it hit the
+  Darnytska heat and power plant
+  (Russia Defence Ministry). NATO
+  vowed stronger eastern defences
   after Finland's suspected Russian
   missile incursion; Prime Minister
   Mark Carney condemned it (The
   Guardian, Reuters, CBC News).
 
-- WORLD 2: Porto Belo, Brazil: at
-  least 14 died and eight were injured
-  in the Christmas evening Lirio do
-  Campo care-home fire; cause unknown
-  (The Guardian, BBC). Northern
-  Ecuador: landslides in Esmeraldas
-  and Atacames killed at least 17 amid
-  El Nino rains; a 90-day national
-  emergency is in effect (Reuters).
-  Calabar, Nigeria crush killed at
-  least 19 over erroneous
-  rice-distribution reports (Reuters,
-  Associated Press); Kinshasa flooding
-  killed at least 115 (Associated
-  Press).
+- WORLD 2: Congo's Ebola outbreak has
+  killed 7,021 people among 13,946
+  confirmed cases, government data
+  showed Saturday - the country's
+  worst outbreak, caused by Bundibugyo
+  virus with no approved vaccine or
+  treatment (Congo Health Ministry,
+  Associated Press, Reuters). Porto
+  Belo, Brazil: at least 14 died in
+  the Christmas evening Lirio do Campo
+  care-home fire (The Guardian, BBC).
+  Northern Ecuador landslides killed
+  at least 17 amid El Nino rains; a
+  90-day national emergency is in
+  effect (Reuters).
 
 - TECH: Canada's Cohere completed its
   merger with Germany's Aleph Alpha on
@@ -108,12 +113,9 @@ flooding warning runs to 1 p.m. today.
   to advanced AI chips was still
   unsigned Christmas evening; Beijing
   warned of countermeasures (Reuters,
-  Associated Press). ZeroTier told
-  users to rebuild networks after a
-  Dec. 18-22 intrusion (ZeroTier).
-  Apple iOS 27.3.1 fixes a possibly
-  exploited AirDrop zero-day - update
-  (Apple).
+  Associated Press). Apple iOS 27.3.1
+  fixes a possibly exploited zero-day
+  - update (Apple).
 
 - MANGA: Horror manga artist Hideshi
   Hino, known for Jigokuhen and
@@ -136,5 +138,5 @@ Tap one. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Hideshi Hino and best manga 2027
+3. Rogers breach and Congo Ebola
 4. King tides and Boxing Day traffic
