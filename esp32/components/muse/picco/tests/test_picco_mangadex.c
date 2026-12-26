@@ -573,6 +573,34 @@ int main(void)
         CHECK(picco_md_str_usable("x"));
     }
 
+    /* A group credit with nothing safe_name keeps ("???", spaces,
+     * dots, invisible blanks) must not invent an "[Unknown]" credit:
+     * that folder differs from the same chapter's no-group folder,
+     * so a later download duplicates the chapter instead of
+     * resuming it. A group literally named "Unknown" keeps its
+     * credit. */
+    {
+        char buf[96];
+        picco_md_chapter_t g = mk("1", "???", 10, false);
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
+        g = mk("1", "   ", 10, false);
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
+        g = mk("1", "...", 10, false);
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
+        g = mk("1", "\xE2\x80\x8B", 10, false); /* ZWSP only */
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
+        g = mk("1", "Unknown", 10, false);
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en) [Unknown]") == 0);
+        g = mk("1", "Box", 10, false);
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en) [Box]") == 0);
+    }
+
     printf(failures ? "%d FAILURES\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

@@ -421,13 +421,36 @@ bool picco_md_str_usable(const char *s)
     return false;
 }
 
+/* True when safe_name would keep anything of s: not only stripped
+ * punctuation, spaces, dots, controls or invisible blanks. A group
+ * credit with nothing kept ("???", "   ") sanitizes to the
+ * "Unknown" fallback, inventing a credit — and a folder that
+ * differs from the same chapter's no-group folder, so a later
+ * download duplicates the chapter instead of resuming it. */
+static bool md_name_has_kept(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        bool space;
+        size_t len = md_invisible_len(p, &space);
+        if (len) { p += len; continue; }
+        unsigned char c = *p++;
+        if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t' ||
+            c == '.')
+            continue;
+        if (strchr("/\\:*?\"<>|", c)) continue;
+        return true;
+    }
+    return false;
+}
+
 bool picco_md_chapter_folder(const picco_md_chapter_t *ch,
                              char *out, size_t cap)
 {
     if (!ch || !out || cap == 0) return false;
     char group[48];
     picco_md_safe_name(ch->group, group, sizeof(group));
-    bool has_group = ch->group[0] != '\0';
+    bool has_group = md_name_has_kept(ch->group);
     int32_t cx = chapter_x1000(ch->chapter);
 
     /* "Vol.01 " prefix, or "" when the volume is unknown. Non-numeric
