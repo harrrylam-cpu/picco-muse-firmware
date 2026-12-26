@@ -150,20 +150,22 @@ static inline bool picco_news_option_ok(const char *t, size_t len)
 }
 
 /* SUGGESTIONS token separator for one line's value: '|' as
- * prompted, ',' when dash drops the pipes and comma-separates
- * instead (the whole line became one truncated tile, and the
- * topic scan's first-4 rule never applied, so a related 5th
- * topic stole the lane). A pipe anywhere wins, so a topic may
- * still contain a comma. */
+ * prompted, ';' or ',' when dash drops the pipes and separates
+ * with those instead (the whole line became one truncated tile,
+ * and the topic scan's first-4 rule never applied, so a related
+ * 5th topic stole the lane). A pipe anywhere wins, so a topic
+ * may still contain a comma or semicolon; a semicolon outranks
+ * a comma, which a topic may contain ("Richmond, explained"). */
 static inline char picco_news_sugg_separator(const char *s, size_t len)
 {
-    bool comma = false;
+    bool comma = false, semi = false;
     if (!s) return '|';
     for (size_t i = 0; i < len; i++) {
         if (s[i] == '|') return '|';
+        if (s[i] == ';') semi = true;
         if (s[i] == ',') comma = true;
     }
-    return comma ? ',' : '|';
+    return semi ? ';' : comma ? ',' : '|';
 }
 
 /* Finish line (every article read): Next celebrates and fetches
@@ -1654,6 +1656,17 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
             const char *bar = tok;
             while (bar < nl && *bar != sep) bar++;
             size_t tl = (size_t)(bar - tok);
+            /* Empty/blank tokens (leading or doubled separators)
+             * are not topics: the UI tile split skips them, so
+             * they must not eat a first-4 slot here either. */
+            bool blank = true;
+            for (size_t i = 0; i < tl; i++)
+                if (tok[i] != ' ' && tok[i] != '\t' && tok[i] != '\r')
+                    blank = false;
+            if (blank) {
+                tok = bar < nl ? bar + 1 : nl;
+                continue;
+            }
             for (size_t i = 0; i < sizeof(manga_kw) / sizeof(manga_kw[0]); i++)
                 if (picco_news__kw_in(tok, tl, manga_kw[i]))
                     return PICCO_NEWS_TOPIC_MANGA;

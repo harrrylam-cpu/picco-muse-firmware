@@ -510,6 +510,27 @@ int main(void)
         assert(picco_news_sugg_separator("World | Peru, BC", 16) == '|');
         assert(picco_news_sugg_separator("World", 5) == '|');
         assert(picco_news_sugg_separator(NULL, 0) == '|');
+        /* Semicolon-separated SUGGESTIONS: same glue bug as
+         * commas (one tile, 5th topic steals the lane). A
+         * semicolon outranks a comma inside a topic; a pipe
+         * still wins over both. */
+        const char *semi =
+            "Peru landslide kills twenty one\n- a\n- b\n"
+            "SUGGESTIONS: World; Peru; Floods; Climate; Canada\n\n"
+            "Richmond council approves housing\n- a\n- b\n"
+            "SUGGESTIONS: Top story; Richmond, explained; BC; x\n";
+        assert(picco_news_topic_at(semi, 0) == PICCO_NEWS_TOPIC_WORLD);
+        assert(picco_news_topic_at(semi, 1) == PICCO_NEWS_TOPIC_CANADA);
+        assert(picco_news_sugg_separator("World; Peru, explained", 22)
+               == ';');
+        assert(picco_news_sugg_separator("World | Peru; BC", 16) == '|');
+        /* Empty/blank tokens (leading or doubled pipes) are not
+         * topics: the UI tile split skips them, so they must not
+         * eat the topic scan's first-4 slots either. */
+        const char *gaps =
+            "Peru landslide kills twenty one\n- a\n- b\n"
+            "SUGGESTIONS: | World | Peru |  | Floods | Canada | Manga\n";
+        assert(picco_news_topic_at(gaps, 0) == PICCO_NEWS_TOPIC_CANADA);
         uint32_t hashes[8];
         int nh = picco_news_article_hashes(arch, hashes, 8);
         assert(nh == 6);

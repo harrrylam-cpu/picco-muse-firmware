@@ -24671,8 +24671,8 @@ static void render_muse_chat(Screen &screen)
             if (sg) {
                 const char *eol = strchr(sg, '\n');
                 if (!eol || eol > art_end0) eol = art_end0;
-                /* Comma-separated SUGGESTIONS (no pipes) split on
-                 * commas too, matching the topic scan. */
+                /* Comma/semicolon-separated SUGGESTIONS (no pipes)
+                 * split on those too, matching the topic scan. */
                 char sep = picco_news_sugg_separator(
                     sg, (size_t)(eol - sg));
                 while (sg < eol && s_news_sugg_count < 8) {
