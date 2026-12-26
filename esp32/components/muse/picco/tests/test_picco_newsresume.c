@@ -1228,6 +1228,25 @@ int main(void)
         assert(strstr(head, "RICHMOND WEATHER") != NULL);
     }
 
+
+    /* FF/VT separator lines split articles like blank lines;
+     * invisible operators / Arabic mark / interlinear anchors
+     * are not article text (textnorm drops them too). */
+    {
+        const char *ff =
+            "**Head one**\n- x\n\f\n**Head two**\n- y\n";
+        const char *vt =
+            "**Head one**\n- x\n\v\n**Head two**\n- y\n";
+        assert(picco_news_article_count(ff) == 2);
+        assert(picco_news_article_count(vt) == 2);
+        assert(picco_news_blank_line("\f", 1));
+        assert(picco_news_blank_line("\v", 1));
+        assert(picco_news_blank_line("\xe2\x81\xa1", 3)); /* U+2061 */
+        assert(picco_news_blank_line("\xd8\x9c", 2));     /* U+061C */
+        assert(picco_news_blank_line("\xe2\x81\xaa", 3)); /* U+206A */
+        assert(picco_news_blank_line("\xef\xbf\xb9", 3)); /* U+FFF9 */
+    }
+
     puts("newsresume ok");
     return 0;
 }

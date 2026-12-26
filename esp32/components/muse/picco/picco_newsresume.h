@@ -33,14 +33,17 @@ static inline uint32_t picco_news_hash(const char *s)
  * generator varies its blanks: NBSP was handled, but an
  * en-space/ideographic-space separator line merged articles,
  * "-\u2002" bullets were not bullets (article count 0), and a
- * Date:/SUGGESTIONS line spaced with them went unrecognized. */
+ * Date:/SUGGESTIONS line spaced with them went unrecognized.
+ * FF/VT separators merged articles the same way, and the
+ * invisible operators / Arabic mark / interlinear anchors
+ * textnorm drops counted as article text here. */
 static inline size_t picco_news__blank_len(const char *p, size_t i,
                                            size_t len, bool *space_like)
 {
     if (space_like) *space_like = false;
     if (!p || i >= len) return 0;
     unsigned char c = (unsigned char)p[i];
-    if (c == ' ' || c == '\t') {
+    if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
         if (space_like) *space_like = true;
         return 1;
     }
@@ -59,11 +62,12 @@ static inline size_t picco_news__blank_len(const char *p, size_t i,
                  cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
                  cp == 0x205F || cp == 0x3000;
     bool drop = (cp >= 0x80 && cp <= 0x9F) || cp == 0xAD ||
-                cp == 0x180E ||
+                cp == 0x061C || cp == 0x180E ||
                 (cp >= 0x200B && cp <= 0x200F) ||
                 (cp >= 0x202A && cp <= 0x202E) ||
-                cp == 0x2060 ||
-                (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+                (cp >= 0x2060 && cp <= 0x2064) ||
+                (cp >= 0x2066 && cp <= 0x206F) ||
+                (cp >= 0xFFF9 && cp <= 0xFFFB) || cp == 0xFEFF;
     if (!space && !drop) return 0;
     if (space_like) *space_like = space;
     return want;
