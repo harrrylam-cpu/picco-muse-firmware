@@ -589,6 +589,24 @@ int main(void)
             url, sizeof(url)));
         CHECK(strcmp(url,
                      "https://files.explosm.net/comics/l-980.jpg") == 0);
+        /* A rejected preferred candidate (980w WebP the Picco
+         * can't decode) must not hide the usable candidate in
+         * the same srcset, on the page path or the feed path. */
+        CHECK(picco_comics_og_image(
+            "<img id=\"main-comic\" srcset=\"https://cdn.example.com/strip.webp 980w, https://cdn.example.com/strip.png 480w\">",
+            url, sizeof(url)));
+        CHECK(strcmp(url, "https://cdn.example.com/strip.png") == 0);
+        {
+            picco_comic_feed_item_t items[2];
+            int n = picco_comics_feed_parse(
+                "<rss><channel><item><title>T</title>"
+                "<link>https://example.com/c/1</link>"
+                "<description><![CDATA[<img srcset=\"https://cdn.example.com/strip.webp 980w, https://cdn.example.com/strip.png 480w\">]]></description>"
+                "</item></channel></rss>", items, 2);
+            CHECK(n == 1);
+            CHECK(strcmp(items[0].img,
+                         "https://cdn.example.com/strip.png") == 0);
+        }
         /* Furniture words are filename tokens, not substrings:
          * a strip slug containing one is still the strip, while
          * logo.png / site-logo / banner-ad stay furniture. */

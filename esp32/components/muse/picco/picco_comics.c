@@ -1040,9 +1040,14 @@ static const char *img_tag_limit(const char *p, const char *e)
  * candidate whose URL cannot fit cap whole is skipped. When
  * truncated_end, a final URL token running into e may be cut
  * mid-URL and is excluded; earlier complete candidates stay
- * usable. */
+ * usable. Candidates in ban_s/ban_e[0..nban) are excluded:
+ * the caller retries after its chosen candidate fails
+ * feed_img_ok (a 980w WebP/AVIF/logo candidate must not hide
+ * the usable 480w PNG in the same srcset). */
 static bool srcset_pick(const char *v, const char *e, size_t cap,
                         bool truncated_end,
+                        const char **ban_s, const char **ban_e,
+                        int nban,
                         const char **out_s, const char **out_e)
 {
     const char *first_s = NULL, *first_e = NULL;
@@ -1108,6 +1113,10 @@ static bool srcset_pick(const char *v, const char *e, size_t cap,
             if (desc) p = q;
         }
         if (ue == us || (size_t)(ue - us) >= cap) continue;
+        bool banned = false;
+        for (int i = 0; i < nban; i++)
+            if (ban_s[i] == us && ban_e[i] == ue) banned = true;
+        if (banned) continue;
         if (!first_s) { first_s = us; first_e = ue; }
         if (width > 0 && width <= 1000 && width > le_w) {
             le_w = width; le_s = us; le_e = ue;
@@ -1261,13 +1270,22 @@ static bool feed_img_from(const char *s, const char *e,
                        !ci_starts(end, "&lt;"))
                     end++;
             }
-            const char *tok_s, *tok_e;
-            if (!srcset_pick(v, end, cap, false, &tok_s, &tok_e))
-                continue;
-            if (!decode_range(tok_s, tok_e, false, out, cap))
-                continue;
-            picco_comics_img_url_fix(out, cap);
-            if (feed_img_ok(out)) return true;
+            /* Retry past a rejected candidate (WebP/AVIF/logo
+             * at the preferred width) instead of abandoning
+             * the whole srcset for the og:image fallback. */
+            const char *ban_s[4], *ban_e[4];
+            for (int attempt = 0; attempt < 4; attempt++) {
+                const char *tok_s, *tok_e;
+                if (!srcset_pick(v, end, cap, false, ban_s, ban_e,
+                                 attempt, &tok_s, &tok_e))
+                    break;
+                if (decode_range(tok_s, tok_e, false, out, cap)) {
+                    picco_comics_img_url_fix(out, cap);
+                    if (feed_img_ok(out)) return true;
+                }
+                ban_s[attempt] = tok_s;
+                ban_e[attempt] = tok_e;
+            }
         }
         p += 3;
     }
@@ -1450,15 +1468,21 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             if (!attr_value(ts, te, ss_attrs[i], ss, sizeof(ss),
                             &trunc))
                 continue;
-            const char *tok_s, *tok_e;
-            if (!srcset_pick(ss, ss + strlen(ss), cap, trunc,
-                             &tok_s, &tok_e))
-                continue;
-            size_t n = (size_t)(tok_e - tok_s);
-            memcpy(out, tok_s, n);
-            out[n] = '\0';
-            picco_comics_img_url_fix(out, cap);
-            if (feed_img_ok(out)) return true;
+            const char *ban_s[4], *ban_e[4];
+            for (int attempt = 0; attempt < 4; attempt++) {
+                const char *tok_s, *tok_e;
+                if (!srcset_pick(ss, ss + strlen(ss), cap, trunc,
+                                 ban_s, ban_e, attempt,
+                                 &tok_s, &tok_e))
+                    break;
+                size_t n = (size_t)(tok_e - tok_s);
+                memcpy(out, tok_s, n);
+                out[n] = '\0';
+                picco_comics_img_url_fix(out, cap);
+                if (feed_img_ok(out)) return true;
+                ban_s[attempt] = tok_s;
+                ban_e[attempt] = tok_e;
+            }
         }
         mc = te + 1;
     }
