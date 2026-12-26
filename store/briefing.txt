@@ -1,31 +1,33 @@
 dash briefing - Sat Dec 26, 2026,
-12:11 p.m. MST
+12:24 p.m. MST
 
 Hey Harry - dash here, Boxing Day
-update: Kyiv's toll rose to two dead
-and 18 injured, Gaza's to at least
-10 killed, Iraq is on highest alert
-after a militia threat near the U.S.
-Embassy in Baghdad, and Richmond's
-coastal flooding warning runs to
-1 p.m. today.
+update: debris from an intercepted
+Houthi missile killed two women and
+injured 24 in Riyadh, a drone strike
+on a Taiz school shelter killed seven
+and wounded 60, Gaza's toll rose to
+11, Iraq has detained over 10 Kataib
+Hezbollah members, and Richmond's
+coastal flooding warning runs to 1
+p.m. today.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
   warning runs to Saturday 1 p.m.;
   moderate flooding is possible around
-  the morning high tide, with minor to
-  moderate flooding near high tide
-  into early next week and the king-
-  tide peak Dec. 27 (Environment
-  Canada, The Weather Network).
-  Richmond today: rain, high 8C, low
-  6C, gusty east wind to 51 km/h (The
-  Weather Channel). YVR warns of heavy
-  vehicle traffic Dec. 26-27 for
-  McArthurGlen Boxing Day sales -
-  Canada Line beats driving (Vancouver
-  International Airport).
+  high tide, with minor to moderate
+  flooding near high tide into early
+  next week and the king-tide peak
+  Dec. 27 (Environment Canada, The
+  Weather Network). Richmond today:
+  rain, high 8C, low 6C, gusty east
+  wind to 51 km/h (The Weather
+  Channel). YVR warns of heavy vehicle
+  traffic Dec. 26-27 for McArthurGlen
+  Boxing Day sales - Canada Line beats
+  driving (Vancouver International
+  Airport).
 
 - RICHMOND/VANCOUVER: Vancouver police
   dog Kolt is recovering after
@@ -72,38 +74,37 @@ coastal flooding warning runs to
   many customers are affected (Rogers,
   The Canadian Press).
 
-- WORLD: Chad's army says Boko Haram
-  killed 56 soldiers and wounded 145
-  in Thursday's five-hour Lake Chad
-  patrol attack near Niger; its claim
-  of over 200 militants killed is not
-  independently verified (Chadian
-  army, Associated Press, AFP).
-  Israeli fire killed at least 10
-  Palestinians in Gaza on Saturday,
-  health officials said, including an
-  evening airstrike in Gaza City;
-  Israel said it targeted militants
-  (Associated Press).
+- WORLD: Debris from an intercepted
+  Houthi cruise missile killed two
+  women - one Egyptian, one Syrian -
+  and injured 24 people in Riyadh on
+  Saturday, Saudi Civil Defence said
+  (Reuters, Associated Press). In
+  Yemen, a drone strike on a school
+  sheltering displaced people in Taiz
+  killed seven civilians and wounded
+  60; Yemen's government blamed the
+  Houthis, and Reuters could not
+  independently verify the origin
+  (Reuters).
 
-- WORLD 2: Iraq put security and
-  military forces on highest alert
-  Saturday after Iran-backed Kataib
-  Hezbollah told people near the U.S.
-  Embassy in Baghdad to move at least
-  250 metres away and threatened
-  business partners of the prime
-  minister (Reuters). Kyiv: two dead,
-  18 injured after Russian missiles
-  and drones hit once the 48-hour
-  Christmas truce expired, Ukraine's
-  emergency service said, with rescue
-  work complete; about 3,000 buildings
-  lack heat and water was cut to much
-  of the city, though DTEK
-  restored power to 265,000 homes
+- WORLD 2: Israeli forces killed 11
+  people in Gaza on Saturday,
+  including a 12-year-old in Jabalia,
+  Gaza civil defence said; Israel said
+  it targeted militants (AFP). Kyiv:
+  two dead, 18 injured after Russian
+  missiles and drones hit once the
+  48-hour Christmas truce expired;
+  about 3,000 buildings lack heat
   (DSNS via Interfax-Ukraine,
-  President Zelenskyy, Reuters).
+  Reuters). Iraq detained over 10
+  Kataib Hezbollah members Saturday
+  and put forces on highest alert
+  after the group told people near the
+  U.S. Embassy in Baghdad to move at
+  least 250 metres away (Reuters,
+  AFP).
 
 - TECH: Canada's Cohere completed its
   merger with Germany's Aleph Alpha on
@@ -139,5 +140,5 @@ Tap one. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Iraq, Kyiv and Gaza
+3. Riyadh, Taiz, Gaza and Iraq
 4. King tides and Boxing Day traffic
