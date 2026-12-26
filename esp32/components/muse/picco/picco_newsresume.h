@@ -107,6 +107,18 @@ static inline int picco_news_resume_page(uint32_t saved_hash, int saved_page,
     return saved_page;
 }
 
+/* A saved position's theme token describes the archive only
+ * when the position parsed and its hash is this archive's: a
+ * crash between the archive and pos writes left the previous
+ * batch's theme on the new archive (Fresh news reloaded as
+ * Trivia: badge/read lane gone, top-ups on the wrong prompt). */
+static inline bool picco_news_saved_theme_ok(bool parsed,
+                                             uint32_t saved_hash,
+                                             uint32_t archive_hash)
+{
+    return parsed && archive_hash && saved_hash == archive_hash;
+}
+
 /* Harry's preload target: ~200 articles ready, latest first, so a
  * 2-minute session never waits on a fetch. */
 #define PICCO_NEWS_MAX_ARTICLES 200

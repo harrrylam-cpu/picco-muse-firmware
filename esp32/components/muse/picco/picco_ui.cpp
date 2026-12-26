@@ -3122,6 +3122,12 @@ static bool s_news_mode = false;      /* Muse page is showing Fresh news */
  * silently switching back to news. Empty prompt = Fresh news. */
 static char s_news_theme[16] = "Fresh news";
 static char s_news_theme_prompt[160];
+/* Theme of the archive text itself, which lags s_news_theme
+ * while a new batch is fetching (old batch stays on screen).
+ * Persistence must record this one: saving the pending theme
+ * over the old archive relabelled it after a sleep/crash
+ * mid-fetch (Fresh news as Trivia, or the reverse). */
+static char s_news_archive_theme[16] = "Fresh news";
 static bool news_themed(void) { return s_news_theme_prompt[0] != '\0'; }
 static int s_news_page = 0;
 static size_t s_news_offsets[40];     /* byte offset of each briefing page */
@@ -22821,6 +22827,8 @@ static void news_adopt_at(const char *body, int64_t epoch)
     char *stamped = news_stamped_copy(body, epoch);
     strlcpy(s_news_archive, stamped ? stamped : (body ? body : ""),
             NEWS_ARCHIVE_MAX);
+    strlcpy(s_news_archive_theme, s_news_theme,
+            sizeof(s_news_archive_theme));
     free(stamped);
 }
 static void news_adopt_raw(const char *body)
@@ -22873,11 +22881,15 @@ static void news_save_pos_flush(void)
          n < (int)sizeof(buf) - 8; i++)
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, " %d",
                       s_news_hist[i].page);
-    /* Theme rides along: without it a sleep/reboot reloaded a
-     * Trivia/Adventure/History archive as Fresh news (badge,
-     * lock headline, top-up merging news into it). */
-    if (news_themed() && n > 0 && n < (int)sizeof(buf) - 20)
-        snprintf(buf + n, sizeof(buf) - (size_t)n, " %s", s_news_theme);
+    /* Archive theme rides along: without it a sleep/reboot
+     * reloaded a Trivia/Adventure/History archive as Fresh news
+     * (badge, lock headline, top-up merging news into it). The
+     * pending display theme must not ride: it switches before
+     * the new batch lands, over the old archive. */
+    if (strcmp(s_news_archive_theme, "Fresh news") != 0 && n > 0 &&
+        n < (int)sizeof(buf) - 20)
+        snprintf(buf + n, sizeof(buf) - (size_t)n, " %s",
+                 s_news_archive_theme);
     news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
 }
 
@@ -23083,7 +23095,8 @@ static void news_load_state(void)
             }
         }
     }
-    if (!parsed || (uint32_t)saved_hash != picco_news_hash(arch) ||
+    if (!picco_news_saved_theme_ok(parsed, (uint32_t)saved_hash,
+                                   picco_news_hash(arch)) ||
         saved_page < 0) {
         /* Torn/mismatched position (crash between the archive and
          * pos writes in save_state): the archive itself is whole
@@ -23092,10 +23105,14 @@ static void news_load_state(void)
          * next save_state then overwrote what was never read. */
         saved_page = 0;
         saved_epoch = 0;   /* unknown age: refresh on next open */
+        saved_theme[0] = '\0';   /* previous batch's theme */
         hist_count = NEWS_HISTORY_MAX;
         for (int i = 0; i < NEWS_HISTORY_MAX; i++) hist_pages[i] = 0;
     }
     s_news_state_loaded = true;
+    strlcpy(s_news_archive_theme,
+            saved_theme[0] ? saved_theme : "Fresh news",
+            sizeof(s_news_archive_theme));
     if (saved_theme[0] && !news_themed()) {
         strlcpy(s_news_theme, saved_theme, sizeof(s_news_theme));
         snprintf(s_news_theme_prompt, sizeof(s_news_theme_prompt),
@@ -23512,6 +23529,8 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     free(stamped);
     if (total <= 0 || !tmp[0]) { free(tmp); return false; }
     memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+    strlcpy(s_news_archive_theme, s_news_theme,
+            sizeof(s_news_archive_theme));
     free(tmp);
     /* Epoch is the Fresh-news preload stamp: a themed top-up
      * must not make a Trivia archive look like fresh news. */
@@ -24647,9 +24666,11 @@ static void render_muse_chat(Screen &screen)
                    picco_news_hash(body) != s_news_old_hash) {
             /* New batch streaming in: position clears, page 1.
              * Raw while streaming; the settled adopt stamps dates. */
-            if (st.busy)
+            if (st.busy) {
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
-            else
+                strlcpy(s_news_archive_theme, s_news_theme,
+                        sizeof(s_news_archive_theme));
+            } else
                 news_adopt_raw(body);
             s_news_expect_new = false;
             s_news_adopting = true;
@@ -24661,9 +24682,11 @@ static void render_muse_chat(Screen &screen)
             news_set_page(0);
             news_save_state();
         } else if (s_news_adopting && live && body_has_text) {
-            if (st.busy)
+            if (st.busy) {
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
-            else
+                strlcpy(s_news_archive_theme, s_news_theme,
+                        sizeof(s_news_archive_theme));
+            } else
                 news_adopt_raw(body);   /* settled: stamp dates */
             s_news_live_seen_hash = picco_news_hash(body);
             if (!st.busy) {
@@ -24675,9 +24698,11 @@ static void render_muse_chat(Screen &screen)
             /* First open: adopt live reply / cached briefing.
              * Briefing fallback keeps epoch 0 (stale: refresh
              * prepends on the next open). */
-            if (st.busy)
+            if (st.busy) {
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
-            else
+                strlcpy(s_news_archive_theme, s_news_theme,
+                        sizeof(s_news_archive_theme));
+            } else
                 news_adopt_raw(body);
             if (live && !news_themed()) {
                 time_t now = time(nullptr);

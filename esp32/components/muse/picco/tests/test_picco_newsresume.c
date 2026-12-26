@@ -25,6 +25,12 @@ int main(void)
     assert(picco_news_resume_page(a, -3, a, 25) == 0);
     assert(picco_news_resume_page(a, 12, a, 0) == 12);
 
+    /* Saved theme only for the archive it was saved with */
+    assert(picco_news_saved_theme_ok(true, a, a));
+    assert(!picco_news_saved_theme_ok(true, a, b));
+    assert(!picco_news_saved_theme_ok(false, a, a));
+    assert(!picco_news_saved_theme_ok(true, 0, 0));
+
     /* Keep loading toward 200 ready (Harry), then near-end roll */
     assert(picco_news_should_prefetch(0, 25, false, false));
     assert(picco_news_should_prefetch(14, 50, false, false));
