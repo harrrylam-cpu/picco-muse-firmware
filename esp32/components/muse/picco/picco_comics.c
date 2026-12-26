@@ -2044,7 +2044,8 @@ static int get_text(const char *url, size_t max, const char *label,
  * dest is rewritten to the sniffed extension (a .png URL serving a
  * JPEG lands as .jpg). 0 saved, 1 undecodable (not saved, err
  * explains), -1 failed. */
-static int download_image(const char *url, char *dest, size_t dest_cap,
+static int download_image(const char *url, const char *label,
+                          char *dest, size_t dest_cap,
                           char *err, size_t err_cap)
 {
     char part[128];
@@ -2068,8 +2069,10 @@ static int download_image(const char *url, char *dest, size_t dest_cap,
     if (code != 200) {
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
-        if (code == 429)
-            comics_err(err, err_cap, "xkcd is busy (429) - wait a bit");
+        if (code == 429 && err && err_cap)
+            /* Feed strips share this path: blaming xkcd for a
+             * Calvin/Garfield 429 sends Harry to the wrong source. */
+            snprintf(err, err_cap, "%s is busy (429) - wait a bit", label);
         else if (code > 0 && err && err_cap)
             snprintf(err, err_cap, "Comic image HTTP %d", code);
         else
@@ -2674,7 +2677,7 @@ static int load_locked(int num, picco_comic_t *out,
     }
     char dest[96];
     snprintf(dest, sizeof(dest), PICCO_COMICS_DIR "/%d.%s", out->num, ext);
-    int rc = download_image(out->img, dest, sizeof(dest), err, err_cap);
+    int rc = download_image(out->img, "xkcd", dest, sizeof(dest), err, err_cap);
     if (rc == 0 && strlcpy(img_path, dest, img_cap) >= img_cap) rc = -1;
     if (rc == 1) write_bad(out->num, err);
     if (rc >= 0) prune_cache(out->num, num == 0);
@@ -3472,7 +3475,8 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         comics_err(err, err_cap, "Comic path too long");
         return -1;
     }
-    int rc = download_image(it.img, dest, sizeof(dest), err, err_cap);
+    int rc = download_image(it.img, picco_comics_feed_name(feed),
+                   dest, sizeof(dest), err, err_cap);
     if (rc == 1 && bad_ok) write_bad_path(bad_path, err);
     if (rc != 0) return rc;   /* 1 undecodable, -1 failed */
     feed_write_sidecar(dir, stem, &it);
