@@ -12,10 +12,10 @@
  * folds to ASCII, digits included, mixed runs too: byte order put
  * "２" after "１０" and after every ASCII name, so pages read
  * 1, 10, 2. Unicode spaces (U+3000, NBSP, narrow NBSP, en/em and
- * other U+2000-200A spaces, U+1680, U+205F — copy-pasted folder
- * names carry them) fold to a plain space: unfolded, the separator
- * byte decided before the digits, so "Vol<NBSP>2" sorted after
- * "Vol 10". */
+ * other U+2000-200A spaces, U+1680, U+205F, plus NEL/LS/PS like
+ * every other blank table — copy-pasted folder names carry them)
+ * fold to a plain space: unfolded, the separator byte decided
+ * before the digits, so "Vol<NBSP>2" sorted after "Vol 10". */
 #pragma once
 
 #include <ctype.h>
@@ -44,13 +44,17 @@ static inline int picco_nat_fold(const char *p, int *w)
     unsigned char c1 = c ? (unsigned char)p[1] : 0;
     unsigned char c2 = c1 ? (unsigned char)p[2] : 0;
     *w = 1;
-    if (c == 0xC2 && c1 == 0xA0) { *w = 2; return ' '; }  /* NBSP */
+    if (c == 0xC2 && (c1 == 0xA0 || c1 == 0x85)) {        /* NBSP, NEL */
+        *w = 2;
+        return ' ';
+    }
     if (c == 0xE1 && c1 == 0x9A && c2 == 0x80) {          /* U+1680 */
         *w = 3;
         return ' ';
     }
     if (c == 0xE2 && c1 == 0x80 &&
-        ((c2 >= 0x80 && c2 <= 0x8A) || c2 == 0xAF)) {     /* U+2000-200A, U+202F */
+        ((c2 >= 0x80 && c2 <= 0x8A) || c2 == 0xA8 || c2 == 0xA9 ||
+         c2 == 0xAF)) {                 /* U+2000-200A, LS/PS, U+202F */
         *w = 3;
         return ' ';
     }

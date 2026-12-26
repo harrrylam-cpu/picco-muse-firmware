@@ -50,6 +50,12 @@ int main(void)
     assert(picco_natural_cmp("Vol\xe1\x9a\x80" "2", "Vol 10") < 0); /* U+1680 */
     assert(picco_natural_cmp("Vol\xe2\x81\x9f" "2", "Vol 10") < 0); /* U+205F */
     assert(picco_natural_cmp("page\xc2\xa0" "2.jpg", "page 10.jpg") < 0);
+    /* NEL/LS/PS read as space here too (every other blank table does):
+     * unfolded, "Vol<LS>2" sorted after "Vol 10". */
+    assert(picco_natural_cmp("Vol\xc2\x85" "2", "Vol 10") < 0);   /* NEL */
+    assert(picco_natural_cmp("Vol\xe2\x80\xa8" "2", "Vol 10") < 0); /* LS */
+    assert(picco_natural_cmp("Vol\xe2\x80\xa9" "2", "Vol 10") < 0); /* PS */
+    assert(picco_natural_cmp("page\xe2\x80\xa8" "2.jpg", "page 10.jpg") < 0);
     /* ZWSP (U+200B) is not a space and stays unfolded. */
     assert(picco_natural_cmp("Vol\xe2\x80\x8b" "2", "Vol 10") > 0);
     puts("natural ok");
