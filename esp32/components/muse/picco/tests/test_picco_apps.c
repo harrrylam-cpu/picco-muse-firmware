@@ -167,6 +167,26 @@ int main(void)
     assert(picco_app_json_string(
         "{\"name\":\"a\\u205fb\\u180ec\"}",
         "name", out, sizeof(out)) && strcmp(out, "a bc") == 0);
+    /* DEL/C1 controls are the same class (raw or \u-escaped): a
+     * NEL/DEL-only name counted as a name and shadowed the
+     * filename fallback with a blank tile, "Briefing<NEL>"
+     * dodged the Briefing hide, "timer<CSI>" missed its hub.
+     * NEL is a line break, so it reads as a space. */
+    assert(!picco_app_json_string("{\"name\":\"\\u0085\\u007f\"}",
+                                  "name", out, sizeof(out)));
+    assert(!picco_app_json_string(
+        "{\"name\":\"\xc2\x9b\x7f\"}", "name", out, sizeof(out)));
+    assert(picco_app_json_string(
+        "{\"name\":\"Briefing\\u0085\"}",
+        "name", out, sizeof(out)) &&
+        picco_app_name_eq(out, "Briefing"));
+    assert(picco_app_json_string(
+        "{\"type\":\"timer\\u009b\"}",
+        "type", out, sizeof(out)) && picco_app_hub_type(out));
+    assert(picco_app_json_string(
+        "{\"name\":\"Foo\xc2\x85" "Bar\x7f" "Baz\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "Foo BarBaz") == 0);
 
     /* failures leave out untouched */
     strcpy(out, "keep");

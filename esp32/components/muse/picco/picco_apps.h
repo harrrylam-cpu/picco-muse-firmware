@@ -160,14 +160,21 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
         if (ch != '\\') {
             /* Invisible blanks draw tofu on tiles (and a ZWSP-only
              * name bypassed the filename fallback, a padded type
-             * missed its hub): NBSP/narrow NBSP and the
+             * missed its hub): DEL/C1 controls drop (NEL reads as
+             * a space), NBSP/narrow NBSP and the
              * typographic/ideographic spaces (U+2000-200A, U+205F,
              * U+3000) read as a space; ZWSP/BOM/word-joiner/
              * soft-hyphen and bidi marks/controls (LRM/RLM,
              * U+202A-202E, U+2066-2069, U+180E) drop. ZWNJ/ZWJ are
              * real joiners and stay. */
             const unsigned char *u = (const unsigned char *)p;
-            if (u[0] == 0xC2 && (u[1] == 0xA0 || u[1] == 0xAD)) {
+            if (u[0] == 0x7F) {
+                p++;                 /* DEL: drop, draws tofu */
+            } else if (u[0] == 0xC2 && u[1] >= 0x80 && u[1] <= 0x9F) {
+                /* C1 controls: same class; NEL is a line break */
+                if (u[1] == 0x85) buf[blen++] = ' ';
+                p += 2;
+            } else if (u[0] == 0xC2 && (u[1] == 0xA0 || u[1] == 0xAD)) {
                 if (u[1] == 0xA0) buf[blen++] = ' ';
                 p += 2;
             } else if (u[0] == 0xE2 && u[1] == 0x80 &&
@@ -245,8 +252,12 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                            cp == 0x2060 || cp == 0xFEFF) {
                     /* soft hyphen / ZWSP / bidi / word joiner /
                      * BOM: drop */
-                } else if (cp < 0x20) {
-                    buf[blen++] = ' ';
+                } else if (cp < 0x20 || cp == 0x85) {
+                    buf[blen++] = ' ';   /* whitespace ctrl / NEL */
+                } else if (cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) {
+                    /* DEL / C1 controls: drop, they draw as tofu
+                     * and a control-only name shadowed the
+                     * filename fallback with a blank tile */
                 } else if (cp < 0x80) {
                     buf[blen++] = (char)cp;
                 } else if (cp < 0x800) {
