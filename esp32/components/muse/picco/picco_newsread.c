@@ -495,31 +495,44 @@ static void gone_refresh(gone_list_t *g)
     restore_bak(g->file);
     struct stat st;
     if (stat(g->file, &st) != 0) {
-        free(g->buf);
-        g->buf = NULL;
-        g->size = -1;
+        if (errno == ENOENT) {   /* genuinely no list: nothing deleted */
+            free(g->buf);
+            g->buf = NULL;
+            g->size = -1;
+        } else {
+            /* SD hiccup: keep the last good list (same guard as
+             * load/save/undelete) -- dropping it flipped every
+             * deleted record to "not deleted" and sync
+             * re-downloaded them. Retry on the next ask. */
+            s_gone_dirty[idx] = true;
+        }
+        return;
+    }
+    if (!S_ISREG(st.st_mode)) {   /* a folder here is corruption, not an empty list */
+        s_gone_dirty[idx] = true;
         return;
     }
     if (g->buf && st.st_size == g->size && st.st_mtime == g->mtime) return;
-    free(g->buf);
-    g->size = -1;
-    g->buf = (char *)heap_caps_malloc((size_t)st.st_size + 2, MALLOC_CAP_SPIRAM);
-    FILE *f = g->buf ? fopen(g->file, "r") : NULL;
+    /* Read into a fresh buffer and swap only on success, so a
+     * torn read or PSRAM OOM keeps the previous list whole. */
+    char *buf = (char *)heap_caps_malloc((size_t)st.st_size + 2, MALLOC_CAP_SPIRAM);
+    FILE *f = buf ? fopen(g->file, "r") : NULL;
     if (!f) {
-        free(g->buf);
-        g->buf = NULL;
+        free(buf);
+        s_gone_dirty[idx] = true;
         return;
     }
-    g->buf[0] = '\n';
-    size_t n = fread(g->buf + 1, 1, (size_t)st.st_size, f);
+    buf[0] = '\n';
+    size_t n = fread(buf + 1, 1, (size_t)st.st_size, f);
     fclose(f);
     if (n != (size_t)st.st_size) {   /* torn read: do not cache it as current */
-        free(g->buf);
-        g->buf = NULL;
-        g->size = -1;
+        free(buf);
+        s_gone_dirty[idx] = true;
         return;
     }
-    g->buf[n + 1] = '\0';
+    buf[n + 1] = '\0';
+    free(g->buf);
+    g->buf = buf;
     g->size = st.st_size;
     g->mtime = st.st_mtime;
 }
