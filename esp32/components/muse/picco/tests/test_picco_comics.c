@@ -441,6 +441,45 @@ int main(void)
         CHECK(strstr(items[3].img, "strip-d.jpg") != NULL);
     }
     {
+        /* CRLF/FF tag whitespace: XML allows CR, HTML adds FF, so
+         * a wrapped long tag ("<item\r\n>", url=\r\n"...",
+         * src=\r\n"...", srcset=\r\n"...") is the same strip.
+         * Knowing only space/tab/LF dropped the image, the title
+         * or the whole item; og:image content=\r\n likewise. */
+        static const char crlf[] =
+            "<rss><channel>"
+            "<item\r\n><title\r\n>A</title>"
+            "<link>https://example.com/a</link>"
+            "<enclosure url=\r\n\"https://cdn.example.com/strip-a.jpg\""
+            " type=\"image/jpeg\"/></item>"
+            "<item><title>B</title><link>https://example.com/b</link>"
+            "<description><![CDATA[<img src=\r\n"
+            "\"https://cdn.example.com/strip-b.jpg\">]]></description></item>"
+            "<item><title>C</title><link>https://example.com/c</link>"
+            "<description><![CDATA[<img srcset=\r\n"
+            "\"https://cdn.example.com/strip-c.jpg 800w\">]]>"
+            "</description></item>"
+            "</channel></rss>";
+        picco_comic_feed_item_t items[3];
+        int n = picco_comics_feed_parse(crlf, items, 3);
+        CHECK(n == 3);
+        CHECK(strcmp(items[0].title, "A") == 0);
+        CHECK(strstr(items[0].img, "strip-a.jpg") != NULL);
+        CHECK(strstr(items[1].img, "strip-b.jpg") != NULL);
+        CHECK(strstr(items[2].img, "strip-c.jpg") != NULL);
+        char out[256];
+        CHECK(picco_comics_og_image(
+                  "<meta property=\"og:image\" content=\r\n"
+                  "\"https://cdn.example.com/strip-og.jpg\">",
+                  out, sizeof(out)) &&
+              strstr(out, "strip-og.jpg") != NULL);
+        CHECK(picco_comics_og_image(
+                  "<meta property=\"og:image\"\fcontent=\f"
+                  "\"https://cdn.example.com/strip-ff.jpg\">",
+                  out, sizeof(out)) &&
+              strstr(out, "strip-ff.jpg") != NULL);
+    }
+    {
         /* A long alt/class before src= pushes it past the old
          * 600-char scan window and the strip was missed; the
          * scan is bounded by the img tag itself instead, so a

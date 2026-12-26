@@ -459,6 +459,14 @@ static char lower_c(char c)
 {
     return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
 }
+/* Tag whitespace: XML allows space/tab/CR/LF, HTML adds FF.
+ * A CRLF feed that wraps a long tag ("<enclosure url=\r\n
+ * \"...\">", "<item\r\n>") is the same strip; knowing only
+ * space/tab/LF dropped its image, title or whole item. */
+static bool tag_ws(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
 static bool ci_starts(const char *p, const char *word)
 {
     while (*word) {
@@ -493,7 +501,7 @@ static const char *tag_end(const char *s, const char *e)
             return p;
         } else if (*p == '"' || *p == '\'') {
             const char *q = p;
-            while (q > s && (q[-1] == ' ' || q[-1] == '\t')) q--;
+            while (q > s && tag_ws(q[-1])) q--;
             if (q > s && q[-1] == '=') quote = *p;
         }
     }
@@ -522,12 +530,13 @@ static bool decode_range(const char *s, const char *e, bool strip_tags,
             const char *p = s + 9;
             for (; p < end && o + 1 < sizeof(tmp); p++) {
                 char c = *p;
-                if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+                if (c == '\r' || c == '\n' || c == '\t' || c == '\f') c = ' ';
                 if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
                 tmp[o++] = c;
             }
             for (; p < end; p++)
-                if (*p != ' ' && *p != '\r' && *p != '\n' && *p != '\t')
+                if (*p != ' ' && *p != '\r' && *p != '\n' && *p != '\t' &&
+                    *p != '\f')
                     truncated = true;
             s = end < e ? end + 3 : e;
             continue;
@@ -589,7 +598,7 @@ static bool decode_range(const char *s, const char *e, bool strip_tags,
                     if (cp >= 1 && cp < 0x110000 &&
                         !(cp >= 0xD800 && cp <= 0xDFFF)) {
                         if (cp == ' ' || cp == '\t' || cp == '\n' ||
-                            cp == '\r') {
+                            cp == '\r' || cp == '\f') {
                             if (o && tmp[o - 1] != ' ') tmp[o++] = ' ';
                             s = semi + 1;
                             continue;
@@ -615,14 +624,15 @@ static bool decode_range(const char *s, const char *e, bool strip_tags,
             }
         }
         char c = *s++;
-        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        if (c == '\r' || c == '\n' || c == '\t' || c == '\f') c = ' ';
         if (c == ' ' && (!o || tmp[o - 1] == ' ')) continue;
         tmp[o++] = c;
     }
     /* Loop stopped on tmp full with input left: truncated unless
      * only collapsible whitespace remained. */
     for (; s < e; s++)
-        if (*s != ' ' && *s != '\r' && *s != '\n' && *s != '\t')
+        if (*s != ' ' && *s != '\r' && *s != '\n' && *s != '\t' &&
+            *s != '\f')
             truncated = true;
     while (o && tmp[o - 1] == ' ') o--;
     tmp[o] = '\0';
@@ -642,8 +652,7 @@ static bool tag_text(const char *s, const char *e, const char *tag,
     const char *p = s;
     while ((p = find_ci(p, e, open)) != NULL) {
         char after = p[strlen(open)];
-        if (after == '>' || after == ' ' || after == '\t' ||
-            after == '\n' || after == '/') break;
+        if (after == '>' || tag_ws(after) || after == '/') break;
         p++;
     }
     if (trunc) *trunc = false;
@@ -681,19 +690,18 @@ static bool attr_value(const char *s, const char *e, const char *name,
         }
         if (*p == '"' || *p == '\'') {
             const char *b = p;
-            while (b > s && (b[-1] == ' ' || b[-1] == '\t')) b--;
+            while (b > s && tag_ws(b[-1])) b--;
             if (b > s && b[-1] == '=') quote = *p;
             continue;
         }
         if ((size_t)(e - p) < n || !ci_starts(p, name)) continue;
         /* Attribute name must stand alone (not data-src, srcset). */
-        bool before_ok = p == s || p[-1] == ' ' || p[-1] == '\t' ||
-                         p[-1] == '\n' || p[-1] == '<';
+        bool before_ok = p == s || tag_ws(p[-1]) || p[-1] == '<';
         const char *q = p + n;
-        while (q < e && (*q == ' ' || *q == '\t')) q++;
+        while (q < e && tag_ws(*q)) q++;
         if (before_ok && q < e && *q == '=') {
             q++;
-            while (q < e && (*q == ' ' || *q == '\t')) q++;
+            while (q < e && tag_ws(*q)) q++;
             if (q < e && (*q == '"' || *q == '\'')) {
                 char quote = *q++;
                 const char *end = memchr(q, quote, (size_t)(e - q));
@@ -703,7 +711,7 @@ static bool attr_value(const char *s, const char *e, const char *name,
                 return out[0] != '\0';
             }
             const char *end = q;
-            while (end < e && *end != ' ' && *end != '>' && *end != '\t')
+            while (end < e && !tag_ws(*end) && *end != '>')
                 end++;
             bool whole = decode_range(q, end, false, out, cap);
             if (trunc) *trunc = !whole;
@@ -1031,9 +1039,7 @@ static const char *img_tag_limit(const char *p, const char *e)
         if (ci_starts(q, "&gt;")) return q;
         if (*q == '"' || *q == '\'' || ci_starts(q, "&quot;")) {
             const char *b = q;
-            while (b > p && (b[-1] == ' ' || b[-1] == '\t' ||
-                             b[-1] == '\n'))
-                b--;
+            while (b > p && tag_ws(b[-1])) b--;
             if (b > p && b[-1] == '=') {
                 if (*q == '"' || *q == '\'') quote = *q;
                 else { quote = 'Q'; q += 5; }
@@ -1069,14 +1075,10 @@ static bool srcset_pick(const char *v, const char *e, size_t cap,
     long le_w = 0, gt_w = 0;
     const char *p = v;
     while (p < e) {
-        while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' ||
-                         *p == '\r' || *p == ','))
-            p++;
+        while (p < e && (tag_ws(*p) || *p == ',')) p++;
         if (p >= e) break;
         const char *us = p;
-        while (p < e && *p != ' ' && *p != '\t' && *p != '\n' &&
-               *p != '\r')
-            p++;
+        while (p < e && !tag_ws(*p)) p++;
         const char *ue = p;
         if (ue == e && truncated_end) break; /* URL may be cut */
         long width = 0;
@@ -1084,13 +1086,9 @@ static bool srcset_pick(const char *v, const char *e, size_t cap,
             ue--; /* separator comma, no descriptor */
         } else {
             const char *q = p;
-            while (q < e && (*q == ' ' || *q == '\t' ||
-                             *q == '\n' || *q == '\r'))
-                q++;
+            while (q < e && tag_ws(*q)) q++;
             const char *ts = q;
-            while (q < e && *q != ' ' && *q != '\t' &&
-                   *q != '\n' && *q != '\r')
-                q++;
+            while (q < e && !tag_ws(*q)) q++;
             const char *te = q;
             if (te > ts && te[-1] == ',') te--;
             /* Descriptor token: Nw (width), Nx / Nh accepted
@@ -1205,11 +1203,11 @@ static bool feed_img_from(const char *s, const char *e,
             /* Spaces/newline may surround '=' (srcset= is not src:
              * the char after "src" there is neither space nor '='). */
             const char *v = src + 3;
-            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+            while (v < limit && tag_ws(*v))
                 v++;
             if (v >= limit || *v != '=') continue;
             v++;
-            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+            while (v < limit && tag_ws(*v))
                 v++;
             if (v >= e) break;
             /* Quote-aware value scan, mirroring attr_value: only
@@ -1231,8 +1229,8 @@ static bool feed_img_from(const char *s, const char *e,
                 if (!end) end = e;
             } else {
                 end = v;
-                while (end < e && *end != ' ' && *end != '\t' &&
-                       *end != '\n' && *end != '>' && *end != '<' &&
+                while (end < e && !tag_ws(*end) &&
+                       *end != '>' && *end != '<' &&
                        !ci_starts(end, "&quot;") &&
                        !ci_starts(end, "&lt;"))
                     end++;
@@ -1257,11 +1255,11 @@ static bool feed_img_from(const char *s, const char *e,
             if (!src) break;
             scan = src + 6;
             const char *v = src + 6;
-            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+            while (v < limit && tag_ws(*v))
                 v++;
             if (v >= limit || *v != '=') continue;
             v++;
-            while (v < limit && (*v == ' ' || *v == '\t' || *v == '\n'))
+            while (v < limit && tag_ws(*v))
                 v++;
             if (v >= e) break;
             const char *end;
@@ -1277,8 +1275,8 @@ static bool feed_img_from(const char *s, const char *e,
                 if (!end) end = e;
             } else {
                 end = v;
-                while (end < e && *end != ' ' && *end != '\t' &&
-                       *end != '\n' && *end != '>' && *end != '<' &&
+                while (end < e && !tag_ws(*end) &&
+                       *end != '>' && *end != '<' &&
                        !ci_starts(end, "&quot;") &&
                        !ci_starts(end, "&lt;"))
                     end++;
@@ -1319,13 +1317,15 @@ int picco_comics_feed_parse(const char *xml,
         const char *item = NULL, *entry = NULL;
         for (const char *q = p; (q = find_ci(q, e, "<item")) != NULL; q += 5) {
             char after = q[5];
-            if (after == '>' || after == ' ' || after == '\t' ||
-                after == '\n' || after == '/') { item = q; break; }
+            if (after == '>' || tag_ws(after) || after == '/') {
+                item = q; break;
+            }
         }
         for (const char *q = p; (q = find_ci(q, e, "<entry")) != NULL; q += 6) {
             char after = q[6];
-            if (after == '>' || after == ' ' || after == '\t' ||
-                after == '\n' || after == '/') { entry = q; break; }
+            if (after == '>' || tag_ws(after) || after == '/') {
+                entry = q; break;
+            }
         }
         const char *start;
         const char *close_tag;
@@ -1429,10 +1429,10 @@ bool picco_comics_og_image(const char *html, char *out, size_t cap)
             bool img_suf =
                 (ci_starts(suf, ":secure_url") &&
                  (suf[11] == '"' || suf[11] == '\'' ||
-                  suf[11] == ' ' || suf[11] == '\t')) ||
+                  tag_ws(suf[11]))) ||
                 (ci_starts(suf, ":url") &&
                  (suf[4] == '"' || suf[4] == '\'' ||
-                  suf[4] == ' ' || suf[4] == '\t'));
+                  tag_ws(suf[4])));
             if (suf < te && *suf == ':' && !img_suf) {
                 p = te + 1;
                 continue;
