@@ -216,6 +216,19 @@ int main(void)
                                       "\xe2\x81\xa9\xe1\xa0\x8e\xe2\x80\x8c\n",
                                       want, sizeof(want)));
         assert(strcmp(want, "latest") == 0);
+        /* LS/PS (U+2028/U+2029) were the gap in the U+2000 block:
+         * copy-paste carries them like the other separators, and
+         * they neither end the pin line nor drop out, so an LS'd
+         * pin failed version_ok and was silently dropped while a
+         * PS'd "latest" never unpinned. */
+        assert(picco_update_pin_parse("\xe2\x80\xa8" "2026-12-26-029+26d728a"
+                                      "\xe2\x80\xa9\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_version_ok(want, sizeof(want)));
+        assert(picco_update_pin_parse("latest\xe2\x80\xa8\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
     }
 
     puts("update ok");

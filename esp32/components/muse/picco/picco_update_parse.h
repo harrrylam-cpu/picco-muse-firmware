@@ -71,10 +71,12 @@ static inline bool picco_update_pin_parse(const char *body, char *out, size_t ca
             continue;
         }
         if (c[0] == 0xe2 && c[1] == 0x80 &&
-            ((c[2] >= 0x80 && c[2] <= 0x8f) ||
-             (c[2] >= 0xaa && c[2] <= 0xae) || c[2] == 0xaf)) {
+            ((c[2] >= 0x80 && c[2] <= 0x8f) || c[2] == 0xa8 ||
+             c[2] == 0xa9 || (c[2] >= 0xaa && c[2] <= 0xae) ||
+             c[2] == 0xaf)) {
             c += 2;   /* U+2000-U+200F blanks/ZWSP/ZWNJ/ZWJ/LRM/RLM,
-                         U+202A-U+202E bidi, U+202F narrow NBSP */
+                         U+2028/U+2029 LS/PS, U+202A-U+202E bidi,
+                         U+202F narrow NBSP */
             continue;
         }
         if (c[0] == 0xe2 && c[1] == 0x81 &&
