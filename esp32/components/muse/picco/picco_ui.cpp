@@ -19909,12 +19909,13 @@ static bool clocks_restore(void)
  * none. Stopwatch never wakes the device (it just keeps counting). */
 static uint64_t clocks_next_wake_us(void)
 {
-    int64_t best_s = 0;
-    if (s_timer_end_us) best_s = timer_left_s();
-    if (s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE &&
-        s_pomo.remaining_s > 0 &&
-        (!best_s || s_pomo.remaining_s < best_s))
-        best_s = s_pomo.remaining_s;
+    /* Expired-but-running clocks wake in 1 s (picco_clock.h): the
+     * sleep-screen tick never fires them, and 0 here armed no wake
+     * at all, sleeping through the alarm at <=50%. */
+    int64_t best_s = picco_clock_next_wake_s(
+        s_timer_end_us != 0, timer_left_s(),
+        s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE,
+        s_pomo.remaining_s);
     if (best_s <= 0) return 0;
     return (uint64_t)best_s * 1000000ULL;
 }

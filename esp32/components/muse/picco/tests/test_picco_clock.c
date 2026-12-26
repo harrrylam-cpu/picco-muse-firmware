@@ -138,6 +138,19 @@ int main(void)
     assert(!picco_tz_valid(""));
     assert(!picco_tz_valid(NULL));
 
+    /* Sleep wake for Timer/Focus: nearest expiry wins; a running
+     * clock already expired (it ran out during the sleep-screen
+     * wait, whose tick never fires it) wakes in 1 s, not never --
+     * 0 meant no wake at all in the <=50% preservation band. */
+    assert(picco_clock_next_wake_s(false, 0, false, 0) == 0);
+    assert(picco_clock_next_wake_s(true, 600, false, 0) == 600);
+    assert(picco_clock_next_wake_s(false, 0, true, 300) == 300);
+    assert(picco_clock_next_wake_s(true, 600, true, 300) == 300);
+    assert(picco_clock_next_wake_s(true, 0, false, 0) == 1);
+    assert(picco_clock_next_wake_s(true, 0, true, 300) == 1);
+    assert(picco_clock_next_wake_s(false, 0, true, 0) == 1);
+    assert(picco_clock_next_wake_s(true, -5, true, -5) == 1);
+
     printf("all clock tests passed\n");
     return 0;
 }

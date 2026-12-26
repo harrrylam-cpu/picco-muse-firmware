@@ -125,6 +125,26 @@ static inline long picco_clock_countdown_days(int64_t target, int64_t now)
     return (long)((diff + 86399) / 86400);
 }
 
+/* Seconds until the nearest running Timer/Focus expiry, for arming
+ * the sleep timer wake (0 = neither running, no wake). A running
+ * clock whose remaining time already ran out -- it expired during
+ * the sleep-screen wait, whose tick never fires it -- wakes in
+ * 1 s so the boot toast lands, instead of reading as "no clock"
+ * and sleeping through its own alarm in the preservation band. */
+static inline int64_t picco_clock_next_wake_s(bool timer_running,
+                                              int64_t timer_left_s,
+                                              bool pomo_running,
+                                              int64_t pomo_left_s)
+{
+    int64_t best = 0;
+    if (timer_running) best = timer_left_s < 1 ? 1 : timer_left_s;
+    if (pomo_running) {
+        int64_t left = pomo_left_s < 1 ? 1 : pomo_left_s;
+        if (!best || left < best) best = left;
+    }
+    return best;
+}
+
 /* POSIX TZ string validation for the picco_config ntp_tz override.
  * newlib has no tzdata: an IANA name ("America/Vancouver") or plain
  * garbage parses as a zone name with a zero offset, silently shifting
