@@ -93,6 +93,7 @@ static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
 static bool s_manga_preserve_pos; /* saved page past present count: don't persist clamp */
 static int s_manga_preserved_idx; /* clamped display page while preserving */
 static bool s_manga_preserve_moved; /* saved another page since clamp */
+static int s_manga_seen_idx = -1;  /* page whose render succeeded this open */
 static char s_manga_src[192];
 static char s_mpag_src[192];     /* chapter the saved .mpag total belongs to */
 static int s_mpag_count;
@@ -620,8 +621,9 @@ static void manga_save_pos(void)
             s_mpag_count = s_manga_count;
         }
     }
-    if (s_manga_idx >= s_manga_count - 1 && !s_manga_truncated &&
-        !s_manga_preserve_pos) {
+    if (picco_manga_finish_ok(s_manga_idx, s_manga_count,
+                              s_manga_truncated, s_manga_preserve_pos,
+                              s_manga_seen_idx)) {
         /* Last page reached: finished. Persisted for the Read lane;
          * nothing is ever auto-deleted. Value = total pages. A
          * truncated chapter's last KEPT page is not its end. */
@@ -641,6 +643,7 @@ static int manga_load_pos(void)
     s_manga_preserve_pos = false;
     s_manga_preserved_idx = 0;
     s_manga_preserve_moved = false;
+    s_manga_seen_idx = -1;   /* new chapter: nothing seen yet */
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
@@ -1882,6 +1885,19 @@ void picco_manga_set_current(int page_idx)
     }
     manga_unlock();
 }
+/* The Hub showed this page from its prefetch cache (no render
+ * call): that is a seen page, so a cached last page can finish
+ * the chapter. Saves itself when the page is already current
+ * (seek/open landed there and set_current no-opped). */
+void picco_manga_note_seen(int page_idx)
+{
+    manga_lock();
+    if (page_idx >= 0 && page_idx < s_manga_count) {
+        s_manga_seen_idx = page_idx;
+        if (page_idx == s_manga_idx) manga_save_pos();
+    }
+    manga_unlock();
+}
 const char *picco_manga_page_name(void)
 {
     if (s_cbz_mode) return picco_cbz_page_name(s_manga_idx);
@@ -2153,7 +2169,11 @@ esp_err_t picco_manga_show_page(int page_idx)
     }
     esp_err_t err = manga_page_gray(page_idx, gray);
     if (picco_manga_render_unseen((int)err)) s_manga_truncated = true;
-    if (err == ESP_OK) err = picco_eink_present_gray4(gray);
+    if (err == ESP_OK) {
+        s_manga_seen_idx = page_idx;
+        manga_save_pos();   /* seen last page may finish now */
+        err = picco_eink_present_gray4(gray);
+    }
     free(gray);
     manga_unlock();
     return err;
@@ -2175,10 +2195,16 @@ esp_err_t picco_manga_render_bw1_zoom_xy(int page_idx, uint8_t *bw1, int cx, int
     manga_lock();
     int prev = s_manga_idx;
     esp_err_t err = manga_render_locked_xy(page_idx, bw1, cx, cy, true);
+    if (err == ESP_OK) s_manga_seen_idx = page_idx;
     /* Save even when decode fails: the placeholder IS the current
      * page (footer/Next agree), and resume should land on it, not
-     * silently rewind to the page before. */
-    if (err != ESP_ERR_INVALID_ARG && prev != page_idx) manga_save_pos();
+     * silently rewind to the page before. A seen last page saves
+     * even when prev == page_idx (open/seek saved before render,
+     * when finishing was not yet allowed). */
+    if (err != ESP_ERR_INVALID_ARG &&
+        (prev != page_idx ||
+         (err == ESP_OK && page_idx >= s_manga_count - 1)))
+        manga_save_pos();
     manga_unlock();
     return err;
 }
@@ -2188,11 +2214,17 @@ esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter)
     manga_lock();
     int prev = s_manga_idx;
     esp_err_t err = manga_render_locked(page_idx, bw1, quarter, true);
+    if (err == ESP_OK) s_manga_seen_idx = page_idx;
     /* The cache-hit path saves the page via picco_manga_set_current;
      * this cache-miss/zoom path must too, or a sleep/crash resumes
      * the old page. Prefetch renders with make_current=false and
-     * never saves or moves the index. */
-    if (err != ESP_ERR_INVALID_ARG && prev != page_idx) manga_save_pos();
+     * never saves or moves the index. A seen last page saves even
+     * when prev == page_idx (open/seek saved before render, when
+     * finishing was not yet allowed). */
+    if (err != ESP_ERR_INVALID_ARG &&
+        (prev != page_idx ||
+         (err == ESP_OK && page_idx >= s_manga_count - 1)))
+        manga_save_pos();
     manga_unlock();
     return err;
 }

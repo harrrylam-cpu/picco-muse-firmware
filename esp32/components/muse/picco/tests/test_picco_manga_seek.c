@@ -177,6 +177,19 @@ int main(void)
     assert(!picco_manga_render_unseen(0x102));
     assert(picco_manga_render_unseen(0x105));
     assert(picco_manga_render_unseen(0x106));
+    /* Finished gate: landing on the last page (open/seek save
+     * before render) must not mark .mread until that page's
+     * render actually succeeded -- a lone progressive/corrupt
+     * last page placeholders after the save. */
+    assert(!picco_manga_finish_ok(43, 44, false, false, -1));
+    assert(!picco_manga_finish_ok(43, 44, false, false, 42));
+    assert(picco_manga_finish_ok(43, 44, false, false, 43));
+    assert(picco_manga_finish_ok(0, 1, false, false, 0));
+    assert(!picco_manga_finish_ok(0, 1, false, false, -1));
+    assert(!picco_manga_finish_ok(42, 44, false, false, 42));
+    assert(!picco_manga_finish_ok(43, 44, true, false, 43));
+    assert(!picco_manga_finish_ok(43, 44, false, true, 43));
+    assert(!picco_manga_finish_ok(0, 0, false, false, 0));
     puts("manga_seek ok");
     return 0;
 }

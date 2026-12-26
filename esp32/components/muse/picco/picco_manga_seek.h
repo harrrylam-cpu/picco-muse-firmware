@@ -49,6 +49,25 @@ static inline bool picco_manga_pos_save_ok(bool preserve, int idx,
     return !preserve || moved || idx != preserved_idx;
 }
 
+/* May the chapter mark itself finished (.mread, Read lane)?
+ * Landing on the last page is not seeing it: open/seek save the
+ * position BEFORE the render, and a lone progressive/corrupt last
+ * page passes the name+size renderable check (truncated still
+ * false at save time) then placeholders -- the old gate wrote
+ * .mread over that placeholder and Delete-all-read could take
+ * the chapter with its last page unseen, defeating
+ * picco_manga_render_unseen. seen_idx is the page whose render
+ * actually succeeded this open (-1 = none); only a seen last
+ * page finishes the chapter. */
+static inline bool picco_manga_finish_ok(int idx, int count,
+                                         bool truncated,
+                                         bool preserve,
+                                         int seen_idx)
+{
+    return count > 0 && idx >= count - 1 && !truncated &&
+           !preserve && seen_idx == idx;
+}
+
 /* Jump by delta pages (Harry: -10/+10), clamped to the chapter. */
 static inline int picco_manga_jump(int page, int delta, int count)
 {

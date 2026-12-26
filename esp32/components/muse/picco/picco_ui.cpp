@@ -4750,7 +4750,10 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
             if (err == ESP_OK || !writing_target) break;
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (err == ESP_OK) picco_manga_set_current(page);
+        if (err == ESP_OK) {
+            picco_manga_note_seen(page);   /* cached page is a seen page */
+            picco_manga_set_current(page);
+        }
     }
     if (err != ESP_OK) {
         err = s_manga_zoom ? picco_manga_render_bw1_zoom_xy(page, s_manga_bw1, s_zoom_cx, s_zoom_cy)

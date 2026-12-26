@@ -126,6 +126,9 @@ int picco_manga_page_count(void);
 bool picco_manga_truncated(void);
 int picco_manga_current_page(void);
 void picco_manga_set_current(int page_idx);
+/* Page shown from the Hub's prefetch cache (no render call):
+ * record it seen so a cached last page can finish the chapter. */
+void picco_manga_note_seen(int page_idx);
 const char *picco_manga_page_name(void);   /* file name of the current page */
 esp_err_t picco_manga_show_page(int page_idx);
 /* The page dithered into a 480x800 BW1 bitmap (60-byte rows, set bit = ink), for
