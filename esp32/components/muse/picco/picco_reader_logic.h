@@ -233,8 +233,10 @@ static inline int picco_bmp_palette_entries(int bpp, uint32_t colors_used,
 {
     if (bpp > 8 || dib_size < 40 || data_off < 14u + dib_size) return 0;
     int max_entries = 1 << bpp;
-    int want = colors_used ? (int)colors_used : max_entries;
-    if (want > max_entries) want = max_entries;
+    /* Clamp before the cast: colors_used past 2^31 wrapped
+     * negative and skipped the palette entirely. */
+    int want = (colors_used && colors_used < (uint32_t)max_entries)
+                   ? (int)colors_used : max_entries;
     int room = (int)((data_off - 14u - dib_size) / 4u);
     return want < room ? want : room;
 }
@@ -313,7 +315,10 @@ static inline bool picco_bmp_decode_gray_mem(const uint8_t *img, size_t len,
         if (sy >= ah) sy = ah - 1;
         int file_y = top_down ? sy : (ah - 1 - sy);
         int64_t off = (int64_t)data_off + (int64_t)file_y * stride;
-        if (off + stride > (int64_t)len) break;   /* truncated tail */
+        /* Truncated tail: bottom-up files lose their TOP rows
+         * first, so skip the missing row (stays white) instead of
+         * breaking -- the present rows still render. */
+        if (off + stride > (int64_t)len) continue;
         const uint8_t *row = img + off;
         rows++;
         uint8_t *dst = gray + (size_t)(oy + dy) * W + ox;

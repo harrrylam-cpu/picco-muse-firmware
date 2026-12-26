@@ -2089,16 +2089,23 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (row) {
             int dw, dh, ox, oy;
             picco_bmp_fit_dims(w, ah, W, H, &dw, &dh, &ox, &oy);
-            int last_sy = -1;
+            int last_sy = -1, failed_sy = -1;
             for (int dy = 0; dy < dh; ++dy) {
                 int sy = (int)((int64_t)dy * ah / dh);
                 if (sy >= ah) sy = ah - 1;
+                if (sy == failed_sy) continue;   /* missing row: white */
                 if (sy != last_sy) {
                     int file_y = top_down ? sy : (ah - 1 - sy);
+                    /* Truncated bottom-up BMPs lose their TOP rows
+                     * first: skip missing rows instead of breaking,
+                     * so the present rows still render (same rule
+                     * as the in-memory CBZ decoder). */
                     if (fseek(f, (long)data_off + (long)file_y * stride,
                               SEEK_SET) != 0 ||
-                        fread(row, 1, (size_t)stride, f) != (size_t)stride)
-                        break;
+                        fread(row, 1, (size_t)stride, f) != (size_t)stride) {
+                        failed_sy = sy;
+                        continue;
+                    }
                     rows++;
                     last_sy = sy;
                 }

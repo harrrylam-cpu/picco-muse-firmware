@@ -142,6 +142,23 @@ int main(void)
         memcpy(bmp + 54, px32, sizeof(px32));
         assert(picco_bmp_decode_gray_mem(bmp, 62, gray, 1, 2));
         assert(gray[0] == 0 && gray[1] == 255);
+
+        /* Truncated bottom-up (the common orientation): the file
+         * tail that is missing holds the TOP rows, so breaking on
+         * the first missing row placeholdered the whole page even
+         * though the bottom rows are present. Present rows render,
+         * missing rows stay white. */
+        bmp_hdr(bmp, 2, 2, 24, 54, 0);
+        memcpy(bmp + 54, px24, 8);                     /* bottom row only */
+        memset(gray, 0xAA, sizeof(gray));
+        assert(picco_bmp_decode_gray_mem(bmp, 62, gray, 2, 2));
+        assert(gray[0] == 255 && gray[1] == 255);      /* top missing: white */
+        assert(gray[2] == 28 && gray[3] == 255);       /* blue, white */
+
+        /* A colors_used past 2^31 must clamp to the palette size,
+         * not wrap negative and skip the palette entirely. */
+        assert(picco_bmp_palette_entries(8, 0xFFFFFFFFu, 40,
+                                         54 + 256 * 4) == 256);
     }
 
     /* Manga read state: unread / in progress / read / grown. */
