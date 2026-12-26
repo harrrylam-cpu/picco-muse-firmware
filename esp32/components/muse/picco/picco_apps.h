@@ -165,8 +165,12 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
              * typographic/ideographic spaces (U+1680, U+2000-200A,
              * U+2028/U+2029, U+205F, U+3000) read as a space;
              * ZWSP/BOM/word-joiner/
-             * soft-hyphen and bidi marks/controls (LRM/RLM,
-             * U+202A-202E, U+2066-2069, U+180E) drop. ZWNJ/ZWJ are
+             * soft-hyphen, bidi marks/controls (LRM/RLM,
+             * U+202A-202E, U+2066-2069, U+180E), invisible
+             * operators (U+2061-2064), deprecated format controls
+             * (U+206A-206F), the Arabic letter mark (U+061C),
+             * variation selectors (U+FE00-FE0F) and interlinear
+             * anchors (U+FFF9-FFFB) drop. ZWNJ/ZWJ are
              * real joiners and stay. */
             const unsigned char *u = (const unsigned char *)p;
             if (u[0] == 0x7F) {
@@ -196,13 +200,24 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                 p += 3;
             } else if (u[0] == 0xE2 && u[1] == 0x81 &&
                        (u[2] == 0xA0 ||
-                        (u[2] >= 0xA6 && u[2] <= 0xA9))) {
-                p += 3;              /* word joiner, U+2066-2069 */
+                        (u[2] >= 0xA1 && u[2] <= 0xA4) ||
+                        (u[2] >= 0xA6 && u[2] <= 0xAF))) {
+                /* word joiner, invisible operators U+2061-2064,
+                 * isolates U+2066-2069, deprecated U+206A-206F */
+                p += 3;
             } else if (u[0] == 0xE3 && u[1] == 0x80 && u[2] == 0x80) {
                 buf[blen++] = ' ';   /* U+3000 ideographic space */
                 p += 3;
             } else if (u[0] == 0xE1 && u[1] == 0xA0 && u[2] == 0x8E) {
                 p += 3;              /* U+180E */
+            } else if (u[0] == 0xD8 && u[1] == 0x9C) {
+                p += 2;              /* U+061C Arabic letter mark */
+            } else if (u[0] == 0xEF && u[1] == 0xB8 &&
+                       u[2] >= 0x80 && u[2] <= 0x8F) {
+                p += 3;              /* U+FE00-FE0F variation selectors */
+            } else if (u[0] == 0xEF && u[1] == 0xBF &&
+                       u[2] >= 0xB9 && u[2] <= 0xBB) {
+                p += 3;              /* U+FFF9-FFFB interlinear anchors */
             } else if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
                 p += 3;
             } else {
@@ -255,9 +270,16 @@ static inline long picco_app_json_str(const char *p, char *out, size_t cap,
                            (cp >= 0x202A && cp <= 0x202E) ||
                            (cp >= 0x2066 && cp <= 0x2069) ||
                            cp == 0x180E ||
-                           cp == 0x2060 || cp == 0xFEFF) {
+                           cp == 0x2060 || cp == 0xFEFF ||
+                           (cp >= 0x2061 && cp <= 0x2064) ||
+                           (cp >= 0x206A && cp <= 0x206F) ||
+                           cp == 0x061C ||
+                           (cp >= 0xFE00 && cp <= 0xFE0F) ||
+                           (cp >= 0xFFF9 && cp <= 0xFFFB)) {
                     /* soft hyphen / ZWSP / bidi / word joiner /
-                     * BOM: drop */
+                     * BOM / invisible operators / deprecated
+                     * format controls / Arabic mark / variation
+                     * selectors / interlinear anchors: drop */
                 } else if (cp < 0x20 || cp == 0x85) {
                     buf[blen++] = ' ';   /* whitespace ctrl / NEL */
                 } else if (cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) {

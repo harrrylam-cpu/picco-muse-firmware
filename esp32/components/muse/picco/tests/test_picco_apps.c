@@ -214,6 +214,36 @@ int main(void)
         "{\"type\":\"\xe2\x80\xa9timer\"}", "type", out, sizeof(out)) &&
         picco_app_hub_type(out));
 
+    /* Invisible operators/selectors (lock cards/Reddit/MangaDex
+     * already drop them): U+2061-2064, deprecated U+206A-206F,
+     * Arabic mark U+061C, variation selectors U+FE00-FE0F and
+     * interlinear anchors U+FFF9-FFFB drew tofu in tile names, an
+     * operator/selector-only name shadowed the filename fallback,
+     * "timer<061C>" missed its hub, "Briefing<anchor>" dodged the
+     * Briefing hide. Raw and \u-escaped both drop; ZWNJ/ZWJ stay. */
+    assert(!picco_app_json_string(
+        "{\"name\":\"\\u2061\\ufe0f\"}", "name", out, sizeof(out)));
+    assert(!picco_app_json_string(
+        "{\"name\":\"\xe2\x81\xa1\xef\xb8\x8f\"}",
+        "name", out, sizeof(out)));
+    assert(picco_app_json_string(
+        "{\"type\":\"timer\\u061c\"}", "type", out, sizeof(out)) &&
+        picco_app_hub_type(out));
+    assert(picco_app_json_string(
+        "{\"name\":\"Briefing\xef\xbf\xb9\"}",
+        "name", out, sizeof(out)) &&
+        picco_app_name_eq(out, "Briefing"));
+    assert(picco_app_json_string(
+        "{\"name\":\"a\\u206ab\\ufffac\\u2064d\"}",
+        "name", out, sizeof(out)) && strcmp(out, "abcd") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"a\xd8\x9c" "b\xe2\x81\xaf" "c\xef\xb8\x80" "d\"}",
+        "name", out, sizeof(out)) && strcmp(out, "abcd") == 0);
+    assert(picco_app_json_string(
+        "{\"name\":\"a\\u200cb\\u200dc\"}",
+        "name", out, sizeof(out)) &&
+        strcmp(out, "a\xe2\x80\x8c" "b\xe2\x80\x8d" "c") == 0);
+
     /* failures leave out untouched */
     strcpy(out, "keep");
     assert(!picco_app_json_string("{\"name\":\"\"}",
