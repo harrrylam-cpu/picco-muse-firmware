@@ -1256,6 +1256,7 @@ static inline int picco_news_merge_roll_append(
      * whose first copy already fell out of the window. */
     uint32_t old_hash[PICCO_NEWS_MAX_ARTICLES];
     uint32_t old_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t old_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
     uint32_t old_pos[PICCO_NEWS_MAX_ARTICLES];
     int no = 0, old_total = 0;
     if (old_text) {
@@ -1274,6 +1275,7 @@ static inline int picco_news_merge_roll_append(
                 for (int i = 1; i < no; i++) {
                     old_hash[i - 1] = old_hash[i];
                     old_len[i - 1] = old_len[i];
+                    old_join[i - 1] = old_join[i];
                     old_pos[i - 1] = old_pos[i];
                 }
                 no--;
@@ -1281,6 +1283,9 @@ static inline int picco_news_merge_roll_append(
             old_hash[no] = span.head_hash;
             old_len[no] = span.len > 0xffffffffu ? 0xffffffffu
                                                  : (uint32_t)span.len;
+            size_t jl = 0;
+            picco_news__joiner(&span, &jl);
+            old_join[no] = (uint8_t)jl;
             old_pos[no] = (uint32_t)pos;
             no++;
         }
@@ -1292,6 +1297,7 @@ static inline int picco_news_merge_roll_append(
      * keep_old/nk (incl. byte cap) to a fixed point. */
     uint32_t cand_hash[PICCO_NEWS_MAX_ARTICLES];
     uint32_t cand_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t cand_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
     int nc = 0;
     if (new_text) {
         const char *cur = new_text;
@@ -1302,10 +1308,14 @@ static inline int picco_news_merge_roll_append(
             cand_hash[nc] = span.head_hash;
             cand_len[nc] = span.len > 0xffffffffu ? 0xffffffffu
                                                   : (uint32_t)span.len;
+            size_t jl = 0;
+            picco_news__joiner(&span, &jl);
+            cand_join[nc] = (uint8_t)jl;
             nc++;
         }
     }
     uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t new_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
     int nk = 0;
     int keep_old = no < max_articles ? no : max_articles;
     for (;;) {
@@ -1317,24 +1327,30 @@ static inline int picco_news_merge_roll_append(
                                     cand_hash[i]))
                 continue;
             new_len[nk] = cand_len[i];
+            new_join[nk] = cand_join[i];
             nk++;
         }
         int keep2 = max_articles - nk;
         if (keep2 > no) keep2 = no;
         if (keep2 < 0) keep2 = 0;
         if (keep2 > keep_old) keep2 = keep_old;
-        /* Byte cap: drop more front articles before dropping new. */
+        /* Byte cap: drop more front articles before dropping new.
+         * Joiner-aware: a bullet-first article joins with a 6-byte
+         * divider, not the 2-byte blank line; assuming 2 kept one
+         * front article too many, the write then ran out of room
+         * mid-batch and a new article was silently skipped for a
+         * smaller later one. */
         for (;;) {
             size_t bytes = 0;
             int count = 0;
             int f2 = no - keep2;
             if (f2 < 0) f2 = 0;
             for (int i = f2; i < no; i++) {
-                bytes += old_len[i] + (count ? 2 : 0);
+                bytes += old_len[i] + (count ? old_join[i] : 0);
                 count++;
             }
             for (int i = 0; i < nk; i++) {
-                bytes += new_len[i] + (count ? 2 : 0);
+                bytes += new_len[i] + (count ? new_join[i] : 0);
                 count++;
             }
             if (bytes + 1 <= cap || keep2 == 0) break;

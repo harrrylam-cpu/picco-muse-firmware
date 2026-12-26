@@ -1287,6 +1287,35 @@ int main(void)
         assert(picco_news_article_count(out) == 2);
     }
 
+    /* Roll-append byte cap must count the 6-byte divider joiner
+     * before a bullet-first article, not a 2-byte blank line.
+     * Assuming 2 kept one front article too many: the write ran
+     * out of room mid-batch and the bullet-first new article was
+     * silently skipped for the smaller one behind it, even though
+     * dropping that front article fit the whole new batch. */
+    {
+        const char *old_a = "Old front headline\n- old front bullet";
+        const char *old_b = "Old back headline\n- old back bullet";
+        const char *new_c = "- Bullet headline story\n- its bullet";
+        const char *new_d = "New back headline\n- new back bullet";
+        char oldt[512], newt[512], out[1024];
+        snprintf(oldt, sizeof(oldt), "%s\n\n%s", old_a, old_b);
+        snprintf(newt, sizeof(newt), "%s\n\n---\n%s", new_c, new_d);
+        /* Cap where old_b + new batch fits only under the wrong
+         * 2-byte joiner assumption; the new batch alone fits. */
+        size_t cap = strlen(old_b) + 2 + strlen(new_c) + 2 +
+                     strlen(new_d) + 1;
+        int df = 0, ni = 0;
+        int total = picco_news_merge_roll_append(out, cap, oldt,
+                                                 newt, 100, &df, &ni);
+        assert(ni == 2);
+        assert(total == 2);
+        assert(df == 2);
+        assert(picco_news_article_count(out) == 2);
+        assert(strstr(out, "Bullet headline") != NULL);
+        assert(strstr(out, "New back headline") != NULL);
+    }
+
     puts("newsresume ok");
     return 0;
 }
