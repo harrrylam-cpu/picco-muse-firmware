@@ -40,6 +40,18 @@ int main(void)
     assert(picco_natural_cmp("０１０.jpg", "０１１.jpg") < 0);
     assert(picco_natural_cmp("p００７", "p7") > 0);          /* zero-pad tie */
     assert(picco_natural_cmp("２", "a") < 0);                /* digit < letter */
+    /* Unicode spaces fold to a plain space: mixed separators must not
+     * decide before the digits ("Vol<NBSP>2" read after "Vol 10"). */
+    assert(picco_natural_cmp("Vol\xc2\xa0" "2", "Vol 10") < 0);   /* NBSP */
+    assert(picco_natural_cmp("Vol 2", "Vol\xc2\xa0" "10") < 0);
+    assert(picco_natural_cmp("Vol\xe2\x80\xaf" "2", "Vol 10") < 0); /* U+202F */
+    assert(picco_natural_cmp("Vol\xe2\x80\x82" "2", "Vol 10") < 0); /* en space */
+    assert(picco_natural_cmp("Vol\xe2\x80\x8a" "2", "Vol 10") < 0); /* hair space */
+    assert(picco_natural_cmp("Vol\xe1\x9a\x80" "2", "Vol 10") < 0); /* U+1680 */
+    assert(picco_natural_cmp("Vol\xe2\x81\x9f" "2", "Vol 10") < 0); /* U+205F */
+    assert(picco_natural_cmp("page\xc2\xa0" "2.jpg", "page 10.jpg") < 0);
+    /* ZWSP (U+200B) is not a space and stays unfolded. */
+    assert(picco_natural_cmp("Vol\xe2\x80\x8b" "2", "Vol 10") > 0);
     puts("natural ok");
     return 0;
 }
