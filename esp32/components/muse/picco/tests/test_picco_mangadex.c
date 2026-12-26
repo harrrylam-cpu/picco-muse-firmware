@@ -232,6 +232,15 @@ int main(void)
     CHECK(strcmp(buf, "AB") == 0);
     picco_md_safe_name("A\xe2\x80\x8c" "B", buf, sizeof(buf));
     CHECK(strcmp(buf, "A\xe2\x80\x8c" "B") == 0);
+    /* Typographic/ideographic spaces read as a space too, and bidi
+     * marks drop: otherwise the folder splits from its plain twin
+     * or is invisible outright. */
+    picco_md_safe_name("One\xe3\x80\x80" "Piece", buf, sizeof(buf));
+    CHECK(strcmp(buf, "One Piece") == 0);
+    picco_md_safe_name("One\xe2\x80\x82" "Piece", buf, sizeof(buf));
+    CHECK(strcmp(buf, "One Piece") == 0);
+    picco_md_safe_name("\xe2\x80\x8e", buf, sizeof(buf)); /* LRM */
+    CHECK(strcmp(buf, "Unknown") == 0);
 
     /* Chapter folders match the library parser's shape. */
     picco_md_chapter_t f = mk("1", "Box", 42, false);
@@ -567,6 +576,10 @@ int main(void)
         CHECK(!picco_md_str_usable("\xE2\x80\x8B"));       /* ZWSP only */
         CHECK(!picco_md_str_usable("\xC2\xA0 \t"));        /* NBSP+space */
         CHECK(!picco_md_str_usable("\xEF\xBB\xBF"));       /* BOM only */
+        CHECK(!picco_md_str_usable("\xE3\x80\x80"));       /* ideographic */
+        CHECK(!picco_md_str_usable("\xE2\x80\x8E"));       /* LRM only */
+        char t6[] = "Foo\xE3\x80\x80" "Bar\xE2\x80\x8F";   /* ideo+RLM */
+        picco_md_clean_str(t6); CHECK(strcmp(t6, "Foo Bar") == 0);
         CHECK(!picco_md_str_usable(""));
         CHECK(!picco_md_str_usable(NULL));
         CHECK(picco_md_str_usable("\xE2\x80\x8B" "x"));
@@ -591,6 +604,9 @@ int main(void)
         CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
         CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
         g = mk("1", "\xE2\x80\x8B", 10, false); /* ZWSP only */
+        CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
+        CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
+        g = mk("1", "\xE2\x80\x8E", 10, false); /* LRM only */
         CHECK(picco_md_chapter_folder(&g, buf, sizeof(buf)));
         CHECK(strcmp(buf, "Ch.0001 (en)") == 0);
         g = mk("1", "Unknown", 10, false);

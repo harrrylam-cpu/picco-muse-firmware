@@ -279,6 +279,45 @@ void picco_md_sort_chapters(picco_md_chapter_t *ch, size_t count)
     }
 }
 
+/* Invisible-blank sequence at p: length in bytes, or 0. *space is
+ * set when it reads as a space (NBSP, narrow NBSP, the U+2000-200A
+ * typographic spaces, medium math and ideographic space) rather
+ * than dropping (ZWSP, BOM, word joiner, soft hyphen, bidi marks
+ * and embedding/isolate controls, Mongolian vowel separator).
+ * ZWNJ/ZWJ are not blanks. p[2] is read only when p[1] matched, so
+ * a sequence cut off by the NUL is never read past. An ideographic-
+ * space-only title counted as usable and shadowed the real
+ * localized title with a blank series; an LRM-only group credit
+ * invented an invisible "[‎]" folder differing from no-group. */
+static size_t md_invisible_len(const unsigned char *p, bool *space)
+{
+    *space = false;
+    if (p[0] == 0xC2 && p[1] == 0xA0) { *space = true; return 2; }
+    if (p[0] == 0xC2 && p[1] == 0xAD) return 2;
+    if (p[0] == 0xE1 && p[1] == 0xA0 && p[2] == 0x8E) return 3;
+    if (p[0] == 0xE2 && p[1] == 0x80) {
+        unsigned char b = p[2];
+        if ((b >= 0x80 && b <= 0x8A) || b == 0xAF) {
+            *space = true;
+            return 3;
+        }
+        if (b == 0x8B || b == 0x8E || b == 0x8F ||
+            (b >= 0xAA && b <= 0xAE))
+            return 3;
+    }
+    if (p[0] == 0xE2 && p[1] == 0x81) {
+        unsigned char b = p[2];
+        if (b == 0x9F) { *space = true; return 3; }
+        if (b == 0xA0 || (b >= 0xA6 && b <= 0xA9)) return 3;
+    }
+    if (p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80) {
+        *space = true;
+        return 3;
+    }
+    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
+    return 0;
+}
+
 size_t picco_md_safe_name(const char *in, char *out, size_t cap)
 {
     if (!out || cap == 0) return 0;
@@ -293,23 +332,16 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
                 pending_space = n > 0;
                 continue;
             }
-            /* Invisible blanks API titles/groups carry (NBSP, ZWSP,
-             * BOM...): NBSP and narrow NBSP read as a space so the
-             * folder matches its plain-spaced twin; ZWSP, BOM, word
-             * joiner and soft hyphen drop — a ZWSP-only name must
-             * fall back to "Unknown", not an invisible folder.
+            /* Invisible blanks API titles/groups carry: space-like
+             * ones read as a space so the folder matches its
+             * plain-spaced twin; the rest drop — a ZWSP-only name
+             * must fall back to "Unknown", not an invisible folder.
              * ZWNJ/ZWJ keep their joining behaviour. */
-            if ((c == 0xC2 && p[1] == 0xA0) ||
-                (c == 0xE2 && p[1] == 0x80 && p[2] == 0xAF)) {
-                pending_space = n > 0;
-                p += (c == 0xC2) ? 1 : 2;
-                continue;
-            }
-            if ((c == 0xC2 && p[1] == 0xAD) ||
-                (c == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) ||
-                (c == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) ||
-                (c == 0xEF && p[1] == 0xBB && p[2] == 0xBF)) {
-                p += (c == 0xC2) ? 1 : 2;
+            bool inv_space;
+            size_t inv = md_invisible_len(p, &inv_space);
+            if (inv) {
+                if (inv_space) pending_space = n > 0;
+                p += inv - 1; /* loop adds the last step */
                 continue;
             }
             if (pending_space && n + 1 < cap) out[n++] = ' ';
@@ -367,26 +399,6 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
     }
     out[n] = '\0';
     return n;
-}
-
-/* Invisible-blank sequence at p: length in bytes, or 0. *space is
- * set when it reads as a space (NBSP, narrow NBSP) rather than
- * dropping (ZWSP, BOM, word joiner, soft hyphen). ZWNJ/ZWJ are not
- * blanks. p[2] is read only when p[1] matched, so a sequence cut
- * off by the NUL is never read past. */
-static size_t md_invisible_len(const unsigned char *p, bool *space)
-{
-    *space = false;
-    if (p[0] == 0xC2 && p[1] == 0xA0) { *space = true; return 2; }
-    if (p[0] == 0xC2 && p[1] == 0xAD) return 2;
-    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0xAF) {
-        *space = true;
-        return 3;
-    }
-    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) return 3;
-    if (p[0] == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) return 3;
-    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
-    return 0;
 }
 
 void picco_md_clean_str(char *s)
